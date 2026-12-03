@@ -115,39 +115,49 @@ struct PressureIndependMultiYieldDef(Copyable, Movable):
                         abort("PressureIndependMultiYield: invalid reduction curve plastic modulus")
                 self.surfaces.append(_Surface(sqrt(3.0) * stress / cone_height, modulus))
         else:
-            var peak_shear = 2.0 * sqrt(2.0) * strength / 3.0
-            if clay:
-                peak_shear = strength
-            if self.friction_angle > 0.0:
-                var sin_phi = sin(self.friction_angle * _PI / 180.0)
-                var ratio = 6.0 * sin_phi / (3.0 - sin_phi)
-                self.residual_pressure = 3.0 * strength / (sqrt(2.0) * ratio)
-                cone_height = reference_pressure + self.residual_pressure
-                peak_shear = sqrt(2.0) * cone_height * ratio / 3.0
-            var ref_strain = (
-                peak_shear_strain * peak_shear / (shear * peak_shear_strain - peak_shear)
-            )
-            var increment = peak_shear / Float64(count)
-            for i in range(1, count + 1):
-                var stress = Float64(i) * increment
-                var next_stress = stress + increment
-                var size = 3.0 * stress / (sqrt(2.0) * cone_height)
-                var modulus = 0.0
-                if i < count:
-                    var strain = stress * ref_strain / (shear * ref_strain - stress)
-                    var next_strain = next_stress * ref_strain / (shear * ref_strain - next_stress)
-                    modulus = max(
-                        0.0,
-                        self._plastic_modulus(
-                            2.0 * (next_stress - stress) / (next_strain - strain)
-                        ),
-                    )
-                self.surfaces.append(_Surface(size, modulus))
+            self._build_automatic_surfaces(count, self.shear)
         if self.friction_angle == 0.0:
             self.pressure_exponent = 0.0
 
+    def _build_automatic_surfaces(mut self, count: Int, shear: Float64):
+        self.surfaces = [_Surface(0.0, 0.0)]
+        self.residual_pressure = 0.0
+        var cone_height = 1.0
+        var peak_shear = 2.0 * sqrt(2.0) * self.cohesion / 3.0
+        if self.clay:
+            peak_shear = self.cohesion
+        if self.friction_angle > 0.0:
+            var sin_phi = sin(self.friction_angle * _PI / 180.0)
+            var ratio = 6.0 * sin_phi / (3.0 - sin_phi)
+            self.residual_pressure = 3.0 * self.cohesion / (sqrt(2.0) * ratio)
+            cone_height = self.reference_pressure + self.residual_pressure
+            peak_shear = sqrt(2.0) * cone_height * ratio / 3.0
+        var ref_strain = (
+            self.peak_shear_strain * peak_shear / (shear * self.peak_shear_strain - peak_shear)
+        )
+        var increment = peak_shear / Float64(count)
+        for i in range(1, count + 1):
+            var stress = Float64(i) * increment
+            var next_stress = stress + increment
+            var size = 3.0 * stress / (sqrt(2.0) * cone_height)
+            var modulus = 0.0
+            if i < count:
+                var strain = stress * ref_strain / (shear * ref_strain - stress)
+                var next_strain = next_stress * ref_strain / (shear * ref_strain - next_stress)
+                modulus = max(
+                    0.0,
+                    self._plastic_modulus_at_shear(
+                        shear, 2.0 * (next_stress - stress) / (next_strain - strain)
+                    ),
+                )
+            self.surfaces.append(_Surface(size, modulus))
+
     def _plastic_modulus(self, slope: Float64) -> Float64:
-        var elastic = 2.0 * self.shear
+        return self._plastic_modulus_at_shear(self.shear, slope)
+
+    @staticmethod
+    def _plastic_modulus_at_shear(shear: Float64, slope: Float64) -> Float64:
+        var elastic = 2.0 * shear
         if elastic - slope <= 0.0:
             return _HIGH
         return min(_HIGH, elastic * slope / (elastic - slope))
@@ -210,14 +220,22 @@ struct PressureIndependMultiYieldState(Copyable, Movable):
         material.residual_pressure = updated.residual_pressure
         self._surfaces_c = updated.surfaces.copy()
 
-    def _initialize_plasticity(mut self, material: PressureIndependMultiYieldDef):
-        self._plastic_initialized = True
-        var stress = self.stress_c.deviator
-        var failure = len(self._surfaces_c) - 1
+    def update_strength(
+        mut self, mut material: PressureIndependMultiYieldDef, friction: Bool, value: Float64
+    ):
+        if friction:
+            material.friction_angle = value
+        else:
+            material.cohesion = value
+        # A strength update always regenerates the automatic committed surfaces,
+        # including for materials constructed with a user reduction curve.
+        material._build_automatic_surfaces(len(self._surfaces_c) - 1, self.shear)
+        self._surfaces_c = material.surfaces.copy()
+        self._scale_surfaces(material)
+        self._recenter_committed_surfaces()
+
+    def _scale_surfaces(mut self, material: PressureIndependMultiYieldDef):
         if material.friction_angle > 0.0:
-            if self.stress_c.mean > 0.0:
-                self.stress_c = SoilTensor(stress, 0.0)
-                stress = self.stress_c.deviator
             var height = material.residual_pressure - self.stress_c.mean
             var scale = pow_nonneg(
                 height / (material.reference_pressure + material.residual_pressure),
@@ -225,9 +243,25 @@ struct PressureIndependMultiYieldState(Copyable, Movable):
             )
             self.shear *= scale
             self.bulk *= scale
-            for surface in range(1, failure + 1):
+            for surface in range(1, len(self._surfaces_c)):
                 self._surfaces_c[surface].size *= height
                 self._surfaces_c[surface].modulus *= scale
+
+    def _recenter_committed_surfaces(mut self):
+        var stress = self.stress_c.deviator
+        var equivalent_stress = _equivalent(stress)
+        for i in range(1, min(self._active_c + 1, len(self._surfaces_c) - 1)):
+            self._surfaces_c[i].center = _scaled(
+                stress, 1.0 - self._surfaces_c[i].size / equivalent_stress
+            )
+
+    def _initialize_plasticity(mut self, material: PressureIndependMultiYieldDef):
+        self._plastic_initialized = True
+        var stress = self.stress_c.deviator
+        var failure = len(self._surfaces_c) - 1
+        if material.friction_angle > 0.0 and self.stress_c.mean > 0.0:
+            self.stress_c = SoilTensor(stress, 0.0)
+        self._scale_surfaces(material)
         var equivalent_stress = _equivalent(stress)
         if equivalent_stress != 0.0:
             while self._active_c < failure:
@@ -240,11 +274,7 @@ struct PressureIndependMultiYieldState(Copyable, Movable):
                 if abs(yield_value) > _LOW:
                     var scaled_stress = _scaled(stress, size / sqrt(yield_value + size * size))
                     self.stress_c = SoilTensor(scaled_stress, self.stress_c.mean)
-                    stress = self.stress_c.deviator
-            for i in range(1, min(self._active_c, failure - 1) + 1):
-                self._surfaces_c[i].center = _scaled(
-                    stress, 1.0 - self._surfaces_c[i].size / _equivalent(stress)
-                )
+            self._recenter_committed_surfaces()
 
     def set_trial_strain(
         mut self,

@@ -1,10 +1,14 @@
+from sections.soil_footing import SoilFootingDefinition, SoilFootingPoint
+from sections.orbison_yield_section import OrbisonSection, OrbisonSectionPoint
 from std.collections import Array, List
 from std.os import abort
 
 from elements.link import link_orientation_matrix
+from sections.bidirectional import BidirectionalHistory, bidirectional_trial
+from sections.asd_coupled_hinge import HingeState, HingeDefinition
 from sections.iso2spring import Iso2springDefinition, Iso2springState, iso2spring_trial
 from sections.elliptical import EllipticalDefinition, EllipticalHistory, elliptical_trial
-from sections.nd_fiber import NDSectionResponse, SectionVector
+from sections.nd_fiber import NDSectionResponse, SectionVector, SectionMatrix
 from solver.assembly.stiffness_internal_shared import _elem_dof
 from solver.run_case.input_types import ElementInput, SectionInput
 from tag_types import ElementTypeTag
@@ -18,9 +22,18 @@ struct CoupledSectionElementResponse(Movable):
 
 struct CoupledSectionElement(Movable):
     var dofs: List[Int]
-    var map: Array[Float64, 36]
+    var map: Array[Float64, 72]
+    var hinge: Optional[HingeDefinition]
+    var hinge_state: Optional[HingeState]
     var elliptical: Optional[EllipticalDefinition]
+    var orbison: Optional[OrbisonSection]
+    var orbison_state: Optional[OrbisonSectionPoint]
+    var soil_footing: Optional[SoilFootingDefinition]
+    var soil_footing_state: Optional[SoilFootingPoint]
     var iso2spring: Optional[Iso2springDefinition]
+    var bidirectional: Bool
+    var bidi_committed: BidirectionalHistory
+    var bidi_trial: BidirectionalHistory
     var iso_state: Iso2springState
     var order: Int
     var committed: EllipticalHistory
@@ -32,11 +45,27 @@ struct CoupledSectionElement(Movable):
         self.dofs = []
         for i in range(element.dof_count):
             self.dofs.append(_elem_dof(element, i))
-        self.map = Array[Float64, 36](fill=0.0)
+        self.map = Array[Float64, 72](fill=0.0)
+        self.hinge = section.hinge
+        self.hinge_state = None
+        if self.hinge:
+            self.hinge_state = HingeState(self.hinge.value())
         self.elliptical = section.elliptical
+        self.orbison = section.orbison
+        self.orbison_state = None
+        if self.orbison:
+            self.orbison_state = OrbisonSectionPoint(self.orbison.value())
+
+        self.soil_footing = section.soil_footing
+        self.soil_footing_state = None
+        if self.soil_footing:
+            self.soil_footing_state = SoilFootingPoint(self.soil_footing.value())
         self.iso2spring = section.iso2spring
+        self.bidirectional = section.type == "Bidirectional"
+        self.bidi_committed = BidirectionalHistory(0.0, 0.0, 0.0, 0.0, 0.0)
+        self.bidi_trial = self.bidi_committed
         self.iso_state = Iso2springState()
-        self.order = 3 if self.iso2spring else 2
+        self.order = 6 if self.hinge else 3 if self.iso2spring or self.soil_footing else 2
         self.committed = EllipticalHistory(0.0, 0.0, 0.0)
         self.trial = self.committed
         self.deformation = SectionVector(fill=0.0)
@@ -60,7 +89,11 @@ struct CoupledSectionElement(Movable):
             element.orient_y_3 if element.has_orient_y else 0.0,
             False,
         )
-        var codes = [0, 1, 5]
+        var codes: List[Int] = [0, 1, 5]
+        if self.hinge:
+            codes = [0, 4, 5, 1, 2, 3]
+        if self.orbison:
+            codes = [0, 5]
         if self.elliptical:
             codes[0] = self.elliptical.value().code_1
             codes[1] = self.elliptical.value().code_2
@@ -89,14 +122,33 @@ struct CoupledSectionElement(Movable):
             for i in range(count):
                 self.deformation[mode] += self.map[12 * mode + i] * u[self.dofs[i]]
         var tangent: Array[Float64, 36]
-        if self.elliptical:
-            ref definition = self.elliptical.value()
-            self.response = elliptical_trial(
-                definition,
-                self.committed,
-                self.deformation,
-                self.trial,
+        if self.hinge_state:
+            ref definition = self.hinge.value()
+            self.response = self.hinge_state.value().evaluate(definition, self.deformation)
+            tangent = (
+                definition.initial_tangent() if initial_tangent else self.response.tangent.copy()
             )
+        elif self.soil_footing:
+            self.response = self.soil_footing_state.value().evaluate(
+                self.soil_footing.value(), self.deformation
+            )
+            tangent = SectionMatrix(fill=0.0) if initial_tangent else self.response.tangent.copy()
+        elif self.orbison:
+            ref definition = self.orbison.value()
+            self.response = self.orbison_state.value().evaluate(definition, self.deformation)
+            tangent = (
+                definition.initial_tangent() if initial_tangent else self.response.tangent.copy()
+            )
+        elif self.elliptical:
+            ref definition = self.elliptical.value()
+            if self.bidirectional:
+                self.response = bidirectional_trial(
+                    definition, self.bidi_committed, self.deformation, self.bidi_trial
+                )
+            else:
+                self.response = elliptical_trial(
+                    definition, self.committed, self.deformation, self.trial
+                )
             tangent = (
                 definition.initial_tangent() if initial_tangent else self.response.tangent.copy()
             )
@@ -123,9 +175,21 @@ struct CoupledSectionElement(Movable):
 
     def commit(mut self):
         self.committed = self.trial
+        self.bidi_committed = self.bidi_trial
         self.iso_state.commit()
+        if self.soil_footing:
+            self.soil_footing_state.value().commit()
+        if self.orbison:
+            self.orbison_state.value().commit(self.orbison.value())
+        if self.hinge_state:
+            self.hinge_state.value().commit_response(self.hinge.value(), self.response)
 
     def record(self, want_deformation: Bool) -> List[Float64]:
+        if want_deformation and (self.hinge or self.soil_footing):
+            var deformation: List[Float64] = []
+            for i in range(self.order):
+                deformation.append(self.deformation[i])
+            return deformation^
         if want_deformation:
             return [self.deformation[0], self.deformation[1]]
         var force: List[Float64] = []
@@ -149,7 +213,13 @@ struct CoupledSectionCache(Movable):
             if element.type_tag != ElementTypeTag.ZeroLengthSection:
                 continue
             ref section = sections[element.section]
-            if section.elliptical or section.iso2spring:
+            if (
+                section.elliptical
+                or section.iso2spring
+                or section.hinge
+                or section.orbison
+                or section.soil_footing
+            ):
                 self.index_by_element[i] = len(self.elements)
                 self.elements.append(CoupledSectionElement(element, section))
 

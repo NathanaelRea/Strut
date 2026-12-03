@@ -2,7 +2,7 @@ from std.collections import List
 from std.os import abort
 
 from json_native import JsonDocument, JsonValueTag
-from solver.time_series import TimeSeriesInput
+from solver.time_series import TimeSeriesInput, waveform_tag
 from solver.run_case.input_types import (
     analysis_type_tag,
     AnalysisInput,
@@ -68,16 +68,59 @@ def _is_supported_material_type(type_name: String) -> Bool:
         type_name == "FSAM"
         or _is_supported_uniaxial_material(type_name)
         or type_name == "ElasticIsotropic"
+        or type_name == "ElasticIsotropic3D"
+        or type_name == "InitStrain"
+        or type_name == "InitStressNDMaterial"
+        or type_name == "Parallel3D"
+        or type_name == "Series3D"
+        or type_name == "MinMaxND"
+        or type_name == "Orthotropic"
+        or type_name == "ElasticIsotropicThermal"
+        or type_name == "ElasticIsotropic3DThermal"
+        or type_name == "PlateFiberMaterialThermal"
+        or type_name == "PlateFiberThermal"
+        or type_name == "IncrementalElasticIsotropic3D"
         or type_name == "ElasticOrthotropic"
+        or type_name == "ElasticPlaneStress"
+        or type_name == "ElasticOrthotropicPlaneStress"
         or type_name == "J2Plasticity"
+        or type_name == "J2PlasticityThermal"
+        or type_name == "J2BeamFiber"
+        or type_name == "J2PlateFibre"
+        or type_name == "Simplified3DJ2"
+        or type_name == "PlaneStressSimplifiedJ2"
         or type_name == "PlasticDamageConcrete3d"
         or type_name == "ASDConcrete3D"
         or type_name == "PlasticDamageConcretePlaneStress"
         or type_name == "DruckerPrager"
+        or type_name == "DruckerPragerThermal"
         or type_name == "PressureIndependMultiYield"
         or type_name == "MultiYieldSurfaceClay"
         or type_name == "BoundingCamClay"
         or type_name == "J2CyclicBoundingSurface"
+        or type_name == "LinearElasticGGmax"
+        or type_name == "TruncatedDP"
+        or type_name == "CapPlasticity"
+        or type_name == "ASDPlasticMaterial3D"
+        or type_name == "ASDPlasticMaterial"
+        or type_name in ["MultiaxialCyclicPlasticity", "MCP"]
+        or type_name == "ReinforcedConcretePlaneStress"
+        or type_name == "FAReinforcedConcretePlaneStress"
+        or type_name == "RAFourSteelRCPlaneStress"
+        or type_name == "FAFourSteelRCPlaneStress"
+        or type_name == "PrestressedConcretePlaneStress"
+        or type_name == "FAPrestressedConcretePlaneStress"
+        or type_name == "RAFourSteelPCPlaneStress"
+        or type_name == "FAFourSteelPCPlaneStress"
+        or type_name == "VonPapaDamage"
+        or type_name == "ConcreteMcftNonLinear5"
+        or type_name == "ConcreteMcftNonLinear7"
+        or type_name == "UVCmultiaxial"
+        or type_name == "UVCplanestress"
+        or type_name == "OrthotropicRAConcrete"
+        or type_name == "SmearedSteelDoubleLayer"
+        or type_name == "PlaneStressLayeredMaterial"
+        or type_name == "PlaneStressRebarMaterial"
         or type_name == "PressureDependentElastic3D"
         or type_name == "CycLiqCP"
         or type_name == "CycLiqCPSP"
@@ -90,17 +133,25 @@ def _is_supported_material_type(type_name: String) -> Bool:
         or type_name == "stressDensity"
         or type_name == "StressDensity"
         or type_name == "ManzariDafalias"
+        or type_name == "ManzariDafaliasRO"
         or type_name == "SAniSandMS"
         or type_name == "InitialStateAnalysisWrapper"
         or type_name == "FluidSolidPorous"
         or type_name == "ContactMaterial2D"
+        or type_name == "ContactMaterial3D"
+        or type_name == "AcousticMedium"
         or type_name == "Viscous"
         or type_name == "BeamFiber"
         or type_name == "BeamFiber2d"
+        or type_name == "BeamFiber2dPS"
+        or type_name == "PlaneStrain"
         or type_name == "PlaneStress"
         or type_name == "PlateFromPlaneStress"
         or type_name == "PlateFiber"
         or type_name == "PlateRebar"
+        or type_name == "PlateRebarThermal"
+        or type_name == "PlateRebarMaterialThermal"
+        or type_name == "PlateFromPlaneStressThermal"
         or type_name == "ConcreteS"
     )
 
@@ -109,9 +160,15 @@ def _is_supported_section_type(type_name: String) -> Bool:
     return (
         type_name == "ElasticSection2d"
         or type_name == "ElasticSection3d"
+        or type_name == "FiberSection2dInt"
         or type_name == "FiberSection2d"
         or type_name == "FiberSection3d"
+        or type_name == "Bidirectional"
         or type_name == "Elliptical2"
+        or type_name == "YS_Section2D01"
+        or type_name == "YS_Section2D02"
+        or type_name == "SoilFootingSection2d"
+        or type_name == "ASDCoupledHinge3D"
         or type_name == "Iso2spring"
         or type_name == "WFSection2d"
         or type_name == "RCSection2d"
@@ -120,6 +177,13 @@ def _is_supported_section_type(type_name: String) -> Bool:
         or type_name == "AggregatorSection2d"
         or type_name == "AggregatorSection3d"
         or type_name == "HingeRadauSection2d"
+        or type_name == "ElasticPlateSection"
+        or type_name == "ElasticMembraneSection"
+        or type_name == "LayeredMembraneSection"
+        or type_name == "ReinforcedConcreteLayeredMembraneSection"
+        or type_name == "PlateFiberThermal"
+        or type_name == "LayeredShellThermal"
+        or type_name == "DoublePlateFiber"
         or type_name == "ElasticMembranePlateSection"
         or type_name == "PlateFiber"
         or type_name == "LayeredShellSection"
@@ -133,7 +197,7 @@ def _is_supported_uniaxial_material(type_name: String) -> Bool:
         or type_name == "ElasticBilin"
         or type_name == "MinMax"
         or type_name == "Ratchet"
-        or type_name == "Hardening"
+        or type_name in ["Hardening", "Hardening02"]
         or type_name == "Steel01"
         or type_name == "Steel01Thermal"
         or type_name == "Concrete01"
@@ -147,10 +211,13 @@ def _is_supported_uniaxial_material(type_name: String) -> Bool:
         or type_name == "PySimple3"
         or type_name == "PyLiq1"
         or type_name == "TzLiq1"
+        or type_name == "QzLiq1"
         or type_name == "QbSandCPT"
         or type_name == "TzSandCPT"
         or type_name == "TzSimple1"
+        or type_name == "TzSimple2"
         or type_name == "QzSimple1"
+        or type_name == "QzSimple2"
         or type_name == "Damper"
         or type_name == "DamperMaterial"
         or type_name == "ViscousDamper"
@@ -163,12 +230,43 @@ def _is_supported_uniaxial_material(type_name: String) -> Bool:
         or type_name == "SteelMPF"
         or type_name == "Series"
         or type_name == "TensionOnly"
+        or type_name == "Multiplier"
+        or type_name == "Creep"
+        or type_name == "CreepShrinkageACI209"
+        or type_name == "Penalty"
+        or type_name == "PathIndependent"
+        or type_name == "SimpleFracture"
+        or type_name == "DuctileFracture"
+        or type_name == "SimpleFractureMaterial"
         or type_name == "InitStrainMaterial"
         or type_name == "InitStressMaterial"
         or type_name == "ElasticMultiLinear"
         or type_name == "MultiLinear"
         or type_name == "ElasticPPGap"
+        or type_name == "HookGap"
+        or type_name == "HystereticPoly"
+        or type_name == "UniaxialJ2Plasticity"
+        or type_name == "Continuum"
+        or type_name == "Concrete01WithSITC"
+        or type_name == "GNG"
+        or type_name == "ElasticThermal"
+        or type_name == "Concrete02IS"
+        or type_name == "ConcreteECThermal"
+        or type_name == "Concrete02Thermal"
+        or type_name == "Steel02Thermal"
+        or type_name == "SteelECThermal"
+        or type_name == "StainlessECThermal"
+        or type_name == "HyperbolicGapMaterial"
+        or type_name == "FlagShape"
+        or type_name == "OriginCentered"
+        or type_name == "Cable"
+        or type_name == "Elastic2"
+        or type_name == "JankowskiImpact"
+        or type_name == "ElasticPowerFunc"
+        or type_name == "ImpactMaterial"
+        or type_name == "Impact"
         or type_name == "Pinching4"
+        or type_name == "ShearPanel"
         or type_name == "ReinforcingSteel"
         or type_name == "Concrete04"
         or type_name == "Concrete06"
@@ -189,10 +287,92 @@ def _is_supported_uniaxial_material(type_name: String) -> Bool:
         or type_name == "SteelBRB"
         or type_name == "SteelMP"
         or type_name == "BoucWen"
+        or type_name == "BoucWenOriginal"
+        or type_name == "BWBN"
+        or type_name == "ConcreteD"
+        or type_name == "ConcretewBeta"
+        or type_name
+        in [
+            "Trilinwp",
+            "Trilinwp2",
+            "AxialSp",
+            "AxialSpHD",
+            "UVCuniaxial",
+            "KikuchiAikenHDR",
+            "KikuchiAikenLRB",
+            "ECC01",
+            "Cast",
+            "CastFuse",
+            "SPSW02",
+            "ConcreteSakaiKawashima",
+            "FRCC",
+            "ASDConcrete1D",
+            "LimitState",
+            "PinchingLimitState",
+            "ASDSteel1D",
+            "GMG_CyclicReinforcedConcrete",
+            "OOHysteretic",
+            "SLModel",
+            "Masonry",
+            "Masonryt",
+            "FRPConfinedConcrete02",
+            "DoddRestr",
+            "SteelDRC",
+            "DowelType",
+            "Dodd_Restrepo",
+            "DoddRestrepo",
+            "Restrepo",
+            "Bilinear",
+            "Clough",
+            "clough",
+            "CloughHenry",
+            "CloughDamage",
+            "Clough_Damage",
+            "Pinching",
+            "pinching",
+            "PinchingDamage",
+            "Pinching_Damage",
+            "pinchingDamage",
+            "pinching_Damage",
+            "SmoothPSConcrete",
+            "SAWS",
+            "SAWSMaterial",
+            "Bond_SP01",
+            "Bond",
+            "SteelFractureDI",
+            "SMA",
+            "ASD_SMA_3K",
+            "ResilienceMaterialHR",
+            "ResilienceLow",
+            "pyUCLA",
+            "PYUCLA",
+            "Steel2",
+            "Steel03",
+            "SteelZ01",
+            "SteelZ01Material",
+            "ConcreteZ01",
+            "ConcreteZ01Material",
+            "ConcreteL01",
+            "ConcreteL01Material",
+            "TendonL01",
+            "TendonL01Material",
+            "BoucWenInfill",
+            "TDConcrete",
+            "TDConcreteEXP",
+            "TDConcreteNL",
+            "TDConcreteMC10",
+            "TDConcreteMC10NL",
+            "ConcreteZBH_original",
+            "ConcreteZBH_smoothed",
+            "ConcreteZBH_fitted",
+        ]
+        or type_name == "DegradingPinchedBW"
+        or type_name == "Backbone"
         or type_name == "SelfCentering"
         or type_name == "HystereticSM"
         or type_name == "IMKBilin"
         or type_name == "IMKPinching"
+        or type_name == "IMKPeakOriented"
     )
 
 
@@ -289,7 +469,7 @@ def _precheck_time_series_entry(doc: JsonDocument, ts_index: Int) raises:
     var typ = _json_string_key(doc, ts_index, "type", "")
     if typ == "PathFile":
         typ = "Path"
-    if typ != "Constant" and typ != "Linear" and typ != "Path" and typ != "Trig":
+    if typ not in ["Constant", "Linear", "Path"] and waveform_tag(typ) == TimeSeriesTypeTag.Unknown:
         _precheck_abort("unsupported time_series type: " + typ)
 
 
@@ -430,10 +610,23 @@ def _precheck_layer_material(material_type: String, base_type: String, has_base:
                 "LayeredShellSection currently supports PlateFromPlaneStress only over"
                 " ElasticIsotropic, ConcreteS or PlaneStress"
             )
-    elif material_type == "PlateRebar":
+    elif material_type == "PlateFromPlaneStressThermal":
+        if has_base and base_type != "ElasticIsotropic":
+            _precheck_abort(
+                "PlateFromPlaneStressThermal requires an elastic plane stress constituent"
+            )
+    elif material_type in ["PlateRebar", "PlateRebarThermal", "PlateRebarMaterialThermal"]:
         if has_base and not _is_supported_uniaxial_material(base_type):
             _precheck_abort("PlateRebar base material must be a supported uniaxial material")
-    elif material_type not in ["", "ElasticIsotropic", "PlateFiber", "J2Plasticity"]:
+    elif material_type not in [
+        "",
+        "ElasticIsotropic",
+        "PlateFiber",
+        "PlateFiberMaterialThermal",
+        "PlateFiberThermal",
+        "J2Plasticity",
+        "J2PlateFibre",
+    ]:
         _precheck_abort("unsupported LayeredShellSection material: " + material_type)
 
 
@@ -501,6 +694,7 @@ def precheck_case_input_native(doc: JsonDocument, include_recorders: Bool) raise
         if (
             constraints_tag != ConstraintHandlerTag.Transformation
             and constraints_tag != ConstraintHandlerTag.Lagrange
+            and constraints_tag != ConstraintHandlerTag.Auto
             and constraints_tag != ConstraintHandlerTag.Penalty
         ):
             _precheck_abort(
@@ -509,7 +703,7 @@ def precheck_case_input_native(doc: JsonDocument, include_recorders: Bool) raise
         for i in range(doc.node_len(mpc_index)):
             var constraint_index = doc.array_item(mpc_index, i)
             var constraint_type = _json_string_key(doc, constraint_index, "type", "")
-            if constraint_type == "equalDOF":
+            if constraint_type in ["equalDOF", "equalDOF_Mixed"]:
                 continue
             if constraint_type == "rigidDiaphragm":
                 _precheck_rigid_diaphragm(doc, root_index, constraint_index)
@@ -605,13 +799,14 @@ def precheck_typed_case(input: CaseInput, include_recorders: Bool) raises:
         _precheck_typed_loading(stage.pattern, stage.time_series, stage.element_loads)
 
     for damping in input.dampings:
-        if damping.type not in ["SecStif", "SecStiff"]:
+        if damping.type not in ["SecStif", "SecStiff", "URDbeta", "Uniform", "URD"]:
             _precheck_abort("unsupported damping type: " + damping.type)
 
     for constraint in input.mp_constraints:
         if input.analysis.constraints_tag not in [
             ConstraintHandlerTag.Transformation,
             ConstraintHandlerTag.Lagrange,
+            ConstraintHandlerTag.Auto,
             ConstraintHandlerTag.Penalty,
         ]:
             _precheck_abort(
@@ -624,7 +819,7 @@ def precheck_typed_case(input: CaseInput, include_recorders: Bool) raises:
                 _precheck_abort("rigidDiaphragm requires a 3D/6DOF or 2D/3DOF model")
             if not 1 <= constraint.rigid_perp_dirn <= 3:
                 _precheck_abort("rigidDiaphragm perp_dirn must be in 1..3")
-        elif constraint.type != "equalDOF":
+        elif constraint.type not in ["equalDOF", "equalDOF_Mixed"]:
             _precheck_abort("unsupported mp constraint type: " + constraint.type)
 
     if include_recorders:

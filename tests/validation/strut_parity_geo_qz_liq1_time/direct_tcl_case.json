@@ -1,0 +1,12 @@
+{
+  "name": "strut_parity_geo_qz_liq1_time",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/geo_qz_liq1_time.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "One-dimensional pile-tip spring under cyclic load. A time series supplies the consolidation stress and drives loss and recovery of bearing resistance.",
+  "tcl_source_version": "3.8.0"
+}

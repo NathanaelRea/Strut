@@ -1,0 +1,12 @@
+{
+  "name": "strut_parity_elem_beam_gt_newmark",
+  "entry_tcl": "tests/fixtures/strut_parity/elem_beam_gt_newmark.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Newmark displacement updates load a lumped tip mass through BeamGT. The case compares tip displacement, velocity, and the element deformation and force history.",
+  "tcl_source_version": "3.8.0"
+}

@@ -4,7 +4,10 @@ from solver.assembly.context import (
     AssemblyState,
 )
 from elements.elastic_timoshenko import elastic_timoshenko_2d
-from elements.force_beam_column2d import elastic_beam_column2d_global_tangent_and_internal
+from elements.force_beam_column2d import (
+    elastic_beam_column2d_global_tangent_and_internal,
+    force_beam_column2d_has_pdelta_load,
+)
 from std.collections import List
 from std.os import abort
 
@@ -172,13 +175,7 @@ def assemble_global_stiffness_banded_frame2d_typed(
                 )
             elif geom == "Linear":
                 k_global = beam_global_stiffness(
-                    sec.E,
-                    sec.A,
-                    sec.I,
-                    node1.x,
-                    node1.y,
-                    node2.x,
-                    node2.y,
+                    sec.E, sec.A, sec.I, node1.x, node1.y, node2.x, node2.y, sec.bending_z
                 )
             elif geom == "PDelta":
                 u_elem[0] = u[d0]
@@ -188,14 +185,7 @@ def assemble_global_stiffness_banded_frame2d_typed(
                 u_elem[4] = u[d4]
                 u_elem[5] = u[d5]
                 k_global = beam2d_pdelta_global_stiffness(
-                    sec.E,
-                    sec.A,
-                    sec.I,
-                    node1.x,
-                    node1.y,
-                    node2.x,
-                    node2.y,
-                    u_elem,
+                    sec.E, sec.A, sec.I, node1.x, node1.y, node2.x, node2.y, u_elem, sec.bending_z
                 )
             elif geom == "Corotational":
                 u_elem[0] = u[d0]
@@ -205,14 +195,7 @@ def assemble_global_stiffness_banded_frame2d_typed(
                 u_elem[4] = u[d4]
                 u_elem[5] = u[d5]
                 k_global = beam2d_corotational_global_stiffness(
-                    sec.E,
-                    sec.A,
-                    sec.I,
-                    node1.x,
-                    node1.y,
-                    node2.x,
-                    node2.y,
-                    u_elem,
+                    sec.E, sec.A, sec.I, node1.x, node1.y, node2.x, node2.y, u_elem, sec.bending_z
                 )
             else:
                 abort("unsupported geomTransf: " + geom)
@@ -244,8 +227,13 @@ def assemble_global_stiffness_banded_frame2d_typed(
                     or sec.elastic_force
                     or sec.mixed_elastic
                     or sec.shear_rigidity_y != 0.0
+                    or sec.integrated_shear
+                    or sec.integrated_nonlinear
                     or sec.hinge_radau.is_defined()
                     or elem.geom_tag == GeomTransfTag.Corotational
+                    or force_beam_column2d_has_pdelta_load(
+                        e, elem_type, elem.geom_tag, elem_load_offsets
+                    )
                 ):
                     var state_offset = max(0, force_basic_offsets[e])
                     _ = elastic_beam_column2d_global_tangent_and_internal(
@@ -273,13 +261,7 @@ def assemble_global_stiffness_banded_frame2d_typed(
                     var geom = elem.geom_transf
                     if geom == "Linear":
                         k_global6 = beam_global_stiffness(
-                            sec.E,
-                            sec.A,
-                            sec.I,
-                            node1.x,
-                            node1.y,
-                            node2.x,
-                            node2.y,
+                            sec.E, sec.A, sec.I, node1.x, node1.y, node2.x, node2.y, sec.bending_z
                         )
                     elif geom == "PDelta":
                         k_global6 = beam2d_pdelta_global_stiffness(
@@ -291,6 +273,7 @@ def assemble_global_stiffness_banded_frame2d_typed(
                             node2.x,
                             node2.y,
                             u_elem,
+                            sec.bending_z,
                         )
                     else:
                         abort(
@@ -356,6 +339,8 @@ def assemble_global_stiffness_banded_frame2d_typed(
                         elem.num_int_pts,
                         k_global6,
                         f_dummy,
+                        integrated_shear=sec.integrated_shear,
+                        geometric=sec.integrated_nonlinear,
                     )
             for a in range(6):
                 var Aidx = free_map[a]
@@ -600,7 +585,7 @@ def assemble_global_stiffness_banded_frame2d_soa(
                 var force: List[Float64] = []
                 elastic_timoshenko_2d(sec, x2 - x1, y2 - y1, u_elem, k_global, force)
             elif geom_tag == GeomTransfTag.Linear:
-                k_global = beam_global_stiffness(sec.E, sec.A, sec.I, x1, y1, x2, y2)
+                k_global = beam_global_stiffness(sec.E, sec.A, sec.I, x1, y1, x2, y2, sec.bending_z)
             elif geom_tag == GeomTransfTag.PDelta:
                 u_elem[0] = u[d0]
                 u_elem[1] = u[d1]
@@ -609,7 +594,7 @@ def assemble_global_stiffness_banded_frame2d_soa(
                 u_elem[4] = u[d4]
                 u_elem[5] = u[d5]
                 k_global = beam2d_pdelta_global_stiffness(
-                    sec.E, sec.A, sec.I, x1, y1, x2, y2, u_elem
+                    sec.E, sec.A, sec.I, x1, y1, x2, y2, u_elem, sec.bending_z
                 )
             elif geom_tag == GeomTransfTag.Corotational:
                 u_elem[0] = u[d0]
@@ -619,7 +604,7 @@ def assemble_global_stiffness_banded_frame2d_soa(
                 u_elem[4] = u[d4]
                 u_elem[5] = u[d5]
                 k_global = beam2d_corotational_global_stiffness(
-                    sec.E, sec.A, sec.I, x1, y1, x2, y2, u_elem
+                    sec.E, sec.A, sec.I, x1, y1, x2, y2, u_elem, sec.bending_z
                 )
             else:
                 abort("unsupported geomTransf tag in frame2d banded assembly")
@@ -646,8 +631,11 @@ def assemble_global_stiffness_banded_frame2d_soa(
                 or sec.elastic_force
                 or sec.mixed_elastic
                 or sec.shear_rigidity_y != 0.0
+                or sec.integrated_shear
+                or sec.integrated_nonlinear
                 or sec.hinge_radau.is_defined()
                 or geom_tag == GeomTransfTag.Corotational
+                or force_beam_column2d_has_pdelta_load(e, elem_type, geom_tag, elem_load_offsets)
             ):
                 var state_offset = max(0, force_basic_offsets[e])
                 _ = elastic_beam_column2d_global_tangent_and_internal(
@@ -673,10 +661,12 @@ def assemble_global_stiffness_banded_frame2d_soa(
                 )
             else:
                 if geom_tag == GeomTransfTag.Linear:
-                    k_global6 = beam_global_stiffness(sec.E, sec.A, sec.I, x1, y1, x2, y2)
+                    k_global6 = beam_global_stiffness(
+                        sec.E, sec.A, sec.I, x1, y1, x2, y2, sec.bending_z
+                    )
                 elif geom_tag == GeomTransfTag.PDelta:
                     k_global6 = beam2d_pdelta_global_stiffness(
-                        sec.E, sec.A, sec.I, x1, y1, x2, y2, u_elem
+                        sec.E, sec.A, sec.I, x1, y1, x2, y2, u_elem, sec.bending_z
                     )
                 else:
                     abort("forceBeamColumn2d/dispBeamColumn2d supports geomTransf Linear or PDelta")
@@ -741,6 +731,8 @@ def assemble_global_stiffness_banded_frame2d_soa(
                     elem_num_int_pts[e],
                     k_global6,
                     f_dummy,
+                    integrated_shear=sec.integrated_shear,
+                    geometric=sec.integrated_nonlinear,
                 )
         for a in range(6):
             var Aidx = free_map[a]

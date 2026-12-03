@@ -1,3 +1,4 @@
+from solver.assembly.context import lagrange_constraint_force, auto_constraint_force
 from elements.sfi_mvlem_3d import (
     sfi_mvlem_3d_inertia_correction,
     sfi_mvlem_3d_recorded_force,
@@ -28,6 +29,7 @@ from .output import RecorderOutput, RecorderTarget, _append_recorder_row, record
 from .responses import (
     _drift_value,
     _element_basic_force_for_recorder,
+    _elastic_beam2d_basic_force_for_recorder,
     _element_deformation_for_recorder,
     _element_force_global_for_recorder,
     _element_local_force_for_recorder,
@@ -39,7 +41,17 @@ from .responses import (
 )
 from solver.run_case.recorder_text import append_selected_recorder_row
 from solver.time_series import eval_time_series_input, find_time_series_input
-from tag_types import ElementTypeTag, RecorderTypeTag
+from tag_types import AnalysisAlgorithmTag, ElementTypeTag, RecorderTypeTag
+
+
+def records_each_algorithm_update(algorithm: Int) -> Bool:
+    return algorithm in [
+        AnalysisAlgorithmTag.Newton,
+        AnalysisAlgorithmTag.ModifiedNewton,
+        AnalysisAlgorithmTag.ModifiedNewtonInitial,
+        AnalysisAlgorithmTag.KrylovNewton,
+        AnalysisAlgorithmTag.NewtonLineSearch,
+    ]
 
 
 # These modes preserve the historical driver choices for motion, cadence,
@@ -62,7 +74,6 @@ struct RecorderSampler[mode: Int](Movable):
     var elem_force_values: List[List[Float64]]
     var output: RecorderOutput[Self.indexed, Self.mode == RecorderMode.StaticFinal]
     var node_values: List[Float64]
-    var static_next_sample_times: List[Float64]
 
     def __init__(
         out self,
@@ -78,9 +89,6 @@ struct RecorderSampler[mode: Int](Movable):
         self.elem_force_values = []
         self.output = RecorderOutput[Self.indexed, Self.mode == RecorderMode.StaticFinal]()
         self.node_values = []
-        self.static_next_sample_times = []
-        comptime if Self.mode == RecorderMode.LoadControl:
-            self.static_next_sample_times.resize(len(recorders), 0.0)
         comptime if Self.transient:
             if _has_recorder_type(recorders, RecorderTypeTag.ElementForce) or _has_recorder_type(
                 recorders, RecorderTypeTag.EnvelopeElementForce
@@ -119,10 +127,13 @@ struct RecorderSampler[mode: Int](Movable):
         cached_beam_slots: List[Int] = [],
         cached_beam_forces: List[Array[Float64, 6]] = [],
         wall_damping: SIMD[DType.float64, 4] = SIMD[DType.float64, 4](0.0),
+        algorithm_iteration: Bool = False,
+        trial_velocity: List[Float64] = [],
+        trial_acceleration: List[Float64] = [],
     ) raises:
         var count = len(recorders)
         comptime if Self.transient:
-            if not self.plan.begin_step(t):
+            if not algorithm_iteration and not self.plan.begin_step(t):
                 return
             count = len(self.plan.indices)
             for i in range(len(self.elem_force_cached)):
@@ -159,8 +170,16 @@ struct RecorderSampler[mode: Int](Movable):
         ref time_series_values = model.time_series_values
         ref time_series_times = model.time_series_times
         var ndf = model.assembly.ndf
-        ref v = transient_state.velocity
-        ref a = transient_state.acceleration
+        ref v = (
+            Pointer(to=trial_velocity) if len(trial_velocity) else Pointer(
+                to=transient_state.velocity
+            ).as_imm()
+        )[]
+        ref a = (
+            Pointer(to=trial_acceleration) if len(trial_acceleration) else Pointer(
+                to=transient_state.acceleration
+            ).as_imm()
+        )[]
         # Static responders have always received an empty velocity vector.
         var no_velocity = List[Float64]()
         ref element_velocity = (
@@ -177,14 +196,19 @@ struct RecorderSampler[mode: Int](Movable):
             comptime if Self.transient:
                 r = self.plan.indices[slot]
             ref rec = recorders[r]
+            if rec.algorithm_iteration != algorithm_iteration:
+                continue
             comptime if Self.transient:
-                if not self.plan.should_sample(transient_state, rec.delta_t, r, t):
-                    continue
-            elif Self.mode == RecorderMode.LoadControl:
-                if rec.delta_t > 0.0:
-                    if t - self.static_next_sample_times[r] < -rec.delta_t * 1.0e-5:
+                if algorithm_iteration:
+                    if not _should_sample_cadence(transient_state, rec.delta_t, r, t):
                         continue
-                    self.static_next_sample_times[r] = t + rec.delta_t
+                elif not self.plan.should_sample(transient_state, rec.delta_t, r, t):
+                    continue
+            elif Self.static_nonlinear:
+                if not _should_sample_cadence(transient_state, rec.delta_t, r, t):
+                    continue
+            if rec.query_time:
+                _append_recorder_row(files, buffers, rec.output + "_time.out", [t])
             comptime if Self.mode != RecorderMode.StaticFinal:
                 if rec.type_tag == RecorderTypeTag.ElementMaterialStressStrain:
                     _append_material_recorder_rows(
@@ -264,6 +288,8 @@ struct RecorderSampler[mode: Int](Movable):
                                 comptime if Self.mode == RecorderMode.StaticFinal:
                                     if rec.time_series_tag >= 0:
                                         value += _recorder_series(model, rec, 0.0)
+                        if rec.type_tag == RecorderTypeTag.NodeVelocity or acceleration:
+                            value = assembly.remote_node_kinematics(dof_index, acceleration, value)
                         self.node_values[j] = value
                     # The row buffer is reused across recorders.
                     self.output.emit[RecorderTarget.Node](
@@ -288,22 +314,29 @@ struct RecorderSampler[mode: Int](Movable):
             ):
                 for eidx in range(rec.element_count):
                     var elem_index = self.output.element_index(model, rec, r, eidx)
-                    var values = _solid_response_for_recorder(
-                        elem_index,
-                        typed_elements[elem_index],
-                        rec,
-                        elem_dof_offsets[elem_index],
-                        elem_dof_pool,
-                        u,
-                        shell_cache,
-                        typed_nodes,
-                        typed_sections_by_id,
-                        layered_shell_section_defs,
-                        uniaxial_defs,
-                        uniaxial_states,
-                        elem_uniaxial_offsets,
-                        elem_uniaxial_state_ids,
-                    )
+                    var values: List[Float64] = []
+                    if rec.continuum_response == "recorderTime":
+                        values.append(t)
+                    elif rec.continuum_response != "empty":
+                        values = _solid_response_for_recorder(
+                            elem_index,
+                            typed_elements[elem_index],
+                            rec,
+                            elem_dof_offsets[elem_index],
+                            elem_dof_pool,
+                            u,
+                            shell_cache,
+                            typed_nodes,
+                            typed_sections_by_id,
+                            layered_shell_section_defs,
+                            uniaxial_defs,
+                            uniaxial_states,
+                            elem_uniaxial_offsets,
+                            elem_uniaxial_state_ids,
+                            a,
+                            v,
+                            model.assembly.ndm,
+                        )
                     self.output.emit[RecorderTarget.Element](
                         model,
                         rec,
@@ -315,7 +348,7 @@ struct RecorderSampler[mode: Int](Movable):
                         out_dir,
                         values,
                     )
-            elif Self.static_nonlinear and (
+            elif (
                 rec.type_tag == RecorderTypeTag.ContactSecondaryForce
                 or rec.type_tag == RecorderTypeTag.ContactFrictionForce
                 or rec.type_tag == RecorderTypeTag.ContactScalarForce
@@ -388,20 +421,21 @@ struct RecorderSampler[mode: Int](Movable):
                                 envelope=envelope,
                             )
                             continue
+                    var response_index = model.assembly.response_source(elem_index)
                     var values: List[Float64]
-                    var elem = typed_elements[elem_index].copy()
+                    var elem = typed_elements[response_index].copy()
                     if (
                         Self.indexed
                         and elem.type_tag == ElementTypeTag.SFIMVLEM3D
                         and not sfi_reactions_updated
                     ):
                         values = sfi_wall_record_transient_force(
-                            elem_index,
+                            response_index,
                             elem,
                             u,
                             v,
                             a,
-                            elem_uniaxial_offsets[elem_index],
+                            elem_uniaxial_offsets[response_index],
                             elem_uniaxial_state_ids,
                             uniaxial_states,
                             wall_damping,
@@ -416,7 +450,7 @@ struct RecorderSampler[mode: Int](Movable):
                         )
                     ):
                         values = _force_beam_column2d_end_forces_from_basic_state(
-                            elem_index,
+                            response_index,
                             elem,
                             typed_nodes,
                             ndf,
@@ -431,7 +465,7 @@ struct RecorderSampler[mode: Int](Movable):
                         )
                     else:
                         values = _element_force_global_for_recorder(
-                            elem_index,
+                            response_index,
                             elem,
                             ndf,
                             u,
@@ -464,8 +498,11 @@ struct RecorderSampler[mode: Int](Movable):
                             and not envelope
                             and recorder_forces_current
                             and len(bilin_trial_elements) > 0
-                            and bilin_trial_elements[elem_index],
+                            and bilin_trial_elements[response_index],
                         )
+                    if elem.type in ["elasticForceBeamColumnWarping", "forceBeamColumnWarping"]:
+                        # The source initializes the recorder response with ten columns.
+                        values.resize(10, 0.0)
                     self.output.emit[RecorderTarget.Element, select_dofs=True](
                         model,
                         rec,
@@ -490,7 +527,44 @@ struct RecorderSampler[mode: Int](Movable):
                     var elem_index = self.output.element_index(model, rec, r, eidx)
                     var elem = typed_elements[elem_index].copy()
                     var values: List[Float64]
-                    if (
+                    var source = model.assembly.response_source(elem_index)
+                    if rec.local_element_response.startswith("remote "):
+                        values = assembly.remote_response(
+                            elem_index, elem, String(rec.local_element_response[byte=7:]), u
+                        )
+                    elif source != elem_index:
+                        values = _element_force_global_for_recorder(
+                            source,
+                            typed_elements[source],
+                            ndf,
+                            u,
+                            active_element_load_state.element_loads,
+                            active_element_load_state.elem_load_offsets,
+                            active_element_load_state.elem_load_pool,
+                            1.0,
+                            typed_nodes,
+                            typed_sections_by_id,
+                            fiber_section_defs,
+                            fiber_section_cells,
+                            fiber_section_index_by_id,
+                            fiber_section3d_defs,
+                            fiber_section3d_cells,
+                            fiber_section3d_index_by_id,
+                            uniaxial_defs,
+                            uniaxial_state_defs,
+                            uniaxial_states,
+                            elem_uniaxial_offsets,
+                            elem_uniaxial_counts,
+                            elem_uniaxial_state_ids,
+                            force_basic_offsets,
+                            force_basic_counts,
+                            force_basic_q,
+                            shell_cache,
+                            layered_shell_section_defs,
+                            frame3d,
+                            velocity=element_velocity,
+                        )
+                    elif (
                         Self.static_nonlinear
                         and elem.type_tag == ElementTypeTag.ForceBeamColumn2d
                         and typed_sections_by_id[elem.section].type == "FiberSection2d"
@@ -559,21 +633,43 @@ struct RecorderSampler[mode: Int](Movable):
                 for eidx in range(rec.element_count):
                     var elem_index = self.output.element_index(model, rec, r, eidx)
                     var elem = typed_elements[elem_index].copy()
-                    var values = _element_basic_force_for_recorder(
-                        elem_index,
-                        elem,
-                        ndf,
-                        u,
-                        typed_nodes,
-                        uniaxial_defs,
-                        uniaxial_state_defs,
-                        uniaxial_states,
-                        elem_uniaxial_offsets,
-                        elem_uniaxial_counts,
-                        elem_uniaxial_state_ids,
-                        rec.material_stress,
-                        velocity=element_velocity,
-                    )
+                    var values: List[Float64]
+                    if (
+                        elem.type_tag == ElementTypeTag.ElasticBeamColumn2d
+                        and not typed_sections_by_id[elem.section].timoshenko
+                    ):
+                        values = _elastic_beam2d_basic_force_for_recorder(
+                            elem_index,
+                            elem,
+                            typed_nodes,
+                            typed_sections_by_id,
+                            ndf,
+                            u,
+                            active_element_load_state.element_loads,
+                            active_element_load_state.elem_load_offsets,
+                            active_element_load_state.elem_load_pool,
+                        )
+                    else:
+                        values = _element_basic_force_for_recorder(
+                            elem_index,
+                            elem,
+                            ndf,
+                            u,
+                            typed_nodes,
+                            uniaxial_defs,
+                            uniaxial_state_defs,
+                            uniaxial_states,
+                            elem_uniaxial_offsets,
+                            elem_uniaxial_counts,
+                            elem_uniaxial_state_ids,
+                            rec.material_stress,
+                            velocity=element_velocity,
+                            material_response=rec.material_response,
+                            material_index=rec.integration_point,
+                            pipe_loads=active_element_load_state.element_loads,
+                            pipe_offsets=active_element_load_state.elem_load_offsets,
+                            pipe_pool=active_element_load_state.elem_load_pool,
+                        )
                     self.output.emit[RecorderTarget.Element, select_dofs=True](
                         model,
                         rec,
@@ -663,7 +759,20 @@ struct RecorderSampler[mode: Int](Movable):
                     self.node_values.resize(rec.dof_count, 0.0)
                     for j in range(rec.dof_count):
                         var dof_index = self.output.node_dof(model, rec, dof_index_base, j)
-                        self.node_values[j] = internal_forces[dof_index] - F_ext_step[dof_index]
+                        self.node_values[j] = (
+                            internal_forces[dof_index]
+                            - F_ext_step[dof_index]
+                            - auto_constraint_force(
+                                model.assembly, assembly.auto_constraint_weights, dof_index, u
+                            )
+                            - lagrange_constraint_force(
+                                model.assembly,
+                                dof_index,
+                                u,
+                                assembly.lagrange_sp,
+                                assembly.lagrange_mp,
+                            )
+                        )
                     self.output.emit[RecorderTarget.Node](
                         model, rec, r, nidx, 0, files, buffers, out_dir, self.node_values
                     )
@@ -910,6 +1019,7 @@ def sfi_wall_record_transient_force(
         offset,
         state_ids,
         states,
+        elem.dof_count,
     )
     var count = elem.dof_count
     if geometry.density != 0.0:

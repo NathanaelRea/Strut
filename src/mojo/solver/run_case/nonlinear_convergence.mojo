@@ -73,12 +73,38 @@ struct ConvergenceTestOptions(ImplicitlyCopyable, Movable):
         return self.print_flag == 5 or self.print_flag == 6
 
 
+def convergence_norm_count(tag: Int, limit: Int) -> Int:
+    if tag == NonlinearTestTypeTag.RelativeNormUnbalance:
+        return limit + 1
+    if tag in [NonlinearTestTypeTag.NormDispAndUnbalance, NonlinearTestTypeTag.NormDispOrUnbalance]:
+        return 2 * limit
+    return limit
+
+
+struct ConvergenceHistory(Movable):
+    var iterations: Int
+    var limit: Int
+    var norms: List[Float64]
+
+    def __init__(out self):
+        self.iterations = 0
+        self.limit = 0
+        self.norms = []
+
+    def reset(mut self, tag: Int, limit: Int):
+        self.iterations = 0
+        self.limit = limit
+        self.norms.clear()
+        self.norms.resize(convergence_norm_count(tag, limit), 0.0)
+
+
 struct ConvergenceTestState(Movable):
     var denominator: Float64
     var previous_disp: Float64
     var previous_residual: Float64
     var increases: Int
     var metric: Float64
+    var history: Optional[Pointer[ConvergenceHistory, MutUntrackedOrigin]]
 
     def __init__(out self, initial_unbalance: Float64 = 0.0):
         self.denominator = initial_unbalance
@@ -86,6 +112,32 @@ struct ConvergenceTestState(Movable):
         self.previous_residual = 0.0
         self.increases = 0
         self.metric = 0.0
+        self.history = None
+
+    def capture(
+        mut self,
+        tag: Int,
+        iteration: Int,
+        limit: Int,
+        status: Int,
+        measure: Float64,
+        imbalance: Float64 = 0.0,
+    ):
+        if not self.history:
+            return
+        ref history = self.history.value()[]
+        history.iterations = iteration + Int(status == -2)
+        if iteration <= min(limit, history.limit) and iteration > 0:
+            if tag == NonlinearTestTypeTag.RelativeNormUnbalance:
+                history.norms[0] = self.denominator
+                history.norms[iteration] = measure
+            else:
+                history.norms[iteration - 1] = measure
+                if tag in [
+                    NonlinearTestTypeTag.NormDispAndUnbalance,
+                    NonlinearTestTypeTag.NormDispOrUnbalance,
+                ]:
+                    history.norms[limit + iteration - 1] = imbalance
 
     def residual_result(
         mut self,
@@ -101,11 +153,13 @@ struct ConvergenceTestState(Movable):
         self.metric = norm
         var max_incr = options.max_incr if options.max_incr >= 0 else limit
         var reached_limit = iteration >= limit or self.increases >= max_incr
+        var result = -1
         if norm <= tol or (reached_limit and options.accepts_at_limit()):
-            return max(1, iteration)
-        if reached_limit or norm > options.max_tol:
-            return -2
-        return -1
+            result = max(1, iteration)
+        elif reached_limit or norm > options.max_tol:
+            result = -2
+        self.capture(NonlinearTestTypeTag.NormUnbalance, iteration, limit, result, norm)
+        return result
 
     def evaluate(
         mut self,
@@ -119,7 +173,11 @@ struct ConvergenceTestState(Movable):
         tol: Float64,
     ) -> Int:
         if tag == NonlinearTestTypeTag.FixedNumIter:
-            return iteration if iteration == limit else -1
+            var result = iteration if iteration == limit else -1
+            if self.history:
+                var energy = 0.5 * abs(dot_float64_contiguous(correction, residual, count))
+                self.capture(tag, iteration, limit, result, energy)
+            return result
         if tag == NonlinearTestTypeTag.NormUnbalance:
             return self.residual_result(
                 options, options.norm(residual, count), iteration, limit, tol
@@ -152,11 +210,12 @@ struct ConvergenceTestState(Movable):
 
         var passed = measure <= tol
         var reached_limit = iteration >= limit
+        var imbalance = 0.0
         if (
             tag == NonlinearTestTypeTag.NormDispAndUnbalance
             or tag == NonlinearTestTypeTag.NormDispOrUnbalance
         ):
-            var imbalance = options.norm(residual, count)
+            imbalance = options.norm(residual, count)
             var growing_disp = measure > self.previous_disp
             var growing_residual = imbalance > self.previous_residual
             var passes_unbalance = imbalance <= options.unbalance_tol
@@ -170,14 +229,16 @@ struct ConvergenceTestState(Movable):
             self.previous_residual = imbalance
             var max_incr = options.max_incr if options.max_incr >= 0 else limit
             reached_limit = reached_limit or self.increases > max_incr
+        var result = -1
         if passed or (reached_limit and options.accepts_at_limit()):
-            return iteration
-        if reached_limit or (
+            result = iteration
+        elif reached_limit or (
             (tag == NonlinearTestTypeTag.NormDispIncr or tag == NonlinearTestTypeTag.EnergyIncr)
             and measure > options.max_tol
         ):
-            return -2
-        return -1
+            result = -2
+        self.capture(tag, iteration, limit, result, self.metric, imbalance)
+        return result
 
 
 def line_search_required(

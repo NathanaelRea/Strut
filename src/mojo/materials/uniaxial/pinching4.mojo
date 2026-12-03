@@ -143,6 +143,7 @@ struct Pinching4History(ImplicitlyCopyable, Movable):
     var damage_rules: Array[PinchingDamage, 3]
     var cycle_damage: Bool
     var bar_slip_damage: Int
+    var shear_yield_strain: Optional[Float64]
     var energy_capacity: Float64
     var initial_tangent: Float64
 
@@ -166,6 +167,7 @@ struct Pinching4History(ImplicitlyCopyable, Movable):
         self.damage_rules = copy.damage_rules.copy()
         self.cycle_damage = copy.cycle_damage
         self.bar_slip_damage = copy.bar_slip_damage
+        self.shear_yield_strain = copy.shear_yield_strain
         self.energy_capacity = copy.energy_capacity
         self.initial_tangent = copy.initial_tangent
         self.committed = copy.committed
@@ -183,7 +185,8 @@ struct Pinching4History(ImplicitlyCopyable, Movable):
         self.maximum_damaged = copy.maximum_damaged
 
     def __init__(out self, values: List[Float64], cycle_damage: Bool, bar_slip_damage: Int = -1):
-        var symmetric = len(values) == 27
+        var shear_panel = len(values) in [28, 39]
+        var symmetric = len(values) in [27, 28]
         var negative_start = 0 if symmetric else 8
         var negative_sign = -1.0 if symmetric else 1.0
         var positive_factors_start = 8 if symmetric else 16
@@ -216,6 +219,20 @@ struct Pinching4History(ImplicitlyCopyable, Movable):
         self.damage_rules[2] = PinchingDamage(values, damage_start + 10)
         self.cycle_damage = cycle_damage
         self.bar_slip_damage = bar_slip_damage
+        self.shear_yield_strain = None
+        if shear_panel:
+            var yield_stress = values[damage_start + 16]
+            var first = positive.points[1]
+            var second = positive.points[2]
+            var third = positive.points[3]
+            var strain = 0.0
+            if yield_stress < second.stress and yield_stress > first.stress:
+                strain = first.strain + (yield_stress - first.stress) / _line_tangent(first, second)
+            elif yield_stress <= third.stress and yield_stress >= second.stress:
+                strain = second.strain + (yield_stress - second.stress) / _line_tangent(
+                    second, third
+                )
+            self.shear_yield_strain = strain
         self.energy_capacity = values[damage_start + 15] * max(positive.energy(), negative.energy())
         self.initial_tangent = positive_origin.stress / positive_origin.strain
         self.committed = Pinching4Step(
@@ -454,7 +471,16 @@ struct Pinching4History(ImplicitlyCopyable, Movable):
                 damage = rule.demand_coefficient * pow_nonneg(
                     demand / ultimate, rule.demand_exponent
                 )
-                if i == 2 and self.bar_slip_damage == 1:
+                if i == 2 and self.shear_yield_strain:
+                    var peak = self.shear_yield_strain.value()
+                    damage = self.committed.damage[2]
+                    if peak == 0.0:
+                        damage = 0.0
+                    elif demand >= peak:
+                        var a = rule.limit * ultimate / (ultimate - peak)
+                        var b = -rule.limit * peak * ultimate / (ultimate - peak)
+                        damage = a * (demand / ultimate) + b
+                elif i == 2 and self.bar_slip_damage == 1:
                     var peak = self.positive.points[3].strain
                     var end = self.positive.points[4].strain
                     damage = self.committed.damage[2]

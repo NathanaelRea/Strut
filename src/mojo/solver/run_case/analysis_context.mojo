@@ -42,6 +42,30 @@ struct AnalysisModel(Movable):
     var recorder_sections_pool: List[Int]
     var recorders: List[RecorderInput]
 
+    def set_nodal_mass(mut self, tag: Int, values: List[Float64]) -> Bool:
+        ref ids = self.assembly.id_to_index
+        if not (0 <= tag < len(ids)) or ids[tag] < 0:
+            return False
+        var node = ids[tag]
+        if len(values) > self.assembly.typed_nodes[node].ndf:
+            return False
+        var updated: List[MassInput] = []
+        var delta = values.copy()
+        delta.resize(self.assembly.typed_nodes[node].ndf, 0.0)
+        for mass in self.nodal_masses:
+            if mass.node == tag:
+                delta[mass.dof - 1] -= mass.value
+            else:
+                updated.append(mass)
+        for i in range(len(delta)):
+            var dof = self.assembly.node_response_dof(node, i + 1)
+            self.M_total[dof] += delta[i]
+            self.M_rayleigh_total[dof] += delta[i]
+            if i < len(values) and values[i] != 0.0:
+                updated.append(MassInput(tag, i + 1, values[i]))
+        self.nodal_masses = updated^
+        return True
+
     def __init__(out self):
         self.assembly = AssemblyModel()
         self.elem_free_offsets = []

@@ -1,0 +1,9 @@
+{
+  "name": "strut_parity_geo_shell_thermal_plane_wrapper",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/shell_thermal_plane_wrapper.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "tcl_source_version": "3.8.0",
+  "notes": "PlateFromPlaneStressThermal with elastic plane-stress and constant transverse shear in a thermally loaded layered shell."
+}

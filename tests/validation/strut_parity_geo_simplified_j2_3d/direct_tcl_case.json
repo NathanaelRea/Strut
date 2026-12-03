@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_simplified_j2_3d",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/simplified_j2_3d.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Simplified 3D J2 reversal exercises isotropic and kinematic hardening and tensor-shear output."
+}

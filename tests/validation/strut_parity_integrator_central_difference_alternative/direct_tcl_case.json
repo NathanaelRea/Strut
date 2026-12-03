@@ -1,0 +1,12 @@
+{
+  "name": "strut_parity_integrator_central_difference_alternative",
+  "entry_tcl": "tests/fixtures/strut_parity/integrator_central_difference_alternative.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "The mass-proportional damping and sine nodal load discriminate the central-difference variants.",
+  "tcl_source_version": "3.8.0"
+}

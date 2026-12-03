@@ -34,6 +34,18 @@ def elastic_orthotropic_tangent(p: OrthotropicProperties) -> OrthotropicTangent:
     return tangent^
 
 
+def elastic_orthotropic_plane_stress_tangent(p: OrthotropicProperties) -> OrthotropicTangent:
+    # The two Poisson ratios are independent inputs in this factory.
+    var denominator = 1.0 - p[2] * p[3]
+    var tangent = OrthotropicTangent(fill=0.0)
+    tangent[0] = p[0] / denominator
+    tangent[1] = p[3] * p[0] / denominator
+    tangent[6] = p[2] * p[1] / denominator
+    tangent[7] = p[1] / denominator
+    tangent[21] = p[4]
+    return tangent^
+
+
 def orthotropic_plate_tangent(p: OrthotropicProperties) -> OrthotropicTangent:
     var tangent = elastic_orthotropic_tangent(p)
     for row in [0, 1]:

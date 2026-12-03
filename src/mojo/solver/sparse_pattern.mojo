@@ -51,6 +51,9 @@ trait ElementMatrixSink:
     def accepts_element_matrices(self) -> Bool:
         ...
 
+    def configure_copies(mut self, pairs: List[Tuple[Int, Int]], offsets: List[Int]):
+        ...
+
     def zero_matrix(mut self):
         ...
 
@@ -94,16 +97,24 @@ struct SparsePattern(Copyable, Movable):
     var row_start: List[Int]
     var col_index: List[Int]
     var diag_slot: List[Int]
+    var lump_columns: Bool
 
     def __init__(out self):
         self.n = 0
         self.row_start = [0]
         self.col_index = []
         self.diag_slot = []
+        self.lump_columns = False
 
     @always_inline
     def nnz(self) -> Int:
         return len(self.col_index)
+
+    @always_inline
+    def value_count(self) -> Int:
+        # Only the SOE reads the extra constrained-row column sums. Physical
+        # matrix-vector products still traverse the unmodified CSR rows.
+        return self.nnz() + (self.n if self.lump_columns else 0)
 
     def find_slot(self, row: Int, col: Int) -> Int:
         """Binary search for `(row, col)`; returns -1 when not stored."""
@@ -224,6 +235,9 @@ struct NullMatrixSink(ElementMatrixSink, Movable):
     def accepts_element_matrices(self) -> Bool:
         return False
 
+    def configure_copies(mut self, pairs: List[Tuple[Int, Int]], offsets: List[Int]):
+        pass
+
     def zero_matrix(mut self):
         pass
 
@@ -269,13 +283,19 @@ struct SparseAssembler(ElementMatrixSink, Movable):
 
     var scatter: ElementScatterMap
     var values: List[Float64]
+    var constrained_column_offset: Int
     var support_columns: List[Int]
     var support_values: List[Float64]
     var support_count: Int
     var frame_damping_index: List[Int]
     var frame_damping_elements: List[Int]
     var frame_damping_tangent: List[List[Float64]]
+    var generic_copies: List[Tuple[Int, Int]]
+    var copy_offsets: List[Int]
     var capture_tangent_scratch: Bool
+    var element_rayleigh_index: List[Int]
+    var element_rayleigh_tangents: List[List[Float64]]
+    var capture_element_rayleigh: Bool
     var tangent_scratch_owner: List[Int]
     var tangent_scratch: List[List[Float64]]
 
@@ -283,13 +303,19 @@ struct SparseAssembler(ElementMatrixSink, Movable):
         self.scatter = scatter^
         self.values = []
         self.values.resize(nnz, 0.0)
+        self.constrained_column_offset = -1
         self.support_columns = []
         self.support_values = []
         self.support_count = 0
         self.frame_damping_index = []
         self.frame_damping_elements = []
         self.frame_damping_tangent = []
+        self.generic_copies = []
+        self.copy_offsets = []
         self.capture_tangent_scratch = False
+        self.element_rayleigh_index = []
+        self.element_rayleigh_tangents = []
+        self.capture_element_rayleigh = False
         self.tangent_scratch_owner = []
         self.tangent_scratch = []
 
@@ -370,9 +396,18 @@ struct SparseAssembler(ElementMatrixSink, Movable):
     def accepts_element_matrices(self) -> Bool:
         return True
 
+    def configure_copies(mut self, pairs: List[Tuple[Int, Int]], offsets: List[Int]):
+        self.generic_copies = pairs.copy()
+        self.copy_offsets = offsets.copy() if len(pairs) != 0 else List[Int]()
+
     def zero_matrix(mut self):
         for i in range(len(self.values)):
             self.values[i] = 0.0
+        if self.capture_element_rayleigh:
+            for i in range(len(self.element_rayleigh_tangents)):
+                ref target = self.element_rayleigh_tangents[i]
+                for j in range(len(target)):
+                    target[j] = 0.0
         for i in range(len(self.support_values)):
             self.support_values[i] = 0.0
 
@@ -394,6 +429,30 @@ struct SparseAssembler(ElementMatrixSink, Movable):
         dof_count: Int,
         k_elem: List[List[Float64]],
     ):
+        self._add_element_matrix(elem_index, elem_free_pool, free_offset, dof_count, k_elem)
+        for i in range(len(self.generic_copies)):
+            var pair = self.generic_copies[i]
+            if pair[0] == elem_index:
+                self._add_element_matrix(
+                    pair[1], elem_free_pool, self.copy_offsets[pair[1]], dof_count, k_elem
+                )
+
+    def _add_constrained_column(mut self, local_dof: Int, value: Float64):
+        for term in range(
+            self.scatter.dof_term_start[local_dof], self.scatter.dof_term_start[local_dof + 1]
+        ):
+            self.values[self.constrained_column_offset + self.scatter.term_free[term]] += (
+                value * self.scatter.term_coeff[term]
+            )
+
+    def _add_element_matrix(
+        mut self,
+        elem_index: Int,
+        elem_free_pool: List[Int],
+        free_offset: Int,
+        dof_count: Int,
+        k_elem: List[List[Float64]],
+    ):
         self._check(elem_index, dof_count)
         if len(self.frame_damping_index) != 0:
             var storage = self.frame_damping_index[elem_index]
@@ -403,11 +462,26 @@ struct SparseAssembler(ElementMatrixSink, Movable):
                         self.frame_damping_tangent[storage][row * dof_count + col] = k_elem[row][
                             col
                         ]
+        if self.capture_element_rayleigh:
+            var slot = self.element_rayleigh_index[elem_index]
+            if slot >= 0:
+                ref target = self.element_rayleigh_tangents[slot]
+                for row in range(dof_count):
+                    for col in range(dof_count):
+                        target[row * dof_count + col] += k_elem[row][col]
         if self.capture_tangent_scratch and self.tangent_scratch_owner[elem_index] == elem_index:
             for row in range(dof_count):
                 for col in range(dof_count):
                     self.tangent_scratch[elem_index][row * dof_count + col] = k_elem[row][col]
         var dof0 = self.scatter.elem_dof_start[elem_index]
+        if self.constrained_column_offset >= 0:
+            for a in range(dof_count):
+                if (
+                    self.scatter.dof_term_start[dof0 + a]
+                    == self.scatter.dof_term_start[dof0 + a + 1]
+                ):
+                    for b in range(dof_count):
+                        self._add_constrained_column(dof0 + b, k_elem[a][b])
         if self.support_count > 0:
             for b in range(dof_count):
                 var col = self.support_columns[dof0 + b]
@@ -477,6 +551,30 @@ struct SparseAssembler(ElementMatrixSink, Movable):
         matrix: Pointer[Float64, _],
         matrix_size: Int,
     ):
+        self._add_element_matrix_borrowed(
+            elem_index, elem_free_pool, free_offset, dof_count, matrix, matrix_size
+        )
+        for i in range(len(self.generic_copies)):
+            var pair = self.generic_copies[i]
+            if pair[0] == elem_index:
+                self._add_element_matrix_borrowed(
+                    pair[1],
+                    elem_free_pool,
+                    self.copy_offsets[pair[1]],
+                    dof_count,
+                    matrix,
+                    matrix_size,
+                )
+
+    def _add_element_matrix_borrowed(
+        mut self,
+        elem_index: Int,
+        elem_free_pool: List[Int],
+        free_offset: Int,
+        dof_count: Int,
+        matrix: Pointer[Float64, _],
+        matrix_size: Int,
+    ):
         self._check(elem_index, dof_count)
         if matrix_size < dof_count * dof_count:
             abort("sparse assembler flat element matrix size mismatch")
@@ -485,10 +583,26 @@ struct SparseAssembler(ElementMatrixSink, Movable):
             if storage >= 0:
                 for slot in range(dof_count * dof_count):
                     self.frame_damping_tangent[storage][slot] = matrix[unsafe_offset=slot]
+        if self.capture_element_rayleigh:
+            var slot = self.element_rayleigh_index[elem_index]
+            if slot >= 0:
+                ref target = self.element_rayleigh_tangents[slot]
+                for j in range(dof_count * dof_count):
+                    target[j] += matrix[unsafe_offset=j]
         if self.capture_tangent_scratch and self.tangent_scratch_owner[elem_index] == elem_index:
             for slot in range(dof_count * dof_count):
                 self.tangent_scratch[elem_index][slot] = matrix[unsafe_offset=slot]
         var dof0 = self.scatter.elem_dof_start[elem_index]
+        if self.constrained_column_offset >= 0:
+            for a in range(dof_count):
+                if (
+                    self.scatter.dof_term_start[dof0 + a]
+                    == self.scatter.dof_term_start[dof0 + a + 1]
+                ):
+                    for b in range(dof_count):
+                        self._add_constrained_column(
+                            dof0 + b, matrix[unsafe_offset=a * dof_count + b]
+                        )
         var t_base = self.scatter.dof_term_start[dof0]
         var t_count = self.scatter.dof_term_start[dof0 + dof_count] - t_base
         if self.support_count > 0:
@@ -586,6 +700,7 @@ def build_sparse_assembler(
     mass_diag: List[Float64],
     mass_diag_secondary: List[Float64],
     mut pattern: SparsePattern,
+    lump_columns: Bool = False,
 ) -> SparseAssembler:
     """Build the shared reduced pattern and the element scatter map.
 
@@ -691,6 +806,7 @@ def build_sparse_assembler(
             inc_fill[r] += 1
 
     pattern.n = free_count
+    pattern.lump_columns = lump_columns
     pattern.row_start.resize(free_count + 1, 0)
     pattern.row_start[0] = 0
     pattern.col_index.clear()
@@ -739,7 +855,10 @@ def build_sparse_assembler(
                 var col = scatter.term_free[t0 + q]
                 scatter.slots[base + p * count + q] = Int32(pattern.require_slot(row, col))
 
-    return SparseAssembler(scatter^, pattern.nnz())
+    var assembler = SparseAssembler(scatter^, pattern.value_count())
+    if lump_columns:
+        assembler.constrained_column_offset = pattern.nnz()
+    return assembler^
 
 
 def build_reduced_mass_values(
@@ -753,7 +872,7 @@ def build_reduced_mass_values(
 ) -> List[Float64]:
     """Reduced mass `T^T diag(m) T` as values over `pattern`."""
     var values: List[Float64] = []
-    values.resize(pattern.nnz(), 0.0)
+    values.resize(pattern.value_count(), 0.0)
     var term_free: List[Int] = []
     var term_coeff: List[Float64] = []
     for d in range(len(mass_diag)):

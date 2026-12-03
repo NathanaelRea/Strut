@@ -19,10 +19,19 @@ from std.os import abort
 from std.time import perf_counter_ns
 from std.utils import StaticTuple
 
-from elements.beam_loads import beam2d_basic_fixed_end_and_reactions, beam2d_section_load_response
+from elements.beam_loads import (
+    beam2d_basic_fixed_end_and_reactions,
+    beam2d_section_load_response,
+    beam2d_thermal_load,
+)
 from elements.beam_integration import BeamIntegrationCache, beam_integration_cache_ensure
-from elements.nd_beam_column import nd_force_beam_response, nd_initial_basic_stiffness
+from elements.nd_beam_column import (
+    nd_force_beam_response,
+    nd_initial_basic_stiffness,
+    planar_integrated_elastic_basic,
+)
 from sections.nd_fiber import NDSectionResponse, SectionVector
+from tag_types import ElementTypeTag, GeomTransfTag
 from elements.hinge_radau2d import HingeRadau2d
 from elements.force_beam_column_cbdi import cbdi_elastic_basic_state, cbdi_elastic_2d_update
 from elements.utils import (
@@ -42,6 +51,7 @@ from materials import (
 )
 from solver.profile import RuntimeProfileMetrics
 from solver.run_case.input_types import ElementLoadInput, SectionInput
+from sections.thermal_profile2d import ThermalProfile2d
 from sections import (
     FIBER_SECTION2D_BATCH_FLAG_CORRECTOR,
     FIBER_SECTION2D_BATCH_FLAG_PREDICTOR,
@@ -235,6 +245,7 @@ def _evaluate_force_beam_column2d_section_batch(
     elem_state_ids: List[Int],
     elem_state_offset: Int,
     mut scratch: ForceBeamColumn2dScratch,
+    thermal: ThermalProfile2d,
 ) -> Bool:
     if hinges.is_defined():
         for ip in range(len(scratch.section_batch_points)):
@@ -272,6 +283,7 @@ def _evaluate_force_beam_column2d_section_batch(
         scratch.section_batch_points,
         scratch.section_batch_results,
         scratch.section_batch_profile,
+        thermal,
     )
 
 
@@ -309,6 +321,7 @@ def _fiber_section2d_set_trial_from_offset(
     section_state_count: Int,
     eps0: Float64,
     kappa: Float64,
+    thermal: ThermalProfile2d = ThermalProfile2d(),
 ) -> FiberSection2dResponse:
     return fiber_section2d_set_trial_from_offset(
         sec_def,
@@ -317,6 +330,7 @@ def _fiber_section2d_set_trial_from_offset(
         section_state_count,
         eps0,
         kappa,
+        thermal,
     )
 
 
@@ -503,6 +517,8 @@ def _force_beam_column2d_corotational_basic_to_global(
     k10: Float64,
     k11: Float64,
     k12: Float64,
+    k20: Float64,
+    k21: Float64,
     k22: Float64,
     fixed_end: Tuple[Float64, Float64, Float64, Float64, Float64, Float64],
     mut k_global_out: List[List[Float64]],
@@ -554,8 +570,8 @@ def _force_beam_column2d_corotational_basic_to_global(
                 + k10 * t1i * t0j
                 + k11 * t1i * t1j
                 + k12 * t1i * t2j
-                + k02 * t2i * t0j
-                + k12 * t2i * t1j
+                + k20 * t2i * t0j
+                + k21 * t2i * t1j
                 + k22 * t2i * t2j
             )
 
@@ -918,6 +934,8 @@ def force_beam_column2d_initial_global_stiffness(
             state.tangent[1][0],
             state.tangent[1][1],
             state.tangent[1][2],
+            state.tangent[0][2],
+            state.tangent[1][2],
             state.tangent[2][2],
             (0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
             stiffness,
@@ -950,6 +968,8 @@ def force_beam_column2d_initial_global_stiffness(
         basic[4],
         basic[5],
         basic[6],
+        basic[3],
+        basic[6],
         basic[8],
         (0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
         stiffness,
@@ -978,6 +998,7 @@ def _force_beam_column2d_try_increment(
     dv_trial1: Float64,
     dv_trial2: Float64,
     use_initial_section_flexibility: Int,
+    thermal: ThermalProfile2d,
     mut runtime_metrics: RuntimeProfileMetrics,
 ) -> Tuple[
     Bool,
@@ -1062,6 +1083,7 @@ def _force_beam_column2d_try_increment(
         elem_state_ids,
         elem_state_offset,
         scratch,
+        thermal,
     ):
         return (False, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
     if runtime_metrics.enabled:
@@ -1184,6 +1206,7 @@ def _force_beam_column2d_try_increment(
             elem_state_ids,
             elem_state_offset,
             scratch,
+            thermal,
         ):
             return (False, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
         if runtime_metrics.enabled:
@@ -1815,8 +1838,13 @@ def force_beam_column2d_global_tangent_and_internal(
     var attempt_0 = remaining_0
     var attempt_1 = remaining_1
     var attempt_2 = remaining_2
-    var all_materials_elastic = not hinges.is_defined() and _fiber_section2d_all_materials_elastic(
-        sec_def
+    var thermal = beam2d_thermal_load(
+        element_loads, elem_load_offsets, elem_load_pool, elem_index, load_scale
+    )
+    var all_materials_elastic = (
+        thermal.count == 0
+        and not hinges.is_defined()
+        and _fiber_section2d_all_materials_elastic(sec_def)
     )
     var best_solved = (
         False,
@@ -1838,7 +1866,8 @@ def force_beam_column2d_global_tangent_and_internal(
         and elem_load_offsets[elem_index] < elem_load_offsets[elem_index + 1]
     )
     var converged = (
-        not hinges.is_defined()
+        thermal.count == 0
+        and not hinges.is_defined()
         and force_basic_q_state[initialized_offset] != 0.0
         and (
             scratch.reuse_trial_state
@@ -1960,6 +1989,7 @@ def force_beam_column2d_global_tangent_and_internal(
                 0.0,
                 0.0,
                 use_initial,
+                thermal,
                 runtime_metrics,
             )
             if not solved[0]:
@@ -2016,6 +2046,7 @@ def force_beam_column2d_global_tangent_and_internal(
                     attempt_1,
                     attempt_2,
                     use_initial,
+                    thermal,
                     runtime_metrics,
                 )
                 if not solved[0]:
@@ -2095,6 +2126,7 @@ def force_beam_column2d_global_tangent_and_internal(
                 fibers_per_section,
                 scratch.section_vs_eps0[ip],
                 scratch.section_vs_kappa[ip],
+                thermal,
             )
         if runtime_metrics.enabled:
             runtime_metrics.local_commit_revert_ns += Int(perf_counter_ns()) - t_revert_start
@@ -2195,6 +2227,7 @@ def _force_beam_column2d_basic_to_global(
     basic_map_cache: List[List[Float64]],
     mut k_global_out: List[List[Float64]],
     mut f_global_out: List[Float64],
+    nonsymmetric: Bool = False,
 ):
     if geom_transf == "Corotational":
         _force_beam_column2d_corotational_basic_to_global(
@@ -2211,6 +2244,8 @@ def _force_beam_column2d_basic_to_global(
             k10,
             k11,
             k12,
+            k20 if nonsymmetric else k02,
+            k21 if nonsymmetric else k12,
             k22,
             fixed_end,
             k_global_out,
@@ -2318,6 +2353,18 @@ def nd_beam2d_basic_to_global(
     )
 
 
+def force_beam_column2d_has_pdelta_load(
+    element: Int, type_tag: Int, geom_tag: Int, load_offsets: List[Int]
+) -> Bool:
+    # PDelta uses the loaded basic axial force, before the transform adds end reactions.
+    return (
+        type_tag == ElementTypeTag.ForceBeamColumn2d
+        and geom_tag == GeomTransfTag.PDelta
+        and 0 <= element < len(load_offsets) - 1
+        and load_offsets[element] < load_offsets[element + 1]
+    )
+
+
 def elastic_beam_column2d_global_tangent_and_internal[
     origin: Origin[mut=True]
 ](
@@ -2367,9 +2414,30 @@ def elastic_beam_column2d_global_tangent_and_internal[
         load_scale,
         length,
         include_point_loads=not sec.mixed_elastic,
+        thermal=sec.modified_beam_temperature(),
     )
     var ea = sec.E * sec.A
     var ei = sec.E * sec.I
+    if sec.integrated_shear or sec.integrated_nonlinear:
+        beam_integration_cache_ensure(scratch.integration_cache, integration, num_int_pts)
+        var basic: SectionVector = [axial, v1, v2, 0.0, 0.0, 0.0]
+        var result = planar_integrated_elastic_basic(
+            length,
+            scratch.integration_cache.xis,
+            scratch.integration_cache.weights,
+            ea,
+            ei,
+            sec.shear_rigidity_y,
+            basic,
+            sec.integrated_nonlinear,
+        )
+        result.force[0] += fixed[0]
+        result.force[1] += fixed[1]
+        result.force[2] += fixed[2]
+        nd_beam2d_basic_to_global(
+            length, c, s, scratch.u_local, geom_transf, result, fixed, k_global, f_global
+        )
+        return (result.force[0], result.force[1], result.force[2])
     if sec.mixed_elastic and sec.mixed_geom_nonlinear:
         beam_integration_cache_ensure(scratch.integration_cache, integration, num_int_pts)
         var loads: List[List[Float64]] = []
@@ -2434,6 +2502,7 @@ def elastic_beam_column2d_global_tangent_and_internal[
         beam_integration_cache_ensure(scratch.integration_cache, integration, num_int_pts)
         # OpenSees CBDI2d includes fixed-end reactions in the transform,
         # while its section equilibrium omits the applied element load.
+        var shear = sec.shear_rigidity_y if sec.cbdi.include_shear else 0.0
         var q: List[Float64] = []
         var k: List[List[Float64]] = []
         if len(cbdi_state) != 0:
@@ -2445,6 +2514,7 @@ def elastic_beam_column2d_global_tangent_and_internal[
                 length,
                 ea,
                 ei,
+                shear,
                 scratch.integration_cache,
                 [axial, v1, v2],
                 sec.cbdi,
@@ -2467,6 +2537,7 @@ def elastic_beam_column2d_global_tangent_and_internal[
                 sec.cbdi,
                 q,
                 k,
+                shear_rigidity=shear,
             )
         _force_beam_column2d_basic_to_global(
             -1,
@@ -2491,12 +2562,18 @@ def elastic_beam_column2d_global_tangent_and_internal[
             scratch.basic_map_cache,
             k_global,
             f_global,
+            nonsymmetric=sec.cbdi.include_shear,
         )
         return (q[0], q[1], q[2])
     var ka = ea * inv_length
     var k11 = 4.0 * ei * inv_length
     var k12 = 2.0 * ei * inv_length
     var k22 = k11
+    if sec.bending_z:
+        var f = sec.bending_z.value()
+        k11 = f[0] * ei * inv_length
+        k22 = f[1] * ei * inv_length
+        k12 = f[2] * ei * inv_length
     var q0 = fixed[0]
     var q1 = fixed[1]
     var q2 = fixed[2]

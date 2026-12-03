@@ -1,0 +1,12 @@
+{
+  "name": "strut_parity_geo_concrete_mcft_5",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/concrete_mcft_5.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "tcl_source_version": "3.8.0",
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "ConcreteMcftNonLinear5 NDFiber displacement-based cantilever with flexural loading and initial reversal. Compares nodal displacements and all section force and deformation components."
+}

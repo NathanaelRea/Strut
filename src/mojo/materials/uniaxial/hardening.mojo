@@ -66,6 +66,31 @@ struct HardeningTrial[width: Int](ImplicitlyCopyable, Movable):
         )
 
 
+def drain_hardening_set_trial(
+    mat_def: UniMaterialDefinition, mut state: UniMaterialPointState, strain: Float64
+):
+    var modulus = mat_def.p0
+    var stress = modulus * (strain - state.eps_p_c)
+    # DRAIN's RESP00 stores the back stress independently of plastic strain.
+    var relative = stress - state.unload_slope_c
+    var excess = abs(relative) - (mat_def.p1 + mat_def.p2 * state.alpha_c)
+    state.eps_t = strain
+    state.tangent_t = modulus
+    state.eps_p_t = state.eps_p_c
+    state.alpha_t = state.alpha_c
+    state.unload_slope_t = state.unload_slope_c
+    if excess > 0.0:
+        var denominator = modulus + mat_def.p2 + mat_def.p3
+        var increment = excess / denominator
+        var direction = -1.0 if relative <= 0.0 else 1.0
+        stress -= increment * modulus * direction
+        state.eps_p_t += increment * direction
+        state.unload_slope_t += increment * mat_def.p3 * direction
+        state.alpha_t += increment
+        state.tangent_t = modulus * (mat_def.p3 + mat_def.p2) / denominator
+    state.sig_t = stress
+
+
 def hardening_set_trial(
     mat_def: UniMaterialDefinition, mut state: UniMaterialPointState, strain: Float64
 ):

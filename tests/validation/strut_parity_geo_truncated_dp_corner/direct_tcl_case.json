@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_truncated_dp_corner",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/truncated_dp_corner.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Plane-strain TruncatedDP cap, intersection, and shear branch under prescribed cyclic biaxial deformation."
+}

@@ -1,0 +1,12 @@
+{
+  "name": "strut_parity_geo_asd_plastic_armstrong_frederick",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/asd_plastic_armstrong_frederick.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "tcl_source_version": "3.8.0",
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Cyclic solid brick with associated von Mises plasticity and Armstrong–Frederick kinematic hardening integrated with RK45."
+}

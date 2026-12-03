@@ -1,3 +1,4 @@
+from std.math import cos, pi
 from std.os import abort
 
 
@@ -106,6 +107,13 @@ def regular_beam_quadrature(
         return
     xis.resize(count, 0.0)
     weights.resize(count, 0.0)
+    if rule == "Chebyshev":
+        # The released factory constructs a first-kind rule in descending order.
+        var angle = Float64(pi) / Float64(count)
+        for i in range(count):
+            xis[i] = cos(Float64(2 * i + 1) * Float64(pi) / Float64(2 * count))
+            weights[i] = angle
+        return
     var step = 2.0 / Float64(count - 1)
     if rule == "CompositeSimpson":
         # Preserve OpenSees' interval count and its resulting locations and weights.

@@ -61,6 +61,24 @@ struct SAniSandMemoryParameters(ImplicitlyCopyable, Movable):
 
 
 @fieldwise_init
+struct RambergOsgoodParameters(ImplicitlyCopyable, Movable):
+    var modulus_coefficient: Float64
+    var modulus_ratio: Float64
+    var reference_strain: Float64
+    var exponent: Float64
+
+    def maximum_shear(
+        self, pressure: Float64, atmospheric_pressure: Float64, void_ratio: Float64
+    ) -> Float64:
+        return (
+            self.modulus_coefficient
+            * atmospheric_pressure
+            / (0.3 + 0.7 * void_ratio * void_ratio)
+            * sqrt(pressure / atmospheric_pressure)
+        )
+
+
+@fieldwise_init
 struct ManzariParameters(ImplicitlyCopyable, Movable):
     var shear_coefficient: Float64
     var poisson: Float64
@@ -85,6 +103,7 @@ struct ManzariParameters(ImplicitlyCopyable, Movable):
     var yield_tolerance: Float64
     var residual_tolerance: Float64
     var memory: Optional[SAniSandMemoryParameters]
+    var ramberg_osgood: Optional[RambergOsgoodParameters]
 
     def pressure_min(self) -> Float64:
         return 1e-4 * self.atmospheric_pressure
@@ -118,7 +137,28 @@ def manzari_parameters(data: Array[Float64, 23]) -> ManzariParameters:
         data[21],
         data[22],
         None,
+        None,
     )
+
+
+def manzari_ro_parameters(data: List[Float64]) -> ManzariParameters:
+    var values = Array[Float64, 23](fill=0.0)
+    values[0] = data[0]
+    values[1] = data[1]
+    for j in range(2, 18):
+        values[j] = data[j + 3]
+    values[18] = 2.0
+    values[19] = 2.0
+    values[20] = 1.0
+    values[21] = 1e-7
+    values[22] = 1e-7
+    for j in range(22, len(data)):
+        values[j - 4] = data[j]
+    var parsed = manzari_parameters(values)
+    parsed.ramberg_osgood = RambergOsgoodParameters(
+        data[2], data[3], data[4], data[21] if len(data) > 21 else 2.0
+    )
+    return parsed^
 
 
 @fieldwise_init

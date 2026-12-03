@@ -1,8 +1,9 @@
 from std.collections import List
 from std.os import abort
+from solver.amd_order import amd_order
 
-from solver.run_case.input_types import ElementInput
-from tag_types import ElementTypeTag
+from solver.run_case.input_types import ElementInput, NodeInput
+from tag_types import ElementTypeTag, NumbererTag
 
 
 def _append_unique(mut items: List[Int], value: Int):
@@ -45,7 +46,7 @@ def build_node_adjacency_typed(elements: List[ElementInput], node_count: Int) ->
     for e in range(len(elements)):
         var elem = elements[e].copy()
         var node_len = elem.node_count
-        if elem.type_tag == ElementTypeTag.SFIMVLEM3D:
+        if elem.type == "SFI_MVLEM_3D":
             node_len += len(elem.wall.fibers)
         if node_len < 2:
             continue
@@ -99,6 +100,61 @@ def opensees_rcm_node_order(
     for i in range(node_count - 1, -1, -1):
         reversed_order.append(order[i])
     return reversed_order^
+
+
+def is_parallel_numberer(tag: Int) -> Bool:
+    return tag in [NumbererTag.ParallelPlain, NumbererTag.ParallelRCM]
+
+
+def uses_single_rank_graph_numberer(tag: Int) -> Bool:
+    return is_parallel_numberer(tag) or tag == NumbererTag.AMD
+
+
+def single_rank_node_order(
+    tag: Int, elements: List[ElementInput], count: Int, extra_edges: List[Int], ndf: Int
+) -> List[Int]:
+    if tag == NumbererTag.ParallelRCM:
+        return opensees_rcm_node_order(elements, count, extra_edges, ndf)
+    if tag == NumbererTag.AMD:
+        var adjacency = build_node_adjacency_typed(elements, count)
+        for i in range(0, len(extra_edges), 2):
+            var retained = extra_edges[i] // ndf
+            var constrained = extra_edges[i + 1] // ndf
+            if retained != constrained:
+                _append_unique(adjacency[retained], constrained)
+                _append_unique(adjacency[constrained], retained)
+        for i in range(count):
+            sort(adjacency[i])
+        return amd_order(adjacency)
+    var order: List[Int] = []
+    # The pinned ParallelPlain numberer inserts vertex tags into a zero-filled
+    # ID. Tag zero already compares present, so it stays in the final slot.
+    for i in range(1, count):
+        order.append(i)
+    if count > 0:
+        order.append(0)
+    return order^
+
+
+def single_rank_equations(
+    tag: Int,
+    nodes: List[NodeInput],
+    elements: List[ElementInput],
+    ndf: Int,
+    base_numbers: List[Int],
+    all_dofs: Bool = False,
+    extra_edges: List[Int] = [],
+) -> Tuple[List[Int], List[Int]]:
+    var free: List[Int] = []
+    var numbers = List[Int](length=len(nodes) * ndf, fill=-1)
+    var order = single_rank_node_order(tag, elements, len(nodes), extra_edges, ndf)
+    for node in order:
+        for component in range(nodes[node].ndf):
+            var dof = node * ndf + component
+            if all_dofs or base_numbers[dof] >= 0:
+                numbers[dof] = len(free)
+                free.append(dof)
+    return (free^, numbers^)
 
 
 def _sort_by_degree(mut neighbors: List[Int], degrees: List[Int]):

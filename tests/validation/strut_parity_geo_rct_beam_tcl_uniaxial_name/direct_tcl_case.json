@@ -1,0 +1,8 @@
+{
+  "name": "strut_parity_geo_rct_beam_tcl_uniaxial_name",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/rct_beam_tcl_uniaxial_name.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "tcl_source_version": "3.8.0"
+}

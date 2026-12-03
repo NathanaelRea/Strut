@@ -145,15 +145,19 @@ proc close {args} {
 }
 
 proc puts {args} {
-    if {[llength $args] == 1} {
-        return {}
+    set count [llength $args]
+    if {$count == 1 || ($count == 2 && [lindex $args 0] eq "-nonewline")} {
+        tailcall ::strut_io_puts {*}$args
     }
-    if {[llength $args] != 2} {
+    if {$count == 3 && [lindex $args 0] eq "-nonewline" && [lindex $args 1] in {stdout stderr}} {
+        tailcall ::strut_io_puts {*}$args
+    }
+    if {$count != 2} {
         return [::strut_unsupported_io puts "argument form"]
     }
     lassign $args channel content
     if {$channel in {stdout stderr}} {
-        return {}
+        tailcall ::strut_io_puts {*}$args
     }
     if {![dict exists $::strut_io::channels $channel]} {
         return [::strut_unsupported_io puts "untracked channel"]
@@ -184,7 +188,7 @@ def set_file_context(interp: Raw, var entry: String) raises:
     var bytes = entry.as_c_string_span()
     var object = external_call["Tcl_NewStringObj", Raw](bytes.ptr(), entry.byte_length())
     var written = external_call["Tcl_SetVar2Ex", Int](interp, key.ptr(), Int(0), object, Int32(0))
-    require(written != 0, "Tcl file context")
+    require(Int(written) != 0, "Tcl file context")
 
 
 def read_script_source(interp: Raw, var path: String) raises -> String:
@@ -193,9 +197,25 @@ def read_script_source(interp: Raw, var path: String) raises -> String:
     var bytes = path.as_c_string_span()
     var object = external_call["Tcl_NewStringObj", Raw](bytes.ptr(), path.byte_length())
     var written = external_call["Tcl_SetVar2Ex", Int](interp, key.ptr(), Int(0), object, Int32(0))
-    require(written != 0, "Tcl source context")
+    require(Int(written) != 0, "Tcl source context")
     require(
         eval(interp, "::strut_io::read_script $::strut_io_source") == 0,
         "analyze with unreadable source " + path,
     )
     return result_string(interp)
+
+
+comptime LOG_PUTS = """
+if {![llength [info commands ::strut_before_log_puts]]} {
+    rename ::puts ::strut_before_log_puts
+    proc ::puts {args} {
+        if {[llength $args] == 1} {
+            return [::strut_log_puts [lindex $args 0] 1]
+        }
+        if {[llength $args] == 2 && [lindex $args 0] eq "-nonewline"} {
+            return [::strut_log_puts [lindex $args 1] 0]
+        }
+        tailcall ::strut_before_log_puts {*}$args
+    }
+}
+"""

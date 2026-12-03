@@ -1,0 +1,28 @@
+wipe
+model basic -ndm 3 -ndf 6
+node 1 0 0 0
+node 2 2 0 0
+node 3 2 1 0
+node 4 0 1 0
+fix 1 1 1 1 1 1 1
+fix 4 1 1 1 1 1 1
+nDMaterial ElasticIsotropicThermal 1 170000 0.26 0.12 8e-6
+nDMaterial PlateFiberMaterialThermal 2 1
+nDMaterial ElasticIsotropicThermal 3 170000 0.26 0.12 8e-6
+nDMaterial PlateFiberMaterialThermal 4 3
+nDMaterial ElasticIsotropic 6 170000 0.26 0.12
+nDMaterial PlateFromPlaneStressThermal 5 6 67460.31746031746
+section LayeredShellThermal 1 4 5 0.019 2 0.027 4 0.025 2 0.029
+element ShellMITC4Thermal 1 1 2 3 4 1
+recorder Node -precision 16 -file node.out -node 3 -dof 1 2 3 disp
+recorder Element -precision 16 -file force.out -ele 1 forces
+timeSeries Linear 1
+pattern Plain 1 1 {eleLoad -ele 1 -type -shellThermal 304 -0.05 304 -0.0375 304 -0.025 304 -0.0125 304 0 304 0.0125 304 0.025 304 0.0375 304 0.05}
+constraints Plain
+numberer RCM
+system BandGeneral
+test NormDispIncr 1e-10 40
+algorithm Newton
+integrator LoadControl 0.08
+analysis Static
+analyze 12

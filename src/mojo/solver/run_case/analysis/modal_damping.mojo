@@ -65,7 +65,7 @@ def build_modal_damping(
     var order = _sorted_indices_ascending(eigenvalues)
 
     var damping: List[Float64] = []
-    damping.resize(pattern.nnz(), 0.0)
+    damping.resize(pattern.value_count(), 0.0)
     var broadcast = len(ratios) == 1
     var available_modes = n if num_modes < 0 else min(n, num_modes)
     var mode_count = available_modes if broadcast else min(available_modes, len(ratios))

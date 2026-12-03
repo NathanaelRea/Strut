@@ -23,7 +23,7 @@ def _load_retry_parser(interp: Raw) -> Bool:
 def _set_retry_variable(interp: Raw, var name: String, value: Raw) raises:
     var key = name.as_c_string_span()
     var written = external_call["Tcl_SetVar2Ex", Int](interp, key.ptr(), Int(0), value, Int32(0))
-    require(written != 0, "analyze retry context")
+    require(Int(written) != 0, "analyze retry context")
 
 
 def step_retry(

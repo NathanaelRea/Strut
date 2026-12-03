@@ -80,6 +80,26 @@ def test_openseespy_comparison_requires_exact_return_types(expected, actual, mes
 
 
 @pytest.mark.parametrize(
+    ("factors", "mass", "matches"),
+    [("-1 2", 5, True), ("1 2", 5, False), ("-1 2", -5, False)],
+)
+def test_modal_report_uses_one_sign_per_mode(tmp_path, factors, mass, matches):
+    call = {"name": "modalProperties", "args": ["-file", "report"], "return": None}
+    template = (
+        "* 6. MODAL PARTICIPATION FACTORS:\n1 {}\n"
+        "* 7. MODAL PARTICIPATION MASSES:\n1 {}\n"
+    )
+    ref, got = tmp_path / "reference", tmp_path / "actual"
+    ref.write_text(template.format("1 -2", 5))
+    got.write_text(template.format(factors, mass))
+    errors = compare(
+        Capture([call], {"report": ref}, "", ""),
+        Capture([call], {"report": got}, "", ""),
+    )
+    assert (errors == []) == matches
+
+
+@pytest.mark.parametrize(
     "case",
     [
         pytest.param(

@@ -1,3 +1,5 @@
+from solver.assembly.pipe_loads import pipe_member_loads
+from elements.pipe_kernel import pipe_update
 from solver.assembly.context import (
     ActiveElementLoadState,
     AssemblyModel,
@@ -112,7 +114,18 @@ def _frame3d_element_tangent_and_force(
         u_elem12[i] = u[elem_dof_pool[dof_offset + i]]
     var elem_type = elem_type_tags[e]
     var geom_name = _geom_transf_name_from_tag(elem_geom_tags[e])
-    if elem_type == ElementTypeTag.ElasticBeamColumn3d and sec.timoshenko:
+    if elem.pipe:
+        pipe_update(elem.pipe.value(), u_elem12, k_elem12, f_elem12)
+        _ = pipe_member_loads(
+            elem.pipe.value(),
+            element_loads,
+            elem_load_offsets,
+            elem_load_pool,
+            e,
+            load_scale,
+            f_elem12,
+        )
+    elif elem_type == ElementTypeTag.ElasticBeamColumn3d and sec.timoshenko:
         elastic_timoshenko_3d(
             sec,
             x2 - x1,
@@ -171,6 +184,8 @@ def _frame3d_element_tangent_and_force(
             scratch,
             k_elem12,
             f_elem12,
+            bending_y=sec.bending_y,
+            bending_z=sec.bending_z,
         )
     elif sec.type == "ElasticSection3d":
         if elem_type == ElementTypeTag.ForceBeamColumn3d:
@@ -209,6 +224,8 @@ def _frame3d_element_tangent_and_force(
                 sec.elastic_force,
                 sec.mixed_elastic,
                 sec.mixed_geom_nonlinear,
+                bending_y=sec.bending_y,
+                bending_z=sec.bending_z,
             )
         else:
             disp_beam_column3d_global_tangent_and_internal(
@@ -238,6 +255,12 @@ def _frame3d_element_tangent_and_force(
                 scratch,
                 k_elem12,
                 f_elem12,
+                integrated_shear=elem.type == "timoshenkoBeamColumn3d",
+                geometric=elem.type == "dispBeamColumnNL3d",
+                shear_y=sec.shear_rigidity_y,
+                shear_z=sec.shear_rigidity_z,
+                integration=elem.integration,
+                points=elem.num_int_pts,
             )
     elif sec.type == "FiberSection3d":
         var sec_index = fiber_section3d_index_by_id[elem_section_ids[e]]
@@ -314,6 +337,10 @@ def _frame3d_element_tangent_and_force(
                 scratch,
                 k_elem12,
                 f_elem12,
+                integrated_shear=elem.type == "timoshenkoBeamColumn3d",
+                geometric=elem.type == "dispBeamColumnNL3d",
+                disp_asym_center=elem.disp_asym_center,
+                mixed_asymmetric=elem.type == "mixedBeamColumnAsym3d",
             )
     else:
         abort("beam-column 3d requires ElasticSection3d or FiberSection3d")
@@ -778,7 +805,18 @@ def _assemble_frame3d_soa_indices(
             PROFILE_FRAME_ASSEMBLE_FIBER_GEOMETRY,
             t0,
         )
-        if elem_type == ElementTypeTag.ElasticBeamColumn3d and sec.timoshenko:
+        if elem.pipe:
+            pipe_update(elem.pipe.value(), u_elem12, k_elem12, f_elem12)
+            _ = pipe_member_loads(
+                elem.pipe.value(),
+                element_loads,
+                elem_load_offsets,
+                elem_load_pool,
+                e,
+                load_scale,
+                f_elem12,
+            )
+        elif elem_type == ElementTypeTag.ElasticBeamColumn3d and sec.timoshenko:
             elastic_timoshenko_3d(
                 sec,
                 x2 - x1,
@@ -837,6 +875,8 @@ def _assemble_frame3d_soa_indices(
                 force_beam_column3d_scratch.main,
                 k_elem12,
                 f_elem12,
+                bending_y=sec.bending_y,
+                bending_z=sec.bending_z,
             )
         else:
             if sec.type == "ElasticSection3d":
@@ -876,6 +916,8 @@ def _assemble_frame3d_soa_indices(
                         sec.elastic_force,
                         sec.mixed_elastic,
                         sec.mixed_geom_nonlinear,
+                        bending_y=sec.bending_y,
+                        bending_z=sec.bending_z,
                     )
                 else:
                     disp_beam_column3d_global_tangent_and_internal(
@@ -905,6 +947,12 @@ def _assemble_frame3d_soa_indices(
                         force_beam_column3d_scratch.main,
                         k_elem12,
                         f_elem12,
+                        integrated_shear=elem.type == "timoshenkoBeamColumn3d",
+                        geometric=elem.type == "dispBeamColumnNL3d",
+                        shear_y=sec.shear_rigidity_y,
+                        shear_z=sec.shear_rigidity_z,
+                        integration=elem.integration,
+                        points=elem.num_int_pts,
                     )
             elif sec.type == "FiberSection3d":
                 var sec_index = fiber_section3d_index_by_id[elem_section_ids[e]]
@@ -995,6 +1043,10 @@ def _assemble_frame3d_soa_indices(
                         force_beam_column3d_scratch.main,
                         k_elem12,
                         f_elem12,
+                        integrated_shear=elem.type == "timoshenkoBeamColumn3d",
+                        geometric=elem.type == "dispBeamColumnNL3d",
+                        disp_asym_center=elem.disp_asym_center,
+                        mixed_asymmetric=elem.type == "mixedBeamColumnAsym3d",
                     )
                 _profile_scope_close(
                     do_profile,
@@ -1105,7 +1157,18 @@ def _assemble_frame3d_element[
         u_elem12[i] = u[dof_map12[i]]
     var k_elem12: List[List[Float64]] = []
     var f_elem12: List[Float64] = []
-    if elem_type == ElementTypeTag.ElasticBeamColumn3d and sec.timoshenko:
+    if elem.pipe:
+        pipe_update(elem.pipe.value(), u_elem12, k_elem12, f_elem12)
+        _ = pipe_member_loads(
+            elem.pipe.value(),
+            element_loads,
+            elem_load_offsets,
+            elem_load_pool,
+            e,
+            load_scale,
+            f_elem12,
+        )
+    elif elem_type == ElementTypeTag.ElasticBeamColumn3d and sec.timoshenko:
         elastic_timoshenko_3d(
             sec,
             node2.x - node1.x,
@@ -1164,6 +1227,8 @@ def _assemble_frame3d_element[
             force_beam_column3d_scratch.main,
             k_elem12,
             f_elem12,
+            bending_y=sec.bending_y,
+            bending_z=sec.bending_z,
         )
     else:
         if sec.type == "ElasticSection3d":
@@ -1203,6 +1268,8 @@ def _assemble_frame3d_element[
                     sec.elastic_force,
                     sec.mixed_elastic,
                     sec.mixed_geom_nonlinear,
+                    bending_y=sec.bending_y,
+                    bending_z=sec.bending_z,
                 )
             else:
                 disp_beam_column3d_global_tangent_and_internal(
@@ -1232,6 +1299,12 @@ def _assemble_frame3d_element[
                     force_beam_column3d_scratch.main,
                     k_elem12,
                     f_elem12,
+                    integrated_shear=elem.type == "timoshenkoBeamColumn3d",
+                    geometric=elem.type == "dispBeamColumnNL3d",
+                    shear_y=sec.shear_rigidity_y,
+                    shear_z=sec.shear_rigidity_z,
+                    integration=elem.integration,
+                    points=elem.num_int_pts,
                 )
         elif sec.type == "FiberSection3d":
             var sec_index = fiber_section3d_index_by_id[elem.section]
@@ -1307,6 +1380,10 @@ def _assemble_frame3d_element[
                     force_beam_column3d_scratch.main,
                     k_elem12,
                     f_elem12,
+                    integrated_shear=elem.type == "timoshenkoBeamColumn3d",
+                    geometric=elem.type == "dispBeamColumnNL3d",
+                    disp_asym_center=elem.disp_asym_center,
+                    mixed_asymmetric=elem.type == "mixedBeamColumnAsym3d",
                 )
         else:
             abort(elem.type + " requires ElasticSection3d or FiberSection3d")

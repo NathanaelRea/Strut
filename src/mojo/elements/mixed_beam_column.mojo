@@ -96,7 +96,7 @@ def mixed_section_shape(
     )
 
 
-struct MixedSectionState(Movable):
+struct MixedSectionState(ImplicitlyCopyable, Movable):
     var deformation: List[Float64]
     var stress: List[Float64]
     var flexibility: List[List[Float64]]
@@ -107,6 +107,12 @@ struct MixedSectionState(Movable):
         self.stress = _zeros(order)
         self.flexibility = flexibility^
         self.equilibrium_stress = _zeros(order)
+
+    def __init__(out self, *, copy: Self):
+        self.deformation = copy.deformation.copy()
+        self.stress = copy.stress.copy()
+        self.flexibility = copy.flexibility.copy()
+        self.equilibrium_stress = copy.equilibrium_stress.copy()
 
     def predict(mut self, shape: MixedSectionShape, natural: List[Float64], load: List[Float64]):
         for a in range(len(self.stress)):
@@ -124,7 +130,7 @@ struct MixedSectionState(Movable):
         self.flexibility = _inverse(tangent^)
 
 
-struct MixedBeamState(Movable):
+struct MixedBeamState(ImplicitlyCopyable, Movable):
     var natural: List[Float64]
     var basic: List[Float64]
     var residual: List[Float64]
@@ -134,24 +140,34 @@ struct MixedBeamState(Movable):
     var tangent: List[List[Float64]]
     var sections: List[MixedSectionState]
 
-    def __init__(out self, count: Int):
+    def __init__(out self, count: Int, basic_count: Int = -1):
+        var dofs = count if basic_count < 0 else basic_count
         self.natural = _zeros(count)
-        self.basic = _zeros(count)
+        self.basic = _zeros(dofs)
         self.residual = _zeros(count)
         self.inverse = _zero_matrix(count, count)
-        self.coupling = _zero_matrix(count, count)
-        self.force = _zeros(count)
-        self.tangent = _zero_matrix(count, count)
+        self.coupling = _zero_matrix(count, dofs)
+        self.force = _zeros(dofs)
+        self.tangent = _zero_matrix(dofs, dofs)
         self.sections = []
 
+    def __init__(out self, *, copy: Self):
+        self.natural = copy.natural.copy()
+        self.basic = copy.basic.copy()
+        self.residual = copy.residual.copy()
+        self.inverse = copy.inverse.copy()
+        self.coupling = copy.coupling.copy()
+        self.force = copy.force.copy()
+        self.tangent = copy.tangent.copy()
+        self.sections = copy.sections.copy()
+
     def predict(mut self, basic: List[Float64]):
-        var count = len(basic)
         var rhs = self.residual.copy()
-        for i in range(count):
-            for j in range(count):
+        for i in range(len(self.natural)):
+            for j in range(len(basic)):
                 rhs[i] += self.coupling[i][j] * (basic[j] - self.basic[j])
-        for i in range(count):
-            for j in range(count):
+        for i in range(len(self.natural)):
+            for j in range(len(self.natural)):
                 self.natural[i] += self.inverse[i][j] * rhs[j]
         self.basic = basic.copy()
 
@@ -164,13 +180,14 @@ struct MixedBeamLinearization(Movable):
     var residual: List[Float64]
     var force_residual: List[Float64]
 
-    def __init__(out self, count: Int):
+    def __init__(out self, count: Int, basic_count: Int = -1):
+        var dofs = count if basic_count < 0 else basic_count
         self.flexibility = _zero_matrix(count, count)
-        self.coupling = _zero_matrix(count, count)
-        self.projection = _zero_matrix(count, count)
-        self.geometric = _zero_matrix(count, count)
+        self.coupling = _zero_matrix(count, dofs)
+        self.projection = _zero_matrix(count, dofs)
+        self.geometric = _zero_matrix(dofs, dofs)
         self.residual = _zeros(count)
-        self.force_residual = _zeros(count)
+        self.force_residual = _zeros(dofs)
 
     def add_section(
         mut self,
@@ -182,6 +199,7 @@ struct MixedBeamLinearization(Movable):
     ):
         var order = len(section.stress)
         var count = len(self.residual)
+        var dofs = len(self.force_residual)
         for a in range(order):
             var mismatch = shape.strain[a] - section.deformation[a]
             var corrected_mismatch = mismatch
@@ -190,25 +208,29 @@ struct MixedBeamLinearization(Movable):
                     section.equilibrium_stress[b] - section.stress[b]
                 )
 
+            for j in range(count):
+                var direction = 0.0
+                for b in range(order):
+                    direction += section.flexibility[a][b] * shape.equilibrium[b][j]
+                for i in range(count):
+                    self.flexibility[i][j] += weight * shape.equilibrium[a][i] * direction
             for i in range(count):
-                var equilibrium = shape.equilibrium[a][i]
-                var derivative = shape.equilibrium_derivative[a][i]
-                self.residual[i] += weight * equilibrium * corrected_mismatch
-                self.force_residual[i] += weight * derivative * mismatch
-                for j in range(count):
-                    var force_direction = 0.0
-                    var derivative_direction = 0.0
-                    for b in range(order):
-                        force_direction += section.flexibility[a][b] * shape.equilibrium[b][j]
-                        derivative_direction += (
-                            section.flexibility[a][b] * shape.equilibrium_derivative[b][j]
-                        )
-                    var kinematic = shape.kinematic_derivative[a][j]
-                    self.flexibility[i][j] += weight * equilibrium * force_direction
+                self.residual[i] += weight * shape.equilibrium[a][i] * corrected_mismatch
+            for i in range(dofs):
+                self.force_residual[i] += weight * shape.equilibrium_derivative[a][i] * mismatch
+            for j in range(dofs):
+                var direction = 0.0
+                for b in range(order):
+                    direction += section.flexibility[a][b] * shape.equilibrium_derivative[b][j]
+                var kinematic = shape.kinematic_derivative[a][j]
+                for i in range(count):
+                    var equilibrium = shape.equilibrium[a][i]
                     self.projection[i][j] += weight * equilibrium * kinematic
-                    self.coupling[i][j] += weight * equilibrium * (kinematic - derivative_direction)
+                    self.coupling[i][j] += weight * equilibrium * (kinematic - direction)
+                for i in range(dofs):
+                    var derivative = shape.equilibrium_derivative[a][i]
                     self.geometric[i][j] += weight * (
-                        derivative * (kinematic - derivative_direction)
+                        derivative * (kinematic - direction)
                         + shape.kinematic_derivative[a][i] * shape.equilibrium_derivative[a][j]
                     )
 
@@ -227,23 +249,24 @@ struct MixedBeamLinearization(Movable):
 
     def finish(mut self, mut state: MixedBeamState):
         var count = len(self.residual)
+        var dofs = len(self.force_residual)
         state.inverse = _inverse(self.flexibility.copy())
         var corrected_residual = _zeros(count)
-        var flexibility_coupling = _zero_matrix(count, count)
+        var flexibility_coupling = _zero_matrix(count, dofs)
         for i in range(count):
             for k in range(count):
                 corrected_residual[i] += state.inverse[i][k] * self.residual[k]
-                for j in range(count):
+                for j in range(dofs):
                     flexibility_coupling[i][j] += state.inverse[i][k] * self.coupling[k][j]
         swap(state.force, self.force_residual)
         swap(state.tangent, self.geometric)
-        for i in range(count):
+        for i in range(dofs):
             for k in range(count):
                 state.force[i] += (
                     self.projection[k][i] * state.natural[k]
                     + self.coupling[k][i] * corrected_residual[k]
                 )
-                for j in range(count):
+                for j in range(dofs):
                     state.tangent[i][j] += self.coupling[k][i] * flexibility_coupling[k][j]
         swap(state.residual, self.residual)
         swap(state.coupling, self.coupling)

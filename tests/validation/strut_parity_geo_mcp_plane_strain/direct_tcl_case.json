@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_mcp_plane_strain",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/mcp_plane_strain.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "tcl_source_version": "3.8.0",
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {}
+}

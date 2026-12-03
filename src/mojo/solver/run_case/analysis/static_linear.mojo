@@ -16,6 +16,7 @@ from std.time import perf_counter_ns
 from solver.assembly import (
     assemble_global_stiffness_banded_frame2d_soa,
     assemble_global_stiffness_and_internal_native_soa,
+    assemble_global_stiffness_and_internal,
     assemble_global_stiffness_and_internal_soa,
 )
 from solver.banded import banded_gaussian_elimination, estimate_bandwidth_typed
@@ -145,6 +146,7 @@ def run_static_linear(
     var K: List[List[Float64]] = []
     var use_native_backend_assembly = not has_transformation_mpc and (
         analysis.system_tag == AnalysisSystemTag.FullGeneral
+        or analysis.system_tag == AnalysisSystemTag.Diagonal
         or analysis.system_tag == AnalysisSystemTag.BandGeneral
         or analysis.system_tag == AnalysisSystemTag.BandSPD
         or analysis.system_tag == AnalysisSystemTag.ProfileSPD
@@ -157,7 +159,9 @@ def run_static_linear(
     var F_int_dummy: List[Float64] = []
     F_int_dummy.resize(total_dofs, 0.0)
     var use_bandgeneral_banded = (
-        analysis.system_tag == AnalysisSystemTag.BandGeneral and not has_transformation_mpc
+        analysis.system_tag == AnalysisSystemTag.BandGeneral
+        and not has_transformation_mpc
+        and len(model.assembly.lagrange_groups) == 0
     )
     if use_bandgeneral_banded:
         bw = estimate_bandwidth_typed(elem_dof_offsets, elem_dof_pool, free_index)
@@ -223,21 +227,32 @@ def run_static_linear(
             var row: List[Float64] = []
             row.resize(total_dofs, 0.0)
             K.append(row^)
-        assemble_global_stiffness_and_internal_soa(
-            model.assembly,
-            domain.assembly,
-            profile,
-            active_element_load_state,
-            frame2d_elem_indices,
-            quad_elem_indices,
-            1.0,
-            u,
-            force_beam_column2d_scratch,
-            force_beam_column3d_scratch,
-            assembly_scratch,
-            K,
-            F_int_dummy,
-        )
+        if len(model.assembly.generic_copies) != 0:
+            assemble_global_stiffness_and_internal(
+                model.assembly,
+                domain.assembly,
+                active_element_load_state,
+                1.0,
+                u,
+                K,
+                F_int_dummy,
+            )
+        else:
+            assemble_global_stiffness_and_internal_soa(
+                model.assembly,
+                domain.assembly,
+                profile,
+                active_element_load_state,
+                frame2d_elem_indices,
+                quad_elem_indices,
+                1.0,
+                u,
+                force_beam_column2d_scratch,
+                force_beam_column3d_scratch,
+                assembly_scratch,
+                K,
+                F_int_dummy,
+            )
         if has_transformation_mpc:
             K = _collapse_matrix_by_mpc(K, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool)
             F_int_dummy = _collapse_vector_by_mpc(

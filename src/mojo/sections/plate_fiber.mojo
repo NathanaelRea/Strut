@@ -9,11 +9,15 @@ def elastic_plate_fiber_base(material_id: Int, materials: List[MaterialInput]) -
     if material_id < 0 or material_id >= len(materials):
         abort("PlateFiber material not found")
     var material = materials[material_id]
-    if material.type == "PlateFiber":
+    var thermal = material.type == "PlateFiberMaterialThermal"
+    if material.type == "PlateFiber" or thermal:
         if material.base_material < 0 or material.base_material >= len(materials):
             abort("PlateFiber base material not found")
         material = materials[material.base_material]
-    if material.type != "ElasticIsotropic":
+    if thermal:
+        if not material.thermal_isotropic:
+            abort("PlateFiberMaterialThermal requires a thermal 3D base material")
+    elif material.type != "ElasticIsotropic":
         abort("PlateFiber currently requires an ElasticIsotropic base material")
     return material
 

@@ -4,10 +4,12 @@ from solver.sparse_pattern import SparseAssembler
 struct FrameMass(Movable):
     var element: Int
     var uniform_excitation: Bool
+    var apply_excitation_scale: Bool
     var rayleigh: Bool
     var dofs: List[Int]
     var matrix: List[Float64]
     var excitation: List[Float64]
+    var excitation_components: List[Int]
 
     def __init__(
         out self,
@@ -16,10 +18,14 @@ struct FrameMass(Movable):
         var matrix: List[Float64],
         uniform_excitation: Bool = True,
         rayleigh: Bool = True,
+        apply_excitation_scale: Bool = True,
+        var excitation_components: List[Int] = [],
     ):
         self.element = element
         self.uniform_excitation = uniform_excitation
+        self.apply_excitation_scale = apply_excitation_scale
         self.rayleigh = rayleigh
+        self.excitation_components = excitation_components^
         self.excitation = []
         self.excitation.resize(len(dofs), 0.0)
         self.dofs = dofs^
@@ -93,12 +99,38 @@ def add_frame_excitation(
             continue
         var count = len(mass.dofs)
         var opposite = direction + count // 2
+        var excitation_scale = scale if mass.apply_excitation_scale else 1.0
         for i in range(count):
-            var load = acceleration * (
-                mass.matrix[i * count + direction] + mass.matrix[i * count + opposite]
-            )
+            var coeff = 0.0
+            if len(mass.excitation_components) == 0:
+                coeff = mass.matrix[i * count + direction] + mass.matrix[i * count + opposite]
+            else:
+                for j in range(count):
+                    if mass.excitation_components[j] == direction:
+                        coeff += mass.matrix[i * count + j]
+            var load = acceleration * coeff
             mass.excitation[i] += load
-            inertia[mass.dofs[i]] -= scale * load
+            inertia[mass.dofs[i]] -= excitation_scale * load
+
+
+def add_rotational_frame_excitation(
+    mut masses: List[FrameMass],
+    influence: List[Float64],
+    scale: Float64,
+    mut inertia: List[Float64],
+):
+    for index in range(len(masses)):
+        ref mass = masses[index]
+        if not mass.uniform_excitation:
+            continue
+        var count = len(mass.dofs)
+        var excitation_scale = scale if mass.apply_excitation_scale else 1.0
+        for i in range(count):
+            var load = 0.0
+            for j in range(count):
+                load += mass.matrix[i * count + j] * influence[mass.dofs[j]]
+            mass.excitation[i] += load
+            inertia[mass.dofs[i]] -= excitation_scale * load
 
 
 def add_frame_recorded_excitation(

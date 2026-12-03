@@ -1,0 +1,9 @@
+{
+  "name": "strut_parity_elem_n4_biaxial_truss_spatial",
+  "entry_tcl": "tests/fixtures/strut_parity/elem_n4_biaxial_truss_spatial.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "notes": "Damped transient response of a 3D rectangular biaxial truss with two independently loaded diagonals.",
+  "tcl_source_version": "3.8.0"
+}

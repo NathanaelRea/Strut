@@ -1,11 +1,21 @@
 from solver.assembly.context import ActiveElementLoadState
-from solver.assembly.frame_mass import FrameMass, add_frame_excitation, clear_frame_excitation
+from solver.assembly.frame_mass import (
+    FrameMass,
+    add_frame_excitation,
+    add_rotational_frame_excitation,
+    clear_frame_excitation,
+)
 from tag_types import ElementLoadTypeTag
 from std.collections import List
 from std.os import abort
 
 from solver.run_case.helpers import _collapse_load_keeping_restrained
-from solver.run_case.input_types import ElementInput, ElementLoadInput, UniformExcitationInput
+from solver.run_case.input_types import (
+    ElementInput,
+    ElementLoadInput,
+    NodeInput,
+    UniformExcitationInput,
+)
 from solver.run_case.loader import _build_element_load_index
 from solver.time_series import TimeSeriesInput, eval_time_series_input
 
@@ -57,7 +67,10 @@ def _scaled_element_load(load: ElementLoadInput, scale: Float64) -> ElementLoadI
         load.x,
     )
     scaled.thermal = load.thermal
-    scaled.thermal.scale(scale)
+    if load.thermal_history:
+        load.thermal_history.value().sample(scale, scaled.thermal)
+    else:
+        scaled.thermal.scale(scale)
     return scaled^
 
 
@@ -80,6 +93,8 @@ def add_uniform_excitation_load(
     time_series_values: List[Float64],
     time_series_times: List[Float64],
     mass: List[Float64],
+    nodes: List[NodeInput],
+    ndm: Int,
     ndf: Int,
     has_transformation_mpc: Bool,
     mpc_row_offsets: List[Int],
@@ -93,14 +108,32 @@ def add_uniform_excitation_load(
     inertia.resize(len(mass), 0.0)
     clear_frame_excitation(frame_masses)
     for excitation in excitations:
-        var accel = eval_time_series_input(
-            time_series[excitation.accel], t, time_series_values, time_series_times
+        var accel = (
+            excitation.factor
+            * eval_time_series_input(
+                time_series[excitation.accel], t, time_series_values, time_series_times
+            ) if t
+            >= 0.0 else 0.0
         )
-        for idx in range(excitation.direction - 1, len(mass), ndf):
-            inertia[idx] -= mass[idx] * accel
-        add_frame_excitation(
-            frame_masses, excitation.direction - 1, accel, frame_excitation_scale, inertia
-        )
+        if excitation.direction <= ndm:
+            for idx in range(excitation.direction - 1, len(mass), ndf):
+                inertia[idx] -= mass[idx] * accel
+            add_frame_excitation(
+                frame_masses, excitation.direction - 1, accel, frame_excitation_scale, inertia
+            )
+        else:
+            var influence = List[Float64](length=len(mass), fill=0.0)
+            for i in range(len(nodes)):
+                ref node = nodes[i]
+                for j in range(ndf):
+                    var index = i * ndf + j
+                    influence[index] = accel * excitation.rotation_component(
+                        j + 1, ndm, node.x, node.y, node.z
+                    )
+                    inertia[index] -= mass[index] * influence[index]
+            add_rotational_frame_excitation(
+                frame_masses, influence, frame_excitation_scale, inertia
+            )
     if has_transformation_mpc:
         inertia = _collapse_load_keeping_restrained(
             inertia, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool
@@ -129,7 +162,11 @@ def append_scaled_element_loads(
 ):
     for i in range(len(src)):
         # A zero-factor SelfWeight still replaces the element's default body force.
-        if scale != 0.0 or src[i].type_tag == ElementLoadTypeTag.SelfWeight:
+        if scale != 0.0 or src[i].type_tag in [
+            ElementLoadTypeTag.SelfWeight,
+            ElementLoadTypeTag.SurfaceLoader,
+            ElementLoadTypeTag.ShellThermal,
+        ]:
             dst.append(_scaled_element_load(src[i], scale))
 
 
@@ -177,6 +214,8 @@ def build_active_element_load_state(
         active_elem_load_pool,
     )
     var active_state = ActiveElementLoadState()
+    active_state.time = time
+    active_state.factor = pattern_scale
     active_state.element_loads = active_element_loads^
     active_state.elem_load_offsets = active_elem_load_offsets^
     active_state.elem_load_pool = active_elem_load_pool^

@@ -23,24 +23,10 @@ def remove_sp(mut self: CaseBuilder, tag: Int, dof: Int) raises:
     if tag not in self.nodes:
         return
     var node = self.nodes[tag]
-    var current = [
-        node.constraint_1,
-        node.constraint_2,
-        node.constraint_3,
-        node.constraint_4,
-        node.constraint_5,
-        node.constraint_6,
-    ]
     var fixed: List[Int] = []
     for i in range(node.constraint_count):
-        if current[i] != dof:
-            fixed.append(current[i])
-    node.constraint_count = len(fixed)
-    fixed.resize(6, 0)
-    node.constraint_1 = fixed[0]
-    node.constraint_2 = fixed[1]
-    node.constraint_3 = fixed[2]
-    node.constraint_4 = fixed[3]
-    node.constraint_5 = fixed[4]
-    node.constraint_6 = fixed[5]
+        var current = node.constraint_dof(i)
+        if current != dof:
+            fixed.append(current)
+    node.set_constraint_dofs(fixed^)
     self.nodes[tag] = node

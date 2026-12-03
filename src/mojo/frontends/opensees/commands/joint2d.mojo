@@ -26,6 +26,9 @@ def damage_model[A: CommandArgs](mut s: CaseBuilder, n: Int, args: A) raises:
             measure in ["force", "deformation", "plastic", "energy"],
             "NormalizedPeak measure " + measure,
         )
+    elif model == "Kratzig":
+        require(n in [7, 8], "Kratzig damageModel form")
+        end = 5
     else:
         require(
             (model == "HystereticEnergy" and n == 5)
@@ -34,6 +37,9 @@ def damage_model[A: CommandArgs](mut s: CaseBuilder, n: Int, args: A) raises:
             "damageModel " + model + " argument form",
         )
     var parameters = doubles(args, 3, end)
+    if model == "Kratzig":
+        require(parameters[0] > 0.0, "Kratzig positive limit")
+        parameters[1] = abs(parameters[1]) if parameters[1] != 0.0 else parameters[0]
     if model == "Mehanny":
         if len(parameters) == 5:
             parameters.append(0.0)
@@ -66,6 +72,43 @@ def joint2d[A: CommandArgs](mut s: CaseBuilder, n: Int, args: A) raises:
         args.integer(end - 1),
         damage,
     )
+
+
+def joint3d_response_name(kind: String) -> String:
+    if kind in ["node", "internalNode"]:
+        return "internalNode"
+    if kind in ["size", "jointSize"]:
+        return "jointSize"
+    if kind in ["moment", "moments", "force", "forces"]:
+        return "moment"
+    if kind in ["defo", "deformations", "deformation"]:
+        return "deformation"
+    if kind in ["defoANDforce", "deformationANDforce", "deformationsANDforces"]:
+        return "deformationANDforce"
+    if kind in ["stiff", "stiffness"]:
+        return "stiffness"
+    if kind in ["plasticRotation", "plasticDeformation"]:
+        return "plasticRotation"
+    return ""
+
+
+def inno3d_response_name(kind: String) -> String:
+    var lower = kind.lower()
+    if lower == "extdisp":
+        return "extDisp"
+    if lower == "intdisp":
+        return "intDisp"
+    if lower in ["disp", "reaction"]:
+        return lower^
+    if lower in ["matstress", "stress"]:
+        return "matStress"
+    if lower in ["matstrain", "strain"]:
+        return "matStrain"
+    if lower in ["matstressstrain", "stressstrain"]:
+        return "matStressStrain"
+    if lower in ["spring", "-spring", "material", "-material"]:
+        return "spring"
+    return ""
 
 
 def joint2d_response[

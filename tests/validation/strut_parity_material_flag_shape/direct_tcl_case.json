@@ -1,0 +1,8 @@
+{
+  "name": "strut_parity_material_flag_shape",
+  "entry_tcl": "tests/fixtures/strut_parity/material_flag_shape.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "tcl_source_version": "3.8.0"
+}

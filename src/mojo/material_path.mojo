@@ -85,11 +85,31 @@ def _parse_material_input(doc: JsonDocument, material_index: Int) raises -> Mate
         parsed.type == "ElasticPP"
         or parsed.type == "ElasticBilin"
         or parsed.type == "Ratchet"
-        or parsed.type == "Hardening"
+        or parsed.type in ["Hardening", "Hardening02"]
         or parsed.type == "ElasticMultiLinear"
         or parsed.type == "MultiLinear"
         or parsed.type == "ElasticPPGap"
+        or parsed.type == "HookGap"
+        or parsed.type == "HystereticPoly"
+        or parsed.type == "UniaxialJ2Plasticity"
+        or parsed.type == "Concrete01WithSITC"
+        or parsed.type == "GNG"
+        or parsed.type == "ElasticThermal"
+        or parsed.type == "Concrete02IS"
+        or parsed.type == "Steel02Thermal"
+        or parsed.type == "SteelECThermal"
+        or parsed.type == "StainlessECThermal"
+        or parsed.type == "HyperbolicGapMaterial"
+        or parsed.type == "FlagShape"
+        or parsed.type == "OriginCentered"
+        or parsed.type == "Cable"
+        or parsed.type == "Elastic2"
+        or parsed.type == "JankowskiImpact"
+        or parsed.type == "ElasticPowerFunc"
+        or parsed.type == "ImpactMaterial"
+        or parsed.type == "Impact"
         or parsed.type == "Pinching4"
+        or parsed.type == "ShearPanel"
         or parsed.type == "ReinforcingSteel"
         or parsed.type == "Concrete04"
         or parsed.type == "Concrete06"
@@ -111,10 +131,81 @@ def _parse_material_input(doc: JsonDocument, material_index: Int) raises -> Mate
         or parsed.type == "SteelBRB"
         or parsed.type == "SteelMP"
         or parsed.type == "BoucWen"
+        or parsed.type == "BoucWenOriginal"
+        or parsed.type == "BWBN"
+        or parsed.type == "ConcreteD"
+        or parsed.type == "ConcretewBeta"
+        or parsed.type == "DegradingPinchedBW"
+        or parsed.type == "Trilinwp"
+        or parsed.type == "Trilinwp2"
+        or parsed.type
+        in [
+            "AxialSp",
+            "AxialSpHD",
+            "UVCuniaxial",
+            "KikuchiAikenHDR",
+            "KikuchiAikenLRB",
+            "ECC01",
+            "Cast",
+            "CastFuse",
+            "SPSW02",
+            "ConcreteSakaiKawashima",
+            "FRCC",
+            "ASDConcrete1D",
+            "LimitState",
+            "PinchingLimitState",
+            "ASDSteel1D",
+            "GMG_CyclicReinforcedConcrete",
+            "OOHysteretic",
+            "SLModel",
+            "Masonry",
+            "Masonryt",
+            "FRPConfinedConcrete02",
+            "DoddRestr",
+            "SteelDRC",
+            "DowelType",
+            "Dodd_Restrepo",
+            "DoddRestrepo",
+            "Restrepo",
+            "Bilinear",
+            "Clough",
+            "clough",
+            "CloughHenry",
+            "CloughDamage",
+            "Clough_Damage",
+            "Pinching",
+            "pinching",
+            "PinchingDamage",
+            "Pinching_Damage",
+            "pinchingDamage",
+            "pinching_Damage",
+            "SmoothPSConcrete",
+            "SAWS",
+            "SAWSMaterial",
+            "Bond_SP01",
+            "Bond",
+            "SteelFractureDI",
+            "SMA",
+            "ASD_SMA_3K",
+            "ResilienceMaterialHR",
+            "ResilienceLow",
+            "Steel03",
+            "BoucWenInfill",
+            "TDConcrete",
+            "TDConcreteEXP",
+            "TDConcreteNL",
+            "TDConcreteMC10",
+            "TDConcreteMC10NL",
+            "ConcreteZBH_original",
+            "ConcreteZBH_smoothed",
+            "ConcreteZBH_fitted",
+        ]
+        or parsed.type == "Backbone"
         or parsed.type == "SelfCentering"
         or parsed.type == "HystereticSM"
         or parsed.type == "IMKBilin"
         or parsed.type == "IMKPinching"
+        or parsed.type == "IMKPeakOriented"
     ):
         parsed.direct_uniaxial_def = read_small_material_def(doc, params_index, parsed.type)
         return parsed^
@@ -197,11 +288,31 @@ def make_uniaxial_def(material: MaterialInput) raises -> UniMaterialDef:
         or mat_type == "ElasticPP"
         or mat_type == "ElasticBilin"
         or mat_type == "Ratchet"
-        or mat_type == "Hardening"
+        or mat_type in ["Hardening", "Hardening02"]
         or mat_type == "ElasticMultiLinear"
         or mat_type == "MultiLinear"
         or mat_type == "ElasticPPGap"
+        or mat_type == "HookGap"
+        or mat_type == "HystereticPoly"
+        or mat_type == "UniaxialJ2Plasticity"
+        or mat_type == "Concrete01WithSITC"
+        or mat_type == "GNG"
+        or mat_type == "ElasticThermal"
+        or mat_type == "Concrete02IS"
+        or mat_type == "Steel02Thermal"
+        or mat_type == "SteelECThermal"
+        or mat_type == "StainlessECThermal"
+        or mat_type == "HyperbolicGapMaterial"
+        or mat_type == "FlagShape"
+        or mat_type == "OriginCentered"
+        or mat_type == "Cable"
+        or mat_type == "Elastic2"
+        or mat_type == "JankowskiImpact"
+        or mat_type == "ElasticPowerFunc"
+        or mat_type == "ImpactMaterial"
+        or mat_type == "Impact"
         or mat_type == "Pinching4"
+        or mat_type == "ShearPanel"
         or mat_type == "ReinforcingSteel"
         or mat_type == "Concrete04"
         or mat_type == "Concrete06"
@@ -223,10 +334,81 @@ def make_uniaxial_def(material: MaterialInput) raises -> UniMaterialDef:
         or mat_type == "SteelBRB"
         or mat_type == "SteelMP"
         or mat_type == "BoucWen"
+        or mat_type == "BoucWenOriginal"
+        or mat_type == "BWBN"
+        or mat_type == "ConcreteD"
+        or mat_type == "ConcretewBeta"
+        or mat_type == "DegradingPinchedBW"
+        or mat_type == "Trilinwp"
+        or mat_type == "Trilinwp2"
+        or mat_type
+        in [
+            "AxialSp",
+            "AxialSpHD",
+            "UVCuniaxial",
+            "KikuchiAikenHDR",
+            "KikuchiAikenLRB",
+            "ECC01",
+            "Cast",
+            "CastFuse",
+            "SPSW02",
+            "ConcreteSakaiKawashima",
+            "FRCC",
+            "ASDConcrete1D",
+            "LimitState",
+            "PinchingLimitState",
+            "ASDSteel1D",
+            "GMG_CyclicReinforcedConcrete",
+            "OOHysteretic",
+            "SLModel",
+            "Masonry",
+            "Masonryt",
+            "FRPConfinedConcrete02",
+            "DoddRestr",
+            "SteelDRC",
+            "DowelType",
+            "Dodd_Restrepo",
+            "DoddRestrepo",
+            "Restrepo",
+            "Bilinear",
+            "Clough",
+            "clough",
+            "CloughHenry",
+            "CloughDamage",
+            "Clough_Damage",
+            "Pinching",
+            "pinching",
+            "PinchingDamage",
+            "Pinching_Damage",
+            "pinchingDamage",
+            "pinching_Damage",
+            "SmoothPSConcrete",
+            "SAWS",
+            "SAWSMaterial",
+            "Bond_SP01",
+            "Bond",
+            "SteelFractureDI",
+            "SMA",
+            "ASD_SMA_3K",
+            "ResilienceMaterialHR",
+            "ResilienceLow",
+            "Steel03",
+            "BoucWenInfill",
+            "TDConcrete",
+            "TDConcreteEXP",
+            "TDConcreteNL",
+            "TDConcreteMC10",
+            "TDConcreteMC10NL",
+            "ConcreteZBH_original",
+            "ConcreteZBH_smoothed",
+            "ConcreteZBH_fitted",
+        ]
+        or mat_type == "Backbone"
         or mat_type == "SelfCentering"
         or mat_type == "HystereticSM"
         or mat_type == "IMKBilin"
         or mat_type == "IMKPinching"
+        or mat_type == "IMKPeakOriented"
     ):
         return material.direct_uniaxial_def
     if mat_type == "Steel02":

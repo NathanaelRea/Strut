@@ -47,6 +47,8 @@ struct BeamContact2D(ImplicitlyCopyable, Movable):
     var initial_secondary: Point2d
     var length: Float64
     var radius: Float64
+    var penalty: Optional[Float64]
+    var penalty_tension: Float64
     var gap_tol: Float64
     var force_tol: Float64
     var initially_in_contact: Bool
@@ -83,6 +85,8 @@ struct BeamContact2D(ImplicitlyCopyable, Movable):
         self.initial_secondary = copy.initial_secondary
         self.length = copy.length
         self.radius = copy.radius
+        self.penalty = copy.penalty
+        self.penalty_tension = copy.penalty_tension
         self.gap_tol = copy.gap_tol
         self.force_tol = copy.force_tol
         self.initially_in_contact = copy.initially_in_contact
@@ -126,6 +130,7 @@ struct BeamContact2D(ImplicitlyCopyable, Movable):
         stiffness: Float64,
         cohesion: Float64,
         tension: Float64,
+        penalty: Optional[Float64] = None,
     ):
         self.element = element
         self.dofs = dofs.copy()
@@ -137,6 +142,8 @@ struct BeamContact2D(ImplicitlyCopyable, Movable):
         self.secondary = secondary
         self.length = _norm(b - a)
         self.radius = width / 2.0
+        self.penalty = penalty
+        self.penalty_tension = 0.0
         self.gap_tol = gap_tol
         self.force_tol = force_tol
         self.initially_in_contact = initially_in_contact
@@ -162,6 +169,7 @@ struct BeamContact2D(ImplicitlyCopyable, Movable):
         self.last_force = ContactVector(fill=0.0)
         self.removed = False
         self.reset()
+        self.penalty_tension *= self.length
 
     def _curve(self, shape: Shape, a_tangent: Point2d, b_tangent: Point2d) -> Point2d:
         return (
@@ -237,7 +245,15 @@ struct BeamContact2D(ImplicitlyCopyable, Movable):
         self.active = self.initially_in_contact and 0.0 < self.xi and self.xi < 1.0
         self.releasing = False
         self.material.reset()
+        self.penalty_tension = self._tensile_limit(True) if self.material.friction != 0.0 else 0.0
         self.last_force = ContactVector(fill=0.0)
+
+    def _tensile_limit(self, friction_enabled: Bool) -> Float64:
+        if not friction_enabled:
+            return 0.0
+        if self.material.friction == 0.0:
+            return self.material.tension
+        return min(self.material.tension, self.material.cohesion / self.material.friction)
 
     def evaluate(
         mut self,
@@ -251,7 +267,6 @@ struct BeamContact2D(ImplicitlyCopyable, Movable):
         self.secondary = self.initial_secondary + Point2d(u[self.dofs[6]], u[self.dofs[7]])
         self.trial_a_rotation = u[self.dofs[2]]
         self.trial_b_rotation = u[self.dofs[5]]
-        self.multiplier = u[self.dofs[8]]
         var a = self.a_tangent + (self.trial_a_rotation - self.a_rotation) * _perpendicular(
             self.a_tangent
         )
@@ -261,6 +276,9 @@ struct BeamContact2D(ImplicitlyCopyable, Movable):
         var offset = self.secondary - self._curve(self.shape, a, b)
         self.gap = _dot(self.normal, offset) - self.radius
 
+        if self.penalty:
+            return self._evaluate_penalty(offset, friction_enabled, form_tangent, tangent)
+        self.multiplier = u[self.dofs[8]]
         var force = ContactVector(fill=0.0)
         if form_tangent:
             tangent.resize(100, 0.0)
@@ -299,14 +317,62 @@ struct BeamContact2D(ImplicitlyCopyable, Movable):
         self.last_force = force.copy()
         return force^
 
+    def _evaluate_penalty(
+        mut self,
+        offset: Point2d,
+        friction_enabled: Bool,
+        form_tangent: Bool,
+        mut tangent: List[Float64],
+    ) -> ContactVector:
+        var penalty = self.penalty.value()
+        self.active = self.gap < 1.0e-6 * self.radius and 0.0 < self.xi and self.xi < 1.0
+        self.multiplier = 0.0
+        var slip = 0.0
+        if self.active:
+            var normal = -penalty * self.gap
+            if normal >= -self.penalty_tension:
+                self.multiplier = normal
+            var centerline_tangent = self._curve(self.derivative, self.a_tangent, self.b_tangent)
+            slip = _dot(
+                self.surface_tangent,
+                offset - self.surface_offset * _perpendicular(centerline_tangent),
+            )
+        # The trial update restores the material's original, unscaled strength.
+        self.penalty_tension = self._tensile_limit(friction_enabled)
+        self.material.evaluate(slip, self.multiplier, friction_enabled, self.penalty_tension)
+        var force = ContactVector(fill=0.0)
+        if form_tangent:
+            tangent.resize(64, 0.0)
+        if self.active:
+            for i in range(8):
+                var normal = self.normal_gradient[i]
+                var tangential = self.slip_gradient[i]
+                force[i] = -self.multiplier * normal + self.material.shear_force * tangential
+                if form_tangent:
+                    for j in range(8):
+                        tangent[8 * i + j] = (
+                            self.material.shear_tangent * tangential * self.slip_gradient[j]
+                            - penalty
+                            * (self.material.normal_coupling * tangential - normal)
+                            * self.normal_gradient[j]
+                        )
+        elif form_tangent:
+            for i in range(64):
+                tangent[i] = 0.0
+        self.last_force = force.copy()
+        return force^
+
     def commit(mut self):
         self.a_tangent += (self.trial_a_rotation - self.a_rotation) * _perpendicular(self.a_tangent)
         self.b_tangent += (self.trial_b_rotation - self.b_rotation) * _perpendicular(self.b_tangent)
         self.a_rotation = self.trial_a_rotation
         self.b_rotation = self.trial_b_rotation
         self._update_projection()
-        self.releasing = self.multiplier <= -self.force_tol or self.xi <= 0.0 or self.xi >= 1.0
-        self.active = self.gap < self.gap_tol and not self.releasing
+        if self.penalty:
+            self.active = self.gap < 1.0e-6 * self.radius and 0.0 < self.xi and self.xi < 1.0
+        else:
+            self.releasing = self.multiplier <= -self.force_tol or self.xi <= 0.0 or self.xi >= 1.0
+            self.active = self.gap < self.gap_tol and not self.releasing
         self.material.commit()
 
     def secondary_force(self) -> List[Float64]:

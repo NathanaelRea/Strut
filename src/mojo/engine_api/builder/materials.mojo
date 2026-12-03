@@ -55,16 +55,31 @@ def add_material(mut self: CaseBuilder, material: MaterialInput) raises:
     require_builder(
         self.dimension > 0
         and self.analysis_state.steps == 0
-        and material.id not in self.materials_state.material_tags
+        and (
+            material.id
+            not in self.materials_state.nd_tags if material.nd_material else material.id
+            not in self.materials_state.uniaxial_tags
+        )
     )
     require_builder(isfinite(material.E))
     self.input.materials.append(material)
     var index = len(self.input.materials) - 1
-    while index > 0 and self.input.materials[index - 1].id > material.id:
+    while index > 0 and (
+        self.input.materials[index - 1].id > material.id
+        or (
+            self.input.materials[index - 1].id == material.id
+            and self.input.materials[index - 1].nd_material
+            and not material.nd_material
+        )
+    ):
         self.input.materials[index] = self.input.materials[index - 1]
         index -= 1
     self.input.materials[index] = material
     self.materials_state.material_tags.add(material.id)
+    if material.nd_material:
+        self.materials_state.nd_tags.add(material.id)
+    else:
+        self.materials_state.uniaxial_tags.add(material.id)
 
 
 def add_ent(
@@ -288,14 +303,20 @@ def add_hardening(
     isotropic: Float64,
     kinematic: Float64,
     eta: Float64 = 0.0,
+    drain: Bool = False,
 ) raises:
     var material = MaterialInput()
     material.id = tag
-    material.type = "Hardening"
-    require_builder(E > 0 and E + isotropic + kinematic != 0)
+    material.type = "Hardening02" if drain else "Hardening"
+    if not drain:
+        require_builder(E > 0 and E + isotropic + kinematic != 0)
     material.E = E
     material.direct_uniaxial_def = UniMaterialDef(
-        UniMaterialTypeTag.Hardening, E, yield_stress, isotropic, kinematic
+        UniMaterialTypeTag.DrainHardening if drain else UniMaterialTypeTag.Hardening,
+        E,
+        yield_stress,
+        isotropic,
+        kinematic,
     )
     material.direct_uniaxial_def.p4 = eta
     add_material(self, material)
@@ -558,6 +579,69 @@ def add_concrete_cm(
     add_material(self, material)
 
 
+def add_asd_steel_slip(
+    mut self: CaseBuilder, tag: Int, base: Int, var definition: UniMaterialDef
+) raises:
+    require_builder(base in self.materials_state.uniaxial_tags)
+    var material = MaterialInput()
+    material.id = tag
+    material.type = "ASDSteel1D"
+    material.base_material = base
+    material.direct_uniaxial_def = definition^
+    add_material(self, material)
+
+
+def add_ductile_fracture(
+    mut self: CaseBuilder, tag: Int, base: Int, properties: UniMaterialDef
+) raises:
+    require_builder(base in self.materials_state.uniaxial_tags)
+    var material = MaterialInput()
+    material.id = tag
+    material.type = "DuctileFracture"
+    material.base_material = base
+    material.direct_uniaxial_def = properties
+    add_material(self, material)
+
+
+def add_penalty_material(
+    mut self: CaseBuilder, tag: Int, base: Int, penalty: Float64, add_stress: Bool
+) raises:
+    require_builder(base in self.materials_state.uniaxial_tags)
+    var material = MaterialInput()
+    material.id = tag
+    material.type = "Penalty"
+    material.base_material = base
+    material.direct_uniaxial_def = UniMaterialDef(
+        UniMaterialTypeTag.Penalty, 0.0, penalty, Float64(add_stress), 0.0
+    )
+    add_material(self, material)
+
+
+def add_creep_wrapper(
+    mut self: CaseBuilder,
+    tag: Int,
+    kind: String,
+    base: Int,
+    var parameters: List[Float64],
+    concrete: SIMD[DType.float64, 4],
+) raises:
+    require_builder(base < 0 or base in self.materials_state.uniaxial_tags)
+    var material = MaterialInput()
+    material.id = tag
+    material.type = kind
+    material.base_material = base
+    var definition = UniMaterialDef(
+        UniMaterialTypeTag.CreepWrapper, 0.0, Float64(kind == "CreepShrinkageACI209"), 0.0, 0.0
+    )
+    definition.p4 = concrete[0]
+    definition.p5 = concrete[1]
+    definition.p6 = concrete[2]
+    definition.p7 = concrete[3]
+    definition.parameters = ArcPointer(parameters^)
+    material.direct_uniaxial_def = definition^
+    add_material(self, material)
+
+
 def add_material_wrapper(
     mut self: CaseBuilder,
     tag: Int,
@@ -570,7 +654,7 @@ def add_material_wrapper(
     fatigue_limit: Float64 = 1.0,
     fatigue_slope: Float64 = -0.458,
 ) raises:
-    require_builder(base in self.materials_state.material_tags)
+    require_builder(base in self.materials_state.uniaxial_tags)
     var material = MaterialInput()
     material.id = tag
     material.type = kind
@@ -605,7 +689,7 @@ def add_composite_material(
     material.series_tolerance = tolerance
     var components: List[ParallelComponentInput] = []
     for i in range(len(children)):
-        require_builder(children[i] in self.materials_state.material_tags)
+        require_builder(children[i] in self.materials_state.uniaxial_tags)
         var factor = factors[i] if len(factors) > 0 else 1.0
         components.append(ParallelComponentInput(children[i], factor))
     material.parallel_components = components^
@@ -709,13 +793,16 @@ def add_parameterized_material(
         definition = UniMaterialDef(
             UniMaterialTypeTag.ModIMKPinching, values[0] * (1.0 + values[26]), 0.0, 0.0, 0.0
         )
+    elif kind == "IMKPeakOriented":
+        require_builder(len(values) == 23)
+        definition = UniMaterialDef(UniMaterialTypeTag.IMKPeakOriented, values[0], 0.0, 0.0, 0.0)
     elif kind == "IMKPinching":
         require_builder(len(values) == 25)
         definition = UniMaterialDef(UniMaterialTypeTag.IMKPinching, values[0], 0.0, 0.0, 0.0)
     elif kind == "HystereticSM":
-        require_builder(len(values) == 37)
+        require_builder(len(values) >= 37)
         definition = UniMaterialDef(
-            UniMaterialTypeTag.HystereticSM, values[0] / values[1], 0.0, 0.0, 0.0
+            UniMaterialTypeTag.HystereticSM, values[0] / values[1], Float64(tag), 0.0, 0.0
         )
     elif kind == "Pinching4":
         require_builder(len(values) in [27, 38])
@@ -803,6 +890,8 @@ def add_hysteretic_sm(
     degradation: List[Float64],
     rotation: List[Float64],
     xy_order: Bool,
+    deformation_limits: List[Float64],
+    force_limits: List[Float64],
 ) raises:
     var values: List[Float64] = []
     expand_hysteretic_envelope(positive, 1.0, xy_order, values)
@@ -817,6 +906,10 @@ def add_hysteretic_sm(
     values.append(beta)
     append_hysteretic_pair(values, degradation, 0.0)
     append_hysteretic_pair(values, rotation, 0.0, True)
+    if len(deformation_limits) or len(force_limits):
+        values.append(Float64(len(deformation_limits)))
+        values.extend(deformation_limits.copy())
+        values.extend(force_limits.copy())
     add_parameterized_material(self, tag, "HystereticSM", values^)
 
 

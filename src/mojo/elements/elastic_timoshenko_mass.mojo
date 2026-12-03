@@ -23,9 +23,10 @@ def _bending_mass(
     inertia: Float64,
     rigidity: Float64,
     shear: Float64,
+    euler_bernoulli: Bool,
 ):
     var l2 = length * length
-    var phi = 12.0 * rigidity / (l2 * shear)
+    var phi = 0.0 if euler_bernoulli else 12.0 * rigidity / (l2 * shear)
     var phi2 = phi * phi
     var denominator = (1.0 + phi) * (1.0 + phi)
     var a = rho * length / 210.0 / denominator
@@ -43,6 +44,8 @@ def _bending_mass(
     _symmetric(local, w, s, -near)
     _symmetric(local, v, s, far)
     _symmetric(local, w, r, -far)
+    if euler_bernoulli:
+        return
     var b = rho / area * inertia / (30.0 * length * denominator)
     _plane(
         rotary,
@@ -56,12 +59,13 @@ def _bending_mass(
     )
 
 
-def timoshenko_consistent_mass(
+def consistent_beam_mass(
     elem: ElementInput,
     sec: SectionInput,
     a: NodeInput,
     b: NodeInput,
     size: Int,
+    euler_bernoulli: Bool = False,
 ) -> List[Float64]:
     var dx = b.x - a.x
     var dy = b.y - a.y
@@ -90,6 +94,7 @@ def timoshenko_consistent_mass(
             sec.I,
             sec.E * sec.I,
             sec.shear_rigidity_y,
+            euler_bernoulli,
         )
     else:
         transform = _beam3d_transform_matrix(
@@ -123,6 +128,7 @@ def timoshenko_consistent_mass(
             sec.Iz,
             sec.E * sec.Iz,
             sec.shear_rigidity_y,
+            euler_bernoulli,
         )
         _bending_mass(
             local,
@@ -137,6 +143,7 @@ def timoshenko_consistent_mass(
             sec.Iy,
             sec.E * sec.Iy,
             sec.shear_rigidity_z,
+            euler_bernoulli,
         )
     var intermediate = _square(size)
     for i in range(size):

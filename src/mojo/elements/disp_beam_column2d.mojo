@@ -2,14 +2,19 @@ from std.collections import List
 from std.math import hypot
 from std.os import abort
 
+from elements.axial_equilibrium import axial_equilibrium_beam, axial_equilibrium_section_base
 from elements.beam_loads import beam2d_basic_fixed_end_and_reactions, beam2d_thermal_load
 from elements.beam_integration import beam_integration_rule
-from elements.nd_beam_column import nd_disp_beam_response
+from elements.nd_beam_column import (
+    nd_disp_beam_response,
+    integrate_planar_beam_section,
+    planar_section_kinematics,
+)
 from elements.force_beam_column2d import (
     force_beam_column2d_basic_displacement,
     nd_beam2d_basic_to_global,
 )
-from sections.nd_fiber import SectionVector
+from sections.nd_fiber import NDSectionResponse, SectionMatrix, SectionVector
 from elements.utils import (
     _beam2d_transform_force_local_to_global_in_place,
     _beam2d_transform_stiffness_local_to_global_in_place,
@@ -59,6 +64,7 @@ def _fiber_section2d_set_trial_from_offset(
     eps0: Float64,
     kappa: Float64,
     thermal: ThermalProfile2d,
+    cooling_predictor: Bool = False,
 ) -> FiberSection2dResponse:
     return fiber_section2d_set_trial_from_offset(
         sec_def,
@@ -68,7 +74,54 @@ def _fiber_section2d_set_trial_from_offset(
         eps0,
         kappa,
         thermal,
+        cooling_predictor=cooling_predictor,
     )
+
+
+def planar_integrated_fiber_basic(
+    mut section: FiberSection2dDef,
+    mut uniaxial_states: List[UniMaterialState],
+    offset: Int,
+    length: Float64,
+    xi: List[Float64],
+    weights: List[Float64],
+    basic: SectionVector,
+    initial: Bool = False,
+    geometric: Bool = False,
+) -> NDSectionResponse:
+    if section.nd_section:
+        return nd_disp_beam_response(
+            section.nd_section.value(), offset, length, xi, weights, basic, True, initial, geometric
+        )
+    var result = NDSectionResponse()
+    var count = section.fiber_count
+    for i in range(len(xi)):
+        var kin = planar_section_kinematics(xi[i], length, 0.0, 0.0, basic, geometric)
+        ref e = kin[1]
+        var stiffness = SectionMatrix(fill=0.0)
+        var force = SectionVector(fill=0.0)
+        if initial:
+            var inv_det = 1.0 / (
+                section.initial_f00 * section.initial_f11
+                - section.initial_f01 * section.initial_f01
+            )
+            stiffness[0] = section.initial_f11 * inv_det
+            stiffness[1] = -section.initial_f01 * inv_det
+            stiffness[7] = section.initial_f00 * inv_det
+        else:
+            var point = fiber_section2d_set_trial_from_offset(
+                section, uniaxial_states, offset + i * count, count, e[0], e[1]
+            )
+            force[0] = point.axial_force
+            force[1] = point.moment_z
+            stiffness[0] = point.k11
+            stiffness[1] = point.k12
+            stiffness[7] = point.k22
+        stiffness[6] = stiffness[1]
+        integrate_planar_beam_section(
+            result, kin[0], force, stiffness, 2, length * weights[i], xi[i], geometric
+        )
+    return result^
 
 
 def disp_beam_column2d_global_tangent_and_internal(
@@ -143,6 +196,10 @@ def disp_beam_column2d_global_tangent_and_internal(
     mut k_global_out: List[List[Float64]],
     mut f_global_out: List[Float64],
     record_committed: Bool = False,
+    cooling_predictor: Bool = False,
+    integrated_shear: Bool = False,
+    initial: Bool = False,
+    geometric: Bool = False,
 ):
     var dx = x2 - x1
     var dy = y2 - y1
@@ -163,7 +220,38 @@ def disp_beam_column2d_global_tangent_and_internal(
     var xis: List[Float64] = []
     var weights: List[Float64] = []
     beam_integration_rule(integration, num_int_pts, xis, weights)
-    if sec_def.nd_section:
+    if len(sec_def.axial_equilibrium) != 0:
+        var instance = axial_equilibrium_section_base(sec_def, elem_state_offset)
+        if (
+            instance < len(sec_def.axial_equilibrium)
+            and sec_def.axial_equilibrium[instance].iterations > 0
+        ):
+            var fixed = beam2d_basic_fixed_end_and_reactions(
+                element_loads,
+                elem_load_offsets,
+                elem_load_pool,
+                elem_index,
+                load_scale,
+                L,
+            )
+            axial_equilibrium_beam(
+                L,
+                c,
+                s,
+                u_local,
+                geom_transf,
+                sec_def,
+                uniaxial_states,
+                elem_state_offset,
+                xis,
+                weights,
+                fixed,
+                record_committed,
+                k_global_out,
+                f_global_out,
+            )
+            return
+    if integrated_shear or geometric or sec_def.nd_section:
         var displacement = force_beam_column2d_basic_displacement(
             L, u_local, geom_transf == "Corotational"
         )
@@ -175,13 +263,10 @@ def disp_beam_column2d_global_tangent_and_internal(
             0.0,
             0.0,
         ]
-        var result = nd_disp_beam_response(
-            sec_def.nd_section.value(),
-            elem_state_offset,
-            L,
-            xis,
-            weights,
-            basic,
+        var result = planar_integrated_fiber_basic(
+            sec_def, uniaxial_states, elem_state_offset, L, xis, weights, basic, initial, geometric
+        ) if integrated_shear or geometric else nd_disp_beam_response(
+            sec_def.nd_section.value(), elem_state_offset, L, xis, weights, basic
         )
         var fixed_end = beam2d_basic_fixed_end_and_reactions(
             element_loads,
@@ -239,6 +324,7 @@ def disp_beam_column2d_global_tangent_and_internal(
                 eps0,
                 kappa,
                 thermal,
+                cooling_predictor=cooling_predictor,
             )
         var wL = weight * L
         if has_element_loads:

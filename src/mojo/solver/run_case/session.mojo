@@ -1,12 +1,56 @@
+from solver.assembly.context import lagrange_constraint_force, auto_constraint_force
+from solver.assembly.stiffness_internal_damping import zero_length_frequency_damping_response
+from solver.run_case.input_types import ElementParameterUpdate
+from elements.pipe_kernel import PipeElementData
+from solver.run_case.nonlinear_convergence import ConvergenceHistory
+from solver.run_case.recorder.beam_displacement import (
+    beam_has_point_displacement,
+    displacement_stations,
+    beam_curvature_displacement,
+)
+from solver.run_case.recorder.element_dynamic_force import (
+    dynamic_element_force,
+    dynamic_force_supported,
+)
+from sections.fiber2d import fiber_section2d_set_trial_from_offset
+from sections.fiber3d import fiber_section3d_set_trial_from_offset
+from sections.nd_fiber import SectionMatrix
+from solver.run_case.recorder.beam_matrices import (
+    beam_length,
+    beam_section_index,
+    elastic_section_tangent,
+    flatten_beam_matrix,
+    integrate_beam_tangents,
+    pack_beam_matrix,
+    section_matrix_values,
+    uniform_elastic_beam_matrix,
+)
+from tag_types import AnalysisAlgorithmTag, ConstraintHandlerTag
+from materials.uniaxial.hysteretic_sm import hysteretic_sm_response_name
+from elements.tfp_kernel import tfp_response
+from elements.fp_ptv_state import fp_ptv_response
+from elements.masonry_panel import masonry_material_response
+from elements.py_macro2d import py_macro_axis
+from solver.assembly.stiffness_internal_links import updated_lagrangian_beam_force
+from elements.quad4 import QuadMatrix, QuadVector
+from elements.tpb1d import tpb1d_response
 from solver.run_case.recorder.output import _merge_envelope_rows
 from solver.assembly.context import AssemblyState
+from solver.run_case.analysis.solid_sensitivity import elastic_element_displacement_sensitivity
+from solver.run_case.analysis.beam_sensitivity import elastic_planar_section_deformation
 from elements import ForceBeamColumn2dScratch
 from solver.run_case.analysis.min_unbal_disp_norm import MinUnbalDispNormState
 from solver.assembly.frame3d_scratch import Frame3dAssemblyScratch
 from json_native import JsonDocument, parse_json_native
-from solver.assembly import assemble_internal_forces_typed_soa
+from solver.assembly import (
+    assemble_global_stiffness_typed_soa,
+    assemble_internal_forces_typed_soa,
+)
+from solver.run_case.helpers import _collapse_matrix_by_mpc, _collapse_vector_by_mpc
 from solver.run_case.recorder.responses import (
     _element_basic_force_for_recorder,
+    component_record,
+    n4_biaxial_material_response,
     _element_deformation_for_recorder,
     _element_force_global_for_recorder,
     _element_local_force_for_recorder,
@@ -15,6 +59,7 @@ from solver.run_case.recorder.responses import (
 from solver.run_case.input_types import (
     CaseInput,
     StageInput,
+    RayleighInput,
     parse_case_input_native_from_source,
     parse_stage_input_from_native,
     ElementLoadInput,
@@ -25,14 +70,20 @@ from solver.run_case.input_types import (
     _json_get_string,
 )
 from solver.run_case.analysis_context import AnalysisModel
+from solver.run_case.analysis.transient_sparse import TransientSparseMatrices
+from solver.run_case.analysis.modal_output import modal_factor_data
 from solver.run_case.load_state import (
+    PlainPatternLoads,
+    add_plain_pattern_nodal_loads,
     add_uniform_excitation_load,
     build_active_element_load_state,
     build_active_nodal_load,
 )
+from solver.sparse_pattern import SparsePattern
 from solver.time_series import TimeSeriesInput, eval_time_series_input
-from tag_types import PatternTypeTag
+from tag_types import ElementTypeTag, PatternTypeTag, GeomTransfTag
 from std.pathlib import Path
+from std.math import sqrt
 from strut_io import CaseSourceInfo, make_output_dir, output_file_path
 from std.ffi import c_int, c_ssize_t, external_call
 from std.sys._libc import close, dup, fclose, fdopen, FILE_ptr
@@ -41,18 +92,53 @@ from std.sys._libc import close, dup, fclose, fdopen, FILE_ptr
 comptime SessionBorrow[T: AnyType] = Pointer[T, ImmUntrackedOrigin]
 
 
-@fieldwise_init
 struct SessionQuery(Movable):
     var operation: String
     var tag: Int
     var element_response: String
     var material_stress: Bool
     var section: Int
+    var dynamic_rayleigh: Optional[RayleighInput]
+    var dynamic_node_states: Optional[Dict[Int, List[Float64]]]
+
+    def __init__(
+        out self,
+        var operation: String,
+        tag: Int,
+        var element_response: String,
+        material_stress: Bool,
+        section: Int,
+    ):
+        self.operation = operation^
+        self.tag = tag
+        self.element_response = element_response^
+        self.material_stress = material_stress
+        self.section = section
+        self.dynamic_rayleigh = None
+        self.dynamic_node_states = None
+
+
+@fieldwise_init
+struct RecorderSeed(Copyable, Movable):
+    var files: List[String]
+    var buffers: List[String]
+    var times: List[Float64]
+
+    def __init__(out self):
+        self.files = []
+        self.buffers = []
+        self.times = []
 
 
 struct SessionCommand(Movable):
     var query: SessionQuery
+    var truss_material_updates: List[ElementParameterUpdate]
+    var nodal_mass: List[Float64]
+    var node_states: Dict[Int, List[Float64]]
+    var pipe_updates: Dict[Int, PipeElementData]
+    var node_coordinates: Dict[Int, SIMD[DType.float64, 4]]
     var stage: Optional[StageInput]
+    var recorder_seed: Optional[RecorderSeed]
     var recorders: Optional[CaseInput]
     var observation_tags: List[Int]
     var time: Optional[Float64]
@@ -60,10 +146,17 @@ struct SessionCommand(Movable):
     var resume: Bool
     var resume_integrator: Bool
     var refresh_static_reference: Bool
+    var reset_algorithm_stats: Bool
 
     def __init__(out self, var operation: String):
         self.query = SessionQuery(operation^, -1, "", False, 1)
+        self.truss_material_updates = []
+        self.nodal_mass = []
+        self.node_states = {}
+        self.pipe_updates = {}
+        self.node_coordinates = {}
         self.stage = None
+        self.recorder_seed = None
         self.recorders = None
         self.observation_tags = []
         self.time = None
@@ -71,6 +164,7 @@ struct SessionCommand(Movable):
         self.resume = True
         self.resume_integrator = False
         self.refresh_static_reference = False
+        self.reset_algorithm_stats = False
 
 
 struct SessionModes(Movable):
@@ -91,6 +185,7 @@ struct SessionResponse(Movable):
     var values: List[Float64]
     var node_dofs: Int
     var time: Optional[Float64]
+    var recorder_seed: Optional[RecorderSeed]
 
     def __init__(
         out self,
@@ -102,6 +197,7 @@ struct SessionResponse(Movable):
         var values: List[Float64] = [],
         node_dofs: Int = 0,
         var time: Optional[Float64] = None,
+        var recorder_seed: Optional[RecorderSeed] = None,
     ):
         self.error = error^
         self.status = status
@@ -111,6 +207,7 @@ struct SessionResponse(Movable):
         self.values = values^
         self.node_dofs = node_dofs
         self.time = time^
+        self.recorder_seed = recorder_seed^
 
 
 comptime SessionContext = Pointer[UInt8, MutUntrackedOrigin]
@@ -209,6 +306,9 @@ struct SessionProtocol(Movable):
                     command.recorders = parse_case_input_native_from_source(doc, source)
                 command.stage = parse_stage_input_from_native(doc, stage_index, source)
                 if op == "analyze":
+                    command.reset_algorithm_stats = _json_get_bool(
+                        doc, root, "reset_algorithm_stats", False
+                    )
                     command.resume_integrator = _json_get_bool(
                         doc, root, "resume_integrator", False
                     )
@@ -253,6 +353,23 @@ struct SessionProgress(Movable):
     var observed_nodes: List[Int]
     var binary_reply: Bool
     var reply_words: List[Float64]
+    var test_history: ConvergenceHistory
+    var algorithm_tag: Int
+    var algorithm_iterations: Int
+    var algorithm_factorizations: Int
+    var algorithm_accelerated: Bool
+    var algorithm_counts_iterations: Bool
+    var transient_soe: Optional[SessionBorrow[TransientSparseMatrices]]
+    var transient_soe_mass_scale: Float64
+    var transient_soe_damping_scale: Float64
+    var assembled_soe_pattern: SparsePattern
+    var assembled_soe_values: List[Float64]
+    var assembled_soe_rhs: List[Float64]
+    var last_soe_solution: List[Float64]
+    var equation_numbers: List[Int]
+    var equation_count: Int
+    var equation_constraints: Int
+    var applied_rayleigh: RayleighInput
     var requested_steps: Int
     var command_start_step: Int
     var replied: Bool
@@ -280,6 +397,7 @@ struct SessionProgress(Movable):
     var const_element_loads: SessionBorrow[List[ElementLoadInput]]
     var pattern_element_loads: SessionBorrow[List[ElementLoadInput]]
     var uniform_excitations: SessionBorrow[List[UniformExcitationInput]]
+    var plain_patterns: SessionBorrow[List[PlainPatternLoads]]
     var pattern_type_tag: Int
     var recorder_output_path: String
 
@@ -293,6 +411,23 @@ struct SessionProgress(Movable):
         self.observed_nodes = []
         self.binary_reply = False
         self.reply_words = []
+        self.test_history = ConvergenceHistory()
+        self.algorithm_tag = AnalysisAlgorithmTag.Unknown
+        self.algorithm_iterations = 0
+        self.algorithm_factorizations = 0
+        self.algorithm_accelerated = False
+        self.algorithm_counts_iterations = False
+        self.transient_soe = None
+        self.transient_soe_mass_scale = 0.0
+        self.transient_soe_damping_scale = 0.0
+        self.assembled_soe_pattern = SparsePattern()
+        self.assembled_soe_values = []
+        self.assembled_soe_rhs = []
+        self.last_soe_solution = []
+        self.equation_numbers = []
+        self.equation_count = -1
+        self.equation_constraints = ConstraintHandlerTag.Plain
+        self.applied_rayleigh = RayleighInput()
         self.requested_steps = 0
         self.command_start_step = 0
         self.replied = False
@@ -317,8 +452,72 @@ struct SessionProgress(Movable):
         self.const_element_loads = SessionBorrow[List[ElementLoadInput]].unsafe_dangling()
         self.pattern_element_loads = SessionBorrow[List[ElementLoadInput]].unsafe_dangling()
         self.uniform_excitations = SessionBorrow[List[UniformExcitationInput]].unsafe_dangling()
+        self.plain_patterns = SessionBorrow[List[PlainPatternLoads]].unsafe_dangling()
         self.pattern_type_tag = PatternTypeTag.Plain
         self.recorder_output_path = ""
+
+    def bind_transient_soe(
+        mut self, mats: TransientSparseMatrices, mass_scale: Float64, damping_scale: Float64
+    ):
+        self.transient_soe = Pointer(to=mats).unsafe_origin_cast[ImmUntrackedOrigin]()
+        self.transient_soe_mass_scale = mass_scale
+        self.transient_soe_damping_scale = damping_scale
+
+    def record_soe_solution(mut self, solution: List[Float64], count: Int):
+        if self.enabled:
+            self.last_soe_solution.resize(count, 0.0)
+            for i in range(count):
+                self.last_soe_solution[i] = solution[i]
+
+    def number_equations(mut self, numbers: List[Int], count: Int, constraints: Int):
+        if self.enabled:
+            self.equation_numbers = numbers.copy()
+            self.equation_count = count
+            self.equation_constraints = constraints
+
+    def reset_algorithm_stats(mut self):
+        self.algorithm_tag = AnalysisAlgorithmTag.Unknown
+        self.algorithm_iterations = 0
+        self.algorithm_factorizations = 0
+        self.algorithm_accelerated = False
+        self.algorithm_counts_iterations = False
+
+    def begin_algorithm_step(mut self, tag: Int):
+        if not self.enabled:
+            return
+        if tag != self.algorithm_tag:
+            self.reset_algorithm_stats()
+            self.algorithm_tag = tag
+            self.algorithm_accelerated = tag in [
+                AnalysisAlgorithmTag.KrylovNewton,
+                AnalysisAlgorithmTag.PeriodicNewton,
+                AnalysisAlgorithmTag.RaphsonNewton,
+                AnalysisAlgorithmTag.SecantNewton,
+            ]
+            self.algorithm_counts_iterations = self.algorithm_accelerated or tag in [
+                AnalysisAlgorithmTag.Newton,
+                AnalysisAlgorithmTag.NewtonHallM,
+                AnalysisAlgorithmTag.ModifiedNewton,
+                AnalysisAlgorithmTag.ModifiedNewtonInitial,
+            ]
+        if not self.algorithm_accelerated:
+            self.algorithm_iterations = 0
+
+    def note_algorithm_tangent(mut self, formed: Bool):
+        if self.algorithm_accelerated and formed:
+            self.algorithm_factorizations += 1
+
+    def note_algorithm_update(mut self):
+        if self.algorithm_counts_iterations:
+            self.algorithm_iterations += 1
+
+    def begin_test(
+        mut self, tag: Int, limit: Int, track: Bool = False
+    ) -> Optional[Pointer[ConvergenceHistory, MutUntrackedOrigin]]:
+        if not self.enabled and not track:
+            return None
+        self.test_history.reset(tag, limit)
+        return Pointer(to=self.test_history).unsafe_origin_cast[MutUntrackedOrigin]()
 
     def reset_static_integrator(mut self):
         self.displacement_increment = None
@@ -337,6 +536,7 @@ struct SessionProgress(Movable):
         const_element_loads: List[ElementLoadInput],
         pattern_element_loads: List[ElementLoadInput],
         uniform_excitations: List[UniformExcitationInput],
+        plain_patterns: List[PlainPatternLoads],
         pattern_type_tag: Int,
     ):
         self.const_F = Pointer(to=const_F).unsafe_origin_cast[ImmUntrackedOrigin]()
@@ -350,6 +550,7 @@ struct SessionProgress(Movable):
         self.uniform_excitations = Pointer(to=uniform_excitations).unsafe_origin_cast[
             ImmUntrackedOrigin
         ]()
+        self.plain_patterns = Pointer(to=plain_patterns).unsafe_origin_cast[ImmUntrackedOrigin]()
         self.pattern_type_tag = pattern_type_tag
 
     def read(mut self, time: Float64) raises -> SessionCommand:
@@ -365,6 +566,13 @@ struct SessionProgress(Movable):
         ref callbacks = self.callbacks.unsafe_value()
         return callbacks.receive(callbacks.context)
 
+    def save_recorder_seed(self, var seed: RecorderSeed) raises:
+        if self.callbacks:
+            ref callbacks = self.callbacks.unsafe_value()
+            callbacks.send(callbacks.context, SessionResponse(recorder_seed=seed^))
+        else:
+            self.acknowledge()
+
     def acknowledge(self, opened: Bool = False, var error: String = "") raises:
         if self.callbacks:
             ref callbacks = self.callbacks.unsafe_value()
@@ -377,6 +585,8 @@ struct SessionProgress(Movable):
             self.protocol.reply('{"status":0}')
 
     def begin_command(mut self, steps: Int, start_step: Int, binary_reply: Bool):
+        self.assembled_soe_values.clear()
+        self.assembled_soe_rhs.clear()
         self.requested_steps = steps
         self.command_start_step = start_step
         self.replied = False
@@ -485,6 +695,7 @@ struct SessionProgress(Movable):
         envelope_max: List[List[Float64]],
         envelope_abs: List[List[Float64]],
         can_continue: Bool = True,
+        element_displacement: List[Float64] = [],
     ) raises -> Int:
         self.reply_result(time, u, v, a)
         self.replied = True
@@ -538,6 +749,7 @@ struct SessionProgress(Movable):
                 a,
                 assembly_state,
                 frame3d,
+                element_displacement,
             ):
                 continue
             self.pending = command^
@@ -553,6 +765,7 @@ struct SessionProgress(Movable):
         a: List[Float64],
         mut assembly_state: AssemblyState,
         mut frame3d: Frame3dAssemblyScratch,
+        element_displacement: List[Float64] = [],
     ) raises -> Bool:
         var response = self.query(
             request,
@@ -563,6 +776,7 @@ struct SessionProgress(Movable):
             a,
             assembly_state,
             frame3d,
+            element_displacement,
         )
         if not response:
             return False
@@ -601,6 +815,7 @@ struct SessionProgress(Movable):
         a: List[Float64],
         mut assembly_state: AssemblyState,
         mut frame3d: Frame3dAssemblyScratch,
+        element_displacement: List[Float64] = [],
     ) raises -> Optional[SessionResponse]:
         ref uniaxial_states = assembly_state.uniaxial_states
         ref force_basic_q = assembly_state.force_basic_q
@@ -611,6 +826,111 @@ struct SessionProgress(Movable):
         if op == "time":
             return SessionResponse(time=replay_time)
         ref model = self.model[]
+        if op == "systemSize":
+            return SessionResponse(values=[Float64(max(0, self.equation_count))])
+        if op == "numIter":
+            return SessionResponse(values=[Float64(self.algorithm_iterations)])
+        if op == "numFact":
+            return SessionResponse(values=[Float64(self.algorithm_factorizations)])
+        if op == "testIter":
+            return SessionResponse(values=[Float64(self.test_history.iterations)])
+        if op == "testNorm":
+            return SessionResponse(values=self.test_history.norms.copy())
+        if op in ["nodeDOFs", "findNodeWithID"]:
+            var find = op == "findNodeWithID"
+            if self.equation_count < 0:
+                if find:
+                    return SessionResponse()
+                return SessionResponse(error="nodeDOFs DOF group null")
+            var nodes: List[Int] = []
+            if find:
+                for node in range(len(model.assembly.typed_nodes)):
+                    nodes.append(node)
+            else:
+                var tag = request.tag
+                ref remap = model.assembly.id_to_index
+                if tag < 0 or tag >= len(remap) or remap[tag] < 0:
+                    return SessionResponse(error="unknown node")
+                nodes.append(remap[tag])
+            var result: List[Float64] = []
+            for node in nodes:
+                var equations: List[Float64] = []
+                var retained: List[Int] = []
+                var ndf = model.assembly.typed_nodes[node].ndf
+                var transformed = self.equation_constraints == ConstraintHandlerTag.Transformation
+                for i in range(ndf):
+                    var dof = model.assembly.node_response_dof(node, i + 1)
+                    var equation = self.equation_numbers[dof]
+                    if equation < 0 and model.mpc_slave_dof[dof]:
+                        var start = model.mpc_row_offsets[dof]
+                        var stop = model.mpc_row_offsets[dof + 1]
+                        if transformed:
+                            for j in range(start, stop):
+                                var master = model.mpc_dof_pool[j]
+                                if master not in retained:
+                                    retained.append(master)
+                            continue
+                        if start < stop:
+                            equation = self.equation_numbers[model.mpc_dof_pool[start]]
+                    equations.append(Float64(equation))
+                for dof in retained:
+                    equations.append(Float64(self.equation_numbers[dof]))
+                equations.resize(ndf, -1.0)
+                if not find:
+                    return SessionResponse(values=equations^)
+                if Float64(request.tag) in equations:
+                    result.append(Float64(model.assembly.typed_nodes[node].id))
+            return SessionResponse(values=result^)
+        if op == "sensNodeDisp":
+            var node_index = model.assembly.id_to_index[request.tag]
+            var dof = node_index * model.assembly.ndf + request.section - 1
+            var values = elastic_element_displacement_sensitivity(
+                model, assembly_state, u, request.element_response
+            )
+            return SessionResponse(values=[values[dof]])
+        if op == "sensSectionForce":
+            var index = model.assembly.elem_id_to_index[request.tag]
+            ref element = model.assembly.typed_elements[index]
+            ref section = model.assembly.typed_sections_by_id[element.section]
+            var (strain, curvature) = elastic_planar_section_deformation(
+                model, index, request.section, u
+            )
+            var axial = 0.0
+            var moment = 0.0
+            for target in request.element_response.split("\n"):
+                if target.byte_length() == 0:
+                    continue
+                var fields = target.split(" ")
+                if Int(fields[0]) != request.tag:
+                    continue
+                if fields[1] == "beam.E":
+                    axial += section.A * strain
+                    moment += section.I * curvature
+                elif fields[1] == "beam.A":
+                    axial += section.E * strain
+                elif fields[1] == "beam.I":
+                    moment += section.E * curvature
+            if request.material_stress:
+                var derivative = elastic_element_displacement_sensitivity(
+                    model, assembly_state, u, request.element_response
+                )
+                var (strain_derivative, curvature_derivative) = elastic_planar_section_deformation(
+                    model, index, request.section, derivative
+                )
+                axial += section.E * section.A * strain_derivative
+                moment += section.E * section.I * curvature_derivative
+            return SessionResponse(values=[axial, moment])
+        if op == "modalProperties":
+            return SessionResponse(
+                values=modal_factor_data(
+                    model,
+                    assembly_state,
+                    request.tag,
+                    self.modes.eigenvalues,
+                    self.modes.mode_shapes,
+                    request.material_stress,
+                )
+            )
         if op == "nodeEigenvector":
             var tag = request.tag
             if (
@@ -635,15 +955,18 @@ struct SessionProgress(Movable):
                 or model.assembly.id_to_index[node] < 0
             ):
                 return SessionResponse(error="unknown node")
-            var start = model.assembly.id_to_index[node] * model.assembly.ndf
+            var index = model.assembly.id_to_index[node]
+            var width = 9 if index in model.assembly.joint3d_auxiliary else model.assembly.ndf
             var values: List[Float64] = []
-            for component in range(model.assembly.ndf):
-                values.append(u[start + component])
-            for component in range(model.assembly.ndf):
-                values.append(v[start + component])
-            for component in range(model.assembly.ndf):
-                values.append(a[start + component])
-            return SessionResponse(values=values^, node_dofs=model.assembly.ndf)
+            for component in range(width):
+                values.append(u[model.assembly.node_response_dof(index, component + 1)])
+            for component in range(width):
+                var dof = model.assembly.node_response_dof(index, component + 1)
+                values.append(assembly_state.remote_node_kinematics(dof, False, v[dof]))
+            for component in range(width):
+                var dof = model.assembly.node_response_dof(index, component + 1)
+                values.append(assembly_state.remote_node_kinematics(dof, True, a[dof]))
+            return SessionResponse(values=values^, node_dofs=width)
         if op == "element":
             var tag = request.tag
             if (
@@ -653,20 +976,637 @@ struct SessionProgress(Movable):
             ):
                 return SessionResponse(error="unknown element")
             var elem_index = model.assembly.elem_id_to_index[tag]
-            ref elem = model.assembly.typed_elements[elem_index]
             var kind = request.element_response
+            if kind in ["element_force", "element_local_force", "element_loaded_local_force"]:
+                var source = model.assembly.response_source(elem_index)
+                if source != elem_index:
+                    elem_index = source
+                    kind = "element_force"
+            ref elem = model.assembly.typed_elements[elem_index]
+            if kind in ["zeroLength basic damping", "zeroLength global damping"]:
+                return SessionResponse(
+                    values=zero_length_frequency_damping_response(
+                        model, assembly_state, elem_index, kind == "zeroLength basic damping"
+                    )
+                )
+            var dynamic_force = kind == "element_dynamic_force"
+            if dynamic_force and not dynamic_force_supported(elem, model):
+                return SessionResponse(error="eleDynamicalForce unsupported for " + elem.type)
+            if kind.startswith("cbdi_point ") or kind in [
+                "section_point_global",
+                "section_point_local",
+            ]:
+                if elem.section < 0 or elem.section >= len(model.assembly.typed_sections_by_id):
+                    return SessionResponse()
+                ref section = model.assembly.typed_sections_by_id[elem.section]
+                var arbitrary = kind.startswith("cbdi_point ")
+                if not beam_has_point_displacement(elem, section, arbitrary):
+                    return SessionResponse()
+                var poi = request.section - 1
+                if not arbitrary and (poi < 0 or poi >= elem.num_int_pts):
+                    return SessionResponse(error="sectionDisplacement section index out of range")
+                var xi = atof(StringSpan(kind[byte=11:])) if arbitrary else 0.0
+                if arbitrary and not (0.0 <= xi <= 1.0):
+                    return SessionResponse(
+                        error="cbdiDisplacement position must be between zero and one"
+                    )
+                if elem.geom_tag == GeomTransfTag.Corotational:
+                    return SessionResponse(values=[0.0, 0.0, 0.0])
+                ref first_node = model.assembly.typed_nodes[elem.node_index_1]
+                ref last_node = model.assembly.typed_nodes[elem.node_index_2]
+                var length = sqrt(
+                    (last_node.x - first_node.x) ** 2
+                    + (last_node.y - first_node.y) ** 2
+                    + (last_node.z - first_node.z) ** 2
+                )
+                var stations = displacement_stations(elem, section, length)
+                if not arbitrary:
+                    xi = stations[poi]
+                var spatial = elem.type_tag == ElementTypeTag.ForceBeamColumn3d
+                var ndm = 3 if spatial else 2
+                var node_i: List[Float64] = []
+                var node_j: List[Float64] = []
+                for i in range(ndm):
+                    node_i.append(u[model.assembly.node_response_dof(elem.node_index_1, i + 1)])
+                    node_j.append(u[model.assembly.node_response_dof(elem.node_index_2, i + 1)])
+                var curvature_z: List[Float64] = []
+                var curvature_y: List[Float64] = []
+                var y_index = 2
+                if (
+                    spatial
+                    and not section.nd_fiber
+                    and section.base_section < 0
+                    and (section.shear_rigidity_y != 0.0 or section.shear_rigidity_z != 0.0)
+                ):
+                    y_index = 3
+                for i in range(len(stations)):
+                    var response = self.query(
+                        SessionQuery("element", tag, "section_curvature_deformation", False, i + 1),
+                        replay_time,
+                        committed_pattern_scale,
+                        u,
+                        v,
+                        a,
+                        assembly_state,
+                        frame3d,
+                    )
+                    if not response:
+                        return SessionResponse(error="section curvature missing")
+                    ref deformation = response.value().values
+                    if len(deformation) < 2 or (spatial and len(deformation) <= y_index):
+                        return SessionResponse(error="section curvature missing")
+                    curvature_z.append(deformation[1])
+                    curvature_y.append(deformation[y_index] if spatial else 0.0)
+                return SessionResponse(
+                    values=beam_curvature_displacement(
+                        elem,
+                        first_node,
+                        last_node,
+                        node_i,
+                        node_j,
+                        stations,
+                        curvature_z,
+                        curvature_y,
+                        xi,
+                        kind == "section_point_local" and not elem.cbdi.enabled(),
+                    )
+                )
+            if kind.startswith("remote "):
+                return SessionResponse(
+                    values=assembly_state.remote_response(
+                        elem_index, elem, String(kind[byte=7:]), u
+                    )
+                )
             var material_stress = request.material_stress
+            if kind in [
+                "frame_basic_stiffness",
+                "section_stiffness",
+                "section_flexibility",
+                "section_codes",
+            ]:
+                if elem.section < 0 or elem.section >= len(model.assembly.typed_sections_by_id):
+                    return SessionResponse()
+                ref sec = model.assembly.typed_sections_by_id[elem.section]
+                var section_codes = beam_section_index(elem, sec, request.section)
+                var offset = model.assembly.elem_uniaxial_offsets[elem_index]
+                if kind == "section_codes":
+                    var codes: List[Float64] = []
+                    for code in section_codes:
+                        codes.append(Float64(code))
+                    return SessionResponse(values=codes^)
+                var point = request.section - 1
+                if kind == "frame_basic_stiffness":
+                    var length = beam_length(elem, model.assembly.typed_nodes)
+                    if sec.type in ["ElasticSection2d", "ElasticSection3d"]:
+                        return SessionResponse(
+                            values=uniform_elastic_beam_matrix(elem, sec, length)
+                        )
+                    if len(section_codes) == 0 or sec.nd_fiber or sec.cbdi.enabled():
+                        return SessionResponse()
+                    if elem.type == "forceBeamColumn2d" or elem.type == "forceBeamColumn3d":
+                        var state = model.assembly.force_basic_offsets[elem_index]
+                        var count = model.assembly.force_basic_counts[elem_index]
+                        var n = elem.num_int_pts
+                        if elem.type == "forceBeamColumn2d" and count >= 14 + 2 * n:
+                            var k = state + 6 + 2 * n
+                            if force_basic_q[k + 7] != 0.0:
+                                return SessionResponse(
+                                    values=[
+                                        force_basic_q[k],
+                                        force_basic_q[k + 1],
+                                        force_basic_q[k + 2],
+                                        force_basic_q[k + 3],
+                                        force_basic_q[k + 4],
+                                        force_basic_q[k + 5],
+                                        force_basic_q[k + 2],
+                                        force_basic_q[k + 5],
+                                        force_basic_q[k + 6],
+                                    ]
+                                )
+                        if elem.type == "forceBeamColumn3d" and count >= 37 + 3 * n:
+                            var k = state + 11 + 3 * n
+                            if force_basic_q[k + 25] != 0.0:
+                                var matrix = SectionMatrix(fill=0.0)
+                                for i in range(5):
+                                    for j in range(5):
+                                        matrix[6 * i + j] = force_basic_q[k + 5 * i + j]
+                                matrix[35] = sec.G * sec.J / length
+                                return SessionResponse(values=flatten_beam_matrix(matrix, 6))
+                    if elem.type not in [
+                        "forceBeamColumn2d",
+                        "forceBeamColumn3d",
+                        "dispBeamColumn2d",
+                        "dispBeamColumn3d",
+                    ]:
+                        return SessionResponse()
+                    var points: List[SectionMatrix] = []
+                    for ip in range(elem.num_int_pts):
+                        var result = self.query(
+                            SessionQuery("element", tag, "section_stiffness", False, ip + 1),
+                            replay_time,
+                            committed_pattern_scale,
+                            u,
+                            v,
+                            a,
+                            assembly_state,
+                            frame3d,
+                        )
+                        var order = len(section_codes)
+                        if not result or len(result.value().values) != order * order:
+                            return SessionResponse()
+                        points.append(pack_beam_matrix(result.value().values, order))
+                    return SessionResponse(
+                        values=integrate_beam_tangents(
+                            elem,
+                            section_codes,
+                            points,
+                            length,
+                            sec.type == "FiberSection3d",
+                            elem.type in ["forceBeamColumn2d", "forceBeamColumn3d"],
+                        )
+                    )
+                if len(section_codes) == 0:
+                    return SessionResponse()
+                var tangent = SectionMatrix(fill=0.0)
+                if sec.type in ["ElasticSection2d", "ElasticSection3d"]:
+                    tangent = elastic_section_tangent(sec, section_codes)
+                elif sec.nd_fiber:
+                    if sec.type == "FiberSection2d":
+                        ref section = fiber_section_defs[
+                            model.assembly.fiber_section_index_by_id[elem.section]
+                        ].nd_section.value()
+                        tangent = section.responses[
+                            offset // section.stride() + point
+                        ].tangent.copy()
+                    else:
+                        ref section = fiber_section3d_defs[
+                            model.assembly.fiber_section3d_index_by_id[elem.section]
+                        ].nd_section.value()
+                        tangent = section.responses[
+                            offset // section.stride() + point
+                        ].tangent.copy()
+                else:
+                    var result = self.query(
+                        SessionQuery("element", tag, "section_deformation", False, request.section),
+                        replay_time,
+                        committed_pattern_scale,
+                        u,
+                        v,
+                        a,
+                        assembly_state,
+                        frame3d,
+                    )
+                    if not result or len(result.value().values) < 2:
+                        return SessionResponse()
+                    ref deformation = result.value().values
+                    if sec.type == "FiberSection2d":
+                        ref section = fiber_section_defs[
+                            model.assembly.fiber_section_index_by_id[elem.section]
+                        ]
+                        var entry = fiber_section2d_set_trial_from_offset(
+                            section,
+                            uniaxial_states,
+                            offset + point * section.fiber_count,
+                            section.fiber_count,
+                            deformation[0],
+                            deformation[1],
+                        )
+                        tangent[0] = entry.k11
+                        tangent[1] = entry.k12
+                        tangent[6] = entry.k12
+                        tangent[7] = entry.k22
+                    elif len(deformation) == 4:
+                        ref section = fiber_section3d_defs[
+                            model.assembly.fiber_section3d_index_by_id[elem.section]
+                        ]
+                        var entry = fiber_section3d_set_trial_from_offset(
+                            section,
+                            uniaxial_states,
+                            offset + point * section.fiber_count,
+                            section.fiber_count,
+                            deformation[0],
+                            deformation[2],
+                            deformation[1],
+                        )
+                        tangent[0] = entry.k11
+                        tangent[1] = entry.k13
+                        tangent[2] = entry.k12
+                        tangent[6] = entry.k13
+                        tangent[7] = entry.k33
+                        tangent[8] = entry.k23
+                        tangent[12] = entry.k12
+                        tangent[13] = entry.k23
+                        tangent[14] = entry.k22
+                        tangent[21] = sec.G * sec.J
+                    else:
+                        return SessionResponse()
+                return SessionResponse(
+                    values=section_matrix_values(
+                        tangent,
+                        len(section_codes),
+                        kind == "section_flexibility",
+                    )
+                )
+            if kind == "frame_basic_force":
+                if model.assembly.typed_sections_by_id[elem.section].type == "ElasticSection2d":
+                    # The elastic assembly shortcut derives basic forces on demand.
+                    _ = self.query(
+                        SessionQuery("element", tag, "element_force", False, 0),
+                        replay_time,
+                        committed_pattern_scale,
+                        u,
+                        v,
+                        a,
+                        assembly_state,
+                        frame3d,
+                    )
+                var offset = model.assembly.force_basic_offsets[elem_index]
+                var values: List[Float64] = []
+                for i in range(3):
+                    values.append(assembly_state.force_basic_q[offset + i])
+                return SessionResponse(values=values^)
             var sec_no = request.section
+            if elem.rocking_bc and kind.startswith("rock "):
+                return SessionResponse(
+                    values=shell_cache.continuum.record_response(
+                        elem_index,
+                        String(kind[byte=5:]),
+                        0,
+                        "",
+                        u,
+                    )
+                )
+            if elem.beam_gt and kind.startswith("beamGT "):
+                return SessionResponse(
+                    values=shell_cache.continuum.record_response(
+                        elem_index,
+                        String(kind[byte=7:]),
+                        0,
+                        "",
+                        u,
+                    )
+                )
+            if elem.wheel_rail and kind.startswith("wheel "):
+                return SessionResponse(
+                    values=shell_cache.continuum.record_response(
+                        elem_index,
+                        String(kind[byte=6:]),
+                        0,
+                        "",
+                        u,
+                    )
+                )
+            if elem.type == "Inno3DPnPJoint" and kind.startswith("inno "):
+                var response = String(kind[byte=5:])
+                var material = ""
+                if response.startswith("spring "):
+                    material = String(response[byte=7:])
+                    response = "spring"
+                return SessionResponse(
+                    values=shell_cache.continuum.record_response(
+                        elem_index,
+                        response,
+                        sec_no,
+                        material,
+                        u,
+                    )
+                )
+            if elem.type == "Joint3D":
+                var response = "global" if kind == "element_force" else String(kind[byte=8:])
+                return SessionResponse(
+                    values=shell_cache.continuum.record_response(elem_index, response, 0, "", u)
+                )
+            if elem.tfp and kind.startswith("tfp "):
+                var offset = model.assembly.elem_uniaxial_offsets[elem_index]
+                var id = model.assembly.elem_uniaxial_state_ids[offset]
+                return SessionResponse(
+                    values=tfp_response(
+                        uniaxial_states[id].bearing_history[0].tfp[0], kind == "tfp vp"
+                    )
+                )
+
+            if elem.triple_pendulum.sliding and kind.startswith("tfpx "):
+                var id = model.assembly.elem_uniaxial_state_ids[
+                    model.assembly.elem_uniaxial_offsets[elem_index]
+                ]
+                return SessionResponse(
+                    values=uniaxial_states[id]
+                    .bearing_history[0]
+                    .triple[0]
+                    .thermal[0]
+                    .response(String(kind[byte=5:]))
+                )
+            if elem.fp_ptv and kind.startswith("ptv "):
+                var id = model.assembly.elem_uniaxial_state_ids[
+                    model.assembly.elem_uniaxial_offsets[elem_index]
+                ]
+                return SessionResponse(
+                    values=fp_ptv_response(
+                        uniaxial_states[id].bearing_history[0].ptv[0], String(kind[byte=4:])
+                    )
+                )
+
+            if elem.type_tag == ElementTypeTag.QuadBeamEmbedContact and (
+                kind == "element_force" or kind.startswith("quad_beam_embed ")
+            ):
+                ref contact = shell_cache.quad_beam_contacts[
+                    shell_cache.quad_beam_contact_index[elem_index]
+                ]
+                return SessionResponse(
+                    values=contact.response(
+                        String(kind[byte=16:]) if kind.startswith("quad_beam_embed ") else "global"
+                    )
+                )
+
+            if elem.gnl_beam and kind == "element_force":
+                var id = model.assembly.elem_uniaxial_state_ids[
+                    model.assembly.elem_uniaxial_offsets[elem_index]
+                ]
+                return SessionResponse(
+                    values=updated_lagrangian_beam_force(
+                        elem,
+                        model.assembly.typed_nodes,
+                        u,
+                        uniaxial_states[id],
+                    )
+                )
+            if elem.masonry_panel and kind.startswith("masonry material "):
+                if sec_no < 1 or sec_no > 6:
+                    return SessionResponse()
+                var offset = model.assembly.elem_uniaxial_offsets[elem_index]
+                var state_id = model.assembly.elem_uniaxial_state_ids[offset + sec_no - 1]
+                return SessionResponse(
+                    values=masonry_material_response(
+                        String(kind[byte=17:]), uniaxial_states[state_id]
+                    )
+                )
+            if elem.masonry_panel and (kind.startswith("masonry ") or kind == "element_force"):
+                var response = String(kind[byte=8:]) if kind.startswith("masonry ") else "global"
+                return SessionResponse(
+                    values=elem.masonry_panel.value().record(
+                        response,
+                        model.assembly.elem_uniaxial_offsets[elem_index],
+                        model.assembly.elem_uniaxial_state_ids,
+                        uniaxial_states,
+                    )
+                )
+            if elem.lehigh_joint and (kind.startswith("lehigh ") or kind == "element_force"):
+                var response = String(kind[byte=7:]) if kind.startswith(
+                    "lehigh "
+                ) else "globalForces"
+                return SessionResponse(
+                    values=elem.lehigh_joint.value().record(
+                        response,
+                        model.assembly.elem_uniaxial_offsets[elem_index],
+                        model.assembly.elem_uniaxial_state_ids,
+                        uniaxial_states,
+                    )
+                )
+            if elem.component_stiffness and kind in [
+                "hingeDefoAndForce",
+                "hingeTangent",
+                "basicStiffness",
+            ]:
+                return SessionResponse(
+                    values=component_record(
+                        elem_index,
+                        elem,
+                        model.assembly.typed_nodes,
+                        u,
+                        uniaxial_states,
+                        model.assembly.elem_uniaxial_offsets[elem_index],
+                        model.assembly.elem_uniaxial_state_ids,
+                        kind,
+                    )
+                )
+            if elem.py_macro and kind == "element_force":
+                ref first = model.assembly.typed_nodes[elem.node_index_1]
+                ref second = model.assembly.typed_nodes[elem.node_index_2]
+                var axis = py_macro_axis(second.x - first.x, second.y - first.y)
+                var id = model.assembly.elem_uniaxial_state_ids[
+                    model.assembly.elem_uniaxial_offsets[elem_index]
+                ]
+                var force = axis * uniaxial_states[id].py_macro[0].trial.force
+                return SessionResponse(values=[force[0], force[1], force[2], force[3]])
+            if elem.type == "TPB1D" and kind.startswith("tpb_material "):
+                var id = model.assembly.elem_uniaxial_state_ids[
+                    model.assembly.elem_uniaxial_offsets[elem_index]
+                ]
+                return SessionResponse(
+                    values=tpb1d_response(
+                        String(kind.split(" ")[1]),
+                        sec_no - 1,
+                        model.assembly.uniaxial_defs[model.assembly.uniaxial_state_defs[id]],
+                        uniaxial_states[id],
+                    )
+                )
+            if elem.type == "fourNodeQuad" and kind in [
+                "quad stress",
+                "quad strain",
+                "quad stressAtNodes",
+            ]:
+                return SessionResponse(
+                    values=shell_cache.record_quad_field(
+                        elem_index,
+                        kind != "quad strain",
+                        kind == "quad stressAtNodes",
+                        model.assembly.elem_dof_offsets[elem_index],
+                        model.assembly.elem_dof_pool,
+                        u,
+                    )
+                )
+            if elem.type == "SSPquadUP" and kind == "ssp_quad_up_field":
+                return SessionResponse(
+                    values=shell_cache.record_quad(
+                        elem_index,
+                        0,
+                        material_stress,
+                        sec_no,
+                        model.assembly.elem_dof_offsets[elem_index],
+                        model.assembly.elem_dof_pool,
+                        u,
+                    )
+                )
+            if elem.type in ["quadWithSensitivity", "bbarBrickWithSensitivity"]:
+                var quad = elem.type == "quadWithSensitivity"
+                var values: List[Float64] = []
+                if quad and kind in ["sensitivity_solid stiff", "sensitivity_solid stiffness"]:
+                    if shell_cache.continuum.contains(elem_index):
+                        var idx = shell_cache.continuum.index_by_element[elem_index]
+                        return SessionResponse(
+                            values=shell_cache.continuum.entries[idx].element.stiffness.copy()
+                        )
+                    var local = QuadVector(fill=0.0)
+                    var offset = model.assembly.elem_dof_offsets[elem_index]
+                    for i in range(8):
+                        local[i] = u[model.assembly.elem_dof_pool[offset + i]]
+                    var force = QuadVector(fill=0.0)
+                    var stiffness = QuadMatrix(fill=0.0)
+                    shell_cache.quads[shell_cache.quad_index[elem_index]].evaluate(
+                        shell_cache.pimy_definitions,
+                        shell_cache.pdmy_definitions,
+                        local,
+                        True,
+                        force,
+                        stiffness,
+                    )
+                    for i in range(64):
+                        values.append(stiffness[i])
+                    return SessionResponse(values=values^)
+                if kind == "sensitivity_solid stresses":
+                    for p in range(4 if quad else 8):
+                        var point = shell_cache.record_quad(
+                            elem_index,
+                            p,
+                            True,
+                            2 if quad else 6,
+                            model.assembly.elem_dof_offsets[elem_index],
+                            model.assembly.elem_dof_pool,
+                            u,
+                        )
+                        for i in range(2 if quad else 6):
+                            values.append(point[i])
+                    return SessionResponse(values=values^)
+                if kind in [
+                    "sensitivity_solid_material stress",
+                    "sensitivity_solid_material strain",
+                ]:
+                    if sec_no >= 1 and sec_no <= (4 if quad else 8):
+                        values = shell_cache.record_quad(
+                            elem_index,
+                            sec_no - 1,
+                            kind.endswith("stress"),
+                            3 if quad else 6,
+                            model.assembly.elem_dof_offsets[elem_index],
+                            model.assembly.elem_dof_pool,
+                            u,
+                        )
+                    return SessionResponse(values=values^)
+                if kind.startswith("sensitivity_solid"):
+                    return SessionResponse()
+            if elem.type == "N4BiaxialTruss" and kind == "n4_scalar":
+                return SessionResponse(values=[0.0])
+            if elem.type == "N4BiaxialTruss" and kind.startswith("n4_material "):
+                if sec_no != 1:
+                    return SessionResponse()
+                return SessionResponse(
+                    values=n4_biaxial_material_response(
+                        String(kind.split(" ")[1]),
+                        model.assembly.elem_uniaxial_offsets[elem_index],
+                        model.assembly.elem_uniaxial_state_ids,
+                        model.assembly.uniaxial_state_defs,
+                        model.assembly.uniaxial_defs,
+                        uniaxial_states,
+                    )
+                )
             if kind in [
                 "material_stress",
                 "material_strain",
                 "material_stress_strain",
                 "material_tangent",
-            ]:
+                "demand",
+                "ratchetCount",
+                "damage",
+                "failure",
+                "vgm",
+                "mvc",
+                "stiffness",
+                "unloading",
+                "plastic",
+                "beta",
+            ] or hysteretic_sm_response_name(kind):
                 if sec_no <= 0 or sec_no > model.assembly.elem_uniaxial_counts[elem_index]:
                     return SessionResponse()
                 var offset = model.assembly.elem_uniaxial_offsets[elem_index] + sec_no - 1
-                ref state = uniaxial_states[model.assembly.elem_uniaxial_state_ids[offset]]
+                var state_id = model.assembly.elem_uniaxial_state_ids[offset]
+                ref state = uniaxial_states[state_id]
+                if hysteretic_sm_response_name(kind):
+                    if not len(state.hysteretic_sm):
+                        return SessionResponse()
+                    ref definition = model.assembly.uniaxial_defs[
+                        model.assembly.uniaxial_state_defs[state_id]
+                    ]
+                    return SessionResponse(
+                        values=state.hysteretic_sm[0].response(
+                            kind,
+                            state.eps_c,
+                            state.sig_c,
+                            state.tangent_t,
+                            definition.p1,
+                            definition.parameters.value()[],
+                        )
+                    )
+                if kind in ["damage", "stiffness", "unloading", "plastic"] and len(
+                    state.snap_bilinear
+                ):
+                    return SessionResponse(values=state.snap_bilinear[0].response(kind))
+                if kind in ["stiffness", "unloading", "plastic"]:
+                    return SessionResponse()
+                if kind == "beta":
+                    if len(state.concrete_beta) > 0:
+                        return SessionResponse(values=[state.concrete_beta[0].beta])
+                    return SessionResponse()
+                if kind in ["damage", "failure", "vgm", "mvc"] and len(state.ductile_fracture):
+                    return SessionResponse(values=state.ductile_fracture[0].response(kind))
+                if kind in ["vgm", "mvc"]:
+                    return SessionResponse()
+                if kind in ["damage", "failure"]:
+                    if len(state.steel_fracture_di) > 0:
+                        ref material = model.assembly.uniaxial_defs[
+                            model.assembly.uniaxial_state_defs[state_id]
+                        ]
+                        return SessionResponse(
+                            values=[
+                                state.steel_fracture_di[0].response(
+                                    kind, material.parameters.value()[][3]
+                                )
+                            ]
+                        )
+                    return SessionResponse()
+                if kind in ["demand", "ratchetCount"]:
+                    if len(state.gng) > 0:
+                        return SessionResponse(values=[state.gng[0].response(kind)])
+                    return SessionResponse()
                 if kind == "material_stress_strain":
                     return SessionResponse(values=[state.sig_c, state.eps_c])
                 if kind == "material_stress":
@@ -674,7 +1614,8 @@ struct SessionProgress(Movable):
                 if kind == "material_strain":
                     return SessionResponse(values=[state.eps_c])
                 return SessionResponse(values=[state.tangent_c])
-            var want_defo = kind == "section_deformation"
+            var curvature_only = kind == "section_curvature_deformation"
+            var want_defo = kind == "section_deformation" or curvature_only
             var active_loads = build_active_element_load_state(
                 self.const_element_loads[],
                 self.pattern_element_loads[],
@@ -683,14 +1624,22 @@ struct SessionProgress(Movable):
                 model.assembly.elem_id_to_index,
                 model.assembly.ndm,
                 model.assembly.ndf,
+                self.plain_patterns[],
+                replay_time,
+                model.time_series,
+                model.time_series_values,
+                model.time_series_times,
             )
             var values: List[Float64]
-            if kind == "element_force":
+            if dynamic_force and elem.type_tag == ElementTypeTag.Truss:
+                values = []
+            elif kind == "element_force" or dynamic_force:
+                var force_velocity: List[Float64] = v.copy() if dynamic_force else []
                 values = _element_force_global_for_recorder(
                     elem_index,
                     elem,
                     model.assembly.ndf,
-                    u,
+                    element_displacement if len(element_displacement) else u,
                     active_loads.element_loads,
                     active_loads.elem_load_offsets,
                     active_loads.elem_load_pool,
@@ -715,8 +1664,46 @@ struct SessionProgress(Movable):
                     shell_cache,
                     model.assembly.layered_shell_section_defs,
                     frame3d,
+                    velocity=force_velocity,
                 )
-            elif kind in ["element_local_force", "element_loaded_local_force"]:
+            elif elem.gradient_beam:
+                values = shell_cache.continuum.record_response(elem_index, kind, sec_no, "", u)
+            elif elem.type in [
+                "elasticForceBeamColumnWarping",
+                "forceBeamColumnWarping",
+                "elasticBeamColumnWarping",
+                "dispBeamColumnWarping",
+            ]:
+                values = shell_cache.continuum.record_response(elem_index, kind, sec_no, "", u)
+            elif elem.end_contact or elem.kikuchi:
+                values = shell_cache.continuum.record_response(elem_index, kind, 0, "", u)
+            elif (
+                (
+                    elem.type in ["timoshenkoBeamColumn2d", "dispBeamColumnNL2d"]
+                    and kind
+                    in [
+                        "basicForce",
+                        "basicForces",
+                        "basicStiffness",
+                        "plasticRotation",
+                        "plasticDeformation",
+                        "integrationPoints",
+                        "integrationWeights",
+                    ]
+                )
+                or (elem.axial_equilibrium and kind == "element_basic_force")
+                or elem.spring_count > 0
+                or (elem.vertical_gate and kind in ["vg basicStiffness", "vg defoANDforce"])
+                or ((elem.yamamoto_hdr or elem.fp_ptv) and kind == "localDisplacement")
+                or (elem.bouc_wen_mod and kind in ["localDisplacement", "z"])
+                or elem.type
+                in ["twoNodeLinkSection", "BeamContact2Dp", "BeamContact3D", "BeamContact3Dp"]
+                or kind
+                in [
+                    "element_local_force",
+                    "element_loaded_local_force",
+                ]
+            ):
                 values = _element_local_force_for_recorder(
                     elem_index,
                     elem,
@@ -744,9 +1731,25 @@ struct SessionProgress(Movable):
                     force_basic_q,
                     frame3d,
                     shell_cache,
-                    response="loadedLocalForce" if kind == "element_loaded_local_force" else "",
+                    response=(
+                        (
+                            String(kind[byte=3:]) if kind.startswith("vg ") else kind
+                        ) if elem.vertical_gate else kind if elem.axial_equilibrium
+                        or elem.spring_count > 0
+                        or elem.yamamoto_hdr
+                        or elem.type in ["timoshenkoBeamColumn2d", "dispBeamColumnNL2d"]
+                        or elem.type
+                        in [
+                            "twoNodeLinkSection",
+                            "BeamContact2Dp",
+                            "BeamContact3D",
+                            "BeamContact3Dp",
+                        ] else ("loadedLocalForce" if kind == "element_loaded_local_force" else "")
+                    ),
                 )
-            elif kind == "element_basic_force":
+            elif kind == "element_basic_force" or (
+                elem.vertical_gate and kind.startswith("vg material ")
+            ):
                 values = _element_basic_force_for_recorder(
                     elem_index,
                     elem,
@@ -760,6 +1763,13 @@ struct SessionProgress(Movable):
                     model.assembly.elem_uniaxial_counts,
                     model.assembly.elem_uniaxial_state_ids,
                     material_stress,
+                    material_response=String(kind[byte=12:]) if kind.startswith(
+                        "vg material "
+                    ) else "",
+                    material_index=sec_no,
+                    pipe_loads=active_loads.element_loads,
+                    pipe_offsets=active_loads.elem_load_offsets,
+                    pipe_pool=active_loads.elem_load_pool,
                 )
             elif kind == "element_deformation":
                 values = _element_deformation_for_recorder(
@@ -803,11 +1813,47 @@ struct SessionProgress(Movable):
                     force_basic_q,
                     want_defo,
                     shell_cache.coupled_sections,
+                    curvature_interpolation=curvature_only,
                 )
             else:
                 return SessionResponse(error="unknown element response")
+            if dynamic_force:
+                var edited_velocity: List[Float64] = []
+                var edited_acceleration: List[Float64] = []
+                if request.dynamic_node_states:
+                    edited_velocity = v.copy()
+                    edited_acceleration = a.copy()
+                    ref edits = request.dynamic_node_states.value()
+                    for node_tag in edits.keys():
+                        var node = model.assembly.id_to_index[node_tag]
+                        ref components = edits[node_tag]
+                        var width = len(components) // 3
+                        for i in range(width):
+                            var dof = model.assembly.node_response_dof(node, i + 1)
+                            edited_velocity[dof] = components[width + i]
+                            edited_acceleration[dof] = components[2 * width + i]
+                dynamic_element_force(
+                    model,
+                    assembly_state,
+                    elem_index,
+                    values,
+                    u,
+                    v,
+                    edited_velocity if len(edited_velocity) else v,
+                    edited_acceleration if len(edited_acceleration) else a,
+                    request.dynamic_rayleigh.or_else(self.applied_rayleigh),
+                    self.uniform_excitations[],
+                    replay_time,
+                )
             return SessionResponse(values=values^)
-        if op == "reactions" or op == "nodeReaction":
+        if op == "printX":
+            return SessionResponse(values=self.last_soe_solution.copy())
+        var transient_soe = (op == "printA" or op == "printB") and request.tag == 1
+        if transient_soe and op == "printB" and len(self.assembled_soe_rhs) > 0:
+            return SessionResponse(values=self.assembled_soe_rhs.copy())
+        if transient_soe and not self.transient_soe and len(self.assembled_soe_values) == 0:
+            return SessionResponse(error="unsupported " + op + " for this transient analysis")
+        if op in ["reactions", "nodeReaction", "printA", "printB"]:
             var active_loads = build_active_element_load_state(
                 self.const_element_loads[],
                 self.pattern_element_loads[],
@@ -816,9 +1862,71 @@ struct SessionProgress(Movable):
                 model.assembly.elem_id_to_index,
                 model.assembly.ndm,
                 model.assembly.ndf,
+                self.plain_patterns[],
+                replay_time,
+                model.time_series,
+                model.time_series_values,
+                model.time_series_times,
             )
+            if op == "printA":
+                if len(self.assembled_soe_values) > 0:
+                    ref pattern = self.assembled_soe_pattern
+                    var matrix: List[Float64] = []
+                    matrix.resize(pattern.n * pattern.n, 0.0)
+                    for row in range(pattern.n):
+                        for slot in range(pattern.row_start[row], pattern.row_start[row + 1]):
+                            var col = pattern.col_index[slot]
+                            var index = (
+                                col * pattern.n
+                                + row if request.material_stress else row * pattern.n
+                                + col
+                            )
+                            matrix[index] = self.assembled_soe_values[slot]
+                    return SessionResponse(values=matrix^)
+                var tangent = assemble_global_stiffness_typed_soa(
+                    model.assembly,
+                    assembly_state,
+                    model.assembly.frame2d_elem_indices,
+                    model.assembly.quad_elem_indices,
+                    u,
+                    active_loads,
+                    1.0,
+                )
+                if model.has_transformation_mpc:
+                    tangent = _collapse_matrix_by_mpc(
+                        tangent, model.mpc_row_offsets, model.mpc_dof_pool, model.mpc_coeff_pool
+                    )
+                if transient_soe:
+                    ref mats = self.transient_soe.value()[]
+                    for row in range(mats.pattern.n):
+                        var dof_row = model.free[row]
+                        for slot in range(
+                            mats.pattern.row_start[row], mats.pattern.row_start[row + 1]
+                        ):
+                            var dof_col = model.free[mats.pattern.col_index[slot]]
+                            tangent[dof_row][dof_col] += self.transient_soe_mass_scale * mats.mass[
+                                slot
+                            ] + self.transient_soe_damping_scale * mats.damping_value(slot)
+                var values: List[Float64] = []
+                for outer in model.free:
+                    for inner in model.free:
+                        # Tcl iterates rows; OpenSeesPy copies the column-major Matrix storage.
+                        values.append(
+                            tangent[inner][outer] if request.material_stress else tangent[outer][
+                                inner
+                            ]
+                        )
+                return SessionResponse(values=values^)
             var external = build_active_nodal_load(
                 self.const_F[], self.pattern_F[], committed_pattern_scale
+            )
+            add_plain_pattern_nodal_loads(
+                self.plain_patterns[],
+                replay_time,
+                model.time_series,
+                model.time_series_values,
+                model.time_series_times,
+                external,
             )
             if self.pattern_type_tag == PatternTypeTag.UniformExcitation:
                 add_uniform_excitation_load(
@@ -828,6 +1936,8 @@ struct SessionProgress(Movable):
                     model.time_series_values,
                     model.time_series_times,
                     model.M_total,
+                    model.assembly.typed_nodes,
+                    model.assembly.ndm,
                     model.assembly.ndf,
                     model.has_transformation_mpc,
                     model.mpc_row_offsets,
@@ -852,6 +1962,33 @@ struct SessionProgress(Movable):
             )
             for i in range(len(forces)):
                 forces[i] -= external[i]
+            if op == "printB":
+                if model.has_transformation_mpc:
+                    forces = _collapse_vector_by_mpc(
+                        forces, model.mpc_row_offsets, model.mpc_dof_pool, model.mpc_coeff_pool
+                    )
+                var residual: List[Float64] = []
+                for dof in model.free:
+                    residual.append(-forces[dof])
+                if transient_soe:
+                    ref mats = self.transient_soe.value()[]
+                    for row in range(mats.pattern.n):
+                        for slot in range(
+                            mats.pattern.row_start[row], mats.pattern.row_start[row + 1]
+                        ):
+                            var dof = model.free[mats.pattern.col_index[slot]]
+                            residual[row] -= mats.mass[slot] * a[dof]
+                            residual[row] -= mats.damping_value(slot) * v[dof]
+                return SessionResponse(values=residual^)
+            if len(assembly_state.auto_constraint_weights):
+                for dof in range(len(forces)):
+                    forces[dof] -= auto_constraint_force(
+                        model.assembly, assembly_state.auto_constraint_weights, dof, u
+                    )
+            for dof in model.assembly.lagrange_reaction_terms.keys():
+                forces[dof] -= lagrange_constraint_force(
+                    model.assembly, dof, u, assembly_state.lagrange_sp, assembly_state.lagrange_mp
+                )
             if op == "nodeReaction":
                 var tag = request.tag
                 if (

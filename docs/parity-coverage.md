@@ -10,6 +10,55 @@ The legacy example runs an ordinary truss in both engines. Strut checks TensionO
 
 PlaneStrain is a continuum formulation. The converter has no standalone nDMaterial dispatch for PlaneStrain, InitStrain or InitStress. The InitStrain and InitStress commands are accepted through uniaxialMaterial. Parallel is also a uniaxialMaterial command and has no section dispatch.
 
+The audit excludes `PlateBearingConnectionThermal`. Its Tcl factory is disabled, and both pinned OpenSees 3.8.0 Tcl and OpenSeesPy 3.8.0 reject construction. See [commands unavailable in released OpenSees](opensees-bugs.md#commands-that-were-never-available-in-released-opensees).
+
+## Command names across frontends
+
+Run `uv run scripts/command_coverage.py --names-json /tmp/strut-command-names.json`
+with the built CLI and Python extension. The report lists the pinned Tcl
+commands present at startup, after creating a basic model, and after enabling
+reliability. The OpenSeesPy list compares the pinned extension methods with
+the handlers exported by `strut.opensees`. These checks cover command names.
+The numerical tests exercise individual options, models, and load histories.
+
+With the pinned 3.8.0 distributions, the name probe found 141 of 142 Tcl
+commands at startup, 196 of 199 after creating a basic model, and 245 of
+254 with reliability enabled. These sets overlap. OpenSeesPy exposes
+233 public methods, of which 232 have Strut handlers.
+
+The missing startup command in both frontends is `searchPeerNGA`, discussed
+below. The Tcl model adds `loadPackage` and `mp`. The latter prints an
+unimplemented-command warning and returns success in
+`SRC/modelbuilder/tcl/TclModelBuilder.cpp::TclCommand_addMP`. The
+reliability builder adds `updateParameterValue`, whose implementation is
+commented out, and five analyses or transformations that crash the reference
+process on the tested inputs. [Pinned reliability behavior](opensees-bugs.md#incomplete-standalone-tcl-reliability-analyses)
+
+The Tcl `loadPackage` command calls an external library with pointers to the
+OpenSees C++ `Domain` and `TclModelBuilder` in
+`SRC/modelbuilder/tcl/TclModelBuilder.cpp::TclCommand_Package`. Strut
+uses Mojo model objects and embeds Tcl 9. The pinned executable links Tcl 8.6
+and ships without a shared OpenSees core library. A pinned test plugin received
+both live C++ pointers. A second plugin referencing `Domain::getNode(int)`
+failed to load because the executable does not export that symbol to plugins.
+Tcl's `import` command loads ordinary Tcl extensions through its interpreter.
+
+## Retired PEER ground-motion search
+
+OpenSees Tcl 3.8.0 and OpenSeesPy 3.8.0 register `searchPeerNGA`. Both
+invoke the legacy search in `SRC/utility/PeerNGA.cpp`, which sends plain
+HTTP requests to `peer.berkeley.edu/nga/search` and fetches results from
+`/nga/data`. The search now redirects HTTP to HTTPS, where the search
+route returns HTTP 404. A record detail request redirects to PEER's
+general databases page. Both pinned frontends entered the search and
+exceeded a five-second probe timeout.
+
+Strut excludes this command from released-command parity because PEER
+took the original NGA-West online tool offline. PEER directs users to
+its separate NGA-West2 service, which requires registration and login.
+[PEER database retirement notice](https://apps.peer.berkeley.edu/products/strong_ground_motion_db.html)
+[PEER NGA-West2 service announcement](https://peer.berkeley.edu/peer-nga-west2-online-ground-motion-database-updated-and-expanded)
+
 ## `element`
 
 | Type | Alternate spellings and JSON type names | Cases |
@@ -942,3 +991,15 @@ The 3D beamWithHinges case compares both end sections. Strut normalizes this uni
 ## Prescribed paths
 
 The [harness path documentation](harness.md#prescribed-material-paths) describes J2Plasticity, ElasticOrthotropic, plastic-damage concrete, ASDConcrete3D, NDFiber, WFSection2d, RCSection2d, Elliptical2 and Iso2spring paths. The ENT and weighted Parallel tests in [test_ent_parallel.py](../tests/unit/test_ent_parallel.py) drive the materials directly. Strut checks TensionOnly against a hand-derived path in [tension_only_path.mojo](../tests/mojo/tension_only_path.mojo).
+
+### Inertia-inclusive element force
+
+`eleDynamicalForce` returns the committed resisting force with the element's
+mass times acceleration and its Rayleigh damping forces. It supports ordinary
+`truss`, `corotTruss`, `zeroLength`, and `twoNodeLink` elements and linear
+elastic beam columns with lumped or consistent mass in 2D and lumped mass in 3D. The query uses the element mass and the
+active global or element-specific Rayleigh coefficients. Attached damping
+objects, link P-Delta, specialized trusses and frames, rotational uniform
+excitation, and queries before analysis require separate support. Viscous
+uniaxial springs in a supported element contribute through their material
+stress.

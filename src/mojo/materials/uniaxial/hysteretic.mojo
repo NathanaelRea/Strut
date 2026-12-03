@@ -33,14 +33,18 @@ struct HystereticBackbone(ImplicitlyCopyable, Movable):
         self.slope3 = 0.0
         self.unload = 0.0
 
-    def __init__(out self, values: Array[Float64, 24], offset: Int, direction: Float64):
+    def __init__(
+        out self, values: Array[Float64, 24], offset: Int, direction: Float64, validate: Bool = True
+    ):
         self.force1 = direction * values[offset]
         self.strain1 = direction * values[offset + 1]
         self.force2 = direction * values[offset + 2]
         self.strain2 = direction * values[offset + 3]
         self.force3 = direction * values[offset + 4]
         self.strain3 = direction * values[offset + 5]
-        if self.strain1 <= 0.0 or self.strain2 <= self.strain1 or self.strain3 <= self.strain2:
+        if validate and (
+            self.strain1 <= 0.0 or self.strain2 <= self.strain1 or self.strain3 <= self.strain2
+        ):
             abort("Hysteretic backbone strains must increase in magnitude")
         self.slope1 = self.force1 / self.strain1
         self.slope2 = (self.force2 - self.force1) / (self.strain2 - self.strain1)
@@ -107,9 +111,9 @@ struct HystereticParameters(ImplicitlyCopyable, Movable):
         self.beta = 0.0
         self.envelope_energy = 0.0
 
-    def __init__(out self, values: Array[Float64, 24]):
-        self.positive = HystereticBackbone(values, 0, 1.0)
-        self.negative = HystereticBackbone(values, 6, -1.0)
+    def __init__(out self, values: Array[Float64, 24], validate: Bool = True):
+        self.positive = HystereticBackbone(values, 0, 1.0, validate)
+        self.negative = HystereticBackbone(values, 6, -1.0, validate)
         self.pinch_x = values[12]
         self.pinch_y = values[13]
         self.damage_ductility = values[14]
@@ -141,6 +145,7 @@ struct HystereticHistory(ImplicitlyCopyable, Movable):
         committed_strain: Float64,
         committed_stress: Float64,
         strain: Float64,
+        limit_peak: Bool = True,
     ) -> Tuple[Float64, Float64]:
         var sign = Float64(direction)
         var loading = params.positive if direction == 1 else params.negative
@@ -167,7 +172,7 @@ struct HystereticHistory(ImplicitlyCopyable, Movable):
                 )
                 peak *= 1.0 + damage
         self.direction = direction
-        peak = max(loading.strain1, min(peak, 1.0e16))
+        peak = max(loading.strain1, min(peak, 1.0e16) if limit_peak else peak)
         if direction == 1:
             self.strain_max = peak
             self.unload_negative = reversal

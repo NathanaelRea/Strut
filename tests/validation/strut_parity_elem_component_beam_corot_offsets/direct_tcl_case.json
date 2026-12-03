@@ -1,0 +1,12 @@
+{
+  "name": "strut_parity_elem_component_beam_corot_offsets",
+  "entry_tcl": "tests/fixtures/strut_parity/elem_component_beam_corot_offsets.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Corotational component beam with unequal joint offsets and nonlinear rotational hinges. Compares deformation and force projection through substantial geometric displacement and reversal.",
+  "tcl_source_version": "3.8.0"
+}

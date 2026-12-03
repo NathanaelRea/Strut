@@ -1,0 +1,12 @@
+{
+  "name": "strut_parity_geo_cap_plasticity_brick",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/cap_plasticity_brick.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "tcl_source_version": "3.8.0",
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "CapPlasticity confined brick with displacement-controlled compression through the cap and elastic unloading. Compares nodal displacement, element force, and material-point stress and strain."
+}

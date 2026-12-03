@@ -1,6 +1,29 @@
+from engine_api.case_builder import CaseBuilder
+from engine_api.builder.modal_planar import initial_modulus
+from sections.nd_fiber import SectionMatrix, SectionVector
+from solver.run_case.input_types import SectionInput
+from std.math import sqrt
+from solver.run_case.recorder.beam_matrices import (
+    beam_section_index,
+    integrate_beam_tangents,
+    uniform_elastic_beam_matrix,
+    elastic_section_tangent,
+    section_matrix_values,
+)
+from elements.beam_gt import beam_gt_response_name
+from materials.uniaxial.hysteretic_sm import hysteretic_sm_response_name
+from elements.actuator_channel import remote_element_type, remote_response_name
+from .joint2d import inno3d_response_name
+from .joint2d import joint3d_response_name
+from elements.fp_ptv_state import fp_ptv_response_name
+from elements.triple_pendulum_thermal import sliding_response_name
+from std.math import abs
+from elements.masonry_panel import masonry_response
+from .recorders import canonical_uniaxial_response, quad_field_response
 from ..reply import Reply, numeric_reply
 from engine_api.session import CaseSession
-from ..args import CommandArgs, expect, optional_integer, require
+from ..args import CommandArgs, element_response_index, expect, optional_integer, require
+from ..value_args import CommandValue, ValueArgs
 
 
 def node_response[
@@ -58,13 +81,505 @@ def element_response[
     else:
         expect(n >= 3, "eleResponse expects an element and response")
         kind = args.word(2)
+    if command == "eleResponse" and element_type == "SSPquadUP":
+        if kind in ["stress", "stresses", "stress2D3"]:
+            var components = 3 if kind == "stress2D3" else 0
+            return Reply(session.element_response(tag, "ssp_quad_up_field", components, True))
+        if kind in ["strain", "strains", "strain2D3"]:
+            return Reply(session.element_response(tag, "ssp_quad_up_field", 0, False))
+    if command == "eleResponse" and element_type == "zeroLength":
+        if kind in ["globalDampingForce", "globalDampingForces"]:
+            return Reply(session.element_response(tag, "zeroLength global damping"))
+        if kind in [
+            "basicDampingForce",
+            "basicDampingForces",
+            "localDampingForce",
+            "localDampingForces",
+        ]:
+            return Reply(session.element_response(tag, "zeroLength basic damping"))
+    if command == "eleResponse" and element_type in ["fourNodeQuad", "quad"]:
+        var field = quad_field_response(kind)
+        if field != "":
+            if live:
+                return Reply(session.element_response(tag, "quad " + field))
+            return Reply(List[Float64](length=12, fill=0.0))
     var response_kind: String
-    if kind in ["forces", "force", "globalForce", "globalForces"]:
+    if (
+        command == "eleResponse"
+        and element_type == "fTruss"
+        and kind not in ["force", "forces", "globalForce", "globalForces"]
+    ):
+        return Reply(List[Float64]())
+    if command == "eleResponse" and remote_element_type(element_type):
+        var response = remote_response_name(element_type, kind)
+        if response != "":
+            return Reply(session.element_response(tag, "remote " + response))
+        if kind not in ["force", "forces", "globalForce", "globalForces"]:
+            return Reply(List[Float64]())
+    if command == "eleResponse" and element_type in [
+        "inelastic2dYS01",
+        "inelastic2dYS02",
+        "inelastic2dYS03",
+    ]:
+        return Reply()
+    if command == "eleResponse" and element_type == "RockingBC":
+        if kind in ["force", "forces", "globalForce", "globalForces"]:
+            return Reply(session.element_response(tag, "rock force"))
+        if kind in ["basicForce", "basicForces"]:
+            return Reply(session.element_response(tag, "rock basicForce"))
+        if kind in ["localForce", "localForces"]:
+            return Reply(session.element_response(tag, "rock localForce"))
+        if kind in ["sL", "slip"]:
+            return Reply(session.element_response(tag, "rock sL"))
+        if kind == "localDisplacements":
+            return Reply(session.element_response(tag, "rock localDisplacements"))
+    if command == "eleResponse" and element_type == "BeamGT":
+        if kind == "material" and n >= 5:
+            return Reply(session.element_response(tag, "beamGT material " + args.word(4)))
+        var response = beam_gt_response_name(kind)
+        if response != "":
+            return Reply(session.element_response(tag, "beamGT " + response))
+    if command == "eleResponse" and element_type == "WheelRail":
+        if kind in ["activeData", "activeDatas"]:
+            return Reply(session.element_response(tag, "wheel activeData"))
+        if kind in ["contactData", "contactDatas"]:
+            return Reply(session.element_response(tag, "wheel contactData"))
+        if kind in ["localForce", "localForces"]:
+            return Reply(session.element_response(tag, "wheel localForce"))
+        return Reply()
+    if command == "eleResponse" and element_type == "Inno3DPnPJoint":
+        var response = inno3d_response_name(kind)
+        require(response != "", "Inno3DPnPJoint response " + kind)
+        if response == "spring":
+            require(n == 5, "Inno3DPnPJoint spring response form")
+            var spring = args.integer(3)
+            require(1 <= spring <= 32, "Inno3DPnPJoint spring index")
+            return Reply(session.element_response(tag, "inno spring " + args.word(4), spring - 1))
+        return Reply(session.element_response(tag, "inno " + response))
+    if command == "eleResponse" and element_type == "Joint3D":
+        var response = joint3d_response_name(kind)
+        require(n == 3 and response != "", "Joint3D element response " + kind)
+        return Reply(session.element_response(tag, "joint3d " + response))
+    if command == "eleResponse" and element_type == "TFPbearing" and kind in ["v", "V", "vp", "Vp"]:
+        return Reply(session.element_response(tag, "tfp " + kind.lower()))
+    if command == "eleResponse" and element_type == "TripleFrictionPendulumX":
+        var special = sliding_response_name(kind)
+        if special != "":
+            return Reply(session.element_response(tag, "tfpx " + special))
+    if command == "eleResponse" and element_type == "FPBearingPTV":
+        var special = fp_ptv_response_name(kind)
+        if special != "":
+            return Reply(session.element_response(tag, "ptv " + special))
+        if kind in ["localDisplacement", "localDisplacements"]:
+            return Reply(session.element_response(tag, "localDisplacement"))
+        if kind in [
+            "deformation",
+            "deformations",
+            "basicDeformation",
+            "basicDeformations",
+            "basicDisplacement",
+            "basicDisplacements",
+        ]:
+            return Reply(session.element_response(tag, "element_deformation"))
+    if command == "eleResponse" and element_type == "ZeroLengthVG_HG":
+        if kind in ["defo", "deformation", "deformations", "basicDeformation"]:
+            return Reply(session.element_response(tag, "element_deformation"))
+        if kind in [
+            "basicStiffness",
+            "defoANDforce",
+            "deformationANDforces",
+            "deformationsANDforces",
+        ]:
+            var response = "basicStiffness" if kind == "basicStiffness" else "defoANDforce"
+            return Reply(session.element_response(tag, "vg " + response))
+        if kind == "globalforces":
+            return Reply(session.element_response(tag, "element_force"))
+        if kind == "material" and n == 5:
+            return Reply(
+                session.element_response(tag, "vg material " + args.word(4), args.integer(3), True)
+            )
+    if command == "eleResponse" and element_type == "QuadBeamEmbedContact":
+        if kind not in [
+            "beamForce",
+            "beamForces",
+            "solidForce",
+            "solidForces",
+            "Force",
+            "Forces",
+            "stress",
+            "stresses",
+        ]:
+            return Reply(List[Float64]())
+        return Reply(session.element_response(tag, "quad_beam_embed " + kind))
+    if (
+        live
+        and command == "eleResponse"
+        and element_type in ["timoshenkoBeamColumn2d", "dispBeamColumnNL2d"]
+    ):
+        if kind in [
+            "basicForce",
+            "basicForces",
+            "basicStiffness",
+            "plasticRotation",
+            "plasticDeformation",
+            "integrationPoints",
+            "integrationWeights",
+        ]:
+            require(n == 3, "eleResponse trailing arguments")
+            return Reply(session.element_response(tag, kind))
+        if kind == "sectionX" or (kind == "section" and n == 4):
+            require(n == (5 if kind == "sectionX" else 4), "eleResponse section response form")
+            var quantity = args.word(n - 1)
+            require(
+                quantity in ["force", "forces", "deformation", "deformations"],
+                "eleResponse section response " + quantity,
+            )
+            var key = "section_force" if quantity in ["force", "forces"] else "section_deformation"
+            var points = session.element_response(tag, "integrationPoints")
+            if kind == "sectionX":
+                var target = Float64(Float32(args.number(3)))
+                var nearest = 0
+                for i in range(1, len(points)):
+                    if abs(points[i] - target) < abs(points[nearest] - target):
+                        nearest = i
+                return Reply(session.element_response(tag, key, nearest + 1))
+            var result: List[Float64] = []
+            for i in range(len(points)):
+                var values = session.element_response(tag, key, i + 1)
+                for value in values:
+                    result.append(value)
+            return Reply(result^)
+        if kind in ["chordRotation", "chordDeformation"]:
+            require(n == 3, "eleResponse trailing arguments")
+            return Reply(session.element_response(tag, "element_deformation"))
+    if (
+        live
+        and command == "eleResponse"
+        and element_type
+        in [
+            "gradientInelasticBeamColumn2d",
+            "gradientInelasticBeamColumn3d",
+        ]
+    ):
+        if kind == "section":
+            require(n == 5, "eleResponse section expects a section number and response")
+            var quantity = args.word(4)
+            require(
+                quantity in ["force", "forces", "deformation", "deformations"],
+                "gradient beam section response",
+            )
+            var key = "section force" if quantity in ["force", "forces"] else "section deformation"
+            return Reply(session.element_response(tag, key, args.integer(3)))
+        if kind in [
+            "force",
+            "forces",
+            "globalForce",
+            "globalForces",
+            "localForce",
+            "localForces",
+            "basicForce",
+            "basicForces",
+            "localStrain",
+            "localStrains",
+            "nonlocalStrain",
+            "nonlocalStrains",
+            "Hdiagonal",
+        ]:
+            require(n == 3, "eleResponse trailing arguments")
+            return Reply(session.element_response(tag, kind))
+    if (
+        live
+        and command == "eleResponse"
+        and element_type in ["elasticBeamColumnWarping", "dispBeamColumnWarping"]
+    ):
+        if kind in ["force", "forces", "globalForce", "globalForces"]:
+            return Reply(session.element_response(tag, "element_force"))
+        if (
+            kind in ["basicDeformation", "chordDeformation", "chordRotation"]
+            and element_type == "dispBeamColumnWarping"
+        ):
+            return Reply(session.element_response(tag, "basicDeformation"))
+        if kind == "section" and element_type == "dispBeamColumnWarping":
+            require(n == 5, "eleResponse section expects a section number and response")
+            var quantity = args.word(4)
+            require(
+                quantity in ["force", "forces", "deformation", "deformations"],
+                "FiberWarping section response",
+            )
+            var response = (
+                "section force" if quantity in ["force", "forces"] else "section deformation"
+            )
+            return Reply(session.element_response(tag, response, args.integer(3)))
+        return Reply(List[Float64]())
+    if (
+        live
+        and command == "eleResponse"
+        and element_type in ["elasticForceBeamColumnWarping", "forceBeamColumnWarping"]
+    ):
+        if kind in [
+            "basicForce",
+            "basicForces",
+            "basicDeformation",
+            "chordDeformation",
+            "chordRotation",
+        ]:
+            require(n == 3, "eleResponse trailing arguments")
+            return Reply(
+                session.element_response(
+                    tag,
+                    "basicForce" if kind in ["basicForce", "basicForces"] else "basicDeformation",
+                )
+            )
+        if kind == "section":
+            require(n == 5, "eleResponse section expects a section number and response")
+            var quantity = args.word(4)
+            require(
+                quantity in ["force", "forces", "deformation", "deformations"],
+                "warping section response",
+            )
+            return Reply(
+                session.element_response(
+                    tag,
+                    "section force" if quantity in ["force", "forces"] else "section deformation",
+                    args.integer(3),
+                )
+            )
+    if command == "eleResponse" and element_type == "elastic2dGNL":
+        return Reply(List[Float64]())
+    if command == "eleResponse" and element_type in ["MasonPan12", "MasonPan3D"]:
+        if kind in ["force", "forces", "globalForces", "globalforces"]:
+            return Reply(session.element_response(tag, "element_force"))
+        var mason = masonry_response(kind, element_type == "MasonPan3D")
+        if mason != "":
+            return Reply(session.element_response(tag, "masonry " + mason))
+        if element_type == "MasonPan3D" and kind == "material" and n == 5:
+            return Reply(
+                session.element_response(tag, "masonry material " + args.word(4), args.integer(3))
+            )
+        return Reply(List[Float64]())
+    if command == "eleResponse" and element_type == "LehighJoint2D":
+        if kind in [
+            "globalForces",
+            "globalForce",
+            "localForces",
+            "localForce",
+            "elementForces",
+            "basicForces",
+            "defo",
+            "Deformation",
+        ]:
+            return Reply(session.element_response(tag, "lehigh " + kind))
+        return Reply(List[Float64]())
+    if (
+        command == "eleResponse"
+        and element_type == "componentElement2d"
+        and kind in ["hingeDefoAndForce", "hingeTangent", "basicStiffness"]
+    ):
+        return Reply(session.element_response(tag, kind, section, material_stress))
+    if command == "eleResponse" and element_type == "pyMacro2D":
+        if kind == "S":
+            return Reply(List[Float64]())
+        return Reply(List[Float64](length=1, fill=0.0))
+    if command == "eleResponse" and element_type == "KikuchiBearing":
+        response_kind = kind
+    elif (
+        live
+        and command == "eleResponse"
+        and element_type in ["BeamEndContact3D", "BeamEndContact3Dp"]
+    ):
+        require(
+            n == 3
+            and kind
+            in ["forces", "force", "primaryforce", "primaryforces", "masterforce", "masterforces"],
+            "eleResponse " + kind,
+        )
+        response_kind = kind
+    elif live and command == "eleResponse" and element_type in ["BeamContact3D", "BeamContact3Dp"]:
+        require(n == 3, "eleResponse trailing arguments")
+        response_kind = kind
+    elif (
+        live
+        and command == "eleResponse"
+        and element_type in ["quadWithSensitivity", "bbarBrickWithSensitivity"]
+    ):
+        if kind in ["material", "integrPoint"]:
+            expect(n == 5, "solid integration point response")
+            section = args.integer(3)
+            response_kind = "sensitivity_solid_material " + args.word(4)
+        elif kind in ["force", "forces"]:
+            response_kind = "element_force"
+        else:
+            response_kind = "sensitivity_solid " + kind
+    elif live and command == "eleResponse" and element_type == "BeamContact2Dp":
+        require(n == 3, "eleResponse trailing arguments")
+        require(
+            kind
+            in [
+                "forces",
+                "force",
+                "frictionforce",
+                "frictionforces",
+                "forcescalar",
+                "forcescalars",
+                "masterforce",
+                "masterforces",
+                "primaryforce",
+                "primaryforces",
+                "gap",
+            ],
+            "eleResponse " + kind,
+        )
+        response_kind = kind
+    elif kind in ["forces", "force", "globalForce", "globalForces"]:
         require(command == "eleForce" or n == 3, "eleResponse trailing arguments")
         response_kind = "element_force"
+    elif live and element_type == "TPB1D" and kind == "material":
+        if n == 6 and args.token(3) in ["material", "component"]:
+            section = 1 + args.integer(4)
+            if section < 2 or section > 11:
+                return Reply(List[Float64]())
+        elif n != 4:
+            return Reply(List[Float64]())
+        response_kind = "tpb_material " + args.word(n - 1)
+    elif live and element_type == "N4BiaxialTruss":
+        if kind in ["material", "-material"]:
+            require(n in [4, 5], "N4BiaxialTruss material expects a response")
+            section = args.integer(3) if n == 5 else 1
+            var name = args.word(n - 1)
+            require(
+                "beta" in name
+                or name
+                in [
+                    "stress",
+                    "tangent",
+                    "strain",
+                    "stressStrain",
+                    "stressANDstrain",
+                    "stressAndStrain",
+                    "stressStrainTangent",
+                    "stressANDstrainANDtangent",
+                ],
+                "N4BiaxialTruss material response " + name,
+            )
+            response_kind = "n4_material " + name
+        else:
+            require(n == 3, "eleResponse trailing arguments")
+            require(
+                kind
+                in [
+                    "axialForce",
+                    "basicForce",
+                    "basicForces",
+                    "localForce",
+                    "defo",
+                    "deformation",
+                    "deformations",
+                    "basicDefo",
+                    "basicDeformation",
+                    "basicDeformations",
+                ],
+                "N4BiaxialTruss response " + kind,
+            )
+            response_kind = "n4_scalar"
+    elif live and element_type in ["multipleShearSpring", "multipleNormalSpring"]:
+        require(n == 3, "eleResponse trailing arguments")
+        require(
+            kind
+            in [
+                "basicForce",
+                "basicForces",
+                "localForce",
+                "localForces",
+                "localDisplacement",
+                "localDisplacements",
+                "deformation",
+                "deformations",
+                "basicDeformation",
+                "basicDeformations",
+                "basicDisplacement",
+                "basicDisplacements",
+            ],
+            "eleResponse " + kind,
+        )
+        response_kind = kind
+    elif live and element_type == "twoNodeLinkSection":
+        if kind == "section":
+            require(n == 4, "twoNodeLinkSection section response takes no integration point")
+            kind = args.word(3)
+            require(kind in ["force", "forces", "deformation", "deformations"], "section response")
+        else:
+            require(n == 3, "eleResponse trailing arguments")
+            require(
+                kind
+                in [
+                    "basicForce",
+                    "basicForces",
+                    "localForce",
+                    "localForces",
+                    "localDisplacement",
+                    "localDisplacements",
+                    "deformation",
+                    "deformations",
+                    "basicDeformation",
+                    "basicDeformations",
+                    "basicDisplacement",
+                    "basicDisplacements",
+                    "defoANDforce",
+                    "deformationANDforce",
+                    "deformationsANDforces",
+                    "xaxis",
+                    "yaxis",
+                    "zaxis",
+                ],
+                "eleResponse " + kind,
+            )
+        response_kind = kind
+    elif (
+        live
+        and element_type in ["YamamotoBiaxialHDR", "elastomericBearingBoucWenMod"]
+        and kind in ["localDisplacement", "localDisplacements"]
+    ):
+        require(n == 3, "eleResponse trailing arguments")
+        response_kind = "localDisplacement"
+    elif (
+        live
+        and command == "eleResponse"
+        and element_type == "elastomericBearingBoucWenMod"
+        and kind in ["hystereticParameter", "hystParameter", "hystereticParam", "hystParam", "z"]
+    ):
+        response_kind = "z"
     elif live and kind in ["localForce", "localForces"]:
         require(n == 3, "eleResponse trailing arguments")
         response_kind = "element_local_force"
+    elif (
+        live
+        and kind in ["material", "-material"]
+        and n in [4, 5]
+        and (
+            hysteretic_sm_response_name(args.word(n - 1))
+            or canonical_uniaxial_response(args.word(n - 1))
+            in [
+                "demand",
+                "ratchetCount",
+                "damage",
+                "failure",
+                "vgm",
+                "mvc",
+                "stiffness",
+                "unloading",
+                "plastic",
+            ]
+        )
+    ):
+        require(
+            element_type
+            in ["truss", "corotTruss"] if n
+            == 4 else element_type
+            in ["truss", "corotTruss", "zeroLength", "twoNodeLink"],
+            "eleResponse uniaxial material response",
+        )
+        section = args.integer(3) if n == 5 else 1
+        response_kind = canonical_uniaxial_response(args.word(n - 1))
     elif live and kind in ["axialForce", "material"]:
         require(element_type in ["truss", "corotTruss"], "eleResponse " + kind)
         material_stress = kind == "material"
@@ -77,6 +592,13 @@ def element_response[
     elif live and kind in ["basicForce", "basicForces"]:
         require(n == 3, "eleResponse trailing arguments")
         response_kind = "element_basic_force"
+    elif (
+        kind in ["deformation", "deformations", "basicDisplacements"]
+        and live
+        and element_type in ["YamamotoBiaxialHDR", "elastomericBearingBoucWenMod"]
+    ):
+        require(n == 3, "eleResponse trailing arguments")
+        response_kind = "element_deformation"
     elif kind in [
         "basicDeformation",
         "basicDeformations",
@@ -85,19 +607,65 @@ def element_response[
     ]:
         require(n == 3, "eleResponse trailing arguments")
         require(
-            element_type in ["elasticBeamColumn2d", "forceBeamColumn2d", "dispBeamColumn2d"]
-            or (live and element_type in ["truss", "corotTruss", "zeroLength", "twoNodeLink"]),
+            element_type
+            in [
+                "elasticBeamColumn2d",
+                "componentElement2d",
+                "forceBeamColumn2d",
+                "dispBeamColumn2d",
+                "timoshenkoBeamColumn2d",
+                "dispBeamColumnNL2d",
+            ]
+            or (
+                live
+                and element_type
+                in [
+                    "truss",
+                    "corotTruss",
+                    "zeroLength",
+                    "twoNodeLink",
+                    "YamamotoBiaxialHDR",
+                    "elastomericBearingBoucWenMod",
+                ]
+            ),
             "eleResponse " + kind + " for " + element_type,
         )
         response_kind = "element_deformation"
+    elif live and kind == "section" and element_type == "zeroLengthSection":
+        if n < 4:
+            return Reply(List[Float64]())
+        var quantity = args.token(3)
+        if n >= 5:
+            try:
+                var index = Int(quantity)
+                if index != 1:
+                    return Reply(List[Float64]())
+                quantity = args.token(4)
+            except:
+                pass
+        if quantity in ["force", "forces"]:
+            response_kind = "section_force"
+        elif quantity in ["deformation", "deformations"]:
+            response_kind = "section_deformation"
+        else:
+            return Reply(List[Float64]())
     elif live and kind == "section":
         require(
             element_type
-            in ["forceBeamColumn2d", "forceBeamColumn3d", "dispBeamColumn2d", "dispBeamColumn3d"],
+            in [
+                "forceBeamColumn2d",
+                "forceBeamColumn3d",
+                "dispBeamColumn2d",
+                "dispBeamColumn3d",
+                "timoshenkoBeamColumn2d",
+                "dispBeamColumnNL2d",
+                "timoshenkoBeamColumn3d",
+                "dispBeamColumnNL3d",
+            ],
             "eleResponse section for " + element_type,
         )
         require(n == 5, "eleResponse section expects a section number and response")
-        section = args.integer(3)
+        section = element_response_index(args, 3)
         var section_kind = args.word(4)
         if section_kind in ["force", "forces"]:
             response_kind = "section_force"
@@ -109,10 +677,10 @@ def element_response[
         raise Error("unsupported eleResponse " + kind)
 
     var values = session.element_response(tag, response_kind, section, material_stress)
-    if model_dimension == 1 and response_kind == "element_force":
-        for i in range(len(values) // 2):
-            values[i] = values[2 * i]
-        values.resize(len(values) // 2, 0.0)
+    if model_dimension == 1 and response_kind == "element_force" and len(values) == 4:
+        # Some two-node elements store a padded transverse force at each node.
+        values[1] = values[2]
+        values.resize(2, 0.0)
     expect(dof <= len(values), "eleForce DOF out of range")
     return numeric_reply(
         values,
@@ -120,3 +688,245 @@ def element_response[
         1 if dof > 0 else len(values),
         dof > 0,
     )
+
+
+def initial_fiber_tangent(
+    builder: CaseBuilder, section: SectionInput, spatial: Bool
+) raises -> SectionMatrix:
+    var area = 0.0
+    var y_sum = 0.0
+    var z_sum = 0.0
+    for i in range(section.fiber_count):
+        ref fiber = builder.input.fibers[section.fiber_offset + i]
+        area += fiber.area
+        y_sum += fiber.y * fiber.area
+        z_sum += fiber.z * fiber.area
+    var y_mean = y_sum / area
+    var z_mean = z_sum / area
+    var matrix = SectionMatrix(fill=0.0)
+    var order = 3 if spatial else 2
+    for i in range(section.fiber_count):
+        ref fiber = builder.input.fibers[section.fiber_offset + i]
+        var stiffness = initial_modulus(builder, fiber.material) * fiber.area
+        var shape: SectionVector = [1.0, y_mean - fiber.y, fiber.z - z_mean, 0.0, 0.0, 0.0]
+        for row in range(order):
+            for col in range(order):
+                matrix[6 * row + col] += stiffness * shape[row] * shape[col]
+    if spatial:
+        matrix[21] = section.G * section.J
+    return matrix^
+
+
+def initial_beam_matrix_query[
+    A: CommandArgs
+](builder: CaseBuilder, command: String, args: A, tag: Int, python: Bool) raises -> Reply:
+    for element in builder.input.elements:
+        if element.id != tag:
+            continue
+        for section in builder.input.sections:
+            if section.id != element.section:
+                continue
+            if command == "sectionResponseType":
+                expect(python, "unsupported command sectionResponseType")
+                var codes = beam_section_index(element, section, args.integer(2))
+                return section_code_reply(codes, optional_integer(args, args.count(), 3, 0))
+            var elastic = section.type in ["ElasticSection2d", "ElasticSection3d"]
+            var explicit_fibers = (
+                section.type in ["FiberSection2d", "FiberSection3d"]
+                and not section.nd_fiber
+                and section.fiber_count > 0
+                and section.fiber_patch_count == 0
+                and section.fiber_layer_count == 0
+            )
+            if not elastic and not explicit_fibers:
+                break
+            if command == "basicStiffness":
+                if element.node_count != 2:
+                    break
+                ref a = builder.nodes[element.node_1]
+                ref b = builder.nodes[element.node_2]
+                var dx = b.x - a.x
+                var dy = b.y - a.y
+                var dz = b.z - a.z
+                var length = sqrt(dx * dx + dy * dy + dz * dz)
+                if length == 0.0:
+                    break
+                if elastic:
+                    return matrix_output_reply(
+                        uniform_elastic_beam_matrix(element, section, length), python
+                    )
+                var codes = beam_section_index(element, section, 1)
+                if len(codes) == 0:
+                    break
+                var spatial = section.type == "FiberSection3d"
+                var tangent = initial_fiber_tangent(builder, section, spatial)
+                var points = List[SectionMatrix](length=element.num_int_pts, fill=tangent)
+                return matrix_output_reply(
+                    integrate_beam_tangents(
+                        element,
+                        codes,
+                        points,
+                        length,
+                        spatial,
+                        element.type in ["forceBeamColumn2d", "forceBeamColumn3d"],
+                    ),
+                    python,
+                )
+            var codes = beam_section_index(element, section, args.integer(2))
+            if len(codes) > 0:
+                var tangent = elastic_section_tangent(
+                    section, codes
+                ) if elastic else initial_fiber_tangent(
+                    builder, section, section.type == "FiberSection3d"
+                )
+                return matrix_output_reply(
+                    section_matrix_values(
+                        tangent,
+                        len(codes),
+                        command == "sectionFlexibility",
+                    ),
+                    python,
+                )
+            break
+        return matrix_output_reply([], python)
+    raise Error("unknown element " + String(tag))
+
+
+def matrix_output_reply(var values: List[Float64], python: Bool) -> Reply:
+    if len(values) == 0:
+        return Reply() if python else Reply(0.0)
+    return Reply(values^)
+
+
+def section_code_reply(codes: List[Int], component: Int) -> Reply:
+    if len(codes) == 0:
+        return Reply()
+    var names: List[String] = ["P", "MZ", "VY", "MY", "VZ", "T"]
+    if 1 <= component <= len(codes):
+        return Reply(names[codes[component - 1]].copy())
+    var labels: List[String] = []
+    for code in codes:
+        labels.append(names[code].copy())
+    return Reply(labels^)
+
+
+def is_beam_matrix_query(command: String) -> Bool:
+    return command in [
+        "basicStiffness",
+        "sectionStiffness",
+        "sectionFlexibility",
+        "sectionResponseType",
+    ]
+
+
+def is_element_output_query(command: String) -> Bool:
+    return command in [
+        "basicForce",
+        "basicDeformation",
+        "localForce",
+        "sectionForce",
+        "sectionDeformation",
+    ] or is_beam_matrix_query(command)
+
+
+def element_output_query[
+    A: CommandArgs
+](
+    mut session: CaseSession,
+    command: String,
+    args: A,
+    element_type: String,
+    python: Bool,
+) raises -> Reply:
+    var n = args.count()
+    var tag = args.integer(1)
+    if is_beam_matrix_query(command):
+        if command == "basicStiffness":
+            return matrix_output_reply(
+                session.element_response(tag, "frame_basic_stiffness"), python
+            )
+        expect(n >= 3, command + " expects an element and section")
+        var point = args.integer(2)
+        if command == "sectionResponseType":
+            expect(python, "unsupported command sectionResponseType")
+            var codes: List[Int] = []
+            for code in session.element_response(tag, "section_codes", point):
+                codes.append(Int(code))
+            return section_code_reply(codes, optional_integer(args, n, 3, 0))
+        var key = "section_stiffness" if command == "sectionStiffness" else "section_flexibility"
+        return matrix_output_reply(session.element_response(tag, key, point), python)
+    if command == "localForce":
+        var values = session.element_response(tag, "element_loaded_local_force")
+        var dof = optional_integer(args, n, 2, 0)
+        expect(dof <= len(values) or len(values) == 0, "localForce DOF out of range")
+        return numeric_reply(
+            values,
+            dof - 1 if dof > 0 else 0,
+            len(values),
+            dof > 0 and len(values) > 0,
+        )
+    if command == "basicForce" or command == "basicDeformation":
+        if command == "basicForce" and element_type == "forceBeamColumn2d":
+            return Reply(session.element_response(tag, "frame_basic_force"))
+        var known = element_type in [
+            "truss",
+            "corotTruss",
+            "zeroLength",
+            "twoNodeLink",
+            "componentElement2d",
+            "MasonPan12",
+            "MasonPan3D",
+            "RockingBC",
+            "BeamGT",
+            "timoshenkoBeamColumn2d",
+            "dispBeamColumnNL2d",
+            "gradientInelasticBeamColumn2d",
+            "gradientInelasticBeamColumn3d",
+            "pyMacro2D",
+        ]
+        known = known or (
+            command == "basicDeformation"
+            and element_type
+            in [
+                "elasticBeamColumn2d",
+                "forceBeamColumn2d",
+                "dispBeamColumn2d",
+            ]
+        )
+        if not known:
+            return Reply() if python else Reply(0.0)
+        var query: List[CommandValue] = [
+            CommandValue(String("eleResponse")),
+            CommandValue(tag),
+            CommandValue(command.copy()),
+        ]
+        var reply = element_response(
+            session, "eleResponse", 3, ValueArgs(query^), 0, element_type, True
+        )
+        return reply^
+    if python:
+        expect(n >= 3, command + " expects an element, section and optional component")
+    elif command == "sectionForce":
+        expect(n >= 3, "sectionForce expects an element and component")
+    else:
+        expect(n >= 4, "sectionDeformation expects an element, section and component")
+    if element_type not in [
+        "forceBeamColumn2d",
+        "forceBeamColumn3d",
+        "dispBeamColumn2d",
+        "dispBeamColumn3d",
+        "timoshenkoBeamColumn2d",
+        "timoshenkoBeamColumn3d",
+        "dispBeamColumnNL2d",
+        "dispBeamColumnNL3d",
+    ]:
+        return Reply() if python else Reply(0.0)
+    var section = args.integer(2) if python or n >= 4 else 1
+    var component = optional_integer(args, n, 3, 0) if python else args.integer(2 if n == 3 else 3)
+    var key = "section_force" if command == "sectionForce" else "section_deformation"
+    var values = session.element_response(tag, key, section)
+    if 1 <= component <= len(values):
+        return Reply(values[component - 1])
+    if python:
+        return Reply(values^)
+    return Reply(0.0)

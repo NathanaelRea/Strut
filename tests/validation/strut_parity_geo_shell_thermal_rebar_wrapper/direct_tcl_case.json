@@ -1,0 +1,9 @@
+{
+  "name": "strut_parity_geo_shell_thermal_rebar_wrapper",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/shell_thermal_rebar_wrapper.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "tcl_source_version": "3.8.0",
+  "notes": "Inclined PlateRebarThermal over Steel01Thermal during heating, cooling, and reheating under an asymmetric shell profile."
+}

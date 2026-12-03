@@ -1,3 +1,4 @@
+from elements.mixed_beam_column_asym3d import mixed_asym_basic_response
 from std.collections import List
 from std.math import sqrt
 from std.os import abort
@@ -5,8 +6,9 @@ from std.os import abort
 from elements.beam_loads import beam3d_basic_fixed_end_and_reactions
 from elements.beam_integration import beam_integration_cache_ensure, beam_integration_rule
 from elements.nd_beam_column import nd_disp_beam_response
+from elements.disp_beam_column_asym3d import disp_asym_basic_response
 from elements.corotational3d import Corotational3dTrial
-from sections.nd_fiber import SectionVector
+from sections.nd_fiber import NDSectionResponse, SectionVector
 from elements.force_beam_column3d import (
     _force_beam_column3d_basic_state,
     nd_beam3d_basic_to_global,
@@ -335,6 +337,10 @@ def beam_column3d_fiber_global_tangent_and_internal(
     mut scratch: ForceBeamColumn3dScratch,
     mut k_global_out: List[List[Float64]],
     mut f_global_out: List[Float64],
+    integrated_shear: Bool = False,
+    geometric: Bool = False,
+    disp_asym_center: Optional[SIMD[DType.float64, 2]] = None,
+    mixed_asymmetric: Bool = False,
 ):
     var fibers_per_section = sec_def.fiber_count
     var required_state_count = num_int_pts * fibers_per_section
@@ -400,14 +406,39 @@ def beam_column3d_fiber_global_tangent_and_internal(
             for i in range(6):
                 basic[i] = corotational.value().basic[i]
         beam_integration_cache_ensure(scratch.integration_cache, integration, num_int_pts)
-        var result = nd_disp_beam_response(
-            sec_def.nd_section.value(),
-            elem_state_offset,
-            L,
-            scratch.integration_cache.xis,
-            scratch.integration_cache.weights,
-            basic,
-        )
+        var result: NDSectionResponse
+        if mixed_asymmetric:
+            result = mixed_asym_basic_response(
+                sec_def.nd_section.value(),
+                elem_state_offset,
+                L,
+                scratch.integration_cache.xis,
+                scratch.integration_cache.weights,
+                basic,
+                disp_asym_center.value(),
+                scratch.reuse_trial_state,
+            )
+        elif disp_asym_center:
+            result = disp_asym_basic_response(
+                sec_def.nd_section.value(),
+                elem_state_offset,
+                L,
+                scratch.integration_cache.xis,
+                scratch.integration_cache.weights,
+                basic,
+                disp_asym_center.value(),
+            )
+        else:
+            result = nd_disp_beam_response(
+                sec_def.nd_section.value(),
+                elem_state_offset,
+                L,
+                scratch.integration_cache.xis,
+                scratch.integration_cache.weights,
+                basic,
+                integrated_shear,
+                geometric=geometric,
+            )
         var fixed = beam3d_basic_fixed_end_and_reactions(
             element_loads,
             elem_load_offsets,

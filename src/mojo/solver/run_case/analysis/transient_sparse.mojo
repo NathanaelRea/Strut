@@ -55,6 +55,8 @@ struct TransientSparseMatrices(Movable):
     var inertia_mass_correction: List[Float64]
     var mass_rayleigh: List[Float64]
     var updating_shell_masses: List[ShellMass]
+    var c_matrix_link_tangent: List[Float64]
+    var m_matrix_link_tangent: List[Float64]
     var c_zero_length: List[Float64]
     var c_boundary: List[Float64]
     var support_c_boundary: List[Float64]
@@ -73,6 +75,15 @@ struct TransientSparseMatrices(Movable):
     var support_inertia_correction: List[Float64]
     var support_mass_rayleigh: List[Float64]
     var regional_damping: List[Float64]
+    var has_trial_element_rayleigh: Bool
+    var element_rayleigh: List[Tuple[Int, SIMD[DType.float64, 4]]]
+    var element_rayleigh_fixed: List[Float64]
+    var element_rayleigh_support_fixed: List[Float64]
+    var element_rayleigh_trial: List[Float64]
+    var element_rayleigh_support_trial: List[Float64]
+    var element_rayleigh_committed: List[Float64]
+    var element_rayleigh_support_committed: List[Float64]
+    var modal_damping_matrix: Bool
     var modal_damping: List[Float64]
     var c_trial_material: List[Float64]
     var c_pile_toe_tangent: List[Float64]
@@ -113,6 +124,8 @@ struct TransientSparseMatrices(Movable):
         self.inertia_mass_correction = []
         self.mass_rayleigh = []
         self.updating_shell_masses = []
+        self.c_matrix_link_tangent = []
+        self.m_matrix_link_tangent = []
         self.c_zero_length = []
         self.c_boundary = []
         self.support_c_boundary = []
@@ -131,6 +144,15 @@ struct TransientSparseMatrices(Movable):
         self.support_inertia_correction = []
         self.support_mass_rayleigh = []
         self.regional_damping = []
+        self.has_trial_element_rayleigh = False
+        self.element_rayleigh = []
+        self.element_rayleigh_fixed = []
+        self.element_rayleigh_support_fixed = []
+        self.element_rayleigh_trial = []
+        self.element_rayleigh_support_trial = []
+        self.element_rayleigh_committed = []
+        self.element_rayleigh_support_committed = []
+        self.modal_damping_matrix = True
         self.modal_damping = []
         self.c_trial_material = []
         self.c_pile_toe_tangent = []
@@ -156,10 +178,12 @@ struct TransientSparseMatrices(Movable):
 
     @always_inline
     def nnz(self) -> Int:
-        return self.pattern.nnz()
+        return self.pattern.value_count()
 
     @always_inline
-    def damping_value(self, s: Int, use_trial_stiffness: Bool = False) -> Float64:
+    def damping_value(
+        self, s: Int, use_trial_stiffness: Bool = False, include_modal: Bool = True
+    ) -> Float64:
         var c = 0.0
         if self.alpha_m != 0.0:
             c = self.alpha_m * self.mass_rayleigh[s]
@@ -192,7 +216,11 @@ struct TransientSparseMatrices(Movable):
             c += self.ssp_quad_up_rayleigh.values[s]
         if len(self.regional_damping) > 0:
             c += self.regional_damping[s]
-        if len(self.modal_damping) > 0:
+        if len(self.element_rayleigh_fixed) > 0:
+            c += self.element_rayleigh_fixed[s]
+            c += self.element_rayleigh_trial[s]
+            c += self.element_rayleigh_committed[s]
+        if include_modal and len(self.modal_damping) > 0:
             c += self.modal_damping[s]
         return c
 
@@ -211,7 +239,7 @@ struct TransientSparseMatrices(Movable):
 
     def freeze_damping(mut self):
         """Form C slot-wise once, for `newmark_residual_frozen`."""
-        var nnz = self.pattern.nnz()
+        var nnz = self.pattern.value_count()
         self.frozen_damping.resize(nnz, 0.0)
         for s in range(nnz):
             self.frozen_damping[s] = self.damping_value(
@@ -283,7 +311,7 @@ struct TransientSparseMatrices(Movable):
         if include_zero_length_damp:
             value += stiffness_scale * self.k_zero_length_damp[s]
         if self.has_effective_damping:
-            value += damping_scale * self.damping_value(s)
+            value += damping_scale * self.damping_value(s, include_modal=self.modal_damping_matrix)
         if damping_scale != 0.0 and len(self.c_trial_material) != 0:
             value += damping_scale * self.c_trial_material[s]
         if len(self.lysmer_tangent_damping) > 0:
@@ -291,6 +319,9 @@ struct TransientSparseMatrices(Movable):
         # PileToe3D inherits getDamp() but excludes it from its resisting force.
         if len(self.c_pile_toe_tangent) > 0:
             value += damping_scale * self.c_pile_toe_tangent[s]
+        if len(self.m_matrix_link_tangent) != 0:
+            value += mass_scale * self.m_matrix_link_tangent[s]
+            value += damping_scale * self.c_matrix_link_tangent[s]
         value += mass_scale * self.mass[s]
         if len(self.penalty.stiffness) > 0:
             value += self.penalty.stiffness[s]
@@ -330,7 +361,7 @@ struct TransientSparseMatrices(Movable):
         stiffness_scale: Float64 = 1.0,
     ):
         """Form K_eff slot-wise and load it into the solver backend."""
-        var nnz = self.pattern.nnz()
+        var nnz = self.pattern.value_count()
         if len(self.k_effective) != nnz:
             self.k_effective.resize(nnz, 0.0)
         if len(self.k_tangent) != nnz or len(self.mass) != nnz:

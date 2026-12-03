@@ -84,6 +84,7 @@ def check_static_modes() raises:
     ]
     var domain = AnalysisDomain()
     domain.u = [1.0, 0.0, 5.0, 0.0]
+    domain.transient_state = TransientState(len(domain.u), len(model.recorders))
     var files = List[String]()
     var rows = List[String]()
     var load = RecorderSampler[RecorderMode.LoadControl](
@@ -103,12 +104,14 @@ def check_static_modes() raises:
 
     files.clear()
     rows.clear()
+    domain.transient_state = TransientState(len(domain.u), len(model.recorders))
     var displacement = RecorderSampler[RecorderMode.DisplacementControl](
         model, model.recorders, domain.transient_state
     )
     sample(displacement, model, domain, 0.25, files, rows)
     domain.u[2] = 1.0
     sample(displacement, model, domain, 0.5, files, rows)
+    sample(displacement, model, domain, 0.75, files, rows)
     displacement.output.finish(files, rows)
     assert_equal(len(files), 2)
     assert_equal(rows[0], "-3.0\n1.0\n")

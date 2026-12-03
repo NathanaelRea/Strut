@@ -1,5 +1,5 @@
 from std.math import abs, fma, pow, sqrt
-from elements.beam_integration import BeamPointQuadrature
+from elements.beam_integration import BeamPointQuadrature, beam_integration_rule
 from engine_api.case_builder import CaseBuilder, require_builder
 from solver.run_case.input_types import ElementInput
 
@@ -189,3 +189,65 @@ def complete_moment_weights(locations: List[Float64], mut weights: List[Float64]
         moments[i] /= matrix[i][i]
     for moment in moments:
         weights.append(moment)
+
+
+@fieldwise_init
+struct RegularizedHinge(ImplicitlyCopyable):
+    var base: Int
+    var left: Float64
+    var zeta_left: Float64
+    var right: Float64
+    var zeta_right: Float64
+
+
+def element_quadrature(s: CaseBuilder, beam: ElementInput, tag: Int) raises -> BeamPointQuadrature:
+    ref definition = s.elements_state.beam_integrations[tag]
+    if tag in s.elements_state.hinge_integrations:
+        return hinge_quadrature(s, beam, s.elements_state.hinge_integrations[tag])
+    if tag not in s.elements_state.regularized_hinges:
+        return definition[2]
+
+    ref hinge = s.elements_state.regularized_hinges[tag]
+    var base = element_quadrature(s, beam, hinge.base)
+    if not base.count:
+        ref inner = s.elements_state.beam_integrations[hinge.base]
+        var xis: List[Float64] = []
+        var weights: List[Float64] = []
+        base.count = len(inner[1])
+        beam_integration_rule(inner[0], base.count, xis, weights)
+        for i in range(base.count):
+            base.locations[i] = xis[i]
+            base.weights[i] = weights[i]
+
+    ref a = s.nodes[beam.node_1]
+    ref b = s.nodes[beam.node_2]
+    var length = sqrt((a.x - b.x) ** 2 + (a.y - b.y) ** 2 + (a.z - b.z) ** 2)
+    require_builder(length > 0.0)
+    var last = base.count - 1
+    var result = BeamPointQuadrature()
+    result.count = base.count + 2
+    var locations: List[Float64] = [
+        base.locations[0],
+        hinge.zeta_left / length,
+        1.0 - hinge.zeta_right / length,
+        base.locations[last],
+    ]
+    result.shifts[0] = base.shifts[0]
+    result.shifts[1] = hinge.zeta_left
+    result.shifts[2] = -hinge.zeta_right
+    result.shifts[3] = base.shifts[last]
+    for i in range(1, last):
+        locations.append(base.locations[i])
+        result.shifts[i + 3] = base.shifts[i]
+    var left = hinge.left / length
+    var right = hinge.right / length
+    # On a two-point base the pinned routine has overwritten the second
+    # endpoint weight with the residual at the left end before reading it.
+    var residual = base.weights[0] - left
+    var end = residual if last == 1 else base.weights[last]
+    var weights: List[Float64] = [left, residual, end - right, right]
+    complete_moment_weights(locations, weights)
+    for i in range(result.count):
+        result.locations[i] = locations[i]
+        result.weights[i] = weights[i]
+    return result

@@ -4,6 +4,97 @@ Strut matches the pinned OpenSees 3.8.0 behavior, including behavior that looks 
 
 Each entry gives the source location, the effect, what Strut does, and where it shows up in tests. "Reproduced" means Strut copies the behavior. "Disabled" means the parity case is switched off and its `disabled_reason` has the measured difference.
 
+## Reliability start-point file uses its last number for every variable
+
+- **Source:** `reliability/tcl/TclReliabilityBuilder.cpp:3581–3611` and `interpreter/OpenSeesReliabilityCommands.cpp:1684–1725`.
+- **Effect:** `startPoint -file` counts numeric values, then attempts to rewind the stream without clearing its failure flag. The second pass retains the final parsed number and sets it as the starting value of each random variable.
+- **Strut:** validates the number of entries and uses the final parsed value for each variable, while leaving current variable values alone until an analysis runs.
+- **Tests:** `test_python_stochastic_selectors_control_samples` compares seeded samples from two random variables and a start-point file with distinct values.
+
+## Newton exposes an uninitialized iteration count before the first solve
+
+- **Source:** `analysis/algorithm/equiSolnAlgo/NewtonRaphson.cpp:95–116`, `:158`, and `:255–258`. ModifiedNewton has the same behavior in `analysis/algorithm/equiSolnAlgo/ModifiedNewton.cpp:88–102`, `:157`, and `:234–237`.
+- **Effect:** The constructor leaves the iteration count uninitialized. Calling `numIter` after replacing the algorithm and before solving can return arbitrary integers from recycled storage.
+- **Strut:** starts the count at zero and reports the measured count once the algorithm runs.
+- **Tests:** `test_analysis_counters_tcl` compares the counters of completed steps and uses KrylovNewton to verify the deterministic pre-solve count after replacing an algorithm.
+
+## System-vector inspection can exit before equation numbering
+
+- **Source:** `system_of_eqn/linearSOE/bandGEN/BandGenLinSOE.cpp:474–493`.
+- **Effect:** A SOE object can already exist before its vectors are allocated. `printB` then reaches `getB` with a null vector and terminates the process. OpenSeesPy `printX` can terminate through the corresponding `getX` call.
+- **Strut:** returns an empty result before numbering so the caller can continue building the analysis.
+- **Tests:** `test_static_soe_tcl` and `test_static_soe_python` compare initialized system responses.
+
+## ElasticIsotropicThermal ignores density supplied without expansion
+
+- **Source:** `material/nD/ElasticIsotropicMaterialThermal.cpp:62–105`.
+- **Effect:** The factory reads two numbers when given only modulus and Poisson ratio or those two numbers plus density. In the latter form, it ignores the density token and leaves density at zero. Supplying both density and thermal expansion enables the four-number form. Only that form with exactly one extra token recognizes a softening option.
+- **Strut:** follows the same argument-count behavior for both Tcl spellings.
+- **Tests:** `strut_parity_geo_nd_thermal_plate_material` exercises the ignored density token and the full argument form.
+
+## Five-pair shell thermal loads use uninitialized temperature data
+
+- **Source:** `domain/load/ShellThermalAction.cpp:57–68`.
+- **Effect:** The five-pair constructor writes the supplied values into even array indices. Its interpolation loop then overwrites those even indices using uninitialized odd entries. The final iteration also reads one element past each array. A process can complete with a temperature profile unrelated to the five pairs.
+- **Strut:** accepts the deterministic two- and nine-pair forms. The five-pair form reports an unsupported argument count.
+- **Tests:** `strut_parity_geo_shell_mitc4_thermal_plate_fiber` and `strut_parity_geo_shell_mitc4_thermal_layered` exercise the direct two- and nine-pair profiles.
+
+## ShellMITC4Thermal applies separate thermal forces for the first two calls
+
+- **Source:** `element/shell/ShellMITC4Thermal.cpp:901–912`, `:1532–1547`, and `:1648`. The initial section resultants are computed in `material/section/MembranePlateFiberSectionThermal.cpp:460–471` and `material/section/LayeredShellFiberSectionThermal.cpp:479–497`.
+- **Effect:** The first two element residual and tangent calls after applying a temperature profile retain the previous material strain and subtract a thermal membrane and bending resultant. The homogeneous plate estimates these resultants from the endpoint temperatures, including a fixed expansion coefficient. The layered plate uses the change in its integrated modulus times thermal elongation and thickness. Later calls use mechanical strain minus thermal elongation.
+- **Strut:** stores the section's thermal resultants and remaining calls at each Gauss point and applies the same phase distinction.
+- **Tests:** the thermal ShellMITC4 parity fixtures load both thermal section forms with Newton iteration.
+
+## BWBN reports a tangent inconsistent with its residual derivative
+
+- **Source:** `material/uniaxial/BWBN.cpp:133–155` and `:190–216`.
+- **Effect:** The tangent formula subtracts the pinching derivative with respect to strain without multiplying it by the strain increment. The material also keeps its trial response when `revertToLastCommit()` is called.
+- **Strut:** follows the pinned tangent expression and retains the trial response after reversion.
+- **Tests:** `strut_parity_material_bwbn` exercises a cyclic displacement protocol through the pinching and energy terms.
+
+## DegradingPinchedBW reports a tangent from the last Newton update
+
+- **Source:** `material/uniaxial/DegradingPinchedBW.cpp:124–253` and `:301–306`.
+- **Effect:** The trial tangent combines the last Newton evaluation's residual, derivative and damage derivatives with the updated root. The damage derivative gives the peak-strain term a contribution only when the positive trial strain equals the stored absolute peak. Reverting restores only the trial peak.
+- **Strut:** follows this tangent and restores only the peak on a rejected trial.
+- **Tests:** `strut_parity_material_degrading_pinched_bw` exercises both signs through cyclic damage and pinching.
+
+## Trilinwp flexure shadows the member that sets the last backbone rotation
+
+- **Source:** `material/uniaxial/Trilinwp.cpp:179–269` and `material/uniaxial/Trilinwp2.cpp:188–276`.
+- **Effect:** Each flexure branch declares a local `duct` and then computes the last backbone rotation using the uninitialized member. Allocator contents can change the response after yield. A zero last rotation makes the backbone plateau begin immediately after yield. Both factories also interpret the strain-rate argument as their axial force.
+- **Strut:** reproduces the zero-rotation behavior observed in the pinned builds and passes the supplied rate into the axial-force-dependent backbone law.
+- **Tests:** `strut_parity_material_trilinwp` exercises both factories through cyclic pinching. `test_trilinwp_materials.py` compares both flexural loading directions up to yield across the axial-force branches and checks post-yield cycling at loads that retain the initialized last rotation.
+
+## AxialSp spring reversals can retain changes from rejected trials
+
+- **Source:** `material/uniaxial/AxialSp.cpp:149–431` and `:459–481`, and `material/uniaxial/AxialSpHD.cpp:162–625` and `:654–676`.
+- **Effect:** These laws advance their existing trial stage on each call. Returning to the last commit restores the stage and response, while the reversal coordinates and intersection points remain as last calculated.
+- **Strut:** retains the same reversal data and records the material response produced by the accepted step.
+- **Tests:** `strut_parity_material_axial_sp_simple` and `strut_parity_material_axial_sp_hardening` cycle through compression and tensile yield, including the additional hardening branch.
+
+## SteelFractureDI uses different damage comparisons for state and reporting
+
+- **Source:** `material/uniaxial/SteelFractureDI.cpp:317–423`, `:531–598`, and `:929–938`.
+- **Effect:** The material enters the fractured branch at damage greater than or equal to its limit. The failure recorder reports one only after damage strictly exceeds the limit. The closure force remains in the trial state when the other closure coordinates are restored. Reverting also copies the committed zero-force coordinate into the compression-yield coordinate.
+- **Strut:** follows both comparisons and preserves the pinned trial closure state.
+- **Tests:** `strut_parity_material_steel_fracture_di` records stress, tangent, damage and failure through initial fracture and repeated compression closure.
+
+## ConcreteD reports an initial zero trial tangent
+
+- **Source:** `material/uniaxial/ConcreteD.cpp:80–98`, `:119–140`, and `:313–329`.
+- **Effect:** The constructor initializes the trial tangent to zero although the committed and initial tangents equal the elastic modulus. On the damaged tensile envelope the tangent uses the unreduced tensile damage in its first term, whereas the stress includes compression damage. Reverting restores the stress and tangent but leaves the last trial strain.
+- **Strut:** reproduces the initial tangent distinction, the tensile expression and the trial strain left on reversion.
+- **Tests:** `strut_parity_material_concrete_d` exercises default and explicit recovery parameters through compression and tension cycles.
+
+## ConcretewBeta can report a beta that does not reduce the current stress
+
+- **Source:** `material/uniaxial/ConcretewBeta.cpp:225–250`, `:507–510`, and `:621–634`.
+- **Effect:** The material stores and reports the transverse factor after an axial update, while the stress update uses a factor of one when the committed stress is nonnegative. The confined compression branch scales its stress by beta and evaluates its tangent without beta. An unchanged axial strain returns the previous beta even if transverse strain changed.
+- **Strut:** preserves the recorded beta, the effective stress factor and the confined tangent.
+- **Tests:** `strut_parity_geo_concrete_beta_truss2` applies three transverse strain histories and records beta, stress and tangent through axial unloading and reloading.
+
 ## Bearings keep the plastic displacement of a rejected trial
 
 - **Source:** `element/elastomericBearing/ElastomericBearingPlasticity2d.cpp:459–470` and `:375`. The same pattern is in `ElastomericBearingPlasticity3d.cpp:502–503`/`:402`, `frictionBearing/FlatSliderSimple2d.cpp:516`/`:384`, `FlatSliderSimple3d.cpp:568–569`/`:426`, `SingleFPSimple2d.cpp:549`/`:402`, `SingleFPSimple3d.cpp:608–609`/`:443`, `RJWatsonEQS2d.cpp:561`/`:418`, `RJWatsonEQS3d.cpp:630–631`/`:477`, and `FPBearingPTV.cpp:881–882`/`:550`.
@@ -727,8 +818,8 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 
 The pinned binary cannot run these command forms.
 
-- **`TripleFrictionPendulumX`:** crashes the pinned 3.8.0 binary.
-- **`elastomericBearingUFRP` (2D):** the factory rejects its documented argument list at `-P`.
+- **`TripleFrictionPendulumX`** reads `DomainTime(iCountTime - 1)` with an initial counter of zero in `SRC/element/frictionBearing/TripleFrictionPendulumX.cpp:1727`. The published Tcl example finishes the gravity steps and can abort at teardown. Starting the domain clock before constructing the bearing gave a clean 405-step run. Strut starts its time history explicitly. The factory at lines 96–116 also copies materials starting at the plate-model argument, ignoring the last published material tag. Strut follows this mapping in `strut_parity_elem_triple_friction_pendulum_x`.
+- **`elastomericBearingUFRP` (2D)** reads only one of the eleven required doubles in `element/elastomericBearing/ElastomericBearingUFRP2d.cpp:77–99`, then expects `-P` where the documented syntax supplies `a1`. Tcl rejects the documented form. OpenSeesPy can create an object when given only `uy` and enough filler tokens to pass the argument count check, but the remaining ten coefficients are uninitialized. Five fresh processes using that form all failed a static shear analysis with non-finite displacement corrections. Strut omits the factory and has no element parity case.
 - **`MinUnbalDispNorm dlambda1 -det`:** without the full positional adaptive arguments, this can segfault. The converter requires the full form before `-det`.
 - **`ArcLength`/`ArcLength1`:** the Tcl parser accepts only `s alpha` and rejects the determinant and adaptive options.
 - **`DistributedDisplacementControl`, `ParallelDisplacementControl`, `LoadPath`:** rejected by the single-process executable.
@@ -742,6 +833,7 @@ The pinned binary cannot run these command forms.
 
 Strut does not accept these commands.
 
+- `PlateBearingConnectionThermal` has a disabled Tcl factory in `SRC/material/uniaxial/TclModelBuilderUniaxialMaterialCommand.cpp:820–827` and `SRC/runtime/commands/modeling/uniaxialMaterial.cpp:248–255`. Pinned OpenSees 3.8.0 Tcl returns an error and OpenSeesPy 3.8.0 reports an unknown material.
 - `RambergOsgoodSteel` (also `RambergOsgood`) was withdrawn in May 2024 because it gave unreliable results. The factory returns null in `SRC/material/uniaxial/RambergOsgoodSteel.cpp:51–63`.
 - `fTruss` is a FEAP interface demo gated by `OPSDEF_ELEMENT_FEAP` in `SRC/element/TclElementCommands.cpp:1824–1832`.
 - `PlaneStressUserMaterial` needs the restricted PSUMAT source. Public builds use the stub in `SRC/material/nD/PlaneStressUserMaterial.cpp:38–58`.
@@ -1311,6 +1403,7 @@ nodal loading.
 - **Effect** Supplying one or two of the five optional values leaves all defaults in effect. Supplying three or four values reaches the five-value read and fails.
 - **Strut** The native Tcl parser follows the same argument-count behavior.
 - **Tests** The native Tcl SteelMP typed-input test covers default, partial, and complete optional arguments. The enabled `strut_parity_material_steel_mp` case uses the complete form.
+
 ## The Tcl eigen command ignores linear-system options
 
 - **Source** `SRC/tcl/commands.cpp:5711` warns on unrecognized eigen options
@@ -1333,3 +1426,2019 @@ Strut accepts the aliases and records the deformation. The
 `opensees_example_ex1a_canti2d_eq` and `opensees_example_ex1a_canti2d_push`
 manifests exclude `Data/DCol.out` from parity. Their other recorder outputs
 still compare against OpenSees.
+
+## HookGap leaves the combined stress and tangent outputs unwritten
+
+- **Source** `material/uniaxial/HookGap.cpp:133–137`, `material/section/FiberSection2d.cpp:390–394`, and `material/section/FiberSection3d.cpp:467–477`.
+- **Effect** Fiber sections read automatic variables that `HookGap::setTrial` leaves unwritten. The values are undefined or come from a previous fiber.
+- **Strut** Evaluates the same stress and tangent as OpenSees' `getStress` and `getTangent` accessors, which are used by trusses. It also preserves the trial strain and response on revert, as OpenSees does.
+- **Tests** `strut_parity_material_hook_gap` covers the truss path. Direct HookGap fibers can differ from the reference because their section response is undefined.
+
+## ImpactMaterial retains the previous trial response at a closed-gap hold
+
+- **Source** `material/uniaxial/ImpactMaterial.cpp:122–157` and `:194–198`.
+- **Effect** A trial strain equal to the committed strain in a closed gap leaves both trial stress and tangent unchanged. Reverting to the last commit restores strain and stress but keeps the trial tangent.
+- **Strut** Preserves both behaviors.
+- **Tests** `strut_parity_material_impact` exercises contact closure, unloading, and reopening.
+
+## JankowskiImpact returns the negative of the stress derivative
+
+- **Source** `material/uniaxial/JankowskiImpact.cpp:167–175`.
+- **Effect** The closed-gap tangent has a negative sign in both approach and restitution, even though the derivative of the compressive stress with respect to strain is positive for positive stiffness, mass, and damping and an exponent above one.
+- **Strut** Uses the signed tangent from the pinned implementation.
+- **Tests** `strut_parity_material_jankowski_impact` exercises approach and restitution in the same transient run.
+
+## ElasticPowerFunc uses a different tangent formula at zero strain
+
+- **Source** `material/uniaxial/ElasticPowerFunc.cpp:173–183` and `:200–213`.
+- **Effect** For exponents below one, the zero-strain tangent uses machine epsilon as the power base and omits the exponent multiplier used at every nonzero strain.
+- **Strut** Preserves the same zero-strain formula for both initial stiffness and trial response.
+- **Tests** `strut_parity_material_elastic_power_func` uses a fractional exponent above one. The special branch for exponents below one is outside that case.
+
+## NineNodeMixedQuad indexes the excitation vector with the node index
+
+- **Source** `element/fourNodeQuad/NineNodeMixedQuad.cpp:609–613`.
+- **Effect** The element copies the same excitation component into both DOFs of each node and reads beyond the two-component acceleration vector from the third node onward. Uniform-excitation results can depend on the build and process state.
+- **Strut** Assembles the consistent mass matrix for modal and transient analysis. The continuum uniform-excitation path does not reproduce the invalid acceleration reads.
+- **Tests** `test_nine_node_mixed_quad_uses_linear_volume_projection` covers static parity. Uniform excitation is outside that comparison.
+
+## NineNodeMixedQuad indexes recorder coordinates outside the Gauss table
+
+- **Source** `element/fourNodeQuad/NineNodeMixedQuad.cpp:1423–1430`.
+- **Effect** Recorder metadata uses the point number to index a three-entry array of one-dimensional Gauss coordinates. Points four through nine read past the array, and even the first three points can print the wrong pair of coordinates. Stress and strain samples still come from the correct material point.
+- **Strut** Records the sampled material response using the corresponding two-dimensional integration point.
+- **Tests** `test_nine_node_mixed_quad_uses_linear_volume_projection` compares the material values at the third point.
+
+## NineNodeMixedQuad cannot create its all-point stress recorder
+
+- **Source** `element/fourNodeQuad/NineNodeMixedQuad.cpp:1421–1457`.
+- **Effect** The `stresses` branch sits inside the `material` and `integrPoint` branch, whose response names make the inner `stresses` condition unreachable. Pinned OpenSees leaves the recorder empty.
+- **Strut** Accepts the per-point material response forms.
+- **Tests** `test_nine_node_mixed_quad_uses_linear_volume_projection` records one material point.
+
+### ElasticTube optional shape factor
+
+- **Source:** `SRC/material/section/ElasticTubeSection3d.cpp`, `OPS_ElasticTubeSection3d`. The optional value is read into `data`, but the constructor receives an uninitialized local `shape`.
+- **Effect:** With the optional argument omitted, the released Tcl binary uses the default shear factor of one. With an explicit value (tested with 0.6, 0.9 and 1.0), the same six-DOF zero-length section is singular under transverse load. The uninitialized value is compiler-dependent.
+- **Strut:** Uses unit shear factor in the default form and zero shear stiffness for the explicit option, matching the observed release.
+- **Case:** `strut_parity_geo_elastic_tube` exercises the default under axial, shear, torsion and biaxial bending loads.
+
+## QzSimple2 can crash when suction is the only optional argument
+
+- **Source** `material/uniaxial/PY/QzSimple2.cpp:63–91` is the registered factory. It declares a zero-initialized array and reads the supplied count of optional doubles.
+- **Effect** In the pinned Tcl executable, `uniaxialMaterial QzSimple2 1 2 100.0 0.02 0.1` segfaults. The same command succeeds with both optional values omitted or with an explicit zero dashpot appended. The crash's cause within the executable is unverified.
+- **Strut** Accepts the argument form and uses the zero-initialized dashpot as the factory source prescribes.
+- **Tests** `strut_parity_geo_qzsimple2_cyclic` supplies suction and an explicit zero dashpot.
+
+## Cable overwrites its slack and taut shortcuts
+
+- **Source** `material/uniaxial/CableMaterial.cpp:131–174`.
+- **Effect** The stress assignments for fully slack and taut cables always get overwritten by the bisection result. At zero stress, the computed flexibility can be NaN and overwrite the zero tangent.
+- **Strut** Uses the bisection result and evaluates the tangent with the same flexibility formula at every stress.
+- **Tests** `strut_parity_material_cable` covers the bisection-backed response.
+
+## OriginCentered commits extrema from rejected trials
+
+- **Source** `material/uniaxial/OriginCentered.cpp:177–183` and `:214–236`.
+- **Effect** The trial extrema only move outward when calculating a new trial. An earlier Newton trial can leave a larger extremum that subsequently becomes committed at a smaller converged strain.
+- **Strut** Preserves the extrema over trial calls and restores them on explicit revert.
+- **Tests** `strut_parity_material_origin_centered` exercises cyclic unloading and reloading from the stored extrema.
+
+## FlagShape retains plastic history from a rejected trial
+
+- **Source** `material/uniaxial/FlagShapeMaterial.cpp:129–134` and `:214–227`.
+- **Effect** The elastic branch leaves trial plastic strain and backstress in place. A previous plastic trial can change the history committed by a subsequent elastic trial. Revert to last commit has no effect.
+- **Strut** Preserves the trial history on elastic trials and on revert.
+- **Tests** `strut_parity_material_flag_shape` cycles two flag-shaped springs through their elastic and plastic branches.
+
+## Simplified J2 returns its current tangent as the initial tangent
+
+- **Source:** `material/nD/SimplifiedJ2.cpp:448–454` and `material/nD/PlaneStressSimplifiedJ2.cpp:297–303`. Both return the trial tangent, which is a zero matrix before the first trial strain.
+- **Effect:** A fresh material supplies zero stiffness to the SSP stabilization calculation. The simplified 3D model also exposes tensor shear strains through `getStrain` at `SimplifiedJ2.cpp:464–468`.
+- **Strut:** Uses zero initial stiffness and skips SSP stabilization for these materials. The 3D strain recorder divides its engineering shear strains by two.
+- **Tests:** `strut_parity_geo_simplified_j2_2d` and `strut_parity_geo_simplified_j2_3d`.
+
+## J2 beam and plate fibers omit updates to some accepted parameters and history
+
+- **Source:** `material/nD/J2BeamFiber2d.cpp:46–79` and `material/nD/J2BeamFiber3d.cpp:46–79` parse density but omit it from the material constructor. The elastic branches in `J2BeamFiber2d.cpp:168–174` and `J2PlateFibre.cpp:242–253` reset the trial plastic strains but keep the trial accumulated plastic strain.
+- **Effect:** The beam fiber density argument has no effect. A plastic iteration followed by an elastic iteration can leave the rejected trial’s accumulated strain available for commit in the 2D beam and plate models.
+- **Strut:** Reproduces the parsed-but-ignored beam fiber density argument and preserves the previous trial’s accumulated strain in the affected elastic returns.
+- **Tests:** `strut_parity_geo_j2_beam_fiber_2d`, `strut_parity_geo_j2_beam_fiber_3d`, and `strut_parity_geo_j2_plate_fibre_shell`.
+
+## UniaxialJ2Plasticity discards its material properties at construction
+
+- **Source** `material/uniaxial/UniaxialJ2Plasticity.cpp:49–72,325–363`.
+- **Effect** The factory requires four positional inputs but never reads them. The released Tcl and Py binaries report zero stress and tangent until the values are assigned through element material parameters. Those parameters are scoped to each element's copy.
+- **Strut** Matches the released zero-property construction and implements the return mapping and pre-analysis parameter updates for direct truss and corotTruss materials. Parameter updates after the first analysis step and sensitivity analysis remain unsupported.
+- **Tests** `strut_parity_material_uniaxial_j2` measures yielding and reversal of a parameterized truss alongside a second truss that shares the untouched factory material and stays at zero stress.
+
+## HyperbolicGapMaterial skips initialization when replacing a zero Kmax
+
+- **Source** `material/uniaxial/HyperbolicGapMaterial.cpp:105–118`.
+- **Effect** The constructor substitutes `abs(Fult)/0.002` when `Kmax` is zero. An `else` attaches the state initialization to the branch where `Kmax` is already nonzero, so the substituted case can read uninitialized history.
+- **Strut** Retains the executable's substitution and initializes the history deterministically.
+- **Tests** `strut_parity_material_hyperbolic_gap` covers the initialized compression, unloading, and reloading branches with explicit nonzero stiffness.
+
+## ImpactMaterial jumps in force when a step crosses the gap
+
+- **Source** `material/uniaxial/ImpactMaterial.cpp:130–143`.
+- **Effect** During initial loading, the closed-gap branch computes the stress increment from the committed strain, including the part of a step taken before contact. The open-gap branch still returns zero at the exact boundary. If a step lands within a floating-point rounding unit of the boundary, the solvers can choose different closure steps and produce different forces.
+- **Strut** Uses the same committed-strain increment and exact boundary comparison.
+- **Tests** `strut_parity_material_impact` uses a second gap of 0.0095 so the reversal path crosses it away from the 0.003 displacement increments. With the former gap of 0.009, the two solvers landed on opposite sides of the boundary on the second loading cycle.
+
+## TriSurfaceLoad evaluates its mass before initializing the area vector
+
+- **Source** `element/surfaceLoad/TriSurfaceLoad.cpp:194–207`, `:323–339`, and `:490–509`.
+- **Effect** The mass routine uses an area vector calculated during force evaluation. An eigen query before the first force evaluation sees zero element mass even when the surface density is positive.
+- **Strut** Computes the area from the initial nodal coordinates during assembly, so the surface mass is available to the initial modal query.
+- **Tests** `test_surface_loads_use_initial_geometry_and_pattern_scale` compares static pressure forces. The query before force evaluation is outside that comparison.
+
+## TriSurfaceLoad reads accelerations into the wrong residual entries
+
+- **Source** `element/surfaceLoad/TriSurfaceLoad.cpp:347–369`.
+- **Effect** The inertia-inclusive force routine copies one component per node into the first three entries of a shared scratch vector. It selects that component using the node index and subtracts the resulting diagonal mass product.
+- **Strut** Uses its normal lumped-mass assembly for the three translational DOFs of each node. This can produce different transient response when the surface has positive density.
+- **Tests** `test_surface_loads_use_initial_geometry_and_pattern_scale` exercises static pressure without added surface mass.
+
+## Cable evaluates geometric strain with integer division
+
+- **Source** `material/uniaxial/CableMaterial.cpp:199–213`.
+- **Effect** In the root solve, the geometric strain coefficient is written as `1 / 24`, which evaluates to zero. The tangent still includes geometric flexibility because that formula uses the floating-point literal `12.`.
+- **Strut** Uses zero geometric strain for the bisection and preserves the geometric term in the tangent.
+- **Tests** `strut_parity_material_cable` uses nonzero effective weight to distinguish the executable's force response from one that includes geometric strain.
+
+## Tcl RCTBeamSectionUniMat2d uses the mixed-material factory
+
+- **Source** `material/section/TclModelBuilderSectionCommand.cpp:327–331` dispatches both names to `OPS_RCTBeamSection2d`. The mixed factory creates two parallel subsections with separate centroids in `material/section/integration/RCTBeamSectionIntegration.cpp:133–151`.
+- **Effect** Both Tcl names require nD concrete and uniaxial reinforcement. The name containing `UniMat` still creates an nD shear response and centers the concrete and reinforcement independently.
+- **Strut** Uses the mixed factory for both Tcl names and keeps the separate steel centroid and histories.
+- **Tests** `strut_parity_geo_rct_beam` and `strut_parity_geo_rct_beam_tcl_uniaxial_name` exercise both aliases through yielding and reversal.
+
+## LinearElasticGGmax reports six stress entries in two dimensions
+
+- **Source** `material/nD/UWmaterials/LinearElasticGGmax.cpp:141–143` and `:239–241` allocate a six-component stress vector and change only the strain vector widths when the element switches the law to the two-dimensional formulation. The plane branch at `:302–310` fills the first three stress entries.
+- **Effect** A plane quad reports its in-plane stresses followed by three zeros. Its strain recorder still has three components.
+- **Strut** Emits that stress width for direct two-dimensional LinearElasticGGmax.
+- **Tests** `strut_parity_geo_linear_elastic_ggmax_2d` checks the plane stress recorder and nodal response.
+
+### ElasticMembraneSection density changes on copy
+
+- **Source:** `SRC/material/section/LayeredMembraneSection/ElasticMembraneSection.cpp`, constructor and `getCopy`, and `SRC/element/mefi/MEFI.cpp`, constructor and `getMass`.
+- **Effect:** The section constructor converts volumetric density to mass per area. Copying passes that mass per area through the same constructor, scaling it by thickness a second time. Each MEFI strip obtains one such copy.
+- **Strut:** The section instance used by MEFI has mass per area equal to the supplied density times thickness squared. LayeredMembraneSection uses the sum of layer densities weighted by their thicknesses.
+- **Case:** The MEFI eigenvalue regression in `tests/unit/test_native_tcl_elements.py` exercises the copied mass.
+
+## MEFI transposes the inverse of its row-oriented Jacobian
+
+- **Source** `element/mefi/MEFI.cpp:938–960`.
+- **Effect** The inverse applied to the natural-coordinate derivatives has its off-diagonal entries interchanged. This changes the derivative mapping when the Jacobian has unequal off-diagonal entries, such as on a skewed panel.
+- **Strut** Applies the same derivative mapping.
+- **Tests** `test_mefi_integrates_unequal_strips_on_a_skewed_panel` compares the displacement, strains, and stress resultants on a skewed panel.
+
+## MEFI shares the all-fiber recorder size across elements
+
+- **Source** `element/mefi/MEFI.cpp:846–877`.
+- **Effect** Separate static vectors for all-fiber stress and strain reports are sized using the first element that requests each report. Subsequent elements with smaller fiber counts can repeat stale values, and elements with larger counts can write beyond the vector.
+- **Strut** Sizes the report for each element's own fiber count.
+- **Tests** `test_mefi_integrates_unequal_strips_on_a_skewed_panel` checks the output width for a four-fiber element. Mixed fiber counts in the same recorder are outside that comparison.
+
+## Rotating concrete retains crack status after a rejected trial
+
+- **Source** `material/nD/OrthotropicRotatingAngleConcreteT2DMaterial01/OrthotropicRotatingAngleConcreteT2DMaterial01.cpp:880–892` restores the uniaxial state and strain extrema while the crack flag set at `:946–963` stays set.
+- **Effect** When an unconverged trial crosses the cracking or peak compression strain, future trials and steps use zero Poisson ratios.
+- **Strut** Keeps the crack flag across trial reverts while restoring the uniaxial state and committed extrema.
+- **Tests** `strut_parity_geo_rotating_concrete_smeared_steel` exercises rotating principal strains, cracking, and reversal.
+
+## The double-layer steel law adds shear stiffness to its initial tangent
+
+- **Source** `material/nD/SmearedSteelDoubleLayerT2DMaterial01/SmearedSteelDoubleLayerT2DMaterial01.cpp:525–530` adds (10^{-5}) to the initial shear entry. The current tangent at `:458–474` lacks that term.
+- **Effect** The initial stiffness can stabilize the two smeared directions while the remaining pure-shear mode has zero current stiffness.
+- **Strut** Adds the regularization only to the initial tangent.
+- **Tests** `strut_parity_geo_rotating_concrete_smeared_steel` exercises the double-layer material at a nonzero orientation.
+
+## RCTBeamSection2d deformation recorders see the last evaluated integration point
+
+- **Source** `material/section/ParallelSection.cpp:54,198–202,262–286`.
+- **Effect** OpenSees stores the section deformation in a class-wide static buffer. Even when a recorder requests the first integration point, it sees the deformation most recently written to that buffer. The force response still uses the requested point's individual material histories.
+- **Strut** Preserves each point's independent history and exposes the most recently evaluated deformation of the mixed section definition for deformation recorders. It keeps distinct definitions' recorder buffers independent.
+- **Tests** `strut_parity_geo_rct_beam`, `strut_parity_geo_rct_beam_tcl_uniaxial_name`, and the mixed Python variant in `test_python_rct_beam_section` sample the first section of a five-point beam.
+
+## GNG restores strain alone on revert
+
+- **Source** `material/uniaxial/GNGMaterial.cpp:349–357`.
+- **Effect** The material's trial strain returns to the committed value while stress and tangent still report the previous trial. Its committed demand and ratchet count are changed only by successful commits.
+- **Strut** Preserves the same stress and tangent on revert, and records both committed counters.
+- **Tests** `strut_parity_material_gng` records strain, force, stress, cumulative demand, and ratchet count during cyclic loading.
+
+## GNG skips its initial yield strain when replacing a zero modulus
+
+- **Source** `material/uniaxial/GNGMaterial.cpp:133–149`.
+- **Effect** The constructor replaces a zero modulus with `abs(sigY)/0.002`, but initializes the yield strain only in the other branch. The first trial can read uninitialized yield strain.
+- **Strut** Uses the substituted modulus and initializes the yield strain deterministically.
+- **Tests** `strut_parity_material_gng` supplies explicit nonzero moduli and exercises yielding with two different ratchet pitches.
+
+## InertiaTruss omits Rayleigh damping from its inertia force
+
+- **Source** `element/truss/InertiaTruss.cpp:600–645`, `element/Element.cpp:211–231`, and `analysis/fe_ele/FE_Element.cpp:372–383`.
+- **Effect** The inherited damping matrix can include the inertance through `alphaM`, but the element's inertia-inclusive residual does not apply that damping. The residual and the transient tangent then use different contributions.
+- **Strut** Keeps the projected relative mass and omits its Rayleigh damping contribution. This matches the element's residual. With nonzero `alphaM`, Strut's tangent can produce a different iteration history.
+- **Tests** `test_inertia_truss_projects_mass_and_acceleration_along_its_chord` compares the modal mass, transient displacements, and axial responses without Rayleigh damping.
+
+## Concrete01WithSITC has different truss and fiber tension branches
+
+- **Source** `material/uniaxial/Concrete01WithSITC.cpp:154–264,269–422`.
+- **Effect** The strain-only call opens the crack at nonnegative strain. The combined stress-and-tangent call can keep a nonzero SITC stress at a nonnegative strain below the SITC cutoff. Both calls can also retain the preceding trial's regular unloading intercept.
+- **Strut** Selects the same strain-only and combined-response branches and preserves the trial unloading intercept until an explicit revert.
+- **Tests** `strut_parity_material_concrete01_sitc` uses a truss and `strut_parity_material_concrete01_sitc_fibers` uses a fiber section.
+
+## SimpleFracture searches for compression in input-dependent increments
+
+- **Source** `material/uniaxial/SimpleFractureMaterial.cpp:155–210`.
+- **Effect** Opening a fracture triggers repeated trial calls on the child material with step size `abs(strain/1e4)` until stress is nonpositive. The search can loop forever if the decrement rounds to zero or the child cannot enter compression.
+- **Strut** Uses the same sequence on a reachable crossing. It stops with a diagnostic when the input stops changing or the search reaches one million trials.
+- **Tests** `strut_parity_material_simple_fracture` loads two steel springs through fracture, reversal, and compressive recovery.
+
+## Nested plane-stress layered materials overwrite their parent's sums
+
+- **Source** `material/nD/PlaneStressLayeredMaterial.cpp:114–115` stores stress and tangent in static vectors and matrices. The accumulations at `:273–306` clear them on entry even when another layered material is already accumulating into them.
+- **Effect** A nested child clears the parent's preceding stress and tangent contributions. The parent then adds the child's result to itself. Density uses a local accumulator at `:222–229` and retains the original weights.
+- **Strut** Reproduces the nested stress and tangent weighting and retains every child's trial history. It evaluates density using the original weights.
+- **Tests** `strut_parity_geo_plane_stress_layered_quad` uses a nested wrapper and unequal layer weights.
+
+## Skew-angle plane stress rebar returns misplaced tangent terms
+
+- **Source** `material/nD/PlaneStressRebarMaterial.cpp:225–274` fills different locations in the current and initial tangents. In the current tangent, the self-assignment of `tangent(1,2)` leaves it zero after the matrix is cleared.
+- **Effect** The skew-angle current tangent is nonsymmetric and differs from the derivative of its measured stress. The 0° and 90° branches give the exact uniaxial projections.
+- **Strut** Mirrors both tangent matrices and applies the separate, correctly rotated stress transformation.
+- **Tests** `strut_parity_geo_plane_stress_rebar_quad` exercises direct rebar and its interaction with an elastic layer under skew loading.
+
+## Nested Parallel sections share their force and stiffness workspaces
+
+`SRC/material/section/ParallelSection.cpp` allocates the resultant vector and tangent matrix for every instance in the same static `workArea`. When a child is itself a parallel section, it clears and fills this workspace. The parent then adds those entries to themselves. In `strut_parity_geo_parallel_elastic_sections`, two identical sets of axial, bending and shear springs give three times the single-set stiffness. Strut reproduces this accumulation for frame sections with matching response modes, including the axial truss case `strut_parity_geo_parallel_uniaxial_sections`.
+
+## Quad4FiberOverlay projects physical strains along the natural chord
+
+- **Source** `element/UWelements/Quad4FiberOverlay.cpp:165–179` and `:368–383`.
+- **Effect** The fiber direction is normalized in the parent quadrilateral, then used to project strains whose derivatives are expressed in physical coordinates. The direction can differ from the physical chord in a non-square or distorted quadrilateral.
+- **Strut** Uses the natural chord for the projection and the physical chord length for the integrated force, as OpenSees does.
+- **Tests** `test_fiber_overlays_integrate_axial_stress_on_an_inclined_chord` uses a distorted quadrilateral.
+
+## Brick8FiberOverlay offsets its integration points by a fixed distance
+
+- **Source** `element/UWelements/Brick8FiberOverlay.cpp:132–157`.
+- **Effect** The element offsets the two integration points from the endpoints using its normalized natural chord. When that chord's length differs from two, the points differ from the ordinary two-point Gauss positions along the chord.
+- **Strut** Uses the same fixed offsets and equal weights.
+- **Tests** `test_fiber_overlays_integrate_axial_stress_on_an_inclined_chord` exercises different natural coordinates on the two brick faces.
+
+## ModElasticBeam2d ignores a final single-token mass flag
+
+- **Source** `element/elasticBeamColumn/ModElasticBeam2d.cpp:119–147`.
+- **Effect** The option loop runs only while two or more tokens remain. A final `-cMass` or `-lMass` token is skipped.
+- **Strut** Uses the same option-loop condition for this factory.
+- **Tests** `test_modified_elastic_beams_use_independent_bending_factors` requests consistent mass before the density option.
+
+## nD InitStressMaterial ignores the supplied dimension
+
+- Source: `SRC/material/nD/InitStressNDMaterial.cpp:74` parses the optional dimension but calls the scalar-stress constructor, which gets the constituent's type and order at lines 145–176. The element copy at lines 302–322 constructs a new wrapper and calibrates again on a copy of the constituent. `SRC/material/nD/PressureDependentElastic3D.cpp:266` preserves pressure history on that copy.
+- Effect: passing dimension 2 with a three-dimensional pressure-dependent elastic constituent still calibrates three normal components. The copied pressure history changes the tangent used to calibrate the element's integration points.
+- Strut: three-dimensional continuum wrappers use the constituent's order and repeat pressure-dependent calibration with the committed factory state before assembling the element.
+- Parity case: `strut_parity_geo_initial_nd_stress`.
+
+## Matrix link factories leave a nonfatal Tcl error result
+
+`OPS_LinearElasticSpring` and `OPS_Inerter` in
+`SRC/element/twoNodeLink/LinearElasticSpring.cpp` and `Inerter.cpp`
+scan directions by trying to read the following option as an integer.
+They reset the argument cursor without clearing Tcl's error text.
+Consequently, a valid construction can return status zero and leave a
+message such as `expected integer but got "-inertance"` in the Tcl result.
+Strut stops scanning at the matrix option and returns an empty result on
+success. The static and transient `test_matrix_links_transfer_coupled_basic_response`
+cases compare the resulting analysis behavior.
+
+## ReeseSoftClay backbone requires two extra input tokens
+
+- **Source** `material/uniaxial/backbone/ReeseSoftClayBackbone.cpp`, `OPS_ReeseSoftClayBackbone`.
+- **Effect** The factory checks for at least six remaining tokens, including the tag, then reads the tag and only three doubles for ultimate resistance, reference displacement and exponent. The two trailing tokens do not contribute to the curve.
+- **Strut** Applies the same argument count and constitutive parameters.
+- **Tests** `strut_parity_material_backbone_curves` exercises the six-token form in a cyclic truss.
+
+## VuggyLimestone resistance drops to zero past the second branch
+
+- **Source** `material/uniaxial/backbone/VuggyLimestone.cpp`, `getStress` and `getTangent`.
+- **Effect** Resistance reaches diameter times shear strength at a displacement magnitude of 0.0024 times the diameter. Larger displacements return zero resistance and zero tangent in either direction.
+- **Strut** Uses the same piecewise law, including its discontinuity.
+- **Tests** `strut_parity_material_backbone_curves` crosses the threshold in both directions and records forces and tangents.
+
+## SimpleContact3D starts open at zero gap and keeps an inconsistent multiplier residual
+
+The constructor in `SRC/element/UWelements/SimpleContact3D.cpp` sets
+`inContact = false`, even for a secondary node initially on the primary
+face. The first commit can activate the element for the following step.
+The open-state `getResistingForce()` uses the material's last normal
+stress in the first multiplier row while `getTangentStiff()` gives that
+row a unit diagonal. Strut reproduces both source behaviors.
+The first step of `test_simple_contact3d_closes_and_reports_two_tangential_forces`
+uses separate support while the contact is open. The second step activates
+the multiplier and both friction directions.
+
+
+## Matrix links require local y orientation between distinct one-dimensional nodes
+
+The `setUp()` methods in `SRC/element/twoNodeLink/LinearElasticSpring.cpp`
+and `Inerter.cpp` derive the default local y axis from the chord's second
+coordinate, even when the model has only one spatial dimension.
+The pinned Tcl binary terminates with an invalid-orientation error for
+distinct 1D nodes unless a local y axis is provided.
+Strut rejects that form and accepts explicitly oriented 1D links.
+A pinned spring with stiffness 12 and inerter with inertance 3 yielded
+the eigenvalue 4 with `-orient 1 0 0 0 1 0` on each element.
+
+## Nested Series3D iterations share a strain correction buffer
+
+- Source: `SRC/material/nD/Series3DMaterial.cpp:1100` stores iterative constituent strain corrections in a function-static list. At lines 1162–1169 it applies one correction at a time by calling each constituent's trial update.
+- Effect: when a constituent is itself Series3D, it overwrites the parent corrections before the parent applies them to subsequent constituents.
+- Strut: nested Series3D updates share the correction storage within each integration point to preserve this update order while keeping different integration points independent.
+- Parity case: `strut_parity_geo_series_3d_nested`.
+
+## ASDCoupledHinge3D changes the bending envelope as it commits a step
+
+In `SRC/material/section/ASDCoupledHinge3D.cpp`, the factory sets the last two bending-point rotations to the supplied cap and postcap values. After a commit, `updateLaws` adds the current yield rotation to each of those values. On every individual parameter update, `Pinching4Material::updateParameter` in `SRC/material/uniaxial/Pinching4Material.cpp` evaluates and commits the same rotation again. Consequently a recorder can see a different post-commit bending moment from the one used to assemble equilibrium. Strut applies the updates in the same order and retains the numerical tangent from the trial evaluation. At construction the two z-axis cap expressions substitute 1.1 for `__N__`. Other expressions start with zero axial load. Strut mirrors that substitution and evaluates the later expressions with the current section forces. The cyclic `strut_parity_geo_asd_coupled_hinge` case and `test_coupled_hinge_point_domain` exercise these values.
+
+## PlateFromPlaneStressThermal can reuse preceding layer thermal outputs
+
+- **Source** `SRC/material/nD/PlateFromPlaneStressMaterialThermal.cpp:385` forwards thermal outputs by reference. The default callback in `SRC/material/nD/NDMaterial.cpp:232` reports a diagnostic and leaves them untouched. `SRC/material/section/LayeredShellFiberSectionThermal.cpp:479` reads those values without initialization.
+- **Effect** With an ordinary elastic plane-stress constituent following a thermal plate layer, pinned OpenSees 3.8.0 reuses the preceding layer’s thermal tangent and elongation. When the wrapper is the first layer, the first Gauss point starts with negligible subnormal values. At subsequent Gauss points it reads the final layer's outputs from the previous point. The pattern repeats with each shell thermal load.
+- **Strut** Initializes the output pair to zero for each shell thermal load and retains it across layers and Gauss points. The adapter retains its constant mechanical modulus and assigned transverse shear modulus.
+- **Tests** `strut_parity_geo_shell_thermal_plane_wrapper` checks the carried values under an asymmetric temperature profile. `strut_parity_geo_shell_thermal_plane_first` exercises carry between Gauss points.
+
+## PlateRebarThermal uses an inconsistent membrane tangent
+
+- **Source** `SRC/material/nD/PlateRebarMaterialThermal.cpp:257` and `:275` write the current and initial tangent as `[c⁴,c³s,c²s²; c³s,c²s²,cs³; c²s²,cs³,s⁴]` times the uniaxial tangent. `SRC/element/shell/ShellMITC4Thermal.cpp:240` uses the section's initial tangent to determine its drilling stiffness.
+- **Effect** The tangent differs from the derivative of the projected stress for inclined reinforcement, affecting the shell's fixed drilling stiffness as well as its Newton iterations.
+- **Strut** Uses the published thermal wrapper’s tangent for both section assembly and the initial drilling calculation.
+- **Tests** `strut_parity_geo_shell_thermal_rebar_wrapper` exercises a 30-degree Steel01Thermal layer.
+
+## AC3D8 accepts AcousticMedium gamma and Rayleigh coefficients without using them
+
+`AcousticMedium::getTangent()` and `getStress()` in
+`SRC/material/nD/AcousticMedium.cpp` provide bulk modulus and the
+density-scaled pressure gradient. The optional gamma is stored without
+affecting these quantities. The `AC3D8HexWithSensitivity` factory in
+`SRC/element/XMUelements/AC3D8HexWithSensitivity.cpp` exposes no impedance
+options, and its `getResistingForceIncInertia()` omits Rayleigh and material
+damping. Its `addInertiaLoadToUnbalance()` also leaves the pressure load
+unchanged. Strut stores gamma but follows those assembly and load rules.
+The skew acoustic brick test uses nonzero gamma and Rayleigh coefficients.
+The upstream `setResponse()` returns no recorder response, including for
+`force`. Strut likewise omits element recorder rows for AC3D8.
+
+## Spatial wave element diagnostics and response registration
+
+`AV3D4QuadWithSensitivity::computeDetJ()` in
+`SRC/element/XMUelements/AV3D4QuadWithSensitivity.cpp` prints each surface
+Jacobian determinant to standard output when it builds the damping matrix.
+Strut calculates the same determinants without printing them.
+`ASI3D8QuadWithSensitivity`, `AV3D4QuadWithSensitivity`, and
+`VS3D4QuadWithSensitivity` each return a null element recorder response from
+`setResponse()`, including for `force`. Strut likewise omits their element
+recorder rows. The coupled spatial wave transient case compares the recorded
+nodal displacement and pressure.
+
+## UVC plane-stress and multiaxial tangents retain upstream approximations
+
+- **Source** `SRC/material/nD/UVCplanestress.cpp:385–405` starts the tangent calculation with a zero exponential factor and uses that value for each term of its first kinematic sum. Both UVC nD tangent routines pass their own matrix to `Matrix::addMatrixTranspose`, whose column-ordered write at `SRC/matrix/Matrix.cpp:781–787` can read an entry already updated by the same call.
+- **Effect** The plane-stress tangent uses a different kinematic factor from the local return map. Both nominally symmetrized tangents can keep different off-diagonal values.
+- **Strut** Keeps the released tangent formulas and applies the transpose averaging in the same order.
+- **Tests** `strut_parity_geo_uvc_3d` and `strut_parity_geo_uvc_plane` exercise cyclic plasticity with two backstress terms and isotropic softening.
+
+## QzLiq1 uses shared constructor selection and caps the effective stress
+
+- **Source:** `material/uniaxial/PY/QzLiq1.cpp:40–42,108–131,148–195,251–288`.
+- **Effect:** The most recently constructed pile-tip spring selects the effective stress source for every QzLiq1 instance. Mixing time-series and adjacent-element constructors can make an earlier spring consult an uninitialized pointer. When the stage changes, the spring caps the current mean stress at the consolidation value before computing its pore pressure ratio. The base force includes a far-field dashpot and the scaled response adds the scaled dashpot force again.
+- **Strut:** Uses each spring's declared stress source, and reproduces the pinned stress cap, power-law scaling and dashpot force on valid models.
+- **Tests:** `strut_parity_geo_qz_liq1_time` and `strut_parity_geo_qz_liq1_soil` exercise both valid constructor forms, stage changes and cyclic loading.
+
+## CorotTruss2 omits uniform-excitation loading from its own mass
+
+`CorotTruss2::getMass()` in `SRC/element/truss/CorotTruss2.cpp` returns
+translational lumped mass, but `addInertiaLoadToUnbalance()` is empty.
+Strut uses the element mass in the tangent and dynamic residual and omits
+its uniform-excitation load. `Truss2::addInertiaLoadToUnbalance()` in
+`SRC/element/truss/Truss2.cpp` applies the corresponding excitation load.
+The two variants have different displacements in the pinned uniform-excitation
+test despite identical geometry and mass.
+
+## TruncatedDP material recorders expose internal compression-positive tensors
+
+- **Source** `SRC/material/nD/LinearCap.cpp:167–191` negates element strains and halves the shear components. The recorder handlers at `:317–365` return internal vectors directly. The element-facing `getStress` at `:638–650` restores the opposite stress sign and reduces the width in two dimensions.
+- **Effect** A plane-strain material recorder writes six compression-positive components, including the out-of-plane stress. Its strain shear entry is tensor shear, half the engineering shear supplied by the element.
+- **Strut** Uses the element-facing signs in equilibrium and the stored internal tensor convention for the material recorders.
+- **Tests** `strut_parity_geo_truncated_dp_3d`, `strut_parity_geo_truncated_dp_2d`, and `strut_parity_geo_truncated_dp_corner`.
+
+## SMA preserves the previous trial response at zero strain
+
+- **Source** `SRC/material/uniaxial/SMAMaterial.cpp:86–285,315–330`.
+- **Effect** The strain is assigned before the four strict direction tests. Zero strain and a strain exactly equal to the committed strain therefore leave the previous trial stress, tangent, and transformation fraction in place. Reverting to the last commit also leaves those trial values untouched.
+- **Strut** Preserves the trial state at these points, including across a revert.
+- **Parity** `strut_parity_material_sma`.
+
+## ASD_SMA_3K leaves untouched trial fields in place between evaluations
+
+- **Source** `SRC/material/uniaxial/ASD_SMA_3K.cpp:70–92,148–389,412–463`.
+- **Effect** The factory accepts four properties and defaults beta to zero. The constitutive update reads activation flags from the previous trial, and a near-zero strain increment leaves the previous trial response untouched. In either linear range, a strain increment of exactly positive machine epsilon leaves the stress and tangent unchanged.
+- **Strut** Mirrors the factory default, retains trial history between evaluations, and restores committed history on an explicit revert.
+- **Parity** `strut_parity_material_asd_sma_3k`.
+
+## ResilienceMaterialHR keeps trial reversal points during rollback
+
+- **Source** `SRC/material/uniaxial/ResilienceMaterialHR.cpp:62–79,91–101,155–199,231–525`.
+- **Effect** Trial updates and reverts restore the committed strain response and mode while retaining trial reversal points. A rejected trial can therefore affect the stress and tangent of the next trial. The initial trial tangent is zero while the reported initial stiffness is Ke.
+- **Strut** Retains reversal points when evaluating or reverting a trial and distinguishes the initial trial tangent from initial stiffness.
+- **Parity** `strut_parity_material_resilience_hr`.
+
+## ResilienceLow reports a degrading tangent on its residual plateau
+
+- **Source** `SRC/material/uniaxial/ResilienceLow.cpp:84–144,163–189,318–333,488–507`.
+- **Effect** The stress is clamped at 55% of the peak stress, while the tangent remains the negative degradation stiffness. Trial evaluation restores some committed fields but retains reversal points and the two pinching stiffnesses. Both revert methods leave the response untouched.
+- **Strut** Uses the reported degradation tangent and retains the trial fields across the material rollback.
+- **Parity** `strut_parity_material_resilience_low`.
+
+## ResilienceLow reads an uninitialized deformation extreme
+
+- **Source** `SRC/material/uniaxial/ResilienceLow.cpp:53–75,84–99,163–173,323–353` constructs the material without initializing `CDi` and copies it into the trial deformation extreme. Post-peak response uses this extreme to calculate unloading and recovery stiffness.
+- **Effect** The first post-peak reversal can depend on allocator contents. For example, after reaching a strain of 0.072 with `PY=10`, `DPmax=0.04`, `Pmax=20`, `Ke=1000`, and `Kd=50`, the pinned Linux binary reported an unloading tangent of 12.5 in one allocation layout and 518.9017951425553 with `MALLOC_PERTURB_=255`.
+- **Strut** Initializes the deformation extreme to zero and applies the OpenSees updates and stiffness formulas from that initial state.
+- **Parity** `strut_parity_material_resilience_low` exercises pre-peak reversals and the post-peak residual plateau. Post-peak reversals have no allocator-independent reference value.
+
+## J2 thermal steel keeps its degraded stiffness during cooling below 100 °C
+
+- **Source** `SRC/material/nD/J2PlasticityThermal.cpp:631–752` starts the thermal tangent output at 200 GPa and leaves the stored material moduli, yield stress and hardening untouched at or below 100 °C. The 900–1000 °C branch starts at 0.0675 times the initial moduli and subtracts an interpolation based on 0.00675 and 0.0045. `SRC/material/nD/PlateFiberMaterialThermal.cpp:246–321` updates the adapter's thickness strain after each 3D trial, including its final trial.
+- **Effect** After cooling, the thermal load tangent can return to 200 GPa while mechanical response retains the last degraded values. The high-temperature modulus has a jump at 900 °C. At the iteration limit the final thickness correction can differ from the strain used for the reported stress.
+- **Strut** Preserves the independent thermal and mechanical moduli, the interpolation constants, and the separately stored adapter thickness strain.
+- **Tests** `strut_parity_geo_j2_plasticity_thermal` compares heated shell displacements, element forces and J2 fiber response.
+
+`J2PlasticityThermal::plastic_integrator` at `SRC/material/nD/J2PlasticityThermal.cpp:516–552` initializes the consistency residual to 1.0. When 1e-8 times the current yield stress is at least 1.0, the return-map loop can skip every iteration even after the trial stress exceeds the yield surface. Strut uses the same initial residual. The thermal shell case uses a yield stress below that threshold and checks the residual fiber stresses after cooling.
+
+The same routine divides viscosity by the signed domain time increment. A negative load increment changes the sign of the viscous contribution. `SRC/domain/domain/Domain.cpp:2046–2070` updates the increment after the load callbacks, so a thermal load reevaluates the previous strain with the preceding increment. Strut preserves both rules, and the thermal shell case exercises nonzero viscosity in both directions.
+
+## DruckerPragerThermal has no thermal plate copy in OpenSees 3.8.0
+
+- **Source** `SRC/material/nD/DruckerPragerThermal.cpp:286–303` accepts plane-strain and 3D copy names, the latter returning a `DruckerPrager3DThermal`. `SRC/material/nD/PlateFiberMaterialThermal.cpp:93` requests the unrecognized `3DThermal` name.
+- **Effect** The factory works in normal continuum elements, with the same isothermal return map as DruckerPrager. A thermal plate adapter cannot wrap it.
+- **Strut** Uses the Drucker–Prager continuum update and requires a compatible thermal base material for plate adapters.
+- **Tests** `strut_parity_geo_drucker_prager_thermal` compares stress, strain, material state and displacement through cyclic shear after confinement.
+
+## twoNodeLinkSection normalizes a zero chord and chooses orientation by token count
+
+- **Source** `SRC/element/twoNodeLink/TwoNodeLinkSection.cpp:112–147` and `:1119–1144`.
+- **Effect** The parser treats six or more remaining arguments after `-orient` as two vectors, even if an option follows a single vector. Coincident planar or spatial nodes without an explicit local x axis produce nonfinite transformations and a failed analysis.
+- **Strut** Uses the same argument count and requires an explicit local x axis for coincident planar or spatial nodes.
+- **Tests** The finite-length cases `strut_parity_elem_two_node_link_section` and `strut_parity_elem_two_node_link_section_3d` use nodal geometry for the orientation. A direct probe with coincident planar nodes confirmed the pinned solver returns analysis code `-3` with a nonfinite convergence norm.
+
+## twoNodeLinkSection uses a partial P–Delta tangent
+
+- **Source** `SRC/element/twoNodeLink/TwoNodeLinkSection.cpp:1374–1561`.
+- **Effect** The P–Delta tangent differentiates the local transverse displacement terms while holding the section axial force fixed. Without a matching shear response code, it can retain a rotational tangent contribution whose corresponding force term is zero.
+- **Strut** Uses the same force and tangent formulas.
+- **Tests** `strut_parity_elem_two_node_link_section` and `strut_parity_elem_two_node_link_section_3d` exercise the force and tangent with both shear and bending response codes.
+
+## BeamContact2Dp can engage on the first trial with initial contact disabled
+
+- **Source** `SRC/element/UWelements/BeamContact2Dp.cpp:148–159` and `:413–435`.
+- **Effect** The initial-contact switch clears the initial contact state. The first trial update recomputes contact solely from the projected gap and beam bounds, so a secondary node already at the contact surface can engage immediately.
+- **Strut** Recomputes contact on each penalty trial using the same gap tolerance and beam bounds.
+- **Tests** `strut_parity_elem_beam_contact_2dp` starts with contact disabled and applies normal and tangential loads from the first step.
+
+## BeamContact2Dp loses length-scaled cohesion on its first material update
+
+- **Source** `SRC/element/UWelements/BeamContact2Dp.cpp:292–294` scales cohesion and tensile strength. `SRC/material/nD/UWmaterials/ContactMaterial2D.cpp:406–424` restores their unscaled backups on the first trial with friction enabled.
+- **Effect** The first trial can use the scaled tensile limit when clipping the penalty normal force, while friction uses the original material cohesion in that trial and subsequent trials.
+- **Strut** Initializes the penalty tensile limit with the beam length, then uses the unscaled values once the material updates.
+- **Tests** `strut_parity_elem_beam_contact_2dp_slide` uses a beam of length two and material cohesion one. The sliding force exceeds the Coulomb term by one.
+
+## FiberInt selects a reinforcement model by numeric material tag
+
+- **Source** `SRC/element/dispBeamColumnInt/FiberSection2dInt.cpp`, constructor, `setTrialSectionDeformationB` and `getInitialTangent`.
+- **Effect** A tag above 1000 makes an ordinary fiber longitudinal reinforcement. All other tags give it two independent principal material states. If any strip has zero axial and shear strain, the section discards earlier strip resultants for that trial and returns the initial section tangent. Horizontal material copies use a stride equal to the number of horizontal bars.
+- **Strut** Uses the original Tcl material tags before compaction, the same zero-strain branch and the same horizontal index convention.
+- **Tests** `strut_parity_geo_fiber_int_2d` combines concrete tagged 10 with longitudinal and horizontal steel tagged 1002.
+
+## dispBeamColumnInt chord deformation can corrupt the Tcl recorder
+
+- **Source** `SRC/element/dispBeamColumnInt/DispBeamColumn2dInt.cpp`, `setResponse` allocates a three-entry vector for response 3. `getResponse` supplies all six entries from `LinearCrdTransf2dInt::getBasicTrialDispInt`.
+- **Effect** The pinned executable wrote three zeros per row for a moving cantilever and then aborted or segfaulted at shutdown. Removing the chord recorder let the same 29 steps finish with exit status zero.
+- **Strut** Reports the six local nodal displacement components through the element response without writing past an allocation.
+- **Tests** The working recorder set in `strut_parity_geo_fiber_int_2d` measures the node displacements, forces and strip responses for that cantilever.
+
+## ManzariDafaliasRO uses Ramberg–Osgood moduli at selected constitutive updates
+
+- **Source** `SRC/material/nD/UWmaterials/ManzariDafalias.h:297–301` declares the base elastic modulus overloads without virtual dispatch. `SRC/material/nD/UWmaterials/ManzariDafaliasRO.cpp:157–204,251–336` invokes the subclass overload during initialization, shear reversal and after commit.
+- **Effect** The base elastic and implicit predictors still call the original Manzari modulus. The explicit predictor can use moduli retained from an RO commit or reversal. A repeated trial at the committed strain also updates the first-shear reference ratio.
+- **Strut** Preserves the base integrator dispatch and updates the subclass's moduli and reversal state in the same sequence.
+- **Tests** `strut_parity_geo_manzari_dafalias_ro_brick` runs elastic confinement and plastic cyclic shear across two direction changes.
+
+## Steel03 uses the committed hardening shift for the current reversal
+
+- **Source** `SRC/material/uniaxial/Steel03.cpp:207–336`.
+- **Effect** A reversal computes a new isotropic hardening shift after forming the yield intersection inputs from the previously committed shift. That new shift affects a subsequent reversal. The alternate curvature fit also evaluates `15/7` using integer division, and strain changes no larger than machine epsilon leave the prior trial response in place.
+- **Strut** Uses the committed shifts in the intersection calculation, the integer-division coefficient in the alternate curvature fit, and the OpenSees strain increment threshold.
+- **Parity** `strut_parity_material_steel03`.
+
+## Tcl multipleNormalSpring reports an allocation failure for a valid command
+
+- **Source** `SRC/element/TclElementCommands.cpp:2642–2649` leaves the construction call commented out and then checks the null element pointer.
+- **Effect** Pinned Tcl 3.8.0 rejects both `multipleNormalSpring` and `MNS` even with valid material, round shape, and diameter.
+- **Strut** Uses the working OpenSeesPy 3.8.0 factory as the reference.
+- **Tests** The `multiple_normal_spring` OpenSeesPy parity case compares cyclic axial and bending steps with the working factory.
+
+## BoucWenInfill mixes pre-update and post-update terms in its tangent
+
+- **Source** `SRC/material/uniaxial/BoucWenInfill.cpp:153–324,352–369`.
+- **Effect** Each local Newton iteration forms the tangent from the previous root and slip terms and from the newly updated damage. The derivative of the maximum displacement contributes only at a positive extreme because the comparison uses the signed trial strain. Reverting a trial restores the maximum displacement alone.
+- **Strut** Preserves the combination of iteration terms, the signed comparison, and the trial state that survives rollback. Element recorders retain the tangent from the accepted material update.
+- **Tests** `strut_parity_material_bouc_wen_infill` records element force, material stress, and tangent through reversals and extremes of both signs.
+
+## IMKPeakOriented retains the trial tangent on rollback
+
+- **Source** `SRC/material/uniaxial/IMKPeakOriented.cpp:124–139,388–394,473–516`.
+- **Effect** Reverting restores force, displacement, and excursion history but leaves the latest tangent. A zero-increment evaluation keeps that tangent, and a zero secant tangent becomes `1e-6`.
+- **Strut** Retains the previous trial tangent and applies the same zero-tangent replacement.
+- **Tests** `strut_parity_material_imk_peak_oriented` records stress and tangent through cyclic loading, stiffness deterioration, and failure.
+
+## zeroLengthRocking uses six matrix columns on spatial nodes
+
+- **Source** `SRC/element/zeroLength/ZeroLengthRocking.cpp`, `setUp`, `update`, `getTangentStiff` and `getResistingForce`.
+- **Effect** The rocking equations read component 2 of the relative displacement and write matrix entries 0 through 5 in both dimensions. In a 3D model that component is a translation, and those six force components belong to the first node. The orientation matrix assembled by `-orient` is unused in the rocking equations.
+- **Strut** Applies those equations in the original component order and switches the rotational penalty at the same commit counters.
+- **Tests** `strut_parity_elem_zero_length_rocking` exercises activation and deactivation. `strut_parity_elem_zero_length_rocking_3d` checks the spatial force and deformation vectors.
+
+## zeroLengthImpact3D retains its last contact pressure history when the gap opens
+
+- **Source** `SRC/element/zeroLength/ZeroLengthImpact3D.cpp`, `formResidAndTangent`, `KnANDpressure` and `commitState`.
+- **Effect** An open contact returns zero force before updating the trial pressure or penetration. On recontact the compression law therefore starts at the last active trial. A sliding tangent also uses `1 - p1*p2` in its second diagonal tangential term.
+- **Strut** Leaves the normal history untouched during separation and uses the same sliding tangent.
+- **Tests** `strut_parity_elem_zero_length_impact_3d` exercises all four normal branches, separation, recontact and sliding in two directions.
+
+## CapPlasticity uses a six-component material recorder in plane strain
+
+- **Source** `SRC/material/nD/CapPlasticity.cpp:219–247,381–448` stores signed tensor strain and copies all six stress and strain components to the material response.
+- **Effect** The stress and strain recorders use compression-positive normal components and tensorial shear even in plane strain. The element uses the usual tension-positive engineering convention for force assembly.
+- **Strut** Preserves the recorder and element conventions.
+- **Tests** `strut_parity_geo_cap_plasticity_brick` and `strut_parity_geo_cap_plasticity_quad` compare confined compression, tension and unloading with material stress, strain and hardening recorders.
+
+`CapPlasticity::getStress` at `SRC/material/nD/CapPlasticity.cpp:949–976` scales the trial deviator by the ratio of the corrected and trial deviatoric norms. A trial exactly at the hydrostatic cap apex can divide zero by zero. Near a zero-volume-stiffness state the pinned brick can also return a successful analysis step with nonfinite stresses, as observed when extending the unloading in `strut_parity_geo_cap_plasticity_brick` by one step. Strut retains the source return-map divisions.
+
+## BeamEndContact3Dp retains contact history across opening
+
+`element/UWelements/BeamEndContact3Dp.cpp:292–310` clears the gap when contact opens. At commit, lines 232–239 compare that stored zero with a positive tolerance to determine whether the node was in contact. Strut uses the same clipped gap when updating contact history. The rotating beam in `strut_parity_elem_beam_end_contact_3dp` opens and then reloads the contact.
+
+## YamamotoBiaxialHDR always returns its initial diagonal shear tangent
+
+- **Source** `SRC/element/HUelements/YamamotoBiaxialHDR.cpp:546–557` assigns the same initial stiffness in both tangent branches, and `:694–700` inserts only its two diagonal shear entries.
+- **Effect** The biaxial resisting force varies with deformation and the committed internal vector. Newton iterations keep using the initial uncoupled tangent after yielding and on load reversal.
+- **Strut** Implements the history-dependent force law and supplies the constant tangent used by OpenSees.
+- **Tests** `strut_parity_elem_yamamoto_biaxial_hdr` crosses the 180% shear hardening threshold and reverses both shear components in a rotated bearing.
+
+## TDConcrete rounds creep history and coefficient products to single precision
+
+- **Source** `SRC/material/uniaxial/TDConcrete.h:177–182`, `TDConcrete.cpp:215–228`, and the corresponding TDConcreteEXP, TDConcreteNL, TDConcreteMC10 and TDConcreteMC10NL history arrays and creep loops.
+- **Effect** The materials round the historical times, stress increments and creep coefficients to single precision. The coefficient–stress product also uses single precision before the modulus division. The reference history arrays hold 5,000 entries.
+- **Strut** Uses the same arithmetic and grows the history as steps commit.
+- **Tests** `strut_parity_material_td_concrete` records separate mechanical, creep and shrinkage strains for all five materials through repeated creep toggles.
+
+## LoadControl can accept creep evolution on a zero displacement correction
+
+- **Source** `SRC/analysis/integrator/LoadControl.cpp:110–151` changes the domain time in `newStep` and updates the elements after the displacement correction. `SRC/convergenceTest/CTestNormDispIncr.cpp:120–165` checks the correction norm.
+- **Effect** A sustained-load step can begin with a zero residual at the previous material state. The first correction can be zero even though the following material update changes creep and creates a new residual.
+- **Strut** Uses the accepted TDConcrete response for the first LoadControl residual, then updates creep at the new domain time after the correction.
+- **Tests** `strut_parity_material_td_concrete` and `strut_parity_material_td_concrete_fiber` use `NormUnbalance` to check equilibrium after the material update.
+
+## TDConcrete retains the initial creep state until the first commit
+
+- **Source** `SRC/domain/domain/Domain.cpp:470–474` updates each element as it is added. `SRC/material/uniaxial/TDConcrete.cpp:276–337,425–427` advances the trial counter on that update and resets it on commit.
+- **Effect** In a model assembled at time zero, the first analysis step retains the initial creep and shrinkage values even when creep is enabled before loading.
+- **Strut** Holds the initial time-dependent strains through the first accepted step and uses the committed history for subsequent evolution.
+- **Tests** The TDConcrete material and fiber cases exercise creep after the first commit. A separate JSON probe enables creep before the first load step.
+
+## getParamValue can read an uninitialized element parameter
+
+`domain/component/ElementParameter.cpp:33–38` calls the `Parameter` constructor at `domain/component/Parameter.cpp:100–107`. That constructor leaves the numeric value unset. For example, registering `kr` on a rocking element supplies an update target but no initial value. In a pinned Tcl probe, reading that value before the first update aborted the process. `runtime/commands/domain/parameter.cpp:381–386` also dereferences a missing tag. Strut returns a query error in both cases. An explicit update supplies the value. The parameter and load query tests cover initialized parameters and removal.
+
+## ConcreteMcftNonLinear5 uses asymmetric shear derivatives
+
+- **Source** `SRC/material/nD/ConcreteMcftNonLinear5.cpp`, `getStress`, `c2tmd10` and `c2tmd11`. The near-axial branch passes 0.001 or 89.999 directly to trigonometric functions. The negative-shear derivatives apply a sign correction to `d11` for negative shear and retain the unsigned `d10`.
+- **Effect** The tangent can be nonsymmetric and a small compressive strain at zero shear can produce a large shear stress increment. The response integrates the tangent over the increment from the committed point.
+- **Strut** Preserves the branch angles, component signs and incremental stress update.
+- **Tests** `strut_parity_geo_concrete_mcft_5` uses tensile and compressive fibers in a displacement-based beam and compares all three section resultants.
+
+## ConcreteMcftNonLinear7 changes one tangent component below cracking
+
+- **Source** `SRC/material/nD/ConcreteMcftNonLinear7.cpp:3147–3575`, `tangentstifness10`. Its positive-shear branch uses the linear tensile law below the cracking strain even when the tensile stress uses the unloading law. `getStress` also supplies off-diagonal tangent entries of 1 at exactly zero strain while the initial tangent supplies 0.
+- **Effect** The shear tangent can be nonsymmetric and the zero-strain trial tangent differs from the initial tangent.
+- **Strut** Uses the same branch for the shear-stress derivative with respect to axial strain and retains the separate initial and zero-strain trial tangents.
+- **Tests** `strut_parity_geo_concrete_mcft_7` compares a force-based beam through shear reversal and tensile cracking.
+
+`ConcreteMcftNonLinear7::setResponse` allocates five entries for `crackAngle` at `SRC/material/nD/ConcreteMcftNonLinear7.cpp:939–954` and `getResponse` supplies six at lines 2187–2195. The pinned executable can abort with heap corruption after recording this response. The Strut parity case uses section force, section deformation and displacement recorders.
+
+## Concrete02Thermal loses compressive capacity on cooling in FiberSection2dThermal
+
+- **Source** `SRC/material/section/FiberSection2dThermal.cpp:1425–1486` returns zero for the maximum fiber temperature. `SRC/material/uniaxial/Concrete02Thermal.cpp:376–550` uses it in the cooling interpolation.
+- **Effect** The zero denominator produces nonfinite compression parameters when a planar fiber cools. The strain comparisons then fall through to the zero-stress tensile fallback.
+- **Strut** Reproduces the cooling interpolation with the maximum temperature supplied by the planar section and uses the same tensile fallback.
+- **Tests** The Concrete02Thermal heating and cooling probes verify the section resultants after a temperature reversal.
+
+## Concrete02Thermal reevaluates zero strain increments
+
+- **Source** `SRC/material/uniaxial/Concrete02Thermal.cpp:122–219`.
+- **Effect** The thermal trial path recomputes stress and tangent when the trial strain equals the committed strain. A temperature change can update the response at a fixed mechanical strain.
+- **Strut** Runs the Concrete02 history equations on every thermal trial.
+- **Tests** `strut_parity_material_concrete02_thermal` holds axial deformation at zero while a gradient heats the section.
+
+## Thermal beam cooling applies an incremental force on the first residual
+
+- **Source** `SRC/material/section/FiberSection2dThermal.cpp:565–644` forms the temperature load from the last fiber tangent and change in elongation. `SRC/element/dispBeamColumn/DispBeamColumn2dThermal.cpp:1202–1213` subtracts this load once.
+- **Effect** The first LoadControl correction changes the rotation even when the subsequent Concrete02Thermal cooling response is zero.
+- **Strut** Uses the previous fiber stress and tangent to form the incremental cooling residual before updating the trial response.
+- **Tests** `strut_parity_material_concrete02_thermal` compares free rotation, section deformation and element forces through the cooling interval.
+
+## ConcreteZBH updates committed confinement pressure during trial evaluation
+
+- **Source** `SRC/material/uniaxial/ConcreteZBH_original.cpp:623–635` and `ConcreteZBH_smoothed.cpp:652–696` assign `flp` within the pressure iteration.
+- **Effect** Later trials and rollback use the pressure from that iteration even when the trial strain and stress did not commit. The two variants also use different stopping tolerances and permit up to 21 pressure updates.
+- **Strut** Preserves the pressure update and each variant’s stopping rule. Recorders use the accepted material response.
+- **Tests** `strut_parity_material_concrete_zbh` crosses the confined envelopes repeatedly and records stress and tangent for the original, smoothed, and fitted variants.
+
+## ConcreteZBH returns a step secant on its active confinement envelope
+
+- **Source** `SRC/material/uniaxial/ConcreteZBH_original.cpp:634`, `ConcreteZBH_smoothed.cpp:665,694`, and `ConcreteZBH_fitted.cpp:620`.
+- **Effect** The tangent on the active confinement or fitted envelope uses the last committed strain and stress. Its value depends on the size of the accepted strain increments. The smoothed and fitted variants switch to analytical tangents on their post-rupture branches.
+- **Strut** Uses the same increment quotient, near-zero increment threshold and analytical branches.
+- **Tests** `strut_parity_material_concrete_zbh` takes unequal increments through compression, rupture, unloading and reloading.
+
+## N4BiaxialTruss divides one y displacement by the x side length
+
+- **Source** `SRC/element/truss/N4BiaxialTruss.cpp:1187–1195` uses `oneOver2Lx` for the first diagonal's end-node y displacement in `epsYY`.
+- **Effect** On a nonsquare rectangle, the transverse strains and the `ConcretewBeta` degradation factors differ from the strains calculated with the y side length.
+- **Strut** Keeps the original x denominator for this term and passes the resulting transverse strain to each material copy.
+- **Tests** `strut_parity_elem_n4_biaxial_truss` compares both diagonal stresses, axial strains and beta histories in a 2:1 rectangle.
+
+## N4BiaxialTruss returns zero for its scalar axial force and deformation responses
+
+- **Source** `SRC/element/truss/N4BiaxialTruss.cpp:1266–1281` registers scalar responses 2 and 3. The switch at `:1318–1330` implements only response 1.
+- **Effect** Axial and basic force, local force, and basic deformation recorder aliases produce one zero per sample. A material response instead forwards to both independent material copies.
+- **Strut** Returns the same scalar zeros and preserves the order of the two material responses.
+- **Tests** `strut_parity_elem_n4_biaxial_truss` samples both scalar responses and the composite material responses under changing forces.
+
+## N4BiaxialTruss projects both damping tangents along the first diagonal
+
+- **Source** `SRC/element/truss/N4BiaxialTruss.cpp:679–705` projects the second damping block with `cosX`. `:785–809` uses `cosX2` for the second resisting force.
+- **Effect** The second diagonal's damping tangent can project in a different direction from its actual rate-dependent resisting force.
+- **Strut** Uses the original damping tangent when forming the Newton transient tangent and uses each diagonal's actual direction for rate and resisting force.
+- **Tests** `strut_parity_elem_n4_biaxial_truss_spatial` uses damping in both diagonal material copies and excites the two blocks differently in three dimensions.
+
+## The reinforced concrete plane-stress models reuse a modified principal strain
+
+- **Source** `SRC/material/nD/reinforcedConcretePlaneStress/ReinforcedConcretePlaneStress.cpp:1080–1405` and `FAReinforcedConcretePlaneStress.cpp:1198–1468`.
+- **Effect** The concrete projection overwrites the first principal strain before using it to compute the second. The tangent and reinforcement instead use the ordinary matrix product. Both models replace their computed concrete damage and softening factors with fixed inputs, and the rotating-angle model replaces its computed shear modulus with 0.01.
+- **Strut** Preserves the distinct concrete and tangent projections, the fixed concrete inputs and the rotating-angle shear modulus.
+- **Tests** `strut_parity_geo_rc_plane_stress` and `strut_parity_geo_fa_rc_plane_stress` compare the three stress and strain components and element forces through reversal.
+
+The angle search in `FAReinforcedConcretePlaneStress.cpp:840–897` evaluates both sides of the current angle even if the first side has converged. That second evaluation determines the stored state unless the search exhausts all candidates. Strut preserves the trial evaluation order.
+
+## ConcreteZ01 reads wall variables before standalone compression initializes them
+
+- **Source** `SRC/material/nD/reinforcedConcretePlaneStress/ConcreteZ01.cpp:63–76,256–290,565–620,1040–1050`. Construction initializes `itap`, `zeta` and transverse strain. The wall response supplies `X`, `K` and `D` after construction.
+- **Effect** Standalone compression can depend on allocator contents. In the pinned truss probe, a strain of -0.00025 produced stresses of approximately -3.3e181 with the default allocator invocation and -4.2e-153 with a perturbed allocator. The reinforced plane-stress wrapper supplies all five inputs before each constitutive evaluation.
+- **Strut** Initializes the standalone point with the standard wall inputs and evaluates the wrapper with its explicit inputs.
+- **Tests** The two reinforced plane-stress parity cases exercise ConcreteZ01 through the wall response. Standalone compression has no allocator-independent parity value.
+
+## Tcl BeamContact3D and BeamContact3Dp cannot resolve a valid beam transformation
+
+- **Source** `SRC/runtime/commands/modeling/geomTransf.cpp:535` inserts the transformation in the Tcl model builder. The element factories in `SRC/element/UWelements/BeamContact3D.cpp:103–109` and `BeamContact3Dp.cpp:98–104` use the separate legacy `OPS_getCrdTransf` registry.
+- **Effect** The pinned Tcl factories reject the transformation tag in a valid mixed-DOF model. Pinned OpenSeesPy 3.8.0 constructs both variants.
+- **Strut** Resolves the transformation from its model builder and uses OpenSeesPy for numerical parity.
+- **Tests** The `beam_contact_3d` and `beam_contact_3dp` OpenSeesPy cases compare rotation, displacement, slip, and force histories through opening and re-contact.
+
+## Steel02Thermal updates yield points during the thermal trial and reverses only on cooling
+
+- **Source** `SRC/material/uniaxial/Steel02Thermal.cpp:273–415`.
+- **Effect** The material moves stored yield points as the modulus and yield strength change. Only a trial cooler than the previous evaluated temperature enters the reversal branch. A second evaluation at the same temperature can therefore change which reversal state is accepted. An axial probe can also produce nonfinite values at a singular intersection.
+- **Strut** Updates the yield points and uses the previous evaluated temperature for reversal. The thermal law uses the reference power operation, and the native Tcl tester renders signed nonfinite values.
+- **Tests** `strut_parity_material_thermal_steels` cycles Steel02Thermal alongside the Eurocode steels. `test_steel02_thermal_singular_reversal_tcl_reply` compares the singular result with pinned Tcl.
+
+## Eurocode thermal steels can carry a previous stress direction through a temperature change
+
+- **Source** `SRC/material/uniaxial/SteelECThermal.cpp:195–342` and `StainlessECThermal.cpp:255–414`.
+- **Effect** The stress sign can follow the committed loading direction when temperature changes during trial evaluation. Both laws then update their stored temperature before commit. The stainless law overwrites the computed tangent with `1e11`.
+- **Strut** Preserves the trial temperature updates, distinct temperature thresholds, and the stainless tangent.
+- **Tests** `strut_parity_material_thermal_steels` checks the element and section forces across heating, cooling, and reheating for the carbon standards and stainless grades.
+
+## StainlessECThermal leaves the last high-temperature table entries uninitialized
+
+- **Source** `SRC/material/uniaxial/StainlessECThermal.cpp:488–613` declares 12 values per grade, copies 11, and interpolates through the last slot.
+- **Effect** Above a temperature increment of 1080 degrees, the pinned result can depend on stack contents.
+- **Strut** Uses the final row declared in the source.
+- **Tests** `strut_parity_material_thermal_steels` compares values within the initialized range.
+
+## StainlessECThermal assigns the yield strength while checking the initial stress
+
+- **Source** `SRC/material/uniaxial/StainlessECThermal.cpp:227–251`.
+- **Effect** For nonzero yield strength, initial stress at or above the yield magnitude selects an initial strain of `±0.02`.
+- **Strut** Uses the same initial-strain result.
+- **Tests** `test_thermal_steel_axial_cycles` compares the optional initial-stress form, including values above yield in both directions.
+
+## The rotating prestressed concrete panel factory reads two extra integers
+
+- **Source** `SRC/material/nD/reinforcedConcretePlaneStress/PrestressedConcretePlaneStress.cpp:38–76`.
+- **Effect** The factory reads six integers after density and uses only the first four as constituent tags. The documented four-tag Tcl command rejects ordinary noninteger angle arguments.
+- **Strut** Both command frontends consume the two unused integers. Native JSON stores the four meaningful tags, and its Tcl export supplies two zero integers.
+- **Test** `strut_parity_geo_prestressed_concrete_plane_stress` supplies the two integers and compares the panel response through load reversal.
+
+## Prestressed panel softening can produce a negative square-root radicand
+
+- **Source** `SRC/material/nD/reinforcedConcretePlaneStress/FAPrestressedConcretePlaneStress.cpp:1380–1404` and `ConcreteZ01.cpp:106–128`.
+- **Effect** The prestressed wrappers pass a signed transverse angle to the fourth wall parameter. When ConcreteZ01 interprets that input as a divisor, a negative radicand can leave its softening value undefined. Comparisons with that value are false, which can keep the constitutive point on its unloading branch.
+- **Strut** Preserves the signed wall input, the undefined softening and the comparison order.
+- **Test** A 15-step prescribed biaxial diagnostic for `FAPrestressedConcretePlaneStress` checks the resulting stress branch and fixed-angle search.
+
+## The fixed-angle four-steel prestressed panel uses two different input shear transforms
+
+- **Source** `SRC/material/nD/reinforcedConcretePlaneStress/FAFourSteelPCPlaneStress.cpp:892–894,1212–1214`.
+- **Effect** The initial angle estimate uses the first tendon angle's cosine for both tendon shear offsets. Each candidate stress evaluation uses the cosine of each tendon angle.
+- **Strut** Applies the two transforms at their respective stages.
+- **Test** `strut_parity_geo_fa_four_steel_pc` uses two nonzero prestress offsets with unequal tendon angles.
+
+ConcreteL01 has the same uninitialized standalone wall variables as ConcreteZ01. Both models receive explicit wall inputs inside the reinforced concrete panels. Strut uses initialized wall inputs for standalone ConcreteL01, with its own initial and compressive moduli.
+
+## ConcreteECThermal retains the reduced tensile softening slope on cooling
+
+- **Source** `material/uniaxial/ConcreteECThermal.cpp:273–404` and `:523–600`.
+- **Effect** Cooling below 80 degrees restores the original tensile strength while preserving the last tensile softening modulus. In the tensile softening range the reported tangent is one tenth of the slope used in the stress equation. The initial tangent query uses `2 fc / epsc0`, while the tensile and unloading branches use `1.5 fc / epsc0`.
+- **Strut** Preserves these trial updates and both stiffness expressions.
+- **Tests** `strut_parity_material_concrete_ec_thermal` checks a nonuniform heating, cooling and reheating history, and `test_concrete_ec_thermal_axial_cycles` checks the axial envelope and unloading tangent.
+
+## Bond_SP01 remembers the opposite slip in the committed state during its first trial
+
+- **Source** `material/uniaxial/Bond_SP01.cpp:226–243`.
+- **Effect** The first trial seeds the opposite slip extremum in the committed variables while leaving the trial extremum alone. A subsequent trial can observe the committed seed before an accepted step replaces it.
+- **Strut** Replicates the committed seed and the cyclic slip branches for both factory spellings.
+- **Tests** `strut_parity_material_bond_sp01` cycles both spellings and records their strains, stresses, and tangents through yielding and saturation.
+
+## quadWithSensitivity omits shear from its element-level stresses response
+
+- **Source** `SRC/element/fourNodeQuad/FourNodeQuadWithSensitivity.cpp:1027–1065` allocates eight entries for four integration points and records only the first two components at each point.
+- **Effect** The element-level `stresses` response exposes the two normal stresses. The point-level `material $point stress` response includes shear. The element does not register aggregate `strains`.
+- **Strut** Keeps the two different response shapes and exposes point-level strains.
+- **Tests** The quadrilateral sensitivity case checks aggregate and point responses under combined pressure and in-plane nodal loading.
+
+## quadWithSensitivity pressure parameter leaves its initial reported value unset
+
+- **Source** `SRC/element/fourNodeQuad/FourNodeQuadWithSensitivity.cpp:1075–1077` adds the element to the parameter without setting its initial value. `:1100–1102` updates the actual element pressure and its equivalent nodal forces.
+- **Effect** `getParamValue` can return an uninitialized value before the first update.
+- **Strut** Initializes the parameter value to zero and applies explicit updates to the pressure loading.
+- **Tests** The pressure update case checks resisting forces after an explicit update.
+
+## Tcl computeGradients does not compute after the current sensitivityAlgorithm command
+
+- **Source** `SRC/tcl/commands.cpp:1362–1377` activates the sensitivity option on the analysis integrator. It leaves the legacy sensitivity algorithm pointer unset. `:8672–8679` invokes that legacy pointer only when present.
+- **Effect** Tcl accepts `-computeByCommand` and returns success from `computeGradients` without changing nodal gradients. The OpenSeesPy command directly calls the analysis integrator and does compute gradients.
+- **Strut** Reproduces the runtime-specific behavior for the continuum sensitivity commands.
+- **Tests** A static brick probe checks automatic Tcl gradients, zero explicit Tcl gradients, and nonzero explicit OpenSeesPy gradients.
+
+## KikuchiBearing square section with zero lambda produces nonfinite spring weights
+
+- **Source** `SRC/element/HUelements/KikuchiBearing.cpp:694–724` sets each square distribution term proportional to lambda squared and normalizes by their mean. The parser accepts zero in `:275–279`.
+- **Effect** With a square cross section and `-lambda 0`, the weight mean is zero. The normalized spring weights become nonfinite and the pinned Newton solver fails on the first step.
+- **Strut** Uses the same distribution and normalization. The cyclic square parity case uses positive lambda.
+- **Tests** An isolated variant of `elem_kikuchi_bearing_square` with zero lambda reproduced first-step failure in pinned Tcl.
+
+## MultiaxialCyclicPlasticity ignores viscosity and the material-stage command
+
+- **Source** `SRC/material/nD/cyclicSoil/MultiaxialCyclicPlasticity.cpp:103–133,812–822` and `MultiaxialCyclicPlasticity3D.cpp:132–139`.
+- **Effect** The constructor stores viscosity, and the active constitutive integration never reads it. The pinned `updateMaterialStage` command reports no effect for this material, leaving its default plastic stage active.
+- **Strut** Accepts the optional viscosity and material-stage command while preserving the default plastic response.
+- **Tests** `strut_parity_geo_mcp_brick` supplies a nonzero viscosity. `strut_parity_geo_mcp_plane_strain` issues the no-effect stage update and then cycles through shear reversals.
+
+## Kikuchi–Aiken trial retries retain the envelope coefficients
+
+- **Source** `material/uniaxial/KikuchiAikenHDR.cpp:334–486,635–679` and `material/uniaxial/KikuchiAikenLRB.cpp:247–416,545–579`.
+- **Effect** Trial evaluations can advance the maximum strain and leave the elastic branch before commit. Explicit reversion restores the committed strain limits and reversal index while keeping the envelope coefficients and the reversal arrays last written during trial evaluation.
+- **Strut** Preserves trial changes across repeated evaluations and restores the same fields on explicit reversion.
+- **Tests** `strut_parity_material_kikuchi_aiken` compares cyclic truss responses. `test_kikuchi_aiken_axial_cycles` compares the ordinary history and sequences with two uncommitted trials between commits.
+
+## Kikuchi–Aiken bisection can stop making progress
+
+- **Source** `material/uniaxial/KikuchiAikenHDR.cpp:989–1015` and `material/uniaxial/KikuchiAikenLRB.cpp:900–923`.
+- **Effect** The solve has no stagnation check if the correction factors make the target unreachable. Once the two floating-point endpoints have no representable midpoint, the loop can run indefinitely.
+- **Strut** Stops at the final representable midpoint, subject to the source's coefficient limit.
+- **Tests** `strut_parity_material_kikuchi_aiken` and `test_kikuchi_aiken_axial_cycles` cover the determinate fits.
+
+## ECC01 reports a constant compression tangent before peak strength
+
+- **Source** `material/uniaxial/ECC01.cpp:131–150,553–653,671–703`.
+- **Effect** The compressive prepeak response uses a nonlinear stress formula with the initial slope as its reported tangent. Unloading branches can preserve the preceding trial response when the reversal denominator is zero. A trial also advances the strain extrema before commit.
+- **Strut** Keeps the reported tangent and trial history updates. Explicit reversion restores the committed extrema and reversal state.
+- **Tests** `strut_parity_material_ecc01` and `test_ecc01_axial_cycles` exercise the prepeak response, unloading and reloading.
+
+## Cast fuse reversals read the preceding trial stress and shadow the committed bounds
+
+- **Source** `material/uniaxial/Cast.cpp:231–421,447–519`.
+- **Effect** The reversal branch uses the prior trial stress to decide whether to map the committed force through the cosine correction. The negative reversal uses the original strain bound, and the positive reversal can update its local bound for that trial. Shadowed local variables leave both committed bounds at their initial values. Both directions use the `a2` divisor.
+- **Strut** Preserves the previous-trial stress test, local bounds, and directional force correction.
+- **Tests** `strut_parity_material_cast` compares both command names. `test_cast_axial_cycles` compares both single-trial commits and multiple-trial sequences.
+
+## Cast fuse factory reads extra arguments beyond its fixed parameter array
+
+- **Source** `material/uniaxial/Cast.cpp:62–87`.
+- **Effect** The factory only checks that it has at least 14 numerical terms, then uses the unchecked remaining count to fill a 14-element buffer.
+- **Strut** Accepts the 14-term signature.
+- **Tests** `strut_parity_material_cast` uses the supported signature in both spellings.
+
+## pyUCLA calculates its tangent after changing its stresses
+
+- **Source** `SRC/material/uniaxial/pyUCLA.cpp`, `setTrialStrain`, `projectStressTangent`, and `revertToStart`.
+- **Effect** Both one-sided springs use the same stress projection. Their tangents use the projected stress, so the reported tangent can differ from the derivative of the reported force. The constructor also reads the modulus before the first trial sets it.
+- **Strut** Reproduces the two projections and uses the modulus from the first trial as the initial modulus. The soil type is accepted and has no effect in the pinned law.
+- **Tests** `strut_parity_material_py_ucla` exercises both command spellings through forward and reverse yield.
+
+## ASDPlasticMaterial3D uses the substep-start internal variables for RK45 hardening increments
+
+- **Source** `SRC/material/nD/ASDPlasticMaterial3D/ASDPlasticMaterial3D.h:3194–3323,3341–3374`.
+- **Effect** RK45 uses the intermediate stage variables to calculate the plastic multiplier. The hardening derivative used to update each variable starts from the substep state even for intermediate stages. The fourth-order estimate also omits the seventh stage.
+- **Strut** Uses the same derivative states and error estimate for the supported RK45 configurations.
+- **Tests** `strut_parity_geo_asd_plastic_rk45` and `strut_parity_geo_asd_plastic_armstrong_frederick`.
+
+## ConcreteSakaiKawashima trial states depend on uninitialized committed memory
+
+- **Source** `material/uniaxial/ConcreteSakaiKawashima.cpp:44–67,101–195` and `material/uniaxial/c14-SK-M.f:172–198,398–417`.
+- **Effect** The constructor initializes trial history but leaves committed strain, stress, tangent and branch fields uninitialized. The first strain trial immediately reads those fields. The commit function never writes the committed strain or stress. With `30000 -30 -0.002`, pinned Tcl 3.8.0 reports stress `-5.9405940594` and tangent `29114.792667` at strain `-0.0002` under ordinary allocation. The same probe under `MALLOC_PERTURB_=1` reports zero stress and tangent.
+- **Strut** Uses explicit zero initialization for the undefined committed inputs. This selects the Mander compression envelope, zero tensile response, and the preceding committed tangent at zero strain. Explicit reversion restores zero to the reported strain and keeps the most recently evaluated stress, following the pinned wrapper.
+- **Tests** A pinned `testUniaxial` probe reproduced different 26-step histories at allocator fills 0, 1, 85, and 255. GDB zeroed the uninitialized slots in the pinned binary at the first trial before collecting the expectations for `test_concrete_sakai_kawashima_zero_initialized_history` and the 184-step truss comparison.
+
+## SPSW02 can ignore an optional curvature argument
+
+- **Source** `material/uniaxial/SPSW02.cpp:71–96,180–252`.
+- **Effect** The option parser starts its counter two words ahead of the argument count. A trailing `-R value` pair by itself leaves the default curvature of 50 in effect. With both `-R` and `-Damage`, the longer option tail allows the parser to consume the curvature.
+- **Strut** Uses the same option-count condition.
+- **Tests** `test_spsw02_axial_cycles` exercises the lone curvature option with the geometric input and both options with direct properties.
+
+## SPSW02 commits strength degradation after computing the trial force
+
+- **Source** `material/uniaxial/SPSW02.cpp:549–622`.
+- **Effect** On an accepted tension-to-compression crossing, damage can reduce the compressive strength before the next trial. Evaluating the accepted strain again would use that new strength and can also change the reported tangent.
+- **Strut** Uses the accepted trial response for truss recorders and applies the strength update at commit.
+- **Tests** `strut_parity_material_spsw02` records both direct and geometric panel input, including the strength change with active energy degradation.
+
+## FRCC trial failure flags persist across rejected trials
+
+- **Source** `material/uniaxial/FRCC.cpp:76–125,207–218,703–797`.
+- **Effect** The constructors and ordinary restore routines leave the failure flags unspecified. A trial beyond the tensile crack limit sets the tensile flag and clears the compression flag. A trial beyond the compressive limit sets both. These updates survive explicit reversion.
+- **Strut** Initializes both flags to zero and preserves the trial updates across reversion.
+- **Tests** `strut_parity_material_frcc` and `test_frcc_axial_cycles` cover cyclic degradation and the trial-state rules.
+
+## E_SFI_MVLEM_3D skips the horizontal reinforcement ratio when Eave is supplied
+
+- **Source** `SRC/element/mvlem/E_SFI_MVLEM_3D.cpp:389` initializes the panel ratios to zero. `:663–688` copies the FSAM horizontal steel ratios only when the out-of-plane modulus was omitted. `:851` uses those ratios to calculate the horizontal panel strain.
+- **Effect** Supplying `-Eave` changes the horizontal panel strain law in addition to setting the elastic modulus.
+- **Strut** Uses the initialized zero ratio in the closed-form strain calculation when a positive modulus was supplied.
+- **Tests** The E_SFI_MVLEM_3D cyclic cases compare default and explicit-modulus displacement, force and panel histories.
+
+## Nonlinear thermal DK shells handle the first two thermal evaluations differently
+
+- **Source** `SRC/element/shell/ShellNLDKGQThermal.cpp:1738–1760` skips setting section deformation on the first two residual or tangent evaluations after applying a thermal load. `SRC/element/shell/ShellNLDKGTThermal.cpp:1873–1897` sets it on both branches.
+- **Effect** Both shells subtract the pending thermal membrane and bending resultants during these two evaluations. The quadrilateral does so using its previous section trial strain, while the triangle sets its current strain before subtracting them.
+- **Strut** Uses the corresponding section trial behavior when the thermal correction is active.
+- **Tests** The cyclic quadrilateral and triangle parity cases exercise the thermal load changes and compare displacement, force, section and fiber histories.
+
+## ShellNLDKGTThermal applies the ordinary thermal action at three of four points
+
+- **Source** `SRC/element/shell/ShellNLDKGTThermal.cpp:1241–1252` sends the profile to the first three section copies. Its residual and tangent loop uses all four sections at `:1759–1764`.
+- **Effect** The fourth section stays cold under an ordinary `-shellThermal` element load. Its initial material stiffness contributes to the shell response throughout the analysis.
+- **Strut** Applies an ordinary thermal profile to three section copies and keeps the fourth at its initial temperature.
+- **Tests** The triangle heating and cooling fixture records all four sets of section stresses and strains.
+
+## ShellNLDKGQThermal passes a ninth slot to its section deformation
+
+- **Source** `SRC/element/shell/ShellNLDKGQThermal.cpp:1731–1745` creates a nine-entry section deformation and writes 111 to the ninth entry for element tag 1 at integration point 2. Its aggregate strain recorder reads only the first eight entries at `:519–534`.
+- **Effect** A `material 2 deformation` recorder for element 1 includes the ninth marker. Aggregate `strains` retains eight entries per point.
+- **Strut** Preserves the section recorder width and marker alongside the eight-component aggregate.
+- **Tests** The quadrilateral heating and cooling fixture compares both recorder forms.
+
+## E_SFI computes horizontal panel strain without a reinforcement-ratio correction
+
+- **Source** `SRC/element/mvlem/E_SFI.cpp:1165–1170` uses a constant factor of 1.0 in the closed-form horizontal strain law.
+- **Effect** The horizontal reinforcement ratio affects the FSAM response through the constituent stress law. It contributes no additional factor to the panel strain under a fixed shear deformation.
+- **Strut** Uses the constant factor for this two-dimensional element.
+- **Tests** `strut_parity_elem_e_sfi_cyclic` compares panel strain and stress histories using nonzero, unequal reinforcement ratios.
+
+## E_SFI returns an undefined curvature for a single panel
+
+- **Source** `SRC/element/mvlem/E_SFI.cpp:435–442` divides the difference between the first and last panel axial strains by the distance between their centers.
+- **Effect** A single panel makes both terms zero and produces NaN.
+- **Strut** Returns NaN for the single-panel curvature recorder. The cyclic two-panel case compares the finite response.
+
+## E_SFI omits element mass from the uniform-excitation load
+
+- **Source** `SRC/element/mvlem/E_SFI.cpp:1062–1074` supplies lumped end-node mass, while `:1100–1103` leaves the inertia load unchanged.
+- **Effect** Element mass contributes to the integrator's mass and Rayleigh damping. Uniform-excitation loads use nodal mass contributions and skip the E_SFI element mass.
+- **Strut** Keeps the wall mass in the integrator and subtracts it from the uniform-excitation mass used to form the load. The cyclic case uses static loading.
+
+## SAWS backbone tangent uses the reload point
+
+- **Source** `material/uniaxial/SAWSMaterial.cpp:359–408`.
+- **Effect** On post-yield loading inside the exponential backbone, the force is evaluated at the trial displacement. The factor used for tangent is then partially overwritten with the factor from the reload displacement before the tangent is assembled.
+- **Strut** Computes force and tangent with the same ordering.
+- **Tests** `test_saws_axial_cycles` and `strut_parity_material_saws` cover post-yield loading and cyclic reversals.
+
+## SAWS intersection search can loop indefinitely
+
+- **Source** `material/uniaxial/SAWSMaterial.cpp:258–285`.
+- **Effect** The first trial bisects the interval from zero to twice the peak displacement without checking for a sign change. It stops only when the residual is at most `1e-6`. Inputs without a crossing in that interval can hang.
+- **Strut** Uses the same intersection search for step parity.
+- **Tests** `strut_parity_material_saws` uses parameters with a crossing in the interval.
+
+## ASDPlasticMaterial3D Drucker–Prager yield uses fixed cohesion
+
+- **Source** `SRC/material/nD/ASDPlasticMaterial3D/YieldFunctions/DruckerPrager_YF.h:21–79`.
+- **Effect** The yield function subtracts the fixed `DP_xi_c` parameter. The consistency multiplier also includes the hardening derivative of the evolving `DP_cohesion` variable. The stored stress normal divides the deviatoric part by the square root of the second invariant, which is twice its mathematical derivative.
+- **Strut** Uses the same fixed cohesion, hardening contribution and normalization.
+- **Tests** `strut_parity_geo_asd_plastic_drucker_prager` and `strut_parity_geo_asd_plastic_drucker_prager_von_mises`.
+
+## ASDPlasticMaterial3D Forward Euler exits before computing the selected plastic tangent
+
+- **Source** `SRC/material/nD/ASDPlasticMaterial3D/ASDPlasticMaterial3D.h:1241–1247,1363–1374`.
+- **Effect** The elastic branch sets the elastic tangent. The plastic branch returns before reaching the call to compute the selected tangent.
+- **Strut** Retains the elastic tangent for Forward Euler. RK45 computes the selected continuum or secant tangent after plastic integration.
+- **Tests** `strut_parity_geo_asd_plastic_forward_euler` and `strut_parity_geo_asd_plastic_drucker_prager` exercise the Forward Euler step histories.
+
+## SmoothPSConcrete can continue softening far beyond the crushing strain
+
+- **Source** `material/uniaxial/SmoothPSConcrete.cpp:1421–1449,1762–1817`.
+- **Effect** When the discriminant for the Saenz curve's derivative is nonnegative, the material starts its constant-stress tail at 1000 times the peak strain. For `35 8 30000` with default peak strain `0.002`, softening continues through strain `-0.2` and the zero-tangent tail starts at `-2.0`.
+- **Strut** Reproduces the root selection and fallback limit.
+- **Tests** `test_smooth_ps_concrete_axial_cycles` passes the crushing strain and reaches the constant-stress tail.
+
+## SmoothPSConcrete passes a larger transition threshold near zero strain
+
+- **Source** `material/uniaxial/SmoothPSConcrete.cpp:145–204,1467–1489`.
+- **Effect** The initial transition is selected within a strain range of ±0.0001. The upper threshold passed into the interpolation is 0.001, which can make it take the endpoint extension or backbone path.
+- **Strut** Preserves the two thresholds and their separate uses.
+- **Tests** `test_smooth_ps_concrete_axial_cycles` and `strut_parity_material_smooth_ps_concrete` exercise forward and reverse crossings of zero.
+
+## pyMacro2D force recorders return a zero scalar
+
+- **Source** `SRC/element/pyMacro/PY_Macro2D.cpp:437–470` tests an inverted `strcmp` condition and registers response ID 3, while its getter only sets a value for ID 1.
+- **Effect** A `force` recorder writes its initialized scalar zero instead of the four resisting force components.
+- **Strut** Keeps the four components in equilibrium and returns the pinned scalar for a force recorder.
+- **Tests** `strut_parity_elem_py_macro_2d` compares both the scalar recorder and the independently assembled support reactions.
+
+## pyMacro2D accepts unused degradation and iteration arguments
+
+- **Source** `SRC/element/pyMacro/PY_Macro2D.cpp:48–65` and `:99–102` parse and store `S1`, `s1`, tolerance, and maximum iteration count. Its update at `:298–357` starts from committed state, uses an explicit hysteresis increment, and computes degradation after the force and tangent.
+- **Effect** None of these four arguments changes the element's resisting force or tangent. Its current resisting force and tangent use the previous committed degradation.
+- **Strut** Accepts the arguments and preserves the committed-degradation order.
+- **Tests** `strut_parity_elem_py_macro_2d` exercises the force history over reversals and nonzero time increments.
+
+### Missing element in getEleClassTags
+
+The single-tag form in `SRC/tcl/commands.cpp::getEleClassTags` and `SRC/interpreter/OpenSeesOutputCommands.cpp::OPS_getEleClassTags` dereferences the element pointer without checking whether the tag exists. Strut reports an unknown element for that input. The domain-query tests cover existing tags and mixed element classes.
+
+## Thermal elemental load data can expose uninitialized temperatures
+
+- **Source** `SRC/domain/load/Beam2dThermalAction.cpp:43–65,137–146` and `SRC/domain/load/ShellThermalAction.cpp:35–49,71–126,146–155`.
+- **Effect** Some direct-profile constructors leave applied temperatures uninitialized before the first load application. `getEleLoadData` immediately exposes those slots. The pinned 3.8.0 probes returned zero for the affected slots.
+- **Strut** Reports zero applied temperatures initially and the latest applied temperatures thereafter.
+- **Tests** `test_tcl_thermal_element_load_data` in `tests/unit/test_domain_queries.py`.
+
+## DuctileFracture reduces the response at commit
+
+- **Source** `material/uniaxial/DuctileFracture.cpp:294–329,354–447`.
+- **Effect** The material advances the fracture index and deterioration during commit. The recorder at that step sees the newly reduced response. If the point fails, the wrapped trial strain still advances, but the wrapped material no longer commits or reverts. The reported stress is the current wrapped trial stress times `1e-8`, and the tangent is the wrapped initial tangent times `1e-8`.
+- **Strut** Updates the public response at commit and preserves subsequent trial-only evaluation of the wrapped material.
+- **Tests** `test_ductile_fracture_axial_cycles` and `strut_parity_material_ductile_fracture` cover both fracture and strain-limit failure.
+
+## DuctileFracture leaves omitted fracture coefficients uninitialized
+
+- **Source** `material/uniaxial/DuctileFracture.cpp:64–158`.
+- **Effect** The factory does not set defaults for `-c_mono`, `-c_cycl`, and `-c_symm`. If it accepts an option list that omits these coefficients, it forwards indeterminate values to the material.
+- **Strut** Uses zero for omitted coefficients. The fixtures specify all three coefficients.
+- **Tests** The parity cases use fully specified coefficients.
+
+## Continuum uniaxial wrapper updates the lateral strain guess before checking convergence
+
+- **Source** `SRC/material/uniaxial/ContinuumUniaxial.cpp:178–214`.
+- **Effect** The wrapper keeps the updated transverse strain estimate after the final Newton correction. Its stress and condensed tangent come from the nD trial state evaluated before that correction.
+- **Strut** Keeps the final estimate for the next trial and returns the force and tangent from the same preceding nD evaluation for the supported J2 backends.
+- **Tests** `strut_parity_material_continuum` and `test_tcl_continuum_uniaxial` in `tests/unit/test_continuum_uniaxial.py`.
+
+## componentElement2d adds the axial fixed-end force into the cached basic force on reads
+
+- **Source** `SRC/element/componentElement/ComponentElement2d.cpp:512–514` sets the trial axial force in `update()`. The resisting-force and tangent methods at `:568–570` and `:585–588` each add the axial fixed-end force into that same cached value.
+- **Effect** With axial element loads, repeated force or tangent evaluations before the next update can accumulate the fixed-end force. A transverse-only element load leaves this term zero.
+- **Strut** Supports transverse uniform and point element loads. Axial element loads are outside the supported component-beam load forms.
+- **Tests** `strut_parity_elem_component_beam_nonlinear` measures axial response from nodal kinematics and reverses both flexural hinges.
+
+## SNAP Bilinear uses the previous accepted strain for its tangent
+
+- **Source** `material/uniaxial/snap/Bilinear.cpp:473–534`.
+- **Effect** The returned tangent is the secant from the preceding accepted response to the trial response. At an unchanged strain the tangent becomes the unloading stiffness.
+- **Strut** Preserves the trial secant for post-commit recorder output.
+- **Tests** `strut_parity_material_snap_bilinear` records the material stiffness across yielding, capping, and reversal.
+
+## SNAP Bilinear reversion moves the starting history back an extra commit
+
+- **Source** `material/uniaxial/snap/Bilinear.cpp:270–315`.
+- **Effect** Explicit reversion sets the visible trial state to the current commit and then replaces the starting committed state with its predecessor. The next trial begins from that predecessor.
+- **Strut** Keeps the two accepted states and restores both positions as OpenSees does.
+- **Tests** `test_snap_bilinear_axial_cycles` checks trial evaluations at different commit intervals.
+
+## Kratzig and Mehanny damage can read undefined trial values
+
+- **Source** `damage/Kratzig.cpp:62–195` and `damage/Mehanny.cpp:135–158,215–231`.
+- **Effect** Kratzig copies branch-local variables that some branches never assign into its trial state. The pinned Tcl executable can take the value from unrelated live registers. Mehanny initialization clears committed history but leaves trial history untouched. Reading damage before any update can therefore depend on previous allocator contents.
+- **Strut** Carries forward the corresponding committed value for each undefined Kratzig field and initializes Mehanny's trial history to zero.
+- **Tests** `test_snap_bilinear_defined_damage_histories` covers both damage models using the deterministic histories. The Kratzig reference was collected from the pinned executable with GDB substituting committed fields only when the source leaves a trial field undefined.
+
+
+## DisplacementControl can use an equilibrium residual as part of its reference load
+
+- **Source** `analysis/integrator/DisplacementControl.cpp:518–528,309–352`.
+- **Effect** OpenSees constructs the reference vector at a domain change by applying the current load factor plus one and assembling unbalance. It assumes the previous state was in equilibrium. A residual surviving a material commit can enter the reference vector and reverse its sign. The pinned Tcl DuctileFracture truss with a unit reference load reached a load factor of roughly `3.9e14` and drifted from its prescribed displacement.
+- **Strut** Uses the incremental load vector and solves the displacement constraint directly.
+- **Tests** `strut_parity_material_ductile_fracture` uses a reference load of 1000 at the control DOF. The fixture keeps both fracture events and all 272 prescribed steps.
+
+## ASDPlasticMaterial3D Forward Euler aliases the plastic flow direction during correction
+
+- **Source** `SRC/material/nD/ASDPlasticMaterial3D/ASDPlasticMaterial3D.h:1327–1339` and the static return buffers in `PlasticFlowDirections/DruckerPrager_PF.h:50–87` and `PlasticFlowDirections/VonMises_PF.h:50–69`.
+- **Effect** Forward Euler passes the original flow-direction reference to the hardening calculation. The intervening corrected-flow call overwrites the shared buffer, so that reference contains the corrected direction.
+- **Strut** Uses the corrected flow direction for the correction hardening term.
+- **Tests** `strut_parity_geo_asd_plastic_drucker_prager` detects the difference after load reversal.
+
+## forceBeamColumnCSBDI omits the constant term of the shear influence derivative
+
+- **Source** `SRC/element/forceBeamColumn/ForceBeamColumnCBDI2d.cpp:2168–2175`.
+- **Effect** Integer division in `getHgp` drops the constant part of each nonconstant shear basis function. This changes the shear slope used by the element when axial force acts.
+- **Strut** Uses the upstream shear influence derivative in section equilibrium and its consistent tangent.
+- **Tests** `strut_parity_elem_force_beam_csbdi` and `test_python_csbdi_section_response`.
+
+## Tcl forceBeamColumnCSBDI omits parsed iteration options
+
+- **Source** `SRC/element/forceBeamColumn/TclForceBeamColumnCommand.cpp:497–500,1507–1510` and `SRC/runtime/commands/modeling/element/frames.cpp:223–229`.
+- **Effect** The Tcl constructors pass the shear flag and density while relying on the default 10 iterations and tolerance of 1e-12. The OpenSeesPy factory passes the parsed values.
+- **Strut** Keeps the defaults for Tcl and forwards the explicit options in Python.
+- **Tests** `strut_parity_elem_force_beam_csbdi` uses the default settings. `test_python_csbdi_section_response` passes explicit settings.
+
+## Dodd_Restrepo can retain stress and tangent after exceeding the peak strain
+
+- **Source** `material/uniaxial/DoddRestrepo.f:195–200,413–414` and `material/uniaxial/Dodd_Restrepo.cpp:207–238`.
+- **Effect** The fracture branch clears natural stress and ultimate stress and returns before writing the engineering stress and tangent. The wrapper reads the retained outputs. If the first trial exceeds the limit, those output fields have never been assigned. Pinned Tcl reports zeros for that case with ordinary allocation and values near `-3.72e-103` with `MALLOC_PERTURB_=85`.
+- **Strut** Retains the previous evaluated output and initializes the two undefined engineering outputs to zero.
+- **Tests** `test_dodd_restrepo_axial_cycles` includes post-limit trials. `test_dodd_restrepo_virgin_fracture` covers the deterministic first-trial initialization.
+
+## Dodd_Restrepo limits the Bauschinger slope by modifying its argument
+
+- **Source** `material/uniaxial/DoddRestrepo.f:327–339,396–402,487–488`.
+- **Effect** The Bauschinger routine replaces its final slope argument when the chord-derived bound is lower. Major branches pass the material's ultimate stress or yield stress as that argument. The change can affect later trials even without a commit.
+- **Strut** Preserves the modified value at the same call sites.
+- **Tests** `test_dodd_restrepo_axial_cycles` exercises major and minor reversals with two commit intervals. `strut_parity_material_dodd_restrepo` records the accepted cyclic response.
+
+## DoddRestr retains the last evaluated tangent after fatigue rupture
+
+- **Source** `material/uniaxial/STEELDR.f:140–144,740–758,770–772` and `material/uniaxial/DoddRestr.cpp:395–404`.
+- **Effect** When accumulated fatigue first crosses the limit, the routine clears the stress and writes the tangent using that zero stress. Later calls return zero stress without writing tangent or advancing the material history. The C++ wrapper keeps the tangent returned by the last evaluation, even when that evaluation has not been committed.
+- **Strut** Preserves the cached tangent and the ruptured history on subsequent trials.
+- **Tests** `test_dodd_restr_axial_cycles` tests the three optional fatigue coefficients with two commit intervals. `strut_parity_material_dodd_restr` records stress and tangent through and after rupture.
+
+## CloughHenry hides nonnegative force and tangent
+
+- **Source** `material/uniaxial/snap/CloughHenry.cpp:195–213,270–628`.
+- **Effect** Trial and committed history retain both force directions. The public stress and tangent are both zero whenever the trial force is nonnegative. The initial tangent getter still returns the input modulus.
+- **Strut** Applies that projection to the public response while carrying both force directions in history.
+- **Tests** `test_snap_cyclic_axial_cycles` and `strut_parity_material_snap_cyclic` cycle through tension and compression.
+
+## SNAP cyclic reversion can roll the starting history back an extra commit
+
+- **Source** `material/uniaxial/snap/CloughDamage.cpp:218–229`, `Pinching.cpp:205–212`, and `PinchingDamage.cpp:231–242`.
+- **Effect** Reversion returns the latest accepted response but sets the starting committed material history to the preceding commit. Clough and CloughHenry instead restore the latest accepted state without rolling back the starting history.
+- **Strut** Keeps the latest two accepted states for the three rolling variants and uses the source's reversion for each family.
+- **Tests** `test_snap_cyclic_axial_cycles` checks both accepted and intermediate trials.
+
+## CloughDamage can dereference an absent strength damage model
+
+- **Source** `material/uniaxial/snap/CloughDamage.cpp:552–572`.
+- **Effect** The first general damage read checks the stiffness pointer and dereferences the strength pointer. The stiffness value read here does not affect the response. When the stiffness slot is set and the strength slot is empty the pinned material can crash.
+- **Strut** Makes the redundant read when the referenced model exists. Uses zero when that slot is empty.
+- **Tests** `strut_parity_material_snap_cyclic` exercises separate strength and stiffness damage models.
+
+## Fractional SNAP energy degradation can leave Pinching trial outputs undefined
+
+- **Source** `material/uniaxial/snap/Pinching.cpp:394–439,497–540,575–585`, `PinchingDamage.cpp:420–465,525–568`, and `damage/HystereticEnergy.cpp:128–165`.
+- **Effect** Negative work divided by the remaining capacity can produce a negative input to a fractional power. In the Pinching reloading law, if the resulting pinch displacement is NaN then neither comparison selects a branch. The outgoing force and tangent can contain prior stack values.
+- **Strut** Preserves floating-point NaNs and supplies NaN for a reloading branch with undefined outputs.
+- **Tests** The fully committed fractional-power histories and the partially committed integer-power histories in `test_snap_cyclic_axial_cycles` use deterministic parameter combinations.
+
+## YieldSurfaceSection2d adds plastic stiffness through a six-row loop
+
+- **Source** `SRC/material/section/yieldSurface/YieldSurfaceSection2d.cpp:152–164` passes a 2×2 matrix to `SRC/material/yieldSurface/yieldSurfaceBC/YieldSurface_BC2D.cpp:411–426`.
+- **Effect** The yield-surface helper visits six diagonal positions even though the section owns only two. The pinned binary produced stable in-range axial and flexural responses on the tested Orbison paths.
+- **Strut** Applies the plastic stiffness to the two valid axial and flexural entries.
+- **Tests** `test_orbison_section_under_combined_reversals` and `strut_parity_geo_ys_section_orbison`.
+
+## YS_Section2D02 does not degrade with null evolution
+
+- **Source** `SRC/material/section/yieldSurface/YS_Section2D02.cpp:48–62` reads the evolution model's trial plastic strain. `SRC/material/yieldSurface/evolution/NullEvolution.cpp:95–103` always returns zero.
+- **Effect** A fixed surface permits yielding and reversal but reports zero rotational plastic strain to the degradation rule. Isotropic evolution computes plastic strain and activates degradation.
+- **Strut** Uses the same evolution-specific plastic rotation, keeping the elastic bending factor unchanged for null evolution.
+- **Tests** `test_orbison_section_under_combined_reversals` compares null and isotropic evolution paths. `strut_parity_geo_ys_section_orbison` exercises stiffness degradation in a zero-length hinge.
+
+## SoilFootingSection2d returns zero initial tangent and flexibility
+
+- **Source** `SRC/material/section/yieldSurface/SoilFootingSection2d.cpp:2029–2055`.
+- **Effect** Both methods return zero-filled matrices. The first current tangent instead has the vertical, horizontal and rotational elastic stiffnesses.
+- **Strut** Preserves the distinction between initial and current tangent. The direct section tester also reports zero for the footing's flexibility response.
+- **Tests** `test_soil_footing_settlement_rocking_and_shear` checks the current tangent and `strut_parity_geo_soil_footing` uses Newton's current tangent.
+
+## SoilFootingSection2d applies vertical capacity limits only in the coupled branch
+
+- **Source** `SRC/material/section/yieldSurface/SoilFootingSection2d.cpp`, the `switch1 == 4` branch and coupled `dVt` limits in `applyLoading`.
+- **Effect** When the previous tangent predicts only a vertical load increment, the method returns before applying the normal-force limits. The coupled branch uses a 1% capacity floor in tension and 99% capacity when overshooting compression capacity. The vertical branch can also discard rotation or shear increments if their previous tangent is zero.
+- **Strut** Uses the same trial-force branch selection and capacity limits.
+- **Tests** `test_soil_footing_settlement_rocking_and_shear` includes uplift to the tension floor, a zero-tangent reversal, and vertical loading above capacity.
+
+## ASDPlasticMaterial3D modified Euler resets substep hardening to the global commit
+
+- **Source** `material/nD/ASDPlasticMaterial3D/ASDPlasticMaterial3D.h:2830–2876,2981–3022,3511–3555`.
+- **Effect** Modified Euler adds each substep's internal variable increments to the most recently committed global-step state. Its stress and plastic strain instead accumulate across substeps. Iterative return with modified Euler freezes these variables while bracketing the yield surface. Iterative return with RK45 tests them at each candidate multiplier.
+- **Strut** Uses the same constitutive state for each of these evaluations.
+- **Tests** `strut_parity_geo_asd_plastic_modified_euler`, `strut_parity_geo_asd_plastic_modified_euler_substeps`, and `strut_parity_geo_asd_plastic_iterative_return`.
+
+## componentElement2d uses lumped inertia even with consistent mass
+
+- **Source** `SRC/element/componentElement/ComponentElement2d.cpp:626–660` returns a consistent matrix under `-cMass`. Its excitation and inertia-inclusive force methods at `:742–798` always apply translational lumped mass.
+- **Effect** The tangent, Rayleigh damping, and eigenanalysis see the consistent matrix. The transient residual acceleration term and uniform-excitation load use the lumped matrix. With free rotations, this can cause Newton convergence failure even with elastic hinges.
+- **Strut** Uses consistent mass in the tangent, damping, and eigenanalysis, and applies a residual-only mass correction. The component beam supports this path in the nonlinear transient driver.
+- **Tests** `strut_parity_elem_component_beam_consistent_mass` compares the displacement and force history with the pinned lumped-residual behavior.
+
+## Corotational2d uses inconsistent entries when applying rigid offsets to its tangent
+
+- **Source** `SRC/coordTransformation/CorotCrdTransf2d.cpp:698–733` and `:882–917` substitute the translational cross entry for the second transverse diagonal and apply the J offset to one term that would ordinarily use the I offset.
+- **Effect** With nonzero offsets, the tangent can differ from the derivative of the resisting force. The pinned model can take additional Newton iterations even when its hinges are elastic.
+- **Strut** Applies the pinned rotational-entry substitutions to the component beam tangent while using the ordinary rigid-offset force projection.
+- **Tests** `strut_parity_elem_component_beam_corot_offsets` exercises unequal end offsets under nonlinear displacements and reversal.
+
+## elastomericBearingBoucWenMod overwrites the same temperature coefficient four times
+
+- **Source** `SRC/element/elastomericBearing/ElastomericBearingBoucWenMod3d.cpp:141–151` reads four values for `-TMod` and assigns all four to `b1`. The remaining coefficients retain their initialized zero values.
+- **Effect** The last value directly scales the bearing's shear response. The three preceding values make no contribution.
+- **Strut** Uses the fourth coefficient as the multiplier.
+- **Tests** `strut_parity_elem_bouc_wen_mod_bearing` uses distinct values for all four entries and checks basic force and hysteretic state.
+
+## elastomericBearingBoucWenMod uses an unguarded logarithm of axial pressure
+
+- **Source** `SRC/element/elastomericBearing/ElastomericBearingBoucWenMod3d.cpp:474–480` evaluates `a1*log(abs(N/Ac))+a2` even when axial pressure and `a1` are zero.
+- **Effect** A nonzero shear increment at zero axial force can produce nonfinite forces, including with default pressure coefficients.
+- **Strut** Applies the same pressure law. The parity case first applies axial compression.
+- **Tests** `strut_parity_elem_bouc_wen_mod_bearing` varies axial load during the shear reversal.
+
+## elastomericBearingBoucWenMod uses a shortened decimal pi
+
+- **Source** `SRC/element/elastomericBearing/ElastomericBearingBoucWenMod3d.cpp:38`, `:251–264`, and `:474` use 3.14159 for loaded area and section inertia.
+- **Effect** Pressure-sensitive shear and axial and rotational stiffness differ slightly from a calculation using full-precision pi.
+- **Strut** Uses 3.14159 in the same expressions.
+- **Tests** `strut_parity_elem_bouc_wen_mod_bearing` compares the axial displacement, lateral force, and hysteretic state histories.
+
+## element2dGNL does not register its legacy element recorder responses
+
+- **Source** `SRC/element/updatedLagrangianBeamColumn/UpdatedLagrangianBeam2D.h:99` declares the two-argument `setResponse` method implemented at `UpdatedLagrangianBeam2D.cpp:824–873`. Generic element recorders invoke the three-argument `Element::setResponse` overload instead.
+- **Effect** The registered beam provides six global forces through `eleForce`. OpenSeesPy 3.8.0 returns an empty `eleResponse` result for the stale recorder names.
+- **Strut** Uses the registered behavior and retains the six-component force query.
+- **Tests** `strut_parity_elem_updated_lagrangian_beam` records nodal displacements and reactions for the first-order and updated-Lagrangian modes.
+
+## SteelDRC keeps the uncommitted negative unloading stress on rollback
+
+`SteelDRC::commitState()` and `SteelDRC::revertToLastCommit()` in
+`SRC/material/uniaxial/SteelDRC.cpp:375` and `:434` each copy the
+positive unloading stress twice, leaving the negative unloading stress
+uncopied. A negative-direction reversal during one trial can therefore
+affect a subsequent trial even when the first trial was never committed.
+Strut retains this trial slot through rollback. The three-trial commit
+schedule in `test_steel_drc_tester.py` exercises it.
+
+## SteelDRC computes secant stiffness across mixed strain coordinates
+
+`SteelDRC::getTangent()` in `SRC/material/uniaxial/SteelDRC.cpp:349`
+subtracts the natural-coordinate reversal strain and stress from the current
+engineering strain and stress for `-stiffOutput 1`. Strut preserves the
+coordinate mix and applies the same tangent bounds. Both the standalone
+tester and `material_steel_drc.tcl` exercise this mode.
+
+## ASDPlasticMaterial3D Mohr–Coulomb uses two different stress directions
+
+- **Source** `material/nD/ASDPlasticMaterial3D/YieldFunctions/MohrCoulomb_YF.h:52–174`, `PlasticFlowDirections/MohrCoulomb_PF.h:75–185`, and `OTHER/eigenAPI/typedefs.h:483–501`.
+- **Effect** The analytical third invariant vector's final two shear entries repeat factors from other components. The finite-difference flow also converts cohesion from degrees to radians in the potential's constant term, although this scaling cancels mathematically in the differentiation. After computing its direction with the friction angle, the flow replaces its isotropic component with the sine of the dilatancy angle.
+- **Strut** Preserves the component formulas and the finite-difference and dilatancy calculations.
+- **Tests** `strut_parity_geo_asd_plastic_mohr_coulomb_analytical`, `strut_parity_geo_asd_plastic_mohr_coulomb_numerical`, and `strut_parity_geo_asd_plastic_mohr_coulomb_von_mises`.
+
+## ASDPlasticMaterial3D initializes distinct backstresses through one name
+
+- **Source** `material/nD/ASDPlasticMaterial3D/utuple_storage.h:352–374`, `ASD_material_definitions.cpp:3–362`, and `ASDPlasticMaterial3D.h:1303–1313,3116–3198`.
+- **Effect** A DSL combination can declare two `BackStress` variables with different hardening functions. The name-based initializer sets every matching tuple slot. Yield and flow subsequently read their own slots, and both states evolve under the same plastic multiplier.
+- **Strut** Copies the initial vector to each typed slot and gives each an independent evolution history. A repeated policy uses one shared slot.
+- **Tests** `strut_parity_geo_asd_plastic_linear_af_rk45`, `strut_parity_geo_asd_plastic_af_null_forward`, `strut_parity_geo_asd_plastic_null_af_modified`, and `strut_parity_geo_asd_plastic_linear_null_mohr_flow`.
+
+## FRPConfinedConcrete02 usage strings swap modulus and peak strain
+
+The input error messages in `OPS_FRPConfinedConcrete02()`
+(`SRC/material/uniaxial/FRPConfinedConcrete02.cpp:55` onward) show
+`fc0 ec0 Ec`. The factory forwards the arguments unchanged to constructors
+that consume `fc0 Ec ec0`. Strut consumes the actual order for the
+unconfined, `-Ultimate` and `-JacketC` forms and shows that order in its
+validation message. Both FRPConfinedConcrete02 parity cases use all three
+forms.
+
+## FRPConfinedConcrete02 updates rollback history during trial evaluation
+
+`FRPConfinedConcrete02::setTrialStrain()` and `::GetRefPoint()`
+(`SRC/material/uniaxial/FRPConfinedConcrete02.cpp:307` and `:1105`)
+normally retain the last committed strain as their baseline, yet mutate
+trial loading direction and the stored reference point before committing.
+Crushing also overwrites the saved strain and stress before commit.
+Strut preserves these mutations and restores the same fields on
+`revertToLastCommit`. The three-trial commit schedule in
+`test_frp_confined_concrete02_tester.py` covers the uncommitted transitions.
+
+### Masonry panel responses and 3D plane selection
+
+- `SRC/element/masonry/MasonPan3D.cpp`, `setDomain`, computes the first coordinate difference as `x7 - x7`. The branch selects X-Z when the node-1-to-node-7 Y difference is zero, then X-Y when the Z difference is zero, and Y-Z otherwise. Strut follows that order and uses the selected plane even for an oblique panel. `strut_parity_elem_masonry_panel_3d` exercises each of the three branches.
+- `SRC/element/masonry/MasonPan3D.cpp`, `setResponse`, initializes global force responses with 36 entries although `getResponse` returns a 72-entry vector. Pinned Tcl 3.8.0 returns all 72 entries for an explicit force query, but crashes when an Element recorder requests the same vector. Strut supports explicit force queries and omits that unsupported recorder. The 3D parity case checks global forces through fixed-node reactions.
+- The 3D `basicStiffness` response in `MasonPan3D::getResponse` indexes 72 materials even though the element has six. The 2D `material` path in `MasonPan12::setResponse` dereferences its unset auxiliary material after selecting a diagonal. Strut returns an empty response for these unsafe paths. The 2D parity case checks its supported six-by-six basic stiffness, and the 3D case checks three supported individual material responses.
+
+## DRAIN Hardening02 reports zero initial stiffness
+
+- **Source** `material/uniaxial/DrainMaterial.cpp:74–91,212–229` and `drain/DrainHardeningMaterial.cpp:34–43`. The base constructor calls the Fortran routine while the four material properties are still zero. Copy construction repeats the same sequence.
+- **Effect** The initial tangent is zero, while prescribing zero strain returns the elastic modulus. At exact yield, or when repeating a committed strain, the DRAIN return map can return the elastic tangent.
+- **Strut** Preserves the zero initial tangent and applies the DRAIN trial update even at unchanged strain. Its separate back stress follows the Fortran update order.
+- **Parity case** `strut_parity_material_drain_hardening`.
+
+## Tcl dispBeamColumnNL selects ForceBeamColumn3d in spatial models
+
+- **Source** `element/forceBeamColumn/TclForceBeamColumnCommand.cpp:518–527,1519–1528` and `interpreter/OpenSeesElementCommands.cpp:431–440`.
+- **Effect** Pinned Tcl accepts `element dispBeamColumnNL` in a spatial model but constructs class 74, ForceBeamColumn3d. Pinned OpenSeesPy constructs class 640, DispBeamColumnNL3d.
+- **Strut** Routes the Tcl command to the generic force element in spatial models.
+- **Tests** `strut_parity_elem_disp_beam_column_nl_spatial_tcl`.
+
+### Displacement-based beam section sensitivity
+
+- The dedicated `dispBeamColumnWithSensitivity` factory interprets `section N` as a section **tag** in `DispBeamColumn2dWithSensitivity::setParameter` and `DispBeamColumn3dWithSensitivity::setParameter`. Every matching integration point receives the parameter. Pinned 3.8.0 accepts a parameter with an unmatched tag and returns zero displacement sensitivity. Strut preserves that behavior in `disp_beam_column_with_sensitivity`.
+- The source checkout's `DispBeamColumn3dWithSensitivity::getResistingForceSensitivity` shows the torsion contribution commented out. Both pinned 3.8.0 frontends produce nonzero displacement gradients for the elastic torsion parameters `G` and `J`. Strut integrates the torsional derivative as verified by the rotated spatial cantilever in `disp_beam_column_with_sensitivity`.
+
+### Embedded beam contact friction and integration direction
+
+- `SRC/element/UWelements/QuadBeamEmbedContact.cpp`, `update`, returns the Coulomb limit in the direction of the last committed shear instead of the trial shear. The first increment beyond the limit can therefore produce zero shear when the committed value is zero. Strut uses the same sign rule in `strut_parity_elem_quad_beam_embed_contact`.
+- `QuadBeamEmbedContact::getIntJacobian` orders the crossing points by the quad edge traversal and then uses both beam tangents in their original direction. The resulting Jacobian depends on that crossing order. Strut preserves the traversal and derivative formula, including the reversed crossing in the parity case.
+
+## DowelType integrates the cubic backbone beyond its parameter interval
+
+The Bezier constructor in `SRC/material/uniaxial/DowelType.cpp:336–365`
+advances the integration parameter by `0.1` for 20 segments. It includes
+the extrapolated cubic between `t=1` and `t=2` when computing the
+monotonic energy used by the cyclic damage law. Strut uses the same grid.
+The Bezier variants in both DowelType parity fixtures exercise this
+energy term.
+
+## DowelType indexes before the piecewise table at its left endpoint
+
+The piecewise tangent lookup in `SRC/material/uniaxial/DowelType.cpp:551–563`
+starts at index zero and reads index minus one at the lowest displacement.
+Strut takes the slope of the adjacent in-range segment at this boundary.
+Both DowelType parity fixtures compare piecewise unloading, reloading and
+responses near interior breakpoints.
+
+## Masonry and Masonryt change the committed area during a trial
+
+The trial methods in `SRC/material/uniaxial/Masonry.cpp:169–248` and
+`SRC/material/uniaxial/Masonryt.cpp:161–243` assign the degrading effective
+area to the committed area field before commit. Reaching the reduced area
+therefore persists even if the trial is rolled back. Strut keeps the
+area outside its reverted response state. Both Masonry parity fixtures
+include area degradation.
+
+## Masonryt accumulates tensile history over repeated trial strains
+
+`Masonryt::setTrialStrain()` and `Masonryt::TRACCION()` in
+`SRC/material/uniaxial/Masonryt.cpp:161` and `:717` retain the tensile peak
+and start indicator between trials. A repeated displacement can therefore
+change the tangent before commit. The tension law also shadows its local
+softening strain cap in the positive-strain branch, leaving the uncapped
+plastic strain there. Strut retains the trial fields and follows the same
+branch calculations. The Masonryt truss and three-trial tester cases
+exercise this behavior.
+
+## Masonry unloading uses a tangent difference in the fourth rule
+
+In the fourth stress-tangent rule, both masonry materials estimate a
+replacement end tangent by dividing a stress difference by the difference
+of the endpoint tangents. Other branches use the strain difference.
+The expressions appear in `SRC/material/uniaxial/Masonry.cpp:1076` and
+`SRC/material/uniaxial/Masonryt.cpp:1219`. Strut follows the fourth rule's
+expression when its end tangent is nonpositive. The Masonry cyclic histories
+exercise reloading from the fourth rule.
+
+## SLModel does not use its diameter-to-thickness ratio in the response
+
+The factory in `SRC/material/uniaxial/SLModel.cpp:17–59` accepts `Dt` and
+`revertToStart()` computes `Dteq` from it at line 694. The stress, stiffness
+and energy-degradation calculations never read either value. Strut stores
+the original argument for serialization and follows the same response law.
+The SLModel material tester compares the cyclic response.
+
+## SLModel changes its residual stress after committing failure
+
+`SLModel::setTrialStrain()` in `SRC/material/uniaxial/SLModel.cpp:262` and `:335`
+reports a stress of `-0.0001` at the trial that first reaches its terminal
+compressive strain. After committing that state, a different trial strain
+reports `-0.00001` with the same `1e-10` tangent. Strut preserves the
+transition. The third material in the SLModel standalone and truss cases
+reaches this state.
+
+## OOHysteretic can use an uninitialized Pincheira ductility
+
+`PincheiraStiffnessDegradation::revertToStart()` and
+`::revertToLastCommit()` in
+`SRC/material/uniaxial/stiffness/PincheiraStiffnessDegradation.cpp:168` and
+`:158` do not initialize the trial ductility used by `getValue()`.
+OOHysteretic asks for the current value before setting the first trial
+measure when it updates a reversal, so an arbitrary initial ductility can
+pollute the historical maximum and change reloading. Strut initializes
+the trial ductility to zero and preserves its later update and rollback
+semantics. The OOHysteretic fixtures exercise Pincheira with stable pinned
+reference histories.
+
+## OOHysteretic reuses the prior measure for section-oriented degradation
+
+`OOHystereticMaterial::getVariable()` in
+`SRC/material/uniaxial/OOHystereticMaterial.cpp:1010` leaves the passed
+information object untouched for a measure it cannot resolve. The
+reversal routines reuse that object across unloading, stiffness, and
+strength, so ACI or Petrangeli can consume the previous rule's measure.
+Strut reproduces the order and initializes the first unresolved measure to
+zero. Both cyclic fixtures include ACI and Petrangeli with a resolved
+ductility measure before the strength rule.
+
+## Binary recorder conversion counts the last byte twice
+
+- **Source** `handler/BinaryFileStream.cpp:640–672`. The width inference counts the failed read after EOF and uses the last byte again when detecting line separators.
+- **Effect** A single row of four doubles can be read as two rows of two. An empty binary recorder converts to one newline. Output text uses the default C++ stream precision of six significant digits.
+- **Strut** Uses the pinned inferred width and row count, including the repeated last-byte check. Its text reader sizes numeric tokens dynamically.
+- **Tests** `test_recorder_file_conversions` checks the converted bytes and text in Tcl and Python.
+
+## Negative lognormal variables return a decreasing cumulative probability
+
+- **Source** `reliability/domain/distributions/LognormalRV.cpp`, `getCDFvalue`.
+- **Effect** The negative branch complements the probability twice for negative inputs and returns zero for nonnegative inputs. The inverse CDF uses a single complement.
+- **Strut** Reproduces the observed CDF and inverse CDF independently.
+- **Tests** `test_random_variable_statistics` exercises both ways of constructing a negative lognormal variable.
+
+### Vertically gated zero-length spring reclosure
+
+`SRC/element/zeroLength/ZeroLengthVG_HG.cpp`, `update`, sets the horizontal trial displacement at node j to zero when the committed vertical gap was open and the current trial closes. This happens on each trial of the closing step and can prevent Newton convergence with simultaneous horizontal loading. Strut applies the reset inside the spring evaluation. The pinned history in `strut_parity_elem_vertical_gate_zero_length` unloads the horizontal demand around reclosure. The effect on other elements attached to node j remains unimplemented.
+
+## ElasticForceBeamColumnWarping2d force responses differ in width
+
+- **Source** `element/forceBeamColumn/ElasticForceBeamColumnWarping2d.cpp:90,1279–1292,1426–1486`.
+- **Effect** The force recorder is initialized with a ten-entry vector. The transformation returns eight nodal force components. Pinned recorders preserve two trailing zeros, while `eleForce` and `eleResponse force` return eight entries.
+- **Strut** Supplies eight direct force values and ten recorder columns.
+- **Tests** `strut_parity_elem_elastic_force_beam_warping`.
+
+## ASDConcrete1D returns the implicit stress with the trial tangent
+
+`ASDConcrete1DMaterial::commitState()` in
+`SRC/material/uniaxial/ASDConcrete1DMaterial.cpp:1094` recomputes the
+stress with the implicit algorithm for an IMPL-EX material while leaving
+the trial tangent in place. `revertToLastCommit()` also leaves the tangent
+untouched. Strut preserves the independently updated stress and tangent.
+The IMPL-EX variant in both ASDConcrete1D parity fixtures exercises the
+commit response.
+
+## ForceBeamColumnWarping2d recorder sizes
+
+- **Source** `element/forceBeamColumn/ForceBeamColumnWarping2d.cpp`, `setResponse` and `getResponse`.
+- **Effect** The global recorder retains two trailing zeros beyond the eight nodal forces, as with the elastic class. The basic-force response initializes the recorder with a three-entry vector but returns five basic forces. The pinned Tcl process aborts with heap corruption when recording that response in the tested cantilever.
+- **Strut** Uses eight direct global force values, ten global recorder columns and five basic force values.
+- **Tests** `strut_parity_elem_force_beam_warping_elastic_section` covers global and section output and basic deformation through reversal. The basic-force recorder was probed separately.
+
+### FPBearingPTV samples friction once per time step
+
+- Source `SRC/element/frictionBearing/FPBearingPTV.cpp`, `FPBearingPTV::update`, the branch starting with `if (tCurrent > DomainTime(iCountTime-1))`.
+- The first update at a new domain time determines the pressure, velocity and temperature factors for all further iterations at that time. The final friction force uses the current normal force, so the pressure factor can reflect the previous time step's axial equilibrium state.
+- Strut preserves the time latch and evaluates the restoring force with current compression. The `strut_parity_elem_fp_bearing_ptv` history checks the three factors, friction, heat flux, temperature and global force under increasing compression and reversed slip.
+
+### ASDSteel1D leaves the controlled uniaxial trial return value uninitialized
+
+The no-buckling, no-slip branch in `SRC/material/uniaxial/ASDSteel1DMaterial.cpp:2204–2263`
+declares a second `retval` inside the IMPL-EX error-control branch.
+The outer return value remains uninitialized even when both constitutive updates
+finish. Strut uses the computed error and time-step threshold to signal a request
+for step reduction. The direct ASDSteel1D tester reads responses and does not
+observe the status value.
+
+### LimitState crashes when constructed without a limit curve
+
+The curve-less constructors in `SRC/material/uniaxial/limitState/LimitStateMaterial.cpp`
+leave `theCurve` null and call `revertToStart()`, which unconditionally dereferences it
+at line 892. OpenSees 3.8.0 Tcl exits with a segmentation fault on the curve-less input.
+Strut requires a curve for its supported LimitState form. The curve-driven cyclic fixture
+`material_limit_state.tcl` uses a ThreePoint curve.
+
+### LimitState computes negative envelope energy with multiplied trapezoids
+
+The curve-aware constructor and `getNewBackbone()` in
+`SRC/material/uniaxial/limitState/LimitStateMaterial.cpp:391–392,1329–1330` multiply
+the final two negative-backbone trapezoids in the energy denominator for cyclic
+damage. Strut preserves the product and recalculates the denominator before copying
+the failed backbone to the opposite direction. The nonzero energy damage in
+`material_limit_state.tcl` exercises this behavior.
+
+## AllIndependent uses the lognormal scale sign when transforming samples
+
+- **Source** `reliability/analysis/transformation/AllIndependentTransformation.cpp`, `z_to_x`, selects the negative lognormal branch using the sign of zeta.
+- **Effect** Defining a lognormal variable with negative mean and positive standard deviation produces positive transformed values even when its inverse CDF returns negative values.
+- **Strut** Uses the same scale-sign check for independent transformations.
+- **Tests** `test_independent_probability_transformation` checks the default ordering and an explicit permutation of the variable tags.
+
+### Explicit-time Path factory ignores `-useLast`
+
+- Source `SRC/domain/pattern/PathSeries.cpp`, `OPS_PathSeries`. The explicit-time constructors for `-time/-values` and `-fileTime/-filePath` receive the factor and omit the parsed `useLast` flag. The `-dt` constructor receives the flag.
+- Pinned Tcl and OpenSeesPy 3.8.0 both return the last explicit-time sample at its exact timestamp and zero after it, even with `-useLast`. The Tcl inline `Path` within a pattern exhibits the same endpoint behavior.
+- Strut follows these rules at the OpenSees command frontends. The `strut_parity_path_use_last_endpoint` case compares tagged list and file inputs, the Tcl inline form, and a constant-interval control. The `strut_parity_elem_vertical_gate_zero_length` case also reaches the explicit Path endpoint.
+
+### TFPbearing treats the two directions differently during displacement substeps
+
+- Sources `SRC/element/frictionBearing/TFP_Bearing.cpp` and `TFP_Bearing2d.cpp`, methods `update` and `kt3Drma`.
+- The two versions both split a sharp change of interface tangent into 0.0001-unit increments. During those increments, the second lateral direction retains its full-step predicted interface displacement while the first direction advances by substep. On an unsubdivided step, the plastic displacement response uses the first, committed-state return map. The spatial version also adds four asymmetric curvature couplings before condensation, while the planar version modifies four radii instead.
+- Strut preserves the substep asymmetry, plastic history timing and dimension-specific tangent. Tests `strut_parity_elem_tfp_bearing_planar` and `strut_parity_elem_tfp_bearing_spatial` exercise spring yield and reversal under varying compression.
+- The 26-argument factory branch overwrites the supplied yield displacement and leaves the vertical stiffness slot uninitialized. Strut requires the complete pair when yield displacement is supplied.
+
+## Legacy planar PFEM pressure node selection
+
+- **Source** `element/PFEMElement/PFEMElement2D.cpp`, `setDomain`, and `domain/constraints/Pressure_Constraint.cpp`, the two-integer constructor.
+- **Effect** The fluid element passes the integer 1 intending to create a one-DOF pressure node. The pinned constraint interprets it as an existing node tag. Several Fluid elements can share pressure node 1, and constraints remain available after the Fluid element is removed. The legacy Tcl Bubble factory spelling is `PFEMElement2DBuble`.
+- **Strut** Preserves this pressure node mapping in the supported Tcl model. The Python factories use explicit pressure constraints.
+- **Tests** `strut_parity_elem_pfem_triangle_fluid`, `strut_parity_elem_pfem_triangle_bubble`, and `strut_parity_elem_pfem_triangle_mini`.
+
+## Planar MINI pressure stabilization is tangent-only
+
+- **Source** `element/PFEMElement/PFEMElement2Dmini.cpp`, `getDamp` and `getResistingForceIncInertia`.
+- **Effect** The Laplace pressure stabilization is included in the tangent and omitted from the residual. Shared pressure degrees of freedom can give a singular system, and nonzero pressure excitation can produce divergent Newton iterations even when a pressure gauge is fixed.
+- **Strut** Retains the tangent-only term. The pinned trace uses the common pressure node as a fixed gauge.
+- **Tests** `strut_parity_elem_pfem_triangle_mini` checks the corner and explicit bubble velocities.
+
+## ForceBeamColumn3dThermal updates the section temperatures when reactions are queried
+
+- **Source** `element/forceBeamColumn/ForceBeamColumn3dThermal.cpp`, `addLoad`, `getResistingForce`, `computeReactions`, and `update`.
+- **Effect** The element updates the section temperature from `computeReactions` during force evaluation. In a thermal-only cantilever with one free rotation, a temperature change can reach the force evaluation after the final displacement update, so the recorded response can lag one step.
+- **Strut** Includes the applied temperature in the section compatibility update. The OpenSees lag on a step with zero displacement correction is currently unimplemented.
+- **Tests** `strut_parity_elem_force_beam_thermal_gradient_cycle_3d` records the spatial thermal fiber beam during heating and cooling with a simultaneous varying nodal moment. The lag was observed in a separate thermal-only probe.
+
+### GMG_CyclicReinforcedConcrete can retain its last force beyond an ultimate displacement
+
+The state tests in `SRC/material/uniaxial/GMG_CyclicReinforcedConcrete.cpp:2111–2186`
+can return 999 after the displacement exceeds a damaged ultimate limit. The
+corresponding switch in `setTrialStrain()` has no default action, so the force
+and tangent can retain their prior values even on a subsequent reversal.
+Strut preserves the state tests and the retained response. The committed
+GMG cyclic tester fixture exercises this behavior.
+
+### PinchingLimitState can fall back to the elastic line during a large cyclic jump
+
+In `SRC/material/uniaxial/limitState/PinchingLimitStateMaterial.cpp:996–1039`,
+`getStateFlag()` can return 999 when a step crosses multiple hysteresis branches.
+The default trial path at lines 460–462 returns the elastic response, and commit
+retains the fallback state. Strut preserves this transition. The pinned constructor
+and descending branch were also checked with a large-step version of
+`material_pinching_limit_state.tcl`.
+
+### Gamma random variables share the first inverse CDF starting distribution
+
+In `SRC/reliability/domain/distributions/GammaRV.cpp`, `getInverseCDFvalue` uses a function-local static normal random variable for the initial guess. The first gamma inverse CDF call determines that guess for subsequent gamma variables even after the reliability domain is cleared. Strut preserves this lifetime in the Tcl and Python front ends. The lower-tail bisection also uses the pinned lower bound of 0.1. The gamma cases in `test_random_variables.py` exercise the pinned inverse calculation.
+
+### Joint3D fixed and updated constraint matrices use different components
+
+- Source `SRC/element/joint/MP_Joint3D.cpp`, the constructor and `applyConstraint`. The fixed constructor assigns two translation terms to row 1, overwriting the first and leaving row 2 zero. The updated matrix writes the terms to distinct rows.
+- Strut preserves the fixed constructor's result for `LrgDsp=0`, updates the full matrix for `LrgDsp=1`, and projects the trial link to its original length for `LrgDsp=2`.
+- Cases `strut_parity_elem_joint_3d_fixed`, `strut_parity_elem_joint_3d_updated`, and `strut_parity_elem_joint_3d_projected` compare six external displacements and the center spring histories under reversed loading.
+
+### Inno3DPnPJoint derives local axes from position vectors
+
+- Source `SRC/element/joint/Inno3DPnPJoint.cpp`, `formTransfMat`. The first and second nodes' coordinates relative to the global origin define the local Z and X axes. The cross product defines Y.
+- Translating a joint while leaving its shape unchanged can change those axes. The displacement recorder applies the transpose on the stored local vector, which also exposes a nonorthogonal basis for some translated configurations.
+- Strut uses the same position vectors and transpose. The `strut_parity_elem_inno_3d_joint` fixture checks external and internal displacement, element reactions, and nonlinear spring histories.
+
+### WheelRail outputs active indices after advancing the wheel
+
+- Source `SRC/element/elasticBeamColumn/WheelRail.cpp`, `commitState` and `getResponse`.
+- The element commits the converged contact force and then advances to the next wheel location. Active indices, location and reported irregularity come from the new position. The force vector and other contact data still come from the converged position.
+- Strut preserves that ordering. The `strut_parity_elem_wheel_rail` fixture crosses three boundaries and checks contact opening, closure and local force output.
+
+### Axial LimitState adds accumulated load loss to the reported material stress
+
+`SRC/material/uniaxial/limitState/LimitStateMaterial.cpp:506–536,810–815`
+accumulates the positive force excess reported by the Axial curve each time the
+curve remains active. It adds the accumulated value to the raw constitutive
+stress, so the reported material stress can become tensile while its strain
+remains compressive. Strut preserves the signed stress and strain adjustment.
+The `material_limit_state_axial.tcl` fixture crosses the curve and reaches
+residual capacity.
+
+### Updated-Lagrangian yield-surface beam force recorders report zero
+
+The 3.8.0 Tcl `inelastic2dYS01` factory produces an element with class tag
+`-1`. Its `force` and `globalForce` element recorders produce six zero force
+columns throughout the load history. The three-argument recorder dispatcher
+in `SRC/element/Element.cpp` does not recognize `localForce`, so
+`recorder Element -time ... localForce` writes only the domain time. The response handling in
+`SRC/element/updatedLagrangianBeamColumn/UpdatedLagrangianBeam2D.cpp`
+writes through `Information::theVector`, and `eleResponse` returns an empty
+result. The direct `eleForce` path evaluates the actual resisting forces.
+Strut preserves the observed recorder and query behavior. The
+`strut_parity_elem_inelastic_yield_surface_beam01` fixture also checks the
+actual base moment through `eleForce` at both ends of a yielded reversal.
+
+### BeamGT repeats the full step curvature on each update
+
+`SRC/element/masonry/BeamGT.cpp` in `BeamGT::update` adds the
+curvature and shear strain computed from `Node::getIncrDisp()` to the
+existing trial history each time Domain updates the element. The node
+displacement is relative to the last commit, so even a zero Newton
+correction at nonzero step displacement can change element stress.
+`NormDispIncr` can accept that step with an unbalanced force. Strut
+applies the same increments at solver displacement updates and uses
+the converged state for the supported element responses.
+`strut_parity_elem_beam_gt` exercises this behavior.
+
+The same source constructor allocates three entries for `RR` while
+`commitState` and `revertToLastCommit` access index three.
+`setResponse` also allocates three global recorder entries, while
+`getResponse` writes all six force components. The pinned Tcl process
+segfaults with the global force recorder on this case. Strut retains
+four committed material deformations and returns all six components
+without overrunning storage. The parity case uses the supported local
+force and deformation recorder paths.
+
+`BeamGT::setResponse` replaces the requested end-material response with
+the shear material response. Strut returns the shear material for any
+material index. The same parity case requests end material 1 and
+compares its response against the shear hinge.
+
+### Gradient inelastic beam recorder fields differ between dimensions
+
+In OpenSees Tcl 3.8.0, `GradientInelasticBeamColumn3d.cpp` records the
+diagonal of the inverse nonlocal operator as `Hdiagonal`, while
+`GradientInelasticBeamColumn2d.cpp` records the diagonal of the operator.
+The spatial `localForce` also packs each end as axial force, bending
+moment about y, bending moment about z, two shears, and torsion.
+Strut preserves those values and ordering. The
+`strut_parity_elem_gradient_inelastic_beam_spatial` case records both
+quantities on a nonuniform Lobatto grid during a plastic reversal.
+
+## HystereticSM declares an undersized recorder for backbone deformation maxima
+
+- **Source** `material/uniaxial/HystereticSMMaterial.cpp:2437–2441,2537–2556`.
+- **Effect** `defoDCRMax` registers an element recorder response with seven entries and returns 14 entries for the positive and negative backbone branches. The pinned Tcl binary aborts during a cyclic recording after the first reversal. The direct `eleResponse` query returns all 14 entries.
+- **Strut** Supports the 14-entry direct query. The working `defoLimitStatesDCRMax` and `defoLimitStatesDCRMaxAbs` recorders are available for user-specified deformation limits.
+- **Parity** `material_hysteretic_sm_limit_states.tcl` exercises the working recorder forms with cyclic reversals.
+
+## Central-difference variants publish different nodal responses
+
+`analysis/integrator/CentralDifferenceAlternative.cpp:192–236` updates
+node displacement and half-step velocity while retaining the existing
+nodal acceleration. `analysis/integrator/CentralDifferenceNoDamping.cpp:209–250`
+updates node displacement only, with velocity and acceleration held
+internally. Strut matches the two sets of published nodal responses.
+The histories are checked by `strut_parity_integrator_central_difference_alternative`
+and `strut_parity_integrator_central_difference_no_damping`.
+
+## LoadControl BFGS secant starts from a singular linear system
+
+`analysis/integrator/StaticIntegrator.cpp:69–83` does not assemble a
+fresh tangent for `CURRENT_SECANT`. With LoadControl and a fresh
+system, the first LAPACK pivot is singular. The BandGeneral and
+FullGeneral wrappers copy the right-hand side into the solution first,
+then compute `-info+1` for positive LAPACK errors. Thus a singular
+first pivot returns success and BFGS proceeds with the right-hand side
+as its nominal solution. Strut follows that behavior for unpenalized
+BandGeneral and FullGeneral. `strut_parity_algorithm_bfgs_secant_loadcontrol`
+checks the affected history on a cyclic elastoplastic spring.
+
+## Response-spectrum scale is parsed but unused
+
+`analysis/analysis/ResponseSpectrumAnalysis.cpp` stores `-scale` in
+`m_scale` during construction, but `ResponseSpectrumAnalysis::solveMode`
+computes the displacement using the tabulated acceleration directly.
+Strut preserves the unscaled displacement. The Tcl and Python modal
+command tests request a scale of three and verify the resulting
+displacement and element force.
+
+## TripleFrictionPendulumX reads uninitialized inner-slider velocity history
+
+- **Source** `SRC/element/frictionBearing/TripleFrictionPendulumX.cpp:413–504,1671–1687,1799–1855`. Initialization zeros the series-slider displacement vectors and the outer speed accumulators, while the scalar inner displacement history used by the three-point difference is left uninitialized.
+- **Effect** The first few inner velocity and heat-flux values can be indeterminate, and a nonfinite early flux can propagate through later temperatures and friction. A time rewind resets friction factors and restarts the convolution at the first post-rewind update.
+- **Strut** Initializes all slider histories to zero and follows the pinned sampling order and time-rewind rules. An assembly at the start of a stage does not insert a temperature sample.
+- **Tests** `test_triple_pendulum_x_sliding_laws` preloads and rewinds to a positive time, then records after warmup. It compares reversed biaxial histories with pressure dependence, velocity dependence, both thermal geometries, and all three laws together.
+
+### stripXML produces empty data and description files
+
+The Tcl implementation in `SRC/tcl/commands.cpp` (`stripOpenSeesXML`) and the OpenSeesPy implementation in `SRC/interpreter/OpenSeesMiscCommands.cpp` (`OPS_stripOpenSeesXML`) open both requested output files, but their data and description writes are commented out. Pinned 3.8.0 returned success for a recorder XML file containing two nonzero data rows and left both outputs at zero bytes in both interpreters. Strut excludes this conversion from its working commands. There is no numerical parity case for it.
+
+## Node coordinate changes leave element geometry and node bounds cached
+
+The pinned `setNodeCoord` commands call `Node::setCrds(const Vector&)` in
+`SRC/domain/node/Node.cpp`. That overload returns before the loop intended
+to refresh elements. `domainChange` marks the analysis graph for rebuilding
+and leaves each element's coordinate cache intact. `updateElementDomain`
+calls `Element::setDomain` on every element. The domain's bounds remain
+cached as well.
+
+Strut reports edited coordinates immediately and retains the element geometry
+until refresh. A live refresh currently supports a static LoadControl session
+with massless `truss` or `corotTruss` elements and no multipoint or equation
+constraints. `Truss::setDomain` captures committed nodal displacement on the
+first refresh with a nonzero displacement difference. It adds the difference
+to the chord on that refresh and retains the displacement offset on following
+refreshes, when the chord comes directly from node coordinates. Other live
+element refreshes need element-specific handling. See
+`tests/unit/test_node_coordinates.py` for the pinned Tcl and Python cases.
+
+## sdfResponse uses a time-series duration as an absolute endpoint
+
+- **Source** `SRC/analysis/analysis/SDFAnalysis.cpp:160–167`, `SRC/domain/pattern/PathSeries.cpp:391–406`, and `SRC/domain/pattern/TrigSeries.h:65–68`.
+- **Effect** By default the oscillator starts at the series start time and stops at its duration, even when the duration excludes a nonzero start offset. For instance, a Trig series running from 0.12 to 0.76 drives the oscillator only until 0.64 unless `-tend` specifies otherwise.
+- **Strut** Uses the same start time and endpoint. The output time of peak acceleration counts increments from the oscillator start.
+- **Tests** `test_python_sdf_response` checks a Trig series with a nonzero start, an explicit-time Path, and the endpoint override.
+
+## ElasticBeam2d subtracts the stored excitation load twice in eleDynamicalForce
+
+- **Source** `SRC/element/elasticBeamColumn/ElasticBeam2d.cpp:997–1004,1081–1084` and `SRC/element/elasticBeamColumn/ElasticBeam3d.cpp:1049–1064,1160`.
+- **Effect** The 2D inertia-inclusive routine calls the ordinary resisting-force routine, which already subtracts the stored excitation load, then subtracts it again. The 3D routine subtracts it once through the ordinary resisting force.
+- **Strut** Uses two contributions of the element excitation vector for an ordinary 2D beam and one for an ordinary 3D beam.
+- **Tests** `test_ele_dynamical_force[elasticBeamColumn-True]` compares a consistent-mass beam with a uniform-excitation history, including the fixed-end force.
+
+## GiD export selects mesh types using the external node count
+
+Both `SRC/tcl/commands.cpp::printModelGID` and
+`SRC/interpreter/OpenSeesOutputCommands.cpp::OPS_printModelGID` label nine-node
+elements as linear and four-node elements as quadrilaterals regardless of
+dimension. An eight-node group is emitted when a class named `Brick` exists,
+and then includes every eight-node element in the selected range. Both frontends
+emit all domain coordinates in each group even if the range selects no elements.
+Strut follows these rules. The Tcl and Python cases in `tests/unit/test_gid.py`
+compare the range filter, repeated coordinate blocks and appended output.
+
+## KrylovNewton uses the transformed residual when the least-squares system is singular
+
+- **Source:** `analysis/algorithm/equiSolnAlgo/accelerator/KrylovAccelerator.cpp:218–274`.
+- **Effect:** The accelerator treats only negative `DGELS` status values as errors. With a zero diagonal in the triangular factor, LAPACK leaves the transformed right-hand side in place and returns a positive status. KrylovNewton still uses those entries to form the correction.
+- **Strut:** the Householder path preserves the transformed right-hand side and applies the same correction when the triangular factor has a zero diagonal.
+- **Tests:** `test_analysis_counters_tcl` compares the full KrylovNewton correction-norm traces in a nonlinear truss solve at the default subspace dimension and at `-maxDim 1`.
+
+## Force-based beam displacement queries inherit coordinate transformation quirks
+
+- **Source** `SRC/element/forceBeamColumn/ForceBeamColumn2d.cpp:3056–3060,3361–3431`, `ForceBeamColumn3d.cpp:3121–3129,3365–3451`, and `SRC/coordTransformation/CorotCrdTransf2d.cpp:1133–1146` and `CorotCrdTransf3d.cpp:2167–2184`.
+- **Effect** The 2D force beam always returns global components, even with `-local`. The Corotational transforms return zero vectors from their point-displacement stubs after a beam bends.
+- **Strut** Matches both behaviors. For linear and PDelta transforms it integrates section curvatures and includes the translations of both end nodes.
+- **Tests** `test_python_curvature_displacements` compares bent 2D and 3D beams with Linear, PDelta, and Corotational transforms. `test_tcl_section_displacement` also checks local output and the empty result for an element without the response.
+
+- **stripXML produces empty files.** Both output operations in `SRC/tcl/commands.cpp` (stripOpenSeesXML) and `SRC/interpreter/OpenSeesMiscCommands.cpp` (OPS_stripOpenSeesXML) are commented out. The released Tcl executable and Python wheel truncate both output files even with numerical rows inside a valid Data block. Strut reproduces that behavior for readable inputs. It reports an error for unreadable inputs, where the reference may loop on failbit. The regression is `test_strip_xml_recorder_outputs`.
+
+### Removing an MPC by tag retains the upstream tag counter
+
+`SRC/tcl/commands.cpp` and `SRC/interpreter/OpenSeesMiscCommands.cpp` call
+`Domain::removeMP_Constraint` for `remove mp -tag` and discard its returned
+pointer. `Domain::removeMP_Constraints` deletes objects when removing by node.
+`MP_Constraint::~MP_Constraint` resets the static tag counter only when its
+instance count reaches zero. Consequently, a successful tagged removal can
+keep tags increasing across `wipe`. Strut reproduces the visible tag sequence
+without retaining removed rows. Coverage includes `test_tcl_public_constraint_tags`.
+
+### FileDatastore checkpoints use different domain header widths for save and restore
+
+`SRC/domain/domain/Domain.cpp` writes a 17-integer domain header in
+`Domain::sendSelf` but constructs a 15-integer header in
+`Domain::recvSelf`. `FileDatastore::sendID` and `FileDatastore::recvID`
+select files by integer count, so the release can save an ordinary checkpoint
+and fail immediately when it restores that checkpoint. This happens before
+or after `wipe` and in a new process. Strut emits the 17-integer record and
+looks for the 15-integer record on restore, matching the released behavior.
+For supported domain objects, a legacy-sized header with the corresponding
+topology and state records restores the actual committed domain. This is
+covered by `test_native_file_database_persistence` and
+`test_tcl_file_database_restore`.
+
+## Stochastic Tcl time-series tags and discretized scaling
+
+The Tcl reliability parsers in `SRC/domain/pattern/TclSeriesCommand.cpp` construct both
+`SimulatedRandomProcess` and `DiscretizedRandomProcess` with tag zero. The direct
+`timeSeries` command forwards the arguments without consuming an explicit tag, so
+Strut uses the inline argument order and assigns tag zero for standalone Tcl series.
+OpenSeesPy uses the explicit-tag factories. Inline Tcl patterns and tagged Python
+patterns cover the separate entry points.
+
+`DiscretizedRandomProcessSeries::setParameter` in
+`SRC/domain/pattern/DiscretizedRandomProcessSeries.cpp` computes a normalized scale
+when adding kick-in times, then overwrites it with the supplied maximum deviation.
+Strut uses the supplied deviation directly. The stochastic truss parity case exercises
+two kick-in times and nonunit deviation. In the same case an uninitialized series
+returns zero even when its specified mean is nonzero, matching `getFactor`.
+
+## Tcl remesh accepts arguments without changing the domain
+
+`TclCommand_remesh` in `SRC/modelbuilder/tcl/TclModelBuilder.cpp` leaves its
+meshing body commented out. Tcl OpenSees 3.8.0 registers the command when a model
+is declared, errors without any arguments, and accepts arbitrary nonempty
+arguments without modifying the domain. Strut matches this behavior in the Tcl
+remesh parity test.
+
+## FORM Armijo requires a merit checker without evaluating it
+
+- **Source** `SRC/reliability/analysis/stepSize/ArmijoStepSizeRule.cpp`, `computeStepSize`, and `SRC/reliability/analysis/designPoint/SearchWithStepSizeAndStepDirection.cpp`, `doTheActualSearch`.
+- **Effect** After the initial fixed steps, the design-point search adds every geometrically reduced increment to the current point. The reduction counter persists across iterations, and the step rule never calls the configured merit checker.
+- **Strut** Requires merit configuration for Armijo and follows the same increment and counter behavior.
+- **Tests** The Armijo FORM probe exercises a two-reduction rule on a linear limit state with a five-iteration search.
+
+## FORM Secant projection leaves evaluator parameters at the previous point
+
+- **Source** `SRC/reliability/analysis/rootFinding/SecantRootFinding.cpp`, `findLimitStateSurface`.
+- **Effect** The algorithm computes transformed trial coordinates without updating evaluator parameters. Repeated evaluations can therefore report the same limit-state value even as the iterate moves.
+- **Strut** Preserves the evaluator parameter namespace on the Secant path and follows the same projection loop and step limit.
+- **Tests** The GradientProjection FORM probe exercises Secant in Tcl and OpenSeesPy with a linear limit state and a two-iteration search.
+
+## SQP search fails on the first FORM iteration
+
+The pinned Tcl and Python frontends accept the SQP search direction and merit checker. On a linear one-variable FORM problem, both processes terminate with SIGSEGV on the first iteration. `SRC/reliability/analysis/direction/SQPsearchDirectionMeritFunctionAndHessian.cpp:133–151` indexes the empty Hessian before allocating its rows. Strut excludes this search configuration. The Armijo, GradientProjection and PolakHe comparison cases use the working direction and merit-checker combinations.
+
+## Truss loses its initial geometry shift when its domain is refreshed
+
+`Truss::setDomain` in `SRC/element/truss/Truss.cpp` incorporates a nonzero
+committed displacement into the reference chord only on the call that first
+captures it. A later call uses the coordinate chord while
+`Truss::computeCurrentStrain` still subtracts the original committed displacement.
+Strut preserves the initial strain subtraction and changes the reference chord
+on refresh. The truss initial-displacement parity cases cover capture both at
+creation and during `updateElementDomain`.
+
+## Tcl print -JSON requires a destination
+
+- **Source** `SRC/tcl/commands.cpp:2105–2131`, in `printModel`.
+- **Effect** The uppercase `-JSON` option advances beyond the last argument when no filename follows. In the pinned Tcl executable a standalone `print -JSON` can crash while the parser accesses that argument.
+- **Strut** Returns a Tcl error if JSON output has no destination. Both Tcl aliases accept an explicit filename, and the OpenSeesPy argument behavior is independent.
+- **Tests** The Tcl print probes use `print -JSON -file` and `printModel -JSON` with destinations. A separate pinned subprocess establishes the standalone failure.
+
+## Normal PDFs share the first NormalRV prefactor
+
+- **Source** `SRC/reliability/domain/distributions/NormalRV.cpp:114–121` creates a function-static PDF prefactor from the first object's standard deviation. The Tcl standard-normal query and `SRC/reliability/analysis/analysis/SORMAnalysis.cpp:139` call this same method.
+- **Effect** The first PDF evaluation sets the normalization for all later normal densities in that process. The exponent continues to use the requested object's mean and standard deviation. `wipeReliability` does not reset the prefactor.
+- **Strut** Uses the same process-wide prefactor across normal density queries, SORM, and Tcl system reliability calculations.
+- **Tests** The Python and Tcl normal PDF tests evaluate a first deviation of two and a second deviation of four across a reliability reset. The independent distribution statistics case starts each normal oracle in a fresh process.
+
+## Pile soil generators keep the parent depth and prioritize the final multiplier
+`PySimple1Gen::GetPySimple1` and `TzSimple1Gen::GetTzSimple1` in
+`SRC/material/uniaxial/PY/` integrate over ten sublayers. The capacity functions
+use the spring node's depth while each sublayer supplies its own material
+properties and effective stress. A nonmatching final multiplier row resets the
+factor to one even when an earlier row matched. The generators print damping
+from the final sublayer, which also supplies p-y drag and t-z half-displacement.
+The pattern writers retain the prior load or displacement mode until they
+encounter another matching row. Strut preserves these rules. The pile soil generator tests exercise multiple
+material layers, overlapping output modes, and more than one multiplier row.
+
+## Tcl correlationStructure rejects a valid vectorProduct file
+
+- **Source** `SRC/reliability/tcl/TclReliabilityBuilder.cpp:1404–1438` counts numeric entries in `correlationVector.txt`, reopens the file in a second stream, then checks the first stream's failure flag.
+- **Effect** Reading a nonempty file to EOF leaves the first stream failed, so the branch exits before creating any coefficients. Adding a padding entry does not change the outcome.
+- **Strut** Rejects the broken `vectorProduct` form. The four homogeneous structures and `correlateGroup` round each coefficient to five decimal places before evaluating the Tcl `correlate` command, as in the release.
+- **Tests** `test_tcl_cutsets_and_correlation_structures` checks the `vectorProduct` error with a valid file and compares the successful Nataf transforms against pinned Tcl.
+
+### Tcl IGA Patch can return a conversion error string on success
+
+`SRC/modelbuilder/tcl/TclModelBuilder.cpp::TclCommand_IGA` returns success after
+dispatching a `Patch`. The variable-length numeric reads in
+`SRC/domain/IGA/IGASurfacePatch.cpp::OPS_IGASurfacePatch` can leave the most
+recent numeric conversion error in the Tcl result when the next option
+terminates a numeric list. The patch and its shell elements are still added to
+the domain. Strut preserves that Tcl result for the supported elastic patch
+form. This behavior is exercised by `test_tcl_iga_loaded_plane_stress_patch`.
+
+Passing a three-dimensional solid material such as `ElasticIsotropic3D` also
+creates the topology in pinned Tcl. The shell calls the material's untyped
+`getCopy()` and uses its stress in three-component shell operations
+(`SRC/element/IGA/IGAKLShell.cpp`). The 3D stress dimension is incompatible and
+the loaded plate returns `-3` with nonfinite resisting force. The working Tcl
+parity case wraps `ElasticIsotropic` with `nDMaterial PlaneStress`. Strut rejects
+the direct 3D material in its elastic patch implementation.
+
+### Retired Tcl interface creation modes can corrupt the domain
+
+`SRC/element/UWelements/Tcl_generateInterfacePoints.cpp::Tcl_generateInterfacePoints`
+has commented-out element constructors for several modes. When a sample
+intersects a solid, those branches may pass the previously visited solid to
+`Domain::addElement` and delete it after the duplicate insertion fails. The
+domain retains a pointer to the deleted element. Pinned Tcl 3.8.0 reproduced
+the error and a subsequent segmentation fault with a beam through a
+`stdBrick` for the default, `-penalty`, `-lPenalty`, `-AL`, `-embed`, `-gAL`,
+`-contact`, and `-gContact` forms.
+
+The same geometry generated valid elements and solved a loaded static step
+with `-gPenalty`, `-gLagrange` (also `-lagrange`), and `-ElastoPlastic`.
+For eight contact samples with `-startTag 10`, each successful form creates
+element 18. The Lagrange form also creates two multiplier nodes. Displacing
+the beam clear of the solid produced a successful empty Tcl result and
+preserved all existing elements and nodes. Strut currently leaves these
+interface-generation forms unsupported, including the domains that would
+trigger the upstream use-after-free.
+
+## System reliability series bounds read only one triangle of pair probabilities
+
+- **Source** `SRC/reliability/analysis/analysis/SystemAnalysis.cpp:203–217,247–305` fills only the upper triangle and then indexes the matrix in randomly permuted order.
+- **Effect** Permutations that consult the lower triangle see zero pair probabilities. Series bound extrema can depend on time-seeded ordering and can look looser than the symmetric formulas.
+- **Strut** Preserves the upper-triangle calculation, random permutation search and PCM/IPCM estimates separately.
+- **Tests** The correlated three-component system reliability probe verifies the PCM/IPCM series estimate and observes the reported bounds; the exact file comparison covers deterministic parallel and cutset results.
+
+## File-based system reliability stops before reporting multiple cutsets
+
+- **Source** `SRC/reliability/analysis/analysis/SystemAnalysis.cpp:461–467` rejects the inclusion-exclusion permutations when both beta and rho filenames were supplied. The analysis command in `SRC/reliability/tcl/TclReliabilityBuilder.cpp:4096–4099` returns Tcl success after calling the method.
+- **Effect** A valid two-cutset, file-based input returns success and leaves the report absent.
+- **Strut** Returns success without writing a report for the same combination. Domain-based cutsets perform their inclusion-exclusion calculation.
+- **Tests** The pinned file-cutset probe uses three tabulated components and singleton cutsets referring to components 1 and 2.
+
+## Tcl reliability sampling leaves evaluator parameters unchanged
+
+- **Source** `SRC/reliability/analysis/analysis/MonteCarloResponseAnalysis.cpp:176–221` and `SRC/reliability/analysis/analysis/GFunVisualizationAnalysis.cpp:530–558`.
+- **Effect** Monte Carlo writes transformed samples to its output file, then resets the model and runs the callback without assigning those samples to Tcl parameters. Function visualization computes grid coordinates, but evaluates the limit state with the existing parameters. After FORM, a plain Tcl evaluator therefore reports the final perturbation value at every grid point. With Secant surface visualization that same stale value can cause the projection to fail and return NaN.
+- **Strut** Preserves the order of the Monte Carlo callback and uses the existing evaluator state for visualization. The `-convResults` visualization branch crashes in pinned Tcl 3.8.0 on the two-variable FORM case. The alternate `safeguardedZeroFinding` branch skips construction of the analysis object because it is commented out in `SRC/reliability/tcl/TclReliabilityBuilder.cpp:5038–5064`. Strut rejects those options.
+- **Tests** `test_tcl_reliability_sampling_and_visualization` compares seeded Monte Carlo samples, callback parameters, function grids and paths, and the failed X and Y surface projections with pinned Tcl 3.8.0.
+
+## Incomplete standalone Tcl reliability analyses
+
+In `SRC/reliability/tcl/TclReliabilityBuilder.cpp:5465–5482`, the standalone
+`computeHessian -FDM` calculation and matrix output are commented out. A valid
+two-variable design point produces two blank lines. Strut preserves that file
+output. The separate
+`hessianEvaluator FiniteDifference` path does compute a Hessian for
+`findCurvatures curvatureFitting`.
+
+`transformXtoU` in the same source file at lines 5777–5789 passes an unsized
+output vector to the selected transformation. Two-variable runs with
+`AllIndependent` and `Nataf` both terminate with SIGSEGV.
+`runOrthogonalPlaneSamplingAnalysis` uses an uninitialized design point pointer
+at lines 4503–4512 and crashes with a configured search and generator. Pinned
+two-variable probes of `runDP_RSM_SimTimeInvariantAnalysis`,
+`runDP_RSM_SimTimeVariantAnalysis`, and `runMultiDimVisualPrinPlane` also
+terminate with SIGSEGV on their ordinary supplied-design-point paths. Their
+analysis sources leave Hessian initialization commented out. Strut does not
+register these crash-only commands.
+
+## Tcl outcrossing has no time step and repeats the limit-state expression
+
+- **Source** `SRC/reliability/domain/functionEvaluator/FunctionEvaluator.cpp:492–504` and `SRC/reliability/analysis/analysis/OutCrossingAnalysis.cpp:120–122, 225–335`.
+- **Effect** The Tcl evaluator inherits a zero time step. The ordinary two-search method evaluates the original limit state twice because adding the velocity term is commented out. It can report a nonzero crossing rate at each row, with zero total time and occupancy. The Koo formula divides by zero at the same time step and reports NaN.
+- **Strut** Repeats the original design-point search and preserves the zero-time and NaN report fields.
+- **Tests** `test_tcl_fitted_curvatures_and_outcrossing` compares both methods against pinned Tcl on two- and three-variable nonlinear limit states. It also compares the two finite-difference Hessian entry points, one via curvature fitting and one via the standalone blank report.
+
+## Tcl curvature by search has no last search state
+
+`SRC/reliability/analysis/curvature/CurvaturesBySearchAlgorithm.cpp:91–150`
+leaves the previous FORM iterates and normals zero because their lookup is
+commented out. In the two-variable pinned probe, `findCurvatures
+bySearchAlgorithm 2` gives two infinite curvatures, and SORM prints a failure
+probability of zero for the same limit state that yields 0.10163 with
+`curvatureFitting`. Strut preserves the requested count and applies this infinite curvature in SORM.
+The Tcl curvature and OpenSeesPy FORM/SORM regression cases check the resulting
+probability and reliability index.
+
+## Global embedded-beam Lagrange multipliers have zero resisting force
+
+`SRC/element/UWelements/EmbeddedBeamInterfaceL.cpp` in `getResistingForce`
+populates the solid and beam entries from the multiplier displacements and
+leaves the multiplier entries zero, even though `setDomain` sets their tangent
+rows. Strut assembles those tangent rows and leaves the corresponding resisting
+forces zero. This affects Tcl `generateInterfacePoints -gLagrange` and its
+`-lagrange` alias, including `eleForce` and analysis with imposed displacement.
+
+## Embedded elastoplastic beam interface does not commit its material points
+
+`SRC/element/UWelements/EmbeddedEPBeamInterface.cpp` in `commitState` calls
+the base element method without committing the copied ND materials.
+`revertToLastCommit` and `revertToStart` also leave those copies alone. Strut
+keeps the constitutive trial state independent at each contact point and skips
+material commit and revert for this element, matching multi-step Tcl
+`generateInterfacePoints -ElastoPlastic` parity.
+
+### Tcl updateMaterials rebroadcasts an existing material value for integer input
+
+`SRC/domain/component/TclUpdateMaterialCommand.cpp::TclCommand_UpdateMaterialsCommand`
+uses `Parameter::update(int)` when Tcl parses the value as an integer.
+That overload leaves the double slot as set by the last accepting element's
+`setParameter`. Verified Elastic and Steel01 setters read the double slot,
+so the command assigns the last element's prior value to all matching
+element copies. A decimal value updates the same copies with the supplied
+number and leaves the unsuccessful integer parse's diagnostic in the Tcl
+result. The prototype stays unchanged for subsequent elements.
+Strut follows these paths in `test_update_materials_committed_truss_copies`.
+
+## Tcl and OpenSeesPy choose different UniformExcitation differentiation steps
+
+- **Source** `SRC/domain/pattern/TclPatternCommand.cpp:276–340` calls the default `GroundMotion` constructor, whose time step is 0.01 in `SRC/domain/groundMotion/GroundMotion.h:54`. `SRC/domain/pattern/UniformExcitation.cpp:101–172` instead passes the most recently supplied series' `getTimeIncr(0.0)` from the shared factory used by OpenSeesPy.
+- **Effect** With velocity or displacement input, Tcl and Python can produce different acceleration histories for the same series and explicit integrator. Uniform excitation's pattern factor scales the excitation and its load-factor query. Its initial nodal velocity remains unscaled.
+- **Strut** Follows each frontend's step selection, differentiates using the chosen series integrator, and applies the pattern factor to translational and rotational excitation contributions.
+- **Tests** `test_uniform_excitation_motion.py` compares loaded Tcl and OpenSeesPy systems using a 0.02-second path, velocity differentiation, Simpson displacement differentiation, and constant 2D and 3D rotational excitation.
+
+### MillerNewton uses a fixed tangent for each step
+
+Pinned Tcl and OpenSeesPy construct `MillerNewton` with a null accelerator in
+`SRC/tcl/commands.cpp::specifyAlgorithm` and
+`SRC/interpreter/OpenSeesCommands.cpp::OPS_MillerNewton`. The selected
+`-increment` tangent is formed once per step. `-iterate` and `-maxDim` do
+not change the corrections. Strut matches the pinned current and initial
+tangent forms in `test_miller_newton_uses_only_the_increment_tangent`.
+
+## Analytical time series have optional tags and private inline instances
+
+- **Source** The analytical factories in `SRC/domain/pattern/*Series.cpp` default the tag to zero. `SRC/domain/pattern/TclSeriesCommand.cpp:94–169, 390–415` constructs inline instances without registering them globally. `SRC/interpreter/OpenSeesTimeSeriesCommands.cpp:107–143` checks its argument count before calling the shared factory.
+- **Effect** Tcl accepts bare `timeSeries Constant` and `timeSeries Linear`. OpenSeesPy accepts their tagless factor forms but requires an argument after the type. Tcl inline series remain private even when an explicit tag appears in their definition.
+- **Strut** Preserves the standalone tag-zero behavior and keeps inline definitions separate from the public tag namespace.
+- **Tests** `test_optional_time_series.py` compares loaded tag-zero series with pinned Tcl and OpenSeesPy and tests an inline tag that is later reused for a public series.
+
+## VariableTransient can overshoot its requested duration
+
+`SRC/analysis/analysis/VariableTimeStepDirectIntegrationAnalysis.cpp` uses
+`numSteps * dt` as the stopping threshold for accumulated accepted increments.
+It takes the whole next increment even if it exceeds the remaining duration.
+Its minimum-step clamp subtracts machine epsilon so a failed minimum retry
+returns immediately. Strut uses the same rules for the adaptive `analyze`
+form and preserves the time and response of the last successful step.
+With the Linear algorithm and a fresh convergence test, the iteration count
+stays at zero and the next increment is clamped to the maximum.
+`test_variable_transient_live[linear]` covers that behavior.
+
+## Tcl ignores a lone Lagrange coefficient
+
+`SRC/tcl/commands.cpp::specifyConstraintHandler` reads Lagrange coefficients
+only when exactly two are supplied. OpenSeesPy uses
+`SRC/analysis/handler/LagrangeConstraintHandler.cpp::OPS_LagrangeConstraintHandler`,
+which reads the first coefficient independently. Strut matches both frontends.
+The Tcl static multiplier tests check the default matrix for a lone coefficient
+and the scaled saddle-point matrix for an explicit pair.
+
+## GimmeMCK can report success for a singular FullGeneral matrix
+
+- **Source** `analysis/integrator/GimmeMCK.cpp:117–170, 193–220, 324–368`, `system_of_eqn/linearSOE/fullGEN/FullGenLinLapackSolver.cpp::solve`, and `analysis/algorithm/equiSolnAlgo/Linear.cpp::solveCurrentStep`.
+- **Effect** GimmeMCK and ZZTop keep the domain at its current time and discard the solve correction. FullGeneral returns `1 - INFO` for a singular LAPACK pivot. A zero first pivot therefore reports success to Linear, while a later zero pivot produces analyze status `-3`. Both cases expose the assembled matrix and unsolved RHS. Newton fails if its convergence test calls for a second correction.
+- **Strut** Preserves the matrix for inspection, the unadvanced time and nodal response, and the status of the tested FullGeneral forms.
+- **Tests** `test_gimmemck.py` exercises first and later zero pivots, weighted matrices, a nonzero residual, and subsequent unloading of a yielded Steel01 truss.
+
+## Lagrange coefficients belong to the current analysis
+
+Tcl's `SRC/tcl/commands.cpp::specifyConstraintHandler` assigns a new
+handler pointer without replacing the handler already owned by the
+analysis. The OpenSeesPy path rejects replacement in
+`SRC/interpreter/OpenSeesCommands.cpp::setHandler`. Both continue
+using the established coefficients until `wipeAnalysis`. Strut retains
+those coefficients while the analysis is active and rebuilds the
+multiplier tangent when a replacement analysis selects new coefficients.
+The applied-SP and analysis-lifetime regressions check this behavior.
+
+## Tcl generalized explicit HHT can retain the default after rejecting an option
+
+- **Source** `SRC/tcl/commands.cpp:5174–5183` calls the factories in `SRC/analysis/integrator/HHTGeneralizedExplicit.cpp:47–87` and `HHTGeneralizedExplicit_TP.cpp:47–76`. Only the first factory accepts the additional `-updateElemDisp` token.
+- **Effect** The pinned Tcl command can return success after the TP factory rejects `-updateElemDisp`. A later transient analysis may use its default Newmark integrator. The resulting displacement and acceleration differ from the documented two- or four-coefficient TP forms.
+- **Strut** Requires the two supported TP argument forms and supports optional `-updateElemDisp` for the non-TP integrator.
+- **Tests** `test_hht_generalized_explicit.py` compares five loaded steps for both coefficient forms, including the non-TP element-force difference when element displacement is updated.
+
+## Single-rank OpenSeesPy MPIDiagonal accepts zero pivots
+
+The serial `system Diagonal` implementation in
+`system_of_eqn/linearSOE/diagonal/DiagonalDirectSolver.cpp::solve` rejects
+pivots with magnitude at most `1e-18`. The pinned Tcl `MPIDiagonal` alias
+uses this same serial solver. The pinned OpenSeesPy wheel instead uses
+`MPIDiagonalSolver.cpp::solve`, which directly inverts each pivot and can
+report success with an infinite displacement for a zero pivot. Strut uses
+the corresponding serial or single-rank pivot rule. The MPI source also
+stores the first equation count in a function-local static variable. Strut
+sizes storage for each model. `test_diagonal_soe.py` covers these pivot and
+frontend differences alongside coupled static and Newmark analyses.
+
+## Tcl Plain patterns gate scaling on the total argument count
+
+`SRC/domain/pattern/TclPatternCommand.cpp` reads `-fact` or `-factor` only when
+exactly two arguments precede the final body after the series. With extra
+arguments, it still evaluates the final body and uses a scale of one. Strut
+matches that parsing in Tcl batch and live modes. The loaded shared-series
+case in `test_plain_pattern_factor.py` exercises both forms.
+
+## MVN system reliability can stop with a zero intersection estimate
+
+- **Source** `SRC/reliability/analysis/analysis/system/MVNcdf.cpp::MVNcdffunc` seeds its generator with `time(NULL)` and tests the estimated integration error after five samples. `SRC/reliability/analysis/misc/MatrixOperations.cpp::computeCholeskyAndItsInverse` warns about a nearly singular pivot and continues.
+- **Effect** For rank-deficient component correlations, the conditional probability can round to zero over much of the sampled domain. Five initial zero weights give zero estimated error. The resulting zero intersection leaves the cutset union estimate equal to its upper bound even when the cutsets overlap.
+- **Strut** Preserves the release's stopping rule. An isolated fixed-clock probe of the same rank-deficient three-component system yielded the same report in both engines for six seeds, including one that stopped with zero intersection.
+- **Tests** `test_tcl_system_reliability_algorithms` uses three linearly independent component gradients so separate wall-clock seeds can be compared at the existing tolerances.

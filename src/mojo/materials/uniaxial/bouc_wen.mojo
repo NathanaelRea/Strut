@@ -14,6 +14,7 @@ def bouc_wen_initial_tangent(definition: UniMaterialDefinition) -> Float64:
 struct BoucWenHistory(ImplicitlyCopyable, Movable):
     var z: Float64
     var energy: Float64
+    var maximum_strain: Float64
 
 
 def bouc_wen_set_trial(
@@ -96,3 +97,61 @@ def bouc_wen_set_trial(
         + phi / (shape * shape) * increment * shape_deterioration * energy_derivative
     )
     state.tangent_t = elastic_stiffness + hysteretic_stiffness * (numerator / denominator)
+
+
+def _sign_with_zero(x: Float64) -> Float64:
+    return Float64(Int(x > 0.0) - Int(x < 0.0))
+
+
+def bouc_wen_original_set_trial(
+    definition: UniMaterialDefinition, mut state: UniMaterialPointState, strain: Float64
+):
+    state.eps_t = strain
+    var increment = strain - state.eps_c
+    if increment == 0.0:
+        return
+    var modulus = definition.p0
+    var yield_stress = definition.p1
+    var yield_strain = yield_stress / modulus
+    var linear = definition.p2 * modulus
+    var nonlinear = definition.p3 * modulus
+    var mu = definition.p4
+    var eta = definition.p5
+    var beta = definition.p6
+    var gamma = definition.p7
+    var limit = Int(definition.p9)
+    var normalized = increment / yield_strain
+    var q = yield_stress - linear * yield_strain - nonlinear * (yield_strain**mu)
+    ref trial = state.bouc_wen[1]
+    var zc = state.bouc_wen[0].z
+    var iterations = 0
+    while True:
+        var zabs = abs(trial.z)
+        if zabs == 0.0:
+            zabs = 2.220446049250313e-16
+        var direction = gamma + beta * _sign_with_zero(trial.z * increment)
+        var residual = trial.z - zc - normalized * (1.0 - pow_nonneg(zabs, eta) * direction)
+        var derivative = (
+            1.0
+            + normalized * eta * pow_nonneg(zabs, eta - 1.0) * _sign_with_zero(trial.z) * direction
+        )
+        if abs(derivative) <= 2.220446049250313e-16:
+            return
+        var change = residual / derivative
+        trial.z -= change
+        iterations += 1
+        if iterations >= limit:
+            return
+        if abs(change) < definition.p8:
+            break
+    var dz = 1.0 - pow_nonneg(abs(trial.z), eta) * (
+        gamma + beta * _sign_with_zero(trial.z * increment)
+    )
+    state.sig_t = (
+        q * trial.z
+        + linear * strain
+        + nonlinear * _sign_with_zero(strain) * pow_nonneg(abs(strain), mu)
+    )
+    state.tangent_t = (
+        (modulus - linear) * dz + linear + nonlinear * mu * pow_nonneg(abs(strain), mu - 1.0)
+    )

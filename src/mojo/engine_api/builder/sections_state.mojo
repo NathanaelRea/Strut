@@ -6,11 +6,13 @@ struct FiberSectionState:
     var patches: List[FiberPatchInput]
     var layers: List[FiberLayerInput]
     var fibers: List[FiberInput]
+    var horizontal: List[FiberInput]
 
     def __init__(out self):
         self.patches = []
         self.layers = []
         self.fibers = []
+        self.horizontal = []
 
 
 def insert_section_pool[

@@ -1,0 +1,118 @@
+import pytest
+from _opensees_subprocess import run_pinned_solve
+
+
+def beam_model(ops, *options):
+    ops.wipe()
+    try:
+        ops.model("basic", "-ndm", 2, "-ndf", 3)
+        ops.node(1, 0, 0)
+        ops.node(2, 2, 0)
+        ops.fix(1, 1, 1, 1)
+        ops.fix(2, 1, 0, 0)
+        ops.geomTransf("Linear", 1)
+        ops.element("elasticBeamColumn", 1, 1, 2, 1, 100, 1, 1)
+        ops.timeSeries("Linear", 1)
+        ops.pattern("Plain", 1, 1)
+        ops.load(2, 0, 60, 30)
+        ops.constraints("Plain")
+        ops.numberer("Plain")
+        ops.system("Diagonal", *options)
+        ops.algorithm("Linear")
+        ops.integrator("LoadControl", 1)
+        ops.analysis("Static")
+        assert ops.analyze(1) == 0
+        return ops.nodeDisp(2) + ops.printB("-ret")
+    finally:
+        ops.wipe()
+
+
+@pytest.mark.parametrize("option", ["lumped", "-lumped"])
+def test_python_diagonal_lumps_constrained_beam_rows(option):
+    from strut import opensees
+
+    # The fourth and fifth entries are the full, unmodified force residual.
+    default = run_pinned_solve(__file__, "beam_model")
+    assert default == pytest.approx([0, 0.4, 0.15, 22.5, 60])
+    expected = run_pinned_solve(__file__, "beam_model", option)
+    assert expected == pytest.approx([0, -0.2, 0.1, 105, -20])
+    assert beam_model(opensees) == pytest.approx(default)
+    assert beam_model(opensees, option) == pytest.approx(expected)
+
+
+def lumped_zero_model(ops):
+    ops.wipe()
+    try:
+        ops.model("basic", "-ndm", 1, "-ndf", 1)
+        ops.node(1, 0)
+        ops.node(2, 0)
+        ops.fix(1, 1)
+        ops.uniaxialMaterial("Elastic", 1, 10)
+        ops.element("zeroLength", 1, 1, 2, "-mat", 1, "-dir", 1)
+        ops.timeSeries("Linear", 1)
+        ops.pattern("Plain", 1, 1)
+        ops.load(2, 1)
+        ops.constraints("Plain")
+        ops.numberer("Plain")
+        ops.system("Diagonal", "-lumped")
+        ops.algorithm("Linear")
+        ops.integrator("LoadControl", 1)
+        ops.analysis("Static")
+        return [ops.analyze(1), ops.getTime(), *ops.nodeDisp(2)]
+    finally:
+        ops.wipe()
+
+
+def test_python_diagonal_lumped_stiffness_can_have_zero_pivot():
+    from strut import opensees
+
+    assert run_pinned_solve(__file__, "lumped_zero_model") == [-3, 0, 0]
+    assert lumped_zero_model(opensees) == [-3, 0, 0]
+
+
+def dynamic_model(ops):
+    ops.wipe()
+    try:
+        ops.model("basic", "-ndm", 1, "-ndf", 1)
+        for tag in range(1, 4):
+            ops.node(tag, tag - 1)
+        ops.fix(1, 1)
+        ops.uniaxialMaterial("Elastic", 1, 10)
+        for tag in range(1, 3):
+            ops.element(
+                "truss",
+                tag,
+                tag,
+                tag + 1,
+                1,
+                1,
+                "-rho",
+                3,
+                "-cMass",
+                1,
+                "-doRayleigh",
+                1,
+            )
+        ops.rayleigh(0.1, 0, 0, 0)
+        ops.timeSeries("Linear", 1)
+        ops.pattern("Plain", 1, 1)
+        ops.load(2, 1)
+        ops.constraints("Plain")
+        ops.numberer("Plain")
+        ops.system("Diagonal", "-lumped")
+        ops.algorithm("Linear")
+        ops.integrator("Newmark", 0.5, 0.25)
+        ops.analysis("Transient")
+        assert ops.analyze(1, 0.2) == 0
+        return [ops.nodeDisp(2, 1), ops.nodeDisp(3, 1)] + ops.printB("-ret")
+    finally:
+        ops.wipe()
+
+
+def test_python_diagonal_lumped_newmark_with_consistent_mass_and_rayleigh_damping():
+    from strut import opensees
+
+    expected = run_pinned_solve(__file__, "dynamic_model")
+    u = 0.2 / 303
+    assert expected == pytest.approx([u, 0.0, 0.2 - 222 * u, -40.5 * u], abs=1e-12)
+    assert dynamic_model(opensees) == pytest.approx(expected, abs=1e-12)

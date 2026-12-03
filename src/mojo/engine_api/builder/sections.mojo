@@ -13,6 +13,8 @@ def add_generated_elastic_section(
     for existing in builder.input.sections:
         if (
             existing.type == section.type
+            and not existing.bending_z
+            and not section.bending_z
             and existing.E == section.E
             and existing.A == section.A
             and existing.I == section.I
@@ -122,7 +124,7 @@ def add_section(
         if existing.id == section.id:
             raise Error("unsupported section tag redeclaration or generated tag collision")
 
-    if section.type in ["FiberSection2d", "FiberSection3d"]:
+    if section.type in ["FiberSection2d", "FiberSection3d", "FiberSection2dInt"]:
         section.fiber_patch_offset = len(builder.input.fiber_patches)
         section.fiber_patch_count = len(fibers.patches)
         section.fiber_layer_offset = len(builder.input.fiber_layers)
@@ -134,6 +136,7 @@ def add_section(
             if existing.id <= section.id or existing.type not in [
                 "FiberSection2d",
                 "FiberSection3d",
+                "FiberSection2dInt",
             ]:
                 continue
             if existing.id not in builder.integrated_section_tags:
@@ -155,12 +158,20 @@ def add_section(
             section.fiber_patch_offset = 0
             section.fiber_layer_offset = 0
             builder.integrated_section_tags.add(section.id)
-    elif section.type == "LayeredShellSection":
+    elif section.type in [
+        "LayeredShellSection",
+        "LayeredMembraneSection",
+        "ReinforcedConcreteLayeredMembraneSection",
+    ]:
         section.shell_layer_offset = len(builder.input.shell_layers)
         section.shell_layer_count = len(shell_layers)
         for i in range(len(builder.input.sections)):
             ref existing = builder.input.sections[i]
-            if existing.id > section.id and existing.type == "LayeredShellSection":
+            if existing.id > section.id and existing.type in [
+                "LayeredShellSection",
+                "LayeredMembraneSection",
+                "ReinforcedConcreteLayeredMembraneSection",
+            ]:
                 section.shell_layer_offset = min(
                     section.shell_layer_offset, existing.shell_layer_offset
                 )
@@ -219,7 +230,7 @@ def add_aggregator_section(mut builder: CaseBuilder, var section: SectionInput) 
 def add_integrated_fibers(
     mut builder: CaseBuilder, var section: SectionInput, integrated: List[IntegratedFiber]
 ) raises:
-    section.type = "FiberSection2d"
+    section.type = "FiberSection3d" if builder.dimension == 3 else "FiberSection2d"
     var fibers = FiberSectionState()
     for item in integrated:
         var fiber = FiberInput()
@@ -238,7 +249,7 @@ def append_section_fibers(mut builder: CaseBuilder, tag: Int, fibers: FiberSecti
         index += 1
     require_builder(index < len(builder.input.sections))
     ref section = builder.input.sections[index]
-    require_builder(section.type in ["FiberSection2d", "FiberSection3d"])
+    require_builder(section.type in ["FiberSection2d", "FiberSection3d", "FiberSection2dInt"])
     var added_fibers = len(fibers.fibers)
     if added_fibers != 0 and section.fiber_count == 0:
         section.fiber_offset = len(builder.input.fibers)
@@ -270,7 +281,7 @@ def append_section_fibers(mut builder: CaseBuilder, tag: Int, fibers: FiberSecti
         if existing.fiber_count:
             existing.fiber_offset += added_fibers
         if (
-            existing.type in ["FiberSection2d", "FiberSection3d"]
+            existing.type in ["FiberSection2d", "FiberSection3d", "FiberSection2dInt"]
             and existing.id not in builder.integrated_section_tags
         ):
             existing.fiber_patch_offset += added_patches

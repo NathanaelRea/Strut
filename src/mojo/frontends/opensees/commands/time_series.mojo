@@ -1,22 +1,81 @@
+from .stochastic_process import add_process_series
 from ..host import CommandHost
 from ..args import doubles
 from std.pathlib import Path
-from solver.time_series import TimeSeriesInput
+from std.math import isfinite
+from solver.time_series import TimeSeriesInput, waveform_tag
 from tag_types import TimeSeriesTypeTag
 from engine_api.case_builder import CaseBuilder
 from engine_api.builder.patterns import add_series
 from ..args import CommandArgs, expect, require
 
 
+def _decimal_digit(value: UInt8) -> Bool:
+    return UInt8(48) <= value <= UInt8(57)
+
+
 def _file_values[H: CommandHost](host: H, name: String) raises -> List[Float64]:
     var path = Path(host.input_path(name))
     require(path.exists(), "Path timeSeries file " + name + " could not be resolved")
+    var contents = path.read_text()
+    var bytes = contents.as_bytes()
     var values: List[Float64] = []
+    var i = 0
+    while i < len(bytes):
+        var byte = bytes[i]
+        if byte == 32 or UInt8(9) <= byte <= UInt8(13):
+            i += 1
+            continue
+        var start = i
+        if byte == 43 or byte == 45:
+            i += 1
+        var digits = i
+        while i < len(bytes) and _decimal_digit(bytes[i]):
+            i += 1
+        var has_digits = i > digits
+        if i < len(bytes) and bytes[i] == 46:
+            i += 1
+            digits = i
+            while i < len(bytes) and _decimal_digit(bytes[i]):
+                i += 1
+            has_digits = has_digits or i > digits
+        if not has_digits:
+            break
+        if i < len(bytes) and (bytes[i] == 69 or bytes[i] == 101):
+            i += 1
+            if i < len(bytes) and (bytes[i] == 43 or bytes[i] == 45):
+                i += 1
+            digits = i
+            while i < len(bytes) and _decimal_digit(bytes[i]):
+                i += 1
+            if i == digits:
+                break
+        try:
+            # Formatted C++ extraction stops at the first unreadable number.
+            var value = Float64(StringSlice(unsafe_from_utf8=bytes[start:i]))
+            if not isfinite(value):
+                break
+            values.append(value)
+        except:
+            break
+    return values^
+
+
+def _path_values[A: CommandArgs](args: A, n: Int, mut index: Int) raises -> List[Float64]:
+    var values: List[Float64]
     try:
-        for token in path.read_text().split():
-            values.append(Float64(token))
+        var items = args.list(index)
+        values = doubles(items, 0, items.count())
+        if len(values) != 1:
+            return values^
     except:
-        require(False, "Path timeSeries file format for " + name)
+        values = [args.number(index)]
+    while index + 1 < n:
+        try:
+            values.append(args.number(index + 1))
+            index += 1
+        except:
+            break
     return values^
 
 
@@ -49,16 +108,13 @@ def _path_series[
         elif option == "-factor":
             series.factor = args.number(i)
         elif option == "-values":
-            var items = args.list(i)
-            values = doubles(items, 0, items.count())
+            values = _path_values(args, n, i)
             has_values = True
         elif option == "-time":
-            var items = args.list(i)
-            times = doubles(items, 0, items.count())
+            times = _path_values(args, n, i)
         elif option == "-filePath":
             values_file = args.word(i)
         elif option == "-fileTime":
-            require(start == 3, "inline Path timeSeries flag -fileTime")
             times_file = args.word(i)
         else:
             require(False, "Path timeSeries flag " + option)
@@ -76,29 +132,69 @@ def _path_series[
         require(
             has_values and len(times.value()) == len(values), "Path requires paired time and values"
         )
+        # The pinned factory omits useLast when constructing explicit-time paths.
+        series.use_last = False
     else:
         require(
             has_values and series.has_dt, "Path requires -dt and values or paired time and values"
         )
         if prepend:
             values.insert(0, 0.0)
-    add_series(s, series, values^, times^, generated=start == 1)
+    add_series(s, series, values^, times^, generated=start != 3)
+
+
+def _series_kind(kind: String) -> String:
+    if kind in [
+        "ConstantSeries",
+        "LinearSeries",
+        "SineSeries",
+        "TrigSeries",
+        "TriangleSeries",
+        "PulseSeries",
+        "RampSeries",
+        "MPAccSeries",
+    ]:
+        return String(kind[byte = 0 : kind.byte_length() - 6])
+    return kind
+
+
+def _analytical_positional_count(kind: String) -> Int:
+    if kind in ["Constant", "Linear"]:
+        return 0
+    if waveform_tag(kind) == TimeSeriesTypeTag.Unknown:
+        return -1
+    return 2 if kind in ["Ramp", "Rectangular"] else 3
 
 
 def handle[A: CommandArgs, H: CommandHost](mut s: CaseBuilder, host: H, n: Int, args: A) raises:
     expect(n >= 2, "timeSeries expects a type")
-    var kind = args.word(1)
-    require(
-        kind in ["Constant", "Linear", "Path", "Series", "Trig", "Sine"], "timeSeries type " + kind
-    )
-    require(n >= 3, kind + " timeSeries without a tag")
-    var tag: Int
-    try:
-        tag = args.integer(2)
-    except:
-        require(False, kind + " timeSeries without an integer tag")
+    var kind = _series_kind(args.word(1))
+    if kind in ["SimulatedRandomProcess", "DiscretizedRandomProcess"]:
+        var python = host.python_semantics()
+        var tag = args.integer(2) if python else 0
+        add_process_series(s, args, 3 if python else 2, kind, tag, python, False)
         return
-    _add_series(s, host, n, args, 3, kind, tag)
+    var positional = _analytical_positional_count(kind)
+    if positional >= 0:
+        require(n >= 3 or not host.python_semantics(), kind + " timeSeries without arguments")
+        var start = 2
+        var tag = 0
+        if (n - start - positional) % 2 != 0:
+            try:
+                tag = args.integer(start)
+            except:
+                require(False, kind + " timeSeries without an integer tag")
+            start += 1
+        _add_series(s, host, n, args, start, kind, tag)
+    else:
+        require(n >= 3, kind + " timeSeries without a tag")
+        var tag: Int
+        try:
+            tag = args.integer(2)
+        except:
+            require(False, kind + " timeSeries without an integer tag")
+            return
+        _add_series(s, host, n, args, 3, kind, tag)
 
 
 def inline_series[
@@ -107,12 +203,36 @@ def inline_series[
     var items = args.list(index)
     var n = items.count()
     expect(n > 0, "inline timeSeries type is required")
-    _add_series(s, host, n, items, 1, items.word(0), tag)
+    var kind = _series_kind(items.word(0))
+    if kind in ["SimulatedRandomProcess", "DiscretizedRandomProcess"]:
+        add_process_series(s, items, 1, kind, tag, host.python_semantics(), True)
+        return
+    var start = 1
+    if kind in ["Path", "Series"] and n > 1:
+        try:
+            _ = items.integer(1)
+            start = 2
+        except:
+            pass
+    var positional = _analytical_positional_count(kind)
+    if positional >= 0 and (n - 1 - positional) % 2 != 0:
+        _ = items.integer(1)
+        start = 2
+    _add_series(s, host, n, items, start, kind, tag, inline=True)
 
 
 def _add_series[
     A: CommandArgs, H: CommandHost
-](mut s: CaseBuilder, host: H, n: Int, args: A, start: Int, kind: String, tag: Int) raises:
+](
+    mut s: CaseBuilder,
+    host: H,
+    n: Int,
+    args: A,
+    start: Int,
+    kind: String,
+    tag: Int,
+    inline: Bool = False,
+) raises:
     var series = TimeSeriesInput()
     series.tag = tag
     if kind in ["Path", "Series"]:
@@ -123,30 +243,51 @@ def _add_series[
             TimeSeriesTypeTag.Constant if kind == "Constant" else TimeSeriesTypeTag.Linear
         )
         require(
-            n == start or (n == start + 2 and args.word(start) == "-factor"),
+            n == start or n == start + 2,
             kind + " timeSeries form",
         )
         if n == start + 2:
             series.factor = args.number(start + 1)
-    elif kind in ["Trig", "Sine"]:
-        require(
-            n >= start + 3 and (n - start - 3) % 2 == 0,
-            "Trig timeSeries expects tag tStart tFinish period and option pairs",
-        )
-        series.type_tag = TimeSeriesTypeTag.Trig
+    elif waveform_tag(kind) != TimeSeriesTypeTag.Unknown:
+        series.type_tag = waveform_tag(kind)
+        var positional = 2 if kind in ["Ramp", "Rectangular"] else 3
+        var options = start + positional
+        expect(n >= options and (n - options) % 2 == 0, kind + " timeSeries arguments")
         series.t_start = args.number(start)
-        series.t_finish = args.number(start + 1)
-        series.period = args.number(start + 2)
-        for i in range(start + 3, n, 2):
+        if kind == "Ramp":
+            series.ramp_duration = args.number(start + 1)
+            expect(series.ramp_duration > 0.0, "Ramp duration must be positive")
+        else:
+            series.t_finish = args.number(start + 1)
+        if positional == 3:
+            series.period = args.number(start + 2)
+        for i in range(options, n, 2):
             var option = args.word(i)
-            if option == "-factor":
-                series.factor = args.number(i + 1)
-            elif option == "-zeroShift":
-                series.zero_shift = args.number(i + 1)
-            elif option in ["-shift", "-phaseShift"]:
-                series.phase_shift = args.number(i + 1)
+            var value = args.number(i + 1)
+            if (option == "-factor" and kind != "MPAcc") or (
+                option == "-AFactor" and kind == "MPAcc"
+            ):
+                series.factor = value
+            elif kind == "MPAcc" and option == "-gammaMP":
+                series.gamma_mp = value
+            elif kind == "MPAcc" and option == "-nuMP":
+                series.nu_mp = value
+            elif kind == "Ramp" and option == "-smooth":
+                expect(0.0 <= value <= 1.0, "Ramp smoothness must be in [0,1]")
+                series.smoothness = value
+            elif kind == "Ramp" and option == "-offset":
+                series.zero_shift = value
+            elif kind == "Pulse" and option == "-width":
+                series.pulse_width = value
+            elif kind in ["Triangle", "Pulse", "Trig", "Sine"]:
+                if option == "-zeroShift":
+                    series.zero_shift = value
+                elif option in ["-shift", "-phaseShift"]:
+                    series.phase_shift = value
+                else:
+                    require(False, kind + " timeSeries flag " + option)
             else:
-                require(False, "Trig timeSeries flag " + option)
+                require(False, kind + " timeSeries flag " + option)
     else:
         require(False, "timeSeries type " + kind)
-    add_series(s, series, generated=start == 1)
+    add_series(s, series, generated=inline)

@@ -1,0 +1,9 @@
+{
+  "name": "strut_parity_material_bouc_wen_original",
+  "entry_tcl": "tests/fixtures/strut_parity/material_bouc_wen_original.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "tcl_source_version": "3.8.0",
+  "notes": "Default and custom nonlinear elastic and hysteretic terms in parallel under 89 cyclic displacement steps."
+}

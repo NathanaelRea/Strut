@@ -1,6 +1,26 @@
+from elements.embedded_beam_interface import InterfaceMaterialPoint
+from elements.pfem2d import PFEMTriangle
+from elements.inelastic_ys_beam2d import InelasticYSBeam2d
+from elements.gradient_beam2d import GradientBeam
+from elements.elastic_warping_beam2d import ElasticWarpingBeam2d
+from elements.warping_beam3d import WarpingBeam3d
+from materials.asd_plastic_von_mises import ASDVonMisesDefinition, ASDVonMisesPoint
+from materials.multiaxial_cyclic_plasticity import MCPDefinition, MCPPoint
+from elements.kikuchi_bearing import KikuchiBearing
+from elements.beam_end_contact import BeamEndContact
+from elements.zero_length_rocking import ZeroLengthRocking
+from elements.interaction_beam import InteractionBeam
 from elements.joint_material_response import joint_uniaxial_response, joint_uniaxial_commit_energy
 from elements.joint2d import Joint2D
+from elements.rocking_bc import RockingBC
+from elements.beam_gt import BeamGT
+from elements.wheel_rail import WheelRail
+from elements.inno3d_joint import Inno3DJoint
+from elements.joint3d import Joint3D
 from elements.beam_column_joint import BeamColumnJoint
+from elements.fiber_overlay import FiberOverlayPoint, FiberOverlayState
+from elements.mefi import MefiState, prepare_mefi_state
+from sections.membrane_section import MembraneSection, MembraneVector
 from materials import UniMaterialDef, UniMaterialState, uniaxial_commit, uniaxial_set_trial_strain
 from elements.continuum_tetrahedron import tetrahedron_quadrature
 from elements.continuum_tri6 import tri6_shape, apply_tri6_pressure
@@ -27,11 +47,19 @@ from materials.plastic_damage_concrete import (
     ConcreteDamageTrial,
     concrete_damage_trial,
 )
+from dense_linalg import invert_section_matrix
+from materials.initial_nd_state import InitialNDMaterialInput, InitialNDOffset
+from materials.j2_plasticity import J2Vector
+from materials.uvc_nd import UVCDefinition, UVCPoint
+from materials.linear_cap import LinearCapDefinition, LinearCapPoint
+from materials.cap_plasticity import CapPlasticityDefinition, CapPlasticityPoint
+from materials.linear_elastic_ggmax import GGMaxDefinition, GGMaxPoint
 from materials.j2_plasticity import (
     J2Definition,
     J2History,
     J2Trial,
     j2_plane_stress_trial,
+    simplified_j2_plane_stress_trial,
     j2_trial,
 )
 from materials.fluid_solid_porous import FluidSolidPorousPoints
@@ -147,7 +175,7 @@ comptime BRICK_T: Array[Int, 27] = [
     1,
     0,
 ]
-# TwentyEightNodeBrickUP uses its own edge-node ordering.
+# The twenty-node bricks use a different edge-node order from BRICK_R/S/T.
 comptime BRICK20_ORDER: Array[Int, 27] = [
     0,
     1,
@@ -208,7 +236,23 @@ comptime GAUSS_3 = 0.7745966692414834
 
 
 def continuum_nodes(kind: String) -> Int:
-    if kind == "zeroLengthND":
+    if kind in ["SurfaceLoad", "MEFI", "Quad4FiberOverlay"]:
+        return 4
+    if kind == "BeamEndContact3Dp":
+        return 2
+    if kind == "BeamEndContact3D":
+        return 3
+    if kind == "TriSurfaceLoad":
+        return 3
+    if kind in [
+        "zeroLengthRocking",
+        "KikuchiBearing",
+        "dispBeamColumnInt",
+        "zeroLengthND",
+        "InertiaTruss",
+        "elasticTubularJoint",
+        "ElasticTubularJoint",
+    ]:
         return 2
     if kind == "beamColumnJoint" or kind == "Joint2D":
         return 4
@@ -218,19 +262,30 @@ def continuum_nodes(kind: String) -> Int:
         return 4
     if kind == "TenNodeTetrahedron":
         return 10
-    if kind == "quad8n" or kind == "stdBrick" or kind == "bbarBrick" or kind == "SSPbrick":
+    if kind == "Brick8FiberOverlay":
         return 8
-    if kind == "quad9n":
+    if (
+        kind == "quad8n"
+        or kind == "stdBrick"
+        or kind in ["bbarBrick", "bbarBrickWithSensitivity"]
+        or kind == "SSPbrick"
+    ):
+        return 8
+    if kind == "quad9n" or kind == "nineNodeMixedQuad":
         return 9
+    if kind == "20NodeBrick":
+        return 20
     if kind == "quad3d" or kind == "enhancedQuad" or kind == "bbarQuad" or kind == "SSPquad":
         return 4
     return 0
 
 
 def continuum_dimension(kind: String) -> Int:
+    if kind == "KikuchiBearing":
+        return 3
     if (
         kind == "stdBrick"
-        or kind == "bbarBrick"
+        or kind in ["bbarBrick", "bbarBrickWithSensitivity"]
         or kind == "SSPbrick"
         or kind == "FourNodeTetrahedron"
         or kind == "TenNodeTetrahedron"
@@ -238,6 +293,10 @@ def continuum_dimension(kind: String) -> Int:
         or kind == "brickUP"
         or kind == "bbarBrickUP"
         or kind == "20_8_BrickUP"
+        or kind == "20NodeBrick"
+        or kind == "SurfaceLoad"
+        or kind == "TriSurfaceLoad"
+        or kind == "Brick8FiberOverlay"
     ):
         return 3
     return 2
@@ -402,7 +461,7 @@ def _point(
 
 
 def brick20_integration_points(
-    coords: List[ContinuumVector], point_count: Int
+    coords: List[ContinuumVector], point_count: Int, kind: String = "20_8_BrickUP"
 ) -> List[ContinuumPoint]:
     var points: List[ContinuumPoint] = []
     var axes: Array[Int, 3] = [0, 1, 2]
@@ -428,7 +487,7 @@ def brick20_integration_points(
             weight,
         )
         if point.determinant <= 0.0:
-            abort("20_8_BrickUP requires a positive Jacobian")
+            abort(kind + " requires a positive Jacobian")
         points.append(point^)
     return points^
 
@@ -440,8 +499,8 @@ def _points(
     dim: Int,
     thickness: Float64,
 ) -> List[ContinuumPoint]:
-    if kind == "20_8_BrickUP":
-        return brick20_integration_points(coords, 27)
+    if kind == "20_8_BrickUP" or kind == "20NodeBrick":
+        return brick20_integration_points(coords, 27, kind)
     var points: List[ContinuumPoint] = []
     if kind == "FourNodeTetrahedron" or kind == "TenNodeTetrahedron":
         var simplex = tetrahedron_quadrature(coords)
@@ -473,6 +532,15 @@ def _points(
                     thickness * low,
                 )
             )
+        return points^
+    if kind == "nineNodeMixedQuad":
+        var gauss = [-GAUSS_3, 0.0, GAUSS_3]
+        var weights = [5.0 / 9.0, 8.0 / 9.0, 5.0 / 9.0]
+        for i in range(3):
+            for j in range(3):
+                var point = _point(coords, axes, 2, gauss[i], gauss[j], 0.0, 1.0)
+                point.weight = point.determinant * weights[i] * weights[j]
+                points.append(point^)
         return points^
     if dim == 2:
         var order = 9 if len(coords) > 4 else 4
@@ -573,6 +641,31 @@ def _condensation(K: List[Float64], retained: Int, internal: Int) -> List[Float6
         for i in range(internal):
             modes[i * retained + a] = result[i]
     return modes^
+
+
+def _project_quad_volume(points: List[ContinuumPoint]) -> List[ContinuumVector]:
+    # Project the divergence onto the span of {1, r, s}.
+    var gram: List[List[Float64]] = [_zeros(3), _zeros(3), _zeros(3)]
+    var rhs: List[ContinuumVector] = []
+    rhs.resize(18, ContinuumVector(0.0))
+    for p in range(len(points)):
+        ref point = points[p]
+        var basis = ContinuumVector(1.0, point.natural[0], point.natural[1], 0.0)
+        for i in range(3):
+            for j in range(3):
+                gram[i][j] += point.weight * basis[i] * basis[j]
+        for a in range(9):
+            for d in range(2):
+                rhs[2 * a + d] += (point.weight * point.shape[a][d + 1]) * basis
+    var pivots: List[Int] = []
+    lu_factorize_into(gram, pivots)
+    var work: List[Float64] = []
+    var result: List[Float64] = []
+    for i in range(len(rhs)):
+        var values: List[Float64] = [rhs[i][0], rhs[i][1], rhs[i][2]]
+        lu_solve_into(gram, pivots, values, work, result)
+        rhs[i] = ContinuumVector(result[0], result[1], result[2], 0.0)
+    return rhs^
 
 
 @fieldwise_init
@@ -717,6 +810,71 @@ struct ContinuumElement(Copyable, Movable):
     var beam_column_joint: Optional[BeamColumnJoint]
     var joint2d: Optional[Joint2D]
     var density_shapes: List[List[Float64]]
+    var ggmax: Optional[GGMaxDefinition]
+    var ggmax_points: List[GGMaxPoint]
+    var mefi: Optional[MefiState]
+    var membrane_points: List[MembraneSection]
+    var overlay: Optional[FiberOverlayState]
+    var initial_nd_offsets: List[InitialNDOffset]
+
+    var uvc: Optional[UVCDefinition]
+    var uvc_points: List[UVCPoint]
+
+    var linear_cap: Optional[LinearCapDefinition]
+    var linear_cap_points: List[LinearCapPoint]
+    var interaction: Optional[InteractionBeam]
+    var rocking: Optional[ZeroLengthRocking]
+    var end_contact: Optional[BeamEndContact]
+    var cap_plasticity: Optional[CapPlasticityDefinition]
+    var cap_plasticity_points: List[CapPlasticityPoint]
+    var kikuchi: Optional[KikuchiBearing]
+    var mcp: Optional[MCPDefinition]
+    var mcp_points: List[MCPPoint]
+
+    var asd_plastic: Optional[ASDVonMisesDefinition]
+    var asd_plastic_points: List[ASDVonMisesPoint]
+    var elastic_warping_beam: Optional[ElasticWarpingBeam2d]
+    var joint3d: Optional[Joint3D]
+
+    var inno3d: Optional[Inno3DJoint]
+
+    var rocking_bc: Optional[RockingBC]
+    var beam_gt: Optional[BeamGT]
+    var wheel_rail: Optional[WheelRail]
+    var pfem: Optional[PFEMTriangle]
+    var gradient_beam: Optional[GradientBeam]
+    var inelastic_ys_beam: Optional[InelasticYSBeam2d]
+    var warping_beam3d: Optional[WarpingBeam3d]
+
+    def isotropic_elastic_parameters(self) -> Tuple[Float64, Float64]:
+        var mu = self.tangent[21]
+        var lame = self.tangent[1]
+        var nu = lame / (2.0 * (lame + mu))
+        return 2.0 * mu * (1.0 + nu), nu
+
+    def update_isotropic_density(mut self, density: Float64):
+        self.mass = _zeros(self.dofs * self.dofs)
+        for p in range(len(self.density_shapes)):
+            ref shape = self.density_shapes[p]
+            for a in range(len(shape)):
+                for b in range(len(shape)):
+                    var m = density * self.weights[p] * shape[a] * shape[b]
+                    for d in range(3):
+                        self.mass[(3 * a + d) * self.dofs + 3 * b + d] += m
+
+    def update_isotropic_elastic_parameter(mut self, name: String, value: Float64):
+        var (E, nu) = self.isotropic_elastic_parameters()
+        if name == "E":
+            E = value
+        else:
+            nu = value
+        self.tangent = isotropic_continuum_tangent(E, nu, 6, False)
+        for i in range(len(self.stiffness)):
+            self.stiffness[i] = 0.0
+        for p in range(len(self.strains)):
+            _add_energy(
+                self.stiffness, self.strains[p], self.tangent, self.dofs, 6, self.weights[p]
+            )
 
     def is_nonlinear(self) -> Bool:
         return (
@@ -724,10 +882,34 @@ struct ContinuumElement(Copyable, Movable):
             or Bool(self.concrete_damage)
             or Bool(self.j2)
             or Bool(self.drucker_prager)
+            or Bool(self.ggmax)
+            or Bool(self.linear_cap)
+            or Bool(self.cap_plasticity)
+            or Bool(self.asd_plastic)
+            or Bool(self.mcp)
+            or Bool(self.uvc)
+            or Bool(self.mefi)
+            or Bool(self.overlay)
+            or Bool(self.interaction)
+            or Bool(self.rocking)
+            or Bool(self.kikuchi)
+            or Bool(self.pfem)
+            or Bool(self.inelastic_ys_beam)
+            or Bool(self.gradient_beam)
+            or Bool(self.elastic_warping_beam)
+            or Bool(self.warping_beam3d)
+            or Bool(self.end_contact)
+            or len(self.membrane_points) > 0
+            or len(self.initial_nd_offsets) > 0
             or Bool(self.soil)
             or Bool(self.parallel_spring)
             or Bool(self.beam_column_joint)
             or Bool(self.joint2d)
+            or Bool(self.rocking_bc)
+            or Bool(self.beam_gt)
+            or Bool(self.wheel_rail)
+            or Bool(self.inno3d)
+            or Bool(self.joint3d)
         )
 
     def set_asd(mut self, var definition: ASDConcrete3D, length: Float64):
@@ -759,6 +941,181 @@ struct ContinuumElement(Copyable, Movable):
         if self.j2_plane_stress:
             self.j2_committed_thickness.resize(len(self.strains), 0.0)
 
+    def set_uvc(mut self, definition: UVCDefinition):
+        self.uvc = definition
+        self.uvc_points.resize(len(self.strains), UVCPoint())
+
+    def set_mcp(mut self, definition: MCPDefinition):
+        self.mcp = definition
+        self.mcp_points.resize(len(self.strains), MCPPoint(definition))
+
+    def set_asd_plastic(mut self, definition: ASDVonMisesDefinition):
+        self.asd_plastic = definition
+        self.asd_plastic_points.resize(len(self.strains), ASDVonMisesPoint(definition))
+
+    def set_cap_plasticity(mut self, definition: CapPlasticityDefinition):
+        self.cap_plasticity = definition
+        self.cap_plasticity_points.resize(len(self.strains), CapPlasticityPoint(definition))
+
+    def set_linear_cap(mut self, definition: LinearCapDefinition):
+        self.linear_cap = definition
+        self.linear_cap_points.resize(len(self.strains), LinearCapPoint())
+
+    def set_ggmax(mut self, definition: GGMaxDefinition):
+        self.ggmax = definition
+        self.ggmax_points.resize(len(self.strains), GGMaxPoint(definition.damping))
+
+    def update_ggmax_parameter(mut self, point: Int, name: String, value: Float64):
+        if point < 0 or point > len(self.ggmax_points):
+            abort("invalid LinearElasticGGmax parameter point")
+        var start = 0 if point == 0 else point - 1
+        var stop = len(self.ggmax_points) if point == 0 else point
+        for index in range(start, stop):
+            self.ggmax_points[index].set_parameter(name, value)
+
+    def constitutive_probe(self) -> Self:
+        var probe = self.copy()
+        probe.dofs = self.components
+        probe.strains.clear()
+        var identity = _zeros(self.components * self.components)
+        for i in range(self.components):
+            identity[(self.components + 1) * i] = 1.0
+        probe.strains.append(identity^)
+        probe.weights = [1.0]
+        probe.stiffness = _zeros(self.components * self.components)
+        for i in range(self.components):
+            for j in range(self.components):
+                probe.stiffness[self.components * i + j] = probe.tangent[6 * i + j]
+        probe.body_force = _zeros(self.components)
+        probe.stabilization.clear()
+        probe.mass.clear()
+        probe.lumped_mass.clear()
+        probe.density_shapes.clear()
+        return probe^
+
+    def begin_composite_trial(self, u: List[Float64]) -> List[Float64]:
+        var force = self.body_force.copy()
+        for a in range(self.dofs):
+            force[a] = -force[a]
+            if len(self.stabilization) > 0:
+                for b in range(self.dofs):
+                    force[a] += self.stabilization[a * self.dofs + b] * u[b]
+        return force^
+
+    def reset_composite_stiffness(mut self):
+        if len(self.stabilization) > 0:
+            self.stiffness = self.stabilization.copy()
+        else:
+            for i in range(len(self.stiffness)):
+                self.stiffness[i] = 0.0
+
+    def composite_strain(self, point: Int, u: List[Float64]) -> J2Vector:
+        var strain = J2Vector(fill=0.0)
+        for i in range(self.components):
+            var component = 3 if self.components == 3 and i == 2 else i
+            for a in range(self.dofs):
+                strain[component] += self.strains[point][i * self.dofs + a] * u[a]
+        if len(self.initial_nd_offsets) > 0:
+            for i in range(6):
+                strain[i] += self.initial_nd_offsets[point].strain[i]
+        return strain^
+
+    def assemble_composite_point(
+        mut self,
+        point: Int,
+        stress: J2Vector,
+        tangent: ContinuumTangent,
+        form_tangent: Bool,
+        mut force: List[Float64],
+    ):
+        ref B = self.strains[point]
+        var weight = self.weights[point]
+        for i in range(self.components):
+            var component = 3 if self.components == 3 and i == 2 else i
+            for a in range(self.dofs):
+                force[a] += weight * B[i * self.dofs + a] * stress[component]
+        if form_tangent:
+            var local = continuum_plane_tangent(tangent) if self.components == 3 else tangent.copy()
+            _add_energy(self.stiffness, B, local, self.dofs, self.components, weight)
+
+    def _initial_stress_offset(self, stress: Float64) -> J2Vector:
+        # Evaluate the actual constitutive point through an identity strain
+        # operator. The equilibrium solver and the bolt-on initial-stress
+        # calibration then use exactly the same state and stress law.
+        var probe = self.constitutive_probe()
+        var offset = _zeros(6)
+        var current = probe.evaluate_continuum(offset, True)
+        var residual = J2Vector(fill=0.0)
+        var correction = J2Vector(fill=0.0)
+        var inverse = ContinuumTangent(fill=0.0)
+        for _ in range(101):
+            var tangent = ContinuumTangent(fill=0.0)
+            var norm = 0.0
+            for i in range(6):
+                residual[i] = (stress if i < 3 else 0.0) - current[i]
+                norm += residual[i] * residual[i]
+                for j in range(6):
+                    tangent[6 * i + j] = probe.stiffness[6 * i + j]
+            if sqrt(norm) <= 1.0e-12:
+                break
+            if invert_section_matrix(tangent, 6, inverse):
+                correction = J2Vector(fill=0.0)
+                for i in range(6):
+                    for j in range(6):
+                        correction[i] += inverse[6 * i + j] * residual[j]
+            for i in range(6):
+                offset[i] += correction[i]
+            current = probe.evaluate_continuum(offset, True)
+            for i in range(6):
+                correction[i] = current[i] - (stress if i < 3 else 0.0)
+        var total = J2Vector(fill=0.0)
+        for i in range(6):
+            total[i] = offset[i]
+        return total^
+
+    def set_initial_nd(mut self, chain: List[InitialNDMaterialInput], copy_keeps_history: Bool):
+        self.initial_nd_offsets.resize(len(self.strains), InitialNDOffset())
+        var current = J2Vector(fill=0.0)
+        var adjustable = J2Vector(fill=0.0)
+        var initial_stiffness = self.stiffness.copy()
+        for index in range(len(chain) - 1, -1, -1):
+            ref definition = chain[index]
+            if definition.stress:
+                # The command calibrates and commits on the factory object.
+                # Element construction repeats this on a material copy.
+                for _ in range(2 if copy_keeps_history else 1):
+                    for p in range(len(self.initial_nd_offsets)):
+                        self.initial_nd_offsets[p].strain = current.copy()
+                    var strain = self._initial_stress_offset(definition.stress.value())
+                    for i in range(6):
+                        strain[i] += current[i]
+                    for p in range(len(self.initial_nd_offsets)):
+                        self.initial_nd_offsets[p].strain = strain.copy()
+                    _ = self.evaluate_continuum(_zeros(self.dofs), True)
+                    self.commit()
+                current = self.initial_nd_offsets[0].strain.copy()
+            else:
+                adjustable = definition.strain.copy()
+                for i in range(6):
+                    current[i] += adjustable[i]
+        for p in range(len(self.initial_nd_offsets)):
+            self.initial_nd_offsets[p].strain = current.copy()
+            self.initial_nd_offsets[p].adjustable_strain = adjustable.copy()
+        self.stiffness = initial_stiffness^
+
+    def update_initial_nd_parameter(mut self, point: Int, name: String, value: Float64):
+        if point < 0 or point > len(self.initial_nd_offsets):
+            abort("invalid initial nD material parameter point")
+        var component = -1
+        var names = ["eps0_11", "eps0_22", "eps0_33", "eps0_12", "eps0_23", "eps0_13"]
+        for i in range(6):
+            if names[i] == name:
+                component = i
+        var start = 0 if point == 0 else point - 1
+        var stop = len(self.initial_nd_offsets) if point == 0 else point
+        for p in range(start, stop):
+            self.initial_nd_offsets[p].set_parameter(component, value)
+
     def set_drucker_prager(mut self, definition: DruckerPragerDefinition):
         self.drucker_prager = definition
         self.committed.resize(len(self.strains), DruckerPragerHistory())
@@ -789,8 +1146,40 @@ struct ContinuumElement(Copyable, Movable):
                             self.mass[(3 * a + d) * self.dofs + 3 * b + d] += entry
 
     def commit(mut self):
+        if self.pfem:
+            self.pfem.value().commit()
+        if self.inelastic_ys_beam:
+            self.inelastic_ys_beam.value().commit()
+        if self.gradient_beam:
+            self.gradient_beam.value().commit()
+        if self.elastic_warping_beam:
+            self.elastic_warping_beam.value().commit()
+        if self.warping_beam3d:
+            self.warping_beam3d.value().commit()
+        for i in range(len(self.membrane_points)):
+            self.membrane_points[i].commit()
+        if self.kikuchi:
+            self.kikuchi.value().commit()
+        if self.end_contact:
+            self.end_contact.value().commit()
+        if self.interaction:
+            self.interaction.value().commit()
+        if self.overlay:
+            self.overlay.value().commit()
+        if self.mefi:
+            self.mefi.value().commit()
         if self.joint2d:
             self.joint2d.value().commit()
+        if self.rocking_bc:
+            self.rocking_bc.value().commit()
+        if self.beam_gt:
+            self.beam_gt.value().commit()
+        if self.wheel_rail:
+            self.wheel_rail.value().commit()
+        if self.inno3d:
+            self.inno3d.value().commit()
+        if self.joint3d:
+            self.joint3d.value().commit()
         if self.beam_column_joint:
             self.beam_column_joint.value().commit()
         if self.parallel_spring:
@@ -811,13 +1200,94 @@ struct ContinuumElement(Copyable, Movable):
                 self.j2_committed_thickness[p] = self.j2_trials[p].strain[2]
         for p in range(len(self.trial)):
             self.committed[p] = self.trial[p].history
+        for p in range(len(self.uvc_points)):
+            self.uvc_points[p].commit()
+        for p in range(len(self.mcp_points)):
+            self.mcp_points[p].commit()
+        for p in range(len(self.asd_plastic_points)):
+            self.asd_plastic_points[p].commit()
+        for p in range(len(self.cap_plasticity_points)):
+            self.cap_plasticity_points[p].commit()
+        for p in range(len(self.linear_cap_points)):
+            self.linear_cap_points[p].commit()
+        for p in range(len(self.ggmax_points)):
+            self.ggmax_points[p].commit()
 
     def revert_trial(mut self):
+        if self.beam_gt:
+            self.beam_gt.value().revert_trial()
+        if self.pfem:
+            self.pfem.value().revert()
+        if self.inelastic_ys_beam:
+            self.inelastic_ys_beam.value().revert()
+        if self.gradient_beam:
+            self.gradient_beam.value().revert()
+        if self.elastic_warping_beam:
+            self.elastic_warping_beam.value().revert()
+        if self.warping_beam3d:
+            self.warping_beam3d.value().revert()
+        for i in range(len(self.uvc_points)):
+            self.uvc_points[i].revert()
+        for i in range(len(self.membrane_points)):
+            self.membrane_points[i].revert()
+        if self.interaction:
+            self.interaction.value().revert()
+        if self.overlay:
+            self.overlay.value().revert()
+        if self.mefi:
+            self.mefi.value().revert()
+        if self.ggmax:
+            for p in range(len(self.ggmax_points)):
+                self.ggmax_points[p].revert(self.ggmax.value(), self.components == 3)
         if self.j2_plane_stress:
             for p in range(len(self.j2_trials)):
                 self.j2_trials[p].strain[2] = self.j2_committed_thickness[p]
 
     def evaluate(mut self, u: List[Float64], tangent: Bool, dt: Float64 = 0.0) -> List[Float64]:
+        if self.pfem:
+            return self.pfem.value().evaluate(u, dt, tangent, self.stiffness)
+        if self.end_contact:
+            return self.end_contact.value().update(u, tangent, self.stiffness)
+        if self.inelastic_ys_beam:
+            return self.inelastic_ys_beam.value().evaluate(u, tangent, self.stiffness)
+        if self.gradient_beam:
+            return self.gradient_beam.value().evaluate(u, tangent, self.stiffness)
+        if self.elastic_warping_beam:
+            return self.elastic_warping_beam.value().evaluate(u, tangent, self.stiffness)
+        if self.warping_beam3d:
+            return self.warping_beam3d.value().evaluate(u, tangent, self.stiffness)
+        if self.kikuchi:
+            return self.kikuchi.value().evaluate_global(u, tangent, self.stiffness)
+        if self.rocking:
+            return self.rocking.value().evaluate(u, tangent, self.stiffness)
+        if self.interaction:
+            return self.interaction.value().evaluate(u, tangent, self.stiffness)
+        if self.overlay:
+            return self.overlay.value().evaluate(u, tangent, self.stiffness)
+        if self.mefi:
+            return self.mefi.value().evaluate(u, tangent, self.stiffness, dt)
+        if self.joint3d:
+            var force = self.joint3d.value().evaluate(u, tangent, self.stiffness)
+            self.trial_force = force.copy()
+            return force^
+        if self.inno3d:
+            var force = self.inno3d.value().evaluate(u, tangent, self.stiffness)
+            self.trial_force = force.copy()
+            return force^
+        if self.rocking_bc:
+            var force = self.rocking_bc.value().evaluate(u, tangent, self.stiffness)
+            self.trial_force = force.copy()
+            return force^
+        if self.beam_gt:
+            if tangent:
+                self.beam_gt.value().write_tangent(False, self.stiffness)
+            var force = self.beam_gt.value().global_force()
+            self.trial_force = force.copy()
+            return force^
+        if self.wheel_rail:
+            var force = self.wheel_rail.value().evaluate(u, tangent, self.stiffness)
+            self.trial_force = force.copy()
+            return force^
         if self.joint2d:
             var force = self.joint2d.value().evaluate(u, tangent, self.stiffness)
             self.trial_force = force.copy()
@@ -860,7 +1330,20 @@ struct ContinuumElement(Copyable, Movable):
     ) -> List[Float64]:
         if self.soil:
             return self.evaluate_soil(u, tangent)
-        if not self.drucker_prager and not self.j2 and not self.concrete_damage and not self.asd:
+        if (
+            not self.drucker_prager
+            and not self.j2
+            and not self.concrete_damage
+            and not self.asd
+            and not self.ggmax
+            and not self.linear_cap
+            and not self.cap_plasticity
+            and not self.asd_plastic
+            and not self.mcp
+            and not self.uvc
+            and len(self.membrane_points) == 0
+            and len(self.initial_nd_offsets) == 0
+        ):
             return self.resisting_force(u)
         var force = self.body_force.copy()
         for i in range(self.dofs):
@@ -885,6 +1368,9 @@ struct ContinuumElement(Copyable, Movable):
                 var component = 3 if plane and i == 2 else i
                 for j in range(self.dofs):
                     strain[component] += B[i * self.dofs + j] * u[j]
+            if len(self.initial_nd_offsets) > 0:
+                for i in range(6):
+                    strain[i] += self.initial_nd_offsets[p].strain[i]
             var stress: DruckerPragerVector
             var material_tangent: ContinuumTangent
             if self.asd:
@@ -906,26 +1392,95 @@ struct ContinuumElement(Copyable, Movable):
                 material_tangent = damage.tangent.copy()
                 self.concrete_damage_trials.append(damage^)
             elif self.j2:
-                if self.j2_plane_stress and p < len(self.j2_trials):
-                    strain[2] = self.j2_trials[p].strain[2]
-                var trial = j2_plane_stress_trial(
-                    self.j2.value(), self.j2_committed[p], strain, dt=dt
-                ) if self.j2_plane_stress else j2_trial(
-                    self.j2.value(), self.j2_committed[p], strain, dt=dt
-                )
+                ref definition = self.j2.value()
+                var trial: J2Trial
+                if self.j2_plane_stress and definition.kinematic:
+                    strain[2] = self.j2_committed_thickness[p]
+                    trial = simplified_j2_plane_stress_trial(
+                        definition, self.j2_committed[p], strain
+                    )
+                elif self.j2_plane_stress:
+                    if p < len(self.j2_trials):
+                        strain[2] = self.j2_trials[p].strain[2]
+                    trial = j2_plane_stress_trial(definition, self.j2_committed[p], strain, dt=dt)
+                else:
+                    trial = j2_trial(definition, self.j2_committed[p], strain, dt=dt)
                 stress = trial.stress.copy()
                 material_tangent = trial.tangent.copy()
                 if p < len(self.j2_trials):
                     self.j2_trials[p] = trial^
                 else:
                     self.j2_trials.append(trial^)
-            else:
+            elif len(self.membrane_points) > 0:
+                ref point = self.membrane_points[p]
+                var result = point.evaluate(
+                    MembraneVector(strain[0], strain[1], strain[3], 0.0), dt
+                )
+                stress = DruckerPragerVector(fill=0.0)
+                material_tangent = ContinuumTangent(fill=0.0)
+                var components = [0, 1, 3]
+                for a in range(3):
+                    stress[components[a]] = result[0][a]
+                    for b in range(3):
+                        material_tangent[6 * components[a] + components[b]] = result[1][3 * a + b]
+            elif self.uvc:
+                ref point = self.uvc_points[p]
+                if plane:
+                    var local = J2Vector(fill=0.0)
+                    local[0] = strain[0]
+                    local[1] = strain[1]
+                    local[2] = strain[3]
+                    point.evaluate(self.uvc.value(), local)
+                    stress = J2Vector(fill=0.0)
+                    material_tangent = ContinuumTangent(fill=0.0)
+                    var slots = [0, 1, 3]
+                    for i in range(3):
+                        stress[slots[i]] = point.stress[i]
+                        for j in range(3):
+                            material_tangent[6 * slots[i] + slots[j]] = point.tangent[6 * i + j]
+                else:
+                    point.evaluate(self.uvc.value(), strain)
+                    stress = point.stress.copy()
+                    material_tangent = point.tangent.copy()
+            elif self.mcp:
+                ref point = self.mcp_points[p]
+                stress = point.evaluate(self.mcp.value(), strain)
+                material_tangent = point.tangent.copy()
+            elif self.asd_plastic:
+                ref point = self.asd_plastic_points[p]
+                stress = point.trial_stress(self.asd_plastic.value(), strain)
+                material_tangent = point.tangent(self.asd_plastic.value())
+            elif self.cap_plasticity:
+                ref point = self.cap_plasticity_points[p]
+                point.evaluate(self.cap_plasticity.value(), strain)
+                stress = J2Vector(fill=0.0)
+                for i in range(6):
+                    stress[i] = -point.stress[i]
+                material_tangent = point.tangent.copy()
+            elif self.linear_cap:
+                ref point = self.linear_cap_points[p]
+                point.evaluate(self.linear_cap.value(), strain)
+                stress = J2Vector(fill=0.0)
+                for i in range(6):
+                    stress[i] = -point.stress[i]
+                material_tangent = point.tangent.copy()
+            elif self.ggmax:
+                ref point = self.ggmax_points[p]
+                material_tangent = point.evaluate(self.ggmax.value(), strain, plane, dt)
+                stress = point.stress.copy()
+            elif self.drucker_prager:
                 var trial = drucker_prager_trial(
                     self.drucker_prager.value(), self.committed[p], strain
                 )
                 stress = trial.stress.copy()
                 material_tangent = trial.tangent.copy()
                 self.trial.append(trial^)
+            else:
+                material_tangent = self.tangent.copy()
+                stress = DruckerPragerVector(fill=0.0)
+                for i in range(6):
+                    for j in range(6):
+                        stress[i] += material_tangent[6 * i + j] * strain[j]
             var weight = self.weights[p]
             for i in range(self.components):
                 var component = 3 if plane and i == 2 else i
@@ -961,6 +1516,9 @@ struct ContinuumElement(Copyable, Movable):
                 var component = 3 if plane and j == 2 else j
                 for a in range(self.dofs):
                     strain[component] += B[j * self.dofs + a] * u[a]
+            if len(self.initial_nd_offsets) > 0:
+                for i in range(6):
+                    strain[i] += self.initial_nd_offsets[p].strain[i]
             var stress = SoilVector(fill=0.0)
             var tangent = SoilTangent(fill=0.0)
             if soil.soil_points.active():
@@ -1019,6 +1577,12 @@ struct ContinuumElement(Copyable, Movable):
         return force^
 
     def resisting_force(self, u: List[Float64]) -> List[Float64]:
+        if self.interaction:
+            return self.interaction.value().force.copy()
+        if self.overlay:
+            return self.overlay.value().force(self.dofs)
+        if self.mefi:
+            return self.mefi.value().force()
         var result = self.body_force.copy()
         for i in range(self.dofs):
             result[i] = -result[i]
@@ -1094,6 +1658,41 @@ struct ContinuumElement(Copyable, Movable):
                     )
                 )
             return result^
+        if len(self.membrane_points) > 0 and not state:
+            ref material = self.membrane_points[point]
+            var values = material.trial_stress if stress else material.trial_strain
+            return [values[0], values[1], values[2]]
+        if self.uvc and not state:
+            ref material = self.uvc_points[point]
+            var result: List[Float64] = []
+            for i in range(self.components):
+                result.append(material.stress[i] if stress else material.strain[i])
+            return result^
+        if self.mcp and not state:
+            return self.mcp_points[point].response(stress, self.components)
+        if self.asd_plastic and not state:
+            return self.asd_plastic_points[point].response(stress)
+        if self.cap_plasticity and not state:
+            ref material = self.cap_plasticity_points[point]
+            var result: List[Float64] = []
+            for i in range(6):
+                result.append(material.stress[i] if stress else material.strain[i])
+            return result^
+        if self.linear_cap and not state:
+            ref material = self.linear_cap_points[point]
+            var result: List[Float64] = []
+            for i in range(6):
+                result.append(material.stress[i] if stress else material.strain[i])
+            return result^
+        if self.ggmax and not state:
+            ref material = self.ggmax_points[point]
+            var result: List[Float64] = []
+            for i in range(self.components):
+                var component = 3 if self.components == 3 and i == 2 else i
+                result.append(material.stress[component] if stress else material.strain[component])
+            if stress and self.components == 3:
+                result.extend([0.0, 0.0, 0.0])
+            return result^
         if self.j2 and not state:
             if point >= len(self.j2_trials):
                 abort("J2Plasticity recorder has no trial response")
@@ -1101,7 +1700,10 @@ struct ContinuumElement(Copyable, Movable):
             var result: List[Float64] = []
             for i in range(self.components):
                 var component = 3 if self.components == 3 and i == 2 else i
-                result.append(trial.stress[component] if stress else trial.strain[component])
+                var strain = trial.strain[component]
+                if self.components == 6 and self.j2.value().kinematic and component >= 3:
+                    strain *= 0.5
+                result.append(trial.stress[component] if stress else strain)
             return result^
         if self.drucker_prager:
             if point >= len(self.trial):
@@ -1133,6 +1735,9 @@ struct ContinuumElement(Copyable, Movable):
         for i in range(self.components):
             for j in range(self.dofs):
                 strain[i] += self.strains[point][i * self.dofs + j] * u[j]
+        if len(self.initial_nd_offsets) > 0:
+            for i in range(6):
+                strain[i] += self.initial_nd_offsets[point].strain[i]
         if not stress:
             return strain^
         var result = _zeros(self.components)
@@ -1321,6 +1926,7 @@ def prepare_continuum(
     tangent: ContinuumTangent,
     var soil: Optional[ContinuumSoil] = None,
     stabilize_nonlinear: Bool = False,
+    skip_stabilization: Bool = False,
 ) -> ContinuumElement:
     var ndf = continuum_dimension(kind)
     var axes: Array[Int, 3] = [0, 1, 2]
@@ -1340,13 +1946,19 @@ def prepare_continuum(
 
     var count = len(coords)
     var dofs = ndf * count
-    var mixed = kind == "bbarBrick" or kind == "bbarQuad" or kind == "bbarBrickUP"
+    var mixed_quad = kind == "nineNodeMixedQuad"
+    var mixed = (
+        kind in ["bbarBrick", "bbarBrickWithSensitivity"]
+        or kind == "bbarQuad"
+        or kind == "bbarBrickUP"
+        or mixed_quad
+    )
     var components = 6 if dim == 3 or mixed else 3
     var enhanced = kind == "enhancedQuad"
     var ssp_quad = kind == "SSPquad"
     var ssp_brick = kind == "SSPbrick"
     var ssp = ssp_quad or ssp_brick
-    var consistent = (dim == 3 and not ssp_brick) or enhanced or kind == "bbarQuad"
+    var consistent = (dim == 3 and not ssp_brick) or enhanced or kind == "bbarQuad" or mixed_quad
     var dimensions = thickness if dim == 2 else 1.0
     var width = dofs + 4 if enhanced else dofs
     var K = _zeros(width * width)
@@ -1358,6 +1970,7 @@ def prepare_continuum(
     var strains: List[List[Float64]] = []
     var weights: List[Float64] = []
     var points = _points(kind, coords, axes, dim, dimensions)
+    var projected = _project_quad_volume(points) if mixed_quad else List[ContinuumVector]()
     var average: List[ContinuumVector] = []
     average.resize(count, ContinuumVector(0.0))
     var volume = 0.0
@@ -1437,7 +2050,15 @@ def prepare_continuum(
                 var col = a * ndf + axes[d]
                 _strain_column(B, width, col, d, grad, components)
                 if mixed:
-                    var correction = (average[a][d + 1] - grad[d + 1]) / 3.0
+                    var volumetric = average[a][d + 1]
+                    if mixed_quad:
+                        var coefficients = projected[col]
+                        volumetric = (
+                            coefficients[0]
+                            + coefficients[1] * point.natural[0]
+                            + coefficients[2] * point.natural[1]
+                        )
+                    var correction = (volumetric - grad[d + 1]) / 3.0
                     for normal in range(3):
                         B[normal * width + col] += correction
         if enhanced:
@@ -1474,7 +2095,7 @@ def prepare_continuum(
             strains[point] = B^
 
     var stabilization: List[Float64] = []
-    if ssp_quad:
+    if ssp_quad and not skip_stabilization:
         if soil or stabilize_nonlinear:
             stabilization = _zeros(width * width)
             _add_quad_stabilization(stabilization, coords, center, tangent, thickness)
@@ -1482,7 +2103,7 @@ def prepare_continuum(
                 K[j] += stabilization[j]
         else:
             _add_quad_stabilization(K, coords, center, tangent, thickness)
-    elif ssp_brick:
+    elif ssp_brick and not skip_stabilization:
         if stabilize_nonlinear:
             stabilization = _zeros(dofs * dofs)
             _add_brick_stabilization(stabilization, coords, points, center, average, tangent)
@@ -1491,25 +2112,11 @@ def prepare_continuum(
         else:
             _add_brick_stabilization(K, coords, points, center, average, tangent)
     if soil:
-        ref material = soil.value()
-        if material.porous.tag >= 0:
-            material.porous.add_points(len(strains))
-        if material.soil_points.active():
-            material.soil_points.add_points(len(strains))
-        else:
-            for _ in range(len(strains)):
-                if material.manzari_definition:
-                    material.manzari.append(ManzariState(material.manzari_definition.value()))
-                elif material.pm4sand_definition:
-                    material.pm4sand.append(PM4SandState(material.pm4sand_definition.value()))
-                elif material.pimy:
-                    material.independent.append(
-                        PressureIndependMultiYieldState(material.pimy.value())
-                    )
-                else:
-                    material.dependent.append(PressureDependMultiYieldState(material.pdmy.value()))
+        _initialize_soil_points(soil.value(), len(strains))
     var density_shapes: List[List[Float64]] = []
-    if soil and soil.value().soil_points.pressure_elastic_definition:
+    if kind == "bbarBrickWithSensitivity" or (
+        soil and soil.value().soil_points.pressure_elastic_definition
+    ):
         for i in range(len(points)):
             var shape: List[Float64] = []
             for a in range(count):
@@ -1547,6 +2154,36 @@ def prepare_continuum(
         None,
         None,
         density_shapes^,
+        None,
+        [],
+        None,
+        [],
+        None,
+        [],
+        None,
+        [],
+        None,
+        [],
+        None,
+        None,
+        None,
+        None,
+        [],
+        None,
+        None,
+        [],
+        None,
+        [],
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
     )
 
 
@@ -1599,6 +2236,262 @@ def prepare_constitutive_point(
         None,
         None,
         [],
+        None,
+        [],
+        None,
+        [],
+        None,
+        [],
+        None,
+        [],
+        None,
+        [],
+        None,
+        None,
+        None,
+        None,
+        [],
+        None,
+        None,
+        [],
+        None,
+        [],
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+
+
+def _surface_normal(a: ContinuumVector, b: ContinuumVector) -> ContinuumVector:
+    return ContinuumVector(
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+        0.0,
+    )
+
+
+def prepare_surface_pressure(
+    coords: List[ContinuumVector], ndf: Int, pressure: Float64, density: Float64
+) -> ContinuumElement:
+    var count = len(coords)
+    var dofs = count * ndf
+    var force = _zeros(dofs)
+    var mass = _zeros(dofs)
+    if count == 3:
+        var area_normal = 0.5 * _surface_normal(coords[1] - coords[0], coords[2] - coords[0])
+        var area = sqrt(
+            area_normal[0] * area_normal[0]
+            + area_normal[1] * area_normal[1]
+            + area_normal[2] * area_normal[2]
+        )
+        for a in range(count):
+            for d in range(3):
+                force[a * ndf + d] = pressure * area_normal[d] / 3.0
+                mass[a * ndf + d] = density * area / 3.0
+    else:
+        for p in range(4):
+            var r = GAUSS_2 * Float64(materialize[QUAD_R]()[p])
+            var s = GAUSS_2 * Float64(materialize[QUAD_S]()[p])
+            var first = ContinuumVector(0.0)
+            var second = ContinuumVector(0.0)
+            var shape = ContinuumVector(0.0)
+            for a in range(count):
+                var point = _quadrilateral_shape(r, s, a, count)
+                shape[a] = point[0]
+                first += point[1] * (coords[a] - coords[0])
+                second += point[2] * (coords[a] - coords[0])
+            var normal = _surface_normal(first, second)
+            for a in range(count):
+                for d in range(3):
+                    force[a * ndf + d] += pressure * normal[d] * shape[a]
+
+    return _unloaded_continuum(dofs, mass^, force^)
+
+
+def _quad_overlay_end(beta: Float64) -> ContinuumVector:
+    var edge = Int(beta)
+    var first = 3 if edge == 0 else edge - 1
+    var second = (first + 1) % 4
+    var position = beta - Float64(edge)
+    var r = materialize[QUAD_R]()
+    var s = materialize[QUAD_S]()
+    return ContinuumVector(
+        Float64(r[first]) + position * Float64(r[second] - r[first]),
+        Float64(s[first]) + position * Float64(s[second] - s[first]),
+        0.0,
+        0.0,
+    )
+
+
+def _overlay_physical_point(
+    coords: List[ContinuumVector], natural: ContinuumVector, dimension: Int
+) -> ContinuumVector:
+    var point = ContinuumVector(0.0)
+    for a in range(len(coords)):
+        var shape = _quadrilateral_shape(natural[0], natural[1], a, 4) if dimension == 2 else (
+            _brick_shape(natural[0], natural[1], natural[2], a, 8)
+        )
+        point += shape[0] * coords[a]
+    return point
+
+
+def _overlay_chord_length(vector: ContinuumVector) -> Float64:
+    return sqrt(vector[0] * vector[0] + vector[1] * vector[1] + vector[2] * vector[2])
+
+
+def prepare_fiber_overlay(
+    coords: List[ContinuumVector],
+    betas: Array[Float64, 4],
+    area: Float64,
+    definition: UniMaterialDef,
+) -> ContinuumElement:
+    var dim = 2 if len(coords) == 4 else 3
+    var start: ContinuumVector
+    var end: ContinuumVector
+    if dim == 2:
+        for i in range(2):
+            if betas[i] < 0.0 or betas[i] >= 5.0:
+                abort("Quad4FiberOverlay beta is outside the edge range")
+        if Int(betas[0]) % 4 == Int(betas[1]) % 4:
+            abort("Quad4FiberOverlay requires different endpoint edges")
+        start = _quad_overlay_end(betas[0])
+        end = _quad_overlay_end(betas[1])
+    else:
+        start = ContinuumVector(2.0 * betas[0] - 1.0, -1.0, 2.0 * betas[1] - 1.0, 0.0)
+        end = ContinuumVector(2.0 * betas[2] - 1.0, 1.0, 2.0 * betas[3] - 1.0, 0.0)
+    var natural_chord = end - start
+    var natural_length = _overlay_chord_length(natural_chord)
+    var physical_chord = _overlay_physical_point(coords, end, dim) - _overlay_physical_point(
+        coords, start, dim
+    )
+    var physical_length = _overlay_chord_length(physical_chord)
+    if natural_length == 0.0 or physical_length == 0.0:
+        abort("fiber overlay requires a nonzero chord length")
+    var natural_direction = natural_chord / natural_length
+    # OpenSees Quad4FiberOverlay uses a natural-coordinate direction even after
+    # it transforms the shape derivatives into physical coordinates.
+    var direction = natural_direction if dim == 2 else physical_chord / physical_length
+    var locations: List[ContinuumVector] = []
+    if dim == 2:
+        locations.append(0.5 * (start + end))
+    else:
+        # The brick overlay offsets a fixed distance along the normalized
+        # chord from each endpoint.
+        var offset = (1.0 - GAUSS_2) * natural_direction
+        locations.append(start + offset)
+        locations.append(end - offset)
+
+    var dofs = dim * len(coords)
+    var axes: Array[Int, 3] = [0, 1, 2]
+    var element = _unloaded_continuum(dofs, _zeros(dofs), _zeros(dofs))
+    var points: List[FiberOverlayPoint] = []
+    for location in locations:
+        var shape = _point(coords, axes, dim, location[0], location[1], location[2], 1.0)
+        var strain_operator = _zeros(dofs)
+        for a in range(len(coords)):
+            var gradient = 0.0
+            for d in range(dim):
+                gradient += direction[d] * shape.shape[a][d + 1]
+            for d in range(dim):
+                strain_operator[dim * a + d] = direction[d] * gradient
+        var point = FiberOverlayPoint(
+            strain_operator^,
+            area * physical_length / Float64(len(locations)),
+            UniMaterialState(definition),
+        )
+        point.add_tangent(element.stiffness)
+        points.append(point^)
+    element.overlay = FiberOverlayState(definition.copy(), area, points^)
+    return element^
+
+
+def prepare_massless_link(dofs: Int) -> ContinuumElement:
+    return _unloaded_continuum(dofs, _zeros(dofs), _zeros(dofs))
+
+
+def prepare_mefi(
+    coords: List[ContinuumVector], widths: List[Float64], sections: List[MembraneSection]
+) -> ContinuumElement:
+    var element = _unloaded_continuum(12, _zeros(12), _zeros(12))
+    element.mefi = prepare_mefi_state(
+        coords, widths, sections, element.stiffness, element.lumped_mass
+    )
+    return element^
+
+
+def _unloaded_continuum(
+    dofs: Int, var lumped: List[Float64], var force: List[Float64]
+) -> ContinuumElement:
+    return ContinuumElement(
+        dofs,
+        0,
+        _zeros(dofs * dofs),
+        [],
+        lumped^,
+        force^,
+        [],
+        ContinuumTangent(fill=0.0),
+        [],
+        None,
+        [],
+        [],
+        None,
+        False,
+        [],
+        [],
+        False,
+        None,
+        [],
+        [],
+        [],
+        None,
+        [],
+        [],
+        _zeros(dofs),
+        None,
+        [],
+        None,
+        None,
+        None,
+        [],
+        None,
+        [],
+        None,
+        [],
+        None,
+        [],
+        None,
+        [],
+        None,
+        [],
+        None,
+        None,
+        None,
+        None,
+        [],
+        None,
+        None,
+        [],
+        None,
+        [],
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
     )
 
 
@@ -1635,6 +2528,36 @@ def prepare_joint_element(dofs: Int, var joint: BeamColumnJoint) -> ContinuumEle
         joint^,
         None,
         [],
+        None,
+        [],
+        None,
+        [],
+        None,
+        [],
+        None,
+        [],
+        None,
+        [],
+        None,
+        None,
+        None,
+        None,
+        [],
+        None,
+        None,
+        [],
+        None,
+        [],
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
     )
 
 
@@ -1671,4 +2594,70 @@ def prepare_joint2d_element(dofs: Int, var joint: Joint2D) -> ContinuumElement:
         None,
         joint^,
         [],
+        None,
+        [],
+        None,
+        [],
+        None,
+        [],
+        None,
+        [],
+        None,
+        [],
+        None,
+        None,
+        None,
+        None,
+        [],
+        None,
+        None,
+        [],
+        None,
+        [],
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
     )
+
+
+def _initialize_soil_points(mut material: ContinuumSoil, count: Int):
+    if material.porous.tag >= 0:
+        material.porous.add_points(count)
+    if material.soil_points.active():
+        material.soil_points.add_points(count)
+    else:
+        for _ in range(count):
+            if material.manzari_definition:
+                material.manzari.append(ManzariState(material.manzari_definition.value()))
+            elif material.pm4sand_definition:
+                material.pm4sand.append(PM4SandState(material.pm4sand_definition.value()))
+            elif material.pimy:
+                material.independent.append(PressureIndependMultiYieldState(material.pimy.value()))
+            else:
+                material.dependent.append(PressureDependMultiYieldState(material.pdmy.value()))
+
+
+def prepare_interface_material(
+    dofs: Int,
+    points: List[InterfaceMaterialPoint],
+    tangent: ContinuumTangent,
+    var soil: Optional[ContinuumSoil],
+) -> ContinuumElement:
+    var element = prepare_massless_link(dofs)
+    element.components = 6
+    element.tangent = tangent.copy()
+    for point in points:
+        element.strains.append(point.strain.copy())
+        element.weights.append(point.weight)
+        _add_energy(element.stiffness, point.strain, tangent, dofs, 6, point.weight)
+    if soil:
+        _initialize_soil_points(soil.value(), len(points))
+    element.soil = soil^
+    return element^

@@ -7,7 +7,7 @@ from solver.run_case.input_types import (
     PatternInput,
     StageInput,
 )
-from solver.time_series import TimeSeriesInput
+from solver.time_series import TimeSeriesInput, waveform_tag
 from tag_types import NumbererTag, TimeSeriesTypeTag
 from .recorder_metadata import json_string, json_ids, geometry_nodes, recorder_json, RecorderSource
 
@@ -44,6 +44,8 @@ def pattern_json(pattern: PatternInput) raises -> String:
             excitation.accel,
             ',"vel0":',
             excitation.initial_velocity,
+            ',"factor":',
+            excitation.factor,
             "}",
         )
     raise Error("JSON export does not support pattern " + pattern.type)
@@ -62,8 +64,16 @@ def time_series_json(series: List[TimeSeriesInput], values: List[Float64]) raise
         elif item.type_tag == TimeSeriesTypeTag.Path and item.has_dt and item.time_count == 0:
             kind = "Path"
         else:
-            raise Error("JSON export expects Linear, Constant or fixed-step Path time series")
+            kind = ""
+            for candidate in ["Trig", "Triangle", "Pulse", "Rectangular", "Ramp", "MPAcc"]:
+                if item.type_tag == waveform_tag(candidate):
+                    kind = candidate
+                    break
+            if kind == "":
+                raise Error("unsupported time series in JSON export")
         out += String('{"type":', json_string(kind), ',"tag":', item.tag, ',"factor":', item.factor)
+        if item.pattern_scale != 1.0:
+            out += String(',"pattern_scale":', item.pattern_scale)
         if kind == "Path":
             out += String(',"dt":', item.dt, ',"start_time":', item.start_time, ',"values":[')
             for j in range(item.values_count):
@@ -73,6 +83,29 @@ def time_series_json(series: List[TimeSeriesInput], values: List[Float64]) raise
             out += "]"
             if item.use_last:
                 out += ',"use_last":true'
+        elif waveform_tag(kind) != TimeSeriesTypeTag.Unknown:
+            out += String(',"t_start":', item.t_start)
+            if kind == "Ramp":
+                out += String(
+                    ',"ramp_duration":',
+                    item.ramp_duration,
+                    ',"smoothness":',
+                    item.smoothness,
+                    ',"zero_shift":',
+                    item.zero_shift,
+                )
+            else:
+                out += String(',"t_finish":', item.t_finish)
+            if kind not in ["Ramp", "Rectangular"]:
+                out += String(',"period":', item.period)
+            if kind in ["Trig", "Triangle", "Pulse"]:
+                out += String(
+                    ',"phase_shift":', item.phase_shift, ',"zero_shift":', item.zero_shift
+                )
+            if kind == "Pulse":
+                out += String(',"pulse_width":', item.pulse_width)
+            if kind == "MPAcc":
+                out += String(',"gamma_mp":', item.gamma_mp, ',"nu_mp":', item.nu_mp)
         out += "}"
     return out + "]"
 
@@ -102,8 +135,34 @@ def analysis_json(stage: StageInput) raises -> String:
         ',"test_print_flag":',
         analysis.test_options.print_flag,
     )
+    if analysis.constraints == "Auto":
+        ref options = analysis.auto_constraints
+        out += String(
+            ',"auto_constraints":{"orders_of_magnitude":',
+            options.orders_of_magnitude,
+            ',"verbose":',
+            "true" if options.verbose else "false",
+        )
+        if options.user_penalty:
+            out += String(',"user_penalty":', options.user_penalty.value())
+        out += "}"
+    if analysis.constraints == "Lagrange":
+        out += String(
+            ',"lagrange_sp":', analysis.lagrange_sp, ',"lagrange_mp":', analysis.lagrange_mp
+        )
     if analysis.has_start_time:
         out += String(',"start_time":', analysis.start_time)
+    if analysis.variable_time_step:
+        ref step = analysis.variable_time_step.value()
+        out += String(
+            ',"variable_time_step":{"minimum":',
+            step.minimum,
+            ',"maximum":',
+            step.maximum,
+            ',"desired_iterations":',
+            step.desired_iterations,
+            "}",
+        )
     if analysis.integrator_type == "LoadControl":
         out += String(',"integrator":{"type":"LoadControl","step":', analysis.integrator_step, "}")
     elif analysis.integrator_type == "Newmark":
@@ -114,6 +173,24 @@ def analysis_json(stage: StageInput) raises -> String:
             analysis.integrator_gamma,
             ',"beta":',
             analysis.integrator_beta,
+            "}",
+        )
+    elif analysis.integrator_type in ["HHTGeneralizedExplicit", "HHTGeneralizedExplicit_TP"]:
+        out += String(
+            ',"dt":',
+            analysis.dt,
+            ',"integrator":{"type":',
+            json_string(analysis.integrator_type),
+            ',"alpha_m":',
+            analysis.integrator_alpha_m,
+            ',"alpha_f":',
+            analysis.integrator_alpha_f,
+            ',"gamma":',
+            analysis.integrator_gamma,
+            ',"beta":',
+            analysis.integrator_beta,
+            ',"update_element_disp":',
+            "true" if analysis.integrator_update_element_disp else "false",
             "}",
         )
     else:
@@ -202,6 +279,21 @@ def stages_json(input: CaseInput) raises -> String:
 
 def material_params(material: MaterialInput) raises -> String:
     var kind = material.type
+    if kind in ["Hardening", "Hardening02"]:
+        ref definition = material.direct_uniaxial_def
+        var params = String(
+            '{"E":',
+            definition.p0,
+            ',"sigmaY":',
+            definition.p1,
+            ',"Hiso":',
+            definition.p2,
+            ',"Hkin":',
+            definition.p3,
+        )
+        if kind == "Hardening":
+            params += String(',"eta":', definition.p4)
+        return params + "}"
     if kind == "Concrete01":
         return String(
             '{"fpc":',
@@ -232,8 +324,80 @@ def material_params(material: MaterialInput) raises -> String:
         )
     if kind == "Elastic":
         return String('{"E":', material.E, "}")
+    if kind == "Penalty":
+        ref definition = material.direct_uniaxial_def
+        return String(
+            '{"material":',
+            material.base_material,
+            ',"penalty":',
+            definition.p1,
+            ',"noStress":',
+            "true" if definition.p2 == 0.0 else "false",
+            "}",
+        )
+    if kind in ["Creep", "CreepShrinkageACI209"]:
+        ref definition = material.direct_uniaxial_def
+        var result = String('{"material":', material.base_material, ',"creep":[')
+        ref values = definition.parameters.value()[]
+        for i in range(len(values)):
+            if i > 0:
+                result += ","
+            result += String(values[i])
+        return result + String(
+            '],"E":',
+            definition.p4,
+            ',"fc":',
+            definition.p5,
+            ',"fcu":',
+            definition.p6,
+            ',"epscu":',
+            definition.p7,
+            "}",
+        )
+    if kind == "Continuum":
+        return String('{"material":', material.base_material, "}")
     if kind == "ElasticIsotropic":
         return String('{"E":', material.E, ',"nu":', material.nu, ',"rho":', material.rho, "}")
+    if kind == "ElasticOrthotropic":
+        var names = ["Ex", "Ey", "Ez", "vxy", "vyz", "vzx", "Gxy", "Gyz", "Gzx"]
+        var result = String("{")
+        for i in range(9):
+            result += String(json_string(names[i]), ":", material.orthotropic[i], ",")
+        return result + String('"rho":', material.rho, "}")
+    if kind == "J2Plasticity":
+        ref model = material.j2.value()
+        return String(
+            '{"K":',
+            model.bulk,
+            ',"G":',
+            model.shear,
+            ',"sig0":',
+            model.sig0,
+            ',"sigInf":',
+            model.sig_inf,
+            ',"delta":',
+            model.delta,
+            ',"H":',
+            model.hardening,
+            ',"eta":',
+            model.eta,
+            "}",
+        )
+    if kind == "Simplified3DJ2":
+        ref model = material.j2.value()
+        return String(
+            '{"K":',
+            model.bulk,
+            ',"G":',
+            model.shear,
+            ',"sig0":',
+            model.sig0,
+            ',"H_kin":',
+            model.kinematic.value(),
+            ',"H_iso":',
+            model.hardening,
+            "}",
+        )
     if kind == "ConcreteS":
         return String(
             '{"E":',
@@ -420,7 +584,9 @@ def elements_json(input: CaseInput) raises -> String:
             ',"nodes":',
             json_ids(nodes, 0, element.node_count),
         )
-        if element.type == "truss":
+        if element.type == "fTruss":
+            out += String(',"area":', element.area, ',"E":', element.feap_modulus)
+        elif element.type == "truss":
             out += String(',"area":', element.area, ',"material":', element.material)
         elif element.type in ["elasticBeamColumn3d", "dispBeamColumn3d", "shell"]:
             out += String(',"section":', element.section)
@@ -456,6 +622,32 @@ def constraints_json(input: CaseInput) raises -> String:
     for i in range(len(input.mp_constraints)):
         finish_item(out, i)
         ref tie = input.mp_constraints[i]
+        if tie.type in ["equalDOF", "equalDOF_Mixed"]:
+            var constrained: List[Int] = [
+                tie.dof_1,
+                tie.dof_2,
+                tie.dof_3,
+                tie.dof_4,
+                tie.dof_5,
+                tie.dof_6,
+            ]
+            out += String(
+                '{"type":',
+                json_string(tie.type),
+                ',"retained_node":',
+                tie.retained_node,
+                ',"constrained_node":',
+                tie.constrained_node,
+                ',"dofs":',
+                json_ids(constrained, 0, tie.dof_count),
+            )
+            if tie.type == "equalDOF_Mixed":
+                var retained: List[Int] = []
+                for j in range(tie.dof_count):
+                    retained.append(tie.retained_dofs[j])
+                out += String(',"retained_dofs":', json_ids(retained, 0, tie.dof_count))
+            out += "}"
+            continue
         if tie.type != "rigidDiaphragm":
             raise Error("JSON export does not support constraint " + tie.type)
         var constrained: List[Int] = [

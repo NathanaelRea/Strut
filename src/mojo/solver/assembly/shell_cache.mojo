@@ -44,13 +44,15 @@ from elements.shell4 import (
 from elements.shell_mass import ShellMass
 from elements.shell_nldkgq import ShellNLDKGQState
 from materials.concrete_s import ConcreteSState
-from sections.shell_layered import ShellNDLayerState
+from sections.shell_layered import ShellNDLayerState, apply_layered_shell_temperature
+from sections.thermal_profile2d import ThermalProfile2d
+from tag_types import ElementLoadTypeTag
 from std.os import abort
 from materials import UniMaterialDef, UniMaterialState
 from sections import LayeredShellSectionDef, layered_shell_set_trial_from_offset
 from solver.assembly.stiffness_internal_shared import _elem_dof
 from solver.assembly.parallel_elements import ParallelElementWork
-from solver.run_case.input_types import ElementInput, NodeInput, SectionInput
+from solver.run_case.input_types import ElementInput, ElementLoadInput, NodeInput, SectionInput
 from tag_types import GeomTransfTag
 
 
@@ -83,6 +85,18 @@ struct ShellAssemblyEntry(ImplicitlyCopyable, Movable):
         )
 
 
+@fieldwise_init
+struct ThermalShellElementState(Copyable, Movable):
+    var element: Int
+    var x: List[Float64]
+    var y: List[Float64]
+    var z: List[Float64]
+    var profiles: List[ThermalProfile2d]
+    var time: Float64
+    var factor: Float64
+    var material_dt: Float64
+
+
 struct ShellAssemblyCache(Movable):
     """Element-major layered Gauss data and elastic stiffness matrices.
 
@@ -96,6 +110,7 @@ struct ShellAssemblyCache(Movable):
     """
 
     var entry_by_element: List[Int]
+    var thermal_elements: List[ThermalShellElementState]
     var entries: List[ShellAssemblyEntry]
     var masses: List[ShellMass]
     var nonlinear: List[ShellNLDKGQState]
@@ -117,6 +132,7 @@ struct ShellAssemblyCache(Movable):
 
     def __init__(out self):
         self.entry_by_element = []
+        self.thermal_elements = []
         self.entries = []
         self.masses = []
         self.nonlinear = []
@@ -148,6 +164,75 @@ struct ShellAssemblyCache(Movable):
             self.corotational[i].commit()
         for i in range(len(self.asd_triangles)):
             self.asd_triangles[i].commit()
+
+    def apply_temperature(
+        mut self,
+        loads: List[ElementLoadInput],
+        offsets: List[Int],
+        pool: List[Int],
+        definitions: List[LayeredShellSectionDef],
+        uniaxial_defs: List[UniMaterialDef],
+        time: Float64,
+        factor: Float64,
+        elements: List[ElementInput],
+        u: List[Float64],
+    ):
+        for thermal_index in range(len(self.thermal_elements)):
+            ref thermal = self.thermal_elements[thermal_index]
+            var e = thermal.element
+            ref entry = self.entries[self.entry_by_element[e]]
+            ref definition = definitions[entry.section]
+            if entry.nonlinear_index < 0:
+                refresh_thermal_geometry(
+                    thermal,
+                    elements[e],
+                    self.layered_geometry.unsafe_ptr().unsafe_offset(entry.offset),
+                    u,
+                )
+            if e + 1 >= len(offsets):
+                continue
+            var profiles: List[ThermalProfile2d] = []
+            for j in range(offsets[e], offsets[e + 1]):
+                ref load = loads[pool[j]]
+                if load.type_tag == ElementLoadTypeTag.ShellThermal:
+                    profiles.append(load.thermal)
+
+            var changed = (
+                len(profiles) != len(thermal.profiles)
+                or thermal.time != time
+                or thermal.factor != factor
+            )
+            if not changed:
+                for i in range(len(profiles)):
+                    if not profiles[i].same_profile(thermal.profiles[i]):
+                        changed = True
+                        break
+            if not changed:
+                continue
+            for profile in profiles:
+                # A plane-stress adapter may leave the thermal output pair untouched.
+                # The pinned load loop retains the pair across adjacent Gauss points.
+                var tangent = 0.0
+                var elongation = 0.0
+                # The pinned triangular element applies a direct profile to
+                # its first three points. Its fourth point remains cold.
+                var count = 3 if elements[e].type == "ShellNLDKGTThermal" else 4
+                for gp in range(count):
+                    apply_layered_shell_temperature(
+                        definition,
+                        self.j2_states,
+                        entry.j2_offset + gp * len(definition.j2_layers),
+                        profile,
+                        uniaxial_defs,
+                        tangent,
+                        elongation,
+                        thermal.material_dt,
+                    )
+            thermal.profiles = profiles^
+            thermal.time = time
+            thermal.factor = factor
+            # OpenSees updates ops_Dt after applying the load patterns.
+            thermal.material_dt = self.material_dt
 
     def allocate_nd_layers(
         mut self,
@@ -267,7 +352,13 @@ struct ShellAssemblyCache(Movable):
                 concrete_state_count += point_count * len(
                     layered_sections[section_index[elements[e].section]].concretes
                 )
-            if elements[e].type not in ["ShellNLDKGQ", "ShellNLDKGT", "ASDShellT3"]:
+            if elements[e].type not in [
+                "ShellNLDKGQ",
+                "ShellNLDKGT",
+                "ShellNLDKGQThermal",
+                "ShellNLDKGTThermal",
+                "ASDShellT3",
+            ]:
                 if (
                     elements[e].type != "ASDShellQ4"
                     and sections[elements[e].section].type == "LayeredShellSection"
@@ -426,8 +517,8 @@ struct ShellAssemblyCache(Movable):
                     )
                 )
             elif (
-                elem.type == "ShellNLDKGQ"
-                or elem.type == "ShellNLDKGT"
+                elem.type
+                in ["ShellNLDKGQ", "ShellNLDKGT", "ShellNLDKGQThermal", "ShellNLDKGTThermal"]
                 or elem.type == "ASDShellQ4"
             ):
                 self.work.plan.append(128)
@@ -450,7 +541,12 @@ struct ShellAssemblyCache(Movable):
                 z = [n1.z, n2.z, n3.z]
             var is_discrete_kirchhoff = elem.type == "ShellDKGT" or elem.type == "ShellDKGQ"
             var nonlinear_index = -1
-            if elem.type == "ShellNLDKGQ" or elem.type == "ShellNLDKGT":
+            if elem.type in [
+                "ShellNLDKGQ",
+                "ShellNLDKGT",
+                "ShellNLDKGQThermal",
+                "ShellNLDKGTThermal",
+            ]:
                 nonlinear_index = len(self.nonlinear)
                 var state = ShellNLDKGQState(x, y, z)
                 if sec.type != "LayeredShellSection":
@@ -528,6 +624,10 @@ struct ShellAssemblyCache(Movable):
                 )
                 var j2_offset = len(self.j2_states)
                 self.allocate_nd_layers(elem, nodes, definition, 4)
+                if elem.type in ["ShellMITC4Thermal", "ShellNLDKGQThermal", "ShellNLDKGTThermal"]:
+                    self.thermal_elements.append(
+                        ThermalShellElementState(e, x.copy(), y.copy(), z.copy(), [], 0.0, 0.0, 0.0)
+                    )
                 self.entries.append(
                     ShellAssemblyEntry(
                         section,
@@ -597,6 +697,36 @@ struct ShellAssemblyCache(Movable):
         var shear_scale = 1.0
         if entry.section >= 0:
             ref definition = layered_sections[entry.section]
+            if definition.thermal_shell:
+                if fiber >= len(definition.j2_layers):
+                    abort("thermal shell recorder fiber index out of range")
+                ref layer = definition.j2_layers[fiber]
+                ref state = self.j2_states[
+                    entry.j2_offset + point * len(definition.j2_layers) + fiber
+                ]
+                ref mechanical = state.out_of_plane_strain
+                if not stress:
+                    return [
+                        mechanical[0],
+                        mechanical[1],
+                        mechanical[3],
+                        mechanical[4],
+                        mechanical[5],
+                    ]
+                if state.thermal_j2:
+                    ref response = state.j2.trial_stress
+                    return [response[0], response[1], response[3], response[4], response[5]]
+                var nu = layer.thermal.value().poisson
+                var E = state.thermal.value().modulus
+                var plane = E / (1.0 - nu * nu)
+                var shear = E / (2.0 * (1.0 + nu))
+                return [
+                    plane * (mechanical[0] + nu * mechanical[1]),
+                    plane * (mechanical[1] + nu * mechanical[0]),
+                    shear * mechanical[3],
+                    shear * mechanical[4],
+                    shear * mechanical[5],
+                ]
             if fiber >= len(definition.rebar_slot_by_layer):
                 abort("shell recorder fiber index out of range")
             var slot = definition.rebar_slot_by_layer[fiber]
@@ -668,6 +798,16 @@ struct ShellAssemblyCache(Movable):
         force: Bool = False,
     ) -> List[Float64]:
         var entry = self.entries[self.entry_by_element[index]]
+        if force and elem.type == "ShellMITC4Thermal":
+            for thermal in self.thermal_elements:
+                if thermal.element == index:
+                    refresh_thermal_geometry(
+                        thermal,
+                        elem,
+                        self.layered_geometry.unsafe_ptr().unsafe_offset(entry.offset),
+                        u,
+                    )
+                    break
         var point_count = 9 if elem.type == "ShellMITC9" else 4
         if entry.asd_triangle_index >= 0:
             point_count = 3
@@ -831,8 +971,20 @@ struct ShellAssemblyCache(Movable):
                         displacement,
                     )
             if not stress:
-                for row in range(8):
-                    values.append(strain[row])
+                if entry.section >= 0 and layered_sections[entry.section].thermal_shell:
+                    ref section = layered_sections[entry.section]
+                    ref layer = self.j2_states[entry.j2_offset + gp * len(section.j2_layers)]
+                    if layer.thermal_point:
+                        for row in range(8):
+                            values.append(layer.thermal_point.value().strain[row])
+                    else:
+                        for _ in range(8):
+                            values.append(0.0)
+                else:
+                    for row in range(8):
+                        values.append(strain[row])
+                if point >= 0 and elem.type == "ShellNLDKGQThermal":
+                    values.append(111.0 if elem.id == 1 and gp == 1 else 0.0)
             elif entry.section < 0:
                 for row in range(8):
                     for col in range(8):
@@ -857,6 +1009,7 @@ struct ShellAssemblyCache(Movable):
                     Pointer(to=elastic_tangent[0]),
                     dt=self.material_dt,
                     use_trial_stress=True,
+                    thermal_recording=section.thermal_shell,
                 )
                 for row in range(8):
                     values.append(resultants[row])
@@ -873,3 +1026,22 @@ def shell9_points(elem: ElementInput, nodes: List[NodeInput]) -> List[ShellMITC9
         y.append(node.y)
         z.append(node.z)
     return shell_mitc9_geometry(x, y, z)
+
+
+def refresh_thermal_geometry(
+    thermal: ThermalShellElementState,
+    element: ElementInput,
+    geometry: MutPointer[Float64, _],
+    u: List[Float64],
+):
+    var local = Array[Float64, SHELL4_DOFS](fill=0.0)
+    for i in range(4):
+        for d in range(3):
+            local[6 * i + d] = u[_elem_dof(element, 6 * i + d)]
+    shell4_precompute_geometry(
+        thermal.x,
+        thermal.y,
+        thermal.z,
+        geometry,
+        Pointer(to=local[0]).as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
+    )

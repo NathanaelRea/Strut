@@ -89,6 +89,7 @@ def assemble_regional_rayleigh(
                 node_y[i],
                 node_x[j],
                 node_y[j],
+                section.bending_z,
             )
         mats.assembler.add_element_matrix(e, elem_free_pool, elem_dof_offsets[e], 6, stiffness)
     swap(mats.assembler.values, mats.regional_damping)

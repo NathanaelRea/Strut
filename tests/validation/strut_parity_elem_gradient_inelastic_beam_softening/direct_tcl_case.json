@@ -1,0 +1,8 @@
+{
+  "name": "strut_parity_elem_gradient_inelastic_beam_softening",
+  "entry_tcl": "tests/fixtures/strut_parity/elem_gradient_inelastic_beam_softening.tcl",
+  "tcl_source_version": "3.8.0",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true
+}

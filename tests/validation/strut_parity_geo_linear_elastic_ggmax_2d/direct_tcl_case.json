@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_linear_elastic_ggmax_2d",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/linear_elastic_ggmax_2d.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Two-dimensional Hardin\u2013Drnevich stiffness reduction in a plane-strain quad."
+}

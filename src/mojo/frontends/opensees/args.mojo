@@ -1,3 +1,6 @@
+from std.ffi import c_int, external_call
+
+
 trait CommandArgs(Copyable & Deinitable):
     """Argument view with OpenSees command positions. Index 0 is the command name."""
 
@@ -60,6 +63,13 @@ def integers[A: CommandArgs](a: A, start: Int, stop: Int) raises -> List[Int]:
     for index in range(start, stop):
         values.append(a.integer(index))
     return values^
+
+
+def element_response_index[A: CommandArgs](args: A, position: Int) -> Int:
+    # Element::setResponse and element parameter selectors receive char**,
+    # including when OpenSeesPy supplies a number or a numeric string.
+    var token = args.token(position)
+    return Int(external_call["atoi", c_int](token.as_c_string_span().ptr()))
 
 
 def optional_integer[A: CommandArgs](a: A, count: Int, index: Int, default: Int) raises -> Int:

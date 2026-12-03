@@ -1,0 +1,12 @@
+{
+  "name": "strut_parity_geo_steel_z01",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/steel_z01.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "tcl_source_version": "3.8.0",
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "SteelZ01 truss history with nested tension and compression reversals. Compares displacement, material stress, and tangent."
+}

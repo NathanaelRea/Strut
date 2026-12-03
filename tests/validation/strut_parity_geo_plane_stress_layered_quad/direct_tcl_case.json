@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_plane_stress_layered_quad",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/plane_stress_layered_quad.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Standard quad with nested plane-stress layer factors and independently copied materials."
+}

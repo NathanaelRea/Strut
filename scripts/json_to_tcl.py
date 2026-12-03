@@ -377,10 +377,32 @@ def _material_dependency_ids(material):
     params = material.get("params", {})
     if material.get("type") == "FluidSolidPorous":
         return [params["material"]]
+    if mat_type in {
+        "ReinforcedConcretePlaneStress",
+        "ReinforceConcretePlaneStress",
+        "FAReinforcedConcretePlaneStress",
+        "FAReinforceConcretePlaneStress",
+        "RAFourSteelRCPlaneStress",
+        "FAFourSteelRCPlaneStress",
+        "PrestressedConcretePlaneStress",
+        "FAPrestressedConcretePlaneStress",
+        "RAFourSteelPCPlaneStress",
+        "FAFourSteelPCPlaneStress",
+    }:
+        steels = range(1, 5 if "FourSteel" in mat_type else 3)
+        return [
+            *(int(params[f"steel{i}"]) for i in steels),
+            int(params["concrete1"]),
+            int(params["concrete2"]),
+        ]
     if mat_type in {"Parallel", "Series"}:
         return params["materials"]
+    if mat_type == "ASDSteel1D" and "slip" in params:
+        return [params["slip"]]
     if mat_type in {
         "Fatigue",
+        "Continuum",
+        "DuctileFracture",
         "MinMax",
         "TensionOnly",
         "Damper",
@@ -467,17 +489,39 @@ def _emit_time_series(f, ts, case_dir: Path, case_data: dict):
             factor,
             *options,
         )
-    elif ts_type == "Trig":
-        for key in ("t_start", "t_finish", "period"):
+    elif ts_type in ("Trig", "Triangle", "Pulse", "Rectangular", "Ramp", "MPAcc"):
+        keys = ["t_start", "ramp_duration" if ts_type == "Ramp" else "t_finish"]
+        if ts_type not in ("Rectangular", "Ramp"):
+            keys.append("period")
+        for key in keys:
             if key not in ts:
-                raise ValueError(f"Trig time_series missing {key}")
-        line = (
-            f"timeSeries Trig {tag} {ts['t_start']} {ts['t_finish']} {ts['period']}"
-            f" -phaseShift {ts.get('phase_shift', 0.0)}"
-            f" -factor {factor}"
-            f" -zeroShift {ts.get('zero_shift', 0.0)}"
-        )
-        f.write(line + "\n")
+                raise ValueError(f"{ts_type} time_series missing {key}")
+        options = ["-AFactor" if ts_type == "MPAcc" else "-factor", factor]
+        if ts_type in ("Trig", "Triangle", "Pulse"):
+            options.extend(
+                (
+                    "-phaseShift",
+                    ts.get("phase_shift", 0.0),
+                    "-zeroShift",
+                    ts.get("zero_shift", 0.0),
+                )
+            )
+        if ts_type == "Pulse":
+            options.extend(("-width", ts.get("pulse_width", 0.5)))
+        elif ts_type == "Ramp":
+            options.extend(
+                (
+                    "-offset",
+                    ts.get("zero_shift", 0.0),
+                    "-smooth",
+                    ts.get("smoothness", 0.0),
+                )
+            )
+        elif ts_type == "MPAcc":
+            options.extend(
+                ("-gammaMP", ts.get("gamma_mp", 1.0), "-nuMP", ts.get("nu_mp", 90.0))
+            )
+        f.call("timeSeries", ts_type, tag, *(ts[key] for key in keys), *options)
     else:
         raise ValueError(f"unsupported time_series type: {ts_type}")
 
@@ -520,8 +564,8 @@ def _emit_uniform_excitations(f, pattern, ndm, ts_tags):
     for index, excitation in enumerate(excitations, start=1):
         pattern_tag = int(excitation.get("tag", index))
         direction = int(excitation.get("direction", 0))
-        if direction < 1 or direction > ndm:
-            raise ValueError("UniformExcitation direction out of range 1..ndm")
+        if direction < 1 or direction > ndm * (ndm + 1) // 2:
+            raise ValueError("UniformExcitation direction out of range")
         accel_tag = excitation.get("accel", excitation.get("time_series"))
         if accel_tag is None or int(accel_tag) not in ts_tags:
             raise ValueError(
@@ -529,6 +573,9 @@ def _emit_uniform_excitations(f, pattern, ndm, ts_tags):
             )
         velocity = float(excitation.get("vel0", 0.0))
         options = f" -vel0 {velocity}" if velocity else ""
+        factor = float(excitation.get("factor", 1.0))
+        if factor != 1.0:
+            options += f" -fact {factor}"
         f.write(
             f"pattern UniformExcitation {pattern_tag} {direction} -accel {int(accel_tag)}{options}\n"
         )
@@ -808,6 +855,52 @@ def _validate_displacement_control_cutback(integrator, label):
     if min_du < 0.0:
         raise ValueError(f"{label} min_du must be >= 0")
     return cutback, max_cutbacks, min_du
+
+
+def _transient_integrator_command(options):
+    kind = options.get("type", "Newmark")
+    if kind in ("CentralDifferenceAlternative", "CentralDifferenceNoDamping"):
+        return f"integrator {kind}"
+    if kind in ("HHTGeneralizedExplicit", "HHTGeneralizedExplicit_TP"):
+        if "rho_inf" in options:
+            arguments = [options["rho_inf"], options["alpha_f"]]
+        else:
+            arguments = [
+                options.get("alpha_m", 1.0),
+                options.get("alpha_f", 1.0),
+                options.get("beta", 0.25),
+                options.get("gamma", 0.5),
+            ]
+        if kind == "HHTGeneralizedExplicit" and options.get(
+            "update_element_disp", False
+        ):
+            arguments.append("-updateElemDisp")
+        return f"integrator {kind} " + " ".join(map(str, arguments))
+    generalized = ("AlphaOSGeneralized_TP", "HHTGeneralized", "HHTGeneralized_TP")
+    if kind in (*generalized, "AlphaOS_TP", "HHT_TP"):
+        if kind in generalized and "rho_inf" in options:
+            arguments = [options["rho_inf"]]
+        elif kind in generalized:
+            arguments = [
+                options.get("alpha_m", 1.0),
+                options.get("alpha_f", 1.0),
+                options.get("beta", 0.25),
+                options.get("gamma", 0.5),
+            ]
+        else:
+            arguments = [options.get("alpha_f", 1.0)]
+            if "beta" in options or "gamma" in options:
+                alpha = arguments[0]
+                arguments += [
+                    options.get("beta", 0.25 * (2.0 - alpha) ** 2),
+                    options.get("gamma", 1.5 - alpha),
+                ]
+        if kind.startswith("AlphaOS") and options.get("update_element_disp", False):
+            arguments.append("-updateElemDisp")
+        return f"integrator {kind} " + " ".join(map(str, arguments))
+    if kind == "Newmark":
+        return f"integrator Newmark {options.get('gamma', 0.5)} {options.get('beta', 0.25)}"
+    raise ValueError(f"unsupported transient integrator: {kind}")
 
 
 def _test_command_line(
@@ -1329,6 +1422,8 @@ def emit_case(json_path, output_path, writer=TclWriter):
             "ShellDKGQ",
             "ShellNLDKGT",
             "ShellNLDKGQ",
+            "ShellNLDKGQThermal",
+            "ShellNLDKGTThermal",
             "ASDShellT3",
             "ASDShellQ4",
         }
@@ -1387,7 +1482,10 @@ def emit_case(json_path, output_path, writer=TclWriter):
             if ndm == 3 and "z" not in node:
                 raise ValueError(f"ndm=3 node {node_id} missing z coordinate")
             coordinates = (node[axis] for axis in "xyz"[:ndm])
-            f.call("node", node_id, *coordinates, *ndf_option)
+            thermal_option = (
+                ("-temp", node["temperature"]) if "temperature" in node else ()
+            )
+            f.call("node", node_id, *coordinates, *ndf_option, *thermal_option)
 
             fix = _constraints_to_fix(node_ndf, node.get("constraints"))
             if fix is not None:
@@ -1414,6 +1512,16 @@ def emit_case(json_path, output_path, writer=TclWriter):
                         raise ValueError(f"equalDOF dof {dof} out of range 1..{ndf}")
                     dof_vals.append(dof)
                 f.call("equalDOF", retained, constrained_node, *dof_vals)
+                continue
+            if mpc_type == "equalDOF_Mixed":
+                dofs = mpc.get("dofs", [])
+                retained_dofs = mpc.get("retained_dofs", [])
+                if not dofs or len(dofs) != len(retained_dofs):
+                    raise ValueError(
+                        "equalDOF_Mixed requires one retained DOF per constrained DOF"
+                    )
+                pairs = [dof for pair in zip(retained_dofs, dofs) for dof in pair]
+                f.call("equalDOF_Mixed", retained, constrained_node, len(dofs), *pairs)
                 continue
             if mpc_type == "rigidDiaphragm":
                 perp_dirn = mpc.get("perp_dirn")
@@ -1466,6 +1574,16 @@ def emit_case(json_path, output_path, writer=TclWriter):
                 )
 
         # Materials (Elastic/Steel01/Steel02/Concrete01/Concrete02 uniaxial or ElasticIsotropic)
+        reserved_damage_tags = {
+            int(tag)
+            for element in data["elements"]
+            for tag in element.get("joint_damage_tags", [])
+        }
+        snap_damage_tags = (
+            tag for tag in range(-1, -2147483648, -1) if tag not in reserved_damage_tags
+        )
+        oo_tags = iter(range(-1, -2147483648, -1))
+        calibrated_pinching = {}
         for mat in _ordered_materials(materials):
             params = mat["params"]
             if mat["type"] == "Elastic":
@@ -1547,6 +1665,30 @@ def emit_case(json_path, output_path, writer=TclWriter):
             elif mat["type"] == "TensionOnly":
                 f.write(
                     f"uniaxialMaterial TensionOnly {mat['id']} {params['material']}\n"
+                )
+            elif mat["type"] == "DuctileFracture":
+                flags = "".join(
+                    f" -{key} {params.get(key, 0.0)}"
+                    for key in (
+                        "c_mono",
+                        "c_cycl",
+                        "c_symm",
+                        "E_s",
+                        "esu",
+                        "k1",
+                        "k2",
+                        "db",
+                        "b1",
+                        "b2",
+                        "FImax",
+                        "c_dete",
+                        "minStrain",
+                        "maxStrain",
+                    )
+                    if key in params or key in ("c_mono", "c_cycl", "c_symm")
+                )
+                f.write(
+                    f"uniaxialMaterial DuctileFracture {mat['id']} {params['material']}{flags}\n"
                 )
             elif mat["type"] == "MinMax":
                 flags = "".join(
@@ -1797,15 +1939,361 @@ def emit_case(json_path, output_path, writer=TclWriter):
                     str(values[35]),
                     str(-values[36]),
                 ]
+                for key in ("defoLimitStates", "forceLimitStates"):
+                    if params.get(key):
+                        tokens.extend([f"-{key}", *map(str, params[key])])
                 f.write(
                     f"uniaxialMaterial HystereticSM {mat['id']} {' '.join(tokens)}\n"
                 )
-            elif mat["type"] == "IMKBilin":
-                values = " ".join(map(str, params["values"]))
-                f.write(f"uniaxialMaterial IMKBilin {mat['id']} {values}\n")
-            elif mat["type"] == "IMKPinching":
-                values = " ".join(map(str, params["values"]))
-                f.write(f"uniaxialMaterial IMKPinching {mat['id']} {values}\n")
+            elif mat["type"] in {"pyUCLA", "PYUCLA"}:
+                values = [
+                    mat["id"],
+                    params.get("soilType", 1),
+                    params["pult"],
+                    params["y50"],
+                    params["Cd"],
+                ]
+                f.write(f"uniaxialMaterial {mat['type']} {_format_list(values)}\n")
+            elif mat["type"] == "FRPConfinedConcrete02":
+                values = params["values"]
+                flags = {6: "", 8: "-Ultimate ", 10: "-JacketC "}
+                if len(values) not in flags:
+                    raise ValueError(
+                        "FRPConfinedConcrete02 expects six unconfined, eight ultimate or ten jacket values"
+                    )
+                first = _format_list(values[:3])
+                last = _format_list(values[3:])
+                f.write(
+                    f"uniaxialMaterial FRPConfinedConcrete02 {mat['id']} {first} {flags[len(values)]}{last}\n"
+                )
+            elif mat["type"] == "DowelType":
+                values = params["values"]
+                envelope = params["envelope"]
+                if envelope not in {"-exponential", "-bezier", "-piecewise"}:
+                    raise ValueError(f"unknown DowelType envelope {envelope}")
+                first = _format_list(values[:11])
+                last = _format_list(values[11:])
+                f.write(
+                    f"uniaxialMaterial DowelType {mat['id']} {first} {envelope} {last}\n"
+                )
+            elif mat["type"] == "OOHysteretic":
+                tags = []
+                for key in ("positive", "negative"):
+                    if key not in params:
+                        continue
+                    side = params[key]
+                    bb = side["backbone"]
+                    if bb.get("multiplier", 1) != 1:
+                        raise ValueError("OOHysteretic requires an unscaled backbone")
+                    bb_tag = next(oo_tags)
+                    tags.append(bb_tag)
+                    f.write(
+                        f"hystereticBackbone {bb['backbone']} {bb_tag} {_format_list(bb['values'])}\n"
+                    )
+                    for command, prop in (
+                        ("unloadingRule", "unloading"),
+                        ("stiffnessDegradation", "stiffness"),
+                        ("strengthDegradation", "strength"),
+                    ):
+                        rule = side[prop]
+                        tag = next(oo_tags)
+                        tags.append(tag)
+                        f.write(
+                            f"{command} {rule['type']} {tag} {_format_list(rule['values'])}\n"
+                        )
+                args = _format_list(
+                    [*tags, params.get("pinchX", 0), params.get("pinchY", 1)]
+                )
+                f.write(f"uniaxialMaterial OOHysteretic {mat['id']} {args}\n")
+            elif mat["type"] == "GMG_CyclicReinforcedConcrete":
+                f.write(
+                    f"uniaxialMaterial GMG_CyclicReinforcedConcrete {mat['id']} "
+                    + _format_list(params["values"])
+                    + "\n"
+                )
+            elif mat["type"] == "ASDSteel1D":
+                args = [str(params[key]) for key in ("E", "sy", "su", "eu")]
+                if params.get("implex"):
+                    args.append("-implex")
+                if (
+                    "implexErrorTolerance" in params
+                    or "implexTimeReductionLimit" in params
+                ):
+                    args.extend(
+                        (
+                            "-implexControl",
+                            str(params.get("implexErrorTolerance", 0.05)),
+                            str(params.get("implexTimeReductionLimit", 0.01)),
+                        )
+                    )
+                if params.get("auto_regularization"):
+                    args.append("-auto_regularization")
+                for key in ("K_alpha", "max_iter", "tolU", "tolR"):
+                    if key in params:
+                        args.extend((f"-{key}", str(params[key])))
+                if params.get("fracture"):
+                    args.append("-fracture")
+                    if "radius" in params:
+                        args.append(str(params["radius"]))
+                if "slip" in params:
+                    args.extend(("-slip", str(params["slip"])))
+                    if not params.get("fracture"):
+                        args.append(str(params["radius"]))
+                if "buckling" in params:
+                    args.extend(("-buckling", str(params["buckling"])))
+                    if not params.get("fracture"):
+                        args.append(str(params["radius"]))
+                f.write(
+                    f"uniaxialMaterial ASDSteel1D {mat['id']} " + " ".join(args) + "\n"
+                )
+            elif (
+                mat["type"] in {"LimitState", "PinchingLimitState"}
+                and "rotationShear" in params
+            ):
+                curve = params["rotationShear"]
+                tag = mat["id"]
+                column = int(curve[8])
+                rotation = [
+                    column,
+                    *map(int, curve[11:14]),
+                    curve[0],
+                    curve[7],
+                    curve[6],
+                ]
+                if curve[2] == 0:
+                    rotation.append(curve[1])
+                else:
+                    rotation.extend([int(curve[2]), *curve[15:29]])
+                curve_line = (
+                    f"limitCurve RotationShearCurve {tag} "
+                    + _format_list(rotation)
+                    + "\n"
+                )
+                if mat["type"] == "LimitState":
+                    fields = [*params["values"], tag, 2]
+                    if params.get("degrade"):
+                        fields.append(1)
+                else:
+                    fields = [
+                        params["nodeT"],
+                        params["nodeB"],
+                        params["driftAxis"],
+                        params["Kelas"],
+                        2,
+                        tag,
+                    ]
+                    if "column" in params:
+                        fields.append(params["column"])
+                        calibrated_pinching.setdefault(params["column"], [])
+                    fields.extend(params["values"])
+                material_line = (
+                    f"uniaxialMaterial {mat['type']} {tag} "
+                    + _format_list(fields)
+                    + "\n"
+                )
+                calibrated_pinching.setdefault(column, []).extend(
+                    [curve_line, material_line]
+                )
+            elif mat["type"] == "PinchingLimitState":
+                shear = "shear" in params
+                curve = params["shear"] if shear else params["threePoint"]
+                curve_kind = "Shear" if shear else "ThreePoint"
+                curve_tag = mat["id"]
+                mode_arguments = curve[9:11] if curve[9] == 1 else curve[9:15]
+                args = [
+                    int(curve[8]),
+                    *curve[:8],
+                    *(int(value) for value in mode_arguments),
+                ]
+                if shear and curve[9] == 2:
+                    args.append(curve[15])
+                f.write(
+                    f"limitCurve {curve_kind} {curve_tag} " + _format_list(args) + "\n"
+                )
+                if "column" in params:
+                    fields = [
+                        params["nodeT"],
+                        params["nodeB"],
+                        params["driftAxis"],
+                        params["Kelas"],
+                        2,
+                        curve_tag,
+                        params["column"],
+                        *params["values"],
+                    ]
+                    line = (
+                        f"uniaxialMaterial PinchingLimitState {mat['id']} "
+                        + _format_list(fields)
+                        + "\n"
+                    )
+                    calibrated_pinching.setdefault(params["column"], []).append(line)
+                    continue
+                fields = [
+                    params["nodeT"],
+                    params["nodeB"],
+                    params["driftAxis"],
+                    params["Kelas"],
+                    2,
+                    curve_tag,
+                    *params["values"],
+                ]
+                f.write(
+                    f"uniaxialMaterial PinchingLimitState {mat['id']} "
+                    + _format_list(fields)
+                    + "\n"
+                )
+            elif mat["type"] == "LimitState":
+                if "axial" in params:
+                    curve = params["axial"]
+                    curve_tag = mat["id"]
+                    args = [
+                        int(curve[8]),
+                        curve[0],
+                        curve[6],
+                        curve[7],
+                        int(curve[9]),
+                        int(curve[10]),
+                    ]
+                    if curve[9] == 2:
+                        args.extend((*map(int, curve[11:15]), curve[15]))
+                    f.write(
+                        f"limitCurve Axial {curve_tag} " + _format_list(args) + "\n"
+                    )
+                    options = [curve_tag, 1]
+                    if params.get("degrade"):
+                        options.append(1)
+                    f.write(
+                        f"uniaxialMaterial LimitState {mat['id']} "
+                        + _format_list([*params["values"], *options])
+                        + "\n"
+                    )
+                    continue
+                shear = "shear" in params
+                curve = params["shear"] if shear else params["threePoint"]
+                curve_kind = "Shear" if shear else "ThreePoint"
+                curve_tag = mat["id"]
+                mode_arguments = curve[9:11] if curve[9] == 1 else curve[9:15]
+                args = [
+                    int(curve[8]),
+                    *curve[:8],
+                    *(int(value) for value in mode_arguments),
+                ]
+                if shear and curve[9] == 2:
+                    args.append(curve[15])
+                f.write(
+                    f"limitCurve {curve_kind} {curve_tag} " + _format_list(args) + "\n"
+                )
+                options = [curve_tag, 2]
+                if params.get("degrade"):
+                    options.append(1)
+                f.write(
+                    f"uniaxialMaterial LimitState {mat['id']} "
+                    + _format_list([*params["values"], *options])
+                    + "\n"
+                )
+            elif mat["type"] == "ASDConcrete1D":
+                args = [str(params["E"])]
+                for key in ("fc", "ft", "eta", "implexAlpha"):
+                    if key in params:
+                        args.extend((f"-{key}", str(params[key])))
+                for key in ("implex", "tangent"):
+                    if params.get(key):
+                        args.append(f"-{key}")
+                for key in ("Te", "Ts", "Td", "Ce", "Cs", "Cd"):
+                    if key in params:
+                        args.extend((f"-{key}", "{" + _format_list(params[key]) + "}"))
+                if "lch_ref" in params:
+                    args.extend(("-autoRegularization", str(params["lch_ref"])))
+                if (
+                    "implexErrorTolerance" in params
+                    or "implexTimeReductionLimit" in params
+                ):
+                    args.extend(
+                        (
+                            "-implexControl",
+                            str(params.get("implexErrorTolerance", 0.05)),
+                            str(params.get("implexTimeReductionLimit", 0.01)),
+                        )
+                    )
+                f.write(
+                    f"uniaxialMaterial ASDConcrete1D {mat['id']} "
+                    + " ".join(args)
+                    + "\n"
+                )
+            elif mat["type"] == "SteelDRC":
+                values = params["values"]
+                if len(values) not in {5, 15}:
+                    raise ValueError(
+                        "SteelDRC expects five backbone values or fifteen normalized properties"
+                    )
+                args = _format_list(values[:5])
+                if len(values) == 15:
+                    args += (
+                        f" -Psh {values[5]} -shPoint {values[6]} {values[7]}"
+                        f" -fractStrain {values[8]} -omegaFac {values[9]}"
+                        f" -bausch {int(values[10])} -stiffOutput {int(values[11])}"
+                        f" -viscousDamper {values[12]} {values[13]} -Dfu {values[14]}"
+                    )
+                f.write(f"uniaxialMaterial SteelDRC {mat['id']} {args}\n")
+            elif mat["type"] in {
+                "ECC01",
+                "Cast",
+                "CastFuse",
+                "ConcreteSakaiKawashima",
+                "FRCC",
+                "SLModel",
+                "Masonry",
+                "Masonryt",
+                "DoddRestr",
+                "Dodd_Restrepo",
+                "DoddRestrepo",
+                "Restrepo",
+                "SmoothPSConcrete",
+                "SAWS",
+                "SAWSMaterial",
+                "Bond_SP01",
+                "Bond",
+                "BoucWenInfill",
+                "ConcreteECThermal",
+                "Concrete02Thermal",
+                "ConcreteZBH_original",
+                "ConcreteZBH_smoothed",
+                "ConcreteZBH_fitted",
+                "IMKBilin",
+                "IMKPeakOriented",
+                "IMKPinching",
+                "Steel2",
+                "Steel03",
+                "SteelZ01",
+                "SteelZ01Material",
+                "ConcreteZ01",
+                "ConcreteZ01Material",
+                "ConcreteL01",
+                "ConcreteL01Material",
+                "TendonL01",
+                "TendonL01Material",
+                "TDConcrete",
+                "TDConcreteEXP",
+                "TDConcreteNL",
+                "TDConcreteMC10",
+                "TDConcreteMC10NL",
+            }:
+                values = params["values"]
+                if mat["type"] == "BoucWenInfill":
+                    max_iterations = int(values[-1])
+                    if max_iterations != values[-1]:
+                        raise ValueError("BoucWenInfill maxNumIter must be an integer")
+                    values = [*values[:-1], max_iterations]
+                f.write(
+                    f"uniaxialMaterial {mat['type']} {mat['id']} {_format_list(values)}\n"
+                )
+            elif mat["type"] == "ShearPanel":
+                values = params["values"]
+                if len(values) not in {28, 39}:
+                    raise ValueError("ShearPanel expects 28 or 39 numeric properties")
+                f.write(
+                    f"uniaxialMaterial ShearPanel {mat['id']} {_format_list(values)}\n"
+                )
             elif mat["type"] == "Pinching4":
                 values = " ".join(map(str, params["values"]))
                 f.write(
@@ -1879,13 +2367,117 @@ def emit_case(json_path, output_path, writer=TclWriter):
                 f.write(
                     f"uniaxialMaterial {mat['type']} {mat['id']} {_format_list(values)}\n"
                 )
-            elif mat["type"] == "Hardening":
+            elif mat["type"] in {"Hardening", "Hardening02"}:
                 values = [params[key] for key in ("E", "sigmaY", "Hiso", "Hkin")]
                 if "eta" in params:
                     values.append(params["eta"])
                 f.write(
-                    f"uniaxialMaterial Hardening {mat['id']} {_format_list(values)}\n"
+                    f"uniaxialMaterial {mat['type']} {mat['id']} {_format_list(values)}\n"
                 )
+            elif mat["type"] in {
+                "Steel02Thermal",
+                "SteelECThermal",
+                "StainlessECThermal",
+            }:
+                grade = (
+                    params.get("grade", "") if mat["type"] != "Steel02Thermal" else ""
+                )
+                values = [grade, *params["values"]] if grade else params["values"]
+                f.write(
+                    f"uniaxialMaterial {mat['type']} {mat['id']} {_format_list(values)}\n"
+                )
+            elif mat["type"] in {"KikuchiAikenHDR", "KikuchiAikenLRB"}:
+                hdr = mat["type"] == "KikuchiAikenHDR"
+                required = 3 if hdr else 8
+                values = params["values"]
+                args = [int(values[0]), *values[1:required]]
+                if len(values) == required + 5:
+                    if hdr:
+                        args.extend(["-coGHU", *values[3:6], "-coMSS", *values[6:8]])
+                    else:
+                        args.extend(
+                            [
+                                "-T",
+                                values[8],
+                                "-coKQ",
+                                *values[9:11],
+                                "-coMSS",
+                                *values[11:13],
+                            ]
+                        )
+                elif len(values) != required:
+                    raise ValueError(
+                        f"{mat['type']} has an invalid number of parameters"
+                    )
+                f.write(
+                    f"uniaxialMaterial {mat['type']} {mat['id']} {_format_list(args)}\n"
+                )
+            elif mat["type"] in {
+                "Bilinear",
+                "Clough",
+                "clough",
+                "CloughHenry",
+                "CloughDamage",
+                "Clough_Damage",
+                "Pinching",
+                "pinching",
+                "PinchingDamage",
+                "Pinching_Damage",
+                "pinchingDamage",
+                "pinching_Damage",
+            }:
+                name = mat["type"]
+                slots = (
+                    3 if name == "Bilinear" else 4 if "damage" in name.lower() else 0
+                )
+                models = params.get("damage", [None] * slots)
+                if len(models) != slots:
+                    raise ValueError(
+                        f"{name} damage list does not match the constructor slots"
+                    )
+                tags = []
+                for model in models:
+                    if model is None:
+                        tags.append(0)
+                        continue
+                    tag = next(snap_damage_tags)
+                    tags.append(tag)
+                    values = list(model["parameters"])
+                    name = model["model"]
+                    if name == "NormalizedPeak":
+                        values.append(
+                            "plasticDefo"
+                            if model["measure"] == "plastic"
+                            else model["measure"]
+                        )
+                    elif name == "Kratzig":
+                        values.extend([0, 0])
+                    f.write(
+                        f"damageModel {name} {tag} " + " ".join(map(str, values)) + "\n"
+                    )
+                args = [*params["values"], *tags]
+                f.write(
+                    f"uniaxialMaterial {mat['type']} {mat['id']} {_format_list(args)}\n"
+                )
+            elif mat["type"] == "SPSW02":
+                values = params["values"]
+                count = len(values)
+                if count not in {12, 14}:
+                    raise ValueError(
+                        "SPSW02 expects twelve geometry or fourteen direct properties"
+                    )
+                end = count - 6
+                flag = "-geom" if count == 12 else "-params"
+                args = [
+                    *values[:2],
+                    flag,
+                    *values[2:end],
+                    "-R",
+                    values[end],
+                    "-Damage",
+                    *values[end + 1 :],
+                ]
+                f.write(f"uniaxialMaterial SPSW02 {mat['id']} {_format_list(args)}\n")
             elif mat["type"] == "Steel02":
                 fy = params["Fy"]
                 E0 = params["E0"]
@@ -2014,6 +2606,10 @@ def emit_case(json_path, output_path, writer=TclWriter):
             }:
                 values = " ".join(map(str, params["values"]))
                 f.write(f"uniaxialMaterial {mat['type']} {mat['id']} {values}\n")
+            elif mat["type"] == "Continuum":
+                f.write(
+                    f"uniaxialMaterial Continuum {mat['id']} {params['material']}\n"
+                )
             elif mat["type"] == "Fatigue":
                 options = "".join(
                     f" -{key} {params[key]}"
@@ -2116,6 +2712,11 @@ def emit_case(json_path, output_path, writer=TclWriter):
                 f.write(
                     f"nDMaterial {mat['type']} {mat['id']} {_format_list(values)}\n"
                 )
+            elif mat["type"] == "Simplified3DJ2":
+                values = _format_list(
+                    [params[key] for key in ("G", "K", "sig0", "H_kin", "H_iso")]
+                )
+                f.write(f"nDMaterial Simplified3DJ2 {mat['id']} {values}\n")
             elif mat["type"] == "FluidSolidPorous":
                 values = [params[name] for name in ("nd", "material", "bulkModulus")]
                 if "atmPressure" in params:
@@ -2188,14 +2789,14 @@ def emit_case(json_path, output_path, writer=TclWriter):
                 f.write(
                     f"nDMaterial {mat['type']} {mat['id']} {' '.join(map(str, values))}\n"
                 )
-            elif mat["type"] == "J2Plasticity":
+            elif mat["type"] in {"J2Plasticity", "J2PlasticityThermal", "J2Thermal"}:
                 params = mat["params"]
                 values = " ".join(
                     str(params[key])
                     for key in ("K", "G", "sig0", "sigInf", "delta", "H")
                 )
                 f.write(
-                    f"nDMaterial J2Plasticity {mat['id']} {values} {params.get('eta', 0)}\n"
+                    f"nDMaterial {mat['type']} {mat['id']} {values} {params.get('eta', 0)}\n"
                 )
             elif mat["type"] == "FluidSolidPorous":
                 values = [
@@ -2391,6 +2992,7 @@ def emit_case(json_path, output_path, writer=TclWriter):
                 "PM4Sand",
                 "PM4Silt",
                 "ManzariDafalias",
+                "ManzariDafaliasRO",
                 "SAniSandMS",
                 "stressDensity",
                 "StressDensity",
@@ -2403,7 +3005,226 @@ def emit_case(json_path, output_path, writer=TclWriter):
                 f.write(
                     f"nDMaterial {mat['type']} {mat['id']} {_format_list(values)}\n"
                 )
-            elif mat["type"] == "DruckerPrager":
+            elif mat["type"] in {
+                "ConcreteMcftNonLinear5",
+                "ConcreteMcftNonlinear5",
+                "ConcreteMcftNonLinear7",
+                "ConcreteMcftNonlinear7",
+            }:
+                values = [
+                    params[key]
+                    for key in (
+                        "fcu",
+                        "ecu",
+                        "Ec",
+                        "fcr",
+                        "Esv",
+                        "fyv",
+                        "alphaV",
+                        "RoV",
+                    )
+                ]
+                f.write(
+                    f"nDMaterial {mat['type']} {mat['id']} {_format_list(values)}\n"
+                )
+            elif mat["type"] in {
+                "ReinforcedConcretePlaneStress",
+                "ReinforceConcretePlaneStress",
+                "FAReinforcedConcretePlaneStress",
+                "FAReinforceConcretePlaneStress",
+                "RAFourSteelRCPlaneStress",
+                "FAFourSteelRCPlaneStress",
+                "PrestressedConcretePlaneStress",
+                "FAPrestressedConcretePlaneStress",
+                "RAFourSteelPCPlaneStress",
+                "FAFourSteelPCPlaneStress",
+            }:
+                kind = mat["type"]
+                four = "FourSteel" in kind
+                prestressed = "Prestressed" in kind or "SteelPC" in kind
+                indices = range(1, 5 if four else 3)
+                values = [
+                    params.get("rho", 0.0),
+                    *(int(params[f"steel{i}"]) for i in indices),
+                    int(params["concrete1"]),
+                    int(params["concrete2"]),
+                ]
+                if kind == "PrestressedConcretePlaneStress":
+                    values.extend([0, 0])
+                values.extend(params[f"angle{i}"] for i in indices)
+                values.extend(params[f"ratio{i}"] for i in indices)
+                if prestressed:
+                    values.append(params["pstrain1"])
+                    if four:
+                        values.append(params["pstrain2"])
+                    values.extend(params[name] for name in ("fpc", "fy1", "fy2"))
+                else:
+                    values.extend(params[name] for name in ("fpc", "fy"))
+                values.extend(params[name] for name in ("E0", "epsc0"))
+                f.write(f"nDMaterial {kind} {mat['id']} {_format_list(values)}\n")
+            elif mat["type"] == "VonPapaDamage":
+                f.write(
+                    f"nDMaterial VonPapaDamage {mat['id']} {_format_list(params['values'])}\n"
+                )
+            elif mat["type"] in {"MultiaxialCyclicPlasticity", "MCP"}:
+                values = [
+                    params.get("rho", 0.0),
+                    *(
+                        params[name]
+                        for name in ("K", "G", "Su", "Ho", "h", "m", "beta", "K0")
+                    ),
+                    params.get("eta", 0.0),
+                ]
+                f.write(f"nDMaterial MCP {mat['id']} {_format_list(values)}\n")
+            elif mat["type"] in {"ASDPlasticMaterial3D", "ASDPlasticMaterial"}:
+                yield_type = params.get(
+                    "yield_function",
+                    "MohrCoulomb_YF"
+                    if "MC_phi" in params
+                    else (
+                        "DruckerPrager_YF"
+                        if "DP_xi_c" in params or "DP_eta" in params
+                        else "VonMises_YF"
+                    ),
+                )
+                mohr_yield = yield_type == "MohrCoulomb_YF"
+                dp_yield = yield_type == "DruckerPrager_YF"
+                flow_type = params.get(
+                    "plastic_flow",
+                    "DruckerPrager_PF"
+                    if "DP_etabar" in params
+                    else ("MohrCoulomb_PF" if mohr_yield else "VonMises_PF"),
+                )
+                mohr_flow = flow_type == "MohrCoulomb_PF"
+                dp_flow = flow_type == "DruckerPrager_PF"
+                if yield_type not in {
+                    "MohrCoulomb_YF",
+                    "DruckerPrager_YF",
+                    "VonMises_YF",
+                }:
+                    raise ValueError(
+                        f"Unsupported ASDPlasticMaterial3D yield function {yield_type}"
+                    )
+                if flow_type not in {
+                    "MohrCoulomb_PF",
+                    "DruckerPrager_PF",
+                    "VonMises_PF",
+                }:
+                    raise ValueError(
+                        f"Unsupported ASDPlasticMaterial3D plastic flow {flow_type}"
+                    )
+                null = "NullHardeningTensorFunction"
+                linear = "TensorLinearHardeningFunction"
+                af = "ArmstrongFrederickHardeningFunction"
+                default = af if "AF_ha" in params or "AF_cr" in params else linear
+                yield_policy = params.get(
+                    "yield_backstress", null if mohr_yield else default
+                )
+                flow_policy = params.get(
+                    "flow_backstress",
+                    null
+                    if mohr_flow
+                    else (default if dp_flow and mohr_yield else yield_policy),
+                )
+                if (
+                    yield_policy not in {null, linear, af}
+                    or flow_policy not in {null, linear, af}
+                    or (yield_policy == null) != mohr_yield
+                    or (mohr_flow and flow_policy != null)
+                    or (dp_flow and flow_policy == null)
+                ):
+                    raise ValueError(
+                        "Unsupported ASDPlasticMaterial3D backstress policies"
+                    )
+                spec = f"BackStress({yield_policy}):"
+                internal = ""
+                if not mohr_yield:
+                    scalar = "DP_cohesion" if dp_yield else "YieldStress"
+                    spec += f"{scalar}(ScalarLinearHardeningFunction):"
+                    initial = params.get(scalar, 0.0) if dp_yield else params[scalar]
+                    internal += f"{scalar} {initial} "
+                if flow_policy != yield_policy:
+                    spec += f"BackStress({flow_policy}):"
+                if dp_flow and not dp_yield:
+                    spec += "DP_cohesion(ScalarLinearHardeningFunction):"
+                    internal += f"DP_cohesion {params.get('DP_cohesion', 0.0)} "
+                model = []
+                if linear in {yield_policy, flow_policy}:
+                    model.append("TensorLinearHardeningParameter")
+                if af in {yield_policy, flow_policy}:
+                    model.extend(("AF_ha", "AF_cr"))
+                if dp_yield:
+                    model.extend(("DP_xi_c", "DP_eta"))
+                if dp_flow:
+                    model.append("DP_etabar")
+                if mohr_yield or mohr_flow:
+                    model.extend(("MC_phi", "MC_c", "MC_ds"))
+                if mohr_flow:
+                    model.append("MC_psi")
+                model_params = " ".join(
+                    f"{key} {params.get(key, 0.0)}" for key in model
+                )
+                backstress = _format_list(params.get("BackStress", [0.0] * 6))
+                method = params.get(
+                    "integration_method",
+                    "Forward_Euler"
+                    if params.get("forward_euler", 0)
+                    else "Runge_Kutta_45_Error_Control",
+                )
+                return_mode = {
+                    0: "Disabled",
+                    1: "One_Step_Return",
+                    2: "Iterative_Return",
+                }[params.get("return_to_yield_surface", 1)]
+                f.write(
+                    f"nDMaterial ASDPlasticMaterial3D {mat['id']} "
+                    f"{yield_type} {flow_type} LinearIsotropic3D_EL "
+                    f"{{{spec}}} "
+                    f"Begin_Internal_Variables BackStress {backstress} "
+                    f"{internal}End_Internal_Variables "
+                    "Begin_Model_Parameters "
+                    f"YoungsModulus {params['YoungsModulus']} "
+                    f"PoissonsRatio {params['PoissonsRatio']} "
+                    f"MassDensity {params.get('rho', 0.0)} "
+                    f"InitialP0 {params.get('InitialP0', 0.0)} {model_params} "
+                    f"ScalarLinearHardeningParameter {params.get('ScalarLinearHardeningParameter', 0.0)} "
+                    "End_Model_Parameters Begin_Integration_Options "
+                    f"integration_method {method} tangent_type {params.get('tangent_type', 'Elastic')} "
+                    f"return_to_yield_surface {return_mode} "
+                    f"n_max_iterations {params.get('n_max_iterations', 100)} "
+                    f"f_absolute_tol {params.get('f_absolute_tol', 1e-6)} "
+                    f"stress_absolute_tol {params.get('stress_absolute_tol', 1e-6)} "
+                    f"rk45_dT_min {params.get('rk45_dT_min', 0.01)} "
+                    f"rk45_niter_max {params.get('rk45_niter_max', 110)} "
+                    "End_Integration_Options\n"
+                )
+            elif mat["type"] == "CapPlasticity":
+                values = [
+                    int(params.get("ndm", 3)),
+                    params.get("rho", 0.0),
+                    params["G"],
+                    params["K"],
+                ]
+                optional = {
+                    "X": 1.1032e8,
+                    "D": 4.6412e-10,
+                    "W": 0.42,
+                    "R": 4.43,
+                    "lambda": 7.9979e6,
+                    "theta": 0.11,
+                    "beta": 6.3816e-8,
+                    "alpha": 2.6614e7,
+                    "T": -2.0684e6,
+                    "tol": 1.0e-10,
+                }
+                if params.keys() & optional.keys():
+                    values.extend(
+                        params.get(key, default) for key, default in optional.items()
+                    )
+                f.write(
+                    f"nDMaterial CapPlasticity {mat['id']} {_format_list(values)}\n"
+                )
+            elif mat["type"] in {"DruckerPrager", "DruckerPragerThermal"}:
                 keys = (
                     "bulk",
                     "shear",
@@ -2421,7 +3242,7 @@ def emit_case(json_path, output_path, writer=TclWriter):
                 density = params.get("rho", 0.0)
                 pressure = params.get("atmospheric_pressure", 101.0)
                 f.write(
-                    f"nDMaterial DruckerPrager {mat['id']} {values} {density} {pressure}\n"
+                    f"nDMaterial {mat['type']} {mat['id']} {values} {density} {pressure}\n"
                 )
             elif mat["type"] == "ConcreteS":
                 values = " ".join(
@@ -2778,12 +3599,22 @@ def emit_case(json_path, output_path, writer=TclWriter):
             if elem["type"] not in (
                 "elasticBeamColumn2d",
                 "elasticBeamColumn3d",
+                "AxEqDispBeamColumn2d",
                 "forceBeamColumn2d",
                 "dispBeamColumn2d",
+                "timoshenkoBeamColumn2d",
+                "dispBeamColumnNL2d",
                 "forceBeamColumn3d",
                 "dispBeamColumn3d",
+                "timoshenkoBeamColumn3d",
+                "dispBeamColumnNL3d",
                 "PileToe3D",
                 "PileToe3d",
+                "RockingBC",
+                "BeamGT",
+                "WheelRail",
+                "componentElement2d",
+                "componentElement",
             ):
                 continue
             name = elem.get("geomTransf", "Linear")
@@ -2794,15 +3625,26 @@ def emit_case(json_path, output_path, writer=TclWriter):
                 "elasticBeamColumn3d",
                 "forceBeamColumn3d",
                 "dispBeamColumn3d",
+                "timoshenkoBeamColumn3d",
+                "dispBeamColumnNL3d",
             ):
                 vecxz = _element_vecxz(elem, node_by_id)
                 key = (name, vecxz)
+            elif (
+                elem["type"] in {"componentElement2d", "componentElement"}
+                and "joint_offsets" in elem
+            ):
+                key = (name, tuple(elem["joint_offsets"]))
             else:
                 key = (name, None)
             if key not in transf_tags:
                 transf_tags[key] = next_tag
                 if key[1] is None:
                     f.write(f"geomTransf {name} {next_tag}\n")
+                elif len(key[1]) == 4:
+                    f.write(
+                        f"geomTransf {name} {next_tag} -jntOffset {_format_list(key[1])}\n"
+                    )
                 else:
                     vx, vy, vz = key[1]
                     f.write(f"geomTransf {name} {next_tag} {vx} {vy} {vz}\n")
@@ -2816,14 +3658,23 @@ def emit_case(json_path, output_path, writer=TclWriter):
             if elem_type not in (
                 "forceBeamColumn2d",
                 "dispBeamColumn2d",
+                "timoshenkoBeamColumn2d",
+                "dispBeamColumnNL2d",
                 "forceBeamColumn3d",
                 "dispBeamColumn3d",
+                "timoshenkoBeamColumn3d",
+                "dispBeamColumnNL3d",
             ):
                 continue
             sec = sections[elem["section"]]
             if sec["type"] == "HingeRadauSection2d":
                 continue
-            is_3d = elem_type in ("forceBeamColumn3d", "dispBeamColumn3d")
+            is_3d = elem_type in (
+                "forceBeamColumn3d",
+                "dispBeamColumn3d",
+                "timoshenkoBeamColumn3d",
+                "dispBeamColumnNL3d",
+            )
             if is_3d:
                 if sec["type"] not in (
                     "ElasticSection3d",
@@ -2895,7 +3746,45 @@ def emit_case(json_path, output_path, writer=TclWriter):
 
         # Elements (elasticBeamColumn2d, truss, zeroLength, zeroLengthSection, twoNodeLink, fourNodeQuad/bbarQuad, shell)
         emitted_joint_damage = set()
-        for elem in elements:
+        calibration_ids = set(calibrated_pinching)
+        missing_columns = calibration_ids.difference(elem["id"] for elem in elements)
+        if missing_columns:
+            raise ValueError(
+                f"unknown limit curve reference columns {sorted(missing_columns)}"
+            )
+        # The pinned command resolves the calibration column at construction.
+        for elem in sorted(
+            elements, key=lambda item: item["id"] not in calibration_ids
+        ):
+            if elem["id"] not in calibration_ids and calibrated_pinching:
+                for commands in calibrated_pinching.values():
+                    for command in commands:
+                        f.write(command)
+                calibrated_pinching.clear()
+            if elem["type"] == "AxEqDispBeamColumn2d":
+                n1, n2 = elem["nodes"]
+                tag = transf_tags[(elem.get("geomTransf", "Linear"), None)]
+                f.write(
+                    f"element AxEqDispBeamColumn2d {elem['id']} {n1} {n2} "
+                    f"{elem.get('num_int_pts', 3)} {elem['section']} {tag} {elem['axial_tolerance']} "
+                    f"-integration {elem.get('integration', 'Legendre')} "
+                    f"-iter {elem.get('axial_max_iters', 20)}\n"
+                )
+                continue
+            if elem["type"] == "QuadBeamEmbedContact":
+                values = [
+                    elem["id"],
+                    *elem["nodes"],
+                    elem["radius"],
+                    elem["mu"],
+                    elem["Kn"],
+                ]
+                if "Kt" in elem:
+                    values.append(elem["Kt"])
+                f.write(
+                    "element QuadBeamEmbedContact " + " ".join(map(str, values)) + "\n"
+                )
+                continue
             if elem["type"] == "ASDEmbeddedNodeElement":
                 cmd = f"element ASDEmbeddedNodeElement {elem['id']} {_format_list(elem['nodes'])}"
                 if elem.get("rot"):
@@ -2938,6 +3827,51 @@ def emit_case(json_path, output_path, writer=TclWriter):
                     f"-pNdNum {primary}{dofs} -Nodes {_format_list(elem['nodes'])} "
                     f"{elem['Kn']} {elem['Kt']} {elem['phi']}\n"
                 )
+                continue
+            if elem["type"] in {"BeamEndContact3D", "BeamEndContact3Dp"}:
+                beam, *secondary_and_multiplier = elem["nodes"]
+                args = [
+                    elem["id"],
+                    beam,
+                    elem["reference_node"],
+                    *secondary_and_multiplier,
+                    elem["radius"],
+                ]
+                if elem["type"] == "BeamEndContact3Dp":
+                    args.append(elem["penalty"])
+                else:
+                    args.extend((elem["gap_tolerance"], elem["force_tolerance"]))
+                args.append(elem.get("cFlag", 0))
+                f.write(f"element {elem['type']} {_format_list(args)}\n")
+                continue
+            if elem["type"] == "zeroLengthRocking":
+                arguments = [
+                    elem["id"],
+                    *elem["nodes"],
+                    elem["kr"],
+                    elem["radius"],
+                    elem["theta0"],
+                    elem["kappa"],
+                ]
+                for key in ("xi", "dTol", "vTol"):
+                    if key in elem:
+                        arguments.extend((f"-{key}", elem[key]))
+                f.write(f"element zeroLengthRocking {_format_list(arguments)}\n")
+                continue
+            if elem["type"] == "zeroLengthImpact3D":
+                arguments = [
+                    elem["id"],
+                    *elem["nodes"],
+                    elem.get("direction", 0),
+                    elem["initGap"],
+                    elem["friction"],
+                    elem["Kt"],
+                    elem["Kn"],
+                    elem["Kn2"],
+                    elem["Delta_y"],
+                    elem["cohesion"],
+                ]
+                f.write(f"element zeroLengthImpact3D {_format_list(arguments)}\n")
                 continue
             if elem["type"] == "zeroLengthContact3D":
                 nodes_text = _format_list(elem["nodes"])
@@ -3019,12 +3953,21 @@ def emit_case(json_path, output_path, writer=TclWriter):
             elif elem["type"] in (
                 "forceBeamColumn2d",
                 "dispBeamColumn2d",
+                "timoshenkoBeamColumn2d",
+                "dispBeamColumnNL2d",
                 "forceBeamColumn3d",
                 "dispBeamColumn3d",
+                "timoshenkoBeamColumn3d",
+                "dispBeamColumnNL3d",
             ):
                 elem_type = elem["type"]
                 sec = sections[elem["section"]]
-                is_3d = elem_type in ("forceBeamColumn3d", "dispBeamColumn3d")
+                is_3d = elem_type in (
+                    "forceBeamColumn3d",
+                    "dispBeamColumn3d",
+                    "timoshenkoBeamColumn3d",
+                    "dispBeamColumnNL3d",
+                )
                 if is_3d:
                     if sec["type"] not in (
                         "ElasticSection3d",
@@ -3060,9 +4003,26 @@ def emit_case(json_path, output_path, writer=TclWriter):
                 int_tag = integration_tags[key]
                 element_cmd = "forceBeamColumn"
                 if elem_type in ("dispBeamColumn2d", "dispBeamColumn3d"):
-                    element_cmd = "dispBeamColumn"
+                    element_cmd = (
+                        "dispBeamColumnWithSensitivity"
+                        if elem.get("with_sensitivity")
+                        else "dispBeamColumn"
+                    )
+                if elem_type in ("timoshenkoBeamColumn2d", "timoshenkoBeamColumn3d"):
+                    element_cmd = "timoshenkoBeamColumn"
+                if elem_type in ("dispBeamColumnNL2d", "dispBeamColumnNL3d"):
+                    if elem_type == "dispBeamColumnNL3d" and writer is TclWriter:
+                        raise ValueError(
+                            "Tcl selects ForceBeamColumn3d for spatial dispBeamColumnNL. "
+                            "Use the OpenSeesPy exporter for this formulation."
+                        )
+                    element_cmd = "dispBeamColumnNL"
                 if elem.get("thermal"):
-                    element_cmd = "dispBeamColumnThermal"
+                    element_cmd = (
+                        "forceBeamColumnThermal"
+                        if elem_type in ("forceBeamColumn2d", "forceBeamColumn3d")
+                        else "dispBeamColumnThermal"
+                    )
                 if sec["params"].get("elastic_force"):
                     element_cmd = "elasticForceBeamColumn"
                 if sec["params"].get("mixed_elastic") or sec["params"].get(
@@ -3071,6 +4031,8 @@ def emit_case(json_path, output_path, writer=TclWriter):
                     element_cmd = "mixedBeamColumn"
                 if elem.get("cbdi"):
                     element_cmd = "forceBeamColumnCBDI"
+                if elem.get("csbdi"):
+                    element_cmd = "forceBeamColumnCSBDI"
                 geometry_option = (
                     " -geomNonlinear"
                     if sec["params"].get("mixed_geom_nonlinear")
@@ -3108,6 +4070,24 @@ def emit_case(json_path, output_path, writer=TclWriter):
                         f"element elasticBeamColumn {elem['id']} {n1} {n2} {elem['section']} {transf_tag}"
                         f"{_element_mass_option(elem)}\n"
                     )
+            elif elem["type"] in {"actuator", "corotActuator"}:
+                flags = []
+                if elem.get("udp"):
+                    flags.append("-udp")
+                if elem.get("doRayleigh"):
+                    flags.append("-doRayleigh")
+                if elem.get("rho"):
+                    flags.extend(["-rho", elem["rho"]])
+                output = [
+                    "element",
+                    elem["type"],
+                    elem["id"],
+                    *elem["nodes"],
+                    elem["EA"],
+                    elem["port"],
+                    *flags,
+                ]
+                f.write(" ".join(map(str, output)) + "\n")
             elif elem["type"] in {"truss", "corotTruss"}:
                 n1, n2 = elem["nodes"]
                 area = elem["area"]
@@ -3127,6 +4107,85 @@ def emit_case(json_path, output_path, writer=TclWriter):
                 ]
                 f.write(
                     "element CoupledZeroLength " + " ".join(map(str, values)) + "\n"
+                )
+            elif elem["type"] == "Joint3D":
+                f.call(
+                    "element",
+                    "Joint3D",
+                    elem["id"],
+                    *elem["nodes"],
+                    elem["center_node"],
+                    *elem["joint_materials"],
+                    elem.get("large_displacement", 0),
+                )
+                center_fixities = int(elem.get("center_fixities", 0))
+                if center_fixities:
+                    f.call(
+                        "fix",
+                        elem["center_node"],
+                        *((center_fixities >> i) & 1 for i in range(9)),
+                    )
+            elif elem["type"] == "Inno3DPnPJoint":
+                f.call(
+                    "element",
+                    elem["type"],
+                    elem["id"],
+                    *elem["nodes"],
+                    *elem["joint_materials"],
+                )
+            elif elem["type"] == "RockingBC":
+                f.call(
+                    "element",
+                    "RockingBC",
+                    elem["id"],
+                    *elem["nodes"],
+                    elem.get("points", 9),
+                    elem["E"],
+                    elem["nu"],
+                    elem["sy"],
+                    elem["B"],
+                    elem["width"],
+                    elem["mu"],
+                    "-convlim",
+                    elem.get("convlim", 1.0e-14),
+                    "-maxtries",
+                    elem.get("maxtries", 100),
+                    "-blevery",
+                    elem.get("blevery", 1),
+                )
+            elif elem["type"] == "BeamGT":
+                f.call(
+                    "element",
+                    "BeamGT",
+                    elem["id"],
+                    *elem["nodes"],
+                    *elem["materials"],
+                    elem["Lp1"],
+                    elem["Lp2"],
+                    elem["Lr"],
+                    elem["fc"],
+                )
+            elif elem["type"] == "WheelRail":
+                f.call(
+                    "element",
+                    "WheelRail",
+                    elem["id"],
+                    elem["travel_dt"],
+                    elem["velocity"],
+                    elem["initial_location"],
+                    elem["nodes"][0],
+                    elem["wheel_radius"],
+                    elem["I"],
+                    elem["E"],
+                    elem["A"],
+                    transf_tags[(elem.get("geomTransf", "Linear"), None)],
+                    elem.get("stationary_steps", 0),
+                    "-NodeList",
+                    ListArgument(elem["nodes"][1:]),
+                    "-DeltaYList",
+                    ListArgument(elem["irregularities"]),
+                    "-LocationList",
+                    ListArgument(elem["profile_locations"]),
                 )
             elif elem["type"] == "Joint2D":
                 tags = elem.get("joint_damage_tags", [])
@@ -3153,6 +4212,19 @@ def emit_case(json_path, output_path, writer=TclWriter):
                         + " ".join(map(str, elem["center_fix"]))
                         + "\n"
                     )
+            elif elem["type"] in {"MasonPan12", "MasonPan3D"}:
+                values = [
+                    elem["id"],
+                    *elem["nodes"],
+                    elem["central_material"],
+                    elem["side_material"],
+                    elem["thickness"],
+                    elem["width_ratio"],
+                    elem["central_fraction"],
+                ]
+                f.write(
+                    "element " + elem["type"] + " " + " ".join(map(str, values)) + "\n"
+                )
             elif elem["type"] == "beamColumnJoint":
                 values = [elem["id"], *elem["nodes"], *elem["joint_materials"]]
                 if "height_factor" in elem or "width_factor" in elem:
@@ -3160,6 +4232,18 @@ def emit_case(json_path, output_path, writer=TclWriter):
                         (elem.get("height_factor", 1), elem.get("width_factor", 1))
                     )
                 f.write("element beamColumnJoint " + " ".join(map(str, values)) + "\n")
+            elif elem["type"] == "TPB1D":
+                values = [elem["id"], *elem["nodes"], elem["direction"]]
+                for key in (
+                    "friction_coefficients",
+                    "radii",
+                    "heights",
+                    "outside_diameters",
+                    "inside_diameters",
+                ):
+                    values.extend(elem[key])
+                values.append(elem["weight"])
+                f.write(f"element TPB1D {_format_list(values)}\n")
             elif elem["type"] == "zeroLengthND":
                 n1, n2 = elem["nodes"]
                 values = [elem["id"], n1, n2, elem["material"]]
@@ -3175,13 +4259,16 @@ def emit_case(json_path, output_path, writer=TclWriter):
                         )
                     )
                 f.write("element zeroLengthND " + " ".join(map(str, values)) + "\n")
-            elif elem["type"] == "zeroLength":
+            elif elem["type"] in {"zeroLength", "ZeroLengthVG_HG"}:
                 n1, n2 = elem["nodes"]
                 mats = " ".join(str(mid) for mid in elem["materials"])
                 dirs = " ".join(str(d) for d in elem["dirs"])
-                line = (
-                    f"element zeroLength {elem['id']} {n1} {n2} -mat {mats} -dir {dirs}"
+                gate = (
+                    f" {elem['gate_node']}" if elem["type"] == "ZeroLengthVG_HG" else ""
                 )
+                line = f"element {elem['type']} {elem['id']} {n1} {n2}{gate} -mat {mats} -dir {dirs}"
+                if gate and "tolerance" in elem:
+                    line += f" -tol {elem['tolerance']}"
                 line += _format_link_orient(elem, ndm)
                 damp_mats = elem.get("dampMats")
                 if damp_mats:
@@ -3234,6 +4321,191 @@ def emit_case(json_path, output_path, writer=TclWriter):
                 if "doRayleigh" in elem:
                     line += f" -doRayleigh {int(elem['doRayleigh'])}"
                 f.write(line + "\n")
+            elif elem["type"] in {"componentElement2d", "componentElement"}:
+                n1, n2 = elem["nodes"]
+                name = elem.get("geomTransf", "Linear")
+                offsets = (
+                    tuple(elem["joint_offsets"]) if "joint_offsets" in elem else None
+                )
+                transf = transf_tags[(name, offsets)]
+                command = f"element {elem['type']} {elem['id']} {n1} {n2}"
+                command += f" {elem['A']} {elem['E']} {elem['I']} {transf}"
+                if "hinge_stiffness" in elem:
+                    command += " -k " + _format_list(elem["hinge_stiffness"])
+                else:
+                    command += " " + _format_list(elem["hinge_materials"])
+                if "rho" in elem:
+                    command += f" -rho {elem['rho']}"
+                if elem.get("cMass", False):
+                    command += " -cMass"
+                f.write(command + "\n")
+            elif elem["type"] == "FPBearingPTV":
+                values = [
+                    elem["id"],
+                    *elem["nodes"],
+                    elem["mu"],
+                    int(elem.get("pressure_dependent", True)),
+                    elem["reference_pressure"],
+                    int(elem.get("temperature_dependent", True)),
+                    elem["diffusivity"],
+                    elem["conductivity"],
+                    int(elem.get("velocity_dependent", True)),
+                    elem["rate"],
+                    elem["radius"],
+                    elem["contact_radius"],
+                    elem["kInit"],
+                    *elem["materials"],
+                    *elem.get("orient", [1, 0, 0, 0, 1, 0]),
+                    (elem.get("shearDist") or [0.5])[0],
+                    int(elem.get("doRayleigh", False)),
+                    elem.get("mass", 0),
+                    elem.get("maxIter", 30),
+                    elem.get("tol", 1e-12),
+                    elem.get("unit", 1),
+                ]
+                f.write("element FPBearingPTV " + " ".join(map(str, values)) + "\n")
+            elif elem["type"] == "TripleFrictionPendulumX":
+                values = [
+                    elem["id"],
+                    *elem["nodes"],
+                    elem.get("partition", 1),
+                    elem.get("plate_model", 1),
+                    *elem["materials"],
+                    *(
+                        int(elem.get(f"{kind}_dependent", False))
+                        for kind in ("pressure", "temperature", "velocity")
+                    ),
+                    *elem["friction_coefficients"],
+                    *elem["effective_lengths"],
+                    *elem["displacement_limits"],
+                    *elem["diameters"],
+                    *elem["plate_thicknesses"],
+                    elem["weight"],
+                    elem["uy"],
+                    elem["kvt"],
+                    elem["minFv"],
+                    elem["tol"],
+                    *elem["reference_pressures"],
+                    elem["diffusivity"],
+                    elem["conductivity"],
+                    elem["initial_temperature"],
+                    elem["rate"],
+                    elem["temperature_model"],
+                    elem.get("unit", 1),
+                ]
+                f.write(
+                    "element TripleFrictionPendulumX " + _format_list(values) + "\n"
+                )
+            elif elem["type"] == "TFPbearing":
+                values = [
+                    elem["id"],
+                    *elem["nodes"],
+                    *elem["radii"],
+                    *elem["outside_diameters"],
+                    *elem["inside_diameters"],
+                    *elem["friction_coefficients"],
+                    *elem["heights"],
+                    elem["initial_height"],
+                    elem.get("preload", 10.0),
+                    elem.get("yield_displacement", 1.0e12),
+                    elem.get("vertical_stiffness", 1.0e12),
+                ]
+                f.write("element TFPbearing " + " ".join(map(str, values)) + "\n")
+            elif elem["type"] in {"adapter", "genericClient"}:
+                args = ["element", elem["type"], elem["id"], "-node", *elem["nodes"]]
+                for directions in elem["directions"]:
+                    args.extend(["-dof", *directions])
+                if elem["type"] == "genericClient":
+                    args.extend(
+                        ["-server", elem["port"], elem.get("address", "127.0.0.1")]
+                    )
+                    if "data_size" in elem:
+                        args.extend(["-dataSize", elem["data_size"]])
+                    if not elem.get("doRayleigh", True):
+                        args.append("-noRayleigh")
+                else:
+                    args.extend(["-stif", *elem["stiffness"], elem["port"]])
+                if elem.get("udp"):
+                    args.append("-udp")
+                if elem.get("doRayleigh"):
+                    args.append("-doRayleigh")
+                if elem.get("mass_matrix"):
+                    args.extend(["-mass", *elem["mass_matrix"]])
+                f.call(*args)
+            elif elem["type"] == "genericCopy":
+                f.call(
+                    "element",
+                    "genericCopy",
+                    elem["id"],
+                    "-node",
+                    *elem["nodes"],
+                    "-src",
+                    elem["source_element"],
+                )
+            elif elem["type"] == "elastomericBearingBoucWenMod":
+                n1, n2 = elem["nodes"]
+                keys = (
+                    "kInit",
+                    "fy",
+                    "Gr",
+                    "Kbulk",
+                    "D1",
+                    "D2",
+                    "ts",
+                    "tr",
+                    "n",
+                    "alpha1",
+                    "alpha2",
+                    "mu",
+                    "eta",
+                    "beta",
+                    "gamma",
+                )
+                values = _format_list(elem[key] for key in keys)
+                line = f"element elastomericBearingBoucWenMod {elem['id']} {n1} {n2} {values}"
+                for key in ("PMod", "TMod"):
+                    if key in elem:
+                        line += f" -{key} " + _format_list(elem[key])
+                for key in ("shearDist", "mass"):
+                    if key in elem:
+                        line += f" -{key} {elem[key]}"
+                if elem.get("doRayleigh"):
+                    line += " -doRayleigh"
+                if "maxIter" in elem or "tol" in elem:
+                    line += f" -iter {elem.get('maxIter', 25)} {elem.get('tol', 1e-12)}"
+                if "orient" in elem:
+                    orient = elem["orient"]
+                    if "x" in orient:
+                        line += " -orient " + _format_list(orient["x"] + orient["y"])
+                    else:
+                        line += " -orient " + _format_list(orient["y"])
+                f.write(line + "\n")
+            elif elem["type"] in {"element2dGNL", "elastic2dGNL"}:
+                n1, n2 = elem["nodes"]
+                values = _format_list(elem[key] for key in ("A", "E", "Iz"))
+                f.write(
+                    f"element {elem['type']} {elem['id']} {n1} {n2} {values} {int(elem.get('linear', False))}\n"
+                )
+            elif elem["type"] in {"pyMacro2D", "PY_Macro2D"}:
+                n1, n2 = elem["nodes"]
+                keys = (
+                    "K",
+                    "py",
+                    "a",
+                    "b",
+                    "g",
+                    "m1",
+                    "m2",
+                    "w1",
+                    "p1",
+                    "S1",
+                    "beta",
+                    "s1",
+                    "tolerance",
+                    "maxNumIter",
+                )
+                values = _format_list(elem["params"][key] for key in keys)
+                f.write(f"element {elem['type']} {elem['id']} {n1} {n2} {values}\n")
             elif elem["type"] == "CatenaryCable":
                 n1, n2 = elem["nodes"]
                 keys = (
@@ -3250,8 +4522,13 @@ def emit_case(json_path, output_path, writer=TclWriter):
                 )
                 values = _format_list(elem[key] for key in keys)
                 f.write(f"element CatenaryCable {elem['id']} {n1} {n2} {values}\n")
-            elif elem["type"] in {"SFI_MVLEM", "SFI_MVLEM_3D"}:
-                spatial = elem["type"] == "SFI_MVLEM_3D"
+            elif elem["type"] in {
+                "SFI_MVLEM",
+                "E_SFI",
+                "SFI_MVLEM_3D",
+                "E_SFI_MVLEM_3D",
+            }:
+                spatial = elem["type"] in {"SFI_MVLEM_3D", "E_SFI_MVLEM_3D"}
                 nodes = _format_list(elem["nodes"])
                 panels = elem["panels"]
                 line = f"element {elem['type']} {elem['id']} {nodes} {len(panels)}"
@@ -3489,6 +4766,8 @@ def emit_case(json_path, output_path, writer=TclWriter):
                 "ShellDKGT",
                 "ShellDKGQ",
                 "ShellNLDKGQ",
+                "ShellNLDKGQThermal",
+                "ShellNLDKGTThermal",
                 "ShellNLDKGT",
                 "ShellMITC9",
                 "ASDShellT3",
@@ -3520,6 +4799,10 @@ def emit_case(json_path, output_path, writer=TclWriter):
                 )
             else:
                 raise ValueError(f"unsupported element type: {elem['type']}")
+
+        for commands in calibrated_pinching.values():
+            for command in commands:
+                f.write(command)
 
         # Loads / patterns (Plain or UniformExcitation)
         loads = data.get("loads", [])
@@ -3633,12 +4916,29 @@ def emit_case(json_path, output_path, writer=TclWriter):
             previous_plain_pattern = None
             next_parameter_tag = 1
             material_stages = {}
+            creep_enabled = False
             for stage_idx, stage in enumerate(stages):
                 for update in stage.get("material_stages", []):
                     f.write(
                         f"updateMaterialStage -material {update['material']} -stage {update['stage']}\n"
                     )
                 for update in stage.get("nd_material_parameters", []):
+                    if update["name"] in {
+                        "calculateNJUMP",
+                        "advanceDamageState",
+                        "resetMaxStress",
+                    }:
+                        selector = update.get("selector", "material")
+                        point = (
+                            f'{selector} "{update["point"]}" '
+                            if update.get("point", 0)
+                            else ""
+                        )
+                        f.write(
+                            f"setParameter -val {update['value']} -ele {update['element']} "
+                            f"{point}{update['name']}\n"
+                        )
+                        continue
                     if update["name"] == "updateMaterialStage":
                         f.write(
                             f"updateMaterialStage -material {update['material']} -stage {int(update['value'])}\n"
@@ -3779,6 +5079,7 @@ def emit_case(json_path, output_path, writer=TclWriter):
                 for update in (
                     *stage.get("asd_boundary_updates", ()),
                     *stage.get("lysmer_updates", ()),
+                    *stage.get("rocking_updates", ()),
                 ):
                     f.write(
                         f"parameter {next_parameter_tag} element {update['element']} "
@@ -3931,6 +5232,10 @@ def emit_case(json_path, output_path, writer=TclWriter):
                     f.write(stage_system_line + "\n")
 
                 stage_steps = int(stage_analysis.get("steps", 1))
+                next_creep_enabled = bool(stage_analysis.get("creep_enabled", False))
+                if next_creep_enabled != creep_enabled:
+                    f.write(f"setCreep {int(next_creep_enabled)}\n")
+                    creep_enabled = next_creep_enabled
                 if "start_time" in stage_analysis:
                     f.write(f"setTime {stage_analysis['start_time']}\n")
                 explicit_samples = stage.get("sample_before", [])
@@ -4105,15 +5410,10 @@ def emit_case(json_path, output_path, writer=TclWriter):
                     if stage_dt is None or stage_dt <= 0.0:
                         raise ValueError("transient_linear requires dt > 0")
                     integrator = stage_analysis.get("integrator", {"type": "Newmark"})
-                    if integrator.get("type", "Newmark") != "Newmark":
-                        raise ValueError(
-                            "transient_linear only supports Newmark integrator"
-                        )
-                    gamma = integrator.get("gamma", 0.5)
-                    beta = integrator.get("beta", 0.25)
+                    integrator_command = _transient_integrator_command(integrator)
                     f.write("test NormUnbalance 1.0e-12 10\n")
                     f.write("algorithm Linear\n")
-                    f.write(f"integrator Newmark {gamma} {beta}\n")
+                    f.write(integrator_command + "\n")
                     f.write("analysis Transient\n")
                     if deferred_support_motions:
                         f.write(f"eigen {_format_list(support_motion_eigen)}\n")
@@ -4133,12 +5433,7 @@ def emit_case(json_path, output_path, writer=TclWriter):
                         default_max_iters=20,
                     )
                     integrator = stage_analysis.get("integrator", {"type": "Newmark"})
-                    if integrator.get("type", "Newmark") != "Newmark":
-                        raise ValueError(
-                            "transient_nonlinear only supports Newmark integrator"
-                        )
-                    gamma = integrator.get("gamma", 0.5)
-                    beta = integrator.get("beta", 0.25)
+                    integrator_command = _transient_integrator_command(integrator)
                     primary_attempt = solver_chain[0]
                     f.write(
                         _test_command_line(
@@ -4153,7 +5448,7 @@ def emit_case(json_path, output_path, writer=TclWriter):
                         + "\n"
                     )
                     f.write(f"algorithm {primary_attempt['algorithm_cmd']}\n")
-                    f.write(f"integrator Newmark {gamma} {beta}\n")
+                    f.write(integrator_command + "\n")
                     f.write("analysis Transient\n")
                     if deferred_support_motions:
                         f.write(f"eigen {_format_list(support_motion_eigen)}\n")
@@ -4216,6 +5511,8 @@ def emit_case(json_path, output_path, writer=TclWriter):
                     previous_stage_constants = ([], [])
             return
 
+        if analysis.get("creep_enabled", False):
+            f.write("setCreep 1\n")
         if steps < 1:
             raise ValueError("analysis steps must be >= 1")
         if mp_constraints and constraints_handler not in (
@@ -4374,13 +5671,10 @@ def emit_case(json_path, output_path, writer=TclWriter):
             if dt is None or dt <= 0.0:
                 raise ValueError("transient_linear requires dt > 0")
             integrator = analysis.get("integrator", {"type": "Newmark"})
-            if integrator.get("type", "Newmark") != "Newmark":
-                raise ValueError("transient_linear only supports Newmark integrator")
-            gamma = integrator.get("gamma", 0.5)
-            beta = integrator.get("beta", 0.25)
+            integrator_command = _transient_integrator_command(integrator)
             f.write("test NormUnbalance 1.0e-12 10\n")
             f.write("algorithm Linear\n")
-            f.write(f"integrator Newmark {gamma} {beta}\n")
+            f.write(integrator_command + "\n")
             f.write("analysis Transient\n")
         elif analysis_type == "transient_nonlinear":
             dt = analysis.get("dt")
@@ -4395,10 +5689,7 @@ def emit_case(json_path, output_path, writer=TclWriter):
                 default_max_iters=20,
             )
             integrator = analysis.get("integrator", {"type": "Newmark"})
-            if integrator.get("type", "Newmark") != "Newmark":
-                raise ValueError("transient_nonlinear only supports Newmark integrator")
-            gamma = integrator.get("gamma", 0.5)
-            beta = integrator.get("beta", 0.25)
+            integrator_command = _transient_integrator_command(integrator)
             primary_attempt = solver_chain[0]
             f.write(
                 _test_command_line(
@@ -4413,7 +5704,7 @@ def emit_case(json_path, output_path, writer=TclWriter):
                 + "\n"
             )
             f.write(f"algorithm {primary_attempt['algorithm_cmd']}\n")
-            f.write(f"integrator Newmark {gamma} {beta}\n")
+            f.write(integrator_command + "\n")
             f.write("analysis Transient\n")
             if len(solver_chain) > 1:
                 _emit_retry_loop(f, "tr", int(steps), dt, solver_chain)

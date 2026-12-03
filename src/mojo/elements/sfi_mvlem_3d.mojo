@@ -61,6 +61,8 @@ def sfi_mvlem_3d_response(
         initial_tangent,
         update_materials,
         converged_tangent,
+        closed_form=len(u) == WALL3D_DOFS,
+        use_horizontal_ratio=geometry.use_horizontal_ratio,
     )
     var force = _sfi_mvlem_3d_project_force(geometry, u, response.force, True)
     if inertia and geometry.density != 0.0:
@@ -96,6 +98,7 @@ def sfi_mvlem_3d_recorded_force(
     offset: Int,
     state_ids: List[Int],
     mut states: List[UniMaterialState],
+    dof_count: Int,
     refresh_for_reaction: Bool = False,
     assembled_after_commit: Bool = False,
 ) -> List[Float64]:
@@ -103,7 +106,13 @@ def sfi_mvlem_3d_recorded_force(
         geometry,
         u,
         sfi_mvlem_recorded_force(
-            wall, offset, state_ids, states, refresh_for_reaction, assembled_after_commit
+            wall,
+            offset,
+            state_ids,
+            states,
+            refresh_for_reaction,
+            assembled_after_commit,
+            include_panel_force=dof_count > WALL3D_DOFS,
         ),
         not refresh_for_reaction,
     )

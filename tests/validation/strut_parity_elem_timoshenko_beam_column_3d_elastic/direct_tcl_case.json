@@ -1,0 +1,9 @@
+{
+  "name": "strut_parity_elem_timoshenko_beam_column_3d_elastic",
+  "entry_tcl": "tests/fixtures/strut_parity/elem_timoshenko_beam_column_3d_elastic.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "tcl_source_version": "3.8.0",
+  "notes": "Spatial elastic Timoshenko beam with aggregated shear, biaxial transverse loads, axial and torsional response."
+}

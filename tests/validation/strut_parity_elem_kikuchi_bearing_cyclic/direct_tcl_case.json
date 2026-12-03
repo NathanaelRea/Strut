@@ -1,0 +1,12 @@
+{
+  "name": "strut_parity_elem_kikuchi_bearing_cyclic",
+  "entry_tcl": "tests/fixtures/strut_parity/elem_kikuchi_bearing_cyclic.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Round Kikuchi bearing with coupled transverse yielding, constant compression and torsion through a 150-step spatial load reversal.",
+  "tcl_source_version": "3.8.0"
+}

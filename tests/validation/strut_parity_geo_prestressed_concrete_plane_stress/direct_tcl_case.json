@@ -1,0 +1,12 @@
+{
+  "name": "strut_parity_geo_prestressed_concrete_plane_stress",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/prestressed_concrete_plane_stress.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "tcl_source_version": "3.8.0",
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Rotating-angle prestressed concrete quad under cyclic shear. Exercises the two unused Tcl integer arguments and a TendonL01 layer."
+}

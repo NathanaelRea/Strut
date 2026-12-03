@@ -1,0 +1,9 @@
+{
+  "name": "strut_parity_elem_yamamoto_biaxial_hdr",
+  "entry_tcl": "tests/fixtures/strut_parity/elem_yamamoto_biaxial_hdr.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "notes": "Transverse preload and cyclic displacement control in a rotated bearing cross 180% shear strain and reverse the loading direction. Checks local, basic and global histories.",
+  "tcl_source_version": "3.8.0"
+}

@@ -16,7 +16,9 @@ struct _TzParams(Copyable, Movable):
     var np: Float64
     var far_tang: Float64
 
-    def __init__(out self, p0: Float64, p1: Float64, p2: Float64, p3: Float64):
+    def __init__(
+        out self, p0: Float64, p1: Float64, p2: Float64, p3: Float64, revised: Bool = False
+    ):
         var tz_type = Int(p0)
         var tult = p1
         var z50 = p2
@@ -38,7 +40,7 @@ struct _TzParams(Copyable, Movable):
             np = 1.5
             far_tang = 0.70791 * tult / z50
         elif tz_type == 2:
-            zref = 0.6 * z50
+            zref = (0.26 if revised else 0.6) * z50
             np = 0.85
             far_tang = 2.0504 * tult / z50
         else:
@@ -53,8 +55,10 @@ struct _TzParams(Copyable, Movable):
         self.far_tang = far_tang
 
 
-def tz_simple1_initial_tangent(p0: Float64, p1: Float64, p2: Float64, p3: Float64) -> Float64:
-    var p = _TzParams(p0, p1, p2, p3)
+def tz_simple1_initial_tangent(
+    p0: Float64, p1: Float64, p2: Float64, p3: Float64, revised: Bool = False
+) -> Float64:
+    var p = _TzParams(p0, p1, p2, p3, revised)
     var nf_tang = p.np * p.tult * (p.zref**p.np) * (p.zref ** (-p.np - 1.0))
     return (1.0 / nf_tang + 1.0 / p.far_tang) ** -1.0
 
@@ -65,8 +69,9 @@ def tz_simple1_init_state(
     p2: Float64,
     p3: Float64,
     mut s: PyTzQzState,
+    revised: Bool = False,
 ) -> Float64:
-    var p = _TzParams(p0, p1, p2, p3)
+    var p = _TzParams(p0, p1, p2, p3, revised)
     s = PyTzQzState()
 
     s.t_far_p = 0.0
@@ -151,8 +156,9 @@ def tz_simple1_set_trial(
     mut tangent_t: Float64,
     mut s: PyTzQzState,
     newz: Float64,
+    revised: Bool = False,
 ):
-    var p = _TzParams(p0, p1, p2, p3)
+    var p = _TzParams(p0, p1, p2, p3, revised)
     var tz = eps_t
     var tt = s.t_p_raw
     var ttangent = tangent_t

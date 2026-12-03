@@ -1,0 +1,12 @@
+{
+  "name": "strut_parity_elem_joint_3d_updated",
+  "entry_tcl": "tests/fixtures/strut_parity/elem_joint_3d_updated.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Nonlinear Joint3D shear panel with updated arm matrices, reversed loading of its three center rotations, and responses from the six connected arms.",
+  "tcl_source_version": "3.8.0"
+}

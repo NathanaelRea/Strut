@@ -523,6 +523,8 @@ def eval_zero_length_section2d(
         k22 = sec.E * sec.I
         axial_force = k11 * delta_axial
         moment_z = k22 * delta_curv
+        k_vy = sec.shear_rigidity_y
+        shear_y = k_vy * delta_shear_y
     elif sec.type == "AggregatorSection2d":
         (
             axial_force,
@@ -599,6 +601,10 @@ def eval_zero_length_section3d(
         var k_t = sec.G * sec.J
         var k_my = sec.E * sec.Iy
         var k_mz = sec.E * sec.Iz
+        f_sec[1] = sec.shear_rigidity_y * delta_vy
+        f_sec[2] = sec.shear_rigidity_z * delta_vz
+        k_sec[1 * 6 + 1] = sec.shear_rigidity_y
+        k_sec[2 * 6 + 2] = sec.shear_rigidity_z
         f_sec[0] = k_p * delta_p
         f_sec[3] = k_t * delta_t
         f_sec[4] = k_my * delta_my

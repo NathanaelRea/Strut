@@ -1,3 +1,9 @@
+from solver.run_case.analysis.auto_constraints import prepare_auto_constraints
+from solver.run_case.truss_material_update import apply_truss_material_update
+from solver.run_case.session import RecorderSeed
+from solver.run_case.analysis.beam_sensitivity import update_beam_sensitivity_section
+from materials.von_papa_damage import von_papa_parameter
+from materials import uniaxial_commit_all
 from solver.run_case.recorder import RecorderMode, RecorderSampler
 from solver.run_case.recorder import RecorderTarget, recorder_filename, sample_explicit_displacement
 from solver.assembly.context import ActiveElementLoadState
@@ -12,6 +18,7 @@ from std.time import perf_counter_ns
 
 from solver.assembly import assemble_internal_forces_typed_soa
 from solver.dof import node_dof_index, require_dof_in_range
+from solver.reorder import uses_single_rank_graph_numberer, single_rank_equations
 from strut_gpu import require_gpu_backend
 from solver.profile import (
     AnalysisProfile,
@@ -82,6 +89,7 @@ from solver.run_case.quad_stage_domain import QuadStageDomain
 from solver.run_case.session import (
     SessionProtocol,
     SessionProgress,
+    transient_pattern_scale,
 )
 from solver.time_series import TimeSeriesInput, eval_time_series_input, find_time_series_input
 from tag_types import (
@@ -92,6 +100,7 @@ from tag_types import (
     IntegratorTypeTag,
     PatternTypeTag,
     RecorderTypeTag,
+    TimeSeriesTypeTag,
 )
 
 
@@ -117,8 +126,41 @@ def _use_linear_transient_driver(
         and not has_boundary_dynamics
         and not has_lysmer_triangles
         and not rayleigh.has_regional_damping()
+        and not analysis.variable_time_step
         and uses_default_newmark(analysis)
     )
+
+
+def _restart_envelopes(
+    recorders: List[RecorderInput],
+    nodes: List[Int],
+    elements: List[Int],
+    files: List[String],
+    mut buffers: List[String],
+):
+    for recorder in recorders:
+        var names = List[String]()
+        if recorder.type_tag in [
+            RecorderTypeTag.EnvelopeNodeDisplacement,
+            RecorderTypeTag.EnvelopeNodeAcceleration,
+        ]:
+            for i in range(recorder.node_offset, recorder.node_offset + recorder.node_count):
+                names.append(recorder_filename[RecorderTarget.Node](recorder.output, nodes[i]))
+        elif recorder.type_tag in [
+            RecorderTypeTag.EnvelopeElementForce,
+            RecorderTypeTag.EnvelopeElementLocalForce,
+        ]:
+            for i in range(
+                recorder.element_offset, recorder.element_offset + recorder.element_count
+            ):
+                names.append(
+                    recorder_filename[RecorderTarget.Element](recorder.output, elements[i])
+                )
+        if recorder.query_time and len(names):
+            names.append(recorder.output + "_time.out")
+        for i in range(len(files)):
+            if files[i] in names:
+                buffers[i] = ""
 
 
 def _write_output_chunk_files(out_dir: Path, filenames: List[String], buffers: List[String]) raises:
@@ -173,6 +215,26 @@ def _build_stage_nodal_force_vector(
     return F_stage^
 
 
+def _apply_lagrange_sp_loads(
+    entries: Dict[Tuple[Int, Int], Int],
+    constraints: List[NodalLoadInput],
+    node_indices: List[Int],
+    ndf: Int,
+    alpha: Float64,
+    mut force: List[Float64],
+) raises:
+    if len(entries) == 0:
+        return
+    for key in entries.keys():
+        force[node_dof_index(node_indices[entries[key]], 1, ndf)] = 0.0
+    for sp in constraints:
+        var key = (sp.node, sp.dof)
+        if key not in entries:
+            raise Error("cannot add a Lagrange SP to an open analysis domain")
+        var dof = node_dof_index(node_indices[entries[key]], 1, ndf)
+        force[dof] += alpha * sp.value
+
+
 def _zero_nodal_force_vector(total_dofs: Int) -> List[Float64]:
     var F_stage: List[Float64] = []
     F_stage.resize(total_dofs, 0.0)
@@ -194,11 +256,18 @@ def _append_stage_time_series(
 
     for i in range(len(stage.time_series)):
         var ts = stage.time_series[i]
-        if find_time_series_input(time_series, ts.tag) >= 0:
-            abort("duplicate time_series tag in staged analysis")
+        var existing = find_time_series_input(time_series, ts.tag)
         ts.values_offset += values_offset
         ts.time_offset += time_offset
-        time_series.append(ts)
+        if existing < 0:
+            time_series.append(ts)
+        elif ts.replaces_tag or (
+            ts.type_tag == TimeSeriesTypeTag.DiscretizedRandomProcess
+            and time_series[existing].type_tag == ts.type_tag
+        ):
+            time_series[existing] = ts
+        else:
+            abort("duplicate time_series tag in staged analysis")
 
 
 def run_case_input(
@@ -288,6 +357,8 @@ def run_case_input(
 
     var root_sp_constraints = input.pattern.sp_constraints.copy()
     var state = load_case_state_from_input(input^, progress_path)
+    if state.analysis.constraints_tag == ConstraintHandlerTag.Auto:
+        prepare_auto_constraints(state.model, state.domain, state.analysis.auto_constraints)
 
     var ndm = state.model.assembly.ndm
     var ndf = state.model.assembly.ndf
@@ -304,6 +375,7 @@ def run_case_input(
     var has_boundary_dynamics = (
         len(state.domain.assembly.shell_cache.asd_boundaries) > 0
         or len(state.domain.assembly.shell_cache.pml_elements) > 0
+        or len(state.domain.assembly.shell_cache.acoustic_boundaries) > 0
     )
     var has_lysmer_triangles = len(state.domain.assembly.shell_cache.lysmer_triangles) > 0
     ref time_series = state.model.time_series
@@ -329,6 +401,7 @@ def run_case_input(
     ref id_to_index = state.model.assembly.id_to_index
     ref typed_sections_by_id = state.model.assembly.typed_sections_by_id
     ref typed_materials_by_id = state.model.assembly.typed_materials_by_id
+    var private_truss_materials = Dict[Int, Int]()
     ref uniaxial_defs = state.model.assembly.uniaxial_defs
     ref uniaxial_state_defs = state.model.assembly.uniaxial_state_defs
     ref uniaxial_states = state.domain.assembly.uniaxial_states
@@ -358,6 +431,14 @@ def run_case_input(
     ref force_basic_counts = state.model.assembly.force_basic_counts
     ref force_basic_q = state.domain.assembly.force_basic_q
     ref F_pattern = state.F_total
+    _apply_lagrange_sp_loads(
+        state.model.assembly.lagrange_pattern_sp,
+        root_sp_constraints,
+        id_to_index,
+        ndf,
+        state.domain.assembly.lagrange_sp,
+        F_pattern,
+    )
     ref constrained = state.model.constrained
     ref free = state.model.free
     ref free_index = state.model.free_index
@@ -528,6 +609,7 @@ def run_case_input(
             has_boundary_dynamics
             or has_lysmer_triangles
             or rayleigh.has_regional_damping()
+            or analysis.variable_time_step
             or not uses_default_newmark(analysis)
         )
     ):
@@ -567,6 +649,7 @@ def run_case_input(
         )
     elif analysis_type_tag == AnalysisTypeTag.Staged:
         var stage_sp_constraints = root_sp_constraints.copy()
+        var active_auto_options = state.analysis.auto_constraints
         var stage_pattern_type = pattern_type
         var stage_pattern_type_tag = pattern_type_tag
         var stage_ts_index = ts_index
@@ -576,6 +659,8 @@ def run_case_input(
         var stage_rayleigh_beta_k_init = rayleigh_beta_k_init
         var stage_rayleigh_beta_k_comm = rayleigh_beta_k_comm
         var stage_rayleigh = rayleigh.copy()
+        if session:
+            step_result.applied_rayleigh = stage_rayleigh
         var stage_F = F_pattern.copy()
         var stage_element_loads = pattern_element_loads.copy()
         var stage_plain_loads: List[PlainPatternLoads] = []
@@ -609,6 +694,105 @@ def run_case_input(
                 var op = command.query.operation
                 if op == "discard":
                     return
+                if op == "updatePipeTemperatures":
+                    for i in range(len(typed_elements)):
+                        ref element = state.model.assembly.typed_elements[i]
+                        if element.id in command.pipe_updates:
+                            element.pipe = command.pipe_updates[element.id].copy()
+                    step_result.acknowledge()
+                    continue
+                if op == "updateElementDomain":
+                    var new_shifts = Dict[Int, SIMD[DType.float64, 4]]()
+                    var valid = True
+                    for index in state.model.assembly.truss_elem_indices:
+                        ref element = typed_elements[index]
+                        var delta = SIMD[DType.float64, 4](0.0)
+                        var initial = element.truss_initial_displacement
+                        if (
+                            element.type == "truss"
+                            and element.truss_use_initial_displacement
+                            and initial == SIMD[DType.float64, 4](0.0)
+                        ):
+                            for d in range(ndm):
+                                var first = node_dof_index(element.node_index_1, d + 1, ndf)
+                                var second = node_dof_index(element.node_index_2, d + 1, ndf)
+                                var tag1 = typed_nodes[element.node_index_1].id
+                                var tag2 = typed_nodes[element.node_index_2].id
+                                var u1 = (
+                                    command.node_states[tag1][d] if tag1
+                                    in command.node_states else u[first]
+                                )
+                                var u2 = (
+                                    command.node_states[tag2][d] if tag2
+                                    in command.node_states else u[second]
+                                )
+                                delta[d] = u2 - u1
+                        var chord = delta
+                        for end in range(2):
+                            var node_index = (
+                                element.node_index_1 if end == 0 else element.node_index_2
+                            )
+                            ref node = typed_nodes[node_index]
+                            var coordinate = command.node_coordinates.get(
+                                node.id, SIMD[DType.float64, 4](node.x, node.y, node.z, 0.0)
+                            )
+                            chord += coordinate if end == 1 else -coordinate
+                        if not (chord * chord).reduce_add() > 0.0:
+                            valid = False
+                            break
+                        if element.type == "truss":
+                            new_shifts[index] = delta
+                    if not valid:
+                        step_result.acknowledge(error="zero-length truss after updateElementDomain")
+                        continue
+                    for index in new_shifts.keys():
+                        var shift = new_shifts[index]
+                        ref element = state.model.assembly.typed_elements[index]
+                        element.truss_reference_shift = shift
+                        element.truss_geometry_refreshed = True
+                        element.truss_initial_displacement += shift
+                    for tag in command.node_coordinates.keys():
+                        var index = id_to_index[tag]
+                        var coordinates = command.node_coordinates[tag]
+                        ref assembly = state.model.assembly
+                        assembly.typed_nodes[index].x = coordinates[0]
+                        assembly.typed_nodes[index].y = coordinates[1]
+                        assembly.typed_nodes[index].z = coordinates[2]
+                        assembly.node_x[index] = coordinates[0]
+                        assembly.node_y[index] = coordinates[1]
+                        assembly.node_z[index] = coordinates[2]
+                    step_result.acknowledge()
+                    continue
+                if op == "initializeNumbering":
+                    if uses_single_rank_graph_numberer(command.query.section):
+                        var penalty = command.query.tag == ConstraintHandlerTag.Penalty
+                        var extra: List[Int] = []
+                        if penalty:
+                            extra = state.model.penalty_mp_rows.reordering_edges()
+                        var parallel = single_rank_equations(
+                            command.query.section,
+                            typed_nodes,
+                            typed_elements,
+                            ndf,
+                            free_index,
+                            penalty,
+                            extra,
+                        )
+                        step_result.number_equations(
+                            parallel[1], len(parallel[0]), command.query.tag
+                        )
+                    elif command.query.tag == ConstraintHandlerTag.Penalty:
+                        var numbers = List[Int](length=len(free_index), fill=-1)
+                        var count = 0
+                        for i in range(len(typed_nodes)):
+                            for d in range(typed_nodes[i].ndf):
+                                numbers[ndf * i + d] = count
+                                count += 1
+                        step_result.number_equations(numbers, count, command.query.tag)
+                    else:
+                        step_result.number_equations(free_index, len(free), command.query.tag)
+                    step_result.acknowledge()
+                    continue
                 if op == "flush_recorders":
                     step_result.write_recorder_files(
                         transient_output_files, transient_output_buffers
@@ -621,35 +805,13 @@ def run_case_input(
                         out_dir, transient_output_files, transient_output_buffers
                     )
                     return
-                var query_F: List[Float64] = []
-                var query_element_loads: List[ElementLoadInput] = []
-                if len(stage_plain_loads) > 0 and (
-                    op == "element" or op == "reactions" or op == "nodeReaction"
-                ):
-                    query_F = committed_const_F.copy()
-                    query_element_loads = committed_const_element_loads.copy()
-                    add_plain_pattern_nodal_loads(
-                        stage_plain_loads,
-                        replay_time,
-                        time_series,
-                        time_series_values,
-                        time_series_times,
-                        query_F,
-                    )
-                    append_plain_pattern_element_loads(
-                        stage_plain_loads,
-                        replay_time,
-                        time_series,
-                        time_series_values,
-                        time_series_times,
-                        query_element_loads,
-                    )
                 step_result.bind_loads(
-                    query_F if len(query_F) > 0 else committed_const_F,
+                    committed_const_F,
                     stage_F,
-                    query_element_loads if len(query_F) > 0 else committed_const_element_loads,
+                    committed_const_element_loads,
                     stage_element_loads,
                     stage_uniform_excitations,
+                    stage_plain_loads,
                     stage_pattern_type_tag,
                 )
                 if step_result.answer_query(
@@ -662,6 +824,281 @@ def run_case_input(
                     state.domain.assembly,
                     frame3d_scratch,
                 ):
+                    continue
+                if op in ["recordCurrent", "seedRecorders"]:
+                    if command.recorder_seed:
+                        var seed = command.recorder_seed.take()
+                        swap(transient_output_files, seed.files)
+                        swap(transient_output_buffers, seed.buffers)
+                        for i in range(min(len(recorders), len(seed.times))):
+                            transient_state.next_sample_times[i] = seed.times[i]
+                    if op == "seedRecorders":
+                        step_result.acknowledge()
+                        continue
+                    var sample_time = command.time.or_else(replay_time)
+                    var sample_u = u.copy()
+                    var sample_state = TransientState(total_dofs, len(recorders))
+                    sample_state.velocity = transient_state.velocity.copy()
+                    sample_state.acceleration = transient_state.acceleration.copy()
+                    sample_state.next_sample_times = transient_state.next_sample_times.copy()
+                    sample_state.stage = transient_state.stage
+                    for tag in command.node_states.keys():
+                        if tag < 0 or tag >= len(id_to_index) or id_to_index[tag] < 0:
+                            continue
+                        var node = id_to_index[tag]
+                        ref values = command.node_states[tag]
+                        var width = len(values) // 3
+                        for component in range(width):
+                            var dof = state.model.assembly.node_response_dof(node, component + 1)
+                            sample_u[dof] = values[component]
+                            sample_state.velocity[dof] = values[width + component]
+                            sample_state.acceleration[dof] = values[2 * width + component]
+                    var active = build_active_element_load_state(
+                        committed_const_element_loads,
+                        stage_element_loads,
+                        committed_pattern_scale,
+                        typed_elements,
+                        elem_id_to_index,
+                        ndm,
+                        ndf,
+                        stage_plain_loads,
+                        sample_time,
+                        time_series,
+                        time_series_values,
+                        time_series_times,
+                    )
+                    var local_scratch = ForceBeamColumn2dScratch()
+                    var internal = assemble_internal_forces_typed_soa(
+                        state.model.assembly,
+                        state.domain.assembly,
+                        active,
+                        frame2d_elem_indices,
+                        quad_elem_indices,
+                        1.0,
+                        sample_u,
+                        local_scratch,
+                        frame3d_scratch,
+                    )
+                    var external = build_active_nodal_load(
+                        committed_const_F,
+                        stage_F,
+                        committed_pattern_scale,
+                    )
+                    var sampler = RecorderSampler[RecorderMode.TransientNonlinear](
+                        state.model,
+                        recorders,
+                        sample_state,
+                    )
+                    sampler.output.prepare_indexed_outputs(
+                        state.model,
+                        sample_state,
+                        False,
+                        local_scratch,
+                        transient_output_files,
+                        transient_output_buffers,
+                    )
+                    sampler.sample(
+                        state.model,
+                        state.domain.assembly,
+                        sample_u,
+                        sample_state,
+                        frame3d_scratch,
+                        active,
+                        recorders,
+                        sample_time,
+                        transient_output_files,
+                        transient_output_buffers,
+                        internal,
+                        external,
+                        F_int=internal.copy(),
+                        use_solver_internal_for_reaction=True,
+                    )
+                    sampler.output.finish(transient_output_files, transient_output_buffers, out_dir)
+                    swap(transient_state.next_sample_times, sample_state.next_sample_times)
+                    if command.steps == 0:
+                        step_result.save_recorder_seed(
+                            RecorderSeed(
+                                transient_output_files.copy(),
+                                transient_output_buffers.copy(),
+                                transient_state.next_sample_times.copy(),
+                            )
+                        )
+                    else:
+                        step_result.acknowledge()
+                    continue
+                if op == "responseSpectrumAnalysis":
+                    var index = command.query.section
+                    if index < 0 or index >= len(step_result.modes.mode_shapes):
+                        step_result.acknowledge(error="unknown response spectrum mode")
+                        continue
+                    var width = command.query.tag
+                    var scale = command.time.or_else(0.0)
+                    ref mode = step_result.modes.mode_shapes[index]
+                    for node in range(state.model.assembly.node_count):
+                        var count = min(width, state.model.assembly.typed_nodes[node].ndf)
+                        for j in range(count):
+                            if width != 6 or count != 4 or j != 3:
+                                var dof = node * ndf + j
+                                u[dof] = mode[dof] * scale
+                    var active = build_active_element_load_state(
+                        committed_const_element_loads,
+                        stage_element_loads,
+                        committed_pattern_scale,
+                        typed_elements,
+                        elem_id_to_index,
+                        ndm,
+                        ndf,
+                        stage_plain_loads,
+                        replay_time,
+                        time_series,
+                        time_series_values,
+                        time_series_times,
+                    )
+                    var local_scratch = ForceBeamColumn2dScratch()
+                    var internal = assemble_internal_forces_typed_soa(
+                        state.model.assembly,
+                        state.domain.assembly,
+                        active,
+                        frame2d_elem_indices,
+                        quad_elem_indices,
+                        1.0,
+                        u,
+                        local_scratch,
+                        frame3d_scratch,
+                    )
+                    uniaxial_commit_all(uniaxial_states)
+                    shell_cache.commit(replay_time, transient_state.velocity)
+                    var external = build_active_nodal_load(
+                        committed_const_F,
+                        stage_F,
+                        committed_pattern_scale,
+                    )
+                    var sampler = RecorderSampler[RecorderMode.TransientNonlinear](
+                        state.model,
+                        recorders,
+                        transient_state,
+                    )
+                    sampler.output.prepare_indexed_outputs(
+                        state.model,
+                        transient_state,
+                        False,
+                        local_scratch,
+                        transient_output_files,
+                        transient_output_buffers,
+                    )
+                    sampler.sample(
+                        state.model,
+                        state.domain.assembly,
+                        u,
+                        transient_state,
+                        frame3d_scratch,
+                        active,
+                        recorders,
+                        replay_time,
+                        transient_output_files,
+                        transient_output_buffers,
+                        internal,
+                        external,
+                        F_int=internal.copy(),
+                        use_solver_internal_for_reaction=True,
+                    )
+                    sampler.output.finish(transient_output_files, transient_output_buffers, out_dir)
+                    step_result.path_reference.clear()
+                    step_result.acknowledge()
+                    continue
+                if op == "reset":
+                    var supported = not has_removed_entities
+                    for element in typed_elements:
+                        supported = (
+                            supported
+                            and (
+                                element.type_tag == ElementTypeTag.Truss
+                                or element.type_tag == ElementTypeTag.ZeroLength
+                                or element.type_tag == ElementTypeTag.ElasticBeamColumn2d
+                                or element.type_tag == ElementTypeTag.ElasticBeamColumn3d
+                            )
+                            and not element.actuator
+                        )
+                    if not supported:
+                        step_result.acknowledge(error="unsupported reset for this element domain")
+                        continue
+                    for i in range(len(uniaxial_states)):
+                        var reset = UniMaterialState(uniaxial_defs[uniaxial_state_defs[i]])
+                        if uniaxial_states[i].coupled_force:
+                            reset.coupled_force = CoupledForceHistory()
+                        if uniaxial_states[i].gate_gap:
+                            reset.gate_gap = SIMD[DType.float64, 2](0.0)
+                        uniaxial_states[i] = reset^
+                    for i in range(total_dofs):
+                        u[i] = 0.0
+                        transient_state.velocity[i] = 0.0
+                        transient_state.acceleration[i] = 0.0
+                    for i in range(len(force_basic_q)):
+                        force_basic_q[i] = 0.0
+                    frame3d_scratch = Frame3dAssemblyScratch()
+                    replay_time = 0.0
+                    load_control_time = 0.0
+                    committed_pattern_scale = transient_pattern_scale(
+                        stage_pattern_type_tag,
+                        stage_ts_index,
+                        replay_time,
+                        time_series,
+                        time_series_values,
+                        time_series_times,
+                    )
+                    _restart_envelopes(
+                        recorders,
+                        recorder_nodes_pool,
+                        recorder_elements_pool,
+                        transient_output_files,
+                        transient_output_buffers,
+                    )
+                    var active = build_active_element_load_state(
+                        committed_const_element_loads,
+                        stage_element_loads,
+                        committed_pattern_scale,
+                        typed_elements,
+                        elem_id_to_index,
+                        ndm,
+                        ndf,
+                        stage_plain_loads,
+                        replay_time,
+                        time_series,
+                        time_series_values,
+                        time_series_times,
+                    )
+                    var scratch2d = ForceBeamColumn2dScratch()
+                    _ = assemble_internal_forces_typed_soa(
+                        state.model.assembly,
+                        state.domain.assembly,
+                        active,
+                        frame2d_elem_indices,
+                        quad_elem_indices,
+                        1.0,
+                        u,
+                        scratch2d,
+                        frame3d_scratch,
+                    )
+                    step_result.acknowledge()
+                    continue
+                if op == "setNodalMass":
+                    if not state.model.set_nodal_mass(command.query.tag, command.nodal_mass):
+                        step_result.acknowledge(error="unknown node or incompatible nodal mass")
+                        continue
+                    transient_state.hht = None
+                    step_result.acknowledge()
+                    continue
+                if op == "updateTrussMaterials":
+                    for update in command.truss_material_updates:
+                        apply_truss_material_update(
+                            state.model.assembly,
+                            state.domain.assembly,
+                            private_truss_materials,
+                            update,
+                            u,
+                            transient_state.velocity,
+                        )
+                    step_result.acknowledge()
                     continue
                 if op == "setTime":
                     replay_time = command.time.or_else(replay_time)
@@ -693,6 +1130,7 @@ def run_case_input(
                             const_element_loads,
                         )
                     stage_F = _zero_nodal_force_vector(total_dofs)
+                    stage_sp_constraints.clear()
                     stage_element_loads = []
                     stage_plain_loads = []
                     committed_pattern_scale = 0.0
@@ -710,6 +1148,9 @@ def run_case_input(
                     remap_fiber_recorder_materials(
                         recorder_input.recorders, state.recorder_material_by_id
                     )
+                    var deadlines: Dict[String, Float64] = {}
+                    for i in range(len(recorders)):
+                        deadlines[recorders[i].output] = transient_state.next_sample_times[i]
                     swap(recorders, recorder_input.recorders)
                     swap(recorder_nodes_pool, recorder_input.recorder_nodes_pool)
                     swap(recorder_elements_pool, recorder_input.recorder_elements_pool)
@@ -717,7 +1158,8 @@ def run_case_input(
                     swap(recorder_modes_pool, recorder_input.recorder_modes_pool)
                     swap(recorder_sections_pool, recorder_input.recorder_sections_pool)
                     transient_state.next_sample_times = []
-                    transient_state.next_sample_times.resize(len(recorders), 0.0)
+                    for rec in recorders:
+                        transient_state.next_sample_times.append(deadlines.get(rec.output, 0.0))
                 if op == "replaceRecorders":
                     step_result.acknowledge()
                     continue
@@ -737,14 +1179,23 @@ def run_case_input(
                     for i in range(len(stage.material_stages)):
                         ref update = stage.material_stages[i]
                         update.material = _remap_compact_index_or_abort(
-                            update.material, state.material_index_by_raw_id, "staged material"
+                            state.nd_material_alias.get(update.material, update.material),
+                            state.material_index_by_raw_id,
+                            "staged material",
                         )
                     for i in range(len(stage.nd_material_parameters)):
                         ref update = stage.nd_material_parameters[i]
-                        update.material = _remap_compact_index_or_abort(
-                            update.material, state.material_index_by_raw_id, "staged nD material"
-                        )
+                        if not von_papa_parameter(update.name):
+                            update.material = _remap_compact_index_or_abort(
+                                state.nd_material_alias.get(update.material, update.material),
+                                state.material_index_by_raw_id,
+                                "staged nD material",
+                            )
                     if op == "analyze":
+                        if not command.resume_integrator:
+                            transient_state.trbdf3 = None
+                        if command.reset_algorithm_stats:
+                            step_result.reset_algorithm_stats()
                         if not command.resume_integrator:
                             step_result.reset_static_integrator()
                         elif command.refresh_static_reference:
@@ -765,6 +1216,19 @@ def run_case_input(
                         session_stage.permeability_updates.clear()
                         session_stage.quad_up_parameter_updates.clear()
                         session_stage.soil_parameter_updates.clear()
+                for tag in command.node_states.keys():
+                    if tag < 0 or tag >= len(id_to_index) or id_to_index[tag] < 0:
+                        abort("node state update references an unknown node")
+                    var node_index = id_to_index[tag]
+                    ref values = command.node_states[tag]
+                    var width = len(values) // 3
+                    for component in range(width):
+                        var dof = state.model.assembly.node_response_dof(node_index, component + 1)
+                        u[dof] = values[component]
+                        transient_state.velocity[dof] = values[width + component]
+                        transient_state.acceleration[dof] = values[2 * width + component]
+                if len(command.node_states) > 0:
+                    shell_cache.continuum.sync_pfem_node_state(u, transient_state.velocity)
                 step_result.begin(command.observation_tags, stage.analysis.steps)
             else:
                 stage = stages[stage_idx + 1]
@@ -810,6 +1274,7 @@ def run_case_input(
                         uniaxial_states[p] = reset^
                 shell_cache.py_liq_stage = 0
                 shell_cache.tz_liq_stage = 0
+                shell_cache.qz_liq_stage = 0
                 for e in frame2d_elem_indices:
                     ref beam = typed_elements[e]
                     if typed_sections_by_id[beam.section].type != "ElasticSection2d":
@@ -847,6 +1312,8 @@ def run_case_input(
                             if reduced_quad_domain.removed_elements[elem_id_to_index[element]]:
                                 abort("remove the recorder before removing its element")
                     stage_recorders.append(recorder)
+            if stage.analysis.integrator_tag != IntegratorTypeTag.TRBDF3:
+                transient_state.trbdf3 = None
             transient_state.stage = stage_idx
             for update in stage.material_stages:
                 ref material = typed_materials_by_id[update.material]
@@ -854,11 +1321,13 @@ def run_case_input(
                     material.base_material if material.type
                     == "InitialStateAnalysisWrapper" else update.material
                 )
-                if material.type == "PyLiq1" or material.type == "TzLiq1":
+                if material.type in ["PyLiq1", "TzLiq1", "QzLiq1"]:
                     if update.stage != 0 and update.stage != 1:
                         abort("liquefied spring material stage must be 0 or 1")
                     if material.type == "PyLiq1":
                         shell_cache.py_liq_stage = update.stage
+                    elif material.type == "QzLiq1":
+                        shell_cache.qz_liq_stage = update.stage
                     else:
                         shell_cache.tz_liq_stage = update.stage
                 elif material.type == "stressDensity":
@@ -893,9 +1362,19 @@ def run_case_input(
                     elem_id_to_index[id], update.point, update.name, update.value
                 )
             for update in stage.nd_material_parameters:
-                ref material = typed_materials_by_id[update.material]
                 var id = update.element
                 var element = elem_id_to_index[id] if 0 <= id and id < len(elem_id_to_index) else -1
+                if von_papa_parameter(update.name):
+                    if element >= 0:
+                        shell_cache.update_von_papa(
+                            element,
+                            update.point,
+                            update.name,
+                            update.value,
+                            layered_shell_section_defs,
+                        )
+                    continue
+                ref material = typed_materials_by_id[update.material]
                 if update.name == "updateMaterialStage" or update.name == "materialState":
                     if material.type == "stressDensity":
                         if element < 0:
@@ -953,10 +1432,61 @@ def run_case_input(
                 else:
                     abort("permeability update requires a coupled soil element")
             for update in stage.quad_up_parameter_updates:
+                if update.parameter.startswith("trussMaterial."):
+                    supports_linear_transient_fast_path = False
+                    var material_update = update
+                    material_update.parameter = String(update.parameter[byte=14:])
+                    apply_truss_material_update(
+                        state.model.assembly,
+                        state.domain.assembly,
+                        private_truss_materials,
+                        material_update,
+                        u,
+                        transient_state.velocity,
+                    )
+                    continue
                 var id = update.element
                 if id < 0 or id >= len(elem_id_to_index) or elem_id_to_index[id] < 0:
                     abort("u-p quadrilateral update references a missing element")
                 var idx = elem_id_to_index[id]
+                if update.parameter.startswith("sensitivityBeam."):
+                    var section = typed_elements[idx].section
+                    update_beam_sensitivity_section(
+                        typed_sections_by_id[section],
+                        String(update.parameter[byte=16:]),
+                        update.value,
+                    )
+                    continue
+                if update.parameter.startswith("sensitivitySolid."):
+                    var property = String(update.parameter[byte=17:])
+                    ref elem = typed_elements[idx]
+                    if property == "rho":
+                        if elem.type == "quadWithSensitivity" and shell_cache.quad_index[idx] >= 0:
+                            if elem.quad_density == 0.0:
+                                ref quad = shell_cache.quads[shell_cache.quad_index[idx]]
+                                var old_mass = quad.mass.copy()
+                                quad.update_sensitivity_density(update.value)
+                                var offset = state.model.assembly.elem_dof_offsets[idx]
+                                for i in range(8):
+                                    var d = state.model.assembly.elem_dof_pool[offset + i]
+                                    var delta = quad.mass[i] - old_mass[i]
+                                    state.model.M_total[d] += delta
+                                    state.model.M_rayleigh_total[d] += delta
+                        elif elem.type == "bbarBrickWithSensitivity":
+                            var entry = shell_cache.continuum.index_by_element[idx]
+                            shell_cache.continuum.entries[entry].element.update_isotropic_density(
+                                update.value
+                            )
+                    elif elem.type == "quadWithSensitivity" and shell_cache.quad_index[idx] >= 0:
+                        shell_cache.quads[shell_cache.quad_index[idx]].update_sensitivity_parameter(
+                            property, update.value, elem.formulation == "PlaneStrain"
+                        )
+                    elif elem.type == "bbarBrickWithSensitivity" and property in ["E", "nu"]:
+                        var entry = shell_cache.continuum.index_by_element[idx]
+                        shell_cache.continuum.entries[
+                            entry
+                        ].element.update_isotropic_elastic_parameter(property, update.value)
+                    continue
                 if (
                     typed_elements[idx].type != "SSPquadUP"
                     and typed_elements[idx].type != "bbarQuadUP"
@@ -977,6 +1507,24 @@ def run_case_input(
                 for i in range(entry.dofs if len(u) > 0 else 0):
                     local[i] = u[elem_dof_pool[elem_dof_offsets[idx] + entry.input_dof(i)]]
                 entry.update_parameter(update.parameter, update.value, local)
+            for update in stage.rocking_updates:
+                var id = update.element
+                if id < 0 or id >= len(elem_id_to_index) or elem_id_to_index[id] < 0:
+                    abort("rocking parameter references a missing element")
+                var idx = elem_id_to_index[id]
+                if not typed_elements[idx].rocking:
+                    abort("rocking parameter requires a zeroLengthRocking element")
+                ref rocking = shell_cache.continuum.entries[
+                    shell_cache.continuum.index_by_element[idx]
+                ].element.rocking.value()
+                if update.parameter == "kr":
+                    rocking.properties.rotational = update.value
+                elif update.parameter == "xi":
+                    rocking.properties.smoothing = update.value
+                elif update.parameter == "kappa":
+                    rocking.properties.penalty = update.value
+                else:
+                    abort("invalid zeroLengthRocking parameter")
             for update in stage.lysmer_updates:
                 var id = update.element
                 if id < 0 or id >= len(elem_id_to_index) or elem_id_to_index[id] < 0:
@@ -990,6 +1538,15 @@ def run_case_input(
             var stage_analysis_targets_pool = stage.analysis_integrator_targets_pool.copy()
             var stage_analysis_solver_chain_pool = stage.analysis_solver_chain_pool.copy()
             var stage_analysis = stage.analysis
+            if (
+                not session
+                and not stage_analysis.has_start_time
+                and stage_analysis.type_tag
+                in [AnalysisTypeTag.TransientLinear, AnalysisTypeTag.TransientNonlinear]
+            ):
+                stage_analysis.start_time = replay_time
+            if not session:
+                step_result.has_driver_time = False
             shell_cache.configure_cpsp_transformation(
                 stage_analysis.constraints == "Transformation",
                 elem_dof_offsets,
@@ -1021,6 +1578,7 @@ def run_case_input(
                 stage_analysis.constraints != "Plain"
                 and stage_analysis.constraints != "Transformation"
                 and stage_analysis.constraints != "Lagrange"
+                and stage_analysis.constraints != "Auto"
                 and stage_analysis.constraints != "Penalty"
             ):
                 abort("unsupported staged constraints handler: " + stage_analysis.constraints)
@@ -1032,6 +1590,50 @@ def run_case_input(
                 abort("Penalty requires static or transient nonlinear analysis")
             if not stage_is_penalty and stage_analysis.constraints != state.constraints_handler:
                 abort("staged analysis requires compatible constraints handlers")
+            if stage_analysis.constraints_tag == ConstraintHandlerTag.Auto:
+                var options = stage_analysis.auto_constraints
+                if (
+                    options.user_penalty != active_auto_options.user_penalty
+                    or options.orders_of_magnitude != active_auto_options.orders_of_magnitude
+                    or options.verbose != active_auto_options.verbose
+                ):
+                    prepare_auto_constraints(state.model, state.domain, options)
+                    active_auto_options = options
+            if len(state.model.assembly.lagrange_groups) and (
+                stage_analysis.lagrange_sp != state.domain.assembly.lagrange_sp
+                or stage_analysis.lagrange_mp != state.domain.assembly.lagrange_mp
+            ):
+                var old_sp = state.domain.assembly.lagrange_sp
+                var new_sp = stage_analysis.lagrange_sp
+                if old_sp != 0.0 and old_sp != new_sp:
+                    var scale = new_sp / old_sp
+                    ref entries = state.model.assembly.lagrange_pattern_sp
+                    for key in entries.keys():
+                        var dof = node_dof_index(id_to_index[entries[key]], 1, ndf)
+                        F_const[dof] *= scale
+                        committed_const_F[dof] *= scale
+                state.domain.assembly.lagrange_sp = stage_analysis.lagrange_sp
+                state.domain.assembly.lagrange_mp = stage_analysis.lagrange_mp
+                state.domain.assembly.lagrange_zero_row = False
+                for group in state.model.assembly.lagrange_groups:
+                    var alpha = (
+                        stage_analysis.lagrange_sp if group.sp else stage_analysis.lagrange_mp
+                    )
+                    ref entry = shell_cache.continuum.entries[
+                        shell_cache.continuum.index_by_element[elem_id_to_index[group.element]]
+                    ]
+                    for i in range(len(group.tangent)):
+                        entry.element.stiffness[i] = alpha * group.tangent[i]
+                    for i in range(group.multiplier_count):
+                        var dof = group.multiplier_dof + i
+                        u[dof] = 0.0
+                        transient_state.velocity[dof] = 0.0
+                        transient_state.acceleration[dof] = 0.0
+                    state.domain.assembly.lagrange_zero_row = (
+                        state.domain.assembly.lagrange_zero_row
+                        or group.has_zero_row
+                        or alpha == 0.0
+                    )
 
             if len(stage.time_series) > 0:
                 _append_stage_time_series(
@@ -1050,9 +1652,41 @@ def run_case_input(
 
             if stage.pattern.has_pattern:
                 stage_plain_loads = []
+                if (
+                    len(state.model.assembly.lagrange_pattern_sp)
+                    and len(stage_sp_constraints) > 0
+                    and len(stage.pattern.sp_constraints) == 0
+                ):
+                    raise Error("cannot remove a Lagrange SP from an open analysis domain")
                 stage_sp_constraints = stage.pattern.sp_constraints.copy()
                 var stage_pattern_type_next = stage.pattern.type
                 var stage_pattern_type_next_tag = stage.pattern.type_tag
+                for plain in stage.additional_plain_patterns:
+                    var index = find_time_series_input(time_series, plain.time_series)
+                    if index < 0:
+                        abort("Plain pattern time_series tag not found")
+                    var nodal: List[Float64] = []
+                    if len(plain.loads) > 0:
+                        nodal = _build_stage_nodal_force_vector(
+                            plain.loads,
+                            id_to_index,
+                            ndf,
+                            total_dofs,
+                            has_transformation_mpc
+                            and not stage_is_penalty
+                            and not (
+                                len(shell_cache.continuum.joint2d_arms) > 0
+                                and stage_analysis.type_tag == AnalysisTypeTag.StaticNonlinear
+                                and stage_analysis.constraints_tag
+                                == ConstraintHandlerTag.Transformation
+                            ),
+                            mpc_row_offsets,
+                            mpc_dof_pool,
+                            mpc_coeff_pool,
+                        )
+                    stage_plain_loads.append(
+                        PlainPatternLoads(index, nodal^, plain.element_loads.copy())
+                    )
                 if stage_pattern_type_next_tag == PatternTypeTag.Plain:
                     if not stage.pattern.has_time_series:
                         abort("pattern missing time_series")
@@ -1060,32 +1694,6 @@ def run_case_input(
                     stage_ts_index = find_time_series_input(time_series, stage_ts_tag)
                     if stage_ts_index < 0:
                         abort("time_series tag not found")
-                    for plain in stage.additional_plain_patterns:
-                        var index = find_time_series_input(time_series, plain.time_series)
-                        if index < 0:
-                            abort("Plain pattern time_series tag not found")
-                        var nodal: List[Float64] = []
-                        if len(plain.loads) > 0:
-                            nodal = _build_stage_nodal_force_vector(
-                                plain.loads,
-                                id_to_index,
-                                ndf,
-                                total_dofs,
-                                has_transformation_mpc
-                                and not stage_is_penalty
-                                and not (
-                                    len(shell_cache.continuum.joint2d_arms) > 0
-                                    and stage_analysis.type_tag == AnalysisTypeTag.StaticNonlinear
-                                    and stage_analysis.constraints_tag
-                                    == ConstraintHandlerTag.Transformation
-                                ),
-                                mpc_row_offsets,
-                                mpc_dof_pool,
-                                mpc_coeff_pool,
-                            )
-                        stage_plain_loads.append(
-                            PlainPatternLoads(index, nodal^, plain.element_loads.copy())
-                        )
                     if has_stage_loads:
                         stage_F = _build_stage_nodal_force_vector(
                             stage.loads,
@@ -1119,7 +1727,7 @@ def run_case_input(
                     ):
                         abort("UniformExcitation does not support these concurrent loads")
                     stage_uniform_excitations = resolve_uniform_excitations(
-                        stage.pattern.excitations, time_series, ndm
+                        stage.pattern.excitations, time_series, ndm, ndf
                     )
                     stage_F = _build_stage_nodal_force_vector(
                         stage.loads,
@@ -1184,6 +1792,14 @@ def run_case_input(
                 stage_analysis.steps,
                 progress_last_ns,
             )
+            _apply_lagrange_sp_loads(
+                state.model.assembly.lagrange_pattern_sp,
+                stage_sp_constraints,
+                id_to_index,
+                ndf,
+                state.domain.assembly.lagrange_sp,
+                stage_F,
+            )
             var stage_const_F = F_const.copy()
             if len(stage.constant_loads) > 0:
                 var extra = _build_stage_nodal_force_vector(
@@ -1213,16 +1829,19 @@ def run_case_input(
                     transient_output_buffers,
                 )
             if session:
+                step_result.applied_rayleigh = stage_rayleigh
                 step_result.bind_loads(
                     stage_const_F,
                     stage_F,
                     stage_const_element_loads,
                     stage_element_loads,
                     stage_uniform_excitations,
+                    stage_plain_loads,
                     stage_pattern_type_tag,
                 )
             var stage_final_pattern_scale = 0.0
             if stage_type_tag == AnalysisTypeTag.StaticLinear:
+                step_result.number_equations(free_index, len(free), stage_analysis.constraints_tag)
                 if stage_pattern_type_tag != PatternTypeTag.Plain:
                     abort("staged static_linear only supports Plain pattern")
                 var linear_const_F = stage_const_F.copy()
@@ -1392,7 +2011,8 @@ def run_case_input(
                     if (
                         replay != "" or session or stage.has_resume_static_path
                     ) and stage_ts_index >= 0:
-                        var factor = time_series[stage_ts_index].factor
+                        ref series = time_series[stage_ts_index]
+                        var factor = series.factor * series.pattern_scale
                         if factor != 0.0:
                             replay_time /= factor
                 else:
@@ -1400,7 +2020,8 @@ def run_case_input(
             elif _use_linear_transient_driver(
                 stage_type_tag,
                 stage_analysis,
-                supports_linear_transient_fast_path,
+                # A session exposes the iterations of transient Newton solves.
+                supports_linear_transient_fast_path and not session,
                 has_boundary_dynamics,
                 has_lysmer_triangles,
                 stage_rayleigh,
@@ -1446,6 +2067,7 @@ def run_case_input(
                     has_boundary_dynamics
                     or has_lysmer_triangles
                     or stage_rayleigh.has_regional_damping()
+                    or stage_analysis.variable_time_step
                     or not uses_default_newmark(stage_analysis)
                 )
             ):
@@ -1497,6 +2119,7 @@ def run_case_input(
                             time_series_times,
                         )
             elif stage_type_tag == AnalysisTypeTag.ModalEigen:
+                step_result.number_equations(free_index, len(free), stage_analysis.constraints_tag)
                 if stage_analysis.num_modes < 1:
                     abort("modal_eigen requires num_modes >= 1")
                 var active_element_loads = build_active_element_load_state(
@@ -1526,6 +2149,7 @@ def run_case_input(
                     transient_output_buffers,
                     finite_modes=replay != "" or session or stage_idx > 0 or Bool(modal_query),
                     standard=stage_analysis.standard_eigen,
+                    largest=stage_analysis.largest_eigen,
                     session_result=Optional(
                         Pointer(to=step_result.modes).unsafe_origin_cast[MutUntrackedOrigin]()
                     ) if step_result.callbacks else None,
@@ -1604,6 +2228,7 @@ def run_case_input(
                         const_element_loads,
                     )
                 stage_F = _zero_nodal_force_vector(total_dofs)
+                stage_sp_constraints.clear()
                 stage_element_loads = []
                 stage_plain_loads = []
                 committed_pattern_scale = 0.0
@@ -1622,6 +2247,7 @@ def run_case_input(
             static_output_files,
             static_output_buffers,
             standard=analysis.standard_eigen,
+            largest=analysis.largest_eigen,
         )
     else:
         abort("unsupported analysis type: " + analysis_type)

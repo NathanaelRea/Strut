@@ -228,6 +228,8 @@ def planar_modes(self: CaseBuilder, modes: Int, largest: Bool) raises -> List[Fl
             element.material_5,
             element.material_6,
         ]
+        if element.type in ["linearElasticSpring", "inerter"]:
+            require_builder(False)
         if element.type == "twoNodeLink":
             for i in range(element.material_count):
                 require_builder(initial_modulus(self, materials[i]) == 0.0)
@@ -272,8 +274,11 @@ def planar_modes(self: CaseBuilder, modes: Int, largest: Bool) raises -> List[Fl
             raise Error("unsupported planar eigen zero length on " + String(element.id))
         var c = dx / length
         var s = dy / length
-        if element.type in ["truss", "corotTruss"]:
-            var axial = initial_modulus(self, element.material) * element.area / length
+        if element.type in ["truss", "corotTruss", "fTruss"]:
+            var modulus = element.feap_modulus if element.type == "fTruss" else initial_modulus(
+                self, element.material
+            )
+            var axial = modulus * element.area / length
             var direction: List[Float64] = [c, s, -c, -s]
             var dofs: List[Int] = [a, a + 1, b, b + 1]
             if self.dimension == 1:
@@ -308,13 +313,24 @@ def planar_modes(self: CaseBuilder, modes: Int, largest: Bool) raises -> List[Fl
             var m = 6.0 * ei / l2
             var d = 4.0 * ei / length
             var o = 2.0 * ei / length
+            var d_end = d
+            var m_end = m
+            if section.bending_z:
+                var factors = section.bending_z.value()
+                var rigidity = ei / length
+                d = factors[0] * rigidity
+                d_end = factors[1] * rigidity
+                o = factors[2] * rigidity
+                m = (d + o) / length
+                m_end = (d_end + o) / length
+                k = (m + m_end) / length
             var local: List[List[Float64]] = [
                 [axial, 0.0, 0.0, -axial, 0.0, 0.0],
-                [0.0, k, m, 0.0, -k, m],
+                [0.0, k, m, 0.0, -k, m_end],
                 [0.0, m, d, 0.0, -m, o],
                 [-axial, 0.0, 0.0, axial, 0.0, 0.0],
-                [0.0, -k, -m, 0.0, k, -m],
-                [0.0, m, o, 0.0, -m, d],
+                [0.0, -k, -m, 0.0, k, -m_end],
+                [0.0, m_end, o, 0.0, -m_end, d_end],
             ]
             var transform = zero_matrix(6, 6)
             var transpose = zero_matrix(6, 6)

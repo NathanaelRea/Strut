@@ -36,6 +36,9 @@ struct TransientIntegrator(Movable):
     var kr_velocity_correction: List[Float64]
     var kr_predictor_acceleration: List[Float64]
     var operator_split: Bool
+    var operator_split_tp: Bool
+    var endpoint_weighted: Bool
+    var endpoint_residual: List[Float64]
     var operator_split_predictor: List[Float64]
     var operator_split_error: List[Float64]
     var same_dt_steps: Int
@@ -64,7 +67,20 @@ struct TransientIntegrator(Movable):
         self.update_element_disp = analysis.integrator_update_element_disp
         self.kr_velocity_correction = []
         self.kr_predictor_acceleration = []
-        self.operator_split = (
+        self.operator_split_tp = self.tag in [
+            IntegratorTypeTag.AlphaOS_TP,
+            IntegratorTypeTag.AlphaOSGeneralized_TP,
+        ]
+        self.endpoint_weighted = self.tag in [
+            IntegratorTypeTag.HHTGeneralized_TP,
+            IntegratorTypeTag.HHTGeneralizedExplicit_TP,
+            IntegratorTypeTag.HHT_TP,
+        ]
+        self.endpoint_residual = List[Float64](
+            length=size if self.operator_split_tp or self.endpoint_weighted else 0,
+            fill=0.0,
+        )
+        self.operator_split = self.operator_split_tp or (
             self.tag == IntegratorTypeTag.AlphaOS
             or self.tag == IntegratorTypeTag.AlphaOSGeneralized
         )
@@ -87,6 +103,7 @@ struct TransientIntegrator(Movable):
             self.is_multistep()
             or self.tag == IntegratorTypeTag.CentralDifference
             or self.tag == IntegratorTypeTag.ExplicitDifference
+            or self.tag == IntegratorTypeTag.CentralDifferenceNoDamping
         ):
             self.u_previous.resize(size, 0.0)
             self.u_older.resize(size, 0.0)
@@ -94,21 +111,37 @@ struct TransientIntegrator(Movable):
         if (
             self.tag == IntegratorTypeTag.HHT
             or self.tag == IntegratorTypeTag.GeneralizedAlpha
+            or self.tag == IntegratorTypeTag.HHTGeneralized
+            or self.endpoint_weighted
             or self.tag == IntegratorTypeTag.HHTExplicit
+            or self.tag == IntegratorTypeTag.HHTGeneralizedExplicit
             or self.tag == IntegratorTypeTag.KRAlphaExplicit
             or self.operator_split
         ):
             self.displacement_weight = analysis.integrator_alpha_f
             self.mass_weight = analysis.integrator_alpha_m if (
-                self.tag == IntegratorTypeTag.GeneralizedAlpha
-                or self.tag == IntegratorTypeTag.AlphaOSGeneralized
+                self.tag
+                in [
+                    IntegratorTypeTag.GeneralizedAlpha,
+                    IntegratorTypeTag.HHTGeneralized,
+                    IntegratorTypeTag.HHTGeneralized_TP,
+                    IntegratorTypeTag.HHTGeneralizedExplicit,
+                    IntegratorTypeTag.HHTGeneralizedExplicit_TP,
+                    IntegratorTypeTag.AlphaOSGeneralized,
+                ]
+                or self.tag == IntegratorTypeTag.AlphaOSGeneralized_TP
                 or self.tag == IntegratorTypeTag.KRAlphaExplicit
             ) else 1.0
-            self.time_fraction = self.displacement_weight
-            self.full_u.resize(size, 0.0)
-            self.full_v.resize(size, 0.0)
-            self.full_a.resize(size, 0.0)
-        elif self.tag == IntegratorTypeTag.CentralDifference:
+            if not self.endpoint_weighted:
+                self.time_fraction = 1.0 if self.operator_split_tp else self.displacement_weight
+                self.full_u.resize(size, 0.0)
+                self.full_v.resize(size, 0.0)
+                self.full_a.resize(size, 0.0)
+        elif self.tag in [
+            IntegratorTypeTag.CentralDifference,
+            IntegratorTypeTag.CentralDifferenceAlternative,
+            IntegratorTypeTag.CentralDifferenceNoDamping,
+        ]:
             self.time_fraction = 0.0
         elif self.tag == IntegratorTypeTag.WilsonTheta or self.tag == IntegratorTypeTag.Collocation:
             if self.theta == 0.0:
@@ -118,9 +151,20 @@ struct TransientIntegrator(Movable):
                 self.gamma = 0.5
                 self.beta = 1.0 / 6.0
 
+    def is_generalized_explicit(self) -> Bool:
+        return self.tag in [
+            IntegratorTypeTag.HHTGeneralizedExplicit,
+            IntegratorTypeTag.HHTGeneralizedExplicit_TP,
+        ]
+
+    def endpoint_trial_mass_weight(self) -> Float64:
+        # The explicit endpoint residual has no new acceleration contribution.
+        return 0.0 if self.tag == IntegratorTypeTag.HHTGeneralizedExplicit_TP else self.mass_weight
+
     def is_multistep(self) -> Bool:
         return (
             self.tag == IntegratorTypeTag.TRBDF2
+            or self.tag == IntegratorTypeTag.TRBDF3
             or self.tag == IntegratorTypeTag.BackwardEuler
             or self.tag == IntegratorTypeTag.Houbolt
         )
@@ -132,7 +176,7 @@ struct TransientIntegrator(Movable):
         if self.tag == IntegratorTypeTag.CentralDifference:
             return (0.0, self.dv, self.da)
         return (
-            self.displacement_weight * self.du,
+            0.0 if self.is_generalized_explicit() else self.displacement_weight * self.du,
             self.displacement_weight * self.dv,
             self.mass_weight * self.da,
         )
@@ -150,10 +194,23 @@ struct TransientIntegrator(Movable):
         var dt = self.dt * self.theta
         var gamma = self.gamma
         var beta = self.beta
-        if self.single_update:
+        if self.tag == IntegratorTypeTag.GimmeMCK:
+            for i in range(n):
+                u[i] = u_n[i]
+                v[i] = v_n[i]
+                a[i] = a_n[i]
+        elif self.single_update:
             self.predict_single_update(u_n, v_n, a_n, u, v, a)
         elif self.is_multistep():
             self.predict_multistep(u_n, v_n, a_n, u, v, a)
+        elif self.tag == IntegratorTypeTag.PFEM:
+            self.du = dt
+            self.dv = 1.0
+            self.da = 1.0 / dt
+            for i in range(n):
+                u[i] = u_n[i] + dt * v_n[i]
+                v[i] = v_n[i]
+                a[i] = 0.0
         elif self.tag == IntegratorTypeTag.Newmark and self.form == "A":
             self.du = beta * dt * dt
             self.dv = gamma * dt
@@ -206,6 +263,7 @@ struct TransientIntegrator(Movable):
         if (
             self.tag == IntegratorTypeTag.NewmarkExplicit
             or self.tag == IntegratorTypeTag.HHTExplicit
+            or self.is_generalized_explicit()
             or self.operator_split
         ) and gamma == 0.0:
             abort("transient integrator gamma must be nonzero")
@@ -221,6 +279,14 @@ struct TransientIntegrator(Movable):
                 u[i] = u_n[i]
                 v[i] = -self.dv * self.u_previous[i]
                 a[i] = (-2.0 * self.da) * u_n[i] + self.da * self.u_previous[i]
+        elif self.tag in [
+            IntegratorTypeTag.CentralDifferenceAlternative,
+            IntegratorTypeTag.CentralDifferenceNoDamping,
+        ]:
+            for i in range(len(u)):
+                u[i] = u_n[i]
+                v[i] = v_n[i]
+                a[i] = a_n[i]
         elif self.tag == IntegratorTypeTag.ExplicitDifference:
             for i in range(len(u)):
                 var v_half = v_n[i] if self.same_dt_steps == 0 else self.v_previous[i]
@@ -251,6 +317,9 @@ struct TransientIntegrator(Movable):
                 self.da = 1.0 / (beta * dt * dt)
             else:
                 self.dv = gamma * dt
+                if self.is_generalized_explicit():
+                    displacement_predictor -= beta
+                    self.du = beta * dt * dt
             for i in range(len(u)):
                 var u_predicted = u_n[i] + dt * v_n[i] + (displacement_predictor * dt * dt) * a_n[i]
                 var v_predicted = v_n[i] + (dt * (1.0 - gamma)) * a_n[i]
@@ -260,6 +329,8 @@ struct TransientIntegrator(Movable):
                 if len(self.full_u) > 0:
                     self.full_u[i] = u_predicted
                     self.full_v[i] = v_predicted
+                    if self.operator_split_tp:
+                        continue
                     var u_base = u_n[i]
                     if self.operator_split:
                         if self.same_dt_steps == 0:
@@ -272,7 +343,10 @@ struct TransientIntegrator(Movable):
                     v[i] = (1.0 - self.displacement_weight) * v_n[
                         i
                     ] + self.displacement_weight * v_predicted
-                    if self.tag == IntegratorTypeTag.AlphaOSGeneralized:
+                    if self.tag in [
+                        IntegratorTypeTag.AlphaOSGeneralized,
+                        IntegratorTypeTag.HHTGeneralizedExplicit,
+                    ]:
                         a[i] = (1.0 - self.mass_weight) * a_n[i]
 
     def correct_single_update(
@@ -291,6 +365,19 @@ struct TransientIntegrator(Movable):
                 v[i] = self.dv * (3.0 * u[i] - 4.0 * u_n[i] + self.u_previous[i])
                 a[i] = (v[i] - v_n[i]) / self.dt
                 self.u_previous[i] = u_n[i]
+        elif self.tag == IntegratorTypeTag.CentralDifferenceAlternative:
+            var dt = self.dt
+            for i in range(len(u)):
+                u[i] = dt * dt * correction[i] + u_n[i]
+                u[i] += dt * v_n[i]
+                v[i] = (u[i] - u_n[i]) / dt
+        elif self.tag == IntegratorTypeTag.CentralDifferenceNoDamping:
+            var dt = self.dt
+            for i in range(len(u)):
+                if self.same_dt_steps == 0:
+                    self.v_previous[i] = v_n[i]
+                self.v_previous[i] += dt * correction[i]
+                u[i] = u_n[i] + dt * self.v_previous[i]
         elif self.tag == IntegratorTypeTag.ExplicitDifference:
             for i in range(len(u)):
                 self.v_previous[i] = v[i]
@@ -309,6 +396,8 @@ struct TransientIntegrator(Movable):
                 a[i] = self.full_a[i]
         else:
             for i in range(len(u)):
+                if self.tag == IntegratorTypeTag.HHTGeneralizedExplicit_TP:
+                    u[i] += self.du * correction[i]
                 v[i] += self.dv * correction[i]
                 a[i] = correction[i]
 
@@ -325,16 +414,18 @@ struct TransientIntegrator(Movable):
         var n = len(u)
         for i in range(n):
             u[i] = u_n[i]
-        var is_trbdf2 = self.tag == IntegratorTypeTag.TRBDF2
-        if (is_trbdf2 and self.same_dt_steps % 2 == 0) or (
-            not is_trbdf2 and self.same_dt_steps < 2
-        ):
+        var trbdf3 = self.tag == IntegratorTypeTag.TRBDF3
+        var trbdf2 = self.tag == IntegratorTypeTag.TRBDF2
+        var trapezoidal = self.same_dt_steps % 3 == 0 if trbdf3 else (
+            self.same_dt_steps % 2 == 0 if trbdf2 else self.same_dt_steps < 2
+        )
+        if trapezoidal:
             self.dv = 2.0 / dt
             self.da = 4.0 / (dt * dt)
             for i in range(n):
                 v[i] = -v_n[i]
                 a[i] = -a_n[i] - (4.0 / dt) * v_n[i]
-        elif self.tag == IntegratorTypeTag.Houbolt:
+        elif self.tag == IntegratorTypeTag.Houbolt or (trbdf3 and self.same_dt_steps % 3 == 2):
             self.dv = 11.0 / (6.0 * dt)
             self.da = 2.0 / (dt * dt)
             for i in range(n):
@@ -357,8 +448,8 @@ struct TransientIntegrator(Movable):
                     a[i] = velocity_scale * self.v_previous[i] - (2.0 / dt) * v_n[i]
                     # TRBDF2 forms the final term from its velocity predictor.
                     a[i] += (
-                        self.dv * v[i] if is_trbdf2 else accel_scale * self.u_previous[i]
-                        - accel_scale * u_n[i]
+                        self.dv * v[i] if trbdf2
+                        or trbdf3 else accel_scale * self.u_previous[i] - accel_scale * u_n[i]
                     )
 
     def apply_correction(
@@ -383,8 +474,11 @@ struct TransientIntegrator(Movable):
                 self.full_a[i] += self.da * delta
                 u[i] += (self.displacement_weight * self.du) * delta
                 v[i] += (self.displacement_weight * self.dv) * delta
-                # GeneralizedAlpha::update sets the full acceleration at the DOFs.
-                a[i] = self.full_a[i]
+                if self.tag == IntegratorTypeTag.HHTGeneralized:
+                    a[i] += (self.mass_weight * self.da) * delta
+                else:
+                    # GeneralizedAlpha::update sets the full acceleration at the DOFs.
+                    a[i] = self.full_a[i]
 
     def commit(
         mut self,
