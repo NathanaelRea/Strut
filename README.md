@@ -39,8 +39,9 @@ uv run python scripts/build_mojo_solver.py --python
 
 Then change one import:
 
-```python
-import strut.opensees as ops  # was: import openseespy.opensees as ops
+```diff
+- import openseespy.opensees as ops
++ import strut.opensees as ops
 ```
 
 Run with `uv run python your_model.py`, or `uv run --project /path/to/strut python your_model.py` from another directory. Unsupported commands raise `ops.OpenSeesError`. See the [Python parity harness](docs/harness.md#openseespy-drop-in-parity).
