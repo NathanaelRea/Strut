@@ -31,6 +31,11 @@ struct CaseBuilder:
     var mp_detached: Bool
     var dofs: Int
 
+    @inline(.never)
+    def __deinit__(deinit self):
+        # Keep the builder's field cleanup in one function.
+        pass
+
     def __init__(out self):
         self.input = CaseInput()
         self.elements_state = ElementsState()

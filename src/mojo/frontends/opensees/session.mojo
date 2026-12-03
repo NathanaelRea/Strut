@@ -142,6 +142,11 @@ struct OpenSeesSession:
     var sensitivity_mode: Int
     var sensitivities_ready: Bool
 
+    @inline(.never)
+    def __deinit__(deinit self):
+        # Keep the session's field cleanup in one function.
+        pass
+
     def __init__(
         out self,
         var source: CaseSourceInfo,

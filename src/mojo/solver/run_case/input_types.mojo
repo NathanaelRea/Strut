@@ -488,6 +488,11 @@ struct SectionInput(ImplicitlyCopyable, Movable):
     var hinge_radau: HingeRadau2d
     var cbdi: CbdiSettings
 
+    @inline(.never)
+    def __deinit__(deinit self):
+        # Share field cleanup across the parser's error paths.
+        pass
+
     def modified_beam_temperature(self) -> Optional[Tuple[Float64, Float64, Float64, Float64]]:
         if self.bending_z and not self.bending_y:
             return (
@@ -872,6 +877,11 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
     var has_rat: Bool
     var has_ft: Bool
     var has_ets: Bool
+
+    @inline(.never)
+    def __deinit__(deinit self):
+        # Share field cleanup across the parser's error paths.
+        pass
 
     def __init__(out self):
         self.nd_material = False
@@ -1338,6 +1348,11 @@ struct ElementInput(Copyable, Movable):
     var iga_shell: Optional[IGAShellInput]
     var variable_dofs: Optional[List[Int]]
     var extra_dofs: Array[Int, 8]
+
+    @inline(.never)
+    def __deinit__(deinit self):
+        # Share field cleanup across parser and builder error paths.
+        pass
 
     def __init__(out self):
         self.id = 0
@@ -2429,6 +2444,11 @@ struct CaseInput(Movable):
     var recorder_modes_pool: List[Int]
     var recorder_sections_pool: List[Int]
     var recorders: List[RecorderInput]
+
+    @inline(.never)
+    def __deinit__(deinit self):
+        # The compiler still destroys the fields inside this shared function.
+        pass
 
     def __init__(out self):
         self.model = ModelInput(0, 0)

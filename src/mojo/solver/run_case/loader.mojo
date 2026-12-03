@@ -235,6 +235,11 @@ struct RunCaseState(Movable):
     var material_index_by_raw_id: List[Int]
     var nd_material_alias: Dict[Int, Int]
 
+    @inline(.never)
+    def __deinit__(deinit self):
+        # Share field cleanup across the loader and analysis error paths.
+        pass
+
     def __init__(out self):
         self.model = AnalysisModel()
         self.domain = AnalysisDomain()
