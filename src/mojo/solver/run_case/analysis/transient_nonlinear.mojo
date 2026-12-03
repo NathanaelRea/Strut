@@ -637,16 +637,7 @@ def _assemble_transient_residual(
     mut R_f: List[Float64],
 ):
     """R = P - F_int - F_damper - C v - M a over the free equations."""
-    mats.compute_damping_force(v_trial)
-    mats.compute_inertia_force(a_trial)
-    for i in range(len(free)):
-        R_f[i] = (
-            P_ext_f[i]
-            - F_int[free[i]]
-            - F_zero_length_damp_f[i]
-            - mats.damping_force[i]
-            - mats.inertia_force[i]
-        )
+    mats.newmark_residual(P_ext_f, F_int, free, F_zero_length_damp_f, v_trial, a_trial, R_f)
     mats.penalty.subtract_force(u_f, R_f)
     if len(mats.supports.dofs) > 0:
         mats.supports.subtract_force(
