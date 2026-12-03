@@ -1,6 +1,24 @@
+from solver.assembly.stiffness_internal_damping import commit_zero_length_damping
+from solver.run_case.commit_limit_curves import commit_limit_surfaces
 from std.collections import List
+from std.os import abort
+
+from materials import UniMaterialState, uniaxial_commit, uniaxial_commit_all, uniaxial_revert_trial
+from sections import (
+    fiber_section2d_commit_runtime_all,
+    fiber_section2d_revert_trial_runtime_all,
+    fiber_section3d_commit_runtime_all,
+    fiber_section3d_revert_trial_runtime_all,
+)
+from solver.run_case.helpers import (
+    _copy_nonlinear_vector,
+    _copy_uniaxial_states,
+    _sync_force_beam_column2d_committed_basic_states,
+)
+from solver.simd_contiguous import copy_float64_contiguous
 
 from solver.assembly.context import (
+    ActiveElementLoadState,
     AssemblyModel,
     AssemblyState,
 )
@@ -8,7 +26,7 @@ from solver.assembly.frame3d_scratch import Frame3dAssemblyScratch
 from solver.run_case.analysis.penalty import PenaltyMPRows
 from solver.run_case.analysis.transient_state import TransientState
 from solver.run_case.input_types import DampingInput, MassInput, RecorderInput
-from solver.time_series import TimeSeriesInput
+from solver.time_series import TimeSeriesInput, eval_time_series_input
 
 
 # Model data kept across analysis stages.
@@ -97,6 +115,46 @@ struct AnalysisModel(Movable):
         self.recorders = []
 
 
+# Reusable buffers owned by the current analysis stage.
+struct AnalysisStepBase(Movable):
+    var u: List[Float64]
+    var force_basic_q: List[Float64]
+    var uniaxial_states: List[UniMaterialState]
+
+    def __init__(out self):
+        self.u = []
+        self.force_basic_q = []
+        self.uniaxial_states = []
+
+
+@always_inline
+def _uniaxial_revert_trial_active_states(
+    mut uniaxial_states: List[UniMaterialState], elem_uniaxial_state_ids: List[Int]
+):
+    for i in range(len(elem_uniaxial_state_ids)):
+        var state_id = elem_uniaxial_state_ids[i]
+        if state_id < 0:
+            continue
+        if state_id >= len(uniaxial_states):
+            abort("active uniaxial state id out of range")
+        ref state = uniaxial_states[state_id]
+        uniaxial_revert_trial(state)
+
+
+@always_inline
+def _uniaxial_commit_active_states(
+    mut uniaxial_states: List[UniMaterialState], elem_uniaxial_state_ids: List[Int]
+):
+    for i in range(len(elem_uniaxial_state_ids)):
+        var state_id = elem_uniaxial_state_ids[i]
+        if state_id < 0:
+            continue
+        if state_id >= len(uniaxial_states):
+            abort("active uniaxial state id out of range")
+        ref state = uniaxial_states[state_id]
+        uniaxial_commit(state)
+
+
 # Mutable state kept across analysis stages.
 struct AnalysisDomain(Movable):
     var assembly: AssemblyState
@@ -109,3 +167,204 @@ struct AnalysisDomain(Movable):
         self.u = []
         self.transient_state = TransientState(0, 0)
         self.frame3d_scratch = Frame3dAssemblyScratch()
+
+    @always_inline
+    def save_step_base(self, mut base: AnalysisStepBase):
+        self.save_step_displacement(base)
+        self.save_element_step_base(base)
+
+    @always_inline
+    def save_step_displacement(self, mut base: AnalysisStepBase):
+        _copy_nonlinear_vector(base.u, self.u)
+
+    @always_inline
+    def save_element_step_base(self, mut base: AnalysisStepBase):
+        _copy_nonlinear_vector(base.force_basic_q, self.assembly.force_basic_q)
+        _copy_uniaxial_states(base.uniaxial_states, self.assembly.uniaxial_states)
+
+    @always_inline
+    def restore_step_base(mut self, base: AnalysisStepBase):
+        _copy_nonlinear_vector(self.u, base.u)
+        self.restore_element_step_base(base)
+
+    @always_inline
+    def restore_step_base_in_place(mut self, base: AnalysisStepBase, total_dofs: Int):
+        # The retry/continuation paths copied into a full-sized vector without resizing.
+        for i in range(total_dofs):
+            self.u[i] = base.u[i]
+        self.restore_element_step_base(base)
+
+    @always_inline
+    def restore_element_step_base(mut self, base: AnalysisStepBase):
+        _copy_nonlinear_vector(self.assembly.force_basic_q, base.force_basic_q)
+        _copy_uniaxial_states(self.assembly.uniaxial_states, base.uniaxial_states)
+
+    # Transient prediction already keeps a reduced displacement vector, even without retries.
+    @always_inline
+    def save_reduced_step_displacement(
+        self, mut base: AnalysisStepBase, reduced: List[Float64], count: Int
+    ):
+        copy_float64_contiguous(base.u, reduced, count)
+
+    @always_inline
+    def restore_reduced_step_displacement(
+        self, base: AnalysisStepBase, mut reduced: List[Float64], count: Int
+    ):
+        copy_float64_contiguous(reduced, base.u, count)
+
+    @always_inline
+    def revert_initial_tangent[
+        load_control: Bool = False, displacement_control: Bool = False
+    ](mut self, active_ids: List[Int]):
+        # OpenSees has no scheme-specific domain revert here. Preserve the existing
+        # Strut cleanup: displacement control omits surface state and reverts the
+        # transformation after 2D fibers. Transient omits both. Likely drift.
+        comptime if load_control:
+            self.revert_to_committed(active_ids)
+        else:
+            _uniaxial_revert_trial_active_states(self.assembly.uniaxial_states, active_ids)
+            fiber_section2d_revert_trial_runtime_all(self.assembly.fiber_section_defs)
+            comptime if displacement_control:
+                self.frame3d_scratch.revert_corotational()
+            fiber_section3d_revert_trial_runtime_all(self.assembly.fiber_section3d_defs)
+
+    @always_inline
+    def revert_to_committed(mut self, active_ids: List[Int]):
+        _uniaxial_revert_trial_active_states(self.assembly.uniaxial_states, active_ids)
+        self.revert_element_trials()
+
+    @always_inline
+    def revert_element_trials(mut self):
+        # Retry paths restore the uniaxial step base separately when required.
+        self.revert_surface_and_transformation()
+        self.revert_fibers()
+
+    @always_inline
+    def revert_surface_and_transformation(mut self):
+        # Transient retries scatter and enforce constraints before restoring the
+        # saved element buffers and reverting fibers.
+        self.assembly.shell_cache.revert_trial()
+        self.frame3d_scratch.revert_corotational()
+
+    @always_inline
+    def revert_fibers(mut self):
+        fiber_section2d_revert_trial_runtime_all(self.assembly.fiber_section_defs)
+        fiber_section3d_revert_trial_runtime_all(self.assembly.fiber_section3d_defs)
+
+    @always_inline
+    def sync_committed_2d_beam_displacements(
+        mut self, model: AssemblyModel, mut local_displacement: List[Float64]
+    ):
+        # This synchronization follows the profiled commit and needs only the
+        # driver's temporary local displacement buffer.
+        _sync_force_beam_column2d_committed_basic_states(
+            model.typed_nodes,
+            model.typed_elements,
+            model.ndf,
+            self.u,
+            model.force_basic_offsets,
+            model.force_basic_counts,
+            self.assembly.force_basic_q,
+            local_displacement,
+        )
+
+    @always_inline
+    def commit_static(mut self, model: AnalysisModel, loads: ActiveElementLoadState) raises:
+        commit_limit_surfaces(
+            self.assembly.shell_cache, model.assembly, loads, self.u, self.assembly.uniaxial_states
+        )
+        commit_zero_length_damping(
+            model,
+            self.assembly.uniaxial_states,
+            self.assembly.frequency_damping,
+            0.0,
+            0.0,
+            static_step=True,
+        )
+        self._commit_materials_and_contacts(model.assembly.elem_uniaxial_state_ids)
+        self.assembly.shell_cache.commit()
+        self._commit_transformation_and_fibers()
+
+    @always_inline
+    def commit_linear_transient(mut self, model: AnalysisModel, time: Float64, dt: Float64) raises:
+        # The linear fast path excludes contact and stateful beam transformations.
+        # Explicit linear analyses bypass that filter, so the same omissions there
+        # are likely drift. Preserve the all-slot uniaxial commit in both paths.
+        commit_zero_length_damping(
+            model, self.assembly.uniaxial_states, self.assembly.frequency_damping, time, dt
+        )
+        uniaxial_commit_all(self.assembly.uniaxial_states)
+        self.assembly.shell_cache.commit()
+        self._commit_fibers()
+
+    @always_inline
+    def commit_transient(
+        mut self, model: AnalysisModel, loads: ActiveElementLoadState, time: Float64, dt: Float64
+    ) raises:
+        commit_limit_surfaces(
+            self.assembly.shell_cache, model.assembly, loads, self.u, self.assembly.uniaxial_states
+        )
+        commit_zero_length_damping(
+            model, self.assembly.uniaxial_states, self.assembly.frequency_damping, time, dt
+        )
+        self._commit_materials_and_contacts(model.assembly.elem_uniaxial_state_ids)
+        ref surface = self.assembly.shell_cache
+        for i in range(len(surface.pml_elements)):
+            ref entry = surface.pml_elements[i]
+            entry.commit_step(
+                self.u, model.assembly.elem_dof_pool, model.assembly.elem_dof_offsets[entry.element]
+            )
+        surface.commit(time, self.transient_state.velocity)
+        # Domain::commit zeros getDT after element commit and before recorders
+        # read the retained ASD damping force.
+        self.set_asd_t3_damping_step(
+            time,
+            0.0,
+            model.time_series,
+            model.time_series_values,
+            model.time_series_times,
+            retain_force=True,
+        )
+        self._commit_transformation_and_fibers()
+
+    @always_inline
+    def _commit_materials_and_contacts(mut self, active_ids: List[Int]) raises:
+        _uniaxial_commit_active_states(self.assembly.uniaxial_states, active_ids)
+        for i in range(len(self.assembly.clients)):
+            self.assembly.clients[i].command(5)
+        self.assembly.shell_cache.commit_zero_length_contacts(self.u)
+
+    @always_inline
+    def _commit_transformation_and_fibers(mut self):
+        self.frame3d_scratch.commit_corotational()
+        self._commit_fibers()
+
+    @always_inline
+    def _commit_fibers(mut self):
+        fiber_section2d_commit_runtime_all(self.assembly.fiber_section_defs)
+        fiber_section3d_commit_runtime_all(self.assembly.fiber_section3d_defs)
+
+    @always_inline
+    def set_asd_t3_damping_step(
+        mut self,
+        time: Float64,
+        dt: Float64,
+        time_series: List[TimeSeriesInput],
+        time_series_values: List[Float64],
+        time_series_times: List[Float64],
+        retain_force: Bool = False,
+    ) raises:
+        ref surface = self.assembly.shell_cache
+        if not surface.shell.has_damped_asd_t3:
+            return
+        for i in range(len(surface.shell.asd_triangles)):
+            ref state = surface.shell.asd_triangles[i]
+            if len(state.damping) == 0:
+                continue
+            ref damping = state.damping[0]
+            var factor = 1.0
+            if dt > 0.0 and damping.factor_series >= 0:
+                factor = eval_time_series_input(
+                    time_series[damping.factor_series], time, time_series_values, time_series_times
+                )
+            damping.set_step(dt, time, factor, retain_force)

@@ -1142,7 +1142,7 @@ def _add_generic_copy_forces(
 
 
 def assemble_global_stiffness_and_internal_native_soa[
-    S: ElementMatrixSink
+    S: ElementMatrixSink, use_cached_frame3d_tangent: Bool = False
 ](
     assembly_model: AssemblyModel,
     mut assembly_state: AssemblyState,
@@ -1272,7 +1272,7 @@ def assemble_global_stiffness_and_internal_native_soa[
         record_events=record_events,
     )
 
-    _assemble_frame3d_native_soa_indices(
+    _assemble_frame3d_native_soa_indices[use_cached_tangent=use_cached_frame3d_tangent](
         assembly_model,
         assembly_state,
         profile,

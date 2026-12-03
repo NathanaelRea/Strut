@@ -62,8 +62,6 @@ from solver.run_case.input_types import (
     RayleighInput,
     parse_case_input_native_from_source,
     parse_stage_input_from_native,
-    ElementLoadInput,
-    UniformExcitationInput,
     _json_get_bool,
     _json_get_float,
     _json_get_int,
@@ -72,13 +70,7 @@ from solver.run_case.input_types import (
 from solver.run_case.analysis_context import AnalysisModel
 from solver.run_case.analysis.transient_sparse import TransientSparseMatrices
 from solver.run_case.analysis.modal_output import modal_factor_data
-from solver.run_case.load_state import (
-    PlainPatternLoads,
-    add_plain_pattern_nodal_loads,
-    add_uniform_excitation_load,
-    build_active_element_load_state,
-    build_active_nodal_load,
-)
+from solver.run_case.load_state import StageLoads
 from solver.sparse_pattern import SparsePattern
 from solver.time_series import TimeSeriesInput, eval_time_series_input
 from tag_types import ElementTypeTag, PatternTypeTag, GeomTransfTag
@@ -392,13 +384,7 @@ struct SessionProgress(Movable):
     # The staged dispatcher binds these borrows only for the duration of a
     # command. These fields are dereferenced only once bound. Model fields the drivers mutate are supplied by the caller.
     var model: SessionBorrow[AnalysisModel]
-    var const_F: SessionBorrow[List[Float64]]
-    var pattern_F: SessionBorrow[List[Float64]]
-    var const_element_loads: SessionBorrow[List[ElementLoadInput]]
-    var pattern_element_loads: SessionBorrow[List[ElementLoadInput]]
-    var uniform_excitations: SessionBorrow[List[UniformExcitationInput]]
-    var plain_patterns: SessionBorrow[List[PlainPatternLoads]]
-    var pattern_type_tag: Int
+    var loads: SessionBorrow[StageLoads[ImmUntrackedOrigin]]
     var recorder_output_path: String
 
     def __init__(out self, enabled: Bool) raises:
@@ -447,13 +433,7 @@ struct SessionProgress(Movable):
         self.eq_path_predictor = []
         self.path_reference = []
         self.model = SessionBorrow[AnalysisModel].unsafe_dangling()
-        self.const_F = SessionBorrow[List[Float64]].unsafe_dangling()
-        self.pattern_F = SessionBorrow[List[Float64]].unsafe_dangling()
-        self.const_element_loads = SessionBorrow[List[ElementLoadInput]].unsafe_dangling()
-        self.pattern_element_loads = SessionBorrow[List[ElementLoadInput]].unsafe_dangling()
-        self.uniform_excitations = SessionBorrow[List[UniformExcitationInput]].unsafe_dangling()
-        self.plain_patterns = SessionBorrow[List[PlainPatternLoads]].unsafe_dangling()
-        self.pattern_type_tag = PatternTypeTag.Plain
+        self.loads = SessionBorrow[StageLoads[ImmUntrackedOrigin]].unsafe_dangling()
         self.recorder_output_path = ""
 
     def bind_transient_soe(
@@ -529,29 +509,9 @@ struct SessionProgress(Movable):
         self.eq_path_predictor.clear()
         self.path_reference.clear()
 
-    def bind_loads(
-        mut self,
-        const_F: List[Float64],
-        pattern_F: List[Float64],
-        const_element_loads: List[ElementLoadInput],
-        pattern_element_loads: List[ElementLoadInput],
-        uniform_excitations: List[UniformExcitationInput],
-        plain_patterns: List[PlainPatternLoads],
-        pattern_type_tag: Int,
-    ):
-        self.const_F = Pointer(to=const_F).unsafe_origin_cast[ImmUntrackedOrigin]()
-        self.pattern_F = Pointer(to=pattern_F).unsafe_origin_cast[ImmUntrackedOrigin]()
-        self.const_element_loads = Pointer(to=const_element_loads).unsafe_origin_cast[
-            ImmUntrackedOrigin
-        ]()
-        self.pattern_element_loads = Pointer(to=pattern_element_loads).unsafe_origin_cast[
-            ImmUntrackedOrigin
-        ]()
-        self.uniform_excitations = Pointer(to=uniform_excitations).unsafe_origin_cast[
-            ImmUntrackedOrigin
-        ]()
-        self.plain_patterns = Pointer(to=plain_patterns).unsafe_origin_cast[ImmUntrackedOrigin]()
-        self.pattern_type_tag = pattern_type_tag
+    def bind_loads(mut self, loads: StageLoads[ImmUntrackedOrigin]):
+        # The owner lives in run_case_input across all queries and driver repeats.
+        self.loads = Pointer(to=loads).unsafe_origin_cast[ImmUntrackedOrigin]()
 
     def read(mut self, time: Float64) raises -> SessionCommand:
         if self.pending:
@@ -1616,20 +1576,7 @@ struct SessionProgress(Movable):
                 return SessionResponse(values=[state.tangent_c])
             var curvature_only = kind == "section_curvature_deformation"
             var want_defo = kind == "section_deformation" or curvature_only
-            var active_loads = build_active_element_load_state(
-                self.const_element_loads[],
-                self.pattern_element_loads[],
-                committed_pattern_scale,
-                model.assembly.typed_elements,
-                model.assembly.elem_id_to_index,
-                model.assembly.ndm,
-                model.assembly.ndf,
-                self.plain_patterns[],
-                replay_time,
-                model.time_series,
-                model.time_series_values,
-                model.time_series_times,
-            )
+            var active_loads = self.loads[].elements_at(replay_time, committed_pattern_scale)
             var values: List[Float64]
             if dynamic_force and elem.type_tag == ElementTypeTag.Truss:
                 values = []
@@ -1842,7 +1789,7 @@ struct SessionProgress(Movable):
                     edited_velocity if len(edited_velocity) else v,
                     edited_acceleration if len(edited_acceleration) else a,
                     request.dynamic_rayleigh.or_else(self.applied_rayleigh),
-                    self.uniform_excitations[],
+                    self.loads[].excitations,
                     replay_time,
                 )
             return SessionResponse(values=values^)
@@ -1854,20 +1801,7 @@ struct SessionProgress(Movable):
         if transient_soe and not self.transient_soe and len(self.assembled_soe_values) == 0:
             return SessionResponse(error="unsupported " + op + " for this transient analysis")
         if op in ["reactions", "nodeReaction", "printA", "printB"]:
-            var active_loads = build_active_element_load_state(
-                self.const_element_loads[],
-                self.pattern_element_loads[],
-                committed_pattern_scale,
-                model.assembly.typed_elements,
-                model.assembly.elem_id_to_index,
-                model.assembly.ndm,
-                model.assembly.ndf,
-                self.plain_patterns[],
-                replay_time,
-                model.time_series,
-                model.time_series_values,
-                model.time_series_times,
-            )
+            var active_loads = self.loads[].elements_at(replay_time, committed_pattern_scale)
             if op == "printA":
                 if len(self.assembled_soe_values) > 0:
                     ref pattern = self.assembled_soe_pattern
@@ -1917,27 +1851,13 @@ struct SessionProgress(Movable):
                             ]
                         )
                 return SessionResponse(values=values^)
-            var external = build_active_nodal_load(
-                self.const_F[], self.pattern_F[], committed_pattern_scale
-            )
-            add_plain_pattern_nodal_loads(
-                self.plain_patterns[],
-                replay_time,
-                model.time_series,
-                model.time_series_values,
-                model.time_series_times,
-                external,
-            )
-            if self.pattern_type_tag == PatternTypeTag.UniformExcitation:
-                add_uniform_excitation_load(
-                    self.uniform_excitations[],
+            var external: List[Float64] = []
+            external.resize(model.total_dofs, 0.0)
+            self.loads[].plain_nodal_at(replay_time, committed_pattern_scale, external)
+            if self.loads[].has_uniform_excitation():
+                self.loads[].add_excitation_at(
                     replay_time,
-                    model.time_series,
-                    model.time_series_values,
-                    model.time_series_times,
                     model.M_total,
-                    model.assembly.typed_nodes,
-                    model.assembly.ndm,
                     model.assembly.ndf,
                     model.has_transformation_mpc,
                     model.mpc_row_offsets,
@@ -2052,20 +1972,3 @@ def append_session_node(
     json += ","
     append_session_values(json, a, node * ndf, ndf)
     json += "]"
-
-
-def transient_pattern_scale(
-    pattern_type_tag: Int,
-    ts_index: Int,
-    time: Float64,
-    time_series: List[TimeSeriesInput],
-    time_series_values: List[Float64],
-    time_series_times: List[Float64],
-) raises -> Float64:
-    if pattern_type_tag != PatternTypeTag.Plain:
-        return 0.0
-    if ts_index < 0:
-        return 1.0
-    return eval_time_series_input(
-        time_series[ts_index], time, time_series_values, time_series_times
-    )

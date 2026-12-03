@@ -1,18 +1,27 @@
+from elements import ForceBeamColumn2dScratch, reset_force_beam_column2d_scratch
 from solver.run_case.recorder import RecorderTarget, recorder_filename
 from solver.run_case.analysis_context import AnalysisDomain, AnalysisModel
-from solver.assembly.frame_mass import add_frame_mass_reduced
-from solver.assembly.shell_mass import add_shell_mass_reduced
+from solver.assembly.frame3d_scratch import (
+    Frame3dAssemblyScratch,
+    reset_frame3d_assembly_scratch,
+)
+from solver.assembly.frame_mass import add_frame_mass_reduced, add_frame_mass_sparse
+from solver.assembly.shell_mass import add_shell_mass_reduced, add_shell_mass_sparse
 from std.algorithm import vectorize
 from std.collections import List
 from std.math import sqrt
-from std.os import abort
+from std.os import abort, getenv
 
-from solver.assembly import assemble_global_stiffness_typed
+from solver.assembly import (
+    assemble_global_stiffness_and_internal_native_soa,
+    assemble_global_stiffness_typed,
+)
 from solver.dof import node_dof_index, require_dof_in_range
 from solver.eigen import jacobi_symmetric_eigen
 from solver.parallel import unsafe_untrack
+from solver.profile import AnalysisProfile
 from solver.run_case.input_types import RecorderInput
-from solver.assembly.context import ActiveElementLoadState
+from solver.assembly.context import ActiveElementLoadState, AssemblyScratch
 from solver.run_case.session import SessionModes
 
 from solver.run_case.helpers import (
@@ -23,7 +32,181 @@ from solver.run_case.helpers import (
     _format_values_line,
 )
 from solver.simd_contiguous import FLOAT64_SIMD_WIDTH
-from tag_types import RecorderTypeTag
+from solver.sparse_eigen import SparseEigenModes, sparse_pattern_eigen
+from solver.sparse_pattern import (
+    SparsePattern,
+    build_elem_free_pool,
+    build_reduced_mass_values,
+    build_sparse_assembler,
+    build_transpose_slots,
+    sparse_values_any_nonzero,
+)
+from tag_types import ElementTypeTag, RecorderTypeTag
+
+
+# Below this size the dense solver costs milliseconds and its mode-shape
+# signs are the ones existing results were captured with.
+comptime SPARSE_EIGEN_MIN_DOFS = 64
+# A mode this far above the first one has too little of `K^-1 M` left for
+# shift-and-invert to resolve its eigenvalue.
+comptime _SPARSE_EIGEN_MAX_SPREAD = 1.0e9
+
+
+def sparse_eigen_applies(n: Int, num_modes: Int) -> Bool:
+    """Whether the sparse solver handles `num_modes` modes of an `n`-equation system.
+
+    `STRUT_EIGEN_SOLVER=dense` or `sparse` overrides the size rule.
+    """
+    var choice = getenv("STRUT_EIGEN_SOLVER")
+    if choice == "dense" or num_modes < 1 or 4 * num_modes > n:
+        return False
+    return choice == "sparse" or n >= SPARSE_EIGEN_MIN_DOFS
+
+
+def _sparse_assembly_matches_dense(elem_type_tags: List[Int]) -> Bool:
+    """Whether the sparse assembly reproduces the dense tangent for every element.
+
+    These are the element types whose two assemblies were compared entry by
+    entry. Models with any other type keep the dense assembly.
+    """
+    for e in range(len(elem_type_tags)):
+        var tag = elem_type_tags[e]
+        if not (
+            tag == ElementTypeTag.ElasticBeamColumn2d
+            or tag == ElementTypeTag.ForceBeamColumn2d
+            or tag == ElementTypeTag.DispBeamColumn2d
+            or tag == ElementTypeTag.ElasticBeamColumn3d
+            or tag == ElementTypeTag.ForceBeamColumn3d
+            or tag == ElementTypeTag.DispBeamColumn3d
+            or tag == ElementTypeTag.Truss
+            or tag == ElementTypeTag.ZeroLength
+            or tag == ElementTypeTag.FourNodeQuad
+            or tag == ElementTypeTag.Shell
+        ):
+            return False
+    return True
+
+
+def _assemble_sparse_modal_matrices(
+    model: AnalysisModel,
+    mut domain: AnalysisDomain,
+    active_element_loads: ActiveElementLoadState,
+    floor_mass: Bool,
+    mut pattern: SparsePattern,
+    mut stiffness: List[Float64],
+    mut mass: List[Float64],
+) raises:
+    """Assemble the reduced stiffness and mass as values over `pattern`.
+
+    `floor_mass` gives every massless equation the small mass the dense solver
+    adds before it factors the mass matrix.
+    """
+    ref elem_dof_offsets = model.assembly.elem_dof_offsets
+    ref elem_dof_pool = model.assembly.elem_dof_pool
+    ref shell_cache = domain.assembly.shell_cache
+    var total_dofs = model.total_dofs
+    var free_count = len(model.free)
+    var free_index: List[Int] = []
+    free_index.resize(total_dofs, -1)
+    for i in range(free_count):
+        free_index[model.free[i]] = i
+    var elem_free_pool = build_elem_free_pool(elem_dof_pool, free_index)
+    var no_secondary_mass: List[Float64] = []
+    var assembler = build_sparse_assembler(
+        elem_dof_offsets,
+        elem_dof_pool,
+        free_index,
+        free_count,
+        model.has_transformation_mpc,
+        model.mpc_row_offsets,
+        model.mpc_dof_pool,
+        model.mpc_coeff_pool,
+        model.M_total,
+        no_secondary_mass,
+        pattern,
+    )
+    mass = build_reduced_mass_values(
+        pattern,
+        model.M_total,
+        free_index,
+        model.has_transformation_mpc,
+        model.mpc_row_offsets,
+        model.mpc_dof_pool,
+        model.mpc_coeff_pool,
+    )
+    shell_cache.continuum.add_consistent_mass(assembler, mass, elem_dof_offsets, elem_free_pool)
+    add_shell_mass_sparse(shell_cache.shell.masses, assembler, mass)
+    add_frame_mass_sparse(shell_cache.frame_masses, assembler, mass)
+    if not sparse_values_any_nonzero(mass):
+        raise Error("modal_eigen requires masses on free dofs")
+
+    var force_beam_column2d_scratch = ForceBeamColumn2dScratch()
+    var force_beam_column3d_scratch = Frame3dAssemblyScratch()
+    reset_force_beam_column2d_scratch(force_beam_column2d_scratch)
+    reset_frame3d_assembly_scratch(force_beam_column3d_scratch)
+    var assembly_scratch = AssemblyScratch()
+    var profile = AnalysisProfile()
+    var internal_force: List[Float64] = []
+    internal_force.resize(total_dofs, 0.0)
+    assemble_global_stiffness_and_internal_native_soa[use_cached_frame3d_tangent=True](
+        model.assembly,
+        domain.assembly,
+        profile,
+        active_element_loads,
+        elem_dof_offsets,
+        elem_free_pool,
+        model.assembly.frame2d_elem_indices,
+        model.assembly.quad_elem_indices,
+        1.0,
+        domain.u,
+        force_beam_column2d_scratch,
+        force_beam_column3d_scratch,
+        assembly_scratch,
+        assembler,
+        internal_force,
+        record_events=False,
+    )
+    swap(stiffness, assembler.values)
+
+    if floor_mass:
+        var max_mass = 0.0
+        for i in range(free_count):
+            max_mass = max(max_mass, mass[pattern.diag_slot[i]])
+        var mass_floor = max_mass * 1.0e-12
+        if mass_floor <= 0.0:
+            mass_floor = 1.0e-12
+        for i in range(free_count):
+            var slot = pattern.diag_slot[i]
+            if mass[slot] == 0.0:
+                mass[slot] = stiffness[slot] * 1.0e-10
+            if mass[slot] <= 0.0:
+                mass[slot] = mass_floor
+
+
+def _sparse_modes(
+    model: AnalysisModel,
+    mut domain: AnalysisDomain,
+    active_element_loads: ActiveElementLoadState,
+    num_modes: Int,
+    floor_mass: Bool,
+) raises -> SparseEigenModes:
+    """Solve from sparsely assembled matrices.
+
+    An unsymmetric stiffness returns an unusable result.
+    """
+    var pattern = SparsePattern()
+    var stiffness: List[Float64] = []
+    var mass: List[Float64] = []
+    _assemble_sparse_modal_matrices(
+        model, domain, active_element_loads, floor_mass, pattern, stiffness, mass
+    )
+    var transpose = build_transpose_slots(pattern)
+    for s in range(len(stiffness)):
+        var value = stiffness[s]
+        var mirrored = stiffness[transpose[s]]
+        if abs(value - mirrored) > 1.0e-9 * max(abs(value), abs(mirrored)):
+            return SparseEigenModes()
+    return sparse_pattern_eigen(pattern, stiffness, mass, num_modes)
 
 
 def _sorted_indices_ascending(values: List[Float64]) -> List[Int]:
@@ -267,24 +450,7 @@ def run_modal_eigen(
     ref recorder_nodes_pool = model.recorder_nodes_pool
     ref recorder_dofs_pool = model.recorder_dofs_pool
     ref recorder_modes_pool = model.recorder_modes_pool
-    var K = assemble_global_stiffness_typed(
-        model.assembly,
-        domain.assembly,
-        u,
-        active_element_loads,
-        1.0,
-    )
-    if has_transformation_mpc:
-        K = _collapse_matrix_by_mpc(K, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool)
-
     var free_count = len(free)
-    if modal_num_modes > free_count:
-        raise Error("modal_eigen num_modes exceeds free dof count")
-
-    var K_ff = _zero_dense_matrix(free_count, free_count)
-    for i in range(free_count):
-        for j in range(free_count):
-            K_ff[i][j] = K[free[i]][free[j]]
     var eigvals_raw: List[Float64] = []
     var eigvecs: List[List[Float64]] = []
     var factor: List[List[Float64]] = []
@@ -292,113 +458,158 @@ def run_modal_eigen(
     var reciprocal_eigenvalues = not standard and (
         ndm == 3 or finite_modes or len(shell_cache.quads) > 0
     )
-    if standard:
-        var scale = 0.0
-        for i in range(free_count):
-            for j in range(free_count):
-                scale = max(scale, abs(K_ff[i][j]))
-        jacobi_symmetric_eigen(
-            K_ff, eigvals_raw, eigvecs, 8 * free_count * free_count, scale * 1.0e-15
+    var sparse_modes = SparseEigenModes()
+    var use_sparse = False
+    if (
+        not standard
+        and not largest
+        and sparse_eigen_applies(free_count, modal_num_modes)
+        and _sparse_assembly_matches_dense(model.assembly.elem_type_tags)
+    ):
+        sparse_modes = _sparse_modes(
+            model, domain, active_element_loads, modal_num_modes, not reciprocal_eigenvalues
         )
-        order = _sorted_indices_ascending(eigvals_raw)
+        use_sparse = sparse_modes.usable()
+        if use_sparse and reciprocal_eigenvalues and sparse_modes.count < modal_num_modes:
+            raise Error("modal_eigen num_modes exceeds the number of finite modes")
+        # With a floor mass on every DOF all modes are finite. The dense
+        # solver resolves the ones the floor creates.
+        if use_sparse and not reciprocal_eigenvalues:
+            use_sparse = sparse_modes.count == modal_num_modes and (
+                sparse_modes.eigenvalues[modal_num_modes - 1]
+                <= _SPARSE_EIGEN_MAX_SPREAD * sparse_modes.eigenvalues[0]
+            )
+    if use_sparse:
+        eigvals_raw = sparse_modes.eigenvalues.copy()
+        order = []
+        for i in range(modal_num_modes):
+            order.append(i)
     else:
-        var M_f: List[Float64] = []
-        M_f.resize(free_count, 0.0)
-        var free_index: List[Int] = []
-        free_index.resize(total_dofs, -1)
-        var max_mass = 0.0
+        var K = assemble_global_stiffness_typed(
+            model.assembly,
+            domain.assembly,
+            u,
+            active_element_loads,
+            1.0,
+        )
+        if has_transformation_mpc:
+            K = _collapse_matrix_by_mpc(K, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool)
+
+        if modal_num_modes > free_count:
+            raise Error("modal_eigen num_modes exceeds free dof count")
+
+        var K_ff = _zero_dense_matrix(free_count, free_count)
         for i in range(free_count):
-            free_index[free[i]] = i
-        var M_ff = _build_reduced_diagonal_matrix_by_mpc(
-            M_total,
-            free_index,
-            mpc_row_offsets,
-            mpc_dof_pool,
-            mpc_coeff_pool,
-        )
-        shell_cache.continuum.add_modal_mass(
-            free_index,
-            mpc_row_offsets,
-            mpc_dof_pool,
-            mpc_coeff_pool,
-            M_ff,
-        )
-        add_shell_mass_reduced(
-            shell_cache.shell.masses,
-            free_index,
-            mpc_row_offsets,
-            mpc_dof_pool,
-            mpc_coeff_pool,
-            M_ff,
-        )
-        add_frame_mass_reduced(
-            shell_cache.frame_masses,
-            free_index,
-            mpc_row_offsets,
-            mpc_dof_pool,
-            mpc_coeff_pool,
-            M_ff,
-        )
-        var has_mass = False
-        for i in range(free_count):
-            M_f[i] = M_ff[i][i]
-            if M_f[i] > max_mass:
-                max_mass = M_f[i]
             for j in range(free_count):
-                if M_ff[i][j] != 0.0:
-                    has_mass = True
-        if not has_mass:
-            raise Error("modal_eigen requires masses on free dofs")
-        var matrix: List[List[Float64]]
-        if reciprocal_eigenvalues:
-            # Factor K instead of M so massless DOFs need no artificial mass.
-            # The largest eigenvalues of L_K^-1 M L_K^-T are the reciprocals
-            # of the smallest finite eigenvalues of K v = lambda M v.
-            factor = _cholesky_factor_dense_spd(K_ff)
-            matrix = M_ff^
-        else:
-            var msmall = 1.0e-10
-            var mass_floor = max_mass * 1.0e-12
-            if mass_floor <= 0.0:
-                mass_floor = 1.0e-12
-            for i in range(free_count):
-                if M_f[i] == 0.0:
-                    M_f[i] = K_ff[i][i] * msmall
-                if M_f[i] <= 0.0:
-                    M_f[i] = mass_floor
-                M_ff[i][i] = M_f[i]
-            factor = _cholesky_factor_dense_spd(M_ff)
-            matrix = K_ff^
-        var inverse_factor = _invert_lower_triangular(factor)
-
-        var A = _multiply_dense_matrices(inverse_factor, matrix)
-        A = _multiply_dense_by_transpose(A, inverse_factor)
-
-        if reciprocal_eigenvalues:
+                K_ff[i][j] = K[free[i]][free[j]]
+        if standard:
             var scale = 0.0
             for i in range(free_count):
-                scale = max(scale, abs(A[i][i]))
+                for j in range(free_count):
+                    scale = max(scale, abs(K_ff[i][j]))
             jacobi_symmetric_eigen(
-                A, eigvals_raw, eigvecs, 8 * free_count * free_count, scale * 1.0e-13
+                K_ff, eigvals_raw, eigvecs, 8 * free_count * free_count, scale * 1.0e-15
             )
+            order = _sorted_indices_ascending(eigvals_raw)
         else:
-            jacobi_symmetric_eigen(A, eigvals_raw, eigvecs)
-        order = _sorted_indices_ascending(eigvals_raw)
-        if reciprocal_eigenvalues:
-            for i in range(free_count // 2):
-                var j = free_count - i - 1
-                var col = order[i]
-                order[i] = order[j]
-                order[j] = col
-            var threshold = eigvals_raw[order[0]] * 1.0e-12
-            var finite = 0
-            while finite < free_count and eigvals_raw[order[finite]] > threshold:
-                var col = order[finite]
-                eigvals_raw[col] = 1.0 / eigvals_raw[col]
-                finite += 1
-            if finite < modal_num_modes:
-                raise Error("modal_eigen num_modes exceeds the number of finite modes")
-            order.resize(finite, 0)
+            var M_f: List[Float64] = []
+            M_f.resize(free_count, 0.0)
+            var free_index: List[Int] = []
+            free_index.resize(total_dofs, -1)
+            var max_mass = 0.0
+            for i in range(free_count):
+                free_index[free[i]] = i
+            var M_ff = _build_reduced_diagonal_matrix_by_mpc(
+                M_total,
+                free_index,
+                mpc_row_offsets,
+                mpc_dof_pool,
+                mpc_coeff_pool,
+            )
+            shell_cache.continuum.add_modal_mass(
+                free_index,
+                mpc_row_offsets,
+                mpc_dof_pool,
+                mpc_coeff_pool,
+                M_ff,
+            )
+            add_shell_mass_reduced(
+                shell_cache.shell.masses,
+                free_index,
+                mpc_row_offsets,
+                mpc_dof_pool,
+                mpc_coeff_pool,
+                M_ff,
+            )
+            add_frame_mass_reduced(
+                shell_cache.frame_masses,
+                free_index,
+                mpc_row_offsets,
+                mpc_dof_pool,
+                mpc_coeff_pool,
+                M_ff,
+            )
+            var has_mass = False
+            for i in range(free_count):
+                M_f[i] = M_ff[i][i]
+                if M_f[i] > max_mass:
+                    max_mass = M_f[i]
+                for j in range(free_count):
+                    if M_ff[i][j] != 0.0:
+                        has_mass = True
+            if not has_mass:
+                raise Error("modal_eigen requires masses on free dofs")
+            if not reciprocal_eigenvalues:
+                var msmall = 1.0e-10
+                var mass_floor = max_mass * 1.0e-12
+                if mass_floor <= 0.0:
+                    mass_floor = 1.0e-12
+                for i in range(free_count):
+                    if M_f[i] == 0.0:
+                        M_f[i] = K_ff[i][i] * msmall
+                    if M_f[i] <= 0.0:
+                        M_f[i] = mass_floor
+                    M_ff[i][i] = M_f[i]
+            var matrix: List[List[Float64]]
+            if reciprocal_eigenvalues:
+                # Factor K instead of M so massless DOFs need no artificial mass.
+                # The largest eigenvalues of L_K^-1 M L_K^-T are the reciprocals
+                # of the smallest finite eigenvalues of K v = lambda M v.
+                factor = _cholesky_factor_dense_spd(K_ff)
+                matrix = M_ff^
+            else:
+                factor = _cholesky_factor_dense_spd(M_ff)
+                matrix = K_ff^
+            var inverse_factor = _invert_lower_triangular(factor)
+
+            var A = _multiply_dense_matrices(inverse_factor, matrix)
+            A = _multiply_dense_by_transpose(A, inverse_factor)
+
+            if reciprocal_eigenvalues:
+                var scale = 0.0
+                for i in range(free_count):
+                    scale = max(scale, abs(A[i][i]))
+                jacobi_symmetric_eigen(
+                    A, eigvals_raw, eigvecs, 8 * free_count * free_count, scale * 1.0e-13
+                )
+            else:
+                jacobi_symmetric_eigen(A, eigvals_raw, eigvecs)
+            order = _sorted_indices_ascending(eigvals_raw)
+            if reciprocal_eigenvalues:
+                for i in range(free_count // 2):
+                    var j = free_count - i - 1
+                    var col = order[i]
+                    order[i] = order[j]
+                    order[j] = col
+                var threshold = eigvals_raw[order[0]] * 1.0e-12
+                var finite = 0
+                while finite < free_count and eigvals_raw[order[finite]] > threshold:
+                    var col = order[finite]
+                    eigvals_raw[col] = 1.0 / eigvals_raw[col]
+                    finite += 1
+                if finite < modal_num_modes:
+                    raise Error("modal_eigen num_modes exceeds the number of finite modes")
+                order.resize(finite, 0)
 
     # GenBandArpack returns the selected subset in increasing eigenvalue order.
     if largest:
@@ -409,15 +620,19 @@ def run_modal_eigen(
     def mode_shape(mode_index: Int) {imm} -> List[Float64]:
         var col = order[mode_index]
         var reduced_mode: List[Float64] = []
-        reduced_mode.resize(free_count, 0.0)
-        for i in range(free_count):
-            reduced_mode[i] = eigvecs[i][col]
-        if not standard:
-            reduced_mode = _solve_upper_from_lower_transpose(factor, reduced_mode)
-        if reciprocal_eigenvalues:
-            var scale = sqrt(eigvals_raw[col])
+        if use_sparse:
+            # Already mass-normalized in the reduced coordinates.
+            reduced_mode = sparse_modes.mode(mode_index)
+        else:
+            reduced_mode.resize(free_count, 0.0)
             for i in range(free_count):
-                reduced_mode[i] *= scale
+                reduced_mode[i] = eigvecs[i][col]
+            if not standard:
+                reduced_mode = _solve_upper_from_lower_transpose(factor, reduced_mode)
+            if reciprocal_eigenvalues:
+                var scale = sqrt(eigvals_raw[col])
+                for i in range(free_count):
+                    reduced_mode[i] *= scale
         var full_mode: List[Float64] = []
         full_mode.resize(total_dofs, 0.0)
         for i in range(free_count):

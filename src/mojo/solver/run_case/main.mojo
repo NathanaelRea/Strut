@@ -23,17 +23,8 @@ from strut_gpu import require_gpu_backend
 from solver.profile import (
     AnalysisProfile,
     PROFILE_BUILD,
-    PROFILE_FRAME_ASSEMBLE,
-    PROFILE_FRAME_CASE_LOAD_PARSE,
-    PROFILE_FRAME_MODEL_BUILD_DOF_MAP,
-    PROFILE_FRAME_OUTPUT,
-    PROFILE_FRAME_SOLVE,
-    PROFILE_FRAME_TOTAL,
-    _append_event,
-    _append_frame,
     _profile_enabled,
     _profile_metrics_element_type_name,
-    _write_speedscope,
 )
 
 from solver.run_case.analysis.static_linear import run_static_linear
@@ -61,7 +52,6 @@ from solver.run_case.input_types import (
     parse_case_input_native_from_source,
 )
 from solver.run_case.helpers import (
-    _collapse_load_keeping_restrained,
     _enforce_mpc_values,
     _has_recorder_type,
     _write_run_progress,
@@ -70,11 +60,8 @@ from solver.run_case.helpers import (
 from strut_io import CaseSourceInfo, make_output_dir, output_file_path
 from json_native import JsonDocument
 from solver.run_case.load_state import (
-    PlainPatternLoads,
-    add_plain_pattern_nodal_loads,
-    append_plain_pattern_element_loads,
+    StageLoads,
     append_scaled_element_loads,
-    build_active_element_load_state,
     build_active_nodal_load,
 )
 from materials.uniaxial.core import CoupledForceHistory, UniMaterialState
@@ -82,16 +69,14 @@ from solver.run_case.loader import (
     _remap_compact_index_or_abort,
     load_case_state_from_input,
     remap_fiber_recorder_materials,
-    resolve_uniform_excitations,
 )
 from solver.run_case.precheck import precheck_case_input_native
 from solver.run_case.quad_stage_domain import QuadStageDomain
 from solver.run_case.session import (
     SessionProtocol,
     SessionProgress,
-    transient_pattern_scale,
 )
-from solver.time_series import TimeSeriesInput, eval_time_series_input, find_time_series_input
+from solver.time_series import TimeSeriesInput, find_time_series_input
 from tag_types import (
     ConstraintHandlerTag,
     AnalysisTypeTag,
@@ -187,34 +172,6 @@ def _build_penalty_sp(
     return Tuple(dofs^, values^)
 
 
-def _build_stage_nodal_force_vector(
-    loads: List[NodalLoadInput],
-    id_to_index: List[Int],
-    ndf: Int,
-    total_dofs: Int,
-    has_transformation_mpc: Bool,
-    mpc_row_offsets: List[Int],
-    mpc_dof_pool: List[Int],
-    mpc_coeff_pool: List[Float64],
-) raises -> List[Float64]:
-    var F_stage: List[Float64] = []
-    F_stage.resize(total_dofs, 0.0)
-    for i in range(len(loads)):
-        var load = loads[i]
-        var node_id = load.node
-        if node_id >= len(id_to_index) or id_to_index[node_id] < 0:
-            abort("load node not found")
-        var dof = load.dof
-        require_dof_in_range(dof, ndf, "load")
-        var idx = node_dof_index(id_to_index[node_id], dof, ndf)
-        F_stage[idx] += load.value
-    if has_transformation_mpc:
-        return _collapse_load_keeping_restrained(
-            F_stage, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool
-        )
-    return F_stage^
-
-
 def _apply_lagrange_sp_loads(
     entries: Dict[Tuple[Int, Int], Int],
     constraints: List[NodalLoadInput],
@@ -296,7 +253,6 @@ def run_case_input(
         safe_case_load_us = 0
     var t0 = t_start - safe_case_load_us * 1000
     var profile = AnalysisProfile(_profile_enabled(profile_path), t0)
-    var do_profile = profile.enabled
     ref runtime_metrics = profile.metrics
     _write_run_progress(progress_path, "loading", "case", 0, 0, 0, 0)
     var progress_last_ns = Int(perf_counter_ns())
@@ -304,56 +260,7 @@ def run_case_input(
         # The `progress` and `hs-window` replays read the failed step back.
         progress_last_ns = -1
 
-    var frame_total = PROFILE_FRAME_TOTAL
-    var frame_assemble = PROFILE_FRAME_ASSEMBLE
-    var frame_solve = PROFILE_FRAME_SOLVE
-    var frame_output = PROFILE_FRAME_OUTPUT
-    var frame_case_load_parse = PROFILE_FRAME_CASE_LOAD_PARSE
-    var frame_model_build_dof_map = PROFILE_FRAME_MODEL_BUILD_DOF_MAP
-
-    var frames = String()
-    ref events = profile.events
-    var frames_need_comma = False
-    ref events_need_comma = profile.events_need_comma
-    if do_profile:
-        _append_frame(frames, frames_need_comma, "total")
-        _append_frame(frames, frames_need_comma, "assemble")
-        _append_frame(frames, frames_need_comma, "solve")
-        _append_frame(frames, frames_need_comma, "output")
-        _append_frame(frames, frames_need_comma, "assemble_stiffness")
-        _append_frame(frames, frames_need_comma, "kff_extract")
-        _append_frame(frames, frames_need_comma, "solve_linear")
-        _append_frame(frames, frames_need_comma, "solve_nonlinear")
-        _append_frame(frames, frames_need_comma, "nonlinear_step")
-        _append_frame(frames, frames_need_comma, "nonlinear_iter")
-        _append_frame(frames, frames_need_comma, "time_series_eval")
-        _append_frame(frames, frames_need_comma, "constraints")
-        _append_frame(frames, frames_need_comma, "recorders")
-        _append_frame(frames, frames_need_comma, "factorize")
-        _append_frame(frames, frames_need_comma, "transient_step")
-        _append_frame(frames, frames_need_comma, "case_load_parse")
-        _append_frame(frames, frames_need_comma, "model_build_dof_map")
-        _append_frame(frames, frames_need_comma, "assemble_uniaxial")
-        _append_frame(frames, frames_need_comma, "assemble_fiber")
-        _append_frame(frames, frames_need_comma, "uniaxial_revert_all")
-        _append_frame(frames, frames_need_comma, "uniaxial_commit_all")
-        _append_frame(frames, frames_need_comma, "assemble_fiber_geometry")
-        _append_frame(frames, frames_need_comma, "assemble_fiber_section_response")
-        _append_frame(frames, frames_need_comma, "assemble_fiber_matrix_scatter")
-        _append_frame(frames, frames_need_comma, "assemble_fiber_internal_force")
-        _append_frame(frames, frames_need_comma, "uniaxial_trial_update")
-        _append_frame(frames, frames_need_comma, "uniaxial_copy_reset")
-        _append_event(events, events_need_comma, "O", frame_total, 0)
-        _append_event(events, events_need_comma, "O", frame_case_load_parse, 0)
-        _append_event(events, events_need_comma, "C", frame_case_load_parse, safe_case_load_us)
-        _append_event(events, events_need_comma, "O", frame_assemble, safe_case_load_us)
-        _append_event(
-            events,
-            events_need_comma,
-            "O",
-            frame_model_build_dof_map,
-            safe_case_load_us,
-        )
+    profile.start(safe_case_load_us)
 
     var root_sp_constraints = input.pattern.sp_constraints.copy()
     var state = load_case_state_from_input(input^, progress_path)
@@ -381,10 +288,6 @@ def run_case_input(
     ref time_series = state.model.time_series
     ref time_series_values = state.model.time_series_values
     ref time_series_times = state.model.time_series_times
-    var ts_index = state.ts_index
-    ref pattern_type = state.pattern_type
-    var pattern_type_tag = state.pattern_type_tag
-    ref uniform_excitations = state.uniform_excitations
     var rayleigh_alpha_m = state.rayleigh_alpha_m
     var rayleigh_beta_k = state.rayleigh_beta_k
     var rayleigh_beta_k_init = state.rayleigh_beta_k_init
@@ -415,7 +318,6 @@ def run_case_input(
     ref shell_cache = state.domain.assembly.shell_cache
     ref frame3d_scratch = state.domain.frame3d_scratch
     ref elem_id_to_index = state.model.assembly.elem_id_to_index
-    ref pattern_element_loads = state.element_loads
     ref elem_dof_offsets = state.model.assembly.elem_dof_offsets
     ref elem_dof_pool = state.model.assembly.elem_dof_pool
     ref elem_node_offsets = state.model.assembly.elem_node_offsets
@@ -448,9 +350,26 @@ def run_case_input(
     ref mpc_slave_dof = state.model.mpc_slave_dof
     ref analysis_integrator_targets_pool = state.analysis_integrator_targets_pool
     ref analysis_solver_chain_pool = state.analysis_solver_chain_pool
-    var F_const: List[Float64] = []
-    F_const.resize(total_dofs, 0.0)
-    var const_element_loads: List[ElementLoadInput] = []
+    var loads = StageLoads(
+        Pointer(to=state.model).as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
+        state.pattern_type,
+        state.pattern_type_tag,
+        state.ts_index,
+        [],
+        [],
+        [],
+        _zero_nodal_force_vector(total_dofs),
+        [],
+        [],
+    )
+    if analysis_type_tag == AnalysisTypeTag.Staged:
+        loads.excitations = state.uniform_excitations.copy()
+        loads.pattern_elements = state.element_loads.copy()
+        loads.pattern_nodal = state.F_total.copy()
+    else:
+        swap(loads.excitations, state.uniform_excitations)
+        swap(loads.pattern_elements, state.element_loads)
+        swap(loads.pattern_nodal, state.F_total)
 
     ref u = state.domain.u
     u.resize(total_dofs, 0.0)
@@ -463,17 +382,7 @@ def run_case_input(
 
     var t_solve_start = Int(perf_counter_ns())
     var model_build_dof_map_us = (t_solve_start - t_start) // 1000
-    if do_profile:
-        var assemble_end = (t_solve_start - t0) // 1000
-        _append_event(
-            events,
-            events_need_comma,
-            "C",
-            frame_model_build_dof_map,
-            assemble_end,
-        )
-        _append_event(events, events_need_comma, "C", frame_assemble, assemble_end)
-        _append_event(events, events_need_comma, "O", frame_solve, assemble_end)
+    profile.start_solve(t_solve_start)
 
     if session and analysis_type_tag != AnalysisTypeTag.Staged:
         abort("--session requires staged analysis input")
@@ -490,12 +399,8 @@ def run_case_input(
             state.model,
             state.domain,
             profile,
-            const_element_loads,
-            pattern_element_loads,
-            F_const,
-            F_pattern,
+            loads,
             analysis,
-            ts_index,
         )
     elif analysis_type_tag == AnalysisTypeTag.StaticNonlinear:
         var integrator_type = analysis.integrator_type
@@ -513,14 +418,10 @@ def run_case_input(
                 profile,
                 analysis,
                 steps,
-                ts_index,
+                loads,
                 analysis_solver_chain_pool,
                 frame2d_elem_indices,
                 quad_elem_indices,
-                const_element_loads,
-                pattern_element_loads,
-                F_const,
-                F_pattern,
                 penalty_sp[0],
                 penalty_sp[1],
                 free,
@@ -552,13 +453,9 @@ def run_case_input(
                 profile,
                 analysis,
                 steps,
-                ts_index,
+                loads,
                 analysis_integrator_targets_pool,
                 analysis_solver_chain_pool,
-                const_element_loads,
-                pattern_element_loads,
-                F_const,
-                F_pattern,
                 penalty_sp[0],
                 penalty_sp[1],
                 recorders,
@@ -587,18 +484,11 @@ def run_case_input(
             profile,
             analysis,
             steps,
-            ts_index,
-            pattern_type,
-            pattern_type_tag,
-            uniform_excitations,
+            loads,
             rayleigh_alpha_m,
             rayleigh_beta_k,
             rayleigh_beta_k_init,
             rayleigh_beta_k_comm,
-            const_element_loads,
-            pattern_element_loads,
-            F_const,
-            F_pattern,
             transient_output_files,
             transient_output_buffers,
             step_result,
@@ -625,20 +515,13 @@ def run_case_input(
             penalty_sp[0],
             penalty_sp[1],
             steps,
-            ts_index,
+            loads,
             analysis_solver_chain_pool,
             rayleigh,
-            pattern_type,
-            pattern_type_tag,
-            uniform_excitations,
             rayleigh_alpha_m,
             rayleigh_beta_k,
             rayleigh_beta_k_init,
             rayleigh_beta_k_comm,
-            const_element_loads,
-            pattern_element_loads,
-            F_const,
-            F_pattern,
             transient_output_files,
             transient_output_buffers,
             progress_path,
@@ -650,10 +533,6 @@ def run_case_input(
     elif analysis_type_tag == AnalysisTypeTag.Staged:
         var stage_sp_constraints = root_sp_constraints.copy()
         var active_auto_options = state.analysis.auto_constraints
-        var stage_pattern_type = pattern_type
-        var stage_pattern_type_tag = pattern_type_tag
-        var stage_ts_index = ts_index
-        var stage_uniform_excitations = uniform_excitations.copy()
         var stage_rayleigh_alpha_m = rayleigh_alpha_m
         var stage_rayleigh_beta_k = rayleigh_beta_k
         var stage_rayleigh_beta_k_init = rayleigh_beta_k_init
@@ -661,12 +540,11 @@ def run_case_input(
         var stage_rayleigh = rayleigh.copy()
         if session:
             step_result.applied_rayleigh = stage_rayleigh
-        var stage_F = F_pattern.copy()
-        var stage_element_loads = pattern_element_loads.copy()
-        var stage_plain_loads: List[PlainPatternLoads] = []
         var committed_pattern_scale = 0.0
-        var committed_const_F = F_const.copy()
-        var committed_const_element_loads = const_element_loads.copy()
+        # The frozen loads are the baseline for each command. The active state
+        # also retains the last command's stage-local constants for session queries.
+        var frozen_nodal = loads.constant_nodal.copy()
+        var frozen_elements: List[ElementLoadInput] = []
         var reduced_quad_domain = QuadStageDomain(
             quad_elem_indices, frame2d_elem_indices, free, free_index, constrained
         )
@@ -684,6 +562,7 @@ def run_case_input(
             step_result.model = (
                 Pointer(to=state.model).as_imm().unsafe_origin_cast[ImmUntrackedOrigin]()
             )
+            step_result.bind_loads(loads)
             step_result.acknowledge(opened=True)
         var stage_idx = -1
         var session_stage = StageInput()
@@ -805,16 +684,7 @@ def run_case_input(
                         out_dir, transient_output_files, transient_output_buffers
                     )
                     return
-                step_result.bind_loads(
-                    committed_const_F,
-                    stage_F,
-                    committed_const_element_loads,
-                    stage_element_loads,
-                    stage_uniform_excitations,
-                    stage_plain_loads,
-                    stage_pattern_type_tag,
-                )
-                if step_result.answer_query(
+                var answered = step_result.answer_query(
                     command.query,
                     replay_time,
                     committed_pattern_scale,
@@ -823,7 +693,8 @@ def run_case_input(
                     transient_state.acceleration,
                     state.domain.assembly,
                     frame3d_scratch,
-                ):
+                )
+                if answered:
                     continue
                 if op in ["recordCurrent", "seedRecorders"]:
                     if command.recorder_seed:
@@ -853,20 +724,7 @@ def run_case_input(
                             sample_u[dof] = values[component]
                             sample_state.velocity[dof] = values[width + component]
                             sample_state.acceleration[dof] = values[2 * width + component]
-                    var active = build_active_element_load_state(
-                        committed_const_element_loads,
-                        stage_element_loads,
-                        committed_pattern_scale,
-                        typed_elements,
-                        elem_id_to_index,
-                        ndm,
-                        ndf,
-                        stage_plain_loads,
-                        sample_time,
-                        time_series,
-                        time_series_values,
-                        time_series_times,
-                    )
+                    var active = loads.elements_at(sample_time, committed_pattern_scale)
                     var local_scratch = ForceBeamColumn2dScratch()
                     var internal = assemble_internal_forces_typed_soa(
                         state.model.assembly,
@@ -879,11 +737,8 @@ def run_case_input(
                         local_scratch,
                         frame3d_scratch,
                     )
-                    var external = build_active_nodal_load(
-                        committed_const_F,
-                        stage_F,
-                        committed_pattern_scale,
-                    )
+                    var external = _zero_nodal_force_vector(total_dofs)
+                    loads.plain_nodal_at(sample_time, committed_pattern_scale, external)
                     var sampler = RecorderSampler[RecorderMode.TransientNonlinear](
                         state.model,
                         recorders,
@@ -940,20 +795,7 @@ def run_case_input(
                             if width != 6 or count != 4 or j != 3:
                                 var dof = node * ndf + j
                                 u[dof] = mode[dof] * scale
-                    var active = build_active_element_load_state(
-                        committed_const_element_loads,
-                        stage_element_loads,
-                        committed_pattern_scale,
-                        typed_elements,
-                        elem_id_to_index,
-                        ndm,
-                        ndf,
-                        stage_plain_loads,
-                        replay_time,
-                        time_series,
-                        time_series_values,
-                        time_series_times,
-                    )
+                    var active = loads.elements_at(replay_time, committed_pattern_scale)
                     var local_scratch = ForceBeamColumn2dScratch()
                     var internal = assemble_internal_forces_typed_soa(
                         state.model.assembly,
@@ -968,11 +810,8 @@ def run_case_input(
                     )
                     uniaxial_commit_all(uniaxial_states)
                     shell_cache.commit(replay_time, transient_state.velocity)
-                    var external = build_active_nodal_load(
-                        committed_const_F,
-                        stage_F,
-                        committed_pattern_scale,
-                    )
+                    var external = _zero_nodal_force_vector(total_dofs)
+                    loads.plain_nodal_at(replay_time, committed_pattern_scale, external)
                     var sampler = RecorderSampler[RecorderMode.TransientNonlinear](
                         state.model,
                         recorders,
@@ -1038,14 +877,7 @@ def run_case_input(
                     frame3d_scratch = Frame3dAssemblyScratch()
                     replay_time = 0.0
                     load_control_time = 0.0
-                    committed_pattern_scale = transient_pattern_scale(
-                        stage_pattern_type_tag,
-                        stage_ts_index,
-                        replay_time,
-                        time_series,
-                        time_series_values,
-                        time_series_times,
-                    )
+                    committed_pattern_scale = loads.plain_factor(replay_time)
                     _restart_envelopes(
                         recorders,
                         recorder_nodes_pool,
@@ -1053,20 +885,7 @@ def run_case_input(
                         transient_output_files,
                         transient_output_buffers,
                     )
-                    var active = build_active_element_load_state(
-                        committed_const_element_loads,
-                        stage_element_loads,
-                        committed_pattern_scale,
-                        typed_elements,
-                        elem_id_to_index,
-                        ndm,
-                        ndf,
-                        stage_plain_loads,
-                        replay_time,
-                        time_series,
-                        time_series_values,
-                        time_series_times,
-                    )
+                    var active = loads.elements_at(replay_time, committed_pattern_scale)
                     var scratch2d = ForceBeamColumn2dScratch()
                     _ = assemble_internal_forces_typed_soa(
                         state.model.assembly,
@@ -1106,40 +925,11 @@ def run_case_input(
                     continue
                 if op == "loadConst":
                     step_result.path_reference.clear()
-                    F_const = committed_const_F.copy()
-                    const_element_loads = committed_const_element_loads.copy()
-                    if stage_pattern_type_tag == PatternTypeTag.Plain:
-                        F_const = build_active_nodal_load(F_const, stage_F, committed_pattern_scale)
-                        append_scaled_element_loads(
-                            const_element_loads, stage_element_loads, committed_pattern_scale
-                        )
-                        add_plain_pattern_nodal_loads(
-                            stage_plain_loads,
-                            replay_time,
-                            time_series,
-                            time_series_values,
-                            time_series_times,
-                            F_const,
-                        )
-                        append_plain_pattern_element_loads(
-                            stage_plain_loads,
-                            replay_time,
-                            time_series,
-                            time_series_values,
-                            time_series_times,
-                            const_element_loads,
-                        )
-                    stage_F = _zero_nodal_force_vector(total_dofs)
+                    loads.fold(committed_pattern_scale, replay_time)
                     stage_sp_constraints.clear()
-                    stage_element_loads = []
-                    stage_plain_loads = []
+                    frozen_nodal = loads.constant_nodal.copy()
+                    frozen_elements = loads.constant_elements.copy()
                     committed_pattern_scale = 0.0
-                    stage_pattern_type = "Plain"
-                    stage_pattern_type_tag = PatternTypeTag.Plain
-                    stage_ts_index = -1
-                    stage_uniform_excitations = []
-                    committed_const_F = F_const.copy()
-                    committed_const_element_loads = const_element_loads.copy()
                     replay_time = command.time.or_else(replay_time)
                     step_result.acknowledge()
                     continue
@@ -1610,8 +1400,8 @@ def run_case_input(
                     ref entries = state.model.assembly.lagrange_pattern_sp
                     for key in entries.keys():
                         var dof = node_dof_index(id_to_index[entries[key]], 1, ndf)
-                        F_const[dof] *= scale
-                        committed_const_F[dof] *= scale
+                        frozen_nodal[dof] *= scale
+                        loads.constant_nodal[dof] *= scale
                 state.domain.assembly.lagrange_sp = stage_analysis.lagrange_sp
                 state.domain.assembly.lagrange_mp = stage_analysis.lagrange_mp
                 state.domain.assembly.lagrange_zero_row = False
@@ -1647,11 +1437,16 @@ def run_case_input(
                     shell_cache.liq_series_values = time_series_values.copy()
                     shell_cache.liq_series_times = time_series_times.copy()
 
-            var has_stage_loads = len(stage.loads) > 0
-            var has_stage_element_loads = len(stage.element_loads) > 0
-
+            var collapse_stage_loads = (
+                has_transformation_mpc
+                and not stage_is_penalty
+                and not (
+                    len(shell_cache.continuum.joint2d_arms) > 0
+                    and stage_analysis.type_tag == AnalysisTypeTag.StaticNonlinear
+                    and stage_analysis.constraints_tag == ConstraintHandlerTag.Transformation
+                )
+            )
             if stage.pattern.has_pattern:
-                stage_plain_loads = []
                 if (
                     len(state.model.assembly.lagrange_pattern_sp)
                     and len(stage_sp_constraints) > 0
@@ -1659,110 +1454,9 @@ def run_case_input(
                 ):
                     raise Error("cannot remove a Lagrange SP from an open analysis domain")
                 stage_sp_constraints = stage.pattern.sp_constraints.copy()
-                var stage_pattern_type_next = stage.pattern.type
-                var stage_pattern_type_next_tag = stage.pattern.type_tag
-                for plain in stage.additional_plain_patterns:
-                    var index = find_time_series_input(time_series, plain.time_series)
-                    if index < 0:
-                        abort("Plain pattern time_series tag not found")
-                    var nodal: List[Float64] = []
-                    if len(plain.loads) > 0:
-                        nodal = _build_stage_nodal_force_vector(
-                            plain.loads,
-                            id_to_index,
-                            ndf,
-                            total_dofs,
-                            has_transformation_mpc
-                            and not stage_is_penalty
-                            and not (
-                                len(shell_cache.continuum.joint2d_arms) > 0
-                                and stage_analysis.type_tag == AnalysisTypeTag.StaticNonlinear
-                                and stage_analysis.constraints_tag
-                                == ConstraintHandlerTag.Transformation
-                            ),
-                            mpc_row_offsets,
-                            mpc_dof_pool,
-                            mpc_coeff_pool,
-                        )
-                    stage_plain_loads.append(
-                        PlainPatternLoads(index, nodal^, plain.element_loads.copy())
-                    )
-                if stage_pattern_type_next_tag == PatternTypeTag.Plain:
-                    if not stage.pattern.has_time_series:
-                        abort("pattern missing time_series")
-                    var stage_ts_tag = stage.pattern.time_series
-                    stage_ts_index = find_time_series_input(time_series, stage_ts_tag)
-                    if stage_ts_index < 0:
-                        abort("time_series tag not found")
-                    if has_stage_loads:
-                        stage_F = _build_stage_nodal_force_vector(
-                            stage.loads,
-                            id_to_index,
-                            ndf,
-                            total_dofs,
-                            has_transformation_mpc
-                            and not stage_is_penalty
-                            and not (
-                                len(shell_cache.continuum.joint2d_arms) > 0
-                                and stage_analysis.type_tag == AnalysisTypeTag.StaticNonlinear
-                                and stage_analysis.constraints_tag
-                                == ConstraintHandlerTag.Transformation
-                            ),
-                            mpc_row_offsets,
-                            mpc_dof_pool,
-                            mpc_coeff_pool,
-                        )
-                    elif stage_idx > 0:
-                        stage_F = _zero_nodal_force_vector(total_dofs)
-                    if has_stage_element_loads:
-                        stage_element_loads = stage.element_loads.copy()
-                    elif stage_idx > 0:
-                        stage_element_loads = []
-                    stage_pattern_type = "Plain"
-                    stage_pattern_type_tag = PatternTypeTag.Plain
-                    stage_uniform_excitations = []
-                elif stage_pattern_type_next_tag == PatternTypeTag.UniformExcitation:
-                    if has_stage_element_loads or (
-                        has_stage_loads and not shell_cache.has_coupled_elements()
-                    ):
-                        abort("UniformExcitation does not support these concurrent loads")
-                    stage_uniform_excitations = resolve_uniform_excitations(
-                        stage.pattern.excitations, time_series, ndm, ndf
-                    )
-                    stage_F = _build_stage_nodal_force_vector(
-                        stage.loads,
-                        id_to_index,
-                        ndf,
-                        total_dofs,
-                        has_transformation_mpc
-                        and not stage_is_penalty
-                        and not (
-                            len(shell_cache.continuum.joint2d_arms) > 0
-                            and stage_analysis.type_tag == AnalysisTypeTag.StaticNonlinear
-                            and stage_analysis.constraints_tag
-                            == ConstraintHandlerTag.Transformation
-                        ),
-                        mpc_row_offsets,
-                        mpc_dof_pool,
-                        mpc_coeff_pool,
-                    )
-                    stage_element_loads = []
-                    stage_pattern_type = "UniformExcitation"
-                    stage_pattern_type_tag = PatternTypeTag.UniformExcitation
-                    stage_ts_index = -1
-                elif stage_pattern_type_next_tag == PatternTypeTag.`None`:
-                    if has_stage_loads or has_stage_element_loads:
-                        abort("None pattern does not support nodal/element loads")
-                    stage_F = _zero_nodal_force_vector(total_dofs)
-                    stage_element_loads = []
-                    stage_pattern_type = "Plain"
-                    stage_pattern_type_tag = PatternTypeTag.Plain
-                    stage_ts_index = -1
-                    stage_uniform_excitations = []
-                else:
-                    abort("unsupported staged pattern type: " + stage_pattern_type_next)
-            elif stage_idx > 0 and (has_stage_loads or has_stage_element_loads):
-                abort("staged analysis stage loads require an explicit stage pattern")
+            loads.replace_pattern(
+                stage, stage_idx <= 0, collapse_stage_loads, shell_cache.has_coupled_elements()
+            )
 
             if stage.rayleigh.has_rayleigh:
                 stage_rayleigh = stage.rayleigh
@@ -1798,25 +1492,19 @@ def run_case_input(
                 id_to_index,
                 ndf,
                 state.domain.assembly.lagrange_sp,
-                stage_F,
+                loads.pattern_nodal,
             )
-            var stage_const_F = F_const.copy()
+            var previous_nodal: List[Float64] = []
+            var previous_elements: List[ElementLoadInput] = []
+            if session and stage_type_tag == AnalysisTypeTag.ModalEigen:
+                swap(previous_nodal, loads.constant_nodal)
+                swap(previous_elements, loads.constant_elements)
+            loads.constant_nodal = frozen_nodal.copy()
             if len(stage.constant_loads) > 0:
-                var extra = _build_stage_nodal_force_vector(
-                    stage.constant_loads,
-                    id_to_index,
-                    ndf,
-                    total_dofs,
-                    has_transformation_mpc,
-                    mpc_row_offsets,
-                    mpc_dof_pool,
-                    mpc_coeff_pool,
-                )
-                stage_const_F = build_active_nodal_load(F_const, extra, 1.0)
-            var stage_const_element_loads = const_element_loads.copy()
-            append_scaled_element_loads(
-                stage_const_element_loads, stage.constant_element_loads, 1.0
-            )
+                var extra = loads.stage_nodal(stage.constant_loads, has_transformation_mpc)
+                loads.constant_nodal = build_active_nodal_load(frozen_nodal, extra, 1.0)
+            loads.constant_elements = frozen_elements.copy()
+            append_scaled_element_loads(loads.constant_elements, stage.constant_element_loads, 1.0)
             for index in stage.sample_before:
                 sample_explicit_displacement(
                     state.model,
@@ -1830,57 +1518,13 @@ def run_case_input(
                 )
             if session:
                 step_result.applied_rayleigh = stage_rayleigh
-                step_result.bind_loads(
-                    stage_const_F,
-                    stage_F,
-                    stage_const_element_loads,
-                    stage_element_loads,
-                    stage_uniform_excitations,
-                    stage_plain_loads,
-                    stage_pattern_type_tag,
-                )
             var stage_final_pattern_scale = 0.0
             if stage_type_tag == AnalysisTypeTag.StaticLinear:
                 step_result.number_equations(free_index, len(free), stage_analysis.constraints_tag)
-                if stage_pattern_type_tag != PatternTypeTag.Plain:
+                if loads.pattern_type != PatternTypeTag.Plain:
                     abort("staged static_linear only supports Plain pattern")
-                var linear_const_F = stage_const_F.copy()
-                var linear_const_element_loads = stage_const_element_loads.copy()
-                add_plain_pattern_nodal_loads(
-                    stage_plain_loads,
-                    1.0,
-                    time_series,
-                    time_series_values,
-                    time_series_times,
-                    linear_const_F,
-                )
-                append_plain_pattern_element_loads(
-                    stage_plain_loads,
-                    1.0,
-                    time_series,
-                    time_series_values,
-                    time_series_times,
-                    linear_const_element_loads,
-                )
-                run_static_linear(
-                    state.model,
-                    state.domain,
-                    profile,
-                    linear_const_element_loads,
-                    stage_element_loads,
-                    linear_const_F,
-                    stage_F,
-                    stage_analysis,
-                    stage_ts_index,
-                )
-                stage_final_pattern_scale = 1.0
-                if stage_ts_index >= 0:
-                    stage_final_pattern_scale = eval_time_series_input(
-                        time_series[stage_ts_index],
-                        1.0,
-                        time_series_values,
-                        time_series_times,
-                    )
+                run_static_linear(state.model, state.domain, profile, loads, stage_analysis)
+                stage_final_pattern_scale = loads.reference_factor(1.0)
                 replay_time = 1.0
             elif stage_type_tag == AnalysisTypeTag.StaticNonlinear:
                 var stage_integrator_type = stage_analysis.integrator_type
@@ -1897,7 +1541,7 @@ def run_case_input(
                             follows_path_control = previous_stage.has_resume_static_path
                             resumes_load = resumes_load or (
                                 last_load_control_stage == stage_idx - 1
-                                and last_load_control_series == stage_ts_index
+                                and last_load_control_series == loads.series_index
                                 and not previous_stage.has_load_const
                             )
                         if follows_path_control:
@@ -1915,14 +1559,10 @@ def run_case_input(
                         profile,
                         stage_analysis,
                         stage_analysis.steps,
-                        stage_ts_index,
+                        loads,
                         stage_analysis_solver_chain_pool,
                         reduced_quad_domain.beams,
                         reduced_quad_domain.elements,
-                        stage_const_element_loads,
-                        stage_element_loads,
-                        stage_const_F,
-                        stage_F,
                         penalty_sp[0],
                         penalty_sp[1],
                         reduced_quad_domain.free,
@@ -1938,23 +1578,15 @@ def run_case_input(
                         step_result,
                         load_control_step,
                         load_control_iterations,
-                        stage_plain_loads,
                         committed_rayleigh=stage_rayleigh_beta_k_comm != 0.0,
                     )
                     load_control_time = completed[0]
                     load_control_step = completed[1]
                     load_control_iterations = completed[2]
                     last_load_control_stage = stage_idx
-                    last_load_control_series = stage_ts_index
-                    stage_final_pattern_scale = load_control_time
+                    last_load_control_series = loads.series_index
+                    stage_final_pattern_scale = loads.load_control_factor(load_control_time)
                     replay_time = load_control_time
-                    if stage_ts_index >= 0:
-                        stage_final_pattern_scale = eval_time_series_input(
-                            time_series[stage_ts_index],
-                            load_control_time,
-                            time_series_values,
-                            time_series_times,
-                        )
                 elif (
                     stage_integrator_tag == IntegratorTypeTag.DisplacementControl
                     or stage_integrator_tag == IntegratorTypeTag.HSConstraint
@@ -1962,7 +1594,7 @@ def run_case_input(
                     or stage_integrator_tag == IntegratorTypeTag.MinUnbalDispNorm
                     or stage_integrator_tag == IntegratorTypeTag.EQPath
                 ):
-                    if len(stage_plain_loads) > 0:
+                    if len(loads.extra_plain) > 0:
                         abort(
                             "Static path-following integrators require proportional Plain"
                             " pattern loads"
@@ -1987,13 +1619,9 @@ def run_case_input(
                         profile,
                         stage_analysis,
                         stage_disp_steps,
-                        stage_ts_index,
+                        loads,
                         stage_analysis_targets_pool,
                         stage_analysis_solver_chain_pool,
-                        stage_const_element_loads,
-                        stage_element_loads,
-                        stage_const_F,
-                        stage_F,
                         penalty_sp[0],
                         penalty_sp[1],
                         stage_recorders,
@@ -2010,8 +1638,8 @@ def run_case_input(
                     replay_time = stage_final_pattern_scale
                     if (
                         replay != "" or session or stage.has_resume_static_path
-                    ) and stage_ts_index >= 0:
-                        ref series = time_series[stage_ts_index]
+                    ) and loads.series_index >= 0:
+                        ref series = time_series[loads.series_index]
                         var factor = series.factor * series.pattern_scale
                         if factor != 0.0:
                             replay_time /= factor
@@ -2032,35 +1660,21 @@ def run_case_input(
                     profile,
                     stage_analysis,
                     stage_analysis.steps,
-                    stage_ts_index,
-                    stage_pattern_type,
-                    stage_pattern_type_tag,
-                    stage_uniform_excitations,
+                    loads,
                     stage_rayleigh_alpha_m,
                     stage_rayleigh_beta_k,
                     stage_rayleigh_beta_k_init,
                     stage_rayleigh_beta_k_comm,
-                    stage_const_element_loads,
-                    stage_element_loads,
-                    stage_const_F,
-                    stage_F,
                     transient_output_files,
                     transient_output_buffers,
                     step_result,
-                    stage_plain_loads,
                 )
-                if stage_pattern_type_tag == PatternTypeTag.Plain:
-                    stage_final_pattern_scale = 1.0
-                    if stage_ts_index >= 0:
-                        stage_final_pattern_scale = eval_time_series_input(
-                            time_series[stage_ts_index],
-                            step_result.time if step_result.has_driver_time else (
-                                stage_analysis.start_time
-                                + Float64(stage_analysis.steps) * stage_analysis.dt
-                            ),
-                            time_series_values,
-                            time_series_times,
-                        )
+                stage_final_pattern_scale = loads.plain_factor(
+                    step_result.time if step_result.has_driver_time else (
+                        stage_analysis.start_time
+                        + Float64(stage_analysis.steps) * stage_analysis.dt
+                    )
+                )
             elif stage_type_tag == AnalysisTypeTag.TransientNonlinear or (
                 stage_type_tag == AnalysisTypeTag.TransientLinear
                 and (
@@ -2083,20 +1697,13 @@ def run_case_input(
                     penalty_sp[0],
                     penalty_sp[1],
                     stage_analysis.steps,
-                    stage_ts_index,
+                    loads,
                     stage_analysis_solver_chain_pool,
                     stage_rayleigh,
-                    stage_pattern_type,
-                    stage_pattern_type_tag,
-                    stage_uniform_excitations,
                     stage_rayleigh_alpha_m,
                     stage_rayleigh_beta_k,
                     stage_rayleigh_beta_k_init,
                     stage_rayleigh_beta_k_comm,
-                    stage_const_element_loads,
-                    stage_element_loads,
-                    stage_const_F,
-                    stage_F,
                     transient_output_files,
                     transient_output_buffers,
                     progress_path,
@@ -2104,38 +1711,18 @@ def run_case_input(
                     len(stages),
                     progress_last_ns,
                     step_result,
-                    stage_plain_loads,
                 )
-                if stage_pattern_type_tag == PatternTypeTag.Plain:
-                    stage_final_pattern_scale = 1.0
-                    if stage_ts_index >= 0:
-                        stage_final_pattern_scale = eval_time_series_input(
-                            time_series[stage_ts_index],
-                            step_result.time if step_result.has_driver_time else (
-                                stage_analysis.start_time
-                                + Float64(stage_analysis.steps) * stage_analysis.dt
-                            ),
-                            time_series_values,
-                            time_series_times,
-                        )
+                stage_final_pattern_scale = loads.plain_factor(
+                    step_result.time if step_result.has_driver_time else (
+                        stage_analysis.start_time
+                        + Float64(stage_analysis.steps) * stage_analysis.dt
+                    )
+                )
             elif stage_type_tag == AnalysisTypeTag.ModalEigen:
                 step_result.number_equations(free_index, len(free), stage_analysis.constraints_tag)
                 if stage_analysis.num_modes < 1:
                     abort("modal_eigen requires num_modes >= 1")
-                var active_element_loads = build_active_element_load_state(
-                    stage_const_element_loads,
-                    stage_element_loads,
-                    committed_pattern_scale,
-                    typed_elements,
-                    elem_id_to_index,
-                    ndm,
-                    ndf,
-                    stage_plain_loads,
-                    replay_time,
-                    time_series,
-                    time_series_values,
-                    time_series_times,
-                )
+                var active_element_loads = loads.elements_at(replay_time, committed_pattern_scale)
                 if session:
                     swap(transient_output_files, static_output_files)
                     swap(transient_output_buffers, static_output_buffers)
@@ -2180,6 +1767,8 @@ def run_case_input(
                         step_result.reply_eigen(step_result.modes.eigenvalues)
                     else:
                         step_result.protocol.reply(reply + "]}")
+                    swap(previous_nodal, loads.constant_nodal)
+                    swap(previous_elements, loads.constant_elements)
                     continue
             else:
                 abort("unsupported staged analysis type: " + stage_type)
@@ -2194,49 +1783,23 @@ def run_case_input(
             if stage_type_tag != AnalysisTypeTag.ModalEigen:
                 committed_pattern_scale = stage_final_pattern_scale
             if session:
-                committed_const_F = stage_const_F^
-                committed_const_element_loads = stage_const_element_loads^
                 if not step_result.replied:
                     step_result.reply_result(
                         replay_time, u, transient_state.velocity, transient_state.acceleration
                     )
                 continue
             if stage.has_load_const:
-                F_const = stage_const_F^
-                const_element_loads = stage_const_element_loads^
-                if stage_pattern_type_tag == PatternTypeTag.Plain:
-                    F_const = build_active_nodal_load(F_const, stage_F, stage_final_pattern_scale)
-                    append_scaled_element_loads(
-                        const_element_loads,
-                        stage_element_loads,
-                        stage_final_pattern_scale,
-                    )
-                    add_plain_pattern_nodal_loads(
-                        stage_plain_loads,
-                        replay_time,
-                        time_series,
-                        time_series_values,
-                        time_series_times,
-                        F_const,
-                    )
-                    append_plain_pattern_element_loads(
-                        stage_plain_loads,
-                        replay_time,
-                        time_series,
-                        time_series_values,
-                        time_series_times,
-                        const_element_loads,
-                    )
-                stage_F = _zero_nodal_force_vector(total_dofs)
+                loads.fold(stage_final_pattern_scale, replay_time)
                 stage_sp_constraints.clear()
-                stage_element_loads = []
-                stage_plain_loads = []
+                swap(frozen_nodal, loads.constant_nodal)
+                swap(frozen_elements, loads.constant_elements)
                 committed_pattern_scale = 0.0
-                stage_pattern_type = "Plain"
-                stage_pattern_type_tag = PatternTypeTag.Plain
-                stage_ts_index = -1
-                stage_uniform_excitations = []
                 replay_time = stage.load_const_time
+        if len(transient_output_files) == 0:
+            swap(frozen_nodal, loads.constant_nodal)
+            swap(frozen_elements, loads.constant_elements)
+            swap(loads.pattern_nodal, state.F_total)
+            swap(loads.pattern_elements, state.element_loads)
     elif analysis_type_tag == AnalysisTypeTag.ModalEigen:
         _ = run_modal_eigen(
             state.model,
@@ -2252,10 +1815,7 @@ def run_case_input(
     else:
         abort("unsupported analysis type: " + analysis_type)
     var t_solve_end = Int(perf_counter_ns())
-    if do_profile:
-        var solve_end_us = (t_solve_end - t0) // 1000
-        _append_event(events, events_need_comma, "C", frame_solve, solve_end_us)
-        _append_event(events, events_need_comma, "O", frame_output, solve_end_us)
+    profile.start_output(t_solve_end)
 
     var analysis_us = (t_solve_end - t_solve_start) // 1000
 
@@ -2300,21 +1860,12 @@ def run_case_input(
                 mpc_coeff_pool,
             )
         var has_reaction_recorder = _has_recorder_type(recorders, RecorderTypeTag.NodeReaction)
-        var final_load_scale = 1.0
-        if analysis_type_tag == AnalysisTypeTag.StaticLinear and ts_index >= 0:
-            final_load_scale = eval_time_series_input(
-                time_series[ts_index], 1.0, time_series_values, time_series_times
-            )
-        var final_F = build_active_nodal_load(F_const, F_pattern, final_load_scale)
-        var final_element_load_state = build_active_element_load_state(
-            const_element_loads,
-            pattern_element_loads,
-            final_load_scale,
-            typed_elements,
-            elem_id_to_index,
-            ndm,
-            ndf,
+        var final_load_scale = (
+            loads.reference_factor(1.0) if analysis_type_tag
+            == AnalysisTypeTag.StaticLinear else 1.0
         )
+        var final_F = loads.reference_nodal_values(final_load_scale)
+        var final_element_load_state = loads.reference_elements(final_load_scale)
         var F_int_reaction: List[Float64] = []
         var F_ext_reaction: List[Float64] = []
         if has_reaction_recorder:
@@ -2447,10 +1998,7 @@ def run_case_input(
     phase_path.write_text(phase_json)
     _write_run_progress(progress_path, "completed", analysis_type, 0, 0, 0, 0)
 
-    if do_profile:
-        _append_event(events, events_need_comma, "C", frame_output, total_us)
-        _append_event(events, events_need_comma, "C", frame_total, total_us)
-        _write_speedscope(profile_path, frames, events, total_us)
+    profile.finish(profile_path, total_us)
 
 
 def _supports_gpu_factorization(analysis: AnalysisInput) -> Bool:

@@ -1,3 +1,4 @@
+from materials.uniaxial.catalogue import is_supported_uniaxial_kind
 from std.collections import List
 from std.os import abort
 
@@ -66,7 +67,7 @@ def _json_int_key(
 def _is_supported_material_type(type_name: String) -> Bool:
     return (
         type_name == "FSAM"
-        or _is_supported_uniaxial_material(type_name)
+        or is_supported_uniaxial_kind(type_name)
         or type_name == "ElasticIsotropic"
         or type_name == "ElasticIsotropic3D"
         or type_name == "InitStrain"
@@ -187,192 +188,6 @@ def _is_supported_section_type(type_name: String) -> Bool:
         or type_name == "ElasticMembranePlateSection"
         or type_name == "PlateFiber"
         or type_name == "LayeredShellSection"
-    )
-
-
-def _is_supported_uniaxial_material(type_name: String) -> Bool:
-    return (
-        type_name == "Elastic"
-        or type_name == "ElasticPP"
-        or type_name == "ElasticBilin"
-        or type_name == "MinMax"
-        or type_name == "Ratchet"
-        or type_name in ["Hardening", "Hardening02"]
-        or type_name == "Steel01"
-        or type_name == "Steel01Thermal"
-        or type_name == "Concrete01"
-        or type_name == "Steel02"
-        or type_name == "Concrete02"
-        or type_name == "Bilin"
-        or type_name == "ModIMKPeakOriented"
-        or type_name == "Hysteretic"
-        or type_name == "PySimple1"
-        or type_name == "PySimple2"
-        or type_name == "PySimple3"
-        or type_name == "PyLiq1"
-        or type_name == "TzLiq1"
-        or type_name == "QzLiq1"
-        or type_name == "QbSandCPT"
-        or type_name == "TzSandCPT"
-        or type_name == "TzSimple1"
-        or type_name == "TzSimple2"
-        or type_name == "QzSimple1"
-        or type_name == "QzSimple2"
-        or type_name == "Damper"
-        or type_name == "DamperMaterial"
-        or type_name == "ViscousDamper"
-        or type_name == "Fatigue"
-        or type_name == "HystereticSmooth"
-        or type_name == "HystereticAsym"
-        or type_name == "ENT"
-        or type_name == "Parallel"
-        or type_name == "ConcreteCM"
-        or type_name == "SteelMPF"
-        or type_name == "Series"
-        or type_name == "TensionOnly"
-        or type_name == "Multiplier"
-        or type_name == "Creep"
-        or type_name == "CreepShrinkageACI209"
-        or type_name == "Penalty"
-        or type_name == "PathIndependent"
-        or type_name == "SimpleFracture"
-        or type_name == "DuctileFracture"
-        or type_name == "SimpleFractureMaterial"
-        or type_name == "InitStrainMaterial"
-        or type_name == "InitStressMaterial"
-        or type_name == "ElasticMultiLinear"
-        or type_name == "MultiLinear"
-        or type_name == "ElasticPPGap"
-        or type_name == "HookGap"
-        or type_name == "HystereticPoly"
-        or type_name == "UniaxialJ2Plasticity"
-        or type_name == "Continuum"
-        or type_name == "Concrete01WithSITC"
-        or type_name == "GNG"
-        or type_name == "ElasticThermal"
-        or type_name == "Concrete02IS"
-        or type_name == "ConcreteECThermal"
-        or type_name == "Concrete02Thermal"
-        or type_name == "Steel02Thermal"
-        or type_name == "SteelECThermal"
-        or type_name == "StainlessECThermal"
-        or type_name == "HyperbolicGapMaterial"
-        or type_name == "FlagShape"
-        or type_name == "OriginCentered"
-        or type_name == "Cable"
-        or type_name == "Elastic2"
-        or type_name == "JankowskiImpact"
-        or type_name == "ElasticPowerFunc"
-        or type_name == "ImpactMaterial"
-        or type_name == "Impact"
-        or type_name == "Pinching4"
-        or type_name == "ShearPanel"
-        or type_name == "ReinforcingSteel"
-        or type_name == "Concrete04"
-        or type_name == "Concrete06"
-        or type_name == "Steel4"
-        or type_name == "ModIMKPinching"
-        or type_name == "Bilin02"
-        or type_name == "BilinearOilDamper"
-        or type_name == "CoulombDamper"
-        or type_name == "Hertzdamp"
-        or type_name == "Maxwell"
-        or type_name == "MaxwellMaterial"
-        or type_name == "HertzDamp"
-        or type_name == "ViscoelasticGap"
-        or type_name == "BarSlip"
-        or type_name == "Concrete07"
-        or type_name == "ConfinedConcrete01"
-        or type_name == "Steel02Fatigue"
-        or type_name == "SteelBRB"
-        or type_name == "SteelMP"
-        or type_name == "BoucWen"
-        or type_name == "BoucWenOriginal"
-        or type_name == "BWBN"
-        or type_name == "ConcreteD"
-        or type_name == "ConcretewBeta"
-        or type_name
-        in [
-            "Trilinwp",
-            "Trilinwp2",
-            "AxialSp",
-            "AxialSpHD",
-            "UVCuniaxial",
-            "KikuchiAikenHDR",
-            "KikuchiAikenLRB",
-            "ECC01",
-            "Cast",
-            "CastFuse",
-            "SPSW02",
-            "ConcreteSakaiKawashima",
-            "FRCC",
-            "ASDConcrete1D",
-            "LimitState",
-            "PinchingLimitState",
-            "ASDSteel1D",
-            "GMG_CyclicReinforcedConcrete",
-            "OOHysteretic",
-            "SLModel",
-            "Masonry",
-            "Masonryt",
-            "FRPConfinedConcrete02",
-            "DoddRestr",
-            "SteelDRC",
-            "DowelType",
-            "Dodd_Restrepo",
-            "DoddRestrepo",
-            "Restrepo",
-            "Bilinear",
-            "Clough",
-            "clough",
-            "CloughHenry",
-            "CloughDamage",
-            "Clough_Damage",
-            "Pinching",
-            "pinching",
-            "PinchingDamage",
-            "Pinching_Damage",
-            "pinchingDamage",
-            "pinching_Damage",
-            "SmoothPSConcrete",
-            "SAWS",
-            "SAWSMaterial",
-            "Bond_SP01",
-            "Bond",
-            "SteelFractureDI",
-            "SMA",
-            "ASD_SMA_3K",
-            "ResilienceMaterialHR",
-            "ResilienceLow",
-            "pyUCLA",
-            "PYUCLA",
-            "Steel2",
-            "Steel03",
-            "SteelZ01",
-            "SteelZ01Material",
-            "ConcreteZ01",
-            "ConcreteZ01Material",
-            "ConcreteL01",
-            "ConcreteL01Material",
-            "TendonL01",
-            "TendonL01Material",
-            "BoucWenInfill",
-            "TDConcrete",
-            "TDConcreteEXP",
-            "TDConcreteNL",
-            "TDConcreteMC10",
-            "TDConcreteMC10NL",
-            "ConcreteZBH_original",
-            "ConcreteZBH_smoothed",
-            "ConcreteZBH_fitted",
-        ]
-        or type_name == "DegradingPinchedBW"
-        or type_name == "Backbone"
-        or type_name == "SelfCentering"
-        or type_name == "HystereticSM"
-        or type_name == "IMKBilin"
-        or type_name == "IMKPinching"
-        or type_name == "IMKPeakOriented"
     )
 
 
@@ -616,7 +431,7 @@ def _precheck_layer_material(material_type: String, base_type: String, has_base:
                 "PlateFromPlaneStressThermal requires an elastic plane stress constituent"
             )
     elif material_type in ["PlateRebar", "PlateRebarThermal", "PlateRebarMaterialThermal"]:
-        if has_base and not _is_supported_uniaxial_material(base_type):
+        if has_base and not is_supported_uniaxial_kind(base_type):
             _precheck_abort("PlateRebar base material must be a supported uniaxial material")
     elif material_type not in [
         "",

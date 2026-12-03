@@ -8,10 +8,78 @@ from materials.uniaxial.snap_cyclic import (
 )
 from solver.run_case.input_types import MaterialInput
 from solver.run_case.loader import continuum_uniaxial_definition
+from materials.uniaxial.catalogue import (
+    BAR_SLIP_ARITY,
+    BAR_SLIP_DEFAULT_DAMAGE,
+    BAR_SLIP_DEFAULT_UNIT,
+    BILIN02_ARITY,
+    BILIN02_WITH_STIFFNESS_ARITY,
+    BOUCWEN_DEFAULT_ITERATIONS,
+    BOUCWEN_DEFAULT_TOLERANCE,
+    CONCRETE04_DEFAULT_BETA,
+    CONCRETE04_DEFAULT_ETU,
+    CONCRETE_CM_DEFAULT_GAP_CLOSE,
+    CONCRETE_CM_DEFAULT_MONOTONIC,
+    COULOMB_DEFAULT_METHOD,
+    COULOMB_DEFAULT_NUM_FLIPPED,
+    COULOMB_DEFAULT_OUT_TANGENT,
+    COULOMB_DEFAULT_TOL,
+    DAMPER_DEFAULT_ABS_TOL,
+    DAMPER_DEFAULT_GAP,
+    DAMPER_DEFAULT_MAX_HALF,
+    DAMPER_DEFAULT_METHOD,
+    DAMPER_DEFAULT_REL_TOL,
+    ELASTIC_DEFAULT_VISCOSITY,
+    ELASTIC_PP_DEFAULT_OFFSET,
+    ENT_DEFAULT_A,
+    ENT_DEFAULT_B,
+    GAP_DEFAULT_ETA,
+    HARDENING_DEFAULT_ETA,
+    HERTZDAMP_DEFAULT_EXPONENT,
+    IMK_BILIN_ARITY,
+    IMK_PINCHING_ARITY,
+    LIQUEFACTION_MISSING_TAG,
+    MOD_IMK_PINCHING_ARITY,
+    MOD_IMK_PINCHING_WITH_STIFFNESS_ARITY,
+    OIL_DAMPER_DEFAULT_FR,
+    OIL_DAMPER_DEFAULT_P,
+    PINCHING4_ASYMMETRIC_ARITY,
+    PINCHING4_SYMMETRIC_ARITY,
+    PY_SIMPLE_3_DEFAULT_DASHPOT,
+    SELFCENTERING_DEFAULT_BEAR,
+    SELFCENTERING_DEFAULT_RBEAR,
+    SELFCENTERING_DEFAULT_SLIP,
+    SMOOTH_HYSTERETIC_DEFAULT_BETA,
+    SMOOTH_HYSTERETIC_DEFAULT_GAMMA,
+    SOIL_DEFAULT_DASHPOT,
+    SOIL_DEFAULT_DRAG,
+    STEELBRB_DEFAULT_TOLERANCE,
+    STEELMPF_DEFAULT_A1,
+    STEELMPF_DEFAULT_A2,
+    STEELMPF_DEFAULT_A3,
+    STEELMPF_DEFAULT_A4,
+    append_reinforcing_steel_defaults,
+    bar_slip_unit_code,
+    default_confined_concrete_parameters,
+    is_simple_soil_kind,
+    lower_concrete07,
+    lower_coulomb_damper,
+    lower_hertz,
+    lower_liquefaction,
+    lower_oil_damper,
+    lower_py_simple_3,
+    lower_steelbrb,
+    lower_viscoelastic_gap,
+    sand_cpt_arity,
+    simple_soil_accepts_arity,
+    steel01_accepts_arity,
+    steel02_accepts_arity,
+    steel02_fatigue_arity,
+    steel4_default_values,
+)
 from ..reply import Reply
 from std.math import sqrt
 from materials.uniaxial.confined_concrete01 import (
-    ConfinedConcreteParameters,
     ConfinedTransverseSteel,
 )
 from engine_api.case_builder import CaseBuilder
@@ -147,7 +215,7 @@ def handle[
                 s,
                 tag,
                 args.number(3),
-                optional_number(args, n, 4, 0.0),
+                optional_number(args, n, 4, ELASTIC_DEFAULT_VISCOSITY),
                 negative_modulus,
             )
         elif kind == "Continuum":
@@ -189,7 +257,7 @@ def handle[
             expect(5 <= n <= 7, "ElasticPP expects tag E epsyP ?epsyN? ?eps0?")
             var positive = args.number(4)
             var negative = optional_number(args, n, 5, -positive)
-            var offset = optional_number(args, n, 6, 0.0)
+            var offset = optional_number(args, n, 6, ELASTIC_PP_DEFAULT_OFFSET)
             add_elastic_pp_material(s, tag, args.number(3), positive, negative, offset)
         elif kind == "ENT":
             expect(4 <= n <= 6, kind + " has an invalid number of parameters")
@@ -197,8 +265,8 @@ def handle[
                 s,
                 tag,
                 args.number(3),
-                optional_number(args, n, 4, 0.0),
-                optional_number(args, n, 5, 1.0),
+                optional_number(args, n, 4, ENT_DEFAULT_A),
+                optional_number(args, n, 5, ENT_DEFAULT_B),
                 n == 6,
             )
         elif kind == "Steel01" or kind == "Steel01Thermal":
@@ -206,7 +274,7 @@ def handle[
                 kind != "Steel01Thermal" or n != 10, "Steel01Thermal isotropic hardening parameters"
             )
             expect(
-                n == 6 or (kind == "Steel01" and n == 10),
+                steel01_accepts_arity(kind, n - 3),
                 kind + " has an invalid number of parameters",
             )
             add_steel01(
@@ -248,7 +316,7 @@ def handle[
             var values = doubles(args, 4 if named_grade else 3, n)
             add_direct_uniaxial(s, tag, kind, thermal_steel_definition(kind, values, grade))
         elif kind == "Steel02":
-            expect(n in [6, 9, 13, 14], kind + " has an invalid number of parameters")
+            expect(steel02_accepts_arity(n - 3), kind + " has an invalid number of parameters")
             add_steel02(
                 s,
                 tag,
@@ -333,18 +401,16 @@ def handle[
                 optional_number(args, limit, 8, 0.0),
                 optional_number(args, limit, 9, 0.0),
             )
-        elif kind in ["PySimple1", "PySimple2", "TzSimple1", "QzSimple1", "TzSimple2", "QzSimple2"]:
-            var minimum = 7 if kind in ["PySimple1", "PySimple2"] else 6
-            var maximum = 7 if kind in ["TzSimple1", "TzSimple2"] else 8
+        elif is_simple_soil_kind(kind):
             expect(
-                n >= minimum and (n <= maximum or kind in ["TzSimple2", "QzSimple2"]),
+                simple_soil_accepts_arity(kind, n - 3),
                 kind + " has an invalid number of parameters",
             )
-            var drag = 0.0
-            var dashpot = optional_number(args, n, 6, 0.0)
+            var drag = SOIL_DEFAULT_DRAG
+            var dashpot = optional_number(args, n, 6, SOIL_DEFAULT_DASHPOT)
             if kind not in ["TzSimple1", "TzSimple2"]:
                 drag = dashpot
-                dashpot = optional_number(args, n, 7, 0.0)
+                dashpot = optional_number(args, n, 7, SOIL_DEFAULT_DASHPOT)
             add_soil_spring(
                 s,
                 tag,
@@ -356,7 +422,7 @@ def handle[
                 dashpot,
             )
         elif kind in ["QbSandCPT", "TzSandCPT"]:
-            expect(n == 7 if kind == "QbSandCPT" else n in [11, 12], kind + " parameter count")
+            expect(sand_cpt_arity(kind, n - 3), kind + " parameter count")
             add_sand_cpt(s, tag, kind, doubles(args, 3, n))
         elif kind in ["PyLiq1", "TzLiq1", "QzLiq1"]:
             liquefaction(s, n, args, tag, kind)
@@ -367,19 +433,12 @@ def handle[
                 s,
                 tag,
                 kind,
-                UniMaterialDef(
-                    UniMaterialTypeTag.PySimple3,
+                lower_py_simple_3(
                     args.number(3),
                     args.number(4),
                     args.number(5),
                     args.number(6),
-                    optional_number(args, n, 7, 0.0),
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
+                    optional_number(args, n, 7, PY_SIMPLE_3_DEFAULT_DASHPOT),
                 ),
             )
         elif kind in ["Maxwell", "MaxwellMaterial"]:
@@ -394,12 +453,11 @@ def handle[
                 s,
                 tag,
                 kind,
-                UniMaterialDef(
-                    UniMaterialTypeTag.Hertzdamp,
+                lower_hertz(
                     args.number(3),
                     args.number(4),
-                    -abs(args.number(5)),
-                    optional_number(args, n, 6, 1.5),
+                    args.number(5),
+                    optional_number(args, n, 6, HERTZDAMP_DEFAULT_EXPONENT),
                 ),
             )
         elif kind == "CoulombDamper":
@@ -413,12 +471,10 @@ def handle[
                 s,
                 tag,
                 kind,
-                UniMaterialDef(
-                    UniMaterialTypeTag.ViscoelasticGap,
+                lower_viscoelastic_gap(
                     args.number(3),
                     args.number(4),
-                    -abs(args.number(5)),
-                    0.0,
+                    args.number(5),
                 ),
             )
         elif kind == "BilinearOilDamper":
@@ -427,19 +483,16 @@ def handle[
                 s,
                 tag,
                 kind,
-                UniMaterialDef(
-                    UniMaterialTypeTag.BilinearOilDamper,
+                lower_oil_damper[False](
                     args.number(3),
                     args.number(4),
-                    optional_number(args, n, 5, 1.0),
-                    max(0.0, optional_number(args, n, 6, 1.0)),
-                    optional_number(args, n, 7, 0.0),
-                    optional_number(args, n, 8, 1.0),
-                    optional_number(args, n, 9, 1.0e-6),
-                    optional_number(args, n, 10, 1.0e-10),
-                    optional_number(args, n, 11, 15.0),
-                    0.0,
-                    0.0,
+                    optional_number(args, n, 5, OIL_DAMPER_DEFAULT_FR),
+                    optional_number(args, n, 6, OIL_DAMPER_DEFAULT_P),
+                    optional_number(args, n, 7, DAMPER_DEFAULT_GAP),
+                    optional_number(args, n, 8, DAMPER_DEFAULT_METHOD),
+                    optional_number(args, n, 9, DAMPER_DEFAULT_REL_TOL),
+                    optional_number(args, n, 10, DAMPER_DEFAULT_ABS_TOL),
+                    optional_number(args, n, 11, DAMPER_DEFAULT_MAX_HALF),
                 ),
             )
         elif kind == "BarSlip":
@@ -458,11 +511,11 @@ def handle[
                 args.number(3),
                 args.number(4),
                 args.number(5),
-                optional_number(args, n, 6, 0.0),
-                optional_number(args, n, 7, 1.0),
-                optional_number(args, n, 8, 1.0e-6),
-                optional_number(args, n, 9, 1.0e-10),
-                optional_number(args, n, 10, 15.0),
+                optional_number(args, n, 6, DAMPER_DEFAULT_GAP),
+                optional_number(args, n, 7, DAMPER_DEFAULT_METHOD),
+                optional_number(args, n, 8, DAMPER_DEFAULT_REL_TOL),
+                optional_number(args, n, 9, DAMPER_DEFAULT_ABS_TOL),
+                optional_number(args, n, 10, DAMPER_DEFAULT_MAX_HALF),
             )
         elif kind in ["Hardening", "Hardening02"]:
             expect(n >= 7, kind + " has an invalid number of parameters")
@@ -473,7 +526,7 @@ def handle[
                 args.number(4),
                 args.number(5),
                 args.number(6),
-                optional_number(args, n, 7, 0.0) if kind == "Hardening" else 0.0,
+                optional_number(args, n, 7, HARDENING_DEFAULT_ETA) if kind == "Hardening" else 0.0,
                 drain=kind == "Hardening02",
             )
         elif kind == "GNG":
@@ -612,7 +665,7 @@ def handle[
                 args.number(3),
                 args.number(4),
                 args.number(5),
-                optional_number(args, n, 6, 0.0),
+                optional_number(args, n, 6, GAP_DEFAULT_ETA),
                 mode in ["damage", "Damage"],
             )
         elif kind == "ElasticBilin" or kind == "ElasticBilinear":
@@ -653,8 +706,8 @@ def handle[
                 args.number(5),
                 args.number(6),
                 ft,
-                optional_number(args, n, 8, 0.0),
-                optional_number(args, n, 9, 0.1),
+                optional_number(args, n, 8, CONCRETE04_DEFAULT_ETU),
+                optional_number(args, n, 9, CONCRETE04_DEFAULT_BETA),
             )
         elif kind == "Concrete07":
             expect(n >= 11, "Concrete07 expects eight parameters")
@@ -663,20 +716,7 @@ def handle[
                 s,
                 tag,
                 kind,
-                UniMaterialDef(
-                    UniMaterialTypeTag.Concrete07,
-                    p[0],
-                    p[1],
-                    p[2],
-                    p[3],
-                    p[4],
-                    p[5],
-                    p[6],
-                    p[7],
-                    0.0,
-                    0.0,
-                    0.0,
-                ),
+                lower_concrete07(p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7]),
             )
         elif kind in ["ConfinedConcrete01", "ConfinedConcrete"]:
             add_confined(s, tag, n, args)
@@ -696,7 +736,10 @@ def handle[
                 args.number(11),
             )
         elif kind == "Steel02Fatigue":
-            expect(n - 3 in [9, 12, 16, 17], "Steel02Fatigue expects 9, 12, 16, or 17 parameters")
+            expect(
+                steel02_fatigue_arity(n - 3),
+                "Steel02Fatigue expects 9, 12, 16, or 17 parameters",
+            )
             add_steel02_fatigue(s, tag, doubles(args, 3, n))
         elif kind == "SteelBRB":
             expect(n in [13, 14], "SteelBRB expects 10 parameters and optional tolerance")
@@ -705,8 +748,7 @@ def handle[
                 s,
                 tag,
                 kind,
-                UniMaterialDef(
-                    UniMaterialTypeTag.SteelBRB,
+                lower_steelbrb(
                     p[0],
                     p[1],
                     p[2],
@@ -717,7 +759,7 @@ def handle[
                     p[7],
                     p[8],
                     p[9],
-                    optional_number(args, n, 13, 1e-14),
+                    optional_number(args, n, 13, STEELBRB_DEFAULT_TOLERANCE),
                 ),
             )
         elif kind == "SteelMP":
@@ -736,10 +778,10 @@ def handle[
                 args.number(8),
                 args.number(9),
                 args.number(10),
-                optional_number(args, n, 11, 0.0),
-                optional_number(args, n, 12, 1.0),
-                optional_number(args, n, 13, 0.0),
-                optional_number(args, n, 14, 1.0),
+                optional_number(args, n, 11, STEELMPF_DEFAULT_A1),
+                optional_number(args, n, 12, STEELMPF_DEFAULT_A2),
+                optional_number(args, n, 13, STEELMPF_DEFAULT_A3),
+                optional_number(args, n, 14, STEELMPF_DEFAULT_A4),
             )
         elif kind == "SelfCentering":
             expect(7 <= n <= 10, kind + " has an invalid number of parameters")
@@ -750,9 +792,9 @@ def handle[
                 args.number(4),
                 args.number(5),
                 args.number(6),
-                optional_number(args, n, 7, 0.0),
-                optional_number(args, n, 8, 0.0),
-                optional_number(args, n, 9, 0.0),
+                optional_number(args, n, 7, SELFCENTERING_DEFAULT_SLIP),
+                optional_number(args, n, 8, SELFCENTERING_DEFAULT_BEAR),
+                optional_number(args, n, 9, SELFCENTERING_DEFAULT_RBEAR),
             )
         elif kind == "Backbone":
             expect(n >= 4, "Backbone expects tag backboneTag ?multiplier?")
@@ -1083,7 +1125,7 @@ def handle[
             )
         elif kind == "BoucWen":
             expect(12 <= n <= 14, kind + " has an invalid number of parameters")
-            var iterations = args.integer(13) if n == 14 else 20
+            var iterations = args.integer(13) if n == 14 else BOUCWEN_DEFAULT_ITERATIONS
             add_boucwen(
                 s,
                 tag,
@@ -1096,15 +1138,15 @@ def handle[
                 args.number(9),
                 args.number(10),
                 args.number(11),
-                optional_number(args, n, 12, 1.0e-8),
+                optional_number(args, n, 12, BOUCWEN_DEFAULT_TOLERANCE),
                 iterations,
             )
         elif kind == "ConcreteCM":
             expect(n in [12, 13, 14], kind + " has an invalid number of parameters")
             if n == 14:
                 require(args.word(12) == "-GapClose", "ConcreteCM option " + args.word(12))
-            var gap_close = args.integer(13) if n == 14 else 0
-            var monotonic = args.integer(12) if n == 13 else 0
+            var gap_close = args.integer(13) if n == 14 else CONCRETE_CM_DEFAULT_GAP_CLOSE
+            var monotonic = args.integer(12) if n == 13 else CONCRETE_CM_DEFAULT_MONOTONIC
             add_concrete_cm(
                 s,
                 tag,
@@ -1162,10 +1204,16 @@ def handle[
         elif kind == "Parallel" or kind == "Series":
             parse_composite(s, args, n, tag, kind)
         elif kind == "Bilin02":
-            expect(n in [26, 27], "Bilin02 expects 23 or 24 parameters")
+            expect(
+                n - 3 in [BILIN02_ARITY, BILIN02_WITH_STIFFNESS_ARITY],
+                "Bilin02 expects 23 or 24 parameters",
+            )
             add_bilin02(s, tag, doubles(args, 3, n))
         elif kind == "ModIMKPinching":
-            expect(n in [29, 30], "ModIMKPinching expects 26 or 27 parameters")
+            expect(
+                n - 3 in [MOD_IMK_PINCHING_ARITY, MOD_IMK_PINCHING_WITH_STIFFNESS_ARITY],
+                "ModIMKPinching expects 26 or 27 parameters",
+            )
             add_parameterized_material(s, tag, kind, doubles(args, 3, n))
         elif kind in ["Bilin", "ModIMKPeakOriented", "Hysteretic"]:
             var count = n - 3
@@ -1206,8 +1254,8 @@ def handle[
                 kb,
                 fbar,
                 args.number(6),
-                optional_number(args, end, 7, 0.0),
-                optional_number(args, end, 8, 0.0),
+                optional_number(args, end, 7, SMOOTH_HYSTERETIC_DEFAULT_BETA),
+                optional_number(args, end, 8, SMOOTH_HYSTERETIC_DEFAULT_GAMMA),
                 n > end and args.word(end) == "-alpha",
             )
         elif kind in ["MultiLinear", "ElasticMultiLinear"]:
@@ -1217,7 +1265,7 @@ def handle[
             add_parameterized_material(s, tag, kind, doubles(args, 3, 26))
         elif kind in ["IMKBilin", "IMKPinching"]:
             expect(
-                n == (24 if kind == "IMKBilin" else 28),
+                n - 3 == (IMK_BILIN_ARITY if kind == "IMKBilin" else IMK_PINCHING_ARITY),
                 kind + " has an invalid number of parameters",
             )
             add_parameterized_material(s, tag, kind, doubles(args, 3, n))
@@ -1232,7 +1280,10 @@ def handle[
                     values[i] = gamma
             add_direct_uniaxial(s, tag, kind, shear_panel_definition(values^))
         elif kind == "Pinching4":
-            expect(n in [31, 42], "Pinching4 expects 27 or 38 numbers and a damage mode")
+            expect(
+                n - 4 in [PINCHING4_SYMMETRIC_ARITY, PINCHING4_ASYMMETRIC_ARITY],
+                "Pinching4 expects 27 or 38 numbers and a damage mode",
+            )
             var mode = args.word(n - 1)
             var cycle = mode in ["cycle", "Cycle", "DamageCycle", "damageCycle"]
             require(
@@ -1275,9 +1326,9 @@ def liquefaction[
     var end = 7 if tz else 9
     expect(n >= end + 2, kind + " expects soil parameters and element tags or -timeSeries")
     require(n == end + 2, kind + " trailing arguments")
-    var element_1 = -1
-    var element_2 = -1
-    var series = -1
+    var element_1 = LIQUEFACTION_MISSING_TAG
+    var element_2 = LIQUEFACTION_MISSING_TAG
+    var series = LIQUEFACTION_MISSING_TAG
     if args.token(end) == "-timeSeries":
         series = args.integer(end + 1)
     else:
@@ -1287,10 +1338,8 @@ def liquefaction[
         s,
         tag,
         kind,
-        UniMaterialDef(
-            UniMaterialTypeTag.PyLiq1 if py else (
-                UniMaterialTypeTag.TzLiq1 if tz else UniMaterialTypeTag.QzLiq1
-            ),
+        lower_liquefaction(
+            py,
             Float64(args.integer(3)),
             args.number(4),
             args.number(5),
@@ -1300,15 +1349,14 @@ def liquefaction[
             Float64(element_1),
             Float64(element_2),
             Float64(series),
-            0.0,
-            0.0,
+            is_qz=not py and not tz,
         ),
     )
 
 
 def bar_slip[A: CommandArgs](mut s: CaseBuilder, n: Int, args: A, tag: Int) raises:
     expect(
-        n in [15, 17],
+        n - BAR_SLIP_ARITY in [5, 7],
         "BarSlip expects ten numeric parameters, bond and location, and optional damage and units",
     )
     var bond = args.word(13).lower()
@@ -1318,18 +1366,14 @@ def bar_slip[A: CommandArgs](mut s: CaseBuilder, n: Int, args: A, tag: Int) rais
         location in ["beam", "beamtop", "beambot", "beambottom", "column"],
         "invalid BarSlip location",
     )
-    var damage = 1
-    var unit = 0
-    if n == 17:
+    var damage = BAR_SLIP_DEFAULT_DAMAGE
+    var unit = BAR_SLIP_DEFAULT_UNIT
+    if n == BAR_SLIP_ARITY + 7:
         var mode = args.word(15).lower()
         expect(mode in ["nodamage", "damage1", "damage2"], "invalid BarSlip damage mode")
         damage = 0 if mode == "nodamage" else 2 if mode == "damage2" else 1
         var name = args.word(16).lower()
-        var units = ["mpa", "psi", "pa", "psf", "ksi", "ksf"]
-        for i in range(len(units)):
-            if name == units[i]:
-                unit = i + 1
-                break
+        unit = bar_slip_unit_code(name)
         expect(unit > 0, "invalid BarSlip units")
     add_bar_slip(s, tag, doubles(args, 3, 13), bond == "weak", location == "column", damage, unit)
 
@@ -1437,23 +1481,7 @@ def parse_multilinear[
 def parse_reinforcing_steel[A: CommandArgs](mut s: CaseBuilder, args: A, n: Int, tag: Int) raises:
     expect(n >= 9, "ReinforcingSteel expects tag fy fu Es Esh esh eult")
     var values = doubles(args, 3, 9)
-    var defaults: List[Float64] = [
-        0.0,
-        0.0,
-        1.0,
-        1.0,
-        0.5,
-        0.0,
-        -4.46,
-        0.0,
-        1.0 / 3.0,
-        18.0,
-        4.0,
-        0.0,
-        0.01,
-    ]
-    for value in defaults:
-        values.append(value)
+    append_reinforcing_steel_defaults(values)
     var i = 9
     while i < n:
         var option = args.word(i)
@@ -1492,34 +1520,7 @@ def parse_steel4[A: CommandArgs](mut s: CaseBuilder, args: A, n: Int, tag: Int) 
     expect(n >= 5, "Steel4 expects tag Fy E0")
     var fy = args.number(3)
     var stiffness = args.number(4)
-    var ultimate = 1.0e8 * fy
-    var values: List[Float64] = [
-        fy,
-        stiffness,
-        0.0,
-        50.0,
-        0.1,
-        0.15,
-        0.0,
-        50.0,
-        0.1,
-        0.15,
-        0.0,
-        1.0,
-        0.0,
-        50.0,
-        0.0,
-        0.0,
-        1.0,
-        0.0,
-        50.0,
-        ultimate,
-        50.0,
-        ultimate,
-        50.0,
-        50.0,
-        0.0,
-    ]
+    var values = steel4_default_values(fy, stiffness)
     var asymmetric = False
     var i = 5
     while i < n:
@@ -1654,10 +1655,10 @@ def add_coulomb_damper[A: CommandArgs](mut builder: CaseBuilder, tag: Int, n: In
     expect(n >= 5, "CoulombDamper expects tangent and friction force")
     var tangent = args.number(3)
     var friction = args.number(4)
-    var tolerance = 1e-6
-    var damp_out_tangent = 1.0
-    var method = 1
-    var num_flipped = 2
+    var tolerance = COULOMB_DEFAULT_TOL
+    var damp_out_tangent = COULOMB_DEFAULT_OUT_TANGENT
+    var method = COULOMB_DEFAULT_METHOD
+    var num_flipped = COULOMB_DEFAULT_NUM_FLIPPED
     var i = 5
     while i < n:
         var option = args.word(i)
@@ -1679,19 +1680,13 @@ def add_coulomb_damper[A: CommandArgs](mut builder: CaseBuilder, tag: Int, n: In
         builder,
         tag,
         "CoulombDamper",
-        UniMaterialDef(
-            UniMaterialTypeTag.CoulombDamper,
+        lower_coulomb_damper(
             tangent,
             friction,
             tolerance,
             damp_out_tangent,
             Float64(method),
             Float64(num_flipped),
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
         ),
     )
 
@@ -1743,11 +1738,9 @@ def add_confined[A: CommandArgs](mut builder: CaseBuilder, tag: Int, n: Int, arg
         require(False, "ConfinedConcrete01 section " + shape)
         return
 
-    var strength = abs(_confined_number(args, n, i))
+    var strength = _confined_number(args, n, i)
     var modulus = _confined_number(args, n, i)
-    var params = ConfinedConcreteParameters(
-        section, strength, 1.0, modulus, 0, 0.0, 0.05, 0, 0.0, 0.0, False, False, 1.0e-6, 500
-    )
+    var params = default_confined_concrete_parameters(section, strength, modulus)
     var ultimate = _confined_word(args, n, i)
     if ultimate == "-scott" or ultimate == "-Scott":
         params.ultimate_mode = 1

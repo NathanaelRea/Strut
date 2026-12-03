@@ -113,36 +113,6 @@ def _copy_nonlinear_vector(mut destination: List[Float64], source: List[Float64]
         destination[i] = source[i]
 
 
-struct _KrylovHistory(Movable):
-    var updates: List[List[Float64]]
-    var directions: List[List[Float64]]
-    var recycled: List[List[Float64]]
-
-    def __init__(out self):
-        self.updates = []
-        self.directions = []
-        self.recycled = []
-
-    def reset(mut self):
-        while len(self.updates) > 0:
-            self.recycled.append(self.updates.pop())
-        while len(self.directions) > 0:
-            self.recycled.append(self.directions.pop())
-
-    def _save(mut self, source: List[Float64], count: Int) -> List[Float64]:
-        var row = List[Float64]()
-        if len(self.recycled) > 0:
-            row = self.recycled.pop()
-        _copy_nonlinear_vector(row, source, count)
-        return row^
-
-    def push(mut self, direction: List[Float64], update: List[Float64], count: Int):
-        var saved_update = self._save(update, count)
-        var saved_direction = self._save(direction, count)
-        self.updates.append(saved_update^)
-        self.directions.append(saved_direction^)
-
-
 def _copy_uniaxial_states(mut destination: List[UniMaterialState], source: List[UniMaterialState]):
     if len(destination) != len(source):
         destination = source.copy()

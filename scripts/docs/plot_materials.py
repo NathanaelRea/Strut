@@ -15,10 +15,8 @@ except ModuleNotFoundError as exc:
         "`uv add --dev matplotlib` or `pip install matplotlib`."
     ) from exc
 
-try:
-    from .plot_constants import MOJO_ORANGE, OPENSEES_BLUE
-except ImportError:
-    from plot_constants import MOJO_ORANGE, OPENSEES_BLUE
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from plot_constants import MOJO_ORANGE, OPENSEES_BLUE  # noqa: E402
 
 
 def run(cmd: List[str]) -> None:
@@ -597,7 +595,7 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    repo_root = Path(__file__).resolve().parents[1]
+    repo_root = Path(__file__).resolve().parents[2]
     requested = [m.lower() for m in args.materials] if args.materials else None
     engines = ["strut", "opensees"] if args.engine == "both" else [args.engine]
 

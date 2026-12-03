@@ -55,7 +55,9 @@ from sections import FiberCell, FiberSection3dDef
 from tag_types import ElementTypeTag, GeomTransfTag
 
 
-def _frame3d_element_tangent_and_force(
+def _frame3d_element_tangent_and_force[
+    use_cached_tangent: Bool = False
+](
     e: Int,
     elements: List[ElementInput],
     node_x: List[Float64],
@@ -268,7 +270,7 @@ def _frame3d_element_tangent_and_force(
             abort("fiber section not found")
         var integration_name = _beam_integration_name_from_tag(elem_integration_tags[e])
         if elem_type == ElementTypeTag.ForceBeamColumn3d:
-            force_beam_column3d_fiber_global_tangent_and_internal(
+            force_beam_column3d_fiber_global_tangent_and_internal[use_cached_tangent](
                 e,
                 x1,
                 y1,
@@ -387,7 +389,9 @@ struct _Frame3dComputeContext(ImplicitlyCopyable):
     var fiber_section3d_index_by_id: Pointer[List[Int], ImmUntrackedOrigin]
 
 
-def _frame3d_compute_batch(
+def _frame3d_compute_batch[
+    use_cached_tangent: Bool = False
+](
     ctx: _Frame3dComputeContext,
     mut scratch: Frame3dAssemblyScratch,
     start: Int,
@@ -410,7 +414,7 @@ def _frame3d_compute_batch(
 
     def evaluate(index: Int, worker: Int) {imm}:
         var local_idx = index - start
-        _frame3d_element_tangent_and_force(
+        _frame3d_element_tangent_and_force[use_cached_tangent](
             ctx.indices[unsafe_offset=index],
             ctx.elements[],
             ctx.node_x[],
@@ -487,7 +491,7 @@ def _frame3d_compute_batch(
 
 
 def _assemble_frame3d_native_soa_indices[
-    S: ElementMatrixSink
+    S: ElementMatrixSink, use_cached_tangent: Bool = False
 ](
     assembly_model: AssemblyModel,
     mut assembly_state: AssemblyState,
@@ -596,7 +600,9 @@ def _assemble_frame3d_native_soa_indices[
             var t_batch_start = 0
             if runtime_metrics.enabled:
                 t_batch_start = Int(perf_counter_ns())
-            _frame3d_compute_batch(ctx, force_beam_column3d_scratch, start, count, batch_workers)
+            _frame3d_compute_batch[use_cached_tangent](
+                ctx, force_beam_column3d_scratch, start, count, batch_workers
+            )
             # Scatter on this thread in element order, so sums match the serial loop.
             for local_idx in range(count):
                 var e = frame3d_elem_indices[start + local_idx]
@@ -654,7 +660,7 @@ def _assemble_frame3d_native_soa_indices[
                 PROFILE_FRAME_ASSEMBLE_FIBER_SECTION_RESPONSE,
                 t0,
             )
-        _frame3d_element_tangent_and_force(
+        _frame3d_element_tangent_and_force[use_cached_tangent](
             e,
             elements,
             node_x,
