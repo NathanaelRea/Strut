@@ -85,6 +85,15 @@ def tester_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> In
 
 
 def callback[registered_as: String](context: Raw, interp: Raw, count: Int32, words: Words) -> Int32:
+    return _dispatch_callback(context, interp, count, words, registered_as)
+
+
+@inline(.never)
+def _dispatch_callback(
+    context: Raw, interp: Raw, count: Int32, words: Words, registered_as: String
+) -> Int32:
+    # Each Tcl registration retains its family across renames. Share the
+    # handler body while passing that family through the registration wrapper.
     var state = context.unsafe_bitcast[TclState]()
     var command = word(words, 0)
     if command == "::strut_begin_pattern" or command == "strut_begin_pattern":
