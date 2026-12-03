@@ -1477,6 +1477,8 @@ def _dispatch(
     var raw_argument = unsafe_untrack(argument)
     for i in range(workers - 1):
         var slot = slots.unsafe_offset(i)
+        # Tasks receive indices relative to the dispatched team.
+        slot[].lane = i + 1
         slot[].fn_ptr = work
         slot[].argument = raw_argument
         var state = Pointer(to=slot[].signal)
@@ -1775,10 +1777,10 @@ struct _NumericPanels(ImplicitlyCopyable):
             and self.updates_ptr[unsafe_offset=panel] < self.updates_ptr[unsafe_offset=panel + 1]
         ):
             var work = _IncomingWork(
-                self, local, panel, start, self.cuts.unsafe_offset(panel * self.lane_stride)
+                self, local, panel, start, self.cuts.unsafe_offset(panel * self.lane_stride), lane
             )
             _dispatch(
-                self.slots,
+                self.slots.unsafe_offset(lane),
                 workers,
                 _parallel_incoming_updates,
                 Pointer(to=work).unsafe_bitcast[UInt8](),
@@ -1796,7 +1798,7 @@ struct _NumericPanels(ImplicitlyCopyable):
                 start + height,
                 self.pack.unsafe_offset(lane * _PACK_WORK),
                 threads,
-                self.slots,
+                self.slots.unsafe_offset(lane),
             )
 
         var negative = 0
@@ -1998,6 +2000,7 @@ struct _IncomingWork(ImplicitlyCopyable):
     var panel: Int
     var start: Int
     var cuts: Pointer[Int32, MutUntrackedOrigin]
+    var base_lane: Int
 
 
 def _parallel_incoming_updates(context: Pointer[UInt8, MutUntrackedOrigin], lane: Int):
@@ -2008,7 +2011,7 @@ def _parallel_incoming_updates(context: Pointer[UInt8, MutUntrackedOrigin], lane
         Int(work.cuts[unsafe_offset=lane]),
         Int(work.cuts[unsafe_offset=lane + 1]),
         work.local,
-        lane,
+        lane + work.base_lane,
     )
 
 
@@ -2032,6 +2035,21 @@ def _parallel_subtrees(context: Pointer[UInt8, MutUntrackedOrigin], lane: Int):
                 return
             negative += result
     work.status[unsafe_offset=lane] = negative
+
+
+@fieldwise_init
+struct _PanelPair(ImplicitlyCopyable):
+    var view: _NumericPanels
+    var first: Int
+    var second: Int
+    var team: Int
+    var result: Pointer[Int, MutUntrackedOrigin]
+
+
+def _factor_pair(context: Pointer[UInt8, MutUntrackedOrigin], lane: Int):
+    var pair = context.unsafe_bitcast[_PanelPair]()[]
+    var panel = pair.first if lane == 0 else pair.second
+    pair.result[unsafe_offset=lane] = pair.view.factor_panel(panel, lane * pair.team, pair.team)
 
 
 struct SparseLDLT(Movable):
@@ -2066,6 +2084,7 @@ struct SparseLDLT(Movable):
     var _updates: List[PanelUpdate]
     var _panel_work: List[Int]
     var _row_cuts: List[Int32]
+    var _paired_panels: List[Int]
     var _panel_post: List[Int]
     var _jobs: List[_PanelJob]
     var _remaining: List[Int]
@@ -2116,6 +2135,7 @@ struct SparseLDLT(Movable):
         self._updates = []
         self._panel_work = []
         self._row_cuts = []
+        self._paired_panels = []
         self._panel_post = []
         self._jobs = []
         self._remaining = []
@@ -2510,7 +2530,7 @@ struct SparseLDLT(Movable):
         var panel_of = self._panel_of.unsafe_ptr()
         var row_ptr = self._panel_row_ptr.unsafe_ptr()
         var rows = unsafe_untrack(self._panel_rows.unsafe_ptr())
-        var work = self._panel_work.unsafe_ptr()
+        var work = unsafe_untrack(self._panel_work.unsafe_ptr())
         for s in range(count):
             var width = panels[unsafe_offset=s + 1] - panels[unsafe_offset=s]
             var height = width + row_ptr[unsafe_offset=s + 1] - row_ptr[unsafe_offset=s]
@@ -2603,6 +2623,37 @@ struct SparseLDLT(Movable):
             self._jobs[next_job[job.lane]] = job
             next_job[job.lane] += 1
 
+        # The remaining panels have already waited for every subtree job.
+        # Panels at the same height above that cut have no dependencies on
+        # one another, so two fronts of similar work can share the pool.
+        self._paired_panels = _ints(count)
+        if self._active_threads >= 4 and self._active_threads % 2 == 0:
+            var height = _ints(count)
+            for k in range(len(self._remaining)):
+                var s = self._remaining[k]
+                if parents[s] >= 0:
+                    height[parents[s]] = max(height[parents[s]], height[s] + 1)
+            var levels = height.unsafe_ptr()
+
+            def panel_order(a: Int, b: Int) {imm} -> Bool:
+                if levels[unsafe_offset=a] != levels[unsafe_offset=b]:
+                    return levels[unsafe_offset=a] < levels[unsafe_offset=b]
+                return work[unsafe_offset=a] > work[unsafe_offset=b]
+
+            sort(
+                Span(unsafe_ptr=self._remaining.unsafe_ptr(), length=len(self._remaining)),
+                panel_order,
+            )
+            var i = 0
+            while i + 1 < len(self._remaining):
+                var a = self._remaining[i]
+                var b = self._remaining[i + 1]
+                if height[a] == height[b] and self._panel_work[a] <= 2 * self._panel_work[b]:
+                    self._paired_panels[a] = 1
+                    self._paired_panels[b] = 1
+                    i += 2
+                else:
+                    i += 1
         self._build_row_cuts()
 
     def _build_row_cuts(mut self):
@@ -2625,7 +2676,10 @@ struct SparseLDLT(Movable):
             var height = width + row_ptr[unsafe_offset=s + 1] - row_ptr[unsafe_offset=s]
             var first_update = self._updates_ptr[s]
             var end_update = self._updates_ptr[s + 1]
-            var lanes = _incoming_lanes(self._active_threads, height, self._panel_work[s])
+            var threads = self._active_threads
+            if self._paired_panels[s]:
+                threads //= 2
+            var lanes = _incoming_lanes(threads, height, self._panel_work[s])
             if lanes == 1 or first_update == end_update:
                 continue
             for j in range(start, end):
@@ -2736,10 +2790,32 @@ struct SparseLDLT(Movable):
                 valid = self._record_pivots(status[unsafe_offset=lane]) and valid
         if not valid:
             return False
-        for i in range(len(self._remaining)):
-            var result = view.factor_panel(self._remaining[i], 0, self._active_threads)
-            if not self._record_pivots(result):
+        var i = 0
+        while i < len(self._remaining):
+            var panel = self._remaining[i]
+            if not self._paired_panels[panel]:
+                if not self._record_pivots(view.factor_panel(panel, 0, self._active_threads)):
+                    return False
+                i += 1
+                continue
+            var team = self._active_threads // 2
+            var status = Array[Int, 2](fill=0)
+            var pair = _PanelPair(
+                view, panel, self._remaining[i + 1], team, unsafe_untrack(Pointer(to=status[0]))
+            )
+            # The caller leads the first team. The worker at the boundary
+            # leads the second. Their inner dispatches use separate slots.
+            _dispatch(
+                view.slots.unsafe_offset(team - 1),
+                2,
+                _factor_pair,
+                Pointer(to=pair).unsafe_bitcast[UInt8](),
+            )
+            var first_valid = self._record_pivots(status[0])
+            var second_valid = self._record_pivots(status[1])
+            if not (first_valid and second_valid):
                 return False
+            i += 2
         return True
 
     @always_inline
