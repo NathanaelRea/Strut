@@ -733,7 +733,7 @@ uv run scripts/plot_benchmarks.py --group-by config --group-config benchmark/gro
 | Variable | Effect |
 | --- | --- |
 | `STRUT_THREADS=N` | Worker threads for element state determination (fiber beam-columns in 2D and 3D, layered shells, quads, u-p elements, bricks) and sparse factorization. A sweep threads when its estimated work (integration points times fibers or layers) is large enough, so a few expensive elements thread and many cheap ones do not. Default: performance cores. `1` runs the whole solve on one thread. |
-| `STRUT_FIBER_DEFER_HISTORY=0\|1` | Force 3D Concrete02 history banks (`0`) or recomputation at commit (`1`). When unset, recompute once the model's padded Concrete02 state at 64 bytes per slot reaches two thirds of the last-level cache. Strut reads the Linux CPU 0 L3 size and assumes 32 MiB if it is unavailable. |
+| `STRUT_FIBER_DEFER_HISTORY=0\|1` | Force banked trial history (`0`) or recomputation at commit (`1`) for 3D Steel02, Concrete01 and Concrete02 fibers. When unset, recompute once their combined padded banked state reaches two thirds of the last-level cache. Concrete02 retains its trial stress and tangent banks. Strut reads the Linux CPU 0 L3 size and assumes 32 MiB if it is unavailable. |
 | `STRUT_EIGEN_SOLVER=dense` or `sparse` | Force the dense or the partial sparse eigensolver for `eigen` and modal damping. By default the sparse one runs from 64 free DOFs up when at most a quarter of the modes are requested. `sparse` drops the size limit only. |
 | `STRUT_VERBOSE=1` | Print sparse LDLT statistics (ordering, factor size, flops) or why the solver fell back. |
 | `STRUT_DUMP_SPARSE_PATTERN=path` | Write the lower-triangular CSC pattern of the first sparse system, for `build/strut/sparse_ldlt_bench --pattern path`. |
