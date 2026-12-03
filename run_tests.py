@@ -191,6 +191,8 @@ def main() -> int:
                 verbose=args.verbose,
             )
 
+    with_tests = not benchmark_requested
+    solver_path = _solver_binary_path(repo_root, env, with_tests=with_tests)
     if not args.skip_build:
         build = [
             "uv",
@@ -198,21 +200,20 @@ def main() -> int:
             "python",
             str(repo_root / "scripts" / "build_mojo_solver.py"),
         ]
-        with_tests = not benchmark_requested
         run(
             [*build, "--with-tests"] if with_tests else build,
             env=env,
             verbose=args.verbose,
         )
         run([*build, "--python"], env=env, verbose=args.verbose)
-        solver_path = str(_solver_binary_path(repo_root, env, with_tests=with_tests))
-        env["STRUT_MOJO_BIN"] = solver_path
-        if with_tests:
-            env["STRUT_MOJO_TEST_BIN"] = solver_path
-    elif "STRUT_MOJO_BIN" not in env:
+    elif with_tests and not solver_path.exists():
+        with_tests = False
         solver_path = _solver_binary_path(repo_root, env)
-        if solver_path.exists():
-            env["STRUT_MOJO_BIN"] = str(solver_path)
+
+    if not args.skip_build or ("STRUT_MOJO_BIN" not in env and solver_path.exists()):
+        env["STRUT_MOJO_BIN"] = str(solver_path)
+        if with_tests:
+            env["STRUT_MOJO_TEST_BIN"] = str(solver_path)
 
     run(
         _add_pytest_workers(
