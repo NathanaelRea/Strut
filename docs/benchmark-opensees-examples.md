@@ -9,11 +9,11 @@ OpenSees ran with `OPENBLAS_NUM_THREADS=1` and `OMP_NUM_THREADS=1`.
 
 `opensees` is OpenSees, `strut` is Strut on one thread, and `strut-8` is Strut on 8 threads.
 
-The validation suite, end-to-end times and `megatall_model1_40steps` used Strut revision `fb7ded9`. `megatall_model1_510steps` and the two `rc_frame3d` models are from the earlier run at `86cfbe4`.
+The validation suite, end-to-end times and `megatall_model1_40steps` used Strut revision `fb7ded9`. `megatall_model1_510steps` was rerun in Strut on 2026-12-03 at `a7c02920`, with recorders on. The two `rc_frame3d` models are from the earlier run at `86cfbe4`.
 
 | Model | Free DOFs | opensees | strut | strut-8 |
 | --- | ---: | ---: | ---: | ---: |
-| `megatall_model1_510steps` | 162,624 | 17620.5 s | 1066.1 s (**16.5x faster**) | 502.3 s (**35.1x faster**) |
+| `megatall_model1_510steps` | 162,624 | 17620.5 s | 703.8 s (**25.0x faster**) | 264.1 s (**66.7x faster**) |
 | `megatall_model1_40steps` | 162,624 | 839.1 s | 55.2 s (**15.2x faster**) | 25.6 s (**32.8x faster**) |
 | `rc_frame3d_force_5x5x8` | 1,728 | 5.41 s | 0.821 s (**6.6x faster**) | 0.379 s (**14.3x faster**) |
 | `rc_frame3d_disp_pdelta_5x5x8` | 1,728 | 5.70 s | 0.797 s (**7.2x faster**) | 0.488 s (**11.7x faster**) |
@@ -23,7 +23,7 @@ The validation suite, end-to-end times and `megatall_model1_40steps` used Strut 
 
 ### `megatall_model1_510steps`
 
-162,624 free DOFs. One run per configuration. The reconstructed Model1 uses a synthetic ground motion and its original solver settings. Both Strut runs at `86cfbe4` and the prior OpenSees 3.8.0 run completed 10 gravity steps and 500 earthquake steps (10 simulated seconds) on the same Ryzen 7 9800X3D. Peak resident memory was 3.31 GiB for OpenSees, 4.20 GiB for Strut on one thread, and 4.24 GiB for Strut on eight threads. [Original OpenSees measurement](https://github.com/NathanaelRea/Strut/blob/0102f1c2dd1ccc428cb2aa713cc16fca4013f715/docs/benchmark-opensees-examples.md#megatall_model1_510steps)
+162,624 free DOFs. The reconstructed Model1 uses a synthetic ground motion and its original solver settings. The Strut runs are from 2026-12-03 at `a7c02920`, with recorders on and other jobs running on the machine: one run on one thread, and the faster of two on eight threads (264.1 and 300.5 s). They and the prior OpenSees 3.8.0 run completed 10 gravity steps and 500 earthquake steps (10 simulated seconds) on the same Ryzen 7 9800X3D. Peak resident memory was 3.31 GiB for OpenSees, 4.02 GiB for Strut on one thread, and 4.09 GiB for Strut on eight threads. [Original OpenSees measurement](https://github.com/NathanaelRea/Strut/blob/0102f1c2dd1ccc428cb2aa713cc16fca4013f715/docs/benchmark-opensees-examples.md#megatall_model1_510steps)
 
 ```mermaid
 ---
@@ -36,11 +36,11 @@ config:
 ---
 xychart-beta
     title "megatall_model1_510steps"
-    x-axis ["opensees", "strut (16.5x faster)", "strut-8 (35.1x faster)"]
+    x-axis ["opensees", "strut (25.0x faster)", "strut-8 (66.7x faster)"]
     y-axis "Analysis time (s)" 0 --> 19383
     bar [17620.522, 0, 0]
-    bar [0, 1066.124, 0]
-    bar [0, 0, 502.327]
+    bar [0, 703.8, 0]
+    bar [0, 0, 264.1]
     bar [0, 0, 0]
 ```
 
