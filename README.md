@@ -4,7 +4,7 @@
 
 Strut is a finite element engine for static, transient and modal analysis of frames, walls, shells and soil, written in [Mojo](https://www.modular.com/mojo). It runs OpenSees Tcl scripts unchanged and is a drop-in replacement for OpenSeesPy. A 162,624-DOF tall building under earthquake loading takes 5 hours in OpenSees and 8.5 minutes in Strut.
 
-<!-- Regenerate after editing the table below: uv run scripts/docs/plot_readme_benchmark.py -->
+<!-- Regenerate in Strut on eight threads. after editing the table below: uv run scripts/docs/plot_readme_benchmark.py -->
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-benchmark-dark.svg">
   <img alt="Mega-tall building, 162,624 DOFs: OpenSees 17,620.5 s, Strut on 1 thread 1,066.1 s (16.5x faster), Strut on 8 threads 502.3 s (35.1x faster)" src="docs/images/readme-benchmark-light.svg">
@@ -48,8 +48,8 @@ Run with `uv run python your_model.py`, or `uv run --project /path/to/strut pyth
 
 ## Why Strut
 
-- **Keep your tcl and OpenSeesPy files** Strut can read tcl files, and Python files can be converted with one line change.
-- **Parallel without splitting the model.** OpenSeesMP needs the script partitioned by hand and OpenSeesSP needs MPI. Strut threads the element loops efficiently and automatically.
+- **Keep your OpenSees and OpenSeesPy files** Strut can read the input files of both natively.
+- **Multithreaded without the hassle.** OpenSeesMP needs the script partitioned by hand and OpenSeesSP needs MPI. Strut threads the element loops efficiently and automatically.
 - **Same answers.** At a tight tolerance the mega-tall building and both 3D frames match OpenSees to within 10 parts per million. See [how that is checked](./benchmark/README.md#do-the-large-models-match-opensees).
 
 > [!NOTE]
