@@ -14,8 +14,8 @@ names. A family is supported when the corresponding native Strut front end
 recognizes any released spelling. The JSON report lists unrecognized aliases for partially recognized families.
 
 Prints the coverage Mermaid chart. ``--update-doc`` rewrites the chart in
-docs/supported-commands.md in place, ``--update-readme`` updates README.md,
-and ``--json PATH`` writes the per-family results.
+docs/supported-commands.md in place, and ``--json PATH`` writes the per-family
+results.
 """
 
 from __future__ import annotations
@@ -504,7 +504,6 @@ def named_command_report(binary: Path, solver: Path) -> dict:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--update-doc", action="store_true")
-    parser.add_argument("--update-readme", action="store_true")
     parser.add_argument("--json", type=Path)
     parser.add_argument(
         "--names-json",
@@ -515,7 +514,7 @@ def main() -> int:
     if args.names_json:
         names = named_command_report(opensees_binary(), find_solver(REPO_ROOT))
         args.names_json.write_text(json.dumps(names, indent=1) + "\n")
-        if not (args.json or args.update_readme or args.update_doc):
+        if not (args.json or args.update_doc):
             return 0
     source_root = REPO_ROOT / "docs" / "agent-reference" / "OpenSees" / "SRC"
     if not source_root.is_dir():
@@ -527,16 +526,12 @@ def main() -> int:
     print(chart)
     if args.json:
         args.json.write_text(json.dumps(results, indent=1) + "\n")
-    for update, path in (
-        (args.update_doc, "docs/supported-commands.md"),
-        (args.update_readme, "README.md"),
-    ):
-        if update:
-            doc = REPO_ROOT / path
-            text = doc.read_text()
-            if not COVERAGE_CHART.search(text):
-                raise SystemExit(f"{path} has no xychart-beta block to replace")
-            doc.write_text(COVERAGE_CHART.sub(lambda _: chart, text, count=1))
+    if args.update_doc:
+        doc = REPO_ROOT / "docs" / "supported-commands.md"
+        text = doc.read_text()
+        if not COVERAGE_CHART.search(text):
+            raise SystemExit(f"{doc} has no xychart-beta block to replace")
+        doc.write_text(COVERAGE_CHART.sub(lambda _: chart, text, count=1))
     return 0
 
 
