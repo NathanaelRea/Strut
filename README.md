@@ -2,7 +2,7 @@
 
 **Nonlinear structural analysis, 35x faster than OpenSees.**
 
-Strut is a finite element engine for static, transient and modal analysis of frames, walls, shells and soil, written in [Mojo](https://www.modular.com/mojo). It runs OpenSees Tcl scripts unchanged and is a drop-in replacement for OpenSeesPy. A 162,624-DOF tall building under earthquake loading takes 5 hours in OpenSees and 8.5 minutes.
+Strut is a finite element engine for static, transient and modal analysis of frames, walls, shells and soil, written in [Mojo](https://www.modular.com/mojo). It runs OpenSees Tcl scripts unchanged and is a drop-in replacement for OpenSeesPy. A 162,624-DOF tall building under earthquake loading takes 5 hours in OpenSees and 8.5 minutes in Strut.
 
 <!-- Regenerate after editing the table below: uv run scripts/docs/plot_readme_benchmark.py -->
 <picture>
