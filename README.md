@@ -2,7 +2,7 @@
 
 **Nonlinear structural analysis, 35x faster than OpenSees.**
 
-Strut is a finite element engine for static, transient and modal analysis of frames, walls, shells and soil, written in [Mojo](https://www.modular.com/mojo). It runs OpenSees Tcl scripts unchanged and is a drop-in replacement for OpenSeesPy. A 162,624-DOF tall building under earthquake loading takes 4.9 hours in OpenSees and 8.4 minutes in Strut on eight threads.
+Strut is a finite element engine for static, transient and modal analysis of frames, walls, shells and soil, written in [Mojo](https://www.modular.com/mojo). It runs OpenSees Tcl scripts unchanged and is a drop-in replacement for OpenSeesPy. A 162,624-DOF tall building under earthquake loading takes 5 hours in OpenSees and 8.5 minutes.
 
 <!-- Regenerate after editing the table below: uv run scripts/docs/plot_readme_benchmark.py -->
 <picture>
@@ -31,7 +31,7 @@ Recorder output goes to `Example_1/`. Use `--output` to choose another directory
 
 ## Python
 
-Strut is a drop-in for OpenSeesPy 3.8.0. Build the CPython 3.12 extension:
+Strut is also a drop-in for OpenSeesPy
 
 ```sh
 uv run python scripts/build_mojo_solver.py --python
@@ -48,10 +48,9 @@ Run with `uv run python your_model.py`, or `uv run --project /path/to/strut pyth
 
 ## Why Strut
 
-- **Your OpenSees models run as written.** Strut embeds Tcl 9 and builds the model in the solver process. It also accepts JSON models.
-- **Parallel without splitting the model.** OpenSeesMP needs the script partitioned by hand and OpenSeesSP needs MPI. Strut threads the element loops and the sparse factorization on the same script.
+- **Keep your tcl and OpenSeesPy files** Strut can read tcl files, and Python files can be converted with one line change.
+- **Parallel without splitting the model.** OpenSeesMP needs the script partitioned by hand and OpenSeesSP needs MPI. Strut threads the element loops efficiently and automatically.
 - **Same answers.** At a tight tolerance the mega-tall building and both 3D frames match OpenSees to within 10 parts per million. See [how that is checked](./benchmark/README.md#do-the-large-models-match-opensees).
-- **Compiled for your CPU.** Mojo builds the solver for your processor, so it uses AVX2 or AVX-512 when available.
 
 > [!NOTE]
 > Strut is new and has not been used on a real design or research project. Validate it for your own use before relying on it.
