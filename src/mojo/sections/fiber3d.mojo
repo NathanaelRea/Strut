@@ -10,7 +10,7 @@ from sections.patch_cells import (
 from solver.parallel import strut_parallelize, unsafe_untrack
 from std.collections import List
 from std.math import acos, cos, sin
-from std.os import abort
+from std.os import abort, getenv
 from std.python import PythonObject
 
 from materials import (
@@ -911,7 +911,64 @@ def _build_fiber_section3d_def(
     return sec_def^
 
 
-def fiber_section3d_runtime_reserve_instances(mut sec_def: FiberSection3dDef, total_instances: Int):
+comptime CONCRETE02_BANKED_SLOT_BYTES = 64
+comptime FIBER_HISTORY_CACHE_FRACTION_NUMERATOR = 2
+comptime FIBER_HISTORY_CACHE_FRACTION_DENOMINATOR = 3
+comptime DEFAULT_FIBER_HISTORY_CACHE_BYTES = 32 * 1024 * 1024
+comptime FIBER_HISTORY_ENVIRONMENT_KEY = "STRUT_FIBER_DEFER_HISTORY"
+
+
+def fiber_history_should_defer(state_bytes: Int, cache_bytes: Int) -> Bool:
+    # The RC frame sweep crossed over at 64–90 MiB on a 96 MiB L3.
+    return (
+        state_bytes * FIBER_HISTORY_CACHE_FRACTION_DENOMINATOR
+        >= cache_bytes * FIBER_HISTORY_CACHE_FRACTION_NUMERATOR
+    )
+
+
+def fiber_history_parse_cache_size(raw: StringSpan) -> Int:
+    var value = raw.strip()
+    var length = value.byte_length()
+    if length < 2:
+        return DEFAULT_FIBER_HISTORY_CACHE_BYTES
+    var multiplier = 1024
+    var suffix = value[byte = length - 1 :]
+    if suffix == "M":
+        multiplier *= 1024
+    elif not (suffix == "K"):
+        return DEFAULT_FIBER_HISTORY_CACHE_BYTES
+    try:
+        var count = atol(value[byte = : length - 1])
+        if count > 0:
+            return count * multiplier
+    except:
+        pass
+    return DEFAULT_FIBER_HISTORY_CACHE_BYTES
+
+
+def fiber_history_cache_bytes() -> Int:
+    try:
+        with open("/sys/devices/system/cpu/cpu0/cache/index3/size", "r") as cache:
+            var raw = cache.read()
+            return fiber_history_parse_cache_size(StringSpan(raw))
+    except:
+        return DEFAULT_FIBER_HISTORY_CACHE_BYTES
+
+
+def fiber_history_defer_for_model(state_bytes: Int) -> Bool:
+    var override = getenv(FIBER_HISTORY_ENVIRONMENT_KEY)
+    if override == "":
+        return fiber_history_should_defer(state_bytes, fiber_history_cache_bytes())
+    if override == "0":
+        return False
+    if override == "1":
+        return True
+    abort(FIBER_HISTORY_ENVIRONMENT_KEY + " must be 0 or 1")
+
+
+def fiber_section3d_runtime_reserve_instances(
+    mut sec_def: FiberSection3dDef, total_instances: Int, defer_history: Bool
+):
     if total_instances <= 0:
         return
     if sec_def.steel02_instance_stride > 0:
@@ -940,11 +997,8 @@ def fiber_section3d_runtime_reserve_instances(mut sec_def: FiberSection3dDef, to
         sec_def.runtime_s2_kon_t.reserve(cap)
     if sec_def.concrete02_instance_stride > 0:
         var cap = total_instances * sec_def.concrete02_instance_stride
-        # A small pool can keep its history banks hot and commit by switching
-        # banks. At 128 Ki slots the two banks total 8 MiB. Select the
-        # layout before allocating the first instance.
-        if sec_def.runtime_instance_count == 0 and cap >= 128 * 1024:
-            sec_def.runtime_c2_defer_history = True
+        if sec_def.runtime_instance_count == 0:
+            sec_def.runtime_c2_defer_history = defer_history
         if not sec_def.runtime_c2_defer_history:
             sec_def.runtime_c2_ecmin_t.reserve(cap)
             sec_def.runtime_c2_dept_t.reserve(cap)

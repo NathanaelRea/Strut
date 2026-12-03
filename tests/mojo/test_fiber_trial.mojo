@@ -9,6 +9,8 @@ from sections.fiber2d import (
 )
 from sections.fiber3d import (
     _build_fiber_section3d_def,
+    fiber_history_parse_cache_size,
+    fiber_history_should_defer,
     fiber_section3d_commit_from_offset,
     fiber_section3d_revert_trial_from_offset,
     fiber_section3d_runtime_alloc_instances,
@@ -20,6 +22,14 @@ from tag_types import UniMaterialTypeTag
 
 
 def main() raises:
+    assert_equal(fiber_history_parse_cache_size("98304K\n"), 96 * 1024 * 1024)
+    assert_equal(fiber_history_parse_cache_size("32M"), 32 * 1024 * 1024)
+    assert_equal(fiber_history_parse_cache_size(""), 32 * 1024 * 1024)
+    assert_equal(fiber_history_parse_cache_size("badK"), 32 * 1024 * 1024)
+    assert_false(fiber_history_should_defer(64 * 1024 * 1024 - 1, 96 * 1024 * 1024))
+    assert_true(fiber_history_should_defer(64 * 1024 * 1024, 96 * 1024 * 1024))
+    assert_false(fiber_history_should_defer(2, 4))
+    assert_true(fiber_history_should_defer(3, 4))
     var states: List[UniMaterialState] = []
     var concrete = UniMaterialDef(
         UniMaterialTypeTag.Concrete02,
