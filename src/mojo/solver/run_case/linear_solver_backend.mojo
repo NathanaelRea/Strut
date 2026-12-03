@@ -3336,7 +3336,6 @@ def _can_reuse_sparse_stage(backend: LinearSolverBackend, pattern: SparsePattern
         and getenv("STRUT_LDLT_NESDIS") == ""
         and getenv("STRUT_LINEAR_TRACE") == ""
         and getenv("STRUT_DUMP_SPARSE_PATTERN") == ""
-        and getenv("STRUT_LDLT_TIMING") != "1"
     )
 
 
