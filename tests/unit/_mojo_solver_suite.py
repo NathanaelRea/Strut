@@ -11,8 +11,10 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def run_solver_suite(suite: str, *args: Path) -> None:
     binary = os.getenv("STRUT_MOJO_TEST_BIN")
+    env = None
     if binary:
-        command = [binary, "--mojo-test", suite]
+        command = [binary]
+        env = {**os.environ, "STRUT_MOJO_TEST_SUITE": suite}
     else:
         command = [
             "uv",
@@ -25,4 +27,4 @@ def run_solver_suite(suite: str, *args: Path) -> None:
             *mojo_include_args(),
             str(ROOT / "tests" / "mojo" / f"test_{suite}.mojo"),
         ]
-    subprocess.run([*command, *args], cwd=ROOT, check=True)
+    subprocess.run([*command, *args], cwd=ROOT, env=env, check=True)

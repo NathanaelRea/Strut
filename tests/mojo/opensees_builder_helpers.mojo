@@ -37,6 +37,8 @@ struct ModelCommands:
     def run_words(mut self, command_line: String) raises -> Reply:
         return self.dispatch(value_args(command_line))
 
+    # Share dispatch and its error handling across the builder cases.
+    @inline(.never)
     def dispatch(mut self, args: ValueArgs) raises -> Reply:
         var command = args.word(0)
         try:
@@ -48,6 +50,7 @@ struct ModelCommands:
             raise Error(invocation + ": " + String(e))
 
 
+@inline(.never)
 def run_session(mut session: OpenSeesSession, command_line: String) raises -> Reply:
     var args = value_args(command_line)
     return session.dispatch(args.word(0), args)

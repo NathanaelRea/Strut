@@ -1,27 +1,29 @@
 """Run whole-solver suites using the same compilation as the CI CLI."""
 
+from std.os import getenv
 from std.sys import argv
 
 from strut import main as run_solver
 from test_case_input_native import main as run_case_input
-from test_case_session import run_case_session
+from test_case_session import main as run_case_session
 from test_opensees_builder import main as run_builder
 from test_uniaxial_catalogue import main as run_catalogue
 
 
 def main() raises:
-    var args = argv()
-    if len(args) < 2 or args[1] != "--mojo-test":
+    # TestSuite reads argv for its own --only and --skip flags.
+    var suite = getenv("STRUT_MOJO_TEST_SUITE")
+    if suite == "":
         run_solver()
         return
 
-    if len(args) == 4 and args[2] == "case_session":
-        run_case_session(String(args[3]))
-    elif len(args) == 3 and args[2] == "case_input_native":
+    if suite == "case_session" and len(argv()) == 2:
+        run_case_session()
+    elif suite == "case_input_native":
         run_case_input()
-    elif len(args) == 3 and args[2] == "opensees_builder":
+    elif suite == "opensees_builder":
         run_builder()
-    elif len(args) == 3 and args[2] == "uniaxial_catalogue":
+    elif suite == "uniaxial_catalogue":
         run_catalogue()
     else:
         raise Error("unknown Mojo suite or incorrect number of arguments")

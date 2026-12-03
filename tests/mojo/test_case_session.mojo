@@ -15,10 +15,6 @@ from tag_types import AnalysisTypeTag
 
 
 def main() raises:
-    run_case_session(String(argv()[1]))
-
-
-def run_case_session(output: String) raises:
     var path = "tests/validation/elastic_truss_3d_basic/elastic_truss_3d_basic.json"
     var input = parse_case_input_native(parse_json_native(Path(path).read_text()))
     input.masses.append(MassInput(2, 1, 2.0))
@@ -26,7 +22,7 @@ def run_case_session(output: String) raises:
     stage.analysis = input.analysis
     stage.loads = input.loads.copy()
     var session = CaseSession()
-    session.open(input^, CaseSourceInfo("", ""), output.copy())
+    session.open(input^, CaseSourceInfo("", ""), String(argv()[1]))
     var result = session.analyze(stage^)
     assert_true(result.status == 0, "typed stage did not converge")
     var response = session.node_state(2)
@@ -50,6 +46,6 @@ def run_case_session(output: String) raises:
     assert_true(session.get_time() == 0.0, "loadConst did not update the session clock")
     session.wipe()
     var next = parse_case_input_native(parse_json_native(Path(path).read_text()))
-    session.open(next^, CaseSourceInfo("", ""), output.copy())
+    session.open(next^, CaseSourceInfo("", ""), String(argv()[1]))
     assert_true(session.get_time() == 0.0, "new domain did not start at zero")
     session.wipe()
