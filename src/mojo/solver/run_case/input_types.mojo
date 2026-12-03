@@ -3263,7 +3263,7 @@ def _json_has_value(doc: JsonDocument, node_index: Int) -> Bool:
     return node_index >= 0 and doc.node_tag(node_index) != JsonValueTag.Null
 
 
-def _json_key(doc: JsonDocument, object_index: Int, key: StringSpan) raises -> Int:
+def _json_key(doc: JsonDocument, object_index: Int, key: StringSpan) -> Int:
     if object_index < 0:
         return -1
     var tag = doc.node_tag(object_index)
@@ -3271,10 +3271,10 @@ def _json_key(doc: JsonDocument, object_index: Int, key: StringSpan) raises -> I
         return -1
     if tag != JsonValueTag.Object:
         abort("expected object for key lookup: " + String(key))
-    return doc.object_find(object_index, key)
+    return doc._find_key_in_object(object_index, key)
 
 
-def _json_require_key(doc: JsonDocument, object_index: Int, key: StringSpan) raises -> Int:
+def _json_require_key(doc: JsonDocument, object_index: Int, key: StringSpan) -> Int:
     var node_index = _json_key(doc, object_index, key)
     if node_index < 0:
         abort("missing required key: " + String(key))
@@ -3301,7 +3301,7 @@ def _json_number_value(doc: JsonDocument, node_index: Int, field: String) -> Flo
     return doc.node_number(node_index)
 
 
-def _required_material_param(doc: JsonDocument, params: Int, key: StringSpan) raises -> Float64:
+def _required_material_param(doc: JsonDocument, params: Int, key: StringSpan) -> Float64:
     return _json_number_value(doc, _json_require_key(doc, params, key), String(key))
 
 
@@ -4302,7 +4302,7 @@ def _json_get_string(
     object_index: Int,
     key: StringSpan,
     default: String,
-) raises -> String:
+) -> String:
     var node_index = _json_key(doc, object_index, key)
     if node_index < 0:
         return default
@@ -4314,16 +4314,14 @@ def _json_get_float(
     object_index: Int,
     key: StringSpan,
     default: Float64,
-) raises -> Float64:
+) -> Float64:
     var node_index = _json_key(doc, object_index, key)
     if node_index < 0:
         return default
     return _json_number_value(doc, node_index, String(key))
 
 
-def _json_get_int(
-    doc: JsonDocument, object_index: Int, key: StringSpan, default: Int
-) raises -> Int:
+def _json_get_int(doc: JsonDocument, object_index: Int, key: StringSpan, default: Int) -> Int:
     var node_index = _json_key(doc, object_index, key)
     if node_index < 0:
         return default
@@ -4362,16 +4360,14 @@ def _append_integrated_section_fibers(
         case_input.fibers.append(item)
 
 
-def _json_get_bool(
-    doc: JsonDocument, object_index: Int, key: StringSpan, default: Bool
-) raises -> Bool:
+def _json_get_bool(doc: JsonDocument, object_index: Int, key: StringSpan, default: Bool) -> Bool:
     var node_index = _json_key(doc, object_index, key)
     if node_index < 0:
         return default
     return _json_bool_value(doc, node_index, String(key))
 
 
-def _json_has_key(doc: JsonDocument, object_index: Int, key: StringSpan) raises -> Bool:
+def _json_has_key(doc: JsonDocument, object_index: Int, key: StringSpan) -> Bool:
     return _json_key(doc, object_index, key) >= 0
 
 
@@ -4619,7 +4615,7 @@ def _json_get_float_alias2(
     key_1: StringSpan,
     key_2: StringSpan,
     default: Float64,
-) raises -> Float64:
+) -> Float64:
     var node_index = _json_key(doc, object_index, key_1)
     if node_index >= 0:
         return _json_number_value(doc, node_index, String(key_1))
@@ -4636,7 +4632,7 @@ def _json_get_float_alias3(
     key_2: StringSpan,
     key_3: StringSpan,
     default: Float64,
-) raises -> Float64:
+) -> Float64:
     var node_index = _json_key(doc, object_index, key_1)
     if node_index >= 0:
         return _json_number_value(doc, node_index, String(key_1))
@@ -5871,6 +5867,24 @@ def parse_case_input_native_from_source(
     var case_input = CaseInput()
     var root = doc.root_index
 
+    _parse_case_model_and_nodes(case_input, doc, root)
+    _parse_case_sections(case_input, doc, root)
+    _parse_case_materials(case_input, doc, root)
+    _parse_case_elements(case_input, doc, root)
+    _parse_case_loads_and_analysis(case_input, doc, root, source_info)
+
+    if not include_recorders:
+        # Explicit samples index recorders, which compute-only runs drop.
+        for i in range(len(case_input.stages)):
+            case_input.stages[i].sample_before.clear()
+        return case_input^
+
+    _parse_case_recorders(case_input, doc, root)
+    return case_input^
+
+
+@inline(.never)
+def _parse_case_model_and_nodes(mut case_input: CaseInput, doc: JsonDocument, root: Int) raises:
     var model = _json_require_key(doc, root, "model")
     case_input.model = ModelInput(
         _json_get_int(doc, model, "ndm", 0),
@@ -5934,6 +5948,9 @@ def parse_case_input_native_from_source(
         parsed.ndf = _json_get_int(doc, node, "ndf", case_input.model.ndf)
         case_input.nodes.append(parsed)
 
+
+@inline(.never)
+def _parse_case_sections(mut case_input: CaseInput, doc: JsonDocument, root: Int) raises:
     var sections_raw = _json_key(doc, root, "sections")
     if _json_has_value(doc, sections_raw):
         for i in range(_json_expect_array_len(doc, sections_raw, "sections")):
@@ -6245,6 +6262,9 @@ def parse_case_input_native_from_source(
                     case_input.shell_layers.append(layer_input)
             case_input.sections.append(parsed)
 
+
+@inline(.never)
+def _parse_case_materials(mut case_input: CaseInput, doc: JsonDocument, root: Int) raises:
     var materials_raw = _json_key(doc, root, "materials")
     if _json_has_value(doc, materials_raw):
         for i in range(_json_expect_array_len(doc, materials_raw, "materials")):
@@ -7429,6 +7449,9 @@ def parse_case_input_native_from_source(
                 parsed.initial_offset = _required_material_param(doc, params, "sigInit")
             case_input.materials.append(parsed^)
 
+
+@inline(.never)
+def _parse_case_elements(mut case_input: CaseInput, doc: JsonDocument, root: Int) raises:
     var friction_models = List[FrictionModel]()
     var friction_ids = List[Int]()
     var friction_raw = _json_key(doc, root, "friction_models")
@@ -8687,6 +8710,11 @@ def parse_case_input_native_from_source(
         parsed.geom_tag = geom_transf_tag(parsed.geom_transf)
         case_input.elements.append(parsed^)
 
+
+@inline(.never)
+def _parse_case_loads_and_analysis(
+    mut case_input: CaseInput, doc: JsonDocument, root: Int, source_info: CaseSourceInfo
+) raises:
     var element_loads_raw = _json_key(doc, root, "element_loads")
     if _json_has_value(doc, element_loads_raw):
         for i in range(_json_expect_array_len(doc, element_loads_raw, "element_loads")):
@@ -8912,15 +8940,12 @@ def parse_case_input_native_from_source(
         case_input.time_series,
     )
 
-    if not include_recorders:
-        # Explicit samples index recorders, which compute-only runs drop.
-        for i in range(len(case_input.stages)):
-            case_input.stages[i].sample_before.clear()
-        return case_input^
 
+@inline(.never)
+def _parse_case_recorders(mut case_input: CaseInput, doc: JsonDocument, root: Int) raises:
     var recorders_raw = _json_key(doc, root, "recorders")
     if not _json_has_value(doc, recorders_raw):
-        return case_input^
+        return
     for i in range(_json_expect_array_len(doc, recorders_raw, "recorders")):
         var rec = doc.array_item(recorders_raw, i)
         var parsed = RecorderInput()
@@ -9193,4 +9218,3 @@ def parse_case_input_native_from_source(
                     _json_int_value(doc, doc.array_item(modes_raw, j), "modal recorder modes")
                 )
         case_input.recorders.append(parsed^)
-    return case_input^

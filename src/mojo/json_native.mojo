@@ -147,11 +147,15 @@ struct JsonDocument(Movable):
         return self.nodes[self.root_index]
 
     def object_find(self, node_index: Int, key: StringSpan) raises -> Int:
-        var node = self.nodes[node_index]
-        if node.tag != JsonValueTag.Object:
+        if self.node_tag(node_index) != JsonValueTag.Object:
             raise Error("JSON node is not an object")
+        return self._find_key_in_object(node_index, key)
+
+    def _find_key_in_object(self, node_index: Int, key: StringSpan) -> Int:
+        # Callers validate the node tag before searching its object entries.
+        ref node = self.nodes[node_index]
         for i in range(node.child_count):
-            var entry = self.object_entries[node.child_offset + i]
+            ref entry = self.object_entries[node.child_offset + i]
             if entry.key == key:
                 return entry.value_index
         return -1
