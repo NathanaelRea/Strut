@@ -71,6 +71,7 @@ from solver.run_case.linear_solver_backend import (
     clear,
     try_factorize_loaded,
     initialize_symbolic_from_pattern,
+    save_sparse_stage,
     initialize_structure,
     load_pattern_values,
     solve,
@@ -1525,7 +1526,7 @@ def run_transient_nonlinear(
         # OpenSees' profile LDLᵀ factorization accepts negative pivots beyond the
         # first equation. The coupled pressure mass and permeability are negative.
         backend.profile_uses_ldlt = has_coupled_elements or has_soil_materials
-        initialize_symbolic_from_pattern(backend, mats.pattern)
+        initialize_symbolic_from_pattern(backend, mats.pattern, domain.assembly.sparse_stage_cache)
 
     var F_int: List[Float64] = []
     F_int.resize(total_dofs, 0.0)
@@ -3051,6 +3052,7 @@ def run_transient_nonlinear(
             )
             step_limit += more_steps
     domain.set_asd_t3_damping_step(t, 0.0, time_series, time_series_values, time_series_times)
+    save_sparse_stage(domain.assembly.sparse_stage_cache, backend, mats.pattern)
     clear(backend)
     sampler.output.finish(transient_output_files, transient_output_buffers)
     _write_run_progress_throttled(

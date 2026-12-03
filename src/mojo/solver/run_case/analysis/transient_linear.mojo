@@ -26,6 +26,7 @@ from solver.run_case.linear_solver_backend import (
     clear,
     factorize_loaded,
     initialize_symbolic_from_pattern,
+    save_sparse_stage,
     initialize_structure,
     solve,
 )
@@ -604,7 +605,7 @@ def run_transient_linear[
 
     var backend = LinearSolverBackend()
     initialize_structure(backend, analysis, free_count)
-    initialize_symbolic_from_pattern(backend, mats.pattern)
+    initialize_symbolic_from_pattern(backend, mats.pattern, domain.assembly.sparse_stage_cache)
     if has_zero_length_dampers:
         zero_values(mats.k_zero_length_damp, mats.nnz())
     var F_zero_length_damp_committed_f: List[Float64] = []
@@ -888,5 +889,6 @@ def run_transient_linear[
                 sampler.output.envelope_abs,
             )
             step_limit += more_steps
+    save_sparse_stage(domain.assembly.sparse_stage_cache, backend, mats.pattern)
     clear(backend)
     sampler.output.finish(transient_output_files, transient_output_buffers)

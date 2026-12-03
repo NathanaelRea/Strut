@@ -2,10 +2,12 @@ from solver.simd_contiguous import FLOAT64_REDUCTION_WIDTH
 from std.algorithm import vectorize
 from std.collections import List
 from std.math import isfinite, sqrt
+from std.memory.alloc import unsafe_alloc
 from std.sys import simd_width_of
 from std.os import abort, getenv
 
 from solver.profile import RuntimeProfileMetrics
+from solver.assembly.context import SparseStageCachePointer, SparseStageStorage
 from solver.reorder import min_degree_order, rcm_order
 from solver.sparse_ldlt import SparseLDLT
 from solver.threads import solver_thread_count
@@ -3237,7 +3239,110 @@ def _pattern_system_is_symmetric(system_tag: Int) -> Bool:
     )
 
 
-def initialize_symbolic_from_pattern(mut backend: LinearSolverBackend, pattern: SparsePattern):
+struct _SparseStageCache(Movable):
+    """Retain one CPU LDLT workspace for consecutive stages of a model."""
+
+    var factor: Optional[SparseLDLT]
+    var pattern: SparsePattern
+    var slot_map: List[Int]
+    var transpose: List[Int]
+    var col_start: List[Int]
+    var rows: List[Int]
+    var threads: Int
+
+    def __init__(out self):
+        self.factor = None
+        self.pattern = SparsePattern()
+        self.slot_map = []
+        self.transpose = []
+        self.col_start = []
+        self.rows = []
+        self.threads = 0
+
+    def restore(mut self, mut backend: LinearSolverBackend, pattern: SparsePattern) -> Bool:
+        if not self.factor:
+            return False
+        if (
+            self.threads != solver_thread_count()
+            or self.pattern.n != pattern.n
+            or not _same_indices(self.pattern.row_start, pattern.row_start)
+            or not _same_indices(self.pattern.col_index, pattern.col_index)
+            or not _same_indices(self.pattern.diag_slot, pattern.diag_slot)
+        ):
+            self = _SparseStageCache()
+            return False
+        backend.pattern_nnz = pattern.nnz()
+        swap(self.slot_map, backend.pattern_slot_map)
+        swap(self.transpose, backend.pattern_transpose)
+        swap(self.col_start, backend.sparse_col_start)
+        swap(self.rows, backend.sparse_row_indices)
+        backend.sparse_values.resize(len(backend.sparse_row_indices), 0.0)
+        backend.sparse_col_permutation.clear()
+        _ensure_vector_storage(backend.sparse_rhs_work, pattern.n)
+        _ensure_vector_storage(backend.sparse_solution_work, pattern.n)
+        backend.sparse_symbolic_ready = True
+        _reset_sparse_factors(backend)
+        backend.sparse_ldlt = self.factor.take()
+        # The new stage still needs its own numeric factorization.
+        backend.sparse_ldlt_state = 1
+        _report_sparse_ldlt(backend, len(backend.sparse_row_indices))
+        return True
+
+    def save(mut self, mut backend: LinearSolverBackend, mut pattern: SparsePattern):
+        self.threads = solver_thread_count()
+        swap(self.pattern, pattern)
+        swap(self.slot_map, backend.pattern_slot_map)
+        swap(self.transpose, backend.pattern_transpose)
+        swap(self.col_start, backend.sparse_col_start)
+        swap(self.rows, backend.sparse_row_indices)
+        var saved = SparseLDLT(self.threads)
+        swap(saved, backend.sparse_ldlt)
+        self.factor = saved^
+
+
+def _destroy_sparse_stage_cache(pointer: SparseStageCachePointer):
+    var cache = pointer.unsafe_bitcast[_SparseStageCache]()
+    cache.unsafe_deinit_pointee()
+    cache.unsafe_free()
+
+
+def save_sparse_stage(
+    mut storage: SparseStageStorage, mut backend: LinearSolverBackend, mut pattern: SparsePattern
+):
+    if backend.sparse_ldlt_state != 1 or not _can_reuse_sparse_stage(backend, pattern):
+        return
+    if not storage.pointer:
+        var cache = unsafe_alloc[_SparseStageCache](1)
+        cache.unsafe_write(_SparseStageCache())
+        storage.pointer = cache.unsafe_bitcast[UInt8]()
+        storage.destroy = _destroy_sparse_stage_cache
+    storage.pointer.unsafe_value().unsafe_bitcast[_SparseStageCache]()[].save(backend, pattern)
+
+
+def _same_indices(a: List[Int], b: List[Int]) -> Bool:
+    if len(a) != len(b):
+        return False
+    for i in range(len(a)):
+        if a[i] != b[i]:
+            return False
+    return True
+
+
+def _can_reuse_sparse_stage(backend: LinearSolverBackend, pattern: SparsePattern) -> Bool:
+    return (
+        backend.system_tag == AnalysisSystemTag.SparseSYM
+        and pattern.nnz() >= 524288
+        and not backend.gpu_required
+        and getenv("STRUT_LDLT_NESDIS") == ""
+        and getenv("STRUT_LINEAR_TRACE") == ""
+        and getenv("STRUT_DUMP_SPARSE_PATTERN") == ""
+        and getenv("STRUT_LDLT_TIMING") != "1"
+    )
+
+
+def initialize_symbolic_from_pattern(
+    mut backend: LinearSolverBackend, pattern: SparsePattern, mut stage_cache: SparseStageStorage
+):
     """Build the backend's symbolic storage from the shared reduced pattern.
 
     Every pattern slot gets a storage index in `pattern_slot_map` (computed
@@ -3249,6 +3354,10 @@ def initialize_symbolic_from_pattern(mut backend: LinearSolverBackend, pattern: 
         abort("linear solver backend not initialized")
     if pattern.n != backend.free_count:
         abort("linear solver backend pattern size mismatch")
+    if stage_cache.pointer and _can_reuse_sparse_stage(backend, pattern):
+        var cache = stage_cache.pointer.unsafe_value().unsafe_bitcast[_SparseStageCache]()
+        if cache[].restore(backend, pattern):
+            return
     var n = pattern.n
     var nnz = pattern.nnz()
     backend.pattern_nnz = nnz
