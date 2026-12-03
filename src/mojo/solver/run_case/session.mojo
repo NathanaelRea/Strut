@@ -140,6 +140,11 @@ struct SessionCommand(Movable):
     var refresh_static_reference: Bool
     var reset_algorithm_stats: Bool
 
+    @inline(.never)
+    def __deinit__(deinit self):
+        # Share field cleanup across command decoding and dispatch.
+        pass
+
     def __init__(out self, var operation: String):
         self.query = SessionQuery(operation^, -1, "", False, 1)
         self.truss_material_updates = []

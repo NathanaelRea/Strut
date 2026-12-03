@@ -42,6 +42,11 @@ struct Frame3dAssemblyScratch(Movable):
     var plan: ElementWorkPlan
     var has_corotational: Bool
 
+    @inline(.never)
+    def __deinit__(deinit self):
+        # Share cleanup of the main and worker scratch across the drivers.
+        pass
+
     def __init__(out self):
         self.frame2d = Frame2dAssemblyScratch()
         self.main = ForceBeamColumn3dScratch()

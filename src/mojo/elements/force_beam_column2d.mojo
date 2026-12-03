@@ -106,6 +106,11 @@ struct ForceBeamColumn2dScratch(Copyable, Movable):
     var recorder_force_slots: List[Int]
     var recorder_forces: List[Array[Float64, 6]]
 
+    @inline(.never)
+    def __deinit__(deinit self):
+        # Share workspace cleanup across the assembly callers' error paths.
+        pass
+
     def __init__(out self):
         self.reuse_trial_state = False
         self.compatibility_failed = False

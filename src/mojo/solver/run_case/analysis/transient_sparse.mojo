@@ -108,6 +108,11 @@ struct TransientSparseMatrices(Movable):
     var has_c_zero_length: Bool
     var has_effective_damping: Bool
 
+    @inline(.never)
+    def __deinit__(deinit self):
+        # Share matrix cleanup across the transient drivers' error paths.
+        pass
+
     def __init__(out self, var pattern: SparsePattern, var assembler: SparseAssembler):
         self.pattern = pattern^
         self.assembler = assembler^

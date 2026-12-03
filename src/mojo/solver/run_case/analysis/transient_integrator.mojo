@@ -49,6 +49,11 @@ struct TransientIntegrator(Movable):
     var full_v: List[Float64]
     var full_a: List[Float64]
 
+    @inline(.never)
+    def __deinit__(deinit self):
+        # Share history cleanup across the transient drivers' error paths.
+        pass
+
     def __init__(out self, analysis: AnalysisInput, size: Int):
         self.tag = analysis.integrator_tag
         self.form = analysis.integrator_form

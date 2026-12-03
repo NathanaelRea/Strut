@@ -2247,6 +2247,11 @@ struct StageInput(ImplicitlyCopyable, Movable):
     var time_series_values: List[Float64]
     var time_series_times: List[Float64]
 
+    @inline(.never)
+    def __deinit__(deinit self):
+        # Share stage cleanup across parsing and session execution.
+        pass
+
     def __init__(out self):
         self.constant_loads = []
         self.constant_element_loads = []

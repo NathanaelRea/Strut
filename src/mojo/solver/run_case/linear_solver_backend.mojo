@@ -304,6 +304,11 @@ struct LinearSolverBackend(ElementMatrixSink, Movable):
     var pattern_transpose: List[Int]
     var sparse_lu: List[_SparseLU]
 
+    @inline(.never)
+    def __deinit__(deinit self):
+        # Share solver workspace cleanup across the analysis drivers.
+        pass
+
     def __init__(out self):
         self.system_tag = AnalysisSystemTag.Unknown
         self.gpu_required = False
