@@ -1,6 +1,7 @@
+from std.builtin._format_float import _to_decimal
 from std.collections import Array
 from std.format import Writer
-from std.memory import unsafe_memcpy
+from std.memory import bitcast, unsafe_memcpy
 
 
 struct RecorderRow(Writer):
@@ -27,12 +28,77 @@ struct RecorderRow(Writer):
         )
         self.size += length
 
-    def write(mut self, digit: Byte):
-        if digit <= 9:
-            self.bytes[self.size] = digit + 48
-            self.size += 1
+    # Keep the standard formatter's binary-to-decimal rounding. Only the
+    # emission of finite, nonzero values is specialized for recorder rows.
+    def write_finite(mut self, bits: UInt64, biased_exponent: Int):
+        var significand = bits & 0x000FFFFFFFFFFFFF
+        var exponent = biased_exponent
+        _to_decimal[DType.float64](significand, exponent)
+
+        # Extract two decimal digits per division. Keep them in forward
+        # order so each side of the decimal point can be copied in bulk.
+        var digits = Array[Byte, 18](uninitialized=True)
+        var first = 18
+        while significand >= 100:
+            var quotient = significand // 100
+            var pair = Byte(significand - quotient * 100)
+            first -= 2
+            digits[first] = pair // 10 + 48
+            digits[first + 1] = pair % 10 + 48
+            significand = quotient
+        if significand >= 10:
+            first -= 2
+            digits[first] = Byte(significand // 10) + 48
+            digits[first + 1] = Byte(significand % 10) + 48
         else:
-            digit.write_to(self)
+            first -= 1
+            digits[first] = Byte(significand) + 48
+
+        if (bits >> 63) != 0:
+            self.write_string("-")
+        var count = 18 - first
+        var point = count + exponent
+        var start = digits.unsafe_ptr().unsafe_offset(first)
+        if point < -3 or point > 16:
+            self.write_digits(start, 1)
+            if count > 1:
+                self.write_string(".")
+                self.write_digits(start.unsafe_offset(1), count - 1)
+            var scientific_exponent = point - 1
+            self.write_string("e-" if scientific_exponent < 0 else "e+")
+            var magnitude = abs(scientific_exponent)
+            if magnitude >= 100:
+                self.write_digit(Byte(magnitude // 100))
+                magnitude %= 100
+            self.write_digit(Byte(magnitude // 10))
+            self.write_digit(Byte(magnitude % 10))
+        elif point <= 0:
+            self.write_string("0.")
+            for _ in range(-point):
+                self.write_digit(0)
+            self.write_digits(start, count)
+        elif point < count:
+            self.write_digits(start, point)
+            self.write_string(".")
+            self.write_digits(start.unsafe_offset(point), count - point)
+        else:
+            self.write_digits(start, count)
+            for _ in range(point - count):
+                self.write_digit(0)
+            self.write_string(".0")
+
+    @always_inline
+    def write_digit(mut self, digit: Byte):
+        self.bytes[self.size] = digit + 48
+        self.size += 1
+
+    @always_inline
+    def write_digits(mut self, digits: Pointer[Byte, _], count: Int):
+        debug_assert(self.size + count <= Self.CAPACITY, "recorder row buffer overflow")
+        unsafe_memcpy(
+            dest=self.bytes.unsafe_ptr().unsafe_offset(self.size), src=digits, count=count
+        )
+        self.size += count
 
     def append_to(mut self, mut output: String):
         output.write_string(
@@ -45,7 +111,12 @@ struct RecorderRow(Writer):
             self.append_to(output)
         if separated:
             self.write_string(" ")
-        value.write_to(self)
+        var bits = bitcast[DType.uint64](value)
+        var biased_exponent = Int((bits >> 52) & 0x7FF)
+        if (bits << 1) == 0 or biased_exponent == 0x7FF:
+            value.write_to(self)
+        else:
+            self.write_finite(bits, biased_exponent)
 
     def finish(mut self, mut output: String):
         self.write_string("\n")
