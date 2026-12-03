@@ -1,4 +1,4 @@
-"""Run one CI partition. New unit modules go in the CLI partition by default."""
+"""Run a unit test partition locally. New modules go in the CLI partition."""
 
 import argparse
 import subprocess
