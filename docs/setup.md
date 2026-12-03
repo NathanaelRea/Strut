@@ -30,12 +30,14 @@
 
 ## Pull request tests
 
-Four CI jobs run in parallel. One builds the CLI solver and uses it for the CLI,
-JSON and OpenSees parity tests. Another checks formatting, builds the Python
-extension and tests the extension and typed sessions. The two Mojo jobs cover
-the builder and numerical routines in one group, and materials and elements in
-the other. To reproduce a unit group after building its dependencies, run
-`uv run python .github/unit_tests.py` with `cli`, `python`, `core` or `materials`.
+CI builds the CLI and the Python extension in parallel and passes both binaries
+to the test job. The CI CLI also runs the Mojo suites that use the full solver.
+`uv run run_tests.py` builds and uses the same test CLI by default. To reproduce
+a unit partition, build with `uv run python scripts/build_mojo_solver.py --with-tests`
+and `uv run python scripts/build_mojo_solver.py --python`. Point both
+`STRUT_MOJO_BIN` and `STRUT_MOJO_TEST_BIN` at the absolute path to
+`build/strut/strut_tests`, then run `uv run python .github/unit_tests.py` with
+`cli`, `python`, `core` or `materials`.
 
 Every PR runs all unit and JSON checks. PR parity covers every enabled case
 except reviewed upstream variants with an enabled representative in
