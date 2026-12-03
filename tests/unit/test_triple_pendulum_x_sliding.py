@@ -82,8 +82,16 @@ def test_triple_pendulum_x_sliding_laws(
     )
     reference = tmp_path / "reference"
     reference.mkdir()
+    # Pinned OpenSees reads an uninitialized inner-slider history
+    # (docs/opensees-bugs.md). Stale heap values can make the inner temperature
+    # infinite. Fill fresh allocations with near-zero bytes so the reference
+    # matches Strut's zero-initialized history.
     run = subprocess.run(
-        [opensees, script], cwd=reference, capture_output=True, check=True
+        [opensees, script],
+        cwd=reference,
+        capture_output=True,
+        check=True,
+        env={**os.environ, "MALLOC_PERTURB_": "85"},
     )
     assert b"failed" not in run.stderr
 

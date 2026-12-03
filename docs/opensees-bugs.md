@@ -3071,7 +3071,7 @@ displacement and element force.
 - **Source** `SRC/element/frictionBearing/TripleFrictionPendulumX.cpp:413–504,1671–1687,1799–1855`. Initialization zeros the series-slider displacement vectors and the outer speed accumulators, while the scalar inner displacement history used by the three-point difference is left uninitialized.
 - **Effect** The first few inner velocity and heat-flux values can be indeterminate, and a nonfinite early flux can propagate through later temperatures and friction. A time rewind resets friction factors and restarts the convolution at the first post-rewind update.
 - **Strut** Initializes all slider histories to zero and follows the pinned sampling order and time-rewind rules. An assembly at the start of a stage does not insert a temperature sample.
-- **Tests** `test_triple_pendulum_x_sliding_laws` preloads and rewinds to a positive time, then records after warmup. It compares reversed biaxial histories with pressure dependence, velocity dependence, both thermal geometries, and all three laws together.
+- **Tests** `test_triple_pendulum_x_sliding_laws` preloads and rewinds to a positive time, then records after warmup. Stale heap values still made the pinned inner-surface temperature infinite on Linux, so the test runs OpenSees with `MALLOC_PERTURB_=85`. Fresh allocations then hold near-zero bytes and the reference matches Strut's zero-initialized history. It compares reversed biaxial histories with pressure dependence, velocity dependence, both thermal geometries, and all three laws together.
 
 ### stripXML produces empty data and description files
 

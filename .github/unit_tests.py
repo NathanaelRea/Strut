@@ -1,4 +1,8 @@
-"""Run one CI partition. New unit modules run in the CLI job by default."""
+"""Run one CI partition. New unit modules run in the CLI job by default.
+
+The CLI job has the CLI binary, the Python extension and the pinned OpenSees
+reference. The other groups have only what their modules need.
+"""
 
 import argparse
 import subprocess

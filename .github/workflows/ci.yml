@@ -46,6 +46,17 @@ jobs:
             build/strut/strut.src-sha256
           key: solver-${{ runner.os }}-${{ runner.arch }}-${{ env.STRUT_MOJO_ARCH }}-${{ env.STRUT_MOJO_ASSERT }}-${{ hashFiles('.python-version', 'uv.lock', 'scripts/build_mojo_solver.py', 'scripts/mojo_target.py', 'src/mojo/**/*.mojo') }}
       - run: uv run python scripts/build_mojo_solver.py
+      # Most command-coverage modules compare the Tcl and Python frontends,
+      # so the CLI job needs the extension too.
+      - uses: actions/cache@v6
+        with:
+          path: |
+            src/python/strut/_native.so
+            build/strut/_native.so.src-sha256
+          key: python-extension-${{ runner.os }}-${{ runner.arch }}-${{ env.STRUT_MOJO_ARCH }}-${{ env.STRUT_MOJO_ASSERT }}-${{ hashFiles('.python-version', 'uv.lock', 'scripts/build_mojo_solver.py', 'scripts/mojo_target.py', 'src/mojo/**/*.mojo') }}
+      - run: uv run python scripts/build_mojo_solver.py --python
+      # `numberer AMD` loads SuiteSparse AMD at runtime.
+      - run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libamd3
       - name: CLI units and JSON
         run: uv run python .github/unit_tests.py cli
       - name: OpenSees parity
