@@ -35,10 +35,13 @@ def _benchmark_output_root(
     return repo_root / "benchmark" / "results"
 
 
-def _solver_binary_path(repo_root: Path, env: dict[str, str]) -> Path:
+def _solver_binary_path(
+    repo_root: Path, env: dict[str, str], *, with_tests: bool = False
+) -> Path:
+    name = "strut_tests" if with_tests else "strut"
     if env.get("STRUT_PROFILE") == "1":
-        return repo_root / "build" / "strut" / "strut_profile"
-    return repo_root / "build" / "strut" / "strut"
+        name += "_profile"
+    return repo_root / "build" / "strut" / name
 
 
 def _add_pytest_workers(cmd: List[str], workers: int | str | None) -> List[str]:
@@ -195,9 +198,17 @@ def main() -> int:
             "python",
             str(repo_root / "scripts" / "build_mojo_solver.py"),
         ]
-        run(build, env=env, verbose=args.verbose)
+        with_tests = not benchmark_requested
+        run(
+            [*build, "--with-tests"] if with_tests else build,
+            env=env,
+            verbose=args.verbose,
+        )
         run([*build, "--python"], env=env, verbose=args.verbose)
-        env["STRUT_MOJO_BIN"] = str(_solver_binary_path(repo_root, env))
+        solver_path = str(_solver_binary_path(repo_root, env, with_tests=with_tests))
+        env["STRUT_MOJO_BIN"] = solver_path
+        if with_tests:
+            env["STRUT_MOJO_TEST_BIN"] = solver_path
     elif "STRUT_MOJO_BIN" not in env:
         solver_path = _solver_binary_path(repo_root, env)
         if solver_path.exists():
