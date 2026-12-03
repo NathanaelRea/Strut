@@ -94,10 +94,13 @@ jobs:
           path: src/python/strut
       - run: chmod +x "$STRUT_MOJO_BIN"
       # `numberer AMD` loads SuiteSparse AMD at runtime.
-      - run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libamd3
+      - name: Install SuiteSparse AMD
+        id: runtime
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libamd3
       - name: Unit and JSON tests
         run: uv run pytest -q -n 4 --dist=loadfile tests/unit tests/validation/test_json_cases.py --durations=15
       - name: OpenSees parity
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' }}
         env:
           STRUT_REFRESH_REFERENCE: "1"
           STRUT_PARITY_PROFILE: ${{ github.event_name == 'pull_request' && 'pr' || 'full' }}
