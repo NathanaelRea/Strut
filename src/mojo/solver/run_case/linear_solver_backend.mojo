@@ -2,6 +2,7 @@ from solver.simd_contiguous import FLOAT64_REDUCTION_WIDTH
 from std.algorithm import vectorize
 from std.collections import List
 from std.math import isfinite, sqrt
+from std.memory import unsafe_memcpy
 from std.memory.alloc import unsafe_alloc
 from std.sys import simd_width_of
 from std.os import abort, getenv
@@ -296,6 +297,7 @@ struct LinearSolverBackend(ElementMatrixSink, Movable):
     var pattern_slot_map: List[Int]
     var pattern_transpose: List[Int]
     var sparse_lu: List[_SparseLU]
+    var band_general_original: List[Float64]
 
     def __init__(out self):
         self.system_tag = AnalysisSystemTag.Unknown
@@ -356,6 +358,7 @@ struct LinearSolverBackend(ElementMatrixSink, Movable):
         self.pattern_slot_map = []
         self.pattern_transpose = []
         self.sparse_lu = []
+        self.band_general_original = []
 
     def zero_matrix(mut self):
         zero_loaded_matrix(self)
@@ -692,6 +695,15 @@ def _ensure_banded_general_storage(mut backend: LinearSolverBackend, n: Int, hal
     var size = n * width
     if len(backend.band_general_values) != size:
         backend.band_general_values.resize(size, 0.0)
+    if len(backend.band_general_original) != size:
+        backend.band_general_original.resize(size, 0.0)
+    var pivot_size = n * (3 * half_bw + 1)
+    if len(backend.band_lu_values) != pivot_size:
+        backend.band_lu_values.resize(pivot_size, 0.0)
+    if len(backend.band_lu_lower) != n * half_bw:
+        backend.band_lu_lower.resize(n * half_bw, 0.0)
+    if len(backend.band_lu_pivots) != n:
+        backend.band_lu_pivots.resize(n, 0)
 
 
 def _ensure_banded_spd_storage(mut backend: LinearSolverBackend, n: Int, half_bw: Int):
@@ -965,8 +977,8 @@ def _try_factorize_band_general_loaded(mut backend: LinearSolverBackend) -> Bool
     var width = 2 * half_bw + 1
     var column_stride = width - 1
     var pivot_tol = 1.0e-14
-    var original_values = backend.band_general_values.copy()
     var values = backend.band_general_values.unsafe_ptr()
+    unsafe_memcpy(dest=backend.band_general_original.unsafe_ptr(), src=values, count=n * width)
     for k in range(n):
         var count = min(half_bw, n - 1 - k)
         var diag_slot = k * width + half_bw
@@ -980,7 +992,7 @@ def _try_factorize_band_general_loaded(mut backend: LinearSolverBackend) -> Bool
         if pivot_abs <= pivot_tol:
             return False
         if pivot_row != k:
-            return _try_factorize_band_general_pivoted(backend, original_values)
+            return _try_factorize_band_general_pivoted(backend)
         var diag = values[unsafe_offset=diag_slot]
         if abs(diag) <= pivot_tol:
             return False
@@ -1057,9 +1069,7 @@ def _vector_dot(
     return sum
 
 
-def _try_factorize_band_general_pivoted(
-    mut backend: LinearSolverBackend, original_values: List[Float64]
-) -> Bool:
+def _try_factorize_band_general_pivoted(mut backend: LinearSolverBackend) -> Bool:
     """Banded LU with partial pivoting (LAPACK dgbtrf scheme).
 
     Pivots and arithmetic match a dense LU with partial pivoting of the same
@@ -1070,19 +1080,15 @@ def _try_factorize_band_general_pivoted(
     var ku = kl
     var width = 2 * kl + ku + 1
     var src_width = 2 * kl + 1
-    var size = n * width
-    if len(backend.band_lu_values) != size:
-        backend.band_lu_values.resize(size, 0.0)
-    for i in range(size):
-        backend.band_lu_values[i] = 0.0
-    if len(backend.band_lu_lower) != n * kl:
-        backend.band_lu_lower.resize(n * kl, 0.0)
-    if len(backend.band_lu_pivots) != n:
-        backend.band_lu_pivots.resize(n, 0)
+    var values = backend.band_lu_values.unsafe_ptr()
+    var original = backend.band_general_original.unsafe_ptr()
     # Row i stores column j at i * width + (j - i + kl).
+    # Only the extra slots for pivot fill need to be cleared.
     for i in range(n):
-        for offset in range(src_width):
-            backend.band_lu_values[i * width + offset] = original_values[i * src_width + offset]
+        var row = values.unsafe_offset(i * width)
+        unsafe_memcpy(dest=row, src=original.unsafe_offset(i * src_width), count=src_width)
+        for offset in range(src_width, width):
+            row[unsafe_offset=offset] = 0.0
     var eps = 1.0e-14
     for k in range(n):
         var i1 = k + kl
@@ -2230,6 +2236,7 @@ def initialize_structure(
 
     backend.band_general_half_bandwidth = 0
     backend.band_general_values.clear()
+    backend.band_general_original.clear()
     backend.band_general_dense_fallback = False
     backend.band_general_pivoted = False
     backend.band_lu_values.clear()
@@ -3215,6 +3222,7 @@ def clear(mut backend: LinearSolverBackend):
     backend.sparse_row_permutation.clear()
     backend.band_general_half_bandwidth = 0
     backend.band_general_values.clear()
+    backend.band_general_original.clear()
     backend.band_general_dense_fallback = False
     backend.band_general_pivoted = False
     backend.band_lu_values.clear()
