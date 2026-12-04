@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_plane_strain_wrapper",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/plane_strain_wrapper.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "PlaneStrain wraps the 3D J2 model and returns the in-plane stress components."
+}

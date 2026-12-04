@@ -67,6 +67,8 @@ struct Joint2DDamage(Copyable, Movable):
             var value = measure / args[0] if measure >= 0.0 else abs(measure / args[1])
             if abs(value) >= self.damage_value:
                 self.damage_value = value
+        elif definition.model == "Kratzig":
+            self.advance_kratzig(displacement, force, args[0], args[1])
         elif definition.model == "ParkAng":
             if stiffness < 0.0:
                 return
@@ -180,3 +182,108 @@ struct Joint2DDamage(Copyable, Movable):
             )
             return pow(pow(pos_damage, args[2]) + pow(neg_damage, args[2]), 1.0 / args[2])
         return self.damage_value
+
+    def directional_damage(mut self, direction: Int) -> Float64:
+        if not self.definition:
+            return 0.0
+        ref definition = self.definition.value()
+        ref args = definition.parameters
+        if definition.model == "Mehanny" and direction != 0:
+            var positive = pow(self.positive_half_cycles, args[1])
+            var negative = pow(abs(self.negative_half_cycles), args[1])
+            var pos_damage = (pow(self.positive_peak, args[0]) + positive) / (
+                pow(args[3], args[0]) + positive
+            )
+            var neg_damage = (pow(abs(self.negative_peak), args[0]) + negative) / (
+                pow(abs(args[4]), args[0]) + negative
+            )
+            var pos_factor = args[7] if direction < 0 else 1.0
+            var neg_factor = args[8] if direction > 0 else 1.0
+            return pow(
+                pos_factor * pow(pos_damage, args[2]) + neg_factor * pow(neg_damage, args[2]),
+                1.0 / args[2],
+            )
+        if definition.model == "Kratzig" and direction != 0:
+            if direction > 0:
+                return (self.positive_cycle + self.positive_half_cycles) / (
+                    args[0] + self.positive_half_cycles
+                )
+            return (abs(self.negative_cycle) + abs(self.negative_half_cycles)) / (
+                args[1] + abs(self.negative_half_cycles)
+            )
+        return self.trial_damage()
+
+    def advance_kratzig(
+        mut self,
+        displacement: Float64,
+        force: Float64,
+        positive_limit: Float64,
+        negative_limit: Float64,
+    ):
+        var delta = displacement - self.displacement
+        var crossing = (displacement > 0.0 and self.displacement < 0.0) or (
+            displacement < 0.0 and self.displacement > 0.0
+        )
+        if crossing:
+            var zero_force = 0.5 * (force + self.force)
+            if abs(delta) > 1.0e-6:
+                zero_force = self.force - (force - self.force) * self.displacement / delta
+            var previous_work = 0.5 * (zero_force + self.force) * (0.0 - self.displacement)
+            var next_work = 0.5 * (force + zero_force) * displacement
+            if displacement > 0.0:
+                self.negative_half_cycles += previous_work
+                if displacement <= self.positive_peak:
+                    self.positive_half_cycles += next_work
+                else:
+                    self.positive_peak = displacement
+                    self.positive_half_cycles += 0.5 * (force + self.force) * delta
+            else:
+                self.positive_half_cycles += previous_work
+                if displacement >= self.negative_peak:
+                    self.negative_half_cycles += next_work
+                else:
+                    self.negative_peak = displacement
+                    self.negative_half_cycles += 0.5 * (force + self.force) * delta
+        elif displacement > 0.0:
+            if displacement <= self.positive_peak:
+                self.positive_half_cycles += 0.5 * (force + self.displacement) * delta
+            else:
+                var peak_force = (
+                    self.force
+                    + (force - self.force) * (self.positive_peak - self.displacement) / delta
+                )
+                self.positive_cycle += (
+                    0.5 * (force + peak_force) * (displacement - self.positive_peak)
+                )
+                self.positive_half_cycles += (
+                    0.5 * (peak_force + self.force) * (self.positive_peak - self.displacement)
+                )
+                self.positive_peak = displacement
+        elif displacement < 0.0:
+            if displacement >= self.negative_peak:
+                self.negative_half_cycles += 0.5 * (force + self.displacement) * delta
+            else:
+                var peak_force = (
+                    self.force
+                    + (force - self.force) * (self.negative_peak - self.displacement) / delta
+                )
+                self.negative_cycle += (
+                    0.5 * (force + peak_force) * (displacement - self.negative_peak)
+                )
+                self.negative_half_cycles += (
+                    0.5 * (peak_force + self.force) * (self.negative_peak - self.displacement)
+                )
+                self.negative_peak = displacement
+        elif self.displacement < 0.0:
+            self.negative_half_cycles += 0.5 * (force + self.force) * delta
+        elif self.displacement > 0.0:
+            self.positive_half_cycles += 0.5 * (force + self.force) * delta
+        var positive = (self.positive_cycle + self.positive_half_cycles) / (
+            positive_limit + self.positive_half_cycles
+        )
+        var negative = (self.negative_cycle + self.negative_half_cycles) / (
+            negative_limit + self.negative_half_cycles
+        )
+        var damage = positive + negative - positive * negative
+        if damage >= self.damage_value:
+            self.damage_value = damage

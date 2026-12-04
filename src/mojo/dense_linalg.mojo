@@ -1,4 +1,4 @@
-from std.collections import List
+from std.collections import Array, List
 from std.math import sqrt
 from std.os import abort
 
@@ -249,3 +249,37 @@ def cholesky_solve_into(
         if diag == 0.0:
             abort("singular cholesky factor")
         x_out[i] = sum / diag
+
+
+def invert_section_matrix(
+    matrix: Array[Float64, 36], order: Int, mut inverse: Array[Float64, 36]
+) -> Bool:
+    var work = matrix.copy()
+    inverse = Array[Float64, 36](fill=0.0)
+    for col in range(order):
+        inverse[7 * col] = 1.0
+    for col in range(order):
+        var pivot = col
+        for row in range(col + 1, order):
+            if abs(work[6 * row + col]) > abs(work[6 * pivot + col]):
+                pivot = row
+        var diagonal = work[6 * pivot + col]
+        if diagonal == 0.0:
+            return False
+        for i in range(order):
+            var entry = work[6 * col + i]
+            work[6 * col + i] = work[6 * pivot + i] / diagonal
+            if pivot != col:
+                work[6 * pivot + i] = entry
+            entry = inverse[6 * col + i]
+            inverse[6 * col + i] = inverse[6 * pivot + i] / diagonal
+            if pivot != col:
+                inverse[6 * pivot + i] = entry
+        for row in range(order):
+            if row == col:
+                continue
+            var scale = work[6 * row + col]
+            for i in range(order):
+                work[6 * row + i] -= scale * work[6 * col + i]
+                inverse[6 * row + i] -= scale * inverse[6 * col + i]
+    return True

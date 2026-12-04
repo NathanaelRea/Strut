@@ -5,10 +5,36 @@ import numpy as np
 import pytest
 
 from scripts.centrifuge_recon.verify import opensees_executable
-from scripts.mojo_target import mojo_include_args
+from scripts.mojo_target import mojo_build_args, mojo_include_args, mojo_target_args
 
 ROOT = Path(__file__).resolve().parents[2]
 EPSILON = np.finfo(float).eps
+
+
+@pytest.fixture(scope="module")
+def epsilon_engines(tmp_path_factory):
+    opensees = opensees_executable()
+    if not opensees.is_file():
+        pytest.skip("OpenSees is unavailable. Run uv run scripts/setup_opensees.py.")
+    driver = tmp_path_factory.mktemp("uniaxial_epsilon") / "uniaxial_epsilon"
+    subprocess.run(
+        [
+            "uv",
+            "run",
+            "mojo",
+            "build",
+            "--Werror",
+            *mojo_target_args(),
+            *mojo_build_args(),
+            *mojo_include_args(),
+            "tests/mojo/uniaxial_epsilon_path.mojo",
+            "-o",
+            str(driver),
+        ],
+        cwd=ROOT,
+        check=True,
+    )
+    return opensees, driver
 
 
 @pytest.mark.parametrize(
@@ -18,10 +44,10 @@ EPSILON = np.finfo(float).eps
         ("Concrete01", "-30 -0.002 -6 -0.006", (EPSILON / 2, 4 * EPSILON, 0.0, -0.001)),
     ],
 )
-def test_uniaxial_strain_increment_threshold(tmp_path, material, params, strains):
-    opensees = opensees_executable()
-    if not opensees.is_file():
-        pytest.skip("OpenSees is unavailable. Run uv run scripts/setup_opensees.py.")
+def test_uniaxial_strain_increment_threshold(
+    epsilon_engines, tmp_path, material, params, strains
+):
+    opensees, driver = epsilon_engines
     values = [str(float(strain)) for strain in strains]
     oracle = tmp_path / "epsilon.tcl"
     oracle.write_text(
@@ -46,17 +72,7 @@ def test_uniaxial_strain_increment_threshold(tmp_path, material, params, strains
         return rows
 
     expected = response([opensees, oracle])
-    observed = response(
-        [
-            "uv",
-            "run",
-            "mojo",
-            *mojo_include_args(),
-            "tests/mojo/uniaxial_epsilon_path.mojo",
-            material,
-            *values,
-        ]
-    )
+    observed = response([driver, material, *values])
     # The driver emits the uniaxial result and the 2D and 3D unit-area
     # fiber-section results for each input strain.
     np.testing.assert_allclose(

@@ -23,28 +23,38 @@ def wide_flange_fibers(
 ) -> List[IntegratedFiber]:
     if (
         web_depth_count <= 0
-        or flange_thickness_count <= 0
+        or flange_thickness_count < 0
         or flange_width_count <= 0
         or web_thickness_count <= 0
     ):
-        abort("WFSection2d requires positive fiber counts")
+        abort("WFSection2d invalid fiber counts")
     var web_depth = depth - 2.0 * flange_thickness
-    if web_depth < 0.0 or web_thickness <= 0.0 or flange_width <= 0.0 or flange_thickness <= 0.0:
-        abort("WFSection2d requires valid flange and web dimensions")
     var flange_steps = flange_thickness_count * flange_width_count
-    var flange_area = flange_width * flange_thickness / Float64(flange_steps)
+    if (
+        web_depth < 0.0
+        or web_thickness <= 0.0
+        or flange_width <= 0.0
+        or flange_thickness < 0.0
+        or (flange_steps == 0 and web_depth == 0.0)
+        or (flange_steps > 0 and flange_thickness == 0.0)
+    ):
+        abort("WFSection2d requires valid flange and web dimensions")
     var web_area = web_depth * web_thickness / Float64(web_depth_count)
-    var dy = flange_thickness / Float64(flange_thickness_count)
-    var dz = flange_width / Float64(flange_width_count)
-    var flange_y = 0.5 * (depth - dy)
-    var flange_z = 0.5 * (flange_width - dz)
     var fibers: List[IntegratedFiber] = []
-    for iz in range(flange_width_count):
-        var z = flange_z - dz * Float64(iz)
-        for iy in range(flange_thickness_count):
-            fibers.append(IntegratedFiber(flange_y - dy * Float64(iy), z, flange_area, material))
+    if flange_steps > 0:
+        var flange_area = flange_width * flange_thickness / Float64(flange_steps)
+        var dy = flange_thickness / Float64(flange_thickness_count)
+        var dz = flange_width / Float64(flange_width_count)
+        var flange_y = 0.5 * (depth - dy)
+        var flange_z = 0.5 * (flange_width - dz)
+        for iz in range(flange_width_count):
+            var z = flange_z - dz * Float64(iz)
+            for iy in range(flange_thickness_count):
+                fibers.append(
+                    IntegratedFiber(flange_y - dy * Float64(iy), z, flange_area, material)
+                )
     if web_area != 0.0:
-        dy = web_depth / Float64(web_depth_count)
+        var dy = web_depth / Float64(web_depth_count)
         var web_y = 0.5 * (web_depth - dy)
         # OpenSees increases the count for web thickness subdivisions but
         # uses the original depth spacing and area for every web fiber.

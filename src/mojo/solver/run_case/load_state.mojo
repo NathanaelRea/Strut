@@ -1,5 +1,10 @@
 from solver.assembly.context import ActiveElementLoadState
-from solver.assembly.frame_mass import FrameMass, add_frame_excitation, clear_frame_excitation
+from solver.assembly.frame_mass import (
+    FrameMass,
+    add_frame_excitation,
+    add_rotational_frame_excitation,
+    clear_frame_excitation,
+)
 from tag_types import ElementLoadTypeTag, PatternTypeTag, TimeSeriesTypeTag
 from std.memory import Pointer
 from solver.run_case.analysis_context import AnalysisModel
@@ -12,6 +17,7 @@ from solver.run_case.input_types import (
     ElementInput,
     ElementLoadInput,
     NodalLoadInput,
+    NodeInput,
     StageInput,
     UniformExcitationInput,
 )
@@ -67,7 +73,10 @@ def _scaled_element_load(load: ElementLoadInput, scale: Float64) -> ElementLoadI
         load.x,
     )
     scaled.thermal = load.thermal
-    scaled.thermal.scale(scale)
+    if load.thermal_history:
+        load.thermal_history.value().sample(scale, scaled.thermal)
+    else:
+        scaled.thermal.scale(scale)
     return scaled^
 
 
@@ -90,6 +99,8 @@ def add_uniform_excitation_load(
     time_series_values: List[Float64],
     time_series_times: List[Float64],
     mass: List[Float64],
+    nodes: List[NodeInput],
+    ndm: Int,
     ndf: Int,
     has_transformation_mpc: Bool,
     mpc_row_offsets: List[Int],
@@ -103,14 +114,32 @@ def add_uniform_excitation_load(
     inertia.resize(len(mass), 0.0)
     clear_frame_excitation(frame_masses)
     for excitation in excitations:
-        var accel = eval_time_series_input(
-            time_series[excitation.accel], t, time_series_values, time_series_times
+        var accel = (
+            excitation.factor
+            * eval_time_series_input(
+                time_series[excitation.accel], t, time_series_values, time_series_times
+            ) if t
+            >= 0.0 else 0.0
         )
-        for idx in range(excitation.direction - 1, len(mass), ndf):
-            inertia[idx] -= mass[idx] * accel
-        add_frame_excitation(
-            frame_masses, excitation.direction - 1, accel, frame_excitation_scale, inertia
-        )
+        if excitation.direction <= ndm:
+            for idx in range(excitation.direction - 1, len(mass), ndf):
+                inertia[idx] -= mass[idx] * accel
+            add_frame_excitation(
+                frame_masses, excitation.direction - 1, accel, frame_excitation_scale, inertia
+            )
+        else:
+            var influence = List[Float64](length=len(mass), fill=0.0)
+            for i in range(len(nodes)):
+                ref node = nodes[i]
+                for j in range(ndf):
+                    var index = i * ndf + j
+                    influence[index] = accel * excitation.rotation_component(
+                        j + 1, ndm, node.x, node.y, node.z
+                    )
+                    inertia[index] -= mass[index] * influence[index]
+            add_rotational_frame_excitation(
+                frame_masses, influence, frame_excitation_scale, inertia
+            )
     if has_transformation_mpc:
         inertia = _collapse_load_keeping_restrained(
             inertia, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool
@@ -139,7 +168,11 @@ def append_scaled_element_loads(
 ):
     for i in range(len(src)):
         # A zero-factor SelfWeight still replaces the element's default body force.
-        if scale != 0.0 or src[i].type_tag == ElementLoadTypeTag.SelfWeight:
+        if scale != 0.0 or src[i].type_tag in [
+            ElementLoadTypeTag.SelfWeight,
+            ElementLoadTypeTag.SurfaceLoader,
+            ElementLoadTypeTag.ShellThermal,
+        ]:
             dst.append(_scaled_element_load(src[i], scale))
 
 
@@ -187,6 +220,8 @@ def build_active_element_load_state(
         active_elem_load_pool,
     )
     var active_state = ActiveElementLoadState()
+    active_state.time = time
+    active_state.factor = pattern_scale
     active_state.element_loads = active_element_loads^
     active_state.elem_load_offsets = active_elem_load_offsets^
     active_state.elem_load_pool = active_elem_load_pool^
@@ -247,7 +282,7 @@ struct StageLoads[origin: Origin[mut=False]](Movable):
         var series = self.model[].time_series[self.series_index]
         if series.type_tag != TimeSeriesTypeTag.Linear:
             abort(integrator_name + " requires a Linear reference time series")
-        return series.factor
+        return series.factor * series.pattern_scale
 
     def elements_at(self, time: Float64, factor: Float64) raises -> ActiveElementLoadState:
         ref model = self.model[]
@@ -281,12 +316,7 @@ struct StageLoads[origin: Origin[mut=False]](Movable):
     def reference_nodal_values(self, factor: Float64) -> List[Float64]:
         return build_active_nodal_load(self.constant_nodal, self.pattern_nodal, factor)
 
-    def add_extra_plain(
-        self,
-        time: Float64,
-        mut nodal: List[Float64],
-        mut elements: List[ElementLoadInput],
-    ) raises:
+    def add_extra_plain_nodal(self, time: Float64, mut nodal: List[Float64]) raises:
         ref model = self.model[]
         add_plain_pattern_nodal_loads(
             self.extra_plain,
@@ -296,6 +326,15 @@ struct StageLoads[origin: Origin[mut=False]](Movable):
             model.time_series_times,
             nodal,
         )
+
+    def add_extra_plain(
+        self,
+        time: Float64,
+        mut nodal: List[Float64],
+        mut elements: List[ElementLoadInput],
+    ) raises:
+        ref model = self.model[]
+        self.add_extra_plain_nodal(time, nodal)
         append_plain_pattern_element_loads(
             self.extra_plain,
             time,
@@ -341,16 +380,7 @@ struct StageLoads[origin: Origin[mut=False]](Movable):
         normalize_zero: Bool = True
     ](self, time: Float64, factor: Float64, mut active: List[Float64],) raises:
         self.reference_nodal[normalize_zero](factor, active)
-        if len(self.extra_plain) > 0:
-            ref model = self.model[]
-            add_plain_pattern_nodal_loads(
-                self.extra_plain,
-                time,
-                model.time_series,
-                model.time_series_values,
-                model.time_series_times,
-                active,
-            )
+        self.add_extra_plain_nodal(time, active)
 
     @always_inline
     def prepare_excitation(self, include_reference: Bool, mut active: List[Float64]):
@@ -380,6 +410,8 @@ struct StageLoads[origin: Origin[mut=False]](Movable):
             model.time_series_values,
             model.time_series_times,
             mass,
+            model.assembly.typed_nodes,
+            model.assembly.ndm,
             ndf,
             has_transformation_mpc,
             mpc_row_offsets,
@@ -471,16 +503,6 @@ struct StageLoads[origin: Origin[mut=False]](Movable):
             self.series_index = find_time_series_input(model.time_series, stage.pattern.time_series)
             if self.series_index < 0:
                 abort("time_series tag not found")
-            for plain in stage.additional_plain_patterns:
-                var index = find_time_series_input(model.time_series, plain.time_series)
-                if index < 0:
-                    abort("Plain pattern time_series tag not found")
-                var nodal: List[Float64] = []
-                if len(plain.loads) > 0:
-                    nodal = self.stage_nodal(plain.loads, collapse)
-                self.extra_plain.append(
-                    PlainPatternLoads(index, nodal^, plain.element_loads.copy())
-                )
             if has_nodal:
                 self.pattern_nodal = self.stage_nodal(stage.loads, collapse)
             elif not inherit_missing_loads:
@@ -500,6 +522,7 @@ struct StageLoads[origin: Origin[mut=False]](Movable):
                 stage.pattern.excitations,
                 model.time_series,
                 model.assembly.ndm,
+                model.assembly.ndf,
             )
             self.pattern_nodal = self.stage_nodal(stage.loads, collapse)
             self.pattern_elements.clear()
@@ -512,6 +535,14 @@ struct StageLoads[origin: Origin[mut=False]](Movable):
             self.clear_pattern()
         else:
             abort("unsupported staged pattern type: " + stage.pattern.type)
+        for plain in stage.additional_plain_patterns:
+            var index = find_time_series_input(model.time_series, plain.time_series)
+            if index < 0:
+                abort("Plain pattern time_series tag not found")
+            var nodal: List[Float64] = []
+            if len(plain.loads) > 0:
+                nodal = self.stage_nodal(plain.loads, collapse)
+            self.extra_plain.append(PlainPatternLoads(index, nodal^, plain.element_loads.copy()))
 
 
 def _build_stage_nodal_force_vector(

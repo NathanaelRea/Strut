@@ -8,7 +8,21 @@ def contact_element[A: CommandArgs](mut s: CaseBuilder, n: Int, args: A, kind: S
     var element = ElementInput()
     element.id = args.integer(2)
     element.type = kind
-    if kind in ["zeroLengthContact2D", "zeroLengthContact3D"]:
+    if kind == "zeroLengthImpact3D":
+        require(
+            n >= 13,
+            kind
+            + " requires two nodes, direction, gap, friction, Kt, Kn, Kn2, yield displacement and"
+            " cohesion",
+        )
+        set_element_nodes(s, element, integers(args, 3, 5))
+        element.contact_direction = args.integer(5)
+        element.impact_normal = (args.number(6), args.number(10), args.number(11))
+        element.contact_friction_ratio = args.number(7)
+        element.contact_tangential_stiffness = args.number(8)
+        element.contact_normal_stiffness = args.number(9)
+        element.contact_cohesion = args.number(12)
+    elif kind in ["zeroLengthContact2D", "zeroLengthContact3D"]:
         var planar = kind == "zeroLengthContact2D"
         require((planar and n == 11) or (not planar and n in [10, 12]), kind + " argument form")
         set_element_nodes(s, element, integers(args, 3, 5))

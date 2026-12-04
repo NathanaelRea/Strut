@@ -7,7 +7,10 @@ from elements.elastic_timoshenko import add_timoshenko_uniform_load
 from elements.elastic_timoshenko import elastic_timoshenko_2d
 from elements.beam2d import beam2d_pdelta_global_internal_force_array
 from elements.force_beam_column2d import force_beam_column2d_initial_global_stiffness
-from elements.force_beam_column2d import elastic_beam_column2d_global_tangent_and_internal
+from elements.force_beam_column2d import (
+    elastic_beam_column2d_global_tangent_and_internal,
+    force_beam_column2d_has_pdelta_load,
+)
 from std.collections import List
 from std.os import abort
 from std.time import perf_counter_ns
@@ -98,6 +101,7 @@ struct _Frame2dComputeContext(ImplicitlyCopyable):
     var fiber_section_index_by_id: Pointer[List[Int], ImmUntrackedOrigin]
     var workers: Pointer[Frame2dWorker, MutUntrackedOrigin]
     var tangent: Bool
+    var cooling_predictor: Bool
 
 
 def _evaluate_frame2d_fiber(
@@ -174,6 +178,9 @@ def _evaluate_frame2d_fiber(
             ctx.elem_num_int_pts[][e],
             k_global,
             f_global,
+            cooling_predictor=ctx.cooling_predictor,
+            integrated_shear=sec.integrated_shear,
+            geometric=sec.integrated_nonlinear,
         )
 
 
@@ -326,6 +333,7 @@ def _assemble_frame2d_native_soa_indices[
         unsafe_untrack(Pointer(to=fiber_section_index_by_id)),
         unsafe_untrack(sweep.workers.unsafe_ptr()),
         tangent,
+        assembly_state.reuse_td_concrete_response,
     )
     var batch_start = 0
     var batch_end = 0
@@ -420,7 +428,15 @@ def _assemble_frame2d_native_soa_indices[
             continue
         if initial_tangent:
             var initial: List[List[Float64]] = []
-            if sec.elastic_force or sec.mixed_elastic:
+            if (
+                sec.elastic_force
+                or sec.mixed_elastic
+                or sec.cbdi.include_shear
+                or (
+                    (sec.integrated_shear or sec.integrated_nonlinear)
+                    and sec.type == "ElasticSection2d"
+                )
+            ):
                 var zero: List[Float64] = []
                 zero.resize(6, 0.0)
                 var force: List[Float64] = []
@@ -447,7 +463,40 @@ def _assemble_frame2d_native_soa_indices[
                 backend.add_element_matrix(e, elem_free_pool, free_offset, 6, initial)
                 continue
             if elem_type == ElementTypeTag.ElasticBeamColumn2d or sec.type == "ElasticSection2d":
-                initial = beam_global_stiffness(sec.E, sec.A, sec.I, x1, y1, x2, y2)
+                initial = beam_global_stiffness(sec.E, sec.A, sec.I, x1, y1, x2, y2, sec.bending_z)
+                backend.add_element_matrix(e, elem_free_pool, free_offset, 6, initial)
+                continue
+            if sec.integrated_shear or sec.integrated_nonlinear:
+                var section_index = fiber_section_index_by_id[elem_section_ids[e]]
+                var zero: List[Float64] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+                var force: List[Float64] = []
+                disp_beam_column2d_global_tangent_and_internal(
+                    e,
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    zero,
+                    element_loads,
+                    elem_load_offsets,
+                    elem_load_pool,
+                    0.0,
+                    fiber_section_defs[section_index],
+                    fiber_section_cells,
+                    uniaxial_defs,
+                    uniaxial_states,
+                    elem_uniaxial_state_ids,
+                    elem_uniaxial_offsets[e],
+                    elem_uniaxial_counts[e],
+                    _geom_transf_name_from_tag(elem_geom_tags[e]),
+                    _beam_integration_name_from_tag(elem_integration_tags[e]),
+                    elem_num_int_pts[e],
+                    initial,
+                    force,
+                    integrated_shear=sec.integrated_shear,
+                    initial=True,
+                    geometric=sec.integrated_nonlinear,
+                )
                 backend.add_element_matrix(e, elem_free_pool, free_offset, 6, initial)
                 continue
             if elem_type == ElementTypeTag.ForceBeamColumn2d and not sec.hinge_radau.is_defined():
@@ -478,6 +527,7 @@ def _assemble_frame2d_native_soa_indices[
                 y1,
                 x2,
                 y2,
+                thermal=sec.modified_beam_temperature(),
             )
             if elem_geom_tags[e] == GeomTransfTag.Corotational:
                 var k_global: List[List[Float64]] = []
@@ -485,19 +535,21 @@ def _assemble_frame2d_native_soa_indices[
                 for i in range(6):
                     u_elem6[i] = u[dof_map6[i]]
                 beam2d_corotational_global_tangent_and_internal(
-                    sec.E, sec.A, sec.I, x1, y1, x2, y2, u_elem6, k_global, f_elem
+                    sec.E, sec.A, sec.I, x1, y1, x2, y2, u_elem6, k_global, f_elem, sec.bending_z
                 )
                 backend.add_element_matrix(e, elem_free_pool, free_offset, 6, k_global)
                 for a in range(6):
                     F_int[dof_map6[a]] += f_elem[a] - f_load_global[a]
             else:
                 if elem_geom_tags[e] == GeomTransfTag.Linear:
-                    beam2d_global_stiffness_flat(sec.E, sec.A, sec.I, x1, y1, x2, y2, k_flat)
+                    beam2d_global_stiffness_flat(
+                        sec.E, sec.A, sec.I, x1, y1, x2, y2, k_flat, sec.bending_z
+                    )
                 elif elem_geom_tags[e] == GeomTransfTag.PDelta:
                     for i in range(6):
                         u_elem6[i] = u[dof_map6[i]]
                     beam2d_pdelta_global_stiffness_flat(
-                        sec.E, sec.A, sec.I, x1, y1, x2, y2, u_elem6, k_flat
+                        sec.E, sec.A, sec.I, x1, y1, x2, y2, u_elem6, k_flat, sec.bending_z
                     )
                 else:
                     abort("unsupported geomTransf tag")
@@ -506,7 +558,7 @@ def _assemble_frame2d_native_soa_indices[
                     # Basic forces first, as ElasticBeam2d does: K*u cancels large
                     # terms on nearly released, axially rigid members.
                     var f_elem = beam2d_pdelta_global_internal_force_array(
-                        sec.E, sec.A, sec.I, x1, y1, x2, y2, u_elem6
+                        sec.E, sec.A, sec.I, x1, y1, x2, y2, u_elem6, sec.bending_z
                     )
                     for a in range(6):
                         f_elem[a] -= f_load_global[a]
@@ -538,8 +590,13 @@ def _assemble_frame2d_native_soa_indices[
                 or sec.elastic_force
                 or sec.mixed_elastic
                 or sec.shear_rigidity_y != 0.0
+                or sec.integrated_shear
+                or sec.integrated_nonlinear
                 or sec.hinge_radau.is_defined()
                 or elem_geom_tags[e] == GeomTransfTag.Corotational
+                or force_beam_column2d_has_pdelta_load(
+                    e, elem_type, elem_geom_tags[e], elem_load_offsets
+                )
             ):
                 var q_offset = force_basic_offsets[e]
                 var state_offset = max(0, q_offset)
@@ -582,12 +639,13 @@ def _assemble_frame2d_native_soa_indices[
                 y1,
                 x2,
                 y2,
+                thermal=sec.modified_beam_temperature(),
             )
             if elem_geom_tags[e] == GeomTransfTag.Linear:
-                k_global = beam_global_stiffness(sec.E, sec.A, sec.I, x1, y1, x2, y2)
+                k_global = beam_global_stiffness(sec.E, sec.A, sec.I, x1, y1, x2, y2, sec.bending_z)
             elif elem_geom_tags[e] == GeomTransfTag.PDelta:
                 k_global = beam2d_pdelta_global_stiffness(
-                    sec.E, sec.A, sec.I, x1, y1, x2, y2, u_elem6
+                    sec.E, sec.A, sec.I, x1, y1, x2, y2, u_elem6, sec.bending_z
                 )
             else:
                 abort("forceBeamColumn2d/dispBeamColumn2d supports geomTransf Linear or PDelta")
@@ -804,23 +862,24 @@ def _assemble_frame2d_soa_indices(
                 y1,
                 x2,
                 y2,
+                thermal=sec.modified_beam_temperature(),
             )
             if elem_geom_tags[e] == GeomTransfTag.Linear:
-                k_global = beam_global_stiffness(sec.E, sec.A, sec.I, x1, y1, x2, y2)
+                k_global = beam_global_stiffness(sec.E, sec.A, sec.I, x1, y1, x2, y2, sec.bending_z)
             elif elem_geom_tags[e] == GeomTransfTag.PDelta:
                 for i in range(6):
                     u_elem6[i] = u[dof_map6[i]]
                 k_global = beam2d_pdelta_global_stiffness(
-                    sec.E, sec.A, sec.I, x1, y1, x2, y2, u_elem6
+                    sec.E, sec.A, sec.I, x1, y1, x2, y2, u_elem6, sec.bending_z
                 )
                 f_elem = beam2d_pdelta_global_internal_force(
-                    sec.E, sec.A, sec.I, x1, y1, x2, y2, u_elem6
+                    sec.E, sec.A, sec.I, x1, y1, x2, y2, u_elem6, sec.bending_z
                 )
             elif elem_geom_tags[e] == GeomTransfTag.Corotational:
                 for i in range(6):
                     u_elem6[i] = u[dof_map6[i]]
                 beam2d_corotational_global_tangent_and_internal(
-                    sec.E, sec.A, sec.I, x1, y1, x2, y2, u_elem6, k_global, f_elem
+                    sec.E, sec.A, sec.I, x1, y1, x2, y2, u_elem6, k_global, f_elem, sec.bending_z
                 )
             else:
                 abort("unsupported geomTransf tag")
@@ -855,8 +914,13 @@ def _assemble_frame2d_soa_indices(
                 or sec.elastic_force
                 or sec.mixed_elastic
                 or sec.shear_rigidity_y != 0.0
+                or sec.integrated_shear
+                or sec.integrated_nonlinear
                 or sec.hinge_radau.is_defined()
                 or elem_geom_tags[e] == GeomTransfTag.Corotational
+                or force_beam_column2d_has_pdelta_load(
+                    e, elem_type, elem_geom_tags[e], elem_load_offsets
+                )
             ):
                 var q_offset = force_basic_offsets[e]
                 var state_offset = max(0, q_offset)
@@ -900,12 +964,13 @@ def _assemble_frame2d_soa_indices(
                 y1,
                 x2,
                 y2,
+                thermal=sec.modified_beam_temperature(),
             )
             if elem_geom_tags[e] == GeomTransfTag.Linear:
-                k_global = beam_global_stiffness(sec.E, sec.A, sec.I, x1, y1, x2, y2)
+                k_global = beam_global_stiffness(sec.E, sec.A, sec.I, x1, y1, x2, y2, sec.bending_z)
             elif elem_geom_tags[e] == GeomTransfTag.PDelta:
                 k_global = beam2d_pdelta_global_stiffness(
-                    sec.E, sec.A, sec.I, x1, y1, x2, y2, u_elem6
+                    sec.E, sec.A, sec.I, x1, y1, x2, y2, u_elem6, sec.bending_z
                 )
             else:
                 abort("forceBeamColumn2d/dispBeamColumn2d supports geomTransf Linear or PDelta")
@@ -1004,6 +1069,9 @@ def _assemble_frame2d_soa_indices(
                 elem_num_int_pts[e],
                 k_elem6,
                 f_elem6,
+                cooling_predictor=assembly_state.reuse_td_concrete_response,
+                integrated_shear=sec.integrated_shear,
+                geometric=sec.integrated_nonlinear,
             )
         _profile_scope_close(
             do_profile,
@@ -1139,33 +1207,21 @@ def _assemble_frame2d_element(
             node1.y,
             node2.x,
             node2.y,
+            thermal=sec.modified_beam_temperature(),
         )
         var geom = elem.geom_transf
         if geom == "Linear":
             k_global = beam_global_stiffness(
-                sec.E,
-                sec.A,
-                sec.I,
-                node1.x,
-                node1.y,
-                node2.x,
-                node2.y,
+                sec.E, sec.A, sec.I, node1.x, node1.y, node2.x, node2.y, sec.bending_z
             )
         elif geom == "PDelta":
             for i in range(6):
                 u_elem6[i] = u[dof_map6[i]]
             k_global = beam2d_pdelta_global_stiffness(
-                sec.E,
-                sec.A,
-                sec.I,
-                node1.x,
-                node1.y,
-                node2.x,
-                node2.y,
-                u_elem6,
+                sec.E, sec.A, sec.I, node1.x, node1.y, node2.x, node2.y, u_elem6, sec.bending_z
             )
             f_elem = beam2d_pdelta_global_internal_force(
-                sec.E, sec.A, sec.I, node1.x, node1.y, node2.x, node2.y, u_elem6
+                sec.E, sec.A, sec.I, node1.x, node1.y, node2.x, node2.y, u_elem6, sec.bending_z
             )
         elif geom == "Corotational":
             for i in range(6):
@@ -1181,6 +1237,7 @@ def _assemble_frame2d_element(
                 u_elem6,
                 k_global,
                 f_elem,
+                sec.bending_z,
             )
         else:
             abort("unsupported geomTransf: " + geom)
@@ -1209,8 +1266,11 @@ def _assemble_frame2d_element(
             or sec.elastic_force
             or sec.mixed_elastic
             or sec.shear_rigidity_y != 0.0
+            or sec.integrated_shear
+            or sec.integrated_nonlinear
             or sec.hinge_radau.is_defined()
             or elem.geom_tag == GeomTransfTag.Corotational
+            or force_beam_column2d_has_pdelta_load(e, elem_type, elem.geom_tag, elem_load_offsets)
         ):
             var q_offset = force_basic_offsets[e]
             var state_offset = max(0, q_offset)
@@ -1254,28 +1314,16 @@ def _assemble_frame2d_element(
             node1.y,
             node2.x,
             node2.y,
+            thermal=sec.modified_beam_temperature(),
         )
         var geom = elem.geom_transf
         if geom == "Linear":
             k_global = beam_global_stiffness(
-                sec.E,
-                sec.A,
-                sec.I,
-                node1.x,
-                node1.y,
-                node2.x,
-                node2.y,
+                sec.E, sec.A, sec.I, node1.x, node1.y, node2.x, node2.y, sec.bending_z
             )
         elif geom == "PDelta":
             k_global = beam2d_pdelta_global_stiffness(
-                sec.E,
-                sec.A,
-                sec.I,
-                node1.x,
-                node1.y,
-                node2.x,
-                node2.y,
-                u_elem6,
+                sec.E, sec.A, sec.I, node1.x, node1.y, node2.x, node2.y, u_elem6, sec.bending_z
             )
         else:
             abort("forceBeamColumn2d/dispBeamColumn2d supports geomTransf Linear or PDelta")
@@ -1351,6 +1399,8 @@ def _assemble_frame2d_element(
             elem.num_int_pts,
             k_elem6,
             f_elem6,
+            integrated_shear=sec.integrated_shear,
+            geometric=sec.integrated_nonlinear,
         )
     for a in range(6):
         var Aidx = dof_map6[a]

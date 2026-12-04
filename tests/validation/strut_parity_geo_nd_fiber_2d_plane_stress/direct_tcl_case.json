@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_nd_fiber_2d_plane_stress",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/nd_fiber_2d_plane_stress.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Plane-stress J2 beam fibers condense the transverse stress under cyclic loading."
+}

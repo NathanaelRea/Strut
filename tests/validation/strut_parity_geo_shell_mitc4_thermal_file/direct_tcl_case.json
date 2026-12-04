@@ -1,0 +1,8 @@
+{
+  "name": "strut_parity_geo_shell_mitc4_thermal_file",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/shell_mitc4_thermal_file.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "tcl_source_version": "3.8.0"
+}

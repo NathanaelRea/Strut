@@ -12,7 +12,8 @@ from sections.fiber3d import (
     fiber_section3d_set_trial_instance,
 )
 from sections.shell_layered import ShellNDLayer, ShellNDLayerState
-from solver.run_case.analysis_context import AnalysisDomain, AnalysisStepBase
+from solver.assembly.context import ActiveElementLoadState
+from solver.run_case.analysis_context import AnalysisDomain, AnalysisModel, AnalysisStepBase
 from std.testing import assert_equal, assert_false
 from tag_types import UniMaterialTypeTag
 
@@ -81,7 +82,9 @@ def main() raises:
     var active_ids: List[Int] = [0]
     var committed = -0.001
     set_trial(domain, committed, offset2)
-    domain.commit_static(active_ids)
+    var model = AnalysisModel()
+    model.assembly.elem_uniaxial_state_ids = active_ids.copy()
+    domain.commit_static(model, ActiveElementLoadState())
     domain.revert_to_committed(active_ids)
     check_reverted(domain, committed)
 

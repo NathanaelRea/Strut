@@ -1,3 +1,4 @@
+from solver.frequency_damping import FrequencyDampingHistory
 from solver.assembly.context import (
     AssemblyModel,
     AssemblyState,
@@ -14,6 +15,8 @@ from solver.assembly.stiffness_internal_links import (
     _LinkVector,
     _zero_length_row,
     _two_node_link_tgl,
+    _matrix_link_geometry,
+    link_global_matrix,
     _two_node_link_tlb,
 )
 from solver.assembly.stiffness_internal_shared import (
@@ -121,7 +124,7 @@ def _find_damping_input(dampings: List[DampingInput], tag: Int) -> Int:
     return -1
 
 
-def _zero_length_secstif_active(
+def _zero_length_damping_factor(
     damping: DampingInput,
     time: Float64,
     dt: Float64,
@@ -171,10 +174,10 @@ def assemble_zero_length_damping_committed_typed(
         var damping_index = _find_damping_input(dampings, elem.damping_tag)
         if damping_index < 0:
             abort("zeroLength damping not found")
-        var damping = dampings[damping_index]
+        ref damping = dampings[damping_index]
         if damping.type != "SecStif":
             abort("unsupported zeroLength damping type")
-        var factor = _zero_length_secstif_active(
+        var factor = _zero_length_damping_factor(
             damping,
             time,
             dt,
@@ -252,10 +255,10 @@ def assemble_zero_length_damping_trial_typed(
         var damping_index = _find_damping_input(dampings, elem.damping_tag)
         if damping_index < 0:
             abort("zeroLength damping not found")
-        var damping = dampings[damping_index]
+        ref damping = dampings[damping_index]
         if damping.type != "SecStif":
             abort("unsupported zeroLength damping type")
-        var factor = _zero_length_secstif_active(
+        var factor = _zero_length_damping_factor(
             damping,
             time,
             dt,
@@ -330,6 +333,7 @@ def assemble_zero_length_damping_sparse[
     mut k_flat: List[Float64],
     mut sink: S,
     u: List[Float64] = List[Float64](),
+    include_n4_linear: Bool = False,
 ):
     """Constant uniaxial damping scattered into the transient matrix."""
     ref nodes = assembly_model.typed_nodes
@@ -344,6 +348,32 @@ def assemble_zero_length_damping_sparse[
     sink.zero_matrix()
     for e in range(len(elements)):
         var elem = elements[e].copy()
+        if elem.masonry_panel:
+            continue
+        if len(elem.n4_biaxial) != 0:
+            ref geometry = elem.n4_biaxial[0]
+            var eta = materials_by_id[elem.material].viscous_coefficient
+            var eta1 = eta
+            var eta2 = eta
+            var second_axis = geometry.axis_second
+            comptime if trial_materials:
+                var offset = elem_uniaxial_offsets[e]
+                eta1 += uniaxial_states[elem_uniaxial_state_ids[offset]].damping_tangent
+                eta2 += uniaxial_states[elem_uniaxial_state_ids[offset + 1]].damping_tangent
+                # OpenSees' damping tangent projects both blocks along the first diagonal.
+                second_axis = geometry.axis_first
+            else:
+                if not include_n4_linear:
+                    continue
+            if eta1 != 0.0 or eta2 != 0.0:
+                var n = elem.dof_count
+                _zero_flat_prefix(k_flat, n * n)
+                geometry.add_block(
+                    ndf, 0, geometry.axis_first, eta1 * elem.area / geometry.length, k_flat
+                )
+                geometry.add_block(ndf, 1, second_axis, eta2 * elem.area / geometry.length, k_flat)
+                sink.add_element_matrix_flat(e, elem_free_pool, elem_free_offsets[e], n, k_flat)
+            continue
         comptime if trial_materials:
             if (
                 elem.type_tag != ElementTypeTag.Truss
@@ -363,7 +393,7 @@ def assemble_zero_length_damping_sparse[
                 if eta != 0.0:
                     has_damping = True
                     break
-            if not has_damping:
+            if not has_damping or len(elem.link_matrix) != 0:
                 continue
         else:
             if elem.damp_material_count <= 0 and not elem.has_viscous_material:
@@ -372,9 +402,10 @@ def assemble_zero_length_damping_sparse[
         var node2 = nodes[elem.node_index_2]
         var n = elem.dof_count
         _zero_flat_prefix(k_flat, n * n)
-        var dx = node2.x - node1.x
-        var dy = node2.y - node1.y
-        var dz = node2.z - node1.z if ndm == 3 else 0.0
+        var shift = elem.truss_reference_shift
+        var dx = node2.x - node1.x + shift[0]
+        var dy = node2.y - node1.y + shift[1]
+        var dz = node2.z - node1.z + shift[2] if ndm == 3 else 0.0
         var length = sqrt(dx * dx + dy * dy + dz * dz)
         if elem.type_tag == ElementTypeTag.Truss:
             var axis = _LinkVector(fill=0.0)
@@ -426,6 +457,13 @@ def assemble_zero_length_damping_sparse[
         if two_node_link:
             var tgl = _two_node_link_tgl(ndm, ndf, trans)
             var tlb = _two_node_link_tlb(ndm, ndf, elem, length)
+            if len(elem.link_damping) != 0:
+                var geometry = _matrix_link_geometry(elem, nodes, ndm, ndf)
+                var coupled = link_global_matrix(
+                    elem, ndf, ndm, geometry[1], geometry[2], elem.link_damping
+                )
+                for i in range(n * n):
+                    k_flat[i] += coupled[i]
             for m in range(elem.material_count):
                 var row = _LinkVector(fill=0.0)
                 for i in range(n):
@@ -465,7 +503,7 @@ def _add_damping_row(row: _LinkVector, eta: Float64, n: Int, mut matrix: List[Fl
                 matrix[i * n + j] += ri * eta * rj
 
 
-def assemble_zero_length_damping_secstif_sparse[
+def assemble_zero_length_damping_history_sparse[
     S: ElementMatrixSink
 ](
     model: AnalysisModel,
@@ -479,13 +517,6 @@ def assemble_zero_length_damping_secstif_sparse[
     mut sink: S,
     mut F_damp: List[Float64],
 ) raises:
-    """SecStif zero-length damper force and tangent.
-
-    `use_trial_state=False` reproduces `assemble_zero_length_damping_committed_typed`
-    (force from committed stress, committed tangent); `True` reproduces
-    `assemble_zero_length_damping_trial_typed` (incremental trial force, trial
-    tangent). The matrix goes to `sink` only when `assemble_matrix` is set.
-    """
     ref nodes = model.assembly.typed_nodes
     ref elements = model.assembly.typed_elements
     ref dampings = model.dampings
@@ -509,10 +540,8 @@ def assemble_zero_length_damping_secstif_sparse[
         var damping_index = _find_damping_input(dampings, elem.damping_tag)
         if damping_index < 0:
             abort("zeroLength damping not found")
-        var damping = dampings[damping_index]
-        if damping.type != "SecStif":
-            abort("unsupported zeroLength damping type")
-        var factor = _zero_length_secstif_active(
+        ref damping = dampings[damping_index]
+        var factor = _zero_length_damping_factor(
             damping,
             time,
             dt,
@@ -555,7 +584,20 @@ def assemble_zero_length_damping_secstif_sparse[
             ref state = uniaxial_states[state_index]
             var force: Float64
             var tangent: Float64
-            if use_trial_state:
+            if len(damping.filters):
+                ref history = assembly_state.frequency_damping[offset + m]
+                var stress = state.sig_t if use_trial_state else state.sig_c
+                var (damping_force, gain) = history.trial(
+                    damping.filters, stress, state.sig_c, dt, factor
+                )
+                if use_trial_state:
+                    force = damping_force
+                    tangent = gain * state.tangent_t
+                else:
+                    # The linear driver uses K_d * u minus this affine constant.
+                    force = gain * stress - damping_force
+                    tangent = gain * state.tangent_c
+            elif use_trial_state:
                 force = factor * km * (state.sig_t - state.sig_c)
                 tangent = km * state.tangent_t
             else:
@@ -574,3 +616,92 @@ def assemble_zero_length_damping_secstif_sparse[
                         k_flat[i * n + j] += ri * tangent * rj
         if assemble_matrix:
             sink.add_element_matrix_flat(e, elem_free_pool, elem_free_offsets[e], n, k_flat)
+
+
+def commit_zero_length_damping(
+    model: AnalysisModel,
+    states: List[UniMaterialState],
+    mut histories: List[FrequencyDampingHistory],
+    time: Float64,
+    dt: Float64,
+    static_step: Bool = False,
+) raises:
+    if len(histories) == 0 or (not static_step and dt <= 0.0):
+        return
+    for e in range(len(model.assembly.typed_elements)):
+        ref elem = model.assembly.typed_elements[e]
+        if elem.type_tag != ElementTypeTag.ZeroLength or elem.damping_tag < 0:
+            continue
+        var index = _find_damping_input(model.dampings, elem.damping_tag)
+        ref damping = model.dampings[index]
+        if len(damping.filters) == 0:
+            continue
+        var factor = _zero_length_damping_factor(
+            damping, time, dt, model.time_series, model.time_series_values, model.time_series_times
+        )
+        var before_activation = static_step or (
+            time < damping.deactivate_time and time <= damping.activate_time
+        )
+        var active = (
+            not static_step and damping.activate_time < time and time < damping.deactivate_time
+        )
+        var offset = model.assembly.elem_uniaxial_offsets[e]
+        for m in range(model.assembly.elem_uniaxial_counts[e]):
+            ref state = states[model.assembly.elem_uniaxial_state_ids[offset + m]]
+            histories[offset + m].commit(
+                damping.filters, state.sig_t, state.sig_c, dt, factor, before_activation, active
+            )
+
+
+def zero_length_frequency_damping_response(
+    model: AnalysisModel, state: AssemblyState, element: Int, basic: Bool
+) -> List[Float64]:
+    ref elem = model.assembly.typed_elements[element]
+    var index = _find_damping_input(model.dampings, elem.damping_tag)
+    var values: List[Float64] = []
+    if (
+        elem.type_tag != ElementTypeTag.ZeroLength
+        or index < 0
+        or len(model.dampings[index].filters) == 0
+    ):
+        return values^
+    var offset = model.assembly.elem_uniaxial_offsets[element]
+    var count = model.assembly.elem_uniaxial_counts[element]
+    if basic:
+        for i in range(count):
+            values.append(state.frequency_damping[offset + i].force)
+        return values^
+    ref nodes = model.assembly.typed_nodes
+    ref node1 = nodes[elem.node_index_1]
+    ref node2 = nodes[elem.node_index_2]
+    var ndm = model.assembly.ndm
+    var ndf = model.assembly.ndf
+    var trans = link_orientation_matrix(
+        ndm,
+        node1.x,
+        node1.y,
+        node1.z,
+        node2.x,
+        node2.y,
+        node2.z,
+        elem.has_orient_x,
+        elem.orient_x_1,
+        elem.orient_x_2,
+        elem.orient_x_3,
+        elem.has_orient_y,
+        elem.orient_y_1,
+        elem.orient_y_2,
+        elem.orient_y_3,
+        False,
+    )
+    values.resize(elem.dof_count, 0.0)
+    for i in range(count):
+        var row = _zero_length_row(_elem_dir(elem, i), ndm, ndf, trans)
+        var force = state.frequency_damping[offset + i].force
+        for j in range(len(values)):
+            values[j] += row[j] * force
+    if elem.link_reduced_1d:
+        # The internal plane model has one padding DOF at each node.
+        values[1] = values[2]
+        values.resize(2, 0.0)
+    return values^

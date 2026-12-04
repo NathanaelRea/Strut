@@ -1,0 +1,9 @@
+{
+  "name": "strut_parity_material_backbone_curves",
+  "entry_tcl": "tests/fixtures/strut_parity/material_backbone_curves.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "tcl_source_version": "3.8.0",
+  "notes": "Individual material force, stress and tangent histories across positive and negative strains using fifteen hysteretic backbone definitions and distinct multipliers."
+}

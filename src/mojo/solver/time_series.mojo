@@ -1,13 +1,32 @@
 from std.collections import List
-from std.math import asin, floor, sin
+from std.math import asin, cos, floor, sin
+from solver.stochastic_process import ProcessFilter, ProcessModulator, MODULATOR_SIZE
 from std.os import abort
 from tag_types import TimeSeriesTypeTag
+
+
+def waveform_tag(kind: String) -> Int:
+    if kind == "Rectangular":
+        return TimeSeriesTypeTag.Rectangular
+    if kind == "Ramp":
+        return TimeSeriesTypeTag.Ramp
+    if kind == "Triangle":
+        return TimeSeriesTypeTag.Triangle
+    if kind == "Pulse":
+        return TimeSeriesTypeTag.Pulse
+    if kind == "MPAcc":
+        return TimeSeriesTypeTag.MPAcc
+    if kind in ["Trig", "Sine"]:
+        return TimeSeriesTypeTag.Trig
+    return TimeSeriesTypeTag.Unknown
 
 
 struct TimeSeriesInput(ImplicitlyCopyable, Movable):
     var tag: Int
     var type_tag: Int
     var factor: Float64
+    var pattern_scale: Float64
+    var replaces_tag: Bool
     var has_dt: Bool
     var dt: Float64
     var start_time: Float64
@@ -19,6 +38,12 @@ struct TimeSeriesInput(ImplicitlyCopyable, Movable):
     var t_start: Float64
     var t_finish: Float64
     var period: Float64
+    var ramp_duration: Float64
+    var smoothness: Float64
+    var pulse_width: Float64
+    var gamma_mp: Float64
+    var nu_mp: Float64
+    var modulator_count: Int
     var phase_shift: Float64
     var zero_shift: Float64
 
@@ -26,6 +51,8 @@ struct TimeSeriesInput(ImplicitlyCopyable, Movable):
         self.tag = -1
         self.type_tag = TimeSeriesTypeTag.Unknown
         self.factor = 1.0
+        self.pattern_scale = 1.0
+        self.replaces_tag = False
         self.has_dt = False
         self.dt = 0.0
         self.start_time = 0.0
@@ -37,8 +64,28 @@ struct TimeSeriesInput(ImplicitlyCopyable, Movable):
         self.t_start = 0.0
         self.t_finish = 0.0
         self.period = 0.0
+        self.ramp_duration = 0.0
+        self.smoothness = 0.0
+        self.pulse_width = 0.5
+        self.gamma_mp = 1.0
+        self.nu_mp = 90.0
+        self.modulator_count = 0
         self.phase_shift = 0.0
         self.zero_shift = 0.0
+
+    def waveform_interval(self) -> Tuple[Float64, Float64]:
+        if self.type_tag == TimeSeriesTypeTag.Ramp:
+            return (self.t_start, self.t_start + self.ramp_duration)
+        if self.type_tag == TimeSeriesTypeTag.MPAcc:
+            return (0.0, self.t_finish - self.t_start)
+        if self.type_tag in [
+            TimeSeriesTypeTag.Trig,
+            TimeSeriesTypeTag.Rectangular,
+            TimeSeriesTypeTag.Pulse,
+            TimeSeriesTypeTag.Triangle,
+        ]:
+            return (self.t_start, self.t_finish - self.t_start)
+        return (0.0, 0.0)
 
 
 def find_time_series_input(ts_list: List[TimeSeriesInput], tag: Int) -> Int:
@@ -57,6 +104,16 @@ def _path_time_input(ts: TimeSeriesInput, idx: Int, path_time: List[Float64]) ra
 
 
 def eval_time_series_input(
+    ts: TimeSeriesInput,
+    t: Float64,
+    path_values: List[Float64],
+    path_time: List[Float64],
+) raises -> Float64:
+    var factor = _eval_unscaled_time_series(ts, t, path_values, path_time)
+    return factor * ts.pattern_scale
+
+
+def _eval_unscaled_time_series(
     ts: TimeSeriesInput,
     t: Float64,
     path_values: List[Float64],
@@ -114,6 +171,84 @@ def eval_time_series_input(
                 var v2 = path_values[ts.values_offset + i + 1]
                 return ts.factor * (v1 + (v2 - v1) * (t - t1) / (t2 - t1))
         return 0.0
+    if ts.type_tag == TimeSeriesTypeTag.SimulatedRandomProcess:
+        if t == 0.0:
+            return 0.0
+        var sum = 0.0
+        for i in range(ts.values_offset, ts.values_offset + ts.values_count, 3):
+            sum += path_values[i + 2] * cos(path_values[i] * t + path_values[i + 1])
+        return ts.zero_shift + sum
+    if ts.type_tag == TimeSeriesTypeTag.DiscretizedRandomProcess:
+        var data_size = MODULATOR_SIZE * ts.modulator_count
+        var variable_count = ts.values_count - data_size
+        if t == 0.0 or variable_count == 0 or ts.time_count != variable_count:
+            return 0.0
+        var sum = 0.0
+        for i in range(ts.values_offset, ts.values_offset + data_size, MODULATOR_SIZE):
+            var filter = ProcessFilter(Int(path_values[i + 1]), 1.0, path_values[i + 3])
+            filter.frequency = path_values[i + 2]
+            var data = SIMD[DType.float64, 8](0)
+            for j in range(5):
+                data[j] = path_values[i + 4 + j]
+            var modulator = ProcessModulator(Int(path_values[i]), filter, data)
+            var filtered = 0.0
+            for j in range(variable_count):
+                var lag = t - path_time[ts.time_offset + j]
+                filtered += path_values[ts.values_offset + data_size + j] * filter.amplitude(lag)
+                if lag < 0.0:
+                    break
+            sum += filtered * modulator.amplitude(t)
+        return ts.zero_shift + ts.factor * sum
+    if ts.type_tag == TimeSeriesTypeTag.Ramp:
+        var x = (t - ts.t_start) / ts.ramp_duration
+        var shape = ts.smoothness
+        var amplitude = 0.0
+        if x >= 1.0:
+            amplitude = 1.0
+        elif x > 0.0:
+            if x <= 0.5 * shape:
+                amplitude = 2.0 * x * x / (shape * (2.0 - shape))
+            elif x <= 1.0 - 0.5 * shape:
+                amplitude = 0.5 + (2.0 * x - 1.0) / (2.0 - shape)
+            else:
+                amplitude = 1.0 - 2.0 * (x - 1.0) ** 2 / (shape * (2.0 - shape))
+        return ts.zero_shift + ts.factor * amplitude
+    if ts.type_tag in [
+        TimeSeriesTypeTag.Rectangular,
+        TimeSeriesTypeTag.Triangle,
+        TimeSeriesTypeTag.Pulse,
+        TimeSeriesTypeTag.MPAcc,
+    ]:
+        if t < ts.t_start or t > ts.t_finish:
+            return 0.0
+        if ts.type_tag == TimeSeriesTypeTag.Rectangular:
+            return ts.factor
+        var period = ts.period if ts.period != 0.0 else 1.0
+        if ts.type_tag == TimeSeriesTypeTag.MPAcc:
+            var pi = 2.0 * asin(1.0)
+            if ts.period == 0.0:
+                period = pi
+            var angle = 2.0 * pi * t / period
+            var carrier = angle - pi * ts.gamma_mp + ts.nu_mp * pi / 180.0
+            var envelope = angle / ts.gamma_mp
+            var response = sin(envelope) * cos(carrier) - ts.gamma_mp * sin(carrier) * (
+                1.0 - cos(envelope)
+            )
+            return ts.factor * pi / (period * ts.gamma_mp) * response
+        var shift = ts.phase_shift
+        if ts.type_tag == TimeSeriesTypeTag.Triangle:
+            if ts.factor == 0.0:
+                return 0.0
+            shift -= ts.zero_shift / (ts.factor / (period / 4.0))
+        var cycle = (t + shift - ts.t_start) / period
+        cycle -= floor(cycle)
+        if ts.type_tag == TimeSeriesTypeTag.Pulse:
+            return ts.zero_shift + (ts.factor if cycle < ts.pulse_width else 0.0)
+        if cycle < 0.25:
+            return 4.0 * ts.factor * cycle + ts.zero_shift
+        if cycle < 0.75:
+            return ts.factor * (2.0 - 4.0 * cycle) + ts.zero_shift
+        return ts.factor * (4.0 * cycle - 4.0) + ts.zero_shift
     if ts.type_tag == TimeSeriesTypeTag.Trig:
         if t < ts.t_start or t > ts.t_finish:
             return 0.0

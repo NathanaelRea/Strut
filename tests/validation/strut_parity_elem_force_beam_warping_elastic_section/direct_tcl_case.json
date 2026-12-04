@@ -1,0 +1,10 @@
+{
+  "name": "strut_parity_elem_force_beam_warping_elastic_section",
+  "entry_tcl": "tests/fixtures/strut_parity/elem_force_beam_warping_elastic_section.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "replay_tcl": "live",
+  "tcl_source_version": "3.8.0",
+  "notes": "Four-DOF force-based warping beam with an elastic section under bending, axial and warping load reversal."
+}

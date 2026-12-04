@@ -1,0 +1,9 @@
+{
+  "name": "strut_parity_elem_disp_beam_column_nl_fiber",
+  "entry_tcl": "tests/fixtures/strut_parity/elem_disp_beam_column_nl_fiber.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "tcl_source_version": "3.8.0",
+  "notes": "Planar nonlinear displacement beam with yielding steel fibers, uniform load, and displacement reversals."
+}

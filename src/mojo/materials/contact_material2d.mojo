@@ -33,10 +33,16 @@ struct ContactMaterial2D(ImplicitlyCopyable, Movable):
         self.shear_tangent = self.stiffness
         self.normal_coupling = 0.0
 
-    def evaluate(mut self, slip: Float64, normal: Float64, friction_enabled: Bool):
+    def evaluate(
+        mut self,
+        slip: Float64,
+        normal: Float64,
+        friction_enabled: Bool,
+        tensile_limit: Optional[Float64] = None,
+    ):
         var mu = self.friction if friction_enabled else 0.0
         var cohesion = self.cohesion if friction_enabled else 0.0
-        var tension = min(self.tension, cohesion / mu) if mu != 0.0 else 0.0
+        var tension = tensile_limit.or_else(min(self.tension, cohesion / mu) if mu != 0.0 else 0.0)
         self.normal_force = normal
         self.elastic_slip = self.committed_slip + slip if normal > -tension else 0.0
         var predictor = self.stiffness * self.elastic_slip

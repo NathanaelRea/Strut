@@ -1,4 +1,14 @@
+from materials.asd_plastic_von_mises import (
+    ASDVonMisesDefinition,
+    ASDPlasticVoigt,
+    asd_backstress_name,
+    asd_backstress_supported,
+)
+from materials.multiaxial_cyclic_plasticity import MCPDefinition
 from ..reply import Reply
+from materials.von_papa_damage import von_papa_definition
+from materials.rc_plane_stress import RCPlaneStressInput, RCReinforcementInput
+from materials.thermal_isotropic import ThermalIsotropicDefinition, thermoelastic_softening
 from materials.j2_cyclic_bounding_surface import J2CyclicBoundingSurfaceDef
 from materials.cyc_liq_cpsp import CycLiqCPSPDef
 from materials.cyc_liq_cp import CycLiqCPDef
@@ -21,15 +31,216 @@ from materials.drucker_prager import DruckerPragerDefinition
 from materials.fsam import FSAMInput
 from materials.asd_concrete_3d import ASDConcrete3D, asd_crack_normals
 from materials.asd_concrete_hardening import ASDHardeningLaw, asd_strength_laws
+from materials.uvc_nd import UVCDefinition
+from materials.linear_cap import LinearCapDefinition
+from materials.cap_plasticity import CapPlasticityDefinition, default_cap_plasticity
+from materials.concrete_mcft import ConcreteMcftDefinition
+from materials.linear_elastic_ggmax import GGMaxDefinition
+from materials.j2_fiber import J2FiberDefinition
+from materials.composite_3d_input import Composite3DInput, OrthotropicNDParameters
+from materials.initial_nd_state import InitialNDMaterialInput
+from materials.rotating_membrane import RotatingConcreteInput, SmearedSteelInput
 from materials.j2_plasticity import J2Definition
+from materials.thermal_j2 import thermal_j2_elastic_definition
 from materials.plastic_damage_concrete import PlasticDamageConcrete
 from materials.pressure_dependent_elastic import PressureDependentElasticDef
 from materials.pressure_depend_multi_yield import PressureDependMultiYieldDef
 from materials.pressure_depend_multi_yield_02 import PressureDependMultiYield02Parameters
 from materials.pressure_depend_multi_yield_03 import PressureDependMultiYield03Parameters
 from materials.pressure_independ_multi_yield import PressureIndependMultiYieldDef
-from solver.run_case.input_types import MaterialInput
+from solver.run_case.input_types import MaterialInput, ShellLayerInput
 from ..args import CommandArgs, doubles, expect, optional_integer, optional_number, require
+
+
+def asd_plastic[A: CommandArgs](mut material: MaterialInput, n: Int, args: A) raises:
+    expect(n >= 7, "ASDPlasticMaterial3D requires yield, flow, elasticity and hardening types")
+    var yield_type = args.word(3)
+    var flow_type = args.word(4)
+    var elastic_type = args.word(5)
+    var hardening = args.word(6)
+    var dp_yield = yield_type == "DruckerPrager_YF"
+    var dp_flow = flow_type == "DruckerPrager_PF"
+    var mohr_yield = yield_type == "MohrCoulomb_YF"
+    var mohr_flow = flow_type == "MohrCoulomb_PF"
+    var scalar: String = "DP_cohesion" if dp_yield else "YieldStress"
+    var yield_policy = -1
+    var flow_policy = -1
+    for yp in range(3):
+        for fp in range(3):
+            if not asd_backstress_supported(yp, fp, mohr_yield, mohr_flow, dp_flow):
+                continue
+            var spec = String("BackStress(", asd_backstress_name(yp), "):")
+            if not mohr_yield:
+                spec += scalar + "(ScalarLinearHardeningFunction):"
+            if fp != yp:
+                spec += String("BackStress(", asd_backstress_name(fp), "):")
+            if dp_flow and not dp_yield:
+                spec += "DP_cohesion(ScalarLinearHardeningFunction):"
+            if spec == hardening:
+                yield_policy = yp
+                flow_policy = fp
+    expect(
+        elastic_type == "LinearIsotropic3D_EL"
+        and (dp_yield or mohr_yield or yield_type == "VonMises_YF")
+        and (dp_flow or mohr_flow or flow_type == "VonMises_PF")
+        and yield_policy >= 0,
+        "Unsupported ASDPlasticMaterial3D combination "
+        + yield_type
+        + " "
+        + flow_type
+        + " "
+        + elastic_type
+        + " "
+        + hardening,
+    )
+    var definition = ASDVonMisesDefinition(
+        0,
+        0,
+        ASDPlasticVoigt(0),
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        1,
+        1e-6,
+        1e-6,
+        0.01,
+        110,
+        dp_yield,
+        dp_flow,
+        0,
+        0,
+        0,
+        0,
+        0,
+        100,
+        0,
+        mohr_yield,
+        mohr_flow,
+        0,
+        0,
+        0,
+        0,
+        yield_policy,
+        flow_policy,
+    )
+    var i = 7
+    while i < n:
+        var begin = args.word(i)
+        i += 1
+        if begin == "Begin_Internal_Variables":
+            while i < n and args.word(i) != "End_Internal_Variables":
+                var name = args.word(i)
+                i += 1
+                if name == "BackStress":
+                    expect(i + 6 <= n, "ASDPlasticMaterial3D BackStress requires six components")
+                    for component in range(6):
+                        definition.initial_backstress[component] = args.number(i + component)
+                    i += 6
+                elif name == scalar and not mohr_yield:
+                    expect(i < n, "ASDPlasticMaterial3D requires an initial value for " + scalar)
+                    definition.initial_yield = args.number(i)
+                    i += 1
+                elif name == "DP_cohesion" and dp_flow:
+                    expect(i < n, "ASDPlasticMaterial3D requires an initial value for DP_cohesion")
+                    definition.initial_flow_cohesion = args.number(i)
+                    i += 1
+                else:
+                    raise Error("Unsupported ASDPlasticMaterial3D internal variable " + name)
+        elif begin == "Begin_Model_Parameters":
+            while i < n and args.word(i) != "End_Model_Parameters":
+                var name = args.word(i)
+                var value = args.number(i + 1)
+                if name == "YoungsModulus":
+                    definition.modulus = value
+                elif name == "PoissonsRatio":
+                    definition.poisson = value
+                elif name == "MC_phi" and (mohr_yield or mohr_flow):
+                    definition.mohr_friction = value
+                elif name == "MC_c" and (mohr_yield or mohr_flow):
+                    definition.mohr_cohesion = value
+                elif name == "MC_ds" and (mohr_yield or mohr_flow):
+                    definition.mohr_perturbation = value
+                elif name == "MC_psi" and mohr_flow:
+                    definition.mohr_dilation = value
+                elif name == "InitialP0":
+                    definition.initial_pressure = value
+                elif name == "MassDensity":
+                    material.rho = value
+                elif name == "TensorLinearHardeningParameter":
+                    definition.linear_kinematic = value
+                elif name == "AF_ha":
+                    definition.af_kinematic = value
+                elif name == "AF_cr":
+                    definition.recovery = value
+                elif name == "ScalarLinearHardeningParameter":
+                    definition.isotropic = value
+                elif name == "DP_xi_c" and dp_yield:
+                    definition.cohesion = value
+                elif name == "DP_eta" and dp_yield:
+                    definition.friction = value
+                elif name == "DP_etabar" and dp_flow:
+                    definition.dilation = value
+                i += 2
+        elif begin == "Begin_Integration_Options":
+            while i < n and args.word(i) != "End_Integration_Options":
+                var name = args.word(i)
+                if name == "integration_method":
+                    var method = args.word(i + 1)
+                    expect(
+                        method
+                        in [
+                            "Forward_Euler",
+                            "Runge_Kutta_45_Error_Control",
+                            "Modified_Euler_Error_Control",
+                        ],
+                        "Unsupported ASDPlasticMaterial3D integration method " + method,
+                    )
+                    definition.integration_method = (
+                        2 if method
+                        == "Modified_Euler_Error_Control" else (
+                            0 if method == "Forward_Euler" else 1
+                        )
+                    )
+                elif name == "tangent_type":
+                    var tangent = args.word(i + 1)
+                    expect(
+                        tangent == "Elastic" or tangent == "Continuum" or tangent == "Secant",
+                        "Unsupported ASDPlasticMaterial3D tangent " + tangent,
+                    )
+                    definition.tangent_mode = 2 if tangent == "Secant" else (
+                        1 if tangent == "Continuum" else 0
+                    )
+                elif name == "return_to_yield_surface":
+                    var mode = args.word(i + 1)
+                    expect(
+                        mode in ["Disabled", "One_Step_Return", "Iterative_Return"],
+                        "Unsupported ASDPlasticMaterial3D return mode " + mode,
+                    )
+                    definition.return_mode = 2 if mode == "Iterative_Return" else (
+                        0 if mode == "Disabled" else 1
+                    )
+                elif name == "f_absolute_tol":
+                    definition.yield_tolerance = args.number(i + 1)
+                elif name == "stress_absolute_tol":
+                    definition.error_tolerance = args.number(i + 1)
+                elif name == "rk45_dT_min":
+                    definition.minimum_step = args.number(i + 1)
+                elif name == "rk45_niter_max":
+                    definition.maximum_steps = args.integer(i + 1)
+                elif name == "n_max_iterations":
+                    definition.return_iterations = args.integer(i + 1)
+                else:
+                    raise Error("Unsupported ASDPlasticMaterial3D integration option " + name)
+                i += 2
+        else:
+            raise Error("Unsupported ASDPlasticMaterial3D input block " + begin)
+        expect(i < n, "Missing end of ASDPlasticMaterial3D input block " + begin)
+        i += 1
+    material.type = "ASDPlasticMaterial3D"
+    material.asd_plastic = definition
 
 
 def asd_curve[A: CommandArgs](args: A, mut i: Int, n: Int) raises -> List[Float64]:
@@ -366,17 +577,49 @@ def add_soil_03[
     )
 
 
-def handle[A: CommandArgs](mut builder: CaseBuilder, command: String, args: A) raises -> Reply:
+def handle[
+    A: CommandArgs
+](mut builder: CaseBuilder, command: String, args: A, python: Bool = False) raises -> Reply:
     var n = args.count()
     require(builder.dimension > 0, "command")
     expect(n >= 4, "nDMaterial expects type, tag and parameters")
     var kind = args.word(1)
+    if kind == "PlaneStressMaterial":
+        kind = "PlaneStress"
+    elif kind == "PlateFiberMaterial":
+        kind = "PlateFiber"
+    elif kind == "BeamFiberMaterial":
+        kind = "BeamFiber"
+    elif kind == "BeamFiberMaterial2d":
+        kind = "BeamFiber2d"
     var material = MaterialInput()
     material.id = args.integer(2)
     material.type = kind
     if kind in ["ElasticIsotropic", "ElasticIsotropic3D"]:
         expect(n == 5 or n == 6, "ElasticIsotropic expects tag E nu ?rho?")
         material.type = "ElasticIsotropic"
+        material.isotropic_3d = kind == "ElasticIsotropic3D"
+        material.E = args.number(3)
+        material.nu = args.number(4)
+        material.rho = optional_number(args, n, 5, 0.0)
+    elif kind in ["ElasticIsotropicThermal", "ElasticIsotropic3DThermal"]:
+        expect(n >= 5, kind + " expects tag E nu ?rho alpha ?softening??")
+        material.type = "ElasticIsotropicThermal"
+        material.E = args.number(3)
+        material.nu = args.number(4)
+        if n >= 7:
+            material.rho = args.number(5)
+            material.alpha = args.number(6)
+        material.thermal_isotropic = ThermalIsotropicDefinition(
+            material.E,
+            material.nu,
+            material.rho,
+            material.alpha,
+            thermoelastic_softening(args.word(7)) if n == 8 else 0,
+        )
+    elif kind in ["IncrementalElasticIsotropic3D", "incrementalElasticIsotropic3D"]:
+        expect(n >= 5, kind + " expects tag E nu ?rho?")
+        material.type = "IncrementalElasticIsotropic3D"
         material.E = args.number(3)
         material.nu = args.number(4)
         material.rho = optional_number(args, n, 5, 0.0)
@@ -390,6 +633,11 @@ def handle[A: CommandArgs](mut builder: CaseBuilder, command: String, args: A) r
         require(n <= 26, kind + " trailing arguments")
         add_manzari_dafalias(builder, material, doubles(args, 3, n))
         return Reply()
+    elif kind == "ManzariDafaliasRO":
+        expect(n >= 24, kind + " missing required parameters")
+        require(n <= 30, kind + " trailing arguments")
+        add_manzari_dafalias(builder, material, doubles(args, 3, n))
+        return Reply()
     elif kind == "PM4Sand":
         expect(n >= 7, kind + " missing required parameters")
         require(n <= 31, kind + " trailing arguments")
@@ -400,7 +648,7 @@ def handle[A: CommandArgs](mut builder: CaseBuilder, command: String, args: A) r
         require(n <= 32, kind + " trailing arguments")
         add_pm4silt(builder, material, doubles(args, 3, n))
         return Reply()
-    elif kind in ["stressDensity", "StressDensity"]:
+    elif kind in ["stressDensity", "StressDensity", "StressDensityModel"]:
         expect(n >= 20, kind + " missing required parameters")
         require(n == 20, kind + " extended parameters")
         add_stress_density(builder, material, doubles(args, 3, n))
@@ -451,25 +699,60 @@ def handle[A: CommandArgs](mut builder: CaseBuilder, command: String, args: A) r
         material.j2_cyclic_bounding_surface = J2CyclicBoundingSurfaceDef(
             p[0], p[1], p[2], material.rho, p[4], p[5], p[6], p[7], p[8]
         )
-    elif kind == "ContactMaterial2D":
-        expect(n == 7, "ContactMaterial2D expects tag mu G c t")
+    elif kind == "AcousticMedium":
+        expect(n >= 5, "AcousticMedium requires tag, bulk modulus and density")
+        material.K = args.number(3)
+        material.rho = args.number(4)
+        material.C = optional_number(args, n, 5, 0.0)
+    elif kind in ["ContactMaterial2D", "ContactMaterial3D"]:
+        expect(n == 7, kind + " expects tag mu G c t")
         for i in range(4):
             material.contact_parameters[i] = args.number(i + 3)
         expect(
             material.contact_parameters[1] > 0.0,
-            "ContactMaterial2D requires positive tangential stiffness",
+            kind + " requires positive tangential stiffness",
         )
     elif kind == "ASDConcrete3D":
         asd_concrete(material, n, args)
-    elif kind in ["J2Plasticity", "J2"]:
-        expect(n >= 9, "J2Plasticity expects tag K G sig0 sigInf delta H ?eta?")
-        require(n <= 10, "J2Plasticity trailing arguments")
+    elif kind in ["J2Plasticity", "J2", "J2PlasticityThermal", "J2Thermal"]:
+        expect(n >= 9, kind + " expects tag K G sig0 sigInf delta H ?eta?")
+        if kind in ["J2Plasticity", "J2"]:
+            require(n <= 10, kind + " trailing arguments")
         var p = doubles(args, 3, 9)
-        material.type = "J2Plasticity"
+        material.type = kind
+        if kind == "J2":
+            material.type = "J2Plasticity"
+        elif kind == "J2Thermal":
+            material.type = "J2PlasticityThermal"
         material.K = p[0]
         material.j2 = J2Definition(
-            p[0], p[1], p[2], p[3], p[4], p[5], optional_number(args, n, 9, 0.0)
+            p[0], p[1], p[2], p[3], p[4], p[5], optional_number(args, n, 9, 0.0), None
         )
+        if material.type == "J2PlasticityThermal":
+            material.thermal_isotropic = thermal_j2_elastic_definition(material.j2.value())
+    elif kind in ["J2BeamFiber", "J2PlateFibre"]:
+        expect(n >= 8, kind + " expects tag E nu sigmaY Hiso Hkin ?rho? ?sigmaYn?")
+        var plate = kind == "J2PlateFibre"
+        var p = doubles(args, 3, 8)
+        var density = optional_number(args, n, 8, 0.0)
+        material.rho = density if plate else 0.0
+        material.j2_fiber = J2FiberDefinition(
+            p[0],
+            p[1],
+            abs(p[2]) if plate else p[2],
+            abs(optional_number(args, n, 9, p[2])) if plate else p[2],
+            p[3],
+            p[4],
+            5 if plate else (2 if builder.dimension == 2 else 3),
+        )
+    elif kind in ["Simplified3DJ2", "3DJ2", "PlaneStressSimplifiedJ2"]:
+        expect(n >= 8, kind + " expects tag G K sig0 H_kin H_iso")
+        var p = doubles(args, 3, 8)
+        material.type = (
+            "PlaneStressSimplifiedJ2" if kind == "PlaneStressSimplifiedJ2" else "Simplified3DJ2"
+        )
+        material.K = p[1]
+        material.j2 = J2Definition(p[1], p[0], p[2], p[2], 0.0, p[4], 0.0, p[3])
     elif kind in [
         "PlasticDamageConcrete",
         "PlasticDamageConcrete3d",
@@ -492,12 +775,415 @@ def handle[A: CommandArgs](mut builder: CaseBuilder, command: String, args: A) r
             optional_number(args, n, 9, 2.0),
             optional_number(args, n, 10, 0.75),
         )
+    elif kind == "ElasticPlaneStress":
+        expect(n == 6, kind + " expects tag E nu rho")
+        material.E = args.number(3)
+        material.nu = args.number(4)
+        material.rho = args.number(5)
+    elif kind == "ElasticOrthotropicPlaneStress":
+        expect(n == 9, kind + " expects tag E1 E2 nu12 nu21 G12 rho")
+        for i in range(5):
+            material.orthotropic[i] = args.number(3 + i)
+        material.rho = args.number(8)
     elif kind in ["ElasticOrthotropic", "ElasticOrthotropic3D"]:
         expect(n in [12, 13], kind + " expects nine elastic constants and optional density")
         material.type = "ElasticOrthotropic"
         for i in range(9):
             material.orthotropic[i] = args.number(3 + i)
         material.rho = optional_number(args, n, 12, 0.0)
+    elif kind == "InitStrain" or kind in [
+        "InitStress",
+        "InitStressMaterial",
+        "InitStressND",
+        "InitStressNDMaterial",
+    ]:
+        material.base_material = args.integer(3)
+        expect(
+            material.base_material in builder.materials_state.nd_tags,
+            kind + " base material not found",
+        )
+        var strain = Array[Float64, 6](fill=0.0)
+        var stress: Optional[Float64] = None
+        if kind == "InitStrain":
+            expect(n in [5, 10], kind + " expects one or six initial strain values")
+            if n == 5:
+                var value = args.number(4)
+                for i in range(3):
+                    strain[i] = value
+            else:
+                for i in range(6):
+                    strain[i] = args.number(4 + i)
+        else:
+            expect(n >= 5, kind + " expects tag matTag sig0 ?dimension?")
+            material.type = "InitStressNDMaterial"
+            stress = args.number(4)
+            if n >= 6:
+                # The scalar factory reads the dimension but uses the copied material's order.
+                _ = args.integer(5)
+        material.initial_nd = InitialNDMaterialInput(strain^, stress)
+    elif kind == "Orthotropic":
+        expect(
+            n >= 19,
+            "Orthotropic expects a base material, nine elastic constants, and six stress factors",
+        )
+        var child = args.integer(3)
+        expect(child in builder.materials_state.nd_tags, kind + " constituent material not found")
+        var values = OrthotropicNDParameters(fill=0.0)
+        for i in range(15):
+            values[i] = args.number(4 + i)
+        for i in range(9, 15):
+            expect(values[i] > 0.0, "Orthotropic requires positive stress factors")
+        material.composite_3d = Composite3DInput(
+            [child],
+            [1.0],
+            False,
+            10,
+            1.0e-4,
+            1.0e-8,
+            False,
+            None,
+            values^,
+        )
+    elif kind == "MinMax":
+        expect(n >= 4, "nD MinMax expects a constituent material")
+        var child = args.integer(3)
+        expect(child in builder.materials_state.nd_tags, kind + " constituent material not found")
+        var minimum = -1.0e16
+        var maximum = 1.0e16
+        var index = 4
+        while index + 1 < n:
+            var word = args.word(index).lower()
+            if word == "-min":
+                minimum = args.number(index + 1)
+            elif word == "-max":
+                maximum = args.number(index + 1)
+            else:
+                raise Error("invalid nD MinMax option " + word)
+            index += 2
+        material.type = "MinMaxND"
+        material.composite_3d = Composite3DInput(
+            [child],
+            [1.0],
+            False,
+            10,
+            1.0e-4,
+            1.0e-8,
+            False,
+            (minimum, maximum),
+            None,
+        )
+    elif kind in ["Parallel3D", "Series3D"]:
+        var children: List[Int] = []
+        var weights: List[Float64] = []
+        var max_iterations = 10
+        var relative_tolerance = 1.0e-4
+        var absolute_tolerance = 1.0e-8
+        var verbose = False
+        var index = 3
+        while index < n:
+            var word = args.word(index)
+            if word in ["-weights", "-maxIter", "-relTol", "-absTol", "-verbose"]:
+                break
+            var child = args.integer(index)
+            expect(
+                child in builder.materials_state.nd_tags,
+                kind + " constituent material not found",
+            )
+            children.append(child)
+            index += 1
+        while index < n:
+            var word = args.word(index)
+            index += 1
+            if word == "-weights":
+                expect(len(weights) == 0, kind + " duplicate -weights")
+                while index < n and args.word(index) not in [
+                    "-weights",
+                    "-maxIter",
+                    "-relTol",
+                    "-absTol",
+                    "-verbose",
+                ]:
+                    weights.append(args.number(index))
+                    index += 1
+            elif kind == "Series3D" and word == "-verbose":
+                verbose = True
+            elif kind == "Series3D" and word in ["-maxIter", "-relTol", "-absTol"]:
+                expect(index < n, kind + " missing option value")
+                if word == "-maxIter":
+                    max_iterations = abs(args.integer(index))
+                elif word == "-relTol":
+                    relative_tolerance = abs(args.number(index))
+                else:
+                    absolute_tolerance = abs(args.number(index))
+                index += 1
+        if len(weights) == 0:
+            weights.resize(len(children), 1.0)
+        expect(
+            len(children) > 0 and len(weights) == len(children),
+            kind + " requires equal numbers of materials and weights",
+        )
+        material.composite_3d = Composite3DInput(
+            children^,
+            weights^,
+            kind == "Series3D",
+            max_iterations,
+            relative_tolerance,
+            absolute_tolerance,
+            verbose,
+            None,
+            None,
+        )
+    elif kind == "PlaneStressRebarMaterial":
+        expect(n >= 5, kind + " expects tag material angle")
+        material.base_material = args.integer(3)
+        expect(
+            material.base_material in builder.materials_state.uniaxial_tags,
+            kind + " uniaxial material not found",
+        )
+        material.angle = args.number(4)
+    elif kind == "PlaneStressLayeredMaterial":
+        var layers = args.integer(3)
+        expect(
+            1 <= layers <= (n - 4) // 2,
+            kind + " expects tag nLayers followed by material/thickness pairs",
+        )
+        for i in range(layers):
+            var layer = ShellLayerInput()
+            layer.material = args.integer(4 + 2 * i)
+            layer.thickness = args.number(5 + 2 * i)
+            expect(
+                layer.material in builder.materials_state.nd_tags and layer.thickness >= 0.0,
+                kind + " requires an existing material and nonnegative thickness",
+            )
+            material.plane_stress_layers.append(layer)
+    elif kind in ["SmearedSteelDoubleLayer", "SmearedSteelDoubleLayerT2DMaterial01"]:
+        expect(n == 8, kind + " expects tag steel1 steel2 ratio1 ratio2 angle")
+        material.type = "SmearedSteelDoubleLayer"
+        material.smeared_steel = SmearedSteelInput(
+            args.integer(3), args.integer(4), args.number(5), args.number(6), args.number(7)
+        )
+        var steel = material.smeared_steel.value()
+        expect(
+            steel.steel1 in builder.materials_state.uniaxial_tags
+            and steel.steel2 in builder.materials_state.uniaxial_tags,
+            kind + " steel material not found",
+        )
+    elif kind in ["OrthotropicRAConcrete", "OrthotropicRotatingAngleConcreteT2DMaterial01"]:
+        expect(n >= 7, kind + " expects tag concrete epscr epsc rho ?damage options?")
+        material.type = "OrthotropicRAConcrete"
+        var concrete = args.integer(3)
+        expect(
+            concrete in builder.materials_state.uniaxial_tags, kind + " concrete material not found"
+        )
+        material.rho = args.number(6)
+        var coefficient = 0.14
+        var exponent = 0.6
+        for i in range(7, n - 1, 2):
+            var option = args.word(i)
+            if option == "-damageCte1":
+                coefficient = args.number(i + 1)
+            elif option == "-damageCte2":
+                exponent = args.number(i + 1)
+            else:
+                raise Error(kind + " invalid damage option " + option)
+        material.rotating_concrete = RotatingConcreteInput(
+            concrete, args.number(4), args.number(5), coefficient, exponent
+        )
+    elif kind in ["UVCmultiaxial", "UVCplanestress"]:
+        expect(n >= 11, kind + " expects tag E nu fy QInf b DInf a N followed by N C/gamma pairs")
+        var count = args.integer(10)
+        expect(
+            0 <= count <= 8 and n >= 11 + 2 * count, kind + " requires up to eight backstress pairs"
+        )
+        var backstress: List[Float64] = []
+        for i in range(2 * count):
+            backstress.append(args.number(11 + i))
+        material.uvc = UVCDefinition(
+            args.number(3),
+            args.number(4),
+            args.number(5),
+            args.number(6),
+            args.number(7),
+            args.number(8),
+            args.number(9),
+            backstress^,
+            kind == "UVCplanestress",
+        )
+    elif kind in ["ConcreteMcftNonlinear5", "ConcreteMcftNonlinear7"] or (
+        not python and kind in ["ConcreteMcftNonLinear5", "ConcreteMcftNonLinear7"]
+    ):
+        expect(n >= 11, kind + " expects tag fcu ecu Ec fcr Esv fyv alphaV RoV")
+        var incremental = kind.endswith("5")
+        material.type = "ConcreteMcftNonLinear5" if incremental else "ConcreteMcftNonLinear7"
+        _ = args.number(8)  # fyv is consumed by the upstream constructor.
+        _ = args.number(9)  # alphaV is consumed by the upstream constructor.
+        material.concrete_mcft = ConcreteMcftDefinition(
+            incremental,
+            args.number(3),
+            args.number(4),
+            args.number(5),
+            args.number(6),
+            args.number(7),
+            args.number(10),
+        )
+    elif kind in [
+        "ReinforcedConcretePlaneStress",
+        "ReinforceConcretePlaneStress",
+        "FAReinforcedConcretePlaneStress",
+        "FAReinforceConcretePlaneStress",
+        "RAFourSteelRCPlaneStress",
+        "FAFourSteelRCPlaneStress",
+        "PrestressedConcretePlaneStress",
+        "FAPrestressedConcretePlaneStress",
+        "RAFourSteelPCPlaneStress",
+        "FAFourSteelPCPlaneStress",
+    ]:
+        var fixed = kind.startswith("FA")
+        var four = "FourSteel" in kind
+        var prestressed = "Prestressed" in kind or "SteelPC" in kind
+        var count = 4 if four else 2
+        # The rotating two-layer factory reads two unused integers in both frontends.
+        var dummy_count = 2 if kind == "PrestressedConcretePlaneStress" else 0
+        var angle_start = 6 + count + dummy_count
+        var ratio_start = angle_start + count
+        var prestress_start = ratio_start + count
+        var prestress_count = (2 if four else 1) if prestressed else 0
+        var strength_start = prestress_start + prestress_count
+        var modulus = strength_start + (3 if prestressed else 2)
+        expect(n >= modulus + 2, kind + " has too few arguments")
+        if not four and not prestressed:
+            material.type = (
+                "FAReinforcedConcretePlaneStress" if fixed else "ReinforcedConcretePlaneStress"
+            )
+        material.rho = args.number(3)
+        var reinforcement: List[RCReinforcementInput] = []
+        for i in range(count):
+            var tag = args.integer(4 + i)
+            var found = False
+            for entry in builder.input.materials:
+                found = found or (entry.id == tag and entry.type in ["SteelZ01", "TendonL01"])
+            expect(found, kind + " requires SteelZ01 or TendonL01 component " + String(tag))
+            reinforcement.append(
+                RCReinforcementInput(
+                    tag,
+                    args.number(angle_start + i),
+                    args.number(ratio_start + i),
+                    args.number(prestress_start + i) if i < prestress_count else 0.0,
+                )
+            )
+        var concrete = [args.integer(4 + count), args.integer(5 + count)]
+        for tag in concrete:
+            var found = False
+            for entry in builder.input.materials:
+                found = found or (entry.id == tag and entry.type in ["ConcreteZ01", "ConcreteL01"])
+            expect(found, kind + " requires ConcreteZ01 or ConcreteL01 component " + String(tag))
+        for i in range(dummy_count):
+            _ = args.integer(6 + count + i)
+        var first_yield = args.number(strength_start + 1)
+        material.rc_plane_stress = RCPlaneStressInput(
+            fixed,
+            prestressed,
+            concrete[0],
+            concrete[1],
+            abs(args.number(strength_start)),
+            first_yield,
+            args.number(strength_start + 2) if prestressed else first_yield,
+            args.number(modulus),
+            reinforcement^,
+        )
+        _ = args.number(modulus + 1)
+    elif kind == "VonPapaDamage":
+        expect(python, "VonPapaDamage is available through OpenSeesPy")
+        expect(n == 24, "VonPapaDamage expects a tag and 21 material parameters")
+        var values: List[Float64] = []
+        for i in range(3, n):
+            values.append(args.number(i))
+        var definition = von_papa_definition(values)
+        material.rho = definition.density
+        material.von_papa = definition
+    elif kind in ["MultiaxialCyclicPlasticity", "MCP"]:
+        expect(n >= 12, kind + " expects tag rho K G Su Ho h m beta K0 ?eta?")
+        material.type = "MultiaxialCyclicPlasticity"
+        material.rho = args.number(3)
+        material.mcp = MCPDefinition(
+            args.number(4),
+            args.number(5),
+            args.number(6),
+            args.number(7),
+            args.number(8),
+            args.number(9),
+            args.number(10),
+        )
+        _ = args.number(11)
+        if n >= 13:
+            _ = args.number(12)
+    elif kind in ["ASDPlasticMaterial3D", "ASDPlasticMaterial"]:
+        asd_plastic(material, n, args)
+    elif kind == "CapPlasticity":
+        expect(n >= 7, "CapPlasticity expects tag ndm rho G K")
+        var dimensions = args.integer(3)
+        expect(dimensions in [2, 3], "CapPlasticity dimension must be two or three")
+        material.rho = args.number(4)
+        var shear = args.number(5)
+        var bulk = args.number(6)
+        if python:
+            expect(n != 12, "CapPlasticity cannot read ten optional parameters from five arguments")
+            material.cap_plasticity = default_cap_plasticity(dimensions, shear, bulk)
+        elif n == 7:
+            material.cap_plasticity = default_cap_plasticity(dimensions, shear, bulk)
+        else:
+            expect(n >= 17, "CapPlasticity requires all ten optional shape parameters")
+            material.cap_plasticity = CapPlasticityDefinition(
+                dimensions,
+                shear,
+                bulk,
+                args.number(7),
+                args.number(8),
+                args.number(9),
+                args.number(10),
+                args.number(11),
+                args.number(12),
+                args.number(13),
+                args.number(14),
+                -abs(args.number(15)),
+                args.number(16),
+            )
+    elif kind == "TruncatedDP":
+        expect(7 <= n <= 11, "TruncatedDP expects tag ndm rho G K ?theta? ?alpha? ?T? ?tol?")
+        var dimensions = args.integer(3)
+        expect(dimensions in [2, 3], "TruncatedDP dimension must be two or three")
+        material.rho = args.number(4)
+        material.linear_cap = LinearCapDefinition(
+            dimensions,
+            args.number(5),
+            args.number(6),
+            args.number(7) if n >= 8 else 0.11,
+            args.number(8) if n >= 9 else 2.6614e7,
+            -abs(args.number(9)) if n >= 10 else -2.0684e6,
+        )
+        if n == 11:
+            _ = args.number(10)
+    elif kind == "LinearElasticGGmax":
+        expect(n >= 7, kind + " expects tag G K|nu rho curveType ?chi? ?curve parameters?")
+        material.rho = args.number(5)
+        var curve = args.integer(6)
+        var chi = 0.0
+        var start = 7
+        if curve != 0 or (n - start) % 2 == 1:
+            chi = optional_number(args, n, start, 0.0)
+            start += 1
+        var parameters = Array[Float64, 3](fill=0.0)
+        if curve != 0:
+            for i in range(min(n - start, 3)):
+                parameters[i] = args.number(start + i)
+        var definition = GGMaxDefinition(
+            args.number(3), args.number(4), chi, curve, parameters^, [], []
+        )
+        if curve == 0:
+            expect(n - start >= 4, kind + " expects at least two strain/ratio pairs")
+            for i in range(start, n, 2):
+                definition.add_curve_point(args.number(i), args.number(i + 1))
+        material.ggmax = definition^
     elif kind == "PressureDependentElastic3D":
         expect(n >= 6, kind + " expects tag E nu rho ?exponent pressure cutoff?")
         require(n <= 9, kind + " trailing arguments")
@@ -520,9 +1206,11 @@ def handle[A: CommandArgs](mut builder: CaseBuilder, command: String, args: A) r
         material.porous_atmospheric = optional_number(args, n, 6, 101.0)
         add_fluid_solid_porous(builder, material)
         return Reply()
-    elif kind == "DruckerPrager":
-        expect(14 <= n <= 16, "DruckerPrager expects 11 to 13 material parameters")
-        var p = doubles(args, 3, n)
+    elif kind in ["DruckerPrager", "DruckerPragerThermal"]:
+        expect(n >= 14, kind + " expects 11 to 13 material parameters")
+        if kind == "DruckerPrager":
+            require(n <= 16, kind + " trailing arguments")
+        var p = doubles(args, 3, min(n, 16))
         material.drucker_prager = DruckerPragerDefinition(
             p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8], p[9], p[10]
         )
@@ -547,14 +1235,51 @@ def handle[A: CommandArgs](mut builder: CaseBuilder, command: String, args: A) r
         material.fc = args.number(5)
         material.ft = args.number(6)
         material.Es = args.number(7)
+    elif kind in ["BeamFiber2dPS", "BeamFiberMaterial2dPS", "PlaneStrain", "PlaneStrainMaterial"]:
+        expect(n >= 4, kind + " expects tag matTag")
+        material.type = (
+            "BeamFiber2dPS" if kind in ["BeamFiber2dPS", "BeamFiberMaterial2dPS"] else "PlaneStrain"
+        )
+        material.base_material = args.integer(3)
+        expect(
+            material.base_material in builder.materials_state.nd_tags,
+            kind + " base material not found",
+        )
+    elif kind in ["PlateFiberMaterialThermal", "PlateFiberThermal"]:
+        expect(n >= 4, kind + " expects tag matTag")
+        material.type = "PlateFiberMaterialThermal"
+        material.base_material = args.integer(3)
+        var has_thermal_base = False
+        for base in builder.input.materials:
+            if base.id == material.base_material and base.nd_material:
+                has_thermal_base = Bool(base.thermal_isotropic)
+                break
+        expect(has_thermal_base, kind + " requires a thermal 3D base material")
     elif kind in ["PlateFiber", "PlaneStress", "BeamFiber", "BeamFiber2d"]:
         expect(n == 4, kind + " material expects tag matTag")
         material.base_material = args.integer(3)
+    elif kind == "PlateFromPlaneStressThermal":
+        expect(n >= 5, kind + " expects tag matTag gmod")
+        material.base_material = args.integer(3)
+        expect(
+            material.base_material in builder.materials_state.nd_tags,
+            kind + " base material not found",
+        )
+        material.gmod = args.number(4)
     elif kind in ["PlateFromPlaneStress", "PlateFromPlaneStressMaterial"]:
         expect(n == 5, "PlateFromPlaneStress expects tag matTag gmod")
         material.type = "PlateFromPlaneStress"
         material.base_material = args.integer(3)
         material.gmod = args.number(4)
+    elif kind in ["PlateRebarThermal", "PlateRebarMaterialThermal"]:
+        expect(n >= 5, kind + " expects tag matTag angle")
+        material.type = "PlateRebarThermal"
+        material.base_material = args.integer(3)
+        expect(
+            material.base_material in builder.materials_state.uniaxial_tags,
+            kind + " base material not found",
+        )
+        material.angle = args.number(4)
     elif kind in ["PlateRebar", "PlateRebarMaterial"]:
         expect(n == 5, "PlateRebar expects tag matTag angle")
         material.type = "PlateRebar"
@@ -616,6 +1341,25 @@ def handle_soil_parameter[
         "rho",
         "materialState",
         "poissonRatio",
+        "updateStride",
+        "updateOnDemand",
+        "requestUpdate",
+        "debugUpdate",
+        "strideByStep",
+        "updateStrideByStep",
+        "gammaScale",
+        "equivLinearFactor",
+        "chi",
+        "dampingCoeff",
+        "dampUseInitial",
+        "dampingUseInitial",
+        "eps0",
+        "eps0_11",
+        "eps0_22",
+        "eps0_33",
+        "eps0_12",
+        "eps0_23",
+        "eps0_13",
     ]:
         return None
     var tag: Optional[Int] = None

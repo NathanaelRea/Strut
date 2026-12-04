@@ -81,7 +81,7 @@ def test_node_and_element_query_types():
     assert ops.getNodeTags() == []
 
 
-def test_public_inventory_and_unsupported_command(capsys):
+def test_public_inventory_and_invalid_mesh_arguments(capsys):
     reference = pytest.importorskip("openseespy.opensees")
     names = {
         name
@@ -93,7 +93,10 @@ def test_public_inventory_and_unsupported_command(capsys):
     with pytest.raises(ops.OpenSeesError, match="^See stderr output$") as error:
         ops.mesh("line", 1)
     assert type(error.value).__module__ == "opensees"
-    assert capsys.readouterr().err == "unsupported in strut: mesh\n"
+    assert (
+        "mesh line expects a tag, node count, node tags, ID, NDF and size"
+        in capsys.readouterr().err
+    )
 
 
 def static_truss():
@@ -147,3 +150,371 @@ def test_load_const_before_analysis_freezes_zero_factor():
     assert ops.getTime() == 1.25
     assert ops.getLoadFactor(1) == 0.0
     assert ops.nodeDisp(2, 1) == 0.0
+
+
+@pytest.mark.parametrize(
+    ("element", "class_tag", "bubble"),
+    [("PFEMElementBubble", 143, False), ("PFEMElementCompressible", 142, True)],
+)
+@pytest.mark.parametrize("edit_pressure", [False, True])
+def test_pfem_triangle_pressure_history(element, class_tag, bubble, edit_pressure):
+    pinned = pytest.importorskip("openseespy.opensees")
+
+    def history(module):
+        module.wipe()
+        module.model("basic", "-ndm", 2, "-ndf", 2)
+        for tag, x, y in [(1, 0.0, 0.0), (2, 1.0, 0.0), (3, 0.0, 1.0)]:
+            module.node(tag, x, y)
+            module.node(10 + tag, x, y, "-ndf", 1)
+            module.pressureConstraint(tag, 10 + tag)
+        module.fix(1, 1, 1)
+        module.fix(2, 0, 1)
+        module.fix(3, 1, 0)
+        module.fix(11, 1)
+        tags = [1, 2, 3, 4] if bubble else [1, 2, 3]
+        module.element(element, 1, *tags, 1.0, 0.02, 0.0, -1.0, 1.0, 100.0)
+        assert module.getEleClassTags(1) == [class_tag]
+        module.constraints("Plain")
+        module.numberer("Plain")
+        module.system("BandGeneral")
+        module.test("NormDispIncr", 1.0e-11, 100)
+        module.algorithm("Newton")
+        module.integrator("PFEM")
+        module.analysis("Transient")
+        if edit_pressure:
+            assert module.nodePressure(999, "ignored") == 0.0
+            assert module.setNodePressure(999, 30.0) is None
+            assert module.setNodePressure(3, 4.0, "ignored") is None
+            assert module.nodePressure(3) == module.nodeVel(13, 1) == 4.0
+        result = []
+        for step in range(8):
+            if edit_pressure and step == 2:
+                assert module.setNodePressure(3, 9.0) is None
+                assert module.nodePressure(3) == module.nodeVel(13, 1) == 9.0
+            assert module.analyze(1, 0.02) == 0
+            row = [
+                module.nodeVel(2, 1),
+                module.nodeVel(3, 2),
+                module.nodePressure(2),
+                module.nodePressure(3),
+            ]
+            if bubble:
+                row.extend(module.nodeVel(4))
+            result.append(row)
+        module.wipe()
+        assert module.nodePressure(3) == 0.0
+        return result
+
+    np.testing.assert_allclose(history(ops), history(pinned), atol=1.0e-8, rtol=1.0e-6)
+
+
+@pytest.mark.parametrize("edit_pressure", [False, True])
+def test_pfem_spatial_bubble_pressure_history(edit_pressure):
+    pinned = pytest.importorskip("openseespy.opensees")
+
+    def history(module):
+        module.wipe()
+        module.model("basic", "-ndm", 3, "-ndf", 3)
+        coords = [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)]
+        for tag, xyz in enumerate(coords, 1):
+            module.node(tag, *xyz)
+            module.node(10 + tag, *xyz, "-ndf", 1)
+            module.pressureConstraint(tag, 10 + tag)
+        module.fix(1, 1, 1, 1)
+        module.fix(2, 0, 1, 1)
+        module.fix(3, 1, 0, 1)
+        module.fix(4, 1, 1, 0)
+        module.fix(11, 1)
+        module.element(
+            "PFEMElementBubble", 1, 1, 2, 3, 4, 1.0, 0.02, 0.3, -0.5, -1.0, 100.0
+        )
+        assert module.getEleClassTags(1) == [189]
+        module.constraints("Plain")
+        module.numberer("Plain")
+        module.system("BandGeneral")
+        module.test("NormDispIncr", 1.0e-11, 100)
+        module.algorithm("Newton")
+        module.integrator("PFEM")
+        module.analysis("Transient")
+        if edit_pressure:
+            assert module.nodePressure(999, "ignored") == 0.0
+            assert module.setNodePressure(999, 30.0) is None
+            assert module.setNodePressure(3, 4.0, "ignored") is None
+            assert module.nodePressure(3) == module.nodeVel(13, 1) == 4.0
+        result = []
+        for step in range(8):
+            if edit_pressure and step == 2:
+                assert module.setNodePressure(3, 9.0) is None
+                assert module.nodePressure(3) == module.nodeVel(13, 1) == 9.0
+            assert module.analyze(1, 0.02) == 0
+            row = [module.nodeVel(tag, tag - 1) for tag in range(2, 5)]
+            row.extend(module.nodePressure(tag) for tag in range(1, 5))
+            result.append(row)
+        module.wipe()
+        assert module.nodePressure(3) == 0.0
+        return result
+
+    np.testing.assert_allclose(history(ops), history(pinned), atol=1.0e-8, rtol=1.0e-6)
+
+
+@pytest.mark.parametrize(
+    "test_args",
+    [
+        ("NormDispIncr", 1e-10, 6),
+        ("RelativeNormUnbalance", 1e-10, 6),
+        ("NormDispAndUnbalance", 1e-10, 1e-10, 6, 0),
+    ],
+)
+def test_analysis_queries_match_openseespy(test_args):
+    pinned = pytest.importorskip("openseespy.opensees")
+
+    def history(module):
+        module.wipe()
+        module.model("basic", "-ndm", 2, "-ndf", 2)
+        module.node(7, 0.0, 0.0)
+        module.node(13, 1.0, 0.0)
+        module.fix(7, 1, 1)
+        module.fix(13, 0, 1)
+        module.mass(13, 2.0, 0.0)
+        module.uniaxialMaterial("Elastic", 1, 100.0)
+        module.element("truss", 1, 7, 13, 1, 1)
+        module.timeSeries("Linear", 1)
+        module.pattern("Plain", 1, 1)
+        module.load(13, 4.0, 0.0)
+        module.constraints("Plain")
+        module.numberer("Plain")
+        module.system("BandGeneral")
+        module.algorithm("Newton")
+        module.test(*test_args)
+        module.integrator("Newmark", 0.5, 0.25)
+        module.analysis("Transient")
+        assert module.systemSize() == 0
+        assert module.testIter() == 0
+        assert all(norm == 0 for norm in module.testNorms())
+        result = []
+        for _ in range(3):
+            assert module.analyze(1, 0.1) == 0
+            assert module.systemSize() == 1
+            assert module.nodeDOFs(7) == [-1, -1]
+            assert module.nodeDOFs(13) == [0, -1]
+            assert module.testNorm() == module.testNorms()
+            result.append([module.testIter(), *module.testNorms()])
+        module.wipe()
+        return result
+
+    np.testing.assert_allclose(history(ops), history(pinned), atol=1e-12, rtol=1e-10)
+
+
+def test_creep_changes_between_python_analysis_steps():
+    from openseespy import opensees as pinned
+    from strut import opensees as actual
+
+    def history(ops):
+        ops.wipe()
+        try:
+            ops.model("basic", "-ndm", 2, "-ndf", 2)
+            ops.node(1, 0, 0)
+            ops.node(2, 1, 0)
+            ops.fix(1, 1, 1)
+            ops.fix(2, 0, 1)
+            ops.uniaxialMaterial(
+                "TDConcrete", 1, -35, 3, 30000, 0.4, 7, -0.0005, 35, 28, 2, 0.6, 10, 0
+            )
+            ops.element("truss", 1, 1, 2, 1.0, 1)
+            ops.uniaxialMaterial("Elastic", 2, 30000.0)
+            ops.element("truss", 2, 1, 2, 1.0, 2)
+            ops.timeSeries("Constant", 1)
+            ops.pattern("Plain", 1, 1)
+            ops.load(2, -5.0, 0)
+            ops.constraints("Plain")
+            ops.numberer("Plain")
+            ops.system("BandGeneral")
+            ops.test("NormUnbalance", 1e-10, 20)
+            ops.algorithm("Newton")
+            ops.integrator("LoadControl", 1.0)
+            ops.analysis("Static")
+            ops.setTime(27.0)
+            values = []
+            for flag, increment, steps in [
+                (0, 1.0, 1),
+                (1, 7.0, 3),
+                (0, 7.0, 1),
+                (1, 7.0, 3),
+            ]:
+                assert ops.setCreep(flag) is None
+                ops.integrator("LoadControl", increment)
+                for _ in range(steps):
+                    assert ops.analyze(1) == 0
+                    values.append(ops.nodeDisp(2, 1))
+            return values
+        finally:
+            ops.wipe()
+
+    expected = history(pinned)
+    assert abs(expected[0] - expected[-1]) > 1e-5
+    assert history(actual) == pytest.approx(expected, abs=1e-11, rel=1e-8)
+
+
+def test_strength_control_shared_rule_tag_and_hysteresis():
+    from openseespy import opensees as pinned
+    from strut import opensees as actual
+
+    def history(ops):
+        ops.wipe()
+        try:
+            ops.model("basic", "-ndm", 2, "-ndf", 2)
+            ops.hystereticBackbone("Bilinear", 11, 0.01, 10.0, 0.05, 16.0)
+            ops.unloadingRule("Constant", 21, 0.98, 0.98)
+            ops.stiffnessDegradation("Constant", 31, 1.04, 1.03)
+            assert ops.strengthControl("Constant", 41, 0.97, 0.98) is None
+            with pytest.raises(ops.OpenSeesError):
+                ops.strengthDegradation("Constant", 41, 0.97, 0.98)
+            ops.uniaxialMaterial("OOHysteretic", 1, 11, 21, 31, 41, 0.3, 0.6)
+            ops.testUniaxialMaterial(1)
+            values = []
+            for strain in [0.0, 0.03, -0.035, 0.01, 0.045]:
+                ops.setStrain(strain)
+                values.append(ops.getStress())
+            return values
+        finally:
+            ops.wipe()
+
+    expected = history(pinned)
+    assert expected[1] > 10.0 and expected[2] < -10.0
+    assert history(actual) == pytest.approx(expected)
+
+
+def test_diaphragm_gravity_to_transient_keeps_committed_state():
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 6)
+    for tag, x, y in [(1, 0, 0), (2, 1, 0), (3, 0, 1), (4, 1, 1)]:
+        ops.node(tag, x, y, 0)
+    for tag in [1, 2]:
+        ops.fix(tag, 1, 1, 1, 1, 1, 1)
+    for tag in [3, 4]:
+        ops.mass(tag, 1, 1, 1, 0.2, 0.2, 0.2)
+    ops.rigidDiaphragm(2, 3, 4)
+    ops.geomTransf("Linear", 1, 0, 0, 1)
+    for i in [1, 2]:
+        ops.element("elasticBeamColumn", i, i, i + 2, 2, 1000, 450, 4, 2, 3, 1)
+    ops.uniaxialMaterial("Steel01", 9, 100, 1000, 0.01)
+    ops.element("truss", 9, 3, 4, 0.1, 9)
+    ops.timeSeries("Linear", 1)
+    ops.pattern("Plain", 1, 1)
+    ops.eleLoad("-ele", 1, 2, "-type", "-beamUniform", 0, 0, -10)
+    ops.constraints("Penalty", 1e10, 1e10)
+    ops.numberer("Plain")
+    ops.system("FullGeneral")
+    ops.algorithm("Newton")
+    ops.integrator("LoadControl", 1)
+    ops.analysis("Static")
+    assert ops.analyze(1) == 0
+    assert ops.systemSize() == 24
+    assert ops.nodeDisp(2, 2) == pytest.approx(-1.0e-9, abs=1e-12)
+    assert ops.nodeDisp(4, 2) == pytest.approx(-0.002500001, abs=1e-11)
+    ops.loadConst("-time", 0.0)
+    ops.wipeAnalysis()
+    ops.constraints("Transformation")
+    ops.numberer("Plain")
+    ops.system("FullGeneral")
+    ops.algorithm("Newton")
+    ops.integrator("Newmark", 0.5, 0.25)
+    ops.analysis("Transient")
+    assert ops.eigen("-fullGenLapack", 3) == pytest.approx([2000.0, 2000.0, 4000.0])
+    ops.timeSeries("Path", 2, "-dt", 0.01, "-values", 0, 0.5, 0.2, 0)
+    ops.pattern("UniformExcitation", 2, 1, "-accel", 2)
+    assert ops.analyze(2, 0.01) == 0
+    assert ops.systemSize() == 9
+    assert ops.nodeDisp(2, 2) == pytest.approx(0.0, abs=1e-12)
+    assert ops.nodeDisp(4, 2) == pytest.approx(-0.00250000077, abs=2e-9)
+    assert ops.nodeDisp(4, 1) == pytest.approx(-2.9339716557980335e-5, abs=1e-10)
+    assert ops.getTime() == pytest.approx(0.02)
+
+
+def test_live_nodal_mass_replaces_mass_after_gravity_and_during_transient():
+    ops.wipe()
+    ops.model("basic", "-ndm", 1, "-ndf", 1)
+    ops.node(1, 0.0)
+    ops.node(2, 1.0)
+    ops.node(3, 1.0)
+    ops.fix(1, 1)
+    ops.uniaxialMaterial("Elastic", 1, 100)
+    ops.uniaxialMaterial("Elastic", 2, 120)
+    ops.element("truss", 1, 1, 2, 1, 1, "-rho", 2.0)
+    ops.element("truss", 2, 1, 3, 1, 2, "-rho", 4.0)
+    ops.equalDOF(2, 3, 1)
+    ops.timeSeries("Linear", 1)
+    ops.pattern("Plain", 1, 1)
+    ops.load(2, 10.0)
+    ops.constraints("Transformation")
+    ops.numberer("Plain")
+    ops.system("FullGeneral")
+    ops.algorithm("Newton")
+    ops.integrator("LoadControl", 1.0)
+    ops.analysis("Static")
+    assert ops.analyze(1) == 0
+    assert ops.nodeDisp(2, 1) == pytest.approx(1 / 22)
+    ops.loadConst("-time", 0.0)
+    ops.wipeAnalysis()
+    ops.constraints("Transformation")
+    ops.numberer("Plain")
+    ops.system("FullGeneral")
+    ops.algorithm("Newton")
+    ops.integrator("Newmark", 0.5, 0.25)
+    ops.analysis("Transient")
+    for mass, eigenvalue in ((3.0, 220 / 6), (0.0, 220 / 3), (-0.5, 88.0), (2.0, 44.0)):
+        ops.mass(3, mass)
+        assert ops.nodeMass(3, 1) == mass
+        assert ops.eigen("-fullGenLapack", 1) == pytest.approx([eigenvalue])
+    ops.timeSeries("Path", 2, "-dt", 0.1, "-values", 0.0, 0.5, 0.2, 0.0)
+    ops.pattern("UniformExcitation", 2, 1, "-accel", 2)
+    assert ops.analyze(2, 0.1) == 0
+    assert ops.nodeDisp(2, 1) == pytest.approx(0.04094598283787473, abs=1e-12)
+    assert ops.nodeDisp(3, 1) == pytest.approx(ops.nodeDisp(2, 1), abs=1e-12)
+    ops.mass(3, 3.0)
+    assert ops.analyze(1, 0.1) == 0
+    assert ops.nodeDisp(2, 1) == pytest.approx(0.03718714869942433, abs=1e-12)
+    assert ops.nodeVel(2, 1) == pytest.approx(-0.03005047548063848, abs=1e-12)
+
+
+@pytest.mark.parametrize("paired", [False, True])
+def test_path_file_extraction_and_equivalent_handler_eigen(tmp_path, paired):
+    ops.wipe()
+    ops.model("basic", "-ndm", 1, "-ndf", 1)
+    ops.node(1, 0)
+    ops.node(2, 0)
+    ops.fix(1, 1)
+    ops.mass(2, 2)
+    ops.uniaxialMaterial("Elastic", 1, 10)
+    ops.element("zeroLength", 1, 1, 2, "-mat", 1, "-dir", 1)
+    values = tmp_path / "values.dat"
+    values.write_bytes(b"+1.0e0\t2\r\n3 4*** End Data ***\n99")
+    options = ("-dt", 0.5)
+    expected = [1.5, 2, 2.5, 3, 3.5, 0, 0]
+    if paired:
+        times = tmp_path / "times.dat"
+        times.write_bytes(b"0\t.5\n1\r\n1.5\n*** End Time ***\n99")
+        options = ("-fileTime", str(times))
+        expected[-2] = 4
+    ops.timeSeries("Path", 1, "-filePath", str(values), *options)
+    ops.pattern("Plain", 1, 1)
+    ops.load(2, 1)
+    ops.constraints("Transformation")
+    ops.numberer("Plain")
+    ops.system("FullGeneral")
+    ops.algorithm("Newton")
+    ops.integrator("LoadControl", 0.25)
+    ops.analysis("Static")
+    for index, factor in enumerate(expected, 1):
+        assert ops.analyze(1) == 0
+        assert ops.getTime() == pytest.approx(0.25 * index)
+        assert ops.getLoadFactor(1) == pytest.approx(factor)
+        assert ops.nodeDisp(2, 1) == pytest.approx(factor / 10, abs=1e-12)
+    ops.wipeAnalysis()
+    ops.constraints("Plain")
+    ops.numberer("Plain")
+    ops.system("FullGeneral")
+    ops.algorithm("Newton")
+    ops.integrator("Newmark", 0.5, 0.25)
+    ops.analysis("Transient")
+    assert ops.eigen("-fullGenLapack", 1) == pytest.approx([5.0])

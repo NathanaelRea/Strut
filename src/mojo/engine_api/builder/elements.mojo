@@ -48,7 +48,10 @@ def append_element(mut self: CaseBuilder, var element: ElementInput) raises:
 
 def apply_beam_transform(self: CaseBuilder, mut element: ElementInput, transform: Int) raises:
     require_builder(transform in self.transforms)
+    var offsets = self.transforms[transform].offsets
+    require_builder(abs(offsets).reduce_add() == 0.0 or element.type == "componentElement2d")
     self.transforms[transform].apply(element)
+    element.geom_transf_id = transform
     if self.dimension == 2:
         element.has_geom_vecxz = False
         element.geom_vecxz_1 = 0.0
@@ -113,6 +116,15 @@ def add_section_truss(
     for i in range(len(self.input.sections)):
         ref section = self.input.sections[i]
         if section.id == section_tag:
+            if section.parallel_sections:
+                var truss = ElementInput()
+                truss.id = tag
+                truss.type = kind
+                truss.area = 1.0
+                truss.section = section_tag
+                set_element_nodes(self, truss, [a, b])
+                append_element(self, truss^)
+                return
             if (
                 section.type in ["AggregatorSection2d", "AggregatorSection3d"]
                 and section.axial_material >= 0

@@ -1,0 +1,9 @@
+{
+  "name": "strut_parity_elem_zero_length_rocking",
+  "entry_tcl": "tests/fixtures/strut_parity/elem_zero_length_rocking.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "tcl_source_version": "3.8.0",
+  "notes": "Moment reversals activate rocking at step 11 and the unloaded hold deactivates rocking after 50 more commits. Checks nodal displacement, six forces, and basic rotation across both transitions."
+}

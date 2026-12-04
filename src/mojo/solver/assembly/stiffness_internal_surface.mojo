@@ -522,7 +522,21 @@ def _compute_surface_element(
     ref dofs = ctx.dof_pool[]
     var tangent = ctx.tangent
     var flat: List[Float64] = []
-    if elem.type_tag == ElementTypeTag.PileToe3D or elem.type_tag == ElementTypeTag.ASDEmbeddedNode:
+    if elem.type_tag == ElementTypeTag.QuadBeamEmbedContact:
+        var result = cache.quad_beam_contacts[cache.quad_beam_contact_index[e]].evaluate(
+            u, tangent, flat
+        )
+        for i in range(14):
+            force[unsafe_offset=i] = result[i]
+            if tangent:
+                for j in range(14):
+                    matrix[unsafe_offset=14 * i + j] = flat[14 * i + j]
+        return
+    if (
+        elem.acoustic_matrices
+        or elem.type_tag == ElementTypeTag.PileToe3D
+        or elem.type_tag == ElementTypeTag.ASDEmbeddedNode
+    ):
         ref stiffness = cache.penalty_matrices[cache.penalty_matrix_index[e]]
         var size = elem.dof_count
         for i in range(size):
@@ -568,7 +582,19 @@ def _compute_surface_element(
         var local_force = cache.evaluate_zero_length_contact(e, u, tangent, flat, ctx.initial)
         for a in range(elem.dof_count):
             force[unsafe_offset=a] = local_force[a]
-    elif elem.type_tag == ElementTypeTag.BeamContact2D:
+    elif elem.type_tag == ElementTypeTag.BeamContact3D:
+        var local_force = cache.beam_contacts_3d[cache.beam_contact_3d_index[e]].evaluate(
+            u, cache.contact_friction, tangent, flat
+        )
+        for a in range(elem.dof_count):
+            force[unsafe_offset=a] = local_force[a]
+    elif elem.type_tag == ElementTypeTag.SimpleContact3D:
+        var local_force = cache.simple_contacts_3d[cache.simple_contact_index[e]].evaluate(
+            u, cache.contact_friction, tangent, flat
+        )
+        for a in range(elem.dof_count):
+            force[unsafe_offset=a] = local_force[a]
+    elif elem.type_tag in [ElementTypeTag.SimpleContact2D, ElementTypeTag.BeamContact2D]:
         var local_force = cache.evaluate_contact(e, u, tangent, flat)
         for a in range(elem.dof_count):
             force[unsafe_offset=a] = local_force[a]
@@ -815,7 +841,22 @@ def _assemble_surface_element(
     mut K: List[List[Float64]],
     mut F_int: List[Float64],
 ) raises:
-    if elem.type_tag == ElementTypeTag.PileToe3D or elem.type_tag == ElementTypeTag.ASDEmbeddedNode:
+    if elem.type_tag == ElementTypeTag.QuadBeamEmbedContact:
+        var flat: List[Float64] = []
+        var result = shell_cache.quad_beam_contacts[
+            shell_cache.quad_beam_contact_index[e]
+        ].evaluate(u, True, flat)
+        for i in range(14):
+            var row = _elem_dof(elem, i)
+            F_int[row] += result[i]
+            for j in range(14):
+                K[row][_elem_dof(elem, j)] += flat[14 * i + j]
+        return
+    if (
+        elem.acoustic_matrices
+        or elem.type_tag == ElementTypeTag.PileToe3D
+        or elem.type_tag == ElementTypeTag.ASDEmbeddedNode
+    ):
         ref stiffness = shell_cache.penalty_matrices[shell_cache.penalty_matrix_index[e]]
         var size = elem.dof_count
         for i in range(size):
@@ -875,7 +916,29 @@ def _assemble_surface_element(
             for j in range(elem.dof_count):
                 K[row][_elem_dof(elem, j)] += flat[i * elem.dof_count + j]
         return
-    if elem.type_tag == ElementTypeTag.BeamContact2D:
+    if elem.type_tag == ElementTypeTag.BeamContact3D:
+        var flat: List[Float64] = []
+        var force = shell_cache.beam_contacts_3d[shell_cache.beam_contact_3d_index[e]].evaluate(
+            u, shell_cache.contact_friction, True, flat
+        )
+        for i in range(elem.dof_count):
+            var row = _elem_dof(elem, i)
+            F_int[row] += force[i]
+            for j in range(elem.dof_count):
+                K[row][_elem_dof(elem, j)] += flat[i * elem.dof_count + j]
+        return
+    if elem.type_tag == ElementTypeTag.SimpleContact3D:
+        var flat: List[Float64] = []
+        var force = shell_cache.simple_contacts_3d[shell_cache.simple_contact_index[e]].evaluate(
+            u, shell_cache.contact_friction, True, flat
+        )
+        for i in range(elem.dof_count):
+            var row = _elem_dof(elem, i)
+            F_int[row] += force[i]
+            for j in range(elem.dof_count):
+                K[row][_elem_dof(elem, j)] += flat[i * elem.dof_count + j]
+        return
+    if elem.type_tag in [ElementTypeTag.SimpleContact2D, ElementTypeTag.BeamContact2D]:
         var flat: List[Float64] = []
         var force = shell_cache.evaluate_contact(e, u, True, flat)
         for i in range(elem.dof_count):

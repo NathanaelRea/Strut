@@ -106,7 +106,7 @@ def main() raises:
     assert_equal(len(loads.pattern_elements), 0)
 
     stage.pattern.type_tag = PatternTypeTag.UniformExcitation
-    stage.pattern.excitations = [UniformExcitationInput(1, 10, 0.0)]
+    stage.pattern.excitations = [UniformExcitationInput(1, 10, 0.0, 1.0)]
     stage.loads = [NodalLoadInput(1, 1, 1.0), NodalLoadInput(1, 2, 1.0)]
     loads.replace_pattern(stage, False, False, True)
     var frame_masses: List[FrameMass] = []

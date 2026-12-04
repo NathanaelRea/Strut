@@ -61,7 +61,7 @@ struct IMKSide(ImplicitlyCopyable, Movable):
         strength_damage: Float64,
         cap_damage: Float64,
         reload_damage: Float64,
-        pinched: Bool,
+        peak_oriented: Bool,
         previous: IMKPoint,
         unload: Float64,
     ):
@@ -71,7 +71,7 @@ struct IMKSide(ImplicitlyCopyable, Movable):
         self.post_yield *= strength
         cap_intercept *= 1.0 - cap_damage * self.deterioration
         self.yield_point.strain = self.yield_point.stress / stiffness
-        if not pinched:
+        if not peak_oriented:
             self.post_cap = 0.0
             if self.yield_point.stress >= self.residual_force:
                 self.post_cap = (
@@ -84,7 +84,7 @@ struct IMKSide(ImplicitlyCopyable, Movable):
             cap_intercept - yield_intercept
         ) / (self.post_yield - self.post_cap)
         self.capping.stress = yield_intercept + self.post_yield * self.capping.strain
-        if pinched:
+        if peak_oriented:
             self.global_peak.strain *= 1.0 + reload_damage * self.deterioration
             var peak = self.global_peak.strain
             var force: Float64
@@ -154,25 +154,27 @@ struct IMKHistory(ImplicitlyCopyable, Movable):
     var pinch_force: Float64
     var pinch_strain: Float64
     var pinched: Bool
+    var peak_oriented: Bool
     var committed: IMKStep
     var trial: IMKStep
 
     def __init__(out self, values: List[Float64]):
         self.stiffness = values[0]
         self.pinched = len(values) == 25
+        self.peak_oriented = len(values) >= 23
         var reference_force = values[4]
         self.reference_strength = values[13] * reference_force
         self.reference_cap = values[14] * reference_force
-        self.reference_reload = values[15] * reference_force if self.pinched else 0.0
-        self.reference_unload = values[16 if self.pinched else 15] * reference_force
-        self.strength_exponent = values[17 if self.pinched else 16]
-        self.cap_exponent = values[18 if self.pinched else 17]
-        self.reload_exponent = values[19] if self.pinched else 0.0
-        self.unload_exponent = values[20 if self.pinched else 18]
+        self.reference_reload = values[15] * reference_force if self.peak_oriented else 0.0
+        self.reference_unload = values[16 if self.peak_oriented else 15] * reference_force
+        self.strength_exponent = values[17 if self.peak_oriented else 16]
+        self.cap_exponent = values[18 if self.peak_oriented else 17]
+        self.reload_exponent = values[19] if self.peak_oriented else 0.0
+        self.unload_exponent = values[20 if self.peak_oriented else 18]
         self.pinch_force = values[23] if self.pinched else 0.0
         self.pinch_strain = values[24] if self.pinched else 0.0
-        var positive = IMKSide(values, 1, self.stiffness, values[21 if self.pinched else 19])
-        var negative = IMKSide(values, 7, self.stiffness, values[22 if self.pinched else 20])
+        var positive = IMKSide(values, 1, self.stiffness, values[21 if self.peak_oriented else 19])
+        var negative = IMKSide(values, 7, self.stiffness, values[22 if self.peak_oriented else 20])
         self.committed = IMKStep(
             positive,
             negative,
@@ -193,21 +195,23 @@ struct IMKHistory(ImplicitlyCopyable, Movable):
         mut self, side: IMKSide, direction: Float64, offset: Int, previous: IMKPoint
     ):
         var zero = previous.strain - previous.stress / self.trial.unload
-        var plastic = side.global_peak.strain - side.global_peak.stress / self.trial.unload
-        var pinch_strain = (1.0 - self.pinch_strain) * plastic
-        var pinch_force = (
-            self.pinch_force
-            * side.global_peak.stress
-            * (pinch_strain - zero)
-            / (side.global_peak.strain - zero)
-        )
-        self.trial.pinch = IMKPoint(direction * pinch_strain, direction * pinch_force)
         var global_stiffness = side.global_peak.stress / (side.global_peak.strain - zero)
         var local_stiffness = side.local_peak.stress / (side.local_peak.strain - zero)
-        if zero < pinch_strain:
-            self.trial.branch = offset + 2
-            self.trial.reload = pinch_force / (pinch_strain - zero)
-        elif (
+        if self.pinched:
+            var plastic = side.global_peak.strain - side.global_peak.stress / self.trial.unload
+            var pinch_strain = (1.0 - self.pinch_strain) * plastic
+            var pinch_force = (
+                self.pinch_force
+                * side.global_peak.stress
+                * (pinch_strain - zero)
+                / (side.global_peak.strain - zero)
+            )
+            self.trial.pinch = IMKPoint(direction * pinch_strain, direction * pinch_force)
+            if zero < pinch_strain:
+                self.trial.branch = offset + 2
+                self.trial.reload = pinch_force / (pinch_strain - zero)
+                return
+        if (
             zero < side.local_peak.strain
             and side.local_peak.stress < side.global_peak.stress
             and local_stiffness > global_stiffness
@@ -218,7 +222,7 @@ struct IMKHistory(ImplicitlyCopyable, Movable):
             self.trial.branch = offset + 4
             self.trial.reload = global_stiffness
 
-    def _pinched_force(
+    def _peak_oriented_force(
         mut self, strain: Float64, previous: IMKPoint, elastic_force: Float64
     ) -> Float64:
         if self.trial.branch == 0:
@@ -288,7 +292,8 @@ struct IMKHistory(ImplicitlyCopyable, Movable):
         var pinch_stiffness = _slope(side.local_peak, pinch)
         var global_stiffness = _slope(side.local_peak, side.global_peak)
         if (
-            side.local_peak.strain < pinch.strain < side.global_peak.strain
+            self.pinched
+            and side.local_peak.strain < pinch.strain < side.global_peak.strain
             and side.local_peak.stress < pinch.stress < side.global_peak.stress
             and pinch_stiffness < global_stiffness
         ):
@@ -320,7 +325,7 @@ struct IMKHistory(ImplicitlyCopyable, Movable):
         previous_force: Float64,
         increment: Float64,
     ):
-        var on_backbone = self.trial.branch > 1 if self.pinched else self.trial.on_backbone
+        var on_backbone = self.trial.branch > 1 if self.peak_oriented else self.trial.on_backbone
         var failure = False
         if on_backbone and (
             previous_force * increment < 0.0
@@ -328,7 +333,7 @@ struct IMKHistory(ImplicitlyCopyable, Movable):
         ):
             self.trial.on_backbone = False
             self.trial.branch = 1
-            if self.pinched:
+            if self.peak_oriented:
                 if previous_force > 0.0:
                     self.trial.positive.local_peak = IMKPoint(committed_strain, previous_force)
                     if committed_strain > self.trial.positive.global_peak.strain:
@@ -345,7 +350,7 @@ struct IMKHistory(ImplicitlyCopyable, Movable):
             )
             failure = damage > 1.0
             self.trial.unload *= 1.0 - _unit_damage(damage)
-            if not self.pinched and self.trial.failure > 1:
+            if not self.peak_oriented and self.trial.failure > 1:
                 self.trial.unload = 0.5 * self.stiffness
         var force = previous_force + self.trial.unload * increment
         var positive = increment > 0.0
@@ -353,7 +358,7 @@ struct IMKHistory(ImplicitlyCopyable, Movable):
         var offset = 0 if positive else 10
         var side = self.trial.positive if positive else self.trial.negative
         var previous = IMKPoint(direction * committed_strain, direction * previous_force)
-        var new_excursion = self.trial.branch == 1 if self.pinched else (
+        var new_excursion = self.trial.branch == 1 if self.peak_oriented else (
             not self.trial.on_backbone and self.trial.failure > 0
         )
         if new_excursion and previous_force * force <= 0.0:
@@ -364,7 +369,7 @@ struct IMKHistory(ImplicitlyCopyable, Movable):
             var cap = _power(energy / (self.reference_cap - self.trial.energy), self.cap_exponent)
             var reload = _power(
                 energy / (self.reference_reload - self.trial.energy), self.reload_exponent
-            ) if self.pinched else 0.0
+            ) if self.peak_oriented else 0.0
             failure = failure or strength > 1.0 or cap > 1.0 or reload > 1.0
             self.trial.energy_at_excursion = self.trial.energy
             side.update(
@@ -372,7 +377,7 @@ struct IMKHistory(ImplicitlyCopyable, Movable):
                 _unit_damage(strength),
                 _unit_damage(cap),
                 _unit_damage(reload),
-                self.pinched,
+                self.peak_oriented,
                 previous,
                 self.trial.unload,
             )
@@ -380,10 +385,12 @@ struct IMKHistory(ImplicitlyCopyable, Movable):
                 self.trial.positive = side
             else:
                 self.trial.negative = side
-            if self.pinched:
+            if self.peak_oriented:
                 self._reloading_target(side, direction, offset, previous)
-        if self.pinched:
-            force = self._pinched_force(strain, IMKPoint(committed_strain, previous_force), force)
+        if self.peak_oriented:
+            force = self._peak_oriented_force(
+                strain, IMKPoint(committed_strain, previous_force), force
+            )
             if (
                 failure
                 or self.trial.positive.global_peak.stress == 0.0

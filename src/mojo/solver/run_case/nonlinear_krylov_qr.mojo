@@ -20,16 +20,19 @@ def krylov_apply_qr_acceleration(
 
     columns = history_av.copy()
     rhs = update.copy()
+    var rank_deficient = False
+    var has_nonzero_column = False
     for k in range(dimension):
         ref column = columns[k]
         var tail_sq = 0.0
         for i in range(k + 1, count):
             tail_sq += column[i] * column[i]
         if tail_sq == 0.0:
-            if column[k] == 0.0:
-                return
+            rank_deficient = rank_deficient or column[k] == 0.0
+            has_nonzero_column = has_nonzero_column or column[k] != 0.0
             continue
 
+        has_nonzero_column = True
         var diagonal = column[k]
         var reflected = sqrt(diagonal * diagonal + tail_sq)
         if diagonal >= 0.0:
@@ -58,10 +61,15 @@ def krylov_apply_qr_acceleration(
         for i in range(k + 1, count):
             rhs[i] -= column[i] * projection
 
-    for j in range(dimension - 1, -1, -1):
-        rhs[j] /= columns[j][j]
-        for i in range(j):
-            rhs[i] -= columns[j][i] * rhs[j]
+    if not has_nonzero_column:
+        return
+    # DGELS returns Q^T b when the triangular solve detects a zero diagonal.
+    # The OpenSees accelerator uses that result for singular systems.
+    if not rank_deficient:
+        for j in range(dimension - 1, -1, -1):
+            rhs[j] /= columns[j][j]
+            for i in range(j):
+                rhs[i] -= columns[j][i] * rhs[j]
     for j in range(dimension):
         for i in range(count):
             update[i] += rhs[j] * history_v[j][i]

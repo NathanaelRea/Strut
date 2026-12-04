@@ -178,6 +178,18 @@ struct _Increment(ImplicitlyCopyable, Movable):
         )
 
 
+@fieldwise_init
+struct _RambergOsgoodHistory(ImplicitlyCopyable, Movable):
+    var reversal_stress: ManzariVector
+    var reversal_strain: ManzariVector
+    var reference_ratio: Float64
+    var strain_increment: Float64
+    var first_shear: Bool
+
+    def shear_strain(self, strain: ManzariVector) -> Float64:
+        return sqrt(0.5) * _norm((_dev(strain) - self.reversal_strain) * _CONTRAVARIANT)
+
+
 struct ManzariState(ImplicitlyCopyable, Movable):
     var params: ManzariParameters
     var committed: ManzariPoint
@@ -195,11 +207,12 @@ struct ManzariState(ImplicitlyCopyable, Movable):
     var correct_stress: Bool
     var memory_radius: Tuple[Float64, Float64]
     var committed_memory_radius: Tuple[Float64, Float64]
+    var ramberg_osgood: Optional[_RambergOsgoodHistory]
 
     def __init__(out self, params: ManzariParameters):
         self.params = params
         self.committed = ManzariPoint(_ZERO, _ZERO, _ZERO, _ZERO)
-        if params.memory:
+        if params.memory or params.ramberg_osgood:
             self.committed.sigma = params.pressure_min() * _IDENTITY
         self.trial = self.committed
         self.strain = _ZERO
@@ -215,6 +228,22 @@ struct ManzariState(ImplicitlyCopyable, Movable):
         self.correct_stress = True
         self.memory_radius = (params.yield_ratio, 0.0)
         self.committed_memory_radius = self.memory_radius
+        self.ramberg_osgood = None
+        if params.ramberg_osgood:
+            ref ro = params.ramberg_osgood.value()
+            var pressure = params.pressure_min()
+            var peak = ro.maximum_shear(pressure, params.atmospheric_pressure, self.void_ratio)
+            self.ramberg_osgood = _RambergOsgoodHistory(
+                self.committed.sigma,
+                _ZERO,
+                ro.modulus_ratio * peak * ro.reference_strain / pressure,
+                0.0,
+                True,
+            )
+            self.moduli = self._elastic_moduli(self.committed.sigma, self.void_ratio, False)
+            self.ce = self.moduli.tangent()
+            self.cep = self.ce
+            self.consistent = self.ce
 
     def _void_ratio(self, strain: ManzariVector) -> Float64:
         return self.params.initial_void_ratio - (1.0 + self.params.initial_void_ratio) * _trace(
@@ -223,6 +252,47 @@ struct ManzariState(ImplicitlyCopyable, Movable):
 
     def _pressure(self, stress: ManzariVector) -> Float64:
         return _THIRD * _trace(stress) + self.params.residual_pressure()
+
+    def _elastic_moduli(self, stress: ManzariVector, void_ratio: Float64, elastic: Bool) -> _Moduli:
+        if not self.ramberg_osgood:
+            return _moduli(stress, self.params, elastic)
+        ref history = self.ramberg_osgood.value()
+        ref ro = self.params.ramberg_osgood.value()
+        var minimum = self.params.pressure_min()
+        var pressure = max(_THIRD * _trace(stress), minimum)
+        var shear = ro.maximum_shear(pressure, self.params.atmospheric_pressure, void_ratio)
+        if not elastic:
+            var reversal = max(_THIRD * _trace(history.reversal_stress), minimum)
+            var ratio = sqrt(0.5) * _norm(
+                _dev(stress) / pressure - _dev(history.reversal_stress) / reversal
+            )
+            var amplitude = history.reference_ratio if history.first_shear else (
+                2.0 * history.reference_ratio
+            )
+            var limit = ro.exponent * (1.0 / ro.modulus_ratio - 1.0)
+            var factor = 1.0 + limit * pow(ratio / amplitude, ro.exponent - 1.0)
+            factor = factor if factor < 1.0 + limit else 1.0 + limit
+            shear /= max(factor, 1.0)
+        var nu = self.params.poisson
+        return _Moduli(_TWO_THIRDS * (1.0 + nu) / (1.0 - 2.0 * nu) * shear, shear)
+
+    def _update_ramberg_osgood_reversal(mut self, elastic: Bool):
+        ref history = self.ramberg_osgood.value()
+        ref ro = self.params.ramberg_osgood.value()
+        var strain_change = history.shear_strain(self.strain) - history.shear_strain(
+            self.committed_strain
+        )
+        var reversal = strain_change * history.strain_increment < -1.0e-14
+        var consolidation = history.first_shear and abs(strain_change) < 1.0e-10
+        if consolidation or reversal:
+            var pressure = _THIRD * _trace(self.committed.sigma)
+            var peak = ro.maximum_shear(pressure, self.params.atmospheric_pressure, self.void_ratio)
+            history.reference_ratio = ro.modulus_ratio * peak * ro.reference_strain / pressure
+        if reversal and not consolidation:
+            history.reversal_stress = self.committed.sigma
+            history.reversal_strain = _dev(self.committed_strain)
+            history.first_shear = elastic
+            self.moduli = self._elastic_moduli(self.committed.sigma, self.void_ratio, elastic)
 
     def elastic_to_plastic(mut self):
         if self.params.memory:
@@ -246,6 +316,13 @@ struct ManzariState(ImplicitlyCopyable, Movable):
         return self.consistent
 
     def commit(mut self, elastic: Bool):
+        if self.ramberg_osgood:
+            ref history = self.ramberg_osgood.value()
+            history.strain_increment = history.shear_strain(self.strain) - history.shear_strain(
+                self.committed_strain
+            )
+            if elastic:
+                history.first_shear = True
         self.committed = self.trial
         self.committed_strain = self.strain
         self.committed_reversal = self.reversal
@@ -256,7 +333,7 @@ struct ManzariState(ImplicitlyCopyable, Movable):
                 self.params, self.committed.sigma, self.void_ratio, elastic
             )
         else:
-            self.moduli = _moduli(self.committed.sigma, self.params, elastic)
+            self.moduli = self._elastic_moduli(self.committed.sigma, self.void_ratio, elastic)
 
     def _increment(
         self,
@@ -820,6 +897,8 @@ struct ManzariState(ImplicitlyCopyable, Movable):
 
     def set_trial(mut self, external_strain: ManzariVector, elastic: Bool):
         self.strain = -external_strain
+        if self.ramberg_osgood:
+            self._update_ramberg_osgood_reversal(elastic)
         var change = self.strain - self.committed_strain
         var base = self.committed
         var prior_change = _ZERO

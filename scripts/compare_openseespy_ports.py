@@ -16,9 +16,7 @@ from compare_case import (
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests" / "validation"))
 from openseespy_oracle import (
-    GENERATED_RECORDERS,
     compare_response_recorders,
-    recorder_digest,
     recorder_types,
     reference,
     tcl_response_metadata,
@@ -69,20 +67,6 @@ def main():
         kinds = recorder_types(expected.calls)
         failures, metrics = [], []
         files = expected.files
-        if expected.file_digests is not None:
-            files = {
-                name: GENERATED_RECORDERS / case / name
-                for name in expected.file_digests
-            }
-            if any(
-                not path.is_file()
-                or recorder_digest(path) != expected.file_digests[name]
-                for name, path in files.items()
-            ):
-                raise SystemExit(
-                    f"Generate the full local history with "
-                    f"uv run scripts/generate_openseespy_references.py {case}"
-                )
         if manifest.get("parity_mode") == "response":
             failures = compare_response_recorders(
                 {name: source / name for name in files},

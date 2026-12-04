@@ -222,9 +222,8 @@ def test_session_node_and_time_queries() raises:
     _ = run_session(session, "model basic -ndm 2")
     _ = run_session(session, "node 2 4 -3")
     var tags = run_session(session, "getNodeTags")
-    assert_true(tags.value.isa[List[Int]]())
-    assert_equal(len(tags.value[List[Int]]), 1)
-    assert_equal(tags.value[List[Int]][0], 2)
+    assert_true(tags.value.isa[String]())
+    assert_equal(tags.value[String], "2 ")
 
     var displacement = run_session(session, "nodeDisp 2")
     assert_true(displacement.value.isa[List[Float64]]())

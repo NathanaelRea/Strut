@@ -8,6 +8,24 @@ comptime _no_rotation_limit = 1.0e16
 comptime _small = 1.0e-14
 
 
+def hysteretic_sm_response_name(name: String) -> Bool:
+    return name in [
+        "MUy",
+        "MU1",
+        "defoPlastic",
+        "thetaP",
+        "defoDCR",
+        "defoDCRMax",
+        "defoLimitStates",
+        "defoLimitStatesDCR",
+        "defoLimitStatesDCRMax",
+        "defoLimitStatesDCRMaxAbs",
+        "forceLimitStates",
+        "forceLimitStatesDCR",
+        "AllData",
+    ]
+
+
 struct HystereticSMEnvelope(ImplicitlyCopyable, Movable):
     var reference: Array[StressStrainPoint, 7]
     var points: Array[StressStrainPoint, 7]
@@ -320,6 +338,89 @@ struct HystereticSMHistory(ImplicitlyCopyable, Movable):
             self.committed.energy + 0.5 * (committed_stress + response[0]) * increment
         )
         return response
+
+    def response(
+        self,
+        name: String,
+        strain: Float64,
+        stress: Float64,
+        tangent: Float64,
+        tag: Float64,
+        properties: List[Float64],
+    ) -> List[Float64]:
+        var envelope = self.positive if strain > 0.0 else self.negative
+        var positive = strain > 0.0
+        var sign = 1.0 if positive else -1.0
+        var yield_rotation = envelope.points[0].strain
+        if name in ["MUy", "MU1"]:
+            return [abs(strain) / (yield_rotation + envelope.elastic_rotation)]
+        if name in ["defoPlastic", "thetaP"]:
+            if abs(strain) <= yield_rotation:
+                return [0.0]
+            return [strain - stress / envelope.points[0].stress * yield_rotation]
+        ref c = self.committed
+        var values: List[Float64] = []
+        if name == "defoDCR":
+            for i in range(7):
+                values.append(sign * strain / envelope.points[i].strain)
+        elif name == "defoDCRMax":
+            for i in range(7):
+                values.append(c.positive_zero / self.positive.points[i].strain)
+            for i in range(7):
+                values.append(c.negative_zero / self.negative.points[i].strain)
+        elif name == "AllData":
+            values.append(tag)
+            for i in range(7):
+                values.append(self.positive.points[i].stress)
+                values.append(self.positive.points[i].strain)
+            for i in range(7):
+                values.append(-self.negative.points[i].stress)
+                values.append(-self.negative.points[i].strain)
+            values.extend(
+                [
+                    self.pinch_strain,
+                    self.pinch_force,
+                    self.ductility_damage,
+                    self.energy_damage,
+                    self.stiffness_exponent,
+                    self.positive.degradation,
+                    self.negative.degradation,
+                    self.positive.elastic_rotation,
+                    -self.negative.elastic_rotation,
+                    self.energy_capacity,
+                    c.positive_demand,
+                    -c.negative_demand,
+                    c.positive_zero,
+                    -c.negative_zero,
+                    c.energy,
+                    Float64(c.direction),
+                    stress,
+                    strain,
+                    tangent,
+                ]
+            )
+        elif len(properties) > 37:
+            var deformation_end = 38 + Int(properties[37])
+            if name in ["forceLimitStates", "forceLimitStatesDCR"]:
+                for i in range(deformation_end, len(properties)):
+                    var limit = properties[i]
+                    values.append(limit if name == "forceLimitStates" else stress / limit)
+            else:
+                for i in range(38, deformation_end):
+                    var limit = properties[i]
+                    if name == "defoLimitStates":
+                        values.append(limit)
+                    elif name == "defoLimitStatesDCR":
+                        values.append(strain / limit)
+                    elif name == "defoLimitStatesDCRMax":
+                        values.append(
+                            (c.positive_zero if limit > 0.0 else -c.negative_zero) / limit
+                        )
+                    elif name == "defoLimitStatesDCRMaxAbs":
+                        var negative = abs(c.negative_zero / limit)
+                        var positive = abs(c.positive_zero / limit)
+                        values.append(positive if positive > negative else negative)
+        return values^
 
     def commit(mut self):
         self.committed = self.trial

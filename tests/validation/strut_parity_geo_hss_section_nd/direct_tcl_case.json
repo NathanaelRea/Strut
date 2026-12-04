@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_hss_section_nd",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/hss_section_nd.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Three-dimensional HSS nD fibers with coupled bending, shear and torsion."
+}

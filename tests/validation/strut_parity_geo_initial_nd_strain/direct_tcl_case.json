@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_initial_nd_strain",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/initial_nd_strain.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Three-dimensional InitStrainMaterial wraps J2 plasticity under reversing load and updates its yz preload between stages."
+}

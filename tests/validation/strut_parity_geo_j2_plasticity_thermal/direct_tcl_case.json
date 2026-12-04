@@ -1,0 +1,13 @@
+{
+  "name": "strut_parity_geo_j2_plasticity_thermal",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/j2_plasticity_thermal.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "tcl_source_version": "3.8.0",
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {"element_force": {"atol": 5e-7}},
+  "parity_tolerance_reason": "The free shell DOFs retain sub-micronewton residual differences during MPa-scale thermal yielding. Fiber stresses and strains and nodal displacements use the defaults.",
+  "notes": "Layered ShellMITC4Thermal with viscous J2 steel and elastic concrete. Compares fiber stress and strain, shell forces and displacement during heating and cooling."
+}

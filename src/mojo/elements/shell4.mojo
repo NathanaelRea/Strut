@@ -24,6 +24,7 @@ def shell4_precompute_geometry(
     y: List[Float64],
     z: List[Float64],
     out_geometry: MutPointer[Float64, _],
+    translations: Optional[Pointer[Float64, ImmUntrackedOrigin]] = None,
 ):
     """Write four Gauss blocks of row-major B, a drilling row, and dvol.
 
@@ -40,6 +41,27 @@ def shell4_precompute_geometry(
     var v2x = (x[3] + x[2] - x[1] - x[0]) * 0.5
     var v2y = (y[3] + y[2] - y[1] - y[0]) * 0.5
     var v2z = (z[3] + z[2] - z[1] - z[0]) * 0.5
+
+    if translations:
+        var u = translations.value()
+        v1x += (
+            u[unsafe_offset=12] + u[unsafe_offset=6] - u[unsafe_offset=18] - u[unsafe_offset=0]
+        ) * 0.5
+        v1y += (
+            u[unsafe_offset=13] + u[unsafe_offset=7] - u[unsafe_offset=19] - u[unsafe_offset=1]
+        ) * 0.5
+        v1z += (
+            u[unsafe_offset=14] + u[unsafe_offset=8] - u[unsafe_offset=20] - u[unsafe_offset=2]
+        ) * 0.5
+        v2x += (
+            u[unsafe_offset=18] + u[unsafe_offset=12] - u[unsafe_offset=6] - u[unsafe_offset=0]
+        ) * 0.5
+        v2y += (
+            u[unsafe_offset=19] + u[unsafe_offset=13] - u[unsafe_offset=7] - u[unsafe_offset=1]
+        ) * 0.5
+        v2z += (
+            u[unsafe_offset=20] + u[unsafe_offset=14] - u[unsafe_offset=8] - u[unsafe_offset=2]
+        ) * 0.5
 
     var g1x: Float64
     var g1y: Float64
@@ -417,6 +439,7 @@ def shell4_layered_stiffness_and_residual[
     trial_strain: MutPointer[Float64, _] = Pointer[Float64, MutUntrackedOrigin].unsafe_dangling(),
     geometric: MutPointer[Float64, _] = Pointer[Float64, MutUntrackedOrigin].unsafe_dangling(),
     dt: Float64 = 0.0,
+    update_thermal_trial: Bool = False,
 ):
     # Strain, stress and tangent occupy disjoint slices of the workspace.
     var strain = scratch.unsafe_origin_cast[MutUntrackedOrigin]()
@@ -464,6 +487,7 @@ def shell4_layered_stiffness_and_residual[
             stress,
             d,
             dt,
+            update_thermal_trial=update_thermal_trial,
         )
         var tau_drill = ktt * shell4_dot_row(drill, u) * dvol
         for col in range(0, 24, _WIDTH):

@@ -27,3 +27,22 @@
   - `verify` re-runs the OpenSees smoke test. `verify --mp` (or `install --with-mp`) also runs `OpenSeesMP` on two MPI ranks. Only the opt-in OpenSeesMP benchmarks need MPI, so the default install skips that check.
   - `lock` re-resolves the spec in the script and rewrites the lockfile. To upgrade OpenSees, edit `CONDA_SPECS` and then run `lock`.
 - **Cleanup:** delete stale prefixes under `~/.cache/strut/opensees/` once no branch uses their lock.
+
+## Pull request tests
+
+CI builds the CLI and the Python extension in parallel and passes both binaries
+to the test job. The CI CLI also runs the Mojo suites that use the full solver.
+`uv run run_tests.py` builds and uses the same test CLI by default. To reproduce
+a unit partition, build with `uv run python scripts/build_mojo_solver.py --with-tests`
+and `uv run python scripts/build_mojo_solver.py --python`. Point both
+`STRUT_MOJO_BIN` and `STRUT_MOJO_TEST_BIN` at the absolute path to
+`build/strut/strut_tests`, then run `uv run python .github/unit_tests.py` with
+`cli`, `python`, `core` or `materials`.
+
+Every PR runs all unit and JSON checks. PR parity covers every enabled case
+except reviewed upstream variants with an enabled representative in
+`tests/validation/test_parity_cases.py`. New cases run by default. To reproduce
+PR parity, run
+`STRUT_PARITY_PROFILE=pr STRUT_REFRESH_REFERENCE=1 uv run pytest -q -n 4 tests/validation/test_parity_cases.py`.
+Pushes to main, manual CI runs and the default local test command exercise the
+full enabled parity set.

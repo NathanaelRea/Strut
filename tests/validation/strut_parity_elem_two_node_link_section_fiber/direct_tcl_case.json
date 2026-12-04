@@ -1,0 +1,12 @@
+{
+  "name": "strut_parity_elem_two_node_link_section_fiber",
+  "entry_tcl": "tests/fixtures/strut_parity/elem_two_node_link_section_fiber.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Inclined planar link with a yielding asymmetric fiber section, axial load and bending moment.",
+  "tcl_source_version": "3.8.0"
+}

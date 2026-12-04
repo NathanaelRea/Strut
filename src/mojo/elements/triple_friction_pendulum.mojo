@@ -145,6 +145,7 @@ def update_triple_pendulum_shear(
     previous: BearingShear,
     dt: Float64,
     mut history: TriplePendulumHistory,
+    time: Float64,
 ):
     ref lengths = parameters.lengths
     ref limits = parameters.limits
@@ -158,6 +159,15 @@ def update_triple_pendulum_shear(
         limits[1] * (1.0 - lengths[0] / lengths[1]),
         limits[2] * (1.0 - lengths[0] / lengths[2]),
     ]
+    if parameters.sliding:
+        gaps[0] = (
+            2.0 * limits[0]
+            + limits[1]
+            + limits[2]
+            + parameters.sliding.value().diameters[0] / 2.0
+            - gaps[1]
+            - gaps[2]
+        )
     var hardening: PendulumSurfaces = [
         1.0 / (2.0 * lengths[0]),
         1.0 / (lengths[1] - lengths[0]),
@@ -165,11 +175,25 @@ def update_triple_pendulum_shear(
     ]
     var normal = (history.committed_normal + history.normal) / 2.0
     var friction_change = PendulumSurfaces(fill=0)
+    if parameters.sliding:
+        ref sliding = parameters.sliding.value()
+        ref thermal = history.thermal[0]
+        var coefficients: PendulumSurfaces = [
+            models[0].parameters[0],
+            models[1].parameters[0],
+            models[2].parameters[0],
+        ]
+        if dt != 0.0:
+            thermal.update(sliding, normal, time, coefficients)
+        elif len(thermal.time) == 0:
+            thermal.coefficient = coefficients.copy()
     for i in range(3):
         hardening[i] = history.elastic * hardening[i] / (history.elastic - hardening[i])
         var friction = friction_response(
             models[i], normal, factors[i] * history.speeds[i], history.friction_intervals[i]
         ).coefficient
+        if parameters.sliding:
+            friction = history.thermal[0].coefficient[i]
         friction_change[i] = friction - history.committed.friction[i]
 
     history.trial = history.committed.copy()
@@ -213,3 +237,23 @@ def update_triple_pendulum_shear(
                 (1.0 / dt) * (current[1] - committed[1]),
             ]
             history.speeds[i] = _norm(speed)
+
+    if parameters.sliding:
+        ref thermal = history.thermal[0]
+        for axis in range(2):
+            # The upstream series partition samples the inner slider before
+            # solving the increment, and the outer sliders after solving it.
+            var d1 = history.committed.segments[0].displacement[axis]
+            var d3 = history.committed.segments[1].displacement[axis]
+            var d5 = history.committed.segments[2].displacement[axis]
+            thermal.position_trial[0][axis] = 0.5 * (
+                d1 + d3 + d5 - factors[1] * d3 - factors[2] * d5
+            )
+            thermal.position_trial[1][axis] = (
+                factors[1] * history.trial.segments[1].displacement[axis]
+            )
+            thermal.position_trial[2][axis] = (
+                factors[2] * history.trial.segments[2].displacement[axis]
+            )
+        thermal.trial_dt = dt
+        thermal.outer_velocity_updated = accepted > 0

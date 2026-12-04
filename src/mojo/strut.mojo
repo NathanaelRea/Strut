@@ -8,7 +8,7 @@ from std.sys.arg import argv
 from std.time import perf_counter_ns
 
 from json_native import JsonValueTag
-from frontends.tcl import check_tcl, load_tcl_case
+from frontends.tcl import TclCaseResult, check_tcl, load_tcl_case_result
 from frontends.opensees.commands.recorders import output_stem
 from frontends.tcl.session import run_tcl_session_script
 from std.ffi import external_call
@@ -128,9 +128,10 @@ def main() raises:
                     raise Error("unsupported: GPU backend for interactive Tcl")
                 if profile_path != "" or arg_value(args, "--dump-case-input") != "":
                     raise Error("unsupported: profiling or input dump for interactive Tcl")
-                run_tcl_session_script(
+                var exit_code = run_tcl_session_script(
                     interactive_path, output_path, arg_value(args, "--replay-mode"), compute_only
                 )
+                finish_tcl_exit(exit_code)
             except error:
                 report_tcl_error(String(error))
             return
@@ -155,17 +156,27 @@ def main() raises:
     var loaded: NativeCaseDocument
     if tcl_path != "":
         comptime if get_defined_string["STRUT_WITH_TCL", "1"]() == "1":
-            var input: CaseInput
+            var outcome: TclCaseResult
             var source = realpath(tcl_path)
             try:
-                input = load_tcl_case(source, compute_only, recorder_path, case_json_path)
+                outcome = load_tcl_case_result(source, compute_only, recorder_path, case_json_path)
             except error:
                 report_tcl_error(String(error))
+                return
+            var exit_code = outcome.exit_code
+            var input = CaseInput()
+            swap(input, outcome.input)
+            if len(input.stages) == 0:
+                # Model queries and standalone testers finish within the Tcl interpreter.
+                if dump_path != "":
+                    Path(dump_path).write_text(dump_case_input(input))
+                finish_tcl_exit(exit_code)
                 return
             precheck_typed_case(input, not compute_only)
             if dump_path != "":
                 Path(dump_path).write_text(dump_case_input(input))
             if output_path == "":
+                finish_tcl_exit(exit_code)
                 return
             var load_us = (Int(perf_counter_ns()) - t_load_start) // 1000
             submit_case(
@@ -177,6 +188,7 @@ def main() raises:
                 backend,
                 explain_backend,
             )
+            finish_tcl_exit(exit_code)
             return
         else:
             abort("this Strut binary was built without Tcl support")
@@ -211,6 +223,11 @@ def main() raises:
         explain_backend,
         session,
     )
+
+
+def finish_tcl_exit(code: Int):
+    if code != 0:
+        external_call["exit", NoneType](Int32(code))
 
 
 def report_tcl_error(reason: String):

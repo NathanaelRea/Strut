@@ -92,7 +92,12 @@ def tcl_link_args() -> list[str]:
 
 
 def _build_mojo(
-    repo_root: Path, *, gpu: bool, with_tcl: bool = True, python: bool = False
+    repo_root: Path,
+    *,
+    gpu: bool,
+    with_tcl: bool = True,
+    python: bool = False,
+    with_tests: bool = False,
 ) -> int:
     if gpu and not _max_installed():
         print(
@@ -105,11 +110,11 @@ def _build_mojo(
     out_dir.mkdir(parents=True, exist_ok=True)
 
     out_name = "strut_gpu" if gpu else "strut"
-    source_name = "strut.mojo"
+    source_path = src_root / "strut.mojo"
     target_args = [*mojo_target_args(), *mojo_build_args()]
     if python:
         out_name = "_native.so"
-        source_name = "python_module.mojo"
+        source_path = src_root / "python_module.mojo"
         target_args.extend(
             [
                 "-D",
@@ -131,6 +136,11 @@ def _build_mojo(
     else:
         out_name += "_json"
         target_args.extend(["-D", "STRUT_WITH_TCL=0"])
+    if with_tests:
+        test_root = repo_root / "tests" / "mojo"
+        source_path = test_root / "ci_solver.mojo"
+        out_name = "strut_tests"
+        target_args.extend(["-I", str(test_root)])
     build_cmd = [
         "uv",
         "run",
@@ -140,7 +150,7 @@ def _build_mojo(
         "--diagnostic-format",
         "json",
         *mojo_include_args(gpu=gpu),
-        str(src_root / source_name),
+        str(source_path),
     ]
     if not python and os.getenv("STRUT_PROFILE", "0") == "1":
         out_name += "_profile"
@@ -166,6 +176,10 @@ def _build_mojo(
             ),
         ]
     source_fingerprint = _source_fingerprint(src_root, out_name, fingerprint_args)
+    if with_tests:
+        source_fingerprint = _source_fingerprint(
+            test_root, out_name, [source_fingerprint]
+        )
 
     if out_bin.exists() and stamp_file.exists():
         cached_fingerprint = stamp_file.read_text(encoding="utf-8").strip()
@@ -241,11 +255,20 @@ def main() -> int:
     target.add_argument(
         "--python", action="store_true", help="build the Tcl-free CPython extension"
     )
+    target.add_argument(
+        "--with-tests", action="store_true", help="build the CI solver with Mojo suites"
+    )
     parser.add_argument("--without-tcl", action="store_true")
     args = parser.parse_args()
+    if args.with_tests and args.without_tcl:
+        parser.error("--with-tests requires Tcl support")
     repo_root = Path(__file__).resolve().parents[1]
     return _build_mojo(
-        repo_root, gpu=args.gpu, with_tcl=not args.without_tcl, python=args.python
+        repo_root,
+        gpu=args.gpu,
+        with_tcl=not args.without_tcl,
+        python=args.python,
+        with_tests=args.with_tests,
     )
 
 

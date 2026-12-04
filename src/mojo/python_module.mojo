@@ -12,7 +12,7 @@ from std.python._cpython import (
 )
 from std.python.bindings import PythonModuleBuilder, raise_python_exception
 
-from frontends.opensees.reply import Reply
+from frontends.opensees.reply import Reply, ModalDictionary
 from frontends.python.session import PythonSession
 from frontends.opensees.value_args import CommandValue, ValueArgs
 
@@ -88,6 +88,20 @@ def to_python(reply: Reply) raises -> PythonObject:
         return PythonObject(value[Float64])
     if value.isa[String]():
         return PythonObject(value[String].copy())
+    if value.isa[ModalDictionary]():
+        var py = Python()
+        ref cpy = py.cpython()
+        var dictionary = PythonObject(from_owned=cpy.PyDict_New())
+        for i in range(len(value[ModalDictionary].entries)):
+            ref entry = value[ModalDictionary].entries[i]
+            var name = PythonObject(entry[0].copy())
+            var items: List[PythonObject] = []
+            for number in entry[1]:
+                items.append(PythonObject(number))
+            var column = Python.list(items)
+            if cpy.PyDict_SetItem(dictionary._obj_ptr, name._obj_ptr, column._obj_ptr) != 0:
+                raise Error("could not construct modal properties result")
+        return dictionary^
     var items: List[PythonObject] = []
     if value.isa[List[Float64]]():
         for item in value[List[Float64]]:

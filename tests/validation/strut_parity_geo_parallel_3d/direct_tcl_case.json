@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_parallel_3d",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/parallel_3d.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Weighted Parallel3D material mixes J2 plasticity and isotropic elasticity through cyclic biaxial shear."
+}

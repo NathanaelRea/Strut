@@ -248,6 +248,7 @@ struct LinearSolverBackend(ElementMatrixSink, Movable):
     var chol_matrix: List[List[Float64]]
     var dense_matrix_flat: List[Float64]
     var lu_pivots: List[Int]
+    var dense_failed_pivot: Int
     var solve_work: List[Float64]
     var sparse_symbolic_ready: Bool
     var sparse_col_start: List[Int]
@@ -261,6 +262,8 @@ struct LinearSolverBackend(ElementMatrixSink, Movable):
     var sparse_factor_values: List[Float64]
     var sparse_factor_diag_indices: List[Int]
     var sparse_row_permutation: List[Int]
+    var generic_copies: List[Tuple[Int, Int]]
+    var copy_offsets: List[Int]
     var band_general_half_bandwidth: Int
     var band_general_values: List[Float64]
     var band_general_dense_fallback: Bool
@@ -289,6 +292,12 @@ struct LinearSolverBackend(ElementMatrixSink, Movable):
     var profile_first_row: List[Int]
     var profile_values: List[Float64]
     var profile_uses_ldlt: Bool
+    var diagonal: List[Float64]
+    var diagonal_tolerance_checked: Bool
+    var diagonal_lumped: Bool
+    var profile_single_precision: Bool
+    var profile_single_values: List[Float32]
+    var profile_single_inverse_diagonal: List[Float32]
     var profile_inverse_diagonal: List[Float64]
     # Pattern-driven loading (see initialize_symbolic_from_pattern): storage
     # index of every pattern slot (-1 for upper-triangle slots of symmetric
@@ -298,6 +307,11 @@ struct LinearSolverBackend(ElementMatrixSink, Movable):
     var pattern_transpose: List[Int]
     var sparse_lu: List[_SparseLU]
     var band_general_original: List[Float64]
+
+    @inline(.never)
+    def __deinit__(deinit self):
+        # Share solver workspace cleanup across the analysis drivers.
+        pass
 
     def __init__(out self):
         self.system_tag = AnalysisSystemTag.Unknown
@@ -318,6 +332,7 @@ struct LinearSolverBackend(ElementMatrixSink, Movable):
         self.chol_matrix = []
         self.dense_matrix_flat = []
         self.lu_pivots = []
+        self.dense_failed_pivot = -1
         self.solve_work = []
         self.sparse_symbolic_ready = False
         self.sparse_col_start = []
@@ -331,6 +346,8 @@ struct LinearSolverBackend(ElementMatrixSink, Movable):
         self.sparse_factor_values = []
         self.sparse_factor_diag_indices = []
         self.sparse_row_permutation = []
+        self.generic_copies = []
+        self.copy_offsets = []
         self.band_general_half_bandwidth = 0
         self.band_general_values = []
         self.band_general_dense_fallback = False
@@ -353,12 +370,22 @@ struct LinearSolverBackend(ElementMatrixSink, Movable):
         self.profile_first_row = []
         self.profile_values = []
         self.profile_uses_ldlt = False
+        self.diagonal = []
+        self.diagonal_tolerance_checked = True
+        self.diagonal_lumped = False
+        self.profile_single_precision = False
+        self.profile_single_values = []
+        self.profile_single_inverse_diagonal = []
         self.profile_inverse_diagonal = []
         self.pattern_nnz = -1
         self.pattern_slot_map = []
         self.pattern_transpose = []
         self.sparse_lu = []
         self.band_general_original = []
+
+    def configure_copies(mut self, pairs: List[Tuple[Int, Int]], offsets: List[Int]):
+        self.generic_copies = pairs.copy()
+        self.copy_offsets = offsets.copy() if len(pairs) != 0 else List[Int]()
 
     def zero_matrix(mut self):
         zero_loaded_matrix(self)
@@ -372,6 +399,12 @@ struct LinearSolverBackend(ElementMatrixSink, Movable):
         k_elem: List[List[Float64]],
     ):
         add_element_matrix_from_pool(self, elem_free_pool, free_offset, dof_count, k_elem)
+        for i in range(len(self.generic_copies)):
+            var pair = self.generic_copies[i]
+            if pair[0] == elem_index:
+                add_element_matrix_from_pool(
+                    self, elem_free_pool, self.copy_offsets[pair[1]], dof_count, k_elem
+                )
 
     def add_element_matrix_flat(
         mut self,
@@ -385,6 +418,17 @@ struct LinearSolverBackend(ElementMatrixSink, Movable):
         add_element_matrix_flat_from_pool(
             self, elem_free_pool, free_offset, dof_count, k_flat, k_offset=k_offset
         )
+        for i in range(len(self.generic_copies)):
+            var pair = self.generic_copies[i]
+            if pair[0] == elem_index:
+                add_element_matrix_flat_from_pool(
+                    self,
+                    elem_free_pool,
+                    self.copy_offsets[pair[1]],
+                    dof_count,
+                    k_flat,
+                    k_offset=k_offset,
+                )
 
     def add_element_matrix_borrowed(
         mut self,
@@ -398,6 +442,18 @@ struct LinearSolverBackend(ElementMatrixSink, Movable):
         _add_element_matrix_borrowed_from_pool(
             self, elem_free_pool, free_offset, dof_count, matrix, matrix_size, 1.0
         )
+        for i in range(len(self.generic_copies)):
+            var pair = self.generic_copies[i]
+            if pair[0] == elem_index:
+                _add_element_matrix_borrowed_from_pool(
+                    self,
+                    elem_free_pool,
+                    self.copy_offsets[pair[1]],
+                    dof_count,
+                    matrix,
+                    matrix_size,
+                    1.0,
+                )
 
     def accepts_element_matrices(self) -> Bool:
         return True
@@ -502,14 +558,16 @@ def _validate_square_matrix_shape(A: List[List[Float64]], n: Int):
             abort("linear solver backend matrix column count mismatch")
 
 
-def _try_factorize_dense_unsymmetric_loaded(mut backend: LinearSolverBackend) -> Bool:
+def _try_factorize_dense_unsymmetric_loaded(
+    mut backend: LinearSolverBackend, minimum_pivot: Float64 = 1.0e-14
+) -> Bool:
+    backend.dense_failed_pivot = -1
     var n = backend.free_count
     if len(backend.lu_pivots) != n:
         backend.lu_pivots.resize(n, 0)
     for i in range(n):
         backend.lu_pivots[i] = i
 
-    var eps = 1.0e-14
     for col in range(n):
         var pivot_row = col
         var pivot_abs = abs(backend.dense_matrix_flat[_dense_flat_index(n, col, col)])
@@ -518,7 +576,8 @@ def _try_factorize_dense_unsymmetric_loaded(mut backend: LinearSolverBackend) ->
             if candidate > pivot_abs:
                 pivot_abs = candidate
                 pivot_row = row
-        if pivot_abs <= eps:
+        if pivot_abs <= minimum_pivot:
+            backend.dense_failed_pivot = col
             return False
         if pivot_row != col:
             _swap_dense_flat_rows(backend.dense_matrix_flat, n, col, pivot_row)
@@ -526,7 +585,8 @@ def _try_factorize_dense_unsymmetric_loaded(mut backend: LinearSolverBackend) ->
             backend.lu_pivots[col] = backend.lu_pivots[pivot_row]
             backend.lu_pivots[pivot_row] = pivot_tmp
         var diag = backend.dense_matrix_flat[_dense_flat_index(n, col, col)]
-        if abs(diag) <= eps:
+        if abs(diag) <= minimum_pivot:
+            backend.dense_failed_pivot = col
             return False
         for row in range(col + 1, n):
             var row_col_slot = _dense_flat_index(n, row, col)
@@ -739,6 +799,13 @@ def _zero_banded_spd_storage(mut backend: LinearSolverBackend):
         backend.band_spd_values[i] = 0.0
 
 
+def _add_profile_value(mut backend: LinearSolverBackend, index: Int, contribution: Float64):
+    var value = backend.profile_values[index] + contribution
+    backend.profile_values[index] = Float64(
+        Float32(value)
+    ) if backend.profile_single_precision else value
+
+
 def _zero_profile_storage(mut backend: LinearSolverBackend):
     for i in range(len(backend.profile_values)):
         backend.profile_values[i] = 0.0
@@ -854,6 +921,17 @@ def _update_profile_values_from_dense(mut backend: LinearSolverBackend, A: List[
 
 
 def _factorize_profile_spd_loaded(mut backend: LinearSolverBackend):
+    if backend.profile_single_precision:
+        backend.profile_single_values.resize(len(backend.profile_values), 0.0)
+        for i in range(len(backend.profile_values)):
+            backend.profile_single_values[i] = Float32(backend.profile_values[i])
+        factor_profile_ldlt(
+            backend.profile_first_row,
+            backend.profile_col_start,
+            backend.profile_single_values,
+            backend.profile_single_inverse_diagonal,
+        )
+        return
     if backend.profile_uses_ldlt:
         factor_profile_ldlt(
             backend.profile_first_row,
@@ -896,6 +974,11 @@ def static_determinant_sign(backend: LinearSolverBackend) -> Float64:
     # OpenSees' other supported static solvers inherit getDeterminant() = 1.
     if backend.system_tag != AnalysisSystemTag.ProfileSPD:
         return 1.0
+    if backend.profile_single_precision:
+        var inverse = Float32(1.0)
+        for value in backend.profile_single_inverse_diagonal:
+            inverse *= value
+        return -1.0 if 1.0 / inverse < 0.0 else 1.0
     var inverse_determinant = 1.0
     for col in range(backend.free_count):
         var inverse_pivot: Float64
@@ -916,6 +999,23 @@ def _factorize_profile_spd(mut backend: LinearSolverBackend, A: List[List[Float6
 def _solve_profile_spd(
     mut backend: LinearSolverBackend, rhs: List[Float64], mut solution_out: List[Float64]
 ):
+    if backend.profile_single_precision:
+        var single_rhs: List[Float32] = []
+        for value in rhs:
+            single_rhs.append(Float32(value))
+        var single_solution: List[Float32] = []
+        solve_profile_ldlt(
+            backend.profile_first_row,
+            backend.profile_col_start,
+            backend.profile_single_values,
+            backend.profile_single_inverse_diagonal,
+            single_rhs,
+            single_solution,
+        )
+        solution_out.resize(len(single_solution), 0.0)
+        for i in range(len(single_solution)):
+            solution_out[i] = Float64(single_solution[i])
+        return
     if backend.profile_uses_ldlt:
         solve_profile_ldlt(
             backend.profile_first_row,
@@ -2194,6 +2294,12 @@ def initialize_structure(
     mut backend: LinearSolverBackend, analysis: AnalysisInput, free_count: Int
 ):
     backend.system_tag = analysis.system_tag
+    backend.diagonal.clear()
+    backend.diagonal_lumped = analysis.diagonal_lumped()
+    if backend.system_tag == AnalysisSystemTag.Diagonal:
+        backend.diagonal.resize(free_count, 0.0)
+        backend.diagonal_tolerance_checked = analysis.system != "MPIDiagonal"
+    backend.profile_single_precision = analysis.system == "SProfileSPD"
     backend.sparse_ldlt.gpu_requested = analysis.gpu_requested
     backend.gpu_required = analysis.gpu_requested
     if backend.gpu_required and free_count < 256:
@@ -2363,7 +2469,15 @@ def _update_sparse_values_from_full_matrix(
 def _load_from_full_matrix(
     mut backend: LinearSolverBackend, K_full: List[List[Float64]], free: List[Int]
 ):
-    if backend.system_tag == AnalysisSystemTag.BandGeneral:
+    if backend.system_tag == AnalysisSystemTag.Diagonal:
+        for i in range(backend.free_count):
+            var col = free[i]
+            backend.diagonal[i] = K_full[col][col]
+            if backend.diagonal_lumped:
+                for row in range(len(K_full)):
+                    if row != col:
+                        backend.diagonal[i] += K_full[row][col]
+    elif backend.system_tag == AnalysisSystemTag.BandGeneral:
         if len(backend.band_general_values) == 0:
             abort("linear solver backend missing BandGeneral symbolic storage")
         _update_banded_general_values_from_full_matrix(backend, K_full, free)
@@ -2402,7 +2516,14 @@ def load_reduced_matrix(mut backend: LinearSolverBackend, A: List[List[Float64]]
         abort("linear solver backend not initialized")
     _validate_square_matrix_shape(A, backend.free_count)
 
-    if backend.system_tag == AnalysisSystemTag.BandGeneral:
+    if backend.system_tag == AnalysisSystemTag.Diagonal:
+        for i in range(backend.free_count):
+            backend.diagonal[i] = A[i][i]
+            if backend.diagonal_lumped:
+                for row in range(backend.free_count):
+                    if row != i:
+                        backend.diagonal[i] += A[row][i]
+    elif backend.system_tag == AnalysisSystemTag.BandGeneral:
         if len(backend.band_general_values) == 0:
             backend.band_general_half_bandwidth = _detect_general_band_half_width(A)
             _ensure_banded_general_storage(
@@ -2444,7 +2565,14 @@ def add_reduced_matrix(
         return
 
     var n = backend.free_count
-    if backend.system_tag == AnalysisSystemTag.BandGeneral:
+    if backend.system_tag == AnalysisSystemTag.Diagonal:
+        for i in range(n):
+            backend.diagonal[i] += scale * A[i][i]
+            if backend.diagonal_lumped:
+                for row in range(n):
+                    if row != i:
+                        backend.diagonal[i] += scale * A[row][i]
+    elif backend.system_tag == AnalysisSystemTag.BandGeneral:
         var half_bw = backend.band_general_half_bandwidth
         for row in range(n):
             var col0 = row - half_bw
@@ -2478,7 +2606,7 @@ def add_reduced_matrix(
                 if abs(lower - upper) > 1.0e-10:
                     abort("ProfileSPD matrix is not symmetric")
                 var idx = backend.profile_col_start[col] + (row - first)
-                backend.profile_values[idx] += scale * lower
+                _add_profile_value(backend, idx, scale * lower)
     elif (
         backend.system_tag == AnalysisSystemTag.SuperLU
         or backend.system_tag == AnalysisSystemTag.UmfPack
@@ -2509,7 +2637,10 @@ def add_reduced_matrix(
 def zero_loaded_matrix(mut backend: LinearSolverBackend):
     if not backend.initialized:
         abort("linear solver backend not initialized")
-    if backend.system_tag == AnalysisSystemTag.BandGeneral:
+    if backend.system_tag == AnalysisSystemTag.Diagonal:
+        for i in range(backend.free_count):
+            backend.diagonal[i] = 0.0
+    elif backend.system_tag == AnalysisSystemTag.BandGeneral:
         _zero_banded_general_storage(backend)
         backend.band_general_dense_fallback = False
     elif backend.system_tag == AnalysisSystemTag.BandSPD:
@@ -2628,7 +2759,20 @@ def _add_element_matrix_impl[
     if offset < 0 or offset + dof_count > len(elem_free_pool):
         abort("linear solver backend element free map range out of bounds")
 
-    if backend.system_tag == AnalysisSystemTag.BandGeneral:
+    if backend.system_tag == AnalysisSystemTag.Diagonal:
+        for a in range(dof_count):
+            var row = elem_free_pool[offset + a]
+            if row >= 0:
+                backend.diagonal[row] += scale * _element_entry[flat](
+                    k_elem, k_flat, dof_count, a, a
+                )
+                if backend.diagonal_lumped:
+                    for b in range(dof_count):
+                        if b != a:
+                            backend.diagonal[row] += scale * _element_entry[flat](
+                                k_elem, k_flat, dof_count, b, a
+                            )
+    elif backend.system_tag == AnalysisSystemTag.BandGeneral:
         var half_bw = backend.band_general_half_bandwidth
         for a in range(dof_count):
             var row = elem_free_pool[offset + a]
@@ -2692,7 +2836,7 @@ def _add_element_matrix_impl[
                 var idx = _profile_value_index(
                     backend.profile_col_start, backend.profile_first_row, row, col
                 )
-                backend.profile_values[idx] += scale * value
+                _add_profile_value(backend, idx, scale * value)
         backend.band_general_dense_fallback = False
     elif (
         backend.system_tag == AnalysisSystemTag.SuperLU
@@ -2762,7 +2906,10 @@ def add_diagonal(mut backend: LinearSolverBackend, diag: List[Float64], scale: F
         return
 
     var n = backend.free_count
-    if backend.system_tag == AnalysisSystemTag.BandGeneral:
+    if backend.system_tag == AnalysisSystemTag.Diagonal:
+        for i in range(n):
+            backend.diagonal[i] += scale * diag[i]
+    elif backend.system_tag == AnalysisSystemTag.BandGeneral:
         var half_bw = backend.band_general_half_bandwidth
         for row in range(n):
             var slot = _band_general_slot(half_bw, row, row)
@@ -2777,7 +2924,7 @@ def add_diagonal(mut backend: LinearSolverBackend, diag: List[Float64], scale: F
             var idx = _profile_value_index(
                 backend.profile_col_start, backend.profile_first_row, row, row
             )
-            backend.profile_values[idx] += scale * diag[row]
+            _add_profile_value(backend, idx, scale * diag[row])
     elif (
         backend.system_tag == AnalysisSystemTag.SuperLU
         or backend.system_tag == AnalysisSystemTag.UmfPack
@@ -3008,7 +3155,9 @@ def _try_factorize_sparse_ldlt(mut backend: LinearSolverBackend) -> Bool:
 
 
 def try_factorize_loaded(
-    mut backend: LinearSolverBackend, mut metrics: RuntimeProfileMetrics
+    mut backend: LinearSolverBackend,
+    mut metrics: RuntimeProfileMetrics,
+    minimum_dense_pivot: Float64 = 1.0e-14,
 ) -> Bool:
     if not backend.initialized:
         abort("linear solver backend not initialized")
@@ -3017,6 +3166,13 @@ def try_factorize_loaded(
     if backend.gpu_required:
         if not _try_factorize_sparse_ldlt(backend) or not backend.sparse_ldlt.uses_gpu():
             abort("GPU backend could not factor this matrix with symmetric sparse LDLT")
+    elif backend.system_tag == AnalysisSystemTag.Diagonal:
+        if backend.diagonal_tolerance_checked:
+            for pivot in backend.diagonal:
+                if abs(pivot) <= 1.0e-18:
+                    return False
+        for i in range(backend.free_count):
+            backend.diagonal[i] = 1.0 / backend.diagonal[i]
     elif backend.system_tag == AnalysisSystemTag.BandGeneral:
         if not _try_factorize_band_general_loaded(backend):
             return False
@@ -3034,7 +3190,7 @@ def try_factorize_loaded(
         if not _try_factorize_sparse_ldlt(backend):
             _factorize_sparse_symmetric_loaded(backend)
     elif backend.system_tag == AnalysisSystemTag.FullGeneral:
-        if not _try_factorize_dense_unsymmetric_loaded(backend):
+        if not _try_factorize_dense_unsymmetric_loaded(backend, minimum_dense_pivot):
             return False
     else:
         abort("unsupported analysis system tag")
@@ -3052,6 +3208,8 @@ def factorize_loaded(mut backend: LinearSolverBackend, mut metrics: RuntimeProfi
     if not try_factorize_loaded(backend, metrics):
         if backend.system_tag == AnalysisSystemTag.BandGeneral:
             abort("BandGeneral matrix is singular or near-singular")
+        if backend.system_tag == AnalysisSystemTag.Diagonal:
+            abort("Diagonal matrix pivot magnitude must exceed 1e-18")
         abort("FullGeneral matrix is singular or near-singular")
 
 
@@ -3105,7 +3263,9 @@ def _update_active_structure_metrics(
     metrics.active_bandwidth = 0
     metrics.active_nnz = 0
     metrics.active_profile_size = 0
-    if backend.system_tag == AnalysisSystemTag.BandGeneral:
+    if backend.system_tag == AnalysisSystemTag.Diagonal:
+        metrics.active_nnz = backend.free_count
+    elif backend.system_tag == AnalysisSystemTag.BandGeneral:
         metrics.active_bandwidth = backend.band_general_half_bandwidth * 2 + 1
     elif backend.system_tag == AnalysisSystemTag.BandSPD:
         metrics.active_bandwidth = backend.band_spd_half_bandwidth * 2 + 1
@@ -3138,7 +3298,11 @@ def solve(mut backend: LinearSolverBackend, rhs: List[Float64], mut solution_out
     if len(rhs) != backend.free_count:
         abort("linear solver backend rhs size mismatch")
 
-    if backend.system_tag == AnalysisSystemTag.BandGeneral:
+    if backend.system_tag == AnalysisSystemTag.Diagonal:
+        _ensure_vector_storage(solution_out, backend.free_count)
+        for i in range(backend.free_count):
+            solution_out[i] = backend.diagonal[i] * rhs[i]
+    elif backend.system_tag == AnalysisSystemTag.BandGeneral:
         if backend.band_general_dense_fallback:
             _solve_dense_unsymmetric(backend, rhs, solution_out)
         elif backend.band_general_pivoted:
@@ -3202,6 +3366,7 @@ def clear(mut backend: LinearSolverBackend):
     backend.free_count = 0
     backend.initialized = False
     backend.factorized = False
+    backend.diagonal.clear()
     backend.lu_matrix.clear()
     backend.chol_matrix.clear()
     backend.dense_matrix_flat.clear()
@@ -3368,8 +3533,12 @@ def initialize_symbolic_from_pattern(
     var n = pattern.n
     var nnz = pattern.nnz()
     backend.pattern_nnz = nnz
-    backend.pattern_slot_map.resize(nnz, -1)
     var tag = backend.system_tag
+    if tag == AnalysisSystemTag.Diagonal:
+        backend.pattern_slot_map.clear()
+        backend.pattern_transpose.clear()
+        return
+    backend.pattern_slot_map.resize(nnz, -1)
     if (
         _pattern_system_is_symmetric(tag)
         or tag == AnalysisSystemTag.SuperLU
@@ -3577,12 +3746,22 @@ def add_pattern_values(
     """Accumulate `scale * values` (values over `pattern`) into the loaded matrix."""
     if not backend.initialized:
         abort("linear solver backend not initialized")
-    if backend.pattern_nnz != pattern.nnz() or len(values) != pattern.nnz():
+    if backend.pattern_nnz != pattern.nnz() or len(values) != pattern.value_count():
         abort("linear solver backend pattern values size mismatch")
     if scale == 0.0:
         return
     var tag = backend.system_tag
-    if _pattern_system_is_symmetric(tag):
+    if tag == AnalysisSystemTag.Diagonal:
+        if backend.diagonal_lumped:
+            for s in range(pattern.nnz()):
+                backend.diagonal[pattern.col_index[s]] += scale * values[s]
+            if pattern.lump_columns:
+                for i in range(pattern.n):
+                    backend.diagonal[i] += scale * values[pattern.nnz() + i]
+        else:
+            for i in range(pattern.n):
+                backend.diagonal[i] += scale * values[pattern.diag_slot[i]]
+    elif _pattern_system_is_symmetric(tag):
         for i in range(pattern.n):
             for s in range(pattern.row_start[i], pattern.row_start[i + 1]):
                 var col_s = pattern.col_index[s]
@@ -3617,7 +3796,7 @@ def add_pattern_values(
                     backend.band_spd_values[idx] += scale * values[s]
                 elif tag == AnalysisSystemTag.ProfileSPD:
                     var source = backend.pattern_transpose[s] if backend.profile_uses_ldlt else s
-                    backend.profile_values[idx] += scale * values[source]
+                    _add_profile_value(backend, idx, scale * values[source])
                 else:
                     backend.sparse_values[idx] += scale * values[s]
     elif tag == AnalysisSystemTag.BandGeneral:

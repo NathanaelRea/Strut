@@ -1,0 +1,12 @@
+{
+  "name": "strut_parity_geo_qz_liq1_soil",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/geo_qz_liq1_soil.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Pile-tip and lateral springs read effective stress from two adjacent soil elements during cyclic loading after consolidation.",
+  "tcl_source_version": "3.8.0"
+}

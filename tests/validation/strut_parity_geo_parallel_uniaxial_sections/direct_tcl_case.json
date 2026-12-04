@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_parallel_uniaxial_sections",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/parallel_uniaxial_sections.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Nested nonlinear parallel sections in an axial truss under cyclic opening and closing."
+}

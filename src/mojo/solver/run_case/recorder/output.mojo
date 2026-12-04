@@ -160,8 +160,9 @@ struct RecorderOutput[indexed: Bool, overwrite: Bool](Movable):
                     self.recorder_node_file_indices.append(file_index)
                     for j in range(rec.dof_count):
                         var dof = recorder_dofs_pool[rec.dof_offset + j]
-                        require_dof_in_range(dof, ndf, "recorder")
-                        self.recorder_node_dof_indices.append(node_dof_index(node_index, dof, ndf))
+                        self.recorder_node_dof_indices.append(
+                            model.assembly.node_response_dof(node_index, dof)
+                        )
 
             var section_recorder = (
                 rec.type_tag == RecorderTypeTag.SectionForce
@@ -297,8 +298,7 @@ struct RecorderOutput[indexed: Bool, overwrite: Bool](Movable):
             return self.recorder_node_dof_indices[base + column]
         else:
             var dof = model.recorder_dofs_pool[rec.dof_offset + column]
-            require_dof_in_range(dof, model.assembly.ndf, "recorder")
-            return base + dof - 1
+            return model.assembly.node_response_dof(base // model.assembly.ndf, dof)
 
     @always_inline
     def element_index(self, model: AnalysisModel, rec: RecorderInput, r: Int, eidx: Int) -> Int:
@@ -363,7 +363,7 @@ struct RecorderOutput[indexed: Bool, overwrite: Bool](Movable):
         values: List[Float64],
         envelope: Bool = False,
     ) raises:
-        if envelope:
+        if envelope and not rec.raw_envelope:
             comptime if Self.indexed:
                 var file_index = self.output_index[target](rec, r, first, second)
                 comptime if select_dofs and select_envelope_dofs:
@@ -380,9 +380,10 @@ struct RecorderOutput[indexed: Bool, overwrite: Bool](Movable):
         comptime if Self.indexed:
             var file_index = self.output_index[target](rec, r, first, second)
             comptime if select_dofs:
-                _append_recorder_row(buffers, file_index, values, rec, model.recorder_dofs_pool)
-            else:
-                _append_recorder_row(buffers, file_index, values)
+                if not envelope or select_envelope_dofs:
+                    _append_recorder_row(buffers, file_index, values, rec, model.recorder_dofs_pool)
+                    return
+            _append_recorder_row(buffers, file_index, values)
         else:
             var filename = self.filename[target](model, rec, first, second)
             comptime if Self.overwrite:

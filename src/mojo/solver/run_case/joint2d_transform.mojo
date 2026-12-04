@@ -1,5 +1,6 @@
 from solver.sparse_pattern import ElementScatterMap
 from std.math import hypot
+from elements.joint3d import Joint3DArm
 
 
 @fieldwise_init
@@ -15,10 +16,12 @@ struct Joint2DArm(Copyable, Movable):
 struct Joint2DStep(Movable):
     var offset: List[Float64]
     var previous: List[Float64]
+    var spatial_arms: List[Joint3DArm]
 
     def __init__(out self):
         self.offset = []
         self.previous = []
+        self.spatial_arms = []
 
     def begin(
         mut self,
@@ -29,7 +32,7 @@ struct Joint2DStep(Movable):
         dofs: List[Int],
         mut coefficients: List[Float64],
     ):
-        if len(arms) == 0:
+        if len(arms) == 0 and len(self.spatial_arms) == 0:
             return
         self.offset.resize(len(committed), 0.0)
         self.previous = committed.copy()
@@ -55,9 +58,32 @@ struct Joint2DStep(Movable):
                         value -= coefficients[term] * committed[master]
                 self.offset[row] = value
 
+        for arm in self.spatial_arms:
+            if arm.mode != 0:
+                var matrix = arm.matrix(committed)
+                for i in range(6):
+                    var base = row_offsets[arm.arm + i]
+                    for j in range(8):
+                        coefficients[base + j] = matrix[i][j]
+            var resets = False
+            for term in range(row_offsets[arm.arm], row_offsets[arm.arm + 6]):
+                resets = resets or constrained[dofs[term]]
+            for i in range(6):
+                var row = arm.arm + i
+                var value = 0.0 if resets else committed[row]
+                for term in range(row_offsets[row], row_offsets[row + 1]):
+                    var master = dofs[term]
+                    if not resets or not constrained[master]:
+                        value -= coefficients[term] * committed[master]
+                self.offset[row] = value
+
     def restore(mut self, arms: List[Joint2DArm], mut displacement: List[Float64]):
         for arm in arms:
             for i in range(3 if arm.fixes_rotation else 2):
+                var dof = arm.arm + i
+                displacement[dof] += self.offset[dof]
+        for arm in self.spatial_arms:
+            for i in range(6):
                 var dof = arm.arm + i
                 displacement[dof] += self.offset[dof]
         for i in range(len(displacement)):
@@ -81,6 +107,21 @@ struct Joint2DStep(Movable):
                     for term in range(row_offsets[row], row_offsets[row + 1]):
                         value -= coefficients[term] * self.previous[dofs[term]]
                     self.offset[row] = value
+
+        for arm in self.spatial_arms:
+            if arm.mode == 2:
+                arm.project(self.previous)
+                for i in range(3):
+                    var row = arm.arm + i
+                    var value = self.previous[row]
+                    for term in range(row_offsets[row], row_offsets[row + 1]):
+                        value -= coefficients[term] * self.previous[dofs[term]]
+                    self.offset[row] = value
+
+    def project_spatial_arms(self, mut displacement: List[Float64]):
+        for arm in self.spatial_arms:
+            if arm.mode == 2:
+                arm.project(displacement)
 
 
 def _project_joint2d_arm(arm: Joint2DArm, mut displacement: List[Float64]):

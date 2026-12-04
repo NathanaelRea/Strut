@@ -62,7 +62,7 @@ def build_modal_damping(
     var available_modes = n if num_modes < 0 else min(n, num_modes)
     var mode_count = available_modes if broadcast else min(available_modes, len(ratios))
     var damping: List[Float64] = []
-    damping.resize(pattern.nnz(), 0.0)
+    damping.resize(pattern.value_count(), 0.0)
     if sparse_eigen_applies(n, mode_count):
         if _modal_damping_from_modes(pattern, stiffness, mass, ratios, mode_count, damping):
             return damping^

@@ -1,0 +1,12 @@
+{
+  "name": "strut_parity_geo_asd_plastic_mohr_coulomb_von_mises",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/asd_plastic_mohr_coulomb_von_mises.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "tcl_source_version": "3.8.0",
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Cyclic shear of a prestressed brick with Mohr\u2013Coulomb yield and von Mises flow."
+}

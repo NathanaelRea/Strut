@@ -28,6 +28,7 @@ struct _QzParams(Copyable, Movable):
         p2: Float64,
         p3: Float64,
         p4: Float64,
+        revised: Bool = False,
     ):
         var qz_type = Int(p0)
         var qult = p1
@@ -51,16 +52,16 @@ struct _QzParams(Copyable, Movable):
         var nd: Float64
         var far_tang: Float64
         if qz_type == 1:
-            zref = 0.35 * z50
+            zref = (0.5 if revised else 0.35) * z50
             np = 1.2
-            init_elast = 0.2
+            init_elast = 0.22 if revised else 0.2
             max_elast = 0.7
             nd = 1.0
             far_tang = 0.525 * qult / z50
         elif qz_type == 2:
-            zref = 12.3 * z50
+            zref = (9.29 if revised else 12.3) * z50
             np = 5.5
-            init_elast = 0.3
+            init_elast = 0.36 if revised else 0.3
             max_elast = 0.7
             nd = 1.0
             far_tang = 1.39 * qult / z50
@@ -82,9 +83,9 @@ struct _QzParams(Copyable, Movable):
 
 
 def qz_simple1_initial_tangent(
-    p0: Float64, p1: Float64, p2: Float64, p3: Float64, p4: Float64
+    p0: Float64, p1: Float64, p2: Float64, p3: Float64, p4: Float64, revised: Bool = False
 ) -> Float64:
-    var p = _QzParams(p0, p1, p2, p3, p4)
+    var p = _QzParams(p0, p1, p2, p3, p4, revised)
     var nf_tang = p.nf_krig
     var suction_tang = (
         p.nd * (p.qult * p.suction) * ((p.z50 / 2.0) ** p.nd) * ((p.z50 / 2.0) ** (-p.nd - 1.0))
@@ -101,8 +102,9 @@ def qz_simple1_init_state(
     p3: Float64,
     p4: Float64,
     mut s: PyTzQzState,
+    revised: Bool = False,
 ) -> Float64:
-    var p = _QzParams(p0, p1, p2, p3, p4)
+    var p = _QzParams(p0, p1, p2, p3, p4, revised)
     s = PyTzQzState()
 
     s.qz_elast = p.init_elast
@@ -319,8 +321,9 @@ def qz_simple1_set_trial(
     mut tangent_t: Float64,
     mut s: PyTzQzState,
     newz: Float64,
+    revised: Bool = False,
 ):
-    var p = _QzParams(p0, p1, p2, p3, p4)
+    var p = _QzParams(p0, p1, p2, p3, p4, revised)
     var tz = eps_t
     var tq = s.t_p_raw
     var ttangent = tangent_t

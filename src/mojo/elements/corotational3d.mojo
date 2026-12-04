@@ -298,6 +298,22 @@ struct Corotational3dTrial(Copyable, Movable):
         jacobian: _Jacobian,
         mut tangent: _Tangent,
     ):
+        var local_force = StaticTuple[Float64, 6](fill=0.0)
+        local_force[0] = -q[5]
+        local_force[1] = q[1]
+        local_force[2] = -q[3]
+        local_force[3] = q[5]
+        local_force[4] = q[2]
+        local_force[5] = -q[4]
+        self._geometric_tangent(q[0], local_force, jacobian, tangent)
+
+    def _geometric_tangent(
+        self,
+        axial: Float64,
+        local_force: StaticTuple[Float64, 6],
+        jacobian: _Jacobian,
+        mut tangent: _Tangent,
+    ):
         var length = self.length
         var e1 = self.e1
         var r1 = self.mean_axes[0]
@@ -309,17 +325,10 @@ struct Corotational3dTrial(Copyable, Movable):
         for i in range(3):
             projection[i][i] += 1.0
             projection[i] /= length
-        _add_translation_block(tangent, projection, q[0])
+        _add_translation_block(tangent, projection, axial)
 
         var l2 = _mean_axis_blocks(r1, r2, e1, projection)
         var l3 = _mean_axis_blocks(r1, r3, e1, projection)
-        var local_force = StaticTuple[Float64, 6](fill=0.0)
-        local_force[0] = -q[5]
-        local_force[1] = q[1]
-        local_force[2] = -q[3]
-        local_force[3] = q[5]
-        local_force[4] = q[2]
-        local_force[5] = -q[4]
         var m = StaticTuple[Float64, 6](fill=0.0)
         for i in range(6):
             m[i] = local_force[i] / (2.0 * cos(self.angles[i]))
@@ -559,3 +568,85 @@ def corotational3d_coupled_resisting_force_and_tangent(
         for block in range(4):
             for lane in range(3):
                 tangent[i][3 * block + lane] = global_stiffness[4 * i + block][lane]
+
+
+comptime WarpingVector = Array[Float64, 9]
+comptime WarpingMatrix = Array[Float64, 81]
+
+
+def warping3d_basic_coordinates(
+    trial: Corotational3dTrial, axes: StaticTuple[Float64, 9], length: Float64, u: List[Float64]
+) -> WarpingVector:
+    var result = WarpingVector(fill=0.0)
+    for i in range(3):
+        result[i] = trial.angles[i]
+        result[4 + i] = trial.angles[3 + i]
+    result[3] = u[6]
+    result[7] = u[13]
+    # Use the same midpoint chord projection as CorotCrdTransfWarping3d.
+    for i in range(3):
+        var delta = u[7 + i] - u[i]
+        result[8] += (length * axes[i] + 0.5 * delta) * delta
+    result[8] *= 2.0 / (trial.length + length)
+    return result^
+
+
+def warping3d_global_response(
+    trial: Corotational3dTrial,
+    force: WarpingVector,
+    basic_stiffness: WarpingMatrix,
+    tangent: Bool,
+    mut global_force: List[Float64],
+    mut global_stiffness: List[Float64],
+):
+    var ordinary = trial._jacobian()
+    var projection = _outer(-trial.e1, trial.e1)
+    for i in range(3):
+        projection[i][i] += 1.0
+        projection[i] /= trial.length
+    var r = trial.mean_axes.copy()
+    var l2 = _mean_axis_blocks(r[0], r[1], trial.e1, projection)
+    var l3 = _mean_axis_blocks(r[0], r[2], trial.e1, projection)
+    var torsion_i = trial._end_torsion_jacobian[0](l2, l3)
+    var torsion_j = trial._end_torsion_jacobian[1](l2, l3)
+    var jacobian = Array[Array[Float64, 14], 9](fill=Array[Float64, 14](fill=0.0))
+    var indices: Array[Int, 12] = [0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12]
+    for i in range(12):
+        var block = i // 3
+        var lane = i % 3
+        var col = indices[i]
+        jacobian[0][col] = torsion_i[block][lane]
+        jacobian[1][col] = ordinary[4 + block][lane]
+        jacobian[2][col] = -ordinary[12 + block][lane]
+        jacobian[4][col] = torsion_j[block][lane]
+        jacobian[5][col] = ordinary[8 + block][lane]
+        jacobian[6][col] = -ordinary[16 + block][lane]
+        jacobian[8][col] = ordinary[block][lane]
+    jacobian[3][6] = 1.0
+    jacobian[7][13] = 1.0
+    for i in range(14):
+        global_force[i] = 0.0
+        for a in range(9):
+            global_force[i] += jacobian[a][i] * force[a]
+
+    if tangent:
+        var weighted = Array[Array[Float64, 14], 9](fill=Array[Float64, 14](fill=0.0))
+        for a in range(9):
+            for b in range(9):
+                for i in range(14):
+                    weighted[a][i] += basic_stiffness[9 * a + b] * jacobian[b][i]
+        for i in range(14):
+            for j in range(14):
+                var entry = 0.0
+                for a in range(9):
+                    entry += jacobian[a][i] * weighted[a][j]
+                global_stiffness[14 * i + j] = entry
+        var geometry = _Tangent(fill=_Vector(0.0))
+        var moments = StaticTuple[Float64, 6](fill=0.0)
+        for i in range(3):
+            moments[i] = force[i]
+            moments[3 + i] = force[4 + i]
+        trial._geometric_tangent(force[8], moments, ordinary, geometry)
+        for i in range(12):
+            for j in range(12):
+                global_stiffness[14 * indices[i] + indices[j]] += geometry[4 * i + j // 3][j % 3]

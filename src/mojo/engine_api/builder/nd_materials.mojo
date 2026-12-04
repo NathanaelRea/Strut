@@ -1,7 +1,7 @@
 from materials.stress_density import stress_density_parameters
 from materials.pm4sand import pm4sand_definition, pm4silt_definition, stress_density_definition
 from materials.sanisand_ms import sanisand_parameters
-from materials.sand_tensors import manzari_parameters
+from materials.sand_tensors import manzari_parameters, manzari_ro_parameters
 from .nd_materials_state import insert_soil_definition
 from engine_api.case_builder import CaseBuilder
 from engine_api.builder.materials import add_material
@@ -14,7 +14,8 @@ from solver.run_case.input_types import (
 )
 
 
-def add_nd_material(mut builder: CaseBuilder, material: MaterialInput) raises:
+def add_nd_material(mut builder: CaseBuilder, var material: MaterialInput) raises:
+    material.nd_material = True
     # add_material keeps builder.input.materials sorted by tag.
     add_material(builder, material)
 
@@ -103,6 +104,12 @@ def add_manzari_dafalias(
     mut builder: CaseBuilder, var material: MaterialInput, parameters: List[Float64]
 ) raises:
     var count = len(parameters)
+    if material.type == "ManzariDafaliasRO":
+        material.manzari = manzari_ro_parameters(parameters)
+        material.soil_dimensions = 2
+        material.rho = parameters[20]
+        add_nd_material(builder, material)
+        return
     var values = Array[Float64, 23](fill=0.0)
     values[18] = 1.0
     values[20] = 1.0
@@ -235,12 +242,19 @@ def material_has_persistent_stage(kind: String) -> Bool:
         "FluidSolidPorous",
         "PyLiq1",
         "TzLiq1",
+        "QzLiq1",
         "stressDensity",
     ]
 
 
 def update_nd_material_stage(mut builder: CaseBuilder, tag: Int, stage: Int) raises -> Bool:
-    var point_materials = ["PM4Sand", "PM4Silt", "ManzariDafalias", "SAniSandMS"]
+    var point_materials = [
+        "PM4Sand",
+        "PM4Silt",
+        "ManzariDafalias",
+        "ManzariDafaliasRO",
+        "SAniSandMS",
+    ]
     var material_kinds: Dict[Int, String] = {}
     var has_stress_density = False
     for material in builder.input.materials:
@@ -323,7 +337,7 @@ def update_nd_material_stage(mut builder: CaseBuilder, tag: Int, stage: Int) rai
                 updates.j2_cyclic_bounding_surface = stage
             break
     else:
-        return kind in ["MultiYieldSurfaceClay", "BoundingCamClay"]
+        return kind in ["MultiYieldSurfaceClay", "BoundingCamClay", "MultiaxialCyclicPlasticity"]
     return True
 
 
@@ -346,9 +360,33 @@ def set_soil_parameter(
         "PM4Sand",
         "PM4Silt",
         "ManzariDafalias",
+        "ManzariDafaliasRO",
         "SAniSandMS",
         "PressureDependMultiYield03",
         "stressDensity",
+    ]
+    var ggmax_parameter = name in [
+        "updateStride",
+        "updateOnDemand",
+        "requestUpdate",
+        "debugUpdate",
+        "strideByStep",
+        "updateStrideByStep",
+        "gammaScale",
+        "equivLinearFactor",
+        "chi",
+        "dampingCoeff",
+        "dampUseInitial",
+        "dampingUseInitial",
+    ]
+    var initial_nd_parameter = name in [
+        "eps0",
+        "eps0_11",
+        "eps0_22",
+        "eps0_33",
+        "eps0_12",
+        "eps0_23",
+        "eps0_13",
     ]
     var density_parameter = name in ["materialState", "poissonRatio"]
     var soil_parameter = name in [
@@ -366,7 +404,10 @@ def set_soil_parameter(
         raise Error("unsupported nD material parameter " + name)
     if (
         (target_kind in ["PM4Sand", "PM4Silt"] and name in ["Jacobian", "stressCorrection"])
-        or (target_kind in ["ManzariDafalias", "SAniSandMS"] and name in ["FirstCall", "PostShake"])
+        or (
+            target_kind in ["ManzariDafalias", "ManzariDafaliasRO", "SAniSandMS"]
+            and name in ["FirstCall", "PostShake"]
+        )
         or (target_kind == "PressureDependMultiYield03" and not pdmy_parameter)
         or (nd_kind and target_kind != "PressureDependMultiYield03" and pdmy_parameter)
     ):
@@ -403,6 +444,18 @@ def set_soil_parameter(
             )
             or (base_kind == "MultiYieldSurfaceClay" and name in ["G", "K", "cohesion"])
             or (base_kind == "PressureDependentElastic3D" and name in ["E", "nu", "v", "rho"])
+            or (base_kind == "LinearElasticGGmax" and ggmax_parameter)
+            or (
+                initial_nd_parameter
+                and (
+                    kind == "InitStrain"
+                    or (
+                        kind == "InitStressNDMaterial"
+                        and base in kinds
+                        and kinds[base] == "InitStrain"
+                    )
+                )
+            )
         ):
             updates.soil.append(SoilParameterUpdate(element.id, point, name, value))
         elif (kind == "stressDensity" and density_parameter) or (
@@ -426,6 +479,11 @@ def set_soil_parameter(
             if name == "materialState" and kind in ["PM4Sand", "PM4Silt"]:
                 break
 
-    if soil_parameter or (name == "materialState" and target_kind == "J2CyclicBoundingSurface"):
+    if (
+        soil_parameter
+        or ggmax_parameter
+        or initial_nd_parameter
+        or (name == "materialState" and target_kind == "J2CyclicBoundingSurface")
+    ):
         return None
     return Optional(0)

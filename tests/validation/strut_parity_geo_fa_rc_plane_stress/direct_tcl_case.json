@@ -1,0 +1,12 @@
+{
+  "name": "strut_parity_geo_fa_rc_plane_stress",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/fa_rc_plane_stress.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "tcl_source_version": "3.8.0",
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Fixed-angle reinforced concrete plane-stress quad through two mixed shear and normal load reversals. Compares displacements, forces, and all three stress and strain components."
+}

@@ -24,6 +24,7 @@ def _concrete01_unload(
     epscu: Float64,
     min_strain: Float64,
     stress: Float64,
+    tolerance: Float64 = 1.0e-14,
 ) -> EndStrainSlope:
     var temp_strain = min_strain
     if temp_strain < epscu:
@@ -36,7 +37,7 @@ def _concrete01_unload(
     var temp1 = min_strain - end_strain
     var Ec0 = (2.0 * fpc) / epsc0
     var temp2 = stress / Ec0
-    if temp1 > -1.0e-14:
+    if temp1 > -tolerance:
         return EndStrainSlope(end_strain, Ec0)
     elif temp1 <= temp2:
         end_strain = min_strain - temp1

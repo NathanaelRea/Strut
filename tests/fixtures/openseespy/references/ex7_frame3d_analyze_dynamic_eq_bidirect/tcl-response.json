@@ -1,0 +1,584 @@
+{
+  "analysis": {
+    "type": "transient_nonlinear",
+    "steps": 1000,
+    "dt": 0.01
+  },
+  "model": {
+    "ndm": 3,
+    "ndf": 6
+  },
+  "nodes": [
+    {
+      "id": 111,
+      "x": 0.0,
+      "y": 0.0,
+      "z": 0.0,
+      "constraints": [
+        1,
+        2,
+        3,
+        5
+      ]
+    },
+    {
+      "id": 112,
+      "x": 240.0,
+      "y": 0.0,
+      "z": 0.0,
+      "constraints": [
+        1,
+        2,
+        3,
+        5
+      ]
+    },
+    {
+      "id": 121,
+      "x": 0.0,
+      "y": 144.0,
+      "z": 0.0,
+      "constraints": []
+    },
+    {
+      "id": 122,
+      "x": 240.0,
+      "y": 144.0,
+      "z": 0.0,
+      "constraints": []
+    },
+    {
+      "id": 131,
+      "x": 0.0,
+      "y": 288.0,
+      "z": 0.0,
+      "constraints": []
+    },
+    {
+      "id": 132,
+      "x": 240.0,
+      "y": 288.0,
+      "z": 0.0,
+      "constraints": []
+    },
+    {
+      "id": 141,
+      "x": 0.0,
+      "y": 432.0,
+      "z": 0.0,
+      "constraints": []
+    },
+    {
+      "id": 142,
+      "x": 240.0,
+      "y": 432.0,
+      "z": 0.0,
+      "constraints": []
+    },
+    {
+      "id": 211,
+      "x": 0.0,
+      "y": 0.0,
+      "z": 240.0,
+      "constraints": [
+        1,
+        2,
+        3,
+        5
+      ]
+    },
+    {
+      "id": 212,
+      "x": 240.0,
+      "y": 0.0,
+      "z": 240.0,
+      "constraints": [
+        1,
+        2,
+        3,
+        5
+      ]
+    },
+    {
+      "id": 221,
+      "x": 0.0,
+      "y": 144.0,
+      "z": 240.0,
+      "constraints": []
+    },
+    {
+      "id": 222,
+      "x": 240.0,
+      "y": 144.0,
+      "z": 240.0,
+      "constraints": []
+    },
+    {
+      "id": 231,
+      "x": 0.0,
+      "y": 288.0,
+      "z": 240.0,
+      "constraints": []
+    },
+    {
+      "id": 232,
+      "x": 240.0,
+      "y": 288.0,
+      "z": 240.0,
+      "constraints": []
+    },
+    {
+      "id": 241,
+      "x": 0.0,
+      "y": 432.0,
+      "z": 240.0,
+      "constraints": []
+    },
+    {
+      "id": 242,
+      "x": 240.0,
+      "y": 432.0,
+      "z": 240.0,
+      "constraints": []
+    },
+    {
+      "id": 1121,
+      "x": 120.0,
+      "y": 144.0,
+      "z": 120.0,
+      "constraints": [
+        2,
+        4,
+        6
+      ]
+    },
+    {
+      "id": 1131,
+      "x": 120.0,
+      "y": 288.0,
+      "z": 120.0,
+      "constraints": [
+        2,
+        4,
+        6
+      ]
+    },
+    {
+      "id": 1141,
+      "x": 120.0,
+      "y": 432.0,
+      "z": 120.0,
+      "constraints": [
+        2,
+        4,
+        6
+      ]
+    }
+  ],
+  "elements": [
+    {
+      "id": 1111,
+      "type": "forceBeamColumn3d",
+      "nodes": [
+        111,
+        121
+      ]
+    },
+    {
+      "id": 1112,
+      "type": "forceBeamColumn3d",
+      "nodes": [
+        112,
+        122
+      ]
+    },
+    {
+      "id": 1121,
+      "type": "forceBeamColumn3d",
+      "nodes": [
+        121,
+        131
+      ]
+    },
+    {
+      "id": 1122,
+      "type": "forceBeamColumn3d",
+      "nodes": [
+        122,
+        132
+      ]
+    },
+    {
+      "id": 1131,
+      "type": "forceBeamColumn3d",
+      "nodes": [
+        131,
+        141
+      ]
+    },
+    {
+      "id": 1132,
+      "type": "forceBeamColumn3d",
+      "nodes": [
+        132,
+        142
+      ]
+    },
+    {
+      "id": 1221,
+      "type": "forceBeamColumn3d",
+      "nodes": [
+        121,
+        122
+      ]
+    },
+    {
+      "id": 1231,
+      "type": "forceBeamColumn3d",
+      "nodes": [
+        131,
+        132
+      ]
+    },
+    {
+      "id": 1241,
+      "type": "forceBeamColumn3d",
+      "nodes": [
+        141,
+        142
+      ]
+    },
+    {
+      "id": 2111,
+      "type": "forceBeamColumn3d",
+      "nodes": [
+        211,
+        221
+      ]
+    },
+    {
+      "id": 2112,
+      "type": "forceBeamColumn3d",
+      "nodes": [
+        212,
+        222
+      ]
+    },
+    {
+      "id": 2121,
+      "type": "forceBeamColumn3d",
+      "nodes": [
+        221,
+        231
+      ]
+    },
+    {
+      "id": 2122,
+      "type": "forceBeamColumn3d",
+      "nodes": [
+        222,
+        232
+      ]
+    },
+    {
+      "id": 2131,
+      "type": "forceBeamColumn3d",
+      "nodes": [
+        231,
+        241
+      ]
+    },
+    {
+      "id": 2132,
+      "type": "forceBeamColumn3d",
+      "nodes": [
+        232,
+        242
+      ]
+    },
+    {
+      "id": 2221,
+      "type": "forceBeamColumn3d",
+      "nodes": [
+        221,
+        222
+      ]
+    },
+    {
+      "id": 2231,
+      "type": "forceBeamColumn3d",
+      "nodes": [
+        231,
+        232
+      ]
+    },
+    {
+      "id": 2241,
+      "type": "forceBeamColumn3d",
+      "nodes": [
+        241,
+        242
+      ]
+    },
+    {
+      "id": 1321,
+      "type": "forceBeamColumn3d",
+      "nodes": [
+        121,
+        221
+      ]
+    },
+    {
+      "id": 1322,
+      "type": "forceBeamColumn3d",
+      "nodes": [
+        122,
+        222
+      ]
+    },
+    {
+      "id": 1331,
+      "type": "forceBeamColumn3d",
+      "nodes": [
+        131,
+        231
+      ]
+    },
+    {
+      "id": 1332,
+      "type": "forceBeamColumn3d",
+      "nodes": [
+        132,
+        232
+      ]
+    },
+    {
+      "id": 1341,
+      "type": "forceBeamColumn3d",
+      "nodes": [
+        141,
+        241
+      ]
+    },
+    {
+      "id": 1342,
+      "type": "forceBeamColumn3d",
+      "nodes": [
+        142,
+        242
+      ]
+    }
+  ],
+  "recorders": [
+    {
+      "type": "node_displacement",
+      "output": "DFree",
+      "raw_path": "Data/DFree.out",
+      "include_time": true,
+      "nodes": [
+        141
+      ],
+      "dofs": [
+        1,
+        2,
+        3
+      ]
+    },
+    {
+      "type": "node_displacement",
+      "output": "DBase",
+      "raw_path": "Data/DBase.out",
+      "include_time": true,
+      "nodes": [
+        111
+      ],
+      "dofs": [
+        1,
+        2,
+        3
+      ]
+    },
+    {
+      "type": "node_displacement",
+      "output": "DBase",
+      "raw_path": "Data/DBase.out",
+      "include_time": true,
+      "nodes": [
+        112
+      ],
+      "dofs": [
+        1,
+        2,
+        3
+      ]
+    },
+    {
+      "type": "node_displacement",
+      "output": "DBase",
+      "raw_path": "Data/DBase.out",
+      "include_time": true,
+      "nodes": [
+        211
+      ],
+      "dofs": [
+        1,
+        2,
+        3
+      ]
+    },
+    {
+      "type": "node_displacement",
+      "output": "DBase",
+      "raw_path": "Data/DBase.out",
+      "include_time": true,
+      "nodes": [
+        212
+      ],
+      "dofs": [
+        1,
+        2,
+        3
+      ]
+    },
+    {
+      "type": "node_reaction",
+      "output": "RBase",
+      "raw_path": "Data/RBase.out",
+      "include_time": true,
+      "nodes": [
+        111
+      ],
+      "dofs": [
+        1,
+        2,
+        3
+      ]
+    },
+    {
+      "type": "node_reaction",
+      "output": "RBase",
+      "raw_path": "Data/RBase.out",
+      "include_time": true,
+      "nodes": [
+        112
+      ],
+      "dofs": [
+        1,
+        2,
+        3
+      ]
+    },
+    {
+      "type": "node_reaction",
+      "output": "RBase",
+      "raw_path": "Data/RBase.out",
+      "include_time": true,
+      "nodes": [
+        211
+      ],
+      "dofs": [
+        1,
+        2,
+        3
+      ]
+    },
+    {
+      "type": "node_reaction",
+      "output": "RBase",
+      "raw_path": "Data/RBase.out",
+      "include_time": true,
+      "nodes": [
+        212
+      ],
+      "dofs": [
+        1,
+        2,
+        3
+      ]
+    },
+    {
+      "type": "element_local_force",
+      "output": "Fel1",
+      "raw_path": "Data/Fel1.out",
+      "include_time": true,
+      "elements": [
+        1111
+      ]
+    },
+    {
+      "type": "section_force",
+      "output": "ForceEle1sec1",
+      "raw_path": "Data/ForceEle1sec1.out",
+      "include_time": true,
+      "elements": [
+        1111
+      ],
+      "sections": [
+        1
+      ]
+    },
+    {
+      "type": "section_deformation",
+      "output": "DefoEle1sec1",
+      "raw_path": "Data/DefoEle1sec1.out",
+      "include_time": true,
+      "elements": [
+        1111
+      ],
+      "sections": [
+        1
+      ]
+    },
+    {
+      "type": "section_force",
+      "output": "ForceEle1sec5",
+      "raw_path": "Data/ForceEle1sec5.out",
+      "include_time": true,
+      "elements": [
+        1111
+      ],
+      "sections": [
+        5
+      ]
+    },
+    {
+      "type": "section_deformation",
+      "output": "DefoEle1sec5",
+      "raw_path": "Data/DefoEle1sec5.out",
+      "include_time": true,
+      "elements": [
+        1111
+      ],
+      "sections": [
+        5
+      ]
+    },
+    {
+      "type": "section_fiber_stress_strain",
+      "output": "SSconcEle1sec1",
+      "raw_path": "Data/SSconcEle1sec1.out",
+      "include_time": true,
+      "elements": [
+        1111
+      ],
+      "sections": [
+        5
+      ]
+    },
+    {
+      "type": "section_fiber_stress_strain",
+      "output": "SSreinfEle1sec1",
+      "raw_path": "Data/SSreinfEle1sec1.out",
+      "include_time": true,
+      "elements": [
+        1111
+      ],
+      "sections": [
+        5
+      ]
+    }
+  ],
+  "parity_mode": "response",
+  "strict_until_step": 10,
+  "parity_mode_reason": "Changing OpenSees from RCM to Plain changes section 1 torque by up to 8.53e-07. The first strict mismatch against the pinned Haswell reference is at row 11. The largest normalized response error is 1.04595e-06 (ForceEle1sec5_ele1111_sec5.out, running minimum), including fiber stress and strain histories."
+}

@@ -1,0 +1,12 @@
+{
+  "name": "strut_parity_elem_two_node_link_section",
+  "entry_tcl": "tests/fixtures/strut_parity/elem_two_node_link_section.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Planar finite-length elastic link with unequal shear distances and P-Delta moment distribution.",
+  "tcl_source_version": "3.8.0"
+}

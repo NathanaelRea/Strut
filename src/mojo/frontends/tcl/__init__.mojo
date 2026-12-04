@@ -1,10 +1,22 @@
+from frontends.opensees.commands.log_file import configure_log, write_diagnostic
+from frontends.opensees.args import expect
+from .files import LOG_PUTS
 from frontends.opensees.dispatch import dispatch_builder
 from frontends.opensees.state import CommandState
+from frontends.opensees.commands.process_timer import tcl_timer_command
+from .runtime import TclRuntime, is_serial_command
+from .reliability import TclReliability
 from .host import TclHost
+from .model_print import print_tcl_model
+from frontends.opensees.session import OpenSeesSession
+from frontends.opensees.commands.model_print import ModelMetadata
+from frontends.opensees.commands.class_types import register_object_class
+from strut_io import CaseSourceInfo
 from .fiber_body import handle_fiber_body_command
-from .reply import render_reply
+from .reply import set_default_units, render_load_data, render_reply, render_tester_result
 from .case_json_export import write_case_json
 from .recorder_metadata import RecorderSource, write_recorder_metadata
+from frontends.opensees.commands.model import handle as model_command
 from .files import FILE_ALIASES, FILE_COMMANDS, set_file_context
 from engine_api.builder.recorders import register_recorder_group
 from std.ffi import external_call
@@ -25,27 +37,63 @@ from .arguments import (
     eval,
     register,
     create_interpreter,
+    request_tcl_exit,
 )
 
 
 struct TclState:
+    var runtime: TclRuntime
     var builder: CaseBuilder
     var reason: String
+    var exit_code: Optional[Int]
     var commands: CommandState
+    var reliability: TclReliability
     var next_recorder_tag: Int
     var recorder_sources: List[RecorderSource]
     var capture_recorders: Bool
+    var evaluated_in_interpreter: Bool
+    var model_metadata: ModelMetadata
+    var object_classes: Dict[Tuple[String, Int], String]
 
     def __init__(out self, capture_recorders: Bool):
         self.builder = CaseBuilder()
         self.reason = ""
+        self.exit_code = None
         self.commands = CommandState(scoped_patterns=True)
+        self.runtime = TclRuntime()
+        self.reliability = TclReliability()
         self.next_recorder_tag = 0
         self.capture_recorders = capture_recorders
+        self.evaluated_in_interpreter = False
+        self.model_metadata = ModelMetadata()
+        self.object_classes = {}
         self.recorder_sources = []
 
 
+def tester_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> Int32:
+    var state = context.unsafe_bitcast[TclState]()
+    var command = word(words, 0)
+    try:
+        var args = TclArgs(interp, words, Int(count))
+        var reply = model_command(state[].builder, state[].commands, command, args)
+        state[].evaluated_in_interpreter = True
+        render_tester_result(interp, reply)
+        return 0
+    except error:
+        result(interp, String(error))
+        return 1
+
+
 def callback[registered_as: String](context: Raw, interp: Raw, count: Int32, words: Words) -> Int32:
+    return _dispatch_callback(context, interp, count, words, registered_as)
+
+
+@inline(.never)
+def _dispatch_callback(
+    context: Raw, interp: Raw, count: Int32, words: Words, registered_as: String
+) -> Int32:
+    # Each Tcl registration retains its family across renames. Share the
+    # handler body while passing that family through the registration wrapper.
     var state = context.unsafe_bitcast[TclState]()
     var command = word(words, 0)
     if command == "::strut_begin_pattern" or command == "strut_begin_pattern":
@@ -65,12 +113,114 @@ def callback[registered_as: String](context: Raw, interp: Raw, count: Int32, wor
             state[].commands.end_pattern(state[].builder)
             return 0
         var args = TclArgs(interp, words, end)
+        if command in ["exit", "quit"]:
+            state[].exit_code = request_tcl_exit(args)
+            return 1
+        if command == "strut_log_puts":
+            var message = args.word(1)
+            if args.integer(2) == 1:
+                message += "\n"
+            write_diagnostic(message)
+            result(interp, "")
+            return 0
+        if command == "sensitivityIntegrator":
+            result(interp, "")
+            return 0
+        if command == "setMaxOpenFiles":
+            if args.count() < 2:
+                raise Error("setMaxOpenFiles expects a file limit")
+            _ = args.integer(1)
+            write_diagnostic("setMaxOpenFiles FAILED: - command not available on this machine\n")
+            result(interp, "")
+            return 0
+        if command == "logFile":
+            if not configure_log(args):
+                return 1
+            state[].evaluated_in_interpreter = True
+            return eval(interp, LOG_PUTS)
+        if command in ["start", "stop", "setPrecision"]:
+            if not tcl_timer_command(command, args):
+                return 1
+            state[].evaluated_in_interpreter = True
+            result(interp, "")
+            return 0
         if registered_as == "section" and command != "section":
             handle_fiber_body_command(args, command)
             return 0
+        if command in ["reliability", "wipeReliability"]:
+            state[].evaluated_in_interpreter = True
+            state[].reliability.update(interp, command == "reliability")
+            result(interp, "")
+            return 0
+        if is_serial_command(command):
+            var response = state[].runtime.apply(command)
+            state[].evaluated_in_interpreter = True
+            render_reply(interp, response)
+            return 0
+        if command == "defaultUnits":
+            set_default_units(interp, args)
+            state[].model_metadata.set_units(args)
+            state[].evaluated_in_interpreter = True
+            return 0
+        if command in ["print", "printModel"]:
+            # The batch converter cannot print response values before its staged solve.
+            if state[].builder.analysis_state.steps == 0 or (
+                args.count() > 1 and args.token(1) == "-JSON"
+            ):
+                var snapshot = OpenSeesSession(CaseSourceInfo("", ""), "", False)
+                swap(snapshot.builder, state[].builder)
+                swap(snapshot.object_classes, state[].object_classes)
+                try:
+                    print_tcl_model(snapshot, state[].model_metadata, args)
+                finally:
+                    swap(snapshot.builder, state[].builder)
+                    swap(snapshot.object_classes, state[].object_classes)
+                state[].evaluated_in_interpreter = True
+            result(interp, "")
+            return 0
+        if command == "remove" and args.count() >= 2 and args.token(1) == "cutset":
+            expect(state[].reliability.enabled, "remove cutset requires reliability")
+            state[].reliability.cutsets.remove(args)
+            result(interp, "")
+            return 0
+        var previous_mode = state[].commands.tester_mode()
         var reply = dispatch_builder(
             state[].builder, state[].commands, command, args, TclHost(args), registered_as
         )
+        if command in [
+            "convertBinaryToText",
+            "convertTextToBinary",
+            "stripXML",
+            "ShallowFoundationGen",
+            "PySimple1Gen",
+            "TzSimple1Gen",
+            "printGID",
+        ]:
+            state[].evaluated_in_interpreter = True
+        if command in ["uniaxialMaterial", "nDMaterial", "section", "damping"]:
+            register_object_class(state[].builder, state[].object_classes, command, args)
+        if command == "wipe":
+            state[].object_classes.clear()
+        if command == "model":
+            state[].runtime.declare_model(interp)
+        var current_mode = state[].commands.tester_mode()
+        if previous_mode != current_mode:
+            for name in state[].commands.commands_for_tester(previous_mode):
+                _ = eval(interp, "rename " + name + " {}")
+            var commands = state[].commands.commands_for_tester(current_mode)
+            register_family(interp, context, tester_callback, commands)
+        if command in ["getParamValue", "nodeCoord", "nodeMass", "getLoadFactor", "nodePressure"]:
+            render_reply(interp, reply, "%35.20f", "")
+            return 0
+        if command in ["sectionLocation", "sectionWeight"]:
+            if reply.value.isa[List[Float64]]():
+                render_load_data(interp, reply)
+            else:
+                render_reply(interp, reply)
+            return 0
+        if command in ["getNodeLoadData", "getEleLoadData"]:
+            render_load_data(interp, reply)
+            return 0
         render_reply(
             interp,
             reply,
@@ -132,9 +282,24 @@ def unsupported(context: Raw, interp: Raw, count: Int32, words: Words) -> Int32:
     return 1
 
 
+@fieldwise_init
+struct TclCaseResult(Movable):
+    var input: CaseInput
+    var exit_code: Int
+
+
 def load_tcl_case(
     input_path: String, compute_only: Bool, recorder_path: String = "", case_json_path: String = ""
 ) raises -> CaseInput:
+    var outcome = load_tcl_case_result(input_path, compute_only, recorder_path, case_json_path)
+    var input = CaseInput()
+    swap(input, outcome.input)
+    return input^
+
+
+def load_tcl_case_result(
+    input_path: String, compute_only: Bool, recorder_path: String = "", case_json_path: String = ""
+) raises -> TclCaseResult:
     var path = realpath(input_path)
     var state = TclState(recorder_path != "" or case_json_path != "")
     var interp = create_interpreter()
@@ -169,9 +334,11 @@ def load_tcl_case(
             "eleLoad",
             "element",
             "equalDOF",
+            "equalDOF_Mixed",
             "exec",
             "exit",
             "fiber",
+            "Hfiber",
             "fill",
             "fix",
             "fixX",
@@ -180,6 +347,7 @@ def load_tcl_case(
             "frictionModel",
             "geomTransf",
             "getNDM",
+            "getNDF",
             "getNodeTags",
             "getTime",
             "groundMotion",
@@ -194,6 +362,7 @@ def load_tcl_case(
             "loadTk",
             "mass",
             "modalDamping",
+            "modalDampingQ",
             "model",
             "nDMaterial",
             "node",
@@ -215,6 +384,8 @@ def load_tcl_case(
             "pset",
             "puts",
             "rayleigh",
+            "setElementRayleighDampingFactors",
+            "setElementRayleighFactors",
             "reactions",
             "read",
             "record",
@@ -225,11 +396,14 @@ def load_tcl_case(
             "section",
             "setParameter",
             "setTime",
+            "setCreep",
             "socket",
             "sp",
             "system",
             "test",
             "timeSeries",
+            "hystereticBackbone",
+            "limitCurve",
             "uniaxialMaterial",
             "updateMaterialStage",
             "updateParameter",
@@ -242,7 +416,33 @@ def load_tcl_case(
         ],
     )
     register_family(
-        interp, context, callback["model"], ["model", "getNDM", "wipe", "puts", "print"]
+        interp,
+        context,
+        callback["model"],
+        [
+            "model",
+            "getNDM",
+            "getNDF",
+            "wipe",
+            "puts",
+            "print",
+            "printModel",
+            "build",
+            "version",
+            "start",
+            "stop",
+            "setMaxOpenFiles",
+            "sensitivityIntegrator",
+            "setPrecision",
+            "logFile",
+            "strut_log_puts",
+            "barrier",
+            "partition",
+            "send",
+            "recv",
+            "getPID",
+            "getNP",
+        ],
     )
     register_family(interp, context, callback["mass"], ["mass"])
     register_family(interp, context, callback["node"], ["node"])
@@ -251,11 +451,33 @@ def load_tcl_case(
         interp,
         context,
         callback["fix"],
-        ["fix", "fixX", "fixY", "fixZ", "equalDOF", "rigidDiaphragm", "rigidLink"],
+        [
+            "fix",
+            "fixX",
+            "fixY",
+            "fixZ",
+            "equalDOF",
+            "equalDOF_Mixed",
+            "rigidDiaphragm",
+            "rigidLink",
+        ],
     )
+    register_family(interp, context, callback["hystereticBackbone"], ["hystereticBackbone"])
+    register_family(interp, context, callback["limitCurve"], ["limitCurve"])
+    register_family(interp, context, callback["strengthDegradation"], ["strengthDegradation"])
+    register_family(interp, context, callback["stiffnessDegradation"], ["stiffnessDegradation"])
+    register_family(interp, context, callback["unloadingRule"], ["unloadingRule"])
     register_family(interp, context, callback["uniaxialMaterial"], ["uniaxialMaterial"])
     register_family(interp, context, callback["nDMaterial"], ["nDMaterial"])
-    register_family(interp, context, callback["section"], ["section", "patch", "layer", "fiber"])
+    register_family(
+        interp,
+        context,
+        callback["yieldSurface_BC"],
+        ["plasticMaterial", "ysEvolutionModel", "yieldSurface_BC", "cyclicModel"],
+    )
+    register_family(
+        interp, context, callback["section"], ["section", "patch", "layer", "fiber", "Hfiber"]
+    )
     register_family(
         interp,
         context,
@@ -293,10 +515,12 @@ def load_tcl_case(
             "analyze",
             "wipeAnalysis",
             "setTime",
+            "setCreep",
             "loadConst",
             "nodeDisp",
             "eigen",
             "modalDamping",
+            "modalDampingQ",
             "InitialStateAnalysis",
             "initialize",
         ],
@@ -305,10 +529,22 @@ def load_tcl_case(
         interp,
         context,
         callback["updateMaterialStage"],
-        ["updateMaterialStage", "parameter", "updateParameter", "setParameter"],
+        ["updateMaterialStage", "updateMaterials", "parameter", "updateParameter", "setParameter"],
     )
-    register_family(interp, context, callback["damping"], ["damping", "rayleigh", "region"])
+    register_family(
+        interp,
+        context,
+        callback["damping"],
+        [
+            "damping",
+            "rayleigh",
+            "region",
+            "setElementRayleighDampingFactors",
+            "setElementRayleighFactors",
+        ],
+    )
     register_family(interp, context, callback["recorder"], ["recorder", "record"])
+    register_family(interp, context, callback["exit"], ["exit", "quit"])
     register_family(
         interp,
         context,
@@ -317,7 +553,6 @@ def load_tcl_case(
             "getTime",
             "getNodeTags",
             "nodeBounds",
-            "exit",
             "display",
             "fill",
             "plane",
@@ -330,9 +565,44 @@ def load_tcl_case(
             "vup",
             "reactions",
             "nodeCoord",
+            "setNodeCoord",
+            "updateElementDomain",
+            "domainChange",
+            "nodeMass",
+            "getEleClassTags",
+            "nodePressure",
+            "eleType",
             "getEleTags",
-            "printModel",
-            "logFile",
+            "getNumElements",
+            "reliability",
+            "wipeReliability",
+            "stripXML",
+            "ShallowFoundationGen",
+            "PySimple1Gen",
+            "TzSimple1Gen",
+            "convertBinaryToText",
+            "convertTextToBinary",
+            "printGID",
+            "defaultUnits",
+            "eleNodes",
+            "getLoadFactor",
+            "getNodeLoadTags",
+            "getNodeLoadData",
+            "getEleLoadTags",
+            "getEleLoadClassTags",
+            "getEleLoadData",
+            "getParamTags",
+            "getParamValue",
+            "getCrdTransfTags",
+            "sectionTag",
+            "sectionWeight",
+            "sectionLocation",
+            "getFixedNodes",
+            "getFixedDOFs",
+            "getConstrainedNodes",
+            "getConstrainedDOFs",
+            "getRetainedNodes",
+            "getRetainedDOFs",
             "database",
         ],
     )
@@ -345,30 +615,47 @@ def load_tcl_case(
             return -code error [format {invalid command name "%s"} $name]
         }
         proc pattern {kind args} {
-            if {$kind in {MultipleSupport MultiSupport}} {
+            if {$kind in {MultipleSupport MultiSupport MultipleSupportExcitation}} {
                 if {[llength $args] != 2} {
                     return -code error "pattern $kind expects tag body"
                 }
                 lassign $args tag body
                 ::strut_begin_pattern $kind $tag
             } elseif {$kind eq "Plain"} {
-                if {[llength $args] != 3} {
-                    return [::strut_begin_pattern $kind {*}$args]
+                if {[llength $args] < 3} {
+                    return -code error "pattern Plain expects tag, series, and body"
                 }
-                lassign $args tag series body
-                ::strut_begin_pattern $kind $tag $series
+                lassign $args tag series option factor
+                set body [lindex $args end]
+                if {[llength $args] == 5 && $option in {-fact -factor}} {
+                    ::strut_begin_pattern $kind $tag $series $option $factor
+                } else {
+                    ::strut_begin_pattern $kind $tag $series
+                }
             } else {
                 return [::strut_begin_pattern $kind {*}$args]
             }
             try {
-                uplevel 1 $body
+                set patternResult [uplevel 1 $body]
             } finally {
                 ::strut_end_pattern
+            }
+            if {$kind ne "Plain"} {
+                return $patternResult
             }
             return {}
         }
         proc pset {args} {
+            if {[llength $args] ni {1 2}} {
+                return -code error {wrong # args: should be "pset varName ?newValue?"}
+            }
             tailcall set {*}$args
+        }
+        proc oldputs {args} {
+            if {[llength [info commands ::strut_before_log_puts]]} {
+                tailcall ::strut_before_log_puts {*}$args
+            }
+            tailcall puts {*}$args
         }
         rename source ::strut_source
         rename file ::strut_file
@@ -415,15 +702,27 @@ def load_tcl_case(
     external_call["Tcl_DeleteInterp", NoneType](interp)
     if state.reason != "":
         raise Error("unsupported: " + state.reason)
-    if code != 0:
+    if code != 0 and not state.exit_code:
         raise Error(message)
+    var exit_code = state.exit_code.or_else(0)
+    if state.exit_code and state.builder.dimension == 0 and len(state.builder.input.stages) == 0:
+        return TclCaseResult(CaseInput(), exit_code)
+    if (
+        state.evaluated_in_interpreter
+        and len(state.builder.input.stages) == 0
+        and len(state.builder.input.elements) == 0
+    ):
+        # Standalone testers and recorder-file conversions finish in the interpreter.
+        if state.builder.dimension == 0:
+            state.builder.dimension = 3
+            state.builder.dofs = 6
+        return TclCaseResult(finish(state.builder, compute_only), exit_code)
     if state.builder.dimension == 0:
         raise Error("model was never defined")
     append_final_modal_stage(state.builder)
-    if len(state.builder.input.stages) == 0:
-        raise Error("no analysis stages were produced")
     try:
-        finish_static_analysis(state.builder)
+        if len(state.builder.input.stages) > 0:
+            finish_static_analysis(state.builder)
         var input = finish(state.builder, compute_only)
         if recorder_path != "":
             write_recorder_metadata(
@@ -439,7 +738,7 @@ def load_tcl_case(
                 state.recorder_sources,
                 state.builder.analysis_state.recorder_tags,
             )
-        return input^
+        return TclCaseResult(input^, exit_code)
     except error:
         raise Error("finish: " + String(error))
 

@@ -1,3 +1,5 @@
+from elements.pipe_kernel import pipe_update
+from solver.assembly.pipe_loads import pipe_member_loads
 from solver.run_case.recorder import RecorderMode, RecorderSampler
 from solver.assembly.context import AssemblyScratch
 from solver.run_case.analysis_context import AnalysisDomain, AnalysisModel
@@ -34,7 +36,7 @@ from solver.assembly import (
     assemble_global_stiffness_and_internal_native_soa,
     assemble_internal_forces_typed_soa,
     assemble_link_stiffness_native,
-    assemble_zero_length_damping_secstif_sparse,
+    assemble_zero_length_damping_history_sparse,
     assemble_zero_length_damping_sparse,
 )
 from solver.sparse_pattern import (
@@ -80,6 +82,7 @@ from solver.run_case.helpers import (
     _enforce_mpc_values,
     _has_recorder_type,
 )
+from solver.reorder import is_parallel_numberer, single_rank_equations
 from tag_types import (
     ElementTypeTag,
     IntegratorTypeTag,
@@ -97,11 +100,18 @@ def _has_nonparticipating_link_for_rayleigh(elements: List[ElementInput]) -> Boo
             return True
         if elem.type_tag == ElementTypeTag.ASDEmbeddedNode:
             return True
-        if elem.type == "zeroLengthND" or elem.type == "beamColumnJoint" or elem.type == "Joint2D":
+        if elem.type in [
+            "zeroLengthND",
+            "beamColumnJoint",
+            "Joint2D",
+            "LagrangeConstraint",
+            "AutoConstraint",
+        ]:
             return True
         if (
             elem.type_tag == ElementTypeTag.ZeroLength
             or elem.type_tag == ElementTypeTag.TwoNodeLink
+            or elem.type == "twoNodeLinkSection"
             or elem.type_tag == ElementTypeTag.Bearing
             or elem.type_tag == ElementTypeTag.Truss
         ) and not elem.do_rayleigh:
@@ -139,6 +149,24 @@ def _build_solver_load_vector_with_element_loads(
 ):
     copy_float64_contiguous(dst, source, len(dst))
     for elem_index in range(len(typed_elements)):
+        ref pipe_element = typed_elements[elem_index]
+        if pipe_element.pipe:
+            var zero = List[Float64](length=12, fill=0)
+            var tangent = List[List[Float64]]()
+            var force = List[Float64]()
+            pipe_update(pipe_element.pipe.value(), zero, tangent, force)
+            _ = pipe_member_loads(
+                pipe_element.pipe.value(),
+                active_element_loads,
+                elem_load_offsets,
+                elem_load_pool,
+                elem_index,
+                1.0,
+                force,
+            )
+            for d in range(12):
+                dst[elem_dof_pool[elem_dof_offsets[elem_index] + d]] -= force[d]
+            continue
         if elem_load_offsets[elem_index] == elem_load_offsets[elem_index + 1]:
             continue
         var elem = typed_elements[elem_index].copy()
@@ -187,6 +215,7 @@ def _build_solver_load_vector_with_element_loads(
             node1.y,
             node2.x,
             node2.y,
+            thermal=sections[elem.section].modified_beam_temperature(),
         )
         var dof_offset = elem_dof_offsets[elem_index]
         for a in range(6):
@@ -386,7 +415,17 @@ def run_transient_linear[
     ref force_basic_q = domain.assembly.force_basic_q
     ref M_total = model.M_total
     ref M_rayleigh_total = model.M_rayleigh_total
-    ref free = model.free
+    var parallel_free: List[Int] = []
+    if is_parallel_numberer(analysis.numberer_tag):
+        var parallel = single_rank_equations(
+            analysis.numberer_tag, typed_nodes, typed_elements, ndf, model.free_index
+        )
+        parallel_free = parallel[0].copy()
+    ref free = (
+        Pointer(to=parallel_free)
+        .as_imm() if is_parallel_numberer(analysis.numberer_tag) else Pointer(to=model.free)
+        .as_imm()
+    )[]
     ref recorders = model.recorders
     ref recorder_nodes_pool = model.recorder_nodes_pool
     ref recorder_elements_pool = model.recorder_elements_pool
@@ -425,6 +464,7 @@ def run_transient_linear[
     free_index.resize(total_dofs, -1)
     for i in range(free_count):
         free_index[free[i]] = i
+    session.number_equations(free_index, free_count, analysis.constraints_tag)
     var elem_free_pool = build_elem_free_pool(elem_dof_pool, free_index)
     var k_flat_scratch: List[Float64] = []
     var pattern = SparsePattern()
@@ -600,6 +640,7 @@ def run_transient_linear[
             elem_free_pool,
             k_flat_scratch,
             mats.assembler,
+            include_n4_linear=True,
         )
         swap(mats.assembler.values, mats.c_zero_length)
 
@@ -698,6 +739,12 @@ def run_transient_linear[
                 F_ext_step,
                 shell_cache.frame_masses,
             )
+            if len(loads.extra_plain) > 0:
+                loads.add_extra_plain_nodal(t, F_ext_step)
+                if has_element_loads:
+                    active_element_load_state = loads.elements_at(t, 0.0)
+                    invalidate_force_beam_column2d_load_cache(force_beam_column2d_scratch)
+                    invalidate_frame3d_assembly_load_cache(force_beam_column3d_scratch)
             profile.close[record_events](PROFILE_FRAME_TIME_SERIES_EVAL)
         else:
             if loads.has_reference_series():
@@ -746,7 +793,7 @@ def run_transient_linear[
         if has_zero_length_dampers:
             F_zero_length_damp_committed.resize(total_dofs, 0.0)
             swap(mats.assembler.values, mats.k_zero_length_damp)
-            assemble_zero_length_damping_secstif_sparse(
+            assemble_zero_length_damping_history_sparse(
                 model,
                 domain.assembly,
                 t,
@@ -868,7 +915,7 @@ def run_transient_linear[
         profile.close_together[record_events](PROFILE_FRAME_RECORDERS, PROFILE_FRAME_TRANSIENT_STEP)
         if has_zero_length_dampers:
             profile.open[record_events](PROFILE_FRAME_UNIAXIAL_COMMIT_ALL)
-            domain.commit_linear_transient()
+            domain.commit_linear_transient(model, t, dt)
             profile.close[record_events](PROFILE_FRAME_UNIAXIAL_COMMIT_ALL)
         step += 1
         if session.enabled and step == step_limit:

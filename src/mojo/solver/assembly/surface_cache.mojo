@@ -1,3 +1,6 @@
+from materials.uniaxial.core import UniMaterialState, asd_concrete_1d_update_failed
+from elements.quad_beam_embed_contact import QuadBeamEmbedContact, EmbedDofs, EmbedNodes, EmbedPoint
+from sections.shell_layered import LayeredShellSectionDef
 from solver.assembly.coupled_section_cache import CoupledSectionCache
 from solver.assembly.frame_mass import FrameMass
 from materials.manzari_dafalias import ManzariState
@@ -7,6 +10,7 @@ from elements.pm4sand_plane import pm4sand_plane_tangent
 from elements.zero_length_contact import (
     ZeroLengthContact2D,
     ZeroLengthContact3D,
+    ImpactNormal,
     ContactPoint3D,
     ContactNodeDofs,
     ZeroLengthContactVector,
@@ -16,6 +20,15 @@ from elements.asd_embedded_node import embedded_node_stiffness
 from elements.pile_toe3d import pile_toe_stiffness
 from elements.asd_zero_length_contact import ASDZeroLengthContact
 from elements.segment_contact2d import SegmentContact2D, SegmentContactPoint
+from elements.simple_contact2d import SimpleContact2D
+from elements.simple_contact3d import SimpleContact3D, _ContactCoordinates, _ContactPoint
+from elements.beam3d import _beam3d_rotation
+from elements.beam_contact3d import (
+    BeamContact3D,
+    BeamContactAxes,
+    BeamContactDofs,
+    BeamContactPoint,
+)
 from elements.beam_contact2d import BeamContact2D, ContactDofs, ContactVector, Point2d
 from tag_types import ElementTypeTag
 from solver.assembly.continuum_cache import ContinuumAssemblyCache
@@ -107,6 +120,8 @@ struct QuadAssemblyEntry(Copyable, Movable):
     var body_x: Float64
     var body_y: Float64
     var pressure_force: QuadVector
+    var pressure_unit: QuadVector
+    var elastic_properties: Array[Float64, 2]
     var mass: QuadVector
 
     def __init__(
@@ -158,6 +173,8 @@ struct QuadAssemblyEntry(Copyable, Movable):
         self.body_x = elem.quad_body_x
         self.body_y = elem.quad_body_y
         self.pressure_force = QuadVector(fill=0.0)
+        self.pressure_unit = QuadVector(fill=0.0)
+        self.elastic_properties = [material.E, material.nu]
         self.mass = QuadVector(fill=0.0)
         self.soil = []
         self.pressure_dependent_soil = []
@@ -195,10 +212,33 @@ struct QuadAssemblyEntry(Copyable, Movable):
             self.pressure_force[2 * j] += fx
             self.pressure_force[2 * i + 1] += fy
             self.pressure_force[2 * j + 1] += fy
+            if elem.type == "quadWithSensitivity":
+                self.pressure_unit[2 * i] += 0.5 * (y[j] - y[i])
+                self.pressure_unit[2 * j] += 0.5 * (y[j] - y[i])
+                self.pressure_unit[2 * i + 1] -= 0.5 * (x[j] - x[i])
+                self.pressure_unit[2 * j + 1] -= 0.5 * (x[j] - x[i])
             for point in self.points:
                 var mass = point.shape[i] * (density * point.weight)
                 self.mass[2 * i] += mass
                 self.mass[2 * i + 1] += mass
+
+    def update_sensitivity_density(mut self, density: Float64):
+        self.mass = QuadVector(fill=0.0)
+        for point in self.points:
+            for i in range(4):
+                var lump = density * point.weight * point.shape[i]
+                self.mass[2 * i] += lump
+                self.mass[2 * i + 1] += lump
+
+    def update_sensitivity_parameter(mut self, name: String, value: Float64, plane_strain: Bool):
+        if name == "pressure":
+            for i in range(8):
+                self.pressure_force[i] = value * self.pressure_unit[i]
+        elif name in ["E", "nu"]:
+            self.elastic_properties[0 if name == "E" else 1] = value
+            self.elastic_tangent = quad4_elastic_tangent(
+                self.elastic_properties[0], self.elastic_properties[1], plane_strain
+            )
 
     def evaluate(
         mut self,
@@ -381,6 +421,10 @@ struct QuadAssemblyEntry(Copyable, Movable):
 
 
 struct SurfaceAssemblyCache(Movable):
+    var asd_concrete_1d_indices: List[Int]
+    var reuse_asd_1d_response: Bool
+    var limit_state_indices: List[Int]
+    var pinching_limit_state_indices: List[Int]
     var material_committed_time: Float64
     var material_trial_time: Float64
     var coupled_sections: CoupledSectionCache
@@ -390,7 +434,16 @@ struct SurfaceAssemblyCache(Movable):
     var sfi_wall_indices: List[Int]
     var quad_work: ParallelElementWork
     var quads: List[QuadAssemblyEntry]
+    var acoustic_boundaries: List[Int]
+    var simple_contacts_3d: List[SimpleContact3D]
+    var simple_contacts: List[SimpleContact2D]
+    var simple_contact_index: List[Int]
     var contacts: List[BeamContact2D]
+    var quad_beam_contacts: List[QuadBeamEmbedContact]
+    var quad_beam_contact_index: List[Int]
+    var beam_contacts_3d: List[BeamContact3D]
+    var beam_contact_3d_index: List[Int]
+    var beam_contact_3d_elements: List[Int]
     var contact_index: List[Int]
     var sand_points_present: Bool
     var zero_length_contacts: List[ZeroLengthContact2D]
@@ -418,6 +471,7 @@ struct SurfaceAssemblyCache(Movable):
     var has_liquefied_springs: Bool
     var py_liq_stage: Int
     var tz_liq_stage: Int
+    var qz_liq_stage: Int
     var has_liq_stress_series: Bool
     var liq_time_series: List[TimeSeriesInput]
     var liq_series_values: List[Float64]
@@ -442,7 +496,16 @@ struct SurfaceAssemblyCache(Movable):
         self.sfi_wall_indices = []
         self.quad_work = ParallelElementWork()
         self.quads = []
+        self.acoustic_boundaries = []
+        self.simple_contacts_3d = []
+        self.simple_contacts = []
+        self.simple_contact_index = []
         self.contacts = []
+        self.quad_beam_contacts = []
+        self.quad_beam_contact_index = []
+        self.beam_contacts_3d = []
+        self.beam_contact_3d_index = []
+        self.beam_contact_3d_elements = []
         self.contact_index = []
         self.sand_points_present = False
         self.zero_length_contacts = []
@@ -468,8 +531,13 @@ struct SurfaceAssemblyCache(Movable):
         self.up_quads = []
         self.up_quad_index = []
         self.has_liquefied_springs = False
+        self.asd_concrete_1d_indices = []
+        self.reuse_asd_1d_response = False
+        self.limit_state_indices = []
+        self.pinching_limit_state_indices = []
         self.py_liq_stage = 0
         self.tz_liq_stage = 0
+        self.qz_liq_stage = 0
         self.has_liq_stress_series = False
         self.liq_time_series = []
         self.liq_series_values = []
@@ -516,7 +584,10 @@ struct SurfaceAssemblyCache(Movable):
         if len(indices) == 0:
             return
         self.quad_index.resize(len(elements), -1)
+        self.simple_contact_index.resize(len(elements), -1)
         self.contact_index.resize(len(elements), -1)
+        self.quad_beam_contact_index.resize(len(elements), -1)
+        self.beam_contact_3d_index.resize(len(elements), -1)
         self.zero_length_contact_index.resize(len(elements), -1)
         self.spatial_contact_index.resize(len(elements), -1)
         self.segment_contact_index.resize(len(elements), -1)
@@ -735,6 +806,12 @@ struct SurfaceAssemblyCache(Movable):
                     direction = 0
                 self.zero_length_contact_elements.append(e)
                 self.spatial_contact_index[e] = len(self.spatial_contacts)
+                var impact: Optional[ImpactNormal] = None
+                if elem.impact_normal:
+                    var (initial_gap, secondary, yield_gap) = elem.impact_normal.value()
+                    impact = ImpactNormal(
+                        initial_gap, secondary, yield_gap, elem.contact_normal_stiffness
+                    )
                 self.spatial_contacts.append(
                     ZeroLengthContact3D(
                         dofs^,
@@ -751,6 +828,7 @@ struct SurfaceAssemblyCache(Movable):
                         0.0,
                         0.0,
                         False,
+                        impact^,
                     )
                 )
                 continue
@@ -785,15 +863,123 @@ struct SurfaceAssemblyCache(Movable):
                     )
                 )
                 continue
+            if elem.acoustic_matrices:
+                self.penalty_matrix_index[e] = len(self.penalty_matrices)
+                self.penalty_matrices.append(elem.acoustic_matrices.value().stiffness.copy())
+                if elem.type in ["FSIFluidBoundaryElement2D", "AV3D4", "VS3D4"]:
+                    self.acoustic_boundaries.append(e)
+                continue
+            if elem.type_tag == ElementTypeTag.SimpleContact3D:
+                self.simple_contact_index[e] = len(self.simple_contacts_3d)
+                var dofs = Array[Int, 18](fill=0)
+                for i in range(18):
+                    dofs[i] = _elem_dof(elem, i)
+                var points = _ContactCoordinates(fill=_ContactPoint(0.0))
+                for j in range(5):
+                    ref node = nodes[node_pool[node_offsets[e] + j]]
+                    points[j] = _ContactPoint(node.x, node.y, node.z, 0.0)
+                self.simple_contacts_3d.append(
+                    SimpleContact3D(
+                        dofs^,
+                        points^,
+                        elem.contact_gap_tol,
+                        elem.contact_force_tol,
+                        materials[elem.material].contact_parameters,
+                    )
+                )
+                continue
+            if elem.type_tag == ElementTypeTag.QuadBeamEmbedContact:
+                var dofs = EmbedDofs(fill=0)
+                var coordinates = EmbedNodes(fill=EmbedPoint(0.0))
+                for j in range(14):
+                    dofs[j] = _elem_dof(elem, j)
+                for j in range(6):
+                    ref node = nodes[node_pool[node_offsets[e] + j]]
+                    coordinates[j] = EmbedPoint(node.x, node.y)
+                self.quad_beam_contact_index[e] = len(self.quad_beam_contacts)
+                self.quad_beam_contacts.append(
+                    QuadBeamEmbedContact(dofs, coordinates, elem.quad_beam_embed.value())
+                )
+                continue
+            if elem.type_tag == ElementTypeTag.SimpleContact2D:
+                self.simple_contact_index[e] = len(self.simple_contacts)
+                var dofs = ContactDofs(fill=0)
+                for i in range(8):
+                    dofs[i] = _elem_dof(elem, i)
+                ref a = nodes[elem.node_index_1]
+                ref b = nodes[elem.node_index_2]
+                ref s = nodes[elem.node_index_3]
+                self.simple_contacts.append(
+                    SimpleContact2D(
+                        dofs^,
+                        Point2d(a.x, a.y),
+                        Point2d(b.x, b.y),
+                        Point2d(s.x, s.y),
+                        elem.contact_gap_tol,
+                        elem.contact_force_tol,
+                        materials[elem.material].contact_parameters,
+                    )
+                )
+                continue
+            if elem.type_tag == ElementTypeTag.BeamContact3D:
+                self.beam_contact_3d_index[e] = len(self.beam_contacts_3d)
+                self.beam_contact_3d_elements.append(e)
+                var dofs = BeamContactDofs(fill=0)
+                for i in range(elem.dof_count):
+                    dofs[i] = _elem_dof(elem, i)
+                ref a = nodes[elem.node_index_1]
+                ref b = nodes[elem.node_index_2]
+                ref secondary = nodes[elem.node_index_3]
+                var points: BeamContactAxes = [
+                    BeamContactPoint(a.x, a.y, a.z, 0.0),
+                    BeamContactPoint(b.x, b.y, b.z, 0.0),
+                    BeamContactPoint(secondary.x, secondary.y, secondary.z, 0.0),
+                ]
+                var rotation = _beam3d_rotation(
+                    a.x,
+                    a.y,
+                    a.z,
+                    b.x,
+                    b.y,
+                    b.z,
+                    elem.has_geom_vecxz,
+                    elem.geom_vecxz_1,
+                    elem.geom_vecxz_2,
+                    elem.geom_vecxz_3,
+                )
+                var axes = BeamContactAxes(fill=BeamContactPoint(0.0))
+                for i in range(3):
+                    for j in range(3):
+                        axes[i][j] = rotation[i][j]
+                var penalty: Optional[Float64] = None
+                if elem.type == "BeamContact3Dp":
+                    penalty = elem.contact_normal_stiffness
+                self.beam_contacts_3d.append(
+                    BeamContact3D(
+                        dofs,
+                        points,
+                        axes,
+                        elem.thickness,
+                        elem.contact_gap_tol,
+                        elem.contact_force_tol,
+                        elem.contact_initial,
+                        materials[elem.material].contact_parameters,
+                        penalty,
+                    )
+                )
+                continue
             if elem.type_tag == ElementTypeTag.BeamContact2D:
                 self.contact_index[e] = len(self.contacts)
                 var dofs = ContactDofs(fill=0)
-                for i in range(10):
+                for i in range(elem.dof_count):
                     dofs[i] = _elem_dof(elem, i)
                 var a = nodes[elem.node_index_1]
                 var b = nodes[elem.node_index_2]
                 var secondary = nodes[elem.node_index_3]
                 ref parameters = materials[elem.material].contact_parameters
+                var penalty: Optional[Float64] = None
+                if elem.type == "BeamContact2Dp":
+                    penalty = elem.contact_normal_stiffness
                 self.contacts.append(
                     BeamContact2D(
                         e,
@@ -809,6 +995,7 @@ struct SurfaceAssemblyCache(Movable):
                         parameters[1],
                         parameters[2],
                         parameters[3],
+                        penalty,
                     )
                 )
                 continue
@@ -867,6 +1054,7 @@ struct SurfaceAssemblyCache(Movable):
         load_offsets: List[Int],
         load_pool: List[Int],
     ):
+        self.continuum.apply_element_loads(loads, load_offsets, load_pool)
         for i in range(len(self.up_quads)):
             ref entry = self.up_quads[i]
             if not (entry.stabilized or entry.mixed):
@@ -1031,6 +1219,10 @@ struct SurfaceAssemblyCache(Movable):
     def evaluate_contact(
         mut self, element: Int, u: List[Float64], form_tangent: Bool, mut tangent: List[Float64]
     ) -> ContactVector:
+        if self.simple_contact_index[element] >= 0:
+            return self.simple_contacts[self.simple_contact_index[element]].evaluate(
+                u, self.contact_friction, form_tangent, tangent
+            )
         return self.contacts[self.contact_index[element]].evaluate(
             u, self.contact_friction, form_tangent, tangent
         )
@@ -1282,10 +1474,27 @@ struct SurfaceAssemblyCache(Movable):
         )
 
     def revert_trial(mut self):
+        for i in range(len(self.quad_beam_contacts)):
+            self.quad_beam_contacts[i].revert()
+        for i in range(len(self.spatial_contacts)):
+            if self.spatial_contacts[i].impact:
+                self.spatial_contacts[i].impact.value().revert()
         self.shell.revert_trial()
         self.continuum.revert_trial()
 
-    def asd_update_failed(self) -> Bool:
+    def set_pinching_limit_state_flex(
+        self,
+        u: List[Float64],
+        mut uniaxial_states: List[UniMaterialState],
+    ):
+        for i in self.pinching_limit_state_indices:
+            ref history = uniaxial_states[i].pinching_limit_state[0]
+            history.current_flex = u[history.flex_i] - u[history.flex_j]
+
+    def asd_update_failed(self, uniaxial_states: List[UniMaterialState]) -> Bool:
+        for state in self.asd_concrete_1d_indices:
+            if asd_concrete_1d_update_failed(uniaxial_states[state]):
+                return True
         return self.continuum.asd_update_failed()
 
     def start_material_time(mut self, time: Float64):
@@ -1312,14 +1521,22 @@ struct SurfaceAssemblyCache(Movable):
                         strain[j] *= 2.0
                 quad.initial_state_points[gp].capture(strain)
 
-    def commit(mut self, time: Optional[Float64] = None):
+    def commit(mut self, time: Optional[Float64] = None, velocity: List[Float64] = []):
+        for i in range(len(self.quad_beam_contacts)):
+            self.quad_beam_contacts[i].commit()
+        for i in range(len(self.beam_contacts_3d)):
+            self.beam_contacts_3d[i].commit()
+        for i in range(len(self.simple_contacts_3d)):
+            self.simple_contacts_3d[i].commit(self.contact_friction)
+        for i in range(len(self.simple_contacts)):
+            self.simple_contacts[i].commit(self.contact_friction)
         for i in range(len(self.contacts)):
             if not self.contacts[i].removed:
                 self.contacts[i].commit()
         self.material_committed_time = time.value() if time else self.material_trial_time
         self.coupled_sections.commit()
         self.shell.commit_layered_states()
-        self.continuum.commit()
+        self.continuum.commit(velocity)
         if self.has_soil_materials():
             for i in range(len(self.quads)):
                 self.quads[i].commit()
@@ -1327,6 +1544,33 @@ struct SurfaceAssemblyCache(Movable):
                 self.up_quads[i].commit()
             for i in range(len(self.up_bricks)):
                 self.up_bricks[i].commit()
+
+    def record_quad_field(
+        self,
+        element: Int,
+        stress: Bool,
+        extrapolate: Bool,
+        dof_offset: Int,
+        elem_dof_pool: List[Int],
+        u: List[Float64],
+    ) -> List[Float64]:
+        var field: List[Float64] = List[Float64](capacity=12)
+        for p in range(4):
+            var values = self.record_quad(element, p, stress, 3, dof_offset, elem_dof_pool, u)
+            for j in range(3):
+                field.append(values[j])
+        if not extrapolate:
+            return field^
+
+        # FourNodeQuad uses the same counterclockwise order for Gauss points
+        # and nodes. Each row of its extrapolation matrix rotates the first.
+        var weights: List[Float64] = [1.8660254037844386, -0.5, 0.1339745962155614, -0.5]
+        var nodal = List[Float64](length=12, fill=0.0)
+        for i in range(4):
+            for j in range(3):
+                for p in range(4):
+                    nodal[3 * i + j] += weights[(p + 4 - i) % 4] * field[3 * p + j]
+        return nodal^
 
     def record_quad(
         self,
@@ -1649,6 +1893,37 @@ struct SurfaceAssemblyCache(Movable):
             if soil:
                 soil.value().soil_points.update_cyclic_soil_stage(stage, use_cpsp)
 
+    def update_von_papa(
+        mut self,
+        element: Int,
+        point: Int,
+        name: String,
+        value: Float64,
+        definitions: List[LayeredShellSectionDef],
+    ):
+        if (
+            element < len(self.continuum.index_by_element)
+            and self.continuum.index_by_element[element] >= 0
+        ):
+            ref membrane_points = self.continuum.entries[
+                self.continuum.index_by_element[element]
+            ].element.membrane_points
+            for i in range(len(membrane_points)):
+                if point < 0 or point == i:
+                    membrane_points[i].update_von_papa(name, value)
+        elif (
+            element < len(self.shell.entry_by_element) and self.shell.entry_by_element[element] >= 0
+        ):
+            ref entry = self.shell.entries[self.shell.entry_by_element[element]]
+            if entry.section < 0:
+                return
+            ref layers = definitions[entry.section].j2_layers
+            for gp in range(entry.dof_count // 6):
+                for i in range(len(layers)):
+                    if layers[i].von_papa and (point < 0 or point == i):
+                        ref state = self.shell.j2_states[entry.j2_offset + gp * len(layers) + i]
+                        state.von_papa[0].update(name, value)
+
     def update_soil_parameter(mut self, element: Int, point: Int, name: String, value: Float64):
         if name == "combinedBulkModulus":
             self.update_porous_bulk(self.porous_tag(element), value)
@@ -1678,6 +1953,20 @@ struct SurfaceAssemblyCache(Movable):
             _update_clay_points(entry.pimy, definition, point, name, value)
         elif self.continuum.contains(element):
             ref solid = self.continuum.entries[self.continuum.index_by_element[element]].element
+            if len(solid.initial_nd_offsets) > 0 and name in [
+                "eps0",
+                "eps0_11",
+                "eps0_22",
+                "eps0_33",
+                "eps0_12",
+                "eps0_23",
+                "eps0_13",
+            ]:
+                solid.update_initial_nd_parameter(point, name, value)
+                return
+            if solid.ggmax:
+                solid.update_ggmax_parameter(point, name, value)
+                return
             ref soil = solid.soil
             if soil and soil.value().soil_points.pressure_elastic_definition:
                 solid.update_pressure_elastic_parameter(point, name, value)

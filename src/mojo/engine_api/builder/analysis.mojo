@@ -1,8 +1,10 @@
+from solver.run_case.analysis.variable_time_step import VariableTimeStep
 from .nd_materials_state import same_nd_material_stages
 from engine_api.builder.analysis_state import AnalysisState
 from solver.run_case.input_types import nonlinear_test_type_tag
 from std.math import abs, isfinite
 from engine_api.debug import same_stage_loads, same_stage_settings
+from engine_api.builder.constraints import fix_node
 from solver.run_case.input_types import (
     MPConstraintInput,
     is_single_update_integrator,
@@ -14,6 +16,7 @@ from solver.run_case.input_types import (
 )
 from tag_types import (
     AnalysisAlgorithmTag,
+    AnalysisSystemTag,
     AnalysisTypeTag,
     ConstraintHandlerTag,
     IntegratorTypeTag,
@@ -32,26 +35,46 @@ def analyze(
     retries: List[SolverAttemptInput] = [],
     continuation: Optional[Tuple[Float64, Int]] = None,
     displacement_limit: Optional[Float64] = None,
+    variable_step: Optional[VariableTimeStep] = None,
 ) raises:
     require_builder(steps > 0)
     var attempt = self.analysis_state.algorithm
     var stage = StageInput()
     require_builder(Bool(self.analysis_state.integrator))
     stage.analysis = self.analysis_state.integrator.value()
+    stage.analysis.creep_enabled = self.analysis_state.creep_enabled
     stage.analysis.displacement_limit = displacement_limit
     var integrator_tag = stage.analysis.integrator_tag
     if self.analysis_state.transient_analysis:
         require_builder(Bool(dt) and not self.analysis_state.static_integrator)
         var explicit = is_single_update_integrator(stage.analysis.integrator_tag)
-        require_builder(isfinite(dt.value()) and dt.value() > 0.0)
+        var matrix_only = integrator_tag == IntegratorTypeTag.GimmeMCK
+        require_builder(isfinite(dt.value()) and (matrix_only or dt.value() > 0.0))
+        if matrix_only:
+            require_builder(
+                self.analysis_state.system == "FullGeneral"
+                and not variable_step
+                and self.input.analysis.constraints_tag
+                in [ConstraintHandlerTag.Plain, ConstraintHandlerTag.Transformation]
+                and (self.analysis_state.linear_algorithm or attempt.algorithm == "Newton")
+            )
         require_builder(not explicit or self.analysis_state.linear_algorithm)
-        require_builder(self.analysis_state.system != "Diagonal" or explicit)
+        stage.analysis.supplemental.modal_damping_matrix = self.analysis_state.modal_damping_matrix
         stage.analysis.supplemental.modal_damping = self.analysis_state.modal_damping.copy()
         stage.analysis.supplemental.modal_damping_num_modes = (
             self.analysis_state.modal_damping_modes
         )
+        var has_truss_reference_offset = False
+        for element in self.input.elements:
+            if element.truss_initial_displacement != SIMD[DType.float64, 4](0.0):
+                has_truss_reference_offset = True
+                break
         var nonlinear = (
-            self.analysis_state.modal_damping_modes > 0
+            matrix_only
+            or analysis_system_tag(self.analysis_state.system) == AnalysisSystemTag.Diagonal
+            or has_truss_reference_offset
+            or self.analysis_state.creep_enabled
+            or self.analysis_state.modal_damping_modes > 0
             or not self.analysis_state.linear_algorithm
             or self.input.analysis.constraints_tag == ConstraintHandlerTag.Penalty
         )
@@ -59,11 +82,14 @@ def analyze(
         stage.analysis.type_tag = (
             AnalysisTypeTag.TransientNonlinear if nonlinear else AnalysisTypeTag.TransientLinear
         )
-        stage.analysis.dt = dt.value()
-        stage.analysis.has_start_time = True
+        stage.analysis.dt = 0.0 if matrix_only else dt.value()
+        stage.analysis.variable_time_step = variable_step
+        stage.analysis.has_start_time = not self.analysis_state.adaptive_time_unresolved
         stage.analysis.start_time = self.analysis_state.current_time
         if self.analysis_state.linear_algorithm and (
-            stage.analysis.integrator_tag != IntegratorTypeTag.Newmark
+            nonlinear
+            or variable_step
+            or stage.analysis.integrator_tag != IntegratorTypeTag.Newmark
             or stage.analysis.integrator_form != "D"
         ):
             attempt.algorithm = "Linear"
@@ -74,7 +100,6 @@ def analyze(
             and not dt
             and self.analysis_state.static_integrator
             and self.input.pattern.type_tag == PatternTypeTag.Plain
-            and self.analysis_state.system != "Diagonal"
         )
         stage.analysis.type = "static_nonlinear"
         stage.analysis.type_tag = AnalysisTypeTag.StaticNonlinear
@@ -104,7 +129,7 @@ def analyze(
             )
             if integrator_tag == IntegratorTypeTag.DisplacementControl:
                 for material in self.input.materials:
-                    if material.type in ["CycLiqCP", "CycLiqCPSP"]:
+                    if material.type in ["CycLiqCP", "CycLiqCPSP", "ASDConcrete1D", "ASDSteel1D"]:
                         stage.has_resume_static_path = True
                         break
             stage.resume_static_path = (
@@ -112,6 +137,9 @@ def analyze(
             )
     stage.analysis.constraints = self.input.analysis.constraints
     stage.analysis.constraints_tag = self.input.analysis.constraints_tag
+    stage.analysis.auto_constraints = self.input.analysis.auto_constraints
+    stage.analysis.lagrange_sp = self.input.analysis.lagrange_sp
+    stage.analysis.lagrange_mp = self.input.analysis.lagrange_mp
     if stage.analysis.constraints_tag == ConstraintHandlerTag.Penalty:
         stage.analysis.penalty_sp = self.analysis_state.penalty_sp
         stage.analysis.penalty_mp = self.analysis_state.penalty_mp
@@ -142,14 +170,9 @@ def analyze(
             require_builder(self.dimension != 2 or self.analysis_state.has_constraints)
             for motion in self.patterns_state.imposed_motions:
                 var node = self.nodes[motion.node]
-                var fixed = [
-                    node.constraint_1,
-                    node.constraint_2,
-                    node.constraint_3,
-                    node.constraint_4,
-                    node.constraint_5,
-                    node.constraint_6,
-                ]
+                var fixed = List[Int]()
+                for i in range(node.constraint_count):
+                    fixed.append(node.constraint_dof(i))
                 require_builder(motion.dof in fixed)
         stage.analysis.supplemental.support_motions = self.patterns_state.imposed_motions.copy()
         stage.analysis.type = "transient_nonlinear"
@@ -177,12 +200,24 @@ def analyze(
         stage.analysis.system_options_serialized += option
     stage.analysis.numberer_tag = numberer_tag(self.analysis_state.numberer)
     stage.analysis.algorithm = attempt.algorithm
+    if self.analysis_state.static_analysis and self.analysis_state.linear_algorithm:
+        stage.analysis.algorithm = "Linear"
     stage.analysis.algorithm_tag = attempt.algorithm_tag
     stage.analysis.test_type = self.analysis_state.test_type
     stage.analysis.test_type_tag = nonlinear_test_type_tag(self.analysis_state.test_type)
     stage.analysis.test_options = self.analysis_state.test_options
     stage.analysis.tol = self.analysis_state.tolerance
     stage.analysis.max_iters = self.analysis_state.max_iterations
+    if self.analysis_state.linear_algorithm and (
+        stage.analysis.integrator_type == "HarmonicSteadyState"
+        or (
+            self.analysis_state.static_analysis
+            and stage.analysis.system_tag == AnalysisSystemTag.Diagonal
+        )
+    ):
+        stage.analysis.test_type = "FixedNumIter"
+        stage.analysis.test_type_tag = nonlinear_test_type_tag("FixedNumIter")
+        stage.analysis.max_iters = 1
     stage.analysis.solver_chain_count = 1 + len(retries)
     stage.analysis.has_solver_chain_override = len(retries) > 0
     if continuation:
@@ -216,6 +251,7 @@ def analyze(
     stage.quad_up_parameter_updates = self.analysis_state.quad_up_parameter_updates.copy()
     stage.asd_boundary_updates = self.analysis_state.asd_boundary_updates.copy()
     stage.lysmer_updates = self.analysis_state.lysmer_updates.copy()
+    stage.rocking_updates = self.analysis_state.rocking_updates.copy()
     stage.contact_friction = self.analysis_state.pending_contact_friction
     if self.analysis_state.initial_state_reset:
         stage.has_initial_state_reset = True
@@ -237,6 +273,7 @@ def analyze(
     self.analysis_state.quad_up_parameter_updates.clear()
     self.analysis_state.asd_boundary_updates.clear()
     self.analysis_state.lysmer_updates.clear()
+    self.analysis_state.rocking_updates.clear()
     self.analysis_state.initial_state_reset = None
     self.analysis_state.preserve_newmark_on_initial_state_reset = False
     self.analysis_state.pending_contact_friction = None
@@ -248,6 +285,9 @@ def analyze(
     self.analysis_state.start_time = None
     self.patterns_state.removed_pattern = False
     if dt:
+        self.analysis_state.adaptive_time_unresolved = (
+            self.analysis_state.adaptive_time_unresolved or Bool(variable_step)
+        )
         self.analysis_state.current_time += Float64(steps) * dt.value()
     elif integrator_tag == IntegratorTypeTag.LoadControl:
         self.analysis_state.current_time += (
@@ -285,6 +325,8 @@ def can_merge_analysis_stage(
 ) -> Bool:
     if (
         not same_loads
+        or previous.analysis.variable_time_step
+        or stage.analysis.variable_time_step
         or len(stage.removed_nodes) > 0
         or len(stage.removed_elements) > 0
         or len(stage.sample_before) > 0
@@ -292,6 +334,7 @@ def can_merge_analysis_stage(
         or len(stage.quad_up_parameter_updates) > 0
         or len(stage.asd_boundary_updates) > 0
         or len(stage.lysmer_updates) > 0
+        or len(stage.rocking_updates) > 0
         or stage.has_initial_state_reset
         or Bool(stage.contact_friction)
         or (self.analysis_state.pending_initialize != self.analysis_state.previous_initialize)
@@ -321,12 +364,19 @@ def can_merge_analysis_stage(
 def finish_static_analysis(mut self: CaseBuilder) raises:
     finish_series(self)
     require_builder(len(self.input.stages) > 0 and len(self.input.elements) > 0)
-    if self.input.analysis.constraints_tag == ConstraintHandlerTag.Penalty:
-        for stage in self.input.stages:
-            if stage.analysis.constraints_tag != ConstraintHandlerTag.Penalty:
+    # Use the effective stage handler for domains whose entire analysis uses Penalty.
+    # In particular, the 3D diaphragm conversion happens before this point.
+    var all_penalty = True
+    for stage in self.input.stages:
+        if stage.analysis.constraints_tag != ConstraintHandlerTag.Penalty:
+            all_penalty = False
+            if self.input.analysis.constraints_tag == ConstraintHandlerTag.Penalty:
                 self.input.analysis.constraints = stage.analysis.constraints
                 self.input.analysis.constraints_tag = stage.analysis.constraints_tag
-                break
+            break
+    if all_penalty:
+        self.input.analysis.constraints = "Penalty"
+        self.input.analysis.constraints_tag = ConstraintHandlerTag.Penalty
     promote_plain_constraints(self)
     self.input.analysis.type = "staged"
     self.input.analysis.type_tag = AnalysisTypeTag.Staged
@@ -343,6 +393,12 @@ def finish_static_analysis(mut self: CaseBuilder) raises:
     self.input.loads.clear()
     self.input.element_loads.clear()
     ref first = self.input.stages[0]
+    if self.input.analysis.constraints_tag == ConstraintHandlerTag.Auto:
+        self.input.analysis.auto_constraints = first.analysis.auto_constraints
+    if self.input.analysis.constraints_tag == ConstraintHandlerTag.Lagrange:
+        self.input.analysis.lagrange_sp = first.analysis.lagrange_sp
+        self.input.analysis.lagrange_mp = first.analysis.lagrange_mp
+        self.input.analysis.numberer_tag = first.analysis.numberer_tag
     if (
         first.pattern.type_tag == PatternTypeTag.Plain
         or first.pattern.type_tag == PatternTypeTag.UniformExcitation
@@ -372,6 +428,7 @@ def wipe_analysis(mut self: CaseBuilder):
     state.penalty_mp = 0.0
     state.numberer = ""
     state.transient_analysis = False
+    state.variable_transient_analysis = False
     state.eigen_initialized_transient = False
     state.pending_initialize = False
     state.preserve_newmark_on_initial_state_reset = False
@@ -379,10 +436,13 @@ def wipe_analysis(mut self: CaseBuilder):
     state.static_integrator = False
     state.linear_algorithm = False
     state.static_analysis = False
+    state.has_test = False
     state.test_type = defaults.test_type
     state.test_options = defaults.test_options
     state.tolerance = defaults.tolerance
     state.max_iterations = defaults.max_iterations
+    self.input.analysis.lagrange_sp = 1.0
+    self.input.analysis.lagrange_mp = 1.0
     self.input.analysis.constraints = "Plain"
     self.input.analysis.constraints_tag = ConstraintHandlerTag.Plain
 
@@ -411,18 +471,20 @@ def set_time(mut self: CaseBuilder, time: Float64) raises:
     require_builder(isfinite(time))
     self.analysis_state.current_time = time
     self.analysis_state.start_time = time
+    self.analysis_state.adaptive_time_unresolved = False
 
 
 def load_const(mut self: CaseBuilder, time: Float64) raises:
-    require_builder(len(self.input.stages) > 0 and isfinite(time))
+    require_builder(isfinite(time))
     if (
         not self.patterns_state.removed_pattern
         or self.input.pattern.has_pattern
         or len(self.patterns_state.earlier_plain) > 0
     ):
         var index = len(self.input.stages) - 1
-        self.input.stages[index].has_load_const = True
-        self.input.stages[index].load_const_time = time
+        if index >= 0:
+            self.input.stages[index].has_load_const = True
+            self.input.stages[index].load_const_time = time
         if self.input.pattern.type_tag == PatternTypeTag.Plain:
             self.input.pattern = PatternInput()
             self.input.loads.clear()
@@ -468,6 +530,8 @@ def set_system(mut self: CaseBuilder, kind: String, var options: List[String]) r
                 continue
             if option not in ["-lValueFact", "-lvalueFact", "-LVALUE"]:
                 raise Error("unsupported system UmfPack option " + option)
+        elif kind == "Diagonal" and len(options) == 1 and option in ["lumped", "-lumped"]:
+            break
         elif kind == "SparseSYM" and len(options) == 1:
             var ordering = Int(option)
             if not 1 <= ordering <= 3:
@@ -485,11 +549,26 @@ def set_system(mut self: CaseBuilder, kind: String, var options: List[String]) r
 
 
 def promote_plain_constraints(mut self: CaseBuilder) raises:
-    if (
-        self.input.analysis.constraints_tag != ConstraintHandlerTag.Plain
-        or len(self.input.mp_constraints) == 0
-    ):
+    if self.input.analysis.constraints_tag != ConstraintHandlerTag.Plain:
         return
+    for equation in self.input.equation_constraints:
+        if len(equation.retained) != 1 or equation.retained[0][2] != 1.0:
+            continue
+        # PlainHandler excludes the equation's constrained DOF without
+        # assigning it a retained equation in the pinned numberer.
+        var fixities = List[Int](length=self.nodes[equation.node].ndf, fill=0)
+        fixities[equation.dof - 1] = 1
+        var steps = self.analysis_state.steps
+        self.analysis_state.steps = 0
+        fix_node(self, equation.node, fixities)
+        self.analysis_state.steps = steps
+    if not len(self.input.mp_constraints):
+        return
+    for constraint in self.input.mp_constraints:
+        if constraint.type == "equalDOF_Mixed":
+            self.input.analysis.constraints = "Transformation"
+            self.input.analysis.constraints_tag = ConstraintHandlerTag.Transformation
+            return
     var aliases = Dict[Tuple[Int, Int], Int]()
     var order: List[Tuple[Int, Int]] = []
     for constraint in self.input.mp_constraints:
@@ -550,4 +629,11 @@ def remove_node(mut self: CaseBuilder, tag: Int):
 def remove_element(mut self: CaseBuilder, tag: Int):
     if tag in self.elements_state.element_tags and tag not in self.analysis_state.removed_elements:
         self.analysis_state.removed_elements.append(tag)
+        if self.analysis_state.steps == 0:
+            for i in range(len(self.input.elements)):
+                if self.input.elements[i].id == tag and self.input.elements[i].pfem:
+                    # Pressure constraints registered by the legacy fluid
+                    # constructor survive deletion of the priming element.
+                    _ = self.input.elements.pop(i)
+                    return
         self.analysis_state.pending_removed_elements.append(tag)

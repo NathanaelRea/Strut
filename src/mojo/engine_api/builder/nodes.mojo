@@ -21,5 +21,6 @@ def add_node(mut builder: CaseBuilder, tag: Int, coordinates: List[Float64], dof
         coordinates[2] if has_z else 0.0,
         has_z,
     )
+    node.coordinate_count = len(coordinates)
     node.ndf = dofs
     builder.nodes[tag] = node

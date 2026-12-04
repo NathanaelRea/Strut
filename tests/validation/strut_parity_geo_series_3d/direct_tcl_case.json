@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_series_3d",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/series_3d.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Weighted Series3D material mixes J2 plasticity and isotropic elasticity through cyclic biaxial shear."
+}

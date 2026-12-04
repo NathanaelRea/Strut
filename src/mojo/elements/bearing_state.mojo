@@ -1,4 +1,11 @@
+from elements.tfp_state import TFPHistory
+from elements.fp_ptv_state import FPPTVHistory
 from std.collections import List
+from elements.triple_pendulum_thermal import (
+    SlidingSurfaceParameters,
+    SlidingSurfaceHistory,
+    initial_factor,
+)
 from elements.friction_model import FrictionModel, friction_response
 from elements.multi_fp_2d import MultiFP2dHistory
 from elements.rubber_bearing import RubberBearingHistory
@@ -30,6 +37,14 @@ struct BearingLaw(ImplicitlyCopyable):
         self = BearingLaw(0, 0, 0, 0, 2, 1, 0.5, 0.5, 25, 1e-12, 0, False, 1e-12)
 
 
+@fieldwise_init
+struct ModifiedBoucWenParameters(ImplicitlyCopyable):
+    var stiffness: SIMD[DType.float64, 4]
+    var pressure_scale: Float64
+    var pressure_constant: Float64
+    var temperature_scale: Float64
+
+
 struct BearingHistory(Copyable, Movable):
     var internal: BearingShear
     var committed_internal: BearingShear
@@ -37,10 +52,13 @@ struct BearingHistory(Copyable, Movable):
     var committed_displacement: BearingVector
     var force: BearingVector
     var shear_tangent: BearingShearMatrix
+    var bouc_wen_secant: BearingShearMatrix
     var friction_interval: Int
     var contact: Bool
     var local_update_failed: Bool
     var uplift_scale: Float64
+    var ptv: List[FPPTVHistory]
+    var tfp: List[TFPHistory]
     var triple: List[TriplePendulumHistory]
     var rubber: List[RubberBearingHistory]
     var multi_fp: List[MultiFP2dHistory]
@@ -52,10 +70,13 @@ struct BearingHistory(Copyable, Movable):
         self.committed_displacement = BearingVector(fill=0)
         self.force = BearingVector(fill=0)
         self.shear_tangent = [[stiffness, 0.0], [0.0, stiffness]]
+        self.bouc_wen_secant = [[0.0, 0.0], [0.0, 0.0]]
         self.friction_interval = 0
         self.contact = True
         self.local_update_failed = False
         self.uplift_scale = 1.0
+        self.ptv = []
+        self.tfp = []
         self.triple = []
         self.rubber = []
         self.multi_fp = []
@@ -63,6 +84,8 @@ struct BearingHistory(Copyable, Movable):
     def commit(mut self):
         self.committed_displacement = self.displacement.copy()
         self.committed_internal = self.internal.copy()
+        if len(self.tfp) != 0:
+            self.tfp[0].commit()
         if len(self.triple) != 0:
             self.triple[0].commit()
         if len(self.rubber) != 0:
@@ -91,10 +114,11 @@ struct TriplePendulumParameters(Copyable, Movable):
     var tension_stiffness: Float64
     var minimum_vertical_force: Float64
     var tolerance: Float64
+    var sliding: Optional[SlidingSurfaceParameters]
 
     def __init__(out self):
         self = TriplePendulumParameters(
-            PendulumSurfaces(fill=0), PendulumSurfaces(fill=0), 0, 0, 0, 0, 0
+            PendulumSurfaces(fill=0), PendulumSurfaces(fill=0), 0, 0, 0, 0, 0, None
         )
 
 
@@ -138,6 +162,7 @@ struct TriplePendulumHistory(Copyable, Movable):
     var committed_normal: Float64
     var vertical_tangent: Float64
     var speeds: PendulumSurfaces
+    var thermal: List[SlidingSurfaceHistory]
     var friction_intervals: Array[Int, 3]
 
     def __init__(out self, parameters: TriplePendulumParameters, friction: List[FrictionModel]):
@@ -149,6 +174,10 @@ struct TriplePendulumHistory(Copyable, Movable):
             ).coefficient
             / parameters.yield_displacement
         )
+        self.thermal = []
+        if parameters.sliding:
+            self.elastic *= initial_factor(parameters.sliding.value())
+            self.thermal.append(SlidingSurfaceHistory())
         self.committed = PendulumShearState(self.elastic)
         self.trial = self.committed.copy()
         self.normal = parameters.weight
@@ -159,3 +188,5 @@ struct TriplePendulumHistory(Copyable, Movable):
     def commit(mut self):
         self.committed = self.trial.copy()
         self.committed_normal = self.normal
+        if len(self.thermal):
+            self.thermal[0].commit()

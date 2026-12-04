@@ -1,0 +1,9 @@
+{
+  "name": "strut_parity_material_concrete_sakai_kawashima",
+  "entry_tcl": "tests/fixtures/strut_parity/material_concrete_sakai_kawashima.tcl",
+  "enabled": false,
+  "disabled_reason": "Pinned Tcl 3.8.0 reads uninitialized committed values and can change the response with allocator contents. The focused native unit test uses the pinned zero-initialized response.",
+  "parity_mode": "step",
+  "parity_history": true,
+  "tcl_source_version": "3.8.0"
+}

@@ -3,8 +3,10 @@ from materials.uniaxial.core import UniMaterialDef
 from solver.run_case.input_types import MaterialInput
 
 
-def lower_steel01_input[validate: Bool](material: MaterialInput) -> UniMaterialDef:
-    return lower_steel01[validate](
+def lower_steel01_input[
+    validate: Bool, allow_softening: Bool = False
+](material: MaterialInput) -> UniMaterialDef:
+    return lower_steel01[validate, allow_softening](
         material.type == "Steel01Thermal",
         material.Fy,
         material.E0,

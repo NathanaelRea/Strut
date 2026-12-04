@@ -139,6 +139,25 @@ def beam3d_section_load_response(
     return (axial, moment_y, moment_z, shear_y, shear_z)
 
 
+def beam_temperature_basic(
+    load: ElementLoadInput, scale: Float64, properties: Tuple[Float64, Float64, Float64, Float64]
+) -> Tuple[Float64, Float64, Float64]:
+    var ea = properties[0]
+    var ei = properties[1]
+    var alpha = properties[2]
+    var depth = properties[3]
+    var top_i = load.wy * scale
+    var bottom_i = load.wz * scale
+    var top_j = load.wx * scale
+    var bottom_j = load.py * scale
+    var gradient_i = top_i - bottom_i
+    var gradient_change = (top_j - bottom_j) - gradient_i
+    var m_i = (alpha / depth) * ei * (-gradient_i + (4.0 / 3.0) * gradient_change)
+    var m_j = (alpha / depth) * ei * (gradient_i + (5.0 / 3.0) * gradient_change)
+    var axial = -alpha * (((top_j + top_i) / 2.0 + (bottom_j + bottom_i) / 2.0) / 2.0) * ea
+    return (axial, m_i, m_j)
+
+
 def beam2d_basic_fixed_end_and_reactions(
     element_loads: List[ElementLoadInput],
     elem_load_offsets: List[Int],
@@ -147,6 +166,7 @@ def beam2d_basic_fixed_end_and_reactions(
     load_scale: Float64,
     l: Float64,
     include_point_loads: Bool = True,
+    thermal: Optional[Tuple[Float64, Float64, Float64, Float64]] = None,
 ) -> Tuple[Float64, Float64, Float64, Float64, Float64, Float64]:
     var q0_0 = 0.0
     var q0_1 = 0.0
@@ -181,6 +201,14 @@ def beam2d_basic_fixed_end_and_reactions(
             q0_0 -= 0.5 * p
             q0_1 -= m
             q0_2 += m
+        elif thermal and load.type_tag == ElementLoadTypeTag.BeamTemp:
+            var (axial, m_i, m_j) = beam_temperature_basic(load, load_scale, thermal.value())
+            q0_0 += axial
+            q0_1 += m_i
+            q0_2 += m_j
+            var shear = (m_i + m_j) / l
+            p0_1 += shear
+            p0_2 -= shear
         elif include_point_loads and load.type_tag == ElementLoadTypeTag.BeamPoint:
             var p = load.py * load_scale
             var n = load.px * load_scale

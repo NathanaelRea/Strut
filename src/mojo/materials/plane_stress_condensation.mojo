@@ -1,7 +1,7 @@
+from dense_linalg import invert_section_matrix
 from std.math import sqrt
 
 from materials.j2_plasticity import J2Tangent, J2Vector
-from sections.nd_fiber import invert_section_matrix
 
 
 def plane_stress_inverse(tangent: J2Tangent, membrane_only: Bool) -> J2Tangent:

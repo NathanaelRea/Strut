@@ -67,6 +67,8 @@ struct TransientSparseMatrices(Movable):
     var inertia_mass_correction: List[Float64]
     var mass_rayleigh: List[Float64]
     var updating_shell_masses: List[ShellMass]
+    var c_matrix_link_tangent: List[Float64]
+    var m_matrix_link_tangent: List[Float64]
     var c_zero_length: List[Float64]
     var c_boundary: List[Float64]
     var support_c_boundary: List[Float64]
@@ -85,6 +87,15 @@ struct TransientSparseMatrices(Movable):
     var support_inertia_correction: List[Float64]
     var support_mass_rayleigh: List[Float64]
     var regional_damping: List[Float64]
+    var has_trial_element_rayleigh: Bool
+    var element_rayleigh: List[Tuple[Int, SIMD[DType.float64, 4]]]
+    var element_rayleigh_fixed: List[Float64]
+    var element_rayleigh_support_fixed: List[Float64]
+    var element_rayleigh_trial: List[Float64]
+    var element_rayleigh_support_trial: List[Float64]
+    var element_rayleigh_committed: List[Float64]
+    var element_rayleigh_support_committed: List[Float64]
+    var modal_damping_matrix: Bool
     var modal_damping: List[Float64]
     var c_trial_material: List[Float64]
     var c_pile_toe_tangent: List[Float64]
@@ -95,6 +106,8 @@ struct TransientSparseMatrices(Movable):
     var frozen_damping: List[Float64]
     # Scratch.
     var k_effective: List[Float64]
+    # M a from the last `newmark_residual`, for integrators that reweight it.
+    var inertia_force: List[Float64]
     # Damping definition.
     var alpha_m: Float64
     var beta_k: Float64
@@ -106,6 +119,11 @@ struct TransientSparseMatrices(Movable):
     var use_k_comm_damp: Bool
     var has_c_zero_length: Bool
     var has_effective_damping: Bool
+
+    @inline(.never)
+    def __deinit__(deinit self):
+        # Share matrix cleanup across the transient drivers' error paths.
+        pass
 
     def __init__(out self, var pattern: SparsePattern, var assembler: SparseAssembler):
         self.pattern = pattern^
@@ -123,6 +141,8 @@ struct TransientSparseMatrices(Movable):
         self.inertia_mass_correction = []
         self.mass_rayleigh = []
         self.updating_shell_masses = []
+        self.c_matrix_link_tangent = []
+        self.m_matrix_link_tangent = []
         self.c_zero_length = []
         self.c_boundary = []
         self.support_c_boundary = []
@@ -141,6 +161,15 @@ struct TransientSparseMatrices(Movable):
         self.support_inertia_correction = []
         self.support_mass_rayleigh = []
         self.regional_damping = []
+        self.has_trial_element_rayleigh = False
+        self.element_rayleigh = []
+        self.element_rayleigh_fixed = []
+        self.element_rayleigh_support_fixed = []
+        self.element_rayleigh_trial = []
+        self.element_rayleigh_support_trial = []
+        self.element_rayleigh_committed = []
+        self.element_rayleigh_support_committed = []
+        self.modal_damping_matrix = True
         self.modal_damping = []
         self.c_trial_material = []
         self.c_pile_toe_tangent = []
@@ -149,6 +178,7 @@ struct TransientSparseMatrices(Movable):
         self.k_link_rayleigh = []
         self.frozen_damping = []
         self.k_effective = []
+        self.inertia_force = []
         self.alpha_m = 0.0
         self.beta_k = 0.0
         self.beta_k_init = 0.0
@@ -159,19 +189,22 @@ struct TransientSparseMatrices(Movable):
         self.use_k_comm_damp = False
         self.has_c_zero_length = False
         self.has_effective_damping = False
+        self.inertia_force.resize(self.pattern.n, 0.0)
 
     @always_inline
     def nnz(self) -> Int:
-        return self.pattern.nnz()
+        return self.pattern.value_count()
 
     @always_inline
-    def damping_value(self, s: Int, use_trial_stiffness: Bool = False) -> Float64:
-        return self._damping_slots[1](s, use_trial_stiffness)
+    def damping_value(
+        self, s: Int, use_trial_stiffness: Bool = False, include_modal: Bool = True
+    ) -> Float64:
+        return self._damping_slots[1](s, use_trial_stiffness, include_modal)
 
     @always_inline
     def _damping_slots[
         width: Int
-    ](self, s: Int, use_trial_stiffness: Bool) -> SIMD[DType.float64, width]:
+    ](self, s: Int, use_trial_stiffness: Bool, include_modal: Bool) -> SIMD[DType.float64, width]:
         var c = SIMD[DType.float64, width](0.0)
         if self.alpha_m != 0.0:
             c = self.alpha_m * _load_slots[width](self.mass_rayleigh, s)
@@ -206,12 +239,16 @@ struct TransientSparseMatrices(Movable):
             c += _load_slots[width](self.ssp_quad_up_rayleigh.values, s)
         if len(self.regional_damping) > 0:
             c += _load_slots[width](self.regional_damping, s)
-        if len(self.modal_damping) > 0:
+        if len(self.element_rayleigh_fixed) > 0:
+            c += _load_slots[width](self.element_rayleigh_fixed, s)
+            c += _load_slots[width](self.element_rayleigh_trial, s)
+            c += _load_slots[width](self.element_rayleigh_committed, s)
+        if include_modal and len(self.modal_damping) > 0:
             c += _load_slots[width](self.modal_damping, s)
         return c
 
     def newmark_residual(
-        self,
+        mut self,
         P_ext: List[Float64],
         F_int: List[Float64],
         free: List[Int],
@@ -224,6 +261,7 @@ struct TransientSparseMatrices(Movable):
         var threads = 0
         var workers = element_worker_count(n, self.pattern.nnz(), 131072, threads)
         var out_ptr = unsafe_untrack(residual.unsafe_ptr())
+        var inertia_ptr = unsafe_untrack(self.inertia_force.unsafe_ptr())
 
         def assemble(worker: Int) {imm}:
             var has_damping = self.has_effective_damping
@@ -242,6 +280,7 @@ struct TransientSparseMatrices(Movable):
                 if has_correction:
                     for s in range(begin, end):
                         inertia += self.inertia_mass_correction[s] * a[self.pattern.col_index[s]]
+                inertia_ptr[unsafe_offset=i] = inertia
                 out_ptr[unsafe_offset=i] = (
                     P_ext[i] - F_int[free[i]] - F_damper[i] - damping - inertia
                 )
@@ -250,7 +289,7 @@ struct TransientSparseMatrices(Movable):
 
     def freeze_damping(mut self):
         """Form C slot-wise once, for `newmark_residual_frozen`."""
-        var nnz = self.pattern.nnz()
+        var nnz = self.pattern.value_count()
         self.frozen_damping.resize(nnz, 0.0)
         for s in range(nnz):
             self.frozen_damping[s] = self.damping_value(
@@ -321,7 +360,7 @@ struct TransientSparseMatrices(Movable):
         if include_zero_length_damp:
             value += stiffness_scale * _load_slots[width](self.k_zero_length_damp, s)
         if self.has_effective_damping:
-            value += damping_scale * self._damping_slots[width](s, False)
+            value += damping_scale * self._damping_slots[width](s, False, self.modal_damping_matrix)
         if damping_scale != 0.0 and len(self.c_trial_material) != 0:
             value += damping_scale * _load_slots[width](self.c_trial_material, s)
         if len(self.lysmer_tangent_damping) > 0:
@@ -329,6 +368,9 @@ struct TransientSparseMatrices(Movable):
         # PileToe3D inherits getDamp() but excludes it from its resisting force.
         if len(self.c_pile_toe_tangent) > 0:
             value += damping_scale * _load_slots[width](self.c_pile_toe_tangent, s)
+        if len(self.m_matrix_link_tangent) != 0:
+            value += mass_scale * _load_slots[width](self.m_matrix_link_tangent, s)
+            value += damping_scale * _load_slots[width](self.c_matrix_link_tangent, s)
         value += mass_scale * _load_slots[width](self.mass, s)
         if len(self.penalty.stiffness) > 0:
             value += _load_slots[width](self.penalty.stiffness, s)
@@ -368,7 +410,7 @@ struct TransientSparseMatrices(Movable):
         stiffness_scale: Float64 = 1.0,
     ):
         """Form K_eff slot-wise and load it into the solver backend."""
-        var nnz = self.pattern.nnz()
+        var nnz = self.pattern.value_count()
         if len(self.k_effective) != nnz:
             self.k_effective.resize(nnz, 0.0)
         if len(self.k_tangent) != nnz or len(self.mass) != nnz:

@@ -1,0 +1,9 @@
+{
+  "name": "strut_parity_elem_n4_biaxial_truss",
+  "entry_tcl": "tests/fixtures/strut_parity/elem_n4_biaxial_truss.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "notes": "Concrete degradation and two independent nonlinear diagonal histories in a non-square planar rectangle.",
+  "tcl_source_version": "3.8.0"
+}

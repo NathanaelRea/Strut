@@ -306,6 +306,10 @@ def beam_integration_is_supported(integration: String, num_int_pts: Int) -> Bool
         return num_int_pts >= 1
     if integration == "Trapezoidal":
         return num_int_pts >= 2
+    if integration == "Chebyshev":
+        return True
+    if integration == "Simpson":
+        return num_int_pts >= 2
     if integration == "CompositeSimpson":
         return num_int_pts >= 3 and num_int_pts % 2 == 1
     if integration == "NewtonCotes":

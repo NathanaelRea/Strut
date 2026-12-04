@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_j2_beam_fiber_2d",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/j2_beam_fiber_2d.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Direct 2D J2 beam fibers with isotropic and kinematic hardening under reversal."
+}

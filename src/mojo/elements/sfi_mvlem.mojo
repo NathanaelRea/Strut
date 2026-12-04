@@ -2,6 +2,7 @@
 from elements.mvlem import MVLEMGeometry
 from materials.fsam import FSAMState, PanelVector
 from std.os import abort
+from std.math import pow
 from materials.uniaxial.core import UniMaterialState
 from materials.uniaxial.ops import fsam_set_trial_strain
 
@@ -33,8 +34,10 @@ def sfi_mvlem_response(
     initial_tangent: Bool = False,
     update_materials: Bool = True,
     converged_tangent: Bool = False,
+    closed_form: Bool = False,
+    use_horizontal_ratio: Bool = True,
 ) -> SFIMVLEMResponse:
-    var result = SFIMVLEMResponse(6 + len(wall.fibers))
+    var result = SFIMVLEMResponse(6 if closed_form else 6 + len(wall.fibers))
     var h = wall.height
     var shear_row: List[_] = [1.0, 0.0, -wall.c * h, -1.0, 0.0, -(1.0 - wall.c) * h]
     var gamma = sfi_mvlem_shear_deformation(wall, u) / h
@@ -49,7 +52,14 @@ def sfi_mvlem_response(
         var eps_y = (-u[1] - x * u[2] + u[4] + x * u[5]) / h
         ref state = states[state_ids[offset + i]]
         if update_materials:
-            fsam_set_trial_strain(state, PanelVector(u[6 + i] / fiber.width, eps_y, gamma, 0.0))
+            var eps_x: Float64
+            if closed_form:
+                var ratio = state.fsam[0].params.steel_x_ratio if use_horizontal_ratio else 0.0
+                var shear = abs(gamma)
+                eps_x = 0.55 * pow(1.0 + ratio, -60.0) * (1.0 - pow(3.0, -800.0 * shear)) * shear
+            else:
+                eps_x = u[6 + i] / fiber.width
+            fsam_set_trial_strain(state, PanelVector(eps_x, eps_y, gamma, 0.0))
         ref panel = state.fsam[0]
         var stress = panel.trial.stress
         var tangent = (
@@ -63,8 +73,9 @@ def sfi_mvlem_response(
 
         # OpenSees uses the three diagonal material moduli for the element
         # tangent. The force still depends on the coupled panel stresses.
-        result.force[6 + i] = stress[0] * horizontal_area
-        result.tangent[6 + i][6 + i] = moduli[0] * horizontal_area / fiber.width
+        if not closed_form:
+            result.force[6 + i] = stress[0] * horizontal_area
+            result.tangent[6 + i][6 + i] = moduli[0] * horizontal_area / fiber.width
         shear_force -= stress[2] * area
         shear_stiffness += moduli[2] * area / h
         var axial_force = stress[1] * area
@@ -88,6 +99,7 @@ def sfi_mvlem_recorded_force(
     mut states: List[UniMaterialState],
     refresh_for_reaction: Bool = False,
     assembled_after_commit: Bool = False,
+    include_panel_force: Bool = True,
 ) -> List[Float64]:
     # A reaction read refreshes the element's cached resisting force. Return
     # the change from the converged assembly for adding to the reaction vector.
@@ -102,7 +114,8 @@ def sfi_mvlem_recorded_force(
                 stress = panel.trial.stress
             stress = panel.committed.stress - stress
             panel.converged_stress = panel.committed.stress
-            force.append(stress[0] * (wall.height * fiber.concrete_area / fiber.width))
+            if include_panel_force:
+                force.append(stress[0] * (wall.height * fiber.concrete_area / fiber.width))
         var axial = stress[1] * fiber.concrete_area
         force[0] -= stress[2] * fiber.concrete_area
         force[4] += axial

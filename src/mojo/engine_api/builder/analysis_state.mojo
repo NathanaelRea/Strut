@@ -1,3 +1,4 @@
+from materials.uniaxial.core import UniMaterialDef
 from .nd_materials_state import NDMaterialStageState
 from solver.run_case.input_types import (
     AnalysisInput,
@@ -19,11 +20,15 @@ struct AnalysisState:
     var recorder_pools_need_compaction: Bool
     var material_stages: List[MaterialStageInput]
     var nd_material_stages: NDMaterialStageState
+    var parameter_values: Dict[Int, Float64]
+    var solid_parameters: Dict[Int, List[Tuple[Int, String]]]
     var permeability_parameters: Dict[Int, Tuple[Int, String]]
     var permeability_updates: List[PermeabilityUpdate]
+    var truss_material_parameters: Dict[Int, UniMaterialDef]
     var quad_up_parameter_updates: List[ElementParameterUpdate]
     var asd_boundary_updates: List[ElementParameterUpdate]
     var lysmer_updates: List[ElementParameterUpdate]
+    var rocking_updates: List[ElementParameterUpdate]
     var prescribed_pressures: List[PrescribedPressureInput]
     var initial_state_active: Bool
     var initial_state_reset: Optional[Bool]
@@ -37,15 +42,19 @@ struct AnalysisState:
     var pending_removed_elements: List[Int]
     var regions: Dict[Int, Tuple[List[Int], List[Int]]]
     var rayleigh: RayleighInput
+    var node_rayleigh: Dict[Int, Float64]
     var algorithm: SolverAttemptInput
     var load_control_has_run: Bool
     var displacements: Dict[Tuple[Int, Int], Float64]
     var static_path_has_run: Bool
     var current_time: Float64
     var start_time: Optional[Float64]
+    var creep_enabled: Bool
     var eigen_modes: Int
     var eigen_standard: Bool
+    var eigen_largest: Bool
     var eigen_initialized_transient: Bool
+    var modal_damping_matrix: Bool
     var modal_damping: List[Float64]
     var modal_damping_modes: Int
     var previous_pattern_tag: Int
@@ -58,10 +67,13 @@ struct AnalysisState:
     var penalty_mp: Float64
     var numberer: String
     var transient_analysis: Bool
+    var variable_transient_analysis: Bool
+    var adaptive_time_unresolved: Bool
     var integrator: Optional[AnalysisInput]
     var static_integrator: Bool
     var linear_algorithm: Bool
     var static_analysis: Bool
+    var has_test: Bool
     var test_type: String
     var test_options: ConvergenceTestOptions
     var tolerance: Float64
@@ -74,11 +86,15 @@ struct AnalysisState:
         self.recorder_pools_need_compaction = False
         self.material_stages = []
         self.nd_material_stages = NDMaterialStageState()
+        self.parameter_values = {}
+        self.solid_parameters = {}
         self.permeability_parameters = {}
         self.permeability_updates = []
+        self.truss_material_parameters = {}
         self.quad_up_parameter_updates = []
         self.asd_boundary_updates = []
         self.lysmer_updates = []
+        self.rocking_updates = []
         self.prescribed_pressures = []
         self.initial_state_active = False
         self.initial_state_reset = None
@@ -92,6 +108,7 @@ struct AnalysisState:
         self.pending_removed_elements = []
         self.regions = {}
         self.rayleigh = RayleighInput()
+        self.node_rayleigh = {}
         self.algorithm = SolverAttemptInput()
         self.algorithm.algorithm = "Newton"
         self.algorithm.algorithm_tag = analysis_algorithm_tag("Newton")
@@ -100,9 +117,12 @@ struct AnalysisState:
         self.static_path_has_run = False
         self.current_time = 0.0
         self.start_time = None
+        self.creep_enabled = False
         self.eigen_modes = 0
         self.eigen_standard = False
+        self.eigen_largest = False
         self.eigen_initialized_transient = False
+        self.modal_damping_matrix = True
         self.modal_damping = []
         self.modal_damping_modes = -1
         self.previous_pattern_tag = -1
@@ -115,10 +135,13 @@ struct AnalysisState:
         self.penalty_mp = 0.0
         self.numberer = ""
         self.transient_analysis = False
+        self.variable_transient_analysis = False
+        self.adaptive_time_unresolved = False
         self.integrator = None
         self.static_integrator = False
         self.linear_algorithm = False
         self.static_analysis = False
+        self.has_test = False
         self.test_type = "NormUnbalance"
         self.test_options = ConvergenceTestOptions(2, 0)
         self.tolerance = 1e-6

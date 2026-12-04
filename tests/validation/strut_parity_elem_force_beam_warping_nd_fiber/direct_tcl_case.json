@@ -1,0 +1,8 @@
+{
+  "name": "strut_parity_elem_force_beam_warping_nd_fiber",
+  "entry_tcl": "tests/fixtures/strut_parity/elem_force_beam_warping_nd_fiber.tcl",
+  "tcl_source_version": "3.8.0",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true
+}

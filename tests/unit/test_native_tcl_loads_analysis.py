@@ -27,20 +27,23 @@ element elasticBeamColumn 1 1 2 2 10000 0.5 1
     [
         (
             "pattern UniformExcitation 1 1 -vel 1",
-            "pattern: unsupported UniformExcitation option -vel",
+            "pattern: unsupported unknown UniformExcitation series",
         ),
         (
-            "pattern Plain 1 {Pulse 0 1 2} {}",
-            "pattern: unsupported timeSeries type Pulse",
+            "pattern Plain 1 {Pulse 0 1 2 -invalid 1} {}",
+            "pattern: unsupported Pulse timeSeries flag -invalid",
         ),
-        ("pattern MultiSupport 1 {}", "pattern: unsupported pattern MultiSupport"),
         (
-            "timeSeries Linear -factor 2",
+            "pattern MultipleSupports 1 {}",
+            "pattern: unsupported pattern MultipleSupports",
+        ),
+        (
+            "timeSeries Linear invalid",
             "timeSeries: unsupported Linear timeSeries without an integer tag",
         ),
         (
-            "timeSeries Rectangular 1 0 1",
-            "timeSeries: unsupported timeSeries type Rectangular",
+            "timeSeries Rectangular 1 0 1 -invalid 2",
+            "timeSeries: unsupported Rectangular timeSeries flag -invalid",
         ),
         (
             "algorithm KrylovNewton -initial",
@@ -48,10 +51,6 @@ element elasticBeamColumn 1 1 2 2 10000 0.5 1
         ),
         ("load 2 0 -1 0 -pattern 1", "load: unsupported load outside pattern Plain"),
         ("sp 2 2 1 -pattern 1", "sp: unsupported sp outside pattern Plain"),
-        (
-            "analysis VariableTransient -noWarnings",
-            "analysis: unsupported analysis options",
-        ),
     ],
 )
 def test_unsupported_batch_forms_report_error(tmp_path, command, diagnostic):

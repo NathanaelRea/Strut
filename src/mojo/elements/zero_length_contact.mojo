@@ -94,6 +94,53 @@ struct ZeroLengthContact2D(Copyable, Movable):
 comptime ContactPoint3D = SIMD[DType.float64, 4]
 
 
+struct ImpactNormal(Copyable, Movable):
+    var initial_gap: Float64
+    var secondary_stiffness: Float64
+    var yield_gap: Float64
+    var committed_gap: Float64
+    var committed_pressure: Float64
+    var gap: Float64
+    var pressure: Float64
+    var tangent: Float64
+
+    def __init__(out self, gap: Float64, secondary: Float64, yield_gap: Float64, primary: Float64):
+        self.initial_gap = gap
+        self.secondary_stiffness = secondary
+        self.yield_gap = yield_gap
+        self.committed_gap = 0
+        self.committed_pressure = 0
+        self.gap = 0
+        self.pressure = 0
+        self.tangent = primary
+
+    def evaluate(mut self, gap: Float64, primary: Float64):
+        self.gap = gap
+        var increment = gap - self.committed_gap
+        if gap <= 0:
+            self.pressure = 0
+            self.tangent = 0
+        elif increment != 0:
+            self.pressure = self.committed_pressure + primary * increment
+            self.tangent = primary
+            var limit = self.secondary_stiffness * gap
+            if increment > 0:
+                limit += (primary - self.secondary_stiffness) * self.yield_gap
+            if (increment > 0 and self.pressure > limit) or (
+                increment < 0 and self.pressure < limit
+            ):
+                self.pressure = limit
+                self.tangent = self.secondary_stiffness
+
+    def commit(mut self):
+        self.committed_gap = self.gap
+        self.committed_pressure = self.pressure
+
+    def revert(mut self):
+        self.gap = self.committed_gap
+        self.pressure = self.committed_pressure
+
+
 @fieldwise_init
 struct ZeroLengthContact3D(Copyable, Movable):
     var dofs: ContactNodeDofs
@@ -110,6 +157,7 @@ struct ZeroLengthContact3D(Copyable, Movable):
     var slip1: Float64
     var slip2: Float64
     var sliding: Bool
+    var impact: Optional[ImpactNormal]
 
     def evaluate(
         mut self, u: List[Float64], form_tangent: Bool, mut tangent: List[Float64]
@@ -127,11 +175,12 @@ struct ZeroLengthContact3D(Copyable, Movable):
         var normal = ContactPoint3D(0.0)
         var t1 = ContactPoint3D(0.0)
         var t2 = ContactPoint3D(0.0)
+        var offset = self.impact.value().initial_gap if self.impact else 0.0
         var gap: Float64
         if self.direction == 0:
             var rs = sqrt(secondary[0] * secondary[0] + secondary[1] * secondary[1])
             var rm = sqrt(primary[0] * primary[0] + primary[1] * primary[1])
-            gap = rs - rm
+            gap = rs - rm - offset
             if gap < 0.0:
                 return force^
             normal[0] = -primary[0] / rm
@@ -141,8 +190,8 @@ struct ZeroLengthContact3D(Copyable, Movable):
             t2[1] = primary[0] / rm
         else:
             var axis = self.direction - 1
-            gap = primary[axis] - secondary[axis]
-            if gap < 0.0 or (self.direction == 2 and gap == 0.0):
+            gap = primary[axis] - secondary[axis] - offset
+            if gap < 0.0 or (not self.impact and self.direction == 2 and gap == 0.0):
                 return force^
             normal[axis] = 1.0
             t1[(axis + 1) % 3] = 1.0
@@ -164,7 +213,13 @@ struct ZeroLengthContact3D(Copyable, Movable):
             var displacement = u[self.dofs[i]]
             self.slip1 += first[i] * displacement
             self.slip2 += second[i] * displacement
+        var normal_tangent = self.kn
         var pressure = self.kn * gap
+        if self.impact:
+            ref impact = self.impact.value()
+            impact.evaluate(gap, self.kn)
+            pressure = impact.pressure
+            normal_tangent = impact.tangent
         var trial1 = self.kt * (self.slip1 - self.stick1)
         var trial2 = self.kt * (self.slip2 - self.stick2)
         var norm = sqrt(trial1 * trial1 + trial2 * trial2)
@@ -179,12 +234,12 @@ struct ZeroLengthContact3D(Copyable, Movable):
         if self.sliding:
             var p1 = trial1 / norm
             var p2 = trial2 / norm
-            var c1 = self.friction * self.kn
+            var c1 = self.friction * normal_tangent
             var c2 = self.kt * bound / norm
             for i in range(6):
                 for j in range(6):
                     tangent[i * 6 + j] = (
-                        self.kn * (n[i] * n[j])
+                        normal_tangent * (n[i] * n[j])
                         - c1 * (p1 * first[i] * n[j] + p2 * second[i] * n[j])
                         + c2
                         * (
@@ -197,7 +252,7 @@ struct ZeroLengthContact3D(Copyable, Movable):
         else:
             for i in range(6):
                 for j in range(6):
-                    tangent[i * 6 + j] = self.kn * (n[i] * n[j]) + self.kt * (
+                    tangent[i * 6 + j] = normal_tangent * (n[i] * n[j]) + self.kt * (
                         first[i] * first[j] + second[i] * second[j]
                     )
         return force^
@@ -205,6 +260,8 @@ struct ZeroLengthContact3D(Copyable, Movable):
     def commit(mut self, u: List[Float64]):
         var scratch: List[Float64] = []
         _ = self.evaluate(u, False, scratch)
+        if self.impact:
+            self.impact.value().commit()
         if self.sliding:
             self.stick1 = self.slip1
             self.stick2 = self.slip2

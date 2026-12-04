@@ -1,7 +1,8 @@
+from dense_linalg import invert_section_matrix
 from std.math import exp, sqrt
 from std.os import abort
 
-from sections.nd_fiber import NDSectionResponse, SectionMatrix, SectionVector, invert_section_matrix
+from sections.nd_fiber import NDSectionResponse, SectionMatrix, SectionVector
 
 
 @fieldwise_init

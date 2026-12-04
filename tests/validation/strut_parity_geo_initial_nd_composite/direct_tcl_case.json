@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_initial_nd_composite",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/initial_nd_composite.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "An InitStrain wrapper around a weighted Parallel3D composite updates its yz preload before reversing shear."
+}

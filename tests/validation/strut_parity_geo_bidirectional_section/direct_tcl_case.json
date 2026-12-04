@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_bidirectional_section",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/bidirectional_section.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Rotated two-component Bidirectional section under reversing load after a preload."
+}

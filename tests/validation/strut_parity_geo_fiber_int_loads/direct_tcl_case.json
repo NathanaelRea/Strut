@@ -1,0 +1,12 @@
+{
+  "name": "strut_parity_geo_fiber_int_loads",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/fiber_int_loads.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Checks uniform and eccentric point loads on an inclined interaction beam across signed load reversals.",
+  "tcl_source_version": "3.8.0"
+}

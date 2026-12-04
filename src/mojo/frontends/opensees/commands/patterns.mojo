@@ -14,6 +14,8 @@ from engine_api.case_builder import CaseBuilder
 from ..args import CommandArgs, expect, require
 from engine_api.builder.patterns import (
     add_uniform_excitation,
+    motion_time_increment,
+    uniform_acceleration_series,
     next_series_tag,
     remove_plain_pattern,
 )
@@ -33,20 +35,31 @@ def handle[
             if state.in_pattern:
                 state.end_pattern(s)
             return Reply(clear=True)
-        if kind == "MultipleSupport":
+        if kind == "MultipleSupport" or (
+            not host.python_semantics() and kind in ["MultiSupport", "MultipleSupportExcitation"]
+        ):
             expect(n == 3, "pattern MultipleSupport expects a tag")
             state.begin_support_pattern(s, args.integer(2))
             return Reply()
         require(kind == "Plain", "pattern " + kind)
-        require(n == 4, "pattern Plain argument form")
+        require(n >= 4, "pattern Plain argument form")
+        var factor = 1.0
+        if n >= 6 and args.token(4) in ["-factor", "-fact"]:
+            factor = args.number(5)
         var tag = args.integer(2)
-        var series: Int
+        var reference: Optional[Int] = None
         try:
-            series = args.integer_token(3)
+            reference = args.integer_token(3)
         except:
-            series = next_series_tag(s) if tag in s.patterns_state.series else tag
+            pass
+        var series: Int
+        if reference:
+            series = reference.value()
+            expect(_explicit_series(s, series), "unknown Plain time series " + String(series))
+        else:
+            series = next_series_tag(s) if tag == 0 or tag in s.patterns_state.series else tag
             inline_series(s, host, args, 3, series)
-        state.begin_plain_pattern(s, tag, series)
+        state.begin_plain_pattern(s, tag, series, factor)
     elif command == "groundMotion":
         _ground_motion(s, host, n, args)
         return Reply(clear=True)
@@ -77,6 +90,12 @@ def handle[
             elif kind == "node":
                 remove_node(s, tag)
             elif kind == "parameter":
+                if tag in s.stochastic.parameters:
+                    _ = s.stochastic.parameters.pop(tag)
+                if tag in s.analysis_state.parameter_values:
+                    _ = s.analysis_state.parameter_values.pop(tag)
+                if tag in s.analysis_state.solid_parameters:
+                    _ = s.analysis_state.solid_parameters.pop(tag)
                 if tag in s.analysis_state.permeability_parameters:
                     _ = s.analysis_state.permeability_parameters.pop(tag)
             else:
@@ -89,36 +108,69 @@ def handle[
 def _uniform_excitation[
     A: CommandArgs, H: CommandHost
 ](mut s: CaseBuilder, host: H, n: Int, args: A) raises:
-    require(
-        n >= 6 and n % 2 == 0, "UniformExcitation expects tag direction -accel series ?-vel0 value?"
-    )
+    require(n >= 6, "UniformExcitation expects tag, direction and a motion series")
     var tag = args.integer(2)
     var direction = args.integer(3)
-    var accel: Optional[Int] = None
+    var motion = SupportMotionInput(-1, -1, -1, -1, -1, 1.0)
     var velocity = 0.0
-    for i in range(4, n, 2):
+    var simpson = False
+    var last_series = -1
+    for i in range(4, n - 1, 2):
         var option = args.word(i)
-        if option == "-accel":
-            accel = _series_reference(s, host, args, i + 1)
-        elif option == "-vel0":
+        if option in ["-accel", "-acceleration", "-vel", "-velocity", "-disp", "-displacement"]:
+            last_series = args.integer_token(
+                i + 1
+            ) if host.python_semantics() else _series_reference(s, host, args, i + 1)
+            require(last_series in s.patterns_state.series, "unknown UniformExcitation series")
+            if host.python_semantics():
+                expect(_explicit_series(s, last_series), "unknown UniformExcitation series")
+            if option in ["-accel", "-acceleration"]:
+                motion.acceleration_series = last_series
+            elif option in ["-vel", "-velocity"]:
+                motion.velocity_series = last_series
+            else:
+                motion.time_series = last_series
+        elif option in ["-vel0", "-initialVel"]:
             velocity = args.number(i + 1)
+        elif option in ["-fact", "-factor"]:
+            motion.factor = args.number(i + 1)
+        elif option in ["-int", "-integrator"]:
+            var integrator = args.word(i + 1)
+            if not host.python_semantics():
+                var words = args.list(i + 1)
+                expect(words.count() > 0, "UniformExcitation expects a series integrator")
+                integrator = words.word(0)
+            expect(
+                integrator in ["Trapezoidal", "Simpson"],
+                "unsupported UniformExcitation series integrator",
+            )
+            simpson = integrator == "Simpson"
         else:
-            require(False, "UniformExcitation option " + option)
-    require(Bool(accel), "UniformExcitation without -accel")
+            break
+    require(last_series >= 0, "UniformExcitation without a motion series")
+    var dt = motion_time_increment(s, last_series) if host.python_semantics() else 0.01
+    var accel = uniform_acceleration_series(s, motion, dt, simpson)
     if s.analysis_state.eigen_initialized_transient:
         velocity = 0.0
-    add_uniform_excitation(s, tag, direction, accel.value(), velocity)
+    add_uniform_excitation(s, tag, direction, accel, velocity, motion.factor)
+
+
+def _explicit_series(s: CaseBuilder, tag: Int) raises -> Bool:
+    return tag in s.patterns_state.series and not s.patterns_state.series[tag].generated
 
 
 def _series_reference[
     A: CommandArgs, H: CommandHost
 ](mut s: CaseBuilder, host: H, args: A, index: Int) raises -> Int:
+    var reference: Int
     try:
-        return args.integer_token(index)
+        reference = args.integer_token(index)
     except:
         var tag = next_series_tag(s)
         inline_series(s, host, args, index, tag)
         return tag
+    require(_explicit_series(s, reference), "unknown UniformExcitation series")
+    return reference
 
 
 def _ground_motion[

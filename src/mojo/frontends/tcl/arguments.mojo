@@ -1,4 +1,5 @@
 from frontends.opensees.args import CommandArgs
+from frontends.opensees.commands.log_file import write_diagnostic
 from std.ffi import external_call
 from std.os import getenv
 from std.sys.defines import get_defined_string
@@ -52,7 +53,32 @@ def create_interpreter() raises -> Raw:
     var executable = String("strut")
     external_call["Tcl_FindExecutable", NoneType](executable.as_c_string_span().ptr())
     var interp = external_call["Tcl_CreateInterp", Raw]()
-    if external_call["Tcl_Init", Int32](interp) != 0:
+    var code = external_call["Tcl_Init", Int32](interp)
+    if code == 0:
+        # Preserve Tcl's extension loader before the structural load command is installed.
+        # The released headless Tcl video command parses option pairs without opening a window.
+        code = eval(
+            interp,
+            """
+            rename ::load ::import
+            interp alias {} ::load {} ::import
+            proc ::video {args} {
+                set count [llength $args]
+                if {$count < 4} {
+                    puts stderr {WARNING want - video -window windowTitle? -file fileName?}
+                    return -code error {}
+                }
+                for {set i 0} {$i + 1 < $count} {incr i 2} {
+                    set option [lindex $args $i]
+                    if {$option ni {-window -file -image -offset}} {
+                        puts stderr "WARNING unknown $option want - video -window windowTitle? -file fileName?"
+                        return -code error {}
+                    }
+                }
+            }
+            """,
+        )
+    if code != 0:
         var message = result_string(interp)
         external_call["Tcl_DeleteInterp", NoneType](interp)
         raise Error(message)
@@ -124,3 +150,18 @@ struct TclArgs(CommandArgs, ImplicitlyCopyable):
 
     def number_token(self, i: Int) raises -> Float64:
         return Float64(self.word(i))
+
+
+def request_tcl_exit(args: TclArgs) -> Int:
+    var code = 0
+    if args.count() > 1:
+        try:
+            code = args.integer(1)
+        except:
+            try:
+                write_diagnostic("WARNING: OpenSeesExit - failed to read return code\n")
+            except:
+                pass
+    # TCL_CANCEL_UNWIND cancels through catch, try/finally and nested source calls.
+    _ = external_call["Tcl_CancelEval", Int32](args.interp, Int(0), Int(0), Int32(0x100000))
+    return code

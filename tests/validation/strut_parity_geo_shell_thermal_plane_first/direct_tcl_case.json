@@ -1,0 +1,9 @@
+{
+  "name": "strut_parity_geo_shell_thermal_plane_first",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/shell_thermal_plane_first.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "tcl_source_version": "3.8.0",
+  "notes": "A leading elastic PlateFromPlaneStressThermal layer reuses thermal outputs across shell Gauss points."
+}

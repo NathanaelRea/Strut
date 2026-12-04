@@ -1,6 +1,7 @@
 from engine_api.case_builder import CaseBuilder, require_builder
 from solver.run_case.input_types import (
     DampingInput,
+    ElementRayleighCoefficients,
     ElementInput,
     RayleighCoefficient,
     RayleighInput,
@@ -15,7 +16,7 @@ def has_damping(self: CaseBuilder, tag: Int) -> Bool:
 
 
 def add_damping(mut self: CaseBuilder, var damping: DampingInput) raises:
-    require_builder(damping.tag >= 0 and damping.beta > 0.0)
+    require_builder(damping.tag >= 0 and (damping.beta > 0.0 or len(damping.filters) > 0))
     require_builder(not has_damping(self, damping.tag))
     self.input.dampings.append(damping^)
 
@@ -30,6 +31,30 @@ def set_rayleigh(
     damping.beta_k_init = initial
     damping.beta_k_comm = committed
     self.analysis_state.rayleigh = damping^
+    for tag in self.nodes.keys():
+        self.analysis_state.node_rayleigh[tag] = alpha
+
+
+def _update_element_factors(mut damping: RayleighInput, tag: Int, factors: SIMD[DType.float64, 4]):
+    for i in range(len(damping.element_factors)):
+        if damping.element_factors[i].tag == tag:
+            damping.element_factors[i].factors = factors
+            return
+    damping.element_factors.append(ElementRayleighCoefficients(tag, factors))
+
+
+def supports_element_rayleigh(kind: String) -> Bool:
+    return kind in ["truss", "corotTruss", "zeroLength", "elasticBeamColumn2d"]
+
+
+def set_element_rayleigh(mut self: CaseBuilder, tag: Int, factors: SIMD[DType.float64, 4]) raises:
+    for element in self.input.elements:
+        if element.id == tag:
+            require_builder(supports_element_rayleigh(element.type))
+            self.analysis_state.rayleigh.has_rayleigh = True
+            _update_element_factors(self.analysis_state.rayleigh, tag, factors)
+            return
+    raise Error("unknown Rayleigh damping element")
 
 
 def _update_coefficient(mut coefficients: List[RayleighCoefficient], tag: Int, value: Float64):
@@ -87,10 +112,9 @@ def add_damping_region(
         self.analysis_state.regions[tag] = (nodes^, elements^)
         return
     var damping = self.analysis_state.rayleigh
-    if beta != damping.beta_k or committed != damping.beta_k_comm:
-        raise Error("unsupported region betaK or betaKComm override")
 
     for node in nodes:
+        self.analysis_state.node_rayleigh[node] = alpha
         _update_coefficient(damping.node_alpha_m, node, alpha)
     for id in elements:
         for element in self.input.elements:
@@ -101,6 +125,13 @@ def add_damping_region(
                 and not element.do_rayleigh
             ):
                 continue
+            if supports_element_rayleigh(element.type):
+                _update_element_factors(
+                    damping, id, SIMD[DType.float64, 4](alpha, beta, initial, committed)
+                )
+                continue
+            if beta != damping.beta_k or committed != damping.beta_k_comm:
+                raise Error("unsupported region betaK or betaKComm override")
             if alpha != damping.alpha_m and (element.rho != 0.0 or element.element_mass != 0.0):
                 raise Error("unsupported region alphaM override on element mass")
             if element.type == "elasticBeamColumn2d":

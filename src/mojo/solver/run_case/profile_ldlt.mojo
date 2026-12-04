@@ -2,11 +2,13 @@ from std.collections import List
 from std.os import abort
 
 
-def factor_profile_ldlt(
+def factor_profile_ldlt[
+    dtype: DType
+](
     first_row: List[Int],
     col_start: List[Int],
-    mut values: List[Float64],
-    mut inverse_diagonal: List[Float64],
+    mut values: List[SIMD[dtype, 1]],
+    mut inverse_diagonal: List[SIMD[dtype, 1]],
 ):
     var columns = len(first_row)
     inverse_diagonal.resize(columns, 0.0)
@@ -30,18 +32,20 @@ def factor_profile_ldlt(
         inverse_diagonal[col] = 1.0 / diagonal
 
 
-def solve_profile_ldlt(
+def solve_profile_ldlt[
+    dtype: DType
+](
     first_row: List[Int],
     col_start: List[Int],
-    values: List[Float64],
-    inverse_diagonal: List[Float64],
-    rhs: List[Float64],
-    mut solution: List[Float64],
+    values: List[SIMD[dtype, 1]],
+    inverse_diagonal: List[SIMD[dtype, 1]],
+    rhs: List[SIMD[dtype, 1]],
+    mut solution: List[SIMD[dtype, 1]],
 ):
     var n = len(rhs)
     solution.resize(n, 0.0)
     for col in range(n):
-        var correction = 0.0
+        var correction = SIMD[dtype, 1](0.0)
         var first = first_row[col]
         var offset = col_start[col] - first
         for row in range(first, col):

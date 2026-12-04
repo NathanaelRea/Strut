@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_j2_plate_fibre_shell",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/j2_plate_fibre_shell.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Layered shell with direct J2 plate fibers and separate tensile and compressive strengths."
+}
