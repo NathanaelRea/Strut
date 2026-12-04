@@ -184,3 +184,9 @@ def inertia_truss_response(name: String) -> String:
     if name in ["axialForce", "basicForce", "basicForces"]:
         return "axialForce"
     return ""
+
+
+def n4_material_response_name(name: String) -> String:
+    if "beta" in name:
+        return "beta"
+    return link_material_response(name)

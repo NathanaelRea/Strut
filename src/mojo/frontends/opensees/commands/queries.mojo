@@ -1,6 +1,7 @@
 from .element_responses import (
     corot_truss_response,
     auxiliary_truss_response,
+    n4_material_response_name,
     inertia_truss_response,
     coupled_zero_length_response,
     two_node_link_response,
@@ -620,43 +621,16 @@ def element_response[
         response_kind = "tpb_material " + args.word(n - 1)
     elif live and element_type == "N4BiaxialTruss":
         if kind in ["material", "-material"]:
-            require(n in [4, 5], "N4BiaxialTruss material expects a response")
-            section = args.integer(3) if n == 5 else 1
-            var name = args.word(n - 1)
-            require(
-                "beta" in name
-                or name
-                in [
-                    "stress",
-                    "tangent",
-                    "strain",
-                    "stressStrain",
-                    "stressANDstrain",
-                    "stressAndStrain",
-                    "stressStrainTangent",
-                    "stressANDstrainANDtangent",
-                ],
-                "N4BiaxialTruss material response " + name,
-            )
+            if n not in [4, 5] or (n == 5 and args.token(3) != "1"):
+                return Reply(List[Float64]())
+            var name = n4_material_response_name(args.word(n - 1))
+            if name == "":
+                return Reply(List[Float64]())
+            section = 1
             response_kind = "n4_material " + name
         else:
-            require(n == 3, "eleResponse trailing arguments")
-            require(
-                kind
-                in [
-                    "axialForce",
-                    "basicForce",
-                    "basicForces",
-                    "localForce",
-                    "defo",
-                    "deformation",
-                    "deformations",
-                    "basicDefo",
-                    "basicDeformation",
-                    "basicDeformations",
-                ],
-                "N4BiaxialTruss response " + kind,
-            )
+            if auxiliary_truss_response(kind, False) == "":
+                return Reply(List[Float64]())
             response_kind = "n4_scalar"
     elif live and element_type in ["multipleShearSpring", "multipleNormalSpring"]:
         require(n == 3, "eleResponse trailing arguments")

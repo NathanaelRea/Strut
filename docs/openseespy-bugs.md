@@ -407,3 +407,14 @@ return their individual matrices.
 - **Effect** In OpenSeesPy 3.8.0, an optional tag followed by `-orient` can be consumed without installing the uniaxial material. The element then rejects material responses such as `energy` and `TempElong` that would have reached that material.
 - **Strut** Retains the explicit optional spring supported by the Tcl input path and forwards the uniaxial response when the nD material declines it.
 - **Case** A planar `zeroLengthND` with an ElasticIsotropic material and a Steel01 tag before `-orient`.
+
+### N4BiaxialTruss can crash when both materials reject a response
+
+In OpenSeesPy 3.8.0, `N4BiaxialTruss::setResponse` in
+`SRC/element/truss/N4BiaxialTruss.cpp` returns a composite response even
+when both materials return null. The empty composite has no result vector.
+Queries with `strainAndStress`, `stresses`, and `strains` on its Steel01
+materials terminate the wheel with SIGSEGV. The isolated response harness
+covers both 2D and 3D and the `material`, `material 1`, and `-material`
+forms. Strut returns an empty list for these requests and retains the time
+column in a recorder with `-time`.

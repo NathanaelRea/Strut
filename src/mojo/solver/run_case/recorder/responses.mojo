@@ -5234,10 +5234,17 @@ def n4_biaxial_material_response(
     for diagonal in range(2):
         var id = state_ids[offset + diagonal]
         ref state = states[id]
-        if "beta" in response:
+        if response == "beta":
             if len(state.concrete_beta) == 0:
                 return []
             values.append(state.concrete_beta[1].beta)
+        elif response in ["energy", "TempElong", "plasticStrain"] and len(state.concrete_beta):
+            return []
+        elif response == "energy":
+            values.append(state.response_energy)
+        elif response == "TempElong":
+            values.append(0.0)
+            values.append(0.0)
         else:
             ref material = definitions[state_defs[id]]
             for value in _truss_axial_response(material, state, 0.0, True, response):

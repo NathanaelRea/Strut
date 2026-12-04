@@ -1,6 +1,7 @@
 from .element_responses import (
     corot_truss_response,
     auxiliary_truss_response,
+    n4_material_response_name,
     inertia_truss_response,
     coupled_zero_length_response,
     two_node_link_response,
@@ -741,13 +742,31 @@ def handle[
                     add_element_recorder(s, rec, selected[0], [], None)
             return Reply()
         response = resolved^
+    if (
+        family == "Element"
+        and len(selected) > 0
+        and all_n4_biaxial
+        and response in ["material", "-material"]
+    ):
+        var valid = n - i == 2 or (n - i == 3 and args.token(i + 1) == "1")
+        if not valid or n4_material_response_name(args.word(n - 1)) == "":
+            if echo_time:
+                rec.delta_t = delta
+                if python:
+                    rec.type_tag = RecorderTypeTag.SessionTime
+                    s.input.recorders.append(rec^)
+                else:
+                    rec.type_tag = RecorderTypeTag.ContinuumResponse
+                    rec.continuum_response = "recorderTime"
+                    add_element_recorder(s, rec, selected[0], [], None)
+            return Reply()
     if family == "Element" and n - i == 1 and len(kinds) > 0:
         var resolved = Optional(corot_truss_response(response)) if kinds[
             0
         ] == "corotTruss" else planar_beam_response(kinds[0], response)
         if all_inertia_truss:
             resolved = Optional(inertia_truss_response(response))
-        elif all_truss2 or all_corot_truss2:
+        elif all_truss2 or all_corot_truss2 or all_n4_biaxial:
             resolved = Optional(auxiliary_truss_response(response, all_corot_truss2))
         elif all_zero_length_nd:
             resolved = Optional(zero_length_nd_response(response))
@@ -763,7 +782,7 @@ def handle[
                 ) if kind == "corotTruss" else planar_beam_response(kind, response)
                 if all_inertia_truss:
                     candidate = Optional(inertia_truss_response(response))
-                elif all_truss2 or all_corot_truss2:
+                elif all_truss2 or all_corot_truss2 or all_n4_biaxial:
                     candidate = Optional(auxiliary_truss_response(response, all_corot_truss2))
                 elif all_zero_length_nd:
                     candidate = Optional(zero_length_nd_response(response))
@@ -1041,12 +1060,10 @@ def handle[
             rec.material_stress = True
             rec.material_response = args.word(n - 1)
         elif len(selected) > 0 and all_n4_biaxial and response in ["material", "-material"]:
-            if n - i not in [2, 3] or (n - i == 3 and args.integer(i + 1) != 1):
-                return Reply()
             rec.type_tag = RecorderTypeTag.ElementBasicForce
             rec.material_stress = True
             rec.integration_point = 1
-            rec.material_response = args.word(n - 1)
+            rec.material_response = n4_material_response_name(args.word(n - 1))
         elif (
             len(kinds) > 0
             and kinds[0] == "zeroLength"
@@ -1083,7 +1100,7 @@ def handle[
             rec.material_response = "truss material " + truss_material_output(args.word(n - 1))
         elif len(selected) > 0 and all_n4_biaxial and response == "axialForce":
             rec.type_tag = RecorderTypeTag.ElementBasicForce
-        elif len(selected) > 0 and all_n4_biaxial and response in ["defo", "basicDefo"]:
+        elif len(selected) > 0 and all_n4_biaxial and response == "basicDeformation":
             rec.type_tag = RecorderTypeTag.ElementDeformation
         elif (
             response in ["material", "-material"]

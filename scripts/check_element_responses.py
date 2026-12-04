@@ -37,6 +37,19 @@ def model(ops, kind):
         ops.fix(2, 0, 1)
         ops.uniaxialMaterial("Steel01", 1, 50.0, 29000.0, 0.02)
         ops.element("truss", 1, 1, 2, 2.0, 1)
+    elif kind.startswith("N4BiaxialTruss"):
+        dimension = int(kind[-2])
+        ops.wipe()
+        ops.model("basic", "-ndm", dimension, "-ndf", dimension)
+        y, z = (1.0, 0.0) if dimension == 2 else (0.6, 0.8)
+        for index, point in enumerate(((0, 0, 0), (2, y, z), (2, 0, 0), (0, y, z)), 1):
+            ops.node(index, *point[:dimension])
+        for index in (1, 3):
+            ops.fix(index, *([1] * dimension))
+        for index in (2, 4):
+            ops.fix(index, 0, *([1] * (dimension - 1)))
+        ops.uniaxialMaterial("Steel01", 1, 50.0, 29000.0, 0.02)
+        ops.element("N4BiaxialTruss", 1, 1, 2, 3, 4, 2.0, 1)
     elif kind.startswith("InertiaTruss"):
         dimension = int(kind[-2])
         ops.wipe()
@@ -156,7 +169,10 @@ def model(ops, kind):
         ops.rayleigh(0.0, 0.001, 0.002, 0.003)
     ops.timeSeries("Linear", 1)
     ops.pattern("Plain", 1, 1)
-    if kind.startswith("InertiaTruss"):
+    if kind.startswith("N4BiaxialTruss"):
+        ops.load(2, 120.0, *([0.0] * (dimension - 1)))
+        ops.load(4, -110.0, *([0.0] * (dimension - 1)))
+    elif kind.startswith("InertiaTruss"):
         ops.load(2, 300.0, *([0.0] * (dimension - 1)))
     elif kind.startswith("CoupledZeroLength"):
         ops.load(2, *(72.0, 36.0, 0.0)[:dimension])
@@ -287,6 +303,8 @@ CLASSES = {
     "CorotTruss2-3d": "truss/CorotTruss2",
     "InertiaTruss2d": "truss/InertiaTruss",
     "InertiaTruss3d": "truss/InertiaTruss",
+    "N4BiaxialTruss2d": "truss/N4BiaxialTruss",
+    "N4BiaxialTruss3d": "truss/N4BiaxialTruss",
 }
 ROOT = Path(__file__).resolve().parents[1] / "docs/agent-reference/OpenSees/SRC"
 ALIAS = re.compile(r'\bstrcmp\s*\(\s*argv\[0\]\s*,\s*"([^"]+)"')
@@ -349,6 +367,14 @@ def queries(kind, sample):
             result += [[prefix, name] for name in material]
             result += [[prefix, 1, name] for name in material]
             result += [[prefix, 2, name] for name in material]
+    if kind.startswith("N4BiaxialTruss"):
+        for selector in (
+            ("material",),
+            ("material", 1),
+            ("material", 2),
+            ("-material",),
+        ):
+            result += [[*selector, name] for name in material]
     if kind.startswith("zeroLengthND"):
         nested = set(MAT) | aliases("material/nD/NDMaterial")
         for selector in (("material",), ("material", 1), ("-material",)):
