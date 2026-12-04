@@ -38,7 +38,51 @@ def model_spatial_beam(ops, kind):
     ops.analyze(1)
 
 
-def model(ops, kind, dimension=2):
+def model_yielded_beam(ops, kind, dimension):
+    ndf = 3 if dimension == 2 else 6
+    materials = (
+        ("Steel01", 50.0, 29000.0, 0.02),
+        ("Steel02", 50.0, 29000.0, 0.02, 18.0, 0.925, 0.15),
+        ("Concrete01", -4.0, -0.002, -1.0, -0.008),
+        ("Concrete02", -4.0, -0.002, -1.0, -0.008, 0.1, 0.4, 200.0),
+        ("Elastic", 29000.0),
+    )
+    ops.wipe()
+    ops.model("basic", "-ndm", dimension, "-ndf", ndf)
+    ops.node(1, *([0.0] * dimension))
+    ops.node(2, 100.0, *([0.0] * (dimension - 1)))
+    ops.fix(1, *([1] * ndf))
+    ops.fix(2, 0, *([1] * (ndf - 1)))
+    for tag, (name, *parameters) in enumerate(materials, 1):
+        ops.uniaxialMaterial(name, tag, *parameters)
+    torsion = ("-GJ", 1000.0) if dimension == 3 else ()
+    ops.section("Fiber", 1, *torsion)
+    for tag, z in enumerate((-1.0, 1.0, -2.0, 2.0, 0.0), 1):
+        ops.fiber(tag - 3, z, 1.0, tag)
+    orientation = (0.0, 0.0, 1.0) if dimension == 3 else ()
+    ops.geomTransf("Linear", 1, *orientation)
+    ops.beamIntegration("Lobatto", 1, 1, 3)
+    ops.element(kind, 1, 1, 2, 1, 1)
+    ops.timeSeries("Linear", 1)
+    ops.pattern("Plain", 1, 1)
+    ops.load(2, -1.0, *([0.0] * (ndf - 1)))
+    ops.constraints("Plain")
+    ops.numberer("Plain")
+    ops.system("BandGeneral")
+    ops.test("NormDispIncr", 1e-11, 30)
+    ops.algorithm("Newton")
+    ops.integrator("DisplacementControl", 2, 1, -0.11)
+    ops.analysis("Static")
+    if ops.analyze(3) != 0:
+        raise RuntimeError(
+            "yielded fiber probe failed to reach the requested displacement"
+        )
+
+
+def model(ops, kind, dimension=2, yielded=False):
+    if yielded:
+        model_yielded_beam(ops, kind, dimension)
+        return
     if dimension == 3:
         model_spatial_beam(ops, kind)
         return
@@ -219,7 +263,7 @@ def queries(kind, sample, dimension=2):
     return result
 
 
-def beam_section_queries(kind, sample, dimension, mode):
+def beam_section_queries(kind, sample, dimension, mode, yielded=False):
     names = [
         tokens
         for tokens in queries(kind, sample, dimension)
@@ -227,6 +271,15 @@ def beam_section_queries(kind, sample, dimension, mode):
     ]
     if kind not in ("forceBeamColumn", "dispBeamColumn"):
         return names
+    if yielded:
+        material_names = sorted(
+            {tokens[-1] for tokens in names if tokens[2:3] == ["fiber"]}
+        )
+        return [
+            ["section", 1, "fiber", -1.5, 0.9, *selector, name]
+            for selector in ((), (1,), (2,), (3,), (4,), (5,))
+            for name in material_names
+        ]
     names.append(["section", 1, "fiber", 0, "stressStrain"])
     if dimension == 2:
         names += [
@@ -250,9 +303,9 @@ def beam_section_queries(kind, sample, dimension, mode):
     return names
 
 
-def query(mod, kind, args, dimension=2):
+def query(mod, kind, args, dimension=2, yielded=False):
     ops = importlib.import_module(mod)
-    model(ops, kind, dimension)
+    model(ops, kind, dimension, yielded)
     try:
         result = ops.eleResponse(1, *args)
     except Exception as exc:  # noqa: BLE001 - Capture any backend query error.
@@ -260,13 +313,14 @@ def query(mod, kind, args, dimension=2):
     print("RESULT " + json.dumps(result), flush=True)
 
 
-def run(python, module, kind, args, *, dimension=2):
+def run(python, module, kind, args, *, dimension=2, yielded=False):
     process = subprocess.run(
         [
             python,
             __file__,
             "--dimension",
             str(dimension),
+            *(["--yielded"] if yielded else []),
             "--query",
             module,
             kind,
@@ -300,6 +354,11 @@ def main():
     parser.add_argument("--candidate-python", default=sys.executable)
     parser.add_argument("--sample", action="store_true")
     parser.add_argument(
+        "--yielded",
+        action="store_true",
+        help="probe five materials after three displacement steps",
+    )
+    parser.add_argument(
         "--dimension",
         type=int,
         choices=(2, 3),
@@ -315,8 +374,10 @@ def main():
     args = parser.parse_args()
     if args.query:
         module, kind, tokens = args.query
-        query(module, kind, json.loads(tokens), args.dimension)
+        query(module, kind, json.loads(tokens), args.dimension, args.yielded)
         return
+    if args.yielded:
+        args.beam_sections = "fibers"
     agree = total = 0
     with ThreadPoolExecutor(8) as pool:
         kinds = (
@@ -326,7 +387,7 @@ def main():
             names = queries(kind, args.sample, args.dimension)
             if args.beam_sections:
                 names = beam_section_queries(
-                    kind, args.sample, args.dimension, args.beam_sections
+                    kind, args.sample, args.dimension, args.beam_sections, args.yielded
                 )
             if not names:
                 continue
@@ -338,6 +399,7 @@ def main():
                     "openseespy.opensees",
                     kind,
                     dimension=args.dimension,
+                    yielded=args.yielded,
                 ),
                 names,
             )
@@ -348,6 +410,7 @@ def main():
                     "strut.opensees",
                     kind,
                     dimension=args.dimension,
+                    yielded=args.yielded,
                 ),
                 names,
             )

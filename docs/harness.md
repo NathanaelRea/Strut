@@ -1192,3 +1192,7 @@ displacement-based beam-column probe models. The expanded section inventory
 also checks the section selector and direct fiber indices. The spatial and
 planar fiber response fixtures exercise five uniaxial materials beyond the
 elastic range of the steels.
+
+Use `--yielded` to isolate the fiber material calls on both beam-column types
+after three displacement-controlled steps to 0.0033 compressive strain.
+This probes the closest fiber and each of the five material tags separately.
