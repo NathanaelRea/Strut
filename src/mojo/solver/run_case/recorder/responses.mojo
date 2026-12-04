@@ -4768,6 +4768,8 @@ def zero_length_section_values(
     if coupled.contains(elem_index):
         ref entry = coupled.elements[coupled.index_by_element[elem_index]]
         _ = entry.evaluate(u, False)
+        if name == "section deformation":
+            return entry.record(True)
         for i in range(entry.order):
             force.append(entry.response.force[i])
             deformation.append(entry.deformation[i])
@@ -4840,7 +4842,7 @@ def zero_length_section_values(
 
     if name == "force":
         return force^
-    if name == "deformation":
+    if name in ["deformation", "section deformation"]:
         return deformation^
     if name == "forceAndDeformation":
         for value in force:

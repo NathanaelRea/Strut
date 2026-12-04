@@ -268,6 +268,8 @@ def zero_length_section_response(name: String) -> String:
 
 def zero_length_section_nested_response(name: String) -> String:
     var quantity = section_response_quantity(name)
+    if quantity == "deformation":
+        return "zeroLengthSection section deformation"
     return "" if quantity == "" else "zeroLengthSection " + quantity
 
 
