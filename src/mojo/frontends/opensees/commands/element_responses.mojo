@@ -21,7 +21,17 @@ def planar_beam_response(element_type: String, name: String) -> Optional[String]
     return None
 
 
-def beam_geometry_response(element_type: String, name: String) -> Optional[String]:
+def beam_geometry_response(
+    element_type: String, name: String, option: String = ""
+) -> Optional[String]:
+    if name == "sectionDisplacements" and element_type in [
+        "forceBeamColumn2d",
+        "forceBeamColumn3d",
+    ]:
+        return String(
+            "sectionDisplacements local" if element_type == "forceBeamColumn3d"
+            and option == "local" else "sectionDisplacements"
+        )
     if element_type not in [
         "elasticBeamColumn2d",
         "elasticBeamColumn3d",
@@ -46,6 +56,7 @@ def beam_geometry_response(element_type: String, name: String) -> Optional[Strin
     if not element_type.startswith("elastic") and name in [
         "integrationPoints",
         "integrationWeights",
+        "sectionTags",
     ]:
         return String("beamGeometry " + name)
     return None

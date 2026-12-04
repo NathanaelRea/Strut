@@ -16,6 +16,13 @@ from solver.run_case.input_types import ElementInput, NodeInput, SectionInput
 from .beam_matrices import beam_length
 
 
+def beam_section_tag_values(elem: ElementInput) -> List[Float64]:
+    var tags: List[Float64] = []
+    for tag in elem.beam_section_tags:
+        tags.append(Float64(tag))
+    return tags^
+
+
 def beam_geometry_values(
     elem: ElementInput,
     nodes: List[NodeInput],
@@ -26,6 +33,8 @@ def beam_geometry_values(
     if response == "beamGeometry offsets":
         # The beam builder accepts only zero joint offsets for these element types.
         return [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    if response == "beamGeometry sectionTags":
+        return beam_section_tag_values(elem)
     if response == "beamGeometry cbdiDisplacements":
         # OpenSees leaves Information::theDouble uninitialized. Use the station
         # seen in isolated 3.8.0 queries.

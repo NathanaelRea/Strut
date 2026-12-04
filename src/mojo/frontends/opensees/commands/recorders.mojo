@@ -51,7 +51,7 @@ from engine_api.builder.recorders import (
 from ..args import CommandArgs, element_response_coordinate, element_response_index, expect, require
 
 
-def empty_fiber_section_recorder(
+def empty_element_recorder(
     mut s: CaseBuilder, var rec: RecorderInput, element: Int, echo_time: Bool, python: Bool
 ) -> Reply:
     if echo_time and python:
@@ -599,6 +599,7 @@ def handle[
     var all_inertia_truss = True
     var all_fiber_overlay = True
     var all_wave_without_response = True
+    var beam_section_elements: List[Int] = []
     var cap_materials: List[Int] = []
     for material in s.input.materials:
         if material.cap_plasticity:
@@ -608,6 +609,8 @@ def handle[
         for element in s.input.elements:
             if element.id == id:
                 selected.append(id)
+                if len(element.beam_section_tags):
+                    beam_section_elements.append(id)
                 all_cap_plasticity = all_cap_plasticity and element.material in cap_materials
                 all_wave_without_response = all_wave_without_response and element.type in [
                     "AC3D8",
@@ -883,6 +886,27 @@ def handle[
                             rec.continuum_response = "recorderTime"
                             add_element_recorder(s, rec, selected[0], [], None)
                     return Reply()
+    if family == "Element" and response in ["sectionTags", "sectionDisplacements"]:
+        var added = False
+        for j in range(len(selected)):
+            if selected[j] not in beam_section_elements:
+                continue
+            var resolved = beam_geometry_response(
+                kinds[j], response, args.token(i + 1) if i + 1 < n else String("")
+            )
+            if not resolved:
+                continue
+            added = True
+            rec.continuum_response = resolved.value()
+            if response == "sectionTags":
+                rec.type_tag = RecorderTypeTag.ContinuumResponse
+                add_element_recorder(s, rec, selected[j], [], None)
+            else:
+                rec.type_tag = RecorderTypeTag.SectionDeformation
+                add_element_recorder(s, rec, selected[j], [], 0)
+        if not added and len(selected):
+            return empty_element_recorder(s, rec^, selected[0], echo_time, python)
+        return Reply()
     if family == "Element" and len(kinds) > 0 and (n - i == 1 or response == "cbdiDisplacements"):
         var geometry_response = beam_geometry_response(kinds[0], response)
         if not geometry_response:
@@ -1662,7 +1686,7 @@ def handle[
         elif response == "section" and n - i == 2 and has_beam_fiber_section(s, selected):
             var quantity = composite_fiber_section_quantity(args.word(i + 1))
             if not quantity:
-                return empty_fiber_section_recorder(s, rec^, selected[0], echo_time, python)
+                return empty_element_recorder(s, rec^, selected[0], echo_time, python)
             section = 0
             rec.type_tag = RecorderTypeTag.SectionFiberStressStrain
             rec.continuum_response = "section " + quantity
@@ -1678,7 +1702,7 @@ def handle[
             var kind = args.word(start)
             var fiber_beam = has_beam_fiber_section(s, selected)
             if fiber_beam and not (all_points or by_location) and section.value() <= 0:
-                return empty_fiber_section_recorder(s, rec^, selected[0], echo_time, python)
+                return empty_element_recorder(s, rec^, selected[0], echo_time, python)
             if kind in ["fiber", "fiberIndex"]:
                 if (
                     n - start not in [3, 4, 5]
@@ -1688,7 +1712,7 @@ def handle[
                     return Reply()
                 var name = beam_fiber_material_response(args.word(n - 1))
                 if not name:
-                    return empty_fiber_section_recorder(s, rec^, selected[0], echo_time, python)
+                    return empty_element_recorder(s, rec^, selected[0], echo_time, python)
                 rec.type_tag = RecorderTypeTag.SectionFiberStressStrain
                 if n - start == 3:
                     rec.continuum_response = String(
@@ -1705,9 +1729,7 @@ def handle[
                         for material in s.input.materials:
                             exists = exists or material.id == rec.fiber_material
                         if not exists:
-                            return empty_fiber_section_recorder(
-                                s, rec^, selected[0], echo_time, python
-                            )
+                            return empty_element_recorder(s, rec^, selected[0], echo_time, python)
             elif fiber_beam and fiber_section_quantity(kind):
                 rec.type_tag = RecorderTypeTag.SectionFiberStressStrain
                 rec.continuum_response = "section " + fiber_section_quantity(kind)
@@ -1716,7 +1738,7 @@ def handle[
             elif kind in ["deformation", "deformations"]:
                 rec.type_tag = RecorderTypeTag.SectionDeformation
             if fiber_beam and rec.type_tag == RecorderTypeTag.Unknown:
-                return empty_fiber_section_recorder(s, rec^, selected[0], echo_time, python)
+                return empty_element_recorder(s, rec^, selected[0], echo_time, python)
             require(
                 rec.type_tag != RecorderTypeTag.Unknown, "Element section recorder response " + kind
             )

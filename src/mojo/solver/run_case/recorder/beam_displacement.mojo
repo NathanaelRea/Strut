@@ -46,6 +46,7 @@ def beam_curvature_displacement(
     curvature_y: List[Float64],
     xi: Float64,
     local: Bool,
+    influence_row: List[Float64] = [],
 ) -> List[Float64]:
     if elem.geom_tag == GeomTransfTag.Corotational:
         return [0.0, 0.0, 0.0]
@@ -53,12 +54,15 @@ def beam_curvature_displacement(
     var dy = b.y - a.y
     var dz = b.z - a.z
     var length = sqrt(dx * dx + dy * dy + dz * dz)
-    var influence = _curvature_influence(stations, length, [xi])
+    var computed: List[List[Float64]] = []
+    if not len(influence_row):
+        computed = _curvature_influence(stations, length, [xi])
     var correction_y = 0.0
     var correction_z = 0.0
     for i in range(len(stations)):
-        correction_y += influence[0][i] * curvature_z[i]
-        correction_z -= influence[0][i] * curvature_y[i]
+        var weight = influence_row[i] if len(influence_row) else computed[0][i]
+        correction_y += weight * curvature_z[i]
+        correction_z -= weight * curvature_y[i]
     if elem.type_tag == ElementTypeTag.ForceBeamColumn2d:
         # The 2D response always uses global axes.
         return [
@@ -90,3 +94,39 @@ def beam_curvature_displacement(
     for i in range(3):
         globals[i] += rotation[1][i] * correction_y + rotation[2][i] * correction_z
     return globals^
+
+
+def beam_section_displacements(
+    elem: ElementInput,
+    a: NodeInput,
+    b: NodeInput,
+    section: SectionInput,
+    node_i: List[Float64],
+    node_j: List[Float64],
+    curvature_z: List[Float64],
+    curvature_y: List[Float64],
+    local: Bool,
+) -> List[Float64]:
+    if elem.geom_tag == GeomTransfTag.Corotational:
+        return List[Float64](length=3 * elem.num_int_pts, fill=0.0)
+    var length = sqrt((b.x - a.x) ** 2 + (b.y - a.y) ** 2 + (b.z - a.z) ** 2)
+    var stations = displacement_stations(elem, section, length)
+    var influence = _curvature_influence(stations, length)
+    var values: List[Float64] = []
+    for i in range(len(stations)):
+        var displacement = beam_curvature_displacement(
+            elem,
+            a,
+            b,
+            node_i,
+            node_j,
+            stations,
+            curvature_z,
+            curvature_y,
+            stations[i],
+            local,
+            influence[i],
+        )
+        for component in displacement:
+            values.append(component)
+    return values^

@@ -625,7 +625,9 @@ struct PythonSession(Movable):
             and kind in ["stress", "stresses", "stress2D3", "strain", "strains", "strain2D3"]
         ):
             return self.session.dispatch("eleResponse", args)
-        if self.session.has_quad_field_response(tag, kind):
+        if self.session.has_quad_field_response(tag, kind) or (
+            not self.session.opened and kind in ["sectionTags", "sectionDisplacements"]
+        ):
             return self.session.dispatch("eleResponse", args)
         if (
             tag in self.session.elements

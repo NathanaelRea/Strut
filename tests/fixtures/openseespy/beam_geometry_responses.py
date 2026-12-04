@@ -19,9 +19,11 @@ for dimension in (2, 3):
             ops.element(kind, 1, 1, 2, *properties, 1)
         else:
             spatial = (80.0, 11000.0, 20.0) if dimension == 3 else ()
-            ops.section("Elastic", 1, 29000.0, 10.0, 100.0, *spatial)
-            ops.beamIntegration("Lobatto", 1, 1, 3)
+            ops.section("Elastic", 23, 29000.0, 10.0, 100.0, *spatial)
+            ops.beamIntegration("Lobatto", 1, 23, 3)
             ops.element(kind, 1, 1, 2, 1, 1)
+        ops.eleResponse(1, "sectionTags")
+        ops.eleResponse(1, "sectionDisplacements")
         names = [
             "xaxis",
             "yaxis",
@@ -37,12 +39,13 @@ for dimension in (2, 3):
                 [
                     "integrationPoints",
                     "integrationWeights",
+                    "sectionTags",
                     "plasticRotation",
                     "plasticDeformation",
                 ]
             )
         if kind == "forceBeamColumn":
-            names.extend(["inflectionPoint", "tangentDrift"])
+            names.extend(["inflectionPoint", "tangentDrift", "sectionDisplacements"])
         if dimension == 3:
             names.extend(["basicForce", "basicForces"])
             names.extend(
@@ -56,6 +59,16 @@ for dimension in (2, 3):
             ops.recorder(
                 "Element", "-file", f"{kind}-{dimension}-{name}.out", "-ele", 1, name
             )
+        if kind == "forceBeamColumn":
+            ops.recorder(
+                "Element",
+                "-file",
+                f"{kind}-{dimension}-sectionDisplacements-local.out",
+                "-ele",
+                1,
+                "sectionDisplacements",
+                "local",
+            )
         ops.timeSeries("Linear", 1)
         ops.pattern("Plain", 1, 1)
         ops.load(2, 1.0, *((0.0,) * (dofs - 1)))
@@ -68,6 +81,11 @@ for dimension in (2, 3):
         ops.analyze(1)
         for name in names:
             ops.eleResponse(1, name)
+        if kind == "forceBeamColumn":
+            ops.eleResponse(1, "sectionDisplacements", "local")
+            ops.eleResponse(1, "sectionDisplacements", "other", "local")
+        else:
+            ops.eleResponse(1, "sectionDisplacements")
 ops.wipe()
 
 # Corotational transformations return zero point displacements independent of
@@ -104,6 +122,7 @@ for dimension in (2, 3):
     ops.analyze(1)
     ops.eleResponse(1, "cbdiDisplacements")
     ops.eleResponse(1, "cbdiDisplacements", 0.5)
+    ops.eleResponse(1, "sectionDisplacements")
     ops.wipe()
 
 ops.model("basic", "-ndm", 2, "-ndf", 3)
