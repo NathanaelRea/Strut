@@ -1,21 +1,21 @@
 # 🔥 Strut 🔥
 
-**Nonlinear structural analysis, 35x faster than OpenSees.**
+**Nonlinear structural analysis, 60x faster than OpenSees.**
 
-Strut is a finite element engine for static, transient and modal analysis of frames, walls, shells and soil, written in [Mojo](https://www.modular.com/mojo). It runs OpenSees Tcl scripts unchanged and is a drop-in replacement for OpenSeesPy. A 162,624-DOF tall building under earthquake loading takes 5 hours in OpenSees and 4.4 minutes in Strut.
+Strut is a finite element engine for static, transient and modal analysis of frames, walls, shells and soil, written in [Mojo](https://www.modular.com/mojo). It runs OpenSees Tcl scripts unchanged and is a drop-in replacement for OpenSeesPy. A 162,624-DOF tall building under earthquake loading takes 5 hours in OpenSees and 4.7 minutes in Strut.
 
-<!-- Regenerate after editing the table below: uv run scripts/docs/plot_readme_benchmark.py -->
+<!-- Regenerate in Strut on eight threads. after editing the table below: uv run scripts/docs/plot_readme_benchmark.py -->
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-benchmark-dark.svg">
-  <img alt="Mega-tall building, 162,624 DOFs: OpenSees 17,620.5 s, Strut on 1 thread 703.8 s (25.0x faster), Strut on 8 threads 264.1 s (66.7x faster)" src="docs/images/readme-benchmark-light.svg">
+  <img alt="Mega-tall building, 162,624 DOFs: OpenSees 17,620.5 s, Strut on 1 thread 710.4 s (24.8x faster), Strut on 8 threads 282.9 s (62.3x faster)" src="docs/images/readme-benchmark-light.svg">
 </picture>
 
 | Model | opensees | strut (1 thread) | strut-8 (8 threads) |
 | --- | ---: | ---: | ---: |
-| Mega-tall building, 162,624 DOFs | 17,620.5 s | 703.8 s (**25.0x**) | 264.1 s (**66.7x**) |
-| 3D fiber frame, force-based, 1,728 DOFs | 5.406 s | 0.821 s (**6.6x**) | 0.379 s (**14.3x**) |
-| 3D fiber frame, displacement-based with P-Delta, 1,728 DOFs | 5.701 s | 0.797 s (**7.2x**) | 0.488 s (**11.7x**) |
-| 14 OpenSees example and validation scripts taking at least 1 s, total | 59.1 s | 14.2 s (**4.2x**) | 5.85 s (**10.1x**) |
+| Mega-tall building, 162,624 DOFs | 17,620.5 s | 710.4 s (**24.8x**) | 282.9 s (**62.3x**) |
+| 3D fiber frame, force-based, 1,728 DOFs | 5.406 s | 0.824 s (**6.6x**) | 0.274 s (**19.7x**) |
+| 3D fiber frame, displacement-based with P-Delta, 1,728 DOFs | 5.701 s | 0.758 s (**7.5x**) | 0.272 s (**21.0x**) |
+| 14 OpenSees example and validation scripts taking at least 1 s, total | 59.1 s | 14.7 s (**4.0x**) | 6.25 s (**9.4x**) |
 
 See the [full benchmarks](./docs/benchmark-opensees-examples.md) for every case and end-to-end times.
 

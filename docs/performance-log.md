@@ -418,6 +418,46 @@ Open, in the order they should be done:
 5. **`PressureIndependMultiYield`**: `set_trial_strain` was 46% of the soil column before the copies were cut and its share afterwards was not measured. Evaluating several Gauss points per SIMD lane was not tried.
 6. **The recorder writer calls a private standard-library symbol** (`std.builtin._format_float._to_decimal`). A Mojo upgrade can rename it; `tests/mojo/test_recorder_text.mojo` compares the writer with `write_to` and will catch a change in digits.
 
+### Merge with the full command coverage (#49) at `f7c032a3`
+
+Measured 2026-12-03 on the Ryzen 7 9800X3D, after main took #49 (`002eb179`) and this work was merged with it. The 1-minute load was 1.2 to 4.4. Builds: `c7a3df51` is main's solver before #49 (the three commits between them do not touch `src/mojo`), `a7c02920` is the previous section before the merge.
+
+Mega-tall, 40 steps, analysis time, best of three interleaved rounds at 8 threads and of two at 1 thread:
+
+| Build | 8 threads | 1 thread |
+| --- | ---: | ---: |
+| main before #49 (`c7a3df51`), second session | 26.64 s | 54.88 s |
+| main (`002eb179`), second session | 27.63 s | 57.40 s |
+| main (`002eb179`) | 27.99 s | 58.11 s |
+| Previous section before the merge (`a7c02920`) | 16.14 s | 36.71 s |
+| Merged (`f7c032a3`) | 17.45 s | 38.97 s |
+
+So the merged build is 1.60 times faster than main at 8 threads and 1.49 times at 1 thread, and #49 costs the mega-tall 1.0 to 1.3 s at 8 threads and 2.3 to 2.5 s at 1 thread on either side of the merge.
+
+The published benchmarks were then rerun on Strut only, with `scripts/run_benchmarks.py --engine strut` submitted as quiet `headroom` jobs on an idle machine (recorders removed, as on the benchmark page). 510-step mega-tall: 282.9 s at 8 threads and 710.4 s at 1 thread, against 502.3 and 1,066.1 s published at `86cfbe4`; a second pair of runs gave 285.0 and 711.8 s. Peak resident memory is 5.40 and 5.33 GiB, up from 4.24 and 4.20 GiB at `86cfbe4`. 40-step mega-tall: 16.95 and 38.68 s (25.6 and 55.2 s published). `rc_frame3d_force_5x5x8` 0.274 and 0.824 s (0.379 and 0.821 s), `rc_frame3d_disp_pdelta_5x5x8` 0.272 and 0.758 s (0.488 and 0.797 s). The 14 example cases over one second total 6.25 and 14.7 s, slower than the 5.85 and 14.2 s published at `fb7ded9`: on those small models #49 costs more than this work gains. A first attempt at these runs was thrown away: `gvfsd-metadata` was spinning on one core and the 510-step run took 310 s at 8 threads.
+
+`scripts/ci_benchmark.py compare`, 14 timed cases:
+
+- **main against `c7a3df51`: geometric mean +7.8%.** The three generated 2D fiber frames are 9.6 to 11.1% slower (`rc2d_force_fiber` 85.9 → 94.9 ms), Ex5 dynamic sine 14.9% (276 → 317 ms), `elastic2d_transient_nonlinear_sparse` 8.6%, the mega-tall slices 3.5 to 5.1%, and `opensees_example_ex1a_canti2d_push` goes from 3.30 to 4.79 ms. The 3D fiber frames, the shell wall and the band cases are within 2.1%. The gate passes because it fails only on a single case above 15% twice.
+- **merged against main: geometric mean −2.3%**, with no case more than 1.4% slower (`megatall_slice_sparse_t4` −6.6%, `shell_wall_sparse` −6.4%, `ex1a` −15.0%).
+
+Three cases outside that suite lost far more to #49 (`scripts/ab_compare.py`, `c7a3df51` → main, wall time, best of 3):
+
+- `opensees_source_dynamic_shell` 0.728 → 2.576 s and `opensees_source_dynamic_shell_2` 0.064 → 0.241 s. On `c7a3df51` they run in `run_transient_linear`, which factors once; on main they run in `run_transient_nonlinear`, and 43% of the cycles are in `try_factorize_loaded`.
+- `opensees_example_mrf_dynamic_concentrated` 990 → 1,405 ms of analysis and `mrf_panel_zone_pushover` 776 → 927 ms. On main 9.3% of the cycles are in `SectionInput.__deinit__` and 2.7% in `ElementInput.__deinit__`, which the parent's profile does not show, so records of those types are now copied and destroyed during the analysis. Where the copies are made was not traced.
+- `opensees_source_arc_length_02` 0.757 → 0.929 s, not profiled.
+
+Where #49's cost comes from was profiled on its branch head before it merged, and the same code is on main: `UniMaterialPointState` grew from 87 to 145 fields and `_commit_point`, `_revert_point` and `_set_trial_component` from 23, 20 and 41 branches to 69, 67 and 98; `_assemble_frame2d_native_soa_indices` checks per element for thermal, shear, P-Delta-load and cooling variants and went from about 2.2% to 8.1% of `rc2d_force_fiber`; on the mega-tall slice instructions rose 2.3% and cache misses 9.7%. None of it is addressed here.
+
+Merging needed two changes beyond the textual conflicts. Main's HHT endpoint weighting and operator-split path read the inertia force M a of the last residual, so `newmark_residual` stores it per row again. Main passes a thermal profile to the 3D fiber trial evaluation, which this work had split into an indexed function, so the profile is passed through. A full compile takes 3.8 minutes and peaks at 8.8 GiB (main 8.5 GiB).
+
+How it was checked: every validation case against main with a raw-byte comparison of every recorder file, at 8 threads, at 1 thread, and at 8 threads with `STRUT_FIBER_DEFER_HISTORY=1`. 932 of 934 cases are identical in each sweep. The other two are the full 2,000-step mega-tall, which exceeds the 150-second cap on both builds, and `gallery_hexaextrusion_hexa`, which differs by 7.2e-12 because of the multilevel ordering, as before. On the 40-step mega-tall the merged build differs from main by at most 9.1e-10 of each file's peak, the same ordering effect as before the merge (9.4e-10). #49 itself moves that model: main differs from `c7a3df51` in all 371 recorder files by up to 4.6e-11 of the file peak, which a tolerance comparison does not show. `STRUT_MOJO_ASSERT=safe uv run run_tests.py` passes (1,358 unit and JSON tests, 1,019 parity tests, 21 skips, 7 expected failures).
+
+Open:
+
+1. **Recover #49's cost on existing models.** In order of size: find why the two `dynamic_shell` scripts no longer take the linear transient driver; remove the `SectionInput` and `ElementInput` copies made during the analysis; classify elements once at model build so the 2D frame loop does not test for the new variants per element; keep the state of the original uniaxial materials out of the enlarged `UniMaterialPointState` and its 69-branch commit.
+2. **The benchmark gate has no aggregate limit.** A change that slows every case by 8% passes. A limit on the geometric mean would have caught this.
+
 ## OpenSeesPy end-to-end baseline
 
 Measured 2026-11-30 on a Ryzen 7 9800X3D with one worker per engine,
