@@ -648,6 +648,7 @@ struct PythonSession(Movable):
             in [
                 "TPB1D",
                 "N4BiaxialTruss",
+                "fTruss",
                 "LehighJoint2D",
                 "elastomericBearingBoucWenMod",
                 "componentElement2d",

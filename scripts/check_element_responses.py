@@ -37,6 +37,16 @@ def model(ops, kind):
         ops.fix(2, 0, 1)
         ops.uniaxialMaterial("Steel01", 1, 50.0, 29000.0, 0.02)
         ops.element("truss", 1, 1, 2, 2.0, 1)
+    elif kind == "fTruss2d":
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 2)
+        ops.node(1, 0.0, 0.0)
+        ops.node(2, 4.0, 3.0)
+        ops.fix(1, 1, 1)
+        ops.fix(2, 0, 1)
+        ops.element("fTruss", 1, 1, 2, 2.0, 1500.0)
+        ops.mass(2, 1.0, 0.0)
+        ops.rayleigh(0.0, 0.001, 0.002, 0.003)
     elif kind.startswith("N4BiaxialTruss"):
         dimension = int(kind[-2])
         ops.wipe()
@@ -193,7 +203,9 @@ def model(ops, kind):
     ops.system("BandGeneral")
     ops.test("NormDispIncr", 1e-10, 20)
     ops.algorithm("Newton")
-    if kind == "zeroLength" or kind.startswith(("twoNodeLink", "InertiaTruss")):
+    if kind == "zeroLength" or kind.startswith(
+        ("twoNodeLink", "InertiaTruss", "fTruss")
+    ):
         ops.integrator("Newmark", 0.5, 0.25)
         ops.analysis("Transient")
         status = ops.analyze(10, 0.02)
@@ -303,6 +315,7 @@ CLASSES = {
     "CorotTruss2-3d": "truss/CorotTruss2",
     "InertiaTruss2d": "truss/InertiaTruss",
     "InertiaTruss3d": "truss/InertiaTruss",
+    "fTruss2d": "Element",
     "N4BiaxialTruss2d": "truss/N4BiaxialTruss",
     "N4BiaxialTruss3d": "truss/N4BiaxialTruss",
 }

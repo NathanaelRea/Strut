@@ -1,4 +1,7 @@
-from solver.run_case.recorder.element_dynamic_force import zero_length_rayleigh_response
+from solver.run_case.recorder.element_dynamic_force import (
+    feap_truss_damping_response,
+    zero_length_rayleigh_response,
+)
 from materials.uniaxial import uni_mat_initial_tangent
 from solver.assembly.context import lagrange_constraint_force, auto_constraint_force
 from solver.assembly.stiffness_internal_damping import zero_length_frequency_damping_response
@@ -1007,6 +1010,12 @@ struct SessionProgress(Movable):
                         String(kind[byte=14:]),
                         u,
                         v,
+                    )
+                )
+            if kind in ["fTruss damping", "fTruss inertia"]:
+                return SessionResponse(
+                    values=feap_truss_damping_response(
+                        model, elem_index, v, self.applied_rayleigh, kind == "fTruss inertia"
                     )
                 )
             if kind == "zeroLength rayleigh":

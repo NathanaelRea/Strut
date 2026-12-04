@@ -3555,3 +3555,13 @@ in `scripts/direct_tcl_support.py`. The CLI regression exercises the original
 - **Effect** An `eleResponse` query returns the global resisting-force vector. The Element recorder produces no force columns for the same name.
 - **Strut** Uses the domain response for the query and preserves the recorder's time-only output.
 - **Cases** `InertiaTruss2d` and `InertiaTruss3d` in the query check and the `inertia_truss_responses` fixture.
+
+### FEAP truss inertial response subtracts Rayleigh damping
+
+`fElement::getResistingForceIncInertia` in `SRC/element/feap/fElement.cpp`
+returns the FEAP residual without adding Rayleigh damping. For the massless
+`fTruss`, this equals the static resisting force even during a damped transient.
+The base `Element::getResponse` then subtracts Rayleigh damping and the static
+force when evaluating `inertialForce` and `inertialForces`, giving the negative
+damping force. Strut matches these values in the OpenSeesPy 3.8.0 response and
+recorder fixture. The pinned Tcl release does not register this FEAP factory.

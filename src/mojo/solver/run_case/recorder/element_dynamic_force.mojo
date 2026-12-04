@@ -39,9 +39,12 @@ def dynamic_force_supported(elem: ElementInput, model: AnalysisModel) -> Bool:
     return False
 
 
-def _rayleigh_coefficients(elem: ElementInput, damping: RayleighInput) -> SIMD[DType.float64, 4]:
+def _rayleigh_coefficients(
+    elem: ElementInput, damping: RayleighInput, require_opt_in: Bool = True
+) -> SIMD[DType.float64, 4]:
     if (
-        elem.type_tag
+        require_opt_in
+        and elem.type_tag
         in [ElementTypeTag.Truss, ElementTypeTag.ZeroLength, ElementTypeTag.TwoNodeLink]
         and not elem.do_rayleigh
     ):
@@ -345,3 +348,33 @@ def zero_length_rayleigh_response(
     elif elem.link_reduced_1d:
         values.resize(2, 0.0)
     return values^
+
+
+def feap_truss_damping_response(
+    model: AnalysisModel,
+    index: Int,
+    velocity: List[Float64],
+    damping: RayleighInput,
+    inertia: Bool,
+) -> List[Float64]:
+    if len(velocity) == 0:
+        return [0.0, 0.0, 0.0, 0.0]
+    ref assembly = model.assembly
+    ref elem = assembly.typed_elements[index]
+    ref a = assembly.typed_nodes[elem.node_index_1]
+    ref b = assembly.typed_nodes[elem.node_index_2]
+    var dx = b.x - a.x
+    var dy = b.y - a.y
+    var length = sqrt(dx * dx + dy * dy)
+    var x = dx / length
+    var y = dy / length
+    var offset = assembly.elem_dof_offsets[index]
+    ref dofs = assembly.elem_dof_pool
+    var speed = x * (velocity[dofs[offset + 2]] - velocity[dofs[offset]])
+    speed += y * (velocity[dofs[offset + 3]] - velocity[dofs[offset + 1]])
+    var factors = _rayleigh_coefficients(elem, damping, False)
+    var beta = factors[1] + factors[2] + factors[3]
+    var force = beta * elem.feap_modulus * elem.area * speed / length
+    if inertia:
+        force = -force
+    return [-x * force, -y * force, x * force, y * force]

@@ -190,3 +190,13 @@ def n4_material_response_name(name: String) -> String:
     if "beta" in name:
         return "beta"
     return link_material_response(name)
+
+
+def feap_truss_response(name: String) -> String:
+    if name in ["force", "forces", "globalForce", "globalForces", "dynamicForce", "dynamicForces"]:
+        return "force"
+    if name in ["dampingForce", "dampingForces"]:
+        return "fTruss damping"
+    if name in ["inertialForce", "inertialForces"]:
+        return "fTruss inertia"
+    return ""
