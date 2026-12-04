@@ -3539,5 +3539,5 @@ in `scripts/direct_tcl_support.py`. The CLI regression exercises the original
 
 - **Source** `element/dispBeamColumn/DispBeamColumn2d.cpp` response 6 calls the transformation's `getBasicDisplSensitivity`. `PDeltaCrdTransf2d` inherits the one-entry dummy response in `coordTransformation/CrdTransf.cpp`.
 - **Effect** Without sensitivity analysis, `dvdh` returns one zero for PDelta and three zeros for Linear and Corotational transformations.
-- **Strut** Preserves those response widths.
+- **Strut** Preserves those query widths. The element recorder allocates three output columns from the original response vector and fills the extra slots with zeros.
 - **Case** `beam_geometry_responses` checks the PDelta fallback against the planar Linear response.

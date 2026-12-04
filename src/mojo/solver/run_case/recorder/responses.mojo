@@ -5763,7 +5763,11 @@ def _solid_response_for_recorder(
         return [projection]
     if recorder.type_tag == RecorderTypeTag.ContinuumResponse:
         if recorder.continuum_response.startswith("beamGeometry "):
-            return beam_geometry_values(elem, nodes, sections, u, recorder.continuum_response)
+            var values = beam_geometry_values(elem, nodes, sections, u, recorder.continuum_response)
+            if recorder.continuum_response == "beamGeometry dvdh":
+                # The recorder allocates the three-entry vector from setResponse.
+                values.resize(3, 0.0)
+            return values^
         return surface.continuum.record_response(
             index,
             recorder.continuum_response,
