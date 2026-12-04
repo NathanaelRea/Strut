@@ -1311,7 +1311,6 @@ wheels = [
 
 [[package]]
 name = "strut-fea"
-version = "0.1.0"
 source = { editable = "." }
 default-groups = ["build", "dev"]
 
