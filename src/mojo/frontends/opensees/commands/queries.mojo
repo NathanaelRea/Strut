@@ -1,5 +1,7 @@
 from .element_responses import (
     corot_truss_response,
+    two_node_link_response,
+    link_material_response,
     planar_beam_response,
     section_truss_nested_response,
     section_truss_response,
@@ -109,6 +111,31 @@ def element_response[
         elif response == "basicDeformation":
             response = "element_deformation"
         return Reply(session.element_response(tag, response))
+    if command == "eleResponse" and element_type == "twoNodeLink":
+        if n == 3:
+            var response = two_node_link_response(kind)
+            if response == "":
+                return Reply(List[Float64]())
+            if response == "force":
+                response = "element_force"
+            elif response == "localForce":
+                response = "element_local_force"
+            elif response == "basicForce":
+                response = "element_basic_force"
+            elif response == "basicDeformation":
+                response = "element_deformation"
+            return Reply(session.element_response(tag, response))
+        if kind == "material" and n == 5:
+            var response = link_material_response(args.word(4))
+            if response != "":
+                var index: Int
+                try:
+                    index = args.integer(3)
+                except:
+                    return Reply(List[Float64]())
+                return Reply(session.element_response(tag, "link material " + response, index))
+        elif kind == "-material" or kind == "material":
+            return Reply(List[Float64]())
     if command == "eleResponse" and element_type == "zeroLengthSection":
         var response = String("")
         if kind == "section" and (n == 4 or (n == 5 and args.token(3) == "1")):

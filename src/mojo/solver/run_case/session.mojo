@@ -53,6 +53,7 @@ from solver.run_case.recorder.responses import (
     _element_basic_force_for_recorder,
     zero_length_metadata_response,
     zero_length_section_values,
+    two_node_link_kinematic_values,
     truss_section_values,
     _elastic_beam2d_basic_force_for_recorder,
     component_record,
@@ -954,6 +955,17 @@ struct SessionProgress(Movable):
                     elem_index = source
                     kind = "element_force"
             ref elem = model.assembly.typed_elements[elem_index]
+            if kind.startswith("twoNodeLink "):
+                return SessionResponse(
+                    values=two_node_link_kinematic_values(
+                        model.assembly,
+                        assembly_state,
+                        elem_index,
+                        u,
+                        v,
+                        kind,
+                    )
+                )
             if kind.startswith("zeroLengthSection "):
                 return SessionResponse(
                     values=zero_length_section_values(
@@ -1685,7 +1697,9 @@ struct SessionProgress(Movable):
             if dynamic_force and elem.type_tag == ElementTypeTag.Truss:
                 values = []
             elif kind == "element_force" or dynamic_force:
-                var force_velocity: List[Float64] = v.copy() if dynamic_force else []
+                var force_velocity: List[Float64] = (
+                    v.copy() if dynamic_force or elem.type == "twoNodeLink" else []
+                )
                 values = _element_force_global_for_recorder(
                     elem_index,
                     elem,
@@ -1797,10 +1811,12 @@ struct SessionProgress(Movable):
                             "BeamContact3Dp",
                         ] else ("loadedLocalForce" if kind == "element_loaded_local_force" else "")
                     ),
+                    velocity=v.copy() if elem.type == "twoNodeLink" else [],
                 )
             elif (
                 kind == "element_basic_force"
                 or kind.startswith("truss ")
+                or kind.startswith("link material ")
                 or (elem.vertical_gate and kind.startswith("vg material "))
             ):
                 values = _element_basic_force_for_recorder(
@@ -1818,7 +1834,11 @@ struct SessionProgress(Movable):
                     material_stress,
                     material_response=String(kind[byte=12:]) if kind.startswith(
                         "vg material "
-                    ) else (kind if kind.startswith("truss ") else ""),
+                    ) else (
+                        kind if kind.startswith("truss ")
+                        or kind.startswith("link material ") else ""
+                    ),
+                    velocity=v.copy() if elem.type == "twoNodeLink" else [],
                     material_index=sec_no,
                     pipe_loads=active_loads.element_loads,
                     pipe_offsets=active_loads.elem_load_offsets,

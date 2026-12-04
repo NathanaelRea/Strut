@@ -51,6 +51,20 @@ def model(ops, kind):
             ops.element(kind[:-2], 1, 1, 2, 1)
         else:
             ops.element("corotTruss", 1, 1, 2, 2.0, 1)
+    elif kind.startswith("twoNodeLink"):
+        dimension = int(kind[-2])
+        ops.wipe()
+        ops.model("basic", "-ndm", dimension, "-ndf", dimension)
+        ops.node(1, *([0.0] * dimension))
+        ops.node(2, *(4.0, 3.0, 0.0)[:dimension])
+        ops.fix(1, *([1] * dimension))
+        if dimension == 3:
+            ops.fix(2, 0, 0, 1)
+        ops.uniaxialMaterial("Steel01", 1, 50.0, 29000.0, 0.02)
+        ops.uniaxialMaterial("Elastic", 2, 1000.0)
+        ops.element("twoNodeLink", 1, 1, 2, "-mat", 1, 2, "-dir", 1, 2, "-doRayleigh")
+        ops.mass(2, *([1.0] * dimension))
+        ops.rayleigh(0.0, 0.001, 0.002, 0.003)
     elif kind.startswith("zeroLengthSection"):
         dimension = int(kind[-2])
         ndf = 3 if dimension == 2 else 6
@@ -97,7 +111,9 @@ def model(ops, kind):
         ops.rayleigh(0.0, 0.001, 0.002, 0.003)
     ops.timeSeries("Linear", 1)
     ops.pattern("Plain", 1, 1)
-    if kind.startswith("zeroLengthSection"):
+    if kind.startswith("twoNodeLink"):
+        ops.load(2, *(850.0, 500.0, 0.0)[:dimension])
+    elif kind.startswith("zeroLengthSection"):
         ops.load(2, 120.0, *([0.0] * (ndf - 1)))
     elif kind.endswith("3d"):
         ops.load(2, 120.0, 0.0, 0.0)
@@ -110,7 +126,7 @@ def model(ops, kind):
     ops.system("BandGeneral")
     ops.test("NormDispIncr", 1e-10, 20)
     ops.algorithm("Newton")
-    if kind == "zeroLength":
+    if kind == "zeroLength" or kind.startswith("twoNodeLink"):
         ops.integrator("Newmark", 0.5, 0.25)
         ops.analysis("Transient")
         status = ops.analyze(10, 0.02)
@@ -208,6 +224,8 @@ CLASSES = {
     "corotTrussSection3d": "truss/CorotTrussSection",
     "zeroLengthSection2d": "zeroLength/ZeroLengthSection",
     "zeroLengthSection3d": "zeroLength/ZeroLengthSection",
+    "twoNodeLink2d": "twoNodeLink/TwoNodeLink",
+    "twoNodeLink3d": "twoNodeLink/TwoNodeLink",
 }
 ROOT = Path(__file__).resolve().parents[1] / "docs/agent-reference/OpenSees/SRC"
 ALIAS = re.compile(r'\bstrcmp\s*\(\s*argv\[0\]\s*,\s*"([^"]+)"')
@@ -264,6 +282,15 @@ def queries(kind, sample):
             result += [[prefix, name] for name in material]
             result += [[prefix, 1, name] for name in material]
             result += [[prefix, 2, name] for name in material]
+    if kind.startswith("twoNodeLink"):
+        for selector in (
+            ("material",),
+            ("material", 1),
+            ("material", 2),
+            ("material", 3),
+            ("-material", 1),
+        ):
+            result += [[*selector, name] for name in material]
     if kind.startswith(("trussSection", "corotTrussSection", "zeroLengthSection")):
         section_names = set(SEC) | aliases("material/section/SectionForceDeformation")
         for selector in (("section",), ("section", 1), ("section", 2)):

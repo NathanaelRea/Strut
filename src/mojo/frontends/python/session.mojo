@@ -1,4 +1,7 @@
-from frontends.opensees.commands.element_responses import truss_material_output
+from frontends.opensees.commands.element_responses import (
+    truss_material_output,
+    link_material_response,
+)
 from solver.stochastic_process import StochasticDefinitions
 from frontends.opensees.commands.pipe_commands import pipe_temperature_updates
 from solver.run_case.session import SessionCommand
@@ -667,6 +670,13 @@ struct PythonSession(Movable):
             and tag in self.session.elements
             and (
                 self.session.elements[tag] == "zeroLengthSection"
+                or (
+                    self.session.elements[tag] == "twoNodeLink"
+                    and (
+                        kind != "material"
+                        or link_material_response(args.word(args.count() - 1)) != ""
+                    )
+                )
                 or self.session.is_section_truss(tag)
             )
         ):

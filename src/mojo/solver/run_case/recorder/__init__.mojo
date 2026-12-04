@@ -32,6 +32,7 @@ from .responses import (
     _element_basic_force_for_recorder,
     zero_length_metadata_response,
     zero_length_section_values,
+    two_node_link_kinematic_values,
     truss_section_values,
     _elastic_beam2d_basic_force_for_recorder,
     _element_deformation_for_recorder,
@@ -535,7 +536,16 @@ struct RecorderSampler[mode: Int](Movable):
                     var elem = typed_elements[elem_index].copy()
                     var values: List[Float64]
                     var source = model.assembly.response_source(elem_index)
-                    if rec.local_element_response.startswith("zeroLengthSection "):
+                    if rec.local_element_response.startswith("twoNodeLink "):
+                        values = two_node_link_kinematic_values(
+                            model.assembly,
+                            assembly,
+                            elem_index,
+                            u,
+                            element_velocity,
+                            rec.local_element_response,
+                        )
+                    elif rec.local_element_response.startswith("zeroLengthSection "):
                         values = zero_length_section_values(
                             model.assembly,
                             assembly,

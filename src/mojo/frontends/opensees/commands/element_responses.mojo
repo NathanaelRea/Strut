@@ -95,3 +95,47 @@ def zero_length_section_response(name: String) -> String:
 def zero_length_section_nested_response(name: String) -> String:
     var quantity = section_response_quantity(name)
     return "" if quantity == "" else "zeroLengthSection " + quantity
+
+
+def two_node_link_response(name: String) -> String:
+    if name in ["force", "forces", "globalForce", "globalForces"]:
+        return "force"
+    if name in ["localForce", "localForces"]:
+        return "localForce"
+    if name in ["basicForce", "basicForces"]:
+        return "basicForce"
+    if name in [
+        "deformation",
+        "deformations",
+        "basicDeformation",
+        "basicDeformations",
+        "basicDisplacement",
+        "basicDisplacements",
+    ]:
+        return "basicDeformation"
+    if name in ["localDisplacement", "localDisplacements"]:
+        return "twoNodeLink localDisplacement"
+    if name in ["defoANDforce", "deformationANDforce", "deformationsANDforces"]:
+        return "twoNodeLink deformationAndForce"
+    if zero_length_metadata(name):
+        return "zeroLength metadata " + name
+    return ""
+
+
+def link_material_response(name: String) -> String:
+    var special = truss_material_output(name)
+    if special != "":
+        return special^
+    if name in [
+        "stress",
+        "strain",
+        "tangent",
+        "plasticStrain",
+        "stressStrain",
+        "stressANDstrain",
+        "stressAndStrain",
+        "stressStrainTangent",
+        "stressANDstrainANDtangent",
+    ]:
+        return name
+    return ""

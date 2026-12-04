@@ -1,5 +1,7 @@
 from .element_responses import (
     corot_truss_response,
+    two_node_link_response,
+    link_material_response,
     planar_beam_response,
     section_truss_nested_response,
     section_truss_response,
@@ -535,6 +537,8 @@ def handle[
     var all_sfi = True
     var any_multi_fp = False
     var all_truss = True
+    var all_two_node_links = True
+    var link_material_counts: List[Int] = []
     var all_zero_length_sections = True
     var all_section_trusses = True
     var all_corotational_section_trusses = True
@@ -639,6 +643,8 @@ def handle[
                 ]
                 any_multi_fp = any_multi_fp or element.type == "MultiFP2d"
                 all_truss = all_truss and element.type == "truss"
+                all_two_node_links = all_two_node_links and element.type == "twoNodeLink"
+                link_material_counts.append(element.material_count)
                 all_zero_length_sections = (
                     all_zero_length_sections and element.type == "zeroLengthSection"
                 )
@@ -722,12 +728,16 @@ def handle[
         var resolved = Optional(corot_truss_response(response)) if kinds[
             0
         ] == "corotTruss" else planar_beam_response(kinds[0], response)
+        if all_two_node_links:
+            resolved = Optional(two_node_link_response(response))
         if resolved:
             var unanimous = True
             for kind in kinds:
                 var candidate = Optional(
                     corot_truss_response(response)
                 ) if kind == "corotTruss" else planar_beam_response(kind, response)
+                if all_two_node_links:
+                    candidate = Optional(two_node_link_response(response))
                 unanimous = unanimous and Bool(candidate) and candidate.value() == resolved.value()
             if unanimous:
                 response = resolved.value()
@@ -743,6 +753,7 @@ def handle[
                             add_element_recorder(s, rec, selected[0], [], None)
                     return Reply()
     var filter_material_points = False
+    var filter_link_material_points = False
     var section: Optional[Int] = None
     if family == "EnvelopeElement":
         if response in ["force", "forces"]:
@@ -765,6 +776,24 @@ def handle[
         ):
             rec.type_tag = RecorderTypeTag.ElementLocalForce
             rec.local_element_response = response
+        elif all_two_node_links and response.startswith("twoNodeLink "):
+            rec.type_tag = RecorderTypeTag.ElementLocalForce
+            rec.local_element_response = response
+        elif (
+            len(selected) > 0
+            and all_two_node_links
+            and response == "material"
+            and n - i == 3
+            and link_material_response(args.word(n - 1)) != ""
+        ):
+            try:
+                rec.integration_point = args.integer(i + 1)
+            except:
+                rec.integration_point = 0
+            filter_link_material_points = True
+            rec.type_tag = RecorderTypeTag.ElementBasicForce
+            rec.material_stress = True
+            rec.material_response = "link material " + link_material_response(args.word(n - 1))
         elif (
             len(selected) > 0 and all_absorbing and asd_response in ["stage", "G", "v", "rho", "E"]
         ):
@@ -977,6 +1006,9 @@ def handle[
         ):
             rec.type_tag = RecorderTypeTag.ElementLocalForce
             rec.local_element_response = "zeroLength rayleigh"
+        elif all_two_node_links and response.startswith("zeroLength metadata "):
+            rec.type_tag = RecorderTypeTag.ElementLocalForce
+            rec.local_element_response = response
         elif len(kinds) > 0 and kinds[0] == "zeroLength" and zero_length_metadata(response):
             rec.type_tag = RecorderTypeTag.ElementLocalForce
             rec.local_element_response = "zeroLength metadata " + response
@@ -1114,7 +1146,7 @@ def handle[
             rec.type_tag = RecorderTypeTag.ContinuumResponse
         elif (
             not (all_masonry and len(selected) > 0)
-            and not (all_axial and response in ["material", "-material"])
+            and not ((all_axial or all_two_node_links) and response in ["material", "-material"])
             and continuum_response(rec, kinds, all_cap_plasticity, args, i, n, text_point_selector)
         ):
             filter_material_points = text_point_selector
@@ -1481,11 +1513,32 @@ def handle[
             if rec.type_tag != RecorderTypeTag.SectionFiberStressStrain:
                 rec.delta_t = 0.0
             dofs = []
+    if (
+        family == "Element"
+        and all_two_node_links
+        and len(selected) > 0
+        and rec.type_tag == RecorderTypeTag.Unknown
+        and response in ["material", "-material"]
+    ):
+        if echo_time:
+            if python:
+                rec.type_tag = RecorderTypeTag.SessionTime
+                s.input.recorders.append(rec^)
+            else:
+                rec.type_tag = RecorderTypeTag.ContinuumResponse
+                rec.continuum_response = "recorderTime"
+                add_element_recorder(s, rec, selected[0], [], None)
+        return Reply()
     require(rec.type_tag != RecorderTypeTag.Unknown, family + " recorder response " + response)
     var recorded = 0
     for j in range(len(selected)):
         if filter_material_points and not 0 <= rec.integration_point < solid_points(kinds[j]):
             # setResponse has no response object for this element.
+            continue
+        if (
+            filter_link_material_points
+            and not 1 <= rec.integration_point <= link_material_counts[j]
+        ):
             continue
         var id = selected[j]
         var solver_section = section
@@ -1495,7 +1548,7 @@ def handle[
             solver_section = 1 if point == 1 else 3
         add_element_recorder(s, rec, id, dofs, solver_section)
         recorded += 1
-    if filter_material_points and recorded == 0 and echo_time:
+    if (filter_material_points or filter_link_material_points) and recorded == 0 and echo_time:
         if python:
             rec.type_tag = RecorderTypeTag.SessionTime
             s.input.recorders.append(rec^)

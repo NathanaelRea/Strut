@@ -1798,6 +1798,7 @@ def _two_node_link_deformation_for_recorder(
     ndf: Int,
     ndm: Int,
     u: List[Float64],
+    local: Bool = False,
 ) raises -> List[Float64]:
     var node1 = nodes[elem.node_index_1]
     var node2 = nodes[elem.node_index_2]
@@ -1836,6 +1837,10 @@ def _two_node_link_deformation_for_recorder(
     for i in range(elem.dof_count):
         for j in range(elem.dof_count):
             ul[i] += tgl[i][j] * ug[j]
+    if local:
+        if elem.link_reduced_1d:
+            return [ul[0], ul[ndf]]
+        return ul^
     var ub: List[Float64] = []
     ub.resize(elem.dir_count, 0.0)
     for m in range(elem.dir_count):
@@ -4574,10 +4579,50 @@ def zero_length_section_values(
     return flatten_beam_matrix(matrix, len(force))
 
 
+def two_node_link_kinematic_values(
+    model: AssemblyModel,
+    mut assembly: AssemblyState,
+    index: Int,
+    u: List[Float64],
+    v: List[Float64],
+    name: String,
+) raises -> List[Float64]:
+    ref elem = model.typed_elements[index]
+    var ndf = elem.dof_count // 2
+    var local = name == "twoNodeLink localDisplacement"
+    var deformation = _two_node_link_deformation_for_recorder(
+        elem,
+        model.typed_nodes,
+        ndf,
+        model.ndm,
+        u,
+        local=local,
+    )
+    if not local:
+        var force = _two_node_link_basic_force_for_recorder(
+            index,
+            elem,
+            model.typed_nodes,
+            ndf,
+            model.ndm,
+            u,
+            model.uniaxial_defs,
+            model.uniaxial_state_defs,
+            assembly.uniaxial_states,
+            model.elem_uniaxial_offsets,
+            model.elem_uniaxial_counts,
+            model.elem_uniaxial_state_ids,
+            velocity=v,
+        )
+        for value in force:
+            deformation.append(value)
+    return deformation^
+
+
 def zero_length_metadata_response(
     elem: ElementInput, nodes: List[NodeInput], material_tags: List[Int], name: String
 ) -> List[Float64]:
-    if elem.type != "zeroLength":
+    if elem.type not in ["zeroLength", "twoNodeLink"]:
         return []
     if name == "directions":
         var values: List[Float64] = []
@@ -4615,7 +4660,7 @@ def zero_length_metadata_response(
         elem.orient_y_1,
         elem.orient_y_2,
         elem.orient_y_3,
-        False,
+        elem.type == "twoNodeLink",
     )
     var row = 0 if name == "xaxis" else (1 if name == "yaxis" else 2)
     return [axes[row][0], axes[row][1], axes[row][2]]
@@ -5220,6 +5265,38 @@ def _element_basic_force_for_recorder(
     pipe_offsets: List[Int] = List[Int](),
     pipe_pool: List[Int] = List[Int](),
 ) raises -> List[Float64]:
+    if elem.type == "twoNodeLink" and material_response.startswith("link material "):
+        if material_index < 1 or material_index > elem_uniaxial_counts[elem_index]:
+            return []
+        var name = String(material_response[byte=14:])
+        if name == "TempElong":
+            return [0.0, 0.0]
+        var id = elem_uniaxial_state_ids[elem_uniaxial_offsets[elem_index] + material_index - 1]
+        if name == "energy":
+            return [uniaxial_states[id].response_energy]
+        var ndm = nodes[elem.node_index_1].coordinate_count
+        _ = _two_node_link_basic_force_for_recorder(
+            elem_index,
+            elem,
+            nodes,
+            ndf,
+            ndm,
+            u,
+            uniaxial_defs,
+            uniaxial_state_defs,
+            uniaxial_states,
+            elem_uniaxial_offsets,
+            elem_uniaxial_counts,
+            elem_uniaxial_state_ids,
+            velocity=velocity,
+        )
+        return _truss_axial_response(
+            uniaxial_defs[uniaxial_state_defs[id]],
+            uniaxial_states[id],
+            0.0,
+            True,
+            name,
+        )
     if material_response == "truss energy" or material_response.startswith("truss material "):
         if material_response == "truss energy" and elem.type != "truss":
             return []
