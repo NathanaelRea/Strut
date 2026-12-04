@@ -3480,3 +3480,29 @@ The `opensees_source_rc_frame_1` and `opensees_source_rc_frame_2` parity cases
 already normalize these all-constant load patterns to a Constant time series
 in `scripts/direct_tcl_support.py`. The CLI regression exercises the original
 `RCFrame1.tcl` file.
+
+## The LAPACK linear solvers accept failure at the first pivot
+
+- **Source** `system_of_eqn/linearSOE/fullGEN/FullGenLinLapackSolver.cpp:107–135`, `bandGEN/BandGenLinLapackSolver.cpp:114–145`, and `bandSPD/BandSPDLinLapackSolver.cpp:105–134` within `system_of_eqn/linearSOE/`.
+- **Effect** The solvers copy the right-hand side to the solution before calling LAPACK. They return `1 - info` when LAPACK rejects the factorization, so a rejection at pivot one returns zero and the algorithm uses the unchanged right-hand side. A convergence test can accept that update.
+- **Strut** Uses the unchanged right-hand side for this LAPACK status. Other rejected pivots reach the analysis failure path.
+- **Case** `singular_elastic_pp` checks the return value, time and displacement after each step for these systems and for ProfileSPD, UmfPack and SparseGeneral.
+
+## SparseSYM aborts in the allocator on a one-equation ElasticPP spring
+
+- **Source** `system_of_eqn/linearSOE/sparseSYM/SymSparseLinSOE.cpp` owns the sparse block storage. `SymSparseLinSolver.cpp:97–109` defines the failure return from the numerical factorization. The precise allocation responsible for the allocator diagnostic was not isolated.
+- **Effect** Both pinned Tcl and OpenSeesPy 3.8.0 terminate with `free(): invalid size` on the one-equation spring used in `singular_elastic_pp` when run with SparseSYM.
+- **Strut** Reports a rejected tangent as analyze status `-3` and retains the committed state.
+- **Case** `test_session_returns_singular_tangent_failure` exercises SparseSYM directly, since the reference process cannot generate a trace.
+
+## ARPACK mode signs can depend on earlier eigen calls in the process
+
+- **Source** `system_of_eqn/eigenSOE/ArpackSolver.cpp:205–236, 370–382` asks ARPACK to choose the starting residual and extracts the returned Ritz vectors. In the bundled reference source, `OTHER/ARPACK/dgetv0.f:164, 203–206, 236` saves and advances the random seed across calls.
+- **Effect** Rebuilding the same two-storey portal frame with `wipe` before each `eigen(4)` in one OpenSeesPy 3.8.0 process gives mode 1 node 3 horizontal components of `+0.440364015`, `-0.440364015`, `+0.440364015`, `-0.440364015`, `+0.440364015`. Eigenvalues agree to numerical precision.
+- **Strut** Keeps the orientation produced by its eigensolver. The assembled stiffness and mass do not determine which of the OpenSees orientations will occur.
+
+## ARPACK can return a mode after the shift solve fails
+
+- **Source** `system_of_eqn/eigenSOE/ArpackSolver.cpp:247–277` consumes the linear system's solution vector without propagating a negative solve status through reverse communication.
+- **Effect** With one fixed node, one grounded elastic spring of stiffness 100, a separate free node, and unit masses at both free nodes, OpenSeesPy's default `eigen(1)` emits ProfileSPD pivot warnings and returns `[1.0]`. The same model with UmfPack reports an eigen error. The difference depends on what the linear solver leaves in its solution buffer.
+- **Strut** The current planar eigensolver returns `[100.0]` with ProfileSPD for this model, and the mode-shape query raises a catchable error. This discrepancy remains open. `modal_singular_shift` covers the catchable error on the UmfPack path with an massless free equation.

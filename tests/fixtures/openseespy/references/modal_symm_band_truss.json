@@ -1,0 +1,23 @@
+[
+  {"name": "wipe", "args": [], "return": null},
+  {"name": "model", "args": ["basic", "-ndm", 2, "-ndf", 2], "return": null},
+  {"name": "node", "args": [1, 0, 0], "return": null},
+  {"name": "node", "args": [2, 2, 0], "return": null},
+  {"name": "node", "args": [3, 0.7, 1], "return": null},
+  {"name": "node", "args": [4, 1.5, 1.2], "return": null},
+  {"name": "fix", "args": [1, 1, 1], "return": null},
+  {"name": "fix", "args": [2, 1, 1], "return": null},
+  {"name": "uniaxialMaterial", "args": ["Elastic", 1, 123.0], "return": null},
+  {"name": "element", "args": ["truss", 1, 1, 3, 0.4, 1], "return": null},
+  {"name": "element", "args": ["truss", 2, 2, 3, 0.5, 1], "return": null},
+  {"name": "element", "args": ["truss", 3, 1, 4, 0.6000000000000001, 1], "return": null},
+  {"name": "element", "args": ["truss", 4, 2, 4, 0.7, 1], "return": null},
+  {"name": "element", "args": ["truss", 5, 3, 4, 0.8, 1], "return": null},
+  {"name": "mass", "args": [3, 1.0, 1.2], "return": null},
+  {"name": "mass", "args": [4, 1.7, 2.0], "return": null},
+  {"name": "eigen", "args": ["-standard", "-symmBandLapack", 2], "return": [34.74474990727086, 40.605381762673574]},
+  {"name": "nodeEigenvector", "args": [3, 1], "return": [0.7123615157234661, -0.03506999665106392]},
+  {"name": "nodeEigenvector", "args": [4, 1], "return": [0.6962686057121842, 0.0807539160082745]},
+  {"name": "nodeEigenvector", "args": [3, 2], "return": [-0.10130930354850982, 0.9831444550313365]},
+  {"name": "nodeEigenvector", "args": [4, 2], "return": [0.15156288414187644, 0.013859931682692408]}
+]

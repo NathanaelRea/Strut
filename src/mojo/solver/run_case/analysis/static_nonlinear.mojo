@@ -461,7 +461,8 @@ def run_static_nonlinear_load_control(
     var harmonic = analysis.integrator_type == "HarmonicSteadyState"
     # Multiplier rows can require row swaps even when the system is nonsingular.
     var use_banded_loadcontrol = (
-        not harmonic
+        not session.enabled
+        and not harmonic
         and analysis.system_tag == AnalysisSystemTag.BandGeneral
         and len(model.assembly.lagrange_groups) == 0
         and len(shell_cache.simple_contacts) == 0
@@ -798,6 +799,7 @@ def run_static_nonlinear_load_control(
             krylov_history.reset()
             var accelerated = is_accelerated_newton(attempt_algorithm_tag)
             var acceleration_options = attempts[attempt].acceleration
+            var linear = attempt == 0 and analysis.algorithm == "Linear"
             var express = attempt_algorithm_tag == AnalysisAlgorithmTag.ExpressNewton
             var reuse_express_tangent = (
                 express and acceleration_options.factor_once and express_tangent_formed[attempt]
@@ -808,7 +810,9 @@ def run_static_nonlinear_load_control(
                 )
             var secant_history = SecantHistory()
             var checks_residual = (
-                not express and attempt_test_mode == NonlinearTestTypeTag.NormUnbalance
+                not linear
+                and not express
+                and attempt_test_mode == NonlinearTestTypeTag.NormUnbalance
             )
             completed_updates = 0
             var broyden = attempt_algorithm_tag == AnalysisAlgorithmTag.Broyden
@@ -831,7 +835,7 @@ def run_static_nonlinear_load_control(
                 bfgs_history.outer_test.history = test_state.history
             var broyden_count = default_broyden_count(attempt_broyden_count)
             var max_updates = (
-                acceleration_options.fixed_iterations if express else attempt_max_iters
+                1 if linear else acceleration_options.fixed_iterations if express else attempt_max_iters
                 * (1 + bfgs_count) if bfgs else attempt_max_iters
                 * (1 + broyden_count) if broyden else attempt_max_iters
             )
@@ -1110,18 +1114,20 @@ def run_static_nonlinear_load_control(
                             if not try_factorize_loaded(backend, runtime_metrics):
                                 break
                     elif use_native_direct_solve:
-                        _ = refactor_loaded_if_needed(
+                        if not refactor_loaded_if_needed(
                             backend, refresh_tangent, runtime_metrics, force_refactor
-                        )
+                        ):
+                            break
                     else:
-                        _ = refactor_from_pattern_if_needed(
+                        if not refactor_from_pattern_if_needed(
                             backend,
                             sparse_pattern,
                             K_ff_values,
                             refresh_tangent,
                             runtime_metrics,
                             force_refactor,
-                        )
+                        ):
+                            break
                     if harmonic and refresh_tangent and session.enabled:
                         session.assembled_soe_pattern = sparse_pattern.copy()
                         session.assembled_soe_values = K_ff_values.copy()
@@ -1356,7 +1362,11 @@ def run_static_nonlinear_load_control(
                     )
                 completed_updates += 1
                 profile.close(PROFILE_FRAME_NONLINEAR_ITER)
-                if express:
+                if linear:
+                    converged = True
+                    step_converged_iters = completed_updates
+                    break
+                elif express:
                     if completed_updates == max_updates:
                         step_converged_iters = completed_updates
                         converged = True
@@ -1439,7 +1449,7 @@ def run_static_nonlinear_load_control(
             if adaptive_step and replay_failure_path != "":
                 with open(replay_failure_path, "w") as failure:
                     failure.write(String(current_step_size) + " " + String(completed_updates))
-            abort("static_nonlinear did not converge")
+            raise Error("static_nonlinear did not converge")
         if adaptive_step:
             last_step_iters = max(step_converged_iters, completed_updates)
         domain.sync_committed_2d_beam_displacements(
@@ -2533,14 +2543,15 @@ def run_static_nonlinear_displacement_control(
                         elif (
                             iteration_algorithm_mode == NonlinearAlgorithmMode.ModifiedNewtonInitial
                         ):
-                            _ = refactor_from_pattern_if_needed(
+                            if not refactor_from_pattern_if_needed(
                                 backend,
                                 sparse_pattern,
                                 K_init_values,
                                 not tangent_factored,
                                 runtime_metrics,
                                 False,
-                            )
+                            ):
+                                break
                         else:
                             var direct_newton_solve = (
                                 iteration_algorithm_mode == NonlinearAlgorithmMode.Newton
@@ -2552,21 +2563,23 @@ def run_static_nonlinear_displacement_control(
                             )
                             var force_refactor = direct_newton_solve or not tangent_factored
                             if use_native_direct_solve:
-                                _ = refactor_loaded_if_needed(
+                                if not refactor_loaded_if_needed(
                                     backend,
                                     refresh_tangent,
                                     runtime_metrics,
                                     force_refactor,
-                                )
+                                ):
+                                    break
                             else:
-                                _ = refactor_from_pattern_if_needed(
+                                if not refactor_from_pattern_if_needed(
                                     backend,
                                     sparse_pattern,
                                     K_ff_values,
                                     refresh_tangent,
                                     runtime_metrics,
                                     force_refactor,
-                                )
+                                ):
+                                    break
                         tangent_factored = True
                         # Bordered solve of the augmented DisplacementControl
                         # system with the factorized reduced tangent.
@@ -3178,10 +3191,10 @@ def run_static_nonlinear_displacement_control(
                     session.fail(step, lambda_base, status=failure_status)
                     break
                 if path_active:
-                    abort("static_nonlinear did not converge (" + integrator_name + ")")
+                    raise Error("static_nonlinear did not converge (" + integrator_name + ")")
                 if failure_status == -2:
-                    abort("static_nonlinear did not converge (DisplacementControl predictor)")
-                abort("static_nonlinear did not converge (DisplacementControl)")
+                    raise Error("static_nonlinear did not converge (DisplacementControl predictor)")
+                raise Error("static_nonlinear did not converge (DisplacementControl)")
 
             profile.open(PROFILE_FRAME_UNIAXIAL_COMMIT_ALL)
             if committed_rayleigh:

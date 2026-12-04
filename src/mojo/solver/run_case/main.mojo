@@ -1523,9 +1523,14 @@ def run_case_input(
                 step_result.number_equations(free_index, len(free), stage_analysis.constraints_tag)
                 if loads.pattern_type != PatternTypeTag.Plain:
                     abort("staged static_linear only supports Plain pattern")
-                run_static_linear(state.model, state.domain, profile, loads, stage_analysis)
-                stage_final_pattern_scale = loads.reference_factor(1.0)
-                replay_time = 1.0
+                try:
+                    run_static_linear(state.model, state.domain, profile, loads, stage_analysis)
+                    stage_final_pattern_scale = loads.reference_factor(1.0)
+                    replay_time = 1.0
+                except error:
+                    if not session:
+                        raise error
+                    step_result.fail(0, stage_analysis.start_time)
             elif stage_type_tag == AnalysisTypeTag.StaticNonlinear:
                 var stage_integrator_type = stage_analysis.integrator_type
                 var stage_integrator_tag = stage_analysis.integrator_tag

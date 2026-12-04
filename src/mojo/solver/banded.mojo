@@ -27,7 +27,7 @@ def banded_add(mut mat: List[List[Float64]], bw: Int, i: Int, j: Int, value: Flo
 
 def banded_gaussian_elimination(
     mut mat: List[List[Float64]], bw: Int, mut b: List[Float64]
-) -> List[Float64]:
+) raises -> List[Float64]:
     var n = len(b)
     if n == 0:
         return []
@@ -37,7 +37,7 @@ def banded_gaussian_elimination(
     for k in range(n):
         var pivot = mat[k][bw]
         if pivot == 0.0:
-            abort("singular matrix")
+            raise Error("BandGeneral matrix is singular")
         var inv_pivot = 1.0 / pivot
         var j_end = k + bw
         if j_end > n - 1:

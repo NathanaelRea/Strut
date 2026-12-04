@@ -1,0 +1,14 @@
+[
+  {"name": "wipe", "args": [], "return": null},
+  {"name": "model", "args": ["basic", "-ndm", 1, "-ndf", 1], "return": null},
+  {"name": "node", "args": [1, 0.0], "return": null},
+  {"name": "node", "args": [2, 0.0], "return": null},
+  {"name": "node", "args": [3, 0.0], "return": null},
+  {"name": "fix", "args": [1, 1], "return": null},
+  {"name": "mass", "args": [2, 1.0], "return": null},
+  {"name": "uniaxialMaterial", "args": ["Elastic", 1, 100.0], "return": null},
+  {"name": "element", "args": ["zeroLength", 1, 1, 2, "-mat", 1, "-dir", 1], "return": null},
+  {"name": "system", "args": ["UmfPack"], "return": null},
+  {"name": "eigen", "args": [1], "exception": {"type": "opensees.OpenSeesError", "message": "See stderr output"}},
+  {"name": "getNodeTags", "args": [], "return": [1, 2, 3]}
+]

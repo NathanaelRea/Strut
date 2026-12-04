@@ -298,3 +298,65 @@ def test_session_isolates_domains(tmp_path):
     for domain, expected in enumerate((0.1, 0.025), start=1):
         values = (out / f"__strut_domains/{domain}/disp.out").read_text().split()
         assert list(map(float, values)) == pytest.approx([expected])
+
+
+@pytest.mark.parametrize("system, committed", [("ProfileSPD", 3), ("SparseSYM", 3)])
+def test_session_returns_singular_tangent_failure(tmp_path, system, committed):
+    script = tmp_path / "singular.tcl"
+    script.write_text(
+        f"""model basic -ndm 1 -ndf 1
+node 1 0
+node 2 0
+fix 1 1
+uniaxialMaterial ElasticPP 1 100 0.02
+element zeroLength 1 1 2 -mat 1 -dir 1
+timeSeries Linear 1
+pattern Plain 1 1 {{load 2 1}}
+constraints Plain
+numberer Plain
+system {system}
+test NormDispIncr 1e-12 10
+algorithm Newton
+integrator LoadControl 0.5
+analysis Static
+for {{set i 0}} {{$i < 6}} {{incr i}} {{
+    set ok [analyze 1]
+    set expected [expr {{$i < {committed} ? 0 : -3}}]
+    if {{$ok != $expected}} {{error "step $i returned $ok, expected $expected"}}
+}}
+if {{abs([nodeDisp 2 1] - 0.015) > 1e-12}} {{error "failed step changed displacement"}}
+""",
+        encoding="utf-8",
+    )
+    _run_live(tmp_path, script)
+
+
+def test_batch_reports_singular_tangent_failure(tmp_path):
+    script = tmp_path / "singular.tcl"
+    script.write_text(
+        """model basic -ndm 1 -ndf 1
+node 1 0
+node 2 0
+fix 1 1
+uniaxialMaterial ElasticPP 1 100.0 0.02
+element zeroLength 1 1 2 -mat 1 -dir 1
+timeSeries Linear 1
+pattern Plain 1 1 {load 2 1}
+constraints Plain
+numberer Plain
+system ProfileSPD
+test NormDispIncr 1e-12 10
+algorithm Newton
+integrator LoadControl 0.5
+analysis Static
+analyze 6
+""",
+        encoding="utf-8",
+    )
+    run = subprocess.run(
+        [find_solver(ROOT), "--input-tcl", script, "--output", tmp_path / "output"],
+        capture_output=True,
+        text=True,
+    )
+    assert run.returncode > 0
+    assert "did not converge" in run.stderr

@@ -26,7 +26,7 @@ from solver.assembly.frame3d_scratch import (
 from solver.run_case.linear_solver_backend import (
     LinearSolverBackend,
     clear,
-    factorize_loaded,
+    try_factorize_loaded,
     initialize_symbolic_from_pattern,
     save_sparse_stage,
     initialize_structure,
@@ -46,7 +46,6 @@ from solver.sparse_pattern import (
     build_sparse_assembler,
     copy_values,
     link_filtered_values,
-    sparse_values_any_nonzero,
     zero_values,
 )
 from solver.run_case.analysis.transient_sparse import TransientSparseMatrices
@@ -523,8 +522,6 @@ def run_transient_linear[
     var excitation_mass: List[Float64] = []
     if len(loads.excitations) > 0:
         excitation_mass = shell_excitation_mass(shell_cache.shell.masses, M_total)
-    if not sparse_values_any_nonzero(mats.mass):
-        abort("transient_linear requires masses on free dofs")
     var force_beam_column2d_scratch = ForceBeamColumn2dScratch()
     var force_beam_column3d_scratch = Frame3dAssemblyScratch()
 
@@ -654,8 +651,13 @@ def run_transient_linear[
     if not has_zero_length_dampers:
         profile.open[record_events](PROFILE_FRAME_FACTORIZE)
         mats.load_effective(backend, a0, a1, False)
-        factorize_loaded(backend, runtime_metrics)
+        var factored = try_factorize_loaded(backend, runtime_metrics)
         profile.close[record_events](PROFILE_FRAME_FACTORIZE)
+        if not factored:
+            if not session.enabled:
+                raise Error("transient linear system factorization failed")
+            session.fail(0, analysis.start_time)
+            return
 
     ref v = transient_state.velocity
     ref a = transient_state.acceleration
@@ -818,8 +820,14 @@ def run_transient_linear[
                 F_zero_length_damp_committed_f[i] = F_zero_length_damp_committed[free[i]]
             profile.open[record_events](PROFILE_FRAME_FACTORIZE)
             mats.load_effective(backend, a0, a1, True)
-            factorize_loaded(backend, runtime_metrics)
+            var factored = try_factorize_loaded(backend, runtime_metrics)
             profile.close[record_events](PROFILE_FRAME_FACTORIZE)
+            if not factored:
+                if not session.enabled:
+                    raise Error("transient linear system factorization failed")
+                domain.revert_element_trials()
+                session.fail(step, t - dt)
+                break
         if has_zero_length_dampers:
             for i in range(free_count):
                 # The affine damper force is K_d * u - F_d,committed.

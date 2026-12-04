@@ -105,7 +105,6 @@ from solver.sparse_pattern import (
     build_sparse_assembler,
     copy_values,
     link_filtered_values,
-    sparse_values_any_nonzero,
     zero_values,
 )
 from solver.run_case.analysis.modal_damping import build_modal_damping
@@ -1725,14 +1724,6 @@ def run_transient_nonlinear(
             fixed_excitation_mass = excitation_mass.copy()
             add_shell_excitation_mass(mats.updating_shell_masses, fixed_excitation_mass, -1.0)
         _update_nonlinear_shell_mass(mats, shell_cache, u)
-    # PFEM assembles element inertia with its coupled pressure and velocity
-    # residual. Fluid-only domains need no separate mass contribution.
-    if (
-        not matrix_only
-        and analysis.integrator_tag != IntegratorTypeTag.PFEM
-        and not sparse_values_any_nonzero(mats.mass)
-    ):
-        abort("transient_nonlinear requires masses on free dofs")
     if rayleigh.has_regional_damping():
         assemble_regional_rayleigh(
             rayleigh,
@@ -2206,7 +2197,13 @@ def run_transient_nonlinear(
                 )
             else:
                 copy_values(mats.k_current_damp, mats.assembler.values)
-        kr_alpha.initialize(analysis, mats, integration, runtime_metrics)
+        try:
+            kr_alpha.initialize(analysis, mats, integration, runtime_metrics)
+        except error:
+            if not session.enabled:
+                raise error
+            session.fail(0, analysis.start_time)
+            return
         if not uses_explicit_diagonal:
             kr_alpha.load_effective_mass(backend, mats)
     profile.open(PROFILE_FRAME_UNIAXIAL_REVERT_ALL)
@@ -2371,7 +2368,13 @@ def run_transient_nonlinear(
                 shell_cache.pml_elements[i].form_tangent(dt)
             if is_kr_alpha:
                 kr_alpha = KRAlphaOperators()
-                kr_alpha.initialize(analysis, mats, integration, runtime_metrics)
+                try:
+                    kr_alpha.initialize(analysis, mats, integration, runtime_metrics)
+                except error:
+                    if not session.enabled:
+                        raise error
+                    session.fail(step, t)
+                    break
         _write_run_progress_throttled(
             progress_path,
             "running_step",
@@ -3674,7 +3677,7 @@ def run_transient_nonlinear(
                     continue
                 session.fail(step, committed_time)
                 break
-            abort(
+            raise Error(
                 "transient_nonlinear did not converge at step "
                 + String(step + 1)
                 + " (time "

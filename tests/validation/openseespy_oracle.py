@@ -39,7 +39,11 @@ CORPUS_XFAIL = {
     "modal_frame_3d": (
         "Strut's eigensolver chooses a different sign for several 3D frame modes "
         "than OpenSees ARPACK and fullGenLapack. The oracle compares signed components."
-    )
+    ),
+    "modal_portal_arpack": (
+        "OpenSees ARPACK orientation depends on its starting residual. "
+        "The fresh-process portal reference has opposite signs in modes 1 and 4."
+    ),
 }
 CORPUS_BLOCKERS = {}
 
