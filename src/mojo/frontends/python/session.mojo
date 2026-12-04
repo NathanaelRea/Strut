@@ -669,7 +669,7 @@ struct PythonSession(Movable):
             and self.session.opened
             and tag in self.session.elements
             and (
-                self.session.elements[tag] == "zeroLengthSection"
+                self.session.elements[tag] in ["zeroLengthSection", "CoupledZeroLength"]
                 or (
                     self.session.elements[tag] == "twoNodeLink"
                     and (

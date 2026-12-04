@@ -51,6 +51,17 @@ def model(ops, kind):
             ops.element(kind[:-2], 1, 1, 2, 1)
         else:
             ops.element("corotTruss", 1, 1, 2, 2.0, 1)
+    elif kind.startswith("CoupledZeroLength"):
+        dimension = int(kind[-2])
+        ops.wipe()
+        ops.model("basic", "-ndm", dimension, "-ndf", dimension)
+        ops.node(1, *([0.0] * dimension))
+        ops.node(2, *([0.0] * dimension))
+        ops.fix(1, *([1] * dimension))
+        if dimension == 3:
+            ops.fix(2, 0, 0, 1)
+        ops.uniaxialMaterial("Steel01", 1, 50.0, 29000.0, 0.02)
+        ops.element("CoupledZeroLength", 1, 1, 2, 1, 2, 1)
     elif kind.startswith("twoNodeLink"):
         dimension = int(kind[-2])
         ops.wipe()
@@ -111,7 +122,9 @@ def model(ops, kind):
         ops.rayleigh(0.0, 0.001, 0.002, 0.003)
     ops.timeSeries("Linear", 1)
     ops.pattern("Plain", 1, 1)
-    if kind.startswith("twoNodeLink"):
+    if kind.startswith("CoupledZeroLength"):
+        ops.load(2, *(72.0, 36.0, 0.0)[:dimension])
+    elif kind.startswith("twoNodeLink"):
         ops.load(2, *(850.0, 500.0, 0.0)[:dimension])
     elif kind.startswith("zeroLengthSection"):
         ops.load(2, 120.0, *([0.0] * (ndf - 1)))
@@ -226,6 +239,8 @@ CLASSES = {
     "zeroLengthSection3d": "zeroLength/ZeroLengthSection",
     "twoNodeLink2d": "twoNodeLink/TwoNodeLink",
     "twoNodeLink3d": "twoNodeLink/TwoNodeLink",
+    "CoupledZeroLength2d": "zeroLength/CoupledZeroLength",
+    "CoupledZeroLength3d": "zeroLength/CoupledZeroLength",
 }
 ROOT = Path(__file__).resolve().parents[1] / "docs/agent-reference/OpenSees/SRC"
 ALIAS = re.compile(r'\bstrcmp\s*\(\s*argv\[0\]\s*,\s*"([^"]+)"')
@@ -282,6 +297,9 @@ def queries(kind, sample):
             result += [[prefix, name] for name in material]
             result += [[prefix, 1, name] for name in material]
             result += [[prefix, 2, name] for name in material]
+    if kind.startswith("CoupledZeroLength"):
+        for selector in (("material",), ("material", 1), ("-material",)):
+            result += [[*selector, name] for name in material]
     if kind.startswith("twoNodeLink"):
         for selector in (
             ("material",),

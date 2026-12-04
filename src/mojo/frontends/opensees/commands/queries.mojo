@@ -1,5 +1,6 @@
 from .element_responses import (
     corot_truss_response,
+    coupled_zero_length_response,
     two_node_link_response,
     link_material_response,
     planar_beam_response,
@@ -111,6 +112,14 @@ def element_response[
         elif response == "basicDeformation":
             response = "element_deformation"
         return Reply(session.element_response(tag, response))
+    if command == "eleResponse" and element_type == "CoupledZeroLength":
+        if n == 3 and coupled_zero_length_response(kind) == "force":
+            return Reply(session.element_response(tag, "element_force"))
+        if n == 4 and kind == "material":
+            var response = link_material_response(args.word(3))
+            if response != "":
+                return Reply(session.element_response(tag, "link material " + response))
+        return Reply(List[Float64]())
     if command == "eleResponse" and element_type == "twoNodeLink":
         if n == 3:
             var response = two_node_link_response(kind)

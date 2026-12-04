@@ -1208,3 +1208,7 @@ The `twoNodeLink2d` and `twoNodeLink3d` probes use a diagonal link with
 two material directions and transient Rayleigh damping. The
 `two_node_link_responses` fixture checks local and basic responses, both
 materials, and the time column for rejected response names.
+
+The `CoupledZeroLength2d` and `CoupledZeroLength3d` probes load both coupled
+directions past yield. The `coupled_zero_length_responses` fixture covers
+the unnumbered material response syntax and rejects a numbered selector.

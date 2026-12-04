@@ -1,5 +1,6 @@
 from .element_responses import (
     corot_truss_response,
+    coupled_zero_length_response,
     two_node_link_response,
     link_material_response,
     planar_beam_response,
@@ -537,6 +538,7 @@ def handle[
     var all_sfi = True
     var any_multi_fp = False
     var all_truss = True
+    var all_coupled_zero_lengths = True
     var all_two_node_links = True
     var link_material_counts: List[Int] = []
     var all_zero_length_sections = True
@@ -643,6 +645,9 @@ def handle[
                 ]
                 any_multi_fp = any_multi_fp or element.type == "MultiFP2d"
                 all_truss = all_truss and element.type == "truss"
+                all_coupled_zero_lengths = (
+                    all_coupled_zero_lengths and element.type == "CoupledZeroLength"
+                )
                 all_two_node_links = all_two_node_links and element.type == "twoNodeLink"
                 link_material_counts.append(element.material_count)
                 all_zero_length_sections = (
@@ -728,7 +733,9 @@ def handle[
         var resolved = Optional(corot_truss_response(response)) if kinds[
             0
         ] == "corotTruss" else planar_beam_response(kinds[0], response)
-        if all_two_node_links:
+        if all_coupled_zero_lengths:
+            resolved = Optional(coupled_zero_length_response(response))
+        elif all_two_node_links:
             resolved = Optional(two_node_link_response(response))
         if resolved:
             var unanimous = True
@@ -736,7 +743,9 @@ def handle[
                 var candidate = Optional(
                     corot_truss_response(response)
                 ) if kind == "corotTruss" else planar_beam_response(kind, response)
-                if all_two_node_links:
+                if all_coupled_zero_lengths:
+                    candidate = Optional(coupled_zero_length_response(response))
+                elif all_two_node_links:
                     candidate = Optional(two_node_link_response(response))
                 unanimous = unanimous and Bool(candidate) and candidate.value() == resolved.value()
             if unanimous:
@@ -779,6 +788,17 @@ def handle[
         elif all_two_node_links and response.startswith("twoNodeLink "):
             rec.type_tag = RecorderTypeTag.ElementLocalForce
             rec.local_element_response = response
+        elif (
+            len(selected) > 0
+            and all_coupled_zero_lengths
+            and response == "material"
+            and n - i == 2
+            and link_material_response(args.word(i + 1)) != ""
+        ):
+            rec.integration_point = 1
+            rec.type_tag = RecorderTypeTag.ElementBasicForce
+            rec.material_stress = True
+            rec.material_response = "link material " + link_material_response(args.word(i + 1))
         elif (
             len(selected) > 0
             and all_two_node_links
@@ -1146,7 +1166,10 @@ def handle[
             rec.type_tag = RecorderTypeTag.ContinuumResponse
         elif (
             not (all_masonry and len(selected) > 0)
-            and not ((all_axial or all_two_node_links) and response in ["material", "-material"])
+            and not (
+                (all_axial or all_two_node_links or all_coupled_zero_lengths)
+                and response in ["material", "-material"]
+            )
             and continuum_response(rec, kinds, all_cap_plasticity, args, i, n, text_point_selector)
         ):
             filter_material_points = text_point_selector
@@ -1515,7 +1538,7 @@ def handle[
             dofs = []
     if (
         family == "Element"
-        and all_two_node_links
+        and (all_two_node_links or all_coupled_zero_lengths)
         and len(selected) > 0
         and rec.type_tag == RecorderTypeTag.Unknown
         and response in ["material", "-material"]

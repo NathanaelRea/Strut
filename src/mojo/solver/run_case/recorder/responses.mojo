@@ -5265,7 +5265,9 @@ def _element_basic_force_for_recorder(
     pipe_offsets: List[Int] = List[Int](),
     pipe_pool: List[Int] = List[Int](),
 ) raises -> List[Float64]:
-    if elem.type == "twoNodeLink" and material_response.startswith("link material "):
+    if elem.type in ["twoNodeLink", "CoupledZeroLength"] and material_response.startswith(
+        "link material "
+    ):
         if material_index < 1 or material_index > elem_uniaxial_counts[elem_index]:
             return []
         var name = String(material_response[byte=14:])
@@ -5275,21 +5277,38 @@ def _element_basic_force_for_recorder(
         if name == "energy":
             return [uniaxial_states[id].response_energy]
         var ndm = nodes[elem.node_index_1].coordinate_count
-        _ = _two_node_link_basic_force_for_recorder(
-            elem_index,
-            elem,
-            nodes,
-            ndf,
-            ndm,
-            u,
-            uniaxial_defs,
-            uniaxial_state_defs,
-            uniaxial_states,
-            elem_uniaxial_offsets,
-            elem_uniaxial_counts,
-            elem_uniaxial_state_ids,
-            velocity=velocity,
-        )
+        if elem.type == "CoupledZeroLength":
+            _ = _zero_length_element_force_global(
+                elem_index,
+                elem,
+                nodes,
+                ndf,
+                ndm,
+                u,
+                uniaxial_defs,
+                uniaxial_state_defs,
+                uniaxial_states,
+                elem_uniaxial_offsets,
+                elem_uniaxial_counts,
+                elem_uniaxial_state_ids,
+                velocity=velocity,
+            )
+        else:
+            _ = _two_node_link_basic_force_for_recorder(
+                elem_index,
+                elem,
+                nodes,
+                ndf,
+                ndm,
+                u,
+                uniaxial_defs,
+                uniaxial_state_defs,
+                uniaxial_states,
+                elem_uniaxial_offsets,
+                elem_uniaxial_counts,
+                elem_uniaxial_state_ids,
+                velocity=velocity,
+            )
         return _truss_axial_response(
             uniaxial_defs[uniaxial_state_defs[id]],
             uniaxial_states[id],

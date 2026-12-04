@@ -139,3 +139,9 @@ def link_material_response(name: String) -> String:
     ]:
         return name
     return ""
+
+
+def coupled_zero_length_response(name: String) -> String:
+    if name in ["force", "forces", "globalForces", "globalforces"]:
+        return "force"
+    return ""
