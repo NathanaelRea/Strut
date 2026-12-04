@@ -200,3 +200,14 @@ def feap_truss_response(name: String) -> String:
     if name in ["inertialForce", "inertialForces"]:
         return "fTruss inertia"
     return ""
+
+
+def zero_length_contact_2d_response(name: String) -> String:
+    if name in ["stiff", "stiffness"]:
+        return "contact stiffness"
+    if name in ["pressure", "gap"]:
+        return "contact " + name
+    var response = feap_truss_response(name)
+    if response.startswith("fTruss "):
+        return "contact " + String(response[byte=7:])
+    return response^

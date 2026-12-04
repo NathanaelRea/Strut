@@ -1,5 +1,6 @@
 from solver.run_case.recorder.element_dynamic_force import (
     feap_truss_damping_response,
+    zero_length_contact_2d_values,
     zero_length_rayleigh_response,
 )
 from materials.uniaxial import uni_mat_initial_tangent
@@ -1010,6 +1011,12 @@ struct SessionProgress(Movable):
                         String(kind[byte=14:]),
                         u,
                         v,
+                    )
+                )
+            if elem.type == "zeroLengthContact2D" and kind.startswith("contact "):
+                return SessionResponse(
+                    values=zero_length_contact_2d_values(
+                        model, assembly_state, elem_index, u, v, self.applied_rayleigh, kind
                     )
                 )
             if kind in ["fTruss damping", "fTruss inertia"]:

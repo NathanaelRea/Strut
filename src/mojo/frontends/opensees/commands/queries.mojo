@@ -2,6 +2,7 @@ from .element_responses import (
     corot_truss_response,
     auxiliary_truss_response,
     feap_truss_response,
+    zero_length_contact_2d_response,
     n4_material_response_name,
     inertia_truss_response,
     coupled_zero_length_response,
@@ -283,6 +284,12 @@ def element_response[
             if kind == "":
                 return Reply(List[Float64]())
     var response_kind: String
+    if command == "eleResponse" and element_type == "zeroLengthContact2D":
+        kind = zero_length_contact_2d_response(kind)
+        if kind == "":
+            return Reply(List[Float64]())
+        if kind != "force":
+            return Reply(session.element_response(tag, kind))
     if command == "eleResponse" and element_type == "fTruss":
         kind = feap_truss_response(kind)
         if kind == "":

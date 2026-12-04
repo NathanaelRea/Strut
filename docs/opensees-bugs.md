@@ -3565,3 +3565,14 @@ The base `Element::getResponse` then subtracts Rayleigh damping and the static
 force when evaluating `inertialForce` and `inertialForces`, giving the negative
 damping force. Strut matches these values in the OpenSeesPy 3.8.0 response and
 recorder fixture. The pinned Tcl release does not register this FEAP factory.
+
+### Planar zero-length contact inherits inertia subtraction
+
+`ZeroLengthContact2D::getResistingForceIncInertia` in
+`SRC/element/zeroLength/ZeroLengthContact2D.cpp` returns the contact residual
+without Rayleigh damping. The base `inertialForce` response therefore returns
+the negative Rayleigh force. The class also overrides `commitState` without
+updating the base committed damping stiffness. Strut matches the transient
+`zero_length_contact_2d_responses` fixture with Rayleigh factors applied to the
+undeformed contact. A later assignment of committed-stiffness damping after
+deformation would need the tangent at assignment time.

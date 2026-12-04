@@ -25,7 +25,11 @@ from solver.run_case.helpers import (
     _format_values_line,
     _has_recorder_type,
 )
-from .element_dynamic_force import feap_truss_damping_response, zero_length_rayleigh_response
+from .element_dynamic_force import (
+    feap_truss_damping_response,
+    zero_length_contact_2d_values,
+    zero_length_rayleigh_response,
+)
 from .output import RecorderOutput, RecorderTarget, _append_recorder_row, recorder_filename
 from .responses import (
     _drift_value,
@@ -561,6 +565,19 @@ struct RecorderSampler[mode: Int](Movable):
                             String(rec.local_element_response[byte=14:]),
                             u,
                             element_velocity,
+                        )
+                    elif (
+                        elem.type == "zeroLengthContact2D"
+                        and rec.local_element_response.startswith("contact ")
+                    ):
+                        values = zero_length_contact_2d_values(
+                            model,
+                            assembly,
+                            elem_index,
+                            u,
+                            element_velocity,
+                            self.rayleigh,
+                            rec.local_element_response,
                         )
                     elif rec.local_element_response in ["fTruss damping", "fTruss inertia"]:
                         values = feap_truss_damping_response(
