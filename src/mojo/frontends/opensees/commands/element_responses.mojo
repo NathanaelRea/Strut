@@ -231,3 +231,11 @@ def asd_zero_length_contact_response(name: String) -> String:
     if name in ["tangentialContactForce", "TangentialContactForce"]:
         return "tangentialContactForce"
     return "cres" if name == "cres" else ""
+
+
+def zero_length_rocking_response(name: String) -> String:
+    if name in ["force", "forces"]:
+        return "force"
+    if name in ["defo", "deformation", "deformations", "basicDeformation"]:
+        return "basicDeformation"
+    return ""

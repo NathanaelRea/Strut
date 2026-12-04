@@ -2,6 +2,7 @@ from .element_responses import (
     corot_truss_response,
     asd_zero_length_contact_response,
     auxiliary_truss_response,
+    zero_length_rocking_response,
     feap_truss_response,
     zero_length_contact_response,
     n4_material_response_name,
@@ -299,6 +300,12 @@ def element_response[
             return Reply(List[Float64]())
         if kind != "force":
             return Reply(session.element_response(tag, kind))
+    if command == "eleResponse" and element_type == "zeroLengthRocking":
+        kind = zero_length_rocking_response(kind)
+        if kind == "":
+            return Reply(List[Float64]())
+        if kind == "basicDeformation":
+            return Reply(session.element_response(tag, "rocking deformation"))
     if command == "eleResponse" and element_type == "zeroLengthContactASDimplex":
         kind = asd_zero_length_contact_response(kind)
         if kind == "":

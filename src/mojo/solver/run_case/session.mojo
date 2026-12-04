@@ -1381,6 +1381,12 @@ struct SessionProgress(Movable):
                     values.append(assembly_state.force_basic_q[offset + i])
                 return SessionResponse(values=values^)
             var sec_no = request.section
+            if elem.rocking and kind == "rocking deformation":
+                return SessionResponse(
+                    values=shell_cache.continuum.record_response(
+                        elem_index, "basicDeformation", 0, "", u
+                    )
+                )
             if elem.rocking_bc and kind.startswith("rock "):
                 return SessionResponse(
                     values=shell_cache.continuum.record_response(

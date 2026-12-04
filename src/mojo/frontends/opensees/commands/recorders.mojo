@@ -2,6 +2,7 @@ from .element_responses import (
     corot_truss_response,
     asd_zero_length_contact_response,
     auxiliary_truss_response,
+    zero_length_rocking_response,
     feap_truss_response,
     zero_length_contact_response,
     n4_material_response_name,
@@ -777,7 +778,9 @@ def handle[
         var resolved = Optional(corot_truss_response(response)) if kinds[
             0
         ] == "corotTruss" else planar_beam_response(kinds[0], response)
-        if all_asd_contact:
+        if all_rocking:
+            resolved = Optional(zero_length_rocking_response(response))
+        elif all_asd_contact:
             resolved = Optional(asd_zero_length_contact_response(response))
         elif all_zero_length_contacts:
             resolved = Optional(
@@ -803,7 +806,9 @@ def handle[
                 var candidate = Optional(
                     corot_truss_response(response)
                 ) if kind == "corotTruss" else planar_beam_response(kind, response)
-                if all_asd_contact:
+                if all_rocking:
+                    candidate = Optional(zero_length_rocking_response(response))
+                elif all_asd_contact:
                     candidate = Optional(asd_zero_length_contact_response(response))
                 elif all_zero_length_contacts:
                     candidate = Optional(
@@ -1074,11 +1079,7 @@ def handle[
                     return Reply()
                 rec.continuum_response = name
             dofs = []
-        elif (
-            len(selected) > 0
-            and all_rocking
-            and response in ["defo", "deformations", "deformation", "basicDeformation"]
-        ):
+        elif len(selected) > 0 and all_rocking and response == "basicDeformation":
             rec.type_tag = RecorderTypeTag.ContinuumResponse
             rec.continuum_response = "basicDeformation"
             dofs = []

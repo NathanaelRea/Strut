@@ -37,6 +37,41 @@ def model(ops, kind):
         ops.fix(2, 0, 1)
         ops.uniaxialMaterial("Steel01", 1, 50.0, 29000.0, 0.02)
         ops.element("truss", 1, 1, 2, 2.0, 1)
+    elif kind.startswith("zeroLengthRocking"):
+        dimension = int(kind[-2])
+        ndf = 3 if dimension == 2 else 6
+        ops.wipe()
+        ops.model("basic", "-ndm", dimension, "-ndf", ndf)
+        ops.node(1, *([0.0] * dimension))
+        ops.node(2, *([0.0] * dimension))
+        ops.fix(1, *([1] * ndf))
+        ops.uniaxialMaterial("Elastic", 10, 500.0)
+        ops.element(
+            "zeroLength", 10, 1, 2, "-mat", *([10] * ndf), "-dir", *range(1, ndf + 1)
+        )
+        ops.element(
+            "zeroLengthRocking",
+            1,
+            1,
+            2,
+            20,
+            0.35,
+            0.17,
+            1600,
+            "-orient",
+            0,
+            1,
+            0,
+            -1,
+            0,
+            0,
+            "-xi",
+            0.002,
+            "-dTol",
+            0.0005,
+            "-vTol",
+            0.002,
+        )
     elif kind in ("zeroLengthContactNTS2D", "zeroLengthInterface2D"):
         primary_dof = 3 if kind == "zeroLengthInterface2D" else 2
         ops.wipe()
@@ -272,7 +307,9 @@ def model(ops, kind):
         ops.rayleigh(0.0, 0.001, 0.002, 0.003)
     ops.timeSeries("Linear", 1)
     ops.pattern("Plain", 1, 1)
-    if kind in ("zeroLengthContactNTS2D", "zeroLengthInterface2D"):
+    if kind.startswith("zeroLengthRocking"):
+        ops.load(2, *(3.0, 0.5, 7.0, 0.4, 0.8, 1.1)[:ndf])
+    elif kind in ("zeroLengthContactNTS2D", "zeroLengthInterface2D"):
         ops.load(2, 13.0, 120.0)
     elif kind.startswith("zeroLengthContactASDimplex"):
         ops.load(2, *(50.0, -120.0) if dimension == 2 else (50.0, 6.0, -120.0))
@@ -322,7 +359,7 @@ def model(ops, kind):
     else:
         steps = (
             4
-            if kind.startswith("zeroLengthContactASDimplex")
+            if kind.startswith(("zeroLengthContactASDimplex", "zeroLengthRocking"))
             else 2
             if kind.startswith(("truss", "corotTruss", "zeroLengthSection"))
             else 1
@@ -436,6 +473,8 @@ CLASSES = {
     "zeroLengthContactNTS2D": "zeroLength/ZeroLengthContactNTS2D",
     "zeroLengthInterface2D": "zeroLength/ZeroLengthInterface2D",
     "zeroLengthImpact3D": "zeroLength/ZeroLengthImpact3D",
+    "zeroLengthRocking2d": "zeroLength/ZeroLengthRocking",
+    "zeroLengthRocking3d": "zeroLength/ZeroLengthRocking",
     "fTruss2d": "Element",
     "N4BiaxialTruss2d": "truss/N4BiaxialTruss",
     "N4BiaxialTruss3d": "truss/N4BiaxialTruss",
