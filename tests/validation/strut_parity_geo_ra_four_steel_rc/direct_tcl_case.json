@@ -1,0 +1,12 @@
+{
+  "name": "strut_parity_geo_ra_four_steel_rc",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/ra_four_steel_rc.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "tcl_source_version": "3.8.0",
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Rotating-angle four-steel RC quad under cyclic mixed shear and normal loading with a ConcreteL01 constituent."
+}

@@ -8,11 +8,21 @@ struct EmptyReply(TrivialRegisterPassable):
 
 
 @fieldwise_init
+struct ModalDictionary(Movable):
+    var entries: List[Tuple[String, List[Float64]]]
+
+
+@fieldwise_init
 struct Reply(Movable):
-    var value: Variant[EmptyReply, Int, Float64, String, List[Float64], List[Int], List[String]]
+    var value: Variant[
+        EmptyReply, Int, Float64, String, List[Float64], List[Int], List[String], ModalDictionary
+    ]
 
     def __init__(out self, *, clear: Bool = False):
         self.value = EmptyReply(clear)
+
+    def __init__(out self, var value: ModalDictionary):
+        self.value = value^
 
     def __init__(out self, value: Int):
         self.value = value

@@ -1,0 +1,12 @@
+{
+  "name": "strut_parity_algorithm_bfgs_secant_loadcontrol",
+  "entry_tcl": "tests/fixtures/strut_parity/algorithm_bfgs_secant_loadcontrol.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "BandGeneral leaves the right-hand side in the solution vector after its ignored first-pivot failure. BFGS -secant updates the nonlinear spring through cyclic loading.",
+  "tcl_source_version": "3.8.0"
+}

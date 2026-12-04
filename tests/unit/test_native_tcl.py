@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 def test_unsupported_command_reports_error_even_if_caught(tmp_path):
     solver = find_solver(ROOT)
     entry = tmp_path / "unsupported.tcl"
-    entry.write_text("catch {damageModel Kratzig 1 2 3} message\n")
+    entry.write_text("catch {damageModel UnregisteredDamageLaw 1 2 3} message\n")
     dump = tmp_path / "native-input.txt"
     proc = subprocess.run(
         [solver, "--input-tcl", entry, "--dump-case-input", dump],
@@ -26,7 +26,7 @@ def test_unsupported_command_reports_error_even_if_caught(tmp_path):
     assert proc.returncode == 1
     assert (
         proc.stderr
-        == "native Tcl error: damageModel: unsupported damageModel Kratzig argument form\n"
+        == "native Tcl error: damageModel: unsupported damageModel UnregisteredDamageLaw argument form\n"
     )
     assert not dump.exists()
 
@@ -88,3 +88,59 @@ def test_script_errors_do_not_report_error(tmp_path, script, error):
     assert proc.returncode == 1
     assert error in proc.stderr
     assert not dump.exists()
+
+
+def test_interactive_analysis_queries(tmp_path):
+    entry = tmp_path / "analysis_queries.tcl"
+    entry.write_text("""model basic -ndm 2 -ndf 2
+node 5 0 0
+node 7 1 0
+node 9 2 0
+fix 5 1 1
+fix 7 0 1
+fix 9 0 1
+equalDOF 7 9 1
+uniaxialMaterial Elastic 1 100
+element truss 1 5 7 1 1
+element truss 2 5 9 1 1
+timeSeries Linear 1
+pattern Plain 1 1 {load 7 4 0}
+if {[systemSize] ne {}} {error "unexpected system"}
+if {[catch {testIter}] != 1 || [catch {nodeDOFs 7}] != -1} {error "unexpected analysis state"}
+constraints Transformation
+numberer Plain
+system BandGeneral
+algorithm Newton
+test NormDispIncr 1e-10 6
+integrator LoadControl 1
+analysis Static
+if {[systemSize] != 0 || [testIter] != 0 || [llength [testNorm]] != 6} {
+    error "invalid initial system state"
+}
+initialize
+if {[systemSize] != 1 || [nodeDOFs 5] ne "-1 -1 " || [nodeDOFs 9] ne "-1 0 "} {
+    error "invalid equation numbering"
+}
+if {[analyze 1] != 0 || [testIter] != 2} {error "invalid nonlinear solve"}
+if {abs([lindex [testNorm] 0] - 4.0/150.0) > 1e-10 || [testNorm] ne [testNorms]} {
+    error "invalid convergence history"
+}
+test RelativeNormUnbalance 1e-10 5
+if {[testIter] != 0 || [llength [testNorm]] != 6} {error "invalid replaced convergence test"}
+if {[analyze 1] != 0 || [testIter] != 1} {error "invalid relative convergence test"}
+if {abs([lindex [testNorms] 0] - 4.0) > 1e-10 || abs([lindex [testNorms] 1]) > 1e-10} {
+    error "missing raw initial relative residual"
+}
+wipeAnalysis
+if {[systemSize] ne {} || [catch {testNorms}] != 1} {error "invalid wipeAnalysis state"}
+""")
+    subprocess.run(
+        [
+            find_solver(ROOT),
+            "--interactive-tcl",
+            entry,
+            "--output",
+            tmp_path / "output",
+        ],
+        check=True,
+    )

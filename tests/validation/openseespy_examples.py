@@ -205,8 +205,8 @@ EXAMPLE_XFAIL = {
         "First heated displacement differs, 0.0005634 versus 0.000560568844.",
     ),
     "doc_cantileversensitivity2d_v1": (
-        "unsupported wide flange section geometry or counts",
-        "The W-section fiber discretization is rejected. The sensitivity commands are also missing.",
+        "unsupported addToParameter element property",
+        "The cantilever attaches material sensitivities to Hardening fiber copies in forceBeamColumn.",
     ),
     "doc_dambreak": (
         "recorder requires -file",
@@ -220,21 +220,9 @@ EXAMPLE_XFAIL = {
         "recorder requires -file",
         "BgPVD recorder, PFEM analysis, mesh, and remesh are unsupported.",
     ),
-    "doc_demo_portal_frame": (
-        "unsupported in strut: printModel",
-        "printModel is unsupported.",
-    ),
-    "doc_demo_quads_4x4": (
-        "not associated with a value",
-        "eleResponse('stress') returns an empty list and the quad postprocessor cannot construct nodal stresses.",
-    ),
     "doc_elasticobstacle": (
         "recorder requires -file",
         "PVD recorder, PFEM analysis, mesh, and remesh are unsupported.",
-    ),
-    "doc_example1b": (
-        "Data-1b/DFree.out mismatch at step 735",
-        "A free-node horizontal displacement rounds to 0.00115310 in OpenSeesPy and 0.00115311 in Strut at step 735.",
     ),
     "doc_example3b": (
         "call 47 (analyze).return: expected 0, got -3",
@@ -245,12 +233,8 @@ EXAMPLE_XFAIL = {
         "A velocity in the SDOF sweep diverges by 4.55e-7 at call 61,179.",
     ),
     "doc_freefieldeffective": (
-        "recorder: expected an integer argument",
-        "Element material recorders reject a quoted integration point such as '1'.",
-    ),
-    "doc_hello2": (
-        "unsupported in strut: barrier",
-        "barrier and Bcast are unsupported.",
+        "unsupported model after the session opened",
+        "The effective-stress example reissues model with three DOFs after gravity analysis.",
     ),
     "doc_nonlinear_mdof": (
         "call 30 (analyze).return: expected 0, got -3",
@@ -260,37 +244,25 @@ EXAMPLE_XFAIL = {
         "recorder requires -file",
         "BgPVD recorder, PFEM analysis, mesh, and remesh are unsupported.",
     ),
-    "doc_paralleltri31": (
-        "unsupported in strut: start",
-        "start, stop, setStartNodeTag, mesh, and numberer ParallelPlain are unsupported.",
-    ),
     "doc_pile": (
         "call 1047 (nodeReaction).return[4]",
         "A near-zero node reaction differs by 2.04e-9, outside the existing tolerance.",
     ),
     "doc_pm4sand_cyc_cal": (
-        "unsupported pattern Plain argument form",
-        "Plain patterns with -factor or -fact are unsupported.",
-    ),
-    "doc_rcframeearthquake": (
-        "unsupported mass after the session opened",
-        "mass is rejected after the gravity stage opens the session.",
+        "sp after the session opened",
+        "The script adds vertical SP constraints to the open analysis after gravity loading.",
     ),
     "doc_rcshearwall": (
         "unsupported nDMaterial PlaneStressUserMaterial",
         "The PlaneStressUserMaterial factory is unsupported.",
-    ),
-    "doc_responsespectrumanalysisexample": (
-        "unsupported in strut: modalProperties",
-        "modalProperties and responseSpectrumAnalysis are unsupported.",
     ),
     "doc_steelframe2d": (
         "unsupported constraints after the session opened",
         "The pushover switches constraint handlers after the gravity solve.",
     ),
     "doc_steelframesensitivity2d_v1": (
-        "unsupported parameter argument form",
-        "The element section parameter form and sensitivity commands are unsupported.",
+        "unsupported addToParameter element property",
+        "The frame attaches material sensitivities to Steel01 fiber copies across forceBeamColumn elements.",
     ),
 }
 

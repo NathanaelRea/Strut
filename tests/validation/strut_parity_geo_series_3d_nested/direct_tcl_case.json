@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_series_3d_nested",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/series_3d_nested.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Nested Series3D exercises the shared correction buffer with a series child before an elastic sibling."
+}

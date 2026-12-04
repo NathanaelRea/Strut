@@ -11,6 +11,12 @@ struct ElementTypeTag:
     comptime SFIMVLEM = 28
     comptime CatenaryCable = 29
     comptime BeamContact2D = 30
+    comptime BeamContact3D = 47
+    comptime QuadBeamEmbedContact = 48
+    comptime GenericCopy = 49
+    comptime SimpleContact2D = 44
+    comptime SimpleContact3D = 45
+    comptime Acoustic = 46
     comptime ZeroLengthContact2D = 37
     comptime ZeroLengthContact3D = 38
     comptime ZeroLengthContactNTS2D = 39
@@ -41,6 +47,9 @@ struct ElementLoadTypeTag:
     comptime BeamPoint = 2
     comptime BeamThermal = 3
     comptime SelfWeight = 4
+    comptime SurfaceLoader = 5
+    comptime ShellThermal = 6
+    comptime BeamTemp = 7
 
 
 struct GeomTransfTag:
@@ -60,12 +69,17 @@ struct BeamIntegrationTag:
     comptime NewtonCotes = 6
     comptime CompositeSimpson = 7
     comptime Custom = 8
+    comptime Simpson = 9
+    comptime Chebyshev = 10
 
 
 struct NumbererTag:
     comptime Unknown = 0
     comptime RCM = 1
     comptime Plain = 2
+    comptime ParallelPlain = 3
+    comptime ParallelRCM = 4
+    comptime AMD = 5
 
 
 struct AnalysisSystemTag:
@@ -96,6 +110,7 @@ struct ConstraintHandlerTag:
     comptime Transformation = 2
     comptime Lagrange = 3
     comptime Penalty = 4
+    comptime Auto = 5
 
 
 struct ForceBeamModeTag:
@@ -121,6 +136,12 @@ struct IntegratorTypeTag:
     comptime CentralDifference = 12
     comptime ExplicitDifference = 13
     comptime NewmarkExplicit = 14
+    comptime HHTGeneralized = 29
+    comptime HHTGeneralized_TP = 30
+    comptime HHT_TP = 31
+    comptime GimmeMCK = 32
+    comptime HHTGeneralizedExplicit = 33
+    comptime HHTGeneralizedExplicit_TP = 34
     comptime HHTExplicit = 15
     comptime KRAlphaExplicit = 16
     comptime AlphaOS = 17
@@ -129,6 +150,12 @@ struct IntegratorTypeTag:
     comptime ArcLength1 = 20
     comptime MinUnbalDispNorm = 21
     comptime EQPath = 22
+    comptime PFEM = 23
+    comptime CentralDifferenceAlternative = 24
+    comptime CentralDifferenceNoDamping = 25
+    comptime AlphaOS_TP = 26
+    comptime AlphaOSGeneralized_TP = 27
+    comptime TRBDF3 = 28
 
 
 struct PatternTypeTag:
@@ -154,6 +181,7 @@ struct AnalysisAlgorithmTag:
     comptime PeriodicNewton = 12
     comptime ExpressNewton = 13
     comptime NewtonHallM = 14
+    comptime MillerNewton = 15
 
 
 struct NonlinearTestTypeTag:
@@ -210,6 +238,13 @@ struct TimeSeriesTypeTag:
     comptime Linear = 2
     comptime Path = 3
     comptime Trig = 4
+    comptime SimulatedRandomProcess = 5
+    comptime DiscretizedRandomProcess = 6
+    comptime Rectangular = 7
+    comptime Ramp = 8
+    comptime Triangle = 9
+    comptime Pulse = 10
+    comptime MPAcc = 11
 
 
 struct UniMaterialTypeTag:
@@ -218,11 +253,15 @@ struct UniMaterialTypeTag:
     comptime Concrete01 = 2
     comptime Steel02 = 3
     comptime Concrete02 = 4
+    comptime Masonry = 150
+    comptime FRPConfinedConcrete02 = 147
     comptime Bilin = 5
     comptime Hysteretic = 6
+    comptime OOHysteretic = 152
     comptime PySimple1 = 20
     comptime TzSimple1 = 21
     comptime QzSimple1 = 22
+    comptime DrainHardening = 139
     comptime Hardening = 23
     comptime ViscousDamper = 7
     comptime HystereticSmooth = 8
@@ -245,6 +284,7 @@ struct UniMaterialTypeTag:
     comptime MultiLinear = 29
     comptime ElasticPPGap = 30
     comptime Pinching4 = 31
+    comptime ShearPanel = 148
     comptime ReinforcingSteel = 32
     comptime Concrete04 = 33
     comptime Concrete06 = 34
@@ -255,9 +295,20 @@ struct UniMaterialTypeTag:
     comptime IMKBilin = 39
     comptime SteelMP = 41
     comptime IMKPinching = 40
+    comptime IMKPeakOriented = 107
     comptime ModIMKPinching = 43
     comptime SteelBRB = 44
     comptime Steel02Fatigue = 45
+    comptime SteelDRC = 146
+    comptime ASDConcrete1D = 153
+    comptime LimitState = 155
+    comptime PinchingLimitState = 156
+    comptime ASDSteel1D = 154
+    comptime GMGCyclicReinforcedConcrete = 157
+    comptime SLModel = 151
+    comptime CreepWrapper = 161
+    comptime Penalty = 160
+    comptime DowelType = 149
     comptime ConfinedConcrete01 = 46
     comptime Concrete07 = 47
     comptime BarSlip = 48
@@ -271,7 +322,73 @@ struct UniMaterialTypeTag:
     comptime PySimple3 = 56
     comptime PyLiq1 = 57
     comptime TzLiq1 = 58
+    comptime QzLiq1 = 98
     comptime QbSandCPT = 59
+    comptime HookGap = 61
+    comptime ImpactMaterial = 62
+    comptime JankowskiImpact = 63
+    comptime DegradingPinchedBW = 84
+    comptime SMA = 101
+    comptime ASDSMA3K = 102
+    comptime ResilienceHR = 103
+    comptime ResilienceLow = 104
+    comptime PyUCLA = 126
+    comptime Steel2 = 111
+    comptime SteelZ01 = 112
+    comptime ConcreteZ01 = 113
+    comptime ConcreteL01 = 117
+    comptime TendonL01 = 118
+    comptime Steel03 = 105
+    comptime BoucWenInfill = 106
+    comptime TDConcrete = 108
+    comptime ConcreteECThermal = 119
+    comptime KikuchiAikenHDR = 121
+    comptime KikuchiAikenLRB = 122
+    comptime ECC01 = 123
+    comptime Cast = 124
+    comptime SPSW02 = 128
+    comptime ConcreteSakaiKawashima = 127
+    comptime FRCC = 129
+    comptime DoddRestr = 135
+    comptime DoddRestrepo = 134
+    comptime SnapBilinear = 133
+    comptime SnapCyclic = 136
+    comptime DuctileFracture = 132
+    comptime SmoothPSConcrete = 131
+    comptime ContinuumJ2 = 140
+    comptime SAWS = 130
+    comptime BondSP01 = 120
+    comptime Concrete02Thermal = 109
+    comptime ConcreteZBH = 110
+    comptime Steel02Thermal = 114
+    comptime SteelECThermal = 115
+    comptime StainlessECThermal = 116
+    comptime SteelFractureDI = 88
+    comptime UVCUniaxial = 87
+    comptime ConcretewBeta = 90
+    comptime ConcreteD = 89
+    comptime AxialSpring = 86
+    comptime TrilinWP = 85
+    comptime BWBN = 83
+    comptime Backbone = 82
+    comptime BoucWenOriginal = 81
+    comptime ElasticPowerFunc = 64
+    comptime TzSimple2 = 65
+    comptime QzSimple2 = 66
+    comptime OriginCentered = 67
+    comptime Cable = 68
+    comptime Elastic2 = 69
+    comptime FlagShape = 70
+    comptime Multiplier = 71
+    comptime HyperbolicGapMaterial = 72
+    comptime Concrete02IS = 73
+    comptime PathIndependent = 74
+    comptime ElasticThermal = 75
+    comptime GNG = 76
+    comptime Concrete01WithSITC = 77
+    comptime SimpleFracture = 78
+    comptime UniaxialJ2Plasticity = 79
+    comptime HystereticPoly = 80
     comptime TzSandCPT = 60
 
 

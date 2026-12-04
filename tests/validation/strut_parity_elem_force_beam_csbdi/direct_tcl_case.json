@@ -1,0 +1,9 @@
+{
+  "name": "strut_parity_elem_force_beam_csbdi",
+  "entry_tcl": "tests/fixtures/strut_parity/elem_force_beam_csbdi.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "tcl_source_version": "3.8.0",
+  "notes": "Corotational CSBDI cantilever with a shear-flexible elastic section, axial compression and uniform load, followed by reversing lateral displacement."
+}

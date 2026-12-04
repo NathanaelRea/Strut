@@ -852,7 +852,12 @@ def _recorder_outputs(rec, mode):
             else mode
         )
         time_layout = None
-        if rec.get("replay") and rec.get("include_time"):
+        # A recorder with only its timestamp has no response columns to strip.
+        if (
+            rec.get("replay")
+            and rec.get("include_time")
+            and rec.get("category") != "recorder_time"
+        ):
             time_layout = (
                 "pairs" if rec.get("category", "").startswith("envelope_") else "first"
             )

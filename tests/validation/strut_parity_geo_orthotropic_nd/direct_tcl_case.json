@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_orthotropic_nd",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/orthotropic_nd.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Orthotropic strain and stress maps around a yielding J2 constituent during cyclic biaxial shear."
+}

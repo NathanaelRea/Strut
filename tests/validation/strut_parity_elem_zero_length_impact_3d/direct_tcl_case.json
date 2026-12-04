@@ -1,0 +1,9 @@
+{
+  "name": "strut_parity_elem_zero_length_impact_3d",
+  "entry_tcl": "tests/fixtures/strut_parity/elem_zero_length_impact_3d.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "tcl_source_version": "3.8.0",
+  "notes": "Bilinear normal impact with an initial gap, opening, unloading and reloading, followed by two-dimensional Coulomb sliding under constant axial force."
+}

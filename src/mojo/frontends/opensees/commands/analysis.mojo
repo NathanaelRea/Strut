@@ -1,4 +1,7 @@
+from solver.run_case.analysis.variable_time_step import VariableTimeStep
+from solver.run_case.nonlinear_convergence import convergence_norm_count
 from ..reply import Reply
+from solver.amd_order import require_amd_library
 from ..host import CommandHost
 from solver.run_case.analysis.arc_length import ArcLength
 from solver.run_case.analysis.eq_path import EQPath
@@ -6,16 +9,19 @@ from solver.run_case.analysis.hs_constraint import HSConstraint
 from solver.run_case.analysis.min_unbal_disp_norm import MinUnbalDispNorm
 from solver.run_case.input_types import (
     AnalysisInput,
+    AutoConstraintOptions,
     SolverAttemptInput,
     analysis_algorithm_tag,
+    hht_generalized_explicit_coefficients,
     integrator_type_tag,
     nonlinear_test_type_tag,
 )
 from solver.run_case.nonlinear_line_search import LineSearchKind
 from solver.run_case.nonlinear_acceleration import HallMethod, NewtonTangent
-from tag_types import AnalysisAlgorithmTag, IntegratorTypeTag
+from tag_types import AnalysisAlgorithmTag, ConstraintHandlerTag, IntegratorTypeTag
 from std.math import isfinite
 from engine_api.case_builder import CaseBuilder
+from engine_api.builder.patterns import apply_element_load_queries, freeze_element_load_queries
 from engine_api.builder.modal import set_modal_damping, solve_eigen
 from solver.run_case.input_types import canonical_analysis_system_name, constraint_handler_tag
 from solver.run_case.nonlinear_convergence import ConvergenceTestOptions
@@ -28,6 +34,37 @@ from engine_api.builder.analysis import (
     set_time,
     wipe_analysis,
 )
+
+
+def read_analyze_time[
+    A: CommandArgs
+](s: CaseBuilder, args: A) raises -> Tuple[Optional[Float64], Optional[VariableTimeStep]]:
+    var n = args.count()
+    if n > 2 and args.token(n - 1) == "-noFlush":
+        n -= 1
+    if not s.analysis_state.transient_analysis:
+        require(n == 2, "analyze argument form")
+        return (None, None)
+    require(n in [3, 6], "analyze expects steps, timestep and optional adaptive bounds")
+    var dt = args.number(2)
+    if n == 3:
+        return (Optional(dt), None)
+    expect(
+        s.analysis_state.variable_transient_analysis,
+        "analyze requires a variable transient analysis for adaptive bounds",
+    )
+    var minimum = args.number(3)
+    var maximum = args.number(4)
+    var desired_iterations = args.integer(5)
+    expect(
+        isfinite(minimum)
+        and isfinite(maximum)
+        and minimum > 0.0
+        and minimum <= maximum
+        and desired_iterations > 0,
+        "invalid adaptive timestep bounds or iteration target",
+    )
+    return (Optional(dt), Optional(VariableTimeStep(minimum, maximum, desired_iterations)))
 
 
 def handle[
@@ -45,6 +82,7 @@ def handle[
                 "BandGen",
                 "BandSPD",
                 "ProfileSPD",
+                "SProfileSPD",
                 "SuperLU",
                 "SparseGeneral",
                 "SparseGEN",
@@ -55,17 +93,34 @@ def handle[
                 "SparseSYM",
                 "SparseSPD",
                 "Diagonal",
+                "MPIDiagonal",
             ],
             "system solver " + name,
         )
+        var lumped_option = (
+            name in ["Diagonal", "MPIDiagonal"] and n > 2 and args.token(2) in ["lumped", "-lumped"]
+        )
+        var use_lumping = lumped_option and name == "Diagonal" and host.python_semantics()
+        if name == "MPIDiagonal" and not host.python_semantics():
+            name = "Diagonal"
         var kind = canonical_analysis_system_name(name)
         var options: List[String] = []
-        for i in range(2, n):
-            options.append(args.token(i))
+        if use_lumping:
+            options.append("lumped")
+        elif not lumped_option:
+            for i in range(2, n):
+                options.append(args.token(i))
         set_system(s, kind, options^)
     elif command == "numberer":
-        require(n == 2 and args.word(1) in ["RCM", "Plain"])
-        s.analysis_state.numberer = args.word(1)
+        expect(n >= 2, "numberer expects a type")
+        var kind = args.word(1)
+        if kind in ["ParallelPlain", "ParallelRCM"]:
+            require(host.python_semantics(), "parallel numberer requires OpenSeesPy")
+        else:
+            require(kind in ["RCM", "Plain", "AMD"], "numberer " + kind)
+        if kind == "AMD":
+            require_amd_library()
+        s.analysis_state.numberer = kind^
     elif command == "constraints":
         expect(n >= 2, "constraints expects a handler")
         var kind = args.word(1)
@@ -80,28 +135,89 @@ def handle[
             )
             s.analysis_state.penalty_sp = sp
             s.analysis_state.penalty_mp = mp
+        elif kind == "Auto":
+            var options = AutoConstraintOptions(None, 3.0, False)
+            var auto = False
+            var i = 2
+            while i < n:
+                var option = args.word(i)
+                i += 1
+                if option in ["-verbose", "-Verbose"]:
+                    options.verbose = True
+                elif option in ["-autoPenalty", "-AutoPenalty"]:
+                    expect(not options.user_penalty and i < n, "invalid Auto penalty options")
+                    options.orders_of_magnitude = args.number(i)
+                    auto = True
+                    i += 1
+                elif option in ["-userPenalty", "-UserPenalty"]:
+                    expect(not auto and i < n, "invalid Auto penalty options")
+                    options.user_penalty = args.number(i)
+                    i += 1
+            if s.input.analysis.constraints_tag == ConstraintHandlerTag.Auto and (
+                s.analysis_state.static_analysis or s.analysis_state.transient_analysis
+            ):
+                return Reply()
+            s.input.analysis.auto_constraints = options
+        elif kind == "Lagrange":
+            require(n in [2, 3, 4], "constraints Lagrange coefficient form")
+            var sp = args.number(2) if n == 4 or (n == 3 and host.python_semantics()) else 1.0
+            var mp = args.number(3) if n == 4 else 1.0
+            expect(isfinite(sp) and isfinite(mp), "Lagrange coefficients must be finite")
+            if s.input.analysis.constraints_tag == ConstraintHandlerTag.Lagrange and (
+                s.analysis_state.static_analysis or s.analysis_state.transient_analysis
+            ):
+                return Reply()
+            s.input.analysis.lagrange_sp = sp
+            s.input.analysis.lagrange_mp = mp
         else:
             require(
-                kind == "Transformation" or (n == 2 and kind in ["Plain", "Lagrange"]),
+                kind == "Transformation" or (n == 2 and kind == "Plain"),
                 "constraints " + kind,
             )
         s.analysis_state.has_constraints = True
         s.input.analysis.constraints = kind
         s.input.analysis.constraints_tag = constraint_handler_tag(kind)
     elif command == "algorithm":
+        if n >= 2 and args.token(1) == "MillerNewton":
+            expect(s.analysis_state.has_test, "MillerNewton requires a convergence test")
         s.analysis_state.algorithm = read_algorithm(n, args)
         s.analysis_state.linear_algorithm = args.word(1) == "Linear"
     elif command == "analysis":
         expect(n >= 2, "analysis expects a type")
-        require(n == 2, "analysis options")
         var kind = args.word(1)
-        require(kind in ["Static", "Transient"], "analysis " + kind)
+        var variable = kind in [
+            "VariableTransient",
+            "VariableTimeStepTransient",
+            "TransientWithVariableTimeStep",
+        ]
+        require(
+            n == 2 or (variable and n == 3 and args.token(2) == "-noWarnings"), "analysis options"
+        )
+        require(variable or kind in ["Static", "Transient"], "analysis " + kind)
+        if kind == "Transient" and s.analysis_state.variable_transient_analysis:
+            return Reply()
         s.analysis_state.preserve_newmark_on_initial_state_reset = False
         s.analysis_state.static_analysis = kind == "Static"
-        s.analysis_state.transient_analysis = kind == "Transient"
+        s.analysis_state.transient_analysis = kind == "Transient" or variable
+        s.analysis_state.variable_transient_analysis = variable
         s.analysis_state.eigen_initialized_transient = False
+        if variable:
+            if s.analysis_state.algorithm.algorithm == "":
+                s.analysis_state.algorithm.algorithm = "Newton"
+                s.analysis_state.algorithm.algorithm_tag = AnalysisAlgorithmTag.Newton
+            if not s.analysis_state.integrator or s.analysis_state.static_integrator:
+                var integrator = AnalysisInput()
+                integrator.integrator_type = "Newmark"
+                integrator.integrator_tag = IntegratorTypeTag.Newmark
+                s.analysis_state.integrator = integrator
+                s.analysis_state.static_integrator = False
+            if s.analysis_state.numberer == "":
+                s.analysis_state.numberer = "RCM"
+            if not s.analysis_state.has_system:
+                set_system(s, "ProfileSPD", [])
     elif command == "test":
         var (kind, tolerance, max_iterations, options) = read_test(n, args)
+        s.analysis_state.has_test = True
         s.analysis_state.test_type = kind
         s.analysis_state.test_options = options
         s.analysis_state.tolerance = tolerance
@@ -109,6 +225,19 @@ def handle[
     elif command == "integrator":
         expect(n >= 2, "integrator type is required")
         var kind = args.word(1)
+        if kind == "ParallelDisplacementControl":
+            require(host.python_semantics(), "ParallelDisplacementControl requires OpenSeesPy")
+            expect(
+                n in [5, 8],
+                (
+                    "ParallelDisplacementControl expects node, DOF, increment and optional adaptive"
+                    " bounds"
+                ),
+            )
+            kind = "DisplacementControl"
+        if kind in ["HarmonicSteadyState", "HarmonicSS"]:
+            require(host.python_semantics(), "HarmonicSteadyState requires OpenSeesPy")
+            kind = "HarmonicSteadyState"
         var static = kind in [
             "LoadControl",
             "DisplacementControl",
@@ -117,6 +246,7 @@ def handle[
             "EQPath",
             "MinUnbalDispNorm",
             "HSConstraint",
+            "HarmonicSteadyState",
         ]
         if static:
             s.analysis_state.integrator = _static_integrator(n, args, kind)
@@ -131,6 +261,9 @@ def handle[
     elif command == "wipeAnalysis":
         require(n == 1, "wipeAnalysis options")
         wipe_analysis(s)
+    elif command == "setCreep":
+        expect(n >= 2, "setCreep expects an integer flag")
+        s.analysis_state.creep_enabled = args.integer(1) == 1
     elif command == "setTime":
         expect(n >= 2, "setTime expects one value")
         require(n == 2, "setTime trailing options")
@@ -142,8 +275,9 @@ def handle[
         require(n == 1, "initialize options")
         s.analysis_state.pending_initialize = True
     elif command == "loadConst":
-        require(n == 3 and args.word(1) == "-time", "loadConst form (expected -time value)")
-        load_const(s, args.number(2))
+        require(n == 1 or (n == 3 and args.word(1) == "-time"), "loadConst arguments")
+        load_const(s, args.number(2) if n == 3 else s.analysis_state.current_time)
+        freeze_element_load_queries(s)
     elif command == "eigen":
         expect(n >= 2, "eigen requires a mode count")
         var modes = args.integer(n - 1)
@@ -169,12 +303,16 @@ def handle[
                 lapack = True
         var values = solve_eigen(s, modes, standard, largest and not lapack)
         return Reply(values^)
-    elif command == "modalDamping":
-        expect(n >= 2, "modalDamping expects damping ratios")
+    elif command in ["modalDamping", "modalDampingQ"]:
+        expect(n >= 2, command + " expects damping ratios")
+        expect(
+            s.analysis_state.eigen_modes > 0 or not host.python_semantics(),
+            command + " requires eigen",
+        )
         var ratios: List[Float64] = []
-        for i in range(1, min(n, s.analysis_state.eigen_modes + 1)):
+        for i in range(1, n):
             ratios.append(args.number(i))
-        set_modal_damping(s, ratios^)
+        set_modal_damping(s, ratios^, command == "modalDamping")
     elif command == "analyze":
         if s.analysis_state.eigen_initialized_transient and not s.analysis_state.transient_analysis:
             require(n == 3, "analyze arguments after eigen")
@@ -198,13 +336,21 @@ def handle[
             s.analysis_state.static_analysis or s.analysis_state.transient_analysis,
             "analysis type must be set before analyze",
         )
-        require(n == (3 if s.analysis_state.transient_analysis else 2), "analyze argument form")
-        var dt: Optional[Float64] = None
-        if n == 3:
-            dt = args.number(2)
+        var (dt, variable_step) = read_analyze_time(s, args)
         var steps = args.integer(1)
+        if variable_step and Float64(steps) * dt.value() <= 0.0:
+            return Reply(0)
         var options = host.batch_step_options(s, steps)
-        analyze(s, steps, dt, options.attempts, options.continuation, options.displacement_limit)
+        analyze(
+            s,
+            steps,
+            dt,
+            options.attempts,
+            options.continuation,
+            options.displacement_limit,
+            variable_step,
+        )
+        apply_element_load_queries(s, s.analysis_state.current_time)
         return Reply(0)
     elif command == "nodeDisp":
         expect(n >= 2 and s.dimension > 0, "nodeDisp expects a node id")
@@ -318,6 +464,31 @@ def read_algorithm[A: CommandArgs](n: Int, args: A) raises -> SolverAttemptInput
             attempt.acceleration.current_weight = 0.0
         else:
             attempt.acceleration.current_weight = multiplier
+        return attempt
+    if kind == "MillerNewton":
+        attempt.algorithm = kind
+        attempt.algorithm_tag = AnalysisAlgorithmTag.MillerNewton
+        attempt.acceleration.iterate = NewtonTangent.NoTangent
+        var i = 2
+        while i < n:
+            var option = args.word(i)
+            i += 1
+            require(i < n, kind + " option " + option)
+            if option == "-increment":
+                var tangent = args.word(i)
+                require(
+                    tangent in ["current", "initial"], "MillerNewton increment tangent " + tangent
+                )
+                attempt.acceleration.increment = (
+                    NewtonTangent.Initial if tangent == "initial" else NewtonTangent.Current
+                )
+            elif option == "-iterate":
+                _ = args.word(i)
+            elif option == "-maxDim":
+                _ = args.integer(i)
+            else:
+                require(False, kind + " option " + option)
+            i += 1
         return attempt
     if kind in ["SecantNewton", "RaphsonNewton", "PeriodicNewton"]:
         attempt.algorithm = kind
@@ -435,13 +606,29 @@ def _transient_integrator[A: CommandArgs](n: Int, args: A, kind: String) raises 
     input.integrator_tag = integrator_type_tag(kind)
     var end = n
     if (
-        kind in ["HHTExplicit", "KRAlphaExplicit", "AlphaOS", "AlphaOSGeneralized"]
+        kind
+        in [
+            "HHTExplicit",
+            "KRAlphaExplicit",
+            "AlphaOS",
+            "AlphaOSGeneralized",
+            "AlphaOS_TP",
+            "AlphaOSGeneralized_TP",
+        ]
         and n > 2
         and args.token(n - 1) == "-updateElemDisp"
     ):
         input.integrator_update_element_disp = True
         end -= 1
-    if kind == "Newmark":
+    if input.integrator_tag == IntegratorTypeTag.GimmeMCK:
+        require(
+            n >= 5, "GimmeMCK expects mass, damping, current and optional initial stiffness weights"
+        )
+        input.integrator_alpha_m = args.number(2)
+        input.integrator_alpha_f = args.number(3)
+        input.integrator_step = args.number(4)
+        input.integrator_theta = args.number(5) if n > 5 else 0.0
+    elif kind == "Newmark":
         require(n == 4 or (n == 6 and args.word(4) == "-form"), "Newmark integrator form")
         input.integrator_gamma = args.number(2)
         input.integrator_beta = args.number(3)
@@ -450,7 +637,7 @@ def _transient_integrator[A: CommandArgs](n: Int, args: A, kind: String) raises 
             require(form.byte_length() > 0, "Newmark integration form")
             input.integrator_form = String(form[byte=0:1])
             require(input.integrator_form in ["D", "V", "A"], "Newmark integration form " + form)
-    elif kind in ["HHT", "GeneralizedAlpha", "AlphaOS"]:
+    elif kind in ["HHT", "HHT_TP", "GeneralizedAlpha", "AlphaOS", "AlphaOS_TP"]:
         var alpha_count = 2 if kind == "GeneralizedAlpha" else 1
         require(end in [2 + alpha_count, 4 + alpha_count], kind + " integrator form")
         input.integrator_alpha_f = args.number(2 + alpha_count - 1)
@@ -460,11 +647,20 @@ def _transient_integrator[A: CommandArgs](n: Int, args: A, kind: String) raises 
         var base = 1.0 + difference
         input.integrator_gamma = 0.5 + difference
         input.integrator_beta = 0.25 * base * base
-        if end == 4 + alpha_count:
+        if kind == "HHT_TP" and end == 5:
+            input.integrator_beta = args.number(3)
+            input.integrator_gamma = args.number(4)
+        elif end == 4 + alpha_count:
             input.integrator_gamma = args.number(end - (2 if kind == "HHT" else 1))
             input.integrator_beta = args.number(end - (1 if kind == "HHT" else 2))
-    elif kind in ["KRAlphaExplicit", "AlphaOSGeneralized"]:
-        if kind == "AlphaOSGeneralized" and end == 6:
+    elif kind in [
+        "KRAlphaExplicit",
+        "AlphaOSGeneralized",
+        "AlphaOSGeneralized_TP",
+        "HHTGeneralized",
+        "HHTGeneralized_TP",
+    ]:
+        if kind != "KRAlphaExplicit" and end == 6:
             input.integrator_alpha_m = args.number(2)
             input.integrator_alpha_f = args.number(3)
             input.integrator_beta = args.number(4)
@@ -477,6 +673,23 @@ def _transient_integrator[A: CommandArgs](n: Int, args: A, kind: String) raises 
             input.integrator_alpha_f = 1.0 / (1.0 + rho)
             input.integrator_gamma = 0.5 * (3.0 - rho) / (1.0 + rho)
             input.integrator_beta = 1.0 / (1.0 + rho) / (1.0 + rho)
+    elif kind in ["HHTGeneralizedExplicit", "HHTGeneralizedExplicit_TP"]:
+        if kind == "HHTGeneralizedExplicit" and n in [5, 7]:
+            input.integrator_update_element_disp = args.word(n - 1) == "-updateElemDisp"
+            end -= 1
+        require(end in [4, 6], kind + " integrator form")
+        input.integrator_alpha_f = args.number(3)
+        if end == 4:
+            var alpha_i, beta, gamma = hht_generalized_explicit_coefficients(
+                args.number(2), input.integrator_alpha_f
+            )
+            input.integrator_alpha_m = alpha_i
+            input.integrator_beta = beta
+            input.integrator_gamma = gamma
+        else:
+            input.integrator_alpha_m = args.number(2)
+            input.integrator_beta = args.number(4)
+            input.integrator_gamma = args.number(5)
     elif kind == "HHTExplicit":
         require(end in [3, 4], kind + " integrator form")
         input.integrator_alpha_f = args.number(2)
@@ -516,9 +729,14 @@ def _transient_integrator[A: CommandArgs](n: Int, args: A, kind: String) raises 
             and kind
             in [
                 "TRBDF2",
+                "TRBDF3",
+                "PFEM",
                 "Bathe",
+                "Bathe3",
                 "Houbolt",
                 "CentralDifference",
+                "CentralDifferenceAlternative",
+                "CentralDifferenceNoDamping",
                 "ExplicitDifference",
                 "Explicitdifference",
             ],
@@ -531,7 +749,28 @@ def _static_integrator[A: CommandArgs](n: Int, args: A, kind: String) raises -> 
     var input = AnalysisInput()
     input.integrator_type = kind
     input.integrator_tag = integrator_type_tag(kind)
-    if kind in ["LoadControl", "MinUnbalDispNorm"]:
+    if kind == "HarmonicSteadyState":
+        require(n in [4, 7], "HarmonicSteadyState integrator form")
+        input.integrator_tag = IntegratorTypeTag.LoadControl
+        input.integrator_step = args.number(2)
+        input.integrator_theta = args.number(3)
+        expect(
+            isfinite(input.integrator_step)
+            and isfinite(input.integrator_theta)
+            and input.integrator_theta != 0.0,
+            "HarmonicSteadyState requires a finite increment and nonzero period",
+        )
+        input.has_integrator_step = True
+        input.integrator_min_step = input.integrator_step
+        input.integrator_max_step = input.integrator_step
+        if n == 7:
+            input.integrator_num_iter = args.integer(4)
+            input.has_integrator_num_iter = True
+            input.integrator_min_step = args.number(5)
+            input.integrator_max_step = args.number(6)
+            input.has_integrator_min_step = True
+            input.has_integrator_max_step = True
+    elif kind in ["LoadControl", "MinUnbalDispNorm"]:
         var determinant = (
             kind == "MinUnbalDispNorm" and n >= 4 and args.token(n - 1) in ["-det", "-determinant"]
         )
@@ -604,3 +843,23 @@ def _static_integrator[A: CommandArgs](n: Int, args: A, kind: String) raises -> 
             optional_number(args, n, 5, 1.0),
         )
     return input^
+
+
+def empty_analysis_response(builder: CaseBuilder, command: String, python: Bool) raises -> Reply:
+    ref state = builder.analysis_state
+    var has_analysis = state.static_analysis or state.transient_analysis
+    if command == "systemSize":
+        if state.has_system or has_analysis:
+            return Reply(0)
+        if python:
+            raise Error("no system is set")
+        return Reply(clear=True)
+    if command == "nodeDOFs":
+        raise Error("nodeDOFs DOF group null")
+    if not state.has_test and (not has_analysis or state.linear_algorithm):
+        raise Error("no convergence test")
+    if command == "testIter":
+        return Reply(0)
+    var tag = nonlinear_test_type_tag(state.test_type)
+    var count = convergence_norm_count(tag, state.max_iterations)
+    return Reply(List[Float64](length=count, fill=0.0))

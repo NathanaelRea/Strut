@@ -1,0 +1,8 @@
+{
+  "name": "strut_parity_material_concrete01_sitc_fibers",
+  "entry_tcl": "tests/fixtures/strut_parity/material_concrete01_sitc_fibers.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "tcl_source_version": "3.8.0"
+}

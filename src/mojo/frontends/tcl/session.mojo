@@ -1,8 +1,14 @@
+from frontends.opensees.reply import Reply
+from tag_types import AnalysisAlgorithmTag
+from frontends.opensees.commands.stochastic_process import definition_commands
+from frontends.opensees.commands.log_file import configure_log, write_diagnostic
+from .files import LOG_PUTS
 from std.ffi import external_call
 from std.memory.alloc import unsafe_alloc
 from std.os import getenv
 from std.os.path import dirname, realpath
 from std.pathlib import Path
+from solver.run_case.input_types import RecorderInput
 from solver.run_case.recorder.output import RecorderTarget, recorder_filename
 from strut_io import CaseSourceInfo, make_output_dir
 from tag_types import RecorderTypeTag
@@ -14,6 +20,7 @@ from .arguments import (
     Command,
     TclArgs,
     create_interpreter,
+    request_tcl_exit,
     eval,
     integer,
     number,
@@ -23,47 +30,73 @@ from .arguments import (
     tcl_string,
     word,
 )
+from .recorder_metadata import json_string
 from .fiber_body import handle_fiber_body_command
+from frontends.opensees.commands.process_timer import tcl_timer_command
+from .recorder_envelope import envelope_rows as reduce_envelope_rows
+from .runtime import TclRuntime, is_serial_command
+from .reliability import TclReliability
 from .host import TclHost
-from .reply import render_reply, value_list
+from .model_print import print_tcl_model
+from frontends.opensees.commands.interface_points import generate_interface_points
+from frontends.opensees.commands.model_print import ModelMetadata
+from .reply import (
+    set_default_units,
+    render_load_data,
+    render_reply,
+    render_tester_result,
+    value_list,
+)
 
 
 struct _RecorderGroup(Movable):
+    var tag: Int
     var name: String
+    var time_file: String
+    var algorithm_iteration: Bool
     var category: String
     var include_time: Bool
     var files: List[String]
     var lower_force: Bool
     var start_step: Int
-    var explicit: List[Tuple[Int, String]]
+    var envelope_start: Int
+    var envelope_reset: Optional[Int]
+    var last_explicit_time: Float64
+    var explicit: List[Tuple[Int, Float64, String]]
 
-    def __init__(out self, var name: String, include_time: Bool, start_step: Int):
+    def __init__(out self, tag: Int, var name: String, include_time: Bool, start_step: Int):
+        self.tag = tag
         self.name = name^
+        self.time_file = ""
+        self.algorithm_iteration = False
         self.category = ""
         self.include_time = include_time
         self.files = []
         self.lower_force = False
         self.start_step = start_step
+        self.envelope_start = 0
+        self.envelope_reset = None
+        self.last_explicit_time = 0.0
         self.explicit = []
 
 
 def check_recorder_path(name: String) raises:
     require(name != "", "interactive recorder without -file")
-    require(not name.startswith("/"), "absolute interactive recorder filename")
-    for component in name.split("/"):
+    var relative = String(name[byte=1:]) if name.startswith("/") else name.copy()
+    for component in relative.split("/"):
         var part = String(component)
         require(part != "" and part != "." and part != "..", "interactive recorder filename")
-    for char in name.as_bytes():
-        require(
-            (UInt8(48) <= char <= UInt8(57))
-            or (UInt8(65) <= char <= UInt8(90))
-            or (UInt8(97) <= char <= UInt8(122))
-            or char in [UInt8(45), UInt8(46), UInt8(47), UInt8(95)],
-            "recorder filename for interactive output",
-        )
+    for byte in name.as_bytes():
+        expect(byte != 0, "NUL in interactive recorder filename")
+
+
+comptime MODAL_TIME_RECORDER = "__tcl_modal_recording"
 
 
 struct _ModalRecorder(Movable):
+    var tag: Int
+    var active: Bool
+    var precision: Int
     var name: String
     var nodes: List[Int]
     var dofs: List[Int]
@@ -78,7 +111,12 @@ struct _ModalRecorder(Movable):
         var dofs: List[Int],
         mode: Int,
         include_time: Bool,
+        tag: Int,
+        precision: Int,
     ):
+        self.tag = tag
+        self.active = True
+        self.precision = precision
         self.name = name^
         self.nodes = nodes^
         self.dofs = dofs^
@@ -88,9 +126,13 @@ struct _ModalRecorder(Movable):
 
 
 struct _TclSessionScript:
+    var runtime: TclRuntime
     var session: OpenSeesSession
     var next_recorder_output: Int
     var unsupported: String
+    var exit_code: Optional[Int]
+    var converted_file: Bool
+    var reliability: TclReliability
     var analyzed: Bool
     var committed_steps: Int
     var domain_replay: Bool
@@ -99,8 +141,10 @@ struct _TclSessionScript:
     var domain: Int
     var recorder_groups: List[_RecorderGroup]
     var modal_recorders: List[_ModalRecorder]
+    var modal_time_recording: Bool
     var queries: Dict[String, String]
     var metadata: List[String]
+    var model_metadata: ModelMetadata
     var registrations: List[Raw]
     var written_paths: List[String]
 
@@ -117,8 +161,10 @@ struct _TclSessionScript:
         self.domain = 1
         self.recorder_groups = []
         self.modal_recorders = []
+        self.modal_time_recording = False
         self.queries = {}
         self.metadata = []
+        self.model_metadata = ModelMetadata()
         self.registrations = []
         self.written_paths = []
         self.session = OpenSeesSession(
@@ -127,6 +173,10 @@ struct _TclSessionScript:
         self.domain_replay = replay_mode == "domains"
         self.next_recorder_output = 0
         self.unsupported = ""
+        self.exit_code = None
+        self.converted_file = False
+        self.runtime = TclRuntime()
+        self.reliability = TclReliability()
         self.analyzed = False
         self.committed_steps = 0
 
@@ -150,6 +200,7 @@ struct _TclSessionScript:
         var nodes: List[Int] = []
         var dofs: List[Int] = []
         var include_time = False
+        var precision = 6
         var i = 2
         while i < response_index:
             var option = word(words, i)
@@ -160,7 +211,7 @@ struct _TclSessionScript:
                 i += 1
             elif option == "-precision":
                 require(i < response_index, "Node eigen recorder precision")
-                _ = integer(interp, words, i)
+                precision = integer(interp, words, i)
                 i += 1
             elif option == "-time" or option == "-load":
                 include_time = True
@@ -188,18 +239,53 @@ struct _TclSessionScript:
                 nodes.append(tag)
             sort(nodes)
         if not self.session.compute_only:
-            self.modal_recorders.append(_ModalRecorder(name^, nodes^, dofs^, mode, include_time))
+            for i in range(len(self.modal_recorders) - 1, -1, -1):
+                if self.modal_recorders[i].name == name and not self.modal_recorders[i].active:
+                    _ = self.modal_recorders.pop(i)
+            Path(name).write_text("")
+            self.modal_recorders.append(
+                _ModalRecorder(
+                    name^, nodes^, dofs^, mode, include_time, self.session.recorder_tag, precision
+                )
+            )
+            if include_time and not self.modal_time_recording:
+                var clock = RecorderInput()
+                clock.type_tag = RecorderTypeTag.NodeDisplacement
+                clock.output = MODAL_TIME_RECORDER
+                clock.query_time = True
+                self.session.builder.input.recorders.append(clock^)
+                self.session.recorder_changed = True
+                self.modal_time_recording = True
         return True
 
-    def sample_modes(mut self, interp: Raw, count: Int) raises:
-        if self.session.modal_count == 0 or count <= 0:
-            return
+    def has_active_modal_recorders(self) -> Bool:
         for i in range(len(self.modal_recorders)):
             ref recorder = self.modal_recorders[i]
+            if recorder.active:
+                return True
+        return False
+
+    def sample_modes(mut self, interp: Raw, count: Int, explicit: Bool = False) raises:
+        if self.session.modal_count == 0 or count <= 0 or not self.has_active_modal_recorders():
+            return
+        var times: List[Float64] = []
+        if self.modal_time_recording and not explicit:
+            self.session.solver.flush_recorders()
+            var path = self.session.output + "/" + MODAL_TIME_RECORDER + "_time.out"
+            var contents = Path(path).read_text()
+            for value in contents.split():
+                times.append(Float64(value))
+            expect(len(times) >= count, "missing modal recorder sample times")
+        for i in range(len(self.modal_recorders)):
+            ref recorder = self.modal_recorders[i]
+            if not recorder.active:
+                continue
             var first = recorder.mode if recorder.mode > 0 else 1
             var last = recorder.mode if recorder.mode > 0 else self.session.modal_count
             require(last <= self.session.modal_count, "Node eigen recorder missing mode")
-            var text = String()
+            var normalized = String()
+            var physical: List[String] = []
+            var fmt = "%." + String(max(0, recorder.precision)) + "g"
             for mode in range(first, last + 1):
                 var row: List[Float64] = []
                 for tag in recorder.nodes:
@@ -208,9 +294,19 @@ struct _TclSessionScript:
                         for dof in recorder.dofs:
                             expect(1 <= dof <= len(values), "Node eigen recorder DOF out of range")
                             row.append(values[dof - 1])
-                text += value_list(interp, row, 0, len(row), "%.17g") + "\n"
-            for _ in range(count):
-                recorder.text += text
+                normalized += value_list(interp, row, 0, len(row), "%.17g") + "\n"
+                physical.append(value_list(interp, row, 0, len(row), fmt))
+            with open(recorder.name, "a") as output:
+                for step in range(count):
+                    recorder.text += normalized
+                    var prefix = String()
+                    if recorder.include_time:
+                        var time = self.session.time if explicit else times[
+                            len(times) - count + step
+                        ]
+                        prefix = value_list(interp, [time], 0, 1, fmt) + " "
+                    for row in physical:
+                        output.write(prefix + row + "\n")
 
     def track_recorder(mut self, words: Words, count: Int, start: Int) raises:
         if self.session.compute_only or start == len(self.session.builder.input.recorders):
@@ -229,7 +325,9 @@ struct _TclSessionScript:
         check_recorder_path(name)
         for i in range(len(self.recorder_groups)):
             require(self.recorder_groups[i].name != name, "reused interactive recorder filename")
-        var group = _RecorderGroup(name^, include_time, self.committed_steps)
+        var group = _RecorderGroup(
+            self.session.recorder_tag - 1, name^, include_time, self.committed_steps
+        )
         for i in range(start, len(self.session.builder.input.recorders)):
             ref rec = self.session.builder.input.recorders[i]
             if self.session.live and series >= 0:
@@ -237,6 +335,17 @@ struct _TclSessionScript:
             var stem = "__tcl_recorder_" + String(self.next_recorder_output)
             self.next_recorder_output += 1
             rec.output = stem
+            rec.raw_envelope = rec.type_tag in [
+                RecorderTypeTag.EnvelopeNodeDisplacement,
+                RecorderTypeTag.EnvelopeNodeAcceleration,
+                RecorderTypeTag.EnvelopeElementForce,
+                RecorderTypeTag.EnvelopeElementLocalForce,
+            ]
+            if i == start:
+                group.algorithm_iteration = rec.algorithm_iteration
+                if include_time:
+                    rec.query_time = True
+                    group.time_file = stem + "_time.out"
             if rec.type_tag in [
                 RecorderTypeTag.NodeDisplacement,
                 RecorderTypeTag.NodeReaction,
@@ -292,6 +401,19 @@ struct _TclSessionScript:
                     group.category = "envelope_element_force"
                 elif rec.type_tag == RecorderTypeTag.EnvelopeElementLocalForce:
                     group.category = "envelope_element_local_force"
+                elif rec.type_tag == RecorderTypeTag.ContinuumResponse:
+                    if rec.continuum_response == "recorderTime":
+                        group.category = "recorder_time"
+                    elif rec.continuum_response == "section force":
+                        group.category = "section_force"
+                    elif rec.continuum_response == "section deformation":
+                        group.category = "section_deformation"
+                    elif rec.continuum_response == "basicForce":
+                        group.category = "element_basic_force"
+                    elif rec.continuum_response == "basicDeformation":
+                        group.category = "element_deformation"
+                    else:
+                        group.category = "raw_table"
                 elif rec.type_tag == RecorderTypeTag.QuadStress:
                     group.category = "quad_stress"
                 elif rec.type_tag == RecorderTypeTag.QuadStrain:
@@ -301,6 +423,11 @@ struct _TclSessionScript:
                 elif rec.type_tag == RecorderTypeTag.ElementForce:
                     group.category = "element_force"
                     group.lower_force = self.session.builder.dimension == 1
+                    if group.lower_force:
+                        for element in self.session.builder.input.elements:
+                            if element.id == tag and element.type == "twoNodeLinkSection":
+                                group.lower_force = False
+                                break
                 else:
                     require(False, "interactive recorder " + word(words, count - 1))
                 group.files.append(
@@ -313,9 +440,13 @@ struct _TclSessionScript:
     def record_static(mut self, interp: Raw) raises:
         for index in range(len(self.recorder_groups)):
             ref group = self.recorder_groups[index]
+            if group.algorithm_iteration:
+                continue
             var row: List[Float64] = []
             var active = False
             for rec in self.session.builder.input.recorders:
+                if rec.output == MODAL_TIME_RECORDER:
+                    continue
                 var file = String()
                 if rec.type_tag == RecorderTypeTag.NodeDisplacement:
                     var tag = self.session.builder.input.recorder_nodes_pool[rec.node_offset]
@@ -353,14 +484,95 @@ struct _TclSessionScript:
                         for value in values:
                             row.append(value)
             if active:
+                group.last_explicit_time = self.session.time
                 group.explicit.append(
                     (
                         self.committed_steps - group.start_step,
+                        self.session.time,
                         value_list(interp, row, 0, len(row), "%.17g") + "\n",
                     )
                 )
 
-    def recorder_text(self, interp: Raw, group: _RecorderGroup) raises -> String:
+    def recorder_value(mut self, interp: Raw, args: TclArgs) raises -> Float64:
+        expect(args.count() >= 3, "recorderValue expects recorder tag and column")
+        var tag = args.integer(1)
+        var column = args.integer(2) - 1
+        var offset = args.integer(3) if args.count() >= 4 else 0
+        expect(column >= 0, "recorderValue columns start at one")
+        if self.session.opened:
+            self.session.solver.flush_recorders()
+        for index in range(len(self.recorder_groups)):
+            ref group = self.recorder_groups[index]
+            if group.tag != tag:
+                continue
+            require(not group.algorithm_iteration, "recorderValue algorithm recorder")
+            var envelope = group.category.startswith("envelope_")
+            if envelope:
+                expect(0 <= offset <= 2, "recorderValue envelope row offset")
+                var text = self.raw_recorder_text(interp, group)
+                var rows = self.envelope_rows(group, text)
+                if len(rows[0]) <= column:
+                    return 0.0
+                if args.count() >= 5 and args.token(4) == "-reset":
+                    # The reference keeps the old values until a new sample arrives.
+                    var sample_count = len(text.strip().split("\n"))
+                    if group.envelope_reset and group.envelope_reset.value() < sample_count:
+                        group.envelope_start = group.envelope_reset.value()
+                    group.envelope_reset = sample_count
+                return rows[2 - offset][column]
+            var text = self.raw_recorder_text(interp, group)
+            if text.strip() == "":
+                return 0.0
+            if group.include_time:
+                if column == 0:
+                    var path = Path(self.session.output + "/" + group.time_file)
+                    var sample_time = 0.0
+                    var samples = 0
+                    if path.exists():
+                        var times = path.read_text().split()
+                        samples = len(times)
+                        if samples > 0:
+                            sample_time = Float64(times[samples - 1])
+                    if len(group.explicit) > 0:
+                        var (index, _, _) = group.explicit[len(group.explicit) - 1].copy()
+                        if index >= samples:
+                            return group.last_explicit_time
+                    return sample_time
+                column -= 1
+            var lines = text.strip().split("\n")
+            var row = lines[len(lines) - 1].split()
+            return Float64(row[column]) if column < len(row) else 0.0
+        raise Error("unknown recorder tag")
+
+    def envelope_rows(self, group: _RecorderGroup, text: String) raises -> List[List[Float64]]:
+        var times = String()
+        if group.include_time and text.strip().byte_length() > 0:
+            times = Path(self.session.output + "/" + group.time_file).read_text()
+        return reduce_envelope_rows(
+            text, times, group.include_time, group.envelope_start, group.envelope_reset
+        )
+
+    def recorder_text(
+        self, interp: Raw, group: _RecorderGroup, include_time: Bool = False
+    ) raises -> String:
+        if not group.category.startswith("envelope_"):
+            return self.raw_recorder_text(interp, group, include_time and group.include_time)
+        var raw = self.raw_recorder_text(interp, group)
+        var output = String()
+        for row in self.envelope_rows(group, raw):
+            if len(row) > 0:
+                if group.include_time and not include_time:
+                    var responses: List[Float64] = []
+                    for column in range(1, len(row), 2):
+                        responses.append(row[column])
+                    output += value_list(interp, responses, 0, len(responses), "%.17g") + "\n"
+                else:
+                    output += value_list(interp, row, 0, len(row), "%.17g") + "\n"
+        return output^
+
+    def raw_recorder_text(
+        self, interp: Raw, group: _RecorderGroup, include_time: Bool = False
+    ) raises -> String:
         var columns: List[List[String]] = []
         for name in group.files:
             var file = Path(self.session.output + "/" + name)
@@ -371,15 +583,25 @@ struct _TclSessionScript:
                     if line_slice.byte_length() != 0:
                         lines.append(String(line_slice))
             columns.append(lines^)
+        var times: List[Float64] = []
+        if include_time and len(columns[0]):
+            var contents = Path(self.session.output + "/" + group.time_file).read_text()
+            for token in contents.split():
+                times.append(Float64(token))
+            expect(len(times) == len(columns[0]), "inconsistent recorder sample times")
         var buffer = String()
         var explicit = 0
         for j in range(len(columns[0]) + 1):
             while explicit < len(group.explicit) and group.explicit[explicit][0] == j:
-                buffer += group.explicit[explicit][1]
+                if include_time:
+                    buffer += String(group.explicit[explicit][1]) + " "
+                buffer += group.explicit[explicit][2]
                 explicit += 1
             if j == len(columns[0]):
                 break
             var row: List[Float64] = []
+            if include_time:
+                row.append(times[j])
             for i in range(len(columns)):
                 expect(len(columns[i]) == len(columns[0]), "inconsistent recorder histories")
                 var step = 2 if group.lower_force else 1
@@ -424,48 +646,60 @@ struct _TclSessionScript:
                 self.session.solver.flush_recorders()
             var path = self.session.output + "/published/" + name
             make_output_dir(dirname(path))
-            Path(path).write_text(self.recorder_text(interp, group))
+            Path(path).write_text(self.recorder_text(interp, group, include_time=True))
             return path
+        for i in range(len(self.modal_recorders)):
+            ref recorder = self.modal_recorders[i]
+            if recorder.name == name:
+                return name.copy()
         var scratch = self.scratch_path(name)
         if Path(scratch).exists():
             return scratch
         return self.session.source.case_dir + "/" + name
+
+    def publish_recorder(self, name: String, text: String, domain_output: Bool) raises -> String:
+        var relative = name.copy()
+        if name.startswith("/"):
+            relative = "__strut_absolute" + name
+        if domain_output:
+            relative = "__strut_domains/" + String(self.domain) + "/" + relative
+        var destination = self.output + "/" + relative
+        make_output_dir(dirname(destination))
+        Path(destination).write_text(text)
+        return relative^
 
     def finish_domain(mut self, interp: Raw) raises:
         self.session.close_domain()
         for group_index in range(len(self.recorder_groups)):
             ref group = self.recorder_groups[group_index]
             var buffer = self.recorder_text(interp, group)
-            var relative = group.name.copy()
+            if group.name.startswith("/"):
+                Path(group.name).write_text(
+                    self.recorder_text(
+                        interp, group, include_time=True
+                    ) if group.include_time else buffer
+                )
+            var relative = self.publish_recorder(group.name, buffer, self.session.live)
             if self.session.live:
-                var folder = "__strut_domains/" + String(self.domain)
-                relative = folder + "/" + group.name
                 self.metadata.append(
-                    '"'
-                    + relative
-                    + '": {"category": "'
-                    + group.category
-                    + '", "include_time": '
+                    json_string(relative)
+                    + ': {"category": '
+                    + json_string(group.category)
+                    + ', "include_time": '
                     + ("true" if group.include_time else "false")
                     + "}"
                 )
-            var destination = self.output + "/" + relative
-            make_output_dir(dirname(destination))
-            Path(destination).write_text(buffer)
         for i in range(len(self.modal_recorders)):
             ref recorder = self.modal_recorders[i]
-            var relative = "__strut_domains/" + String(self.domain) + "/" + recorder.name
-            var destination = self.output + "/" + relative
-            make_output_dir(dirname(destination))
-            Path(destination).write_text(recorder.text)
+            var relative = self.publish_recorder(recorder.name, recorder.text, True)
             self.metadata.append(
-                '"'
-                + relative
-                + '": {"category": "modal_eigen", "include_time": '
+                json_string(relative)
+                + ': {"category": "modal_eigen", "include_time": '
                 + ("true" if recorder.include_time else "false")
                 + "}"
             )
         self.modal_recorders.clear()
+        self.modal_time_recording = False
         self.recorder_groups.clear()
         self.committed_steps = 0
         self.domain += 1
@@ -503,6 +737,7 @@ struct _TclSessionScript:
 struct _RegisteredCommand(Movable):
     var state: Raw
     var name: String
+    var callback: Command
 
 
 def _release_command(context: Raw):
@@ -524,9 +759,63 @@ def _builder_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
         command = unqualified^
     try:
         var args = TclArgs(interp, words, Int(count))
+        if command == "strut_log_puts":
+            var message = args.word(1)
+            if args.integer(2) == 1:
+                message += "\n"
+            write_diagnostic(message)
+            result(interp, "")
+            return 0
+        if command == "sensitivityIntegrator":
+            result(interp, "")
+            return 0
+        if command == "setMaxOpenFiles":
+            if args.count() < 2:
+                raise Error("setMaxOpenFiles expects a file limit")
+            _ = args.integer(1)
+            write_diagnostic("setMaxOpenFiles FAILED: - command not available on this machine\n")
+            result(interp, "")
+            return 0
+        if command == "logFile":
+            if not configure_log(args):
+                return 1
+            state[].converted_file = True
+            return eval(interp, LOG_PUTS)
+        if command in ["start", "stop", "setPrecision"]:
+            if not tcl_timer_command(command, args):
+                return 1
+            state[].converted_file = True
+            result(interp, "")
+            return 0
         if command == "strut_end_pattern":
             state[].session.end_pattern()
             return 0
+        if is_serial_command(command):
+            var response = state[].runtime.apply(command)
+            state[].converted_file = True
+            render_reply(interp, response)
+            return 0
+        if command == "defaultUnits":
+            set_default_units(interp, args)
+            state[].model_metadata.set_units(args)
+            state[].converted_file = True
+            return 0
+        if command in ["print", "printModel"]:
+            print_tcl_model(state[].session, state[].model_metadata, args)
+            state[].converted_file = True
+            result(interp, "")
+            return 0
+        if command == "generateInterfacePoints":
+            state[].session.check_builder_command(command, args)
+            var tag = generate_interface_points(state[].session.builder, args)
+            var message = String()
+            if tag:
+                message = String(tag.value())
+                while message.byte_length() < 10:
+                    message = " " + message
+            result(interp, message)
+            return 0
+        var previous_mode = state[].session.commands.tester_mode()
         if command == "wipe":
             expect(
                 count == 1 or (count == 2 and word(words, 1).lower() == "all"),
@@ -534,10 +823,60 @@ def _builder_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
             )
             state[].finish_domain(interp)
             state[].next_recorder_output = 0
-        if command in ["patch", "layer", "fiber"]:
+        if command in ["patch", "layer", "fiber", "Hfiber"]:
             state[].session.check_builder_command(command, args)
             handle_fiber_body_command(args, command)
             return 0
+        if command == "parameter" and args.count() >= 3 and args.token(2) == "randomVariable":
+            expect(state[].reliability.enabled, "random-variable parameter requires reliability")
+            require(args.count() == 4, "random-variable parameter object binding")
+            var parameter = args.integer(1)
+            var variable = args.integer(3)
+            expect(variable in state[].reliability.variables, "unknown random variable")
+            var binding = (
+                "parameter "
+                + String(parameter)
+                + " "
+                + String(state[].reliability.variables[variable].value)
+            )
+            var status = eval(interp, binding)
+            if status == 0:
+                state[].reliability.random_parameters[variable] = parameter
+            return status
+        if command == "recorderValue":
+            var value = state[].recorder_value(interp, args)
+            render_reply(interp, Reply(value), "%35.8f", "")
+            return 0
+        var algorithm_recorder = command == "algorithmRecorder"
+        if algorithm_recorder:
+            if not state[].session.query_algorithm_configured:
+                result(interp, "")
+                return 0
+            if args.count() >= 2 and args.token(1) == "increments":
+                result(interp, "-1")
+                return 1
+            require(
+                state[].session.builder.analysis_state.linear_algorithm
+                or state[].session.builder.analysis_state.algorithm.algorithm_tag
+                in [
+                    AnalysisAlgorithmTag.Newton,
+                    AnalysisAlgorithmTag.ModifiedNewton,
+                    AnalysisAlgorithmTag.ModifiedNewtonInitial,
+                    AnalysisAlgorithmTag.KrylovNewton,
+                    AnalysisAlgorithmTag.NewtonLineSearch,
+                    AnalysisAlgorithmTag.BFGS,
+                    AnalysisAlgorithmTag.BFGSInitial,
+                    AnalysisAlgorithmTag.BFGSSecant,
+                    AnalysisAlgorithmTag.Broyden,
+                ],
+                "algorithmRecorder algorithm",
+            )
+            require(
+                args.count() >= 2
+                and args.token(1) in ["Node", "Element", "EnvelopeNode", "EnvelopeElement"],
+                "algorithmRecorder type",
+            )
+            command = "recorder"
         var recorder_start = len(state[].session.builder.input.recorders)
         if command == "recorder":
             state[].session.check_builder_command(command, args)
@@ -545,13 +884,79 @@ def _builder_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
                 result(interp, String(state[].session.next_recorder_tag()))
                 return 0
         var reply = state[].session.dispatch(command, args, TclHost(args))
+        if command == "randomNumberGenerator":
+            state[].reliability.random_generator_configured = True
+        if command == "wipe":
+            state[].session.reliability_enabled = state[].reliability.enabled
+        if command == "updateParameter" and state[].reliability.enabled:
+            var parameter = args.integer(1)
+            for variable in state[].reliability.random_parameters.keys():
+                if state[].reliability.random_parameters[variable] == parameter:
+                    state[].reliability.variables[variable].value = args.number(2)
+        if command in [
+            "convertBinaryToText",
+            "convertTextToBinary",
+            "stripXML",
+            "ShallowFoundationGen",
+            "PySimple1Gen",
+            "TzSimple1Gen",
+            "printGID",
+        ]:
+            state[].converted_file = True
+        if command == "model":
+            if not state[].runtime.model_declared:
+                _register(
+                    interp,
+                    registration[].state,
+                    registration[].callback,
+                    ["IGA", "generateInterfacePoints"],
+                )
+            state[].runtime.declare_model(interp)
+        if command == "IGA":
+            # Tcl preserves the result of the factory's speculative numeric parse.
+            return 0
+        var current_mode = state[].session.commands.tester_mode()
+        if previous_mode != current_mode:
+            for name in state[].session.commands.commands_for_tester(previous_mode):
+                _ = eval(interp, "rename " + name + " {}")
+            var commands = state[].session.commands.commands_for_tester(current_mode)
+            _register(interp, registration[].state, _tester_callback, commands)
         if command == "recorder":
+            if algorithm_recorder:
+                for i in range(recorder_start, len(state[].session.builder.input.recorders)):
+                    state[].session.builder.input.recorders[i].algorithm_iteration = True
             state[].track_recorder(words, Int(count), recorder_start)
+        if command in ["getParamValue", "nodeCoord", "nodeMass", "getLoadFactor"]:
+            render_reply(interp, reply, "%35.20f", "")
+            return 0
+        if command in ["sectionLocation", "sectionWeight"]:
+            if reply.value.isa[List[Float64]]():
+                render_load_data(interp, reply)
+            else:
+                render_reply(interp, reply)
+            return 0
+        if command in ["getNodeLoadData", "getEleLoadData"]:
+            render_load_data(interp, reply)
+            return 0
         render_reply(
             interp,
             reply,
             "%g" if command == "nodeBounds" and len(state[].session.builder.nodes) == 0 else "",
         )
+        return 0
+    except error:
+        return state[].fail(interp, command, error)
+
+
+def _tester_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> Int32:
+    var registration = context.unsafe_bitcast[_RegisteredCommand]()
+    var state = registration[].state.unsafe_bitcast[_TclSessionScript]()
+    var command = registration[].name.copy()
+    try:
+        var args = TclArgs(interp, words, Int(count))
+        var reply = state[].session.dispatch(command, args, TclHost(args))
+        state[].analyzed = True
+        render_tester_result(interp, reply)
         return 0
     except error:
         return state[].fail(interp, command, error)
@@ -566,6 +971,9 @@ def _session_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
         command = unqualified^
     try:
         var args = TclArgs(interp, words, Int(count))
+        if command in ["exit", "quit"]:
+            state[].exit_code = request_tcl_exit(args)
+            return 1
         var format_spec = String()
         if command == "getTime":
             require(count <= 2, "getTime argument count")
@@ -574,36 +982,105 @@ def _session_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
             args.size = 1
         elif command in ["nodeDisp", "nodeVel", "nodeAccel", "eleForce", "eleResponse"]:
             format_spec = "%.17g" if state[].session.live else "%.15g"
-        elif command in ["nodeReaction", "nodeEigenvector"]:
+        elif command == "nodeReaction":
             format_spec = "%.17g"
+        elif command == "nodePressure":
+            format_spec = "%35.20f"
+        elif command in ["sensNodeVel", "sensNodeAccel", "sensNodePressure", "sensLambda"]:
+            format_spec = "%35.20f"
+        elif command in ["solveCPU", "accelCPU", "totalCPU"]:
+            format_spec = "%f"
+        if command in ["reliability", "wipeReliability"]:
+            state[].converted_file = True
+            var enabled = command == "reliability"
+            state[].reliability.update(interp, enabled)
+            state[].session.reliability_enabled = enabled
+            for command_name in definition_commands():
+                if enabled:
+                    _register(interp, registration[].state, _builder_callback, [command_name])
+                else:
+                    var name = command_name.copy()
+                    _ = external_call["Tcl_DeleteCommand", Int32](
+                        interp, name.as_c_string_span().ptr()
+                    )
+            if not enabled:
+                state[].session.builder.stochastic.clear_definitions()
+            result(interp, "")
+            return 0
+        if command == "nodeDOFs" and not state[].session.query_numbered:
+            result(interp, "")
+            return -1
+        if command in ["testIter", "testNorm", "testNorms"] and not (
+            state[].session.builder.analysis_state.has_test
+            or (
+                (
+                    state[].session.builder.analysis_state.static_analysis
+                    or state[].session.builder.analysis_state.transient_analysis
+                )
+                and not state[].session.builder.analysis_state.linear_algorithm
+            )
+        ):
+            result(interp, "")
+            return 1
+        if command == "findNodeWithID":
+            var reply = state[].session.dispatch(command, args, TclHost(args))
+            render_reply(interp, reply)
+            if len(reply.value[List[Int]]):
+                result(interp, result_string(interp) + " ")
+            return 0
+        if command in ["testNorm", "testNorms", "nodeDOFs"]:
+            var reply = state[].session.dispatch(command, args, TclHost(args))
+            if command == "nodeDOFs":
+                render_reply(interp, reply)
+                result(interp, result_string(interp) + " ")
+            else:
+                render_reply(interp, reply, "%35.20e", "")
+            return 0
         if command == "initialize" or command == "record":
             _ = state[].session.dispatch(command, args, TclHost(args))
             state[].record_static(interp)
-            if len(state[].modal_recorders) > 0:
+            if state[].has_active_modal_recorders():
                 state[].session.ensure_mode_shapes()
-            state[].sample_modes(interp, 1)
+            state[].sample_modes(interp, 1, explicit=True)
             result(interp, "")
             return 0
         if command == "nodeEigenvector":
-            expect(
-                count == 3 or count == 4, "nodeEigenvector expects a node, mode and optional DOF"
-            )
-            if state[].session.modal_count == 0 or len(state[].modal_recorders) == 0:
-                # Preserve the Tcl replay stub when no modal recorder is present.
-                _ = args.integer(1)
-                _ = args.integer(2)
-                var values: List[String] = []
-                for _ in range(1 if count == 4 else state[].session.builder.dofs):
-                    values.append("1.0")
-                result(interp, String(" ").join(values))
-                return 0
+            var reply = state[].session.dispatch(command, args, TclHost(args))
+            render_reply(interp, reply, "%35.20f", "")
+            return 0
         if command == "remove":
-            require(len(state[].modal_recorders) == 0, "remove with modal recorders")
-        if command == "analyze" and len(state[].modal_recorders) > 0:
-            state[].session.ensure_mode_shapes()
+            if args.count() >= 2 and args.token(1) == "cutset":
+                expect(state[].reliability.enabled, "remove cutset requires reliability")
+                state[].reliability.cutsets.remove(args)
+                result(interp, "")
+                return 0
+            if args.count() >= 2 and args.token(1) == "recorder":
+                expect(args.count() >= 3, "remove recorder expects a tag")
+                var tag = args.integer(2)
+                for i in range(len(state[].modal_recorders)):
+                    ref recorder = state[].modal_recorders[i]
+                    if recorder.tag == tag:
+                        if not recorder.active:
+                            return -1
+                        recorder.active = False
+                        result(interp, "")
+                        return 0
+            if args.count() == 2 and args.token(1) == "recorders":
+                for i in range(len(state[].modal_recorders)):
+                    state[].modal_recorders[i].active = False
+                state[].modal_time_recording = False
+        if command == "analyze":
+            if state[].has_active_modal_recorders():
+                state[].session.ensure_mode_shapes()
         var reply = state[].session.dispatch(command, args, TclHost(args))
         render_reply(interp, reply, format_spec)
-        if command == "eigen":
+        if command == "reset":
+            for i in range(len(state[].recorder_groups)):
+                ref group = state[].recorder_groups[i]
+                if group.category.startswith("envelope_"):
+                    group.envelope_start = 0
+                    group.envelope_reset = None
+        if command in ["eigen", "modalProperties", "responseSpectrumAnalysis"]:
             state[].analyzed = True
         if command == "analyze":
             state[].analyzed = True
@@ -614,12 +1091,17 @@ def _session_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
             if state[].domain_replay:
                 require(result_string(interp) == "0", "failed analysis during domains replay")
                 return 0
-        if command == "remove" and not state[].session.opened:
+        if (
+            command == "remove"
+            and args.token(1) not in ["mp", "MPconstraint"]
+            and not state[].session.opened
+        ):
             state[].recorder_groups.clear()
         if state[].session.live and command in [
             "analyze",
             "nodeDisp",
             "nodeVel",
+            "nodePressure",
             "nodeAccel",
             "nodeReaction",
             "eleResponse",
@@ -692,7 +1174,8 @@ def _unsupported_callback(context: Raw, interp: Raw, count: Int32, words: Words)
     var state = registration[].state.unsafe_bitcast[_TclSessionScript]()
     var command = registration[].name.copy()
     if command in ["unknown", "::unknown"] and count > 1:
-        command = word(words, 1)
+        result(interp, 'invalid command name "' + word(words, 1) + '"')
+        return 1
     if command == "strut_unsupported_session":
         return state[].fail(interp, word(words, 1), Error("unsupported session form"))
     if command == "strut_unsupported_file":
@@ -703,7 +1186,7 @@ def _unsupported_callback(context: Raw, interp: Raw, count: Int32, words: Words)
 def _register(interp: Raw, context: Raw, callback: Command, names: List[String]):
     for name in names:
         var registration = unsafe_alloc[_RegisteredCommand](1)
-        registration.unsafe_write(_RegisteredCommand(context, name.copy()))
+        registration.unsafe_write(_RegisteredCommand(context, name.copy(), callback))
         var raw = registration.unsafe_bitcast[UInt8]()
         context.unsafe_bitcast[_TclSessionScript]()[].registrations.append(raw)
         register(interp, name, callback, raw)
@@ -715,7 +1198,7 @@ def _remove_session_file(path: Raw, _stat: Raw, _kind: Int32, _entry: Raw) -> In
 
 def run_tcl_session_script(
     input_path: String, output_path: String, replay_mode: String, compute_only: Bool = False
-) raises:
+) raises -> Int:
     if replay_mode not in ["live", "domains", ""]:
         raise Error("unsupported: replay mode " + replay_mode)
     var temp_dir = getenv("TMPDIR")
@@ -728,7 +1211,7 @@ def run_tcl_session_script(
         raise Error("could not create a temporary Tcl session directory")
     var scratch = tcl_string(created)
     try:
-        _run_tcl_session_script(input_path, output_path, replay_mode, compute_only, scratch)
+        return _run_tcl_session_script(input_path, output_path, replay_mode, compute_only, scratch)
     finally:
         var remove_file: def(Raw, Raw, Int32, Raw) thin -> Int32 = _remove_session_file
         # FTW_DEPTH removes children first. FTW_PHYS prevents following symlinks.
@@ -742,7 +1225,7 @@ def _run_tcl_session_script(
     replay_mode: String,
     compute_only: Bool,
     scratch: String,
-) raises:
+) raises -> Int:
     var script = realpath(input_path)
     var state = _TclSessionScript(
         CaseSourceInfo(script.copy(), dirname(script)),
@@ -755,6 +1238,18 @@ def _run_tcl_session_script(
     var context = Raw(unsafe_from_address=Int(Pointer(to=state)))
     try:
         var setup = """
+            proc pset {args} {
+                if {[llength $args] ni {1 2}} {
+                    return -code error {wrong # args: should be "pset varName ?newValue?"}
+                }
+                tailcall set {*}$args
+            }
+            proc oldputs {args} {
+                if {[llength [info commands ::strut_before_log_puts]]} {
+                    tailcall ::strut_before_log_puts {*}$args
+                }
+                tailcall puts {*}$args
+            }
             proc strut_session_series_args {args} {
                 foreach flag {-filePath -fileTime} {
                     set i [lsearch -exact $args $flag]
@@ -765,11 +1260,11 @@ def _run_tcl_session_script(
                 }
                 return $args
             }
-            proc timeSeries {kind tag args} {
-                if {$kind eq "Path"} {
+            proc timeSeries {kind args} {
+                if {$kind in {Path Series}} {
                     set args [strut_session_series_args {*}$args]
                 }
-                return [strut_session_time_series $kind $tag {*}$args]
+                return [strut_session_time_series $kind {*}$args]
             }
             proc strut_session_pattern {kind args} {
                 if {$kind eq "UniformExcitation"} {
@@ -782,24 +1277,34 @@ def _run_tcl_session_script(
                         }
                     }
                 }
-                if {$kind eq "MultipleSupport" && [llength $args] == 2} {
+                if {$kind in {MultipleSupport MultiSupport MultipleSupportExcitation}} {
+                    if {[llength $args] != 2} {
+                        return -code error "pattern $kind expects tag body"
+                    }
                     lassign $args tag body
                     strut_begin_pattern $kind $tag
                     try {
-                        uplevel 1 $body
+                        return [uplevel 1 $body]
                     } finally {
                         strut_end_pattern
                     }
-                    return {}
                 }
-                if {$kind ne "Plain" || [llength $args] != 3} {
+                if {$kind ne "Plain"} {
                     return [strut_begin_pattern $kind {*}$args]
                 }
-                lassign $args tag series body
+                if {[llength $args] < 3} {
+                    return -code error "pattern Plain expects tag, series, and body"
+                }
+                lassign $args tag series option factor
+                set body [lindex $args end]
                 if {[lindex $series 0] eq "Path"} {
                     set series [strut_session_series_args {*}$series]
                 }
-                strut_begin_pattern $kind $tag $series
+                if {[llength $args] == 5 && $option in {-fact -factor}} {
+                    strut_begin_pattern $kind $tag $series $option $factor
+                } else {
+                    strut_begin_pattern $kind $tag $series
+                }
                 try {
                     uplevel 1 $body
                 } finally {
@@ -915,7 +1420,34 @@ def _run_tcl_session_script(
                 "strut_session_delete_path",
             ],
         )
-        _register(interp, context, _builder_callback, ["model", "wipe", "getNDM", "print"])
+        _register(
+            interp,
+            context,
+            _builder_callback,
+            [
+                "model",
+                "wipe",
+                "getNDM",
+                "getNDF",
+                "print",
+                "printModel",
+                "build",
+                "version",
+                "start",
+                "stop",
+                "setMaxOpenFiles",
+                "sensitivityIntegrator",
+                "setPrecision",
+                "logFile",
+                "strut_log_puts",
+                "barrier",
+                "partition",
+                "send",
+                "recv",
+                "getPID",
+                "getNP",
+            ],
+        )
         _register(interp, context, _builder_callback, ["node"])
         _register(interp, context, _builder_callback, ["mass"])
         _register(
@@ -928,15 +1460,36 @@ def _run_tcl_session_script(
                 "fixY",
                 "fixZ",
                 "equalDOF",
+                "equalDOF_Mixed",
                 "rigidLink",
                 "rigidDiaphragm",
             ],
         )
         _register(interp, context, _builder_callback, ["geomTransf"])
-        _register(interp, context, _builder_callback, ["uniaxialMaterial"])
+        _register(
+            interp,
+            context,
+            _builder_callback,
+            [
+                "uniaxialMaterial",
+                "hystereticBackbone",
+                "limitCurve",
+                "unloadingRule",
+                "stiffnessDegradation",
+                "strengthDegradation",
+            ],
+        )
         _register(interp, context, _builder_callback, ["nDMaterial"])
-        _register(interp, context, _builder_callback, ["updateMaterialStage"])
-        _register(interp, context, _builder_callback, ["section", "patch", "layer", "fiber"])
+        _register(
+            interp,
+            context,
+            _builder_callback,
+            ["plasticMaterial", "ysEvolutionModel", "yieldSurface_BC", "cyclicModel"],
+        )
+        _register(interp, context, _builder_callback, ["updateMaterialStage", "updateMaterials"])
+        _register(
+            interp, context, _builder_callback, ["section", "patch", "layer", "fiber", "Hfiber"]
+        )
         _register(interp, context, _builder_callback, ["frictionModel"])
         _register(
             interp,
@@ -944,8 +1497,64 @@ def _run_tcl_session_script(
             _builder_callback,
             ["element", "beamIntegration", "block2D", "block3D", "damageModel"],
         )
-        _register(interp, context, _builder_callback, ["rayleigh", "region"])
-        _register(interp, context, _builder_callback, ["getNodeTags", "nodeBounds"])
+        _register(
+            interp,
+            context,
+            _builder_callback,
+            [
+                "damping",
+                "rayleigh",
+                "region",
+                "setElementRayleighDampingFactors",
+                "setElementRayleighFactors",
+            ],
+        )
+        _register(
+            interp,
+            context,
+            _builder_callback,
+            [
+                "getNodeTags",
+                "nodeBounds",
+                "getEleClassTags",
+                "eleType",
+                "getEleTags",
+                "getNumElements",
+                "stripXML",
+                "ShallowFoundationGen",
+                "PySimple1Gen",
+                "TzSimple1Gen",
+                "convertBinaryToText",
+                "convertTextToBinary",
+                "printGID",
+                "defaultUnits",
+                "database",
+                "save",
+                "restore",
+                "nodeCoord",
+                "setNodeCoord",
+                "nodeMass",
+                "eleNodes",
+                "getLoadFactor",
+                "getNodeLoadTags",
+                "getNodeLoadData",
+                "getEleLoadTags",
+                "getEleLoadClassTags",
+                "getEleLoadData",
+                "getParamTags",
+                "getParamValue",
+                "getCrdTransfTags",
+                "sectionTag",
+                "sectionWeight",
+                "sectionLocation",
+                "getFixedNodes",
+                "getFixedDOFs",
+                "getConstrainedNodes",
+                "getConstrainedDOFs",
+                "getRetainedNodes",
+                "getRetainedDOFs",
+            ],
+        )
         _register(
             interp,
             context,
@@ -964,9 +1573,11 @@ def _run_tcl_session_script(
             interp,
             context,
             _builder_callback,
-            ["parameter", "updateParameter"],
+            ["parameter", "addToParameter", "updateParameter"],
         )
-        _register(interp, context, _builder_callback, ["recorder"])
+        _register(
+            interp, context, _builder_callback, ["recorder", "algorithmRecorder", "recorderValue"]
+        )
         _register(
             interp,
             context,
@@ -981,6 +1592,7 @@ def _run_tcl_session_script(
                 "numberer",
                 "wipeAnalysis",
                 "modalDamping",
+                "modalDampingQ",
             ],
         )
         _register(
@@ -990,19 +1602,54 @@ def _run_tcl_session_script(
             [
                 "analyze",
                 "eigen",
+                "numIter",
+                "numFact",
+                "solveCPU",
+                "accelCPU",
+                "totalCPU",
+                "printA",
+                "printB",
+                "systemSize",
+                "nodeDOFs",
+                "findNodeWithID",
+                "testIter",
+                "testNorm",
+                "testNorms",
+                "modalProperties",
+                "sdfResponse",
+                "responseSpectrumAnalysis",
                 "nodeEigenvector",
                 "exit",
+                "quit",
                 "setParameter",
+                "reset",
                 "initialize",
                 "record",
                 "nodeDisp",
                 "nodeVel",
+                "nodePressure",
+                "nodeResponse",
+                "nodeUnbalance",
                 "nodeAccel",
+                "setNodeDisp",
+                "setNodeVel",
+                "setNodeAccel",
                 "nodeReaction",
+                "reliability",
+                "wipeReliability",
+                "InitialStateAnalysis",
+                "sensitivityAlgorithm",
+                "computeGradients",
+                "sensNodeDisp",
+                "sensNodeVel",
+                "sensNodeAccel",
+                "sensNodePressure",
+                "sensLambda",
+                "sensSectionForce",
                 "reactions",
+                "domainChange",
+                "updateElementDomain",
                 "getTime",
-                "getPID",
-                "getNP",
                 "prp",
                 "vup",
                 "vpn",
@@ -1015,9 +1662,20 @@ def _run_tcl_session_script(
                 "display",
                 "viewPort",
                 "setTime",
+                "setCreep",
                 "loadConst",
                 "eleForce",
                 "eleResponse",
+                "eleDynamicalForce",
+                "basicForce",
+                "basicDeformation",
+                "localForce",
+                "sectionForce",
+                "sectionDeformation",
+                "sectionDisplacement",
+                "basicStiffness",
+                "sectionStiffness",
+                "sectionFlexibility",
                 "remove",
             ],
         )
@@ -1025,12 +1683,27 @@ def _run_tcl_session_script(
         var code = external_call["Tcl_EvalFile", Int32](interp, path.ptr())
         if state.unsupported != "":
             raise Error("unsupported: " + state.unsupported)
-        if code != 0:
+        if code != 0 and not state.exit_code:
             raise Error(result_string(interp))
-        if not state.analyzed:
+        if (
+            not state.exit_code
+            and not state.analyzed
+            and not state.converted_file
+            and not state.runtime.model_declared
+        ):
             raise Error("unsupported: no interactive analysis was run")
-        state.finish_domain(interp)
+        if state.exit_code:
+            # TCL_CANCEL_UNWIND still prevents evaluation on the script interpreter.
+            # Recorder formatting needs Tcl's format command after the solver has stopped.
+            var formatting_interp = create_interpreter()
+            try:
+                state.finish_domain(formatting_interp)
+            finally:
+                external_call["Tcl_DeleteInterp", NoneType](formatting_interp)
+        else:
+            state.finish_domain(interp)
         state.finish_output()
+        return state.exit_code.or_else(0)
     finally:
         external_call["Tcl_DeleteInterp", NoneType](interp)
         for registration in state.registrations:

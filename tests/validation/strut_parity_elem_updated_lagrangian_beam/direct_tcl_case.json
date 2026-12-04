@@ -1,0 +1,12 @@
+{
+  "name": "strut_parity_elem_updated_lagrangian_beam",
+  "entry_tcl": "tests/fixtures/strut_parity/elem_updated_lagrangian_beam.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Inclined updated-Lagrangian elastic beam and its first-order counterpart under axial preload and reversing transverse loads. The two aliases exercise both constructor modes.",
+  "tcl_source_version": "3.8.0"
+}

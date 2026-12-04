@@ -1,0 +1,10 @@
+{
+  "name": "strut_parity_analysis_modal_damping_q",
+  "entry_tcl": "tests/fixtures/strut_parity/analysis_modal_damping_q.tcl",
+  "enabled": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "parity_mode": "step",
+  "parity_history": true
+}

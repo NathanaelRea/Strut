@@ -120,18 +120,15 @@ def geometry_nodes(input: CaseInput) -> String:
         out += '{"id":' + String(node.id) + ',"x":' + String(node.x) + ',"y":' + String(node.y)
         if node.has_z:
             out += ',"z":' + String(node.z)
+        if node.temperature != 0.0:
+            out += ',"temperature":' + String(node.temperature)
         if node.ndf != input.model.ndf:
             out += ',"ndf":' + String(node.ndf)
         out += ',"constraints":'
-        var fixities: List[Int] = [
-            node.constraint_1,
-            node.constraint_2,
-            node.constraint_3,
-            node.constraint_4,
-            node.constraint_5,
-            node.constraint_6,
-        ]
-        out += json_ids(fixities, 0, min(node.constraint_count, len(fixities))) + "}"
+        var fixities: List[Int] = []
+        for j in range(node.constraint_count):
+            fixities.append(node.constraint_dof(j))
+        out += json_ids(fixities, 0, len(fixities)) + "}"
     return out + "\n]"
 
 

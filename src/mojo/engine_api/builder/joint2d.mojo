@@ -52,10 +52,11 @@ def has_joint_center(s: CaseBuilder, tag: Int) -> Bool:
 def fix_joint_center(mut s: CaseBuilder, tag: Int, flags: List[Int]) raises -> Bool:
     for i in range(len(s.input.elements)):
         ref element = s.input.elements[i]
-        if element.type == "Joint2D" and element.joint_center == tag:
-            require_builder(len(flags) == 4)
+        if element.type in ["Joint2D", "Joint3D"] and element.joint_center == tag:
+            var count = 4 if element.type == "Joint2D" else 9
+            require_builder(len(flags) == count)
             var fixities = 0
-            for dof in range(4):
+            for dof in range(count):
                 require_builder(flags[dof] in [0, 1])
                 fixities |= flags[dof] << dof
             element.joint_center_fix |= fixities

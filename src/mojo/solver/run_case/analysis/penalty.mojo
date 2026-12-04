@@ -81,7 +81,7 @@ struct PenaltyConstraints(Movable):
         var offset = len(sp_dofs) - len(sp_values)
         for i in range(len(sp_values)):
             self.sp_values[offset + i] = sp_values[i]
-        self.stiffness.resize(pattern.nnz(), 0.0)
+        self.stiffness.resize(pattern.value_count(), 0.0)
         for dof in sp_dofs:
             var eq = free_index[dof]
             self.sp_equations.append(eq)

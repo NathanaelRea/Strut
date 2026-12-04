@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_fiber_asym_3d",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/fiber_asym_3d.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Asymmetric five-mode section with an offset shear center, cyclic force loading, yielded steel and elastic reinforcement."
+}

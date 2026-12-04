@@ -8,11 +8,11 @@ Wheel behavior that the cases reproduce is recorded in
 [openseespy-bugs.md](openseespy-bugs.md).
 [Upstream example directory](https://github.com/zhuminjie/OpenSeesPyDoc/tree/ce0d8f1ded3c722119c44d5b3a2073c9dce47828/pyExamples)
 
-The default suite has 16 passing examples and 13 strict expected failures.
+The default suite includes 23 examples expected to pass and six strict expected failures.
 Eleven scripts cannot exercise their intended analysis on the pinned serial
 backend as published. Ten cases are opt-in, and five files are imported helpers
-or constants. The separate 27-case Strut corpus has 26 passing cases and one
-strict expected failure.
+or constants. The separate Strut corpus has 46 cases. Its expected failures are listed in
+`tests/validation/openseespy_oracle.py`.
 
 ## Running the examples
 
@@ -69,16 +69,16 @@ wheel's time limit before Strut parity can be evaluated.
 | `3DFrame_Rendering.py` | `doc_3dframe_rendering` | Passing. |
 | `beamThermal.py` | `doc_beamthermal` | Strict xfail. First heated displacement differs, 0.0005634 versus 0.000560568844. |
 | `Canti2DEQ.py` | `doc_canti2deq` | Passing. |
-| `CantileverSensitivity2D_v1.py` | `doc_cantileversensitivity2d_v1` | Strict xfail. The W-section fiber discretization is rejected. The sensitivity commands are also missing. |
+| `CantileverSensitivity2D_v1.py` | `doc_cantileversensitivity2d_v1` | Strict xfail. The zero-flange WFSection2d discretization is supported. The example still requires parameter targets and sensitivity history for Hardening fiber copies in forceBeamColumn. |
 | `dambreak-bg.py` | `doc_dambreak_bg` | Opt-in. PFEM remeshing and VTK output exceeded the 60-second default limit. Strut xfail. BgPVD recorder, PFEM analysis, mesh, and remesh are unsupported. |
 | `dambreak.py` | `doc_dambreak` | Opt-in. PFEM remeshing and VTK output exceeded the 60-second default limit. Strut xfail. PVD recorder, PFEM analysis, mesh, and remesh are unsupported. |
 | `dambreak3D.py` | `doc_dambreak3d` | Opt-in. 3D PFEM remeshing and VTK output exceeded the 60-second default limit. Strut xfail. BgPVD recorder, PFEM analysis, mesh, and remesh are unsupported. |
 | `demo_cantilever_3el_3d.py` | `doc_demo_cantilever_3el_3d` | Passing. |
 | `demo_plot_fiber_section.py` | `doc_demo_plot_fiber_section` | Passing. |
-| `demo_portal_frame.py` | `doc_demo_portal_frame` | Strict xfail. printModel is unsupported. |
+| `demo_portal_frame.py` | `doc_demo_portal_frame` | Passing. |
 | `demo_portal_frame_time_history_anim.py` | `doc_demo_portal_frame_time_history_anim` | Passing. |
-| `demo_quads_4x4.py` | `doc_demo_quads_4x4` | Strict xfail. eleResponse('stress') returns an empty list and the quad postprocessor cannot construct nodal stresses. |
-| `EarthquakeExamples/Example1b/Example1b.py` | `doc_example1b` | Strict xfail. A free-node horizontal displacement rounds to 0.00115310 in OpenSeesPy and 0.00115311 in Strut at step 735. |
+| `demo_quads_4x4.py` | `doc_demo_quads_4x4` | Passing. |
+| `EarthquakeExamples/Example1b/Example1b.py` | `doc_example1b` | Passing. |
 | `EarthquakeExamples/Example2a/Example2a.py` | `doc_example2a` | Passing. |
 | `EarthquakeExamples/Example2b/Example2b.py` | `doc_example2b` | Skipped. math.pow() receives the list returned by eigen(1). |
 | `EarthquakeExamples/Example2c/Example2c.py` | `doc_example2c` | Skipped. math.pow() receives the list returned by eigen(1). |
@@ -97,7 +97,7 @@ wheel's time limit before Strut parity can be evaluated.
 | `ElasticTruss.py` | `doc_elastictruss` | Passing. |
 | `example_name_spaced_nonlinear_sdof.py` | `doc_example_name_spaced_nonlinear_sdof` | Opt-in. 749,000 calls over its parameter sweep. Strut xfail. A velocity in the SDOF sweep diverges by 4.55e-7 at call 61,179. |
 | `example_RotD_Spectra_Generation.py` | `doc_example_rotd_spectra_generation` | Skipped. The wildcard ops import shadows Python filter; ReadGMFile invokes the OpenSees reliability command with two arguments. |
-| `freeFieldEffective.py` | `doc_freefieldeffective` | Opt-in. Effective-stress site response exceeded the 60-second default limit. Strut xfail. Element material recorders reject a quoted integration point such as '1'. |
+| `freeFieldEffective.py` | `doc_freefieldeffective` | Opt-in. Effective-stress site response exceeded the 60-second default limit. Strict xfail. The example reissues `model` with three DOFs after gravity analysis. |
 | `hello.py` | `doc_hello` | Passing. |
 | `hello2.py` | `doc_hello2` | Strict xfail. barrier and Bcast are unsupported. |
 | `MomentCurvature.py` | `doc_momentcurvature` | Passing. |
@@ -105,22 +105,22 @@ wheel's time limit before Strut parity can be evaluated.
 | `NonlinearTruss.py` | `doc_nonlineartruss` | Passing. |
 | `obstacle-bg.py` | `doc_obstacle_bg` | Opt-in. PFEM remeshing and VTK output exceeded the 60-second default limit. Strut xfail. BgPVD recorder, PFEM analysis, mesh, and remesh are unsupported. |
 | `opensees_constants.py` | — | Helper or constants module. |
-| `paralleltri31.py` | `doc_paralleltri31` | Strict xfail. start, stop, setStartNodeTag, mesh, and numberer ParallelPlain are unsupported. |
+| `paralleltri31.py` | `doc_paralleltri31` | Passing in a single process. |
 | `paralleltruss.py` | `doc_paralleltruss` | Skipped. Exits before model construction without two MPI ranks. The pinned Tcl launcher is incompatible with the wheel's PMI1 client. |
 | `paralleltruss2.py` | `doc_paralleltruss2` | Skipped. Exits before model construction without two MPI ranks. The pinned Tcl launcher is incompatible with the wheel's PMI1 client. |
 | `pile.py` | `doc_pile` | Strict xfail. A near-zero node reaction differs by 2.04e-9, outside the existing tolerance. |
 | `plot_nonlinear_mdof_graphs.py` | — | Helper or constants module. |
-| `PM4Sand_Cyc_Cal.py` | `doc_pm4sand_cyc_cal` | Opt-in. 188,000 calls plus over 10 MB of recorder data. Strut xfail. Plain patterns with -factor or -fact are unsupported. |
+| `PM4Sand_Cyc_Cal.py` | `doc_pm4sand_cyc_cal` | Opt-in. 188,000 calls plus over 10 MB of recorder data. Strut xfail. Vertical SP constraints are added after gravity loading opens the session. |
 | `PortalFrame2d.py` | `doc_portalframe2d` | Passing. |
-| `RCFrameEarthquake.py` | `doc_rcframeearthquake` | Strict xfail. mass is rejected after the gravity stage opens the session. |
+| `RCFrameEarthquake.py` | `doc_rcframeearthquake` | Passing through gravity loading, modal analysis, and the earthquake history. |
 | `RCFrameGravity.py` | `doc_rcframegravity` | Passing. |
 | `RCFramePushOver.py` | `doc_rcframepushover` | Passing. |
 | `RCshearwall.py` | `doc_rcshearwall` | Opt-in. The native fiber wall analysis exceeded the 60-second default limit. Strut xfail. The PlaneStressUserMaterial factory is unsupported. |
 | `ReadGMFile.py` | — | Helper or constants module. |
 | `ReadRecord.py` | — | Helper or constants module. |
-| `responseSpectrumAnalysisExample.py` | `doc_responsespectrumanalysisexample` | Strict xfail. modalProperties and responseSpectrumAnalysis are unsupported. |
+| `responseSpectrumAnalysisExample.py` | `doc_responsespectrumanalysisexample` | Passing with direct and Path response spectra. |
 | `SteelFrame2D.py` | `doc_steelframe2d` | Strict xfail. The pushover switches constraint handlers after the gravity solve. |
-| `SteelFrameSensitivity2D_v1.py` | `doc_steelframesensitivity2d_v1` | Strict xfail. The element section parameter form and sensitivity commands are unsupported. |
+| `SteelFrameSensitivity2D_v1.py` | `doc_steelframesensitivity2d_v1` | Strict xfail. The example requires parameter targets and sensitivity history for Steel01 fiber copies across forceBeamColumn elements. |
 
 ## Missing commands and argument forms
 
@@ -130,18 +130,14 @@ one row. The counts give the number of examples each group would move forward.
 
 | Examples | OpenSeesPy gap | Cases |
 | ---: | --- | --- |
-| 6 | `mesh` | The five PFEM examples and `paralleltri31` |
+| 5 | PFEM forms of `mesh` | `dambreak`, `dambreak-bg`, `dambreak3D`, `ElasticObstacle`, `obstacle-bg` |
 | 5 | PFEM analysis, `remesh`, and PVD/BgPVD recorders | `dambreak`, `dambreak-bg`, `dambreak3D`, `ElasticObstacle`, `obstacle-bg` |
-| 2 | Sensitivity `parameter` forms, `addToParameter`, and `sensitivityAlgorithm`, plus `sensNodeDisp` or `sensLambda` | Both frame sensitivity examples. The cantilever also needs its wide-flange section discretization. |
-| 2 | Post-analysis configuration, including `mass` and switching `constraints` | `RCFrameEarthquake`, `SteelFrame2D` |
+| 2 | Sensitivity `addToParameter` for fiber forceBeamColumn material parameters and the associated sensitivity histories | Both frame sensitivity examples. |
+| 1 | Switching the constraint handler after gravity | `SteelFrame2D` |
 | 1 | Parallel `barrier` and `Bcast` | `hello2` |
-| 1 | `start`, `stop`, `setStartNodeTag`, and `numberer('ParallelPlain')` | `paralleltri31` |
-| 1 | `printModel` | `demo_portal_frame` |
-| 1 | Quad `eleResponse('stress')` and `eleResponse('stressAtNodes')` | `demo_quads_4x4` |
-| 1 | `modalProperties` and `responseSpectrumAnalysis` | `responseSpectrumAnalysisExample` |
 | 1 | `nDMaterial('PlaneStressUserMaterial', ...)` | `RCshearwall` |
-| 1 | `pattern('Plain', ..., '-factor'/'-fact', ...)` form | `PM4Sand_Cyc_Cal` |
-| 1 | Quoted integration point in `recorder('Element', ..., 'material', ...)` | `freeFieldEffective` |
+| 1 | New SP constraints after gravity | `PM4Sand_Cyc_Cal` |
+| 1 | Reissuing `model` with another node DOF count after gravity analysis | `freeFieldEffective` |
 
 ## Tcl verification
 

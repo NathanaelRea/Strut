@@ -1,0 +1,12 @@
+{
+  "name": "strut_parity_integrator_alpha_os_generalized_tp",
+  "entry_tcl": "tests/fixtures/strut_parity/integrator_alpha_os_generalized_tp.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Sinusoidal loading excites the damped oscillator and distinguishes endpoint-weighted nodal response from the element force at the predictor.",
+  "tcl_source_version": "3.8.0"
+}

@@ -260,6 +260,7 @@ struct MVLEM3DGeometry(Copyable, Movable):
     var elastic: _WallMatrix
     var density: Float64
     var node_mass: Float64
+    var use_horizontal_ratio: Bool
 
     def __init__(
         out self,
@@ -270,7 +271,9 @@ struct MVLEM3DGeometry(Copyable, Movable):
         thickness_modifier: Float64,
         density: Float64,
         compare_edge_lengths: Bool = True,
+        use_horizontal_ratio: Bool = True,
     ):
+        self.use_horizontal_ratio = use_horizontal_ratio
         var width = 0.0
         var area = 0.0
         for fiber in wall.fibers:
@@ -327,6 +330,7 @@ struct MVLEM3DGeometry(Copyable, Movable):
         self.elastic = copy.elastic.copy()
         self.density = copy.density
         self.node_mass = copy.node_mass
+        self.use_horizontal_ratio = copy.use_horizontal_ratio
 
     def wall_displacement(self, u: List[Float64]) -> Array[Float64, 6]:
         var local = Array[Float64, 6](fill=0.0)

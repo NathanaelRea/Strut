@@ -1,0 +1,9 @@
+{
+  "name": "strut_parity_material_steel2",
+  "entry_tcl": "tests/fixtures/strut_parity/material_steel2.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "tcl_source_version": "3.8.0",
+  "notes": "Steel2 small and large strain reversals with isotropic hardening, initial stress, and a second material using factory defaults."
+}

@@ -1,0 +1,13 @@
+{
+  "name": "strut_parity_elem_generic_copy",
+  "entry_tcl": "tests/fixtures/strut_parity/elem_generic_copy.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Nonlinear truss and elastic beam sources drive independent destination DOFs under reversed loads, with local and global force queries.",
+  "tcl_source_version": "3.8.0",
+  "replay_tcl": "live"
+}

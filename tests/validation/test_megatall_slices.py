@@ -61,17 +61,19 @@ def _opensees_binary() -> Path:
     return Path(resolved)
 
 
-@pytest.fixture(scope="module")
-def megatall_source(tmp_path_factory) -> Path:
+@pytest.fixture(scope="session")
+def megatall_source(tmp_path_factory, request) -> Path:
     if not _opensees_binary().is_file():
         pytest.skip("OpenSees is unavailable. Run uv run scripts/setup_opensees.py.")
     if not ENTRY_TCL.is_file():
         pytest.skip(
             "mega-tall model is not installed. Run uv run scripts/setup_reference_data.py."
         )
-    # Converting rewrites a shared folder in the repo, so parallel workers must
-    # do it once between them: the base temp's parent is common to all workers.
-    shared = tmp_path_factory.getbasetemp().parent
+    # xdist gives each worker a directory inside this run's base temp.
+    # The serial base temp already belongs to the current run.
+    shared = tmp_path_factory.getbasetemp()
+    if hasattr(request.config, "workerinput"):
+        shared = shared.parent
     source = shared / "megatall_source.json"
     with open(shared / "megatall_source.lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)

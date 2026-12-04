@@ -1,10 +1,14 @@
 """OpenSeesPy-compatible commands backed by Strut's native CPU solver."""
 
 import atexit as _atexit
+import os as _os
 import sys as _sys
 
 from ._commands import COMMANDS as _COMMANDS, SUPPORTED as _SUPPORTED
 from ._native import call as _call, close as _close
+
+
+OpenSeesParameter = {}
 
 
 class OpenSeesError(Exception):
@@ -14,22 +18,149 @@ class OpenSeesError(Exception):
     __module__ = "opensees"
 
 
+_log_file = None
+_log_echo = True
+
+
+def _write_diagnostic(message):
+    if _log_echo:
+        _sys.stderr.write(message)
+    if _log_file is not None:
+        _log_file.write(message)
+        _log_file.flush()
+
+
 def _error(message):
-    print(message, file=_sys.stderr)
-    return OpenSeesError("See stderr output")
+    _write_diagnostic(message + "\n")
+    return OpenSeesError("See stderr output" if _log_echo else "See log file")
+
+
+def _configure_log(*args):
+    global _log_file, _log_echo
+    if not args:
+        raise _error("WARNING logFile fileName? - no filename supplied")
+    if not isinstance(args[0], str):
+        raise _error("WARNING: invalid string input")
+    if _log_file is not None:
+        _log_file.close()
+    _log_echo = "-noEcho" not in args[1:]
+    try:
+        _log_file = open(
+            args[0], "a" if "-append" in args[1:] else "w", encoding="utf-8"
+        )
+    except (OSError, ValueError):
+        # StandardStream checks badbit rather than failbit after opening the file.
+        _log_file = None
+
+
+def _broadcast(*args):
+    if not args:
+        raise _error("WARNING: need data")
+    # Rank zero already owns the payload. A single nonnumeric object follows
+    # OpenSeesPy's string fallback, which supplies an empty string for other types.
+    if len(args) > 1:
+        try:
+            for value in args:
+                if not isinstance(value, (int, float)):
+                    raise TypeError
+                float(value)
+        except (TypeError, OverflowError, ValueError):
+            raise _error("WARNING: data is string and size must be 1") from None
+
+
+def _peer_command(name, args):
+    sending = name == "send"
+    if not args:
+        usage = "send <'-pid' pid> data" if sending else "recv '-pid' pid"
+        raise _error(f"WARNING: need {usage}")
+    if not isinstance(args[0], str) or args[0].strip() != "-pid":
+        raise _error("WARNING: -pid is required")
+    if len(args) == 1:
+        raise _error("WARNING: need pid" if sending else "WANRING: need pid")
+    peer = args[1]
+    if isinstance(peer, int) and -_sys.maxsize - 1 <= peer <= _sys.maxsize:
+        peer = (peer + (1 << 31)) % (1 << 32) - (1 << 31)
+        raise _error(f"WARNING: invalid pid {peer}")
+    if sending:
+        raise _error("WARNING: failed to get pid")
+    if isinstance(peer, str) and peer.strip() == "ANY":
+        raise _error("WARNING: ANY pid is no longer available")
+    raise _error("WARNING: Invalid pid")
 
 
 def _command(name):
-    if name == "version":
+    if name in ("version", "pyversion"):
 
         def command(*args):
-            return "3.8.0"
+            return "3.8.0.0" if name == "pyversion" else "3.8.0"
+    elif name in ("getPID", "getNP"):
+
+        def command(*args):
+            return 0 if name == "getPID" else 1
+    elif name == "logFile":
+        command = _configure_log
+    elif name == "Bcast":
+        command = _broadcast
+    elif name in ("send", "recv"):
+
+        def command(*args):
+            return _peer_command(name, args)
+    elif name in ("build", "barrier", "partition"):
+
+        def command(*args):
+            # OPS_buildModel and single-process barrier and partition have no domain effects.
+            return None
+    elif name == "setNumThreads":
+
+        def command(*args):
+            if not args or not isinstance(args[0], int):
+                raise _error("setNumThreads expects an integer")
+            _os.environ["STRUT_THREADS"] = str(max(1, args[0]))
+    elif name == "setMaxOpenFiles":
+
+        def command(*args):
+            if not args:
+                raise _error("WARNING want maxNumFiles")
+            if not isinstance(args[0], int):
+                raise _error("setMaxOpenFiles expects an integer")
+            _write_diagnostic(
+                "setMaxOpenFiles FAILED: - command not available on this machine"
+            )
+    elif name == "setPrecision":
+
+        def command(*args):
+            # The pinned Python error stream formats numbers independently of StandardStream.
+            if not args:
+                raise _error(
+                    "WARNING setPrecision precision? - no precision value supplied"
+                )
+            if not isinstance(args[0], int) or not (
+                -_sys.maxsize - 1 <= args[0] <= _sys.maxsize
+            ):
+                raise _error(
+                    "WARNING setPrecision precision? - error reading precision value supplied"
+                )
     elif name in _SUPPORTED:
         call = _call
 
         def command(*args):
             try:
-                return call(name, args)
+                if name in ("start", "stop"):
+                    args = ()
+                elif (
+                    name == "numberer"
+                    and args
+                    and isinstance(args[0], str)
+                    and args[0].strip() in ("ParallelPlain", "ParallelRCM")
+                ):
+                    args = args[:1]
+                result = call(name, args)
+                if name == "defaultUnits":
+                    namespace = vars(_sys.modules["__main__"])
+                    for key, value in zip(result[::2], result[1::2], strict=True):
+                        namespace[key] = float(value)
+                    return None
+                return result
             except Exception as exc:
                 raise _error(f"{name}: {exc}") from None
     else:

@@ -1,0 +1,9 @@
+{
+  "name": "strut_parity_elem_disp_beam_column_nl_spatial_tcl",
+  "entry_tcl": "tests/fixtures/strut_parity/elem_disp_beam_column_nl_spatial_tcl.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "tcl_source_version": "3.8.0",
+  "notes": "Tcl dispBeamColumnNL in three dimensions constructs the generic ForceBeamColumn3d element."
+}

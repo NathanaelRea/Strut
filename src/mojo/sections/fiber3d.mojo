@@ -1,3 +1,4 @@
+from sections.thermal_profile2d import ThermalProfile2d
 from sections.nd_fiber import NDFiberSection
 from elements.beam_integration import BeamPointQuadrature
 from elements.mixed_beam_section import MixedPointSection
@@ -23,7 +24,7 @@ from materials import (
     uniaxial_revert_trial,
     uniaxial_set_trial_strain,
 )
-from sections.fiber2d import FiberCell
+from sections.fiber2d import FiberCell, fiber_uniaxial_thermal_trial
 from sections.fiber_kernels import (
     CHECK_FIBER_TRIAL_RESPONSE,
     FiberTrialResponse,
@@ -3034,9 +3035,12 @@ def fiber_section3d_set_trial_instance(
     eps0: Float64,
     kappa_y: Float64,
     kappa_z: Float64,
+    thermal: ThermalProfile2d = ThermalProfile2d(),
 ) -> FiberSection3dResponse:
-    if len(sec_def.trial_response) == 0:
-        return _fiber_section3d_evaluate_trial(sec_def, inst, eps0, kappa_y, kappa_z)
+    if thermal.count > 0 or len(sec_def.trial_response) == 0:
+        if len(sec_def.trial_response) > 0:
+            sec_def.trial_response[inst].valid = False
+        return _fiber_section3d_evaluate_trial(sec_def, inst, eps0, kappa_y, kappa_z, thermal)
     var deformation = SIMD[DType.float64, 4](eps0, kappa_y, kappa_z, 0.0)
     # The indexed material kernels overwrite trial histories from the
     # committed histories. The previous trial is still live until commit,
@@ -3070,6 +3074,7 @@ def _fiber_section3d_evaluate_trial(
     eps0: Float64,
     kappa_y: Float64,
     kappa_z: Float64,
+    thermal: ThermalProfile2d = ThermalProfile2d(),
 ) -> FiberSection3dResponse:
     var axial_force = 0.0
     var moment_y = 0.0
@@ -3345,9 +3350,8 @@ def _fiber_section3d_evaluate_trial(
             var area = sec_def.other_area[i]
             var mat_def = sec_def.other_mat_defs[i]
             ref state = sec_def.runtime_other_states[other_base + i]
-            uniaxial_set_trial_strain[combined_response=True](
-                mat_def, state, eps0 + z_rel * kappa_y - y_rel * kappa_z
-            )
+            var strain = eps0 + z_rel * kappa_y - y_rel * kappa_z
+            fiber_uniaxial_thermal_trial(mat_def, state, strain, y_rel + sec_def.y_bar, thermal)
             var fs = state.sig_t * area
             var ks = state.tangent_t * area
             axial_force += fs

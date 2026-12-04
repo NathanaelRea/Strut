@@ -1,0 +1,12 @@
+{
+  "name": "strut_parity_elem_beam_contact_2dp_slide",
+  "entry_tcl": "tests/fixtures/strut_parity/elem_beam_contact_2dp_slide.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Sliding penalty beam contact supported by a tangential spring. Checks the Coulomb limit with nonzero cohesion and the shifting beam-end reactions.",
+  "tcl_source_version": "3.8.0"
+}

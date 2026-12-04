@@ -18,5 +18,6 @@ from solver.assembly.stiffness_internal_damping import (
     assemble_zero_length_damping_typed,
     assemble_zero_length_damping_trial_typed,
     assemble_zero_length_damping_sparse,
-    assemble_zero_length_damping_secstif_sparse,
+    assemble_zero_length_damping_history_sparse,
+    commit_zero_length_damping,
 )

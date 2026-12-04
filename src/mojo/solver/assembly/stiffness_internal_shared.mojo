@@ -58,6 +58,7 @@ def _assembly_filter_accepts_element(elem: ElementInput, filter_mode: Int) -> Bo
     var is_link_like = (
         elem.type_tag == ElementTypeTag.ZeroLength
         or elem.type_tag == ElementTypeTag.TwoNodeLink
+        or elem.type == "twoNodeLinkSection"
         or elem.type_tag == ElementTypeTag.Bearing
         or elem.type_tag == ElementTypeTag.MVLEM
         or elem.type_tag == ElementTypeTag.MVLEM3D
@@ -98,6 +99,10 @@ def _beam_integration_name_from_tag(integration_tag: Int) -> String:
         return "Trapezoidal"
     if integration_tag == BeamIntegrationTag.NewtonCotes:
         return "NewtonCotes"
+    if integration_tag == BeamIntegrationTag.Chebyshev:
+        return "Chebyshev"
+    if integration_tag == BeamIntegrationTag.Simpson:
+        return "Simpson"
     if integration_tag == BeamIntegrationTag.CompositeSimpson:
         return "CompositeSimpson"
     if integration_tag == BeamIntegrationTag.Custom:

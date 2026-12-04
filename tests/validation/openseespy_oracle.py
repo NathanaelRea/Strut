@@ -24,7 +24,12 @@ FIXTURES = ROOT / "tests" / "fixtures" / "openseespy"
 REFERENCES = FIXTURES / "references"
 GENERATED_RECORDERS = ROOT / ".tmp" / "openseespy-reference-recorders"
 LARGE_RECORDER_CASES = {"total_stress_single"}
-RESPONSE_CASES = {"ex8_genericframe3d_analyze_static_push"}
+RESPONSE_CASES = {
+    "ex7_frame3d_analyze_dynamic_eq_bidirect",
+    "ex7_frame3d_analyze_dynamic_eq_uniform",
+    "ex8_genericframe3d_analyze_dynamic_eq_uniform",
+    "ex8_genericframe3d_analyze_static_push",
+}
 RESPONSE_METADATA = "tcl-response.json"
 # Recorder `.out` files stay out of git; this manifest pins their SHA-256s.
 OUTPUT_DIGESTS = "out-sha256.json"
@@ -36,12 +41,7 @@ CORPUS_XFAIL = {
         "than OpenSees ARPACK and fullGenLapack. The oracle compares signed components."
     )
 }
-CORPUS_BLOCKERS = {
-    "ex7_frame3d_analyze_dynamic_eq_bidirect": "constraints: unsupported constraints after the session opened",
-    "ex7_frame3d_analyze_dynamic_eq_uniform": "constraints: unsupported constraints after the session opened",
-    "ex8_genericframe3d_analyze_dynamic_eq_uniform": "constraints: unsupported constraints after the session opened",
-    "total_stress_single": "recorder: unsupported changed sampled recorder set",
-}
+CORPUS_BLOCKERS = {}
 
 
 def require_reference_backend():
@@ -186,7 +186,6 @@ class Capture:
     stdout: str
     stderr: str
     timing: Timing | None = None
-    file_digests: dict[str, str] | None = None
     response_metadata: dict | None = None
 
 
@@ -317,9 +316,13 @@ def ensure_untracked_outputs(case):
     """
     directory = REFERENCES / case
     manifest = directory / OUTPUT_DIGESTS
+    if case in LARGE_RECORDER_CASES:
+        manifest = directory / "sha256.json"
+        directory = GENERATED_RECORDERS / case
     if not manifest.is_file():
-        return
+        return directory
     digests = json.loads(manifest.read_text())
+    directory.mkdir(parents=True, exist_ok=True)
 
     def current():
         return all(
@@ -328,14 +331,14 @@ def ensure_untracked_outputs(case):
         )
 
     if current():
-        return
+        return directory
     import fcntl
     import os
 
     with (directory / ".regenerate.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if current():
-            return
+            return directory
         require_reference_backend()
         env = {**os.environ, "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"}
         with TemporaryDirectory(prefix=f"strut-openseespy-{case}-") as workspace:
@@ -354,15 +357,12 @@ def ensure_untracked_outputs(case):
                 staged = destination.with_name(destination.name + ".tmp")
                 shutil.copyfile(source, staged)
                 staged.replace(destination)
+    return directory
 
 
 def reference(case):
     calls = json.loads((REFERENCES / f"{case}.json").read_text())
-    directory = REFERENCES / case
-    if case in LARGE_RECORDER_CASES:
-        digests = json.loads((directory / "sha256.json").read_text())
-        return Capture(calls, {}, "", "", file_digests=digests)
-    ensure_untracked_outputs(case)
+    directory = ensure_untracked_outputs(case)
     files = {
         path.relative_to(directory).as_posix(): path
         for path in sorted(directory.rglob("*"))
@@ -444,6 +444,40 @@ def exact(actual, expected):
     return actual == expected
 
 
+def compare_modal_report(reference_path, actual_path):
+    """Compare all printed fields, allowing one eigenvector sign per mode."""
+    from compare_case import _compare_vectors
+
+    reference = reference_path.read_text().splitlines()
+    actual = actual_path.read_text().splitlines()
+    if len(reference) != len(actual):
+        return f"report length: expected {len(reference)} lines, got {len(actual)}"
+
+    section = ""
+    for line, (left, right) in enumerate(zip(reference, actual), start=1):
+        if left.startswith("*"):
+            section = left
+        if left == right:
+            continue
+        if not left.strip() or left.startswith(("#", "*")):
+            return f"line {line}: expected {left!r}, got {right!r}"
+        try:
+            target = [float(field) for field in left.split()]
+            result = [float(field) for field in right.split()]
+        except ValueError:
+            return f"line {line}: expected {left!r}, got {right!r}"
+        if section == "* 6. MODAL PARTICIPATION FACTORS:":
+            if not result or target[0] != result[0]:
+                return f"line {line}: expected mode {target[0]}, got {right!r}"
+            # A change in eigenvector sign reverses every factor in that row.
+            if _compare_vectors(target[1:], [-v for v in result[1:]])[0]:
+                continue
+        ok, errors = _compare_vectors(target, result)
+        if not ok:
+            return f"line {line}: {', '.join(errors)}"
+    return None
+
+
 def compare(expected, actual):
     from compare_case import (
         ABS_TOL,
@@ -488,15 +522,6 @@ def compare(expected, actual):
     if len(expected.calls) != len(actual.calls):
         return [f"call count: expected {len(expected.calls)}, got {len(actual.calls)}"]
 
-    if expected.file_digests is not None:
-        # Large reference-engine runs retain every recorder SHA-256 in Git.
-        digests = {name: recorder_digest(path) for name, path in actual.files.items()}
-        return [
-            f"recorder fingerprint differs: {name}"
-            for name in sorted(digests.keys() | expected.file_digests.keys())
-            if digests.get(name) != expected.file_digests.get(name)
-        ]
-
     failures = []
     for name in sorted(expected.files.keys() - actual.files.keys()):
         failures.append(f"missing recorder file: {name}")
@@ -509,10 +534,21 @@ def compare(expected, actual):
             expected.files, actual.files, expected.response_metadata
         )
     kinds = recorder_types(expected.calls)
+    modal_reports = {
+        Path(call["args"][call["args"].index("-file") + 1]).as_posix()
+        for call in expected.calls
+        if call["name"] == "modalProperties"
+        and "return" in call
+        and "-file" in call["args"]
+    }
     for name in sorted(expected.files.keys() & actual.files.keys()):
         defaults = DEFAULT_RECORDER_TOLERANCES.get(kinds.get(name), {})
         ref_file, got_file = expected.files[name], actual.files[name]
         if name not in kinds and ref_file.read_bytes() == got_file.read_bytes():
+            continue
+        if name in modal_reports:
+            if mismatch := compare_modal_report(ref_file, got_file):
+                failures.append(f"{name}: {mismatch}")
             continue
         _compare_output_file(
             ref_file,

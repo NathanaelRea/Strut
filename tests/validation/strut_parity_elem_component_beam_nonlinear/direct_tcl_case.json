@@ -1,0 +1,12 @@
+{
+  "name": "strut_parity_elem_component_beam_nonlinear",
+  "entry_tcl": "tests/fixtures/strut_parity/elem_component_beam_nonlinear.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Inclined component beam with two independent steel hinges under reversing displacement. Captures both hinge states, condensed stiffness, and global, local and basic responses.",
+  "tcl_source_version": "3.8.0"
+}

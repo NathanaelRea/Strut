@@ -4,6 +4,7 @@ from std.os import abort
 
 from solver.run_case.input_types import ElementLoadInput
 from tag_types import ElementLoadTypeTag
+from elements.beam_loads import beam_temperature_basic
 
 from elements.utils import _zero_matrix
 
@@ -55,7 +56,11 @@ def _beam2d_transform_force_local_to_global(
 
 
 def _beam2d_local_stiffness_array(
-    E: Float64, A: Float64, I: Float64, L: Float64
+    E: Float64,
+    A: Float64,
+    I: Float64,
+    L: Float64,
+    bending_factors: Optional[Tuple[Float64, Float64, Float64]] = None,
 ) -> Array[Float64, 36]:
     var k = Array[Float64, 36](fill=0.0)
 
@@ -64,30 +69,45 @@ def _beam2d_local_stiffness_array(
     var L2 = L * L
     var L3 = L2 * L
 
+    var shear = 12.0 * EI / L3
+    var shear_i = 6.0 * EI / L2
+    var shear_j = shear_i
+    var bend_i = 4.0 * EI / L
+    var bend_j = bend_i
+    var bend_cross = 2.0 * EI / L
+    if bending_factors:
+        var f = bending_factors.value()
+        bend_i = f[0] * I * (E / L)
+        bend_j = f[1] * I * (E / L)
+        bend_cross = f[2] * I * (E / L)
+        shear_i = (bend_i + bend_cross) / L
+        shear_j = (bend_j + bend_cross) / L
+        shear = (bend_i + bend_j + 2.0 * bend_cross) / L2
+
     k[0] = EA_L
     k[3] = -EA_L
     k[18] = -EA_L
     k[21] = EA_L
 
-    k[7] = 12.0 * EI / L3
-    k[8] = 6.0 * EI / L2
-    k[10] = -12.0 * EI / L3
-    k[11] = 6.0 * EI / L2
+    k[7] = shear
+    k[8] = shear_i
+    k[10] = -shear
+    k[11] = shear_j
 
-    k[13] = 6.0 * EI / L2
-    k[14] = 4.0 * EI / L
-    k[16] = -6.0 * EI / L2
-    k[17] = 2.0 * EI / L
+    k[13] = shear_i
+    k[14] = bend_i
+    k[16] = -shear_i
+    k[17] = bend_cross
 
-    k[25] = -12.0 * EI / L3
-    k[26] = -6.0 * EI / L2
-    k[28] = 12.0 * EI / L3
-    k[29] = -6.0 * EI / L2
+    k[25] = -shear
+    k[26] = -shear_i
+    k[28] = shear
+    k[29] = -shear_j
 
-    k[31] = 6.0 * EI / L2
-    k[32] = 2.0 * EI / L
-    k[34] = -6.0 * EI / L2
-    k[35] = 4.0 * EI / L
+    k[31] = shear_j
+    k[32] = bend_cross
+    k[34] = -shear_j
+    k[35] = bend_j
 
     return k^
 
@@ -153,6 +173,7 @@ def _beam2d_global_stiffness_array(
     y1: Float64,
     x2: Float64,
     y2: Float64,
+    bending_factors: Optional[Tuple[Float64, Float64, Float64]] = None,
 ) -> Array[Float64, 36]:
     var dx = x2 - x1
     var dy = y2 - y1
@@ -162,7 +183,9 @@ def _beam2d_global_stiffness_array(
     var c = dx / L
     var s = dy / L
 
-    return _beam2d_rotate_stiffness_array(c, s, _beam2d_local_stiffness_array(E, A, I, L))
+    return _beam2d_rotate_stiffness_array(
+        c, s, _beam2d_local_stiffness_array(E, A, I, L, bending_factors)
+    )
 
 
 def _beam2d_pdelta_global_stiffness_array(
@@ -174,6 +197,7 @@ def _beam2d_pdelta_global_stiffness_array(
     x2: Float64,
     y2: Float64,
     u_elem_global: List[Float64],
+    bending_factors: Optional[Tuple[Float64, Float64, Float64]] = None,
 ) -> Array[Float64, 36]:
     var dx = x2 - x1
     var dy = y2 - y1
@@ -189,7 +213,7 @@ def _beam2d_pdelta_global_stiffness_array(
     var N = (E * A / L) * du
     var N_over_L = N / L
 
-    var k_local = _beam2d_local_stiffness_array(E, A, I, L)
+    var k_local = _beam2d_local_stiffness_array(E, A, I, L, bending_factors)
     k_local[7] += N_over_L
     k_local[28] += N_over_L
     k_local[10] -= N_over_L
@@ -198,8 +222,14 @@ def _beam2d_pdelta_global_stiffness_array(
     return _beam2d_rotate_stiffness_array(c, s, k_local)
 
 
-def beam_local_stiffness(E: Float64, A: Float64, I: Float64, L: Float64) -> List[List[Float64]]:
-    return _beam2d_matrix_from_array(_beam2d_local_stiffness_array(E, A, I, L))
+def beam_local_stiffness(
+    E: Float64,
+    A: Float64,
+    I: Float64,
+    L: Float64,
+    bending_factors: Optional[Tuple[Float64, Float64, Float64]] = None,
+) -> List[List[Float64]]:
+    return _beam2d_matrix_from_array(_beam2d_local_stiffness_array(E, A, I, L, bending_factors))
 
 
 def beam_global_stiffness(
@@ -210,8 +240,11 @@ def beam_global_stiffness(
     y1: Float64,
     x2: Float64,
     y2: Float64,
+    bending_factors: Optional[Tuple[Float64, Float64, Float64]] = None,
 ) -> List[List[Float64]]:
-    return _beam2d_matrix_from_array(_beam2d_global_stiffness_array(E, A, I, x1, y1, x2, y2))
+    return _beam2d_matrix_from_array(
+        _beam2d_global_stiffness_array(E, A, I, x1, y1, x2, y2, bending_factors)
+    )
 
 
 def beam2d_global_stiffness_flat(
@@ -223,9 +256,10 @@ def beam2d_global_stiffness_flat(
     x2: Float64,
     y2: Float64,
     mut k_flat: List[Float64],
+    bending_factors: Optional[Tuple[Float64, Float64, Float64]] = None,
 ):
     """Row-major 6x6 global stiffness into `k_flat[0:36]`, without allocating."""
-    var k = _beam2d_global_stiffness_array(E, A, I, x1, y1, x2, y2)
+    var k = _beam2d_global_stiffness_array(E, A, I, x1, y1, x2, y2, bending_factors)
     for i in range(36):
         k_flat[i] = k[i]
 
@@ -240,9 +274,12 @@ def beam2d_pdelta_global_stiffness_flat(
     y2: Float64,
     u_elem_global: List[Float64],
     mut k_flat: List[Float64],
+    bending_factors: Optional[Tuple[Float64, Float64, Float64]] = None,
 ):
     """Row-major 6x6 PDelta global stiffness into `k_flat[0:36]`, without allocating."""
-    var k = _beam2d_pdelta_global_stiffness_array(E, A, I, x1, y1, x2, y2, u_elem_global)
+    var k = _beam2d_pdelta_global_stiffness_array(
+        E, A, I, x1, y1, x2, y2, u_elem_global, bending_factors
+    )
     for i in range(36):
         k_flat[i] = k[i]
 
@@ -295,6 +332,7 @@ def beam2d_element_load_global_array(
     y1: Float64,
     x2: Float64,
     y2: Float64,
+    thermal: Optional[Tuple[Float64, Float64, Float64, Float64]] = None,
 ) -> Array[Float64, 6]:
     var f_local = Array[Float64, 6](fill=0.0)
     if load_scale == 0.0:
@@ -319,6 +357,15 @@ def beam2d_element_load_global_array(
             f_local[3] += wx * L / 2.0
             f_local[4] += wy * L / 2.0
             f_local[5] -= wy * L * L / 12.0
+        elif thermal and load.type_tag == ElementLoadTypeTag.BeamTemp:
+            var (axial, m_i, m_j) = beam_temperature_basic(load, load_scale, thermal.value())
+            var shear = (m_i + m_j) / L
+            f_local[0] += axial
+            f_local[1] -= 2.0 * shear
+            f_local[2] -= m_i
+            f_local[3] -= axial
+            f_local[4] += 2.0 * shear
+            f_local[5] -= m_j
         elif load.type_tag == ElementLoadTypeTag.BeamPoint:
             var xi = load.x
             if xi < 0.0 or xi > 1.0:
@@ -347,9 +394,19 @@ def beam2d_element_load_global(
     y1: Float64,
     x2: Float64,
     y2: Float64,
+    thermal: Optional[Tuple[Float64, Float64, Float64, Float64]] = None,
 ) -> List[Float64]:
     var f = beam2d_element_load_global_array(
-        element_loads, elem_load_offsets, elem_load_pool, elem_index, load_scale, x1, y1, x2, y2
+        element_loads,
+        elem_load_offsets,
+        elem_load_pool,
+        elem_index,
+        load_scale,
+        x1,
+        y1,
+        x2,
+        y2,
+        thermal,
     )
     var out = List[Float64](capacity=6)
     for i in range(6):
@@ -366,9 +423,12 @@ def beam2d_pdelta_global_stiffness(
     x2: Float64,
     y2: Float64,
     u_elem_global: List[Float64],
+    bending_factors: Optional[Tuple[Float64, Float64, Float64]] = None,
 ) -> List[List[Float64]]:
     return _beam2d_matrix_from_array(
-        _beam2d_pdelta_global_stiffness_array(E, A, I, x1, y1, x2, y2, u_elem_global)
+        _beam2d_pdelta_global_stiffness_array(
+            E, A, I, x1, y1, x2, y2, u_elem_global, bending_factors
+        )
     )
 
 
@@ -381,6 +441,7 @@ def beam2d_pdelta_global_internal_force_array(
     x2: Float64,
     y2: Float64,
     u: List[Float64],
+    bending_factors: Optional[Tuple[Float64, Float64, Float64]] = None,
 ) -> Array[Float64, 6]:
     var dx = x2 - x1
     var dy = y2 - y1
@@ -402,6 +463,11 @@ def beam2d_pdelta_global_internal_force_array(
     var EI2 = 2.0 * I * (E / L)
     var m_i = 2.0 * EI2 * theta_i + EI2 * theta_j
     var m_j = EI2 * theta_i + 2.0 * EI2 * theta_j
+    if bending_factors:
+        var f = bending_factors.value()
+        var ei = I * (E / L)
+        m_i = f[0] * ei * theta_i + f[2] * ei * theta_j
+        m_j = f[2] * ei * theta_i + f[1] * ei * theta_j
     var transverse_i = -s * u[0] + c * u[1]
     var transverse_j = -s * u[3] + c * u[4]
     var shear = (m_i + m_j) / L + (transverse_i - transverse_j) * N / L
@@ -418,8 +484,11 @@ def beam2d_pdelta_global_internal_force(
     x2: Float64,
     y2: Float64,
     u: List[Float64],
+    bending_factors: Optional[Tuple[Float64, Float64, Float64]] = None,
 ) -> List[Float64]:
-    var force = beam2d_pdelta_global_internal_force_array(E, A, I, x1, y1, x2, y2, u)
+    var force = beam2d_pdelta_global_internal_force_array(
+        E, A, I, x1, y1, x2, y2, u, bending_factors
+    )
     var result = List[Float64](capacity=6)
     for i in range(6):
         result.append(force[i])
@@ -437,6 +506,7 @@ def beam2d_corotational_global_tangent_and_internal(
     u_elem_global: List[Float64],
     mut k_global: List[List[Float64]],
     mut f_global: List[Float64],
+    bending_factors: Optional[Tuple[Float64, Float64, Float64]] = None,
 ):
     var dx = x2 - x1
     var dy = y2 - y1
@@ -469,6 +539,11 @@ def beam2d_corotational_global_tangent_and_internal(
     var kb11 = 4.0 * EI_L
     var kb12 = 2.0 * EI_L
     var kb22 = 4.0 * EI_L
+    if bending_factors:
+        var f = bending_factors.value()
+        kb11 = f[0] * EI_L
+        kb22 = f[1] * EI_L
+        kb12 = f[2] * EI_L
 
     var pb0 = kb00 * ub0
     var pb1 = kb11 * ub1 + kb12 * ub2
@@ -577,20 +652,12 @@ def beam2d_corotational_global_stiffness(
     x2: Float64,
     y2: Float64,
     u_elem_global: List[Float64],
+    bending_factors: Optional[Tuple[Float64, Float64, Float64]] = None,
 ) -> List[List[Float64]]:
     var k_global: List[List[Float64]] = []
     var f_dummy: List[Float64] = []
     beam2d_corotational_global_tangent_and_internal(
-        E,
-        A,
-        I,
-        x1,
-        y1,
-        x2,
-        y2,
-        u_elem_global,
-        k_global,
-        f_dummy,
+        E, A, I, x1, y1, x2, y2, u_elem_global, k_global, f_dummy, bending_factors
     )
     return k_global^
 
@@ -604,19 +671,11 @@ def beam2d_corotational_global_internal_force(
     x2: Float64,
     y2: Float64,
     u_elem_global: List[Float64],
+    bending_factors: Optional[Tuple[Float64, Float64, Float64]] = None,
 ) -> List[Float64]:
     var k_dummy: List[List[Float64]] = []
     var f_global: List[Float64] = []
     beam2d_corotational_global_tangent_and_internal(
-        E,
-        A,
-        I,
-        x1,
-        y1,
-        x2,
-        y2,
-        u_elem_global,
-        k_dummy,
-        f_global,
+        E, A, I, x1, y1, x2, y2, u_elem_global, k_dummy, f_global, bending_factors
     )
     return f_global^

@@ -57,7 +57,7 @@ Run with `uv run python your_model.py`, or `uv run --project /path/to/strut pyth
 
 ## What it supports
 
-Strut targets OpenSees 3.8.0. The most used commands:
+Strut implements every element, material and section in OpenSees and OpenSeesPy 3.8.0, and parity tests check its results against OpenSees. The most used commands:
 
 | | |
 | --- | --- |

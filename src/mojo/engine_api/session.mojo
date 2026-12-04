@@ -181,8 +181,12 @@ struct CaseSession(Movable):
         resume_integrator: Bool = False,
         refresh_static_reference: Bool = False,
         var recorders: Optional[CaseInput] = None,
+        var node_states: Dict[Int, List[Float64]] = {},
+        reset_algorithm_stats: Bool = False,
     ) raises -> SessionResponse:
         var command = SessionCommand("analyze")
+        command.node_states = node_states^
+        command.reset_algorithm_stats = reset_algorithm_stats
         command.stage = stage^
         command.resume_integrator = resume_integrator
         command.refresh_static_reference = refresh_static_reference
@@ -237,6 +241,9 @@ struct CaseSession(Movable):
 
     def get_time(mut self) raises -> Float64:
         return self.request(SessionCommand("time")).time.unsafe_value()
+
+    def reset(mut self) raises:
+        _ = self.request(SessionCommand("reset"))
 
     def set_time(mut self, time: Float64) raises:
         var command = SessionCommand("setTime")

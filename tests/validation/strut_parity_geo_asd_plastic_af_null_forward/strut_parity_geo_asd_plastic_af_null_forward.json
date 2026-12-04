@@ -1,0 +1,98 @@
+{
+  "schema_version": "1.0",
+  "enabled": true,
+  "metadata": {"name": "strut_parity_geo_asd_plastic_af_null_forward"},
+  "model": {"ndm": 3, "ndf": 3},
+  "nodes": [
+    {"id": 1, "x": 0, "y": 0, "z": 0, "constraints": [1, 2, 3]},
+    {"id": 2, "x": 1, "y": 0, "z": 0, "constraints": [1, 2, 3]},
+    {"id": 3, "x": 1, "y": 1, "z": 0, "constraints": [1, 2, 3]},
+    {"id": 4, "x": 0, "y": 1, "z": 0, "constraints": [1, 2, 3]},
+    {"id": 5, "x": 0, "y": 0, "z": 1, "constraints": [2, 3]},
+    {"id": 6, "x": 1, "y": 0, "z": 1, "constraints": [2, 3]},
+    {"id": 7, "x": 1, "y": 1, "z": 1, "constraints": [2, 3]},
+    {"id": 8, "x": 0, "y": 1, "z": 1, "constraints": [2, 3]}
+  ],
+  "mp_constraints": [
+    {"type": "equalDOF", "retained_node": 5, "constrained_node": 6, "dofs": [1]},
+    {"type": "equalDOF", "retained_node": 5, "constrained_node": 7, "dofs": [1]},
+    {"type": "equalDOF", "retained_node": 5, "constrained_node": 8, "dofs": [1]}
+  ],
+  "materials": [
+    {
+      "id": 5,
+      "type": "ASDPlasticMaterial3D",
+      "params": {
+        "yield_function": "DruckerPrager_YF",
+        "plastic_flow": "VonMises_PF",
+        "yield_backstress": "ArmstrongFrederickHardeningFunction",
+        "flow_backstress": "NullHardeningTensorFunction",
+        "YoungsModulus": 30000.0,
+        "PoissonsRatio": 0.2,
+        "BackStress": [0.3, -0.3, 0, 0.1, 0.16, 0.04],
+        "InitialP0": -4.0,
+        "ScalarLinearHardeningParameter": 80.0,
+        "integration_method": "Forward_Euler",
+        "return_to_yield_surface": 1,
+        "stress_absolute_tol": 1e-06,
+        "f_absolute_tol": 1e-10,
+        "rk45_dT_min": 0.05,
+        "n_max_iterations": 50,
+        "AF_ha": 1400,
+        "AF_cr": 35,
+        "DP_xi_c": 15,
+        "DP_eta": 0.18,
+        "DP_cohesion": 25.0
+      }
+    }
+  ],
+  "sections": [],
+  "elements": [
+    {"id": 1, "type": "stdBrick", "nodes": [1, 2, 3, 4, 5, 6, 7, 8], "material": 5}
+  ],
+  "loads": [
+    {"node": 5, "dof": 1, "value": 1.0}
+  ],
+  "analysis": {
+    "type": "static_nonlinear",
+    "constraints": "Transformation",
+    "steps": 50,
+    "tol": 1e-10,
+    "integrator": {
+      "type": "DisplacementControl",
+      "node": 5,
+      "dof": 1,
+      "targets": [
+        0.00025, 0.0005, 0.00075, 0.001, 0.00125,
+        0.0015, 0.00175, 0.002, 0.0022500000000000003, 0.0025,
+        0.00275, 0.003, 0.00275, 0.0025, 0.0022500000000000003,
+        0.002, 0.00175, 0.0015, 0.00125, 0.001,
+        0.00075, 0.0005, 0.00025, 0.0, -0.00025,
+        -0.0005, -0.00075, -0.001, -0.00125, -0.0015,
+        -0.00175, -0.002, -0.0022500000000000003, -0.002, -0.00175,
+        -0.0015, -0.00125, -0.001, -0.00075, -0.0005,
+        -0.00025, 0.0, 0.00025, 0.0005, 0.00075,
+        0.001, 0.00125, 0.0015, 0.00175, 0.002
+      ]
+    },
+    "max_iters": 80
+  },
+  "recorders": [
+    {"type": "node_displacement", "nodes": [5], "dofs": [1], "output": "disp"},
+    {"type": "element_force", "elements": [1], "output": "forces"},
+    {
+      "type": "quad_stress",
+      "elements": [1],
+      "integration_point": 1,
+      "output": "stress",
+      "precision": 16
+    },
+    {
+      "type": "quad_strain",
+      "elements": [1],
+      "integration_point": 1,
+      "output": "strain",
+      "precision": 16
+    }
+  ]
+}

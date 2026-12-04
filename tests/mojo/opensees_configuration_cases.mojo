@@ -1,10 +1,12 @@
 from std.testing import TestSuite, assert_equal, assert_true
+from frontends.opensees.session import OpenSeesSession
 from frontends.python.session import PythonSession
 from frontends.python.recorders import FileRecorder
 from solver.run_case.nonlinear_acceleration import NewtonTangent
 from solver.run_case.nonlinear_line_search import LineSearchKind
+from strut_io import CaseSourceInfo
 from tag_types import RecorderTypeTag
-from opensees_builder_helpers import ModelCommands, value_args
+from opensees_builder_helpers import ModelCommands, run_session, value_args
 
 
 def test_load_control_ignores_incomplete_adaptive_group() raises:
@@ -199,23 +201,21 @@ def test_brickup_permeability_parameter_axes() raises:
 
 def test_environment_returns_domain_geometry_and_time() raises:
     # Domain::getPhysicalBounds returns minima followed by maxima.
-    var model = ModelCommands()
-    _ = model.run_words("model basic -ndm 2 -ndf 2")
-    _ = model.run_words("node 9 2 -3")
-    _ = model.run_words("node 4 -1 4")
-    _ = model.run_words("setTime 1.25")
-    var ids = model.run_words("getNodeTags")
-    assert_true(ids.value.isa[List[Int]]())
-    assert_equal(len(ids.value[List[Int]]), 2)
-    assert_equal(ids.value[List[Int]][0], 4)
-    assert_equal(ids.value[List[Int]][1], 9)
-    var bounds = model.run_words("nodeBounds")
+    var session = OpenSeesSession(CaseSourceInfo(), "")
+    _ = run_session(session, "model basic -ndm 2 -ndf 2")
+    _ = run_session(session, "node 9 2 -3")
+    _ = run_session(session, "node 4 -1 4")
+    _ = run_session(session, "setTime 1.25")
+    var ids = run_session(session, "getNodeTags")
+    assert_true(ids.value.isa[String]())
+    assert_equal(ids.value[String], "4 9 ")
+    var bounds = run_session(session, "nodeBounds")
     assert_true(bounds.value.isa[List[Float64]]())
     var expected: List[Float64] = [-1.0, -3.0, 0.0, 2.0, 4.0, 0.0]
     assert_equal(len(bounds.value[List[Float64]]), len(expected))
     for i in range(len(expected)):
         assert_equal(bounds.value[List[Float64]][i], expected[i])
-    var time = model.run_words("getTime")
+    var time = run_session(session, "getTime")
     assert_true(time.value.isa[Float64]())
     assert_equal(time.value[Float64], 1.25)
 
@@ -265,7 +265,7 @@ def test_python_elastic_beam_deformations_recorder_keeps_time_only() raises:
     _ = model.run_words("recorder Element -file mistaken.out -time -ele 1 deformations")
     var args = value_args("recorder Element -file mistaken.out -time -ele 1 deformations")
     var time_only = FileRecorder(args, 2)
-    time_only.track(model.builder.input, args, 0, 0)
+    time_only.track(model.builder.input, args, 0, 0, model.builder.nodes)
     assert_equal(len(time_only.files), 0)
     assert_true(time_only.time_file != "")
     assert_equal(len(model.builder.input.recorders), 2)
@@ -274,7 +274,7 @@ def test_python_elastic_beam_deformations_recorder_keeps_time_only() raises:
     _ = model.run_words("recorder Element -file valid.out -time -ele 1 basicDeformations")
     var valid_args = value_args("recorder Element -file valid.out -time -ele 1 basicDeformations")
     var valid = FileRecorder(valid_args, 2)
-    valid.track(model.builder.input, valid_args, 2, 1)
+    valid.track(model.builder.input, valid_args, 2, 1, model.builder.nodes)
     assert_equal(len(valid.files), 1)
     assert_true(valid.time_file != "")
 

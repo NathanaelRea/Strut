@@ -1,3 +1,4 @@
+from .commands.log_file import write_diagnostic as write_native_diagnostic
 from engine_api.case_builder import CaseBuilder
 from engine_api.builder.sections_state import FiberSectionState
 from solver.run_case.input_types import SolverAttemptInput
@@ -11,6 +12,9 @@ struct BatchStepOptions(Movable):
 
 
 trait CommandHost:
+    def write_diagnostic(self, message: String) raises:
+        write_native_diagnostic(message)
+
     def python_semantics(self) -> Bool:
         return False
 

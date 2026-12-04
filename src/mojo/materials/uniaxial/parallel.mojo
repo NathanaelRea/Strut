@@ -98,11 +98,22 @@ def make_series_def(
 def make_single_child_def(
     material_type: Int, child: UniMaterialDef, offset: Float64 = 0.0
 ) -> UniMaterialDef:
-    if child.mat_type == UniMaterialTypeTag.Viscous:
+    if child.mat_type == UniMaterialTypeTag.Viscous and material_type not in [
+        UniMaterialTypeTag.Multiplier,
+        UniMaterialTypeTag.CreepWrapper,
+        UniMaterialTypeTag.Penalty,
+        UniMaterialTypeTag.PathIndependent,
+        UniMaterialTypeTag.SimpleFracture,
+        UniMaterialTypeTag.DuctileFracture,
+        UniMaterialTypeTag.ASDSteel1D,
+    ]:
         abort("uniaxial wrapper does not support Viscous components")
     var components = List[ParallelComponent](capacity=1)
-    append_component(components, child)
-    var definition = UniMaterialDef(material_type, uni_mat_initial_tangent(child), offset, 0.0, 0.0)
+    var factor = offset if material_type == UniMaterialTypeTag.Multiplier else 1.0
+    append_component(components, child, factor)
+    var definition = UniMaterialDef(
+        material_type, factor * uni_mat_initial_tangent(child), offset, 0.0, 0.0
+    )
     definition.components = ArcPointer(components^)
     return definition^
 

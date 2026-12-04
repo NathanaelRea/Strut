@@ -1,0 +1,9 @@
+{
+  "name": "strut_parity_geo_ys_section_orbison",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/ys_section_orbison.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "tcl_source_version": "3.8.0",
+  "notes": "Orbison section with isotropic yield-surface evolution and flexural degradation in a zero-length hinge under axial preload and cyclic rotation."
+}

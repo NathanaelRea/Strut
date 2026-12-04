@@ -1,3 +1,5 @@
+from solver.assembly.stiffness_internal_damping import commit_zero_length_damping
+from solver.run_case.commit_limit_curves import commit_limit_surfaces
 from std.collections import List
 from std.os import abort
 
@@ -16,6 +18,7 @@ from solver.run_case.helpers import (
 from solver.simd_contiguous import copy_float64_contiguous
 
 from solver.assembly.context import (
+    ActiveElementLoadState,
     AssemblyModel,
     AssemblyState,
 )
@@ -56,6 +59,30 @@ struct AnalysisModel(Movable):
     var recorder_modes_pool: List[Int]
     var recorder_sections_pool: List[Int]
     var recorders: List[RecorderInput]
+
+    def set_nodal_mass(mut self, tag: Int, values: List[Float64]) -> Bool:
+        ref ids = self.assembly.id_to_index
+        if not (0 <= tag < len(ids)) or ids[tag] < 0:
+            return False
+        var node = ids[tag]
+        if len(values) > self.assembly.typed_nodes[node].ndf:
+            return False
+        var updated: List[MassInput] = []
+        var delta = values.copy()
+        delta.resize(self.assembly.typed_nodes[node].ndf, 0.0)
+        for mass in self.nodal_masses:
+            if mass.node == tag:
+                delta[mass.dof - 1] -= mass.value
+            else:
+                updated.append(mass)
+        for i in range(len(delta)):
+            var dof = self.assembly.node_response_dof(node, i + 1)
+            self.M_total[dof] += delta[i]
+            self.M_rayleigh_total[dof] += delta[i]
+            if i < len(values) and values[i] != 0.0:
+                updated.append(MassInput(tag, i + 1, values[i]))
+        self.nodal_masses = updated^
+        return True
 
     def __init__(out self):
         self.assembly = AssemblyModel()
@@ -242,22 +269,44 @@ struct AnalysisDomain(Movable):
         )
 
     @always_inline
-    def commit_static(mut self, active_ids: List[Int]):
-        self._commit_materials_and_contacts(active_ids)
+    def commit_static(mut self, model: AnalysisModel, loads: ActiveElementLoadState) raises:
+        commit_limit_surfaces(
+            self.assembly.shell_cache, model.assembly, loads, self.u, self.assembly.uniaxial_states
+        )
+        commit_zero_length_damping(
+            model,
+            self.assembly.uniaxial_states,
+            self.assembly.frequency_damping,
+            0.0,
+            0.0,
+            static_step=True,
+        )
+        self._commit_materials_and_contacts(model.assembly.elem_uniaxial_state_ids)
         self.assembly.shell_cache.commit()
         self._commit_transformation_and_fibers()
 
     @always_inline
-    def commit_linear_transient(mut self):
+    def commit_linear_transient(mut self, model: AnalysisModel, time: Float64, dt: Float64) raises:
         # The linear fast path excludes contact and stateful beam transformations.
         # Explicit linear analyses bypass that filter, so the same omissions there
         # are likely drift. Preserve the all-slot uniaxial commit in both paths.
+        commit_zero_length_damping(
+            model, self.assembly.uniaxial_states, self.assembly.frequency_damping, time, dt
+        )
         uniaxial_commit_all(self.assembly.uniaxial_states)
         self.assembly.shell_cache.commit()
         self._commit_fibers()
 
     @always_inline
-    def commit_transient(mut self, model: AnalysisModel, time: Float64) raises:
+    def commit_transient(
+        mut self, model: AnalysisModel, loads: ActiveElementLoadState, time: Float64, dt: Float64
+    ) raises:
+        commit_limit_surfaces(
+            self.assembly.shell_cache, model.assembly, loads, self.u, self.assembly.uniaxial_states
+        )
+        commit_zero_length_damping(
+            model, self.assembly.uniaxial_states, self.assembly.frequency_damping, time, dt
+        )
         self._commit_materials_and_contacts(model.assembly.elem_uniaxial_state_ids)
         ref surface = self.assembly.shell_cache
         for i in range(len(surface.pml_elements)):
@@ -265,7 +314,7 @@ struct AnalysisDomain(Movable):
             entry.commit_step(
                 self.u, model.assembly.elem_dof_pool, model.assembly.elem_dof_offsets[entry.element]
             )
-        surface.commit(time)
+        surface.commit(time, self.transient_state.velocity)
         # Domain::commit zeros getDT after element commit and before recorders
         # read the retained ASD damping force.
         self.set_asd_t3_damping_step(
@@ -279,8 +328,10 @@ struct AnalysisDomain(Movable):
         self._commit_transformation_and_fibers()
 
     @always_inline
-    def _commit_materials_and_contacts(mut self, active_ids: List[Int]):
+    def _commit_materials_and_contacts(mut self, active_ids: List[Int]) raises:
         _uniaxial_commit_active_states(self.assembly.uniaxial_states, active_ids)
+        for i in range(len(self.assembly.clients)):
+            self.assembly.clients[i].command(5)
         self.assembly.shell_cache.commit_zero_length_contacts(self.u)
 
     @always_inline

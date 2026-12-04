@@ -39,7 +39,7 @@ analysis Static
             "Node recorder response incrDisp",
         ),
         (
-            "geomTransf Linear 1 -jntOffset 0 0 0 0",
+            "geomTransf Linear 1 -jntOffset 0 0 0",
             "geomTransf -jntOffset in positional orientation",
         ),
     ],

@@ -1,5 +1,11 @@
+from elements.beam_gt import beam_gt_response_name
+from materials.uniaxial.hysteretic_sm import hysteretic_sm_response_name
+from elements.actuator_channel import remote_response_name
+from elements.fp_ptv_state import fp_ptv_response_name
+from elements.triple_pendulum_thermal import sliding_response_name
+from elements.masonry_panel import masonry_response
 from ..reply import Reply
-from .joint2d import joint2d_response
+from .joint2d import inno3d_response_name, joint2d_response, joint3d_response_name
 from engine_api.builder.joint2d import has_joint_center
 from engine_api.builder.recorders import sample_displacement_recorders
 from tag_types import RecorderTypeTag
@@ -11,7 +17,7 @@ from engine_api.builder.recorders import (
     add_drift_recorder,
     has_force_beam_fiber_section,
 )
-from ..args import CommandArgs, expect, require
+from ..args import CommandArgs, element_response_index, expect, require
 
 
 def collect_ids[A: CommandArgs](args: A, var i: Int, n: Int) -> List[Int]:
@@ -45,22 +51,50 @@ def output_stem(path: String) -> String:
     return String(StringSlice(unsafe_from_utf8=bytes[start:stop]))
 
 
+def canonical_uniaxial_response(name: String) -> String:
+    var lower = name.lower()
+    if "beta" in name:
+        return "beta"
+    if lower in ["damage", "damages"]:
+        return "damage"
+    if lower in ["stiff", "stiffness"]:
+        return "stiffness"
+    if lower in ["unloading", "unloadingstiffness", "unloadingstiff"]:
+        return "unloading"
+    if name == "plasticStrain":
+        return name
+    if lower in ["plastic", "plasticdefo", "plasticdeformation", "plasticstrain"]:
+        return "plastic"
+    return name
+
+
+def quad_field_response(kind: String) -> String:
+    if kind in ["stress", "stresses"]:
+        return "stress"
+    if kind in ["strain", "strains"]:
+        return "strain"
+    if kind in ["stressAtNodes", "stressesAtNodes"]:
+        return "stressAtNodes"
+    return ""
+
+
 def solid_points(kind: String) -> Int:
     if kind == "tri6n":
         return 3
     if kind in ["SSPbrick", "SSPbrickUP", "SSPquad", "SSPquadUP", "FourNodeTetrahedron"]:
         return 1
-    if kind in ["stdBrick", "bbarBrick", "brickUP", "bbarBrickUP"]:
+    if kind in ["stdBrick", "bbarBrick", "bbarBrickWithSensitivity", "brickUP", "bbarBrickUP"]:
         return 8
-    if kind in ["quad8n", "quad9n", "9_4_QuadUP"]:
+    if kind in ["quad8n", "quad9n", "nineNodeMixedQuad", "9_4_QuadUP"]:
         return 9
-    if kind == "20_8_BrickUP":
+    if kind in ["20_8_BrickUP", "20NodeBrick"]:
         return 27
     if kind in [
         "enhancedQuad",
         "bbarQuad",
         "quad3d",
         "fourNodeQuad",
+        "quadWithSensitivity",
         "quad",
         "quadUP",
         "bbarQuadUP",
@@ -124,29 +158,72 @@ def asd_material_response[
 
 def continuum_response[
     A: CommandArgs
-](mut rec: RecorderInput, kinds: List[String], args: A, i: Int, n: Int) raises -> Bool:
+](
+    mut rec: RecorderInput,
+    kinds: List[String],
+    cap_plasticity: Bool,
+    args: A,
+    i: Int,
+    n: Int,
+    text_point_selector: Bool = False,
+) raises -> Bool:
     var kind = args.word(i)
     var response = kind
     var point = 1
     var shell = len(kinds) > 0
     var ssp = True
     var ssp_quad_up = len(kinds) > 0
+    var stress_at_all_points = len(kinds) > 0
+    var all_mefi = len(kinds) > 0
+    var all_standard_quad = len(kinds) > 0
     for element_kind in kinds:
         shell = shell and element_kind in [
             "shell",
+            "ShellMITC4Thermal",
             "ShellMITC9",
             "ShellDKGT",
             "ShellDKGQ",
             "ShellNLDKGT",
             "ShellNLDKGQ",
+            "ShellNLDKGQThermal",
+            "ShellNLDKGTThermal",
             "ASDShellT3",
             "ASDShellQ4",
         ]
         ssp = ssp and element_kind in ["SSPbrick", "SSPbrickUP", "SSPquad", "SSPquadUP"]
         ssp_quad_up = ssp_quad_up and element_kind == "SSPquadUP"
+        stress_at_all_points = stress_at_all_points and element_kind in [
+            "20NodeBrick",
+            "quadWithSensitivity",
+            "bbarBrickWithSensitivity",
+        ]
+        all_mefi = all_mefi and element_kind == "MEFI"
+        all_standard_quad = all_standard_quad and element_kind in ["fourNodeQuad", "quad"]
+    var quad_field = quad_field_response(kind) if all_standard_quad else ""
     if shell and kind in ["stresses", "strains"]:
         require("ShellMITC9" not in kinds, "ShellMITC9 recorder requires an integration point")
         point = 0
+    elif quad_field != "":
+        point = 0
+        response = "strain" if quad_field == "strain" else "stress"
+        rec.continuum_response = quad_field
+    elif stress_at_all_points and kind == "stresses":
+        point = 0
+    elif all_mefi and kind.lower() in ["stress", "stresses", "strain", "strains"]:
+        response = kind.lower()
+        point = 0
+    elif (
+        all_mefi
+        and kind.lower() in ["material", "integrpoint", "rcpanel", "rc_panel"]
+        and n - i == 3
+    ):
+        point = args.integer_token(i + 1)
+        require(point >= 1, "MEFI material recorder requires a positive fiber index")
+        var quantity = args.word(i + 2)
+        require(
+            quantity in ["force", "forces", "deformation", "deformations"], "MEFI section response"
+        )
+        response = "stress" if quantity in ["force", "forces"] else "strain"
     elif (
         shell
         and kind in ["material", "Material", "section"]
@@ -172,14 +249,17 @@ def continuum_response[
         require(1 <= point <= 27 and rec.shell_fiber >= 1, "shell recorder point and fiber")
         response = args.word(i + 4)
     elif kind in ["material", "integrPoint"] and n - i >= 3:
-        point = args.integer_token(i + 1)
+        point = element_response_index(args, i + 1) if text_point_selector else args.integer_token(
+            i + 1
+        )
         response = args.word(i + 2)
-        require(point >= 1, "solid recorder integration point")
-        for element_kind in kinds:
-            require(
-                point <= solid_points(element_kind),
-                "solid recorder integration point for " + element_kind,
-            )
+        if not text_point_selector:
+            require(point >= 1, "solid recorder integration point")
+            for element_kind in kinds:
+                require(
+                    point <= solid_points(element_kind),
+                    "solid recorder integration point for " + element_kind,
+                )
         if asd_material_response(rec, args, i + 2, n):
             rec.integration_point = point - 1
             return True
@@ -198,6 +278,23 @@ def continuum_response[
         rec.type_tag = RecorderTypeTag.QuadStrain
     elif response in ["state", "pressure"]:
         rec.type_tag = RecorderTypeTag.QuadState
+    elif (
+        cap_plasticity
+        and n - i == 3
+        and kind in ["material", "integrPoint"]
+        and response
+        in [
+            "tangent",
+            "Tangent",
+            "plasticStrain",
+            "plasticStrains",
+            "k",
+            "stress_and_k",
+        ]
+    ):
+        rec.type_tag = RecorderTypeTag.ContinuumResponse
+        rec.continuum_response = "capPlasticity"
+        rec.continuum_material_response = response
     else:
         require(False, "solid recorder response " + response)
     rec.integration_point = point - 1
@@ -255,6 +352,8 @@ def handle[
     if family in ["display", "plot", "plotDifferent"]:
         return Reply()
     var path = String("")
+    var echo_time = False
+    var xml_output = False
     var delta = 0.0
     var series = -1
     var perp: Optional[Int] = None
@@ -269,7 +368,10 @@ def handle[
         if not flag.startswith("-"):
             break
         i += 1
-        if flag in ["-time", "-load", "-closeOnWrite", "-wipe"]:
+        if flag in ["-time", "-load"]:
+            echo_time = True
+            continue
+        if flag in ["-closeOnWrite", "-wipe"]:
             continue
         if flag in ["-node", "-nodes"]:
             if i < n and args.token(i) == "all":
@@ -325,6 +427,7 @@ def handle[
             expect(i < n, flag + " expects a value")
             if flag in ["-file", "-xml"]:
                 path = args.word(i)
+                xml_output = flag == "-xml"
             elif flag == "-precision":
                 _ = args.integer_token(i)
             elif flag == "-dT":
@@ -389,23 +492,86 @@ def handle[
     var all_pile_toe = True
     var all_absorbing = True
     var all_contact = True
+    var all_beam_contact_3d = True
+    var all_penalty_beam_contact = True
+    var all_simple_contact = True
     var all_asd_contact = True
     var all_beam_column_joint = True
     var all_joint2d = True
+    var all_wheel_rail = True
+    var all_beam_gt = True
+    var all_rocking_bc = True
+    var all_remote_response = True
+    var remote_response = String()
+    var all_inno3d = True
+    var all_joint3d = True
     var all_zero_length = True
     var all_zero_length_nd = True
     var all_mvlem = True
     var all_mvlem_3d = True
+    var all_component = True
+    var all_planar_integrated = True
+    var all_axial_equilibrium = True
+    var all_vertical_gate = True
+    var all_inelastic_ys = True
+    var all_gradient = True
+    var all_elastic_warping = True
+    var all_gnl = True
+    var all_quad_beam_embed = True
+    var all_masonry = True
+    var any_masonry_3d = False
+    var all_lehigh = True
     var all_sfi = True
     var any_multi_fp = False
     var all_truss = True
     var all_axial = True
+    var all_uniaxial_material = True
+    var all_section_links = True
+    var all_multiple_springs = True
+    var all_tpb = True
+    var all_n4_biaxial = True
+    var all_yamamoto_hdr = True
+    var all_triple_x = True
+    var all_fp_ptv = True
+    var all_tfp = True
+    var all_bw_mod = True
+    var all_matrix_links = True
+    var all_kikuchi = True
+    var all_end_contact = True
+    var all_rocking = True
+    var all_interaction = True
+    var all_inertia_truss = True
+    var all_fiber_overlay = True
+    var all_wave_without_response = True
+    var cap_materials: List[Int] = []
+    for material in s.input.materials:
+        if material.cap_plasticity:
+            cap_materials.append(material.id)
+    var all_cap_plasticity = len(cap_materials) > 0
     for id in elements:
         for element in s.input.elements:
             if element.id == id:
                 selected.append(id)
+                all_cap_plasticity = all_cap_plasticity and element.material in cap_materials
+                all_wave_without_response = all_wave_without_response and element.type in [
+                    "AC3D8",
+                    "ASI3D8",
+                    "AV3D4",
+                    "VS3D4",
+                ]
                 kinds.append(element.type)
-                all_contact = all_contact and element.type == "BeamContact2D"
+                all_contact = all_contact and element.type in ["BeamContact2D", "BeamContact2Dp"]
+                all_beam_contact_3d = all_beam_contact_3d and element.type in [
+                    "BeamContact3D",
+                    "BeamContact3Dp",
+                ]
+                all_penalty_beam_contact = (
+                    all_penalty_beam_contact and element.type == "BeamContact2Dp"
+                )
+                all_simple_contact = all_simple_contact and element.type in [
+                    "SimpleContact2D",
+                    "SimpleContact3D",
+                ]
                 all_surface_contact = all_surface_contact and element.type in [
                     "zeroLengthContactNTS2D",
                     "zeroLengthInterface2D",
@@ -414,11 +580,45 @@ def handle[
                 all_asd_contact = all_asd_contact and element.type == "zeroLengthContactASDimplex"
                 all_beam_column_joint = all_beam_column_joint and element.type == "beamColumnJoint"
                 all_joint2d = all_joint2d and element.type == "Joint2D"
-                all_zero_length = all_zero_length and element.type == "zeroLength"
+                var remote_kind = "actuator" if element.actuator else element.type
+                remote_response = remote_response_name(remote_kind, response)
+                all_remote_response = all_remote_response and remote_response != ""
+                all_rocking_bc = all_rocking_bc and Bool(element.rocking_bc)
+                all_beam_gt = all_beam_gt and Bool(element.beam_gt)
+                all_wheel_rail = all_wheel_rail and Bool(element.wheel_rail)
+                all_inno3d = all_inno3d and element.type == "Inno3DPnPJoint"
+                all_joint3d = all_joint3d and element.type == "Joint3D"
+                all_vertical_gate = all_vertical_gate and Bool(element.vertical_gate)
+                all_zero_length = all_zero_length and element.type in [
+                    "zeroLength",
+                    "ZeroLengthVG_HG",
+                ]
                 all_zero_length_nd = all_zero_length_nd and element.type == "zeroLengthND"
                 all_mvlem = all_mvlem and element.type == "MVLEM"
                 all_mvlem_3d = all_mvlem_3d and element.type == "MVLEM_3D"
-                all_sfi = all_sfi and element.type in ["SFI_MVLEM", "SFI_MVLEM_3D"]
+                all_quad_beam_embed = all_quad_beam_embed and element.type == "QuadBeamEmbedContact"
+                all_masonry = all_masonry and element.type in ["MasonPan12", "MasonPan3D"]
+                any_masonry_3d = any_masonry_3d or element.type == "MasonPan3D"
+                all_lehigh = all_lehigh and element.type == "LehighJoint2D"
+                all_axial_equilibrium = all_axial_equilibrium and Bool(element.axial_equilibrium)
+                all_gnl = all_gnl and element.type == "elastic2dGNL"
+                all_component = all_component and element.type == "componentElement2d"
+                all_planar_integrated = all_planar_integrated and element.type in [
+                    "timoshenkoBeamColumn2d",
+                    "dispBeamColumnNL2d",
+                ]
+                all_inelastic_ys = all_inelastic_ys and Bool(element.inelastic_ys_beam)
+                all_gradient = all_gradient and Bool(element.gradient_beam)
+                all_elastic_warping = all_elastic_warping and element.type in [
+                    "elasticForceBeamColumnWarping",
+                    "forceBeamColumnWarping",
+                ]
+                all_sfi = all_sfi and element.type in [
+                    "SFI_MVLEM",
+                    "E_SFI",
+                    "SFI_MVLEM_3D",
+                    "E_SFI_MVLEM_3D",
+                ]
                 all_absorbing = all_absorbing and element.type in [
                     "ASDAbsorbingBoundary2D",
                     "ASDAbsorbingBoundary3D",
@@ -426,7 +626,47 @@ def handle[
                 any_multi_fp = any_multi_fp or element.type == "MultiFP2d"
                 all_truss = all_truss and element.type == "truss"
                 all_axial = all_axial and element.type in ["truss", "corotTruss"]
+                all_uniaxial_material = all_uniaxial_material and element.type in [
+                    "truss",
+                    "corotTruss",
+                    "zeroLength",
+                    "twoNodeLink",
+                ]
+                all_section_links = all_section_links and element.type == "twoNodeLinkSection"
+                all_multiple_springs = all_multiple_springs and element.spring_count > 0
+                all_tpb = all_tpb and element.type == "TPB1D"
+                all_n4_biaxial = all_n4_biaxial and element.type == "N4BiaxialTruss"
+                all_triple_x = all_triple_x and element.type == "TripleFrictionPendulumX"
+                all_fp_ptv = all_fp_ptv and Bool(element.fp_ptv)
+                all_tfp = all_tfp and Bool(element.tfp)
+                all_bw_mod = all_bw_mod and Bool(element.bouc_wen_mod)
+                all_yamamoto_hdr = all_yamamoto_hdr and Bool(element.yamamoto_hdr)
+                all_matrix_links = all_matrix_links and element.type in [
+                    "linearElasticSpring",
+                    "inerter",
+                ]
+                all_kikuchi = all_kikuchi and Bool(element.kikuchi)
+                all_end_contact = all_end_contact and Bool(element.end_contact)
+                all_rocking = all_rocking and Bool(element.rocking)
+                all_interaction = all_interaction and element.type == "dispBeamColumnInt"
+                all_inertia_truss = all_inertia_truss and element.type == "InertiaTruss"
+                all_fiber_overlay = all_fiber_overlay and element.type in [
+                    "Quad4FiberOverlay",
+                    "Brick8FiberOverlay",
+                ]
                 break
+    if len(selected) > 0 and all_wave_without_response:
+        return Reply()
+    var text_point_selector = (
+        family == "Element"
+        and not xml_output
+        and response in ["material", "integrPoint"]
+        and n - i >= 3
+        and len(kinds) > 0
+    )
+    for kind in kinds:
+        text_point_selector = text_point_selector and solid_points(kind) > 0 and kind != "MEFI"
+    var filter_material_points = False
     var section: Optional[Int] = None
     if family == "EnvelopeElement":
         if response in ["force", "forces"]:
@@ -448,6 +688,20 @@ def handle[
             rec.type_tag = RecorderTypeTag.ASDResponse
             rec.asd_response = asd_response^
             dofs = []
+        elif len(selected) > 0 and all_quad_beam_embed:
+            if response not in [
+                "beamForce",
+                "beamForces",
+                "solidForce",
+                "solidForces",
+                "Force",
+                "Forces",
+                "stress",
+                "stresses",
+            ]:
+                return Reply()
+            rec.type_tag = RecorderTypeTag.ElementLocalForce
+            rec.local_element_response = response
         elif (
             python
             and len(selected) > 0
@@ -460,6 +714,30 @@ def handle[
             expect(rec.integration_point > 0, "material recorder index must be positive")
             rec.type_tag = RecorderTypeTag.ElementMaterialStressStrain
             dofs = []
+        elif (
+            len(selected) > 0
+            and all_zero_length
+            and response == "material"
+            and n - i == 3
+            and args.word(i + 2)
+            in [
+                "stress",
+                "strain",
+                "tangent",
+                "stressStrain",
+                "stressANDstrain",
+                "stressAndStrain",
+                "stressStrainTangent",
+                "stressANDstrainANDtangent",
+                "plasticStrain",
+            ]
+        ):
+            rec.integration_point = args.integer(i + 1)
+            expect(rec.integration_point > 0, "material recorder index must be positive")
+            rec.type_tag = RecorderTypeTag.ElementBasicForce
+            rec.material_response = args.word(i + 2)
+            rec.material_stress = True
+            dofs = []
         elif len(selected) > 0 and all_zero_length_nd and response == "material":
             require(n - i in [2, 3], "zeroLengthND material recorder response form")
             rec.type_tag = RecorderTypeTag.ContinuumResponse
@@ -470,8 +748,265 @@ def handle[
             if n - i == 3:
                 rec.stress_components = args.integer(i + 2)
             dofs = []
-        elif continuum_response(rec, kinds, args, i, n):
+        elif len(selected) > 0 and all_fiber_overlay and response == "axialForce":
+            rec.type_tag = RecorderTypeTag.ContinuumResponse
+            rec.continuum_response = "axialForce"
             dofs = []
+        elif (
+            len(selected) > 0
+            and (all_section_links or all_multiple_springs)
+            and response
+            not in [
+                "force",
+                "forces",
+                "globalForce",
+                "globalForces",
+            ]
+        ):
+            rec.type_tag = RecorderTypeTag.ElementLocalForce
+            if response == "section":
+                expect(all_section_links, "section response requires twoNodeLinkSection")
+                expect(n - i == 2, "twoNodeLinkSection section response takes no integration point")
+                rec.local_element_response = args.word(i + 1)
+            else:
+                rec.local_element_response = response
+        elif len(selected) > 0 and all_matrix_links:
+            rec.type_tag = RecorderTypeTag.ContinuumResponse
+            dofs = []
+            if response in ["force", "forces", "globalForce", "globalForces"]:
+                rec.continuum_response = "globalForce"
+            elif response in ["basicForce", "basicForces"]:
+                rec.continuum_response = "basicForce"
+            elif response in ["localForce", "localForces"]:
+                rec.continuum_response = "localForce"
+            elif response in ["localDisplacement", "localDisplacements"]:
+                rec.continuum_response = "localDisplacement"
+            elif response in [
+                "deformation",
+                "deformations",
+                "basicDeformation",
+                "basicDeformations",
+                "basicDisplacement",
+                "basicDisplacements",
+            ]:
+                rec.continuum_response = "basicDeformation"
+            elif response in ["velocity", "velocities", "basicVelocity", "basicVelocities"]:
+                rec.continuum_response = "basicVelocity"
+            elif response in [
+                "acceleration",
+                "accelerations",
+                "basicAcceleration",
+                "basicAccelerations",
+            ]:
+                rec.continuum_response = "basicAcceleration"
+            elif response in ["accelANDforce", "accelerationANDforce", "accelerationsANDforces"]:
+                rec.continuum_response = "accelANDforce"
+            elif response in ["defoANDforce", "deformationANDforce", "deformationsANDforces"]:
+                rec.continuum_response = "defoANDforce"
+            else:
+                require(response in ["xaxis", "yaxis", "zaxis"], "matrix link recorder response")
+                rec.continuum_response = response
+        elif (
+            len(selected) > 0
+            and all_interaction
+            and response
+            in [
+                "localForce",
+                "localForces",
+                "chordRotation",
+                "chordDeformation",
+                "basicDeformation",
+            ]
+        ):
+            rec.type_tag = RecorderTypeTag.ContinuumResponse
+            rec.continuum_response = (
+                "localForce" if response in ["localForce", "localForces"] else "basicDeformation"
+            )
+            dofs = []
+        elif len(selected) > 0 and all_interaction and response in ["section", "-section"]:
+            expect(i + 2 < n, "dispBeamColumnInt section response requires point and response")
+            var name = args.word(i + 2)
+            rec.type_tag = RecorderTypeTag.ContinuumResponse
+            rec.integration_point = args.integer(i + 1)
+            if name in ["force", "forces"]:
+                rec.continuum_response = "sectionForce"
+            elif name in ["deformation", "deformations"]:
+                rec.continuum_response = "sectionDeformation"
+            else:
+                if name not in [
+                    "forceAndDeformation",
+                    "sigmaY",
+                    "tau",
+                    "alpha",
+                    "iter",
+                    "eX",
+                    "eY",
+                    "e1",
+                    "e2",
+                    "sX",
+                    "sY",
+                    "s1",
+                    "s2",
+                ]:
+                    return Reply()
+                rec.continuum_response = name
+            dofs = []
+        elif (
+            len(selected) > 0
+            and all_rocking
+            and response in ["defo", "deformations", "deformation", "basicDeformation"]
+        ):
+            rec.type_tag = RecorderTypeTag.ContinuumResponse
+            rec.continuum_response = "basicDeformation"
+            dofs = []
+        elif len(selected) > 0 and all_inertia_truss:
+            var axial = response in ["axialForce", "basicForce", "basicForces"]
+            require(
+                axial or response in ["relativeAcceleration", "acceleration", "accel", "relAccel"],
+                "InertiaTruss recorder response",
+            )
+            rec.type_tag = RecorderTypeTag.ContinuumResponse
+            rec.continuum_response = "axialForce" if axial else "relativeAcceleration"
+            dofs = []
+        elif len(selected) > 0 and all_tpb and response == "material":
+            var component = 0
+            if n - i == 4 and args.token(i + 1) in ["component", "material"]:
+                component = args.integer(i + 2)
+                if component < 1 or component > 10:
+                    return Reply()
+            elif n - i != 2:
+                return Reply()
+            rec.type_tag = RecorderTypeTag.ElementBasicForce
+            rec.integration_point = 1 + component
+            rec.material_stress = True
+            rec.material_response = args.word(n - 1)
+        elif len(selected) > 0 and all_n4_biaxial and response in ["material", "-material"]:
+            if n - i not in [2, 3] or (n - i == 3 and args.integer(i + 1) != 1):
+                return Reply()
+            rec.type_tag = RecorderTypeTag.ElementBasicForce
+            rec.material_stress = True
+            rec.integration_point = 1
+            rec.material_response = args.word(n - 1)
+        elif len(selected) > 0 and all_n4_biaxial and response == "axialForce":
+            rec.type_tag = RecorderTypeTag.ElementBasicForce
+        elif len(selected) > 0 and all_n4_biaxial and response in ["defo", "basicDefo"]:
+            rec.type_tag = RecorderTypeTag.ElementDeformation
+        elif (
+            response in ["material", "-material"]
+            and n - i in [2, 3]
+            and (
+                canonical_uniaxial_response(args.word(n - 1))
+                in [
+                    "demand",
+                    "ratchetCount",
+                    "damage",
+                    "failure",
+                    "vgm",
+                    "mvc",
+                    "stiffness",
+                    "unloading",
+                    "plastic",
+                ]
+                or (
+                    hysteretic_sm_response_name(args.word(n - 1))
+                    and args.word(n - 1) != "defoDCRMax"
+                )
+                or "beta" in args.word(n - 1)
+                or args.word(n - 1).lower()
+                in [
+                    "te",
+                    "ts",
+                    "tq",
+                    "ce",
+                    "cs",
+                    "cq",
+                    "equivalenttotalstrain",
+                    "equivalentplasticstrain",
+                    "cw",
+                    "crackwidth",
+                    "implexerror",
+                    "time",
+                ]
+            )
+            and all_uniaxial_material
+        ):
+            for kind in kinds:
+                require(
+                    kind
+                    in ["truss", "corotTruss"] if n - i
+                    == 2 else kind
+                    in ["truss", "corotTruss", "zeroLength", "twoNodeLink"],
+                    "uniaxial state recorder element type",
+                )
+            rec.integration_point = args.integer(i + 1) if n - i == 3 else 1
+            expect(
+                rec.integration_point > 0, "uniaxial state recorder material index must be positive"
+            )
+            rec.type_tag = RecorderTypeTag.ElementBasicForce
+            var quantity = args.word(n - 1)
+            rec.material_response = canonical_uniaxial_response(quantity)
+        elif all_triple_x and len(selected) > 0 and sliding_response_name(response) != "":
+            rec.type_tag = RecorderTypeTag.ElementLocalForce
+            rec.local_element_response = sliding_response_name(response)
+        elif all_fp_ptv and len(selected) > 0 and fp_ptv_response_name(response) != "":
+            rec.type_tag = RecorderTypeTag.ElementLocalForce
+            rec.local_element_response = fp_ptv_response_name(response)
+        elif all_tfp and len(selected) > 0 and response in ["v", "V", "vp", "Vp"]:
+            rec.type_tag = RecorderTypeTag.ElementLocalForce
+            rec.local_element_response = response.lower()
+        elif all_inno3d and len(selected) > 0:
+            rec.continuum_response = inno3d_response_name(response)
+            require(rec.continuum_response != "", "Inno3DPnPJoint recorder response " + response)
+            rec.type_tag = RecorderTypeTag.ContinuumResponse
+            if rec.continuum_response == "spring":
+                require(n - i == 3, "Inno3DPnPJoint spring recorder response form")
+                rec.integration_point = args.integer(i + 1) - 1
+                require(0 <= rec.integration_point < 32, "Inno3DPnPJoint spring index")
+                rec.continuum_material_response = args.word(i + 2)
+        elif all_remote_response and len(selected) > 0:
+            rec.type_tag = RecorderTypeTag.ElementLocalForce
+            rec.local_element_response = "remote " + remote_response
+        elif all_rocking_bc and len(selected) > 0:
+            if response in ["force", "forces", "globalForce", "globalForces"]:
+                rec.continuum_response = "force"
+            elif response in ["basicForce", "basicForces"]:
+                rec.continuum_response = "basicForce"
+            elif response in ["localForce", "localForces"]:
+                rec.continuum_response = "localForce"
+            elif response in ["sL", "slip"]:
+                rec.continuum_response = "sL"
+            elif response == "localDisplacements":
+                rec.continuum_response = response
+            else:
+                return Reply()
+            rec.type_tag = RecorderTypeTag.ContinuumResponse
+        elif all_beam_gt and len(selected) > 0:
+            if response == "material" and n - i >= 3:
+                rec.continuum_response = "material " + args.word(i + 2)
+            else:
+                rec.continuum_response = beam_gt_response_name(response)
+            if rec.continuum_response == "":
+                return Reply()
+            rec.type_tag = RecorderTypeTag.ContinuumResponse
+        elif all_wheel_rail and len(selected) > 0:
+            if response in ["activeData", "activeDatas"]:
+                rec.continuum_response = "activeData"
+            elif response in ["contactData", "contactDatas"]:
+                rec.continuum_response = "contactData"
+            elif response in ["localForce", "localForces"]:
+                rec.continuum_response = "localForce"
+            else:
+                return Reply()
+            rec.type_tag = RecorderTypeTag.ContinuumResponse
+        elif not (all_masonry and len(selected) > 0) and continuum_response(
+            rec, kinds, all_cap_plasticity, args, i, n, text_point_selector
+        ):
+            filter_material_points = text_point_selector
+            dofs = []
+        elif len(selected) > 0 and all_joint3d:
+            rec.continuum_response = joint3d_response_name(response)
+            require(rec.continuum_response != "", "Joint3D recorder response " + response)
+            rec.type_tag = RecorderTypeTag.ContinuumResponse
         elif len(selected) > 0 and all_joint2d and joint2d_response(rec, args, i, n):
             dofs = []
         elif len(selected) > 0 and all_beam_column_joint and joint_response(rec, args, i, n):
@@ -502,6 +1037,36 @@ def handle[
                 rec.integration_point = panel - 1
                 rec.wall_response = args.word(i + 2).lower()
             dofs = []
+        elif len(selected) > 0 and all_beam_contact_3d:
+            rec.type_tag = RecorderTypeTag.ElementLocalForce
+            rec.local_element_response = response
+        elif (
+            len(selected) > 0
+            and all_simple_contact
+            and contact
+            in [
+                "force",
+                "frictionforce",
+                "forcescalar",
+            ]
+        ):
+            rec.type_tag = RecorderTypeTag.ContinuumResponse
+            rec.continuum_response = contact
+            dofs = []
+        elif all_kikuchi and len(selected) > 0:
+            rec.type_tag = RecorderTypeTag.ContinuumResponse
+            rec.continuum_response = response
+        elif (
+            all_end_contact
+            and len(selected) > 0
+            and contact in ["force", "primaryforce", "masterforce"]
+        ):
+            rec.type_tag = RecorderTypeTag.ContinuumResponse
+            rec.continuum_response = contact
+            dofs = []
+        elif all_penalty_beam_contact and len(selected) > 0 and response == "gap":
+            rec.type_tag = RecorderTypeTag.ElementLocalForce
+            rec.local_element_response = response
         elif all_contact and contact in [
             "force",
             "frictionforce",
@@ -526,6 +1091,77 @@ def handle[
         ):
             rec.type_tag = RecorderTypeTag.ElementLocalForce
             rec.local_element_response = response
+        elif all_masonry and len(selected) > 0:
+            var mason = masonry_response(response, any_masonry_3d)
+            if mason != "":
+                rec.type_tag = RecorderTypeTag.ElementLocalForce
+                rec.local_element_response = mason
+            elif (
+                response in ["force", "forces", "globalForces", "globalforces"]
+                and not any_masonry_3d
+            ):
+                rec.type_tag = RecorderTypeTag.ElementForce
+            elif response == "material" and any_masonry_3d and n - i == 3:
+                rec.type_tag = RecorderTypeTag.ElementLocalForce
+                rec.local_element_response = "material " + args.word(i + 1) + " " + args.word(i + 2)
+            else:
+                return Reply()
+        elif (
+            all_lehigh
+            and len(selected) > 0
+            and response
+            in ["localForces", "localForce", "elementForces", "basicForces", "defo", "Deformation"]
+        ):
+            rec.type_tag = RecorderTypeTag.ElementLocalForce
+            rec.local_element_response = response
+        elif (
+            all_axial_equilibrium
+            and len(selected) > 0
+            and response in ["basicForce", "basicForces"]
+        ):
+            rec.type_tag = RecorderTypeTag.ElementLocalForce
+            rec.local_element_response = "basicForce"
+        elif (
+            all_vertical_gate
+            and len(selected) > 0
+            and response
+            in [
+                "basicStiffness",
+                "defoANDforce",
+                "deformationANDforces",
+                "deformationsANDforces",
+            ]
+        ):
+            rec.type_tag = RecorderTypeTag.ElementLocalForce
+            rec.local_element_response = (
+                "basicStiffness" if response == "basicStiffness" else "defoANDforce"
+            )
+        elif all_gnl and len(selected) > 0:
+            return Reply()
+        elif (
+            all_component
+            and len(selected) > 0
+            and response in ["hingeDefoAndForce", "hingeTangent", "basicStiffness"]
+        ):
+            rec.type_tag = RecorderTypeTag.ElementLocalForce
+            rec.local_element_response = response
+        elif (
+            len(selected) > 0
+            and all_inelastic_ys
+            and response
+            in [
+                "force",
+                "forces",
+                "globalForce",
+                "globalForces",
+                "localForce",
+            ]
+        ):
+            rec.type_tag = RecorderTypeTag.ContinuumResponse
+            if response == "localForce":
+                rec.continuum_response = "recorderTime" if echo_time else "empty"
+            else:
+                rec.continuum_response = response
         elif response in ["force", "forces", "forceG", "forcesG", "globalForce", "globalForces"]:
             rec.type_tag = RecorderTypeTag.ElementForce
         elif any_multi_fp:
@@ -554,6 +1190,101 @@ def handle[
         ):
             rec.type_tag = RecorderTypeTag.ElementLocalForce
             rec.local_element_response = response
+        elif (
+            len(selected) > 0
+            and (all_yamamoto_hdr or all_bw_mod or all_fp_ptv)
+            and response in ["localDisplacement", "localDisplacements"]
+        ):
+            rec.type_tag = RecorderTypeTag.ElementLocalForce
+            rec.local_element_response = "localDisplacement"
+        elif (
+            all_bw_mod
+            and len(selected) > 0
+            and response
+            in ["hystereticParameter", "hystParameter", "hystereticParam", "hystParam", "z"]
+        ):
+            rec.type_tag = RecorderTypeTag.ElementLocalForce
+            rec.local_element_response = "z"
+        elif (
+            len(selected) > 0
+            and all_planar_integrated
+            and response
+            in [
+                "basicForce",
+                "basicForces",
+                "basicStiffness",
+                "plasticRotation",
+                "plasticDeformation",
+                "integrationPoints",
+                "integrationWeights",
+            ]
+        ):
+            rec.type_tag = RecorderTypeTag.ElementLocalForce
+            rec.local_element_response = response
+        elif (
+            len(selected) > 0
+            and all_gradient
+            and response
+            in [
+                "section",
+                "force",
+                "forces",
+                "globalForce",
+                "globalForces",
+                "localForce",
+                "localForces",
+                "basicForce",
+                "basicForces",
+                "localStrain",
+                "localStrains",
+                "nonlocalStrain",
+                "nonlocalStrains",
+                "Hdiagonal",
+            ]
+        ):
+            rec.type_tag = RecorderTypeTag.ContinuumResponse
+            rec.continuum_response = response
+            if response == "section":
+                expect(i + 3 == n, "gradient beam section recorder expects index and response")
+                rec.integration_point = args.integer(i + 1)
+                var quantity = args.word(i + 2)
+                require(
+                    quantity in ["force", "forces", "deformation", "deformations"],
+                    "gradient beam section response",
+                )
+                rec.continuum_response = (
+                    "section force" if quantity in ["force", "forces"] else "section deformation"
+                )
+        elif (
+            len(selected) > 0
+            and all_elastic_warping
+            and response
+            in [
+                "section",
+                "basicForce",
+                "basicForces",
+                "basicDeformation",
+                "chordDeformation",
+                "chordRotation",
+            ]
+        ):
+            rec.type_tag = RecorderTypeTag.ContinuumResponse
+            if response == "section":
+                expect(i + 3 == n, "warping section recorder expects index and response")
+                rec.integration_point = args.integer(i + 1)
+                var quantity = args.word(i + 2)
+                require(
+                    quantity in ["force", "forces", "deformation", "deformations"],
+                    "warping section response",
+                )
+                rec.continuum_response = (
+                    "section force" if quantity in ["force", "forces"] else "section deformation"
+                )
+            else:
+                rec.continuum_response = (
+                    "basicForce" if response
+                    in ["basicForce", "basicForces"] else "basicDeformation"
+                )
         elif response in ["localForce", "localForces"]:
             rec.type_tag = RecorderTypeTag.ElementLocalForce
             if python:
@@ -562,12 +1293,29 @@ def handle[
             if all_truss:
                 return Reply()
             rec.type_tag = RecorderTypeTag.ElementBasicForce
-        elif all_axial and (
-            response == "axialForce"
-            or (response == "material" and i + 2 == n and args.word(i + 1) == "stress")
-        ):
+        elif all_axial and response == "axialForce":
             rec.type_tag = RecorderTypeTag.ElementBasicForce
-            rec.material_stress = response == "material"
+        elif all_axial and response in ["material", "-material"] and i + 1 < n:
+            var first = i + 1
+            if n > first + 1 and args.token(first) == "1":
+                first += 1
+            var name = args.token(first)
+            if name not in [
+                "stress",
+                "tangent",
+                "strain",
+                "plasticStrain",
+                "stressStrain",
+                "stressANDstrain",
+                "stressAndStrain",
+                "stressStrainTangent",
+                "stressANDstrainANDtangent",
+                "CreepStressStrainTangent",
+            ]:
+                return Reply()
+            rec.type_tag = RecorderTypeTag.ElementBasicForce
+            rec.material_response = name
+            rec.material_stress = True
         elif response in [
             "deformation",
             "deformations",
@@ -593,7 +1341,7 @@ def handle[
             return Reply()
         elif response == "section":
             expect(i + 2 < n, "section recorder expects index and response")
-            section = args.integer_token(i + 1)
+            section = element_response_index(args, i + 1)
             var kind = args.word(i + 2)
             if kind == "fiber":
                 if (
@@ -618,11 +1366,25 @@ def handle[
                 rec.delta_t = 0.0
             dofs = []
     require(rec.type_tag != RecorderTypeTag.Unknown, family + " recorder response " + response)
-    for id in selected:
+    var recorded = 0
+    for j in range(len(selected)):
+        if filter_material_points and not 0 <= rec.integration_point < solid_points(kinds[j]):
+            # setResponse has no response object for this element.
+            continue
+        var id = selected[j]
         var solver_section = section
         if section and id in s.elements_state.uniform_elastic_hinges_3d:
             var point = section.value()
             require(point in [1, 6], "3D beamWithHinges interior section recorder")
             solver_section = 1 if point == 1 else 3
         add_element_recorder(s, rec, id, dofs, solver_section)
+        recorded += 1
+    if filter_material_points and recorded == 0 and echo_time:
+        if python:
+            rec.type_tag = RecorderTypeTag.SessionTime
+            s.input.recorders.append(rec^)
+        else:
+            rec.type_tag = RecorderTypeTag.ContinuumResponse
+            rec.continuum_response = "recorderTime"
+            add_element_recorder(s, rec, selected[0], [], None)
     return Reply()

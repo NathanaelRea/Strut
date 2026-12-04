@@ -1,8 +1,11 @@
+from solver.run_case.load_state import append_scaled_element_loads
 from solver.time_series import TimeSeriesInput, eval_time_series_input, find_time_series_input
 from tag_types import PatternTypeTag, TimeSeriesTypeTag
+from engine_api.builder.patterns_state import PatternLoadQueries, ThermalLoadQuery
 from engine_api.case_builder import CaseBuilder, require_builder
 from engine_api.builder.patterns_state import PlainDefinition, SeriesDefinition
 from solver.run_case.input_types import (
+    ElementLoadInput,
     PatternInput,
     PlainPatternInput,
     PrescribedPressureInput,
@@ -14,7 +17,7 @@ from solver.run_case.input_types import (
 
 def add_series(
     mut self: CaseBuilder,
-    series: TimeSeriesInput,
+    var series: TimeSeriesInput,
     var values: List[Float64] = [],
     var times: Optional[List[Float64]] = None,
     generated: Bool = False,
@@ -34,6 +37,7 @@ def add_series(
         )
         self.patterns_state.tags.append(replacement)
         _retag_generated_series(self, tag, replacement)
+        series.replaces_tag = True
     else:
         self.patterns_state.tags.append(tag)
     self.patterns_state.series[tag] = SeriesDefinition(series, generated, values^, times^)
@@ -42,8 +46,9 @@ def add_series(
 def _retag_pattern(mut pattern: PatternInput, old: Int, new: Int):
     if pattern.time_series == old:
         pattern.time_series = new
-    if len(pattern.excitations) == 1 and pattern.excitations[0].accel == old:
-        pattern.excitations[0].accel = new
+    for i in range(len(pattern.excitations)):
+        if pattern.excitations[i].accel == old:
+            pattern.excitations[i].accel = new
 
 
 def _retag_motion(mut motion: SupportMotionInput, old: Int, new: Int):
@@ -57,6 +62,16 @@ def _retag_motion(mut motion: SupportMotionInput, old: Int, new: Int):
 
 def _retag_generated_series(mut self: CaseBuilder, old: Int, new: Int) raises:
     _retag_pattern(self.input.pattern, old, new)
+    for tag in self.patterns_state.pattern_tags:
+        if (
+            tag in self.patterns_state.excitation_series
+            and self.patterns_state.excitation_series[tag] == old
+        ):
+            self.patterns_state.excitation_series[tag] = new
+        if tag in self.patterns_state.load_queries:
+            ref rows = self.patterns_state.load_queries[tag]
+            if rows.time_series == old:
+                rows.time_series = new
     for i in range(len(self.patterns_state.earlier_plain)):
         _retag_pattern(self.patterns_state.earlier_plain[i].pattern, old, new)
     var tags: List[Int] = []
@@ -85,9 +100,21 @@ def next_series_tag(self: CaseBuilder) -> Int:
     return largest + 1
 
 
-def add_plain_pattern(mut self: CaseBuilder, tag: Int, series: Int) raises:
+def add_plain_pattern(
+    mut self: CaseBuilder, tag: Int, var series: Int, factor: Float64 = 1.0
+) raises:
     require_builder(tag >= 0 and series in self.patterns_state.series)
     require_builder(tag not in self.patterns_state.pattern_tags)
+    if factor != 1.0:
+        ref source = self.patterns_state.series[series]
+        var scaled = source.input
+        scaled.tag = next_series_tag(self)
+        scaled.pattern_scale *= factor
+        scaled.replaces_tag = False
+        var values = source.values.copy()
+        var times = source.times.copy()
+        add_series(self, scaled, values^, times^, generated=True)
+        series = scaled.tag
     if self.input.pattern.has_pattern:
         require_builder(self.input.pattern.type_tag == PatternTypeTag.Plain)
         self.patterns_state.earlier_plain.append(
@@ -99,6 +126,7 @@ def add_plain_pattern(mut self: CaseBuilder, tag: Int, series: Int) raises:
             )
         )
     self.patterns_state.pattern_tags.append(tag)
+    self.patterns_state.load_queries[tag] = PatternLoadQueries(series)
     self.input.pattern = PatternInput()
     self.input.loads.clear()
     self.input.element_loads.clear()
@@ -108,12 +136,136 @@ def add_plain_pattern(mut self: CaseBuilder, tag: Int, series: Int) raises:
     self.patterns_state.active_plain_tag = tag
 
 
+def track_element_load(mut rows: PatternLoadQueries, class_tag: Int, payload: ElementLoadInput):
+    rows.element_loads.append((payload.element, class_tag))
+    # OpenSees reports each load's getData vector, including its local axis order.
+    if class_tag == 3:
+        rows.element_data.extend([payload.wy, payload.wx])
+    elif class_tag == 4:
+        rows.element_data.extend([payload.py, payload.px, payload.x])
+    elif class_tag == 5:
+        rows.element_data.extend([payload.wy, payload.wz, payload.wx])
+    elif class_tag == 6:
+        rows.element_data.extend([payload.py, payload.pz, payload.px, payload.x])
+    elif class_tag in [7, 9]:
+        rows.element_data.append(0.0)
+    elif class_tag == 8:
+        rows.element_data.extend([payload.wy, payload.wz, payload.wx, payload.py])
+    elif class_tag == 10:
+        rows.element_data.extend([payload.wx, payload.wy, payload.wz])
+    elif class_tag == 13:
+        var profile = payload.thermal
+        var y_end = profile.locations[1]
+        var t_end = profile.temperatures[1]
+        for i in range(1, 5):
+            var fraction = 0.25 * Float64(i)
+            profile.locations[i] = profile.locations[0] + fraction * (y_end - profile.locations[0])
+            profile.temperatures[i] = profile.temperatures[0] + fraction * (
+                t_end - profile.temperatures[0]
+            )
+        profile.count = 5
+        rows.thermal_loads.append(ThermalLoadQuery(len(rows.element_data), profile, None))
+        for i in range(5):
+            rows.element_data.append(0.0)
+            rows.element_data.append(profile.locations[i])
+        for _ in range(15):
+            rows.element_data.append(0.0)
+    elif class_tag in [11, 14]:
+        var profile = payload.thermal
+        profile.expand_shell_linear()
+        if profile.count == 5:
+            for i in range(4, 0, -1):
+                profile.temperatures[2 * i] = profile.temperatures[i]
+                profile.locations[2 * i] = profile.locations[i]
+            for i in range(1, 9, 2):
+                profile.temperatures[i] = (
+                    profile.temperatures[i - 1] + profile.temperatures[i + 1]
+                ) / 2.0
+                profile.locations[i] = (profile.locations[i - 1] + profile.locations[i + 1]) / 2.0
+            profile.count = 9
+        rows.thermal_loads.append(
+            ThermalLoadQuery(len(rows.element_data), profile, payload.thermal_history)
+        )
+        for i in range(9):
+            rows.element_data.append(0.0)
+            rows.element_data.append(profile.locations[i])
+
+
+def apply_element_load_queries(mut self: CaseBuilder, time: Float64) raises:
+    self.patterns_state.applied_nodal_loads.clear()
+    self.patterns_state.last_application_time = time
+    for tag in self.patterns_state.pattern_tags:
+        if tag in self.patterns_state.excitation_series:
+            ref series = self.patterns_state.series[self.patterns_state.excitation_series[tag]]
+            var applied_time = self.patterns_state.frozen_excitations.get(tag, time)
+            var value = (
+                self.patterns_state.excitation_factors[tag]
+                * series.factor_at(applied_time) if applied_time
+                >= 0.0 else 0.0
+            )
+            var direction = self.patterns_state.excitation_directions[tag]
+            var excitation = UniformExcitationInput(direction, -1, 0.0, 1.0)
+            for mass in self.input.masses:
+                var coefficient = 1.0 if mass.dof == direction else 0.0
+                if direction > self.dimension:
+                    ref node = self.nodes[mass.node]
+                    coefficient = excitation.rotation_component(
+                        mass.dof, self.dimension, node.x, node.y, node.z
+                    )
+                if coefficient != 0.0:
+                    var key = (mass.node, mass.dof)
+                    self.patterns_state.applied_nodal_loads[key] = (
+                        self.patterns_state.applied_nodal_loads.get(key, 0.0)
+                        - mass.value * value * coefficient
+                    )
+            continue
+        if tag not in self.patterns_state.load_queries:
+            continue
+        ref rows = self.patterns_state.load_queries[tag]
+        if not rows.frozen:
+            rows.applied_factor = self.patterns_state.series[rows.time_series].factor_at(time)
+        var offset = 0
+        for i in range(len(rows.node_tags)):
+            var node = rows.node_tags[i]
+            var width = self.nodes[node].ndf
+            for dof in range(width):
+                var key = (node, dof + 1)
+                self.patterns_state.applied_nodal_loads[key] = (
+                    self.patterns_state.applied_nodal_loads.get(key, 0.0)
+                    + rows.applied_factor * rows.node_data[offset + dof]
+                )
+            offset += width
+        for load in rows.thermal_loads:
+            var profile = load.profile
+            if load.history:
+                load.history.value().sample(rows.applied_factor, profile)
+            else:
+                profile.scale(rows.applied_factor)
+            for i in range(profile.count):
+                rows.element_data[load.data_offset + 2 * i] = profile.temperatures[i]
+
+
+def freeze_element_load_queries(mut self: CaseBuilder) raises:
+    for tag in self.patterns_state.pattern_tags:
+        if (
+            tag in self.patterns_state.excitation_series
+            and tag not in self.patterns_state.frozen_excitations
+        ):
+            self.patterns_state.frozen_excitations[tag] = self.patterns_state.last_application_time
+        if tag in self.patterns_state.load_queries:
+            self.patterns_state.load_queries[tag].frozen = True
+
+
 def finish_series(mut self: CaseBuilder) raises:
     sort(self.patterns_state.tags)
     for tag in self.patterns_state.tags:
         ref definition = self.patterns_state.series[tag]
         var series = definition.input
-        if series.type_tag == TimeSeriesTypeTag.Path:
+        if series.type_tag in [
+            TimeSeriesTypeTag.Path,
+            TimeSeriesTypeTag.SimulatedRandomProcess,
+            TimeSeriesTypeTag.DiscretizedRandomProcess,
+        ]:
             series.values_offset = len(self.input.time_series_values)
             series.values_count = len(definition.values)
             for value in definition.values:
@@ -146,18 +298,24 @@ def stage_plain_patterns(self: CaseBuilder, mut stage: StageInput) raises:
         require_builder(len(plain.pattern.sp_constraints) == 0)
         var series = self.patterns_state.series[plain.pattern.time_series].input
         if series.type_tag == TimeSeriesTypeTag.Constant:
+            var factor = series.factor * series.pattern_scale
             for entry in plain.loads:
                 var load = entry
-                load.value = series.factor * load.value
+                load.value = factor * load.value
                 stage.constant_loads.append(load)
-            for entry in plain.element_loads:
-                var load = entry
-                load.wy = series.factor * load.wy
-                load.wz = series.factor * load.wz
-                load.wx = series.factor * load.wx
-                for i in range(load.thermal.count):
-                    load.thermal.temperatures[i] *= series.factor
-                stage.constant_element_loads.append(load)
+            if series.pattern_scale == 1.0:
+                for entry in plain.element_loads:
+                    var load = entry
+                    load.wy *= factor
+                    load.wz *= factor
+                    load.wx *= factor
+                    for i in range(load.thermal.count):
+                        load.thermal.temperatures[i] *= factor
+                    stage.constant_element_loads.append(load)
+            else:
+                append_scaled_element_loads(
+                    stage.constant_element_loads, plain.element_loads, factor
+                )
         elif plain.pattern.time_series == stage.pattern.time_series:
             for load in plain.loads:
                 stage.loads.append(load)
@@ -172,13 +330,20 @@ def stage_plain_patterns(self: CaseBuilder, mut stage: StageInput) raises:
 
 
 def add_uniform_excitation(
-    mut self: CaseBuilder, tag: Int, direction: Int, series: Int, velocity: Float64
+    mut self: CaseBuilder,
+    tag: Int,
+    direction: Int,
+    series: Int,
+    velocity: Float64,
+    factor: Float64 = 1.0,
 ) raises:
     require_builder(
         tag >= 0
         and tag not in self.patterns_state.pattern_tags
         and series in self.patterns_state.series
-        and 1 <= direction <= self.dofs
+        and 1
+        <= direction
+        <= min(self.dofs, self.dimension * (self.dimension - 1) // 2 + self.dimension)
     )
     var coupled = has_coupled_soil(self)
     if self.input.pattern.has_pattern and self.input.pattern.type_tag == PatternTypeTag.Plain:
@@ -189,18 +354,17 @@ def add_uniform_excitation(
                 len(self.input.loads) == 0 or series.type_tag == TimeSeriesTypeTag.Constant
             )
             for i in range(len(self.input.loads)):
-                self.input.loads[i].value *= series.factor
+                self.input.loads[i].value *= series.factor * series.pattern_scale
             self.input.element_loads.clear()
         else:
-            if series.type_tag == TimeSeriesTypeTag.Constant:
-                self.patterns_state.earlier_plain.append(
-                    PlainDefinition(
-                        self.patterns_state.active_plain_tag,
-                        self.input.pattern,
-                        self.input.loads.copy(),
-                        self.input.element_loads.copy(),
-                    )
+            self.patterns_state.earlier_plain.append(
+                PlainDefinition(
+                    self.patterns_state.active_plain_tag,
+                    self.input.pattern,
+                    self.input.loads.copy(),
+                    self.input.element_loads.copy(),
                 )
+            )
             self.input.loads.clear()
             self.input.element_loads.clear()
         self.input.pattern = PatternInput()
@@ -211,9 +375,14 @@ def add_uniform_excitation(
             raise Error("unsupported concurrent UniformExcitation outside 3D and coupled soil")
     self.patterns_state.pattern_tags.append(tag)
     self.input.pattern.has_pattern = True
+    self.patterns_state.excitation_series[tag] = series
+    self.patterns_state.excitation_directions[tag] = direction
+    self.patterns_state.excitation_factors[tag] = factor
     self.input.pattern.type = "UniformExcitation"
     self.input.pattern.type_tag = PatternTypeTag.UniformExcitation
-    self.input.pattern.excitations.append(UniformExcitationInput(direction, series, velocity))
+    self.input.pattern.excitations.append(
+        UniformExcitationInput(direction, series, velocity, factor)
+    )
 
 
 def has_coupled_soil(self: CaseBuilder) -> Bool:
@@ -229,6 +398,8 @@ def remove_plain_pattern(mut self: CaseBuilder, tag: Int) raises:
     if self.input.pattern.type_tag == PatternTypeTag.UniformExcitation:
         raise Error("unsupported remove loadPattern on UniformExcitation")
     self.patterns_state.removed_pattern = True
+    if tag in self.patterns_state.load_queries:
+        _ = self.patterns_state.load_queries.pop(tag)
     for i in range(len(self.patterns_state.pattern_tags)):
         if self.patterns_state.pattern_tags[i] == tag:
             _ = self.patterns_state.pattern_tags.pop(i)
@@ -338,18 +509,66 @@ def impose_ground_motion(mut self: CaseBuilder, node: Int, dof: Int, tag: Int) r
     self.patterns_state.imposed_motions.append(motion)
 
 
-def _sample_motion(mut self: CaseBuilder, tag: Int, dt: Float64, differentiate: Bool) raises -> Int:
+def motion_time_increment(self: CaseBuilder, tag: Int) raises -> Float64:
+    ref series = self.patterns_state.series[tag]
+    if series.input.type_tag == TimeSeriesTypeTag.Path:
+        if not series.times:
+            return series.input.dt
+        ref times = series.times.value()
+        for i in range(1, len(times)):
+            if times[i] >= 0.0 or i == len(times) - 1:
+                return times[i] - times[i - 1]
+        return 1.0
+    var (_, duration) = series.input.waveform_interval()
+    if series.input.type_tag in [
+        TimeSeriesTypeTag.Trig,
+        TimeSeriesTypeTag.Rectangular,
+        TimeSeriesTypeTag.Triangle,
+        TimeSeriesTypeTag.Pulse,
+        TimeSeriesTypeTag.Ramp,
+        TimeSeriesTypeTag.MPAcc,
+    ]:
+        return duration
+    return 1.0
+
+
+def uniform_acceleration_series(
+    mut self: CaseBuilder,
+    motion: SupportMotionInput,
+    dt: Float64,
+    simpson: Bool,
+) raises -> Int:
+    if motion.acceleration_series >= 0:
+        return motion.acceleration_series
+    var velocity = motion.velocity_series
+    if velocity < 0:
+        velocity = _sample_motion(self, motion.time_series, dt, True, simpson)
+    if velocity >= 0:
+        var accel = _sample_motion(self, velocity, dt, True, simpson)
+        if accel >= 0:
+            return accel
+    var zero = TimeSeriesInput()
+    zero.tag = next_series_tag(self)
+    zero.type_tag = TimeSeriesTypeTag.Constant
+    zero.factor = 0.0
+    add_series(self, zero, [], generated=True)
+    return zero.tag
+
+
+def _sample_motion(
+    mut self: CaseBuilder,
+    tag: Int,
+    dt: Float64,
+    differentiate: Bool,
+    simpson: Bool = False,
+) raises -> Int:
     if dt <= 0.0:
         return -1
-    var start = 0.0
-    var duration = 0.0
     var values: List[Float64] = []
     var times: List[Float64] = []
     ref source = self.patterns_state.series[tag]
     var series = source.input
-    if series.type_tag == TimeSeriesTypeTag.Trig:
-        start = series.t_start
-        duration = series.t_finish - start
+    var (start, duration) = series.waveform_interval()
     if series.type_tag == TimeSeriesTypeTag.Path:
         series.values_count = len(source.values)
         if series.values_count == 0:
@@ -367,10 +586,17 @@ def _sample_motion(mut self: CaseBuilder, tag: Int, dt: Float64, differentiate: 
     require_builder(samples <= 10000000.0)
     var time = start
     var previous = 0.0
+    var penultimate = 0.0
+    var previous_derivative = 0.0
     var total = 0.0
     for _ in range(Int(samples)):
         var current = eval_time_series_input(series, time, source.values, times)
-        if differentiate:
+        if differentiate and simpson:
+            var derivative = 3.0 * (current - penultimate) / dt - previous_derivative - 4.0 * total
+            previous_derivative = total
+            penultimate = previous
+            total = derivative
+        elif differentiate:
             total = 2.0 * (current - previous) / dt - total
         else:
             total += 0.5 * dt * (previous + current)

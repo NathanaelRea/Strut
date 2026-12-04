@@ -1,7 +1,13 @@
+from elements.tfp_state import TFPEnds
+from elements.tfp_kernel import tfp_forces, tfp_tangent, update_tfp
+from elements.fp_bearing_ptv import fp_ptv_shear
 from std.collections import List
 from std.math import sqrt
 from elements.bearing_state import BEARING_EPSILON, BearingHistory, BearingMatrix, BearingVector
-from elements.elastomeric_bearing_bouc_wen import update_elastomeric_bouc_wen
+from elements.elastomeric_bearing_bouc_wen import (
+    update_elastomeric_bouc_wen,
+    update_modified_bouc_wen,
+)
 from elements.elastomeric_bearing_plasticity import update_elastomeric_plasticity
 from elements.flat_slider_bearing import update_flat_slider
 from elements.link import link_orientation_matrix
@@ -334,6 +340,7 @@ def _triple_pendulum_update(
     displacement: BearingVector,
     velocity: BearingVector,
     dt: Float64,
+    time: Float64,
     state_ids: List[Int],
     offset: Int,
     definitions: List[UniMaterialDef],
@@ -370,6 +377,7 @@ def _triple_pendulum_update(
         [bearing.committed_displacement[1], bearing.committed_displacement[2]],
         dt,
         history,
+        time,
     )
     bearing.displacement = BearingVector(fill=0)
     for axis in range(3):
@@ -578,7 +586,22 @@ def bearing_response(
             initial_tangent,
             update,
         )
-    if elem.type == "TripleFrictionPendulum":
+    if elem.tfp:
+        ref history = states[state_ids[offset]].bearing_history[0].tfp[0]
+        var planar = ndf == 3
+        if update or initial_tangent:
+            var horizontal: TFPEnds = [
+                u[elem.dof_1],
+                0.0 if planar else u[elem.dof_2],
+                u[elem.dof_4] if planar else u[elem.dof_7],
+                0.0 if planar else u[elem.dof_8],
+            ]
+            var axial = u[elem.dof_2] - u[elem.dof_5] if planar else u[elem.dof_3] - u[elem.dof_9]
+            update_tfp(elem.tfp.value(), horizontal, axial, planar, history)
+        var force = tfp_forces(history, ndf)
+        var tangent = tfp_tangent(history, ndf) if form_tangent else BearingFlatMatrix(fill=0.0)
+        return (force^, tangent^)
+    if elem.type in ["TripleFrictionPendulum", "TripleFrictionPendulumX"]:
         if update:
             _triple_pendulum_update(
                 elem,
@@ -586,6 +609,7 @@ def bearing_response(
                 _pendulum_relative_values(elem, u),
                 _pendulum_relative_values(elem, v),
                 dt,
+                time,
                 state_ids,
                 offset,
                 definitions,
@@ -603,6 +627,111 @@ def bearing_response(
         return (force^, tangent^)
     var geometry = BearingGeometry(elem, nodes, ndf)
     var local = geometry.local_values(elem, u)
+    if elem.fp_ptv and update:
+        var axial = state_ids[offset]
+        var basic_u = geometry.basic_values(local)
+        var local_v = geometry.local_values(elem, v)
+        var basic_v = geometry.basic_values(local_v)
+        uniaxial_set_trial_strain_rate(
+            definitions[definition_ids[axial]],
+            states[axial],
+            basic_u[0],
+            basic_v[0],
+            dt,
+        )
+        var normal = states[axial].sig_t
+        var uplift = normal >= 0.0
+        ref history = states[axial].bearing_history[0]
+        history.displacement = basic_u.copy()
+        history.force[0] = -0.0001 * normal if uplift else normal
+        history.local_update_failed = False
+        if history.force[0] < 0.0:
+            var static_motion = True
+            for i in range(3):
+                static_motion = static_motion and local_v[i] == 0.0 and local_v[i + 6] == 0.0
+            if static_motion:
+                basic_u[5] = 0.0
+                basic_v[5] = 0.0
+                history.displacement[5] = 0.0
+            var old_y = history.force[1]
+            var old_z = history.force[2]
+            fp_ptv_shear(elem.bearing, elem.fp_ptv.value(), local, basic_v, time, uplift, history)
+            var dy = history.force[1] - old_y
+            var dz = history.force[2] - old_z
+            var iterations = 2 if sqrt(dy * dy + dz * dz) >= elem.bearing.tolerance else 1
+            history.local_update_failed = iterations >= elem.bearing.iterations
+            for i in range(3, 6):
+                var state_id = state_ids[offset + i - 2]
+                uniaxial_set_trial_strain_rate(
+                    definitions[definition_ids[state_id]],
+                    states[state_id],
+                    basic_u[i],
+                    basic_v[i],
+                    dt,
+                )
+                states[axial].bearing_history[0].force[i] = states[state_id].sig_t
+    if elem.bouc_wen_mod:
+        ref parameters = elem.bouc_wen_mod.value()
+        ref history = states[state_ids[offset]].bearing_history[0]
+        var k = parameters.stiffness
+        if update:
+            history.displacement = geometry.basic_values(local)
+            history.force[0] = k[0] * history.displacement[0]
+            var converged = update_modified_bouc_wen(
+                elem.bearing,
+                history.force[0] / k[3],
+                parameters.pressure_scale,
+                parameters.pressure_constant,
+                parameters.temperature_scale,
+                history,
+            )
+            history.local_update_failed = not converged
+            history.force[3] = k[1] * history.displacement[3]
+            history.force[4] = k[2] * history.displacement[4]
+            history.force[5] = k[2] * history.displacement[5]
+        var force = geometry.global_force(geometry.local_force(history.force, local, False))
+        var tangent = BearingFlatMatrix(fill=0)
+        if form_tangent:
+            var basic = BearingMatrix(fill=BearingVector(fill=0))
+            basic[0][0] = k[0]
+            basic[3][3] = k[1]
+            basic[4][4] = k[2]
+            basic[5][5] = k[2]
+            if initial_tangent:
+                basic[1][1] = elem.bearing.stiffness
+                basic[2][2] = elem.bearing.stiffness
+            else:
+                for i in range(2):
+                    for j in range(2):
+                        basic[i + 1][j + 1] = history.shear_tangent[i][j]
+            var geometric = BearingMatrix(fill=BearingVector(fill=0))
+            if not initial_tangent:
+                geometric = geometry.geometric_matrix(history.force, False)
+            tangent = geometry.global_tangent(basic, geometric)
+        return (force^, tangent^)
+    if elem.yamamoto_hdr:
+        ref law = elem.yamamoto_hdr.value()
+        ref history = states[state_ids[offset]].bearing_history[0]
+        if update:
+            history.displacement = geometry.basic_values(local)
+            var result = law.evaluate(
+                [history.displacement[1], history.displacement[2]],
+                [history.committed_displacement[1], history.committed_displacement[2]],
+                history.committed_internal,
+            )
+            history.internal = result[0].copy()
+            history.force[1] = result[1][0]
+            history.force[2] = result[1][1]
+        var force = geometry.global_force(geometry.local_force(history.force, local, False))
+        var tangent = BearingFlatMatrix(fill=0)
+        if form_tangent:
+            # The reference supplies the initial diagonal shear tangent throughout loading.
+            var basic = BearingMatrix(fill=BearingVector(fill=0))
+            basic[1][1] = law.initial_tangent()
+            basic[2][2] = basic[1][1]
+            var local_tangent = BearingMatrix(fill=BearingVector(fill=0))
+            tangent = geometry.global_tangent(basic, local_tangent)
+        return (force^, tangent^)
     if len(elem.rubber_bearing) != 0:
         return _rubber_bearing_response(
             geometry,
@@ -614,7 +743,7 @@ def bearing_response(
             initial_tangent,
             update,
         )
-    if update:
+    if update and not elem.fp_ptv:
         var velocity = geometry.basic_values(geometry.local_values(elem, v))
         var converged = _bearing_update(
             elem,
@@ -630,7 +759,7 @@ def bearing_response(
         )
         states[state_ids[offset]].bearing_history[0].local_update_failed = not converged
     ref history = states[state_ids[offset]].bearing_history[0]
-    var sliding = elem.friction.kind != 0
+    var sliding = elem.friction.kind != 0 or Bool(elem.fp_ptv)
     var force = geometry.global_force(geometry.local_force(history.force, local, sliding))
     if not form_tangent:
         return (force^, BearingFlatMatrix(fill=0))
@@ -677,13 +806,17 @@ def bearing_force_for_recorder(
     history: BearingHistory,
     record_local: Bool,
 ) -> List[Float64]:
+    if elem.tfp:
+        return bearing_vector_to_list(tfp_forces(history.tfp[0], ndf), 2 * ndf)
     if elem.type == "MultiFP2d":
         return bearing_vector_to_list(_multi_fp_force(history.force, ndf), 2 * ndf)
-    if elem.type == "TripleFrictionPendulum":
+    if elem.type in ["TripleFrictionPendulum", "TripleFrictionPendulumX"]:
         return bearing_vector_to_list(_triple_pendulum_force(history.force, record_local), 12)
     var geometry = BearingGeometry(elem, nodes, ndf)
     var local = geometry.local_values(elem, u)
-    var force = geometry.local_force(history.force, local, elem.friction.kind != 0)
+    var force = geometry.local_force(
+        history.force, local, elem.friction.kind != 0 or Bool(elem.fp_ptv)
+    )
     if not record_local:
         force = geometry.global_force(force)
     return bearing_vector_to_list(force, 2 * ndf)

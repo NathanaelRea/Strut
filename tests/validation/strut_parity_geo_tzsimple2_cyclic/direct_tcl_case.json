@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_tzsimple2_cyclic",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/tzsimple2_cyclic.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "TzSimple2 cyclic zeroLength tests covering both tzType=1 (clay) and tzType=2 (sand) with disp and element force recorders."
+}

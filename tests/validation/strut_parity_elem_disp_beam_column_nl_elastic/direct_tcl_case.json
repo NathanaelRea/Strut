@@ -1,0 +1,10 @@
+{
+  "name": "strut_parity_elem_disp_beam_column_nl_elastic",
+  "entry_tcl": "tests/fixtures/strut_parity/elem_disp_beam_column_nl_elastic.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "replay_tcl": "live",
+  "tcl_source_version": "3.8.0",
+  "notes": "Planar nonlinear displacement beam with quadratic axial strain, force-coupled tangent, point and uniform loads, and basic and section responses."
+}

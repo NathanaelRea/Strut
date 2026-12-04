@@ -160,4 +160,5 @@ struct ShellNLDKGQState(Copyable, Movable):
             Pointer(to=self.trial_e[0]),
             Pointer(to=geometric[0]),
             dt,
+            update_thermal_trial=sec_def.thermal_shell and self.node_count == 3,
         )

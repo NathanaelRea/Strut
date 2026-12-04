@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_rotating_concrete_smeared_steel",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/rotating_concrete_smeared_steel.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "MEFI membrane layers combine rotating concrete damage and two oblique uniaxial steel directions."
+}

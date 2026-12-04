@@ -1,3 +1,4 @@
+from sections.interaction import InteractionSection, InteractionStrip, InteractionFiber
 from sections.nd_fiber import NDFiberSection
 from elements.beam_integration import BeamPointQuadrature
 from elements.mixed_beam_section import MixedPointSection
@@ -25,7 +26,13 @@ from materials import (
 from materials.uniaxial.concrete01 import _concrete01_reload
 from materials.uniaxial.concrete02 import _concrete02_compr_envlp, _concrete02_tens_envlp
 from materials.uniaxial.core import _abs, _pow_abs, _sign
+from materials.uniaxial.concrete02_thermal import (
+    concrete02_thermal_set_trial,
+    concrete_ec_thermal_set_trial,
+)
+from materials.uniaxial.thermal_steel import thermal_steel_set_trial
 from materials.uniaxial.steel01_thermal import steel01_thermal_set_trial
+from materials.uniaxial.ops import elastic_thermal_set_trial
 from sections.thermal_profile2d import ThermalProfile2d
 from simd_math import pow_nonneg
 from sections.fiber_kernels import (
@@ -185,6 +192,7 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
     var concrete02_instance_stride: Int
     var other_nonlinear_indices: List[Int]
     var runtime_other_states: List[UniMaterialState]
+    var axial_equilibrium: List[AxialEquilibriumPoint]
     var trial_response: List[FiberTrialResponse[FiberSection2dResponse, 2]]
     var runtime_state_offset_base: Int
     var runtime_state_count: Int
@@ -324,6 +332,7 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.concrete02_instance_stride = 0
         self.other_nonlinear_indices = []
         self.runtime_other_states = []
+        self.axial_equilibrium = []
         self.trial_response = []
         self.runtime_state_offset_base = 0
         self.runtime_state_count = 0
@@ -463,6 +472,7 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.concrete02_instance_stride = 0
         self.other_nonlinear_indices = []
         self.runtime_other_states = []
+        self.axial_equilibrium = []
         self.trial_response = []
         self.runtime_state_offset_base = 0
         self.runtime_state_count = 0
@@ -606,6 +616,7 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.concrete02_instance_stride = copy.concrete02_instance_stride
         self.other_nonlinear_indices = copy.other_nonlinear_indices.copy()
         self.runtime_other_states = copy.runtime_other_states.copy()
+        self.axial_equilibrium = copy.axial_equilibrium.copy()
         self.trial_response = copy.trial_response.copy()
         self.runtime_state_offset_base = copy.runtime_state_offset_base
         self.runtime_state_count = copy.runtime_state_count
@@ -659,6 +670,43 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.runtime_c2_dept_c = copy.runtime_c2_dept_c.copy()
         self.runtime_c2_ecmin_t = copy.runtime_c2_ecmin_t.copy()
         self.runtime_c2_dept_t = copy.runtime_c2_dept_t.copy()
+
+
+struct AxialEquilibriumPoint(Defaultable, ImplicitlyCopyable, Movable):
+    var tolerance: Float64
+    var iterations: Int
+    var trial_basic: SIMD[DType.float64, 4]
+    var committed_basic: SIMD[DType.float64, 4]
+    var trial_eps: Float64
+    var committed_eps: Float64
+    var trial_curvature: Float64
+    var committed_curvature: Float64
+    var result: FiberSection2dResponse
+    var committed_result: FiberSection2dResponse
+
+    def __init__(out self):
+        self.tolerance = 0.0
+        self.iterations = 0
+        self.trial_basic = 0.0
+        self.committed_basic = 0.0
+        self.trial_eps = 0.0
+        self.committed_eps = 0.0
+        self.trial_curvature = 0.0
+        self.committed_curvature = 0.0
+        self.result = FiberSection2dResponse()
+        self.committed_result = FiberSection2dResponse()
+
+    def commit(mut self):
+        self.committed_basic = self.trial_basic
+        self.committed_eps = self.trial_eps
+        self.committed_curvature = self.trial_curvature
+        self.committed_result = self.result
+
+    def revert(mut self):
+        self.trial_basic = self.committed_basic
+        self.trial_eps = self.committed_eps
+        self.trial_curvature = self.committed_curvature
+        self.result = self.committed_result
 
 
 struct FiberSection2dResponse(Defaultable, ImplicitlyCopyable, Movable):
@@ -1436,6 +1484,35 @@ def _fiber_section2d_apply_concrete01_family_from_offset(
 
 
 @always_inline
+def fiber_uniaxial_thermal_trial(
+    mat: UniMaterialDef,
+    mut state: UniMaterialState,
+    strain: Float64,
+    y: Float64,
+    thermal: ThermalProfile2d,
+    cooling_predictor: Bool = False,
+):
+    var temperature = thermal.temperature_at(y)
+    if mat.mat_type == UniMaterialTypeTag.ElasticThermal and thermal.count > 0:
+        elastic_thermal_set_trial(mat, state, strain, temperature)
+    elif mat.mat_type == UniMaterialTypeTag.ConcreteECThermal:
+        concrete_ec_thermal_set_trial(mat, state, strain, temperature)
+    elif mat.mat_type == UniMaterialTypeTag.Concrete02Thermal:
+        concrete02_thermal_set_trial(
+            mat,
+            state,
+            strain,
+            temperature,
+            cooling_predictor=cooling_predictor,
+        )
+    elif len(state.thermal_steel):
+        thermal_steel_set_trial(mat, state, strain, temperature)
+    elif mat.mat_type == UniMaterialTypeTag.Steel01Thermal:
+        steel01_thermal_set_trial(mat, state, strain, temperature)
+    else:
+        uniaxial_set_trial_strain[combined_response=True](mat, state, strain)
+
+
 def _fiber_section2d_apply_other_nonlinear_fallback_from_offset(
     mut sec_def: FiberSection2dDef,
     local_offset: Int,
@@ -1447,6 +1524,7 @@ def _fiber_section2d_apply_other_nonlinear_fallback_from_offset(
     mut k12: Float64,
     mut k22: Float64,
     thermal: ThermalProfile2d = ThermalProfile2d(),
+    cooling_predictor: Bool = False,
 ):
     var count = len(sec_def.other_nonlinear_indices)
     var first_state = (local_offset // sec_def.fiber_count) * count
@@ -1457,12 +1535,9 @@ def _fiber_section2d_apply_other_nonlinear_fallback_from_offset(
         ref state = sec_def.runtime_other_states[first_state + j]
         ref mat = sec_def.nonlinear_mat_defs[i]
         var strain = eps0 - y_rel * kappa
-        if mat.mat_type == UniMaterialTypeTag.Steel01Thermal:
-            steel01_thermal_set_trial(
-                mat, state, strain, thermal.temperature_at(y_rel + sec_def.y_bar)
-            )
-        else:
-            uniaxial_set_trial_strain[combined_response=True](mat, state, strain)
+        fiber_uniaxial_thermal_trial(
+            mat, state, strain, y_rel + sec_def.y_bar, thermal, cooling_predictor
+        )
         var fs = state.sig_t * area
         var ks = state.tangent_t * area
         axial_force += fs
@@ -2517,6 +2592,7 @@ def fiber_section2d_batch_eval_same_def(
     points: List[FiberSection2dBatchPoint],
     mut results: List[FiberSection2dBatchResult],
     mut profile: FiberSection2dBatchProfile,
+    thermal: ThermalProfile2d = ThermalProfile2d(),
 ) -> Bool:
     var batch_size = len(points)
     if batch_size <= 0:
@@ -2542,6 +2618,7 @@ def fiber_section2d_batch_eval_same_def(
             point.section_state_count,
             point.eps0,
             point.kappa,
+            thermal,
         )
         var det = resp.k11 * resp.k22 - resp.k12 * resp.k12
         if abs(det) <= 1.0e-40:
@@ -3685,25 +3762,15 @@ def _append_circ_layer_cells_input(
         qz_sum += layer.bar_area * y
 
 
-def append_fiber_section2d_from_input(
+def _append_section_patches_and_layers(
     sec: SectionInput,
     fiber_patches: List[FiberPatchInput],
     fiber_layers: List[FiberLayerInput],
-    section_fibers: List[FiberInput],
     uniaxial_def_by_id: List[Int],
-    uniaxial_defs: List[UniMaterialDef],
-    mut defs: List[FiberSection2dDef],
     mut fibers: List[FiberCell],
+    mut area_sum: Float64,
+    mut qz_sum: Float64,
 ):
-    if sec.type != "FiberSection2d":
-        abort("append_fiber_section2d_from_input requires FiberSection2d")
-    if sec.fiber_patch_count == 0 and sec.fiber_layer_count == 0 and sec.fiber_count == 0:
-        abort("FiberSection2d requires at least one patch, layer, or fiber")
-
-    var fiber_offset = len(fibers)
-    var area_sum = 0.0
-    var qz_sum = 0.0
-
     for i in range(sec.fiber_patch_count):
         var patch = fiber_patches[sec.fiber_patch_offset + i]
         if patch.type == "rect":
@@ -3724,6 +3791,84 @@ def append_fiber_section2d_from_input(
         else:
             abort("unsupported FiberSection2d layer type: " + layer.type)
 
+
+def interaction_section_from_input(
+    sec: SectionInput,
+    patches: List[FiberPatchInput],
+    layers: List[FiberLayerInput],
+    direct: List[FiberInput],
+    definitions: List[UniMaterialDef],
+    def_by_compact: List[Int],
+    compact_by_raw: List[Int],
+) -> InteractionSection:
+    var result = InteractionSection()
+    ref geometry = sec.interaction_geometry.value()[]
+    var raw_by_def = List[Int](length=len(definitions), fill=-1)
+    for raw in range(len(compact_by_raw)):
+        var compact = compact_by_raw[raw]
+        if compact >= 0 and def_by_compact[compact] >= 0:
+            raw_by_def[def_by_compact[compact]] = raw
+    var cells = List[FiberCell]()
+    var area = 0.0
+    var moment = 0.0
+    _append_direct_fibers_input(
+        direct, sec.fiber_offset, sec.fiber_count, def_by_compact, cells, area, moment
+    )
+    _append_section_patches_and_layers(sec, patches, layers, def_by_compact, cells, area, moment)
+    for cell in cells:
+        var count = len(result.strips)
+        if count == 0 or abs(result.strips[count - 1].y + cell.y) >= 2.220446049250313e-16:
+            if count >= len(geometry.thickness):
+                abort("FiberInt number of fiber strips disagrees with -NStrip")
+            result.strips.append(InteractionStrip(-cell.y, geometry.thickness[count]))
+        ref strip = result.strips[len(result.strips) - 1]
+        strip.area += cell.area
+        strip.fibers.append(
+            InteractionFiber(
+                cell.area, raw_by_def[cell.def_index] > 1000, definitions[cell.def_index]
+            )
+        )
+    if len(result.strips) != len(geometry.thickness):
+        abort("FiberInt number of fiber strips disagrees with -NStrip")
+    result.horizontal_areas = geometry.horizontal_areas.copy()
+    var n = len(geometry.horizontal_tags)
+    for h in range(n):
+        var raw = geometry.horizontal_tags[h]
+        if raw < 0 or raw >= len(compact_by_raw) or compact_by_raw[raw] < 0:
+            abort("FiberInt missing horizontal material")
+        var index = _resolve_uniaxial_def_index(compact_by_raw[raw], def_by_compact)
+        for strip in range(len(result.strips)):
+            var slot = h * n + strip
+            var fiber = InteractionFiber(geometry.horizontal_areas[h], True, definitions[index])
+            while len(result.transverse) <= slot:
+                result.transverse.append(fiber.copy())
+            result.transverse[slot] = fiber^
+    result.finish_geometry()
+    return result^
+
+
+def append_fiber_section2d_from_input(
+    sec: SectionInput,
+    fiber_patches: List[FiberPatchInput],
+    fiber_layers: List[FiberLayerInput],
+    section_fibers: List[FiberInput],
+    uniaxial_def_by_id: List[Int],
+    uniaxial_defs: List[UniMaterialDef],
+    mut defs: List[FiberSection2dDef],
+    mut fibers: List[FiberCell],
+):
+    if sec.type != "FiberSection2d":
+        abort("append_fiber_section2d_from_input requires FiberSection2d")
+    if sec.fiber_patch_count == 0 and sec.fiber_layer_count == 0 and sec.fiber_count == 0:
+        abort("FiberSection2d requires at least one patch, layer, or fiber")
+
+    var fiber_offset = len(fibers)
+    var area_sum = 0.0
+    var qz_sum = 0.0
+
+    _append_section_patches_and_layers(
+        sec, fiber_patches, fiber_layers, uniaxial_def_by_id, fibers, area_sum, qz_sum
+    )
     _append_direct_fibers_input(
         section_fibers,
         sec.fiber_offset,
@@ -3900,11 +4045,16 @@ def fiber_section2d_set_trial_from_offset(
     eps0: Float64,
     kappa: Float64,
     thermal: ThermalProfile2d = ThermalProfile2d(),
+    cooling_predictor: Bool = False,
 ) -> FiberSection2dResponse:
     var local_offset = _fiber_section2d_runtime_local_offset(
         sec_def, section_state_offset, section_state_count
     )
 
+    if cooling_predictor and thermal.count > 0:
+        if len(sec_def.trial_response) > 0:
+            sec_def.trial_response[local_offset // sec_def.fiber_count].valid = False
+        return _fiber_section2d_evaluate_trial(sec_def, local_offset, eps0, kappa, thermal, True)
     if len(sec_def.trial_response) == 0:
         return _fiber_section2d_evaluate_trial(sec_def, local_offset, eps0, kappa, thermal)
     var inst = local_offset // sec_def.fiber_count
@@ -3939,6 +4089,7 @@ def _fiber_section2d_evaluate_trial(
     eps0: Float64,
     kappa: Float64,
     thermal: ThermalProfile2d,
+    cooling_predictor: Bool = False,
 ) -> FiberSection2dResponse:
     var elastic_resp = _fiber_section2d_elastic_response_simd[FLOAT64_REDUCTION_WIDTH](
         sec_def.elastic_y_rel,
@@ -3967,7 +4118,17 @@ def _fiber_section2d_evaluate_trial(
         sec_def, local_offset, eps0, kappa, axial_force, moment_z, k11, k12, k22
     )
     _fiber_section2d_apply_other_nonlinear_fallback_from_offset(
-        sec_def, local_offset, eps0, kappa, axial_force, moment_z, k11, k12, k22, thermal
+        sec_def,
+        local_offset,
+        eps0,
+        kappa,
+        axial_force,
+        moment_z,
+        k11,
+        k12,
+        k22,
+        thermal,
+        cooling_predictor,
     )
 
     return FiberSection2dResponse(axial_force, moment_z, k11, k12, k22)
@@ -4150,6 +4311,8 @@ def fiber_section2d_commit_runtime_all(mut defs: List[FiberSection2dDef]):
             continue
         if sec_def.fiber_count <= 0:
             continue
+        for point in range(len(sec_def.axial_equilibrium)):
+            sec_def.axial_equilibrium[point].commit()
         for inst in range(len(sec_def.trial_response)):
             sec_def.trial_response[inst].valid = False
         var instance_count = sec_def.runtime_state_count // sec_def.fiber_count
@@ -4185,6 +4348,8 @@ def fiber_section2d_revert_trial_runtime_all(mut defs: List[FiberSection2dDef]):
             continue
         if sec_def.fiber_count <= 0:
             continue
+        for point in range(len(sec_def.axial_equilibrium)):
+            sec_def.axial_equilibrium[point].revert()
         for inst in range(len(sec_def.trial_response)):
             sec_def.trial_response[inst].valid = False
         var instance_count = sec_def.runtime_state_count // sec_def.fiber_count

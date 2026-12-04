@@ -198,6 +198,109 @@ def is_small_direct_uniaxial_kind(kind: String) -> Bool:
         or kind == "HystereticSM"
         or kind == "IMKBilin"
         or kind == "IMKPinching"
+        or kind == "BWBN"
+        or kind == "Backbone"
+        or kind == "BoucWenOriginal"
+        or kind == "Cable"
+        or kind == "Concrete01WithSITC"
+        or kind == "Concrete02IS"
+        or kind == "Concrete02Thermal"
+        or kind == "ConcreteD"
+        or kind == "ConcreteECThermal"
+        or kind == "ConcretewBeta"
+        or kind == "DegradingPinchedBW"
+        or kind == "Elastic2"
+        or kind == "ElasticPowerFunc"
+        or kind == "ElasticThermal"
+        or kind == "FlagShape"
+        or kind == "GNG"
+        or kind == "Hardening02"
+        or kind == "HookGap"
+        or kind == "HyperbolicGapMaterial"
+        or kind == "HystereticPoly"
+        or kind == "IMKPeakOriented"
+        or kind == "Impact"
+        or kind == "ImpactMaterial"
+        or kind == "JankowskiImpact"
+        or kind == "OriginCentered"
+        or kind == "QzLiq1"
+        or kind == "ShearPanel"
+        or kind == "StainlessECThermal"
+        or kind == "Steel02Thermal"
+        or kind == "SteelECThermal"
+        or kind == "UniaxialJ2Plasticity"
+        or kind == "ASDConcrete1D"
+        or kind == "ASDSteel1D"
+        or kind == "ASD_SMA_3K"
+        or kind == "AxialSp"
+        or kind == "AxialSpHD"
+        or kind == "Bilinear"
+        or kind == "Bond"
+        or kind == "Bond_SP01"
+        or kind == "BoucWenInfill"
+        or kind == "Cast"
+        or kind == "CastFuse"
+        or kind == "Clough"
+        or kind == "CloughDamage"
+        or kind == "CloughHenry"
+        or kind == "Clough_Damage"
+        or kind == "ConcreteL01"
+        or kind == "ConcreteL01Material"
+        or kind == "ConcreteSakaiKawashima"
+        or kind == "ConcreteZ01"
+        or kind == "ConcreteZ01Material"
+        or kind == "ConcreteZBH_fitted"
+        or kind == "ConcreteZBH_original"
+        or kind == "ConcreteZBH_smoothed"
+        or kind == "DoddRestr"
+        or kind == "DoddRestrepo"
+        or kind == "Dodd_Restrepo"
+        or kind == "DowelType"
+        or kind == "ECC01"
+        or kind == "FRCC"
+        or kind == "FRPConfinedConcrete02"
+        or kind == "GMG_CyclicReinforcedConcrete"
+        or kind == "KikuchiAikenHDR"
+        or kind == "KikuchiAikenLRB"
+        or kind == "LimitState"
+        or kind == "Masonry"
+        or kind == "Masonryt"
+        or kind == "OOHysteretic"
+        or kind == "PYUCLA"
+        or kind == "Pinching"
+        or kind == "PinchingDamage"
+        or kind == "PinchingLimitState"
+        or kind == "Pinching_Damage"
+        or kind == "ResilienceLow"
+        or kind == "ResilienceMaterialHR"
+        or kind == "Restrepo"
+        or kind == "SAWS"
+        or kind == "SAWSMaterial"
+        or kind == "SLModel"
+        or kind == "SMA"
+        or kind == "SPSW02"
+        or kind == "SmoothPSConcrete"
+        or kind == "Steel03"
+        or kind == "Steel2"
+        or kind == "SteelDRC"
+        or kind == "SteelFractureDI"
+        or kind == "SteelZ01"
+        or kind == "SteelZ01Material"
+        or kind == "TDConcrete"
+        or kind == "TDConcreteEXP"
+        or kind == "TDConcreteMC10"
+        or kind == "TDConcreteMC10NL"
+        or kind == "TDConcreteNL"
+        or kind == "TendonL01"
+        or kind == "TendonL01Material"
+        or kind == "Trilinwp"
+        or kind == "Trilinwp2"
+        or kind == "UVCuniaxial"
+        or kind == "clough"
+        or kind == "pinching"
+        or kind == "pinchingDamage"
+        or kind == "pinching_Damage"
+        or kind == "pyUCLA"
     )
 
 
@@ -230,6 +333,15 @@ def is_supported_uniaxial_kind(kind: String) -> Bool:
         or kind == "TensionOnly"
         or kind == "InitStrainMaterial"
         or kind == "InitStressMaterial"
+        or kind == "Continuum"
+        or kind == "Creep"
+        or kind == "CreepShrinkageACI209"
+        or kind == "DuctileFracture"
+        or kind == "Multiplier"
+        or kind == "PathIndependent"
+        or kind == "Penalty"
+        or kind == "SimpleFracture"
+        or kind == "SimpleFractureMaterial"
         or is_direct_uniaxial_kind(kind)
     )
 
@@ -392,9 +504,12 @@ def lower_liquefaction(
     element_1: Float64,
     element_2: Float64,
     series: Float64,
+    is_qz: Bool = False,
 ) -> UniMaterialDef:
     return UniMaterialDef(
-        UniMaterialTypeTag.PyLiq1 if is_py else UniMaterialTypeTag.TzLiq1,
+        UniMaterialTypeTag.PyLiq1 if is_py else (
+            UniMaterialTypeTag.QzLiq1 if is_qz else UniMaterialTypeTag.TzLiq1
+        ),
         soil_type,
         ultimate,
         displacement,
@@ -416,10 +531,19 @@ def lower_elastic_pp(
 
 
 def lower_hardening(
-    E: Float64, yield_stress: Float64, isotropic: Float64, kinematic: Float64, eta: Float64
+    E: Float64,
+    yield_stress: Float64,
+    isotropic: Float64,
+    kinematic: Float64,
+    eta: Float64,
+    drain: Bool = False,
 ) -> UniMaterialDef:
     var definition = UniMaterialDef(
-        UniMaterialTypeTag.Hardening, E, yield_stress, isotropic, kinematic
+        UniMaterialTypeTag.DrainHardening if drain else UniMaterialTypeTag.Hardening,
+        E,
+        yield_stress,
+        isotropic,
+        kinematic,
     )
     definition.p4 = eta
     return definition^
@@ -794,6 +918,7 @@ def lower_reinforcing_steel(var values: List[Float64]) -> UniMaterialDef:
 
 comptime IMK_BILIN_ARITY = 21
 comptime IMK_PINCHING_ARITY = 25
+comptime IMK_PEAK_ORIENTED_ARITY = 23
 comptime MOD_IMK_PINCHING_ARITY = 26
 comptime MOD_IMK_PINCHING_WITH_STIFFNESS_ARITY = 27
 comptime HYSTERETIC_SM_ARITY = 37
@@ -829,7 +954,9 @@ def lower_parameterized_material[
         stiffness = values[1]
     else:
         comptime assert (
-            kind == UniMaterialTypeTag.IMKBilin or kind == UniMaterialTypeTag.IMKPinching
+            kind == UniMaterialTypeTag.IMKBilin
+            or kind == UniMaterialTypeTag.IMKPinching
+            or kind == UniMaterialTypeTag.IMKPeakOriented
         )
         stiffness = values[0]
     var definition = UniMaterialDef(kind, stiffness, damage, 0.0, 0.0)
@@ -920,6 +1047,8 @@ def lower_hysteretic_sm_envelopes(
     degradation: List[Float64],
     rotation: List[Float64],
     xy_order: Bool,
+    deformation_limits: List[Float64] = [],
+    force_limits: List[Float64] = [],
 ) raises -> UniMaterialDef:
     var values: List[Float64] = []
     _expand_hysteretic_sm_envelope(positive, 1.0, xy_order, values)
@@ -934,6 +1063,10 @@ def lower_hysteretic_sm_envelopes(
     values.append(beta)
     _append_hysteretic_sm_pair(values, degradation, 0.0)
     _append_hysteretic_sm_pair(values, rotation, 0.0, True)
+    if len(deformation_limits) or len(force_limits):
+        values.append(Float64(len(deformation_limits)))
+        values.extend(deformation_limits.copy())
+        values.extend(force_limits.copy())
     return lower_parameterized_material[UniMaterialTypeTag.HystereticSM](values^)
 
 
@@ -988,13 +1121,13 @@ def steel01_accepts_arity(kind: String, count: Int) -> Bool:
 
 
 def is_simple_soil_kind(kind: String) -> Bool:
-    return kind in ("PySimple1", "PySimple2", "TzSimple1", "QzSimple1")
+    return kind in ("PySimple1", "PySimple2", "TzSimple1", "TzSimple2", "QzSimple1", "QzSimple2")
 
 
 def simple_soil_accepts_arity(kind: String, count: Int) -> Bool:
     var minimum = 4 if kind in ("PySimple1", "PySimple2") else 3
-    var maximum = 4 if kind == "TzSimple1" else 5
-    return minimum <= count <= maximum
+    var maximum = 4 if kind in ["TzSimple1", "TzSimple2"] else 5
+    return count >= minimum and (count <= maximum or kind in ["TzSimple2", "QzSimple2"])
 
 
 def lower_elastic(
@@ -1020,7 +1153,7 @@ def lower_viscous(coefficient: Float64, exponent: Float64) -> UniMaterialDef:
 
 
 def lower_steel01[
-    validate: Bool
+    validate: Bool, allow_softening: Bool = False
 ](
     thermal: Bool,
     Fy: Float64,
@@ -1036,8 +1169,10 @@ def lower_steel01[
             abort("Steel01 Fy must be > 0")
         if E0 <= 0.0:
             abort("Steel01 E0 must be > 0")
-        if b < 0.0 or b >= 1.0:
-            abort("Steel01 b must be in [0, 1)")
+        if b >= 1.0:
+            abort("Steel01 b must be < 1")
+        if b < 0.0 and (thermal or not allow_softening):
+            abort("Steel01 b must be nonnegative in this analysis")
     var tag = UniMaterialTypeTag.Steel01Thermal if thermal else UniMaterialTypeTag.Steel01
     var definition = UniMaterialDef(tag, Fy, E0, b, a1)
     definition.p4 = a2.or_else(1.0)
@@ -1059,12 +1194,12 @@ def lower_simple_soil(
     var p4 = dashpot
     if kind == "PySimple2":
         tag = UniMaterialTypeTag.PySimple2
-    elif kind == "TzSimple1":
-        tag = UniMaterialTypeTag.TzSimple1
+    elif kind in ["TzSimple1", "TzSimple2"]:
+        tag = UniMaterialTypeTag.TzSimple2 if kind == "TzSimple2" else UniMaterialTypeTag.TzSimple1
         p3 = dashpot
         p4 = 0.0
-    elif kind == "QzSimple1":
-        tag = UniMaterialTypeTag.QzSimple1
+    elif kind in ["QzSimple1", "QzSimple2"]:
+        tag = UniMaterialTypeTag.QzSimple2 if kind == "QzSimple2" else UniMaterialTypeTag.QzSimple1
     return UniMaterialDef(
         tag, Float64(soil_type), ultimate, disp50, p3, p4, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
     )

@@ -1,3 +1,7 @@
+from solver.run_case.recorder.responses import _element_force_global_for_recorder
+from materials.uniaxial.core import has_asd_concrete_1d
+from solver.run_case.input_types import ElementInput, NodeInput
+from solver.assembly.section_link import _initial_fiber_section_tangent, section_link_response
 from solver.assembly.context import (
     ActiveElementLoadState,
     AssemblyModel,
@@ -11,6 +15,7 @@ from std.os import abort
 from std.time import perf_counter_ns
 
 from elements import ForceBeamColumn2dScratch
+from solver.assembly.truss_trial import set_truss2_trial
 from elements.corot_truss import CorotTrussChord, TrussVector
 from materials import (
     UniMaterialDef,
@@ -75,41 +80,8 @@ from solver.run_case.helpers import (
     eval_zero_length_section3d,
 )
 from solver.sparse_pattern import ElementMatrixSink, NullMatrixSink
-from sections import (
-    FiberCell,
-    fiber_section2d_set_trial_from_offset,
-)
+from sections import fiber_section2d_set_trial_from_offset
 from tag_types import BeamIntegrationTag, ElementTypeTag, GeomTransfTag, UniMaterialTypeTag
-
-
-def _initial_fiber_section_tangent(
-    cells: List[FiberCell],
-    materials: List[UniMaterialDef],
-    offset: Int,
-    count: Int,
-    y_bar: Float64,
-    z_bar: Float64,
-) -> Tuple[Float64, Float64, Float64, Float64, Float64, Float64]:
-    var k11 = 0.0
-    var k12 = 0.0
-    var k13 = 0.0
-    var k22 = 0.0
-    var k23 = 0.0
-    var k33 = 0.0
-    for i in range(offset, offset + count):
-        ref cell = cells[i]
-        var y = cell.y - y_bar
-        var z = cell.z - z_bar
-        var axial = uni_mat_initial_tangent(materials[cell.def_index]) * cell.area
-        var bending_y = z * axial
-        var bending_z = -y * axial
-        k11 += axial
-        k12 += bending_y
-        k13 += bending_z
-        k22 += bending_y * z
-        k23 += bending_z * z
-        k33 += bending_z * -y
-    return (k11, k12, k13, k22, k23, k33)
 
 
 def assemble_global_stiffness_typed(
@@ -347,6 +319,7 @@ def assemble_global_stiffness_and_internal_soa(
     ref fiber_section3d_defs = assembly_state.fiber_section3d_defs
     ref fiber_section3d_index_by_id = assembly_model.fiber_section3d_index_by_id
     ref shell_cache = assembly_state.shell_cache
+    shell_cache.set_pinching_limit_state_flex(u, uniaxial_states)
     var do_profile = record_events and profile.enabled
     var t0 = profile.t0
     ref events = profile.events
@@ -402,6 +375,8 @@ def assemble_global_stiffness_and_internal_soa(
         var node_offset = elem_node_offsets[e]
         var i1 = elem_node_pool[node_offset]
         var i2 = elem_node_pool[node_offset + 1]
+        var initial = elements[e].truss_initial_displacement
+        var shift = elements[e].truss_reference_shift
         var x1 = node_x[i1]
         var y1 = node_y[i1]
         var z1 = node_z[i1]
@@ -440,6 +415,9 @@ def assemble_global_stiffness_and_internal_soa(
                 state,
                 k_flat,
                 F_int,
+                elements[e],
+                nodes,
+                ndf,
             )
             for i in range(dof_count):
                 var row = elem_dof_pool[dof_offset + i]
@@ -451,14 +429,14 @@ def assemble_global_stiffness_and_internal_soa(
             var d1 = elem_dof_pool[dof_offset + 1]
             var d2 = elem_dof_pool[dof_offset + 2]
             var d3 = elem_dof_pool[dof_offset + 3]
-            var dx = x2 - x1
-            var dy = y2 - y1
+            var dx = x2 - x1 + shift[0]
+            var dy = y2 - y1 + shift[1]
             var L = hypot(dx, dy)
             if L == 0.0:
                 abort("zero-length element")
             var c = dx / L
             var s = dy / L
-            var du = (u[d2] - u[d0]) * c + (u[d3] - u[d1]) * s
+            var du = (u[d2] - u[d0] - initial[0]) * c + (u[d3] - u[d1] - initial[1]) * s
             var eps = du / L
             _profile_scope_open(
                 do_profile,
@@ -467,7 +445,10 @@ def assemble_global_stiffness_and_internal_soa(
                 PROFILE_FRAME_UNIAXIAL_TRIAL_UPDATE,
                 t0,
             )
-            uniaxial_set_trial_strain(mat_def, state, eps)
+            if elements[e].truss_aux:
+                set_truss2_trial(elements[e], nodes, ndm, ndf, u, mat_def, state, eps)
+            else:
+                uniaxial_set_trial_strain(mat_def, state, eps)
             _profile_scope_close(
                 do_profile,
                 events,
@@ -500,16 +481,20 @@ def assemble_global_stiffness_and_internal_soa(
             var d3 = elem_dof_pool[dof_offset + 3]
             var d4 = elem_dof_pool[dof_offset + 4]
             var d5 = elem_dof_pool[dof_offset + 5]
-            var dx = x2 - x1
-            var dy = y2 - y1
-            var dz = z2 - z1
+            var dx = x2 - x1 + shift[0]
+            var dy = y2 - y1 + shift[1]
+            var dz = z2 - z1 + shift[2]
             var L = sqrt(dx * dx + dy * dy + dz * dz)
             if L == 0.0:
                 abort("zero-length element")
             var l = dx / L
             var m = dy / L
             var n = dz / L
-            var du = (u[d3] - u[d0]) * l + (u[d4] - u[d1]) * m + (u[d5] - u[d2]) * n
+            var du = (
+                (u[d3] - u[d0] - initial[0]) * l
+                + (u[d4] - u[d1] - initial[1]) * m
+                + (u[d5] - u[d2] - initial[2]) * n
+            )
             var eps = du / L
             _profile_scope_open(
                 do_profile,
@@ -518,7 +503,10 @@ def assemble_global_stiffness_and_internal_soa(
                 PROFILE_FRAME_UNIAXIAL_TRIAL_UPDATE,
                 t0,
             )
-            uniaxial_set_trial_strain(mat_def, state, eps)
+            if elements[e].truss_aux:
+                set_truss2_trial(elements[e], nodes, ndm, ndf, u, mat_def, state, eps)
+            else:
+                uniaxial_set_trial_strain(mat_def, state, eps)
             _profile_scope_close(
                 do_profile,
                 events,
@@ -684,6 +672,33 @@ def assemble_global_stiffness_and_internal_soa(
         zls_k_sec36.resize(36, 0.0)
     for idx in range(len(zero_length_section_elem_indices)):
         var e = zero_length_section_elem_indices[idx]
+        ref element = elements[e]
+        if element.type == "twoNodeLinkSection":
+            var result = section_link_response(
+                element,
+                sections_by_id[element.section],
+                nodes,
+                ndm,
+                u,
+                uniaxial_defs,
+                uniaxial_state_defs,
+                uniaxial_states,
+                elem_uniaxial_state_ids,
+                elem_uniaxial_offsets[e],
+                elem_uniaxial_counts[e],
+                fiber_section_index_by_id,
+                fiber_section_defs,
+                fiber_section3d_index_by_id,
+                fiber_section3d_defs,
+                False,
+            )
+            var dofs = element.dof_count
+            for a in range(dofs):
+                var da = _elem_dof(element, a)
+                F_int[da] += result.global_force[a]
+                for b in range(dofs):
+                    K[da][_elem_dof(element, b)] += result.tangent[a * dofs + b]
+            continue
         if shell_cache.coupled_sections.contains(e):
             ref entry = shell_cache.coupled_sections.elements[
                 shell_cache.coupled_sections.index_by_element[e]
@@ -802,6 +817,8 @@ def assemble_global_stiffness_and_internal_soa(
             k22 = sec.E * sec.I
             axial_force = k11 * delta_axial
             moment_z = k22 * delta_curv
+            k_vy = sec.shear_rigidity_y
+            shear_y = k_vy * delta_shear_y
         elif sec.type == "AggregatorSection2d":
             _profile_scope_open(
                 do_profile,
@@ -952,6 +969,17 @@ def assemble_global_stiffness_and_internal_soa(
             )
 
     shell_cache.apply_up_self_weight(element_loads, elem_load_offsets, elem_load_pool)
+    shell_cache.shell.apply_temperature(
+        element_loads,
+        elem_load_offsets,
+        elem_load_pool,
+        assembly_model.layered_shell_section_defs,
+        assembly_model.uniaxial_defs,
+        active_loads.time,
+        active_loads.factor,
+        elements,
+        u,
+    )
     _assemble_surface_soa_indices(
         assembly_model,
         assembly_state,
@@ -1002,7 +1030,11 @@ def _assemble_corot_truss(
     mut state: UniMaterialState,
     mut k_flat: List[Float64],
     mut F_int: List[Float64],
+    elem: ElementInput,
+    nodes: List[NodeInput],
+    ndf: Int,
     initial_tangent: Bool = False,
+    reuse_material_response: Bool = False,
 ):
     var stride = dof_count // 2
     var relative_disp = TrussVector(0.0)
@@ -1014,9 +1046,24 @@ def _assemble_corot_truss(
         if len(v) == len(u):
             relative_vel[i] = v[node_j_dof] - v[node_i_dof]
     var chord = CorotTrussChord(reference, relative_disp)
-    uniaxial_set_trial_strain_rate(
-        mat_def, state, chord.strain(), chord.strain_rate(relative_vel), dt
-    )
+    if not reuse_material_response:
+        if elem.truss_aux:
+            set_truss2_trial(
+                elem,
+                nodes,
+                ndm,
+                ndf,
+                u,
+                mat_def,
+                state,
+                chord.strain(),
+                chord.strain_rate(relative_vel),
+                dt,
+            )
+        else:
+            uniaxial_set_trial_strain_rate(
+                mat_def, state, chord.strain(), chord.strain_rate(relative_vel), dt
+            )
     var force = area * state.sig_t
     var axial = area * state.tangent_t / chord.initial_length
     var geometric = force / chord.length
@@ -1040,6 +1087,58 @@ def _assemble_corot_truss(
             k_flat[i * dof_count + stride + j] = -kij
             k_flat[(i + stride) * dof_count + j] = -kij
             k_flat[(i + stride) * dof_count + stride + j] = kij
+
+
+def _add_generic_copy_forces(
+    model: AssemblyModel,
+    mut state: AssemblyState,
+    loads: ActiveElementLoadState,
+    load_scale: Float64,
+    u: List[Float64],
+    v: List[Float64],
+    mut frame3d: Frame3dAssemblyScratch,
+    mut force: List[Float64],
+) raises:
+    for pair in model.generic_copies:
+        var source = pair[0]
+        var destination = pair[1]
+        ref copy = model.typed_elements[destination]
+        var values = _element_force_global_for_recorder(
+            source,
+            model.typed_elements[source],
+            model.ndf,
+            u,
+            loads.element_loads,
+            loads.elem_load_offsets,
+            loads.elem_load_pool,
+            load_scale,
+            model.typed_nodes,
+            model.typed_sections_by_id,
+            state.fiber_section_defs,
+            model.fiber_section_cells,
+            model.fiber_section_index_by_id,
+            state.fiber_section3d_defs,
+            model.fiber_section3d_cells,
+            model.fiber_section3d_index_by_id,
+            model.uniaxial_defs,
+            model.uniaxial_state_defs,
+            state.uniaxial_states,
+            model.elem_uniaxial_offsets,
+            model.elem_uniaxial_counts,
+            model.elem_uniaxial_state_ids,
+            model.force_basic_offsets,
+            model.force_basic_counts,
+            state.force_basic_q,
+            state.shell_cache,
+            model.layered_shell_section_defs,
+            frame3d,
+            velocity=v,
+            use_bilin_trial=True,
+        )
+        if len(values) != copy.dof_count:
+            abort("genericCopy source resisting force has an unsupported layout")
+        for i in range(copy.dof_count):
+            force[_elem_dof(copy, i)] += values[i]
 
 
 def assemble_global_stiffness_and_internal_native_soa[
@@ -1104,6 +1203,7 @@ def assemble_global_stiffness_and_internal_native_soa[
     ref fiber_section3d_cells = assembly_model.fiber_section3d_cells
     ref fiber_section3d_index_by_id = assembly_model.fiber_section3d_index_by_id
     ref shell_cache = assembly_state.shell_cache
+    shell_cache.set_pinching_limit_state_flex(u, uniaxial_states)
     var do_profile = record_events and profile.enabled
     var t0 = profile.t0
     ref events = profile.events
@@ -1114,10 +1214,17 @@ def assemble_global_stiffness_and_internal_native_soa[
     if shell_cache.has_viscous_j2:
         shell_cache.update_j2_time(domain_time.value() if domain_time else load_scale, dt)
     _zero_vector(F_int)
+    backend.configure_copies(assembly_model.generic_copies, elem_free_offsets)
     backend.zero_matrix()
     shell_cache.set_material_time(
         domain_time.value() if domain_time else shell_cache.material_committed_time
     )
+    assembly_state.update_remote_elements(
+        shell_cache.material_trial_time, elements, u, v, initial_element_tangent
+    )
+    var controlled_velocity = assembly_state.adapter_trial_velocity(v, len(u))
+    ref v_effective = controlled_velocity if len(controlled_velocity) else v
+    assembly_state.set_td_concrete_time(shell_cache.material_trial_time)
     for i in range(len(fiber_section_defs)):
         if fiber_section_defs[i].nd_section:
             fiber_section_defs[i].nd_section.value().dt = shell_cache.continuum.material_dt
@@ -1188,6 +1295,8 @@ def assemble_global_stiffness_and_internal_native_soa[
         var node_offset = elem_node_offsets[e]
         var i1 = elem_node_pool[node_offset]
         var i2 = elem_node_pool[node_offset + 1]
+        var initial = elements[e].truss_initial_displacement
+        var shift = elements[e].truss_reference_shift
         var x1 = node_x[i1]
         var y1 = node_y[i1]
         var z1 = node_z[i1]
@@ -1199,6 +1308,9 @@ def assemble_global_stiffness_and_internal_native_soa[
         var def_index = uniaxial_state_defs[state_index]
         var mat_def = uniaxial_defs[def_index]
         ref state = uniaxial_states[state_index]
+        var asd_time = has_asd_concrete_1d(state)
+        var trial_dt = material_domain_step.value() if asd_time and material_domain_step else dt
+        var reuse_asd_response = asd_time and shell_cache.reuse_asd_1d_response
         var A = elem_area[e]
         var dof_offset = elem_dof_offsets[e]
         var free_offset = elem_free_offsets[e]
@@ -1218,14 +1330,18 @@ def assemble_global_stiffness_and_internal_native_soa[
                 elem_dof_pool,
                 TrussVector(x2 - x1, y2 - y1, z2 - z1, 0.0),
                 u,
-                v,
-                dt,
+                v_effective,
+                trial_dt,
                 A,
                 mat_def,
                 state,
                 k_flat,
                 F_int,
+                elements[e],
+                nodes,
+                ndf,
                 initial_tangent=initial_element_tangent,
+                reuse_material_response=reuse_asd_response,
             )
             backend.add_element_matrix_flat(e, elem_free_pool, free_offset, dof_count, k_flat)
         elif ndf == 2:
@@ -1233,14 +1349,14 @@ def assemble_global_stiffness_and_internal_native_soa[
             var d1 = elem_dof_pool[dof_offset + 1]
             var d2 = elem_dof_pool[dof_offset + 2]
             var d3 = elem_dof_pool[dof_offset + 3]
-            var dx = x2 - x1
-            var dy = y2 - y1
+            var dx = x2 - x1 + shift[0]
+            var dy = y2 - y1 + shift[1]
             var L = hypot(dx, dy)
             if L == 0.0:
                 abort("zero-length element")
             var c = dx / L
             var s = dy / L
-            var du = (u[d2] - u[d0]) * c + (u[d3] - u[d1]) * s
+            var du = (u[d2] - u[d0] - initial[0]) * c + (u[d3] - u[d1] - initial[1]) * s
             var eps = du / L
             _profile_scope_open(
                 do_profile,
@@ -1249,11 +1365,28 @@ def assemble_global_stiffness_and_internal_native_soa[
                 PROFILE_FRAME_UNIAXIAL_TRIAL_UPDATE,
                 t0,
             )
-            if len(v) != 0 and uni_mat_needs_trial_rate(mat_def):
-                var rate = ((v[d2] - v[d0]) * c + (v[d3] - v[d1]) * s) / L
-                uniaxial_set_trial_strain_rate(mat_def, state, eps, rate, dt)
-            else:
-                uniaxial_set_trial_strain(mat_def, state, eps)
+            if not reuse_asd_response:
+                if elements[e].truss_aux:
+                    var rate = (
+                        (
+                            (v_effective[d2] - v_effective[d0]) * c
+                            + (v_effective[d3] - v_effective[d1]) * s
+                        )
+                        / L
+                    ) if len(v_effective) != 0 else 0.0
+                    set_truss2_trial(
+                        elements[e], nodes, ndm, ndf, u, mat_def, state, eps, rate, trial_dt
+                    )
+                elif len(v_effective) != 0 and uni_mat_needs_trial_rate(mat_def):
+                    var rate = (
+                        (v_effective[d2] - v_effective[d0]) * c
+                        + (v_effective[d3] - v_effective[d1]) * s
+                    ) / L
+                    uniaxial_set_trial_strain_rate(mat_def, state, eps, rate, trial_dt)
+                elif asd_time:
+                    uniaxial_set_trial_strain_rate(mat_def, state, eps, 0.0, trial_dt)
+                else:
+                    uniaxial_set_trial_strain(mat_def, state, eps)
             _profile_scope_close(
                 do_profile,
                 events,
@@ -1277,16 +1410,20 @@ def assemble_global_stiffness_and_internal_native_soa[
             var d3 = elem_dof_pool[dof_offset + 3]
             var d4 = elem_dof_pool[dof_offset + 4]
             var d5 = elem_dof_pool[dof_offset + 5]
-            var dx = x2 - x1
-            var dy = y2 - y1
-            var dz = z2 - z1
+            var dx = x2 - x1 + shift[0]
+            var dy = y2 - y1 + shift[1]
+            var dz = z2 - z1 + shift[2]
             var L = sqrt(dx * dx + dy * dy + dz * dz)
             if L == 0.0:
                 abort("zero-length element")
             var l = dx / L
             var m = dy / L
             var n = dz / L
-            var du = (u[d3] - u[d0]) * l + (u[d4] - u[d1]) * m + (u[d5] - u[d2]) * n
+            var du = (
+                (u[d3] - u[d0] - initial[0]) * l
+                + (u[d4] - u[d1] - initial[1]) * m
+                + (u[d5] - u[d2] - initial[2]) * n
+            )
             var eps = du / L
             _profile_scope_open(
                 do_profile,
@@ -1295,11 +1432,30 @@ def assemble_global_stiffness_and_internal_native_soa[
                 PROFILE_FRAME_UNIAXIAL_TRIAL_UPDATE,
                 t0,
             )
-            if len(v) != 0 and uni_mat_needs_trial_rate(mat_def):
-                var rate = ((v[d3] - v[d0]) * l + (v[d4] - v[d1]) * m + (v[d5] - v[d2]) * n) / L
-                uniaxial_set_trial_strain_rate(mat_def, state, eps, rate, dt)
-            else:
-                uniaxial_set_trial_strain(mat_def, state, eps)
+            if not reuse_asd_response:
+                if elements[e].truss_aux:
+                    var rate = (
+                        (
+                            (v_effective[d3] - v_effective[d0]) * l
+                            + (v_effective[d4] - v_effective[d1]) * m
+                            + (v_effective[d5] - v_effective[d2]) * n
+                        )
+                        / L
+                    ) if len(v_effective) != 0 else 0.0
+                    set_truss2_trial(
+                        elements[e], nodes, ndm, ndf, u, mat_def, state, eps, rate, trial_dt
+                    )
+                elif len(v_effective) != 0 and uni_mat_needs_trial_rate(mat_def):
+                    var rate = (
+                        (v_effective[d3] - v_effective[d0]) * l
+                        + (v_effective[d4] - v_effective[d1]) * m
+                        + (v_effective[d5] - v_effective[d2]) * n
+                    ) / L
+                    uniaxial_set_trial_strain_rate(mat_def, state, eps, rate, trial_dt)
+                elif asd_time:
+                    uniaxial_set_trial_strain_rate(mat_def, state, eps, 0.0, trial_dt)
+                else:
+                    uniaxial_set_trial_strain(mat_def, state, eps)
             _profile_scope_close(
                 do_profile,
                 events,
@@ -1359,10 +1515,12 @@ def assemble_global_stiffness_and_internal_native_soa[
                     continue
                 ref definition = uniaxial_defs[uniaxial_state_defs[state_index]]
                 ref history = state.liquefied_spring[0]
-                history.stage = (
-                    shell_cache.py_liq_stage if definition.mat_type
-                    == UniMaterialTypeTag.PyLiq1 else shell_cache.tz_liq_stage
-                )
+                if definition.mat_type == UniMaterialTypeTag.PyLiq1:
+                    history.stage = shell_cache.py_liq_stage
+                elif definition.mat_type == UniMaterialTypeTag.QzLiq1:
+                    history.stage = shell_cache.qz_liq_stage
+                else:
+                    history.stage = shell_cache.tz_liq_stage
                 if history.stage == 0:
                     continue
                 var mean: Float64
@@ -1401,9 +1559,10 @@ def assemble_global_stiffness_and_internal_native_soa[
             backend,
             F_int,
             initial_element_tangent,
-            v=v,
+            v=v_effective,
             dt=dt,
             material_domain_step=material_domain_step,
+            reuse_asd_response=shell_cache.reuse_asd_1d_response,
         )
         _profile_scope_close(
             do_profile,
@@ -1462,8 +1621,9 @@ def assemble_global_stiffness_and_internal_native_soa[
             elem_free_pool,
             backend,
             F_int,
-            v,
-            dt,
+            v_effective,
+            material_domain_step.value() if elements[e].triple_pendulum.sliding
+            and material_domain_step else dt,
             initial_wall_tangent,
             element_loads,
             elem_load_offsets,
@@ -1502,6 +1662,36 @@ def assemble_global_stiffness_and_internal_native_soa[
         zls_k_sec36.resize(36, 0.0)
     for idx in range(len(zero_length_section_elem_indices)):
         var e = zero_length_section_elem_indices[idx]
+        ref element = elements[e]
+        if element.type == "twoNodeLinkSection":
+            var result = section_link_response(
+                element,
+                sections_by_id[element.section],
+                nodes,
+                ndm,
+                u,
+                uniaxial_defs,
+                uniaxial_state_defs,
+                uniaxial_states,
+                elem_uniaxial_state_ids,
+                elem_uniaxial_offsets[e],
+                elem_uniaxial_counts[e],
+                fiber_section_index_by_id,
+                fiber_section_defs,
+                fiber_section3d_index_by_id,
+                fiber_section3d_defs,
+                initial_element_tangent,
+                fiber_section_cells,
+                fiber_section3d_cells,
+            )
+            var dofs = element.dof_count
+            backend.add_element_matrix_flat(
+                e, elem_free_pool, elem_free_offsets[e], dofs, result.tangent
+            )
+            for a in range(dofs):
+                var da = _elem_dof(element, a)
+                F_int[da] += result.global_force[a]
+            continue
         if shell_cache.coupled_sections.contains(e):
             ref entry = shell_cache.coupled_sections.elements[
                 shell_cache.coupled_sections.index_by_element[e]
@@ -1640,6 +1830,8 @@ def assemble_global_stiffness_and_internal_native_soa[
             k22 = sec.E * sec.I
             axial_force = k11 * delta_axial
             moment_z = k22 * delta_curv
+            k_vy = sec.shear_rigidity_y
+            shear_y = k_vy * delta_shear_y
         elif sec.type == "AggregatorSection2d":
             _profile_scope_open(
                 do_profile,
@@ -1792,6 +1984,17 @@ def assemble_global_stiffness_and_internal_native_soa[
             )
 
     shell_cache.apply_up_self_weight(element_loads, elem_load_offsets, elem_load_pool)
+    shell_cache.shell.apply_temperature(
+        element_loads,
+        elem_load_offsets,
+        elem_load_pool,
+        assembly_model.layered_shell_section_defs,
+        assembly_model.uniaxial_defs,
+        active_loads.time,
+        active_loads.factor,
+        elements,
+        u,
+    )
     _assemble_surface_native_soa_indices(
         assembly_model,
         assembly_state,
@@ -1804,6 +2007,17 @@ def assemble_global_stiffness_and_internal_native_soa[
         F_int,
         initial_element_tangent,
     )
+    _add_generic_copy_forces(
+        assembly_model,
+        assembly_state,
+        active_loads,
+        load_scale,
+        u,
+        v_effective,
+        force_beam_column3d_scratch,
+        F_int,
+    )
+    backend.configure_copies([], [])
 
 
 def assemble_global_stiffness_and_internal[
@@ -1834,6 +2048,15 @@ def assemble_global_stiffness_and_internal[
         K,
         F_int,
     )
+
+
+def _record_copy_matrix(
+    width: Int, offset: Int, dofs: List[Int], k: List[List[Float64]], mut original: List[Float64]
+):
+    for i in range(width):
+        for j in range(width):
+            var index = i * width + j
+            original[index] = k[dofs[offset + i]][dofs[offset + j]] - original[index]
 
 
 def _assemble_global_stiffness_and_internal_filtered[
@@ -1877,6 +2100,7 @@ def _assemble_global_stiffness_and_internal_filtered[
     ref fiber_section3d_index_by_id = assembly_model.fiber_section3d_index_by_id
     ref layered_shell_section_defs = assembly_model.layered_shell_section_defs
     ref shell_cache = assembly_state.shell_cache
+    shell_cache.set_pinching_limit_state_flex(u, uniaxial_states)
     _zero_matrix(K)
     _zero_vector(F_int)
 
@@ -1894,10 +2118,23 @@ def _assemble_global_stiffness_and_internal_filtered[
     var force_beam_column2d_scratch = ForceBeamColumn2dScratch()
     var force_beam_column3d_scratch = Frame3dAssemblyScratch()
 
+    var copy_matrices: Dict[Int, List[Float64]] = {}
     for e in range(elem_count):
         var elem = elements[e].copy()
-        if not _assembly_filter_accepts_element(elem, filter_mode):
+        if elem.type_tag == ElementTypeTag.GenericCopy or not _assembly_filter_accepts_element(
+            elem, filter_mode
+        ):
             continue
+        var original: List[Float64] = []
+        for pair in assembly_model.generic_copies:
+            if pair[0] == e:
+                original.resize(elem.dof_count * elem.dof_count, 0.0)
+                for i in range(elem.dof_count):
+                    for j in range(elem.dof_count):
+                        original[i * elem.dof_count + j] = K[
+                            elem_dof_pool[elem_dof_offsets[e] + i]
+                        ][elem_dof_pool[elem_dof_offsets[e] + j]]
+                break
         var elem_type = elem.type_tag
         if (
             elem_type == ElementTypeTag.ElasticBeamColumn2d
@@ -1967,6 +2204,8 @@ def _assemble_global_stiffness_and_internal_filtered[
                 F_int,
             )
         elif elem_type == ElementTypeTag.Truss:
+            var initial = elem.truss_initial_displacement
+            var shift = elem.truss_reference_shift
             var i1 = elem.node_index_1
             var i2 = elem.node_index_2
             var node1 = nodes[i1]
@@ -1980,8 +2219,8 @@ def _assemble_global_stiffness_and_internal_filtered[
             var A = elem.area
 
             if ndf == 2:
-                var dx = node2.x - node1.x
-                var dy = node2.y - node1.y
+                var dx = node2.x - node1.x + shift[0]
+                var dy = node2.y - node1.y + shift[1]
                 var L = hypot(dx, dy)
                 if L == 0.0:
                     abort("zero-length element")
@@ -1993,9 +2232,14 @@ def _assemble_global_stiffness_and_internal_filtered[
                     _elem_dof(elem, 2),
                     _elem_dof(elem, 3),
                 ]
-                var du = (u[dof_map[2]] - u[dof_map[0]]) * c + (u[dof_map[3]] - u[dof_map[1]]) * s
+                var du = (u[dof_map[2]] - u[dof_map[0]] - initial[0]) * c + (
+                    u[dof_map[3]] - u[dof_map[1]] - initial[1]
+                ) * s
                 var eps = du / L
-                uniaxial_set_trial_strain(mat_def, state, eps)
+                if elem.truss_aux:
+                    set_truss2_trial(elem, nodes, ndm, ndf, u, mat_def, state, eps)
+                else:
+                    uniaxial_set_trial_strain(mat_def, state, eps)
                 var N = state.sig_t * A
                 var k = state.tangent_t * A / L
                 var k_global: List[_] = [
@@ -2014,9 +2258,9 @@ def _assemble_global_stiffness_and_internal_filtered[
                 F_int[dof_map[2]] += N * c
                 F_int[dof_map[3]] += N * s
             else:
-                var dx = node2.x - node1.x
-                var dy = node2.y - node1.y
-                var dz = node2.z - node1.z
+                var dx = node2.x - node1.x + shift[0]
+                var dy = node2.y - node1.y + shift[1]
+                var dz = node2.z - node1.z + shift[2]
                 var L = sqrt(dx * dx + dy * dy + dz * dz)
                 if L == 0.0:
                     abort("zero-length element")
@@ -2032,12 +2276,15 @@ def _assemble_global_stiffness_and_internal_filtered[
                     _elem_dof(elem, 5),
                 ]
                 var du = (
-                    (u[dof_map[3]] - u[dof_map[0]]) * l
-                    + (u[dof_map[4]] - u[dof_map[1]]) * m
-                    + (u[dof_map[5]] - u[dof_map[2]]) * n
+                    (u[dof_map[3]] - u[dof_map[0]] - initial[0]) * l
+                    + (u[dof_map[4]] - u[dof_map[1]] - initial[1]) * m
+                    + (u[dof_map[5]] - u[dof_map[2]] - initial[2]) * n
                 )
                 var eps = du / L
-                uniaxial_set_trial_strain(mat_def, state, eps)
+                if elem.truss_aux:
+                    set_truss2_trial(elem, nodes, ndm, ndf, u, mat_def, state, eps)
+                else:
+                    uniaxial_set_trial_strain(mat_def, state, eps)
                 var N = state.sig_t * A
                 var k = state.tangent_t * A / L
                 var k_global: List[_] = [
@@ -2106,6 +2353,31 @@ def _assemble_global_stiffness_and_internal_filtered[
                 load_scale=load_scale,
                 update_bearing=filter_mode == 0,
             )
+        elif elem.type == "twoNodeLinkSection":
+            var result = section_link_response(
+                elem,
+                sections_by_id[elem.section],
+                nodes,
+                ndm,
+                u,
+                uniaxial_defs,
+                uniaxial_state_defs,
+                uniaxial_states,
+                elem_uniaxial_state_ids,
+                elem_uniaxial_offsets[e],
+                elem_uniaxial_counts[e],
+                fiber_section_index_by_id,
+                fiber_section_defs,
+                fiber_section3d_index_by_id,
+                fiber_section3d_defs,
+                False,
+            )
+            var dofs = elem.dof_count
+            for a in range(dofs):
+                var da = _elem_dof(elem, a)
+                F_int[da] += result.global_force[a]
+                for b in range(dofs):
+                    K[da][_elem_dof(elem, b)] += result.tangent[a * dofs + b]
         elif elem_type == ElementTypeTag.ZeroLengthSection:
             if shell_cache.coupled_sections.contains(e):
                 ref entry = shell_cache.coupled_sections.elements[
@@ -2117,6 +2389,11 @@ def _assemble_global_stiffness_and_internal_filtered[
                     F_int[entry.dofs[a]] += result.force[a]
                     for b in range(dofs):
                         K[entry.dofs[a]][entry.dofs[b]] += result.tangent[a * dofs + b]
+                if len(original) != 0:
+                    _record_copy_matrix(
+                        elem.dof_count, elem_dof_offsets[e], elem_dof_pool, K, original
+                    )
+                    copy_matrices[e] = original^
                 continue
             var sec = sections_by_id[elem.section]
             var elem_offset = elem_uniaxial_offsets[e]
@@ -2175,6 +2452,11 @@ def _assemble_global_stiffness_and_internal_filtered[
                     var fa = f_sec6[a]
                     F_int[da1] -= fa
                     F_int[da2] += fa
+                if len(original) != 0:
+                    _record_copy_matrix(
+                        elem.dof_count, elem_dof_offsets[e], elem_dof_pool, K, original
+                    )
+                    copy_matrices[e] = original^
                 continue
 
             var dof_map: List[_] = [
@@ -2248,7 +2530,12 @@ def _assemble_global_stiffness_and_internal_filtered[
             shell_cache.continuum.assemble_dense_element(e, u, K, F_int)
         elif (
             elem_type == ElementTypeTag.FourNodeQuad
+            or elem_type == ElementTypeTag.Acoustic
+            or elem_type == ElementTypeTag.SimpleContact3D
+            or elem_type == ElementTypeTag.SimpleContact2D
             or elem_type == ElementTypeTag.BeamContact2D
+            or elem_type == ElementTypeTag.QuadBeamEmbedContact
+            or elem_type == ElementTypeTag.BeamContact3D
             or elem_type == ElementTypeTag.ZeroLengthContact2D
             or elem_type == ElementTypeTag.ZeroLengthContact3D
             or elem_type == ElementTypeTag.ZeroLengthContactNTS2D
@@ -2276,6 +2563,28 @@ def _assemble_global_stiffness_and_internal_filtered[
             )
         else:
             abort("unsupported element type tag")
+        if len(original) != 0:
+            _record_copy_matrix(elem.dof_count, elem_dof_offsets[e], elem_dof_pool, K, original)
+            copy_matrices[e] = original^
+    for pair in assembly_model.generic_copies:
+        if pair[0] not in copy_matrices:
+            continue
+        ref values = copy_matrices[pair[0]]
+        ref copy = elements[pair[1]]
+        for i in range(copy.dof_count):
+            for j in range(copy.dof_count):
+                K[_elem_dof(copy, i)][_elem_dof(copy, j)] += values[i * copy.dof_count + j]
+    if filter_mode == 0:
+        _add_generic_copy_forces(
+            assembly_model,
+            assembly_state,
+            active_loads,
+            load_scale,
+            u,
+            [],
+            force_beam_column3d_scratch,
+            F_int,
+        )
 
 
 def assemble_link_stiffness_native[
@@ -2302,6 +2611,11 @@ def assemble_link_stiffness_native[
     ref two_node_link_elem_indices = assembly_model.two_node_link_elem_indices
     var ndf = assembly_model.ndf
     var ndm = assembly_model.ndm
+    ref sections_by_id = assembly_model.typed_sections_by_id
+    ref fiber_section_index_by_id = assembly_model.fiber_section_index_by_id
+    ref fiber_section3d_index_by_id = assembly_model.fiber_section3d_index_by_id
+    ref fiber_section_defs = assembly_state.fiber_section_defs
+    ref fiber_section3d_defs = assembly_state.fiber_section3d_defs
     ref uniaxial_defs = assembly_model.uniaxial_defs
     ref uniaxial_state_defs = assembly_model.uniaxial_state_defs
     ref uniaxial_states = assembly_state.uniaxial_states
@@ -2319,14 +2633,40 @@ def assemble_link_stiffness_native[
     truss_k_flat.resize(36, 0.0)
     for e in range(len(elements)):
         ref elem = elements[e]
+        if elem.type == "twoNodeLinkSection" and _assembly_filter_accepts_element(
+            elem, filter_mode
+        ):
+            try:
+                var result = section_link_response(
+                    elem,
+                    sections_by_id[elem.section],
+                    nodes,
+                    ndm,
+                    u,
+                    uniaxial_defs,
+                    uniaxial_state_defs,
+                    uniaxial_states,
+                    elem_uniaxial_state_ids,
+                    elem_uniaxial_offsets[e],
+                    elem_uniaxial_counts[e],
+                    fiber_section_index_by_id,
+                    fiber_section_defs,
+                    fiber_section3d_index_by_id,
+                    fiber_section3d_defs,
+                )
+                sink.add_element_matrix_flat(
+                    e, elem_free_pool, elem_free_offsets[e], elem.dof_count, result.tangent
+                )
+            except error:
+                abort(String(error))
         if elem.type_tag != ElementTypeTag.Truss:
             continue
         if not _assembly_filter_accepts_element(elem, filter_mode):
             continue
         ref n1 = nodes[elem.node_index_1]
         ref n2 = nodes[elem.node_index_2]
-        var dx = n2.x - n1.x
-        var dy = n2.y - n1.y
+        var dx = n2.x - n1.x + elem.truss_reference_shift[0]
+        var dy = n2.y - n1.y + elem.truss_reference_shift[1]
         var state_index = elem_uniaxial_state_ids[elem_uniaxial_offsets[e]]
         var tangent = uniaxial_states[state_index].tangent_t
         if ndf == 2:
@@ -2340,7 +2680,7 @@ def assemble_link_stiffness_native[
             )
             sink.add_element_matrix_flat(e, elem_free_pool, elem_free_offsets[e], 4, truss_k_flat)
         else:
-            var dz = n2.z - n1.z
+            var dz = n2.z - n1.z + elem.truss_reference_shift[2]
             var L = sqrt(dx * dx + dy * dy + dz * dz)
             if L == 0.0:
                 abort("zero-length element")

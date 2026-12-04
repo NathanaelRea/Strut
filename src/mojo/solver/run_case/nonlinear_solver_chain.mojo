@@ -26,8 +26,8 @@ struct ResolvedSolverAttempt(Movable):
     var label: String
 
 
-def _algorithm_mode(algorithm_tag: Int, algorithm: String, label: String, transient: Bool) -> Int:
-    if algorithm_tag == AnalysisAlgorithmTag.Newton or (transient and algorithm == "Linear"):
+def _algorithm_mode(algorithm_tag: Int, algorithm: String, label: String) -> Int:
+    if algorithm_tag == AnalysisAlgorithmTag.Newton or algorithm == "Linear":
         return NonlinearAlgorithmMode.Newton
     if algorithm_tag == AnalysisAlgorithmTag.ModifiedNewton:
         return NonlinearAlgorithmMode.ModifiedNewton
@@ -54,11 +54,10 @@ def _append_attempt(
     mut attempts: List[ResolvedSolverAttempt],
     attempt: SolverAttemptInput,
     label: String,
-    transient: Bool,
 ):
     if attempt.algorithm.byte_length() == 0:
         return
-    var algorithm_mode = _algorithm_mode(attempt.algorithm_tag, attempt.algorithm, label, transient)
+    var algorithm_mode = _algorithm_mode(attempt.algorithm_tag, attempt.algorithm, label)
     var test_mode = nonlinear_test_mode(attempt.test_type_tag, attempt.test_type, label)
     if attempt.max_iters < 1:
         abort(label + "_max_iters must be >= 1")
@@ -147,7 +146,7 @@ def _static_fallback(
     fallback.test_type_tag = auto_test_type_tag
     fallback.max_iters = auto_max_iters
     fallback.tol = auto_tol
-    _append_attempt(attempts, fallback, "static_nonlinear auto_fallback", False)
+    _append_attempt(attempts, fallback, "static_nonlinear auto_fallback")
 
 
 def _transient_fallback(mut attempts: List[ResolvedSolverAttempt], analysis: AnalysisInput):
@@ -163,7 +162,7 @@ def _transient_fallback(mut attempts: List[ResolvedSolverAttempt], analysis: Ana
     fallback.algorithm_tag = AnalysisAlgorithmTag.Newton
     fallback.max_iters = attempts[0].max_iters
     fallback.tol = attempts[0].tol
-    _append_attempt(attempts, fallback, "transient_nonlinear auto_fallback", True)
+    _append_attempt(attempts, fallback, "transient_nonlinear auto_fallback")
 
 
 def resolve_solver_chain(
@@ -176,11 +175,9 @@ def resolve_solver_chain(
     var label = "transient_nonlinear" if transient else "static_nonlinear"
     var attempts: List[ResolvedSolverAttempt] = []
     for i in range(analysis.solver_chain_count):
-        _append_attempt(
-            attempts, pool[analysis.solver_chain_offset + i], label + " solver_chain", transient
-        )
+        _append_attempt(attempts, pool[analysis.solver_chain_offset + i], label + " solver_chain")
     if len(attempts) == 0:
-        _append_attempt(attempts, _primary_input(analysis), label + " primary", transient)
+        _append_attempt(attempts, _primary_input(analysis), label + " primary")
     if transient:
         _transient_fallback(attempts, analysis)
     else:

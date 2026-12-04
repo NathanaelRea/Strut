@@ -1,3 +1,5 @@
+from elements.beam_loads import beam2d_thermal_load
+from sections.thermal_profile2d import ThermalProfile2d
 from elements.elastic_force_beam_sections import (
     elastic_force_section_flexibilities,
     elastic_force_update_basic,
@@ -1123,6 +1125,7 @@ def _force_beam_column3d_try_increment[
     dv_trial4: Float64,
     shear: FiberBeamShear3D,
     use_initial_section_flexibility: Int,
+    thermal: ThermalProfile2d,
 ) -> Tuple[Bool, Float64, Float64, Float64, Float64, Float64]:
     var q0 = force_basic_q_state[force_basic_q_offset]
     var q1 = force_basic_q_state[force_basic_q_offset + 1]
@@ -1155,7 +1158,7 @@ def _force_beam_column3d_try_increment[
         scratch.section_vs_kz[ip] = kappa_z
 
         var resp_trial = fiber_section3d_set_trial_instance(
-            sec_def, elem_inst_base + ip, eps0, kappa_y, kappa_z
+            sec_def, elem_inst_base + ip, eps0, kappa_y, kappa_z, thermal
         )
         scratch.section_ssr_axial[ip] = resp_trial.axial_force
         scratch.section_ssr_my[ip] = resp_trial.moment_y
@@ -1313,7 +1316,7 @@ def _force_beam_column3d_try_increment[
             var sec_vs1 = scratch.section_vs_subdivide_ky[ip] + dvs1
             var sec_vs2 = scratch.section_vs_subdivide_kz[ip] + dvs2
             var resp_trial = fiber_section3d_set_trial_instance(
-                sec_def, elem_inst_base + ip, sec_vs0, sec_vs1, sec_vs2
+                sec_def, elem_inst_base + ip, sec_vs0, sec_vs1, sec_vs2, thermal
             )
             scratch.section_vs_subdivide_eps0[ip] = sec_vs0
             scratch.section_vs_subdivide_ky[ip] = sec_vs1
@@ -1736,6 +1739,8 @@ def force_beam_column3d_global_tangent_and_internal(
     integration: String = "Lobatto",
     num_int_pts: Int = 3,
     cbdi: CbdiSettings = CbdiSettings(0, 0.0),
+    bending_y: Optional[Tuple[Float64, Float64, Float64]] = None,
+    bending_z: Optional[Tuple[Float64, Float64, Float64]] = None,
 ):
     var scratch = ForceBeamColumn3dScratch()
     force_beam_column3d_global_tangent_and_internal(
@@ -1770,6 +1775,8 @@ def force_beam_column3d_global_tangent_and_internal(
         integration,
         num_int_pts,
         cbdi,
+        bending_y=bending_y,
+        bending_z=bending_z,
     )
 
 
@@ -1808,6 +1815,8 @@ def force_beam_column3d_global_tangent_and_internal(
     elastic_force: Bool = False,
     mixed_elastic: Bool = False,
     mixed_geom_nonlinear: Bool = False,
+    bending_y: Optional[Tuple[Float64, Float64, Float64]] = None,
+    bending_z: Optional[Tuple[Float64, Float64, Float64]] = None,
 ):
     _ensure_force_beam_column3d_geometry_cache(
         elem_index, x1, y1, z1, x2, y2, z2, has_vecxz, vecxz_x, vecxz_y, vecxz_z, scratch
@@ -1947,11 +1956,19 @@ def force_beam_column3d_global_tangent_and_internal(
         fe4 = 0.0
     var k_z = (4.0 * flex_z, 2.0 * flex_z, 4.0 * flex_z, fe1, fe2)
     var k_y = (4.0 * flex_y, 2.0 * flex_y, 4.0 * flex_y, fe3, fe4)
+    if bending_y:
+        var f = bending_y.value()
+        k_y = (f[0] * flex_y, f[2] * flex_y, f[1] * flex_y, fe3, fe4)
+    if bending_z:
+        var f = bending_z.value()
+        k_z = (f[0] * flex_z, f[2] * flex_z, f[1] * flex_z, fe1, fe2)
     if elastic_force or shear_y != 0.0 or shear_z != 0.0:
         beam_integration_cache_ensure(scratch.integration_cache, integration, num_int_pts)
         var load_z = StaticTuple[Float64, 3](fill=0.0)
         var load_y = StaticTuple[Float64, 3](fill=0.0)
         if has_elem_loads and not elastic_force:
+            # Force interpolation samples the axial load at the section points.
+            fe0 = 0.0
             for ip in range(num_int_pts):
                 var xi = scratch.integration_cache.xis[ip]
                 var weight = scratch.integration_cache.weights[ip]
@@ -1964,6 +1981,7 @@ def force_beam_column3d_global_tangent_and_internal(
                     xi * L,
                     L,
                 )
+                fe0 -= weight * load[0]
                 load_z[0] += weight * (xi - 1.0) * L * load[2]
                 load_z[1] += weight * xi * L * load[2]
                 load_z[2] += weight * load[3]
@@ -2672,6 +2690,7 @@ def force_beam_column3d_fiber_global_tangent_and_internal[
     mut scratch: ForceBeamColumn3dScratch,
     mut k_global_out: List[List[Float64]],
     mut f_global_out: List[Float64],
+    record_thermal_state: Bool = False,
 ):
     if sec_def.added_shear_flexibility_y != 0.0 or sec_def.added_shear_flexibility_z != 0.0:
         _force_beam_column3d_fiber_with_section[True, use_cached_tangent](
@@ -2709,6 +2728,7 @@ def force_beam_column3d_fiber_global_tangent_and_internal[
             scratch,
             k_global_out,
             f_global_out,
+            record_thermal_state,
         )
     else:
         _force_beam_column3d_fiber_with_section[False, use_cached_tangent](
@@ -2746,6 +2766,7 @@ def force_beam_column3d_fiber_global_tangent_and_internal[
             scratch,
             k_global_out,
             f_global_out,
+            record_thermal_state,
         )
 
 
@@ -2786,6 +2807,7 @@ def _force_beam_column3d_fiber_with_section[
     mut scratch: ForceBeamColumn3dScratch,
     mut k_global_out: List[List[Float64]],
     mut f_global_out: List[Float64],
+    record_thermal_state: Bool,
 ):
     var fibers_per_section = sec_def.fiber_count
     var has_mixed_points = len(sec_def.mixed_points) != 0
@@ -3243,8 +3265,13 @@ def _force_beam_column3d_fiber_with_section[
         # Eigenanalysis reads the last successful element tangent, including
         # when a distributed load would otherwise trigger a compatibility update.
         read_cached_tangent = geom_transf != "Corotational" and initialized != 0.0
+    var thermal = beam2d_thermal_load(
+        element_loads, elem_load_offsets, elem_load_pool, elem_index, load_scale
+    )
+    read_cached_tangent = read_cached_tangent or (record_thermal_state and initialized != 0.0)
     var converged = read_cached_tangent or (
-        initialized != 0.0
+        thermal.count == 0
+        and initialized != 0.0
         and (scratch.reuse_trial_state or (initialized == 1.0 and not has_elem_loads))
         and displacement_increment <= 2.220446049250313e-16
     )
@@ -3303,6 +3330,7 @@ def _force_beam_column3d_fiber_with_section[
                 attempt_4,
                 shear,
                 use_initial,
+                thermal,
             )
             if not solved[0]:
                 continue

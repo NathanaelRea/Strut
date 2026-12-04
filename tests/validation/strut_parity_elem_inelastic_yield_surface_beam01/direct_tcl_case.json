@@ -1,0 +1,9 @@
+{
+  "name": "strut_parity_elem_inelastic_yield_surface_beam01",
+  "entry_tcl": "tests/fixtures/strut_parity/elem_inelastic_yield_surface_beam01.tcl",
+  "replay_tcl": "live",
+  "tcl_source_version": "3.8.0",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true
+}

@@ -1,3 +1,4 @@
+from std.collections import Set
 from engine_api.builder.recorders import compact_recorder_pools
 from engine_api.case_builder import CaseBuilder, require_builder
 from solver.run_case.input_types import CaseInput, ModelInput
@@ -15,15 +16,43 @@ def finish(mut self: CaseBuilder, compute_only: Bool) raises -> CaseInput:
     for tag in self.nodes.keys():
         ids.append(tag)
     sort(ids)
+    var joint3d_centers: Set[Int] = Set[Int]()
+    for element in self.input.elements:
+        if element.type == "Joint3D":
+            joint3d_centers.add(element.joint_center)
     for tag in ids:
         var node = self.nodes[tag]
-        self.input.model.ndf = max(self.input.model.ndf, node.ndf)
+        if tag in self.stale_element_coordinates:
+            ref original = self.stale_element_coordinates[tag]
+            node.x = original.x
+            node.y = original.y
+            node.z = original.z
+        # The nine-DOF placeholder is replaced by a frame node and a
+        # three-DOF spring node when the solver expands the joint.
+        if tag not in joint3d_centers:
+            self.input.model.ndf = max(self.input.model.ndf, node.ndf)
         self.input.nodes.append(node)
     if self.dimension == 1:
-        require_builder(self.input.model.ndf == 1 and len(self.input.mp_constraints) == 0)
-        for element in self.input.elements:
-            require_builder(element.type in ["truss", "corotTruss", "zeroLength"])
-        self.input.model = ModelInput(2, 2)
+        require_builder(self.input.model.ndf == 1)
+        for constraint in self.input.mp_constraints:
+            require_builder(constraint.type in ["equalDOF", "equalDOF_Mixed"])
+        for i in range(len(self.input.elements)):
+            ref element = self.input.elements[i]
+            require_builder(
+                element.type
+                in [
+                    "truss",
+                    "corotTruss",
+                    "zeroLength",
+                    "TPB1D",
+                    "InertiaTruss",
+                    "linearElasticSpring",
+                    "inerter",
+                    "twoNodeLinkSection",
+                ]
+            )
+            element.link_reduced_1d = True
+        self.input.model = ModelInput(2, 2, embedded_1d=True)
         for i in range(len(self.input.nodes)):
             ref node = self.input.nodes[i]
             node.ndf = 2

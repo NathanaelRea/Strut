@@ -1,0 +1,12 @@
+{
+  "name": "strut_parity_geo_tendon_l01",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/tendon_l01.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "tcl_source_version": "3.8.0",
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "TendonL01 truss history through tension, compression and nested reversals. Compares displacement, material strain, stress and tangent."
+}

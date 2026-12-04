@@ -1,0 +1,12 @@
+{
+  "name": "strut_parity_elem_quad_beam_embed_contact",
+  "entry_tcl": "tests/fixtures/strut_parity/elem_quad_beam_embed_contact.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Mixed-width beam and solid nodes under cyclic contact, sticking, sliding, and separation with nonzero end rotations.",
+  "tcl_source_version": "3.8.0"
+}

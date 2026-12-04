@@ -1,0 +1,10 @@
+{
+  "name": "strut_parity_elem_timoshenko_beam_column_corotational",
+  "entry_tcl": "tests/fixtures/strut_parity/elem_timoshenko_beam_column_corotational.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "replay_tcl": "live",
+  "tcl_source_version": "3.8.0",
+  "notes": "Corotational beam with point and uniform loads, section queries, basic tangent, geometric local force, and integration recorders."
+}

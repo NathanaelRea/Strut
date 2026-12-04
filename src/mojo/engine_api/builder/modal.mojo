@@ -11,12 +11,13 @@ from strut_io import CaseSourceInfo
 from tag_types import AnalysisAlgorithmTag, AnalysisTypeTag, ConstraintHandlerTag
 
 
-def modal_stage(modes: Int, standard: Bool) -> StageInput:
+def modal_stage(modes: Int, standard: Bool, largest: Bool) -> StageInput:
     var stage = StageInput()
     stage.analysis.type = "modal_eigen"
     stage.analysis.type_tag = AnalysisTypeTag.ModalEigen
     stage.analysis.num_modes = modes
     stage.analysis.standard_eigen = standard
+    stage.analysis.largest_eigen = largest
     stage.analysis.solver_chain_count = 1
     var attempt = SolverAttemptInput()
     attempt.algorithm = "Newton"
@@ -28,7 +29,11 @@ def modal_stage(modes: Int, standard: Bool) -> StageInput:
 def append_final_modal_stage(mut self: CaseBuilder):
     if len(self.input.stages) == 0 and self.analysis_state.eigen_modes > 0:
         self.input.stages.append(
-            modal_stage(self.analysis_state.eigen_modes, self.analysis_state.eigen_standard)
+            modal_stage(
+                self.analysis_state.eigen_modes,
+                self.analysis_state.eigen_standard,
+                self.analysis_state.eigen_largest,
+            )
         )
 
 
@@ -42,9 +47,37 @@ def solve_eigen(
             or (
                 not largest
                 and element.rho > 0.0
-                and element.type in ["elasticBeamColumn2d", "dispBeamColumn2d", "forceBeamColumn2d"]
+                and element.type
+                in [
+                    "elasticBeamColumn2d",
+                    "dispBeamColumn2d",
+                    "forceBeamColumn2d",
+                    "truss",
+                    "corotTruss",
+                ]
             )
-            or element.type == "fourNodeQuad"
+            or element.type
+            in [
+                "fourNodeQuad",
+                "20NodeBrick",
+                "nineNodeMixedQuad",
+                "MEFI",
+                "InertiaTruss",
+                "elasticTubularJoint",
+                "dispBeamColumnInt",
+                "zeroLengthRocking",
+                "linearElasticSpring",
+                "inerter",
+                "FSIFluidElement2D",
+                "FSIFluidBoundaryElement2D",
+                "FSIInterfaceElement2D",
+                "AC3D8",
+                "ASI3D8",
+                "AV3D4",
+                "VS3D4",
+                "Quad4FiberOverlay",
+                "Brick8FiberOverlay",
+            ]
             or (
                 not largest
                 and len(self.input.stages) > 0
@@ -54,17 +87,20 @@ def solve_eigen(
                 )
             )
         )
-    var values = engine_modes(self, modes, standard) if use_engine else planar_modes(
+    var values = engine_modes(self, modes, standard, largest) if use_engine else planar_modes(
         self, modes, largest
     )
     require_builder(len(values) == modes)
     self.analysis_state.eigen_modes = modes
     self.analysis_state.eigen_standard = standard
+    self.analysis_state.eigen_largest = largest
     self.analysis_state.eigen_initialized_transient = not self.analysis_state.static_analysis
     return values^
 
 
-def engine_modes(self: CaseBuilder, modes: Int, standard: Bool) raises -> List[Float64]:
+def engine_modes(
+    self: CaseBuilder, modes: Int, standard: Bool, largest: Bool
+) raises -> List[Float64]:
     require_builder(len(self.nodes) > 0)
     var snapshot = CaseBuilder()
     snapshot.dimension = self.dimension
@@ -97,9 +133,10 @@ def engine_modes(self: CaseBuilder, modes: Int, standard: Bool) raises -> List[F
     snapshot.input.elements = self.input.elements.copy()
     snapshot.input.masses = self.input.masses.copy()
     snapshot.input.mp_constraints = self.input.mp_constraints.copy()
+    snapshot.input.equation_constraints = self.input.equation_constraints.copy()
     snapshot.input.dampings = self.input.dampings.copy()
     snapshot.input.stages = self.input.stages.copy()
-    snapshot.input.stages.append(modal_stage(modes, standard))
+    snapshot.input.stages.append(modal_stage(modes, standard, largest))
     finish_static_analysis(snapshot)
     var input = finish(snapshot, True)
     precheck_typed_case(input, False)
@@ -120,10 +157,11 @@ def engine_modes(self: CaseBuilder, modes: Int, standard: Bool) raises -> List[F
     return values^
 
 
-def set_modal_damping(mut self: CaseBuilder, var ratios: List[Float64]):
+def set_modal_damping(mut self: CaseBuilder, var ratios: List[Float64], include_matrix: Bool):
     if self.analysis_state.eigen_modes == 0:
         return
     if len(ratios) > self.analysis_state.eigen_modes:
         ratios.resize(self.analysis_state.eigen_modes, 0.0)
+    self.analysis_state.modal_damping_matrix = include_matrix
     self.analysis_state.modal_damping = ratios^
     self.analysis_state.modal_damping_modes = self.analysis_state.eigen_modes

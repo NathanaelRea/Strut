@@ -53,10 +53,6 @@ def test_case_json(case_path: Path):
     assert "elements" in data
     assert "recorders" in data
 
-
-@pytest.mark.parametrize("case_path", _case_paths())
-def test_nonlinear_algorithm_values(case_path: Path):
-    data = json.loads(case_path.read_text())
     for analysis in _iter_nonlinear_analyses(data.get("analysis")):
         algorithm = analysis.get("algorithm")
         if algorithm is not None:

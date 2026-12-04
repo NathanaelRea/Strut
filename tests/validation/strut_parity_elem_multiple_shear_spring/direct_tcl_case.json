@@ -1,0 +1,9 @@
+{
+  "name": "strut_parity_elem_multiple_shear_spring",
+  "entry_tcl": "tests/fixtures/strut_parity/elem_multiple_shear_spring.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "notes": "Cyclic biaxial shear in eight rotated springs with individual materials and equivalent stiffness scaling.",
+  "tcl_source_version": "3.8.0"
+}

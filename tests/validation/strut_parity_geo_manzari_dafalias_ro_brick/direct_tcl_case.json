@@ -1,0 +1,12 @@
+{
+  "name": "strut_parity_geo_manzari_dafalias_ro_brick",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/manzari_dafalias_ro_brick.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "tcl_source_version": "3.8.0",
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "ManzariDafaliasRO stdBrick with elastic confinement followed by plastic cyclic shear. Compares displacements, stresses, strains and material state."
+}

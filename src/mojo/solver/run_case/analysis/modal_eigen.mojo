@@ -430,6 +430,7 @@ def run_modal_eigen(
     mut static_output_buffers: List[String],
     finite_modes: Bool = False,
     standard: Bool = False,
+    largest: Bool = False,
     session_result: Optional[Pointer[SessionModes, MutUntrackedOrigin]] = None,
 ) raises -> List[Float64]:
     ref id_to_index = model.assembly.id_to_index
@@ -461,6 +462,7 @@ def run_modal_eigen(
     var use_sparse = False
     if (
         not standard
+        and not largest
         and sparse_eigen_applies(free_count, modal_num_modes)
         and _sparse_assembly_matches_dense(model.assembly.elem_type_tags)
     ):
@@ -600,11 +602,20 @@ def run_modal_eigen(
                     order[i] = order[j]
                     order[j] = col
                 var threshold = eigvals_raw[order[0]] * 1.0e-12
-                for i in range(modal_num_modes):
-                    var col = order[i]
-                    if eigvals_raw[col] <= threshold:
-                        raise Error("modal_eigen num_modes exceeds the number of finite modes")
+                var finite = 0
+                while finite < free_count and eigvals_raw[order[finite]] > threshold:
+                    var col = order[finite]
                     eigvals_raw[col] = 1.0 / eigvals_raw[col]
+                    finite += 1
+                if finite < modal_num_modes:
+                    raise Error("modal_eigen num_modes exceeds the number of finite modes")
+                order.resize(finite, 0)
+
+    # GenBandArpack returns the selected subset in increasing eigenvalue order.
+    if largest:
+        var first = len(order) - modal_num_modes
+        for i in range(modal_num_modes):
+            order[i] = order[first + i]
 
     def mode_shape(mode_index: Int) {imm} -> List[Float64]:
         var col = order[mode_index]

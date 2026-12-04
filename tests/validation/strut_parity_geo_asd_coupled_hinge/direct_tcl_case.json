@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_asd_coupled_hinge",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/asd_coupled_hinge.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Six-mode zero-length hinge under cyclic biaxial bending, axial load, shear and torsion, with an independent stabilizing spring."
+}
