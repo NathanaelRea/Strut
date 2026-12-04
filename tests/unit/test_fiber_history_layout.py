@@ -9,9 +9,17 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 
 
-@pytest.mark.parametrize("threads", ["1", "8"])
-@pytest.mark.parametrize("concrete", ["Concrete02", "Concrete01"])
-def test_fiber_history_layout_recorder_bytes(tmp_path, threads, concrete):
+@pytest.mark.parametrize(
+    "threads,concrete,thermal",
+    [
+        ("1", "Concrete02", False),
+        ("8", "Concrete02", False),
+        ("1", "Concrete01", False),
+        ("8", "Concrete01", False),
+        ("1", "Concrete01", True),
+    ],
+)
+def test_fiber_history_layout_recorder_bytes(tmp_path, threads, concrete, thermal):
     case = tmp_path / "rc.json"
     subprocess.run(
         [
@@ -41,6 +49,16 @@ def test_fiber_history_layout_recorder_bytes(tmp_path, threads, concrete):
                 for key in ("rat", "ft", "Ets"):
                     del material["params"][key]
     element = model["elements"][0]["id"]
+    if thermal:
+        model["elements"][0]["thermal"] = True
+        model["analysis"]["stages"][0].setdefault("element_loads", []).append(
+            {
+                "element": element,
+                "type": "beamThermal",
+                "locations": [-100.0, 100.0],
+                "temperatures": [16.0, 58.0],
+            }
+        )
     for material in (1, 3):
         model["recorders"].append(
             {

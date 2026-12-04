@@ -15,8 +15,10 @@ from sections.fiber3d import (
     fiber_section3d_revert_trial_from_offset,
     fiber_section3d_runtime_alloc_instances,
     fiber_section3d_set_trial_instance,
+    fiber_section3d_runtime_reserve_instances,
 )
 from sections.fiber_kernels import fiber_same_bits
+from sections.thermal_profile2d import ThermalProfile2d
 from std.testing import assert_equal, assert_false, assert_true
 from tag_types import UniMaterialTypeTag
 
@@ -100,3 +102,53 @@ def main() raises:
     assert_true(fiber_same_bits(bent.moment_z, restored.moment_z))
     assert_true(fiber_same_bits(bent.k11, restored.k11))
     assert_true(fiber_same_bits(bent.k23, restored.k23))
+
+    _test_thermal_deferred_history(UniMaterialTypeTag.Steel02)
+    _test_thermal_deferred_history(UniMaterialTypeTag.Concrete01)
+
+
+def _test_thermal_deferred_history(material_type: Int) raises:
+    var material = UniMaterialDef(
+        material_type, -5.0, -0.002, -1.0, -0.006, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+    )
+    if material_type == UniMaterialTypeTag.Steel02:
+        material = UniMaterialDef(
+            material_type, 66.8, 29000.0, 0.01, 18.0, 0.925, 0.15, 0.0, 0.0, 0.0, 0.0, 0.0
+        )
+    var materials: List[UniMaterialDef] = [material]
+    var fibers: List[FiberCell] = [FiberCell(-1.0, -1.0, 1.0, 0), FiberCell(1.0, 1.0, 1.0, 0)]
+    var banked = _build_fiber_section3d_def(0, 2, 0.0, 0.0, fibers, materials)
+    var deferred = _build_fiber_section3d_def(0, 2, 0.0, 0.0, fibers, materials)
+    fiber_section3d_runtime_reserve_instances(deferred, 1, True)
+    var banked_offset = fiber_section3d_runtime_alloc_instances(banked, 1)
+    var deferred_offset = fiber_section3d_runtime_alloc_instances(deferred, 1)
+    assert_true(deferred.runtime_defer_s2_c1)
+    var thermal = ThermalProfile2d()
+    thermal.count = 2
+    thermal.locations[0] = -2.0
+    thermal.locations[1] = 2.0
+    thermal.temperatures[0] = 100.0
+    thermal.temperatures[1] = 200.0
+    var states: List[UniMaterialState] = []
+    var strains: List[Float64] = [-0.004, -0.001, 0.004, 0.001, -0.005]
+    for strain in strains:
+        var expected = fiber_section3d_set_trial_instance(
+            banked, 0, strain, 0.0001, -0.0002, thermal
+        )
+        var actual = fiber_section3d_set_trial_instance(
+            deferred, 0, strain, 0.0001, -0.0002, thermal
+        )
+        assert_true(
+            fiber_same_bits(expected.axial_force, actual.axial_force),
+            "thermal axial force differs between history layouts",
+        )
+        assert_true(fiber_same_bits(expected.moment_y, actual.moment_y))
+        assert_true(fiber_same_bits(expected.moment_z, actual.moment_z))
+        assert_true(fiber_same_bits(expected.k11, actual.k11))
+        assert_true(fiber_same_bits(expected.k12, actual.k12))
+        assert_true(fiber_same_bits(expected.k13, actual.k13))
+        assert_true(fiber_same_bits(expected.k22, actual.k22))
+        assert_true(fiber_same_bits(expected.k23, actual.k23))
+        assert_true(fiber_same_bits(expected.k33, actual.k33))
+        fiber_section3d_commit_from_offset(banked, states, banked_offset, 2)
+        fiber_section3d_commit_from_offset(deferred, states, deferred_offset, 2)

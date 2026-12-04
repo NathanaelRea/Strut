@@ -3275,7 +3275,7 @@ def fiber_section3d_set_trial_instance(
     kappa_z: Float64,
     thermal: ThermalProfile2d = ThermalProfile2d(),
 ) -> FiberSection3dResponse:
-    if thermal.count > 0 or len(sec_def.trial_response) == 0:
+    if len(sec_def.trial_response) == 0 or (thermal.count > 0 and not sec_def.runtime_defer_s2_c1):
         if len(sec_def.trial_response) > 0:
             sec_def.trial_response[inst].valid = False
         return _fiber_section3d_evaluate_trial(sec_def, inst, eps0, kappa_y, kappa_z, thermal)
@@ -3283,7 +3283,13 @@ def fiber_section3d_set_trial_instance(
     # The indexed material kernels overwrite trial histories from the
     # committed histories. The previous trial is still live until commit,
     # revert, or another evaluation of this section instance.
-    if sec_def.other_count == 0 and sec_def.trial_response[inst].matches(deformation):
+    # Thermal trials must also save the deformation for deferred commit.
+    # Temperature only affects the scalar fibers, which already bypass cache hits.
+    if (
+        thermal.count == 0
+        and sec_def.other_count == 0
+        and sec_def.trial_response[inst].matches(deformation)
+    ):
         var cached = sec_def.trial_response[inst].response
         comptime if CHECK_FIBER_TRIAL_RESPONSE:
             var recomputed = _fiber_section3d_evaluate_trial(sec_def, inst, eps0, kappa_y, kappa_z)
@@ -3301,7 +3307,7 @@ def fiber_section3d_set_trial_instance(
             )
         return cached
 
-    var value = _fiber_section3d_evaluate_trial(sec_def, inst, eps0, kappa_y, kappa_z)
+    var value = _fiber_section3d_evaluate_trial(sec_def, inst, eps0, kappa_y, kappa_z, thermal)
     sec_def.trial_response[inst] = FiberTrialResponse[FiberSection3dResponse, 4](deformation, value)
     return value
 
