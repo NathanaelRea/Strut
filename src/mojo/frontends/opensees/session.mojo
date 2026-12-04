@@ -507,8 +507,8 @@ struct OpenSeesSession:
             return node.values[field * node.node_dofs + dof - 1]
         return 0.0
 
-    def is_linear_section_truss(self, tag: Int) raises -> Bool:
-        if tag in self.elements and self.elements[tag] == "truss":
+    def is_section_truss(self, tag: Int) raises -> Bool:
+        if tag in self.elements and self.elements[tag] in ["truss", "corotTruss"]:
             for element in self.builder.input.elements:
                 if element.id == tag:
                     return element.section >= 0
@@ -1484,7 +1484,9 @@ struct OpenSeesSession:
                 )
             require(self.opened, command + " before analyze")
             expect(tag in self.elements, "unknown element " + String(tag))
-            var kind = "trussSection" if self.is_linear_section_truss(tag) else self.elements[tag]
+            var kind = self.elements[tag]
+            if self.is_section_truss(tag):
+                kind += "Section"
             return element_response(
                 self.solver, command, n, args, self.builder.dimension, kind, self.live
             )

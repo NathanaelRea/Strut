@@ -533,7 +533,8 @@ def handle[
     var all_sfi = True
     var any_multi_fp = False
     var all_truss = True
-    var all_linear_section_trusses = True
+    var all_section_trusses = True
+    var all_corotational_section_trusses = True
     var all_axial = True
     var all_uniaxial_material = True
     var all_section_links = True
@@ -635,8 +636,15 @@ def handle[
                 ]
                 any_multi_fp = any_multi_fp or element.type == "MultiFP2d"
                 all_truss = all_truss and element.type == "truss"
-                all_linear_section_trusses = (
-                    all_linear_section_trusses and element.type == "truss" and element.section >= 0
+                all_section_trusses = (
+                    all_section_trusses
+                    and element.type in ["truss", "corotTruss"]
+                    and element.section >= 0
+                )
+                all_corotational_section_trusses = (
+                    all_corotational_section_trusses
+                    and element.type == "corotTruss"
+                    and element.section >= 0
                 )
                 all_axial = all_axial and element.type in ["truss", "corotTruss"]
                 all_uniaxial_material = all_uniaxial_material and element.type in [
@@ -679,12 +687,12 @@ def handle[
     )
     for kind in kinds:
         text_point_selector = text_point_selector and solid_points(kind) > 0 and kind != "MEFI"
-    if family == "Element" and len(kinds) > 0 and all_linear_section_trusses:
+    if family == "Element" and len(kinds) > 0 and all_section_trusses:
         var resolved = String("")
         if response == "section" and (n - i == 2 or (n - i == 3 and args.token(i + 1) == "1")):
             resolved = section_truss_nested_response(args.word(n - 1))
         elif n - i == 1:
-            resolved = section_truss_response(response)
+            resolved = section_truss_response(response, all_corotational_section_trusses)
         if resolved == "":
             if echo_time:
                 rec.delta_t = delta
@@ -739,7 +747,7 @@ def handle[
         var asd_response = response
         if n - i == 3 and response in ["material", "integrPoint"] and args.token(i + 1) == "1":
             asd_response = args.word(i + 2)
-        if all_linear_section_trusses and response.startswith("truss section "):
+        if all_section_trusses and response.startswith("truss section "):
             rec.type_tag = RecorderTypeTag.ElementLocalForce
             rec.local_element_response = response
         elif (

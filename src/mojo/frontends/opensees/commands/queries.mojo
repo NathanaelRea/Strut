@@ -90,12 +90,12 @@ def element_response[
     else:
         expect(n >= 3, "eleResponse expects an element and response")
         kind = args.word(2)
-    if command == "eleResponse" and element_type == "trussSection":
+    if command == "eleResponse" and element_type in ["trussSection", "corotTrussSection"]:
         var response = String("")
         if kind == "section" and (n == 4 or (n == 5 and args.token(3) == "1")):
             response = section_truss_nested_response(args.word(n - 1))
         elif n == 3:
-            response = section_truss_response(kind)
+            response = section_truss_response(kind, element_type == "corotTrussSection")
         if response == "":
             return Reply(List[Float64]())
         if response == "force":

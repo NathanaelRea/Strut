@@ -37,7 +37,7 @@ def model(ops, kind):
         ops.fix(2, 0, 1)
         ops.uniaxialMaterial("Steel01", 1, 50.0, 29000.0, 0.02)
         ops.element("truss", 1, 1, 2, 2.0, 1)
-    elif kind in ("corotTruss2d", "corotTruss3d", "trussSection2d", "trussSection3d"):
+    elif kind.startswith(("corotTruss", "trussSection")):
         dimension = int(kind[-2])
         ops.wipe()
         ops.model("basic", "-ndm", dimension, "-ndf", dimension)
@@ -46,9 +46,9 @@ def model(ops, kind):
         ops.fix(1, *([1] * dimension))
         ops.fix(2, 0, *([1] * (dimension - 1)))
         ops.uniaxialMaterial("Steel01", 1, 50.0, 29000.0, 0.02)
-        if kind.startswith("trussSection"):
+        if "Section" in kind:
             ops.section("Uniaxial", 1, 1, "P")
-            ops.element("trussSection", 1, 1, 2, 1)
+            ops.element(kind[:-2], 1, 1, 2, 1)
         else:
             ops.element("corotTruss", 1, 1, 2, 2.0, 1)
     elif kind == "zeroLength":
@@ -85,9 +85,9 @@ def model(ops, kind):
         ops.rayleigh(0.0, 0.001, 0.002, 0.003)
     ops.timeSeries("Linear", 1)
     ops.pattern("Plain", 1, 1)
-    if kind in ("corotTruss3d", "trussSection3d"):
+    if kind.endswith("3d"):
         ops.load(2, 120.0, 0.0, 0.0)
-    elif kind in ("truss", "corotTruss2d", "trussSection2d", "zeroLength"):
+    elif kind in ("truss", "zeroLength") or kind.endswith("2d"):
         ops.load(2, 3000.0 if kind == "zeroLength" else 120.0, 0.0)
     else:
         ops.load(2, 5.0, -100.0, 0.0)
@@ -188,6 +188,8 @@ CLASSES = {
     "corotTruss3d": "truss/CorotTruss",
     "trussSection2d": "truss/TrussSection",
     "trussSection3d": "truss/TrussSection",
+    "corotTrussSection2d": "truss/CorotTrussSection",
+    "corotTrussSection3d": "truss/CorotTrussSection",
 }
 ROOT = Path(__file__).resolve().parents[1] / "docs/agent-reference/OpenSees/SRC"
 ALIAS = re.compile(r'\bstrcmp\s*\(\s*argv\[0\]\s*,\s*"([^"]+)"')
@@ -244,7 +246,7 @@ def queries(kind, sample):
             result += [[prefix, name] for name in material]
             result += [[prefix, 1, name] for name in material]
             result += [[prefix, 2, name] for name in material]
-    if kind.startswith("trussSection"):
+    if kind.startswith(("trussSection", "corotTrussSection")):
         section_names = set(SEC) | aliases("material/section/SectionForceDeformation")
         for selector in (("section",), ("section", 1), ("section", 2)):
             result += [[*selector, name] for name in sorted(section_names)]

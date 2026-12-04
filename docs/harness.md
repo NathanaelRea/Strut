@@ -1194,7 +1194,7 @@ yield and check both material selector spellings. The
 `corot_truss_responses` fixture also checks recorder output for the accepted
 force and deformation names and time output for rejected names.
 
-The `trussSection2d` and `trussSection3d` probes use a yielding uniaxial
-section. They exercise the unnumbered and numbered section requests and a
+The `trussSection2d`, `trussSection3d`, `corotTrussSection2d`, and
+`corotTrussSection3d` probes use a yielding uniaxial section. They exercise the unnumbered and numbered section requests and a
 selector beyond the single available section. The `truss_section_responses`
 fixture adds elastic sections and checks recorder matrices and time columns.

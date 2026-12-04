@@ -54,11 +54,11 @@ def corot_truss_response(name: String) -> String:
     return ""
 
 
-def section_truss_response(name: String) -> String:
+def section_truss_response(name: String, corotational: Bool) -> String:
     if name in ["localForce", "localForces"]:
-        return "localForce"
+        return "" if corotational else "localForce"
     if name == "basicStiffness":
-        return "truss section basicStiffness"
+        return "" if corotational else "truss section basicStiffness"
     var response = corot_truss_response(name)
     return "axialForce" if response == "basicForce" else response
 
