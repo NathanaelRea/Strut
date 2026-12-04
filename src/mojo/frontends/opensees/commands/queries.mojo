@@ -1,4 +1,9 @@
-from .element_responses import planar_beam_response
+from .element_responses import (
+    planar_beam_response,
+    beam_geometry_response,
+    beam_local_response,
+    spatial_beam_deformation_response,
+)
 from engine_api.case_builder import CaseBuilder
 from engine_api.builder.modal_planar import initial_modulus
 from sections.nd_fiber import SectionMatrix, SectionVector
@@ -104,6 +109,10 @@ def element_response[
             if live:
                 return Reply(session.element_response(tag, "quad " + field))
             return Reply(List[Float64](length=12, fill=0.0))
+    if command == "eleResponse":
+        var geometry_response = beam_geometry_response(element_type, kind)
+        if geometry_response:
+            return Reply(session.element_response(tag, geometry_response.value()))
     if command == "eleResponse" and n == 3:
         if element_type == "zeroLength" and kind in [
             "globalForce",
@@ -122,6 +131,16 @@ def element_response[
             for value in session.element_response(tag, "element_basic_force"):
                 values.append(value)
             return Reply(values^)
+        var deformation_response = spatial_beam_deformation_response(element_type, kind)
+        if deformation_response:
+            if deformation_response.value() == "":
+                return Reply(List[Float64]())
+            return Reply(session.element_response(tag, deformation_response.value()))
+        var local_response = beam_local_response(element_type, kind)
+        if local_response:
+            if local_response.value() == "":
+                return Reply(List[Float64]())
+            return Reply(session.element_response(tag, local_response.value()))
         if element_type == "zeroLength" and kind == "globalforces":
             kind = "forces"
         if element_type in ["elasticBeamColumn2d", "forceBeamColumn2d", "dispBeamColumn2d"]:

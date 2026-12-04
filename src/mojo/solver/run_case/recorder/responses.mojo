@@ -1,3 +1,13 @@
+from .beam_geometry import beam_geometry_values, beam_local_values, beam_spatial_deformation
+from .beam_matrices import (
+    beam_length,
+    beam_section_codes,
+    elastic_section_tangent,
+    integrate_beam_tangents,
+    pack_beam_matrix,
+)
+from dense_linalg import invert_section_matrix
+from sections.nd_fiber import SectionMatrix
 from solver.assembly.pipe_loads import pipe_member_loads
 from elements.pipe_kernel import pipe_update, pipe_basic_force, pipe_local_force
 from materials.uniaxial.hysteretic_sm import hysteretic_sm_response_name
@@ -4381,6 +4391,218 @@ def _element_local_force_for_recorder(
     response: String = "",
     velocity: List[Float64] = List[Float64](),
 ) raises -> List[Float64]:
+    if response in ["beamLocal tangentDrift", "beamLocal plasticDeformation"]:
+        var local = _element_local_force_for_recorder(
+            elem_index,
+            elem,
+            ndf,
+            u,
+            element_loads,
+            elem_load_offsets,
+            elem_load_pool,
+            nodes,
+            sections_by_id,
+            fiber_section_defs,
+            fiber_section_cells,
+            fiber_section_index_by_id,
+            fiber_section3d_defs,
+            fiber_section3d_cells,
+            fiber_section3d_index_by_id,
+            uniaxial_defs,
+            uniaxial_state_defs,
+            uniaxial_states,
+            elem_uniaxial_offsets,
+            elem_uniaxial_counts,
+            elem_uniaxial_state_ids,
+            force_basic_offsets,
+            force_basic_counts,
+            force_basic_q,
+            frame3d,
+            surface,
+            response="loadedLocalForce",
+        )
+        if response == "beamLocal plasticDeformation":
+            ref section = sections_by_id[elem.section]
+            var codes = beam_section_codes(elem, section)
+            var order = len(codes)
+            if not order or section.nd_fiber or len(local) not in [6, 12]:
+                return []
+            var length = beam_length(elem, nodes)
+            var spatial = ndf == 6
+            var width = 6 if spatial else 3
+            var tangent = elastic_section_tangent(section, codes)
+            if section.type == "FiberSection2d":
+                tangent = SectionMatrix(fill=0.0)
+                ref definition = fiber_section_defs[fiber_section_index_by_id[elem.section]]
+                for i in range(definition.fiber_count):
+                    ref cell = fiber_section_cells[definition.fiber_offset + i]
+                    var y = definition.y_bar - cell.y
+                    var stiffness = cell.area * uni_mat_initial_tangent(
+                        uniaxial_defs[cell.def_index]
+                    )
+                    tangent[0] += stiffness
+                    tangent[1] += stiffness * y
+                    tangent[6] += stiffness * y
+                    tangent[7] += stiffness * y * y
+            elif section.type == "FiberSection3d":
+                tangent = SectionMatrix(fill=0.0)
+                tangent[21] = section.G * section.J
+                ref definition = fiber_section3d_defs[fiber_section3d_index_by_id[elem.section]]
+                for i in range(definition.fiber_count):
+                    ref cell = fiber_section3d_cells[definition.fiber_offset + i]
+                    var shape: List[Float64] = [
+                        1.0,
+                        definition.y_bar - cell.y,
+                        cell.z - definition.z_bar,
+                    ]
+                    var stiffness = cell.area * uni_mat_initial_tangent(
+                        uniaxial_defs[cell.def_index]
+                    )
+                    for j in range(3):
+                        for k in range(3):
+                            tangent[6 * j + k] += shape[j] * shape[k] * stiffness
+            var result = beam_spatial_deformation(
+                elem_index, elem, nodes, u, frame3d.main
+            ) if spatial else _beam2d_deformation_for_recorder(elem, nodes, ndf, u)
+            if elem.type_tag in [ElementTypeTag.DispBeamColumn2d, ElementTypeTag.DispBeamColumn3d]:
+                var basic_tangent = integrate_beam_tangents(
+                    elem,
+                    codes,
+                    List[SectionMatrix](length=elem.num_int_pts, fill=tangent),
+                    length,
+                    spatial,
+                    False,
+                )
+                var flexibility = SectionMatrix(fill=0.0)
+                if not invert_section_matrix(
+                    pack_beam_matrix(basic_tangent, width), width, flexibility
+                ):
+                    return result^
+                var force = beam_local_values(
+                    local, elem, nodes, "beamLocal basicForce"
+                ) if spatial else [local[3], local[2], local[5]]
+                for j in range(width):
+                    for k in range(width):
+                        result[j] -= flexibility[6 * j + k] * force[k]
+                return result^
+
+            var flexibility = SectionMatrix(fill=0.0)
+            if not invert_section_matrix(tangent, order, flexibility):
+                return result^
+            var points = beam_geometry_values(
+                elem, nodes, sections_by_id, u, "beamGeometry integrationPoints"
+            )
+            var weights = beam_geometry_values(
+                elem, nodes, sections_by_id, u, "beamGeometry integrationWeights"
+            )
+            for i in range(len(points)):
+                var section_force = _section_response_for_recorder(
+                    elem_index,
+                    elem,
+                    i + 1,
+                    ndf,
+                    u,
+                    element_loads,
+                    elem_load_offsets,
+                    elem_load_pool,
+                    1.0,
+                    nodes,
+                    sections_by_id,
+                    fiber_section_defs,
+                    fiber_section_cells,
+                    fiber_section_index_by_id,
+                    fiber_section3d_defs,
+                    fiber_section3d_cells,
+                    fiber_section3d_index_by_id,
+                    uniaxial_defs,
+                    uniaxial_states,
+                    elem_uniaxial_offsets,
+                    elem_uniaxial_counts,
+                    elem_uniaxial_state_ids,
+                    force_basic_offsets,
+                    force_basic_counts,
+                    force_basic_q,
+                    False,
+                    surface.coupled_sections,
+                )
+                if len(section_force) != order:
+                    return []
+                var xi = points[i] / length
+                for j in range(order):
+                    var deformation = 0.0
+                    for k in range(order):
+                        deformation += flexibility[6 * j + k] * section_force[k]
+                    var weighted = weights[i] * deformation
+                    if codes[j] == 0:
+                        result[0] -= weighted
+                    elif codes[j] == 1:
+                        result[1] -= (xi - 1.0) * weighted
+                        result[2] -= xi * weighted
+                    elif codes[j] == 2:
+                        result[1] -= weighted / length
+                        result[2] -= weighted / length
+                    elif codes[j] == 3:
+                        result[3] -= (xi - 1.0) * weighted
+                        result[4] -= xi * weighted
+                    elif codes[j] == 4:
+                        result[3] += weighted / length
+                        result[4] += weighted / length
+                    elif codes[j] == 5:
+                        result[5] -= weighted
+            return result^
+        var inflections = beam_local_values(local, elem, nodes, "beamLocal inflectionPoint")
+        if len(inflections) == 0:
+            return []
+        var points = beam_geometry_values(
+            elem, nodes, sections_by_id, u, "beamGeometry integrationPoints"
+        )
+        var weights = beam_geometry_values(
+            elem, nodes, sections_by_id, u, "beamGeometry integrationWeights"
+        )
+        var drift = List[Float64](length=2 * len(inflections), fill=0.0)
+        var spatial_y = (
+            3 if sections_by_id[elem.section].nd_fiber
+            or sections_by_id[elem.section].shear_rigidity_y != 0.0 else 2
+        )
+        for i in range(len(points)):
+            var deformation = _section_response_for_recorder(
+                elem_index,
+                elem,
+                i + 1,
+                ndf,
+                u,
+                element_loads,
+                elem_load_offsets,
+                elem_load_pool,
+                1.0,
+                nodes,
+                sections_by_id,
+                fiber_section_defs,
+                fiber_section_cells,
+                fiber_section_index_by_id,
+                fiber_section3d_defs,
+                fiber_section3d_cells,
+                fiber_section3d_index_by_id,
+                uniaxial_defs,
+                uniaxial_states,
+                elem_uniaxial_offsets,
+                elem_uniaxial_counts,
+                elem_uniaxial_state_ids,
+                force_basic_offsets,
+                force_basic_counts,
+                force_basic_q,
+                True,
+                surface.coupled_sections,
+            )
+            if len(deformation) < 2 or (len(inflections) == 2 and len(deformation) <= spatial_y):
+                return []
+            for plane in range(len(inflections)):
+                var distance = points[i] - inflections[plane]
+                var curvature = deformation[1 if plane == 0 else spatial_y]
+                drift[2 * plane + (0 if distance <= 0.0 else 1)] += (
+                    weights[i] * curvature * distance
+                )
+        return drift^
     if elem.axial_equilibrium and response in ["basicForce", "basicForces", "element_basic_force"]:
         ref definition = fiber_section_defs[fiber_section_index_by_id[elem.section]]
         var base = axial_equilibrium_section_base(definition, elem_uniaxial_offsets[elem_index])
@@ -5415,6 +5637,8 @@ def _solid_response_for_recorder(
             projection *= elem.element_mass
         return [projection]
     if recorder.type_tag == RecorderTypeTag.ContinuumResponse:
+        if recorder.continuum_response.startswith("beamGeometry "):
+            return beam_geometry_values(elem, nodes, sections, u, recorder.continuum_response)
         return surface.continuum.record_response(
             index,
             recorder.continuum_response,

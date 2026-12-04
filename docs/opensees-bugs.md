@@ -3520,3 +3520,10 @@ in `scripts/direct_tcl_support.py`. The CLI regression exercises the original
 - **Effect** The elastic beam accepts the misspelled response. The zero-length element rejects `globalForce`. The corotational truss returns a scalar axial force for `localForces` and rejects `localForce`.
 - **Strut** The query routing preserves those class-specific spellings. The regular truss returns a local end-force vector for both spellings.
 - **Cases** The source-derived planar beam and zero-length cases in `scripts/check_element_responses.py`, and the regular truss in `planar_element_responses`.
+
+## Force beam CBDI response arguments do not select a station
+
+- **Source** `element/forceBeamColumn/ForceBeamColumn2d.cpp:3059–3060` and `element/forceBeamColumn/ForceBeamColumn3d.cpp:3128–3129` create response 112 without setting its station. Their `getResponse` reads the default `Information::theDouble`, zero.
+- **Effect** `cbdiDisplacements` reports the displacement at end I even when the caller supplies a different station. Corotational point displacement is itself unimplemented and returns zeros.
+- **Strut** Uses end I for this exact response name. The separately exposed `cbdiDisplacement` command continues to accept a station.
+- **Cases** The force beam cases in `beam_geometry_responses` and `scripts/check_element_responses.py`.

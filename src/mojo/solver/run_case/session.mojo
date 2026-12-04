@@ -16,6 +16,11 @@ from solver.run_case.recorder.element_dynamic_force import (
 from sections.fiber2d import fiber_section2d_set_trial_from_offset
 from sections.fiber3d import fiber_section3d_set_trial_from_offset
 from sections.nd_fiber import SectionMatrix
+from solver.run_case.recorder.beam_geometry import (
+    beam_geometry_values,
+    beam_local_values,
+    beam_spatial_deformation,
+)
 from solver.run_case.recorder.beam_matrices import (
     beam_length,
     beam_section_index,
@@ -956,6 +961,43 @@ struct SessionProgress(Movable):
                         model, assembly_state, elem_index, kind == "zeroLength basic damping"
                     )
                 )
+            if kind.startswith("beamGeometry "):
+                return SessionResponse(
+                    values=beam_geometry_values(
+                        elem,
+                        model.assembly.typed_nodes,
+                        model.assembly.typed_sections_by_id,
+                        u,
+                        kind,
+                    )
+                )
+            if kind == "beamSpatialDeformation":
+                return SessionResponse(
+                    values=beam_spatial_deformation(
+                        elem_index, elem, model.assembly.typed_nodes, u, frame3d.main
+                    )
+                )
+            if kind.startswith("beamLocal ") and kind not in [
+                "beamLocal tangentDrift",
+                "beamLocal plasticDeformation",
+            ]:
+                var local = self.query(
+                    SessionQuery("element", tag, "element_loaded_local_force", False, 0),
+                    replay_time,
+                    committed_pattern_scale,
+                    u,
+                    v,
+                    a,
+                    assembly_state,
+                    frame3d,
+                )
+                if local:
+                    return SessionResponse(
+                        values=beam_local_values(
+                            local.value().values, elem, model.assembly.typed_nodes, kind
+                        )
+                    )
+                return SessionResponse()
             var dynamic_force = kind == "element_dynamic_force"
             if dynamic_force and not dynamic_force_supported(elem, model):
                 return SessionResponse(error="eleDynamicalForce unsupported for " + elem.type)
@@ -1713,6 +1755,8 @@ struct SessionProgress(Movable):
                 in [
                     "element_local_force",
                     "element_loaded_local_force",
+                    "beamLocal tangentDrift",
+                    "beamLocal plasticDeformation",
                 ]
             ):
                 values = _element_local_force_for_recorder(
@@ -1745,7 +1789,9 @@ struct SessionProgress(Movable):
                     response=(
                         (
                             String(kind[byte=3:]) if kind.startswith("vg ") else kind
-                        ) if elem.vertical_gate else kind if elem.axial_equilibrium
+                        ) if elem.vertical_gate else kind if kind
+                        in ["beamLocal tangentDrift", "beamLocal plasticDeformation"]
+                        or elem.axial_equilibrium
                         or elem.spring_count > 0
                         or elem.yamamoto_hdr
                         or elem.type in ["timoshenkoBeamColumn2d", "dispBeamColumnNL2d"]

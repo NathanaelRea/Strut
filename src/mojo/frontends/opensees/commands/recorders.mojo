@@ -1,4 +1,9 @@
-from .element_responses import planar_beam_response
+from .element_responses import (
+    planar_beam_response,
+    beam_geometry_response,
+    beam_local_response,
+    spatial_beam_deformation_response,
+)
 from elements.beam_gt import beam_gt_response_name
 from materials.uniaxial.hysteretic_sm import hysteretic_sm_response_name
 from elements.actuator_channel import remote_response_name
@@ -687,6 +692,27 @@ def handle[
                             rec.continuum_response = "recorderTime"
                             add_element_recorder(s, rec, selected[0], [], None)
                     return Reply()
+    if family == "Element" and len(kinds) > 0 and (n - i == 1 or response == "cbdiDisplacements"):
+        var geometry_response = beam_geometry_response(kinds[0], response)
+        if not geometry_response:
+            geometry_response = beam_local_response(kinds[0], response)
+        if not geometry_response:
+            geometry_response = spatial_beam_deformation_response(kinds[0], response)
+        if geometry_response:
+            var unanimous = True
+            for kind in kinds:
+                var candidate = beam_geometry_response(kind, response)
+                if not candidate:
+                    candidate = beam_local_response(kind, response)
+                if not candidate:
+                    candidate = spatial_beam_deformation_response(kind, response)
+                unanimous = (
+                    unanimous and Bool(candidate) and candidate.value() == geometry_response.value()
+                )
+            if unanimous:
+                response = geometry_response.value()
+                if response == "":
+                    return Reply()
     var filter_material_points = False
     var section: Optional[Int] = None
     if family == "EnvelopeElement":
@@ -1306,6 +1332,15 @@ def handle[
                     "basicForce" if response
                     in ["basicForce", "basicForces"] else "basicDeformation"
                 )
+        elif response == "beamSpatialDeformation":
+            rec.type_tag = RecorderTypeTag.ElementDeformation
+            rec.local_element_response = response
+        elif response.startswith("beamLocal "):
+            rec.type_tag = RecorderTypeTag.ElementLocalForce
+            rec.local_element_response = response
+        elif response.startswith("beamGeometry "):
+            rec.type_tag = RecorderTypeTag.ContinuumResponse
+            rec.continuum_response = response
         elif response in ["localForce", "localForces"]:
             rec.type_tag = RecorderTypeTag.ElementLocalForce
             if python:

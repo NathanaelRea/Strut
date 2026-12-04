@@ -1,3 +1,4 @@
+from .beam_geometry import beam_local_values, beam_spatial_deformation
 from solver.assembly.context import lagrange_constraint_force, auto_constraint_force
 from elements.sfi_mvlem_3d import (
     sfi_mvlem_3d_inertia_correction,
@@ -568,6 +569,8 @@ struct RecorderSampler[mode: Int](Movable):
                         Self.static_nonlinear
                         and elem.type_tag == ElementTypeTag.ForceBeamColumn2d
                         and typed_sections_by_id[elem.section].type == "FiberSection2d"
+                        and rec.local_element_response
+                        not in ["beamLocal tangentDrift", "beamLocal plasticDeformation"]
                     ):
                         values = _force_beam_column2d_end_forces_from_basic_state(
                             elem_index,
@@ -614,6 +617,15 @@ struct RecorderSampler[mode: Int](Movable):
                             shell_cache,
                             rec.local_element_response,
                             velocity=element_velocity,
+                        )
+                    if rec.local_element_response.startswith(
+                        "beamLocal "
+                    ) and rec.local_element_response not in [
+                        "beamLocal tangentDrift",
+                        "beamLocal plasticDeformation",
+                    ]:
+                        values = beam_local_values(
+                            values, elem, typed_nodes, rec.local_element_response
                         )
                     self.output.emit[
                         RecorderTarget.Element, select_dofs=True, select_envelope_dofs=False
@@ -686,7 +698,11 @@ struct RecorderSampler[mode: Int](Movable):
                     var elem_index = self.output.element_index(model, rec, r, eidx)
                     var elem = typed_elements[elem_index].copy()
                     var values: List[Float64]
-                    if (
+                    if rec.local_element_response == "beamSpatialDeformation":
+                        values = beam_spatial_deformation(
+                            elem_index, elem, typed_nodes, u, frame3d.main
+                        )
+                    elif (
                         Self.mode == RecorderMode.TransientNonlinear
                         and recorder_forces_current
                         and len(bilin_trial_elements) > 0

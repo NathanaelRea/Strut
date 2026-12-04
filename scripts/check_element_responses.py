@@ -14,6 +14,8 @@ from pathlib import Path
 
 
 def model(ops, kind):
+    if kind.endswith("3d"):
+        return spatial_model(ops, kind.removesuffix("3d"))
     ops.wipe()
     ops.model("basic", "-ndm", 2, "-ndf", 3)
     ops.node(1, 0.0, 0.0)
@@ -60,6 +62,33 @@ def model(ops, kind):
     ops.integrator("LoadControl", 1.0)
     ops.analysis("Static")
     ops.analyze(1)
+
+
+def spatial_model(ops, kind):
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 6)
+    ops.node(1, 0.0, 0.0, 0.0)
+    ops.node(2, 4.0, 3.0, 12.0)
+    ops.fix(1, 1, 1, 1, 1, 1, 1)
+    ops.geomTransf("Linear", 1, 0.0, 0.0, 1.0)
+    if kind == "elasticBeamColumn":
+        ops.element(kind, 1, 1, 2, 10.0, 29000.0, 11000.0, 20.0, 80.0, 100.0, 1)
+    else:
+        ops.section("Elastic", 1, 29000.0, 10.0, 100.0, 80.0, 11000.0, 20.0)
+        ops.beamIntegration("Lobatto", 1, 1, 3)
+        ops.element(kind, 1, 1, 2, 1, 1)
+    ops.timeSeries("Linear", 1)
+    ops.pattern("Plain", 1, 1)
+    ops.load(2, 5.0, -30.0, 15.0, 2.0, 3.0, 4.0)
+    ops.constraints("Plain")
+    ops.numberer("Plain")
+    ops.system("BandGeneral")
+    ops.test("NormDispIncr", 1e-10, 20)
+    ops.algorithm("Newton")
+    ops.integrator("LoadControl", 1.0)
+    ops.analysis("Static")
+    if ops.analyze(1):
+        raise RuntimeError("spatial beam analysis failed")
 
 
 ELE = [
@@ -135,6 +164,9 @@ CLASSES = {
     "elasticBeamColumn": "elasticBeamColumn/ElasticBeam2d",
     "forceBeamColumn": "forceBeamColumn/ForceBeamColumn2d",
     "dispBeamColumn": "dispBeamColumn/DispBeamColumn2d",
+    "elasticBeamColumn3d": "elasticBeamColumn/ElasticBeam3d",
+    "forceBeamColumn3d": "forceBeamColumn/ForceBeamColumn3d",
+    "dispBeamColumn3d": "dispBeamColumn/DispBeamColumn3d",
     "truss": "truss/Truss",
     "zeroLength": "zeroLength/ZeroLength",
 }
@@ -230,6 +262,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--reference-python", default=sys.executable)
     parser.add_argument("--candidate-python", default=sys.executable)
+    parser.add_argument("--element", action="append", choices=CLASSES)
+    parser.add_argument("--element-level", action="store_true")
     parser.add_argument("--sample", action="store_true")
     parser.add_argument("--query", nargs=3, help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -239,8 +273,13 @@ def main():
         return
     agree = total = 0
     with ThreadPoolExecutor(8) as pool:
-        for kind in CLASSES:
+        for kind in args.element or CLASSES:
             names = queries(kind, args.sample)
+            if args.element_level:
+                names = [
+                    tokens for tokens in names if not tokens[0].startswith("section")
+                ]
+            element_agree = 0
             references = pool.map(
                 partial(run, args.reference_python, "openseespy.opensees", kind),
                 names,
@@ -253,10 +292,14 @@ def main():
                 total += 1
                 if same(reference, result):
                     agree += 1
+                    element_agree += 1
                 else:
                     print(
                         f"{kind} {tokens!r}\n  OpenSeesPy {reference!r}\n  Strut {result!r}"
                     )
+            print(
+                f"{kind}: {element_agree} agree, {len(names) - element_agree} differ, of {len(names)}"
+            )
     print(f"{agree} agree, {total - agree} differ, of {total}")
 
 

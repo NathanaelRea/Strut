@@ -1174,11 +1174,12 @@ The Joint2D recorder cases cover the Transformation handler’s static
 displacement reset, both time-varying arm modes with a connected truss, and
 cyclic NormalizedPeak, ParkAng, Mehanny, and HystereticEnergy histories.
 
-`uv run python scripts/check_element_responses.py` compares the planar
-`elasticBeamColumn`, `forceBeamColumn`, `dispBeamColumn`, `truss`, and
-`zeroLength` probe models with the pinned wheel. Build the local Python
+`uv run python scripts/check_element_responses.py` compares planar and spatial
+`elasticBeamColumn`, `forceBeamColumn`, and `dispBeamColumn` models and planar
+`truss` and `zeroLength` models with the pinned wheel. Build the local Python
 extension first with `uv run python scripts/build_mojo_solver.py --python`.
 The script runs each named response in a fresh process so an upstream crash
-appears in the report and the remaining cases run. Use `--sample` to run the
-original 359-call inventory, or `--reference-python` to select a separate
-interpreter containing the pinned OpenSeesPy wheel.
+appears in the report and the remaining cases run. Use `--element` to select a
+probe model (repeatable), `--element-level` to omit section queries, and
+`--sample` to omit source-derived names. The spatial model names end in `3d`.
+Use `--reference-python` to select an interpreter containing the pinned wheel.
