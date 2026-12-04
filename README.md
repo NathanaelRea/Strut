@@ -26,7 +26,7 @@ uv tool install strut-fea
 strut Example_1.tcl
 ```
 
-Recorder output goes to `Example_1/`. Use `--output` to choose another directory. For scripts that call `analyze` in a loop and query results between steps, add `--interactive-tcl`.
+Recorder output goes to `Example_1/`. Use `--output` to choose another directory. The positional command runs Tcl analysis live so scripts can query results between steps. You can also select this mode explicitly with `--interactive-tcl`. Use `--input-tcl <script.tcl> --output <dir>` for staged runs such as benchmarks or profiling, where the script does not read analysis results.
 
 Needs Linux x86_64 (or WSL2) and an AVX2 CPU. A standalone build is on [Releases](https://github.com/nathanaelrea/strut/releases). To build from source, run `uv sync` and `uv run python scripts/build_mojo_solver.py`.
 

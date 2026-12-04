@@ -3468,3 +3468,15 @@ case in `test_plain_pattern_factor.py` exercises both forms.
 - **Effect** For rank-deficient component correlations, the conditional probability can round to zero over much of the sampled domain. Five initial zero weights give zero estimated error. The resulting zero intersection leaves the cutset union estimate equal to its upper bound even when the cutsets overlap.
 - **Strut** Preserves the release's stopping rule. An isolated fixed-clock probe of the same rank-deficient three-component system yielded the same report in both engines for six seeds, including one that stopped with zero intersection.
 - **Tests** `test_tcl_system_reliability_algorithms` uses three linearly independent component gradients so separate wall-clock seeds can be compared at the existing tolerances.
+
+### Tcl nodal `load -const` is parsed as an extra force
+
+The pinned OpenSees 3.8.0 Tcl executable rejects the trailing `-const` in
+`RCFrame1.tcl`. In `SRC/modelbuilder/tcl/TclModelBuilder.cpp`,
+`TclCommand_addNodalLoad` derives the force count from `argc - 2` and tries
+to parse the option as a floating-point force before reaching its option
+handler. Strut reports the unsupported Tcl option when it reads the load.
+The `opensees_source_rc_frame_1` and `opensees_source_rc_frame_2` parity cases
+already normalize these all-constant load patterns to a Constant time series
+in `scripts/direct_tcl_support.py`. The CLI regression exercises the original
+`RCFrame1.tcl` file.

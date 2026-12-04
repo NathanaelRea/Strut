@@ -1199,8 +1199,6 @@ def _remove_session_file(path: Raw, _stat: Raw, _kind: Int32, _entry: Raw) -> In
 def run_tcl_session_script(
     input_path: String, output_path: String, replay_mode: String, compute_only: Bool = False
 ) raises -> Int:
-    if replay_mode not in ["live", "domains", ""]:
-        raise Error("unsupported: replay mode " + replay_mode)
     var temp_dir = getenv("TMPDIR")
     if temp_dir == "":
         temp_dir = "/tmp"
