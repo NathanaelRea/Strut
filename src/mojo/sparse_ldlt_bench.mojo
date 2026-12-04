@@ -1,11 +1,12 @@
 """Standalone sparse LDLT and banded Cholesky benchmark.
 
-Build with uv run mojo build src/mojo/sparse_ldlt_bench.mojo -o build/sparse_ldlt_bench.
+Build with uv run mojo build -I src/mojo/gpu_targets/host src/mojo/sparse_ldlt_bench.mojo -o build/sparse_ldlt_bench.
 Use --case NAME, --ordering amd|rcm|geometric, or --threads 1|8 for synthetic cases.
 Use --pattern PATH for a lower CSC dump, --ordering auto|amd|rcm|bfs|nd, and --threads 1|2|4|8 for a single thread
 count. With --pattern or --case, --analyze-only 1 skips factorization and
---counts-only 1 compares orderings without allocating a factor. --dense-multiplier N sets the
-AMD degree-relative cutoff multiplier (default 8).
+--counts-only 1 compares orderings without allocating a factor. Both flags accept
+--ordering auto|amd|rcm|bfs|nd. Geometric ordering is available for the full tall case.
+--dense-multiplier N sets the AMD degree-relative cutoff multiplier (default 8).
 """
 
 from std.math import sqrt
@@ -801,6 +802,11 @@ def main() raises:
     if counts_only or analyze_only:
         if counts_only and analyze_only:
             raise Error("choose either --analyze-only or --counts-only")
+        if ordering_filter == "geometric":
+            raise Error(
+                "--ordering geometric requires the full tall case without --counts-only or"
+                " --analyze-only"
+            )
         var matrix = _synthetic_matrix(case_filter)
         _run_ordering(
             matrix^, ordering_filter, threads_filter, analyze_only, counts_only, dense_multiplier
