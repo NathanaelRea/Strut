@@ -227,6 +227,16 @@ ops.recorder(
     -1.5,
     "stressStrainTangent",
 )
+ops.recorder(
+    "Element",
+    "-file",
+    "spatial-bending-patch.out",
+    "-ele",
+    1,
+    "section",
+    1,
+    "fiberData2",
+)
 ops.timeSeries("Linear", 1)
 ops.pattern("Plain", 1, 1)
 ops.load(2, -100.0, 5.0, 1.0, 2.0, 0.0, 0.0)
@@ -240,6 +250,7 @@ ops.analysis("Static")
 ops.analyze(1)
 for x in (0.0, 25.0, 25.00000001, 25.01, 75.0, 200.0):
     ops.eleResponse(1, "sectionX", x, "force")
+ops.eleResponse(1, "section", 1, "fiberData2")
 for z in (-1.5, 1.5):
     ops.eleResponse(1, "section", 1, "fiber", 4.0, z, "stressStrainTangent")
 ops.wipe()

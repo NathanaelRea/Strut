@@ -111,5 +111,6 @@
   "forceBeamColumn-stressStrainTangent.out": "10e3038451ba173de9ce5605f247bc814629236d4a1d534da0af815237b07787",
   "forceBeamColumn-tangent.out": "880f02262ea11779a6da7068c9b6f4cd57187fc35556279b1435d07ccbfd8fc8",
   "forceBeamColumn-tempANDelong.out": "1097c9882126db5f7d6f7a4856ec9d3db40cc1dd03515d68ac46f454a9bf1ae4",
-  "spatial-bending-fiber.out": "dbc917d85a1766727daadb18cc6f590c5a1b30a71334754fdf2c7d0697817586"
+  "spatial-bending-fiber.out": "dbc917d85a1766727daadb18cc6f590c5a1b30a71334754fdf2c7d0697817586",
+  "spatial-bending-patch.out": "38300f794bf36b35b9eda0b815a1816aca23d7c0ba741889f12545bd115a0b2c"
 }

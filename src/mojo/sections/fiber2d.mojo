@@ -3117,31 +3117,22 @@ def _append_rect_patch_cells(
     var y_j = Float64(patch["y_j"])
     var z_j = Float64(patch["z_j"])
 
-    var y_min = y_i
-    var y_max = y_j
-    if y_min > y_max:
-        y_min = y_j
-        y_max = y_i
-
-    var z_min = z_i
-    var z_max = z_j
-    if z_min > z_max:
-        z_min = z_j
-        z_max = z_i
-
-    var dy_total = y_max - y_min
-    var dz_total = z_max - z_min
-    if dy_total <= 0.0 or dz_total <= 0.0:
+    var dy = (y_j - y_i) / Float64(ny)
+    var dz = (z_j - z_i) / Float64(nz)
+    if dy == 0.0 or dz == 0.0:
         abort("FiberSection2d patch rect must have non-zero side lengths")
 
-    var dy = dy_total / Float64(ny)
-    var dz = dz_total / Float64(nz)
-    var area = dy * dz
+    # OpenSees creates rect fibers via QuadPatch, with IJ varying fastest.
+    # The rect command swaps only the z endpoints when the area is negative.
+    var swap_z = (dy < 0.0) != (dz < 0.0)
+    var z_start = z_j if swap_z else z_i
+    var z_step = -dz if swap_z else dz
+    var area = dy * z_step
 
-    for iy in range(ny):
-        var y = y_min + (Float64(iy) + 0.5) * dy
-        for iz in range(nz):
-            var z = z_min + (Float64(iz) + 0.5) * dz
+    for iz in range(nz):
+        var z = z_start + (Float64(iz) + 0.5) * z_step
+        for iy in range(ny):
+            var y = y_i + (Float64(iy) + 0.5) * dy
             fibers.append(FiberCell(y, z, area, def_index))
             area_sum += area
             qz_sum += area * y
@@ -3170,12 +3161,12 @@ def _append_quadr_patch_cells(
     var y_l = Float64(patch["y_l"])
     var z_l = Float64(patch["z_l"])
 
-    for iy in range(ny):
-        var u0 = Float64(iy) / Float64(ny)
-        var u1 = Float64(iy + 1) / Float64(ny)
-        for iz in range(nz):
-            var v0 = Float64(iz) / Float64(nz)
-            var v1 = Float64(iz + 1) / Float64(nz)
+    for iz in range(nz):
+        var v0 = Float64(iz) / Float64(nz)
+        var v1 = Float64(iz + 1) / Float64(nz)
+        for iy in range(ny):
+            var u0 = Float64(iy) / Float64(ny)
+            var u1 = Float64(iy + 1) / Float64(ny)
 
             var y00 = (
                 (1.0 - u0) * (1.0 - v0) * y_i
@@ -3554,31 +3545,22 @@ def _append_rect_patch_cells_input(
     var y_j = patch.y_j
     var z_j = patch.z_j
 
-    var y_min = y_i
-    var y_max = y_j
-    if y_min > y_max:
-        y_min = y_j
-        y_max = y_i
-
-    var z_min = z_i
-    var z_max = z_j
-    if z_min > z_max:
-        z_min = z_j
-        z_max = z_i
-
-    var dy_total = y_max - y_min
-    var dz_total = z_max - z_min
-    if dy_total <= 0.0 or dz_total <= 0.0:
+    var dy = (y_j - y_i) / Float64(ny)
+    var dz = (z_j - z_i) / Float64(nz)
+    if dy == 0.0 or dz == 0.0:
         abort("FiberSection2d patch rect must have non-zero side lengths")
 
-    var dy = dy_total / Float64(ny)
-    var dz = dz_total / Float64(nz)
-    var area = dy * dz
+    # OpenSees creates rect fibers via QuadPatch, with IJ varying fastest.
+    # The rect command swaps only the z endpoints when the area is negative.
+    var swap_z = (dy < 0.0) != (dz < 0.0)
+    var z_start = z_j if swap_z else z_i
+    var z_step = -dz if swap_z else dz
+    var area = dy * z_step
 
-    for iy in range(ny):
-        var y = y_min + (Float64(iy) + 0.5) * dy
-        for iz in range(nz):
-            var z = z_min + (Float64(iz) + 0.5) * dz
+    for iz in range(nz):
+        var z = z_start + (Float64(iz) + 0.5) * z_step
+        for iy in range(ny):
+            var y = y_i + (Float64(iy) + 0.5) * dy
             fibers.append(FiberCell(y, z, area, def_index))
             area_sum += area
             qz_sum += area * y
@@ -3607,12 +3589,12 @@ def _append_quadr_patch_cells_input(
     var y_l = patch.y_l
     var z_l = patch.z_l
 
-    for iy in range(ny):
-        var u0 = Float64(iy) / Float64(ny)
-        var u1 = Float64(iy + 1) / Float64(ny)
-        for iz in range(nz):
-            var v0 = Float64(iz) / Float64(nz)
-            var v1 = Float64(iz + 1) / Float64(nz)
+    for iz in range(nz):
+        var v0 = Float64(iz) / Float64(nz)
+        var v1 = Float64(iz + 1) / Float64(nz)
+        for iy in range(ny):
+            var u0 = Float64(iy) / Float64(ny)
+            var u1 = Float64(iy + 1) / Float64(ny)
 
             var y00 = (
                 (1.0 - u0) * (1.0 - v0) * y_i
