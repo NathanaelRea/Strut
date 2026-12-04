@@ -100,6 +100,30 @@ for element in ("forceBeamColumn", "dispBeamColumn"):
                 "section",
                 name,
             )
+    for name in ("force", "deformation", "fiberData", "stiffness"):
+        ops.recorder(
+            "Element",
+            "-file",
+            f"{element}-sectionX-{name}.out",
+            "-ele",
+            1,
+            "sectionX",
+            75.01,
+            name,
+        )
+    ops.recorder(
+        "Element",
+        "-file",
+        f"{element}-sectionX-fiber.out",
+        "-ele",
+        1,
+        "sectionX",
+        75.01,
+        "fiber",
+        -1.5,
+        10.0,
+        "stressAndStrain",
+    )
     ops.timeSeries("Linear", 1)
     ops.pattern("Plain", 1, 1)
     ops.load(2, -1.0, 0.0, 0.0)
@@ -115,6 +139,9 @@ for element in ("forceBeamColumn", "dispBeamColumn"):
         ops.eleResponse(1, "section", 1, name)
         if name not in ("stiffness", "flexibility"):
             ops.eleResponse(1, "section", name)
+    for name in section_responses:
+        ops.eleResponse(1, "sectionX", 75.01, name)
+    ops.eleResponse(1, "sectionX", 75.01, "fiber", -1.5, 10.0, "stressAndStrain")
     for name in (*accepted, *rejected):
         ops.eleResponse(1, "section", 1, "fiber", -1.5, 10.0, name)
         for tag in range(1, len(materials) + 1):

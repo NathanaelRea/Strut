@@ -87,6 +87,19 @@ def element_response[
     else:
         expect(n >= 3, "eleResponse expects an element and response")
         kind = args.word(2)
+    var section_x = (
+        live and kind == "sectionX" and element_type in ["forceBeamColumn2d", "dispBeamColumn2d"]
+    )
+    if section_x:
+        if n < 5:
+            return Reply(List[Float64]())
+        var point = session.element_response(
+            tag, String("fiber_section_location ", args.number_token(3))
+        )
+        if len(point) != 1 or point[0] <= 0.0:
+            return Reply(List[Float64]())
+        section = Int(point[0])
+        kind = "section"
     if command == "eleResponse" and element_type == "SSPquadUP":
         if kind in ["stress", "stresses", "stress2D3"]:
             var components = 3 if kind == "stress2D3" else 0
@@ -715,7 +728,7 @@ def element_response[
         var name = planar_fiber_response(args.word(n - 1))
         if not name:
             return Reply(List[Float64]())
-        var point = element_response_index(args, 3)
+        var point = section if section_x else element_response_index(args, 3)
         var material = element_response_index(args, 7) if n == 9 else -1
         return Reply(
             session.element_response(
@@ -739,7 +752,8 @@ def element_response[
         )
         if n != 5:
             return Reply(List[Float64]())
-        section = element_response_index(args, 3)
+        if not section_x:
+            section = element_response_index(args, 3)
         var section_kind = args.word(4)
         if element_type in ["forceBeamColumn2d", "dispBeamColumn2d"]:
             var quantity = planar_fiber_section_quantity(section_kind)

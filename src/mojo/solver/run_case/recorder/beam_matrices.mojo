@@ -60,6 +60,25 @@ def beam_length(elem: ElementInput, nodes: List[NodeInput]) -> Float64:
     return sqrt(dx * dx + dy * dy + dz * dz)
 
 
+def beam_section_at_location(elem: ElementInput, length: Float64, coordinate: Float64) -> Int:
+    if elem.num_int_pts <= 0 or length == 0.0:
+        return 0
+    var locations: List[Float64] = []
+    var weights: List[Float64] = []
+    beam_integration_rule(elem.integration, elem.num_int_pts, locations, weights)
+    # The OpenSees handlers keep both the normalized coordinate and the
+    # current minimum in single precision.
+    var x = Float64(Float32(Float64(Float32(coordinate)) / length))
+    var nearest = 0
+    var minimum = Float32(abs(locations[0] - x))
+    for point in range(1, elem.num_int_pts):
+        var distance = abs(locations[point] - x)
+        if distance < Float64(minimum):
+            nearest = point
+            minimum = Float32(distance)
+    return nearest + 1
+
+
 def elastic_basic_matrix(section: SectionInput, length: Float64, spatial: Bool) -> List[Float64]:
     var axial = section.E * section.A / length
     if not spatial:

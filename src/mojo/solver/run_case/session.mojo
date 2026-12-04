@@ -19,6 +19,7 @@ from sections.nd_fiber import SectionMatrix
 from solver.run_case.recorder.beam_matrices import (
     beam_length,
     beam_section_index,
+    beam_section_at_location,
     elastic_section_tangent,
     flatten_beam_matrix,
     integrate_beam_tangents,
@@ -950,6 +951,12 @@ struct SessionProgress(Movable):
                     elem_index = source
                     kind = "element_force"
             ref elem = model.assembly.typed_elements[elem_index]
+            if kind.startswith("fiber_section_location "):
+                var coordinate = atof(StringSpan(kind[byte=23:]))
+                var point = beam_section_at_location(
+                    elem, beam_length(elem, model.assembly.typed_nodes), coordinate
+                )
+                return SessionResponse(values=[Float64(point)])
             if kind in ["zeroLength basic damping", "zeroLength global damping"]:
                 return SessionResponse(
                     values=zero_length_frequency_damping_response(

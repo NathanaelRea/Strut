@@ -43,7 +43,11 @@ from sections.fiber2d import (
     planar_fiber_section_data,
     planar_fiber_section_tangent,
 )
-from solver.run_case.recorder.beam_matrices import section_matrix_values
+from solver.run_case.recorder.beam_matrices import (
+    section_matrix_values,
+    beam_length,
+    beam_section_at_location,
+)
 from sections.thermal_profile2d import ThermalProfile2d
 from sections.fiber3d import fiber_section3d_stress_strain
 from elements.tpb1d import tpb1d_response
@@ -3443,7 +3447,7 @@ def _beam_column3d_section_response(
 def _section_response_for_recorder(
     elem_index: Int,
     elem: ElementInput,
-    section_no: Int,
+    var section_no: Int,
     ndf: Int,
     u: List[Float64],
     element_loads: List[ElementLoadInput],
@@ -3472,9 +3476,17 @@ def _section_response_for_recorder(
     fiber_y: Float64 = 0.0,
     fiber_z: Float64 = 0.0,
     curvature_interpolation: Bool = False,
-    fiber_response: String = "",
+    var fiber_response: String = "",
     fiber_material_by_tag: List[Int] = [],
 ) raises -> List[Float64]:
+    if fiber_response.startswith("sectionX "):
+        var words = fiber_response.split(" ")
+        section_no = beam_section_at_location(
+            elem, beam_length(elem, nodes), atof(StringSpan(words[1]))
+        )
+        fiber_response = String(words[2], " ", words[3]) if len(words) == 4 else String(words[2])
+        if section_no <= 0:
+            return []
     if section_no == 0 and fiber_response:
         var values: List[Float64] = []
         for point in range(1, elem.num_int_pts + 1):

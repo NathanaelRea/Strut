@@ -3520,3 +3520,10 @@ in `scripts/direct_tcl_support.py`. The CLI regression exercises the original
 - **Effect** The elastic beam accepts the misspelled response. The zero-length element rejects `globalForce`. The corotational truss returns a scalar axial force for `localForces` and rejects `localForce`.
 - **Strut** The query routing preserves those class-specific spellings. The regular truss returns a local end-force vector for both spellings.
 - **Cases** The source-derived planar beam and zero-length cases in `scripts/check_element_responses.py`, and the regular truss in `planar_element_responses`.
+
+## Beam-column sectionX can round a location across the midpoint
+
+- **Source** `ForceBeamColumn2d::setResponse`, `ForceBeamColumn3d::setResponse`, `DispBeamColumn2d::setResponse`, and `DispBeamColumn3d::setResponse` store the `sectionX` coordinate and current minimum distance in `float` while comparing against double-precision integration locations.
+- **Effect** Two nearby coordinates can select the same integration point when one is across the midpoint in double precision.
+- **Strut** The planar selector uses the same conversions before comparing the distances.
+- **Tests** The `planar_fiber_responses` fixture checks the `sectionX` query and recorder forms.

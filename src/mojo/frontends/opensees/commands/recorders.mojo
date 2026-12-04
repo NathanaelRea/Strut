@@ -1386,9 +1386,14 @@ def handle[
             rec.type_tag = RecorderTypeTag.SectionFiberStressStrain
             rec.continuum_response = "section " + quantity
             dofs = []
-        elif response == "section":
+        elif response == "section" or (
+            response == "sectionX"
+            and s.dimension == 2
+            and has_force_beam_fiber_section(s, selected)
+        ):
             expect(i + 2 < n, "section recorder expects index and response")
-            section = element_response_index(args, i + 1)
+            var by_location = response == "sectionX"
+            section = 1 if by_location else element_response_index(args, i + 1)
             var kind = args.word(i + 2)
             if kind == "fiber" and s.dimension == 2:
                 if n - i not in [6, 7] or not has_force_beam_fiber_section(s, selected):
@@ -1427,7 +1432,16 @@ def handle[
             require(
                 rec.type_tag != RecorderTypeTag.Unknown, "Element section recorder response " + kind
             )
-            if rec.type_tag != RecorderTypeTag.SectionFiberStressStrain:
+            if by_location:
+                if rec.type_tag == RecorderTypeTag.SectionForce:
+                    rec.continuum_response = "section force"
+                elif rec.type_tag == RecorderTypeTag.SectionDeformation:
+                    rec.continuum_response = "section deformation"
+                rec.type_tag = RecorderTypeTag.SectionFiberStressStrain
+                rec.continuum_response = String(
+                    "sectionX ", args.number_token(i + 1), " ", rec.continuum_response
+                )
+            elif rec.type_tag != RecorderTypeTag.SectionFiberStressStrain:
                 rec.delta_t = 0.0
             dofs = []
     require(rec.type_tag != RecorderTypeTag.Unknown, family + " recorder response " + response)
