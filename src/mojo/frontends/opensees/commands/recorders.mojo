@@ -1,6 +1,8 @@
 from .element_responses import (
     corot_truss_response,
     planar_beam_response,
+    section_truss_nested_response,
+    section_truss_response,
     truss_material_output,
     zero_length_metadata,
     zero_length_rayleigh_response_name,
@@ -531,6 +533,7 @@ def handle[
     var all_sfi = True
     var any_multi_fp = False
     var all_truss = True
+    var all_linear_section_trusses = True
     var all_axial = True
     var all_uniaxial_material = True
     var all_section_links = True
@@ -632,6 +635,9 @@ def handle[
                 ]
                 any_multi_fp = any_multi_fp or element.type == "MultiFP2d"
                 all_truss = all_truss and element.type == "truss"
+                all_linear_section_trusses = (
+                    all_linear_section_trusses and element.type == "truss" and element.section >= 0
+                )
                 all_axial = all_axial and element.type in ["truss", "corotTruss"]
                 all_uniaxial_material = all_uniaxial_material and element.type in [
                     "truss",
@@ -673,6 +679,24 @@ def handle[
     )
     for kind in kinds:
         text_point_selector = text_point_selector and solid_points(kind) > 0 and kind != "MEFI"
+    if family == "Element" and len(kinds) > 0 and all_linear_section_trusses:
+        var resolved = String("")
+        if response == "section" and (n - i == 2 or (n - i == 3 and args.token(i + 1) == "1")):
+            resolved = section_truss_nested_response(args.word(n - 1))
+        elif n - i == 1:
+            resolved = section_truss_response(response)
+        if resolved == "":
+            if echo_time:
+                rec.delta_t = delta
+                if python:
+                    rec.type_tag = RecorderTypeTag.SessionTime
+                    s.input.recorders.append(rec^)
+                else:
+                    rec.type_tag = RecorderTypeTag.ContinuumResponse
+                    rec.continuum_response = "recorderTime"
+                    add_element_recorder(s, rec, selected[0], [], None)
+            return Reply()
+        response = resolved^
     if family == "Element" and n - i == 1 and len(kinds) > 0:
         var resolved = Optional(corot_truss_response(response)) if kinds[
             0
@@ -715,7 +739,12 @@ def handle[
         var asd_response = response
         if n - i == 3 and response in ["material", "integrPoint"] and args.token(i + 1) == "1":
             asd_response = args.word(i + 2)
-        if len(selected) > 0 and all_absorbing and asd_response in ["stage", "G", "v", "rho", "E"]:
+        if all_linear_section_trusses and response.startswith("truss section "):
+            rec.type_tag = RecorderTypeTag.ElementLocalForce
+            rec.local_element_response = response
+        elif (
+            len(selected) > 0 and all_absorbing and asd_response in ["stage", "G", "v", "rho", "E"]
+        ):
             rec.type_tag = RecorderTypeTag.ASDResponse
             rec.asd_response = asd_response^
             dofs = []

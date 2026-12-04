@@ -52,3 +52,22 @@ def corot_truss_response(name: String) -> String:
     ]:
         return "basicDeformation"
     return ""
+
+
+def section_truss_response(name: String) -> String:
+    if name in ["localForce", "localForces"]:
+        return "localForce"
+    if name == "basicStiffness":
+        return "truss section basicStiffness"
+    var response = corot_truss_response(name)
+    return "axialForce" if response == "basicForce" else response
+
+
+def section_truss_nested_response(name: String) -> String:
+    if name in ["force", "forces"]:
+        return "truss section force"
+    if name in ["deformation", "deformations"]:
+        return "truss section deformation"
+    if name in ["code", "forceAndDeformation", "stiffness", "flexibility"]:
+        return "truss section " + name
+    return ""

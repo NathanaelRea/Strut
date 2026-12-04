@@ -1,6 +1,8 @@
 from .element_responses import (
     corot_truss_response,
     planar_beam_response,
+    section_truss_nested_response,
+    section_truss_response,
     truss_material_output,
     zero_length_metadata,
     zero_length_rayleigh_response_name,
@@ -88,6 +90,23 @@ def element_response[
     else:
         expect(n >= 3, "eleResponse expects an element and response")
         kind = args.word(2)
+    if command == "eleResponse" and element_type == "trussSection":
+        var response = String("")
+        if kind == "section" and (n == 4 or (n == 5 and args.token(3) == "1")):
+            response = section_truss_nested_response(args.word(n - 1))
+        elif n == 3:
+            response = section_truss_response(kind)
+        if response == "":
+            return Reply(List[Float64]())
+        if response == "force":
+            response = "element_force"
+        elif response == "localForce":
+            response = "element_local_force"
+        elif response == "axialForce":
+            response = "element_basic_force"
+        elif response == "basicDeformation":
+            response = "element_deformation"
+        return Reply(session.element_response(tag, response))
     if command == "eleResponse" and element_type == "SSPquadUP":
         if kind in ["stress", "stresses", "stress2D3"]:
             var components = 3 if kind == "stress2D3" else 0

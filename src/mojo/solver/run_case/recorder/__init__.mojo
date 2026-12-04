@@ -31,6 +31,7 @@ from .responses import (
     _drift_value,
     _element_basic_force_for_recorder,
     zero_length_metadata_response,
+    truss_section_values,
     _elastic_beam2d_basic_force_for_recorder,
     _element_deformation_for_recorder,
     _element_force_global_for_recorder,
@@ -533,7 +534,16 @@ struct RecorderSampler[mode: Int](Movable):
                     var elem = typed_elements[elem_index].copy()
                     var values: List[Float64]
                     var source = model.assembly.response_source(elem_index)
-                    if rec.local_element_response == "zeroLength rayleigh":
+                    if rec.local_element_response.startswith("truss section "):
+                        values = truss_section_values(
+                            model.assembly,
+                            assembly,
+                            elem_index,
+                            String(rec.local_element_response[byte=14:]),
+                            u,
+                            element_velocity,
+                        )
+                    elif rec.local_element_response == "zeroLength rayleigh":
                         values = zero_length_rayleigh_response(
                             model, assembly, elem_index, u, element_velocity, self.rayleigh
                         )

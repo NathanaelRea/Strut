@@ -1,4 +1,6 @@
 from solver.assembly.pipe_loads import pipe_member_loads
+from solver.assembly.context import AssemblyModel, AssemblyState
+from solver.run_case.recorder.beam_matrices import elastic_section_tangent, flatten_beam_matrix
 from elements.pipe_kernel import pipe_update, pipe_basic_force, pipe_local_force
 from materials.uniaxial.hysteretic_sm import hysteretic_sm_response_name
 from elements.tfp_kernel import tfp_response
@@ -1197,6 +1199,78 @@ def _truss_element_force_global(
     if axial_response:
         return _truss_axial_response(mat_def, state, N, material_stress, material_response)
     return [-N * l, -N * m, -N * n, N * l, N * m, N * n]
+
+
+def truss_section_values(
+    model: AssemblyModel,
+    mut assembly: AssemblyState,
+    elem_index: Int,
+    name: String,
+    u: List[Float64],
+    velocity: List[Float64],
+) raises -> List[Float64]:
+    ref elem = model.typed_elements[elem_index]
+    ref section = model.typed_sections_by_id[elem.section]
+    var offset = model.elem_uniaxial_offsets[elem_index]
+    var force = _truss_element_force_global(
+        elem_index,
+        elem,
+        model.typed_nodes,
+        model.ndf,
+        u,
+        model.uniaxial_defs,
+        model.uniaxial_state_defs,
+        assembly.uniaxial_states,
+        model.elem_uniaxial_offsets,
+        model.elem_uniaxial_counts,
+        model.elem_uniaxial_state_ids,
+        axial_response=True,
+        velocity=velocity,
+    )
+    ref state = assembly.uniaxial_states[model.elem_uniaxial_state_ids[offset]]
+    var axial_tangent = elem.area * state.tangent_t
+    if name == "basicStiffness":
+        ref a = model.typed_nodes[elem.node_index_1]
+        ref b = model.typed_nodes[elem.node_index_2]
+        var shift = elem.truss_reference_shift
+        var dx = b.x - a.x + shift[0]
+        var dy = b.y - a.y + shift[1]
+        var dz = b.z - a.z + shift[2]
+        return [axial_tangent / sqrt(dx * dx + dy * dy + dz * dz)]
+
+    var codes: List[Int] = [0]
+    if section.type == "ElasticSection2d":
+        codes = [0, 1]
+        if section.shear_rigidity_y != 0.0:
+            codes.append(2)
+    elif section.type == "ElasticSection3d":
+        if section.shear_rigidity_y != 0.0 or section.shear_rigidity_z != 0.0:
+            codes = [0, 1, 2, 3, 4, 5]
+        else:
+            codes = [0, 1, 3, 5]
+    if name == "code":
+        var response_types = [2.0, 1.0, 3.0, 4.0, 5.0, 6.0]
+        var values: List[Float64] = []
+        for code in codes:
+            values.append(response_types[code])
+        return values^
+    if name in ["stiffness", "flexibility"]:
+        var matrix = elastic_section_tangent(section, codes)
+        matrix[0] = axial_tangent
+        if name == "flexibility":
+            for i in range(len(codes)):
+                matrix[7 * i] = 1.0 / matrix[7 * i]
+        return flatten_beam_matrix(matrix, len(codes))
+    var deformation = List[Float64](length=len(codes), fill=0.0)
+    deformation[0] = state.eps_t
+    if name == "deformation":
+        return deformation^
+    force.resize(len(codes), 0.0)
+    if name == "force":
+        return force^
+    for value in force:
+        deformation.append(value)
+    return deformation^
 
 
 def _zero_length_element_force_global(
