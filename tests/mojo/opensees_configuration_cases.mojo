@@ -1,5 +1,6 @@
 from std.testing import TestSuite, assert_equal, assert_true
 from frontends.opensees.session import OpenSeesSession
+from frontends.opensees.commands.recorders import handle as handle_recorder
 from frontends.python.session import PythonSession
 from frontends.python.recorders import FileRecorder
 from solver.run_case.nonlinear_acceleration import NewtonTangent
@@ -262,8 +263,8 @@ def test_python_elastic_beam_deformations_recorder_keeps_time_only() raises:
     _ = model.run_words("node 2 0 4")
     _ = model.run_words("geomTransf Linear 1")
     _ = model.run_words("element elasticBeamColumn 1 1 2 2 10000 0.5 1")
-    _ = model.run_words("recorder Element -file mistaken.out -time -ele 1 deformations")
     var args = value_args("recorder Element -file mistaken.out -time -ele 1 deformations")
+    _ = handle_recorder(model.builder, "recorder", args, python=True)
     var time_only = FileRecorder(args, 2)
     time_only.track(model.builder.input, args, 0, 0, model.builder.nodes)
     assert_equal(len(time_only.files), 0)
@@ -271,8 +272,8 @@ def test_python_elastic_beam_deformations_recorder_keeps_time_only() raises:
     assert_equal(len(model.builder.input.recorders), 1)
     assert_equal(model.builder.input.recorders[0].type_tag, RecorderTypeTag.SessionTime)
 
-    _ = model.run_words("recorder Element -file valid.out -time -ele 1 basicDeformations")
     var valid_args = value_args("recorder Element -file valid.out -time -ele 1 basicDeformations")
+    _ = handle_recorder(model.builder, "recorder", valid_args, python=True)
     var valid = FileRecorder(valid_args, 2)
     valid.track(model.builder.input, valid_args, 1, 1, model.builder.nodes)
     assert_equal(len(valid.files), 1)
