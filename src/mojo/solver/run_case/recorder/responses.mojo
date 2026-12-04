@@ -5273,7 +5273,7 @@ def _element_basic_force_for_recorder(
     pipe_pool: List[Int] = List[Int](),
 ) raises -> List[Float64]:
     if (
-        elem.type in ["twoNodeLink", "CoupledZeroLength"] or elem.truss_aux
+        elem.type in ["twoNodeLink", "CoupledZeroLength"] or elem.truss_aux or elem.vertical_gate
     ) and material_response.startswith("link material "):
         if material_index < 1 or material_index > elem_uniaxial_counts[elem_index]:
             return []
@@ -5318,7 +5318,7 @@ def _element_basic_force_for_recorder(
                 elem_uniaxial_state_ids,
                 velocity=velocity,
             )
-        else:
+        elif not elem.vertical_gate:
             _ = _two_node_link_basic_force_for_recorder(
                 elem_index,
                 elem,

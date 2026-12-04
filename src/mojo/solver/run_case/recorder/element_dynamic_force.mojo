@@ -211,6 +211,13 @@ def dynamic_element_force(
         )
         var count = assembly.elem_uniaxial_counts[element_index]
         var basic = List[Float64](length=count * count, fill=0.0)
+        if elem.vertical_gate:
+            var tolerance = elem.vertical_gate.value()[1]
+            var id = assembly.elem_uniaxial_state_ids[material_offset]
+            var gap = state.uniaxial_states[id].gate_gap.value()
+            beta = (factors[1] if gap[0] < tolerance else 0.0) + (
+                factors[3] if gap[1] < tolerance else 0.0
+            )
         for m in range(count):
             var id = assembly.elem_uniaxial_state_ids[material_offset + m]
             ref material = assembly.uniaxial_defs[assembly.uniaxial_state_defs[id]]
@@ -293,7 +300,7 @@ def zero_length_rayleigh_response(
     damping: RayleighInput,
 ) raises -> List[Float64]:
     ref elem = model.assembly.typed_elements[index]
-    if elem.type != "zeroLength":
+    if elem.type != "zeroLength" and not elem.vertical_gate:
         return []
     var values = List[Float64](length=elem.dof_count, fill=0.0)
     if elem.damp_material_count > 0 and len(velocity) > 0:

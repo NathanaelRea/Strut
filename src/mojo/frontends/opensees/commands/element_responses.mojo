@@ -239,3 +239,19 @@ def zero_length_rocking_response(name: String) -> String:
     if name in ["defo", "deformation", "deformations", "basicDeformation"]:
         return "basicDeformation"
     return ""
+
+
+def gated_zero_length_response(name: String) -> String:
+    if name in ["force", "forces", "globalForces", "globalforces"]:
+        return "force"
+    if name in ["basicForce", "basicForces", "localForce", "localForces"]:
+        return "basicForce"
+    if name in ["defo", "deformations", "deformation", "basicDeformation"]:
+        return "basicDeformation"
+    if name == "basicStiffness":
+        return name
+    if name in ["defoANDforce", "deformationANDforces", "deformationsANDforces"]:
+        return "defoANDforce"
+    if zero_length_rayleigh_response_name(name):
+        return "zeroLength rayleigh"
+    return ""

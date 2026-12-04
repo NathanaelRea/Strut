@@ -2,6 +2,7 @@ from .element_responses import (
     corot_truss_response,
     asd_zero_length_contact_response,
     auxiliary_truss_response,
+    gated_zero_length_response,
     zero_length_rocking_response,
     feap_truss_response,
     zero_length_contact_response,
@@ -774,11 +775,25 @@ def handle[
                     rec.continuum_response = "recorderTime"
                     add_element_recorder(s, rec, selected[0], [], None)
             return Reply()
+    if family == "Element" and len(kinds) > 0 and all_vertical_gate and n - i != 1:
+        if response != "material" or n - i != 3 or link_material_response(args.word(n - 1)) == "":
+            if echo_time:
+                rec.delta_t = delta
+                if python:
+                    rec.type_tag = RecorderTypeTag.SessionTime
+                    s.input.recorders.append(rec^)
+                else:
+                    rec.type_tag = RecorderTypeTag.ContinuumResponse
+                    rec.continuum_response = "recorderTime"
+                    add_element_recorder(s, rec, selected[0], [], None)
+            return Reply()
     if family == "Element" and n - i == 1 and len(kinds) > 0:
         var resolved = Optional(corot_truss_response(response)) if kinds[
             0
         ] == "corotTruss" else planar_beam_response(kinds[0], response)
-        if all_rocking:
+        if all_vertical_gate:
+            resolved = Optional(gated_zero_length_response(response))
+        elif all_rocking:
             resolved = Optional(zero_length_rocking_response(response))
         elif all_asd_contact:
             resolved = Optional(asd_zero_length_contact_response(response))
@@ -806,7 +821,9 @@ def handle[
                 var candidate = Optional(
                     corot_truss_response(response)
                 ) if kind == "corotTruss" else planar_beam_response(kind, response)
-                if all_rocking:
+                if all_vertical_gate:
+                    candidate = Optional(gated_zero_length_response(response))
+                elif all_rocking:
                     candidate = Optional(zero_length_rocking_response(response))
                 elif all_asd_contact:
                     candidate = Optional(asd_zero_length_contact_response(response))
@@ -889,7 +906,7 @@ def handle[
             rec.material_response = "link material " + link_material_response(args.word(i + 1))
         elif (
             len(selected) > 0
-            and all_two_node_links
+            and (all_two_node_links or all_vertical_gate)
             and response == "material"
             and n - i == 3
             and link_material_response(args.word(n - 1)) != ""
@@ -1108,7 +1125,7 @@ def handle[
             len(kinds) > 0
             and kinds[0] == "zeroLength"
             and zero_length_rayleigh_response_name(response)
-        ):
+        ) or (all_vertical_gate and response == "zeroLength rayleigh"):
             rec.type_tag = RecorderTypeTag.ElementLocalForce
             rec.local_element_response = "zeroLength rayleigh"
         elif all_two_node_links and response.startswith("zeroLength metadata "):

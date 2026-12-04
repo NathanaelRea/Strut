@@ -2,6 +2,7 @@ from .element_responses import (
     corot_truss_response,
     asd_zero_length_contact_response,
     auxiliary_truss_response,
+    gated_zero_length_response,
     zero_length_rocking_response,
     feap_truss_response,
     zero_length_contact_response,
@@ -390,22 +391,29 @@ def element_response[
         ]:
             return Reply(session.element_response(tag, "element_deformation"))
     if command == "eleResponse" and element_type == "ZeroLengthVG_HG":
-        if kind in ["defo", "deformation", "deformations", "basicDeformation"]:
-            return Reply(session.element_response(tag, "element_deformation"))
-        if kind in [
-            "basicStiffness",
-            "defoANDforce",
-            "deformationANDforces",
-            "deformationsANDforces",
-        ]:
-            var response = "basicStiffness" if kind == "basicStiffness" else "defoANDforce"
-            return Reply(session.element_response(tag, "vg " + response))
-        if kind == "globalforces":
-            return Reply(session.element_response(tag, "element_force"))
         if kind == "material" and n == 5:
-            return Reply(
-                session.element_response(tag, "vg material " + args.word(4), args.integer(3), True)
-            )
+            var quantity = link_material_response(args.word(4))
+            if quantity != "":
+                var index: Int
+                try:
+                    index = args.integer(3)
+                except:
+                    return Reply(List[Float64]())
+                return Reply(session.element_response(tag, "link material " + quantity, index))
+        if n != 3:
+            return Reply(List[Float64]())
+        var quantity = gated_zero_length_response(kind)
+        if quantity == "force":
+            return Reply(session.element_response(tag, "element_force"))
+        if quantity == "basicDeformation":
+            return Reply(session.element_response(tag, "element_deformation"))
+        if quantity == "basicForce":
+            return Reply(session.element_response(tag, "element_basic_force"))
+        if quantity == "zeroLength rayleigh":
+            return Reply(session.element_response(tag, quantity))
+        if quantity != "":
+            return Reply(session.element_response(tag, "vg " + quantity))
+        return Reply(List[Float64]())
     if command == "eleResponse" and element_type == "QuadBeamEmbedContact":
         if kind not in [
             "beamForce",

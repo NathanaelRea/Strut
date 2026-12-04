@@ -1174,14 +1174,16 @@ The Joint2D recorder cases cover the Transformation handler’s static
 displacement reset, both time-varying arm modes with a connected truss, and
 cyclic NormalizedPeak, ParkAng, Mehanny, and HystereticEnergy histories.
 
-`uv run python scripts/check_element_responses.py` compares the planar
-`elasticBeamColumn`, `forceBeamColumn`, `dispBeamColumn`, `truss`, and
-`zeroLength` probe models with the pinned wheel. Build the local Python
-extension first with `uv run python scripts/build_mojo_solver.py --python`.
-The script runs each named response in a fresh process so an upstream crash
-appears in the report and the remaining cases run. Use `--sample` to run the
-original 359-call inventory, or `--reference-python` to select a separate
-interpreter containing the pinned OpenSeesPy wheel.
+`uv run python scripts/check_element_responses.py` compares the named element
+responses with the pinned OpenSeesPy wheel. Build the local extension with
+`uv run python scripts/build_mojo_solver.py --python`. The Tcl-only
+`ZeroLengthVG_HG` probe also needs the pinned OpenSees Tcl executable and the
+Strut CLI from `uv run python scripts/build_mojo_solver.py`. Use
+`--reference-tcl` and `--candidate-tcl` to override those executable paths.
+Each name runs in a fresh process so an upstream crash appears in the report
+and the remaining probes run. Use `--sample` for the shorter response-name
+list, or `--reference-python` to select a separate interpreter containing the
+pinned OpenSeesPy wheel.
 
 Use `--element truss --element zeroLength` to select these two probes. The
 truss is loaded past yield. The zero-length probe uses two materials, a rotated

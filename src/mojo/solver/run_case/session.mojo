@@ -1875,7 +1875,6 @@ struct SessionProgress(Movable):
                 kind == "element_basic_force"
                 or kind.startswith("truss ")
                 or kind.startswith("link material ")
-                or (elem.vertical_gate and kind.startswith("vg material "))
             ):
                 values = _element_basic_force_for_recorder(
                     elem_index,
@@ -1890,12 +1889,8 @@ struct SessionProgress(Movable):
                     model.assembly.elem_uniaxial_counts,
                     model.assembly.elem_uniaxial_state_ids,
                     material_stress,
-                    material_response=String(kind[byte=12:]) if kind.startswith(
-                        "vg material "
-                    ) else (
-                        kind if kind.startswith("truss ")
-                        or kind.startswith("link material ") else ""
-                    ),
+                    material_response=kind if kind.startswith("truss ")
+                    or kind.startswith("link material ") else "",
                     velocity=v.copy() if elem.type == "twoNodeLink" else [],
                     material_index=sec_no,
                     pipe_loads=active_loads.element_loads,

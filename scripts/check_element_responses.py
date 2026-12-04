@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""Compare isolated element queries against the pinned OpenSeesPy engine."""
+"""Compare isolated element queries against pinned OpenSeesPy and Tcl engines."""
 
 import argparse
 import importlib
 import json
 import math
+import os
 import re
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 
 def model(ops, kind):
@@ -475,11 +477,16 @@ CLASSES = {
     "zeroLengthImpact3D": "zeroLength/ZeroLengthImpact3D",
     "zeroLengthRocking2d": "zeroLength/ZeroLengthRocking",
     "zeroLengthRocking3d": "zeroLength/ZeroLengthRocking",
+    "ZeroLengthVG_HG": "zeroLength/ZeroLengthVG_HG",
     "fTruss2d": "Element",
     "N4BiaxialTruss2d": "truss/N4BiaxialTruss",
     "N4BiaxialTruss3d": "truss/N4BiaxialTruss",
 }
-ROOT = Path(__file__).resolve().parents[1] / "docs/agent-reference/OpenSees/SRC"
+REPO = Path(__file__).resolve().parents[1]
+ROOT = REPO / "docs/agent-reference/OpenSees/SRC"
+GATED_FIXTURE = (
+    REPO / "tests/fixtures/strut_parity/elem_vertical_gate_zero_length_responses.tcl"
+)
 ALIAS = re.compile(r'\bstrcmp\s*\(\s*argv\[0\]\s*,\s*"([^"]+)"')
 
 
@@ -540,6 +547,15 @@ def queries(kind, sample):
             result += [[prefix, name] for name in material]
             result += [[prefix, 1, name] for name in material]
             result += [[prefix, 2, name] for name in material]
+    if kind == "ZeroLengthVG_HG":
+        for selector in (
+            ("material",),
+            ("material", 1),
+            ("material", 2),
+            ("material", 3),
+            ("-material", 1),
+        ):
+            result += [[*selector, name] for name in material]
     if kind.startswith("N4BiaxialTruss"):
         for selector in (
             ("material",),
@@ -611,6 +627,49 @@ def same(reference, result):
     return reference == result
 
 
+def run_gated_tcl(binary, args):
+    with TemporaryDirectory() as directory:
+        fixture = Path(directory) / GATED_FIXTURE.name
+        fixture.write_bytes(GATED_FIXTURE.read_bytes())
+        process = subprocess.run(
+            [binary, fixture],
+            cwd=directory,
+            env={**os.environ, "STRUT_GATE_QUERY": " ".join(map(str, args))},
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    if process.returncode:
+        return f"CRASH rc={process.returncode}"
+    for line in (process.stdout + "\n" + process.stderr).splitlines():
+        if line.startswith("GATE_RESPONSE"):
+            return [float(value) for value in line.split()[1:]]
+    return "EXC missing Tcl response"
+
+
+def gated_time_only_recorders(binary, candidate=False):
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        fixture = root / GATED_FIXTURE.name
+        fixture.write_bytes(GATED_FIXTURE.read_bytes())
+        subprocess.run(
+            [binary, fixture],
+            cwd=root,
+            env={**os.environ, "STRUT_GATE_REJECTED_RECORDERS": "1"},
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if candidate:
+            root /= fixture.stem
+        return {
+            path.name: [float(line) for line in path.read_text().splitlines()]
+            for path in root.glob("*.out")
+        }
+
+
 def comparable_responses(kind, tokens, reference, result):
     if (
         kind == "zeroLengthND3d"
@@ -631,6 +690,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--reference-python", default=sys.executable)
     parser.add_argument("--candidate-python", default=sys.executable)
+    parser.add_argument("--reference-tcl", type=Path)
+    parser.add_argument(
+        "--candidate-tcl", type=Path, default=REPO / "build/strut/strut"
+    )
     parser.add_argument("--sample", action="store_true")
     parser.add_argument("--element", choices=CLASSES, action="append")
     parser.add_argument("--query", nargs=3, help=argparse.SUPPRESS)
@@ -644,14 +707,22 @@ def main():
         for kind in args.element or CLASSES:
             element_agree = 0
             names = queries(kind, args.sample)
-            references = pool.map(
-                partial(run, args.reference_python, "openseespy.opensees", kind),
-                names,
-            )
-            results = pool.map(
-                partial(run, args.candidate_python, "strut.opensees", kind),
-                names,
-            )
+            if kind == "ZeroLengthVG_HG":
+                from command_coverage import opensees_binary
+
+                ref_bin = (args.reference_tcl or opensees_binary()).resolve()
+                candidate_bin = args.candidate_tcl.resolve()
+                references = pool.map(partial(run_gated_tcl, ref_bin), names)
+                results = pool.map(partial(run_gated_tcl, candidate_bin), names)
+            else:
+                references = pool.map(
+                    partial(run, args.reference_python, "openseespy.opensees", kind),
+                    names,
+                )
+                results = pool.map(
+                    partial(run, args.candidate_python, "strut.opensees", kind),
+                    names,
+                )
             for tokens, reference, result in zip(names, references, results):
                 total += 1
                 expected, actual = comparable_responses(kind, tokens, reference, result)
@@ -664,11 +735,26 @@ def main():
                     element_agree += 1
                 else:
                     print(
-                        f"{kind} {tokens!r}\n  OpenSeesPy {reference!r}\n  Strut {result!r}"
+                        f"{kind} {tokens!r}\n  OpenSees {reference!r}\n  Strut {result!r}"
                     )
             print(
                 f"{kind}: {element_agree} agree, {len(names) - element_agree} differ, of {len(names)}"
             )
+            if kind == "ZeroLengthVG_HG":
+                expected = gated_time_only_recorders(ref_bin)
+                actual = gated_time_only_recorders(candidate_bin, candidate=True)
+                if (
+                    len(expected) != 4
+                    or expected.keys() != actual.keys()
+                    or not all(
+                        values and same(values, actual[name])
+                        for name, values in expected.items()
+                    )
+                ):
+                    raise SystemExit(
+                        f"{kind} time-only recorder mismatch: {expected!r} != {actual!r}"
+                    )
+                print(f"{kind}: {len(expected)} time-only recorder files match")
     print(f"{agree} agree, {total - agree} differ, of {total}")
 
 
