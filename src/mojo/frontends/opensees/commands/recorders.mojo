@@ -1,6 +1,7 @@
 from .element_responses import (
     corot_truss_response,
     auxiliary_truss_response,
+    inertia_truss_response,
     coupled_zero_length_response,
     two_node_link_response,
     link_material_response,
@@ -744,7 +745,9 @@ def handle[
         var resolved = Optional(corot_truss_response(response)) if kinds[
             0
         ] == "corotTruss" else planar_beam_response(kinds[0], response)
-        if all_truss2 or all_corot_truss2:
+        if all_inertia_truss:
+            resolved = Optional(inertia_truss_response(response))
+        elif all_truss2 or all_corot_truss2:
             resolved = Optional(auxiliary_truss_response(response, all_corot_truss2))
         elif all_zero_length_nd:
             resolved = Optional(zero_length_nd_response(response))
@@ -758,7 +761,9 @@ def handle[
                 var candidate = Optional(
                     corot_truss_response(response)
                 ) if kind == "corotTruss" else planar_beam_response(kind, response)
-                if all_truss2 or all_corot_truss2:
+                if all_inertia_truss:
+                    candidate = Optional(inertia_truss_response(response))
+                elif all_truss2 or all_corot_truss2:
                     candidate = Optional(auxiliary_truss_response(response, all_corot_truss2))
                 elif all_zero_length_nd:
                     candidate = Optional(zero_length_nd_response(response))
@@ -1020,13 +1025,8 @@ def handle[
             rec.continuum_response = "basicDeformation"
             dofs = []
         elif len(selected) > 0 and all_inertia_truss:
-            var axial = response in ["axialForce", "basicForce", "basicForces"]
-            require(
-                axial or response in ["relativeAcceleration", "acceleration", "accel", "relAccel"],
-                "InertiaTruss recorder response",
-            )
             rec.type_tag = RecorderTypeTag.ContinuumResponse
-            rec.continuum_response = "axialForce" if axial else "relativeAcceleration"
+            rec.continuum_response = response
             dofs = []
         elif len(selected) > 0 and all_tpb and response == "material":
             var component = 0

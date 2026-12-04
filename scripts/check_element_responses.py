@@ -37,6 +37,18 @@ def model(ops, kind):
         ops.fix(2, 0, 1)
         ops.uniaxialMaterial("Steel01", 1, 50.0, 29000.0, 0.02)
         ops.element("truss", 1, 1, 2, 2.0, 1)
+    elif kind.startswith("InertiaTruss"):
+        dimension = int(kind[-2])
+        ops.wipe()
+        ops.model("basic", "-ndm", dimension, "-ndf", dimension)
+        ops.node(1, *([0.0] * dimension))
+        ops.node(2, *(4.0, 3.0, 0.0)[:dimension])
+        ops.fix(1, *([1] * dimension))
+        ops.fix(2, 0, *([1] * (dimension - 1)))
+        ops.mass(2, *([1.0] * dimension))
+        ops.uniaxialMaterial("Elastic", 1, 2500.0)
+        ops.element("InertiaTruss", 1, 1, 2, 2.5)
+        ops.element("truss", 2, 1, 2, 1.0, 1)
     elif kind.startswith(("Truss2-", "CorotTruss2-")):
         dimension = int(kind[-2])
         ops.wipe()
@@ -144,7 +156,9 @@ def model(ops, kind):
         ops.rayleigh(0.0, 0.001, 0.002, 0.003)
     ops.timeSeries("Linear", 1)
     ops.pattern("Plain", 1, 1)
-    if kind.startswith("CoupledZeroLength"):
+    if kind.startswith("InertiaTruss"):
+        ops.load(2, 300.0, *([0.0] * (dimension - 1)))
+    elif kind.startswith("CoupledZeroLength"):
         ops.load(2, *(72.0, 36.0, 0.0)[:dimension])
     elif kind.startswith("twoNodeLink"):
         ops.load(2, *(850.0, 500.0, 0.0)[:dimension])
@@ -163,7 +177,7 @@ def model(ops, kind):
     ops.system("BandGeneral")
     ops.test("NormDispIncr", 1e-10, 20)
     ops.algorithm("Newton")
-    if kind == "zeroLength" or kind.startswith("twoNodeLink"):
+    if kind == "zeroLength" or kind.startswith(("twoNodeLink", "InertiaTruss")):
         ops.integrator("Newmark", 0.5, 0.25)
         ops.analysis("Transient")
         status = ops.analyze(10, 0.02)
@@ -271,6 +285,8 @@ CLASSES = {
     "Truss2-3d": "truss/Truss2",
     "CorotTruss2-2d": "truss/CorotTruss2",
     "CorotTruss2-3d": "truss/CorotTruss2",
+    "InertiaTruss2d": "truss/InertiaTruss",
+    "InertiaTruss3d": "truss/InertiaTruss",
 }
 ROOT = Path(__file__).resolve().parents[1] / "docs/agent-reference/OpenSees/SRC"
 ALIAS = re.compile(r'\bstrcmp\s*\(\s*argv\[0\]\s*,\s*"([^"]+)"')

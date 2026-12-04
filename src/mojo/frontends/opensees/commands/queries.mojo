@@ -1,6 +1,7 @@
 from .element_responses import (
     corot_truss_response,
     auxiliary_truss_response,
+    inertia_truss_response,
     coupled_zero_length_response,
     two_node_link_response,
     link_material_response,
@@ -98,6 +99,15 @@ def element_response[
     else:
         expect(n >= 3, "eleResponse expects an element and response")
         kind = args.word(2)
+    if command == "eleResponse" and element_type == "InertiaTruss":
+        if n == 3:
+            # Domain::getElementResponse handles this spelling before setResponse.
+            if kind == "forces":
+                return Reply(session.element_response(tag, "element_force"))
+            var response = inertia_truss_response(kind)
+            if response != "":
+                return Reply(session.element_response(tag, "inertia truss " + response))
+        return Reply(List[Float64]())
     if command == "eleResponse" and element_type in ["truss2", "corotTruss2"]:
         if n == 3:
             var response = auxiliary_truss_response(kind, element_type == "corotTruss2")

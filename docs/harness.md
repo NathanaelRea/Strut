@@ -1223,3 +1223,7 @@ The `Truss2-2d`, `Truss2-3d`, `CorotTruss2-2d`, and `CorotTruss2-3d` probes
 exercise the four-node truss factories with yielded material states. The
 `truss_auxiliary_responses` fixture checks their different local-force
 spellings, both material selector spellings, and recorder time columns.
+
+The `InertiaTruss2d` and `InertiaTruss3d` probes generate relative acceleration
+in a Newmark analysis. The `inertia_truss_responses` fixture compares the
+acceleration and axial force aliases and rejected global-force names.

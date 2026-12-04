@@ -5768,6 +5768,31 @@ def _refresh_sfi_reactions(
             internal_force[_elem_dof(elem, j)] += correction[j]
 
 
+def inertia_truss_values(
+    elem: ElementInput,
+    nodes: List[NodeInput],
+    dof_offset: Int,
+    dof_pool: List[Int],
+    acceleration: List[Float64],
+    response: String,
+) -> List[Float64]:
+    var projection = 0.0
+    if len(acceleration):
+        ref first = nodes[elem.node_index_1]
+        ref last = nodes[elem.node_index_2]
+        var direction = inertia_truss_direction(
+            last.x - first.x, last.y - first.y, last.z - first.z
+        )
+        var ndf = elem.dof_count // 2
+        for i in range(min(ndf, 3)):
+            var a = acceleration[dof_pool[dof_offset + i]]
+            var b = acceleration[dof_pool[dof_offset + i + ndf]]
+            projection += direction[i] * (b - a)
+    if response == "axialForce":
+        projection *= elem.element_mass
+    return [projection]
+
+
 def _solid_response_for_recorder(
     index: Int,
     elem: ElementInput,
@@ -5802,21 +5827,14 @@ def _solid_response_for_recorder(
             elem, nodes, ndm, recorder.continuum_response, u, velocity, acceleration
         )
     if elem.type == "InertiaTruss":
-        var projection = 0.0
-        if len(acceleration) == len(u):
-            ref first = nodes[elem.node_index_1]
-            ref second = nodes[elem.node_index_2]
-            var direction = inertia_truss_direction(
-                second.x - first.x, second.y - first.y, second.z - first.z
-            )
-            var ndf = elem.dof_count // 2
-            for i in range(min(ndf, 3)):
-                var a = acceleration[dof_pool[dof_offset + i]]
-                var b = acceleration[dof_pool[dof_offset + i + ndf]]
-                projection += direction[i] * (b - a)
-        if recorder.continuum_response == "axialForce":
-            projection *= elem.element_mass
-        return [projection]
+        return inertia_truss_values(
+            elem,
+            nodes,
+            dof_offset,
+            dof_pool,
+            acceleration,
+            recorder.continuum_response,
+        )
     if recorder.type_tag == RecorderTypeTag.ContinuumResponse:
         return surface.continuum.record_response(
             index,

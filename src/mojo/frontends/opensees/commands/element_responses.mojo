@@ -176,3 +176,11 @@ def auxiliary_truss_response(name: String, corotational: Bool) -> String:
         return ""
     var response = corot_truss_response(name)
     return "axialForce" if response == "basicForce" else response
+
+
+def inertia_truss_response(name: String) -> String:
+    if name in ["relativeAcceleration", "acceleration", "accel", "relAccel"]:
+        return "relativeAcceleration"
+    if name in ["axialForce", "basicForce", "basicForces"]:
+        return "axialForce"
+    return ""

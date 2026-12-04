@@ -51,6 +51,7 @@ from solver.assembly import (
 from solver.run_case.helpers import _collapse_matrix_by_mpc, _collapse_vector_by_mpc
 from solver.run_case.recorder.responses import (
     _element_basic_force_for_recorder,
+    inertia_truss_values,
     zero_length_metadata_response,
     zero_length_section_values,
     two_node_link_kinematic_values,
@@ -955,6 +956,17 @@ struct SessionProgress(Movable):
                     elem_index = source
                     kind = "element_force"
             ref elem = model.assembly.typed_elements[elem_index]
+            if kind.startswith("inertia truss "):
+                return SessionResponse(
+                    values=inertia_truss_values(
+                        elem,
+                        model.assembly.typed_nodes,
+                        model.assembly.elem_dof_offsets[elem_index],
+                        model.assembly.elem_dof_pool,
+                        a,
+                        String(kind[byte=14:]),
+                    )
+                )
             if kind.startswith("zeroLengthND "):
                 return SessionResponse(
                     values=shell_cache.continuum.record_response(

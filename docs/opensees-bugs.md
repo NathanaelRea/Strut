@@ -3548,3 +3548,10 @@ in `scripts/direct_tcl_support.py`. The CLI regression exercises the original
 - **Effect** `localForce` returns one axial force value. `localForces` returns an empty response.
 - **Strut** Uses the scalar response for the singular name in queries and recorders and declines the plural name.
 - **Cases** `Truss2-2d` and `Truss2-3d` in the query check and the `truss_auxiliary_responses` fixture.
+
+## InertiaTruss accepts `forces` through the domain query only
+
+- **Source** `domain/domain/Domain.cpp::getElementResponse` handles `forces` by calling the element's resisting-force accessor. `element/truss/InertiaTruss.cpp::setResponse` does not register that name.
+- **Effect** An `eleResponse` query returns the global resisting-force vector. The Element recorder produces no force columns for the same name.
+- **Strut** Uses the domain response for the query and preserves the recorder's time-only output.
+- **Cases** `InertiaTruss2d` and `InertiaTruss3d` in the query check and the `inertia_truss_responses` fixture.
