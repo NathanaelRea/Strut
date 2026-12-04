@@ -235,6 +235,10 @@ def beam_section_queries(kind, sample, dimension, mode):
         ]
     if mode == "all":
         names += [
+            ["section", "fiber", 0.0, 0.0, "stressStrain"],
+            ["section", "fiber", 4.0, 0.0, 1, "stressStrain"],
+        ]
+        names += [
             ["sectionX", x, "force"]
             for x in (0.0, 25.0, 25.00000001, 25.01, 75.0, 200.0)
         ]

@@ -3509,8 +3509,8 @@ in `scripts/direct_tcl_support.py`. The CLI regression exercises the original
 
 ## All-section matrix responses can dereference a null vector
 
-- **Source** `element/forceBeamColumn/ForceBeamColumn2d.cpp` and `element/dispBeamColumn/DispBeamColumn2d.cpp` build a `CompositeResponse` for an unnumbered `section` query. `recorder/response/CompositeResponse.cpp` only initializes output storage for scalar, vector and ID responses, yet accepts matrix children. `element/Information.cpp` dereferences the resulting null vector in `getData()`.
-- **Effect** OpenSeesPy 3.8.0.0 exits with SIGSEGV on `section stiffness` and `section flexibility` for these planar elements. The pinned Tcl 3.8.0 binary also exits with SIGSEGV on the unnumbered stiffness query.
+- **Source** The 2D and 3D force-based and displacement-based beam-column classes build a `CompositeResponse` for an unnumbered `section` query. `recorder/response/CompositeResponse.cpp` only initializes output storage for scalar, vector and ID responses, yet accepts matrix children. `element/Information.cpp` dereferences the resulting null vector in `getData()`.
+- **Effect** OpenSeesPy 3.8.0.0 exits with SIGSEGV on `section stiffness` and `section flexibility` for these planar and spatial elements. The pinned Tcl 3.8.0 binary also exits with SIGSEGV on these unnumbered spatial matrix queries and on the unnumbered planar stiffness query.
 - **Strut** Returns an empty result for these unnumbered forms. Numbered matrix queries use the selected section's response.
 - **Cases** The `forceBeamColumn` and `dispBeamColumn` cases in `scripts/check_element_responses.py`.
 

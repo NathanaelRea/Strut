@@ -101,6 +101,29 @@ for element in ("forceBeamColumn", "dispBeamColumn"):
             1,
             name,
         )
+    for name in section_responses:
+        if name not in ("stiffness", "flexibility"):
+            ops.recorder(
+                "Element",
+                "-file",
+                f"{element}-all-sections-{name}.out",
+                "-ele",
+                1,
+                "section",
+                name,
+            )
+    ops.recorder(
+        "Element",
+        "-file",
+        f"{element}-all-sections-fiber.out",
+        "-ele",
+        1,
+        "section",
+        "fiber",
+        -1.5,
+        0.9,
+        "stressStrain",
+    )
     ops.timeSeries("Linear", 1)
     ops.pattern("Plain", 1, 1)
     ops.load(2, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0)
@@ -115,6 +138,10 @@ for element in ("forceBeamColumn", "dispBeamColumn"):
     ops.eleResponse(1, "section", 1, "fiber", 0, "stressStrain")
     for name in section_responses:
         ops.eleResponse(1, "section", 1, name)
+        if name not in ("stiffness", "flexibility"):
+            ops.eleResponse(1, "section", name)
+    ops.eleResponse(1, "section", "fiber", -1.5, 0.9, "stressStrain")
+    ops.eleResponse(1, "section", "fiber", -1.5, 0.9, 1, "stressStrain")
     for name in (*accepted, *rejected):
         ops.eleResponse(1, "section", 1, "fiber", -1.5, 0.0, name)
         ops.eleResponse(1, "section", 1, "fiber", -1.5, 0.9, name)

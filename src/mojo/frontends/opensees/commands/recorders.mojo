@@ -1365,12 +1365,7 @@ def handle[
             ]
         ):
             return Reply()
-        elif (
-            response == "section"
-            and n - i == 2
-            and s.dimension == 2
-            and has_beam_fiber_section(s, selected)
-        ):
+        elif response == "section" and n - i == 2 and has_beam_fiber_section(s, selected):
             var quantity = composite_fiber_section_quantity(args.word(i + 1))
             if not quantity:
                 if echo_time:
@@ -1391,30 +1386,32 @@ def handle[
         ):
             expect(i + 2 < n, "section recorder expects index and response")
             var by_location = response == "sectionX"
-            section = 1 if by_location else element_response_index(args, i + 1)
-            var kind = args.word(i + 2)
+            var all_points = not by_location and args.token(i + 1) in ["fiber", "fiberIndex"]
+            var start = i + 1 if all_points else i + 2
+            section = 0 if all_points else 1 if by_location else element_response_index(args, i + 1)
+            var kind = args.word(start)
             if kind in ["fiber", "fiberIndex"]:
                 if (
-                    n - i not in [5, 6, 7]
+                    n - start not in [3, 4, 5]
                     or not has_beam_fiber_section(s, selected)
-                    or (kind == "fiberIndex" and (n - i != 5 or s.dimension == 3))
+                    or (kind == "fiberIndex" and (n - start != 3 or s.dimension == 3))
                 ):
                     return Reply()
                 var name = beam_fiber_material_response(args.word(n - 1))
                 if not name:
                     return Reply()
                 rec.type_tag = RecorderTypeTag.SectionFiberStressStrain
-                if n - i == 5:
+                if n - start == 3:
                     rec.continuum_response = String(
-                        "index ", element_response_index(args, i + 3), " ", name
+                        "index ", element_response_index(args, start + 1), " ", name
                     )
                 else:
                     rec.continuum_response = name^
-                    rec.fiber_y = element_response_coordinate(args, i + 3)
+                    rec.fiber_y = element_response_coordinate(args, start + 1)
                     if s.dimension == 3:
-                        rec.fiber_z = element_response_coordinate(args, i + 4)
-                    if n - i == 7:
-                        rec.fiber_material = element_response_index(args, i + 5)
+                        rec.fiber_z = element_response_coordinate(args, start + 2)
+                    if n - start == 5:
+                        rec.fiber_material = element_response_index(args, start + 3)
                         if rec.fiber_material < 0:
                             rec.fiber_material = -2
             elif has_beam_fiber_section(s, selected) and fiber_section_quantity(kind):

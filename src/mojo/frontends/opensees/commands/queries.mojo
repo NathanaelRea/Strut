@@ -717,7 +717,8 @@ def element_response[
         live
         and kind == "section"
         and n == 4
-        and element_type in ["forceBeamColumn2d", "dispBeamColumn2d"]
+        and element_type
+        in ["forceBeamColumn2d", "dispBeamColumn2d", "forceBeamColumn3d", "dispBeamColumn3d"]
     ):
         var quantity = composite_fiber_section_quantity(args.word(3))
         if not quantity:
@@ -727,27 +728,34 @@ def element_response[
         live
         and kind == "section"
         and n >= 6
-        and args.word(4) in ["fiber", "fiberIndex"]
+        and (args.token(3) in ["fiber", "fiberIndex"] or args.token(4) in ["fiber", "fiberIndex"])
         and element_type
         in ["forceBeamColumn2d", "dispBeamColumn2d", "forceBeamColumn3d", "dispBeamColumn3d"]
     ):
-        var index_alias = args.word(4) == "fiberIndex"
-        if n not in [7, 8, 9] or (index_alias and (n != 7 or model_dimension == 3)):
+        var all_points = not section_x and args.token(3) in ["fiber", "fiberIndex"]
+        var start = 3 if all_points else 4
+        var form = n - start
+        var index_alias = args.token(start) == "fiberIndex"
+        if form not in [3, 4, 5] or (index_alias and (form != 3 or model_dimension == 3)):
             return Reply(List[Float64]())
         var name = beam_fiber_material_response(args.word(n - 1))
         if not name:
             return Reply(List[Float64]())
-        var point = section if section_x else element_response_index(args, 3)
-        if n == 7:
+        var point = 0 if all_points else section if section_x else element_response_index(args, 3)
+        if point <= 0 and not all_points:
+            return Reply(List[Float64]())
+        if form == 3:
             return Reply(
                 session.element_response(
                     tag,
-                    String("section_fiber_index ", element_response_index(args, 5), " ", name),
+                    String(
+                        "section_fiber_index ", element_response_index(args, start + 1), " ", name
+                    ),
                     point,
                 )
             )
-        var material = element_response_index(args, 7) if n == 9 else -1
-        if n == 9 and material < 0:
+        var material = element_response_index(args, start + 3) if form == 5 else -1
+        if form == 5 and material < 0:
             return Reply(List[Float64]())
         return Reply(
             session.element_response(
@@ -756,11 +764,11 @@ def element_response[
                     "section_fiber ",
                     name,
                     " ",
-                    element_response_coordinate(args, 5),
+                    element_response_coordinate(args, start + 1),
                     " ",
                     material,
                     " ",
-                    element_response_coordinate(args, 6) if model_dimension == 3 else 0.0,
+                    element_response_coordinate(args, start + 2) if model_dimension == 3 else 0.0,
                 ),
                 point,
             )
@@ -784,6 +792,13 @@ def element_response[
             return Reply(List[Float64]())
         if not section_x:
             section = element_response_index(args, 3)
+        if section <= 0 and element_type in [
+            "forceBeamColumn2d",
+            "dispBeamColumn2d",
+            "forceBeamColumn3d",
+            "dispBeamColumn3d",
+        ]:
+            return Reply(List[Float64]())
         var section_kind = args.word(4)
         if element_type in [
             "forceBeamColumn2d",
