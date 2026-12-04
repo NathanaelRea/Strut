@@ -2,6 +2,7 @@ from .element_responses import (
     planar_beam_response,
     planar_fiber_response,
     planar_fiber_section_quantity,
+    composite_fiber_section_quantity,
 )
 from elements.beam_gt import beam_gt_response_name
 from materials.uniaxial.hysteretic_sm import hysteretic_sm_response_name
@@ -1364,6 +1365,27 @@ def handle[
             ]
         ):
             return Reply()
+        elif (
+            response == "section"
+            and n - i == 2
+            and s.dimension == 2
+            and has_force_beam_fiber_section(s, selected)
+        ):
+            var quantity = composite_fiber_section_quantity(args.word(i + 1))
+            if not quantity:
+                if echo_time:
+                    if python:
+                        rec.type_tag = RecorderTypeTag.SessionTime
+                        s.input.recorders.append(rec^)
+                    else:
+                        rec.type_tag = RecorderTypeTag.ContinuumResponse
+                        rec.continuum_response = "recorderTime"
+                        add_element_recorder(s, rec, selected[0], [], None)
+                return Reply()
+            section = 0
+            rec.type_tag = RecorderTypeTag.SectionFiberStressStrain
+            rec.continuum_response = "section " + quantity
+            dofs = []
         elif response == "section":
             expect(i + 2 < n, "section recorder expects index and response")
             section = element_response_index(args, i + 1)

@@ -3475,6 +3475,47 @@ def _section_response_for_recorder(
     fiber_response: String = "",
     fiber_material_by_tag: List[Int] = [],
 ) raises -> List[Float64]:
+    if section_no == 0 and fiber_response:
+        var values: List[Float64] = []
+        for point in range(1, elem.num_int_pts + 1):
+            var section_values = _section_response_for_recorder(
+                elem_index,
+                elem,
+                point,
+                ndf,
+                u,
+                element_loads,
+                elem_load_offsets,
+                elem_load_pool,
+                load_scale,
+                nodes,
+                sections_by_id,
+                fiber_section_defs,
+                fiber_section_cells,
+                fiber_section_index_by_id,
+                fiber_section3d_defs,
+                fiber_section3d_cells,
+                fiber_section3d_index_by_id,
+                uniaxial_defs,
+                uniaxial_states,
+                elem_uniaxial_offsets,
+                elem_uniaxial_counts,
+                elem_uniaxial_state_ids,
+                force_basic_offsets,
+                force_basic_counts,
+                force_basic_q,
+                want_deformation,
+                coupled_sections,
+                fiber_material,
+                fiber_y,
+                fiber_z,
+                curvature_interpolation,
+                fiber_response,
+                fiber_material_by_tag,
+            )
+            for value in section_values:
+                values.append(value)
+        return values^
     if fiber_material >= 0 and elem.type_tag == ElementTypeTag.ForceBeamColumn3d:
         if (
             elem.section < 0
@@ -3551,10 +3592,14 @@ def _section_response_for_recorder(
         var state_offset = elem_uniaxial_offsets[elem_index] + ip * definition.fiber_count
         if fiber_response.startswith("section "):
             var name = String(fiber_response[byte=8:])
-            if name == "forceAndDeformation":
+            if name == "deformation":
+                return deformation^
+            if name in ["force", "forceAndDeformation"]:
                 var force = fiber_section2d_trial_resultants(
                     definition, state_offset, deformation[0], deformation[1]
                 )
+                if name == "force":
+                    return force^
                 return [deformation[0], deformation[1], force[0], force[1]]
             if name in ["stiffness", "flexibility"]:
                 var response = planar_fiber_section_tangent(

@@ -61,3 +61,14 @@ def planar_fiber_section_quantity(name: String) -> String:
     ]:
         return name
     return String("")
+
+
+def composite_fiber_section_quantity(name: String) -> String:
+    if name in ["force", "forces"]:
+        return String("force")
+    if name in ["deformation", "deformations"]:
+        return String("deformation")
+    var quantity = planar_fiber_section_quantity(name)
+    if quantity in ["stiffness", "flexibility"]:
+        return String("")
+    return quantity^

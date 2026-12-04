@@ -2,6 +2,7 @@ from .element_responses import (
     planar_beam_response,
     planar_fiber_response,
     planar_fiber_section_quantity,
+    composite_fiber_section_quantity,
 )
 from engine_api.case_builder import CaseBuilder
 from engine_api.builder.modal_planar import initial_modulus
@@ -692,6 +693,16 @@ def element_response[
             response_kind = "section_deformation"
         else:
             return Reply(List[Float64]())
+    elif (
+        live
+        and kind == "section"
+        and n == 4
+        and element_type in ["forceBeamColumn2d", "dispBeamColumn2d"]
+    ):
+        var quantity = composite_fiber_section_quantity(args.word(3))
+        if not quantity:
+            return Reply(List[Float64]())
+        return Reply(session.element_response(tag, "fiber_section " + quantity, 0))
     elif (
         live
         and kind == "section"
