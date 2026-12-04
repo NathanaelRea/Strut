@@ -35,7 +35,7 @@ from elements.nd_beam_column import (
     planar_integrated_elastic_basic,
     spatial_section_kinematics,
 )
-from sections.nd_fiber import SectionVector
+from sections.nd_fiber import SectionMatrix, SectionVector
 from elements.mixed_beam_column import read_mixed_beam_history
 from elements.force_beam_column2d import (
     force_beam_column2d_fiber_state_count,
@@ -49,9 +49,23 @@ from elements.elastic_timoshenko import elastic_timoshenko_2d, elastic_timoshenk
 from elements.sfi_mvlem_3d import sfi_mvlem_3d_in_plane, sfi_mvlem_3d_recorded_force
 from elements.mvlem_3d import mvlem_3d_recorded_response, mvlem_3d_response
 from elements.beam_loads import beam2d_thermal_load
-from sections.fiber2d import fiber_section2d_fiber_stress_strain
+from sections.fiber2d import (
+    fiber_section2d_fiber_stress_strain,
+    planar_fiber_section_data,
+    planar_fiber_section_tangent,
+)
+from solver.run_case.recorder.beam_matrices import (
+    section_matrix_values,
+    beam_length,
+    beam_section_at_location,
+)
 from sections.thermal_profile2d import ThermalProfile2d
-from sections.fiber3d import fiber_section3d_stress_strain, fiber_section3d_set_trial_from_offset
+from sections.fiber3d import (
+    fiber_section3d_stress_strain,
+    fiber_section3d_set_trial_from_offset,
+    spatial_fiber_section_data,
+    spatial_fiber_section_tangent,
+)
 from elements.tpb1d import tpb1d_response
 from elements.force_beam_column2d import (
     elastic_beam_column2d_global_tangent_and_internal,
@@ -3449,7 +3463,7 @@ def _beam_column3d_section_response(
 def _section_response_for_recorder(
     elem_index: Int,
     elem: ElementInput,
-    section_no: Int,
+    var section_no: Int,
     ndf: Int,
     u: List[Float64],
     element_loads: List[ElementLoadInput],
@@ -3478,8 +3492,72 @@ def _section_response_for_recorder(
     fiber_y: Float64 = 0.0,
     fiber_z: Float64 = 0.0,
     curvature_interpolation: Bool = False,
+    var fiber_response: String = "",
+    fiber_material_by_tag: List[Int] = [],
 ) raises -> List[Float64]:
-    if fiber_material >= 0 and elem.type_tag == ElementTypeTag.ForceBeamColumn3d:
+    if fiber_response.startswith("sectionX "):
+        var words = fiber_response.split(" ")
+        section_no = beam_section_at_location(
+            elem, beam_length(elem, nodes), atof(StringSpan(words[1]))
+        )
+        var quantity = String(fiber_response[byte = 10 + words[1].byte_length() :])
+        fiber_response = quantity^
+        if section_no <= 0:
+            return []
+    if section_no == 0 and fiber_response:
+        var values: List[Float64] = []
+        for point in range(1, elem.num_int_pts + 1):
+            var section_values = _section_response_for_recorder(
+                elem_index,
+                elem,
+                point,
+                ndf,
+                u,
+                element_loads,
+                elem_load_offsets,
+                elem_load_pool,
+                load_scale,
+                nodes,
+                sections_by_id,
+                fiber_section_defs,
+                fiber_section_cells,
+                fiber_section_index_by_id,
+                fiber_section3d_defs,
+                fiber_section3d_cells,
+                fiber_section3d_index_by_id,
+                uniaxial_defs,
+                uniaxial_states,
+                elem_uniaxial_offsets,
+                elem_uniaxial_counts,
+                elem_uniaxial_state_ids,
+                force_basic_offsets,
+                force_basic_counts,
+                force_basic_q,
+                want_deformation,
+                coupled_sections,
+                fiber_material,
+                fiber_y,
+                fiber_z,
+                curvature_interpolation,
+                fiber_response,
+                fiber_material_by_tag,
+            )
+            for value in section_values:
+                values.append(value)
+        return values^
+    var requested_fiber: Optional[Int] = None
+    if fiber_response.startswith("index "):
+        var words = fiber_response.split(" ")
+        var index = Int(atof(StringSpan(words[1])))
+        if index < 0:
+            return []
+        requested_fiber = index
+        var quantity = String(words[2])
+        fiber_response = quantity^
+    if (fiber_material >= 0 or fiber_response) and elem.type_tag in [
+        ElementTypeTag.ForceBeamColumn3d,
+        ElementTypeTag.DispBeamColumn3d,
+    ]:
         if (
             elem.section < 0
             or elem.section >= len(fiber_section3d_index_by_id)
@@ -3487,29 +3565,115 @@ def _section_response_for_recorder(
             or section_no < 1
             or section_no > elem.num_int_pts
         ):
-            abort("fiber recorder requires a forceBeamColumn3d fiber integration point")
-        ref section = fiber_section3d_defs[fiber_section3d_index_by_id[elem.section]]
+            return []
+        var section_index = fiber_section3d_index_by_id[elem.section]
+        ref section = fiber_section3d_defs[section_index]
         if section.fiber_count <= 0 or section.nd_section or section.mixed:
-            abort("fiber recorder requires a uniaxial FiberSection3d")
+            return []
         var local_offset = elem_uniaxial_offsets[elem_index] - section.runtime_state_offset_base
         var point = section_no - 1
         var instance = local_offset // section.fiber_count + point
-        var eps0 = force_basic_offsets[elem_index] + 5 + point
+        var deformation = _beam_column3d_section_response(
+            elem_index,
+            elem,
+            section_no,
+            ndf,
+            u,
+            element_loads,
+            elem_load_offsets,
+            elem_load_pool,
+            load_scale,
+            nodes,
+            sections_by_id,
+            fiber_section3d_defs,
+            fiber_section3d_cells,
+            fiber_section3d_index_by_id,
+            uniaxial_defs,
+            uniaxial_states,
+            elem_uniaxial_offsets,
+            elem_uniaxial_counts,
+            elem_uniaxial_state_ids,
+            force_basic_offsets,
+            force_basic_counts,
+            force_basic_q,
+            True,
+        )
+        if fiber_response.startswith("section "):
+            var name = String(fiber_response[byte=8:])
+            if name == "deformation":
+                return deformation^
+            if name in ["force", "forceAndDeformation"]:
+                var force = _beam_column3d_section_response(
+                    elem_index,
+                    elem,
+                    section_no,
+                    ndf,
+                    u,
+                    element_loads,
+                    elem_load_offsets,
+                    elem_load_pool,
+                    load_scale,
+                    nodes,
+                    sections_by_id,
+                    fiber_section3d_defs,
+                    fiber_section3d_cells,
+                    fiber_section3d_index_by_id,
+                    uniaxial_defs,
+                    uniaxial_states,
+                    elem_uniaxial_offsets,
+                    elem_uniaxial_counts,
+                    elem_uniaxial_state_ids,
+                    force_basic_offsets,
+                    force_basic_counts,
+                    force_basic_q,
+                    False,
+                )
+                if name == "force":
+                    return force^
+                for value in force:
+                    deformation.append(value)
+                return deformation^
+            ref current = fiber_section3d_defs[section_index]
+            if name in ["stiffness", "flexibility"]:
+                ref sec = sections_by_id[elem.section]
+                var tangent = spatial_fiber_section_tangent(
+                    current,
+                    fiber_section3d_cells,
+                    uniaxial_defs,
+                    instance,
+                    deformation,
+                    sec.beam_shear_modulus(elem.type_tag) * sec.J,
+                )
+                return section_matrix_values(tangent, 4, name == "flexibility")
+            return spatial_fiber_section_data(
+                current,
+                fiber_section3d_cells,
+                uniaxial_defs,
+                instance,
+                deformation,
+                fiber_material_by_tag,
+                name,
+            )
         return fiber_section3d_stress_strain(
-            section,
+            fiber_section3d_defs[section_index],
             fiber_section3d_cells,
             uniaxial_defs,
             instance,
             fiber_material,
             fiber_y,
             fiber_z,
-            force_basic_q[eps0],
-            force_basic_q[eps0 + elem.num_int_pts],
-            force_basic_q[eps0 + 2 * elem.num_int_pts],
+            deformation[0],
+            deformation[2],
+            deformation[1],
+            fiber_response,
+            requested_fiber,
         )
-    if fiber_material >= 0:
-        if elem.type_tag != ElementTypeTag.ForceBeamColumn2d or elem.section < 0:
-            abort("fiber stressStrain recorder requires a 2D forceBeamColumn with Fiber section")
+    if fiber_material >= 0 or fiber_response:
+        if (
+            elem.type_tag not in [ElementTypeTag.ForceBeamColumn2d, ElementTypeTag.DispBeamColumn2d]
+            or elem.section < 0
+        ):
+            return []
         ref section = sections_by_id[elem.section]
         if (
             section.type != "FiberSection2d"
@@ -3517,21 +3681,80 @@ def _section_response_for_recorder(
             or section.hinge_radau.is_defined()
             or section.mixed_point_count != 0
         ):
-            abort("fiber stressStrain recorder requires a uniaxial Fiber section")
+            return []
         var ip = section_no - 1
         if ip < 0 or ip >= elem.num_int_pts:
-            abort("fiber stressStrain recorder section index out of range")
-        var basic_offset = force_basic_offsets[elem_index]
+            return []
+        var deformation: List[Float64]
+        if elem.type_tag == ElementTypeTag.DispBeamColumn2d:
+            deformation = _disp_beam_column2d_section_response(
+                elem_index,
+                elem,
+                section_no,
+                ndf,
+                u,
+                element_loads,
+                elem_load_offsets,
+                elem_load_pool,
+                load_scale,
+                nodes,
+                sections_by_id,
+                fiber_section_defs,
+                fiber_section_cells,
+                fiber_section_index_by_id,
+                uniaxial_defs,
+                uniaxial_states,
+                elem_uniaxial_offsets,
+                elem_uniaxial_counts,
+                elem_uniaxial_state_ids,
+                True,
+            )
+        else:
+            var offset = force_basic_offsets[elem_index] + 3 + ip
+            deformation = [force_basic_q[offset], force_basic_q[offset + elem.num_int_pts]]
         ref definition = fiber_section_defs[fiber_section_index_by_id[elem.section]]
         var state_offset = elem_uniaxial_offsets[elem_index] + ip * definition.fiber_count
+        if fiber_response.startswith("section "):
+            var name = String(fiber_response[byte=8:])
+            if name == "deformation":
+                return deformation^
+            if name in ["force", "forceAndDeformation"]:
+                var force = fiber_section2d_trial_resultants(
+                    definition, state_offset, deformation[0], deformation[1]
+                )
+                if name == "force":
+                    return force^
+                return [deformation[0], deformation[1], force[0], force[1]]
+            if name in ["stiffness", "flexibility"]:
+                var response = planar_fiber_section_tangent(
+                    definition, fiber_section_cells, state_offset, deformation, uniaxial_defs
+                )
+                var tangent = SectionMatrix(fill=0.0)
+                tangent[0] = response.k11
+                tangent[1] = response.k12
+                tangent[6] = response.k12
+                tangent[7] = response.k22
+                return section_matrix_values(tangent, 2, name == "flexibility")
+            return planar_fiber_section_data(
+                definition,
+                fiber_section_cells,
+                state_offset,
+                deformation,
+                uniaxial_defs,
+                fiber_material_by_tag,
+                name,
+            )
         return fiber_section2d_fiber_stress_strain(
             definition,
             fiber_section_cells,
             state_offset,
-            force_basic_q[basic_offset + 3 + ip],
-            force_basic_q[basic_offset + 3 + elem.num_int_pts + ip],
+            deformation[0],
+            deformation[1],
             fiber_y,
             fiber_material,
+            uniaxial_defs,
+            fiber_response,
+            requested_fiber,
         )
     if coupled_sections.contains(elem_index):
         if section_no != 1:

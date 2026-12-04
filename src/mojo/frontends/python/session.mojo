@@ -720,6 +720,7 @@ struct PythonSession(Movable):
                 "basicDisp",
                 "basicDisplacement",
                 "section",
+                "sectionX",
             ]
             and self.session.opened
             and tag in self.session.elements

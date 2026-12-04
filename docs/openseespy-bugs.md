@@ -391,12 +391,16 @@ with Strut are:
 
 OpenSeesPy 3.8.0 exits with SIGSEGV for `eleResponse(tag, "section",
 "stiffness")` and `eleResponse(tag, "section", "flexibility")` on
-the planar force- and displacement-based beam-columns in
+the planar and spatial force- and displacement-based beam-columns in
 `scripts/check_element_responses.py`. The all-section branches of
-`ForceBeamColumn2d::setResponse` and `DispBeamColumn2d::setResponse`
+the 2D and 3D `ForceBeamColumn` and `DispBeamColumn` response handlers
 add each section's matrix response to a composite.
 `SRC/recorder/response/CompositeResponse.cpp`,
 `CompositeResponse::addResponse`, stores those responses without
 initializing the composite's output for matrix data. Strut returns an
-empty list for these four probe cases. The numbered section forms
+empty list for these probes. The numbered section forms
 return their individual matrices.
+
+The beam section inventory also isolates invalid `fiberIndex` probes.
+The wheel and Tcl both crash on those probes. See
+[Out-of-range planar fiberIndex can crash](opensees-bugs.md#out-of-range-planar-fiberindex-can-crash).

@@ -1183,3 +1183,17 @@ appears in the report and the remaining cases run. Use `--element` to select a
 probe model (repeatable), `--element-level` to omit section queries, and
 `--sample` to omit source-derived names. The spatial model names end in `3d`.
 Use `--reference-python` to select an interpreter containing the pinned wheel.
+
+Use `--beam-sections all` to report the planar beam-column section inventory
+by element type. Use `--beam-sections fibers` to limit it to the
+coordinate-based fiber material queries.
+
+Pass `--dimension 3` with either filter to use the spatial force-based and
+displacement-based beam-column probe models. The expanded section inventory
+also checks the section selector and direct fiber indices. The spatial and
+planar fiber response fixtures exercise five uniaxial materials beyond the
+elastic range of the steels.
+
+Use `--yielded` to isolate the fiber material calls on both beam-column types
+after three displacement-controlled steps to 0.0033 compressive strain.
+This probes the closest fiber and each of the five material tags separately.

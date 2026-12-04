@@ -4,6 +4,9 @@ from .element_responses import (
     beam_dynamic_response,
     beam_local_response,
     spatial_beam_deformation_response,
+    beam_fiber_material_response,
+    fiber_section_quantity,
+    composite_fiber_section_quantity,
 )
 from engine_api.case_builder import CaseBuilder
 from engine_api.builder.modal_planar import initial_modulus
@@ -29,7 +32,14 @@ from elements.masonry_panel import masonry_response
 from .recorders import canonical_uniaxial_response, quad_field_response
 from ..reply import Reply, numeric_reply
 from engine_api.session import CaseSession
-from ..args import CommandArgs, element_response_index, expect, optional_integer, require
+from ..args import (
+    CommandArgs,
+    element_response_coordinate,
+    element_response_index,
+    expect,
+    optional_integer,
+    require,
+)
 from ..value_args import CommandValue, ValueArgs
 
 
@@ -88,6 +98,22 @@ def element_response[
     else:
         expect(n >= 3, "eleResponse expects an element and response")
         kind = args.word(2)
+    var section_x = (
+        live
+        and kind == "sectionX"
+        and element_type
+        in ["forceBeamColumn2d", "dispBeamColumn2d", "forceBeamColumn3d", "dispBeamColumn3d"]
+    )
+    if section_x:
+        if n < 5:
+            return Reply(List[Float64]())
+        var point = session.element_response(
+            tag, String("fiber_section_location ", element_response_coordinate(args, 3))
+        )
+        if len(point) != 1 or point[0] <= 0.0:
+            return Reply(List[Float64]())
+        section = Int(point[0])
+        kind = "section"
     if command == "eleResponse" and element_type == "SSPquadUP":
         if kind in ["stress", "stresses", "stress2D3"]:
             var components = 3 if kind == "stress2D3" else 0
@@ -709,6 +735,66 @@ def element_response[
             response_kind = "section_deformation"
         else:
             return Reply(List[Float64]())
+    elif (
+        live
+        and kind == "section"
+        and n == 4
+        and element_type
+        in ["forceBeamColumn2d", "dispBeamColumn2d", "forceBeamColumn3d", "dispBeamColumn3d"]
+    ):
+        var quantity = composite_fiber_section_quantity(args.word(3))
+        if not quantity:
+            return Reply(List[Float64]())
+        return Reply(session.element_response(tag, "fiber_section " + quantity, 0))
+    elif (
+        live
+        and kind == "section"
+        and n >= 6
+        and (args.token(3) in ["fiber", "fiberIndex"] or args.token(4) in ["fiber", "fiberIndex"])
+        and element_type
+        in ["forceBeamColumn2d", "dispBeamColumn2d", "forceBeamColumn3d", "dispBeamColumn3d"]
+    ):
+        var all_points = not section_x and args.token(3) in ["fiber", "fiberIndex"]
+        var start = 3 if all_points else 4
+        var form = n - start
+        var index_alias = args.token(start) == "fiberIndex"
+        if form not in [3, 4, 5] or (index_alias and (form != 3 or model_dimension == 3)):
+            return Reply(List[Float64]())
+        var name = beam_fiber_material_response(args.word(n - 1))
+        if not name:
+            return Reply(List[Float64]())
+        var point = 0 if all_points else section if section_x else element_response_index(args, 3)
+        if point <= 0 and not all_points:
+            return Reply(List[Float64]())
+        if form == 3:
+            return Reply(
+                session.element_response(
+                    tag,
+                    String(
+                        "section_fiber_index ", element_response_index(args, start + 1), " ", name
+                    ),
+                    point,
+                )
+            )
+        var material = element_response_index(args, start + 3) if form == 5 else -1
+        if form == 5 and material < 0:
+            return Reply(List[Float64]())
+        return Reply(
+            session.element_response(
+                tag,
+                String(
+                    "section_fiber ",
+                    name,
+                    " ",
+                    element_response_coordinate(args, start + 1),
+                    " ",
+                    material,
+                    " ",
+                    element_response_coordinate(args, start + 2) if model_dimension == 3 else 0.0,
+                ),
+                point,
+            )
+        )
     elif live and kind == "section":
         require(
             element_type
@@ -726,8 +812,25 @@ def element_response[
         )
         if n != 5:
             return Reply(List[Float64]())
-        section = element_response_index(args, 3)
+        if not section_x:
+            section = element_response_index(args, 3)
+        if section <= 0 and element_type in [
+            "forceBeamColumn2d",
+            "dispBeamColumn2d",
+            "forceBeamColumn3d",
+            "dispBeamColumn3d",
+        ]:
+            return Reply(List[Float64]())
         var section_kind = args.word(4)
+        if element_type in [
+            "forceBeamColumn2d",
+            "dispBeamColumn2d",
+            "forceBeamColumn3d",
+            "dispBeamColumn3d",
+        ]:
+            var quantity = fiber_section_quantity(section_kind)
+            if quantity and quantity != "forceAndDeformation":
+                return Reply(session.element_response(tag, "fiber_section " + quantity, section))
         if section_kind in ["force", "forces"]:
             response_kind = "section_force"
         elif section_kind in ["deformation", "deformations"]:

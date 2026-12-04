@@ -24,6 +24,7 @@ from solver.run_case.recorder.beam_geometry import (
 from solver.run_case.recorder.beam_matrices import (
     beam_length,
     beam_section_index,
+    beam_section_at_location,
     elastic_section_tangent,
     flatten_beam_matrix,
     integrate_beam_tangents,
@@ -955,6 +956,12 @@ struct SessionProgress(Movable):
                     elem_index = source
                     kind = "element_force"
             ref elem = model.assembly.typed_elements[elem_index]
+            if kind.startswith("fiber_section_location "):
+                var coordinate = atof(StringSpan(kind[byte=23:]))
+                var point = beam_section_at_location(
+                    elem, beam_length(elem, model.assembly.typed_nodes), coordinate
+                )
+                return SessionResponse(values=[Float64(point)])
             if kind in ["zeroLength basic damping", "zeroLength global damping"]:
                 return SessionResponse(
                     values=zero_length_frequency_damping_response(
@@ -1880,7 +1887,54 @@ struct SessionProgress(Movable):
                     model.assembly.elem_uniaxial_offsets,
                     model.assembly.elem_uniaxial_state_ids,
                 )
-            elif kind == "section_force" or want_defo:
+            elif (
+                kind == "section_force"
+                or want_defo
+                or kind.startswith("section_fiber ")
+                or kind.startswith("section_fiber_index ")
+                or kind.startswith("fiber_section ")
+            ):
+                var fiber_response = String("")
+                var fiber_y = 0.0
+                var fiber_z = 0.0
+                var fiber_material = -1
+                if kind.startswith("fiber_section "):
+                    fiber_response = "section " + String(kind[byte=14:])
+                    if elem.section < 0 or model.assembly.typed_sections_by_id[
+                        elem.section
+                    ].type not in ["FiberSection2d", "FiberSection3d"]:
+                        if fiber_response in ["section stiffness", "section flexibility"]:
+                            return self.query(
+                                SessionQuery(
+                                    "element",
+                                    tag,
+                                    "section_" + String(kind[byte=14:]),
+                                    False,
+                                    sec_no,
+                                ),
+                                replay_time,
+                                committed_pattern_scale,
+                                u,
+                                v,
+                                a,
+                                assembly_state,
+                                frame3d,
+                            )
+                        return SessionResponse()
+                if kind.startswith("section_fiber_index "):
+                    fiber_response = "index " + String(kind[byte=20:])
+                if kind.startswith("section_fiber "):
+                    var words = kind.split(" ")
+                    fiber_response = String(words[1])
+                    fiber_y = atof(StringSpan(words[2]))
+                    if len(words) == 5:
+                        fiber_z = atof(StringSpan(words[4]))
+                    var raw = Int(atof(StringSpan(words[3])))
+                    if raw != -1:
+                        ref mapping = model.assembly.fiber_response_material_by_tag
+                        if raw < 0 or raw >= len(mapping) or mapping[raw] < 0:
+                            return SessionResponse()
+                        fiber_material = mapping[raw]
                 values = _section_response_for_recorder(
                     elem_index,
                     elem,
@@ -1909,7 +1963,12 @@ struct SessionProgress(Movable):
                     force_basic_q,
                     want_defo,
                     shell_cache.coupled_sections,
+                    fiber_material=fiber_material,
+                    fiber_y=fiber_y,
+                    fiber_z=fiber_z,
                     curvature_interpolation=curvature_only,
+                    fiber_response=fiber_response,
+                    fiber_material_by_tag=model.assembly.fiber_response_material_by_tag,
                 )
             else:
                 return SessionResponse(error="unknown element response")

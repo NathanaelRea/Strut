@@ -4,6 +4,9 @@ from .element_responses import (
     beam_dynamic_response,
     beam_local_response,
     spatial_beam_deformation_response,
+    beam_fiber_material_response,
+    fiber_section_quantity,
+    composite_fiber_section_quantity,
 )
 from elements.beam_gt import beam_gt_response_name
 from materials.uniaxial.hysteretic_sm import hysteretic_sm_response_name
@@ -22,9 +25,22 @@ from engine_api.builder.recorders import (
     add_node_recorder,
     add_element_recorder,
     add_drift_recorder,
-    has_force_beam_fiber_section,
+    has_beam_fiber_section,
 )
-from ..args import CommandArgs, element_response_index, expect, require
+from ..args import CommandArgs, element_response_coordinate, element_response_index, expect, require
+
+
+def empty_fiber_section_recorder(
+    mut s: CaseBuilder, var rec: RecorderInput, element: Int, echo_time: Bool, python: Bool
+) -> Reply:
+    if echo_time and python:
+        rec.type_tag = RecorderTypeTag.SessionTime
+        s.input.recorders.append(rec^)
+    else:
+        rec.type_tag = RecorderTypeTag.ContinuumResponse
+        rec.continuum_response = "recorderTime" if echo_time else "empty"
+        add_element_recorder(s, rec, element, [], None)
+    return Reply()
 
 
 def collect_ids[A: CommandArgs](args: A, var i: Int, n: Int) -> List[Int]:
@@ -1406,30 +1422,80 @@ def handle[
             ]
         ):
             return Reply()
-        elif response == "section":
+        elif response == "section" and n - i == 2 and has_beam_fiber_section(s, selected):
+            var quantity = composite_fiber_section_quantity(args.word(i + 1))
+            if not quantity:
+                return empty_fiber_section_recorder(s, rec^, selected[0], echo_time, python)
+            section = 0
+            rec.type_tag = RecorderTypeTag.SectionFiberStressStrain
+            rec.continuum_response = "section " + quantity
+            dofs = []
+        elif response == "section" or (
+            response == "sectionX" and has_beam_fiber_section(s, selected)
+        ):
             expect(i + 2 < n, "section recorder expects index and response")
-            section = element_response_index(args, i + 1)
-            var kind = args.word(i + 2)
-            if kind == "fiber":
+            var by_location = response == "sectionX"
+            var all_points = not by_location and args.token(i + 1) in ["fiber", "fiberIndex"]
+            var start = i + 1 if all_points else i + 2
+            section = 0 if all_points else 1 if by_location else element_response_index(args, i + 1)
+            var kind = args.word(start)
+            var fiber_beam = has_beam_fiber_section(s, selected)
+            if fiber_beam and not (all_points or by_location) and section.value() <= 0:
+                return empty_fiber_section_recorder(s, rec^, selected[0], echo_time, python)
+            if kind in ["fiber", "fiberIndex"]:
                 if (
-                    n - i != 7
-                    or args.word(i + 6) != "stressStrain"
-                    or not has_force_beam_fiber_section(s, selected)
+                    n - start not in [3, 4, 5]
+                    or not fiber_beam
+                    or (kind == "fiberIndex" and (n - start != 3 or s.dimension == 3))
                 ):
                     return Reply()
+                var name = beam_fiber_material_response(args.word(n - 1))
+                if not name:
+                    return empty_fiber_section_recorder(s, rec^, selected[0], echo_time, python)
                 rec.type_tag = RecorderTypeTag.SectionFiberStressStrain
-                rec.fiber_y = args.number(i + 3)
-                rec.fiber_z = args.number(i + 4) if s.dimension == 3 else 0.0
-                rec.fiber_material = args.integer(i + 5)
-                require(rec.fiber_material >= 0, "section fiber stressStrain material tag")
+                if n - start == 3:
+                    rec.continuum_response = String(
+                        "index ", element_response_index(args, start + 1), " ", name
+                    )
+                else:
+                    rec.continuum_response = name^
+                    rec.fiber_y = element_response_coordinate(args, start + 1)
+                    if s.dimension == 3:
+                        rec.fiber_z = element_response_coordinate(args, start + 2)
+                    if n - start == 5:
+                        rec.fiber_material = element_response_index(args, start + 3)
+                        var exists = False
+                        for material in s.input.materials:
+                            exists = exists or material.id == rec.fiber_material
+                        if not exists:
+                            return empty_fiber_section_recorder(
+                                s, rec^, selected[0], echo_time, python
+                            )
+            elif fiber_beam and fiber_section_quantity(kind):
+                rec.type_tag = RecorderTypeTag.SectionFiberStressStrain
+                rec.continuum_response = "section " + fiber_section_quantity(kind)
             elif kind in ["force", "forces"]:
                 rec.type_tag = RecorderTypeTag.SectionForce
             elif kind in ["deformation", "deformations"]:
                 rec.type_tag = RecorderTypeTag.SectionDeformation
+            if fiber_beam and rec.type_tag == RecorderTypeTag.Unknown:
+                return empty_fiber_section_recorder(s, rec^, selected[0], echo_time, python)
             require(
                 rec.type_tag != RecorderTypeTag.Unknown, "Element section recorder response " + kind
             )
-            if rec.type_tag != RecorderTypeTag.SectionFiberStressStrain:
+            if by_location:
+                if rec.type_tag == RecorderTypeTag.SectionForce:
+                    rec.continuum_response = "section force"
+                elif rec.type_tag == RecorderTypeTag.SectionDeformation:
+                    rec.continuum_response = "section deformation"
+                rec.type_tag = RecorderTypeTag.SectionFiberStressStrain
+                rec.continuum_response = String(
+                    "sectionX ",
+                    element_response_coordinate(args, i + 1),
+                    " ",
+                    rec.continuum_response,
+                )
+            elif rec.type_tag != RecorderTypeTag.SectionFiberStressStrain:
                 rec.delta_t = 0.0
             dofs = []
     require(rec.type_tag != RecorderTypeTag.Unknown, family + " recorder response " + response)

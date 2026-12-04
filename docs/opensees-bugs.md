@@ -3509,8 +3509,8 @@ in `scripts/direct_tcl_support.py`. The CLI regression exercises the original
 
 ## All-section matrix responses can dereference a null vector
 
-- **Source** `element/forceBeamColumn/ForceBeamColumn2d.cpp` and `element/dispBeamColumn/DispBeamColumn2d.cpp` build a `CompositeResponse` for an unnumbered `section` query. `recorder/response/CompositeResponse.cpp` only initializes output storage for scalar, vector and ID responses, yet accepts matrix children. `element/Information.cpp` dereferences the resulting null vector in `getData()`.
-- **Effect** OpenSeesPy 3.8.0.0 exits with SIGSEGV on `section stiffness` and `section flexibility` for these planar elements. The pinned Tcl 3.8.0 binary also exits with SIGSEGV on the unnumbered stiffness query.
+- **Source** The 2D and 3D force-based and displacement-based beam-column classes build a `CompositeResponse` for an unnumbered `section` query. `recorder/response/CompositeResponse.cpp` only initializes output storage for scalar, vector and ID responses, yet accepts matrix children. `element/Information.cpp` dereferences the resulting null vector in `getData()`.
+- **Effect** OpenSeesPy 3.8.0.0 exits with SIGSEGV on `section stiffness` and `section flexibility` for these planar and spatial elements. The pinned Tcl 3.8.0 binary also exits with SIGSEGV on these unnumbered spatial matrix queries and on the unnumbered planar stiffness query.
 - **Strut** Returns an empty result for these unnumbered forms. Numbered matrix queries use the selected section's response.
 - **Cases** The `forceBeamColumn` and `dispBeamColumn` cases in `scripts/check_element_responses.py`.
 
@@ -3541,3 +3541,17 @@ in `scripts/direct_tcl_support.py`. The CLI regression exercises the original
 - **Effect** Without sensitivity analysis, `dvdh` returns one zero for PDelta and three zeros for Linear and Corotational transformations.
 - **Strut** Preserves those query widths. The element recorder allocates three output columns from the original response vector and fills the extra slots with zeros.
 - **Case** `beam_geometry_responses` checks the PDelta fallback against the planar Linear response.
+
+## Beam-column sectionX can round a location across the midpoint
+
+- **Source** `ForceBeamColumn2d::setResponse`, `ForceBeamColumn3d::setResponse`, `DispBeamColumn2d::setResponse`, and `DispBeamColumn3d::setResponse` store the `sectionX` coordinate and current minimum distance in `float` while comparing against double-precision integration locations.
+- **Effect** Two nearby coordinates can select the same integration point when one is across the midpoint in double precision.
+- **Strut** The selector uses the same conversions before comparing the distances.
+- **Tests** The planar and spatial fiber fixtures check the `sectionX` query and recorder forms.
+
+## Out-of-range planar fiberIndex can crash
+
+- **Source** `FiberSection2d::setResponse` indexes `theMaterials` directly in the `fiberIndex` branch. The `fiber` branch checks the requested index first.
+- **Effect** Tcl and OpenSeesPy 3.8.0 can exit with SIGSEGV for a numbered section response such as `section 1 fiberIndex 1000 stress` on a small fiber section.
+- **Strut** Returns an empty response for an invalid index.
+- **Tests** The beam section inventory probes the invalid index in an isolated process. The `planar_fiber_responses` fixture exercises an in-range index.

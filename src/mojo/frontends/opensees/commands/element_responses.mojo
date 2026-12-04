@@ -129,3 +129,56 @@ def beam_dynamic_response(element_type: String, name: String) -> Optional[String
         if name in ["inertialForce", "inertialForces"]:
             return String("beamDynamic inertia")
     return None
+
+
+def beam_fiber_material_response(name: String) -> String:
+    if name in ["stressANDstrain", "stressAndStrain"]:
+        return String("stressStrain")
+    if name == "stressANDstrainANDtangent":
+        return String("stressStrainTangent")
+    if name in ["energy", "Energy"]:
+        return String("energy")
+    if name == "tempANDelong":
+        return String("TempElong")
+    if name in [
+        "stress",
+        "strain",
+        "stressStrain",
+        "tangent",
+        "stressStrainTangent",
+        "plasticStrain",
+        "TempElong",
+    ]:
+        return name
+    return String("")
+
+
+def fiber_section_quantity(name: String) -> String:
+    if name in ["numFailedFiber", "numFiberFailed"]:
+        return String("numFailedFiber")
+    if name in ["hasFailed", "hasSectionFailed", "sectionFailed"]:
+        return String("hasFailed")
+    if name in ["energy", "Energy"]:
+        return String("energy")
+    if name in [
+        "code",
+        "centroid",
+        "fiberData",
+        "fiberData2",
+        "stiffness",
+        "flexibility",
+        "forceAndDeformation",
+    ]:
+        return name
+    return String("")
+
+
+def composite_fiber_section_quantity(name: String) -> String:
+    if name in ["force", "forces"]:
+        return String("force")
+    if name in ["deformation", "deformations"]:
+        return String("deformation")
+    var quantity = fiber_section_quantity(name)
+    if quantity in ["stiffness", "flexibility"]:
+        return String("")
+    return quantity^

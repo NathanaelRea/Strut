@@ -384,10 +384,20 @@ def _remap_compact_index_or_abort(raw_id: Int, raw_to_compact: List[Int], label:
 def remap_fiber_recorder_materials(mut recorders: List[RecorderInput], material_by_id: List[Int]):
     for i in range(len(recorders)):
         ref recorder = recorders[i]
-        if recorder.type_tag == RecorderTypeTag.SectionFiberStressStrain:
-            recorder.fiber_material = _remap_compact_index_or_abort(
-                recorder.fiber_material, material_by_id, "fiber recorder uniaxial material"
-            )
+        if (
+            recorder.type_tag == RecorderTypeTag.SectionFiberStressStrain
+            and recorder.fiber_material >= 0
+        ):
+            var tag = recorder.fiber_material
+            if recorder.continuum_response and (
+                tag >= len(material_by_id) or material_by_id[tag] < 0
+            ):
+                # A coordinate selector with no matching material has no response.
+                recorder.fiber_material = -2
+            else:
+                recorder.fiber_material = _remap_compact_index_or_abort(
+                    tag, material_by_id, "fiber recorder uniaxial material"
+                )
 
 
 def _set_elem_dir(mut elem: ElementInput, idx: Int, value: Int):
@@ -7171,6 +7181,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         var compact = material_index_by_raw_id[raw_id]
         if compact >= 0:
             state.recorder_material_by_id[raw_id] = uniaxial_def_by_id[compact]
+    state.model.assembly.fiber_response_material_by_tag = state.recorder_material_by_id.copy()
     state.material_index_by_raw_id = material_index_by_raw_id^
     state.nd_material_alias = nd_material_alias^
     remap_fiber_recorder_materials(input.recorders, state.recorder_material_by_id)

@@ -1,0 +1,176 @@
+if "ops" not in globals():
+    import openseespy.opensees as ops
+
+
+materials = (
+    ("Steel01", 50.0, 29000.0, 0.02),
+    ("Steel02", 50.0, 29000.0, 0.02, 18.0, 0.925, 0.15),
+    ("Concrete01", -4.0, -0.002, -1.0, -0.008),
+    ("Concrete02", -4.0, -0.002, -1.0, -0.008, 0.1, 0.4, 200.0),
+    ("Elastic", 29000.0),
+)
+accepted = (
+    "stress",
+    "strain",
+    "stressStrain",
+    "stressANDstrain",
+    "stressAndStrain",
+    "tangent",
+    "stressStrainTangent",
+    "stressANDstrainANDtangent",
+    "plasticStrain",
+    "TempElong",
+    "tempANDelong",
+    "energy",
+    "Energy",
+)
+rejected = ("strainAndStress", "stresses", "strains")
+section_responses = (
+    "force",
+    "forces",
+    "deformation",
+    "deformations",
+    "forceAndDeformation",
+    "stiffness",
+    "flexibility",
+    "fiberData",
+    "fiberData2",
+    "centroid",
+    "code",
+    "energy",
+    "Energy",
+    "hasFailed",
+    "hasSectionFailed",
+    "sectionFailed",
+    "numFailedFiber",
+    "numFiberFailed",
+)
+
+for element in ("forceBeamColumn", "dispBeamColumn"):
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 3)
+    ops.node(1, 0.0, 0.0)
+    ops.node(2, 100.0, 0.0)
+    ops.fix(1, 1, 1, 1)
+    ops.fix(2, 0, 1, 1)
+    for tag, (material, *params) in enumerate(materials, 1):
+        ops.uniaxialMaterial(material, tag, *params)
+    ops.uniaxialMaterial("MinMax", 6, 5, "-min", -0.0025)
+    ops.section("Fiber", 1)
+    for tag in range(1, len(materials) + 1):
+        ops.fiber(tag - 3, 0.0, 1.0, tag)
+    ops.fiber(-2, 2.0, 0.25, 1)
+    ops.fiber(3.0, 0.0, 0.125, 6)
+    ops.geomTransf("Linear", 1)
+    ops.beamIntegration("Lobatto", 1, 1, 3)
+    ops.element(element, 1, 1, 2, 1, 1)
+    for name in accepted:
+        ops.recorder(
+            "Element",
+            "-file",
+            f"{element}-{name}.out",
+            "-ele",
+            1,
+            "section",
+            1,
+            "fiber",
+            -1.5,
+            10.0,
+            name,
+        )
+    for name in section_responses:
+        ops.recorder(
+            "Element",
+            "-file",
+            f"{element}-section-{name}.out",
+            "-ele",
+            1,
+            "section",
+            1,
+            name,
+        )
+    for name in section_responses:
+        if name not in ("stiffness", "flexibility"):
+            ops.recorder(
+                "Element",
+                "-file",
+                f"{element}-all-sections-{name}.out",
+                "-ele",
+                1,
+                "section",
+                name,
+            )
+    for name in ("force", "deformation", "fiberData", "stiffness"):
+        ops.recorder(
+            "Element",
+            "-file",
+            f"{element}-sectionX-{name}.out",
+            "-ele",
+            1,
+            "sectionX",
+            75.01,
+            name,
+        )
+    ops.recorder(
+        "Element",
+        "-file",
+        f"{element}-sectionX-fiber.out",
+        "-ele",
+        1,
+        "sectionX",
+        75.01,
+        "fiber",
+        -1.5,
+        10.0,
+        "stressAndStrain",
+    )
+    ops.recorder(
+        "Element",
+        "-file",
+        f"{element}-indexed-fiber.out",
+        "-ele",
+        1,
+        "section",
+        1,
+        "fiberIndex",
+        0,
+        "stressStrain",
+    )
+    ops.recorder(
+        "Element",
+        "-file",
+        f"{element}-all-sections-fiber.out",
+        "-ele",
+        1,
+        "section",
+        "fiber",
+        -1.5,
+        10.0,
+        "stressStrain",
+    )
+    ops.timeSeries("Linear", 1)
+    ops.pattern("Plain", 1, 1)
+    ops.load(2, -1.0, 0.0, 0.0)
+    ops.constraints("Plain")
+    ops.numberer("Plain")
+    ops.system("BandGeneral")
+    ops.test("NormDispIncr", 1.0e-11, 30)
+    ops.algorithm("Newton")
+    ops.integrator("DisplacementControl", 2, 1, -0.11)
+    ops.analysis("Static")
+    ops.analyze(3)
+    ops.eleResponse(1, "section", "fiber", -1.5, 10.0, "stressStrain")
+    ops.eleResponse(1, "section", "fiber", -1.5, 10.0, 1, "stressStrain")
+    ops.eleResponse(1, "section", 1, "fiberIndex", 0, "stressStrain")
+    for name in section_responses:
+        ops.eleResponse(1, "section", 1, name)
+        if name not in ("stiffness", "flexibility"):
+            ops.eleResponse(1, "section", name)
+    for name in section_responses:
+        ops.eleResponse(1, "sectionX", 75.01, name)
+    ops.eleResponse(1, "sectionX", 75.01, "fiber", -1.5, 10.0, "stressAndStrain")
+    for name in (*accepted, *rejected):
+        ops.eleResponse(1, "section", 1, "fiber", -1.5, 10.0, name)
+        for tag in range(1, len(materials) + 1):
+            ops.eleResponse(1, "section", 1, "fiber", 0.0, 0.0, tag, name)
+ops.wipe()
