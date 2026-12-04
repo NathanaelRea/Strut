@@ -2,7 +2,7 @@ from .element_responses import (
     corot_truss_response,
     auxiliary_truss_response,
     feap_truss_response,
-    zero_length_contact_2d_response,
+    zero_length_contact_response,
     n4_material_response_name,
     inertia_truss_response,
     coupled_zero_length_response,
@@ -547,7 +547,7 @@ def handle[
     var any_multi_fp = False
     var all_corot_truss2 = True
     var all_truss2 = True
-    var all_zero_length_contact_2d = True
+    var all_zero_length_contacts = True
     var all_feap_truss = True
     var all_truss = True
     var all_coupled_zero_lengths = True
@@ -661,9 +661,10 @@ def handle[
                     all_corot_truss2 and element.type == "corotTruss" and Bool(element.truss_aux)
                 )
                 all_truss2 = all_truss2 and element.type == "truss" and Bool(element.truss_aux)
-                all_zero_length_contact_2d = (
-                    all_zero_length_contact_2d and element.type == "zeroLengthContact2D"
-                )
+                all_zero_length_contacts = all_zero_length_contacts and element.type in [
+                    "zeroLengthContact2D",
+                    "zeroLengthContact3D",
+                ]
                 all_feap_truss = all_feap_truss and element.type == "fTruss"
                 all_truss = all_truss and element.type == "truss"
                 all_coupled_zero_lengths = (
@@ -772,8 +773,10 @@ def handle[
         var resolved = Optional(corot_truss_response(response)) if kinds[
             0
         ] == "corotTruss" else planar_beam_response(kinds[0], response)
-        if all_zero_length_contact_2d:
-            resolved = Optional(zero_length_contact_2d_response(response))
+        if all_zero_length_contacts:
+            resolved = Optional(
+                zero_length_contact_response(response, kinds[0] == "zeroLengthContact2D")
+            )
         elif all_feap_truss:
             resolved = Optional(feap_truss_response(response))
         elif all_inertia_truss:
@@ -792,8 +795,10 @@ def handle[
                 var candidate = Optional(
                     corot_truss_response(response)
                 ) if kind == "corotTruss" else planar_beam_response(kind, response)
-                if all_zero_length_contact_2d:
-                    candidate = Optional(zero_length_contact_2d_response(response))
+                if all_zero_length_contacts:
+                    candidate = Optional(
+                        zero_length_contact_response(response, kind == "zeroLengthContact2D")
+                    )
                 elif all_feap_truss:
                     candidate = Optional(feap_truss_response(response))
                 elif all_inertia_truss:
@@ -840,7 +845,7 @@ def handle[
         var asd_response = response
         if n - i == 3 and response in ["material", "integrPoint"] and args.token(i + 1) == "1":
             asd_response = args.word(i + 2)
-        if all_zero_length_contact_2d and response.startswith("contact "):
+        if all_zero_length_contacts and response.startswith("contact "):
             rec.type_tag = RecorderTypeTag.ElementLocalForce
             rec.local_element_response = response
         elif all_feap_truss and response.startswith("fTruss "):

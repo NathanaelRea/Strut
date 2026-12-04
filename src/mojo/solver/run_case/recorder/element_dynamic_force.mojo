@@ -380,7 +380,7 @@ def feap_truss_damping_response(
     return [-x * force, -y * force, x * force, y * force]
 
 
-def zero_length_contact_2d_values(
+def zero_length_contact_values(
     model: AnalysisModel,
     state: AssemblyState,
     index: Int,
@@ -390,35 +390,49 @@ def zero_length_contact_2d_values(
     response: String,
 ) -> List[Float64]:
     ref elem = model.assembly.typed_elements[index]
-    var contact = state.shell_cache.zero_length_contacts[
-        state.shell_cache.zero_length_contact_index[index]
-    ].copy()
     var matrix: List[Float64] = []
-    _ = contact.evaluate(u, True, matrix)
-    if response == "contact pressure":
-        return [contact.pressure]
-    if response == "contact gap":
-        return [contact.gap]
+    var committed: List[Float64] = []
+    var factors = _rayleigh_coefficients(elem, damping, False)
+    var width = elem.dof_count
+    var initial: List[Float64] = []
+    if factors[3] != 0.0 and response in ["contact damping", "contact inertia"]:
+        # Contact commits bypass Element::commitState.
+        initial.resize(len(u), 0.0)
+    if elem.type == "zeroLengthContact2D":
+        var contact = state.shell_cache.zero_length_contacts[
+            state.shell_cache.zero_length_contact_index[index]
+        ].copy()
+        _ = contact.evaluate(u, True, matrix)
+        if response == "contact pressure":
+            return [contact.pressure]
+        if response == "contact gap":
+            return [contact.gap]
+        if len(initial):
+            contact.stick = 0.0
+            _ = contact.evaluate(initial, True, committed)
+    else:
+        var contact = state.shell_cache.spatial_contacts[
+            state.shell_cache.spatial_contact_index[index]
+        ].copy()
+        _ = contact.evaluate(u, True, matrix)
+        if len(initial):
+            contact.stick1 = 0.0
+            contact.stick2 = 0.0
+            _ = contact.evaluate(initial, True, committed)
     if response == "contact stiffness":
         return matrix^
-    var width = elem.dof_count
     var values = List[Float64](length=width, fill=0.0)
     if len(velocity) == 0:
         return values^
-    var factors = _rayleigh_coefficients(elem, damping, False)
     var beta = factors[1] + factors[2]
-    var committed: List[Float64] = []
-    if factors[3] != 0.0:
-        # The upstream contact commit bypasses Element::commitState.
-        var initial = List[Float64](length=len(u), fill=0.0)
-        contact.stick = 0.0
-        _ = contact.evaluate(initial, True, committed)
+    var offset = model.assembly.elem_dof_offsets[index]
+    ref dofs = model.assembly.elem_dof_pool
     for i in range(width):
         for j in range(width):
             var term = beta * matrix[i * width + j]
             if factors[3] != 0.0:
                 term += factors[3] * committed[i * width + j]
-            values[i] += term * velocity[contact.dofs[j]]
+            values[i] += term * velocity[dofs[offset + j]]
         if response == "contact inertia":
             values[i] = -values[i]
     return values^

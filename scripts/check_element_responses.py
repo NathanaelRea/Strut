@@ -37,16 +37,27 @@ def model(ops, kind):
         ops.fix(2, 0, 1)
         ops.uniaxialMaterial("Steel01", 1, 50.0, 29000.0, 0.02)
         ops.element("truss", 1, 1, 2, 2.0, 1)
-    elif kind == "zeroLengthContact2D":
+    elif kind in ("zeroLengthContact2D", "zeroLengthContact3D"):
+        dimension = 2 if kind == "zeroLengthContact2D" else 3
         ops.wipe()
-        ops.model("basic", "-ndm", 2, "-ndf", 2)
-        ops.node(1, 0.0, 0.0)
-        ops.node(2, 0.0, 0.0)
-        ops.fix(1, 1, 1)
-        ops.mass(2, 1.0, 1.0)
+        ops.model("basic", "-ndm", dimension, "-ndf", dimension)
+        ops.node(1, *([0.0] * dimension))
+        ops.node(2, *([0.0] * dimension))
+        ops.fix(1, *([1] * dimension))
+        ops.mass(2, *([1.0] * dimension))
         ops.uniaxialMaterial("Elastic", 10, 180.0)
-        ops.element("zeroLength", 10, 1, 2, "-mat", 10, 10, "-dir", 1, 2)
-        ops.element(kind, 1, 2, 1, 10000.0, 4000.0, 0.35, "-normal", 0.0, 2.0)
+        ops.element(
+            "zeroLength",
+            10,
+            1,
+            2,
+            "-mat",
+            *([10] * dimension),
+            "-dir",
+            *range(1, dimension + 1),
+        )
+        contact = ("-normal", 0.0, 2.0) if dimension == 2 else (2.0, 3)
+        ops.element(kind, 1, 2, 1, 10000.0, 4000.0, 0.35, *contact)
         ops.rayleigh(0.0, 0.001, 0.002, 0.003)
     elif kind == "fTruss2d":
         ops.wipe()
@@ -192,6 +203,8 @@ def model(ops, kind):
     ops.pattern("Plain", 1, 1)
     if kind == "zeroLengthContact2D":
         ops.load(2, 13.0, -120.0)
+    elif kind == "zeroLengthContact3D":
+        ops.load(2, 13.0, 6.0, -120.0)
     elif kind.startswith("N4BiaxialTruss"):
         ops.load(2, 120.0, *([0.0] * (dimension - 1)))
         ops.load(4, -110.0, *([0.0] * (dimension - 1)))
@@ -217,7 +230,7 @@ def model(ops, kind):
     ops.test("NormDispIncr", 1e-10, 20)
     ops.algorithm("Newton")
     if kind == "zeroLength" or kind.startswith(
-        ("twoNodeLink", "InertiaTruss", "fTruss", "zeroLengthContact2D")
+        ("twoNodeLink", "InertiaTruss", "fTruss", "zeroLengthContact")
     ):
         ops.integrator("Newmark", 0.5, 0.25)
         ops.analysis("Transient")
@@ -329,6 +342,7 @@ CLASSES = {
     "InertiaTruss2d": "truss/InertiaTruss",
     "InertiaTruss3d": "truss/InertiaTruss",
     "zeroLengthContact2D": "zeroLength/ZeroLengthContact2D",
+    "zeroLengthContact3D": "zeroLength/ZeroLengthContact3D",
     "fTruss2d": "Element",
     "N4BiaxialTruss2d": "truss/N4BiaxialTruss",
     "N4BiaxialTruss3d": "truss/N4BiaxialTruss",

@@ -650,6 +650,7 @@ struct PythonSession(Movable):
                 "N4BiaxialTruss",
                 "fTruss",
                 "zeroLengthContact2D",
+                "zeroLengthContact3D",
                 "LehighJoint2D",
                 "elastomericBearingBoucWenMod",
                 "componentElement2d",
