@@ -677,6 +677,15 @@ def handle[
             if unanimous:
                 response = resolved.value()
                 if response == "":
+                    if echo_time:
+                        rec.delta_t = delta
+                        if python:
+                            rec.type_tag = RecorderTypeTag.SessionTime
+                            s.input.recorders.append(rec^)
+                        else:
+                            rec.type_tag = RecorderTypeTag.ContinuumResponse
+                            rec.continuum_response = "recorderTime"
+                            add_element_recorder(s, rec, selected[0], [], None)
                     return Reply()
     var filter_material_points = False
     var section: Optional[Int] = None
