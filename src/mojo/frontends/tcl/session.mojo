@@ -1,5 +1,5 @@
 from frontends.opensees.reply import Reply
-from tag_types import AnalysisAlgorithmTag
+from tag_types import AnalysisAlgorithmTag, IntegratorTypeTag
 from frontends.opensees.commands.stochastic_process import definition_commands
 from frontends.opensees.commands.log_file import configure_log, write_diagnostic
 from .files import LOG_PUTS
@@ -1070,6 +1070,17 @@ def _session_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
                     state[].modal_recorders[i].active = False
                 state[].modal_time_recording = False
         if command == "analyze":
+            ref builder = state[].session.builder
+            if (
+                builder.analysis_state.integrator
+                and builder.analysis_state.integrator.value().integrator_tag
+                == IntegratorTypeTag.DisplacementControl
+            ):
+                for element in builder.input.elements:
+                    require(
+                        element.type not in ["ElastomericX", "LeadRubberX"],
+                        "live DisplacementControl for element " + element.type,
+                    )
             if state[].has_active_modal_recorders():
                 state[].session.ensure_mode_shapes()
         var reply = state[].session.dispatch(command, args, TclHost(args))

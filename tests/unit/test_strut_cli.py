@@ -58,6 +58,7 @@ def test_cli_live_result(tmp_path, args):
     line = next(
         line for line in result.stdout.splitlines() if "Vertical Deflection is" in line
     )
+    assert result.stdout.count("Vertical Deflection is") == 1
     assert float(line.split()[-1]) == pytest.approx(0.703976270847434)
     assert (tmp_path / "truss1").is_dir()
 
@@ -74,10 +75,14 @@ def test_cli_examples(tmp_path, script, message):
     result = run_cli(script, cwd=tmp_path)
     assert result.returncode == 0, result.stderr
     if message:
-        assert message in result.stdout
+        assert result.stdout.count(message) == 1
     else:
-        assert "type: Truss " in result.stderr
-        assert "type: CorotTruss " in result.stderr
+        staged = run_cli("--input-tcl", script, "--output", "staged", cwd=tmp_path)
+        assert staged.returncode == 1
+        assert "unsupported builder state" in staged.stderr
+        for element_type in ("Truss", "CorotTruss"):
+            assert result.stderr.count(f"Element: 1 type: {element_type} ") == 1
+            assert result.stderr.count(f"Element: 2 type: {element_type} ") == 1
 
 
 @pytest.mark.parametrize("mode", [("--interactive-tcl",), ("--input-tcl",)])
@@ -111,3 +116,135 @@ def test_cli_rejects_invalid_input_cache(tmp_path):
     result = run_cli("--input-bin", cache, "--output", tmp_path / "out")
     assert result.returncode == 2
     assert result.stderr == "invalid native input cache magic\n"
+
+
+def test_automatic_query_unwinds_catch_and_replays_output(tmp_path):
+    script = tmp_path / "query.tcl"
+    (tmp_path / "trace.out").write_text("original\n")
+    (tmp_path / "query_body.tcl").write_text(
+        """
+proc check_result {} {
+    set query [join {node Disp} {}]
+    catch {
+        if {[$query 2 1] < 0.49} {error "placeholder displacement"}
+    } message
+    if {$message ne ""} {error $message}
+    puts "query completed"
+}
+check_result
+"""
+    )
+    script.write_text(
+        """
+puts "before analysis"
+set trace [open trace.out a]
+puts $trace "appended once"
+close $trace
+model basic -ndm 1 -ndf 1
+node 1 0
+node 2 1
+fix 1 1
+uniaxialMaterial Elastic 1 2
+element truss 1 1 2 1 1
+timeSeries Linear 1
+pattern Plain 1 1 {load 2 1}
+constraints Plain
+numberer Plain
+system BandGeneral
+algorithm Linear
+integrator LoadControl 1
+analysis Static
+analyze 1
+source query_body.tcl
+"""
+    )
+    result = run_cli(script.name, cwd=tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == ["before analysis", "query completed"]
+    assert (tmp_path / "trace.out").read_text() == "original\n"
+    assert (tmp_path / "query" / "trace.out").read_text() == "original\nappended once\n"
+
+
+def test_automatic_keeps_staged_recorder_files(tmp_path):
+    # The live session rejects the prescribed-displacement analysis in this case.
+    script = "elem_beam_contact_2dp.tcl"
+    shutil.copy(ROOT / "tests/fixtures/strut_parity" / script, tmp_path)
+    staged = run_cli("--input-tcl", script, "--output", "staged", cwd=tmp_path)
+    automatic = run_cli(script, "--output", "automatic", cwd=tmp_path)
+    assert staged.returncode == automatic.returncode == 0, (
+        staged.stderr,
+        automatic.stderr,
+    )
+    expected = {p.name: p.read_bytes() for p in (tmp_path / "staged").glob("*.out")}
+    assert expected
+    assert {
+        p.name: p.read_bytes() for p in (tmp_path / "automatic").glob("*.out")
+    } == expected
+
+
+def test_automatic_prints_output_before_script_error(tmp_path):
+    (tmp_path / "error.tcl").write_text('puts "before error"\nerror "script failed"\n')
+    result = run_cli("error.tcl", cwd=tmp_path)
+    assert result.returncode == 1
+    assert result.stdout == "before error\n"
+    assert "script failed" in result.stderr
+
+
+def test_automatic_replays_failed_analyze_in_tcl(tmp_path):
+    (tmp_path / "retry.tcl").write_text(
+        """
+model basic -ndm 1 -ndf 1
+node 1 0
+node 2 1
+fix 1 1
+uniaxialMaterial Steel01 1 1 10 0.1
+element truss 1 1 2 1 1
+timeSeries Linear 1
+pattern Plain 1 1 {load 2 5}
+constraints Plain
+numberer Plain
+system BandGeneral
+algorithm Newton
+test NormDispIncr 1e-12 1 0
+integrator LoadControl 1
+analysis Static
+set status [analyze 1]
+if {$status != 0} {
+    puts "retrying failed step"
+    test NormDispIncr 1e-12 10 0
+    set status [analyze 1]
+}
+if {$status != 0} {error "retry failed"}
+puts "analysis succeeded"
+"""
+    )
+    result = run_cli("retry.tcl", cwd=tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == ["retrying failed step", "analysis succeeded"]
+
+
+@pytest.mark.parametrize(
+    ("script", "element"),
+    [
+        ("elem_elastomeric_x_cyclic", "ElastomericX"),
+        ("elem_lead_rubber_x_cyclic", "LeadRubberX"),
+    ],
+)
+def test_live_bearing_displacement_control_reports_unsupported(
+    tmp_path, script, element
+):
+    name = script + ".tcl"
+    shutil.copy(ROOT / "tests/fixtures/strut_parity" / name, tmp_path)
+    result = run_cli("--interactive-tcl", name, cwd=tmp_path)
+    assert result.returncode == 1
+    assert result.stderr.splitlines() == [
+        f"native Tcl error: analyze: unsupported live DisplacementControl for element {element}"
+    ]
+
+
+@pytest.mark.parametrize("variant", ["fixed", "projected", "updated"])
+def test_live_joint3d_center_load(tmp_path, variant):
+    name = f"elem_joint_3d_{variant}.tcl"
+    shutil.copy(ROOT / "tests/fixtures/strut_parity" / name, tmp_path)
+    result = run_cli("--interactive-tcl", name, cwd=tmp_path)
+    assert result.returncode == 0, result.stderr

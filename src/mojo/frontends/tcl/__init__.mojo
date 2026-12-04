@@ -1,4 +1,4 @@
-from frontends.opensees.commands.log_file import configure_log, write_diagnostic
+from frontends.opensees.commands.log_file import configure_log, reset_tcl_log, write_diagnostic
 from frontends.opensees.args import expect
 from .files import LOG_PUTS
 from frontends.opensees.dispatch import dispatch_builder
@@ -38,6 +38,7 @@ from .arguments import (
     register,
     create_interpreter,
     request_tcl_exit,
+    tcl_string,
 )
 
 
@@ -50,12 +51,13 @@ struct TclState:
     var reliability: TclReliability
     var next_recorder_tag: Int
     var recorder_sources: List[RecorderSource]
+    var automatic: Bool
     var capture_recorders: Bool
     var evaluated_in_interpreter: Bool
     var model_metadata: ModelMetadata
     var object_classes: Dict[Tuple[String, Int], String]
 
-    def __init__(out self, capture_recorders: Bool):
+    def __init__(out self, capture_recorders: Bool, automatic: Bool):
         self.builder = CaseBuilder()
         self.reason = ""
         self.exit_code = None
@@ -63,6 +65,7 @@ struct TclState:
         self.runtime = TclRuntime()
         self.reliability = TclReliability()
         self.next_recorder_tag = 0
+        self.automatic = automatic
         self.capture_recorders = capture_recorders
         self.evaluated_in_interpreter = False
         self.model_metadata = ModelMetadata()
@@ -113,6 +116,24 @@ def _dispatch_callback(
             state[].commands.end_pattern(state[].builder)
             return 0
         var args = TclArgs(interp, words, end)
+        if (
+            state[].automatic
+            and len(state[].builder.input.stages) > 0
+            and command
+            in [
+                "nodeDisp",
+                "nodePressure",
+                "getTime",
+                "getLoadFactor",
+                "getEleLoadData",
+                "eigen",
+                "print",
+                "printModel",
+            ]
+            and not (command in ["print", "printModel"] and end > 1 and args.token(1) == "-JSON")
+        ):
+            state[].reason = command + ": requires live analysis results"
+            return cancel_staged_eval(interp)
         if command in ["exit", "quit"]:
             state[].exit_code = request_tcl_exit(args)
             return 1
@@ -134,6 +155,19 @@ def _dispatch_callback(
             result(interp, "")
             return 0
         if command == "logFile":
+            if state[].automatic and args.count() > 1:
+                var name = String("::strut_pending_log")
+                _ = external_call["Tcl_SetVar2Ex", Int](
+                    interp, name.as_c_string_span().ptr(), Int(0), words[unsafe_offset=1], Int32(0)
+                )
+                if (
+                    eval(
+                        interp,
+                        "::strut_io::save_for_replay [::strut_file normalize $::strut_pending_log]",
+                    )
+                    != 0
+                ):
+                    return 1
             if not configure_log(args):
                 return 1
             state[].evaluated_in_interpreter = True
@@ -185,7 +219,12 @@ def _dispatch_callback(
             return 0
         var previous_mode = state[].commands.tester_mode()
         var reply = dispatch_builder(
-            state[].builder, state[].commands, command, args, TclHost(args), registered_as
+            state[].builder,
+            state[].commands,
+            command,
+            args,
+            TclHost(args, state[].automatic),
+            registered_as,
         )
         if command in [
             "convertBinaryToText",
@@ -252,6 +291,8 @@ def _dispatch_callback(
         var message = label + ": " + String(error)
         if String(error).startswith("unsupported ") and state[].reason == "":
             state[].reason = message
+            if state[].automatic:
+                return cancel_staged_eval(interp)
         result(interp, message)
         return 1
 
@@ -259,6 +300,12 @@ def _dispatch_callback(
 def register_family(interp: Raw, context: Raw, callback: Command, names: List[String]):
     for name in names:
         register(interp, name, callback, context)
+
+
+def cancel_staged_eval(interp: Raw) -> Int32:
+    # Prevent catch, finally, and nested source from continuing with speculative results.
+    _ = external_call["Tcl_CancelEval", Int32](interp, Int(0), Int(0), Int32(0x100000))
+    return 1
 
 
 def unsupported(context: Raw, interp: Raw, count: Int32, words: Words) -> Int32:
@@ -278,6 +325,8 @@ def unsupported(context: Raw, interp: Raw, count: Int32, words: Words) -> Int32:
     message = label + ": " + message
     if state[].reason == "":
         state[].reason = message
+    if state[].automatic:
+        return cancel_staged_eval(interp)
     result(interp, message)
     return 1
 
@@ -298,10 +347,27 @@ def load_tcl_case(
 
 
 def load_tcl_case_result(
-    input_path: String, compute_only: Bool, recorder_path: String = "", case_json_path: String = ""
+    input_path: String,
+    compute_only: Bool,
+    recorder_path: String = "",
+    case_json_path: String = "",
+) raises -> TclCaseResult:
+    var journal = String()
+    return evaluate_tcl_case(
+        input_path, compute_only, recorder_path, case_json_path, False, journal
+    )
+
+
+def evaluate_tcl_case(
+    input_path: String,
+    compute_only: Bool,
+    recorder_path: String,
+    case_json_path: String,
+    automatic: Bool,
+    mut journal: String,
 ) raises -> TclCaseResult:
     var path = realpath(input_path)
-    var state = TclState(recorder_path != "" or case_json_path != "")
+    var state = TclState(recorder_path != "" or case_json_path != "", automatic)
     var interp = create_interpreter()
     var alias_code = eval(interp, FILE_ALIASES)
     if alias_code != 0:
@@ -695,10 +761,23 @@ def load_tcl_case_result(
         }
     """
     var code = eval(interp, setup + FILE_COMMANDS)
+    if code == 0 and automatic:
+        code = eval(interp, "set ::strut_automatic 1")
     if code == 0:
         var bytes = path.as_c_string_span()
         code = external_call["Tcl_EvalFile", Int32](interp, bytes.ptr())
     var message = result_string(interp)
+    if automatic:
+        var key = String("::strut_io::journal")
+        var entries = external_call["Tcl_GetVar2", Raw](
+            interp, key.as_c_string_span().ptr(), Int(0), Int32(0)
+        )
+        if Int(entries) != 0:
+            journal = tcl_string(entries)
+        for stream in [4, 8]:
+            var channel = external_call["Tcl_GetStdChannel", Raw](Int32(stream))
+            if Int(channel) != 0:
+                _ = external_call["Tcl_Flush", Int32](channel)
     external_call["Tcl_DeleteInterp", NoneType](interp)
     if state.reason != "":
         raise Error("unsupported: " + state.reason)
@@ -741,6 +820,40 @@ def load_tcl_case_result(
         return TclCaseResult(input^, exit_code)
     except error:
         raise Error("finish: " + String(error))
+
+
+def finish_tcl_journal(var journal: String, replay: Bool) raises:
+    if replay:
+        reset_tcl_log()
+    if journal == "":
+        return
+    var interp = create_interpreter()
+    try:
+        var name = String("journal")
+        var value = journal.as_c_string_span()
+        var obj = external_call["Tcl_NewStringObj", Raw](value.ptr(), journal.byte_length())
+        _ = external_call["Tcl_SetVar2Ex", Int](
+            interp, name.as_c_string_span().ptr(), Int(0), obj, Int32(0)
+        )
+        var cleanup = """
+            dict for {path backup} $journal {
+                if {$replay} {
+                    if {$backup eq {}} {
+                        file delete -- $path
+                    } else {
+                        file copy -force -- $backup $path
+                    }
+                }
+                if {$backup ne {}} {
+                    file delete -- $backup
+                }
+            }
+        """
+        var code = eval(interp, ("set replay 1\n" if replay else "set replay 0\n") + cleanup)
+        if code != 0:
+            raise Error(result_string(interp))
+    finally:
+        external_call["Tcl_DeleteInterp", NoneType](interp)
 
 
 def check_tcl() raises:

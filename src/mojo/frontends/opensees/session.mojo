@@ -634,11 +634,18 @@ struct OpenSeesSession:
         )
 
     def can_use_open_constraints(self, requested: String) -> Bool:
-        return (
+        if (
             requested == self.open_constraints
             or self.can_use_equivalent_constraints(requested)
-            or (self.open_penalty_overlay and requested == "Penalty")
-        )
+            or (self.open_penalty_overlay and requested in ["Penalty", "Lagrange"])
+        ):
+            return True
+        # Static 3D diaphragm stages lower Lagrange to Penalty in build_analysis.
+        if requested == "Lagrange" and self.open_constraints == "Penalty":
+            for constraint in self.builder.input.mp_constraints:
+                if constraint.type == "rigidDiaphragm":
+                    return True
+        return False
 
     def reset(mut self) raises:
         if self.opened:

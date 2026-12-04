@@ -12,6 +12,7 @@ comptime FILE_ALIASES = """
 comptime FILE_COMMANDS = """
 namespace eval ::strut_io {
     variable channels {}
+    variable journal {}
 }
 
 proc ::strut_io::resolve_case {path} {
@@ -99,6 +100,21 @@ proc ::strut_io::resolve_path {raw mode} {
     ::strut_unsupported_io open "path outside the Tcl roots"
 }
 
+# Save the original file once, including when the script opens it repeatedly.
+proc ::strut_io::save_for_replay {path} {
+    variable journal
+    if {[dict exists $journal $path]} {
+        return
+    }
+    set backup {}
+    if {[::strut_file isfile $path]} {
+        set channel [::strut_file tempfile backup]
+        ::strut_io_close $channel
+        ::strut_file copy -force -- $path $backup
+    }
+    dict set journal $path $backup
+}
+
 proc open {args} {
     if {[llength $args] ni {1 2}} {
         return [::strut_unsupported_io open "argument form"]
@@ -112,6 +128,9 @@ proc open {args} {
     }
     set path [::strut_io::resolve_path $raw $mode]
     if {$mode ne "r"} {
+        if {[info exists ::strut_automatic]} {
+            ::strut_io::save_for_replay $path
+        }
         ::strut_file mkdir [::strut_file dirname $path]
     }
     set channel [::strut_io_open $path $mode]

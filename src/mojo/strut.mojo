@@ -7,8 +7,15 @@ from std.sys.arg import argv
 from std.time import perf_counter_ns
 
 from json_native import JsonValueTag
-from frontends.tcl import TclCaseResult, check_tcl, load_tcl_case_result
+from frontends.tcl import (
+    TclCaseResult,
+    check_tcl,
+    evaluate_tcl_case,
+    finish_tcl_journal,
+    load_tcl_case_result,
+)
 from frontends.opensees.commands.recorders import output_stem
+from frontends.tcl.output_capture import OutputCapture
 from frontends.tcl.session import run_tcl_session_script
 from std.ffi import external_call
 from strut_gpu import require_gpu_backend
@@ -35,7 +42,7 @@ def usage() -> String:
         " --output <dir>\n"
         "       strut --batch <manifest.json> | --session | --help | --version\n"
         "\n"
-        "Tcl scripts run live by default. Use --input-tcl for staged analysis.\n"
+        "Positional Tcl scripts try staged analysis first and switch to live when needed.\n"
         "Options: --backend cpu|gpu|auto, --compute-only, --explain-backend,\n"
         "         --profile <file>, --write-input-bin <file>, --dump-case-input <file>,\n"
         "         --dump-recorders <file>, --emit-case-json <file>"
@@ -143,7 +150,10 @@ def run_cli() raises:
             or backend == "gpu"
         ):
             raise Error("use --input-tcl for Tcl input dumps, profiling, or the GPU backend")
-        interactive_path = positional
+        if interactive or replay_mode != "":
+            interactive_path = positional
+        else:
+            tcl_path = positional
         if output_path == "":
             output_path = default_tcl_output(positional)
     elif interactive:
@@ -230,6 +240,11 @@ def run_cli() raises:
     var loaded: NativeCaseDocument
     if tcl_path != "":
         comptime if get_defined_string["STRUT_WITH_TCL", "1"]() == "1":
+            if positional != "":
+                run_automatic_tcl(
+                    realpath(tcl_path), output_path, compute_only, backend, explain_backend
+                )
+                return
             var outcome: TclCaseResult
             var source = realpath(tcl_path)
             try:
@@ -297,6 +312,59 @@ def run_cli() raises:
         explain_backend,
         session,
     )
+
+
+def run_automatic_tcl(
+    source: String, output: String, compute_only: Bool, backend: String, explain_backend: Bool
+) raises:
+    var stdout = OutputCapture(1)
+    var stderr = OutputCapture(2)
+    var started = Int(perf_counter_ns())
+    var outcome = TclCaseResult(CaseInput(), 0)
+    var journal = String()
+    var replay = False
+    try:
+        outcome = evaluate_tcl_case(source, compute_only, "", "", True, journal)
+    except error:
+        if "load -const in a Tcl pattern" in String(error):
+            finish_tcl_journal(journal, False)
+            stdout.restore(True)
+            stderr.restore(True)
+            report_tcl_error(String(error))
+            return
+        replay = True
+    if not replay and len(outcome.input.stages) > 0:
+        try:
+            var input = CaseInput()
+            swap(input, outcome.input)
+            precheck_typed_case(input, not compute_only)
+            submit_case(
+                input^,
+                CaseSourceInfo(source, dirname(source)),
+                output,
+                "",
+                (Int(perf_counter_ns()) - started) // 1000,
+                backend,
+                explain_backend,
+            )
+        except error:
+            if "did not converge" not in String(error):
+                finish_tcl_journal(journal, False)
+                stdout.restore(True)
+                stderr.restore(True)
+                report_tcl_error(String(error))
+                return
+            replay = True
+    finish_tcl_journal(journal, replay)
+    stdout.restore(not replay)
+    stderr.restore(not replay)
+    if replay:
+        try:
+            finish_tcl_exit(run_tcl_session_script(source, output, "", compute_only))
+        except error:
+            report_tcl_error(String(String(error).split("\n")[0]))
+    else:
+        finish_tcl_exit(outcome.exit_code)
 
 
 def default_tcl_output(path: String) -> String:
