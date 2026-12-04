@@ -404,3 +404,21 @@ return their individual matrices.
 The beam section inventory also isolates invalid `fiberIndex` probes.
 The wheel and Tcl both crash on those probes. See
 [Out-of-range planar fiberIndex can crash](opensees-bugs.md#out-of-range-planar-fiberindex-can-crash).
+
+## zeroLengthND can ignore an optional uniaxial tag
+
+- **Source** `element/zeroLength/ZeroLengthND.cpp` calls `OPS_GetIntInput` for the optional scalar material tag with the count still set to four from the preceding integer list.
+- **Effect** In OpenSeesPy 3.8.0, an optional tag followed by `-orient` can be consumed without installing the uniaxial material. The element then rejects material responses such as `energy` and `TempElong` that would have reached that material.
+- **Strut** Retains the explicit optional spring supported by the Tcl input path and forwards the uniaxial response when the nD material declines it.
+- **Case** A planar `zeroLengthND` with an ElasticIsotropic material and a Steel01 tag before `-orient`.
+
+### N4BiaxialTruss can crash when both materials reject a response
+
+In OpenSeesPy 3.8.0, `N4BiaxialTruss::setResponse` in
+`SRC/element/truss/N4BiaxialTruss.cpp` returns a composite response even
+when both materials return null. The empty composite has no result vector.
+Queries with `strainAndStress`, `stresses`, and `strains` on its Steel01
+materials terminate the wheel with SIGSEGV. The isolated response harness
+covers both 2D and 3D and the `material`, `material 1`, and `-material`
+forms. Strut returns an empty list for these requests and retains the time
+column in a recorder with `-time`.

@@ -7,6 +7,27 @@ from .element_responses import (
     beam_fiber_material_response,
     fiber_section_quantity,
     composite_fiber_section_quantity,
+    corot_truss_response,
+    asd_zero_length_contact_response,
+    auxiliary_truss_response,
+    gated_zero_length_response,
+    zero_length_rocking_response,
+    feap_truss_response,
+    zero_length_contact_response,
+    n4_material_response_name,
+    inertia_truss_response,
+    coupled_zero_length_response,
+    two_node_link_response,
+    link_material_response,
+    section_truss_nested_response,
+    section_truss_response,
+    truss_material_output,
+    zero_length_metadata,
+    zero_length_nd_response,
+    zero_length_nd_material_response,
+    zero_length_section_response,
+    zero_length_section_nested_response,
+    zero_length_rayleigh_response_name,
 )
 from elements.beam_gt import beam_gt_response_name
 from materials.uniaxial.hysteretic_sm import hysteretic_sm_response_name
@@ -388,7 +409,7 @@ def handle[
     var i = 2
     while i < n:
         var flag = args.word(i)
-        if not flag.startswith("-"):
+        if not flag.startswith("-") or (family == "Element" and flag == "-material"):
             break
         i += 1
         if flag in ["-time", "-load"]:
@@ -530,6 +551,7 @@ def handle[
     var all_joint3d = True
     var all_zero_length = True
     var all_zero_length_nd = True
+    var zero_length_nd_has_spring: List[Bool] = []
     var all_mvlem = True
     var all_mvlem_3d = True
     var all_component = True
@@ -546,7 +568,18 @@ def handle[
     var all_lehigh = True
     var all_sfi = True
     var any_multi_fp = False
+    var all_corot_trusses = True
+    var all_corot_truss2 = True
+    var all_truss2 = True
+    var all_zero_length_contacts = True
+    var all_feap_truss = True
     var all_truss = True
+    var all_coupled_zero_lengths = True
+    var all_two_node_links = True
+    var link_material_counts: List[Int] = []
+    var all_zero_length_sections = True
+    var all_section_trusses = True
+    var all_corotational_section_trusses = True
     var all_axial = True
     var all_uniaxial_material = True
     var all_section_links = True
@@ -617,6 +650,7 @@ def handle[
                     "ZeroLengthVG_HG",
                 ]
                 all_zero_length_nd = all_zero_length_nd and element.type == "zeroLengthND"
+                zero_length_nd_has_spring.append(element.material_1 >= 0)
                 all_mvlem = all_mvlem and element.type == "MVLEM"
                 all_mvlem_3d = all_mvlem_3d and element.type == "MVLEM_3D"
                 all_quad_beam_embed = all_quad_beam_embed and element.type == "QuadBeamEmbedContact"
@@ -647,7 +681,40 @@ def handle[
                     "ASDAbsorbingBoundary3D",
                 ]
                 any_multi_fp = any_multi_fp or element.type == "MultiFP2d"
+                all_corot_trusses = (
+                    all_corot_trusses and element.type == "corotTruss" and not element.actuator
+                )
+                all_corot_truss2 = (
+                    all_corot_truss2 and element.type == "corotTruss" and Bool(element.truss_aux)
+                )
+                all_truss2 = all_truss2 and element.type == "truss" and Bool(element.truss_aux)
+                all_zero_length_contacts = all_zero_length_contacts and element.type in [
+                    "zeroLengthContact2D",
+                    "zeroLengthContact3D",
+                    "zeroLengthContactNTS2D",
+                    "zeroLengthInterface2D",
+                    "zeroLengthImpact3D",
+                ]
+                all_feap_truss = all_feap_truss and element.type == "fTruss"
                 all_truss = all_truss and element.type == "truss"
+                all_coupled_zero_lengths = (
+                    all_coupled_zero_lengths and element.type == "CoupledZeroLength"
+                )
+                all_two_node_links = all_two_node_links and element.type == "twoNodeLink"
+                link_material_counts.append(element.material_count)
+                all_zero_length_sections = (
+                    all_zero_length_sections and element.type == "zeroLengthSection"
+                )
+                all_section_trusses = (
+                    all_section_trusses
+                    and element.type in ["truss", "corotTruss"]
+                    and element.section >= 0
+                )
+                all_corotational_section_trusses = (
+                    all_corotational_section_trusses
+                    and element.type == "corotTruss"
+                    and element.section >= 0
+                )
                 all_axial = all_axial and element.type in ["truss", "corotTruss"]
                 all_uniaxial_material = all_uniaxial_material and element.type in [
                     "truss",
@@ -689,12 +756,119 @@ def handle[
     )
     for kind in kinds:
         text_point_selector = text_point_selector and solid_points(kind) > 0 and kind != "MEFI"
+    if family == "Element" and len(kinds) > 0 and (all_section_trusses or all_zero_length_sections):
+        var resolved = String("")
+        if response == "section" and (n - i == 2 or (n - i == 3 and args.token(i + 1) == "1")):
+            var quantity = args.word(n - 1)
+            resolved = zero_length_section_nested_response(
+                quantity
+            ) if all_zero_length_sections else section_truss_nested_response(quantity)
+        elif n - i == 1:
+            resolved = zero_length_section_response(
+                response
+            ) if all_zero_length_sections else section_truss_response(
+                response, all_corotational_section_trusses
+            )
+        if resolved == "":
+            if echo_time:
+                rec.delta_t = delta
+                if python:
+                    rec.type_tag = RecorderTypeTag.SessionTime
+                    s.input.recorders.append(rec^)
+                else:
+                    rec.type_tag = RecorderTypeTag.ContinuumResponse
+                    rec.continuum_response = "recorderTime"
+                    add_element_recorder(s, rec, selected[0], [], None)
+            return Reply()
+        response = resolved^
+    if (
+        family == "Element"
+        and len(selected) > 0
+        and all_n4_biaxial
+        and response in ["material", "-material"]
+    ):
+        var valid = n - i == 2 or (n - i == 3 and args.token(i + 1) == "1")
+        if not valid or n4_material_response_name(args.word(n - 1)) == "":
+            if echo_time:
+                rec.delta_t = delta
+                if python:
+                    rec.type_tag = RecorderTypeTag.SessionTime
+                    s.input.recorders.append(rec^)
+                else:
+                    rec.type_tag = RecorderTypeTag.ContinuumResponse
+                    rec.continuum_response = "recorderTime"
+                    add_element_recorder(s, rec, selected[0], [], None)
+            return Reply()
+    if family == "Element" and len(kinds) > 0 and all_vertical_gate and n - i != 1:
+        if response != "material" or n - i != 3 or link_material_response(args.word(n - 1)) == "":
+            if echo_time:
+                rec.delta_t = delta
+                if python:
+                    rec.type_tag = RecorderTypeTag.SessionTime
+                    s.input.recorders.append(rec^)
+                else:
+                    rec.type_tag = RecorderTypeTag.ContinuumResponse
+                    rec.continuum_response = "recorderTime"
+                    add_element_recorder(s, rec, selected[0], [], None)
+            return Reply()
     if family == "Element" and n - i == 1 and len(kinds) > 0:
-        var resolved = planar_beam_response(kinds[0], response)
+        var resolved = Optional(
+            corot_truss_response(response)
+        ) if all_corot_trusses else planar_beam_response(kinds[0], response)
+        if all_vertical_gate:
+            resolved = Optional(gated_zero_length_response(response))
+        elif all_rocking:
+            resolved = Optional(zero_length_rocking_response(response))
+        elif all_asd_contact:
+            resolved = Optional(asd_zero_length_contact_response(response))
+        elif all_zero_length_contacts:
+            resolved = Optional(
+                zero_length_contact_response(
+                    response, kinds[0] not in ["zeroLengthContact3D", "zeroLengthImpact3D"]
+                )
+            )
+        elif all_feap_truss:
+            resolved = Optional(feap_truss_response(response))
+        elif all_inertia_truss:
+            resolved = Optional(inertia_truss_response(response))
+        elif all_truss2 or all_corot_truss2 or all_n4_biaxial:
+            resolved = Optional(auxiliary_truss_response(response, all_corot_truss2))
+        elif all_zero_length_nd:
+            resolved = Optional(zero_length_nd_response(response))
+        elif all_coupled_zero_lengths:
+            resolved = Optional(coupled_zero_length_response(response))
+        elif all_two_node_links:
+            resolved = Optional(two_node_link_response(response))
         if resolved:
             var unanimous = True
             for kind in kinds:
-                var candidate = planar_beam_response(kind, response)
+                var candidate = Optional(
+                    corot_truss_response(response)
+                ) if all_corot_trusses else planar_beam_response(kind, response)
+                if all_vertical_gate:
+                    candidate = Optional(gated_zero_length_response(response))
+                elif all_rocking:
+                    candidate = Optional(zero_length_rocking_response(response))
+                elif all_asd_contact:
+                    candidate = Optional(asd_zero_length_contact_response(response))
+                elif all_zero_length_contacts:
+                    candidate = Optional(
+                        zero_length_contact_response(
+                            response, kind not in ["zeroLengthContact3D", "zeroLengthImpact3D"]
+                        )
+                    )
+                elif all_feap_truss:
+                    candidate = Optional(feap_truss_response(response))
+                elif all_inertia_truss:
+                    candidate = Optional(inertia_truss_response(response))
+                elif all_truss2 or all_corot_truss2 or all_n4_biaxial:
+                    candidate = Optional(auxiliary_truss_response(response, all_corot_truss2))
+                elif all_zero_length_nd:
+                    candidate = Optional(zero_length_nd_response(response))
+                elif all_coupled_zero_lengths:
+                    candidate = Optional(coupled_zero_length_response(response))
+                elif all_two_node_links:
+                    candidate = Optional(two_node_link_response(response))
                 unanimous = unanimous and Bool(candidate) and candidate.value() == resolved.value()
             if unanimous:
                 response = resolved.value()
@@ -735,6 +909,8 @@ def handle[
                 if response == "":
                     return Reply()
     var filter_material_points = False
+    var filter_link_material_points = False
+    var filter_zero_length_nd_springs = False
     var section: Optional[Int] = None
     if family == "EnvelopeElement":
         if response in ["force", "forces"]:
@@ -752,7 +928,49 @@ def handle[
         var asd_response = response
         if n - i == 3 and response in ["material", "integrPoint"] and args.token(i + 1) == "1":
             asd_response = args.word(i + 2)
-        if len(selected) > 0 and all_absorbing and asd_response in ["stage", "G", "v", "rho", "E"]:
+        if all_zero_length_contacts and response.startswith("contact "):
+            rec.type_tag = RecorderTypeTag.ElementLocalForce
+            rec.local_element_response = response
+        elif all_feap_truss and response.startswith("fTruss "):
+            rec.type_tag = RecorderTypeTag.ElementLocalForce
+            rec.local_element_response = response
+        elif (all_section_trusses and response.startswith("truss section ")) or (
+            all_zero_length_sections and response.startswith("zeroLengthSection ")
+        ):
+            rec.type_tag = RecorderTypeTag.ElementLocalForce
+            rec.local_element_response = response
+        elif all_two_node_links and response.startswith("twoNodeLink "):
+            rec.type_tag = RecorderTypeTag.ElementLocalForce
+            rec.local_element_response = response
+        elif (
+            len(selected) > 0
+            and all_coupled_zero_lengths
+            and response == "material"
+            and n - i == 2
+            and link_material_response(args.word(i + 1)) != ""
+        ):
+            rec.integration_point = 1
+            rec.type_tag = RecorderTypeTag.ElementBasicForce
+            rec.material_stress = True
+            rec.material_response = "link material " + link_material_response(args.word(i + 1))
+        elif (
+            len(selected) > 0
+            and (all_two_node_links or all_vertical_gate)
+            and response == "material"
+            and n - i == 3
+            and link_material_response(args.word(n - 1)) != ""
+        ):
+            try:
+                rec.integration_point = args.integer(i + 1)
+            except:
+                rec.integration_point = 0
+            filter_link_material_points = True
+            rec.type_tag = RecorderTypeTag.ElementBasicForce
+            rec.material_stress = True
+            rec.material_response = "link material " + link_material_response(args.word(n - 1))
+        elif (
+            len(selected) > 0 and all_absorbing and asd_response in ["stage", "G", "v", "rho", "E"]
+        ):
             rec.type_tag = RecorderTypeTag.ASDResponse
             rec.asd_response = asd_response^
             dofs = []
@@ -806,16 +1024,24 @@ def handle[
             rec.material_response = args.word(i + 2)
             rec.material_stress = True
             dofs = []
-        elif len(selected) > 0 and all_zero_length_nd and response == "material":
-            require(n - i in [2, 3], "zeroLengthND material recorder response form")
+        elif all_zero_length_nd and response.startswith("zeroLengthND "):
             rec.type_tag = RecorderTypeTag.ContinuumResponse
-            rec.continuum_response = "material"
-            rec.continuum_material_response = args.word(i + 1)
-            if rec.continuum_material_response == "Tangent":
-                rec.continuum_material_response = "tangent"
-            if n - i == 3:
-                rec.stress_components = args.integer(i + 2)
-            dofs = []
+            rec.continuum_response = response
+        elif len(selected) > 0 and all_zero_length_nd and response == "material":
+            if n - i in [2, 3]:
+                var quantity = zero_length_nd_material_response(args.token(i + 1))
+                if quantity != "":
+                    rec.type_tag = RecorderTypeTag.ContinuumResponse
+                    rec.continuum_response = "zeroLengthND material " + quantity
+                    filter_zero_length_nd_springs = quantity not in [
+                        "stress",
+                        "strain",
+                        "tangent",
+                        "TempAndElong",
+                    ]
+                    if n - i == 3:
+                        rec.integration_point = args.integer(i + 2)
+                    dofs = []
         elif len(selected) > 0 and all_fiber_overlay and response == "axialForce":
             rec.type_tag = RecorderTypeTag.ContinuumResponse
             rec.continuum_response = "axialForce"
@@ -919,22 +1145,13 @@ def handle[
                     return Reply()
                 rec.continuum_response = name
             dofs = []
-        elif (
-            len(selected) > 0
-            and all_rocking
-            and response in ["defo", "deformations", "deformation", "basicDeformation"]
-        ):
+        elif len(selected) > 0 and all_rocking and response == "basicDeformation":
             rec.type_tag = RecorderTypeTag.ContinuumResponse
             rec.continuum_response = "basicDeformation"
             dofs = []
         elif len(selected) > 0 and all_inertia_truss:
-            var axial = response in ["axialForce", "basicForce", "basicForces"]
-            require(
-                axial or response in ["relativeAcceleration", "acceleration", "accel", "relAccel"],
-                "InertiaTruss recorder response",
-            )
             rec.type_tag = RecorderTypeTag.ContinuumResponse
-            rec.continuum_response = "axialForce" if axial else "relativeAcceleration"
+            rec.continuum_response = response
             dofs = []
         elif len(selected) > 0 and all_tpb and response == "material":
             var component = 0
@@ -949,15 +1166,47 @@ def handle[
             rec.material_stress = True
             rec.material_response = args.word(n - 1)
         elif len(selected) > 0 and all_n4_biaxial and response in ["material", "-material"]:
-            if n - i not in [2, 3] or (n - i == 3 and args.integer(i + 1) != 1):
-                return Reply()
             rec.type_tag = RecorderTypeTag.ElementBasicForce
             rec.material_stress = True
             rec.integration_point = 1
-            rec.material_response = args.word(n - 1)
+            rec.material_response = n4_material_response_name(args.word(n - 1))
+        elif (
+            len(kinds) > 0
+            and kinds[0] == "zeroLength"
+            and zero_length_rayleigh_response_name(response)
+        ) or (all_vertical_gate and response == "zeroLength rayleigh"):
+            rec.type_tag = RecorderTypeTag.ElementLocalForce
+            rec.local_element_response = "zeroLength rayleigh"
+        elif all_two_node_links and response.startswith("zeroLength metadata "):
+            rec.type_tag = RecorderTypeTag.ElementLocalForce
+            rec.local_element_response = response
+        elif len(kinds) > 0 and kinds[0] == "zeroLength" and zero_length_metadata(response):
+            rec.type_tag = RecorderTypeTag.ElementLocalForce
+            rec.local_element_response = "zeroLength metadata " + response
+        elif len(kinds) > 0 and kinds[0] == "truss" and response == "energy":
+            rec.type_tag = RecorderTypeTag.ElementBasicForce
+            rec.integration_point = 1
+            rec.material_response = "truss energy"
+        elif (
+            len(kinds) > 0
+            and all_uniaxial_material
+            and response in ["material", "-material"]
+            and n - i in [2, 3]
+            and truss_material_output(args.word(n - 1)) != ""
+        ):
+            for kind in kinds:
+                if kind == "zeroLength":
+                    if n - i != 3 or response != "material":
+                        return Reply()
+                elif kind not in ["truss", "corotTruss"]:
+                    return Reply()
+            rec.integration_point = args.integer(i + 1) if n - i == 3 else 1
+            rec.type_tag = RecorderTypeTag.ElementBasicForce
+            rec.material_stress = True
+            rec.material_response = "truss material " + truss_material_output(args.word(n - 1))
         elif len(selected) > 0 and all_n4_biaxial and response == "axialForce":
             rec.type_tag = RecorderTypeTag.ElementBasicForce
-        elif len(selected) > 0 and all_n4_biaxial and response in ["defo", "basicDefo"]:
+        elif len(selected) > 0 and all_n4_biaxial and response == "basicDeformation":
             rec.type_tag = RecorderTypeTag.ElementDeformation
         elif (
             response in ["material", "-material"]
@@ -1066,8 +1315,13 @@ def handle[
             else:
                 return Reply()
             rec.type_tag = RecorderTypeTag.ContinuumResponse
-        elif not (all_masonry and len(selected) > 0) and continuum_response(
-            rec, kinds, all_cap_plasticity, args, i, n, text_point_selector
+        elif (
+            not (all_masonry and len(selected) > 0)
+            and not (
+                (all_axial or all_two_node_links or all_coupled_zero_lengths)
+                and response in ["material", "-material"]
+            )
+            and continuum_response(rec, kinds, all_cap_plasticity, args, i, n, text_point_selector)
         ):
             filter_material_points = text_point_selector
             dofs = []
@@ -1237,27 +1491,10 @@ def handle[
         elif (
             len(selected) > 0
             and all_asd_contact
-            and response
-            in [
-                "localForce",
-                "localForces",
-                "localForceImplex",
-                "localForcesImplex",
-                "localDisplacement",
-                "localDispJump",
-                "displacement",
-                "dispJump",
-                "slip",
-                "slipMultiplier",
-                "normalContactForce",
-                "NormalContactForce",
-                "tangentialContactForce",
-                "TangentialContactForce",
-                "cres",
-            ]
+            and asd_zero_length_contact_response(response) != ""
         ):
             rec.type_tag = RecorderTypeTag.ElementLocalForce
-            rec.local_element_response = response
+            rec.local_element_response = asd_zero_length_contact_response(response)
         elif (
             len(selected) > 0
             and (all_yamamoto_hdr or all_bw_mod or all_fp_ptv)
@@ -1498,11 +1735,34 @@ def handle[
             elif rec.type_tag != RecorderTypeTag.SectionFiberStressStrain:
                 rec.delta_t = 0.0
             dofs = []
+    if (
+        family == "Element"
+        and (all_two_node_links or all_coupled_zero_lengths or all_zero_length_nd)
+        and len(selected) > 0
+        and rec.type_tag == RecorderTypeTag.Unknown
+        and response in ["material", "-material"]
+    ):
+        if echo_time:
+            if python:
+                rec.type_tag = RecorderTypeTag.SessionTime
+                s.input.recorders.append(rec^)
+            else:
+                rec.type_tag = RecorderTypeTag.ContinuumResponse
+                rec.continuum_response = "recorderTime"
+                add_element_recorder(s, rec, selected[0], [], None)
+        return Reply()
     require(rec.type_tag != RecorderTypeTag.Unknown, family + " recorder response " + response)
     var recorded = 0
     for j in range(len(selected)):
         if filter_material_points and not 0 <= rec.integration_point < solid_points(kinds[j]):
             # setResponse has no response object for this element.
+            continue
+        if (
+            filter_link_material_points
+            and not 1 <= rec.integration_point <= link_material_counts[j]
+        ):
+            continue
+        if filter_zero_length_nd_springs and not zero_length_nd_has_spring[j]:
             continue
         var id = selected[j]
         var solver_section = section
@@ -1512,7 +1772,11 @@ def handle[
             solver_section = 1 if point == 1 else 3
         add_element_recorder(s, rec, id, dofs, solver_section)
         recorded += 1
-    if filter_material_points and recorded == 0 and echo_time:
+    if (
+        (filter_material_points or filter_link_material_points or filter_zero_length_nd_springs)
+        and recorded == 0
+        and echo_time
+    ):
         if python:
             rec.type_tag = RecorderTypeTag.SessionTime
             s.input.recorders.append(rec^)

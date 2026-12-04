@@ -1,3 +1,8 @@
+from solver.run_case.recorder.element_dynamic_force import (
+    feap_truss_damping_response,
+    zero_length_contact_values,
+    zero_length_rayleigh_response,
+)
 from materials.uniaxial import uni_mat_initial_tangent
 from solver.assembly.context import lagrange_constraint_force, auto_constraint_force
 from solver.assembly.stiffness_internal_damping import zero_length_frequency_damping_response
@@ -56,6 +61,11 @@ from solver.assembly import (
 from solver.run_case.helpers import _collapse_matrix_by_mpc, _collapse_vector_by_mpc
 from solver.run_case.recorder.responses import (
     _element_basic_force_for_recorder,
+    inertia_truss_values,
+    zero_length_metadata_response,
+    zero_length_section_values,
+    two_node_link_kinematic_values,
+    truss_section_values,
     _elastic_beam2d_basic_force_for_recorder,
     component_record,
     n4_biaxial_material_response,
@@ -962,6 +972,100 @@ struct SessionProgress(Movable):
                     elem, beam_length(elem, model.assembly.typed_nodes), coordinate
                 )
                 return SessionResponse(values=[Float64(point)])
+            if kind.startswith("inertia truss "):
+                return SessionResponse(
+                    values=inertia_truss_values(
+                        elem,
+                        model.assembly.typed_nodes,
+                        model.assembly.elem_dof_offsets[elem_index],
+                        model.assembly.elem_dof_pool,
+                        a,
+                        String(kind[byte=14:]),
+                    )
+                )
+            if kind.startswith("zeroLengthND "):
+                return SessionResponse(
+                    values=shell_cache.continuum.record_response(
+                        elem_index,
+                        kind,
+                        request.section,
+                        "",
+                        u,
+                    )
+                )
+            if kind.startswith("twoNodeLink "):
+                return SessionResponse(
+                    values=two_node_link_kinematic_values(
+                        model.assembly,
+                        assembly_state,
+                        elem_index,
+                        u,
+                        v,
+                        kind,
+                    )
+                )
+            if kind.startswith("zeroLengthSection "):
+                return SessionResponse(
+                    values=zero_length_section_values(
+                        model.assembly,
+                        assembly_state,
+                        elem_index,
+                        String(kind[byte=18:]),
+                        u,
+                    )
+                )
+            if kind.startswith("truss section "):
+                return SessionResponse(
+                    values=truss_section_values(
+                        model.assembly,
+                        assembly_state,
+                        elem_index,
+                        String(kind[byte=14:]),
+                        u,
+                        v,
+                    )
+                )
+            if elem.type in [
+                "zeroLengthContact2D",
+                "zeroLengthContact3D",
+                "zeroLengthContactNTS2D",
+                "zeroLengthInterface2D",
+                "zeroLengthImpact3D",
+            ] and kind.startswith("contact "):
+                return SessionResponse(
+                    values=zero_length_contact_values(
+                        model, assembly_state, elem_index, u, v, self.applied_rayleigh, kind
+                    )
+                )
+            if elem.type == "zeroLengthContactASDimplex" and kind.startswith("ASD contact "):
+                var response = String(kind[byte=12:])
+                var values = shell_cache.asd_contact_response(elem_index, response)
+                # The element query returns the dimension-sized vector; the recorder
+                # retains the three slots allocated by setResponse.
+                if response == "localForceImplex" and model.assembly.ndm == 2:
+                    values.resize(2, 0.0)
+                return SessionResponse(values=values^)
+            if kind in ["fTruss damping", "fTruss inertia"]:
+                return SessionResponse(
+                    values=feap_truss_damping_response(
+                        model, elem_index, v, self.applied_rayleigh, kind == "fTruss inertia"
+                    )
+                )
+            if kind == "zeroLength rayleigh":
+                return SessionResponse(
+                    values=zero_length_rayleigh_response(
+                        model, assembly_state, elem_index, u, v, self.applied_rayleigh
+                    )
+                )
+            if kind.startswith("zeroLength metadata "):
+                return SessionResponse(
+                    values=zero_length_metadata_response(
+                        elem,
+                        model.assembly.typed_nodes,
+                        model.assembly.material_tags,
+                        String(kind[byte=20:]),
+                    )
+                )
             if kind in ["zeroLength basic damping", "zeroLength global damping"]:
                 return SessionResponse(
                     values=zero_length_frequency_damping_response(
@@ -1358,6 +1462,12 @@ struct SessionProgress(Movable):
                     values.append(assembly_state.force_basic_q[offset + i])
                 return SessionResponse(values=values^)
             var sec_no = request.section
+            if elem.rocking and kind == "rocking deformation":
+                return SessionResponse(
+                    values=shell_cache.continuum.record_response(
+                        elem_index, "basicDeformation", 0, "", u
+                    )
+                )
             if elem.rocking_bc and kind.startswith("rock "):
                 return SessionResponse(
                     values=shell_cache.continuum.record_response(
@@ -1726,7 +1836,9 @@ struct SessionProgress(Movable):
             if dynamic_force and elem.type_tag == ElementTypeTag.Truss:
                 values = []
             elif kind == "element_force" or dynamic_force:
-                var force_velocity: List[Float64] = v.copy() if dynamic_force else []
+                var force_velocity: List[Float64] = (
+                    v.copy() if dynamic_force or elem.type == "twoNodeLink" else []
+                )
                 values = _element_force_global_for_recorder(
                     elem_index,
                     elem,
@@ -1849,9 +1961,12 @@ struct SessionProgress(Movable):
                             "BeamContact3Dp",
                         ] else ("loadedLocalForce" if kind == "element_loaded_local_force" else "")
                     ),
+                    velocity=v.copy() if elem.type == "twoNodeLink" else [],
                 )
-            elif kind == "element_basic_force" or (
-                elem.vertical_gate and kind.startswith("vg material ")
+            elif (
+                kind == "element_basic_force"
+                or kind.startswith("truss ")
+                or kind.startswith("link material ")
             ):
                 values = _element_basic_force_for_recorder(
                     elem_index,
@@ -1866,9 +1981,9 @@ struct SessionProgress(Movable):
                     model.assembly.elem_uniaxial_counts,
                     model.assembly.elem_uniaxial_state_ids,
                     material_stress,
-                    material_response=String(kind[byte=12:]) if kind.startswith(
-                        "vg material "
-                    ) else "",
+                    material_response=kind if kind.startswith("truss ")
+                    or kind.startswith("link material ") else "",
+                    velocity=v.copy() if elem.type == "twoNodeLink" else [],
                     material_index=sec_no,
                     pipe_loads=active_loads.element_loads,
                     pipe_offsets=active_loads.elem_load_offsets,

@@ -1,3 +1,7 @@
+from frontends.opensees.commands.element_responses import (
+    truss_material_output,
+    link_material_response,
+)
 from solver.stochastic_process import StochasticDefinitions
 from frontends.opensees.commands.pipe_commands import pipe_temperature_updates
 from solver.run_case.session import SessionCommand
@@ -644,6 +648,14 @@ struct PythonSession(Movable):
             in [
                 "TPB1D",
                 "N4BiaxialTruss",
+                "fTruss",
+                "zeroLengthContact2D",
+                "zeroLengthContact3D",
+                "zeroLengthContactNTS2D",
+                "zeroLengthInterface2D",
+                "zeroLengthImpact3D",
+                "zeroLengthRocking",
+                "zeroLengthContactASDimplex",
                 "LehighJoint2D",
                 "elastomericBearingBoucWenMod",
                 "componentElement2d",
@@ -660,7 +672,43 @@ struct PythonSession(Movable):
             and kind != "nodeTags"
         ):
             return self.session.dispatch("eleResponse", args)
+        if (
+            kind != "nodeTags"
+            and self.session.opened
+            and tag in self.session.elements
+            and (
+                self.session.elements[tag]
+                in ["zeroLengthSection", "CoupledZeroLength", "zeroLengthND", "InertiaTruss"]
+                or (
+                    self.session.elements[tag] == "twoNodeLink"
+                    and (
+                        kind != "material"
+                        or link_material_response(args.word(args.count() - 1)) != ""
+                    )
+                )
+                or self.session.response_element_type(tag)
+                in [
+                    "trussSection",
+                    "corotTrussSection",
+                    "truss2",
+                    "corotTruss2",
+                ]
+            )
+        ):
+            return self.session.dispatch("eleResponse", args)
         if kind in ["material", "-material"]:
+            if (
+                tag in self.session.elements
+                and self.session.elements[tag] in ["truss", "corotTruss", "zeroLength"]
+                and truss_material_output(args.word(args.count() - 1)) != ""
+            ):
+                return self.session.dispatch("eleResponse", args)
+            if (
+                kind == "-material"
+                and tag in self.session.elements
+                and self.session.elements[tag] == "zeroLength"
+            ):
+                return Reply(List[Float64]())
             return self.material_response(tag, args)
         if kind == "nodeTags":
             var tags = external_nodes(self.session.builder, tag)
@@ -670,8 +718,8 @@ struct PythonSession(Movable):
             return Reply(values^)
         if self.session.opened and tag in self.session.elements:
             var element_type = self.session.elements[tag]
-            if element_type == "corotTruss" and kind == "localForce":
-                return Reply(List[Float64]())
+            if element_type == "corotTruss":
+                return self.session.dispatch("eleResponse", args)
             if element_type in [
                 "elasticBeamColumn2d",
                 "forceBeamColumn2d",
@@ -681,7 +729,6 @@ struct PythonSession(Movable):
                 "dispBeamColumn3d",
                 "zeroLength",
                 "truss",
-                "corotTruss",
             ] and kind not in ["localForce", "localForces"]:
                 return self.session.dispatch("eleResponse", args)
         if (

@@ -112,6 +112,7 @@ def add_section_truss(
     if section_tag in self.elements_state.axial_section_materials:
         var cached = self.elements_state.axial_section_materials[section_tag]
         add_truss(self, tag, a, b, cached[0], cached[1], kind)
+        self.input.elements[len(self.input.elements) - 1].section = section_tag
         return
     for i in range(len(self.input.sections)):
         ref section = self.input.sections[i]
@@ -136,6 +137,7 @@ def add_section_truss(
                 and section.base_section < 0
             ):
                 add_truss(self, tag, a, b, 1.0, section.axial_material, kind)
+                self.input.elements[len(self.input.elements) - 1].section = section_tag
                 return
             if section.type not in ["ElasticSection2d", "ElasticSection3d"]:
                 raise Error("unsupported " + kind + " section type " + section.type)
@@ -143,6 +145,7 @@ def add_section_truss(
             var modulus = section.E
             var material = generated_axial_material(self, modulus)
             add_truss(self, tag, a, b, area, material, kind)
+            self.input.elements[len(self.input.elements) - 1].section = section_tag
             self.elements_state.axial_section_materials[section_tag] = (area, material)
             return
     raise Error(kind + " section " + String(section_tag) + " not found")

@@ -795,9 +795,9 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 ## zeroLengthContactASDimplex returns a padded planar IMPL-EX force
 
 - **Source:** `element/zeroLength/ZeroLengthContactASDimplex.cpp:690–698,817–824`.
-- **Effect:** The planar `localForceImplex` response allocates a three-entry vector and fills the first two entries.
-- **Strut:** Emits the two planar components followed by zero.
-- **Tests:** `strut_parity_elem_zero_length_contact_asdimplex_implex` compares the padded predictor and the corrected local force.
+- **Effect:** Both planar IMPL-EX force spellings allocate a three-entry response and fill the first two entries. The recorder retains the extra zero. The query returns the two-entry vector from `getResponse`. The dimension-sized static vectors survive model wipes, so querying 2D and then 3D in one process can corrupt the heap.
+- **Strut:** Preserves both response widths and sizes each element's vectors independently.
+- **Tests:** `strut_parity_elem_zero_length_contact_asdimplex_implex` compares the padded predictor and the corrected local force. The two OpenSeesPy ASD contact response fixtures run in separate processes and check both widths.
 
 ## zeroLengthContactASDimplex uses unit-step extrapolation in IMPL-EX
 
@@ -3555,3 +3555,59 @@ in `scripts/direct_tcl_support.py`. The CLI regression exercises the original
 - **Effect** Tcl and OpenSeesPy 3.8.0 can exit with SIGSEGV for a numbered section response such as `section 1 fiberIndex 1000 stress` on a small fiber section.
 - **Strut** Returns an empty response for an invalid index.
 - **Tests** The beam section inventory probes the invalid index in an isolated process. The `planar_fiber_responses` fixture exercises an in-range index.
+
+## Planar zero-length elements report the remapped rotation direction
+
+- **Source** `element/zeroLength/ZeroLength.cpp` maps direction 3 to 6 for planar models in the multi-material constructor. Response 24 returns the stored direction with one-based indexing.
+- **Effect** A planar element created with `-dir 3` reports 6 in its `directions` response.
+- **Strut** Returns the same remapped direction from both queries and recorders.
+- **Cases** `zeroLength` in `scripts/check_element_responses.py` and the `truss_zero_length_responses` Python fixture cover the direction response.
+
+## Steel01 and Concrete01 retain material energy after reset
+
+- **Source** `material/uniaxial/Steel01.cpp` and `material/uniaxial/Concrete01.cpp` update energy in `commitState` and omit it from `revertToStart`.
+- **Effect** A model reset returns the initial strain and stress, and subsequent energy responses include the work from before the reset.
+- **Strut** Carries forward those two materials' work totals during a session reset.
+- **Cases** Applies to the element and nested material energy responses in the truss and zero-length families.
+
+## Three-dimensional zeroLengthND reads beyond its orientation matrix
+
+- **Source** `element/zeroLength/ZeroLengthND.cpp` builds the deformation transformation by indexing every material component as a row of a 3-by-3 matrix. A six-component material reads three extra rows.
+- **Effect** Some force components depend on unrelated memory. Identical runs of the pinned OpenSeesPy model returned third components near −8, near ±10¹²³, and above 10³⁰⁴.
+- **Strut** Retains the pinned matrix's in-buffer column wrapping and uses zero for the out-of-buffer entries.
+- **Cases** `zeroLengthND3d` reports the full query results. The `zero_length_nd_responses` fixture captures 3D material and basic responses and 2D global forces.
+
+## Truss2 accepts the singular local-force name for a scalar
+
+- **Source** `element/truss/Truss2.cpp` registers `localForce` alongside `axialForce` in `setResponse`.
+- **Effect** `localForce` returns one axial force value. `localForces` returns an empty response.
+- **Strut** Uses the scalar response for the singular name in queries and recorders and declines the plural name.
+- **Cases** `Truss2-2d` and `Truss2-3d` in the query check and the `truss_auxiliary_responses` fixture.
+
+## InertiaTruss accepts `forces` through the domain query only
+
+- **Source** `domain/domain/Domain.cpp::getElementResponse` handles `forces` by calling the element's resisting-force accessor. `element/truss/InertiaTruss.cpp::setResponse` does not register that name.
+- **Effect** An `eleResponse` query returns the global resisting-force vector. The Element recorder produces no force columns for the same name.
+- **Strut** Uses the domain response for the query and preserves the recorder's time-only output.
+- **Cases** `InertiaTruss2d` and `InertiaTruss3d` in the query check and the `inertia_truss_responses` fixture.
+
+### FEAP truss inertial response subtracts Rayleigh damping
+
+`fElement::getResistingForceIncInertia` in `SRC/element/feap/fElement.cpp`
+returns the FEAP residual without adding Rayleigh damping. For the massless
+`fTruss`, this equals the static resisting force even during a damped transient.
+The base `Element::getResponse` then subtracts Rayleigh damping and the static
+force when evaluating `inertialForce` and `inertialForces`, giving the negative
+damping force. Strut matches these values in the OpenSeesPy 3.8.0 response and
+recorder fixture. The pinned Tcl release does not register this FEAP factory.
+
+### Planar zero-length contact inherits inertia subtraction
+
+`ZeroLengthContact2D::getResistingForceIncInertia` in
+`SRC/element/zeroLength/ZeroLengthContact2D.cpp` returns the contact residual
+without Rayleigh damping. The base `inertialForce` response therefore returns
+the negative Rayleigh force. The class also overrides `commitState` without
+updating the base committed damping stiffness. Strut matches the transient
+`zero_length_contact_2d_responses` fixture with Rayleigh factors applied to the
+undeformed contact. A later assignment of committed-stiffness damping after
+deformation would need the tangent at assignment time.

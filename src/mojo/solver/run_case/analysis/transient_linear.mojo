@@ -691,7 +691,9 @@ def run_transient_linear[
     recorder_rayleigh.beta_k = rayleigh_beta_k
     recorder_rayleigh.beta_k_init = rayleigh_beta_k_init
     recorder_rayleigh.beta_k_comm = rayleigh_beta_k_comm
-    var sampler = RecorderSampler[RecorderMode.TransientLinear](model, recorders, transient_state)
+    var sampler = RecorderSampler[RecorderMode.TransientLinear](
+        model, recorders, transient_state, recorder_rayleigh
+    )
     var record_reactions = _has_recorder_type(recorders, RecorderTypeTag.NodeReaction)
 
     mats.freeze_damping()

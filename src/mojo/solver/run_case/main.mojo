@@ -86,6 +86,7 @@ from tag_types import (
     PatternTypeTag,
     RecorderTypeTag,
     TimeSeriesTypeTag,
+    UniMaterialTypeTag,
 )
 
 
@@ -863,6 +864,11 @@ def run_case_input(
                         continue
                     for i in range(len(uniaxial_states)):
                         var reset = UniMaterialState(uniaxial_defs[uniaxial_state_defs[i]])
+                        if reset.material_type in [
+                            UniMaterialTypeTag.Steel01,
+                            UniMaterialTypeTag.Concrete01,
+                        ]:
+                            reset.response_energy = uniaxial_states[i].response_energy
                         if uniaxial_states[i].coupled_force:
                             reset.coupled_force = CoupledForceHistory()
                         if uniaxial_states[i].gate_gap:

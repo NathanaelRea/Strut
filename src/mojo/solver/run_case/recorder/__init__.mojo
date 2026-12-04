@@ -27,10 +27,19 @@ from solver.run_case.helpers import (
     _format_values_line,
     _has_recorder_type,
 )
+from .element_dynamic_force import (
+    feap_truss_damping_response,
+    zero_length_contact_values,
+    zero_length_rayleigh_response,
+)
 from .output import RecorderOutput, RecorderTarget, _append_recorder_row, recorder_filename
 from .responses import (
     _drift_value,
     _element_basic_force_for_recorder,
+    zero_length_metadata_response,
+    zero_length_section_values,
+    two_node_link_kinematic_values,
+    truss_section_values,
     _elastic_beam2d_basic_force_for_recorder,
     _element_deformation_for_recorder,
     _element_force_global_for_recorder,
@@ -76,13 +85,16 @@ struct RecorderSampler[mode: Int](Movable):
     var elem_force_values: List[List[Float64]]
     var output: RecorderOutput[Self.indexed, Self.mode == RecorderMode.StaticFinal]
     var node_values: List[Float64]
+    var rayleigh: RayleighInput
 
     def __init__(
         out self,
         model: AnalysisModel,
         recorders: List[RecorderInput],
         state: TransientState,
+        rayleigh: RayleighInput = RayleighInput(),
     ):
+        self.rayleigh = rayleigh
         comptime if Self.transient:
             self.plan = TransientRecorderPlan(recorders, state)
         else:
@@ -569,7 +581,68 @@ struct RecorderSampler[mode: Int](Movable):
                     var elem = typed_elements[elem_index].copy()
                     var values: List[Float64]
                     var source = model.assembly.response_source(elem_index)
-                    if rec.local_element_response.startswith("remote "):
+                    if rec.local_element_response.startswith("twoNodeLink "):
+                        values = two_node_link_kinematic_values(
+                            model.assembly,
+                            assembly,
+                            elem_index,
+                            u,
+                            element_velocity,
+                            rec.local_element_response,
+                        )
+                    elif rec.local_element_response.startswith("zeroLengthSection "):
+                        values = zero_length_section_values(
+                            model.assembly,
+                            assembly,
+                            elem_index,
+                            String(rec.local_element_response[byte=18:]),
+                            u,
+                        )
+                    elif rec.local_element_response.startswith("truss section "):
+                        values = truss_section_values(
+                            model.assembly,
+                            assembly,
+                            elem_index,
+                            String(rec.local_element_response[byte=14:]),
+                            u,
+                            element_velocity,
+                        )
+                    elif elem.type in [
+                        "zeroLengthContact2D",
+                        "zeroLengthContact3D",
+                        "zeroLengthContactNTS2D",
+                        "zeroLengthInterface2D",
+                        "zeroLengthImpact3D",
+                    ] and rec.local_element_response.startswith("contact "):
+                        values = zero_length_contact_values(
+                            model,
+                            assembly,
+                            elem_index,
+                            u,
+                            element_velocity,
+                            self.rayleigh,
+                            rec.local_element_response,
+                        )
+                    elif rec.local_element_response in ["fTruss damping", "fTruss inertia"]:
+                        values = feap_truss_damping_response(
+                            model,
+                            elem_index,
+                            element_velocity,
+                            self.rayleigh,
+                            rec.local_element_response == "fTruss inertia",
+                        )
+                    elif rec.local_element_response == "zeroLength rayleigh":
+                        values = zero_length_rayleigh_response(
+                            model, assembly, elem_index, u, element_velocity, self.rayleigh
+                        )
+                    elif rec.local_element_response.startswith("zeroLength metadata "):
+                        values = zero_length_metadata_response(
+                            elem,
+                            typed_nodes,
+                            model.assembly.material_tags,
+                            String(rec.local_element_response[byte=20:]),
+                        )
+                    elif rec.local_element_response.startswith("remote "):
                         values = assembly.remote_response(
                             elem_index, elem, String(rec.local_element_response[byte=7:]), u
                         )

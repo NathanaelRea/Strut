@@ -507,6 +507,19 @@ struct OpenSeesSession:
             return node.values[field * node.node_dofs + dof - 1]
         return 0.0
 
+    def response_element_type(self, tag: Int) raises -> String:
+        var kind = self.elements[tag]
+        if kind in ["truss", "corotTruss"]:
+            for element in self.builder.input.elements:
+                if element.id != tag:
+                    continue
+                if element.section >= 0:
+                    return kind + "Section"
+                if element.truss_aux:
+                    return kind + "2"
+                break
+        return kind^
+
     def refresh_truss_reference(mut self, index: Int) raises:
         ref element = self.builder.input.elements[index]
         if (
@@ -1484,8 +1497,9 @@ struct OpenSeesSession:
                 )
             require(self.opened, command + " before analyze")
             expect(tag in self.elements, "unknown element " + String(tag))
+            var kind = self.response_element_type(tag)
             return element_response(
-                self.solver, command, n, args, self.builder.dimension, self.elements[tag], self.live
+                self.solver, command, n, args, self.builder.dimension, kind, self.live
             )
         elif command == "domainChange":
             self.settings_changed = True

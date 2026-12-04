@@ -182,3 +182,239 @@ def composite_fiber_section_quantity(name: String) -> String:
     if quantity in ["stiffness", "flexibility"]:
         return String("")
     return quantity^
+
+
+def truss_material_output(name: String) -> String:
+    if name in ["energy", "Energy"]:
+        return "energy"
+    if name in ["TempElong", "tempANDelong"]:
+        return "TempElong"
+    return ""
+
+
+def zero_length_rayleigh_response_name(name: String) -> Bool:
+    return name in ["rayleighForces", "dampingForces"]
+
+
+def zero_length_metadata(name: String) -> Bool:
+    return name in ["xaxis", "yaxis", "zaxis", "directions", "materials"]
+
+
+def corot_truss_response(name: String) -> String:
+    if name in ["force", "forces", "globalForce", "globalForces"]:
+        return "force"
+    if name in ["axialForce", "basicForce", "basicForces", "localForces"]:
+        return "basicForce"
+    if name in [
+        "defo",
+        "deformation",
+        "deformations",
+        "basicDefo",
+        "basicDeformation",
+        "basicDeformations",
+    ]:
+        return "basicDeformation"
+    return ""
+
+
+def section_truss_response(name: String, corotational: Bool) -> String:
+    if name in ["localForce", "localForces"]:
+        return "" if corotational else "localForce"
+    if name == "basicStiffness":
+        return "" if corotational else "truss section basicStiffness"
+    var response = corot_truss_response(name)
+    return "axialForce" if response == "basicForce" else response
+
+
+def section_response_quantity(name: String) -> String:
+    if name in ["force", "forces"]:
+        return "force"
+    if name in ["deformation", "deformations"]:
+        return "deformation"
+    if name in ["code", "forceAndDeformation", "stiffness", "flexibility"]:
+        return name
+    return ""
+
+
+def section_truss_nested_response(name: String) -> String:
+    var quantity = section_response_quantity(name)
+    return "" if quantity == "" else "truss section " + quantity
+
+
+def zero_length_section_response(name: String) -> String:
+    if name in ["force", "forces", "globalForces", "globalforces"]:
+        return "force"
+    if name in ["basicForce", "basicForces", "localForce", "localForces"]:
+        return "zeroLengthSection force"
+    if name in ["defo", "deformations", "deformation", "basicDeformation"]:
+        return "zeroLengthSection deformation"
+    if name == "basicStiffness":
+        return "zeroLengthSection stiffness"
+    if name in ["xaxis", "yaxis", "zaxis"]:
+        return "zeroLengthSection " + name
+    return ""
+
+
+def zero_length_section_nested_response(name: String) -> String:
+    var quantity = section_response_quantity(name)
+    return "" if quantity == "" else "zeroLengthSection " + quantity
+
+
+def two_node_link_response(name: String) -> String:
+    if name in ["force", "forces", "globalForce", "globalForces"]:
+        return "force"
+    if name in ["localForce", "localForces"]:
+        return "localForce"
+    if name in ["basicForce", "basicForces"]:
+        return "basicForce"
+    if name in [
+        "deformation",
+        "deformations",
+        "basicDeformation",
+        "basicDeformations",
+        "basicDisplacement",
+        "basicDisplacements",
+    ]:
+        return "basicDeformation"
+    if name in ["localDisplacement", "localDisplacements"]:
+        return "twoNodeLink localDisplacement"
+    if name in ["defoANDforce", "deformationANDforce", "deformationsANDforces"]:
+        return "twoNodeLink deformationAndForce"
+    if zero_length_metadata(name):
+        return "zeroLength metadata " + name
+    return ""
+
+
+def link_material_response(name: String) -> String:
+    var special = truss_material_output(name)
+    if special != "":
+        return special^
+    if name in [
+        "stress",
+        "strain",
+        "tangent",
+        "plasticStrain",
+        "stressStrain",
+        "stressANDstrain",
+        "stressAndStrain",
+        "stressStrainTangent",
+        "stressANDstrainANDtangent",
+    ]:
+        return name
+    return ""
+
+
+def coupled_zero_length_response(name: String) -> String:
+    if name in ["force", "forces", "globalForces", "globalforces"]:
+        return "force"
+    return ""
+
+
+def zero_length_nd_response(name: String) -> String:
+    if coupled_zero_length_response(name) == "force":
+        return "force"
+    if name in ["basicForce", "basicForces"]:
+        return "zeroLengthND basicForce"
+    if name in ["defo", "deformations", "deformation"]:
+        return "zeroLengthND deformation"
+    return ""
+
+
+def zero_length_nd_material_response(name: String) -> String:
+    if name in ["stress", "stresses"]:
+        return "stress"
+    if name in ["strain", "strains"]:
+        return "strain"
+    if name in ["tangent", "Tangent"]:
+        return "tangent"
+    if name == "TempAndElong":
+        return name
+    return link_material_response(name)
+
+
+def auxiliary_truss_response(name: String, corotational: Bool) -> String:
+    if name == "localForce":
+        return "" if corotational else "axialForce"
+    if name == "localForces":
+        return ""
+    var response = corot_truss_response(name)
+    return "axialForce" if response == "basicForce" else response
+
+
+def inertia_truss_response(name: String) -> String:
+    if name in ["relativeAcceleration", "acceleration", "accel", "relAccel"]:
+        return "relativeAcceleration"
+    if name in ["axialForce", "basicForce", "basicForces"]:
+        return "axialForce"
+    return ""
+
+
+def n4_material_response_name(name: String) -> String:
+    if "beta" in name:
+        return "beta"
+    return link_material_response(name)
+
+
+def feap_truss_response(name: String) -> String:
+    if name in ["force", "forces", "globalForce", "globalForces", "dynamicForce", "dynamicForces"]:
+        return "force"
+    if name in ["dampingForce", "dampingForces"]:
+        return "fTruss damping"
+    if name in ["inertialForce", "inertialForces"]:
+        return "fTruss inertia"
+    return ""
+
+
+def zero_length_contact_response(name: String, has_pressure_and_gap: Bool) -> String:
+    if name in ["stiff", "stiffness"]:
+        return "contact stiffness"
+    if has_pressure_and_gap and name in ["pressure", "gap"]:
+        return "contact " + name
+    var response = feap_truss_response(name)
+    if response.startswith("fTruss "):
+        return "contact " + String(response[byte=7:])
+    return response^
+
+
+def asd_zero_length_contact_response(name: String) -> String:
+    if name in ["force", "forces"]:
+        return "force"
+    if name in ["localForce", "localForces"]:
+        return "localForce"
+    if name in ["localForceImplex", "localForcesImplex"]:
+        return "localForceImplex"
+    if name in ["displacement", "dispJump"]:
+        return "displacement"
+    if name in ["localDisplacement", "localDispJump"]:
+        return "localDisplacement"
+    if name in ["slip", "slipMultiplier"]:
+        return "slip"
+    if name in ["normalContactForce", "NormalContactForce"]:
+        return "normalContactForce"
+    if name in ["tangentialContactForce", "TangentialContactForce"]:
+        return "tangentialContactForce"
+    return "cres" if name == "cres" else ""
+
+
+def zero_length_rocking_response(name: String) -> String:
+    if name in ["force", "forces"]:
+        return "force"
+    if name in ["defo", "deformation", "deformations", "basicDeformation"]:
+        return "basicDeformation"
+    return ""
+
+
+def gated_zero_length_response(name: String) -> String:
+    if name in ["force", "forces", "globalForces", "globalforces"]:
+        return "force"
+    if name in ["basicForce", "basicForces", "localForce", "localForces"]:
+        return "basicForce"
+    if name in ["defo", "deformations", "deformation", "basicDeformation"]:
+        return "basicDeformation"
+    if name == "basicStiffness":
+        return name
+    if name in ["defoANDforce", "deformationANDforces", "deformationsANDforces"]:
+        return "defoANDforce"
+    if zero_length_rayleigh_response_name(name):
+        return "zeroLength rayleigh"
+    return ""

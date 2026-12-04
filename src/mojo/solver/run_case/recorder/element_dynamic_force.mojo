@@ -13,7 +13,7 @@ from solver.assembly.stiffness_internal_links import (
     _zero_length_row,
     link_global_matrix,
 )
-from solver.assembly.stiffness_internal_shared import _elem_dir
+from solver.assembly.stiffness_internal_shared import _elem_dir, _elem_damp_material
 from solver.run_case.analysis_context import AnalysisModel
 from solver.run_case.input_types import ElementInput, RayleighInput, UniformExcitationInput
 from solver.time_series import eval_time_series_input
@@ -39,9 +39,12 @@ def dynamic_force_supported(elem: ElementInput, model: AnalysisModel) -> Bool:
     return False
 
 
-def _rayleigh_coefficients(elem: ElementInput, damping: RayleighInput) -> SIMD[DType.float64, 4]:
+def _rayleigh_coefficients(
+    elem: ElementInput, damping: RayleighInput, require_opt_in: Bool = True
+) -> SIMD[DType.float64, 4]:
     if (
-        elem.type_tag
+        require_opt_in
+        and elem.type_tag
         in [ElementTypeTag.Truss, ElementTypeTag.ZeroLength, ElementTypeTag.TwoNodeLink]
         and not elem.do_rayleigh
     ):
@@ -209,6 +212,13 @@ def dynamic_element_force(
         )
         var count = assembly.elem_uniaxial_counts[element_index]
         var basic = List[Float64](length=count * count, fill=0.0)
+        if elem.vertical_gate:
+            var tolerance = elem.vertical_gate.value()[1]
+            var id = assembly.elem_uniaxial_state_ids[material_offset]
+            var gap = state.uniaxial_states[id].gate_gap.value()
+            beta = (factors[1] if gap[0] < tolerance else 0.0) + (
+                factors[3] if gap[1] < tolerance else 0.0
+            )
         for m in range(count):
             var id = assembly.elem_uniaxial_state_ids[material_offset + m]
             ref material = assembly.uniaxial_defs[assembly.uniaxial_state_defs[id]]
@@ -283,3 +293,170 @@ def dynamic_element_force(
     if elem.link_reduced_1d:
         force[1] = force[half]
         force.resize(2, 0.0)
+
+
+def zero_length_rayleigh_response(
+    model: AnalysisModel,
+    state: AssemblyState,
+    index: Int,
+    displacement: List[Float64],
+    velocity: List[Float64],
+    damping: RayleighInput,
+) raises -> List[Float64]:
+    ref elem = model.assembly.typed_elements[index]
+    if elem.type != "zeroLength" and not elem.vertical_gate:
+        return []
+    var values = List[Float64](length=elem.dof_count, fill=0.0)
+    if elem.damp_material_count > 0 and len(velocity) > 0:
+        ref assembly = model.assembly
+        ref a = assembly.typed_nodes[elem.node_index_1]
+        ref b = assembly.typed_nodes[elem.node_index_2]
+        var axes = link_orientation_matrix(
+            assembly.ndm,
+            a.x,
+            a.y,
+            a.z,
+            b.x,
+            b.y,
+            b.z,
+            elem.has_orient_x,
+            elem.orient_x_1,
+            elem.orient_x_2,
+            elem.orient_x_3,
+            elem.has_orient_y,
+            elem.orient_y_1,
+            elem.orient_y_2,
+            elem.orient_y_3,
+            False,
+        )
+        var offset = assembly.elem_dof_offsets[index]
+        for i in range(elem.damp_material_count):
+            var row = _zero_length_row(_elem_dir(elem, i), assembly.ndm, elem.dof_count // 2, axes)
+            var speed = 0.0
+            for j in range(elem.dof_count):
+                speed += row[j] * velocity[assembly.elem_dof_pool[offset + j]]
+            var force = speed * assembly.typed_materials_by_id[_elem_damp_material(elem, i)].E
+            for j in range(elem.dof_count):
+                values[j] += row[j] * force
+        if elem.link_reduced_1d:
+            values[1] = values[elem.dof_count // 2]
+            values.resize(2, 0.0)
+    elif elem.do_rayleigh and len(velocity) > 0:
+        var acceleration = List[Float64](length=len(velocity), fill=0.0)
+        dynamic_element_force(
+            model,
+            state,
+            index,
+            values,
+            displacement,
+            velocity,
+            velocity,
+            acceleration,
+            damping,
+            [],
+            0.0,
+        )
+    elif elem.link_reduced_1d:
+        values.resize(2, 0.0)
+    return values^
+
+
+def feap_truss_damping_response(
+    model: AnalysisModel,
+    index: Int,
+    velocity: List[Float64],
+    damping: RayleighInput,
+    inertia: Bool,
+) -> List[Float64]:
+    if len(velocity) == 0:
+        return [0.0, 0.0, 0.0, 0.0]
+    ref assembly = model.assembly
+    ref elem = assembly.typed_elements[index]
+    ref a = assembly.typed_nodes[elem.node_index_1]
+    ref b = assembly.typed_nodes[elem.node_index_2]
+    var dx = b.x - a.x
+    var dy = b.y - a.y
+    var length = sqrt(dx * dx + dy * dy)
+    var x = dx / length
+    var y = dy / length
+    var offset = assembly.elem_dof_offsets[index]
+    ref dofs = assembly.elem_dof_pool
+    var speed = x * (velocity[dofs[offset + 2]] - velocity[dofs[offset]])
+    speed += y * (velocity[dofs[offset + 3]] - velocity[dofs[offset + 1]])
+    var factors = _rayleigh_coefficients(elem, damping, False)
+    var beta = factors[1] + factors[2] + factors[3]
+    var force = beta * elem.feap_modulus * elem.area * speed / length
+    if inertia:
+        force = -force
+    return [-x * force, -y * force, x * force, y * force]
+
+
+def zero_length_contact_values(
+    model: AnalysisModel,
+    state: AssemblyState,
+    index: Int,
+    u: List[Float64],
+    velocity: List[Float64],
+    damping: RayleighInput,
+    response: String,
+) -> List[Float64]:
+    ref elem = model.assembly.typed_elements[index]
+    var matrix: List[Float64] = []
+    var committed: List[Float64] = []
+    var factors = _rayleigh_coefficients(elem, damping, False)
+    var width = elem.dof_count
+    var initial: List[Float64] = []
+    if factors[3] != 0.0 and response in ["contact damping", "contact inertia"]:
+        # Contact commits bypass Element::commitState.
+        initial.resize(len(u), 0.0)
+    if elem.type == "zeroLengthContact2D":
+        var contact = state.shell_cache.zero_length_contacts[
+            state.shell_cache.zero_length_contact_index[index]
+        ].copy()
+        _ = contact.evaluate(u, True, matrix)
+        if response == "contact pressure":
+            return [contact.pressure]
+        if response == "contact gap":
+            return [contact.gap]
+        if len(initial):
+            contact.stick = 0.0
+            _ = contact.evaluate(initial, True, committed)
+    elif elem.type in ["zeroLengthContactNTS2D", "zeroLengthInterface2D"]:
+        var contact = state.shell_cache.segment_contacts[
+            state.shell_cache.segment_contact_index[index]
+        ].copy()
+        if response == "contact pressure":
+            return contact.pressure.copy()
+        if response == "contact gap":
+            return contact.normal_gap.copy()
+        _ = contact.evaluate(u, True, matrix)
+        if len(initial):
+            for i in range(len(contact.stick)):
+                contact.stick[i] = 0.0
+            _ = contact.evaluate(initial, True, committed)
+    else:
+        var contact = state.shell_cache.spatial_contacts[
+            state.shell_cache.spatial_contact_index[index]
+        ].copy()
+        _ = contact.evaluate(u, True, matrix)
+        if len(initial):
+            contact.stick1 = 0.0
+            contact.stick2 = 0.0
+            _ = contact.evaluate(initial, True, committed)
+    if response == "contact stiffness":
+        return matrix^
+    var values = List[Float64](length=width, fill=0.0)
+    if len(velocity) == 0:
+        return values^
+    var beta = factors[1] + factors[2]
+    var offset = model.assembly.elem_dof_offsets[index]
+    ref dofs = model.assembly.elem_dof_pool
+    for i in range(width):
+        for j in range(width):
+            var term = beta * matrix[i * width + j]
+            if factors[3] != 0.0:
+                term += factors[3] * committed[i * width + j]
+            values[i] += term * velocity[dofs[offset + j]]
+        if response == "contact inertia":
+            values[i] = -values[i]
+    return values^
