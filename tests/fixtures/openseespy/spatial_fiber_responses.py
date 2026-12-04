@@ -124,6 +124,57 @@ for element in ("forceBeamColumn", "dispBeamColumn"):
         0.9,
         "stressStrain",
     )
+    for name in ("force", "deformation", "fiberData", "stiffness"):
+        ops.recorder(
+            "Element",
+            "-file",
+            f"{element}-sectionX-{name}.out",
+            "-ele",
+            1,
+            "sectionX",
+            75.01,
+            name,
+        )
+    ops.recorder(
+        "Element",
+        "-file",
+        f"{element}-sectionX-fiber.out",
+        "-ele",
+        1,
+        "sectionX",
+        75.01,
+        "fiber",
+        -1.5,
+        0.9,
+        "stressAndStrain",
+    )
+    ops.recorder(
+        "Element",
+        "-file",
+        f"{element}-sectionX-rejected.out",
+        "-time",
+        "-ele",
+        1,
+        "sectionX",
+        75.01,
+        "fiber",
+        -1.5,
+        0.9,
+        "stresses",
+    )
+    ops.recorder(
+        "Element",
+        "-file",
+        f"{element}-section-rejected.out",
+        "-ele",
+        1,
+        "section",
+        1,
+        "fiber",
+        -1.5,
+        0.9,
+        "stresses",
+    )
     ops.timeSeries("Linear", 1)
     ops.pattern("Plain", 1, 1)
     ops.load(2, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0)
@@ -142,6 +193,10 @@ for element in ("forceBeamColumn", "dispBeamColumn"):
             ops.eleResponse(1, "section", name)
     ops.eleResponse(1, "section", "fiber", -1.5, 0.9, "stressStrain")
     ops.eleResponse(1, "section", "fiber", -1.5, 0.9, 1, "stressStrain")
+    for name in section_responses:
+        ops.eleResponse(1, "sectionX", 75.01, name)
+    ops.eleResponse(1, "sectionX", 75.01, "fiber", -1.5, 0.9, "stressAndStrain")
+    ops.eleResponse(1, "sectionX", 75.01, "fiber", -1.5, 0.9, "stresses")
     for name in (*accepted, *rejected):
         ops.eleResponse(1, "section", 1, "fiber", -1.5, 0.0, name)
         ops.eleResponse(1, "section", 1, "fiber", -1.5, 0.9, name)
@@ -183,6 +238,8 @@ ops.algorithm("Newton")
 ops.integrator("LoadControl", 1.0)
 ops.analysis("Static")
 ops.analyze(1)
+for x in (0.0, 25.0, 25.00000001, 25.01, 75.0, 200.0):
+    ops.eleResponse(1, "sectionX", x, "force")
 for z in (-1.5, 1.5):
     ops.eleResponse(1, "section", 1, "fiber", 4.0, z, "stressStrainTangent")
 ops.wipe()

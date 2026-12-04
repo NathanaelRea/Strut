@@ -95,7 +95,10 @@ def element_response[
         expect(n >= 3, "eleResponse expects an element and response")
         kind = args.word(2)
     var section_x = (
-        live and kind == "sectionX" and element_type in ["forceBeamColumn2d", "dispBeamColumn2d"]
+        live
+        and kind == "sectionX"
+        and element_type
+        in ["forceBeamColumn2d", "dispBeamColumn2d", "forceBeamColumn3d", "dispBeamColumn3d"]
     )
     if section_x:
         if n < 5:
