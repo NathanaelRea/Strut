@@ -3520,3 +3520,17 @@ in `scripts/direct_tcl_support.py`. The CLI regression exercises the original
 - **Effect** The elastic beam accepts the misspelled response. The zero-length element rejects `globalForce`. The corotational truss returns a scalar axial force for `localForces` and rejects `localForce`.
 - **Strut** The query routing preserves those class-specific spellings. The regular truss returns a local end-force vector for both spellings.
 - **Cases** The source-derived planar beam and zero-length cases in `scripts/check_element_responses.py`, and the regular truss in `planar_element_responses`.
+
+## Planar zero-length elements report the remapped rotation direction
+
+- **Source** `element/zeroLength/ZeroLength.cpp` maps direction 3 to 6 for planar models in the multi-material constructor. Response 24 returns the stored direction with one-based indexing.
+- **Effect** A planar element created with `-dir 3` reports 6 in its `directions` response.
+- **Strut** Returns the same remapped direction from both queries and recorders.
+- **Cases** `zeroLength` in `scripts/check_element_responses.py` and the `truss_zero_length_responses` Python fixture cover the direction response.
+
+## Steel01 and Concrete01 retain material energy after reset
+
+- **Source** `material/uniaxial/Steel01.cpp` and `material/uniaxial/Concrete01.cpp` update energy in `commitState` and omit it from `revertToStart`.
+- **Effect** A model reset returns the initial strain and stress, and subsequent energy responses include the work from before the reset.
+- **Strut** Carries forward those two materials' work totals during a session reset.
+- **Cases** Applies to the element and nested material energy responses in the truss and zero-length families.

@@ -1182,3 +1182,9 @@ The script runs each named response in a fresh process so an upstream crash
 appears in the report and the remaining cases run. Use `--sample` to run the
 original 359-call inventory, or `--reference-python` to select a separate
 interpreter containing the pinned OpenSeesPy wheel.
+
+Use `--element truss --element zeroLength` to select these two probes. The
+truss is loaded past yield. The zero-length probe uses two materials, a rotated
+basis, and a transient analysis with Rayleigh damping. The
+`truss_zero_length_responses` fixture compares the queries and recorder
+histories for Steel01, Steel02, ElasticPP, Elastic, and Concrete01.

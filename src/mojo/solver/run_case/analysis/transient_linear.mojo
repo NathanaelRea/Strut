@@ -1,3 +1,4 @@
+from solver.run_case.input_types import RayleighInput
 from elements.pipe_kernel import pipe_update
 from solver.assembly.pipe_loads import pipe_member_loads
 from solver.run_case.recorder import RecorderMode, RecorderSampler
@@ -685,7 +686,14 @@ def run_transient_linear[
     lu_rhs.resize(free_count, 0.0)
     var delta_u_f: List[Float64] = []
     delta_u_f.resize(free_count, 0.0)
-    var sampler = RecorderSampler[RecorderMode.TransientLinear](model, recorders, transient_state)
+    var recorder_rayleigh = RayleighInput()
+    recorder_rayleigh.alpha_m = rayleigh_alpha_m
+    recorder_rayleigh.beta_k = rayleigh_beta_k
+    recorder_rayleigh.beta_k_init = rayleigh_beta_k_init
+    recorder_rayleigh.beta_k_comm = rayleigh_beta_k_comm
+    var sampler = RecorderSampler[RecorderMode.TransientLinear](
+        model, recorders, transient_state, recorder_rayleigh
+    )
     var record_reactions = _has_recorder_type(recorders, RecorderTypeTag.NodeReaction)
 
     mats.freeze_damping()

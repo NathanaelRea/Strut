@@ -2265,7 +2265,7 @@ def run_transient_nonlinear(
         recorder_free_v.resize(free_count, 0.0)
         recorder_free_a.resize(free_count, 0.0)
     var sampler = RecorderSampler[RecorderMode.TransientNonlinear](
-        model, recorders, transient_state
+        model, recorders, transient_state, rayleigh
     )
     var record_reactions = _has_recorder_type(recorders, RecorderTypeTag.NodeReaction)
     var can_record_trial_reactions = (

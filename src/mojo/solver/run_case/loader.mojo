@@ -1919,6 +1919,9 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         id_to_index[nid] = i
 
     var material_index_by_raw_id = material_index_map(materials)
+    var material_tags: List[Int] = []
+    for material in materials:
+        material_tags.append(material.id)
     for i in range(len(input.stages)):
         ref nd_updates = input.stages[i].nd_material_parameters
         for j in range(len(nd_updates)):
@@ -7066,6 +7069,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
     state.node_constraint_pool = node_constraint_pool^
     state.model.assembly.typed_sections_by_id = typed_sections_by_id^
     state.model.assembly.typed_materials_by_id = typed_materials_by_id^
+    state.model.assembly.material_tags = material_tags^
     state.model.assembly.uniaxial_defs = uniaxial_defs^
     state.model.assembly.uniaxial_state_defs = uniaxial_state_defs^
     state.domain.assembly.uniaxial_states = uniaxial_states^

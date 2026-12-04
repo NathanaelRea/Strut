@@ -1,3 +1,4 @@
+from frontends.opensees.commands.element_responses import truss_material_output
 from solver.stochastic_process import StochasticDefinitions
 from frontends.opensees.commands.pipe_commands import pipe_temperature_updates
 from solver.run_case.session import SessionCommand
@@ -661,6 +662,18 @@ struct PythonSession(Movable):
         ):
             return self.session.dispatch("eleResponse", args)
         if kind in ["material", "-material"]:
+            if (
+                tag in self.session.elements
+                and self.session.elements[tag] in ["truss", "corotTruss", "zeroLength"]
+                and truss_material_output(args.word(args.count() - 1)) != ""
+            ):
+                return self.session.dispatch("eleResponse", args)
+            if (
+                kind == "-material"
+                and tag in self.session.elements
+                and self.session.elements[tag] == "zeroLength"
+            ):
+                return Reply(List[Float64]())
             return self.material_response(tag, args)
         if kind == "nodeTags":
             var tags = external_nodes(self.session.builder, tag)

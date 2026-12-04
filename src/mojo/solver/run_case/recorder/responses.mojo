@@ -4351,6 +4351,53 @@ def _planar_integrated_beam_record(
     return [-q[0] + fixed[3], shear + fixed[4], q[1], q[0], -shear + fixed[5], q[2]]
 
 
+def zero_length_metadata_response(
+    elem: ElementInput, nodes: List[NodeInput], material_tags: List[Int], name: String
+) -> List[Float64]:
+    if elem.type != "zeroLength":
+        return []
+    if name == "directions":
+        var values: List[Float64] = []
+        for i in range(elem.material_count):
+            values.append(Float64(_elem_dir(elem, i)))
+        return values^
+    if name == "materials":
+        var tags = [
+            elem.material_1,
+            elem.material_2,
+            elem.material_3,
+            elem.material_4,
+            elem.material_5,
+            elem.material_6,
+        ]
+        var values: List[Float64] = []
+        for i in range(elem.material_count):
+            values.append(Float64(material_tags[tags[i]]))
+        return values^
+    ref a = nodes[elem.node_index_1]
+    ref b = nodes[elem.node_index_2]
+    var axes = link_orientation_matrix(
+        a.coordinate_count,
+        a.x,
+        a.y,
+        a.z,
+        b.x,
+        b.y,
+        b.z,
+        elem.has_orient_x,
+        elem.orient_x_1,
+        elem.orient_x_2,
+        elem.orient_x_3,
+        elem.has_orient_y,
+        elem.orient_y_1,
+        elem.orient_y_2,
+        elem.orient_y_3,
+        False,
+    )
+    var row = 0 if name == "xaxis" else (1 if name == "yaxis" else 2)
+    return [axes[row][0], axes[row][1], axes[row][2]]
+
+
 def _element_local_force_for_recorder(
     elem_index: Int,
     elem: ElementInput,
@@ -4950,6 +4997,25 @@ def _element_basic_force_for_recorder(
     pipe_offsets: List[Int] = List[Int](),
     pipe_pool: List[Int] = List[Int](),
 ) raises -> List[Float64]:
+    if material_response == "truss energy" or material_response.startswith("truss material "):
+        if material_response == "truss energy" and elem.type != "truss":
+            return []
+        if material_index < 1 or material_index > elem_uniaxial_counts[elem_index]:
+            return []
+        var id = elem_uniaxial_state_ids[elem_uniaxial_offsets[elem_index] + material_index - 1]
+        if material_response == "truss material TempElong":
+            return [0.0, 0.0]
+        var energy = uniaxial_states[id].response_energy
+        if material_response == "truss energy":
+            ref a = nodes[elem.node_index_1]
+            ref b = nodes[elem.node_index_2]
+            var shift = elem.truss_reference_shift
+            var dx = b.x - a.x + shift[0]
+            var dy = b.y - a.y + shift[1]
+            var dz = b.z - a.z + shift[2]
+            var length = sqrt(dx * dx + dy * dy + dz * dz)
+            energy *= elem.area * length
+        return [energy]
     if elem.pipe:
         ref pipe = elem.pipe.value()
         if pipe.geometry.radius > 0:

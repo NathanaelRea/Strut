@@ -19,3 +19,19 @@ def planar_beam_response(element_type: String, name: String) -> Optional[String]
     if name in ["axialForce", "deformation", "deformations", "basicDisp", "basicDisplacement"]:
         return String("")
     return None
+
+
+def truss_material_output(name: String) -> String:
+    if name in ["energy", "Energy"]:
+        return "energy"
+    if name in ["TempElong", "tempANDelong"]:
+        return "TempElong"
+    return ""
+
+
+def zero_length_rayleigh_response_name(name: String) -> Bool:
+    return name in ["rayleighForces", "dampingForces"]
+
+
+def zero_length_metadata(name: String) -> Bool:
+    return name in ["xaxis", "yaxis", "zaxis", "directions", "materials"]

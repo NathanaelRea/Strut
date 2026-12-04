@@ -1,4 +1,9 @@
-from .element_responses import planar_beam_response
+from .element_responses import (
+    planar_beam_response,
+    truss_material_output,
+    zero_length_metadata,
+    zero_length_rayleigh_response_name,
+)
 from engine_api.case_builder import CaseBuilder
 from engine_api.builder.modal_planar import initial_modulus
 from sections.nd_fiber import SectionMatrix, SectionVector
@@ -88,7 +93,27 @@ def element_response[
             return Reply(session.element_response(tag, "ssp_quad_up_field", components, True))
         if kind in ["strain", "strains", "strain2D3"]:
             return Reply(session.element_response(tag, "ssp_quad_up_field", 0, False))
+    if command == "eleResponse" and element_type in ["truss", "corotTruss", "zeroLength"]:
+        if n == 3 and element_type == "truss" and kind == "energy":
+            return Reply(session.element_response(tag, "truss energy"))
+        if n == 3 and element_type == "zeroLength" and zero_length_metadata(kind):
+            return Reply(session.element_response(tag, "zeroLength metadata " + kind))
+        if kind == "material" or (kind == "-material" and element_type != "zeroLength"):
+            if n in [4, 5]:
+                var response = truss_material_output(args.word(n - 1))
+                if response != "":
+                    if n == 4 and element_type == "zeroLength":
+                        return Reply(List[Float64]())
+                    var index = 1
+                    if n == 5:
+                        try:
+                            index = args.integer(3)
+                        except:
+                            return Reply(List[Float64]())
+                    return Reply(session.element_response(tag, "truss material " + response, index))
     if command == "eleResponse" and element_type == "zeroLength":
+        if zero_length_rayleigh_response_name(kind):
+            return Reply(session.element_response(tag, "zeroLength rayleigh"))
         if kind in ["globalDampingForce", "globalDampingForces"]:
             return Reply(session.element_response(tag, "zeroLength global damping"))
         if kind in [

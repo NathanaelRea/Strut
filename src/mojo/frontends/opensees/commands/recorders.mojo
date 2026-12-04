@@ -1,4 +1,9 @@
-from .element_responses import planar_beam_response
+from .element_responses import (
+    planar_beam_response,
+    truss_material_output,
+    zero_length_metadata,
+    zero_length_rayleigh_response_name,
+)
 from elements.beam_gt import beam_gt_response_name
 from materials.uniaxial.hysteretic_sm import hysteretic_sm_response_name
 from elements.actuator_channel import remote_response_name
@@ -908,6 +913,37 @@ def handle[
             rec.material_stress = True
             rec.integration_point = 1
             rec.material_response = args.word(n - 1)
+        elif (
+            len(kinds) > 0
+            and kinds[0] == "zeroLength"
+            and zero_length_rayleigh_response_name(response)
+        ):
+            rec.type_tag = RecorderTypeTag.ElementLocalForce
+            rec.local_element_response = "zeroLength rayleigh"
+        elif len(kinds) > 0 and kinds[0] == "zeroLength" and zero_length_metadata(response):
+            rec.type_tag = RecorderTypeTag.ElementLocalForce
+            rec.local_element_response = "zeroLength metadata " + response
+        elif len(kinds) > 0 and kinds[0] == "truss" and response == "energy":
+            rec.type_tag = RecorderTypeTag.ElementBasicForce
+            rec.integration_point = 1
+            rec.material_response = "truss energy"
+        elif (
+            len(kinds) > 0
+            and all_uniaxial_material
+            and response in ["material", "-material"]
+            and n - i in [2, 3]
+            and truss_material_output(args.word(n - 1)) != ""
+        ):
+            for kind in kinds:
+                if kind == "zeroLength":
+                    if n - i != 3 or response != "material":
+                        return Reply()
+                elif kind not in ["truss", "corotTruss"]:
+                    return Reply()
+            rec.integration_point = args.integer(i + 1) if n - i == 3 else 1
+            rec.type_tag = RecorderTypeTag.ElementBasicForce
+            rec.material_stress = True
+            rec.material_response = "truss material " + truss_material_output(args.word(n - 1))
         elif len(selected) > 0 and all_n4_biaxial and response == "axialForce":
             rec.type_tag = RecorderTypeTag.ElementBasicForce
         elif len(selected) > 0 and all_n4_biaxial and response in ["defo", "basicDefo"]:

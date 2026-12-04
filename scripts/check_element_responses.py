@@ -32,7 +32,7 @@ def model(ops, kind):
         ops.wipe()
         ops.model("basic", "-ndm", 2, "-ndf", 2)
         ops.node(1, 0.0, 0.0)
-        ops.node(2, 100.0, 0.0)
+        ops.node(2, 10.0, 0.0)
         ops.fix(1, 1, 1)
         ops.fix(2, 0, 1)
         ops.uniaxialMaterial("Steel01", 1, 50.0, 29000.0, 0.02)
@@ -45,11 +45,34 @@ def model(ops, kind):
         ops.fix(1, 1, 1)
         ops.fix(2, 0, 1)
         ops.uniaxialMaterial("Steel01", 1, 50.0, 29000.0, 0.02)
-        ops.element("zeroLength", 1, 1, 2, "-mat", 1, "-dir", 1)
+        ops.uniaxialMaterial("Elastic", 2, 1000.0)
+        ops.element(
+            "zeroLength",
+            1,
+            1,
+            2,
+            "-mat",
+            1,
+            2,
+            "-dir",
+            1,
+            2,
+            "-orient",
+            4,
+            3,
+            0,
+            -3,
+            4,
+            0,
+            "-doRayleigh",
+            1,
+        )
+        ops.mass(2, 1.0, 0.0)
+        ops.rayleigh(0.0, 0.001, 0.002, 0.003)
     ops.timeSeries("Linear", 1)
     ops.pattern("Plain", 1, 1)
     if kind in ("truss", "zeroLength"):
-        ops.load(2, 30.0, 0.0)
+        ops.load(2, 120.0 if kind == "truss" else 3000.0, 0.0)
     else:
         ops.load(2, 5.0, -100.0, 0.0)
     ops.constraints("Plain")
@@ -57,9 +80,16 @@ def model(ops, kind):
     ops.system("BandGeneral")
     ops.test("NormDispIncr", 1e-10, 20)
     ops.algorithm("Newton")
-    ops.integrator("LoadControl", 1.0)
-    ops.analysis("Static")
-    ops.analyze(1)
+    if kind == "zeroLength":
+        ops.integrator("Newmark", 0.5, 0.25)
+        ops.analysis("Transient")
+        status = ops.analyze(10, 0.02)
+    else:
+        ops.integrator("LoadControl", 0.5 if kind == "truss" else 1.0)
+        ops.analysis("Static")
+        status = ops.analyze(2 if kind == "truss" else 1)
+    if status != 0:
+        raise RuntimeError(f"{kind} analysis failed with status {status}")
 
 
 ELE = [
@@ -231,6 +261,7 @@ def main():
     parser.add_argument("--reference-python", default=sys.executable)
     parser.add_argument("--candidate-python", default=sys.executable)
     parser.add_argument("--sample", action="store_true")
+    parser.add_argument("--element", choices=CLASSES, action="append")
     parser.add_argument("--query", nargs=3, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.query:
@@ -239,7 +270,8 @@ def main():
         return
     agree = total = 0
     with ThreadPoolExecutor(8) as pool:
-        for kind in CLASSES:
+        for kind in args.element or CLASSES:
+            element_agree = 0
             names = queries(kind, args.sample)
             references = pool.map(
                 partial(run, args.reference_python, "openseespy.opensees", kind),
@@ -253,10 +285,14 @@ def main():
                 total += 1
                 if same(reference, result):
                     agree += 1
+                    element_agree += 1
                 else:
                     print(
                         f"{kind} {tokens!r}\n  OpenSeesPy {reference!r}\n  Strut {result!r}"
                     )
+            print(
+                f"{kind}: {element_agree} agree, {len(names) - element_agree} differ, of {len(names)}"
+            )
     print(f"{agree} agree, {total - agree} differ, of {total}")
 
 

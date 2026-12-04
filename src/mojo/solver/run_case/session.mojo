@@ -1,3 +1,4 @@
+from solver.run_case.recorder.element_dynamic_force import zero_length_rayleigh_response
 from materials.uniaxial import uni_mat_initial_tangent
 from solver.assembly.context import lagrange_constraint_force, auto_constraint_force
 from solver.assembly.stiffness_internal_damping import zero_length_frequency_damping_response
@@ -50,6 +51,7 @@ from solver.assembly import (
 from solver.run_case.helpers import _collapse_matrix_by_mpc, _collapse_vector_by_mpc
 from solver.run_case.recorder.responses import (
     _element_basic_force_for_recorder,
+    zero_length_metadata_response,
     _elastic_beam2d_basic_force_for_recorder,
     component_record,
     n4_biaxial_material_response,
@@ -950,6 +952,21 @@ struct SessionProgress(Movable):
                     elem_index = source
                     kind = "element_force"
             ref elem = model.assembly.typed_elements[elem_index]
+            if kind == "zeroLength rayleigh":
+                return SessionResponse(
+                    values=zero_length_rayleigh_response(
+                        model, assembly_state, elem_index, u, v, self.applied_rayleigh
+                    )
+                )
+            if kind.startswith("zeroLength metadata "):
+                return SessionResponse(
+                    values=zero_length_metadata_response(
+                        elem,
+                        model.assembly.typed_nodes,
+                        model.assembly.material_tags,
+                        String(kind[byte=20:]),
+                    )
+                )
             if kind in ["zeroLength basic damping", "zeroLength global damping"]:
                 return SessionResponse(
                     values=zero_length_frequency_damping_response(
@@ -1758,8 +1775,10 @@ struct SessionProgress(Movable):
                         ] else ("loadedLocalForce" if kind == "element_loaded_local_force" else "")
                     ),
                 )
-            elif kind == "element_basic_force" or (
-                elem.vertical_gate and kind.startswith("vg material ")
+            elif (
+                kind == "element_basic_force"
+                or kind.startswith("truss ")
+                or (elem.vertical_gate and kind.startswith("vg material "))
             ):
                 values = _element_basic_force_for_recorder(
                     elem_index,
@@ -1776,7 +1795,7 @@ struct SessionProgress(Movable):
                     material_stress,
                     material_response=String(kind[byte=12:]) if kind.startswith(
                         "vg material "
-                    ) else "",
+                    ) else (kind if kind.startswith("truss ") else ""),
                     material_index=sec_no,
                     pipe_loads=active_loads.element_loads,
                     pipe_offsets=active_loads.elem_load_offsets,

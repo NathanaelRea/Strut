@@ -13,7 +13,7 @@ from solver.assembly.stiffness_internal_links import (
     _zero_length_row,
     link_global_matrix,
 )
-from solver.assembly.stiffness_internal_shared import _elem_dir
+from solver.assembly.stiffness_internal_shared import _elem_dir, _elem_damp_material
 from solver.run_case.analysis_context import AnalysisModel
 from solver.run_case.input_types import ElementInput, RayleighInput, UniformExcitationInput
 from solver.time_series import eval_time_series_input
@@ -279,3 +279,69 @@ def dynamic_element_force(
     if elem.link_reduced_1d:
         force[1] = force[half]
         force.resize(2, 0.0)
+
+
+def zero_length_rayleigh_response(
+    model: AnalysisModel,
+    state: AssemblyState,
+    index: Int,
+    displacement: List[Float64],
+    velocity: List[Float64],
+    damping: RayleighInput,
+) raises -> List[Float64]:
+    ref elem = model.assembly.typed_elements[index]
+    if elem.type != "zeroLength":
+        return []
+    var values = List[Float64](length=elem.dof_count, fill=0.0)
+    if elem.damp_material_count > 0 and len(velocity) > 0:
+        ref assembly = model.assembly
+        ref a = assembly.typed_nodes[elem.node_index_1]
+        ref b = assembly.typed_nodes[elem.node_index_2]
+        var axes = link_orientation_matrix(
+            assembly.ndm,
+            a.x,
+            a.y,
+            a.z,
+            b.x,
+            b.y,
+            b.z,
+            elem.has_orient_x,
+            elem.orient_x_1,
+            elem.orient_x_2,
+            elem.orient_x_3,
+            elem.has_orient_y,
+            elem.orient_y_1,
+            elem.orient_y_2,
+            elem.orient_y_3,
+            False,
+        )
+        var offset = assembly.elem_dof_offsets[index]
+        for i in range(elem.damp_material_count):
+            var row = _zero_length_row(_elem_dir(elem, i), assembly.ndm, elem.dof_count // 2, axes)
+            var speed = 0.0
+            for j in range(elem.dof_count):
+                speed += row[j] * velocity[assembly.elem_dof_pool[offset + j]]
+            var force = speed * assembly.typed_materials_by_id[_elem_damp_material(elem, i)].E
+            for j in range(elem.dof_count):
+                values[j] += row[j] * force
+        if elem.link_reduced_1d:
+            values[1] = values[elem.dof_count // 2]
+            values.resize(2, 0.0)
+    elif elem.do_rayleigh and len(velocity) > 0:
+        var acceleration = List[Float64](length=len(velocity), fill=0.0)
+        dynamic_element_force(
+            model,
+            state,
+            index,
+            values,
+            displacement,
+            velocity,
+            velocity,
+            acceleration,
+            damping,
+            [],
+            0.0,
+        )
+    elif elem.link_reduced_1d:
+        values.resize(2, 0.0)
+    return values^
