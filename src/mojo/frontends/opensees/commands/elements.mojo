@@ -1651,6 +1651,10 @@ def integrated_beam[
     if not quadrature.count:
         require(element.integration in rules, kind + " integration " + element.integration)
         validate_beam_rule(element.integration, element.num_int_pts)
+    if kind in ["forceBeamColumn", "dispBeamColumn"]:
+        element.beam_section_tags = sections.copy()
+        if not len(sections):
+            element.beam_section_tags.resize(element.num_int_pts, element.section)
     if mixed_asymmetric:
         element.use_cmass = False
     if thermal_force:

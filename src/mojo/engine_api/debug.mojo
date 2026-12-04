@@ -2458,6 +2458,10 @@ def _dump_ElementInput(mut out: String, value: ElementInput):
     out += String(Bool(value.inelastic_ys_beam), "\n")
     if value.inelastic_ys_beam:
         _dump_InelasticYSBeamProperties(out, value.inelastic_ys_beam.value())
+    out += "beam_section_tags\n"
+    out += String(len(value.beam_section_tags), "\n")
+    for i4 in range(len(value.beam_section_tags)):
+        out += String(value.beam_section_tags[i4], "\n")
     out += "gradient_sections\n"
     out += String(len(value.gradient_sections), "\n")
     for i4 in range(len(value.gradient_sections)):

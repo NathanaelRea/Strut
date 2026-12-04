@@ -1,3 +1,4 @@
+from .beam_displacement import beam_section_displacements
 from .beam_geometry import beam_geometry_values, beam_local_values, beam_spatial_deformation
 from .beam_matrices import (
     beam_length,
@@ -2507,11 +2508,12 @@ def _force_beam_column2d_section_response(
     force_basic_counts: List[Int],
     mut force_basic_q: List[Float64],
     want_deformation: Bool,
+    committed_basic: Bool = False,
 ) raises -> List[Float64]:
     # Generic recorder path must refresh from the current displacement state
     # because linear analyses do not keep the force-beam cache synchronized
     # with the post-solve displacement vector.
-    if not elem.thermal_beam:
+    if not (elem.thermal_beam or committed_basic):
         _ = _force_beam_column2d_element_force_global(
             elem_index,
             elem,
@@ -3494,6 +3496,7 @@ def _section_response_for_recorder(
     curvature_interpolation: Bool = False,
     var fiber_response: String = "",
     fiber_material_by_tag: List[Int] = [],
+    committed_planar_basic: Bool = False,
 ) raises -> List[Float64]:
     if fiber_response.startswith("sectionX "):
         var words = fiber_response.split(" ")
@@ -3505,7 +3508,17 @@ def _section_response_for_recorder(
         if section_no <= 0:
             return []
     if section_no == 0 and fiber_response:
+        var point_displacements = fiber_response.startswith("sectionDisplacements")
+        if point_displacements and elem.geom_tag == GeomTransfTag.Corotational:
+            return List[Float64](length=3 * elem.num_int_pts, fill=0.0)
         var values: List[Float64] = []
+        var curvature_z: List[Float64] = []
+        var curvature_y: List[Float64] = []
+        var spatial = elem.type_tag == ElementTypeTag.ForceBeamColumn3d
+        var reordered_shear = False
+        if point_displacements and spatial:
+            ref section = sections_by_id[elem.section]
+            reordered_shear = not section.nd_fiber and section.base_section < 0
         for point in range(1, elem.num_int_pts + 1):
             var section_values = _section_response_for_recorder(
                 elem_index,
@@ -3538,12 +3551,37 @@ def _section_response_for_recorder(
                 fiber_material,
                 fiber_y,
                 fiber_z,
-                curvature_interpolation,
-                fiber_response,
+                curvature_interpolation or point_displacements,
+                String("") if point_displacements else fiber_response,
                 fiber_material_by_tag,
+                committed_planar_basic,
             )
-            for value in section_values:
-                values.append(value)
+            if point_displacements:
+                var y_index = 3 if reordered_shear and len(section_values) == 6 else 2
+                curvature_z.append(section_values[1] if len(section_values) > 1 else 0.0)
+                curvature_y.append(
+                    section_values[y_index] if spatial and len(section_values) > y_index else 0.0
+                )
+            else:
+                for value in section_values:
+                    values.append(value)
+        if point_displacements:
+            var node_i: List[Float64] = []
+            var node_j: List[Float64] = []
+            for axis in range(3 if spatial else 2):
+                node_i.append(u[_elem_dof(elem, axis)])
+                node_j.append(u[_elem_dof(elem, ndf + axis)])
+            return beam_section_displacements(
+                elem,
+                nodes[elem.node_index_1],
+                nodes[elem.node_index_2],
+                sections_by_id[elem.section],
+                node_i,
+                node_j,
+                curvature_z,
+                curvature_y,
+                fiber_response == "sectionDisplacements local",
+            )
         return values^
     var requested_fiber: Optional[Int] = None
     if fiber_response.startswith("index "):
@@ -3800,6 +3838,7 @@ def _section_response_for_recorder(
             force_basic_counts,
             force_basic_q,
             want_deformation,
+            committed_planar_basic,
         )
     if elem.type_tag == ElementTypeTag.DispBeamColumn2d:
         return _disp_beam_column2d_section_response(

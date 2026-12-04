@@ -862,8 +862,10 @@ struct RecorderSampler[mode: Int](Movable):
                     var elem = typed_elements[elem_index].copy()
                     for sidx in range(rec.section_count):
                         var sec_no = recorder_sections_pool[rec.section_offset + sidx]
-                        var values: List[Float64]
-                        if (
+                        var point_displacements = rec.continuum_response.startswith(
+                            "sectionDisplacements"
+                        )
+                        var committed_planar_basic = (
                             Self.committed_basic_state
                             and rec.type_tag != RecorderTypeTag.SectionFiberStressStrain
                             and elem.type_tag == ElementTypeTag.ForceBeamColumn2d
@@ -871,7 +873,9 @@ struct RecorderSampler[mode: Int](Movable):
                                 typed_sections_by_id[elem.section].type == "FiberSection2d"
                                 or typed_sections_by_id[elem.section].hinge_radau.is_defined()
                             )
-                        ):
+                        )
+                        var values: List[Float64]
+                        if committed_planar_basic and not point_displacements:
                             values = _force_beam_column2d_section_response_from_basic_state(
                                 elem_index,
                                 elem,
@@ -923,8 +927,10 @@ struct RecorderSampler[mode: Int](Movable):
                                 rec.fiber_y,
                                 rec.fiber_z,
                                 fiber_response=rec.continuum_response if rec.type_tag
-                                == RecorderTypeTag.SectionFiberStressStrain else String(""),
+                                == RecorderTypeTag.SectionFiberStressStrain
+                                or point_displacements else String(""),
                                 fiber_material_by_tag=model.assembly.fiber_response_material_by_tag,
+                                committed_planar_basic=committed_planar_basic,
                             )
                         self.output.emit[RecorderTarget.Section](
                             model,

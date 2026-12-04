@@ -1720,7 +1720,8 @@ struct SessionProgress(Movable):
                     return SessionResponse(values=[state.eps_c])
                 return SessionResponse(values=[state.tangent_c])
             var curvature_only = kind == "section_curvature_deformation"
-            var want_defo = kind == "section_deformation" or curvature_only
+            var section_displacements = kind.startswith("sectionDisplacements")
+            var want_defo = kind == "section_deformation" or curvature_only or section_displacements
             var active_loads = self.loads[].elements_at(replay_time, committed_pattern_scale)
             var values: List[Float64]
             if dynamic_force and elem.type_tag == ElementTypeTag.Truss:
@@ -1894,7 +1895,7 @@ struct SessionProgress(Movable):
                 or kind.startswith("section_fiber_index ")
                 or kind.startswith("fiber_section ")
             ):
-                var fiber_response = String("")
+                var fiber_response = kind.copy() if section_displacements else String("")
                 var fiber_y = 0.0
                 var fiber_z = 0.0
                 var fiber_material = -1
@@ -1938,7 +1939,7 @@ struct SessionProgress(Movable):
                 values = _section_response_for_recorder(
                     elem_index,
                     elem,
-                    sec_no,
+                    0 if section_displacements else sec_no,
                     model.assembly.ndf,
                     u,
                     active_loads.element_loads,

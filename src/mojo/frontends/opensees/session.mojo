@@ -66,7 +66,12 @@ from .commands.queries import (
 from .commands.domain_queries import is_domain_query, domain_query, tag_reply
 from .commands.recorders import quad_field_response
 from .commands.iga import IGAPatch, create_iga_patch
-from solver.run_case.recorder.beam_displacement import beam_has_point_displacement
+from solver.run_case.recorder.beam_displacement import (
+    beam_has_point_displacement,
+    beam_section_displacements,
+)
+from solver.run_case.recorder.beam_geometry import beam_section_tag_values
+from .commands.element_responses import beam_geometry_response
 from .commands.class_types import object_class_type, register_object_class
 from .commands.sdf_response import sdf_response
 from .dispatch import changes_settings, dispatch_builder
@@ -1482,6 +1487,19 @@ struct OpenSeesSession:
                 return element_response(
                     self.solver, command, n, args, self.builder.dimension, "fourNodeQuad", False
                 )
+            if (
+                command == "eleResponse"
+                and not self.opened
+                and n >= 3
+                and args.token(2)
+                in [
+                    "sectionTags",
+                    "sectionDisplacements",
+                ]
+            ):
+                return self.initial_beam_section_response(
+                    tag, args.token(2), args.token(3) if n > 3 else String("")
+                )
             require(self.opened, command + " before analyze")
             expect(tag in self.elements, "unknown element " + String(tag))
             return element_response(
@@ -2001,6 +2019,43 @@ struct OpenSeesSession:
         for tag in tags:
             values.append(identities[tag])
         return tag_reply(values^, python)
+
+    def initial_beam_section_response(self, tag: Int, name: String, option: String) raises -> Reply:
+        for elem in self.builder.input.elements:
+            if elem.id != tag or tag in self.builder.analysis_state.removed_elements:
+                continue
+            var response = beam_geometry_response(elem.type, name, option)
+            if not response:
+                break
+            if name == "sectionTags":
+                return Reply(beam_section_tag_values(elem))
+            ref a = self.builder.nodes[elem.node_1]
+            ref b = self.builder.nodes[elem.node_2]
+            for section in self.builder.input.sections:
+                if section.id != elem.section:
+                    continue
+                var zeros = List[Float64](length=elem.num_int_pts, fill=0.0)
+                var node_i = self.trial_node_edits.get(
+                    elem.node_1, self.committed_node_edits.get(elem.node_1, [0.0, 0.0, 0.0])
+                )
+                var node_j = self.trial_node_edits.get(
+                    elem.node_2, self.committed_node_edits.get(elem.node_2, [0.0, 0.0, 0.0])
+                )
+                return Reply(
+                    beam_section_displacements(
+                        elem,
+                        a,
+                        b,
+                        section,
+                        node_i,
+                        node_j,
+                        zeros,
+                        zeros,
+                        response.value() == "sectionDisplacements local",
+                    )
+                )
+            break
+        return Reply(List[Float64]())
 
     def has_quad_field_response(self, tag: Int, response: String) raises -> Bool:
         if (

@@ -140,9 +140,13 @@ def element_response[
         var dynamic_response = beam_dynamic_response(element_type, kind)
         if dynamic_response:
             return Reply(session.element_response(tag, dynamic_response.value()))
-        var geometry_response = beam_geometry_response(element_type, kind)
+        var geometry_response = beam_geometry_response(
+            element_type, kind, args.token(3) if n > 3 else String("")
+        )
         if geometry_response:
             return Reply(session.element_response(tag, geometry_response.value()))
+        if kind in ["sectionTags", "sectionDisplacements"]:
+            return Reply(List[Float64]())
     if command == "eleResponse" and n == 3:
         if element_type == "zeroLength" and kind in [
             "globalForce",

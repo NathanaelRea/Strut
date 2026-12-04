@@ -3555,3 +3555,17 @@ in `scripts/direct_tcl_support.py`. The CLI regression exercises the original
 - **Effect** Tcl and OpenSeesPy 3.8.0 can exit with SIGSEGV for a numbered section response such as `section 1 fiberIndex 1000 stress` on a small fiber section.
 - **Strut** Returns an empty response for an invalid index.
 - **Tests** The beam section inventory probes the invalid index in an isolated process. The `planar_fiber_responses` fixture exercises an in-range index.
+
+## Corotational force beams report zero section displacements
+
+- **Source** The `sectionDisplacements` handlers in `ForceBeamColumn2d::getResponse` and `ForceBeamColumn3d::getResponse` call the point-displacement methods on their coordinate transformation. The implementations in `CorotCrdTransf2d.cpp` and `CorotCrdTransf3d.cpp` are stubs that return zero vectors.
+- **Effect** Global section displacements are zero at every integration point even under load. The 3D `local` option also returns zeros.
+- **Strut** Returns three zeros per point for these Corotational responses.
+- **Cases** The Corotational force beams in `beam_geometry_responses`.
+
+## Bare spatial force beam `sections` response can crash
+
+- **Source** `ForceBeamColumn3d::setResponse` forwards the arguments after `sections` to each section. `SectionForceDeformation::setResponse` reads the first argument without checking for an empty list.
+- **Effect** A bare `eleResponse 1 sections` can terminate both pinned Tcl and OpenSeesPy 3.8.0 with SIGSEGV.
+- **Strut** Returns an empty result.
+- **Case** The `forceBeamColumn3d` response inventory in `scripts/check_element_responses.py`.
