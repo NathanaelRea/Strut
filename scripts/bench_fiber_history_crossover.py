@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure the Concrete02 history crossover on generated RC frames."""
+"""Measure the fiber history crossover on generated RC frames."""
 
 import argparse
 import json
@@ -33,6 +33,9 @@ SIZES = [
     (8, 12, 40),
 ]
 LAYOUTS = {"banks": "0", "defer": "1"}
+# Match FLOAT64_REDUCTION_WIDTH and the banked slot sizes used by the loader.
+GROUP_WIDTH = 8
+BANKED_SLOT_BYTES = {"Concrete02": 64, "Steel02": 168, "Concrete01": 96}
 
 
 def cache_bytes() -> int:
@@ -73,10 +76,9 @@ def generate_case(path: Path, bays: int, stories: int, steps: int) -> None:
     )
 
 
-def concrete_counts(path: Path) -> tuple[int, int]:
-    # The generator uses two Concrete02 materials in its patches.
-    # Each material forms one packed group, padded independently to eight lanes.
+def fiber_history_counts(path: Path) -> tuple[int, int]:
     case = json.loads(path.read_text())
+    materials = {material["id"]: material["type"] for material in case["materials"]}
     counts = {}
     for section in case["sections"]:
         groups = {}
@@ -84,16 +86,23 @@ def concrete_counts(path: Path) -> tuple[int, int]:
             material = patch["material"]
             count = patch["num_subdiv_y"] * patch["num_subdiv_z"]
             groups[material] = groups.get(material, 0) + count
+        for layer in section["params"]["layers"]:
+            material = layer["material"]
+            groups[material] = groups.get(material, 0) + layer["num_bars"]
         counts[section["id"]] = (
             sum(groups.values()),
-            sum((n + 7) // 8 * 8 for n in groups.values()),
+            sum(
+                ((count + GROUP_WIDTH - 1) // GROUP_WIDTH * GROUP_WIDTH)
+                * BANKED_SLOT_BYTES.get(materials[material], 0)
+                for material, count in groups.items()
+            ),
         )
-    fibers = slots = 0
+    fibers = state_bytes = 0
     for element in case["elements"]:
-        section_fibers, section_slots = counts[element["section"]]
+        section_fibers, section_bytes = counts[element["section"]]
         fibers += element["num_int_pts"] * section_fibers
-        slots += element["num_int_pts"] * section_slots
-    return fibers, slots
+        state_bytes += element["num_int_pts"] * section_bytes
+    return fibers, state_bytes
 
 
 def run(
@@ -155,8 +164,7 @@ def main() -> int:
             name = f"{bays}x{bays}x{stories}"
             case = directory / f"rc_{name}.json"
             generate_case(case, bays, stories, steps)
-            fibers, slots = concrete_counts(case)
-            state = slots * 64
+            fibers, state = fiber_history_counts(case)
             measured_sizes.append(state / 2**20)
             policy = "defer" if 3 * state >= 2 * cache else "banks"
             for thread_count in threads:
