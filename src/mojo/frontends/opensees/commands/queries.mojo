@@ -103,6 +103,47 @@ def element_response[
             if live:
                 return Reply(session.element_response(tag, "quad " + field))
             return Reply(List[Float64](length=12, fill=0.0))
+    if command == "eleResponse" and n == 3:
+        if element_type == "zeroLength" and kind in [
+            "globalForce",
+            "basicDeformations",
+            "axialForce",
+        ]:
+            return Reply(List[Float64]())
+        if kind == "basicStiffness" and element_type in ["truss", "zeroLength"]:
+            return Reply(session.element_response(tag, "frame_basic_stiffness"))
+        if element_type == "zeroLength" and kind in [
+            "defoANDforce",
+            "deformationANDforces",
+            "deformationsANDforces",
+        ]:
+            var values = session.element_response(tag, "element_deformation")
+            for value in session.element_response(tag, "element_basic_force"):
+                values.append(value)
+            return Reply(values^)
+        if element_type == "zeroLength" and kind == "globalforces":
+            kind = "forces"
+        if element_type in ["elasticBeamColumn2d", "forceBeamColumn2d", "dispBeamColumn2d"]:
+            if kind == "axialForce" or (
+                element_type != "elasticBeamColumn2d" and kind == "basicDeformations"
+            ):
+                return Reply(List[Float64]())
+            if kind == "basicStiffness":
+                return Reply(session.element_response(tag, "frame_basic_stiffness"))
+            if kind in ["chordRotation", "chordDeformation"] or (
+                element_type == "elasticBeamColumn2d" and kind == "deformatons"
+            ):
+                kind = "basicDeformation"
+        if element_type in ["truss", "corotTruss", "zeroLength"] and kind in [
+            "defo",
+            "deformation",
+            "deformations",
+        ]:
+            kind = "basicDeformation"
+        if element_type in ["truss", "corotTruss"] and kind == "basicDefo":
+            kind = "basicDeformation"
+        if element_type == "corotTruss" and kind == "localForce":
+            return Reply(List[Float64]())
     var response_kind: String
     if (
         command == "eleResponse"
@@ -664,17 +705,27 @@ def element_response[
             ],
             "eleResponse section for " + element_type,
         )
-        require(n == 5, "eleResponse section expects a section number and response")
+        if n != 5:
+            return Reply(List[Float64]())
         section = element_response_index(args, 3)
         var section_kind = args.word(4)
         if section_kind in ["force", "forces"]:
             response_kind = "section_force"
         elif section_kind in ["deformation", "deformations"]:
             response_kind = "section_deformation"
+        elif section_kind == "stiffness":
+            response_kind = "section_stiffness"
+        elif section_kind == "flexibility":
+            response_kind = "section_flexibility"
+        elif section_kind == "forceAndDeformation":
+            var values = session.element_response(tag, "section_deformation", section)
+            for value in session.element_response(tag, "section_force", section):
+                values.append(value)
+            return Reply(values^)
         else:
-            raise Error("unsupported section response " + section_kind)
+            return Reply(List[Float64]())
     else:
-        raise Error("unsupported eleResponse " + kind)
+        return Reply(List[Float64]())
 
     var values = session.element_response(tag, response_kind, section, material_stress)
     if model_dimension == 1 and response_kind == "element_force" and len(values) == 4:
@@ -866,9 +917,10 @@ def element_output_query[
             dof > 0 and len(values) > 0,
         )
     if command == "basicForce" or command == "basicDeformation":
-        if command == "basicForce" and element_type == "forceBeamColumn2d":
-            return Reply(session.element_response(tag, "frame_basic_force"))
         var known = element_type in [
+            "elasticBeamColumn2d",
+            "forceBeamColumn2d",
+            "dispBeamColumn2d",
             "truss",
             "corotTruss",
             "zeroLength",

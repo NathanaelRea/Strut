@@ -1,3 +1,4 @@
+from materials.uniaxial import uni_mat_initial_tangent
 from solver.assembly.context import lagrange_constraint_force, auto_constraint_force
 from solver.assembly.stiffness_internal_damping import zero_length_frequency_damping_response
 from solver.run_case.input_types import ElementParameterUpdate
@@ -49,6 +50,7 @@ from solver.assembly import (
 from solver.run_case.helpers import _collapse_matrix_by_mpc, _collapse_vector_by_mpc
 from solver.run_case.recorder.responses import (
     _element_basic_force_for_recorder,
+    _elastic_beam2d_basic_force_for_recorder,
     component_record,
     n4_biaxial_material_response,
     _element_deformation_for_recorder,
@@ -1043,6 +1045,16 @@ struct SessionProgress(Movable):
                     )
                 )
             var material_stress = request.material_stress
+            if kind == "frame_basic_stiffness" and elem.type in ["truss", "zeroLength"]:
+                var offset = model.assembly.elem_uniaxial_offsets[elem_index]
+                var count = model.assembly.elem_uniaxial_counts[elem_index]
+                var stiffness = List[Float64](length=count * count, fill=0.0)
+                for i in range(count):
+                    var state_id = model.assembly.elem_uniaxial_state_ids[offset + i]
+                    stiffness[i * (count + 1)] = uniaxial_states[state_id].tangent_c
+                if elem.type == "truss" and count == 1:
+                    stiffness[0] *= elem.area / beam_length(elem, model.assembly.typed_nodes)
+                return SessionResponse(values=stiffness^)
             if kind in [
                 "frame_basic_stiffness",
                 "section_stiffness",
@@ -1212,7 +1224,41 @@ struct SessionProgress(Movable):
                         kind == "section_flexibility",
                     )
                 )
-            if kind == "frame_basic_force":
+            if kind == "element_basic_force" and elem.type == "elasticBeamColumn2d":
+                var active_loads = self.loads[].elements_at(replay_time, committed_pattern_scale)
+                return SessionResponse(
+                    values=_elastic_beam2d_basic_force_for_recorder(
+                        elem_index,
+                        elem,
+                        model.assembly.typed_nodes,
+                        model.assembly.typed_sections_by_id,
+                        model.assembly.ndf,
+                        u,
+                        active_loads.element_loads,
+                        active_loads.elem_load_offsets,
+                        active_loads.elem_load_pool,
+                    )
+                )
+            if kind == "element_basic_force" and elem.type == "dispBeamColumn2d":
+                var response = self.query(
+                    SessionQuery("element", tag, "element_local_force", False, 0),
+                    replay_time,
+                    committed_pattern_scale,
+                    u,
+                    v,
+                    a,
+                    assembly_state,
+                    frame3d,
+                )
+                if response and len(response.value().values) == 6:
+                    ref local = response.value().values
+                    return SessionResponse(values=[local[3], local[2], local[5]])
+                return SessionResponse()
+            if kind == "frame_basic_force" or (
+                kind == "element_basic_force"
+                and elem.type == "forceBeamColumn2d"
+                and not elem.axial_equilibrium
+            ):
                 if model.assembly.typed_sections_by_id[elem.section].type == "ElasticSection2d":
                     # The elastic assembly shortcut derives basic forces on demand.
                     _ = self.query(
@@ -1508,6 +1554,8 @@ struct SessionProgress(Movable):
                 "material_stress",
                 "material_strain",
                 "material_stress_strain",
+                "material_stress_strain_tangent",
+                "material_plastic_strain",
                 "material_tangent",
                 "demand",
                 "ratchetCount",
@@ -1572,6 +1620,17 @@ struct SessionProgress(Movable):
                     if len(state.gng) > 0:
                         return SessionResponse(values=[state.gng[0].response(kind)])
                     return SessionResponse()
+                if kind == "material_stress_strain_tangent":
+                    return SessionResponse(values=[state.sig_c, state.eps_c, state.tangent_c])
+                if kind == "material_plastic_strain":
+                    ref material = model.assembly.uniaxial_defs[
+                        model.assembly.uniaxial_state_defs[state_id]
+                    ]
+                    return SessionResponse(
+                        values=[
+                            state.eps_c - state.sig_c / uni_mat_initial_tangent(material),
+                        ]
+                    )
                 if kind == "material_stress_strain":
                     return SessionResponse(values=[state.sig_c, state.eps_c])
                 if kind == "material_stress":

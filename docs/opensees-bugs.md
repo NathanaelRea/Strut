@@ -3506,3 +3506,17 @@ in `scripts/direct_tcl_support.py`. The CLI regression exercises the original
 - **Source** `system_of_eqn/eigenSOE/ArpackSolver.cpp:247–277` consumes the linear system's solution vector without propagating a negative solve status through reverse communication.
 - **Effect** With one fixed node, one grounded elastic spring of stiffness 100, a separate free node, and unit masses at both free nodes, OpenSeesPy's default `eigen(1)` emits ProfileSPD pivot warnings and returns `[1.0]`. The same model with UmfPack reports an eigen error. The difference depends on what the linear solver leaves in its solution buffer.
 - **Strut** The current planar eigensolver returns `[100.0]` with ProfileSPD for this model, and the mode-shape query raises a catchable error. This discrepancy remains open. `modal_singular_shift` covers the catchable error on the UmfPack path with an massless free equation.
+
+## All-section matrix responses can dereference a null vector
+
+- **Source** `element/forceBeamColumn/ForceBeamColumn2d.cpp` and `element/dispBeamColumn/DispBeamColumn2d.cpp` build a `CompositeResponse` for an unnumbered `section` query. `recorder/response/CompositeResponse.cpp` only initializes output storage for scalar, vector and ID responses, yet accepts matrix children. `element/Information.cpp` dereferences the resulting null vector in `getData()`.
+- **Effect** OpenSeesPy 3.8.0.0 exits with SIGSEGV on `section stiffness` and `section flexibility` for these planar elements. The pinned Tcl 3.8.0 binary also exits with SIGSEGV on the unnumbered stiffness query.
+- **Strut** Returns an empty result for these unnumbered forms. Numbered matrix queries use the selected section's response.
+- **Cases** The `forceBeamColumn` and `dispBeamColumn` cases in `scripts/check_element_responses.py`.
+
+## Planar beam and spring response spellings differ by class
+
+- **Source** `element/elasticBeamColumn/ElasticBeam2d.cpp` registers `deformatons` in `setResponse`. `element/zeroLength/ZeroLength.cpp` registers `globalForces` and `globalforces`. `element/truss/CorotTruss.cpp` registers `localForces` in the same branch as `axialForce`.
+- **Effect** The elastic beam accepts the misspelled response. The zero-length element rejects `globalForce`. The corotational truss returns a scalar axial force for `localForces` and rejects `localForce`.
+- **Strut** The query routing preserves those class-specific spellings. The regular truss returns a local end-force vector for both spellings.
+- **Cases** The source-derived planar beam and zero-length cases in `scripts/check_element_responses.py`, and the regular truss in `planar_element_responses`.

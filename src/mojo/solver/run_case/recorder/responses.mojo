@@ -4633,6 +4633,38 @@ def _element_local_force_for_recorder(
         or elem.type_tag == ElementTypeTag.ForceBeamColumn2d
         or elem.type_tag == ElementTypeTag.DispBeamColumn2d
     ):
+        if (
+            elem.geom_tag == GeomTransfTag.PDelta
+            and elem.type_tag == ElementTypeTag.ElasticBeamColumn2d
+            and not sections_by_id[elem.section].timoshenko
+        ):
+            var q = _elastic_beam2d_basic_force_for_recorder(
+                elem_index,
+                elem,
+                nodes,
+                sections_by_id,
+                ndf,
+                u,
+                element_loads,
+                elem_load_offsets,
+                elem_load_pool,
+            )
+            ref first = nodes[elem.node_index_1]
+            ref last = nodes[elem.node_index_2]
+            var dx = last.x - first.x
+            var dy = last.y - first.y
+            var length = sqrt(dx * dx + dy * dy)
+            var fixed = beam2d_basic_fixed_end_and_reactions(
+                element_loads,
+                elem_load_offsets,
+                elem_load_pool,
+                elem_index,
+                1.0,
+                length,
+                thermal=sections_by_id[elem.section].modified_beam_temperature(),
+            )
+            var shear = (q[1] + q[2]) / length
+            return [-q[0] + fixed[3], shear + fixed[4], q[1], q[0], -shear + fixed[5], q[2]]
         var f_global: List[Float64]
         if elem.type_tag == ElementTypeTag.ElasticBeamColumn2d:
             if (
@@ -4730,10 +4762,30 @@ def _element_local_force_for_recorder(
                 elem_uniaxial_offsets,
                 elem_uniaxial_counts,
                 elem_uniaxial_state_ids,
+                element_loads,
+                elem_load_offsets,
+                elem_load_pool,
+                1.0 if elem.geom_tag == GeomTransfTag.PDelta else 0.0,
             )
-        return _beam2d_force_global_to_local(
-            nodes[elem.node_index_1], nodes[elem.node_index_2], f_global
-        )
+        ref first = nodes[elem.node_index_1]
+        ref last = nodes[elem.node_index_2]
+        var local = _beam2d_force_global_to_local(first, last, f_global)
+        if elem.geom_tag == GeomTransfTag.PDelta:
+            var dx = last.x - first.x
+            var dy = last.y - first.y
+            var length = sqrt(dx * dx + dy * dy)
+            var fixed = beam2d_basic_fixed_end_and_reactions(
+                element_loads,
+                elem_load_offsets,
+                elem_load_pool,
+                elem_index,
+                1.0,
+                length,
+            )
+            var shear = (local[2] + local[5]) / length
+            local[1] = shear + fixed[4]
+            local[4] = -shear + fixed[5]
+        return local^
     if (
         elem.type_tag == ElementTypeTag.ElasticBeamColumn3d
         and elem.geom_tag == GeomTransfTag.Corotational
@@ -4807,13 +4859,52 @@ def _element_local_force_for_recorder(
             f_global[4] = local[7]
             f_global[5] = local[11]
             return f_global^
-        return _beam3d_force_global_to_local(
-            elem, nodes[elem.node_index_1], nodes[elem.node_index_2], f_global
+        ref first = nodes[elem.node_index_1]
+        ref last = nodes[elem.node_index_2]
+        var local = _beam3d_force_global_to_local(elem, first, last, f_global)
+        if elem.geom_tag == GeomTransfTag.PDelta:
+            var dx = last.x - first.x
+            var dy = last.y - first.y
+            var dz = last.z - first.z
+            var length = sqrt(dx * dx + dy * dy + dz * dz)
+            var fixed = beam3d_basic_fixed_end_and_reactions(
+                element_loads,
+                elem_load_offsets,
+                elem_load_pool,
+                elem_index,
+                1.0,
+                length,
+            )
+            var shear_y = (local[5] + local[11]) / length
+            var shear_z = (local[4] + local[10]) / length
+            local[1] = shear_y + fixed[6]
+            local[7] = -shear_y + fixed[7]
+            local[2] = -shear_z + fixed[8]
+            local[8] = shear_z + fixed[9]
+        return local^
+    if elem.type_tag == ElementTypeTag.Truss and elem.type in ["truss", "corotTruss"]:
+        var force = _element_basic_force_for_recorder(
+            elem_index,
+            elem,
+            ndf,
+            u,
+            nodes,
+            uniaxial_defs,
+            uniaxial_state_defs,
+            uniaxial_states,
+            elem_uniaxial_offsets,
+            elem_uniaxial_counts,
+            elem_uniaxial_state_ids,
+            False,
+            velocity=velocity,
         )
-    abort(
-        "element_local_force recorder supports zeroLength, twoNodeLink, "
-        "elasticBeamColumn2d/3d, forceBeamColumn2d/3d, or dispBeamColumn2d/3d only"
-    )
+        if elem.type == "corotTruss" or len(force) == 0:
+            return force^
+        var values = List[Float64](length=2 * ndf, fill=0.0)
+        values[0] = -force[0]
+        values[ndf] = force[0]
+        return values^
+    return []
 
 
 def n4_biaxial_material_response(
@@ -5062,7 +5153,7 @@ def _element_basic_force_for_recorder(
             elem_uniaxial_state_ids,
             velocity=velocity,
         )
-    abort("element_basic_force recorder supports zeroLength and twoNodeLink only")
+    return []
 
 
 def _beam2d_deformation_for_recorder(
@@ -5191,10 +5282,7 @@ def _element_deformation_for_recorder(
         or elem.type_tag == ElementTypeTag.DispBeamColumn2d
     ):
         return _beam2d_deformation_for_recorder(elem, nodes, ndf, u)
-    abort(
-        "element_deformation recorder supports zeroLength, twoNodeLink, "
-        "or beam-column 2d elements only"
-    )
+    return []
 
 
 def _node_coordinate(node: NodeInput, coord_index: Int) raises -> Float64:
