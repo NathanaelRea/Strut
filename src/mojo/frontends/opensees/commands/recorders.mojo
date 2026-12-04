@@ -548,6 +548,7 @@ def handle[
     var all_lehigh = True
     var all_sfi = True
     var any_multi_fp = False
+    var all_corot_trusses = True
     var all_corot_truss2 = True
     var all_truss2 = True
     var all_zero_length_contacts = True
@@ -660,6 +661,9 @@ def handle[
                     "ASDAbsorbingBoundary3D",
                 ]
                 any_multi_fp = any_multi_fp or element.type == "MultiFP2d"
+                all_corot_trusses = (
+                    all_corot_trusses and element.type == "corotTruss" and not element.actuator
+                )
                 all_corot_truss2 = (
                     all_corot_truss2 and element.type == "corotTruss" and Bool(element.truss_aux)
                 )
@@ -788,9 +792,9 @@ def handle[
                     add_element_recorder(s, rec, selected[0], [], None)
             return Reply()
     if family == "Element" and n - i == 1 and len(kinds) > 0:
-        var resolved = Optional(corot_truss_response(response)) if kinds[
-            0
-        ] == "corotTruss" else planar_beam_response(kinds[0], response)
+        var resolved = Optional(
+            corot_truss_response(response)
+        ) if all_corot_trusses else planar_beam_response(kinds[0], response)
         if all_vertical_gate:
             resolved = Optional(gated_zero_length_response(response))
         elif all_rocking:
@@ -820,7 +824,7 @@ def handle[
             for kind in kinds:
                 var candidate = Optional(
                     corot_truss_response(response)
-                ) if kind == "corotTruss" else planar_beam_response(kind, response)
+                ) if all_corot_trusses else planar_beam_response(kind, response)
                 if all_vertical_gate:
                     candidate = Optional(gated_zero_length_response(response))
                 elif all_rocking:
