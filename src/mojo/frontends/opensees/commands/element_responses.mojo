@@ -41,3 +41,23 @@ def planar_fiber_response(name: String) -> String:
     ]:
         return name
     return String("")
+
+
+def planar_fiber_section_quantity(name: String) -> String:
+    if name in ["numFailedFiber", "numFiberFailed"]:
+        return String("numFailedFiber")
+    if name in ["hasFailed", "hasSectionFailed", "sectionFailed"]:
+        return String("hasFailed")
+    if name in ["energy", "Energy"]:
+        return String("energy")
+    if name in [
+        "code",
+        "centroid",
+        "fiberData",
+        "fiberData2",
+        "stiffness",
+        "flexibility",
+        "forceAndDeformation",
+    ]:
+        return name
+    return String("")

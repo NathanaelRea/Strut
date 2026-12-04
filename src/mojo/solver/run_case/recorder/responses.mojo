@@ -24,7 +24,7 @@ from elements.nd_beam_column import (
     planar_integrated_elastic_basic,
     spatial_section_kinematics,
 )
-from sections.nd_fiber import SectionVector
+from sections.nd_fiber import SectionMatrix, SectionVector
 from elements.mixed_beam_column import read_mixed_beam_history
 from elements.force_beam_column2d import (
     force_beam_column2d_fiber_state_count,
@@ -38,7 +38,12 @@ from elements.elastic_timoshenko import elastic_timoshenko_2d, elastic_timoshenk
 from elements.sfi_mvlem_3d import sfi_mvlem_3d_in_plane, sfi_mvlem_3d_recorded_force
 from elements.mvlem_3d import mvlem_3d_recorded_response, mvlem_3d_response
 from elements.beam_loads import beam2d_thermal_load
-from sections.fiber2d import fiber_section2d_fiber_stress_strain
+from sections.fiber2d import (
+    fiber_section2d_fiber_stress_strain,
+    planar_fiber_section_data,
+    planar_fiber_section_tangent,
+)
+from solver.run_case.recorder.beam_matrices import section_matrix_values
 from sections.thermal_profile2d import ThermalProfile2d
 from sections.fiber3d import fiber_section3d_stress_strain
 from elements.tpb1d import tpb1d_response
@@ -3468,6 +3473,7 @@ def _section_response_for_recorder(
     fiber_z: Float64 = 0.0,
     curvature_interpolation: Bool = False,
     fiber_response: String = "",
+    fiber_material_by_tag: List[Int] = [],
 ) raises -> List[Float64]:
     if fiber_material >= 0 and elem.type_tag == ElementTypeTag.ForceBeamColumn3d:
         if (
@@ -3543,6 +3549,32 @@ def _section_response_for_recorder(
             deformation = [force_basic_q[offset], force_basic_q[offset + elem.num_int_pts]]
         ref definition = fiber_section_defs[fiber_section_index_by_id[elem.section]]
         var state_offset = elem_uniaxial_offsets[elem_index] + ip * definition.fiber_count
+        if fiber_response.startswith("section "):
+            var name = String(fiber_response[byte=8:])
+            if name == "forceAndDeformation":
+                var force = fiber_section2d_trial_resultants(
+                    definition, state_offset, deformation[0], deformation[1]
+                )
+                return [deformation[0], deformation[1], force[0], force[1]]
+            if name in ["stiffness", "flexibility"]:
+                var response = planar_fiber_section_tangent(
+                    definition, fiber_section_cells, state_offset, deformation, uniaxial_defs
+                )
+                var tangent = SectionMatrix(fill=0.0)
+                tangent[0] = response.k11
+                tangent[1] = response.k12
+                tangent[6] = response.k12
+                tangent[7] = response.k22
+                return section_matrix_values(tangent, 2, name == "flexibility")
+            return planar_fiber_section_data(
+                definition,
+                fiber_section_cells,
+                state_offset,
+                deformation,
+                uniaxial_defs,
+                fiber_material_by_tag,
+                name,
+            )
         return fiber_section2d_fiber_stress_strain(
             definition,
             fiber_section_cells,

@@ -88,10 +88,12 @@ struct FiberCell(Defaultable, ImplicitlyCopyable, Movable):
 struct FiberRecorderSite(ImplicitlyCopyable, Movable):
     var y: Float64
     var cell_index: Int
+    var area: Float64
 
-    def __init__(out self, y: Float64, cell_index: Int):
+    def __init__(out self, y: Float64, cell_index: Int, area: Float64):
         self.y = y
         self.cell_index = cell_index
+        self.area = area
 
 
 struct IndexedFiberCell(Defaultable, ImplicitlyCopyable, Movable):
@@ -3309,7 +3311,8 @@ def _condense_fiber_cells_by_y(
     if retain_recorder_sites:
         recorder_sites.reserve(count)
         for i in range(count):
-            recorder_sites.append(FiberRecorderSite(fibers[fiber_offset + i].y, i))
+            ref cell = fibers[fiber_offset + i]
+            recorder_sites.append(FiberRecorderSite(cell.y, i, cell.area))
     if count <= 1:
         return recorder_sites^
 
@@ -3973,6 +3976,8 @@ def fiber_section2d_init_states(
 def _planar_fiber_values(
     response: String, stress: Float64, strain: Float64, tangent: Float64, initial: Float64
 ) -> List[Float64]:
+    if response == "failed":
+        return [0.0]
     if response == "stress":
         return [stress]
     if response == "strain":
@@ -3995,7 +4000,7 @@ def fiber_section2d_fiber_stress_strain(
     eps0: Float64,
     kappa: Float64,
     requested_y: Float64,
-    var material: Int,
+    material: Int,
     materials: List[UniMaterialDef],
     response: String,
 ) -> List[Float64]:
@@ -4014,8 +4019,22 @@ def fiber_section2d_fiber_stress_strain(
                 distance = candidate
     if selected < 0:
         return []
-    material = cells[sec_def.fiber_offset + selected].def_index
+    return _planar_fiber_cell_values(
+        sec_def, cells, section_state_offset, eps0, kappa, selected, materials, response
+    )
 
+
+def _planar_fiber_cell_values(
+    sec_def: FiberSection2dDef,
+    cells: List[FiberCell],
+    section_state_offset: Int,
+    eps0: Float64,
+    kappa: Float64,
+    selected: Int,
+    materials: List[UniMaterialDef],
+    response: String,
+) -> List[Float64]:
+    var material = cells[sec_def.fiber_offset + selected].def_index
     var initial = uni_mat_initial_tangent(materials[material])
     var ordinal = 0
     for i in range(selected):
@@ -4075,6 +4094,14 @@ def fiber_section2d_fiber_stress_strain(
                 ref state = sec_def.runtime_other_states[
                     section * len(sec_def.other_nonlinear_indices) + j
                 ]
+                if response == "failed":
+                    var failed = (
+                        state.fatigue.failed
+                        or (state.min_max and state.min_max.value().committed_failed)
+                        or (len(state.fracture) > 0 and state.fracture[0].committed_failed)
+                        or (len(state.ductile_fracture) > 0 and state.ductile_fracture[0].failed)
+                    )
+                    return [1.0 if failed else 0.0]
                 return _planar_fiber_values(
                     response, state.sig_t, state.eps_t, state.tangent_t, initial
                 )
@@ -4089,6 +4116,86 @@ def fiber_section2d_fiber_stress_strain(
             initial,
         )
     abort("fiber stressStrain recorder fiber state is missing")
+
+
+def planar_fiber_section_tangent(
+    sec_def: FiberSection2dDef,
+    cells: List[FiberCell],
+    offset: Int,
+    deformation: List[Float64],
+    materials: List[UniMaterialDef],
+) -> FiberSection2dResponse:
+    var response = FiberSection2dResponse()
+    for i in range(sec_def.fiber_count):
+        ref cell = cells[sec_def.fiber_offset + i]
+        var y = cell.y - sec_def.y_bar
+        var tangent = (
+            _planar_fiber_cell_values(
+                sec_def, cells, offset, deformation[0], deformation[1], i, materials, "tangent"
+            )[0]
+            * cell.area
+        )
+        response.k11 += tangent
+        response.k12 -= tangent * y
+        response.k22 += tangent * y * y
+    return response
+
+
+def planar_fiber_section_data(
+    sec_def: FiberSection2dDef,
+    cells: List[FiberCell],
+    offset: Int,
+    deformation: List[Float64],
+    materials: List[UniMaterialDef],
+    material_by_tag: List[Int],
+    name: String,
+) -> List[Float64]:
+    if name == "centroid":
+        return [sec_def.y_bar, 0.0]
+    if name == "code":
+        return [2.0, 1.0]
+    if not sec_def.recorder_sites:
+        return []
+    ref sites = sec_def.recorder_sites.value()[]
+    var tags: List[Int] = []
+    if name == "fiberData2":
+        tags.resize(len(materials), -1)
+        for tag in range(len(material_by_tag)):
+            var material = material_by_tag[tag]
+            if material >= 0:
+                tags[material] = tag
+    var result: List[Float64] = []
+    var total = 0.0
+    var detail = name in ["fiberData", "fiberData2"]
+    var quantity = String("stressStrain" if detail else "energy" if name == "energy" else "failed")
+    for site in sites:
+        var values = _planar_fiber_cell_values(
+            sec_def,
+            cells,
+            offset,
+            deformation[0],
+            deformation[1],
+            site.cell_index,
+            materials,
+            quantity,
+        )
+        if detail:
+            result.append(site.y)
+            result.append(0.0)
+            result.append(site.area)
+            if name == "fiberData2":
+                result.append(
+                    Float64(tags[cells[sec_def.fiber_offset + site.cell_index].def_index])
+                )
+            result.append(values[0])
+            result.append(values[1])
+        else:
+            total += values[0] * (site.area if name == "energy" else 1.0)
+    if detail:
+        return result^
+    if name == "hasFailed":
+        return [1.0 if total == Float64(len(sites)) else 0.0]
+    return [total]
 
 
 def fiber_section2d_trial_resultants(

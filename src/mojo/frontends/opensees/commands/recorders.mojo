@@ -1,4 +1,8 @@
-from .element_responses import planar_beam_response, planar_fiber_response
+from .element_responses import (
+    planar_beam_response,
+    planar_fiber_response,
+    planar_fiber_section_quantity,
+)
 from elements.beam_gt import beam_gt_response_name
 from materials.uniaxial.hysteretic_sm import hysteretic_sm_response_name
 from elements.actuator_channel import remote_response_name
@@ -1387,6 +1391,13 @@ def handle[
                 rec.fiber_z = args.number(i + 4) if s.dimension == 3 else 0.0
                 rec.fiber_material = args.integer(i + 5)
                 require(rec.fiber_material >= 0, "section fiber stressStrain material tag")
+            elif (
+                s.dimension == 2
+                and has_force_beam_fiber_section(s, selected)
+                and planar_fiber_section_quantity(kind)
+            ):
+                rec.type_tag = RecorderTypeTag.SectionFiberStressStrain
+                rec.continuum_response = "section " + planar_fiber_section_quantity(kind)
             elif kind in ["force", "forces"]:
                 rec.type_tag = RecorderTypeTag.SectionForce
             elif kind in ["deformation", "deformations"]:

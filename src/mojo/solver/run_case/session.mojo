@@ -1795,10 +1795,40 @@ struct SessionProgress(Movable):
                     model.assembly.elem_uniaxial_offsets,
                     model.assembly.elem_uniaxial_state_ids,
                 )
-            elif kind == "section_force" or want_defo or kind.startswith("section_fiber "):
+            elif (
+                kind == "section_force"
+                or want_defo
+                or kind.startswith("section_fiber ")
+                or kind.startswith("fiber_section ")
+            ):
                 var fiber_response = String("")
                 var fiber_y = 0.0
                 var fiber_material = -1
+                if kind.startswith("fiber_section "):
+                    fiber_response = "section " + String(kind[byte=14:])
+                    if (
+                        elem.section < 0
+                        or model.assembly.typed_sections_by_id[elem.section].type
+                        != "FiberSection2d"
+                    ):
+                        if fiber_response in ["section stiffness", "section flexibility"]:
+                            return self.query(
+                                SessionQuery(
+                                    "element",
+                                    tag,
+                                    "section_" + String(kind[byte=14:]),
+                                    False,
+                                    sec_no,
+                                ),
+                                replay_time,
+                                committed_pattern_scale,
+                                u,
+                                v,
+                                a,
+                                assembly_state,
+                                frame3d,
+                            )
+                        return SessionResponse()
                 if kind.startswith("section_fiber "):
                     var words = kind.split(" ")
                     fiber_response = String(words[1])
@@ -1841,6 +1871,7 @@ struct SessionProgress(Movable):
                     fiber_y=fiber_y,
                     curvature_interpolation=curvature_only,
                     fiber_response=fiber_response,
+                    fiber_material_by_tag=model.assembly.fiber_response_material_by_tag,
                 )
             else:
                 return SessionResponse(error="unknown element response")

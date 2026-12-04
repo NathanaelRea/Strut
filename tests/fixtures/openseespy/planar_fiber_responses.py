@@ -25,6 +25,26 @@ accepted = (
     "Energy",
 )
 rejected = ("strainAndStress", "stresses", "strains")
+section_responses = (
+    "force",
+    "forces",
+    "deformation",
+    "deformations",
+    "forceAndDeformation",
+    "stiffness",
+    "flexibility",
+    "fiberData",
+    "fiberData2",
+    "centroid",
+    "code",
+    "energy",
+    "Energy",
+    "hasFailed",
+    "hasSectionFailed",
+    "sectionFailed",
+    "numFailedFiber",
+    "numFiberFailed",
+)
 
 for element in ("forceBeamColumn", "dispBeamColumn"):
     ops.wipe()
@@ -35,9 +55,12 @@ for element in ("forceBeamColumn", "dispBeamColumn"):
     ops.fix(2, 0, 1, 1)
     for tag, (material, *params) in enumerate(materials, 1):
         ops.uniaxialMaterial(material, tag, *params)
+    ops.uniaxialMaterial("MinMax", 6, 5, "-min", -0.0025)
     ops.section("Fiber", 1)
     for tag in range(1, len(materials) + 1):
         ops.fiber(tag - 3, 0.0, 1.0, tag)
+    ops.fiber(-2, 2.0, 0.25, 1)
+    ops.fiber(3.0, 0.0, 0.125, 6)
     ops.geomTransf("Linear", 1)
     ops.beamIntegration("Lobatto", 1, 1, 3)
     ops.element(element, 1, 1, 2, 1, 1)
@@ -55,6 +78,17 @@ for element in ("forceBeamColumn", "dispBeamColumn"):
             10.0,
             name,
         )
+    for name in section_responses:
+        ops.recorder(
+            "Element",
+            "-file",
+            f"{element}-section-{name}.out",
+            "-ele",
+            1,
+            "section",
+            1,
+            name,
+        )
     ops.timeSeries("Linear", 1)
     ops.pattern("Plain", 1, 1)
     ops.load(2, -1.0, 0.0, 0.0)
@@ -63,9 +97,11 @@ for element in ("forceBeamColumn", "dispBeamColumn"):
     ops.system("BandGeneral")
     ops.test("NormDispIncr", 1.0e-11, 30)
     ops.algorithm("Newton")
-    ops.integrator("DisplacementControl", 2, 1, -0.1)
+    ops.integrator("DisplacementControl", 2, 1, -0.11)
     ops.analysis("Static")
     ops.analyze(3)
+    for name in section_responses:
+        ops.eleResponse(1, "section", 1, name)
     for name in (*accepted, *rejected):
         ops.eleResponse(1, "section", 1, "fiber", -1.5, 10.0, name)
         for tag in range(1, len(materials) + 1):

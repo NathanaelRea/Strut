@@ -861,6 +861,7 @@ struct RecorderSampler[mode: Int](Movable):
                                 rec.fiber_z,
                                 fiber_response=rec.continuum_response if rec.type_tag
                                 == RecorderTypeTag.SectionFiberStressStrain else String(""),
+                                fiber_material_by_tag=model.assembly.fiber_response_material_by_tag,
                             )
                         self.output.emit[RecorderTarget.Section](
                             model,
