@@ -3541,3 +3541,10 @@ in `scripts/direct_tcl_support.py`. The CLI regression exercises the original
 - **Effect** Some force components depend on unrelated memory. Identical runs of the pinned OpenSeesPy model returned third components near −8, near ±10¹²³, and above 10³⁰⁴.
 - **Strut** Retains the pinned matrix's in-buffer column wrapping and uses zero for the out-of-buffer entries.
 - **Cases** `zeroLengthND3d` reports the full query results. The `zero_length_nd_responses` fixture captures 3D material and basic responses and 2D global forces.
+
+## Truss2 accepts the singular local-force name for a scalar
+
+- **Source** `element/truss/Truss2.cpp` registers `localForce` alongside `axialForce` in `setResponse`.
+- **Effect** `localForce` returns one axial force value. `localForces` returns an empty response.
+- **Strut** Uses the scalar response for the singular name in queries and recorders and declines the plural name.
+- **Cases** `Truss2-2d` and `Truss2-3d` in the query check and the `truss_auxiliary_responses` fixture.

@@ -507,12 +507,18 @@ struct OpenSeesSession:
             return node.values[field * node.node_dofs + dof - 1]
         return 0.0
 
-    def is_section_truss(self, tag: Int) raises -> Bool:
-        if tag in self.elements and self.elements[tag] in ["truss", "corotTruss"]:
+    def response_element_type(self, tag: Int) raises -> String:
+        var kind = self.elements[tag]
+        if kind in ["truss", "corotTruss"]:
             for element in self.builder.input.elements:
-                if element.id == tag:
-                    return element.section >= 0
-        return False
+                if element.id != tag:
+                    continue
+                if element.section >= 0:
+                    return kind + "Section"
+                if element.truss_aux and kind == "truss":
+                    return "truss2"
+                break
+        return kind^
 
     def refresh_truss_reference(mut self, index: Int) raises:
         ref element = self.builder.input.elements[index]
@@ -1484,9 +1490,7 @@ struct OpenSeesSession:
                 )
             require(self.opened, command + " before analyze")
             expect(tag in self.elements, "unknown element " + String(tag))
-            var kind = self.elements[tag]
-            if self.is_section_truss(tag):
-                kind += "Section"
+            var kind = self.response_element_type(tag)
             return element_response(
                 self.solver, command, n, args, self.builder.dimension, kind, self.live
             )

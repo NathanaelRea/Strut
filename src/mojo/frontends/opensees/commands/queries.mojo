@@ -1,5 +1,6 @@
 from .element_responses import (
     corot_truss_response,
+    auxiliary_truss_response,
     coupled_zero_length_response,
     two_node_link_response,
     link_material_response,
@@ -97,6 +98,20 @@ def element_response[
     else:
         expect(n >= 3, "eleResponse expects an element and response")
         kind = args.word(2)
+    if command == "eleResponse" and element_type == "truss2":
+        if n == 3:
+            var response = auxiliary_truss_response(kind, False)
+            if response == "force":
+                return Reply(session.element_response(tag, "element_force"))
+            if response == "axialForce":
+                return Reply(session.element_response(tag, "element_basic_force"))
+            if response == "basicDeformation":
+                return Reply(session.element_response(tag, "element_deformation"))
+        elif kind in ["material", "-material"] and (n == 4 or (n == 5 and args.token(3) == "1")):
+            var response = link_material_response(args.word(n - 1))
+            if response != "":
+                return Reply(session.element_response(tag, "link material " + response))
+        return Reply(List[Float64]())
     if command == "eleResponse" and element_type in ["trussSection", "corotTrussSection"]:
         var response = String("")
         if kind == "section" and (n == 4 or (n == 5 and args.token(3) == "1")):

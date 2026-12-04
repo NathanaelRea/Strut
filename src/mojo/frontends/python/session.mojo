@@ -678,7 +678,12 @@ struct PythonSession(Movable):
                         or link_material_response(args.word(args.count() - 1)) != ""
                     )
                 )
-                or self.session.is_section_truss(tag)
+                or self.session.response_element_type(tag)
+                in [
+                    "trussSection",
+                    "corotTrussSection",
+                    "truss2",
+                ]
             )
         ):
             return self.session.dispatch("eleResponse", args)

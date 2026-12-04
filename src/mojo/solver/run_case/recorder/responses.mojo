@@ -5265,9 +5265,9 @@ def _element_basic_force_for_recorder(
     pipe_offsets: List[Int] = List[Int](),
     pipe_pool: List[Int] = List[Int](),
 ) raises -> List[Float64]:
-    if elem.type in ["twoNodeLink", "CoupledZeroLength"] and material_response.startswith(
-        "link material "
-    ):
+    if (
+        elem.type in ["twoNodeLink", "CoupledZeroLength"] or elem.truss_aux
+    ) and material_response.startswith("link material "):
         if material_index < 1 or material_index > elem_uniaxial_counts[elem_index]:
             return []
         var name = String(material_response[byte=14:])
@@ -5276,6 +5276,24 @@ def _element_basic_force_for_recorder(
         var id = elem_uniaxial_state_ids[elem_uniaxial_offsets[elem_index] + material_index - 1]
         if name == "energy":
             return [uniaxial_states[id].response_energy]
+        if elem.truss_aux:
+            return _truss_element_force_global(
+                elem_index,
+                elem,
+                nodes,
+                ndf,
+                u,
+                uniaxial_defs,
+                uniaxial_state_defs,
+                uniaxial_states,
+                elem_uniaxial_offsets,
+                elem_uniaxial_counts,
+                elem_uniaxial_state_ids,
+                axial_response=True,
+                material_stress=True,
+                material_response=name,
+                velocity=velocity,
+            )
         var ndm = nodes[elem.node_index_1].coordinate_count
         if elem.type == "CoupledZeroLength":
             _ = _zero_length_element_force_global(

@@ -167,3 +167,12 @@ def zero_length_nd_material_response(name: String) -> String:
     if name == "TempAndElong":
         return name
     return link_material_response(name)
+
+
+def auxiliary_truss_response(name: String, corotational: Bool) -> String:
+    if name == "localForce":
+        return "" if corotational else "axialForce"
+    if name == "localForces":
+        return ""
+    var response = corot_truss_response(name)
+    return "axialForce" if response == "basicForce" else response
