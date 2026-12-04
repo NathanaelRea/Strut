@@ -8,6 +8,8 @@ from .element_responses import (
     section_truss_response,
     truss_material_output,
     zero_length_metadata,
+    zero_length_nd_response,
+    zero_length_nd_material_response,
     zero_length_section_response,
     zero_length_section_nested_response,
     zero_length_rayleigh_response_name,
@@ -112,6 +114,21 @@ def element_response[
         elif response == "basicDeformation":
             response = "element_deformation"
         return Reply(session.element_response(tag, response))
+    if command == "eleResponse" and element_type == "zeroLengthND":
+        if n == 3:
+            var response = zero_length_nd_response(kind)
+            if response == "force":
+                return Reply(session.element_response(tag, "element_force"))
+            if response != "":
+                return Reply(session.element_response(tag, response))
+        elif kind == "material" and n in [4, 5]:
+            var response = zero_length_nd_material_response(args.token(3))
+            if response != "":
+                var component = optional_integer(args, n, 4, 0)
+                return Reply(
+                    session.element_response(tag, "zeroLengthND material " + response, component)
+                )
+        return Reply(List[Float64]())
     if command == "eleResponse" and element_type == "CoupledZeroLength":
         if n == 3 and coupled_zero_length_response(kind) == "force":
             return Reply(session.element_response(tag, "element_force"))

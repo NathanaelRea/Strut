@@ -716,6 +716,10 @@ struct ContinuumAssemblyCache(Movable):
             if not plastic:
                 values.append(point.k)
             return values^
+        if response.startswith("zeroLengthND "):
+            return entry.element.record_zero_length_nd(
+                String(response[byte=13:]), component, entry.gather(u)
+            )
         if response == "material":
             return entry.element.record_point_material(
                 material_response, component, entry.gather(u)

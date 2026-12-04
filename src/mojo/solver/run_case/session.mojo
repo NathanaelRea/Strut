@@ -955,6 +955,16 @@ struct SessionProgress(Movable):
                     elem_index = source
                     kind = "element_force"
             ref elem = model.assembly.typed_elements[elem_index]
+            if kind.startswith("zeroLengthND "):
+                return SessionResponse(
+                    values=shell_cache.continuum.record_response(
+                        elem_index,
+                        kind,
+                        request.section,
+                        "",
+                        u,
+                    )
+                )
             if kind.startswith("twoNodeLink "):
                 return SessionResponse(
                     values=two_node_link_kinematic_values(

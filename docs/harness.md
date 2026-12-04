@@ -1212,3 +1212,9 @@ materials, and the time column for rejected response names.
 The `CoupledZeroLength2d` and `CoupledZeroLength3d` probes load both coupled
 directions past yield. The `coupled_zero_length_responses` fixture covers
 the unnumbered material response syntax and rejects a numbered selector.
+
+The `zeroLengthND2d` and `zeroLengthND3d` probes compare the nD material and
+basic responses directly. The 3D global-force queries expose the pinned
+engine's out-of-bounds orientation reads. The check reports the four
+excluded entries for each alias and compares all reproducible values.
+The recorder fixture compares the reproducible responses.

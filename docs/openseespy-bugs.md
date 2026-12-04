@@ -400,3 +400,10 @@ add each section's matrix response to a composite.
 initializing the composite's output for matrix data. Strut returns an
 empty list for these four probe cases. The numbered section forms
 return their individual matrices.
+
+## zeroLengthND can ignore an optional uniaxial tag
+
+- **Source** `element/zeroLength/ZeroLengthND.cpp` calls `OPS_GetIntInput` for the optional scalar material tag with the count still set to four from the preceding integer list.
+- **Effect** In OpenSeesPy 3.8.0, an optional tag followed by `-orient` can be consumed without installing the uniaxial material. The element then rejects material responses such as `energy` and `TempElong` that would have reached that material.
+- **Strut** Retains the explicit optional spring supported by the Tcl input path and forwards the uniaxial response when the nD material declines it.
+- **Case** A planar `zeroLengthND` with an ElasticIsotropic material and a Steel01 tag before `-orient`.

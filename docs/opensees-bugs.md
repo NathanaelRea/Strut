@@ -3534,3 +3534,10 @@ in `scripts/direct_tcl_support.py`. The CLI regression exercises the original
 - **Effect** A model reset returns the initial strain and stress, and subsequent energy responses include the work from before the reset.
 - **Strut** Carries forward those two materials' work totals during a session reset.
 - **Cases** Applies to the element and nested material energy responses in the truss and zero-length families.
+
+## Three-dimensional zeroLengthND reads beyond its orientation matrix
+
+- **Source** `element/zeroLength/ZeroLengthND.cpp` builds the deformation transformation by indexing every material component as a row of a 3-by-3 matrix. A six-component material reads three extra rows.
+- **Effect** Some force components depend on unrelated memory. Identical runs of the pinned OpenSeesPy model returned third components near −8, near ±10¹²³, and above 10³⁰⁴.
+- **Strut** Retains the pinned matrix's in-buffer column wrapping and uses zero for the out-of-buffer entries.
+- **Cases** `zeroLengthND3d` reports the full query results. The `zero_length_nd_responses` fixture captures 3D material and basic responses and 2D global forces.

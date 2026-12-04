@@ -145,3 +145,25 @@ def coupled_zero_length_response(name: String) -> String:
     if name in ["force", "forces", "globalForces", "globalforces"]:
         return "force"
     return ""
+
+
+def zero_length_nd_response(name: String) -> String:
+    if coupled_zero_length_response(name) == "force":
+        return "force"
+    if name in ["basicForce", "basicForces"]:
+        return "zeroLengthND basicForce"
+    if name in ["defo", "deformations", "deformation"]:
+        return "zeroLengthND deformation"
+    return ""
+
+
+def zero_length_nd_material_response(name: String) -> String:
+    if name in ["stress", "stresses"]:
+        return "stress"
+    if name in ["strain", "strains"]:
+        return "strain"
+    if name in ["tangent", "Tangent"]:
+        return "tangent"
+    if name == "TempAndElong":
+        return name
+    return link_material_response(name)
