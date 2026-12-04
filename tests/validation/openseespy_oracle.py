@@ -548,6 +548,8 @@ def compare(expected, actual):
     for name in sorted(expected.files.keys() & actual.files.keys()):
         defaults = DEFAULT_RECORDER_TOLERANCES.get(kinds.get(name), {})
         ref_file, got_file = expected.files[name], actual.files[name]
+        if ref_file.stat().st_size == got_file.stat().st_size == 0:
+            continue
         if name not in kinds and ref_file.read_bytes() == got_file.read_bytes():
             continue
         if name in modal_reports:
