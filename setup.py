@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 from setuptools import Distribution, setup
@@ -31,4 +32,22 @@ class StrutWheel(bdist_wheel):
         super().run()
 
 
-setup(distclass=StrutDistribution, cmdclass={"bdist_wheel": StrutWheel})
+REPO = "https://github.com/nathanaelrea/strut"
+
+
+def pypi_readme() -> str:
+    """Point README's relative links at GitHub so they work on PyPI."""
+    text = Path("README.md").read_text(encoding="utf-8")
+    text = re.sub(r'((?:src|srcset)=")(?:\./)?(?=[\w-])', rf"\1{REPO}/raw/main/", text)
+    text = re.sub(
+        r'(href="|\]\()(?:\./)?(?=[\w-][^:"()]*[")#])', rf"\1{REPO}/blob/main/", text
+    )
+    return text
+
+
+setup(
+    distclass=StrutDistribution,
+    cmdclass={"bdist_wheel": StrutWheel},
+    long_description=pypi_readme(),
+    long_description_content_type="text/markdown",
+)

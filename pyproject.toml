@@ -2,7 +2,7 @@
 name = "strut-fea"
 version = "0.1.0"
 description = "Fast OpenSeesPy-compatible finite element solver written in Mojo"
-readme = "README.md"
+dynamic = ["readme"]
 requires-python = ">=3.11"
 authors = [{ name = "Nathanael Rea" }]
 license = "LicenseRef-UC-Regents-OpenSees AND LicenseRef-MAX-Platform-Software-License AND TCL AND BSD-3-Clause"
