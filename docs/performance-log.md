@@ -25,6 +25,8 @@ Results that were taken while other jobs were running are marked "under load". T
 - **The sampler has no call stacks.** `scripts/profile_sample.py` attributes by instruction pointer, so allocator and `memmove` time shows up as `libc` or `libAsyncRTRuntimeGlobals` with no caller. `gdb -p <pid> -batch -ex "bt 14"` on `build/strut/strut_g1` gives the caller.
 - **Address-space limits.** The mega-tall peaks at 4.0 GB resident, and the allocator maps 1 GB aligned regions on top of that. Under `ulimit -v 8000000` it aborts in the allocator at the first transient step, which reads like a solver crash. Use 16 GB or no limit.
 - **Auto-rebuild.** `scripts/run_strut_case.py` rebuilds `build/strut/strut` when a `.mojo` file is newer than the binary. Editing source during a timing run swaps the binary mid-run. Set `STRUT_MOJO_BIN`.
+- **A diagnostic flag that changes the path.** The stage-reuse cache first switched itself off under `STRUT_LDLT_TIMING=1`, which the timing scripts set to read factorization times, so a timed mega-tall run analysed the pattern twice and showed none of the 0.9 s gain. A flag that only prints must not change what runs. When a change measures as nothing, check that the measured run takes the new path.
+- **One pair under load is not a verdict.** The fused transient residual was first set aside on a single pair at load 5.9 (23.76 → 25.60 s). Interleaved over four rounds it is a 0.9 s gain. Time alternatives in the same session, every build once per round, and read the rounds that agree.
 - **Code placement.** Shifting every function of an unchanged binary by 16, 32 or 48 bytes made `opensees_source_dynamic_shell` 7%, 9% and 14% slower; 64 and 128 bytes matched the original. So an edit in code a case never runs can move that case by more than 10%. Before crediting or blaming a change on one case, time it at several shifts: build with `mojo build ... --emit object -o s.o src/mojo/strut.mojo`, write `pad.s` as `.text` followed by `.fill N,1,0xcc`, and link with `cc -no-pie -o out pad.o s.o -L$LIB -lKGENCompilerRTShared -lm -Wl,-rpath,$LIB`, where `LIB` is `.venv/lib/python3.12/site-packages/modular/lib`. An empty `pad.o` reproduces the addresses of the binary `mojo build` makes. The cases checked on 2026-11-28 other than dynamic shell moved 0.5 to 6% across shifts.
 
 ## Log
@@ -194,11 +196,11 @@ The full record (10 gravity and 2,000 transient steps) completes in Strut: 2,202
 
 Known limit: the mega-tall stops scaling at 4 threads. The 40-step run takes 55.7 / 36.9 / 28.3 / 26.0 s at 1 / 2 / 4 / 8 threads on a quiet machine, and the fewer flops from the new ordering save 9.6 s at one thread and 1.5 s at eight. Factorization of its pattern took 921 / 537 / 350 / 329 ms at 1 / 2 / 4 / 8 threads (under load), and 98% of the modelled work is in 163 wide upper fronts.
 
-Open, in the order they should be done:
+Open, in the order they should be done. Items 1 and 2 were answered on 2026-12-02; see [Ordering, factorization slices, assembly and fiber state](#ordering-factorization-slices-assembly-and-fiber-state-on-c7a3df51).
 
-1. A wall-clock phase table for the mega-tall at 1, 2, 4 and 8 threads (element compute, scatter, effective-matrix loading, numeric factorization, triangular solves, the rest). An instrumented build was prepared for this and never run on a quiet machine; it is not in the repository. A main-thread sample at 8 threads put factorization near 41% of the solve, serial scatter and matrix loading near 17%, and triangular solves near 6%.
-2. Test whether wide fronts are bound by memory bandwidth: factor one dense 3,252 front (85 MB) alone at 1 / 2 / 4 / 8 threads and compare GFlop/s with a cache-resident 512 front. If so, the trailing update needs a cache-blocked level-3 structure. The three kernel experiments above did not test this and were measured under load.
-3. Parallel scatter and effective-matrix loading that keeps each slot's summation order.
+1. A wall-clock phase table for the mega-tall. Done at 8 threads: factorization 37%, stiffness assembly 14%, the nonlinear solve outside factorization 14%.
+2. Whether wide fronts are bound by memory bandwidth. They are not: the hardware delivers about 900 GFlop/s across 8 cores and the factorization reached 254. The loss is per-thread setup work, described in that section.
+3. Parallel scatter and effective-matrix loading that keeps each slot's summation order. Still open; the effective matrix is now formed in one vectorised pass.
 4. Subtree-parallel triangular solves.
 
 Not tried: reusing a factorization when the assembled matrix is bitwise unchanged; mixed-precision factorization with refinement; a GPU backend (in progress in a separate pull request).
@@ -306,6 +308,155 @@ The timing table uses analysis seconds with recorders enabled. Each cell reports
 The tower row uses the two accepted one-thread pairs. Foreground activity prevented completing the third one-thread pair and the quiet eight-thread series. The one-thread timing difference is below 10% and remains unattributed pending code-placement controls.
 
 The six shorter workloads and the 40-step tower matched the baseline recorder bytes on both one and eight threads. The 40-step inputs wrote 371 matched files. The all-node variants matched 1,448 slice files and 27,591 tower files at one thread.
+
+### Ordering, factorization slices, assembly and fiber state on `c7a3df51`
+
+Measured 2026-12-02 on the Ryzen 7 9800X3D. Mega-tall numbers are analysis time of the 40-step input with recorders on, best of 2, with the 1-minute load between 1.7 and 4.7; another checkout's jobs were running for part of it, so treat differences under about 5% as noise.
+
+What the baseline looked like, before any change:
+
+- **Mega-tall phases at 8 threads** (instrumented build, 32.8 s): factorize 12.2 s, assemble_stiffness 4.7 s, solve_nonlinear 4.5 s, assemble_fiber_section_response 2.7 s, nonlinear_iter 2.6 s, uniaxial_commit_all 1.4 s. The main thread spends 8.7% of its time in `SparseAssembler.add_element_matrix_borrowed`, 6.3% in the triangular solve, 4.8% in `add_pattern_values`, 4.4% in `_assemble_transient_residual` and 4.0% in `UniMaterialPointState.copy_from`.
+- **Hardware references.** OpenBLAS `dgemm` reaches 130 GFlop/s on one core. Eight single-threaded GEMM processes pinned to separate cores reached 820 GFlop/s together while another job held part of three cores. A STREAM triad moves 43 GB/s at 1 thread and 45 GB/s at 8, so one thread saturates the memory.
+- **Factorization of the mega-tall pattern** (81.6 GFlop): 814 / 463 / 318 / 321 ms at 1 / 2 / 4 / 8 threads, which is 100 GFlop/s at one thread and 254 at eight. Pinning threads to separate cores changed nothing. At 8 threads the update code used 1.75 times the cycles it needs at 1 thread. Inside `apply_updates` the share of samples on 512-bit FMA and broadcast instructions fell from 61% to 42%, integer and index instructions took 3.2 times as many samples, and the scalar `_update_runs` path 12 times as many. Every lane repeats the row mapping, the `_row_bound` searches and the right-hand pack for every incoming update, and a lane's thin row slice of an update fell below the 48-row limit of the blocked kernel.
+- **Fiber sweeps.** One 3D fiber evaluation costs 1.59 ns in cache (a 1x1x1 frame) and 2.55 ns on an 8x8x12 frame with 570 MB of state, at 1 thread. From 1 to 8 threads the element phase gains 2.85x on a 2x2x3 frame and 1.6x on 8x8x12, where the sweep moves about 60 GB/s.
+
+| Date | Change | Result | Status |
+| --- | --- | --- | --- |
+| 2026-12-02 | Multilevel nested dissection in `solver/sparse_nd.mojo`: compress vertices with identical closed neighbourhoods, coarsen by heavy-edge matching, refine the vertex separator with Fiduccia-Mattheyses passes (gain buckets, worsening moves, rollback to the best state) and compare it with layered cuts, recurse to 128 compressed vertices, then constrained AMD over the regions. Auto tries it above 8,192 equations and 50 M flops and takes it when predicted flops drop at least 15% with no extra fill, before the breadth-first cut. | Table below. Mega-tall: 81.6 → 31.5 GFlop per factor (CHOLMOD NESDIS 29.1), fill 58.3 → 41.7 M, largest front 3,375 → 1,749, tree height 152 → 35. Factorization of the pattern 814 → 361 ms at 1t and about 320 → 125 ms at 8t. Mega-tall 25.96 → 21.46 s (8t) and 55.39 → 38.55 s (1t). Recorder output differs from the baseline by at most 9.4e-10 of each file's largest value. | kept |
+| 2026-12-02 | First multilevel version: level-order bisection from 8 seeds, greedy separator refinement, recursion to 1,024 vertices, tried only on graphs with hubs. | Mega-tall 44.9 GFlop. Worse than the breadth-first cut on the grids and lattices (grid 3D 40^3: 22.4 against 14.6 GFlop). | superseded by the row above |
+| 2026-12-02 | Choose the blocked or the scalar update kernel from the size of the whole update, not from a worker's row slice of it. | Mega-tall 8t alone 25.96 → 24.16 s, numeric factorization 10.50 → 8.74 s; 1t unchanged (55.39 → 55.33 s). 371 recorder files byte-identical, and identical at 1 and 8 threads. | kept |
+| 2026-12-02 | Load SparseSYM patterns of 262,144 values or more straight into CSC order, instead of zeroing the matrix and adding. Form the transient effective matrix in one SIMD pass with the same operations per entry. | Both alone: mega-tall 25.96 → 24.87 s (8t), 55.39 → 54.57 s (1t). On top of the changes above the direct load took 21.15 → 20.36 s at 8t; the SIMD pass did not move it (20.36 → 20.40 s). Byte-identical. | kept; the SIMD pass has no measured gain |
+| 2026-12-02 | Recompute 3D Concrete02 compression and tension history at commit for section pools of 131,072 padded slots or more, so a trial writes 16 fewer bytes per fiber and a fiber keeps 48 bytes instead of 64. Stress and tangent keep two banks, because a near-zero strain increment keeps the previous trial's values. | Generated RC frames at 8t: 5x5x8 0.368 → 0.295 s, 8x8x12 2.185 → 1.827 s; at 1t 0.821 → 0.811 s and 3.904 → 3.692 s. Mega-tall 25.96 → 25.58 s at 8t, inside the noise. Byte-identical on 674 validation cases at 1 and 8 threads. | kept |
+| 2026-12-02 | The same deferral for every 3D Concrete02 pool, whatever its size. | 8t: RC 5x5x8 0.362 → 0.266 s and 8x8x12 2.149 → 1.783 s, but Ex7 dynamic 0.144 → 0.162 s (under load). | rejected: slower on small models |
+| 2026-12-02 | Drop the trial stress and tangent arrays as well. | Not built. OpenSees `Concrete02::setTrialStrain` returns early on a near-zero strain increment and leaves the previous trial's stress and tangent, so a trial is not a function of committed state alone. | rejected |
+
+Predicted flops per factorization, in GFlop. "Multilevel" is the kept version; Auto selects it on every pattern here except the RC frame, where it is 8% better than AMD and the rule asks for 15%.
+
+| Pattern | AMD | Breadth-first cut | Multilevel | CHOLMOD NESDIS |
+| --- | ---: | ---: | ---: | ---: |
+| Mega-tall (155,130 equations) | 109.5 (81.6 with deferred hubs) | 108.6 | 31.5 | 29.1 |
+| Grid 2D 600 x 600 | 4.41 | 2.19 | 1.96 | 2.86 |
+| Grid 3D 40^3 | 51.7 | 14.6 | 9.25 | 16.3 |
+| Frame 20 x 20 x 60 | 459 | 320 | 225 | 258 |
+| Tall lattice 14 x 14 x 125 | 215 | 299 | 137 | 148 |
+| Generated RC frame 8 x 8 x 18 | 0.91 | 0.92 | 0.84 | 0.96 |
+| Generated shell wall 40 x 60 | 0.71 | 0.53 | 0.44 | 0.39 |
+| Generated diaphragm frame 14 x 12 x 27 | 3.23 | 4.54 | 1.52 | 2.06 |
+
+Mega-tall, 40 steps, each change alone against the baseline and all of them together. The second number is the time in numeric factorization (40 factorizations).
+
+| Build | 8 threads | 1 thread |
+| --- | ---: | ---: |
+| Baseline `c7a3df51` | 25.96 s (10.50 s) | 55.39 s (30.84 s) |
+| Ordering only | 21.46 s (6.39 s) | 38.55 s (14.50 s) |
+| Update-kernel choice only | 24.16 s (8.74 s) | 55.33 s (30.97 s) |
+| Direct load and SIMD effective matrix only | 24.87 s (10.43 s) | 54.57 s (30.91 s) |
+| Fiber history only | 25.58 s (10.28 s) | 55.48 s (30.86 s) |
+| All of them | 18.96 s (4.84 s) | 37.42 s (14.49 s) |
+
+Factorization of the mega-tall pattern with everything in: 361 / 221 / 149 / 125 ms at 1 / 2 / 4 / 8 threads (87 and 252 GFlop/s at 1 and 8), symbolic analysis about 800 ms, one triangular solve 24 ms (32 ms before).
+
+Other workloads, baseline → all changes, analysis seconds, best of 3: Ex8 pushover 2.98 → 3.01 (1t) and 1.64 → 1.66 (8t); Ex7 dynamic 0.440 → 0.441 and 0.150 → 0.148; soil column 3.33 → 3.27 and 1.41 → 1.31; moment frame 1.00 → 0.97 at both.
+
+How it was checked: `scripts/ab_compare.py` against the baseline over all validation cases at 1 and 8 threads. 674 of 675 pass; the remaining one is the full 2,000-step mega-tall, which exceeds the harness timeout on both builds. One case changes at all, `gallery_hexaextrusion_hexa`, by 7.2e-12 relative, because it now takes the multilevel ordering. `STRUT_MOJO_ASSERT=safe uv run run_tests.py` passes (700 unit and JSON tests, 736 parity tests, 21 skips, 18 expected failures).
+
+Open, in the order they should be done. All six were taken up on 2026-12-03; see [the next section](#factorization-fronts-stage-reuse-residual-band-lu-and-fiber-trial-state-on-8fbe216d).
+
+1. **Parallel structure of the numeric factorization.** At 8 threads it runs at 252 GFlop/s where the cores can deliver about 900. Compute the row mapping and bounds once per target panel and share them across lanes, pack the shared block once per update, and factor independent panels of the upper tree at the same time; the tree is now 35 levels high, not 152.
+2. **Parallel scatter of element matrices** with disjoint slot ownership, so each slot is still summed in element order. `add_element_matrix_borrowed`, the residual and the uniaxial commit copies are serial and are now a larger share of the mega-tall.
+3. **Reuse the symbolic analysis across stages.** The mega-tall analyses the same pattern twice, about 0.8 s each.
+4. **BandGeneral on Ex8-class models.** `opensees_example_ex8_genericframe3d_analyze_static_push` does 10,299 serial factorizations (27% of its cycles at 1t), and each one allocates and copies the whole band so that it can restart with pivoting.
+5. **`PressureIndependMultiYield`** is 61% of the soil column at 1t and is scalar code.
+6. **Recorder float formatting** is 15% of `mrf_dynamic_concentrated` (`SIMD.write_to` and `_to_decimal`).
+
+### Factorization fronts, stage reuse, residual, band LU and fiber trial state on `8fbe216d`
+
+Measured 2026-12-03 on the Ryzen 7 9800X3D. Mega-tall numbers are analysis time of the 40-step input with recorders on, from interleaved sessions in which every build runs once per round; "best" is the fastest of four rounds at 8 threads and of two at 1 thread. Other worktrees were building and testing during every session (1-minute load 1.2 to 8.7), so everything here is under load: the rounds that were not disturbed agree to about 0.2 s, and the baseline `c7a3df51` measured 25.96 s at 8 threads on a quiet machine the day before and 27.24 s in these sessions.
+
+Why the factorization does not scale, measured on the mega-tall pattern (31.5 GFlop per factorization):
+
+- **Memory is not the limit.** Eight single-threaded factorizations at once, each pinned to its own core, took 419 to 549 ms each (376 to 529 ms for two at once) and reached 574 GFlop/s together at load 6.8. The threaded factorization reached 269 to 316.
+- **Three losses of similar size.** `perf stat` on the bench at 1 and 8 threads attributes the 8-thread factorization's distance from an ideal 8x (about 2.5x) to 1.26x more instructions (per-lane setup and packing), 1.32x more cycles per instruction, and threads idle about 30% of the time. No single change removes it.
+- **The 81 tangent sweeps are all needed.** The 30 transient steps each sweep once at the start of the step and once per iteration (40 iterations), and the static stage adds 11. The sweep after the last iteration gives the committed stiffness for Rayleigh damping; the sweep at the start of the next step is a different state determination (zero strain increment from the committed state), as in OpenSees.
+
+| Date | Change | Result | Status |
+| --- | --- | --- | --- |
+| 2026-12-03 | Factor two independent fronts of similar work above the subtree cut at the same time, each with half of the workers and its own dispatch slots. | Mega-tall pattern at 8 threads 131.0 → 117.3 ms per factorization under load (241 → 269 GFlop/s); 1, 2 and 4 threads unchanged. Mega-tall numeric factorization 5.12 → 4.53 s. Packed-factor fingerprints equal to the old code at 1, 2, 4 and 8 threads; 674 validation cases byte-identical. | kept |
+| 2026-12-03 | Column ownership on wide fronts; cached incoming row bounds; one shared right-hand pack per update; 8-column tiles and specialised column tails; other work and height thresholds; largest-first subtree assignment; larger subtree jobs; a batched forward triangular solve. | Each within the noise of its paired baseline at 8 threads (130 to 150 ms per factorization under load). The batched forward solve raised a solve from 27 to 32 ms to 39 to 46 ms. Aligning tiles to source rows failed the residual check (3.4e-5), because slot ownership could move between updates. | rejected |
+| 2026-12-03 | Let an idle LDLT worker and a joining dispatcher spin on `pause` before they sleep (`STRUT_LDLT_SPIN` in a scratch build). | Mega-tall pattern at 8 threads 99.8 → 93.8 ms with 20,000 iterations and 92.6 ms with 200,000; 4 threads unchanged (133 ms). Mega-tall end to end 19.41 → 19.32 s, inside the noise. Same solution fingerprint. | rejected: about 0.2 s of 19 s, and it burns a core on an oversubscribed machine |
+| 2026-12-03 | Choose the fiber history layout for the whole model instead of per section definition: recompute at commit when the padded fiber state reaches two thirds of the last-level cache (read from `/sys/devices/system/cpu/cpu0/cache/index3/size`, 32 MiB when unreadable). `STRUT_FIBER_DEFER_HISTORY=0\|1` forces a layout; `scripts/bench_fiber_history_crossover.py --check` reruns the sweep. | The old limit of 131,072 slots per definition was a guess. On generated RC frames the two layouts cross at 1.0 to 1.5 million Concrete02 fibers (64 to 90 MiB at 64 bytes each) on a 96 MiB L3, at 1, 4 and 8 threads: recomputing costs 2 to 8% at 1 thread while the state fits in cache, and gains up to 25% at 8 threads beyond it. With the rule, the sweep's worst choice was 3.8% from the faster layout (under load). Both layouts gave the same recorder bytes in all 54 rows. | kept |
+| 2026-12-03 | Keep the CSC storage and the symbolic analysis of a large SparseSYM stage and hand them to the next stage when its pattern is identical entry for entry and the thread count is the same. | The mega-tall analyses its pattern once instead of twice: set-up 1.77 → 0.88 s. Mega-tall 19.29 → 18.55 s (8t) and 38.04 → 37.60 s (1t). Byte-identical. | kept |
+| 2026-12-03 | Form the transient residual in one pass per row (damping and inertia sums in their old order, then the residual), split across workers by rows, instead of two serial passes over the pattern and a third over the rows. | Mega-tall 18.55 → 17.64 s (8t) and 37.60 → 37.21 s (1t), the same in all four rounds. Byte-identical. | kept |
+| 2026-12-03 | Scatter layered-shell element matrices in parallel, each worker owning a range of slots and walking its contributions in element order. | Mega-tall 19.41 → 19.83 s at 8t (19.93 and 19.83 against 19.58 and 19.41 in the quieter rounds). Every worker still reads all the index arrays, and that pass is what costs. Byte-identical. | rejected |
+| 2026-12-03 | BandGeneral: reserve the pivot-restart buffers when the band is sized, copy into them in bulk, and clear only the extra fill slots. | The Ex8 pushover matrix is 174 x 174 with half-bandwidth 162, and all 10,299 factorizations restart with partial pivoting. On a captured matrix one factorization takes 83.9 → 74.6 µs (restart initialisation 16.7 → 8.0 µs; the pivoted elimination is 45 µs, about 78 GFlop/s for a matrix this close to dense). Ex8 pushover end to end 2.98 → 2.97 s (1t), inside the noise. Byte-identical. | kept |
+| 2026-12-03 | BandGeneral: scan for the first pivot that needs a row exchange before eliminating; a tiled upper-column layout pass. | 74.2 → 73.2 µs and 74.2 → 74.8 µs per factorization. The layout pass never runs on this matrix. | rejected |
+| 2026-12-03 | Recompute 3D Steel02 and Concrete01 fibers at commit from the committed state and the section's last trial deformation, so a trial sweep writes no per-fiber state. Both materials restore their whole history from the committed copy before they compute (OpenSees `Steel02.cpp` about line 253, `Concrete01.cpp` about line 147). Chosen by the same cache rule, over the combined Steel02, Concrete01 and Concrete02 state. | The mega-tall has 4.32 M Steel02 and 0.24 M Concrete01 fibers and no Concrete02: its fiber state falls from 717.9 to 358.9 MiB, and it runs in 17.65 → 15.95 s (8t) and 36.44 → 36.26 s (1t). Generated RC 5x5x8 0.257 → 0.238 s and 8x8x12 1.605 → 1.504 s at 8t. Ex7 dynamic and Ex8 pushover, which stay on banks, moved by at most 1.7% over 12 alternating repeats. 674 cases byte-identical with the rule and with each layout forced. | kept |
+| 2026-12-03 | `PressureIndependMultiYield`: copy committed yield surfaces to the trial bank only up to the last surface a trial or commit changed, instead of all of them on every trial. | The soil column has 25 surfaces at each of 640 Gauss points and about 2.2 evaluations per point per step; `set_trial_strain` was 46% of its cycles at 1t. `total_stress_single` 3.27 → 2.98 s (1t) and 1.27 → 1.05 s (8t), `total_stress_independent` 3.75 → 3.55 s and 1.23 → 1.12 s, medians of three alternating pairs. Byte-identical. | kept |
+| 2026-12-03 | Recorder rows: keep the standard library's binary-to-decimal conversion (`_to_decimal`, a private symbol of Mojo 1.2) and write its digits two at a time into the row buffer, instead of one `write_to` per digit. | The moment frame writes 3.84 M fields; formatting falls from 16.4% to 5.6% of its cycles. `mrf_dynamic_concentrated` 966 → 859 ms, `mrf_pushover_concentrated` 94.1 → 83.6 ms, the Ex4 portal sine case 19.8 → 16.8 ms, an elastic cantilever 8.28 → 5.75 ms (1t, medians of five alternating pairs). Same characters as the old writer on more than a million bit patterns (signed zeros, subnormals, infinities, NaN, neighbours of powers of ten and of rounding halfway points) and on 13,394 output files. | kept |
+
+Mega-tall, 40 steps, best analysis time in one interleaved session (load 3.2 to 8.7); the second number is the time in numeric factorization.
+
+| Build | 8 threads | 1 thread |
+| --- | ---: | ---: |
+| Baseline `c7a3df51` | 27.24 s (11.47 s) | 54.81 s (30.77 s) |
+| Previous section, all (`2161bf4f`) | 19.66 s (5.12 s) | 37.48 s (14.41 s) |
+| + paired fronts, fiber rule, stage reuse, fused residual, band LU (`a8dbbf86`) | 17.65 s (4.55 s) | 36.44 s (14.45 s) |
+| + Steel02 and Concrete01 recomputed at commit (`49127e61`) | 15.95 s (4.29 s) | 36.26 s (14.39 s) |
+
+A second session with the soil and recorder commits on top (`a7c02920`, load 4.8 to 7.3, another worktree's tests pinned to three of the eight cores): baseline 28.24 s, previous section 20.05 s, `49127e61` 16.81 s and `a7c02920` 17.14 s at 8 threads; 56.95, 37.94, 37.25 and 37.00 s at 1 thread. The last two commits do not touch the mega-tall. Across both sessions the whole branch is 1.65 to 1.7 times the baseline at 8 threads and 1.5 times at 1 thread.
+
+Other workloads, baseline → `a7c02920`, analysis seconds, best of 3 in the second session (1 thread, then 8): generated RC 5x5x8 0.845 → 0.839 and 0.370 → 0.257; RC 8x8x12 3.90 → 3.66 and 2.15 → 1.57; Ex8 pushover 2.97 → 2.95 and 1.66 → 1.61; Ex7 dynamic 0.440 → 0.441 at 1 thread (0.144 → 0.142 at 8 over 12 repeats in the first session; the second was too loaded to resolve it); soil column 3.30 → 2.83 and 1.50 → 1.01; moment frame 0.99 → 0.85 at both.
+
+How it was checked: every validation case against the build of the previous section (`2161bf4f`) with zero tolerance and a raw-byte comparison of every output file, at 8 threads, at 1 thread, and at 8 threads with `STRUT_FIBER_DEFER_HISTORY=1`. 674 of 675 cases are identical in each sweep; the other is the full 2,000-step mega-tall, which exceeds the 90-second cap on both builds. So nothing in this section changes an output byte, and the differences from `c7a3df51` remain those of the previous section. The byte comparison was checked against a known difference: it flags `gallery_hexaextrusion_hexa` when run against `c7a3df51`. `STRUT_MOJO_ASSERT=safe uv run run_tests.py` passes (704 unit and JSON tests, 736 parity tests, 21 skips, 18 expected failures).
+
+Open, in the order they should be done:
+
+1. **Serial work on the main thread of the mega-tall.** At 8 threads the scatter of element matrices is about 12% of the run, the triangular solves 7%, the copies of non-fiber uniaxial state (`UniMaterialPointState.copy_from`, `uniaxial_commit`) 7% and `memset` 3%. The scatter needs a scheme in which a worker does not read every index; the copies and the `memset` callers were not looked at.
+2. **Numeric factorization at 8 threads.** 4.3 s of the mega-tall. The cores deliver more than twice its rate on independent factorizations, and the loss is spread over extra per-lane instructions, cache sharing and idle time. The next step is a per-lane timeline of one factorization (busy, waiting, which panel), not another guess.
+3. **The Steel02 crossover was not swept.** It uses the two-thirds-of-L3 rule measured on Concrete02 frames. A steel-heavy sweep would show whether it should recompute earlier, since it saves more bytes per fiber.
+4. **Ex8-class BandGeneral models** try an unpivoted elimination that fails on every one of 10,299 factorizations and then restart; the failed attempt is about 30% of a factorization. Going straight to the pivoted path when the previous factorization needed it is unmeasured.
+5. **`PressureIndependMultiYield`**: `set_trial_strain` was 46% of the soil column before the copies were cut and its share afterwards was not measured. Evaluating several Gauss points per SIMD lane was not tried.
+6. **The recorder writer calls a private standard-library symbol** (`std.builtin._format_float._to_decimal`). A Mojo upgrade can rename it; `tests/mojo/test_recorder_text.mojo` compares the writer with `write_to` and will catch a change in digits.
+
+### Merge with the full command coverage (#49) at `f7c032a3`
+
+Measured 2026-12-03 on the Ryzen 7 9800X3D, after main took #49 (`002eb179`) and this work was merged with it. The 1-minute load was 1.2 to 4.4. Builds: `c7a3df51` is main's solver before #49 (the three commits between them do not touch `src/mojo`), `a7c02920` is the previous section before the merge.
+
+Mega-tall, 40 steps, analysis time, best of three interleaved rounds at 8 threads and of two at 1 thread:
+
+| Build | 8 threads | 1 thread |
+| --- | ---: | ---: |
+| main before #49 (`c7a3df51`), second session | 26.64 s | 54.88 s |
+| main (`002eb179`), second session | 27.63 s | 57.40 s |
+| main (`002eb179`) | 27.99 s | 58.11 s |
+| Previous section before the merge (`a7c02920`) | 16.14 s | 36.71 s |
+| Merged (`f7c032a3`) | 17.45 s | 38.97 s |
+
+So the merged build is 1.60 times faster than main at 8 threads and 1.49 times at 1 thread, and #49 costs the mega-tall 1.0 to 1.3 s at 8 threads and 2.3 to 2.5 s at 1 thread on either side of the merge.
+
+The published benchmarks were then rerun on Strut only, with `scripts/run_benchmarks.py --engine strut` submitted as quiet `headroom` jobs on an idle machine (recorders removed, as on the benchmark page). 510-step mega-tall: 282.9 s at 8 threads and 710.4 s at 1 thread, against 502.3 and 1,066.1 s published at `86cfbe4`; a second pair of runs gave 285.0 and 711.8 s. Peak resident memory is 5.40 and 5.33 GiB, up from 4.24 and 4.20 GiB at `86cfbe4`. 40-step mega-tall: 16.95 and 38.68 s (25.6 and 55.2 s published). `rc_frame3d_force_5x5x8` 0.274 and 0.824 s (0.379 and 0.821 s), `rc_frame3d_disp_pdelta_5x5x8` 0.272 and 0.758 s (0.488 and 0.797 s). The 14 example cases over one second total 6.25 and 14.7 s, slower than the 5.85 and 14.2 s published at `fb7ded9`: on those small models #49 costs more than this work gains. A first attempt at these runs was thrown away: `gvfsd-metadata` was spinning on one core and the 510-step run took 310 s at 8 threads.
+
+`scripts/ci_benchmark.py compare`, 14 timed cases:
+
+- **main against `c7a3df51`: geometric mean +7.8%.** The three generated 2D fiber frames are 9.6 to 11.1% slower (`rc2d_force_fiber` 85.9 → 94.9 ms), Ex5 dynamic sine 14.9% (276 → 317 ms), `elastic2d_transient_nonlinear_sparse` 8.6%, the mega-tall slices 3.5 to 5.1%, and `opensees_example_ex1a_canti2d_push` goes from 3.30 to 4.79 ms. The 3D fiber frames, the shell wall and the band cases are within 2.1%. The gate passes because it fails only on a single case above 15% twice.
+- **merged against main: geometric mean −2.3%**, with no case more than 1.4% slower (`megatall_slice_sparse_t4` −6.6%, `shell_wall_sparse` −6.4%, `ex1a` −15.0%).
+
+Three cases outside that suite lost far more to #49 (`scripts/ab_compare.py`, `c7a3df51` → main, wall time, best of 3):
+
+- `opensees_source_dynamic_shell` 0.728 → 2.576 s and `opensees_source_dynamic_shell_2` 0.064 → 0.241 s. On `c7a3df51` they run in `run_transient_linear`, which factors once; on main they run in `run_transient_nonlinear`, and 43% of the cycles are in `try_factorize_loaded`.
+- `opensees_example_mrf_dynamic_concentrated` 990 → 1,405 ms of analysis and `mrf_panel_zone_pushover` 776 → 927 ms. On main 9.3% of the cycles are in `SectionInput.__deinit__` and 2.7% in `ElementInput.__deinit__`, which the parent's profile does not show, so records of those types are now copied and destroyed during the analysis. Where the copies are made was not traced.
+- `opensees_source_arc_length_02` 0.757 → 0.929 s, not profiled.
+
+Where #49's cost comes from was profiled on its branch head before it merged, and the same code is on main: `UniMaterialPointState` grew from 87 to 145 fields and `_commit_point`, `_revert_point` and `_set_trial_component` from 23, 20 and 41 branches to 69, 67 and 98; `_assemble_frame2d_native_soa_indices` checks per element for thermal, shear, P-Delta-load and cooling variants and went from about 2.2% to 8.1% of `rc2d_force_fiber`; on the mega-tall slice instructions rose 2.3% and cache misses 9.7%. None of it is addressed here.
+
+Merging needed two changes beyond the textual conflicts. Main's HHT endpoint weighting and operator-split path read the inertia force M a of the last residual, so `newmark_residual` stores it per row again. Main passes a thermal profile to the 3D fiber trial evaluation, which this work had split into an indexed function, so the profile is passed through. A full compile takes 3.8 minutes and peaks at 8.8 GiB (main 8.5 GiB).
+
+How it was checked: every validation case against main with a raw-byte comparison of every recorder file, at 8 threads, at 1 thread, and at 8 threads with `STRUT_FIBER_DEFER_HISTORY=1`. 932 of 934 cases are identical in each sweep. The other two are the full 2,000-step mega-tall, which exceeds the 150-second cap on both builds, and `gallery_hexaextrusion_hexa`, which differs by 7.2e-12 because of the multilevel ordering, as before. On the 40-step mega-tall the merged build differs from main by at most 9.1e-10 of each file's peak, the same ordering effect as before the merge (9.4e-10). #49 itself moves that model: main differs from `c7a3df51` in all 371 recorder files by up to 4.6e-11 of the file peak, which a tolerance comparison does not show. `STRUT_MOJO_ASSERT=safe uv run run_tests.py` passes (1,358 unit and JSON tests, 1,019 parity tests, 21 skips, 7 expected failures).
+
+Open:
+
+1. **Recover #49's cost on existing models.** In order of size: find why the two `dynamic_shell` scripts no longer take the linear transient driver; remove the `SectionInput` and `ElementInput` copies made during the analysis; classify elements once at model build so the 2D frame loop does not test for the new variants per element; keep the state of the original uniaxial materials out of the enlarged `UniMaterialPointState` and its 69-branch commit.
+2. **The benchmark gate has no aggregate limit.** A change that slows every case by 8% passes. A limit on the geometric mean would have caught this.
 
 ## OpenSeesPy end-to-end baseline
 

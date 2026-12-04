@@ -60,6 +60,12 @@ from elements.bearing_state import BearingHistory, BEARING_EPSILON, TriplePendul
 from elements.multi_fp_2d import MultiFP2dHistory
 from elements.rubber_bearing import RubberBearingHistory
 from solver.run_case.analysis.penalty import PenaltyMPRows
+from sections.fiber3d import (
+    CONCRETE01_BANKED_SLOT_BYTES,
+    CONCRETE02_BANKED_SLOT_BYTES,
+    STEEL02_BANKED_SLOT_BYTES,
+    fiber_history_defer_for_model,
+)
 from sections.beam_aggregator import (
     axial_bending_components,
     elastic_aggregator_3d,
@@ -4830,10 +4836,22 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                                 fiber3d_instance_counts[sec_index] += 1
                             else:
                                 fiber3d_instance_counts[sec_index] += elem.num_int_pts
+        var fiber_state_bytes = 0
+        for s in range(len(fiber_section3d_defs)):
+            var instances = fiber3d_instance_counts[s]
+            ref sec_def = fiber_section3d_defs[s]
+            fiber_state_bytes += instances * (
+                sec_def.concrete02_instance_stride * CONCRETE02_BANKED_SLOT_BYTES
+                + sec_def.steel02_instance_stride * STEEL02_BANKED_SLOT_BYTES
+                + sec_def.concrete01_instance_stride * CONCRETE01_BANKED_SLOT_BYTES
+            )
+        var defer_history = fiber_state_bytes > 0 and fiber_history_defer_for_model(
+            fiber_state_bytes
+        )
         for s in range(len(fiber_section3d_defs)):
             if fiber3d_instance_counts[s] > 0:
                 fiber_section3d_runtime_reserve_instances(
-                    fiber_section3d_defs[s], fiber3d_instance_counts[s]
+                    fiber_section3d_defs[s], fiber3d_instance_counts[s], defer_history
                 )
 
     var used_nonelastic_uniaxial = False

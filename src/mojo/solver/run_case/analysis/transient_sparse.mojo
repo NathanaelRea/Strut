@@ -19,7 +19,9 @@ and the effective Newmark matrix is
     K_eff = k_tangent (+ k_zero_length_damp) (+ a1 * C) + a0 * mass.
 """
 
+from std.algorithm import vectorize
 from std.collections import Array, List
+from std.sys import simd_width_of
 from elements.shell4 import SHELL4_MATRIX_SIZE
 
 from solver.run_case.analysis.penalty import PenaltyConstraints
@@ -32,8 +34,18 @@ from solver.run_case.linear_solver_backend import (
     load_pattern_values,
 )
 from solver.assembly.surface_cache import SurfaceAssemblyCache
+from solver.parallel import strut_parallelize, unsafe_untrack
+from solver.threads import element_worker_count
 from solver.sparse_pattern import SparseAssembler, SparsePattern
 from elements.shell_mass import ShellMass
+
+
+@always_inline
+def _load_slots[width: Int](values: List[Float64], slot: Int) -> SIMD[DType.float64, width]:
+    comptime if width == 1:
+        return values[slot]
+    else:
+        return values.unsafe_ptr().unsafe_load[width=width](slot)
 
 
 struct TransientSparseMatrices(Movable):
@@ -94,7 +106,7 @@ struct TransientSparseMatrices(Movable):
     var frozen_damping: List[Float64]
     # Scratch.
     var k_effective: List[Float64]
-    var damping_force: List[Float64]
+    # M a from the last `newmark_residual`, for integrators that reweight it.
     var inertia_force: List[Float64]
     # Damping definition.
     var alpha_m: Float64
@@ -166,7 +178,6 @@ struct TransientSparseMatrices(Movable):
         self.k_link_rayleigh = []
         self.frozen_damping = []
         self.k_effective = []
-        self.damping_force = []
         self.inertia_force = []
         self.alpha_m = 0.0
         self.beta_k = 0.0
@@ -178,7 +189,6 @@ struct TransientSparseMatrices(Movable):
         self.use_k_comm_damp = False
         self.has_c_zero_length = False
         self.has_effective_damping = False
-        self.damping_force.resize(self.pattern.n, 0.0)
         self.inertia_force.resize(self.pattern.n, 0.0)
 
     @always_inline
@@ -189,58 +199,93 @@ struct TransientSparseMatrices(Movable):
     def damping_value(
         self, s: Int, use_trial_stiffness: Bool = False, include_modal: Bool = True
     ) -> Float64:
-        var c = 0.0
+        return self._damping_slots[1](s, use_trial_stiffness, include_modal)
+
+    @always_inline
+    def _damping_slots[
+        width: Int
+    ](self, s: Int, use_trial_stiffness: Bool, include_modal: Bool) -> SIMD[DType.float64, width]:
+        var c = SIMD[DType.float64, width](0.0)
         if self.alpha_m != 0.0:
-            c = self.alpha_m * self.mass_rayleigh[s]
+            c = self.alpha_m * _load_slots[width](self.mass_rayleigh, s)
         if self.beta_k != 0.0:
             if use_trial_stiffness and self.use_current_k_damp:
-                c += self.beta_k * self.k_current_damp[s]
+                c += self.beta_k * _load_slots[width](self.k_current_damp, s)
             elif self.use_k_damp:
-                c += self.beta_k * self.k_damp[s]
+                c += self.beta_k * _load_slots[width](self.k_damp, s)
             else:
-                c += self.beta_k * self.k_tangent[s]
+                c += self.beta_k * _load_slots[width](self.k_tangent, s)
         if self.beta_k_init != 0.0:
             if self.use_k_init_damp:
-                c += self.beta_k_init * self.k_init_damp[s]
+                c += self.beta_k_init * _load_slots[width](self.k_init_damp, s)
             else:
-                c += self.beta_k_init * self.k_init[s]
+                c += self.beta_k_init * _load_slots[width](self.k_init, s)
         if self.beta_k_comm != 0.0:
             if self.use_k_comm_damp:
-                c += self.beta_k_comm * self.k_comm_damp[s]
+                c += self.beta_k_comm * _load_slots[width](self.k_comm_damp, s)
             else:
-                c += self.beta_k_comm * self.k_comm[s]
+                c += self.beta_k_comm * _load_slots[width](self.k_comm, s)
         if self.has_c_zero_length:
-            c += self.c_zero_length[s]
+            c += _load_slots[width](self.c_zero_length, s)
         if len(self.c_boundary) > 0:
-            c += self.c_boundary[s]
+            c += _load_slots[width](self.c_boundary, s)
         if len(self.c_coupled) > 0:
-            c += self.c_coupled[s]
+            c += _load_slots[width](self.c_coupled, s)
         if len(self.lysmer_stiffness) > 0:
-            c -= (self.beta_k + self.beta_k_init + self.beta_k_comm) * self.lysmer_stiffness[s]
+            c -= (self.beta_k + self.beta_k_init + self.beta_k_comm) * _load_slots[width](
+                self.lysmer_stiffness, s
+            )
         if len(self.ssp_quad_up_rayleigh.values) > 0:
-            c += self.ssp_quad_up_rayleigh.values[s]
+            c += _load_slots[width](self.ssp_quad_up_rayleigh.values, s)
         if len(self.regional_damping) > 0:
-            c += self.regional_damping[s]
+            c += _load_slots[width](self.regional_damping, s)
         if len(self.element_rayleigh_fixed) > 0:
-            c += self.element_rayleigh_fixed[s]
-            c += self.element_rayleigh_trial[s]
-            c += self.element_rayleigh_committed[s]
+            c += _load_slots[width](self.element_rayleigh_fixed, s)
+            c += _load_slots[width](self.element_rayleigh_trial, s)
+            c += _load_slots[width](self.element_rayleigh_committed, s)
         if include_modal and len(self.modal_damping) > 0:
-            c += self.modal_damping[s]
+            c += _load_slots[width](self.modal_damping, s)
         return c
 
-    def compute_damping_force(mut self, v: List[Float64]):
-        """damping_force = C v (zero when there is no effective damping)."""
+    def newmark_residual(
+        mut self,
+        P_ext: List[Float64],
+        F_int: List[Float64],
+        free: List[Int],
+        F_damper: List[Float64],
+        v: List[Float64],
+        a: List[Float64],
+        mut residual: List[Float64],
+    ):
         var n = self.pattern.n
-        if not self.has_effective_damping:
-            for i in range(n):
-                self.damping_force[i] = 0.0
-            return
-        for i in range(n):
-            var sum = 0.0
-            for s in range(self.pattern.row_start[i], self.pattern.row_start[i + 1]):
-                sum += self.damping_value(s, True) * v[self.pattern.col_index[s]]
-            self.damping_force[i] = sum
+        var threads = 0
+        var workers = element_worker_count(n, self.pattern.nnz(), 131072, threads)
+        var out_ptr = unsafe_untrack(residual.unsafe_ptr())
+        var inertia_ptr = unsafe_untrack(self.inertia_force.unsafe_ptr())
+
+        def assemble(worker: Int) {imm}:
+            var has_damping = self.has_effective_damping
+            var has_correction = len(self.inertia_mass_correction) > 0
+            for i in range(n * worker // workers, n * (worker + 1) // workers):
+                var damping = 0.0
+                var inertia = 0.0
+                var begin = self.pattern.row_start[i]
+                var end = self.pattern.row_start[i + 1]
+                for s in range(begin, end):
+                    var col = self.pattern.col_index[s]
+                    if has_damping:
+                        damping += self.damping_value(s, True) * v[col]
+                    inertia += self.mass[s] * a[col]
+                # Corrections follow every main mass contribution to this row.
+                if has_correction:
+                    for s in range(begin, end):
+                        inertia += self.inertia_mass_correction[s] * a[self.pattern.col_index[s]]
+                inertia_ptr[unsafe_offset=i] = inertia
+                out_ptr[unsafe_offset=i] = (
+                    P_ext[i] - F_int[free[i]] - F_damper[i] - damping - inertia
+                )
+
+        strut_parallelize(assemble, workers)
 
     def freeze_damping(mut self):
         """Form C slot-wise once, for `newmark_residual_frozen`."""
@@ -262,9 +307,7 @@ struct TransientSparseMatrices(Movable):
     ):
         """residual = F_ext[free] - K u - C v - M a in one pass over the pattern.
 
-        The same result as `compute_inertia_force` and `compute_damping_force`
-        followed by a K u product, but it reads the pattern once, and C comes
-        from `freeze_damping` instead of being rebuilt per slot.
+        C comes from `freeze_damping` instead of being rebuilt per slot.
         """
         for i in range(self.pattern.n):
             var resisting = 0.0
@@ -276,20 +319,6 @@ struct TransientSparseMatrices(Movable):
                 damping += self.frozen_damping[s] * v[col]
                 inertia += self.mass[s] * a[col]
             residual[i] = F_ext[free[i]] - resisting - damping - inertia
-
-    def compute_inertia_force(mut self, a: List[Float64]):
-        """inertia_force = M a."""
-        for i in range(self.pattern.n):
-            var sum = 0.0
-            for s in range(self.pattern.row_start[i], self.pattern.row_start[i + 1]):
-                sum += self.mass[s] * a[self.pattern.col_index[s]]
-            self.inertia_force[i] = sum
-        if len(self.inertia_mass_correction) > 0:
-            for i in range(self.pattern.n):
-                for s in range(self.pattern.row_start[i], self.pattern.row_start[i + 1]):
-                    self.inertia_force[i] += (
-                        self.inertia_mass_correction[s] * a[self.pattern.col_index[s]]
-                    )
 
     def subtract_stiffness_force(
         self,
@@ -312,24 +341,39 @@ struct TransientSparseMatrices(Movable):
         include_zero_length_damp: Bool,
         stiffness_scale: Float64,
     ) -> Float64:
-        var value = stiffness_scale * self.k_tangent[s]
+        return self._effective_slots[1](
+            s, mass_scale, damping_scale, include_zero_length_damp, stiffness_scale
+        )
+
+    @always_inline
+    def _effective_slots[
+        width: Int
+    ](
+        self,
+        s: Int,
+        mass_scale: Float64,
+        damping_scale: Float64,
+        include_zero_length_damp: Bool,
+        stiffness_scale: Float64,
+    ) -> SIMD[DType.float64, width]:
+        var value = stiffness_scale * _load_slots[width](self.k_tangent, s)
         if include_zero_length_damp:
-            value += stiffness_scale * self.k_zero_length_damp[s]
+            value += stiffness_scale * _load_slots[width](self.k_zero_length_damp, s)
         if self.has_effective_damping:
-            value += damping_scale * self.damping_value(s, include_modal=self.modal_damping_matrix)
+            value += damping_scale * self._damping_slots[width](s, False, self.modal_damping_matrix)
         if damping_scale != 0.0 and len(self.c_trial_material) != 0:
-            value += damping_scale * self.c_trial_material[s]
+            value += damping_scale * _load_slots[width](self.c_trial_material, s)
         if len(self.lysmer_tangent_damping) > 0:
-            value += damping_scale * self.lysmer_tangent_damping[s]
+            value += damping_scale * _load_slots[width](self.lysmer_tangent_damping, s)
         # PileToe3D inherits getDamp() but excludes it from its resisting force.
         if len(self.c_pile_toe_tangent) > 0:
-            value += damping_scale * self.c_pile_toe_tangent[s]
+            value += damping_scale * _load_slots[width](self.c_pile_toe_tangent, s)
         if len(self.m_matrix_link_tangent) != 0:
-            value += mass_scale * self.m_matrix_link_tangent[s]
-            value += damping_scale * self.c_matrix_link_tangent[s]
-        value += mass_scale * self.mass[s]
+            value += mass_scale * _load_slots[width](self.m_matrix_link_tangent, s)
+            value += damping_scale * _load_slots[width](self.c_matrix_link_tangent, s)
+        value += mass_scale * _load_slots[width](self.mass, s)
         if len(self.penalty.stiffness) > 0:
-            value += self.penalty.stiffness[s]
+            value += _load_slots[width](self.penalty.stiffness, s)
         return value
 
     def prepare_pile_toe_damping(
@@ -371,8 +415,13 @@ struct TransientSparseMatrices(Movable):
             self.k_effective.resize(nnz, 0.0)
         if len(self.k_tangent) != nnz or len(self.mass) != nnz:
             abort("transient sparse matrices not initialized")
-        for s in range(nnz):
-            self.k_effective[s] = self.effective_value(
-                s, a0, a1, include_zero_length_damp, stiffness_scale
+        var effective = self.k_effective.unsafe_ptr()
+
+        def form[width: Int](s: Int) {imm}:
+            effective.unsafe_store(
+                s,
+                self._effective_slots[width](s, a0, a1, include_zero_length_damp, stiffness_scale),
             )
+
+        vectorize[simd_width_of[DType.float64]()](nnz, form)
         load_pattern_values(backend, self.pattern, self.k_effective)

@@ -2,10 +2,13 @@ from solver.simd_contiguous import FLOAT64_REDUCTION_WIDTH
 from std.algorithm import vectorize
 from std.collections import List
 from std.math import isfinite, sqrt
+from std.memory import unsafe_memcpy
+from std.memory.alloc import unsafe_alloc
 from std.sys import simd_width_of
 from std.os import abort, getenv
 
 from solver.profile import RuntimeProfileMetrics
+from solver.assembly.context import SparseStageCachePointer, SparseStageStorage
 from solver.reorder import min_degree_order, rcm_order
 from solver.sparse_ldlt import SparseLDLT
 from solver.threads import solver_thread_count
@@ -303,6 +306,7 @@ struct LinearSolverBackend(ElementMatrixSink, Movable):
     var pattern_slot_map: List[Int]
     var pattern_transpose: List[Int]
     var sparse_lu: List[_SparseLU]
+    var band_general_original: List[Float64]
 
     @inline(.never)
     def __deinit__(deinit self):
@@ -377,6 +381,7 @@ struct LinearSolverBackend(ElementMatrixSink, Movable):
         self.pattern_slot_map = []
         self.pattern_transpose = []
         self.sparse_lu = []
+        self.band_general_original = []
 
     def configure_copies(mut self, pairs: List[Tuple[Int, Int]], offsets: List[Int]):
         self.generic_copies = pairs.copy()
@@ -750,6 +755,15 @@ def _ensure_banded_general_storage(mut backend: LinearSolverBackend, n: Int, hal
     var size = n * width
     if len(backend.band_general_values) != size:
         backend.band_general_values.resize(size, 0.0)
+    if len(backend.band_general_original) != size:
+        backend.band_general_original.resize(size, 0.0)
+    var pivot_size = n * (3 * half_bw + 1)
+    if len(backend.band_lu_values) != pivot_size:
+        backend.band_lu_values.resize(pivot_size, 0.0)
+    if len(backend.band_lu_lower) != n * half_bw:
+        backend.band_lu_lower.resize(n * half_bw, 0.0)
+    if len(backend.band_lu_pivots) != n:
+        backend.band_lu_pivots.resize(n, 0)
 
 
 def _ensure_banded_spd_storage(mut backend: LinearSolverBackend, n: Int, half_bw: Int):
@@ -1063,8 +1077,8 @@ def _try_factorize_band_general_loaded(mut backend: LinearSolverBackend) -> Bool
     var width = 2 * half_bw + 1
     var column_stride = width - 1
     var pivot_tol = 1.0e-14
-    var original_values = backend.band_general_values.copy()
     var values = backend.band_general_values.unsafe_ptr()
+    unsafe_memcpy(dest=backend.band_general_original.unsafe_ptr(), src=values, count=n * width)
     for k in range(n):
         var count = min(half_bw, n - 1 - k)
         var diag_slot = k * width + half_bw
@@ -1078,7 +1092,7 @@ def _try_factorize_band_general_loaded(mut backend: LinearSolverBackend) -> Bool
         if pivot_abs <= pivot_tol:
             return False
         if pivot_row != k:
-            return _try_factorize_band_general_pivoted(backend, original_values)
+            return _try_factorize_band_general_pivoted(backend)
         var diag = values[unsafe_offset=diag_slot]
         if abs(diag) <= pivot_tol:
             return False
@@ -1155,9 +1169,7 @@ def _vector_dot(
     return sum
 
 
-def _try_factorize_band_general_pivoted(
-    mut backend: LinearSolverBackend, original_values: List[Float64]
-) -> Bool:
+def _try_factorize_band_general_pivoted(mut backend: LinearSolverBackend) -> Bool:
     """Banded LU with partial pivoting (LAPACK dgbtrf scheme).
 
     Pivots and arithmetic match a dense LU with partial pivoting of the same
@@ -1168,19 +1180,15 @@ def _try_factorize_band_general_pivoted(
     var ku = kl
     var width = 2 * kl + ku + 1
     var src_width = 2 * kl + 1
-    var size = n * width
-    if len(backend.band_lu_values) != size:
-        backend.band_lu_values.resize(size, 0.0)
-    for i in range(size):
-        backend.band_lu_values[i] = 0.0
-    if len(backend.band_lu_lower) != n * kl:
-        backend.band_lu_lower.resize(n * kl, 0.0)
-    if len(backend.band_lu_pivots) != n:
-        backend.band_lu_pivots.resize(n, 0)
+    var values = backend.band_lu_values.unsafe_ptr()
+    var original = backend.band_general_original.unsafe_ptr()
     # Row i stores column j at i * width + (j - i + kl).
+    # Only the extra slots for pivot fill need to be cleared.
     for i in range(n):
-        for offset in range(src_width):
-            backend.band_lu_values[i * width + offset] = original_values[i * src_width + offset]
+        var row = values.unsafe_offset(i * width)
+        unsafe_memcpy(dest=row, src=original.unsafe_offset(i * src_width), count=src_width)
+        for offset in range(src_width, width):
+            row[unsafe_offset=offset] = 0.0
     var eps = 1.0e-14
     for k in range(n):
         var i1 = k + kl
@@ -2334,6 +2342,7 @@ def initialize_structure(
 
     backend.band_general_half_bandwidth = 0
     backend.band_general_values.clear()
+    backend.band_general_original.clear()
     backend.band_general_dense_fallback = False
     backend.band_general_pivoted = False
     backend.band_lu_values.clear()
@@ -3378,6 +3387,7 @@ def clear(mut backend: LinearSolverBackend):
     backend.sparse_row_permutation.clear()
     backend.band_general_half_bandwidth = 0
     backend.band_general_values.clear()
+    backend.band_general_original.clear()
     backend.band_general_dense_fallback = False
     backend.band_general_pivoted = False
     backend.band_lu_values.clear()
@@ -3402,7 +3412,109 @@ def _pattern_system_is_symmetric(system_tag: Int) -> Bool:
     )
 
 
-def initialize_symbolic_from_pattern(mut backend: LinearSolverBackend, pattern: SparsePattern):
+struct _SparseStageCache(Movable):
+    """Retain one CPU LDLT workspace for consecutive stages of a model."""
+
+    var factor: Optional[SparseLDLT]
+    var pattern: SparsePattern
+    var slot_map: List[Int]
+    var transpose: List[Int]
+    var col_start: List[Int]
+    var rows: List[Int]
+    var threads: Int
+
+    def __init__(out self):
+        self.factor = None
+        self.pattern = SparsePattern()
+        self.slot_map = []
+        self.transpose = []
+        self.col_start = []
+        self.rows = []
+        self.threads = 0
+
+    def restore(mut self, mut backend: LinearSolverBackend, pattern: SparsePattern) -> Bool:
+        if not self.factor:
+            return False
+        if (
+            self.threads != solver_thread_count()
+            or self.pattern.n != pattern.n
+            or not _same_indices(self.pattern.row_start, pattern.row_start)
+            or not _same_indices(self.pattern.col_index, pattern.col_index)
+            or not _same_indices(self.pattern.diag_slot, pattern.diag_slot)
+        ):
+            self = _SparseStageCache()
+            return False
+        backend.pattern_nnz = pattern.nnz()
+        swap(self.slot_map, backend.pattern_slot_map)
+        swap(self.transpose, backend.pattern_transpose)
+        swap(self.col_start, backend.sparse_col_start)
+        swap(self.rows, backend.sparse_row_indices)
+        backend.sparse_values.resize(len(backend.sparse_row_indices), 0.0)
+        backend.sparse_col_permutation.clear()
+        _ensure_vector_storage(backend.sparse_rhs_work, pattern.n)
+        _ensure_vector_storage(backend.sparse_solution_work, pattern.n)
+        backend.sparse_symbolic_ready = True
+        _reset_sparse_factors(backend)
+        backend.sparse_ldlt = self.factor.take()
+        # The new stage still needs its own numeric factorization.
+        backend.sparse_ldlt_state = 1
+        _report_sparse_ldlt(backend, len(backend.sparse_row_indices))
+        return True
+
+    def save(mut self, mut backend: LinearSolverBackend, mut pattern: SparsePattern):
+        self.threads = solver_thread_count()
+        swap(self.pattern, pattern)
+        swap(self.slot_map, backend.pattern_slot_map)
+        swap(self.transpose, backend.pattern_transpose)
+        swap(self.col_start, backend.sparse_col_start)
+        swap(self.rows, backend.sparse_row_indices)
+        var saved = SparseLDLT(self.threads)
+        swap(saved, backend.sparse_ldlt)
+        self.factor = saved^
+
+
+def _destroy_sparse_stage_cache(pointer: SparseStageCachePointer):
+    var cache = pointer.unsafe_bitcast[_SparseStageCache]()
+    cache.unsafe_deinit_pointee()
+    cache.unsafe_free()
+
+
+def save_sparse_stage(
+    mut storage: SparseStageStorage, mut backend: LinearSolverBackend, mut pattern: SparsePattern
+):
+    if backend.sparse_ldlt_state != 1 or not _can_reuse_sparse_stage(backend, pattern):
+        return
+    if not storage.pointer:
+        var cache = unsafe_alloc[_SparseStageCache](1)
+        cache.unsafe_write(_SparseStageCache())
+        storage.pointer = cache.unsafe_bitcast[UInt8]()
+        storage.destroy = _destroy_sparse_stage_cache
+    storage.pointer.unsafe_value().unsafe_bitcast[_SparseStageCache]()[].save(backend, pattern)
+
+
+def _same_indices(a: List[Int], b: List[Int]) -> Bool:
+    if len(a) != len(b):
+        return False
+    for i in range(len(a)):
+        if a[i] != b[i]:
+            return False
+    return True
+
+
+def _can_reuse_sparse_stage(backend: LinearSolverBackend, pattern: SparsePattern) -> Bool:
+    return (
+        backend.system_tag == AnalysisSystemTag.SparseSYM
+        and pattern.nnz() >= 524288
+        and not backend.gpu_required
+        and getenv("STRUT_LDLT_NESDIS") == ""
+        and getenv("STRUT_LINEAR_TRACE") == ""
+        and getenv("STRUT_DUMP_SPARSE_PATTERN") == ""
+    )
+
+
+def initialize_symbolic_from_pattern(
+    mut backend: LinearSolverBackend, pattern: SparsePattern, mut stage_cache: SparseStageStorage
+):
     """Build the backend's symbolic storage from the shared reduced pattern.
 
     Every pattern slot gets a storage index in `pattern_slot_map` (computed
@@ -3414,6 +3526,10 @@ def initialize_symbolic_from_pattern(mut backend: LinearSolverBackend, pattern: 
         abort("linear solver backend not initialized")
     if pattern.n != backend.free_count:
         abort("linear solver backend pattern size mismatch")
+    if stage_cache.pointer and _can_reuse_sparse_stage(backend, pattern):
+        var cache = stage_cache.pointer.unsafe_value().unsafe_bitcast[_SparseStageCache]()
+        if cache[].restore(backend, pattern):
+            return
     var n = pattern.n
     var nnz = pattern.nnz()
     backend.pattern_nnz = nnz
@@ -3534,6 +3650,72 @@ def initialize_symbolic_from_pattern(mut backend: LinearSolverBackend, pattern: 
     abort("unsupported analysis system tag")
 
 
+def _load_sparse_symmetric_pattern(
+    mut backend: LinearSolverBackend,
+    pattern: SparsePattern,
+    values: List[Float64],
+    scale: Float64,
+):
+    # Upper CSR rows enumerate the lower CSC columns in storage order. For
+    # each entry use its lower value, as in add_pattern_values.
+    var n = pattern.n
+    var row_start = pattern.row_start.unsafe_ptr()
+    var diag_slot = pattern.diag_slot.unsafe_ptr()
+    var columns = pattern.col_index.unsafe_ptr()
+    var transpose = backend.pattern_transpose.unsafe_ptr()
+    var csc_start = backend.sparse_col_start.unsafe_ptr()
+    var src = values.unsafe_ptr()
+    var dst = backend.sparse_values.unsafe_ptr()
+
+    for i in range(n):
+        var diag = diag_slot[unsafe_offset=i]
+        var end = row_start[unsafe_offset=i + 1]
+        var out_slot = csc_start[unsafe_offset=i]
+        var diagonal = src[unsafe_offset=diag]
+        dst[unsafe_offset=out_slot] = 0.0 + scale * diagonal
+        for s in range(diag + 1, end):
+            var lower = src[unsafe_offset=transpose[unsafe_offset=s]]
+            var upper = src[unsafe_offset=s]
+            var col = columns[unsafe_offset=s]
+            var mirror_diagonal = src[unsafe_offset=diag_slot[unsafe_offset=col]]
+            if _entries_asymmetric(lower, upper, diagonal, mirror_diagonal):
+                abort(
+                    _pattern_asymmetry_detail(
+                        "SparseSYM", i, col, upper, lower, diagonal, mirror_diagonal
+                    )
+                )
+            out_slot += 1
+            dst[unsafe_offset=out_slot] = 0.0 + scale * lower
+    backend.factorized = False
+
+
+def _pattern_asymmetry_detail(
+    system: String,
+    row: Int,
+    col: Int,
+    upper: Float64,
+    lower: Float64,
+    diag_row: Float64,
+    diag_col: Float64,
+) -> String:
+    return (
+        system
+        + " matrix is not symmetric: entry ("
+        + String(row)
+        + ", "
+        + String(col)
+        + ") = "
+        + String(upper)
+        + " but its mirror = "
+        + String(lower)
+        + " (diagonals "
+        + String(diag_row)
+        + ", "
+        + String(diag_col)
+        + ")"
+    )
+
+
 def load_pattern_values(
     mut backend: LinearSolverBackend,
     pattern: SparsePattern,
@@ -3541,6 +3723,16 @@ def load_pattern_values(
     scale: Float64 = 1.0,
 ):
     """Replace the loaded matrix with `scale * values` (values over `pattern`)."""
+    if (
+        backend.system_tag == AnalysisSystemTag.SparseSYM
+        and backend.initialized
+        and backend.pattern_nnz == pattern.nnz()
+        and len(values) == pattern.nnz()
+        and len(values) >= 262144
+        and scale != 0.0
+    ):
+        _load_sparse_symmetric_pattern(backend, pattern, values, scale)
+        return
     zero_loaded_matrix(backend)
     add_pattern_values(backend, pattern, values, scale)
 
@@ -3580,27 +3772,22 @@ def add_pattern_values(
                         values[pattern.diag_slot[i]],
                         values[pattern.diag_slot[col_s]],
                     ):
-                        var pivot_detail = (
-                            " matrix is not symmetric: entry ("
-                            + String(i)
-                            + ", "
-                            + String(col_s)
-                            + ") = "
-                            + String(values[s])
-                            + " but its mirror = "
-                            + String(values[backend.pattern_transpose[s]])
-                            + " (diagonals "
-                            + String(values[pattern.diag_slot[i]])
-                            + ", "
-                            + String(values[pattern.diag_slot[col_s]])
-                            + ")"
-                        )
+                        var system = "SparseSYM"
                         if tag == AnalysisSystemTag.BandSPD:
-                            abort("BandSPD" + pivot_detail)
+                            system = "BandSPD"
                         elif tag == AnalysisSystemTag.ProfileSPD:
-                            abort("ProfileSPD" + pivot_detail)
-                        else:
-                            abort("SparseSYM" + pivot_detail)
+                            system = "ProfileSPD"
+                        abort(
+                            _pattern_asymmetry_detail(
+                                system,
+                                i,
+                                col_s,
+                                values[s],
+                                values[backend.pattern_transpose[s]],
+                                values[pattern.diag_slot[i]],
+                                values[pattern.diag_slot[col_s]],
+                            )
+                        )
                     continue
                 var idx = backend.pattern_slot_map[s]
                 if idx < 0:

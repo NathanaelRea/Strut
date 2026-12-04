@@ -1,16 +1,19 @@
 """Standalone sparse LDLT and banded Cholesky benchmark.
 
-Build with uv run mojo build src/mojo/sparse_ldlt_bench.mojo -o build/sparse_ldlt_bench.
+Build with uv run mojo build -I src/mojo/gpu_targets/host src/mojo/sparse_ldlt_bench.mojo -o build/sparse_ldlt_bench.
 Use --case NAME, --ordering amd|rcm|geometric, or --threads 1|8 for synthetic cases.
-Use --pattern PATH for a lower CSC dump, --ordering auto|amd|rcm|nd, and --threads 1|2|4|8 for a single thread
-count. With a pattern, --analyze-only 1 skips factorization and --counts-only 1
-compares orderings without allocating a factor. --dense-multiplier N sets the
-AMD degree-relative cutoff multiplier (default 8).
+Use --pattern PATH for a lower CSC dump, --ordering auto|amd|rcm|bfs|nd, and --threads 1|2|4|8 for a single thread
+count. With --pattern or --case, --analyze-only 1 skips factorization and
+--counts-only 1 compares orderings without allocating a factor. Both flags accept
+--ordering auto|amd|rcm|bfs|nd. Geometric ordering is available for the full tall case.
+--dense-multiplier N sets the AMD degree-relative cutoff multiplier (default 8).
 """
 
 from std.math import sqrt
 from std.memory import unsafe_memset_zero
+from std.os import getenv
 from std.pathlib import Path
+
 from std.sys.arg import argv
 from std.time import perf_counter_ns
 
@@ -451,6 +454,7 @@ struct _SparseTiming(ImplicitlyCopyable):
     var solve_ms: Float64
     var residual: Float64
     var tree: _PanelTreeShape
+    var solution_fingerprint: UInt64
 
 
 def _time_sparse(
@@ -492,6 +496,11 @@ def _time_sparse(
     var residual = relative_residual(matrix, x, rhs)
     if not (residual <= 1.0e-10):
         raise Error("sparse LDLT residual too large for " + name + ": " + String(residual))
+    # Fingerprint the raw solution words outside the timing loop.
+    var bits = x.unsafe_ptr().unsafe_bitcast[UInt64]()
+    var fingerprint = UInt64(14695981039346656037)
+    for i in range(matrix.n):
+        fingerprint = (fingerprint ^ bits[unsafe_offset=i]) * UInt64(1099511628211)
     return _SparseTiming(
         solver.factor_nnz(),
         solver.supernode_count(),
@@ -503,6 +512,7 @@ def _time_sparse(
         Float64(solve_ns) * 1.0e-6,
         residual,
         _panel_tree_shape(solver),
+        fingerprint,
     )
 
 
@@ -582,15 +592,14 @@ def _run_tall(ordering_filter: String, threads_filter: Int) raises:
         )
 
 
-def _run_pattern(
-    path: String,
+def _run_ordering(
+    var matrix: SparseBenchMatrix,
     ordering: String,
     threads_filter: Int,
     analyze_only: Bool,
     counts_only: Bool,
     dense_multiplier: Int,
 ) raises:
-    var matrix = load_csc_pattern(path)
     var rhs = make_rhs(matrix.n)
     var x = rhs.copy()
     var kind = SparseOrdering.Auto
@@ -598,13 +607,20 @@ def _run_pattern(
         kind = SparseOrdering.AMD
     elif ordering == "rcm":
         kind = SparseOrdering.RCM
-    elif ordering == "nd":
+    elif ordering == "bfs":
         kind = SparseOrdering.NestedDissection
+    elif ordering == "nd":
+        kind = SparseOrdering.MultilevelDissection
     var method = "auto" if ordering == "" else ordering
     if counts_only:
         var start = Int(perf_counter_ns())
         var stats = estimate_sparse_ldlt_ordering(
-            matrix.n, matrix.col_ptr, matrix.rows, kind, dense_multiplier
+            matrix.n,
+            matrix.col_ptr,
+            matrix.rows,
+            kind,
+            dense_multiplier,
+            getenv("STRUT_LDLT_NESDIS"),
         )
         var elapsed = Int(perf_counter_ns()) - start
         print("ordering,dense_multiplier,n,nnz(L),flops,estimate_ms")
@@ -650,16 +666,33 @@ def _run_pattern(
         )
         return
     print(
-        "case,ordering,threads,n,nnz(A),nnz(L),supernodes,max_panel,max_front,flops,tree_height,tree_leaves,tree_roots,analyze_ms,factor_ms,solve_ms,gflops,residual"
+        "case,ordering,threads,n,nnz(A),nnz(L),supernodes,max_panel,max_front,flops,tree_height,tree_leaves,tree_roots,analyze_ms,factor_ms,solve_ms,gflops,residual,solution_fingerprint"
     )
     for scaled in [False, True]:
         if scaled:
             _set_pattern_values(matrix, True)
         var name = "pattern-scaled" if scaled else "pattern"
+        var reference = List[Float64]()
         for threads in [1, 2, 4, 8]:
             if threads_filter != 0 and threads_filter != threads:
                 continue
             var timing = _time_sparse(name, matrix, rhs, x, kind, threads, [], dense_multiplier)
+            if threads_filter == 0:
+                if threads == 1:
+                    reference = x.copy()
+                else:
+                    var expected = reference.unsafe_ptr().unsafe_bitcast[UInt64]()
+                    var actual = x.unsafe_ptr().unsafe_bitcast[UInt64]()
+                    for i in range(matrix.n):
+                        if expected[unsafe_offset=i] != actual[unsafe_offset=i]:
+                            raise Error(
+                                name
+                                + " solution differs at equation "
+                                + String(i)
+                                + " with "
+                                + String(threads)
+                                + " threads"
+                            )
             print(
                 name,
                 method,
@@ -679,8 +712,28 @@ def _run_pattern(
                 timing.solve_ms,
                 Float64(timing.flops) * 1.0e-6 / timing.factor_ms,
                 timing.residual,
+                timing.solution_fingerprint,
                 sep=",",
             )
+
+
+def _synthetic_matrix(name: String) raises -> SparseBenchMatrix:
+    for size in [100, 300, 600]:
+        if name == "grid2d-" + String(size):
+            return make_lattice(size, size, 1)
+    for size in [20, 30, 40]:
+        if name == "grid3d-" + String(size):
+            return make_lattice(size, size, size)
+    for size in [10, 20]:
+        if name == "frame-" + String(size) + "x" + String(size) + "x" + String(3 * size):
+            return make_lattice(size, size, 3 * size, 6)
+    if name == "tall-14x14x125":
+        return make_lattice(14, 14, 125, 6, True)
+    if name == "dense-3000":
+        return make_banded(3000, 2999)
+    if name == "band-30000":
+        return make_banded(30000, 100)
+    raise Error("unknown benchmark case " + name)
 
 
 def main() raises:
@@ -705,8 +758,9 @@ def main() raises:
                 and ordering_filter != "geometric"
                 and ordering_filter != "auto"
                 and ordering_filter != "nd"
+                and ordering_filter != "bfs"
             ):
-                raise Error("--ordering expects auto, amd, rcm, nd, or geometric")
+                raise Error("--ordering expects auto, amd, rcm, bfs, nd, or geometric")
         elif args[i] == "--threads":
             threads_filter = Int(args[i + 1])
             if (
@@ -735,9 +789,9 @@ def main() raises:
         if analyze_only and counts_only:
             raise Error("choose either --analyze-only or --counts-only")
         if case_filter != "" or ordering_filter == "geometric":
-            raise Error("--pattern accepts auto, amd, rcm, or nd and supplies the case")
-        _run_pattern(
-            pattern_path,
+            raise Error("--pattern accepts auto, amd, rcm, bfs, or nd and supplies the case")
+        _run_ordering(
+            load_csc_pattern(pattern_path),
             ordering_filter,
             threads_filter,
             analyze_only,
@@ -745,16 +799,28 @@ def main() raises:
             dense_multiplier,
         )
         return
+    if counts_only or analyze_only:
+        if counts_only and analyze_only:
+            raise Error("choose either --analyze-only or --counts-only")
+        if ordering_filter == "geometric":
+            raise Error(
+                "--ordering geometric requires the full tall case without --counts-only or"
+                " --analyze-only"
+            )
+        var matrix = _synthetic_matrix(case_filter)
+        _run_ordering(
+            matrix^, ordering_filter, threads_filter, analyze_only, counts_only, dense_multiplier
+        )
+        return
     if (
-        analyze_only
-        or counts_only
-        or dense_multiplier != 8
+        dense_multiplier != 8
         or threads_filter == 2
         or threads_filter == 4
         or ordering_filter == "auto"
         or ordering_filter == "nd"
+        or ordering_filter == "bfs"
     ):
-        raise Error("this option requires --pattern")
+        raise Error("this option requires --pattern or a synthetic ordering estimate")
 
     if ordering_filter == "geometric":
         if case_filter != "" and case_filter != "tall-14x14x125":

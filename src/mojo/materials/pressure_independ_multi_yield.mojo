@@ -177,6 +177,8 @@ struct PressureIndependMultiYieldState(Copyable, Movable):
     var _active_t: Int
     var _surfaces_c: List[_Surface]
     var _surfaces_t: List[_Surface]
+    # The two banks agree above this index. Surface zero is a sentinel.
+    var _last_changed_surface: Int
 
     def __init__(out self, material: PressureIndependMultiYieldDef):
         self.shear = material.shear
@@ -192,6 +194,7 @@ struct PressureIndependMultiYieldState(Copyable, Movable):
         self._active_t = 0
         self._surfaces_c = material.surfaces.copy()
         self._surfaces_t = self._surfaces_c.copy()
+        self._last_changed_surface = 0
 
     def update_clay_parameter(
         mut self, mut material: PressureIndependMultiYieldDef, name: String, value: Float64
@@ -219,6 +222,7 @@ struct PressureIndependMultiYieldState(Copyable, Movable):
         )
         material.residual_pressure = updated.residual_pressure
         self._surfaces_c = updated.surfaces.copy()
+        self._last_changed_surface = len(self._surfaces_c) - 1
 
     def update_strength(
         mut self, mut material: PressureIndependMultiYieldDef, friction: Bool, value: Float64
@@ -231,6 +235,7 @@ struct PressureIndependMultiYieldState(Copyable, Movable):
         # including for materials constructed with a user reduction curve.
         material._build_automatic_surfaces(len(self._surfaces_c) - 1, self.shear)
         self._surfaces_c = material.surfaces.copy()
+        self._last_changed_surface = len(self._surfaces_c) - 1
         self._scale_surfaces(material)
         self._recenter_committed_surfaces()
 
@@ -259,6 +264,7 @@ struct PressureIndependMultiYieldState(Copyable, Movable):
         self._plastic_initialized = True
         var stress = self.stress_c.deviator
         var failure = len(self._surfaces_c) - 1
+        self._last_changed_surface = failure
         if material.friction_angle > 0.0 and self.stress_c.mean > 0.0:
             self.stress_c = SoilTensor(stress, 0.0)
         self._scale_surfaces(material)
@@ -301,8 +307,9 @@ struct PressureIndependMultiYieldState(Copyable, Movable):
         var stress = self.stress_c.deviator
         var shear_increment = strain_rate.deviator
         var elastic = 2.0 * self.shear
-        for i in range(1, len(self._surfaces_c)):
+        for i in range(1, self._last_changed_surface + 1):
             self._surfaces_t[i] = self._surfaces_c[i]
+        self._last_changed_surface = 0
         self._active_t = self._active_c
         var prediction = _deviator(_add_scaled(stress, shear_increment, elastic))
         if self._active_t > 0:
@@ -310,6 +317,7 @@ struct PressureIndependMultiYieldState(Copyable, Movable):
             var normal = _add_scaled(stress, active.center, -1.0)
             normal = _scaled(normal, 1.0 / sqrt(_dot(normal, normal)))
             if _dot(_add_scaled(prediction, stress, -1.0), normal) < 0.0:
+                self._last_changed_surface = self._active_t - 1
                 for i in range(1, self._active_t):
                     self._surfaces_t[i].center = _add_scaled(
                         stress,
@@ -447,6 +455,7 @@ struct PressureIndependMultiYieldState(Copyable, Movable):
         self._surfaces_t[self._active_t].center = _add_scaled(
             surface.center, direction, _positive_root(a, b, c)
         )
+        self._last_changed_surface = max(self._last_changed_surface, self._active_t)
 
     def initial_tangent(self) -> SoilTangent:
         var tangent = SoilTangent(fill=0.0)
@@ -489,8 +498,9 @@ struct PressureIndependMultiYieldState(Copyable, Movable):
         self.strain_c = self.strain_t
         if self.clay or stage == 1:
             self._active_c = self._active_t
-            for i in range(1, len(self._surfaces_c)):
+            for i in range(1, self._last_changed_surface + 1):
                 self._surfaces_c[i] = self._surfaces_t[i]
+            self._last_changed_surface = 0
 
     def committed_stress_ratio(self, stage: Int) -> Float64:
         if stage != 1 and not self.clay:

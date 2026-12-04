@@ -79,6 +79,7 @@ from solver.run_case.linear_solver_backend import (
     clear,
     try_factorize_loaded,
     initialize_symbolic_from_pattern,
+    save_sparse_stage,
     initialize_structure,
     load_pattern_values,
     solve,
@@ -902,16 +903,7 @@ def _assemble_transient_residual(
             R_f[i] = P_ext_f[i] - F_int[free[i]]
         mats.penalty.subtract_force(u_f, R_f)
         return
-    mats.compute_damping_force(v_trial)
-    mats.compute_inertia_force(a_trial)
-    for i in range(len(free)):
-        R_f[i] = (
-            P_ext_f[i]
-            - F_int[free[i]]
-            - F_zero_length_damp_f[i]
-            - mats.damping_force[i]
-            - mats.inertia_force[i]
-        )
+    mats.newmark_residual(P_ext_f, F_int, free, F_zero_length_damp_f, v_trial, a_trial, R_f)
     mats.penalty.subtract_force(u_f, R_f)
     if len(mats.supports.dofs) > 0:
         mats.supports.subtract_force(
@@ -1940,7 +1932,7 @@ def run_transient_nonlinear(
         # OpenSees' profile LDLᵀ factorization accepts negative pivots beyond the
         # first equation. The coupled pressure mass and permeability are negative.
         backend.profile_uses_ldlt = has_coupled_elements or has_soil_materials
-        initialize_symbolic_from_pattern(backend, mats.pattern)
+        initialize_symbolic_from_pattern(backend, mats.pattern, domain.assembly.sparse_stage_cache)
 
     var F_int: List[Float64] = []
     F_int.resize(total_dofs, 0.0)
@@ -3958,6 +3950,7 @@ def run_transient_nonlinear(
             integration.v_previous.copy(),
         )
     domain.set_asd_t3_damping_step(t, 0.0, time_series, time_series_values, time_series_times)
+    save_sparse_stage(domain.assembly.sparse_stage_cache, backend, mats.pattern)
     clear(backend)
     sampler.output.finish(transient_output_files, transient_output_buffers)
     _write_run_progress_throttled(

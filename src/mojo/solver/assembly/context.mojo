@@ -226,6 +226,28 @@ def auto_constraint_force(
 
 # Trial and committed element state. Fiber definitions also own mutable
 # constitutive data, so they belong with the runtime state.
+comptime SparseStageCachePointer = Pointer[UInt8, MutUntrackedOrigin]
+
+
+def _empty_sparse_stage_cache(pointer: SparseStageCachePointer):
+    _ = pointer
+
+
+struct SparseStageStorage(Movable):
+    """Own the backend's optional cache without importing its solver dependencies."""
+
+    var pointer: Optional[SparseStageCachePointer]
+    var destroy: def(SparseStageCachePointer) thin -> None
+
+    def __init__(out self):
+        self.pointer = None
+        self.destroy = _empty_sparse_stage_cache
+
+    def __deinit__(deinit self):
+        if self.pointer:
+            self.destroy(self.pointer.unsafe_value())
+
+
 struct AssemblyState(Movable):
     var uniaxial_states: List[UniMaterialState]
     var auto_constraint_weights: List[Float64]
@@ -246,6 +268,7 @@ struct AssemblyState(Movable):
     var fiber_section3d_defs: List[FiberSection3dDef]
     var shell_cache: SurfaceAssemblyCache
     var force_basic_q: List[Float64]
+    var sparse_stage_cache: SparseStageStorage
 
     def __init__(out self):
         self.uniaxial_states = []
@@ -267,6 +290,7 @@ struct AssemblyState(Movable):
         self.fiber_section3d_defs = []
         self.shell_cache = SurfaceAssemblyCache()
         self.force_basic_q = []
+        self.sparse_stage_cache = SparseStageStorage()
 
     def identify_td_concrete_states(mut self):
         for index in range(len(self.uniaxial_states)):

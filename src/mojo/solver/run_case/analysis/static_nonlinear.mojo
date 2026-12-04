@@ -50,6 +50,7 @@ from solver.run_case.linear_solver_backend import (
     clear,
     initialize_symbolic_from_element_dof_map,
     initialize_symbolic_from_pattern,
+    save_sparse_stage,
     initialize_structure,
     refactor_from_pattern_if_needed,
     refactor_loaded_if_needed,
@@ -592,7 +593,9 @@ def run_static_nonlinear_load_control(
     if not use_banded_loadcontrol:
         initialize_structure(backend, analysis, free_count)
         if needs_sparse_global_matrix:
-            initialize_symbolic_from_pattern(backend, sparse_pattern)
+            initialize_symbolic_from_pattern(
+                backend, sparse_pattern, domain.assembly.sparse_stage_cache
+            )
         else:
             initialize_symbolic_from_element_dof_map(
                 backend, elem_dof_offsets, elem_dof_pool, free_index
@@ -1479,6 +1482,7 @@ def run_static_nonlinear_load_control(
                 sampler.output.envelope_abs,
             )
             step_limit += more_steps
+    save_sparse_stage(domain.assembly.sparse_stage_cache, backend, sparse_pattern)
     clear(backend)
     sampler.output.finish(static_output_files, static_output_buffers)
     _write_run_progress_throttled(
@@ -1767,7 +1771,9 @@ def run_static_nonlinear_displacement_control(
         elem_free_pool_native = build_elem_free_pool(elem_dof_pool, free_index_native)
     initialize_structure(backend, analysis, free_count)
     if needs_sparse_global_matrix:
-        initialize_symbolic_from_pattern(backend, sparse_pattern)
+        initialize_symbolic_from_pattern(
+            backend, sparse_pattern, domain.assembly.sparse_stage_cache
+        )
     else:
         initialize_symbolic_from_element_dof_map(
             backend, elem_dof_offsets, elem_dof_pool, free_index_native
@@ -3313,6 +3319,7 @@ def run_static_nonlinear_displacement_control(
     elif adaptive_du:
         session.displacement_increment = current_du_step
         session.displacement_iterations = du_last_iters
+    save_sparse_stage(domain.assembly.sparse_stage_cache, backend, sparse_pattern)
     if session.enabled:
         clear(backend)
     return load_scale_derivative * load_factor

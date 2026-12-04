@@ -1,3 +1,4 @@
+from std.math import pow
 from std.memory import bitcast
 from std.testing import assert_equal
 
@@ -70,3 +71,26 @@ def main() raises:
             state ^= state << 17
             values.append(bitcast[DType.float64](state))
         check_row(values)
+
+    # Decimal notation transitions and the closest doubles on either side
+    # of powers of ten and decimal halfway points.
+    for exponent in range(-323, 309):
+        check_neighbours(pow(10.0, Float64(exponent)))
+    for precision in range(1, 18):
+        var mantissa = pow(10.0, Float64(precision - 1)) + 0.5
+        for exponent in range(-308, 309 - precision):
+            check_neighbours(mantissa * pow(10.0, Float64(exponent)))
+
+
+def check_neighbours(value: Float64) raises:
+    var bits = bitcast[DType.uint64](value)
+    check_row(
+        [
+            bitcast[DType.float64](bits - 1),
+            value,
+            bitcast[DType.float64](bits + 1),
+            -bitcast[DType.float64](bits - 1),
+            -value,
+            -bitcast[DType.float64](bits + 1),
+        ]
+    )
