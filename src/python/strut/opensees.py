@@ -4,8 +4,28 @@ import atexit as _atexit
 import os as _os
 import sys as _sys
 
-from ._commands import COMMANDS as _COMMANDS, SUPPORTED as _SUPPORTED
-from ._native import call as _call, close as _close
+from ._commands import COMMANDS as _COMMANDS
+from ._commands import SUPPORTED as _SUPPORTED
+from ._cpu import check_cpu as _check_cpu
+
+_check_cpu()
+
+# Mojo discovers libpython during import. Point it at the running interpreter
+# so an unactivated virtual environment does not need Python on PATH.
+_use_current_python = (
+    bool(_sys.executable)
+    and "MOJO_PYTHON" not in _os.environ
+    and "MOJO_PYTHON_LIBRARY" not in _os.environ
+)
+if _use_current_python:
+    _os.environ["MOJO_PYTHON"] = _sys.executable
+try:
+    from ._native import call as _call
+    from ._native import close as _close
+finally:
+    if _use_current_python:
+        _os.environ.pop("MOJO_PYTHON", None)
+del _use_current_python
 
 
 OpenSeesParameter = {}

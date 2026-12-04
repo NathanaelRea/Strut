@@ -10,10 +10,23 @@ class StrutDistribution(Distribution):
 
 
 class StrutWheel(bdist_wheel):
+    def get_tag(self):
+        _, _, platform = super().get_tag()
+        return "py3", "none", platform
+
     def run(self):
-        if not Path("src/python/strut/_native.so").is_file():
+        package = Path("src/python/strut")
+        if not all(
+            (package / path).is_file()
+            for path in (
+                "_native.so",
+                "strut",
+                "lib/libstrut_amd.so",
+                "lib/tcl9.0/init.tcl",
+            )
+        ):
             raise RuntimeError(
-                "Build the CPU extension with uv run python scripts/build_mojo_solver.py --python"
+                "Build the release wheel with uv run python -m scripts.release.bundle_cli"
             )
         super().run()
 

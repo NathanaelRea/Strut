@@ -1,7 +1,8 @@
 from frontends.opensees.args import CommandArgs
 from frontends.opensees.commands.log_file import write_diagnostic
 from std.ffi import external_call
-from std.os import getenv
+from std.os.path import dirname, realpath
+from std.pathlib import Path
 from std.sys.defines import get_defined_string
 
 comptime Raw = Pointer[UInt8, MutUntrackedOrigin]
@@ -43,14 +44,19 @@ def register(interp: Raw, var name: String, handler: Command, context: Raw):
 
 
 def create_interpreter() raises -> Raw:
-    var library = get_defined_string["STRUT_TCL_LIBRARY", ""]()
-    if getenv("TCL_LIBRARY") == "" and library != "":
-        var name = String("TCL_LIBRARY")
-        var path = String(library)
-        _ = external_call["setenv", Int32](
-            name.as_c_string_span().ptr(), path.as_c_string_span().ptr(), Int32(0)
-        )
     var executable = String("strut")
+    if Path("/proc/self/exe").exists():
+        executable = String(realpath(Path("/proc/self/exe")))
+    var name = String("TCL_LIBRARY")
+    if not external_call["getenv", Optional[Raw]](name.as_c_string_span().ptr()):
+        var library = String(get_defined_string["STRUT_TCL_LIBRARY", ""]())
+        var bundled = Path(dirname(executable)) / "lib" / "tcl9.0"
+        if (bundled / "init.tcl").is_file():
+            library = String(bundled)
+        if library != "":
+            _ = external_call["setenv", Int32](
+                name.as_c_string_span().ptr(), library.as_c_string_span().ptr(), Int32(0)
+            )
     external_call["Tcl_FindExecutable", NoneType](executable.as_c_string_span().ptr())
     var interp = external_call["Tcl_CreateInterp", Raw]()
     var code = external_call["Tcl_Init", Int32](interp)

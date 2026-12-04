@@ -1,0 +1,38 @@
+#!/bin/sh
+set -eu
+
+if [ "${STRUT_SKIP_CPU_CHECK:-}" != 1 ] && [ "$(command -p uname -m)" = x86_64 ] && [ -r /proc/cpuinfo ]; then
+    # Match the wheel's check, including the lzcnt/abm alias on each processor.
+    if missing=$(command -p awk '
+        BEGIN {
+            count = split("avx avx2 bmi1 bmi2 fma f16c movbe lzcnt xsave", required)
+        }
+        /^[[:space:]]*flags[[:space:]]*:/ {
+            cpu++
+            sub(/^[[:space:]]*flags[[:space:]]*:[[:space:]]*/, "")
+            for (i = 1; i <= NF; i++) {
+                flag = ($i == "abm" ? "lzcnt" : $i)
+                if (last[flag] != cpu) {
+                    last[flag] = cpu
+                    seen[flag]++
+                }
+            }
+        }
+        END {
+            separator = ""
+            for (i = 1; i <= count; i++) {
+                flag = required[i]
+                if (!cpu || seen[flag] != cpu) {
+                    printf "%s%s", separator, (flag == "lzcnt" ? "lzcnt/abm" : flag)
+                    separator = ", "
+                }
+            }
+        }
+    ' /proc/cpuinfo) && [ -n "$missing" ]; then
+        printf '%s\n' "Strut needs an x86-64-v3 CPU (Intel Haswell 2013+ or AMD Zen+). Missing CPU flags: $missing. Some WSL2 setups hide AVX2. Check with \`grep avx2 /proc/cpuinfo\`." >&2
+        exit 1
+    fi
+fi
+
+launcher=$(command -p readlink -f -- "$0")
+exec "${launcher%/*}/../strut-native" "$@"

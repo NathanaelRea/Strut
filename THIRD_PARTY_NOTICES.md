@@ -1,5 +1,23 @@
 # Third-party notices
 
+## Modular Mojo runtime
+
+The Linux wheel and command-line tarball redistribute the Modular Inc. Mojo runtime libraries
+`libKGENCompilerRTShared.so`, `libAsyncRTRuntimeGlobals.so`, and
+`libMSupportGlobals.so` from the `mojo-compiler` distribution under the
+[MAX License](licenses/MAX-LICENSE.txt).
+
+## Tcl
+
+The command-line solver ships with the Tcl 9 shared library and script library
+from the uv-managed Python build. See the [Tcl license](licenses/TCL-LICENSE.txt).
+
+## SuiteSparse AMD
+
+The Linux wheel and command-line tarball include SuiteSparse 5.10.1's
+[AMD library](licenses/SUITESPARSE-AMD-LICENSE.txt) (BSD 3-Clause) and
+[SuiteSparse_config library](licenses/SUITESPARSE-CONFIG-LICENSE.txt).
+
 ## Purdue University Research Repository wall model
 
 The original Tcl and publication metadata in

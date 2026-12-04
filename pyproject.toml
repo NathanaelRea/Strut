@@ -1,25 +1,47 @@
 [project]
-name = "strut"
+name = "strut-fea"
 version = "0.1.0"
-description = "GPU-first Mojo finite element analysis benchmarking sandbox"
+description = "Fast OpenSeesPy-compatible finite element solver written in Mojo"
 readme = "README.md"
-requires-python = ">=3.12,<3.13"
-dependencies = [
-    "mojo>=1.2.0",
-    "numpy>=2.0",
-    "pytest>=9.0.2",
-    "pytest-xdist>=3.8.0",
+requires-python = ">=3.11"
+authors = [{ name = "Nathanael Rea" }]
+license = "LicenseRef-UC-Regents-OpenSees AND LicenseRef-MAX-Platform-Software-License AND TCL AND BSD-3-Clause"
+license-files = ["COPYRIGHT.md", "THIRD_PARTY_NOTICES.md", "licenses/*.txt"]
+keywords = ["finite element analysis", "structural analysis", "OpenSees", "Mojo"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Scientific/Engineering",
 ]
+dependencies = []
+
+[project.scripts]
+strut = "strut._cli:main"
+
+[project.urls]
+Repository = "https://github.com/nathanaelrea/strut"
+Issues = "https://github.com/nathanaelrea/strut/issues"
 
 [dependency-groups]
+build = [
+    "mojo>=1.2.0",
+]
 dev = [
     "beautifulsoup4>=4.14.3",
     "eqsig>=1.2.17",
     "libarchive-c>=5.3",
     "matplotlib>=3.10.8",
+    "numpy>=2.0",
     "openseespy==3.8.0.0",
     "opsvis==0.94.9",
     "pandas>=2.3,<3",
+    "pytest>=9.0.2",
     "pytest-xdist>=3.8.0",
     "requests>=2.34.2",
     "ruff>=0.17.6",
@@ -28,11 +50,19 @@ gpu = [
     "max==26.7.0",
 ]
 
+[tool.uv]
+# Keep the compiler installed in CI build jobs with UV_NO_DEV=1.
+default-groups = ["build", "dev"]
+
+[tool.uv.dependency-groups]
+dev = { requires-python = "==3.12.*" }
+gpu = { requires-python = "==3.12.*" }
+
 [tool.ruff]
 extend-exclude = ["docs/agent-reference"]
 
 [build-system]
-requires = ["setuptools>=70.1"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
@@ -40,4 +70,4 @@ where = ["src/python"]
 namespaces = false
 
 [tool.setuptools.package-data]
-strut = ["_native.so"]
+strut = ["_native.so", "strut", "lib/*.so", "lib/tcl9.0/**/*"]
