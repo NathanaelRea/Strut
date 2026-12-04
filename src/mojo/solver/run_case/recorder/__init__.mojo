@@ -802,7 +802,7 @@ struct RecorderSampler[mode: Int](Movable):
                         var values: List[Float64]
                         if (
                             Self.committed_basic_state
-                            and rec.fiber_material < 0
+                            and rec.type_tag != RecorderTypeTag.SectionFiberStressStrain
                             and elem.type_tag == ElementTypeTag.ForceBeamColumn2d
                             and (
                                 typed_sections_by_id[elem.section].type == "FiberSection2d"
@@ -859,6 +859,8 @@ struct RecorderSampler[mode: Int](Movable):
                                 rec.fiber_material,
                                 rec.fiber_y,
                                 rec.fiber_z,
+                                fiber_response=rec.continuum_response if rec.type_tag
+                                == RecorderTypeTag.SectionFiberStressStrain else String(""),
                             )
                         self.output.emit[RecorderTarget.Section](
                             model,

@@ -1795,7 +1795,20 @@ struct SessionProgress(Movable):
                     model.assembly.elem_uniaxial_offsets,
                     model.assembly.elem_uniaxial_state_ids,
                 )
-            elif kind == "section_force" or want_defo:
+            elif kind == "section_force" or want_defo or kind.startswith("section_fiber "):
+                var fiber_response = String("")
+                var fiber_y = 0.0
+                var fiber_material = -1
+                if kind.startswith("section_fiber "):
+                    var words = kind.split(" ")
+                    fiber_response = String(words[1])
+                    fiber_y = atof(StringSpan(words[2]))
+                    var raw = Int(atof(StringSpan(words[3])))
+                    if raw != -1:
+                        ref mapping = model.assembly.fiber_response_material_by_tag
+                        if raw < 0 or raw >= len(mapping) or mapping[raw] < 0:
+                            return SessionResponse()
+                        fiber_material = mapping[raw]
                 values = _section_response_for_recorder(
                     elem_index,
                     elem,
@@ -1824,7 +1837,10 @@ struct SessionProgress(Movable):
                     force_basic_q,
                     want_defo,
                     shell_cache.coupled_sections,
+                    fiber_material=fiber_material,
+                    fiber_y=fiber_y,
                     curvature_interpolation=curvature_only,
+                    fiber_response=fiber_response,
                 )
             else:
                 return SessionResponse(error="unknown element response")

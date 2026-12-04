@@ -1,4 +1,4 @@
-from .element_responses import planar_beam_response
+from .element_responses import planar_beam_response, planar_fiber_response
 from elements.beam_gt import beam_gt_response_name
 from materials.uniaxial.hysteretic_sm import hysteretic_sm_response_name
 from elements.actuator_channel import remote_response_name
@@ -1355,7 +1355,18 @@ def handle[
             expect(i + 2 < n, "section recorder expects index and response")
             section = element_response_index(args, i + 1)
             var kind = args.word(i + 2)
-            if kind == "fiber":
+            if kind == "fiber" and s.dimension == 2:
+                if n - i not in [6, 7] or not has_force_beam_fiber_section(s, selected):
+                    return Reply()
+                var name = planar_fiber_response(args.word(n - 1))
+                if not name:
+                    return Reply()
+                rec.type_tag = RecorderTypeTag.SectionFiberStressStrain
+                rec.continuum_response = name^
+                rec.fiber_y = args.number_token(i + 3)
+                if n - i == 7:
+                    rec.fiber_material = element_response_index(args, i + 5)
+            elif kind == "fiber":
                 if (
                     n - i != 7
                     or args.word(i + 6) != "stressStrain"

@@ -1,4 +1,4 @@
-from .element_responses import planar_beam_response
+from .element_responses import planar_beam_response, planar_fiber_response
 from engine_api.case_builder import CaseBuilder
 from engine_api.builder.modal_planar import initial_modulus
 from sections.nd_fiber import SectionMatrix, SectionVector
@@ -688,6 +688,25 @@ def element_response[
             response_kind = "section_deformation"
         else:
             return Reply(List[Float64]())
+    elif (
+        live
+        and kind == "section"
+        and n >= 6
+        and args.word(4) == "fiber"
+        and element_type in ["forceBeamColumn2d", "dispBeamColumn2d"]
+    ):
+        if n not in [8, 9]:
+            return Reply(List[Float64]())
+        var name = planar_fiber_response(args.word(n - 1))
+        if not name:
+            return Reply(List[Float64]())
+        var point = element_response_index(args, 3)
+        var material = element_response_index(args, 7) if n == 9 else -1
+        return Reply(
+            session.element_response(
+                tag, String("section_fiber ", name, " ", args.number_token(5), " ", material), point
+            )
+        )
     elif live and kind == "section":
         require(
             element_type

@@ -47,7 +47,9 @@ def has_force_beam_fiber_section(self: CaseBuilder, ids: List[Int]) -> Bool:
     for element in self.input.elements:
         if element.id not in ids:
             continue
-        if element.type != beam_type:
+        if element.type != beam_type and not (
+            self.dimension == 2 and element.type == "dispBeamColumn2d"
+        ):
             return False
         var found = False
         for section in self.input.sections:

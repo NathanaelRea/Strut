@@ -25,7 +25,7 @@ from materials import (
 )
 from materials.uniaxial.concrete01 import _concrete01_reload
 from materials.uniaxial.concrete02 import _concrete02_compr_envlp, _concrete02_tens_envlp
-from materials.uniaxial.core import _abs, _pow_abs, _sign
+from materials.uniaxial.core import _abs, _pow_abs, _sign, uni_mat_initial_tangent
 from materials.uniaxial.concrete02_thermal import (
     concrete02_thermal_set_trial,
     concrete_ec_thermal_set_trial,
@@ -198,6 +198,7 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
     var runtime_state_count: Int
     var runtime_s2_state_count: Int
     var runtime_c2_state_count: Int
+    var runtime_energy: List[Float64]
     var runtime_eps_c: List[Float64]
     var runtime_sig_c: List[Float64]
     var runtime_tangent_c: List[Float64]
@@ -214,6 +215,7 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
     var runtime_min_strain_t: List[Float64]
     var runtime_end_strain_t: List[Float64]
     var runtime_unload_slope_t: List[Float64]
+    var runtime_s2_energy: List[Float64]
     var runtime_s2_eps_c: List[Float64]
     var runtime_s2_sig_c: List[Float64]
     var runtime_s2_tangent_c: List[Float64]
@@ -236,6 +238,7 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
     var runtime_s2_epsr_t: List[Float64]
     var runtime_s2_sigr_t: List[Float64]
     var runtime_s2_kon_t: List[Int]
+    var runtime_c2_energy: List[Float64]
     var runtime_c2_eps_c: List[Float64]
     var runtime_c2_sig_c: List[Float64]
     var runtime_c2_tangent_c: List[Float64]
@@ -338,6 +341,7 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.runtime_state_count = 0
         self.runtime_s2_state_count = 0
         self.runtime_c2_state_count = 0
+        self.runtime_energy = []
         self.runtime_eps_c = []
         self.runtime_sig_c = []
         self.runtime_tangent_c = []
@@ -354,6 +358,7 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.runtime_min_strain_t = []
         self.runtime_end_strain_t = []
         self.runtime_unload_slope_t = []
+        self.runtime_s2_energy = []
         self.runtime_s2_eps_c = []
         self.runtime_s2_sig_c = []
         self.runtime_s2_tangent_c = []
@@ -376,6 +381,7 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.runtime_s2_epsr_t = []
         self.runtime_s2_sigr_t = []
         self.runtime_s2_kon_t = []
+        self.runtime_c2_energy = []
         self.runtime_c2_eps_c = []
         self.runtime_c2_sig_c = []
         self.runtime_c2_tangent_c = []
@@ -478,6 +484,7 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.runtime_state_count = 0
         self.runtime_s2_state_count = 0
         self.runtime_c2_state_count = 0
+        self.runtime_energy = []
         self.runtime_eps_c = []
         self.runtime_sig_c = []
         self.runtime_tangent_c = []
@@ -494,6 +501,7 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.runtime_min_strain_t = []
         self.runtime_end_strain_t = []
         self.runtime_unload_slope_t = []
+        self.runtime_s2_energy = []
         self.runtime_s2_eps_c = []
         self.runtime_s2_sig_c = []
         self.runtime_s2_tangent_c = []
@@ -516,6 +524,7 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.runtime_s2_epsr_t = []
         self.runtime_s2_sigr_t = []
         self.runtime_s2_kon_t = []
+        self.runtime_c2_energy = []
         self.runtime_c2_eps_c = []
         self.runtime_c2_sig_c = []
         self.runtime_c2_tangent_c = []
@@ -622,6 +631,7 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.runtime_state_count = copy.runtime_state_count
         self.runtime_s2_state_count = copy.runtime_s2_state_count
         self.runtime_c2_state_count = copy.runtime_c2_state_count
+        self.runtime_energy = copy.runtime_energy.copy()
         self.runtime_eps_c = copy.runtime_eps_c.copy()
         self.runtime_sig_c = copy.runtime_sig_c.copy()
         self.runtime_tangent_c = copy.runtime_tangent_c.copy()
@@ -638,6 +648,7 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.runtime_min_strain_t = copy.runtime_min_strain_t.copy()
         self.runtime_end_strain_t = copy.runtime_end_strain_t.copy()
         self.runtime_unload_slope_t = copy.runtime_unload_slope_t.copy()
+        self.runtime_s2_energy = copy.runtime_s2_energy.copy()
         self.runtime_s2_eps_c = copy.runtime_s2_eps_c.copy()
         self.runtime_s2_sig_c = copy.runtime_s2_sig_c.copy()
         self.runtime_s2_tangent_c = copy.runtime_s2_tangent_c.copy()
@@ -660,6 +671,7 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.runtime_s2_epsr_t = copy.runtime_s2_epsr_t.copy()
         self.runtime_s2_sigr_t = copy.runtime_s2_sigr_t.copy()
         self.runtime_s2_kon_t = copy.runtime_s2_kon_t.copy()
+        self.runtime_c2_energy = copy.runtime_c2_energy.copy()
         self.runtime_c2_eps_c = copy.runtime_c2_eps_c.copy()
         self.runtime_c2_sig_c = copy.runtime_c2_sig_c.copy()
         self.runtime_c2_tangent_c = copy.runtime_c2_tangent_c.copy()
@@ -956,6 +968,7 @@ def _fiber_section2d_runtime_local_offset(
 
 
 def _fiber_section2d_runtime_ensure_capacity(mut sec_def: FiberSection2dDef, new_count: Int):
+    sec_def.runtime_energy.resize(new_count, 0.0)
     sec_def.runtime_eps_c.resize(new_count, 0.0)
     sec_def.runtime_sig_c.resize(new_count, 0.0)
     sec_def.runtime_tangent_c.resize(new_count, 0.0)
@@ -977,6 +990,7 @@ def _fiber_section2d_runtime_ensure_capacity(mut sec_def: FiberSection2dDef, new
 def _fiber_section2d_runtime_ensure_steel02_capacity(
     mut sec_def: FiberSection2dDef, new_count: Int
 ):
+    sec_def.runtime_s2_energy.resize(new_count, 0.0)
     sec_def.runtime_s2_eps_c.resize(new_count, 0.0)
     sec_def.runtime_s2_sig_c.resize(new_count, 0.0)
     sec_def.runtime_s2_tangent_c.resize(new_count, 0.0)
@@ -1004,6 +1018,7 @@ def _fiber_section2d_runtime_ensure_steel02_capacity(
 def _fiber_section2d_runtime_ensure_concrete02_capacity(
     mut sec_def: FiberSection2dDef, new_count: Int
 ):
+    sec_def.runtime_c2_energy.resize(new_count, 0.0)
     sec_def.runtime_c2_eps_c.resize(new_count, 0.0)
     sec_def.runtime_c2_sig_c.resize(new_count, 0.0)
     sec_def.runtime_c2_tangent_c.resize(new_count, 0.0)
@@ -2328,6 +2343,11 @@ def _fiber_section2d_batch_apply_concrete02_family(
 
 @always_inline
 def _fiber_section2d_commit_response_slot(mut sec_def: FiberSection2dDef, slot: Int):
+    sec_def.runtime_energy[slot] += (
+        0.5
+        * (sec_def.runtime_sig_t[slot] + sec_def.runtime_sig_c[slot])
+        * (sec_def.runtime_eps_t[slot] - sec_def.runtime_eps_c[slot])
+    )
     sec_def.runtime_eps_c[slot] = sec_def.runtime_eps_t[slot]
     sec_def.runtime_sig_c[slot] = sec_def.runtime_sig_t[slot]
     sec_def.runtime_tangent_c[slot] = sec_def.runtime_tangent_t[slot]
@@ -2372,6 +2392,11 @@ def _fiber_section2d_revert_concrete01_slot(mut sec_def: FiberSection2dDef, slot
 
 @always_inline
 def _fiber_section2d_commit_steel02_slot(mut sec_def: FiberSection2dDef, slot: Int):
+    sec_def.runtime_s2_energy[slot] += (
+        0.5
+        * (sec_def.runtime_s2_sig_t[slot] + sec_def.runtime_s2_sig_c[slot])
+        * (sec_def.runtime_s2_eps_t[slot] - sec_def.runtime_s2_eps_c[slot])
+    )
     sec_def.runtime_s2_eps_c[slot] = sec_def.runtime_s2_eps_t[slot]
     sec_def.runtime_s2_sig_c[slot] = sec_def.runtime_s2_sig_t[slot]
     sec_def.runtime_s2_tangent_c[slot] = sec_def.runtime_s2_tangent_t[slot]
@@ -2402,6 +2427,11 @@ def _fiber_section2d_revert_steel02_slot(mut sec_def: FiberSection2dDef, slot: I
 
 @always_inline
 def _fiber_section2d_commit_concrete02_slot(mut sec_def: FiberSection2dDef, slot: Int):
+    sec_def.runtime_c2_energy[slot] += (
+        0.5
+        * (sec_def.runtime_c2_sig_t[slot] + sec_def.runtime_c2_sig_c[slot])
+        * (sec_def.runtime_c2_eps_t[slot] - sec_def.runtime_c2_eps_c[slot])
+    )
     sec_def.runtime_c2_eps_c[slot] = sec_def.runtime_c2_eps_t[slot]
     sec_def.runtime_c2_sig_c[slot] = sec_def.runtime_c2_sig_t[slot]
     sec_def.runtime_c2_tangent_c[slot] = sec_def.runtime_c2_tangent_t[slot]
@@ -2424,6 +2454,12 @@ def _fiber_section2d_commit_steel02_family_simd[
 ](mut sec_def: FiberSection2dDef, slot_start: Int, count: Int):
     if count <= 0:
         return
+    for slot in range(slot_start, slot_start + count):
+        sec_def.runtime_s2_energy[slot] += (
+            0.5
+            * (sec_def.runtime_s2_sig_t[slot] + sec_def.runtime_s2_sig_c[slot])
+            * (sec_def.runtime_s2_eps_t[slot] - sec_def.runtime_s2_eps_c[slot])
+        )
     _fiber_section2d_copy_float64_range_simd[width](
         sec_def.runtime_s2_eps_c, slot_start, sec_def.runtime_s2_eps_t, slot_start, count
     )
@@ -2538,6 +2574,12 @@ def _fiber_section2d_commit_concrete02_family_simd[
 ](mut sec_def: FiberSection2dDef, slot_start: Int, count: Int):
     if count <= 0:
         return
+    for slot in range(slot_start, slot_start + count):
+        sec_def.runtime_c2_energy[slot] += (
+            0.5
+            * (sec_def.runtime_c2_sig_t[slot] + sec_def.runtime_c2_sig_c[slot])
+            * (sec_def.runtime_c2_eps_t[slot] - sec_def.runtime_c2_eps_c[slot])
+        )
     _fiber_section2d_copy_float64_range_simd[width](
         sec_def.runtime_c2_eps_c, slot_start, sec_def.runtime_c2_eps_t, slot_start, count
     )
@@ -3928,6 +3970,24 @@ def fiber_section2d_init_states(
     return used_nonelastic
 
 
+def _planar_fiber_values(
+    response: String, stress: Float64, strain: Float64, tangent: Float64, initial: Float64
+) -> List[Float64]:
+    if response == "stress":
+        return [stress]
+    if response == "strain":
+        return [strain]
+    if response == "tangent":
+        return [tangent]
+    if response == "plasticStrain":
+        return [strain - stress / initial]
+    if response == "stressStrainTangent":
+        return [stress, strain, tangent]
+    if response == "TempElong":
+        return [0.0, 0.0]
+    return [stress, strain]
+
+
 def fiber_section2d_fiber_stress_strain(
     sec_def: FiberSection2dDef,
     cells: List[FiberCell],
@@ -3935,24 +3995,28 @@ def fiber_section2d_fiber_stress_strain(
     eps0: Float64,
     kappa: Float64,
     requested_y: Float64,
-    material: Int,
+    var material: Int,
+    materials: List[UniMaterialDef],
+    response: String,
 ) -> List[Float64]:
     # FiberSection2d::setResponse uses the original y-coordinate, ignores z,
     # and retains the first matching fiber at an equal distance.
     var selected = -1
     var distance = 0.0
     if not sec_def.recorder_sites:
-        abort("fiber stressStrain recorder sites are missing")
+        return []
     for site in sec_def.recorder_sites.value()[]:
-        if cells[sec_def.fiber_offset + site.cell_index].def_index == material:
+        if material == -1 or cells[sec_def.fiber_offset + site.cell_index].def_index == material:
             var dy = site.y - requested_y
             var candidate = dy * dy
             if selected < 0 or candidate < distance:
                 selected = site.cell_index
                 distance = candidate
     if selected < 0:
-        abort("fiber stressStrain recorder material is absent from its section")
+        return []
+    material = cells[sec_def.fiber_offset + selected].def_index
 
+    var initial = uni_mat_initial_tangent(materials[material])
     var ordinal = 0
     for i in range(selected):
         if cells[sec_def.fiber_offset + i].def_index == material:
@@ -3960,8 +4024,16 @@ def fiber_section2d_fiber_stress_strain(
     for i in range(sec_def.elastic_count):
         if sec_def.elastic_def_index[i] == material:
             if ordinal == 0:
+                if response == "energy":
+                    return [0.0]
                 var strain = eps0 - sec_def.elastic_y_rel[i] * kappa
-                return [sec_def.elastic_modulus[i] * strain, strain]
+                return _planar_fiber_values(
+                    response,
+                    sec_def.elastic_modulus[i] * strain,
+                    strain,
+                    sec_def.elastic_modulus[i],
+                    initial,
+                )
             ordinal -= 1
 
     var local_offset = _fiber_section2d_runtime_local_offset(
@@ -3975,19 +4047,47 @@ def fiber_section2d_fiber_stress_strain(
             continue
         if sec_def.steel02_family_position_by_nonlinear_index[i] >= 0:
             var slot = _fiber_section2d_runtime_steel02_slot(sec_def, local_offset, i)
-            return [sec_def.runtime_s2_sig_t[slot], sec_def.runtime_s2_eps_t[slot]]
+            if response == "energy":
+                return [sec_def.runtime_s2_energy[slot]]
+            return _planar_fiber_values(
+                response,
+                sec_def.runtime_s2_sig_t[slot],
+                sec_def.runtime_s2_eps_t[slot],
+                sec_def.runtime_s2_tangent_t[slot],
+                initial,
+            )
         if sec_def.concrete02_family_position_by_nonlinear_index[i] >= 0:
             var slot = _fiber_section2d_runtime_concrete02_slot(sec_def, local_offset, i)
-            return [sec_def.runtime_c2_sig_t[slot], sec_def.runtime_c2_eps_t[slot]]
+            if response == "energy":
+                return [sec_def.runtime_c2_energy[slot]]
+            return _planar_fiber_values(
+                response,
+                sec_def.runtime_c2_sig_t[slot],
+                sec_def.runtime_c2_eps_t[slot],
+                sec_def.runtime_c2_tangent_t[slot],
+                initial,
+            )
         for j in range(len(sec_def.other_nonlinear_indices)):
             if sec_def.other_nonlinear_indices[j] == i:
                 var section = local_offset // sec_def.fiber_count
+                if response == "energy":
+                    return [0.0]
                 ref state = sec_def.runtime_other_states[
                     section * len(sec_def.other_nonlinear_indices) + j
                 ]
-                return [state.sig_t, state.eps_t]
+                return _planar_fiber_values(
+                    response, state.sig_t, state.eps_t, state.tangent_t, initial
+                )
         var slot = local_offset + sec_def.elastic_count + i
-        return [sec_def.runtime_sig_t[slot], sec_def.runtime_eps_t[slot]]
+        if response == "energy":
+            return [sec_def.runtime_energy[slot]]
+        return _planar_fiber_values(
+            response,
+            sec_def.runtime_sig_t[slot],
+            sec_def.runtime_eps_t[slot],
+            sec_def.runtime_tangent_t[slot],
+            initial,
+        )
     abort("fiber stressStrain recorder fiber state is missing")
 
 

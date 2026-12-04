@@ -231,6 +231,11 @@ def main():
     parser.add_argument("--reference-python", default=sys.executable)
     parser.add_argument("--candidate-python", default=sys.executable)
     parser.add_argument("--sample", action="store_true")
+    parser.add_argument(
+        "--beam-sections",
+        choices=("all", "fibers"),
+        help="limit the inventory to planar beam-column section responses",
+    )
     parser.add_argument("--query", nargs=3, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.query:
@@ -241,6 +246,16 @@ def main():
     with ThreadPoolExecutor(8) as pool:
         for kind in CLASSES:
             names = queries(kind, args.sample)
+            if args.beam_sections:
+                names = [
+                    tokens
+                    for tokens in names
+                    if tokens[0] == "section"
+                    and (args.beam_sections == "all" or tokens[2:3] == ["fiber"])
+                ]
+            if not names:
+                continue
+            element_agree = 0
             references = pool.map(
                 partial(run, args.reference_python, "openseespy.opensees", kind),
                 names,
@@ -253,10 +268,16 @@ def main():
                 total += 1
                 if same(reference, result):
                     agree += 1
+                    element_agree += 1
                 else:
                     print(
                         f"{kind} {tokens!r}\n  OpenSeesPy {reference!r}\n  Strut {result!r}"
                     )
+            if args.beam_sections:
+                print(
+                    f"{kind}: {element_agree} agree, "
+                    f"{len(names) - element_agree} differ, of {len(names)}"
+                )
     print(f"{agree} agree, {total - agree} differ, of {total}")
 
 

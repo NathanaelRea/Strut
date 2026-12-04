@@ -19,3 +19,25 @@ def planar_beam_response(element_type: String, name: String) -> Optional[String]
     if name in ["axialForce", "deformation", "deformations", "basicDisp", "basicDisplacement"]:
         return String("")
     return None
+
+
+def planar_fiber_response(name: String) -> String:
+    if name in ["stressANDstrain", "stressAndStrain"]:
+        return String("stressStrain")
+    if name == "stressANDstrainANDtangent":
+        return String("stressStrainTangent")
+    if name in ["energy", "Energy"]:
+        return String("energy")
+    if name == "tempANDelong":
+        return String("TempElong")
+    if name in [
+        "stress",
+        "strain",
+        "stressStrain",
+        "tangent",
+        "stressStrainTangent",
+        "plasticStrain",
+        "TempElong",
+    ]:
+        return name
+    return String("")

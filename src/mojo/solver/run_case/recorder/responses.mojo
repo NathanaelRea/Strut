@@ -3467,6 +3467,7 @@ def _section_response_for_recorder(
     fiber_y: Float64 = 0.0,
     fiber_z: Float64 = 0.0,
     curvature_interpolation: Bool = False,
+    fiber_response: String = "",
 ) raises -> List[Float64]:
     if fiber_material >= 0 and elem.type_tag == ElementTypeTag.ForceBeamColumn3d:
         if (
@@ -3496,9 +3497,12 @@ def _section_response_for_recorder(
             force_basic_q[eps0 + elem.num_int_pts],
             force_basic_q[eps0 + 2 * elem.num_int_pts],
         )
-    if fiber_material >= 0:
-        if elem.type_tag != ElementTypeTag.ForceBeamColumn2d or elem.section < 0:
-            abort("fiber stressStrain recorder requires a 2D forceBeamColumn with Fiber section")
+    if fiber_material >= 0 or fiber_response:
+        if (
+            elem.type_tag not in [ElementTypeTag.ForceBeamColumn2d, ElementTypeTag.DispBeamColumn2d]
+            or elem.section < 0
+        ):
+            return []
         ref section = sections_by_id[elem.section]
         if (
             section.type != "FiberSection2d"
@@ -3506,21 +3510,49 @@ def _section_response_for_recorder(
             or section.hinge_radau.is_defined()
             or section.mixed_point_count != 0
         ):
-            abort("fiber stressStrain recorder requires a uniaxial Fiber section")
+            return []
         var ip = section_no - 1
         if ip < 0 or ip >= elem.num_int_pts:
-            abort("fiber stressStrain recorder section index out of range")
-        var basic_offset = force_basic_offsets[elem_index]
+            return []
+        var deformation: List[Float64]
+        if elem.type_tag == ElementTypeTag.DispBeamColumn2d:
+            deformation = _disp_beam_column2d_section_response(
+                elem_index,
+                elem,
+                section_no,
+                ndf,
+                u,
+                element_loads,
+                elem_load_offsets,
+                elem_load_pool,
+                load_scale,
+                nodes,
+                sections_by_id,
+                fiber_section_defs,
+                fiber_section_cells,
+                fiber_section_index_by_id,
+                uniaxial_defs,
+                uniaxial_states,
+                elem_uniaxial_offsets,
+                elem_uniaxial_counts,
+                elem_uniaxial_state_ids,
+                True,
+            )
+        else:
+            var offset = force_basic_offsets[elem_index] + 3 + ip
+            deformation = [force_basic_q[offset], force_basic_q[offset + elem.num_int_pts]]
         ref definition = fiber_section_defs[fiber_section_index_by_id[elem.section]]
         var state_offset = elem_uniaxial_offsets[elem_index] + ip * definition.fiber_count
         return fiber_section2d_fiber_stress_strain(
             definition,
             fiber_section_cells,
             state_offset,
-            force_basic_q[basic_offset + 3 + ip],
-            force_basic_q[basic_offset + 3 + elem.num_int_pts + ip],
+            deformation[0],
+            deformation[1],
             fiber_y,
             fiber_material,
+            uniaxial_defs,
+            fiber_response,
         )
     if coupled_sections.contains(elem_index):
         if section_no != 1:

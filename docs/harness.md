@@ -1182,3 +1182,7 @@ The script runs each named response in a fresh process so an upstream crash
 appears in the report and the remaining cases run. Use `--sample` to run the
 original 359-call inventory, or `--reference-python` to select a separate
 interpreter containing the pinned OpenSeesPy wheel.
+
+Use `--beam-sections all` to report the planar beam-column section inventory
+by element type. Use `--beam-sections fibers` to limit it to the
+coordinate-based fiber material queries.
