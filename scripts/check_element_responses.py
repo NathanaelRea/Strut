@@ -808,7 +808,9 @@ def gated_time_only_recorders(binary, candidate=False):
         fixture = root / GATED_FIXTURE.name
         fixture.write_bytes(GATED_FIXTURE.read_bytes())
         subprocess.run(
-            [binary, fixture],
+            # The live path writes OpenSees recorder file names; the staged
+            # path splits them per element.
+            [binary, *(["--interactive-tcl"] if candidate else []), fixture],
             cwd=root,
             env={**os.environ, "STRUT_GATE_REJECTED_RECORDERS": "1"},
             check=True,
