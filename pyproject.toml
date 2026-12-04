@@ -1,8 +1,7 @@
 [project]
 name = "strut-fea"
-version = "0.1.0"
 description = "Fast OpenSeesPy-compatible finite element solver written in Mojo"
-dynamic = ["readme"]
+dynamic = ["readme", "version"]
 requires-python = ">=3.11"
 authors = [{ name = "Nathanael Rea" }]
 license = "LicenseRef-UC-Regents-OpenSees AND LicenseRef-MAX-Platform-Software-License AND TCL AND BSD-3-Clause"
@@ -62,8 +61,12 @@ gpu = { requires-python = "==3.12.*" }
 extend-exclude = ["docs/agent-reference"]
 
 [build-system]
-requires = ["setuptools>=77"]
+requires = ["setuptools>=77", "setuptools-scm>=8"]
 build-backend = "setuptools.build_meta"
+
+[tool.setuptools_scm]
+local_scheme = "no-local-version"
+fallback_version = "0.0.0"
 
 [tool.setuptools.packages.find]
 where = ["src/python"]

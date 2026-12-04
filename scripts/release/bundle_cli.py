@@ -8,7 +8,6 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-import tomllib
 import zipfile
 from importlib.metadata import distribution
 from pathlib import Path
@@ -105,7 +104,7 @@ def make_tarball(bundle, output):
     )
 
 
-def make_wheel(stage, bundle, output):
+def make_wheel(stage, bundle, output, version):
     for name in (
         "pyproject.toml",
         "setup.py",
@@ -130,7 +129,9 @@ def make_wheel(stage, bundle, output):
         ignore=lambda src, names: {TCL_DSO, *MODULAR_DSOS} & set(names),
     )
     raw = stage / "dist"
-    run("uv", "build", "--wheel", "--out-dir", raw, stage)
+    # The staged source has no Git metadata. Carry over the checkout's version.
+    env = {**os.environ, "SETUPTOOLS_SCM_PRETEND_VERSION_FOR_STRUT_FEA": version}
+    run("uv", "build", "--wheel", "--out-dir", raw, stage, env=env)
     env = {**os.environ, "LD_LIBRARY_PATH": str(lib)}
     run(
         *AUDITWHEEL,
@@ -191,7 +192,16 @@ def main():
     args = parser.parse_args()
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
+    version = run(
+        "uvx",
+        "--from",
+        "setuptools-scm>=8",
+        "python",
+        "-m",
+        "setuptools_scm",
+        cwd=ROOT,
+        stdout=subprocess.PIPE,
+    ).stdout.strip()
     with (
         heavy_job("Strut release build"),
         tempfile.TemporaryDirectory(prefix=".strut-release-", dir=output) as tmp,
@@ -217,7 +227,7 @@ def main():
 
         stage = temp / "wheel-source"
         stage.mkdir()
-        make_wheel(stage, bundle, artifacts)
+        make_wheel(stage, bundle, artifacts, version)
         wheel = artifacts / f"strut_fea-{version}-py3-none-{PLATFORM_TAG}.whl"
         run(*AUDITWHEEL, "show", wheel)
         unpacked = temp / "wheel"
