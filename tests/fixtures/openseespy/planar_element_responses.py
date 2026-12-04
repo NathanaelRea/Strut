@@ -35,6 +35,10 @@ for element in ("elasticBeamColumn", "forceBeamColumn", "dispBeamColumn"):
     for response in (
         "basicForce",
         "basicForces",
+        "globalForces",
+        "basicDeformations",
+        "deformatons",
+        "deformation",
         "localForce",
         "chordRotation",
         "axialForce",

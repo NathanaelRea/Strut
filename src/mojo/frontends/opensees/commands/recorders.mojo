@@ -1,3 +1,4 @@
+from .element_responses import planar_beam_response
 from elements.beam_gt import beam_gt_response_name
 from materials.uniaxial.hysteretic_sm import hysteretic_sm_response_name
 from elements.actuator_channel import remote_response_name
@@ -666,6 +667,17 @@ def handle[
     )
     for kind in kinds:
         text_point_selector = text_point_selector and solid_points(kind) > 0 and kind != "MEFI"
+    if family == "Element" and n - i == 1 and len(kinds) > 0:
+        var resolved = planar_beam_response(kinds[0], response)
+        if resolved:
+            var unanimous = True
+            for kind in kinds:
+                var candidate = planar_beam_response(kind, response)
+                unanimous = unanimous and Bool(candidate) and candidate.value() == resolved.value()
+            if unanimous:
+                response = resolved.value()
+                if response == "":
+                    return Reply()
     var filter_material_points = False
     var section: Optional[Int] = None
     if family == "EnvelopeElement":

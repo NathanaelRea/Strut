@@ -386,3 +386,17 @@ with Strut are:
 - **Effect** A 3D axial-force query can populate both Z entries. A subsequent six-DOF 2D truss can report those stale entries as end moments, including after `wipe`. The pinned 3.8.0 wheel reproduced the stale values in mixed beam/truss XML recorders.
 - **Strut** The 2D truss force response reports zero end moments.
 - **Tests** `test_python_xml_recorders_match_pinned_metadata_and_rows` runs its pinned model in a fresh process and checks every response column and metadata group.
+
+## All-section stiffness and flexibility queries can crash
+
+OpenSeesPy 3.8.0 exits with SIGSEGV for `eleResponse(tag, "section",
+"stiffness")` and `eleResponse(tag, "section", "flexibility")` on
+the planar force- and displacement-based beam-columns in
+`scripts/check_element_responses.py`. The all-section branches of
+`ForceBeamColumn2d::setResponse` and `DispBeamColumn2d::setResponse`
+add each section's matrix response to a composite.
+`SRC/recorder/response/CompositeResponse.cpp`,
+`CompositeResponse::addResponse`, stores those responses without
+initializing the composite's output for matrix data. Strut returns an
+empty list for these four probe cases. The numbered section forms
+return their individual matrices.

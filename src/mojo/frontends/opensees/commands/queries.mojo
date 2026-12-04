@@ -1,3 +1,4 @@
+from .element_responses import planar_beam_response
 from engine_api.case_builder import CaseBuilder
 from engine_api.builder.modal_planar import initial_modulus
 from sections.nd_fiber import SectionMatrix, SectionVector
@@ -124,16 +125,13 @@ def element_response[
         if element_type == "zeroLength" and kind == "globalforces":
             kind = "forces"
         if element_type in ["elasticBeamColumn2d", "forceBeamColumn2d", "dispBeamColumn2d"]:
-            if kind == "axialForce" or (
-                element_type != "elasticBeamColumn2d" and kind == "basicDeformations"
-            ):
-                return Reply(List[Float64]())
             if kind == "basicStiffness":
                 return Reply(session.element_response(tag, "frame_basic_stiffness"))
-            if kind in ["chordRotation", "chordDeformation"] or (
-                element_type == "elasticBeamColumn2d" and kind == "deformatons"
-            ):
-                kind = "basicDeformation"
+            var resolved = planar_beam_response(element_type, kind)
+            if resolved:
+                kind = resolved.value()
+                if kind == "":
+                    return Reply(List[Float64]())
         if element_type in ["truss", "corotTruss", "zeroLength"] and kind in [
             "defo",
             "deformation",
