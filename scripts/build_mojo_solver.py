@@ -81,13 +81,17 @@ def tcl_link_args() -> list[str]:
         )
     return [
         "-D",
-        f"STRUT_TCL_LIBRARY={tcl_library}",
+        "STRUT_LINKED_TCL=1",
+        "-D",
+        f"STRUT_TCL_LIBRARY={os.environ.get('STRUT_TCL_LIBRARY', tcl_library)}",
         "-Xlinker",
-        str(tcl),
+        f"-L{tcl_dir}",
+        "-Xlinker",
+        "-l:libtcl9.0.so",
         "-Xlinker",
         "-rpath",
         "-Xlinker",
-        str(tcl_dir),
+        f"$ORIGIN/lib:{tcl_dir}",
     ]
 
 

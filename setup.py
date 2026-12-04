@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 from setuptools import Distribution, setup
@@ -10,12 +11,43 @@ class StrutDistribution(Distribution):
 
 
 class StrutWheel(bdist_wheel):
+    def get_tag(self):
+        _, _, platform = super().get_tag()
+        return "py3", "none", platform
+
     def run(self):
-        if not Path("src/python/strut/_native.so").is_file():
+        package = Path("src/python/strut")
+        if not all(
+            (package / path).is_file()
+            for path in (
+                "_native.so",
+                "strut",
+                "lib/libstrut_amd.so",
+                "lib/tcl9.0/init.tcl",
+            )
+        ):
             raise RuntimeError(
-                "Build the CPU extension with uv run python scripts/build_mojo_solver.py --python"
+                "Build the release wheel with uv run python -m scripts.release.bundle_cli"
             )
         super().run()
 
 
-setup(distclass=StrutDistribution, cmdclass={"bdist_wheel": StrutWheel})
+REPO = "https://github.com/nathanaelrea/strut"
+
+
+def pypi_readme() -> str:
+    """Point README's relative links at GitHub so they work on PyPI."""
+    text = Path("README.md").read_text(encoding="utf-8")
+    text = re.sub(r'((?:src|srcset)=")(?:\./)?(?=[\w-])', rf"\1{REPO}/raw/main/", text)
+    text = re.sub(
+        r'(href="|\]\()(?:\./)?(?=[\w-][^:"()]*[")#])', rf"\1{REPO}/blob/main/", text
+    )
+    return text
+
+
+setup(
+    distclass=StrutDistribution,
+    cmdclass={"bdist_wheel": StrutWheel},
+    long_description=pypi_readme(),
+    long_description_content_type="text/markdown",
+)

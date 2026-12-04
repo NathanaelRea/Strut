@@ -1,8 +1,17 @@
 from std.ffi import OwnedDLHandle, external_call
 from std.sys.defines import get_defined_string
-from std.pathlib import Path
-from std.os.path import dirname
 from sections.nd_fiber import SectionVector
+
+comptime _LINKED_TCL = get_defined_string["STRUT_LINKED_TCL", "0"]() == "1"
+
+
+def _tcl_call[
+    name: StaticString, result: RegisterPassable, *arg_types: AnyType
+](lib: Optional[OwnedDLHandle], *args: *arg_types) -> result:
+    comptime if _LINKED_TCL:
+        return external_call[name, result](*args)
+    else:
+        return lib.value().call[name, result](*args)
 
 
 def hinge_number(value: Float64) -> String:
@@ -26,38 +35,29 @@ def hinge_value(var expression: String, force: SectionVector, axis: Int) raises 
     if "__V__" in expression:
         expression = expression.replace("__V__", hinge_number(force[4 - axis]))
     comptime if get_defined_string["STRUT_WITH_TCL", "1"]() == "0":
-        from std.python import Python
-
-        var builtins = Python.import_module("builtins")
-        var scope = builtins.vars(Python.import_module("__main__"))
-        var py = Python()
-        ref cpy = py.cpython()
-        var result = builtins.eval(expression, scope, scope)
-        if not cpy.PyFloat_Check(result._obj_ptr) and not cpy.PyLong_Check(result._obj_ptr):
-            raise Error("ASDCoupledHinge3D expression requires a numeric result")
-        return Float64(cpy.PyFloat_AsDouble(result._obj_ptr))
-    else:
-        # The Python-enabled build evaluates Python expressions. CLI and
-        # standalone Mojo consumers use the same Tcl evaluator as the reference.
-        comptime Raw = Pointer[UInt8, MutUntrackedOrigin]
-        var bundled = get_defined_string["STRUT_TCL_LIBRARY", ""]()
-        var path = String(Path(dirname(bundled)) / "libtcl9.0.so") if bundled != "" else String(
-            "libtcl9.0.so"
+        # A solver worker cannot evaluate Python expressions through CPython's GIL.
+        raise Error(
+            "ASDCoupledHinge3D expressions require the Tcl CLI. Use numeric hinge properties."
         )
-        var lib = OwnedDLHandle(path)
-        var parent = lib.call["Tcl_CreateInterp", Raw]()
+    else:
+        # Standalone Mojo callers can import solver modules without linking Tcl.
+        var lib: Optional[OwnedDLHandle] = None
+        comptime if not _LINKED_TCL:
+            lib = Optional(OwnedDLHandle("libtcl9.0.so"))
+        comptime Raw = Pointer[UInt8, MutUntrackedOrigin]
+        var parent = _tcl_call["Tcl_CreateInterp", Raw](lib)
         var name = String("section")
-        var interp = lib.call["Tcl_CreateChild", Optional[Raw]](
-            parent, name.as_c_string_span().ptr(), Int32(1)
+        var interp = _tcl_call["Tcl_CreateChild", Optional[Raw]](
+            lib, parent, name.as_c_string_span().ptr(), Int32(1)
         )
         if not interp:
-            lib.call["Tcl_DeleteInterp", NoneType](parent)
+            _tcl_call["Tcl_DeleteInterp", NoneType](lib, parent)
             raise Error("could not initialize the hinge expression interpreter")
         var value = 0.0
-        var code = lib.call["Tcl_ExprDouble", Int32](
-            interp.value(), expression.as_c_string_span().ptr(), Pointer(to=value)
+        var code = _tcl_call["Tcl_ExprDouble", Int32](
+            lib, interp.value(), expression.as_c_string_span().ptr(), Pointer(to=value)
         )
-        lib.call["Tcl_DeleteInterp", NoneType](parent)
+        _tcl_call["Tcl_DeleteInterp", NoneType](lib, parent)
         if code != 0:
             raise Error("invalid ASDCoupledHinge3D expression " + expression)
         return value

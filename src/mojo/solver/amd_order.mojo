@@ -3,7 +3,8 @@ from std.os import abort
 
 
 def _library() raises -> OwnedDLHandle:
-    for name in ["libamd.so.3", "libamd.so.2", "libamd.so", "libamd.dylib"]:
+    # Packaged ELFs look for this private name in their adjacent lib directory.
+    for name in ["libstrut_amd.so", "libamd.so.3", "libamd.so.2", "libamd.so", "libamd.dylib"]:
         try:
             return OwnedDLHandle(name)
         except:

@@ -22,29 +22,24 @@ See the [full benchmarks](./docs/benchmark-opensees-examples.md) for every case 
 ## Quick start
 
 ```bash
-uv sync
-uv run python scripts/build_mojo_solver.py
-build/strut/strut Example_1.tcl
+uv tool install strut-fea
+strut Example_1.tcl
 ```
 
 Recorder output goes to `Example_1/`. Use `--output` to choose another directory. For scripts that call `analyze` in a loop and query results between steps, add `--interactive-tcl`.
 
+Needs Linux x86_64 (or WSL2) and an AVX2 CPU. A standalone build is on [Releases](https://github.com/nathanaelrea/strut/releases). To build from source, run `uv sync` and `uv run python scripts/build_mojo_solver.py`.
+
 ## Python
 
-Strut is also a drop-in for OpenSeesPy
-
-```sh
-uv run python scripts/build_mojo_solver.py --python
-```
-
-Then change one import:
+Strut is also a drop-in for OpenSeesPy. `pip install strut-fea`, then change one import:
 
 ```diff
 - import openseespy.opensees as ops
 + import strut.opensees as ops
 ```
 
-Run with `uv run python your_model.py`, or `uv run --project /path/to/strut python your_model.py` from another directory. Unsupported commands raise `ops.OpenSeesError`. See the [Python parity harness](docs/harness.md#openseespy-drop-in-parity).
+Unsupported commands raise `ops.OpenSeesError`. See the [Python parity harness](docs/harness.md#openseespy-drop-in-parity).
 
 ## Why Strut
 
