@@ -268,13 +268,13 @@ def test_python_elastic_beam_deformations_recorder_keeps_time_only() raises:
     time_only.track(model.builder.input, args, 0, 0, model.builder.nodes)
     assert_equal(len(time_only.files), 0)
     assert_true(time_only.time_file != "")
-    assert_equal(len(model.builder.input.recorders), 2)
-    assert_equal(model.builder.input.recorders[1].type_tag, RecorderTypeTag.SessionTime)
+    assert_equal(len(model.builder.input.recorders), 1)
+    assert_equal(model.builder.input.recorders[0].type_tag, RecorderTypeTag.SessionTime)
 
     _ = model.run_words("recorder Element -file valid.out -time -ele 1 basicDeformations")
     var valid_args = value_args("recorder Element -file valid.out -time -ele 1 basicDeformations")
     var valid = FileRecorder(valid_args, 2)
-    valid.track(model.builder.input, valid_args, 2, 1, model.builder.nodes)
+    valid.track(model.builder.input, valid_args, 1, 1, model.builder.nodes)
     assert_equal(len(valid.files), 1)
     assert_true(valid.time_file != "")
 
