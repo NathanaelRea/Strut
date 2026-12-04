@@ -795,9 +795,9 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 ## zeroLengthContactASDimplex returns a padded planar IMPL-EX force
 
 - **Source:** `element/zeroLength/ZeroLengthContactASDimplex.cpp:690–698,817–824`.
-- **Effect:** The planar `localForceImplex` response allocates a three-entry vector and fills the first two entries.
-- **Strut:** Emits the two planar components followed by zero.
-- **Tests:** `strut_parity_elem_zero_length_contact_asdimplex_implex` compares the padded predictor and the corrected local force.
+- **Effect:** Both planar IMPL-EX force spellings allocate a three-entry response and fill the first two entries. The recorder retains the extra zero. The query returns the two-entry vector from `getResponse`. The dimension-sized static vectors survive model wipes, so querying 2D and then 3D in one process can corrupt the heap.
+- **Strut:** Preserves both response widths and sizes each element's vectors independently.
+- **Tests:** `strut_parity_elem_zero_length_contact_asdimplex_implex` compares the padded predictor and the corrected local force. The two OpenSeesPy ASD contact response fixtures run in separate processes and check both widths.
 
 ## zeroLengthContactASDimplex uses unit-step extrapolation in IMPL-EX
 

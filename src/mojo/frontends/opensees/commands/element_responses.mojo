@@ -211,3 +211,23 @@ def zero_length_contact_response(name: String, planar: Bool) -> String:
     if response.startswith("fTruss "):
         return "contact " + String(response[byte=7:])
     return response^
+
+
+def asd_zero_length_contact_response(name: String) -> String:
+    if name in ["force", "forces"]:
+        return "force"
+    if name in ["localForce", "localForces"]:
+        return "localForce"
+    if name in ["localForceImplex", "localForcesImplex"]:
+        return "localForceImplex"
+    if name in ["displacement", "dispJump"]:
+        return "displacement"
+    if name in ["localDisplacement", "localDispJump"]:
+        return "localDisplacement"
+    if name in ["slip", "slipMultiplier"]:
+        return "slip"
+    if name in ["normalContactForce", "NormalContactForce"]:
+        return "normalContactForce"
+    if name in ["tangentialContactForce", "TangentialContactForce"]:
+        return "tangentialContactForce"
+    return "cres" if name == "cres" else ""

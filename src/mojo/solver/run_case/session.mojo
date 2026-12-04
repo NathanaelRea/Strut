@@ -1021,6 +1021,14 @@ struct SessionProgress(Movable):
                         model, assembly_state, elem_index, u, v, self.applied_rayleigh, kind
                     )
                 )
+            if elem.type == "zeroLengthContactASDimplex" and kind.startswith("ASD contact "):
+                var response = String(kind[byte=12:])
+                var values = shell_cache.asd_contact_response(elem_index, response)
+                # The element query returns the dimension-sized vector; the recorder
+                # retains the three slots allocated by setResponse.
+                if response == "localForceImplex" and model.assembly.ndm == 2:
+                    values.resize(2, 0.0)
+                return SessionResponse(values=values^)
             if kind in ["fTruss damping", "fTruss inertia"]:
                 return SessionResponse(
                     values=feap_truss_damping_response(

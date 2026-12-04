@@ -37,6 +37,38 @@ def model(ops, kind):
         ops.fix(2, 0, 1)
         ops.uniaxialMaterial("Steel01", 1, 50.0, 29000.0, 0.02)
         ops.element("truss", 1, 1, 2, 2.0, 1)
+    elif kind.startswith("zeroLengthContactASDimplex"):
+        dimension = int(kind[-2])
+        ops.wipe()
+        ops.model("basic", "-ndm", dimension, "-ndf", dimension)
+        ops.node(1, *([0.0] * dimension))
+        ops.node(2, *([0.0] * dimension))
+        ops.fix(1, *([1] * dimension))
+        ops.uniaxialMaterial("Elastic", 10, 180.0)
+        ops.element(
+            "zeroLength",
+            10,
+            1,
+            2,
+            "-mat",
+            *([10] * dimension),
+            "-dir",
+            *range(1, dimension + 1),
+        )
+        normal = (0.0, 1.0, 0.0) if dimension == 2 else (0.0, 0.0, 1.0)
+        ops.element(
+            "zeroLengthContactASDimplex",
+            1,
+            1,
+            2,
+            10000.0,
+            4000.0,
+            0.35,
+            "-orient",
+            *normal,
+            "-intType",
+            1,
+        )
     elif kind in ("zeroLengthContact2D", "zeroLengthContact3D"):
         dimension = 2 if kind == "zeroLengthContact2D" else 3
         ops.wipe()
@@ -201,7 +233,9 @@ def model(ops, kind):
         ops.rayleigh(0.0, 0.001, 0.002, 0.003)
     ops.timeSeries("Linear", 1)
     ops.pattern("Plain", 1, 1)
-    if kind == "zeroLengthContact2D":
+    if kind.startswith("zeroLengthContactASDimplex"):
+        ops.load(2, *(50.0, -120.0) if dimension == 2 else (50.0, 6.0, -120.0))
+    elif kind == "zeroLengthContact2D":
         ops.load(2, 13.0, -120.0)
     elif kind == "zeroLengthContact3D":
         ops.load(2, 13.0, 6.0, -120.0)
@@ -230,14 +264,24 @@ def model(ops, kind):
     ops.test("NormDispIncr", 1e-10, 20)
     ops.algorithm("Newton")
     if kind == "zeroLength" or kind.startswith(
-        ("twoNodeLink", "InertiaTruss", "fTruss", "zeroLengthContact")
+        (
+            "twoNodeLink",
+            "InertiaTruss",
+            "fTruss",
+            "zeroLengthContact2D",
+            "zeroLengthContact3D",
+        )
     ):
         ops.integrator("Newmark", 0.5, 0.25)
         ops.analysis("Transient")
         status = ops.analyze(10, 0.02)
     else:
         steps = (
-            2 if kind.startswith(("truss", "corotTruss", "zeroLengthSection")) else 1
+            4
+            if kind.startswith("zeroLengthContactASDimplex")
+            else 2
+            if kind.startswith(("truss", "corotTruss", "zeroLengthSection"))
+            else 1
         )
         ops.integrator("LoadControl", 1.0 / steps)
         ops.analysis("Static")
@@ -341,6 +385,8 @@ CLASSES = {
     "CorotTruss2-3d": "truss/CorotTruss2",
     "InertiaTruss2d": "truss/InertiaTruss",
     "InertiaTruss3d": "truss/InertiaTruss",
+    "zeroLengthContactASDimplex2d": "zeroLength/ZeroLengthContactASDimplex",
+    "zeroLengthContactASDimplex3d": "zeroLength/ZeroLengthContactASDimplex",
     "zeroLengthContact2D": "zeroLength/ZeroLengthContact2D",
     "zeroLengthContact3D": "zeroLength/ZeroLengthContact3D",
     "fTruss2d": "Element",

@@ -1,5 +1,6 @@
 from .element_responses import (
     corot_truss_response,
+    asd_zero_length_contact_response,
     auxiliary_truss_response,
     feap_truss_response,
     zero_length_contact_response,
@@ -773,7 +774,9 @@ def handle[
         var resolved = Optional(corot_truss_response(response)) if kinds[
             0
         ] == "corotTruss" else planar_beam_response(kinds[0], response)
-        if all_zero_length_contacts:
+        if all_asd_contact:
+            resolved = Optional(asd_zero_length_contact_response(response))
+        elif all_zero_length_contacts:
             resolved = Optional(
                 zero_length_contact_response(response, kinds[0] == "zeroLengthContact2D")
             )
@@ -795,7 +798,9 @@ def handle[
                 var candidate = Optional(
                     corot_truss_response(response)
                 ) if kind == "corotTruss" else planar_beam_response(kind, response)
-                if all_zero_length_contacts:
+                if all_asd_contact:
+                    candidate = Optional(asd_zero_length_contact_response(response))
+                elif all_zero_length_contacts:
                     candidate = Optional(
                         zero_length_contact_response(response, kind == "zeroLengthContact2D")
                     )
@@ -1412,27 +1417,10 @@ def handle[
         elif (
             len(selected) > 0
             and all_asd_contact
-            and response
-            in [
-                "localForce",
-                "localForces",
-                "localForceImplex",
-                "localForcesImplex",
-                "localDisplacement",
-                "localDispJump",
-                "displacement",
-                "dispJump",
-                "slip",
-                "slipMultiplier",
-                "normalContactForce",
-                "NormalContactForce",
-                "tangentialContactForce",
-                "TangentialContactForce",
-                "cres",
-            ]
+            and asd_zero_length_contact_response(response) != ""
         ):
             rec.type_tag = RecorderTypeTag.ElementLocalForce
-            rec.local_element_response = response
+            rec.local_element_response = asd_zero_length_contact_response(response)
         elif (
             len(selected) > 0
             and (all_yamamoto_hdr or all_bw_mod or all_fp_ptv)

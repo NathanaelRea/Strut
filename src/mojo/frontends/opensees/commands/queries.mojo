@@ -1,5 +1,6 @@
 from .element_responses import (
     corot_truss_response,
+    asd_zero_length_contact_response,
     auxiliary_truss_response,
     feap_truss_response,
     zero_length_contact_response,
@@ -290,6 +291,12 @@ def element_response[
             return Reply(List[Float64]())
         if kind != "force":
             return Reply(session.element_response(tag, kind))
+    if command == "eleResponse" and element_type == "zeroLengthContactASDimplex":
+        kind = asd_zero_length_contact_response(kind)
+        if kind == "":
+            return Reply(List[Float64]())
+        if kind != "force":
+            return Reply(session.element_response(tag, "ASD contact " + kind))
     if command == "eleResponse" and element_type == "fTruss":
         kind = feap_truss_response(kind)
         if kind == "":
