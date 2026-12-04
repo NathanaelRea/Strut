@@ -569,6 +569,7 @@ struct RecorderSampler[mode: Int](Movable):
                     elif elem.type in [
                         "zeroLengthContact2D",
                         "zeroLengthContact3D",
+                        "zeroLengthContactNTS2D",
                     ] and rec.local_element_response.startswith("contact "):
                         values = zero_length_contact_values(
                             model,

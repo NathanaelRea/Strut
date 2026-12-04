@@ -285,8 +285,12 @@ def element_response[
             if kind == "":
                 return Reply(List[Float64]())
     var response_kind: String
-    if command == "eleResponse" and element_type in ["zeroLengthContact2D", "zeroLengthContact3D"]:
-        kind = zero_length_contact_response(kind, element_type == "zeroLengthContact2D")
+    if command == "eleResponse" and element_type in [
+        "zeroLengthContact2D",
+        "zeroLengthContact3D",
+        "zeroLengthContactNTS2D",
+    ]:
+        kind = zero_length_contact_response(kind, element_type != "zeroLengthContact3D")
         if kind == "":
             return Reply(List[Float64]())
         if kind != "force":

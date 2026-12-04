@@ -1013,9 +1013,11 @@ struct SessionProgress(Movable):
                         v,
                     )
                 )
-            if elem.type in ["zeroLengthContact2D", "zeroLengthContact3D"] and kind.startswith(
-                "contact "
-            ):
+            if elem.type in [
+                "zeroLengthContact2D",
+                "zeroLengthContact3D",
+                "zeroLengthContactNTS2D",
+            ] and kind.startswith("contact "):
                 return SessionResponse(
                     values=zero_length_contact_values(
                         model, assembly_state, elem_index, u, v, self.applied_rayleigh, kind

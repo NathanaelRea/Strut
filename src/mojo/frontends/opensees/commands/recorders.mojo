@@ -665,6 +665,7 @@ def handle[
                 all_zero_length_contacts = all_zero_length_contacts and element.type in [
                     "zeroLengthContact2D",
                     "zeroLengthContact3D",
+                    "zeroLengthContactNTS2D",
                 ]
                 all_feap_truss = all_feap_truss and element.type == "fTruss"
                 all_truss = all_truss and element.type == "truss"
@@ -778,7 +779,7 @@ def handle[
             resolved = Optional(asd_zero_length_contact_response(response))
         elif all_zero_length_contacts:
             resolved = Optional(
-                zero_length_contact_response(response, kinds[0] == "zeroLengthContact2D")
+                zero_length_contact_response(response, kinds[0] != "zeroLengthContact3D")
             )
         elif all_feap_truss:
             resolved = Optional(feap_truss_response(response))
@@ -802,7 +803,7 @@ def handle[
                     candidate = Optional(asd_zero_length_contact_response(response))
                 elif all_zero_length_contacts:
                     candidate = Optional(
-                        zero_length_contact_response(response, kind == "zeroLengthContact2D")
+                        zero_length_contact_response(response, kind != "zeroLengthContact3D")
                     )
                 elif all_feap_truss:
                     candidate = Optional(feap_truss_response(response))

@@ -37,6 +37,34 @@ def model(ops, kind):
         ops.fix(2, 0, 1)
         ops.uniaxialMaterial("Steel01", 1, 50.0, 29000.0, 0.02)
         ops.element("truss", 1, 1, 2, 2.0, 1)
+    elif kind == "zeroLengthContactNTS2D":
+        ops.wipe()
+        ops.model("basic", "-ndm", 2, "-ndf", 2)
+        ops.node(1, 0.0, 0.0)
+        ops.node(2, 0.0, 0.0)
+        ops.node(11, -0.5, 0.0)
+        ops.node(12, 0.5, 0.0)
+        for tag in (1, 11, 12):
+            ops.fix(tag, 1, 1)
+        ops.mass(2, 1.0, 1.0)
+        ops.uniaxialMaterial("Elastic", 10, 180.0)
+        ops.element("zeroLength", 10, 1, 2, "-mat", 10, 10, "-dir", 1, 2)
+        ops.element(
+            kind,
+            1,
+            "-sNdNum",
+            1,
+            "-pNdNum",
+            2,
+            "-Nodes",
+            2,
+            11,
+            12,
+            10000.0,
+            4000.0,
+            20.0,
+        )
+        ops.rayleigh(0.0, 0.001, 0.002, 0.003)
     elif kind.startswith("zeroLengthContactASDimplex"):
         dimension = int(kind[-2])
         ops.wipe()
@@ -233,7 +261,9 @@ def model(ops, kind):
         ops.rayleigh(0.0, 0.001, 0.002, 0.003)
     ops.timeSeries("Linear", 1)
     ops.pattern("Plain", 1, 1)
-    if kind.startswith("zeroLengthContactASDimplex"):
+    if kind == "zeroLengthContactNTS2D":
+        ops.load(2, 13.0, 120.0)
+    elif kind.startswith("zeroLengthContactASDimplex"):
         ops.load(2, *(50.0, -120.0) if dimension == 2 else (50.0, 6.0, -120.0))
     elif kind == "zeroLengthContact2D":
         ops.load(2, 13.0, -120.0)
@@ -270,6 +300,7 @@ def model(ops, kind):
             "fTruss",
             "zeroLengthContact2D",
             "zeroLengthContact3D",
+            "zeroLengthContactNTS2D",
         )
     ):
         ops.integrator("Newmark", 0.5, 0.25)
@@ -389,6 +420,7 @@ CLASSES = {
     "zeroLengthContactASDimplex3d": "zeroLength/ZeroLengthContactASDimplex",
     "zeroLengthContact2D": "zeroLength/ZeroLengthContact2D",
     "zeroLengthContact3D": "zeroLength/ZeroLengthContact3D",
+    "zeroLengthContactNTS2D": "zeroLength/ZeroLengthContactNTS2D",
     "fTruss2d": "Element",
     "N4BiaxialTruss2d": "truss/N4BiaxialTruss",
     "N4BiaxialTruss3d": "truss/N4BiaxialTruss",

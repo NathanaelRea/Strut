@@ -410,6 +410,19 @@ def zero_length_contact_values(
         if len(initial):
             contact.stick = 0.0
             _ = contact.evaluate(initial, True, committed)
+    elif elem.type == "zeroLengthContactNTS2D":
+        var contact = state.shell_cache.segment_contacts[
+            state.shell_cache.segment_contact_index[index]
+        ].copy()
+        if response == "contact pressure":
+            return contact.pressure.copy()
+        if response == "contact gap":
+            return contact.normal_gap.copy()
+        _ = contact.evaluate(u, True, matrix)
+        if len(initial):
+            for i in range(len(contact.stick)):
+                contact.stick[i] = 0.0
+            _ = contact.evaluate(initial, True, committed)
     else:
         var contact = state.shell_cache.spatial_contacts[
             state.shell_cache.spatial_contact_index[index]
