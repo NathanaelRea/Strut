@@ -683,6 +683,7 @@ struct PythonSession(Movable):
                     "trussSection",
                     "corotTrussSection",
                     "truss2",
+                    "corotTruss2",
                 ]
             )
         ):

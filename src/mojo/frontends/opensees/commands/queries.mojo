@@ -98,9 +98,9 @@ def element_response[
     else:
         expect(n >= 3, "eleResponse expects an element and response")
         kind = args.word(2)
-    if command == "eleResponse" and element_type == "truss2":
+    if command == "eleResponse" and element_type in ["truss2", "corotTruss2"]:
         if n == 3:
-            var response = auxiliary_truss_response(kind, False)
+            var response = auxiliary_truss_response(kind, element_type == "corotTruss2")
             if response == "force":
                 return Reply(session.element_response(tag, "element_force"))
             if response == "axialForce":

@@ -541,6 +541,7 @@ def handle[
     var all_lehigh = True
     var all_sfi = True
     var any_multi_fp = False
+    var all_corot_truss2 = True
     var all_truss2 = True
     var all_truss = True
     var all_coupled_zero_lengths = True
@@ -650,6 +651,9 @@ def handle[
                     "ASDAbsorbingBoundary3D",
                 ]
                 any_multi_fp = any_multi_fp or element.type == "MultiFP2d"
+                all_corot_truss2 = (
+                    all_corot_truss2 and element.type == "corotTruss" and Bool(element.truss_aux)
+                )
                 all_truss2 = all_truss2 and element.type == "truss" and Bool(element.truss_aux)
                 all_truss = all_truss and element.type == "truss"
                 all_coupled_zero_lengths = (
@@ -740,8 +744,8 @@ def handle[
         var resolved = Optional(corot_truss_response(response)) if kinds[
             0
         ] == "corotTruss" else planar_beam_response(kinds[0], response)
-        if all_truss2:
-            resolved = Optional(auxiliary_truss_response(response, False))
+        if all_truss2 or all_corot_truss2:
+            resolved = Optional(auxiliary_truss_response(response, all_corot_truss2))
         elif all_zero_length_nd:
             resolved = Optional(zero_length_nd_response(response))
         elif all_coupled_zero_lengths:
@@ -754,8 +758,8 @@ def handle[
                 var candidate = Optional(
                     corot_truss_response(response)
                 ) if kind == "corotTruss" else planar_beam_response(kind, response)
-                if all_truss2:
-                    candidate = Optional(auxiliary_truss_response(response, False))
+                if all_truss2 or all_corot_truss2:
+                    candidate = Optional(auxiliary_truss_response(response, all_corot_truss2))
                 elif all_zero_length_nd:
                     candidate = Optional(zero_length_nd_response(response))
                 elif all_coupled_zero_lengths:

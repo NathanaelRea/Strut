@@ -515,8 +515,8 @@ struct OpenSeesSession:
                     continue
                 if element.section >= 0:
                     return kind + "Section"
-                if element.truss_aux and kind == "truss":
-                    return "truss2"
+                if element.truss_aux:
+                    return kind + "2"
                 break
         return kind^
 

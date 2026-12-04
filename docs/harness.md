@@ -1218,3 +1218,8 @@ basic responses directly. The 3D global-force queries expose the pinned
 engine's out-of-bounds orientation reads. The check reports the four
 excluded entries for each alias and compares all reproducible values.
 The recorder fixture compares the reproducible responses.
+
+The `Truss2-2d`, `Truss2-3d`, `CorotTruss2-2d`, and `CorotTruss2-3d` probes
+exercise the four-node truss factories with yielded material states. The
+`truss_auxiliary_responses` fixture checks their different local-force
+spellings, both material selector spellings, and recorder time columns.

@@ -37,7 +37,7 @@ def model(ops, kind):
         ops.fix(2, 0, 1)
         ops.uniaxialMaterial("Steel01", 1, 50.0, 29000.0, 0.02)
         ops.element("truss", 1, 1, 2, 2.0, 1)
-    elif kind.startswith("Truss2-"):
+    elif kind.startswith(("Truss2-", "CorotTruss2-")):
         dimension = int(kind[-2])
         ops.wipe()
         ops.model("basic", "-ndm", dimension, "-ndf", dimension)
@@ -47,7 +47,7 @@ def model(ops, kind):
             ops.fix(tag, *([1] * dimension))
         ops.fix(2, 0, *([1] * (dimension - 1)))
         ops.uniaxialMaterial("Steel01", 1, 50.0, 29000.0, 0.02)
-        ops.element("Truss2", 1, 1, 2, 3, 4, 2.0, 1)
+        ops.element(kind.split("-")[0], 1, 1, 2, 3, 4, 2.0, 1)
     elif kind.startswith(("corotTruss", "trussSection")):
         dimension = int(kind[-2])
         ops.wipe()
@@ -269,6 +269,8 @@ CLASSES = {
     "zeroLengthND3d": "zeroLength/ZeroLengthND",
     "Truss2-2d": "truss/Truss2",
     "Truss2-3d": "truss/Truss2",
+    "CorotTruss2-2d": "truss/CorotTruss2",
+    "CorotTruss2-3d": "truss/CorotTruss2",
 }
 ROOT = Path(__file__).resolve().parents[1] / "docs/agent-reference/OpenSees/SRC"
 ALIAS = re.compile(r'\bstrcmp\s*\(\s*argv\[0\]\s*,\s*"([^"]+)"')
@@ -319,7 +321,14 @@ def queries(kind, sample):
         result += [["material", name] for name in material]
         result += [["material", 1, name] for name in material]
         result += [[name] for name in material]
-    if kind in ("corotTruss2d", "corotTruss3d", "Truss2-2d", "Truss2-3d"):
+    if kind in (
+        "corotTruss2d",
+        "corotTruss3d",
+        "Truss2-2d",
+        "Truss2-3d",
+        "CorotTruss2-2d",
+        "CorotTruss2-3d",
+    ):
         for prefix in ("material", "-material"):
             result += [[prefix, name] for name in material]
             result += [[prefix, 1, name] for name in material]
