@@ -5,6 +5,8 @@ from .element_responses import (
     section_truss_response,
     truss_material_output,
     zero_length_metadata,
+    zero_length_section_response,
+    zero_length_section_nested_response,
     zero_length_rayleigh_response_name,
 )
 from engine_api.case_builder import CaseBuilder
@@ -106,6 +108,17 @@ def element_response[
             response = "element_basic_force"
         elif response == "basicDeformation":
             response = "element_deformation"
+        return Reply(session.element_response(tag, response))
+    if command == "eleResponse" and element_type == "zeroLengthSection":
+        var response = String("")
+        if kind == "section" and (n == 4 or (n == 5 and args.token(3) == "1")):
+            response = zero_length_section_nested_response(args.word(n - 1))
+        elif n == 3:
+            response = zero_length_section_response(kind)
+        if response == "":
+            return Reply(List[Float64]())
+        if response == "force":
+            response = "element_force"
         return Reply(session.element_response(tag, response))
     if command == "eleResponse" and element_type == "SSPquadUP":
         if kind in ["stress", "stresses", "stress2D3"]:
@@ -717,24 +730,6 @@ def element_response[
             "eleResponse " + kind + " for " + element_type,
         )
         response_kind = "element_deformation"
-    elif live and kind == "section" and element_type == "zeroLengthSection":
-        if n < 4:
-            return Reply(List[Float64]())
-        var quantity = args.token(3)
-        if n >= 5:
-            try:
-                var index = Int(quantity)
-                if index != 1:
-                    return Reply(List[Float64]())
-                quantity = args.token(4)
-            except:
-                pass
-        if quantity in ["force", "forces"]:
-            response_kind = "section_force"
-        elif quantity in ["deformation", "deformations"]:
-            response_kind = "section_deformation"
-        else:
-            return Reply(List[Float64]())
     elif live and kind == "section":
         require(
             element_type

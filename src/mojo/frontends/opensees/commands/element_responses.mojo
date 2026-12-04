@@ -63,11 +63,35 @@ def section_truss_response(name: String, corotational: Bool) -> String:
     return "axialForce" if response == "basicForce" else response
 
 
-def section_truss_nested_response(name: String) -> String:
+def section_response_quantity(name: String) -> String:
     if name in ["force", "forces"]:
-        return "truss section force"
+        return "force"
     if name in ["deformation", "deformations"]:
-        return "truss section deformation"
+        return "deformation"
     if name in ["code", "forceAndDeformation", "stiffness", "flexibility"]:
-        return "truss section " + name
+        return name
     return ""
+
+
+def section_truss_nested_response(name: String) -> String:
+    var quantity = section_response_quantity(name)
+    return "" if quantity == "" else "truss section " + quantity
+
+
+def zero_length_section_response(name: String) -> String:
+    if name in ["force", "forces", "globalForces", "globalforces"]:
+        return "force"
+    if name in ["basicForce", "basicForces", "localForce", "localForces"]:
+        return "zeroLengthSection force"
+    if name in ["defo", "deformations", "deformation", "basicDeformation"]:
+        return "zeroLengthSection deformation"
+    if name == "basicStiffness":
+        return "zeroLengthSection stiffness"
+    if name in ["xaxis", "yaxis", "zaxis"]:
+        return "zeroLengthSection " + name
+    return ""
+
+
+def zero_length_section_nested_response(name: String) -> String:
+    var quantity = section_response_quantity(name)
+    return "" if quantity == "" else "zeroLengthSection " + quantity

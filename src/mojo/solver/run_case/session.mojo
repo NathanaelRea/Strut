@@ -52,6 +52,7 @@ from solver.run_case.helpers import _collapse_matrix_by_mpc, _collapse_vector_by
 from solver.run_case.recorder.responses import (
     _element_basic_force_for_recorder,
     zero_length_metadata_response,
+    zero_length_section_values,
     truss_section_values,
     _elastic_beam2d_basic_force_for_recorder,
     component_record,
@@ -953,6 +954,16 @@ struct SessionProgress(Movable):
                     elem_index = source
                     kind = "element_force"
             ref elem = model.assembly.typed_elements[elem_index]
+            if kind.startswith("zeroLengthSection "):
+                return SessionResponse(
+                    values=zero_length_section_values(
+                        model.assembly,
+                        assembly_state,
+                        elem_index,
+                        String(kind[byte=18:]),
+                        u,
+                    )
+                )
             if kind.startswith("truss section "):
                 return SessionResponse(
                     values=truss_section_values(

@@ -5,6 +5,8 @@ from .element_responses import (
     section_truss_response,
     truss_material_output,
     zero_length_metadata,
+    zero_length_section_response,
+    zero_length_section_nested_response,
     zero_length_rayleigh_response_name,
 )
 from elements.beam_gt import beam_gt_response_name
@@ -533,6 +535,7 @@ def handle[
     var all_sfi = True
     var any_multi_fp = False
     var all_truss = True
+    var all_zero_length_sections = True
     var all_section_trusses = True
     var all_corotational_section_trusses = True
     var all_axial = True
@@ -636,6 +639,9 @@ def handle[
                 ]
                 any_multi_fp = any_multi_fp or element.type == "MultiFP2d"
                 all_truss = all_truss and element.type == "truss"
+                all_zero_length_sections = (
+                    all_zero_length_sections and element.type == "zeroLengthSection"
+                )
                 all_section_trusses = (
                     all_section_trusses
                     and element.type in ["truss", "corotTruss"]
@@ -687,12 +693,19 @@ def handle[
     )
     for kind in kinds:
         text_point_selector = text_point_selector and solid_points(kind) > 0 and kind != "MEFI"
-    if family == "Element" and len(kinds) > 0 and all_section_trusses:
+    if family == "Element" and len(kinds) > 0 and (all_section_trusses or all_zero_length_sections):
         var resolved = String("")
         if response == "section" and (n - i == 2 or (n - i == 3 and args.token(i + 1) == "1")):
-            resolved = section_truss_nested_response(args.word(n - 1))
+            var quantity = args.word(n - 1)
+            resolved = zero_length_section_nested_response(
+                quantity
+            ) if all_zero_length_sections else section_truss_nested_response(quantity)
         elif n - i == 1:
-            resolved = section_truss_response(response, all_corotational_section_trusses)
+            resolved = zero_length_section_response(
+                response
+            ) if all_zero_length_sections else section_truss_response(
+                response, all_corotational_section_trusses
+            )
         if resolved == "":
             if echo_time:
                 rec.delta_t = delta
@@ -747,7 +760,9 @@ def handle[
         var asd_response = response
         if n - i == 3 and response in ["material", "integrPoint"] and args.token(i + 1) == "1":
             asd_response = args.word(i + 2)
-        if all_section_trusses and response.startswith("truss section "):
+        if (all_section_trusses and response.startswith("truss section ")) or (
+            all_zero_length_sections and response.startswith("zeroLengthSection ")
+        ):
             rec.type_tag = RecorderTypeTag.ElementLocalForce
             rec.local_element_response = response
         elif (

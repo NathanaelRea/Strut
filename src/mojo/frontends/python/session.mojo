@@ -661,7 +661,15 @@ struct PythonSession(Movable):
             and kind != "nodeTags"
         ):
             return self.session.dispatch("eleResponse", args)
-        if kind != "nodeTags" and self.session.opened and self.session.is_section_truss(tag):
+        if (
+            kind != "nodeTags"
+            and self.session.opened
+            and tag in self.session.elements
+            and (
+                self.session.elements[tag] == "zeroLengthSection"
+                or self.session.is_section_truss(tag)
+            )
+        ):
             return self.session.dispatch("eleResponse", args)
         if kind in ["material", "-material"]:
             if (

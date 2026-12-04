@@ -1198,3 +1198,8 @@ The `trussSection2d`, `trussSection3d`, `corotTrussSection2d`, and
 `corotTrussSection3d` probes use a yielding uniaxial section. They exercise the unnumbered and numbered section requests and a
 selector beyond the single available section. The `truss_section_responses`
 fixture adds elastic sections and checks recorder matrices and time columns.
+
+The `zeroLengthSection2d` and `zeroLengthSection3d` probes exercise a yielded
+axial section. The `zero_length_section_responses` fixture loads both axial
+and moment channels and checks the original section component order in
+queries and recorder files.
