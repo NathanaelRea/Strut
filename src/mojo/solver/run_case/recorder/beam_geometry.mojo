@@ -27,7 +27,8 @@ def beam_geometry_values(
         # The beam builder accepts only zero joint offsets for these element types.
         return [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
     if response == "beamGeometry cbdiDisplacements":
-        # Both OpenSees factories leave Information::theDouble at its default of zero.
+        # OpenSees leaves Information::theDouble uninitialized. Use the station
+        # seen in isolated 3.8.0 queries.
         # At xi = 0 the curvature influence vanishes.
         if elem.geom_tag == GeomTransfTag.Corotational:
             return [0.0, 0.0, 0.0]
@@ -37,7 +38,7 @@ def beam_geometry_values(
     if response == "beamGeometry dcurvdh":
         return List[Float64](length=elem.num_int_pts, fill=0.0)
     if response == "beamGeometry dvdh":
-        return [0.0, 0.0, 0.0]
+        return [0.0] if elem.geom_tag == GeomTransfTag.PDelta else [0.0, 0.0, 0.0]
     var length = beam_length(elem, nodes)
     if response in ["beamGeometry integrationPoints", "beamGeometry integrationWeights"]:
         var want_points = response == "beamGeometry integrationPoints"

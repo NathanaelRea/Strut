@@ -3523,7 +3523,21 @@ in `scripts/direct_tcl_support.py`. The CLI regression exercises the original
 
 ## Force beam CBDI response arguments do not select a station
 
-- **Source** `element/forceBeamColumn/ForceBeamColumn2d.cpp:3059–3060` and `element/forceBeamColumn/ForceBeamColumn3d.cpp:3128–3129` create response 112 without setting its station. Their `getResponse` reads the default `Information::theDouble`, zero.
-- **Effect** `cbdiDisplacements` reports the displacement at end I even when the caller supplies a different station. Corotational point displacement is itself unimplemented and returns zeros.
+- **Source** `element/forceBeamColumn/ForceBeamColumn2d.cpp:3059–3060` and `element/forceBeamColumn/ForceBeamColumn3d.cpp:3128–3129` create response 112 without setting its station. Their `getResponse` reads `Information::theDouble`, which the matrix constructor in `element/Information.cpp` leaves uninitialized.
+- **Effect** `cbdiDisplacements` ignores the supplied station. In fresh processes it can report the displacement at end I. Earlier calls can change the result or produce NaNs. Corotational point displacement is itself unimplemented and returns zeros.
 - **Strut** Uses end I for this exact response name. The separately exposed `cbdiDisplacement` command continues to accept a station.
 - **Cases** The force beam cases in `beam_geometry_responses` and `scripts/check_element_responses.py`.
+
+## Planar displacement beam inertial force returns the negative Rayleigh force
+
+- **Source** `element/Element.cpp:492–493` subtracts two response references from the dynamic force. `DispBeamColumn2d::getResistingForceIncInertia` and `getResistingForce` both return the class's static `P` buffer, so reading the resisting force overwrites the dynamic force.
+- **Effect** The two references to `P` cancel. The resulting vector is the negative Rayleigh damping force, including when acceleration and mass are nonzero.
+- **Strut** Computes the negative Rayleigh term for `inertialForce` and `inertialForces`.
+- **Case** `beam_damping_responses` checks both aliases after a transient step with nonzero Rayleigh damping and inertia.
+
+## Planar PDelta basic displacement sensitivity returns a one-entry vector
+
+- **Source** `element/dispBeamColumn/DispBeamColumn2d.cpp` response 6 calls the transformation's `getBasicDisplSensitivity`. `PDeltaCrdTransf2d` inherits the one-entry dummy response in `coordTransformation/CrdTransf.cpp`.
+- **Effect** Without sensitivity analysis, `dvdh` returns one zero for PDelta and three zeros for Linear and Corotational transformations.
+- **Strut** Preserves those response widths.
+- **Case** `beam_geometry_responses` checks the PDelta fallback against the planar Linear response.

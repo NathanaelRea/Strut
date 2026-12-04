@@ -1,6 +1,7 @@
 from .element_responses import (
     planar_beam_response,
     beam_geometry_response,
+    beam_dynamic_response,
     beam_local_response,
     spatial_beam_deformation_response,
 )
@@ -110,6 +111,9 @@ def element_response[
                 return Reply(session.element_response(tag, "quad " + field))
             return Reply(List[Float64](length=12, fill=0.0))
     if command == "eleResponse":
+        var dynamic_response = beam_dynamic_response(element_type, kind)
+        if dynamic_response:
+            return Reply(session.element_response(tag, dynamic_response.value()))
         var geometry_response = beam_geometry_response(element_type, kind)
         if geometry_response:
             return Reply(session.element_response(tag, geometry_response.value()))
@@ -144,8 +148,6 @@ def element_response[
         if element_type == "zeroLength" and kind == "globalforces":
             kind = "forces"
         if element_type in ["elasticBeamColumn2d", "forceBeamColumn2d", "dispBeamColumn2d"]:
-            if kind == "basicStiffness":
-                return Reply(session.element_response(tag, "frame_basic_stiffness"))
             var resolved = planar_beam_response(element_type, kind)
             if resolved:
                 kind = resolved.value()

@@ -980,6 +980,8 @@ struct SessionProgress(Movable):
             if kind.startswith("beamLocal ") and kind not in [
                 "beamLocal tangentDrift",
                 "beamLocal plasticDeformation",
+                "beamLocal basicStiffness",
+                "beamLocal energy",
             ]:
                 var local = self.query(
                     SessionQuery("element", tag, "element_loaded_local_force", False, 0),
@@ -998,6 +1000,36 @@ struct SessionProgress(Movable):
                         )
                     )
                 return SessionResponse()
+            if kind.startswith("beamDynamic "):
+                var values = List[Float64](length=elem.dof_count, fill=0.0)
+                if kind == "beamDynamic total":
+                    var force = self.query(
+                        SessionQuery("element", tag, "element_force", False, 0),
+                        replay_time,
+                        committed_pattern_scale,
+                        u,
+                        v,
+                        a,
+                        assembly_state,
+                        frame3d,
+                    )
+                    if force:
+                        values = force.value().values.copy()
+                dynamic_element_force(
+                    model,
+                    assembly_state,
+                    elem_index,
+                    values,
+                    u,
+                    v,
+                    v,
+                    a,
+                    self.applied_rayleigh,
+                    [],
+                    replay_time,
+                    beam_response=kind,
+                )
+                return SessionResponse(values=values^)
             var dynamic_force = kind == "element_dynamic_force"
             if dynamic_force and not dynamic_force_supported(elem, model):
                 return SessionResponse(error="eleDynamicalForce unsupported for " + elem.type)
@@ -1757,6 +1789,8 @@ struct SessionProgress(Movable):
                     "element_loaded_local_force",
                     "beamLocal tangentDrift",
                     "beamLocal plasticDeformation",
+                    "beamLocal basicStiffness",
+                    "beamLocal energy",
                 ]
             ):
                 values = _element_local_force_for_recorder(
@@ -1790,7 +1824,12 @@ struct SessionProgress(Movable):
                         (
                             String(kind[byte=3:]) if kind.startswith("vg ") else kind
                         ) if elem.vertical_gate else kind if kind
-                        in ["beamLocal tangentDrift", "beamLocal plasticDeformation"]
+                        in [
+                            "beamLocal tangentDrift",
+                            "beamLocal plasticDeformation",
+                            "beamLocal basicStiffness",
+                            "beamLocal energy",
+                        ]
                         or elem.axial_equilibrium
                         or elem.spring_count > 0
                         or elem.yamamoto_hdr

@@ -73,6 +73,7 @@ def dynamic_element_force(
     damping: RayleighInput,
     excitations: List[UniformExcitationInput],
     time: Float64,
+    beam_response: String = "",
 ) raises:
     ref assembly = model.assembly
     ref elem = assembly.typed_elements[element_index]
@@ -128,7 +129,7 @@ def dynamic_element_force(
                 ground[j] += value * excitation.rotation_component(j + 1, ndm, a.x, a.y, a.z)
                 ground[half + j] += value * excitation.rotation_component(j + 1, ndm, b.x, b.y, b.z)
     var excitation_factor = 2.0 if elem.type_tag == ElementTypeTag.ElasticBeamColumn2d else 1.0
-    if frame:
+    if frame and beam_response == "":
         # The recorder already includes one stored excitation contribution for some beam masses.
         var recorded = List[Float64](length=width, fill=0.0)
         add_frame_recorded_excitation(state.shell_cache.frame_masses, element_index, recorded)
@@ -269,13 +270,16 @@ def dynamic_element_force(
                 for j in range(width):
                     stiffness[i * width + j] = scale * matrix[i][j]
 
+    var include_inertia = beam_response == "" or beam_response == "beamDynamic total"
+    var sign = -1.0 if beam_response == "beamDynamic inertia" else 1.0
     for i in range(width):
         for j in range(width):
             var dof = dofs[first + j]
-            var accel = acceleration[dof]
+            var accel = acceleration[dof] if include_inertia and dof < len(acceleration) else 0.0
             accel += excitation_factor * ground[j]
-            force[i] += local_mass[i * width + j] * (accel + factors[0] * velocity[dof])
-            force[i] += stiffness[i * width + j] * velocity[dof]
+            var speed = velocity[dof] if dof < len(velocity) else 0.0
+            force[i] += local_mass[i * width + j] * (accel + sign * factors[0] * speed)
+            force[i] += sign * stiffness[i * width + j] * speed
     if elem.link_reduced_1d:
         force[1] = force[half]
         force.resize(2, 0.0)

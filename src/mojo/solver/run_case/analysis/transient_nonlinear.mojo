@@ -3876,6 +3876,7 @@ def run_transient_nonlinear(
             bilin_trial_elements=bilin_trial_elements,
             cached_beam_slots=cached_beam_slots,
             cached_beam_forces=cached_beam_forces,
+            rayleigh=rayleigh,
             wall_damping=SIMD[DType.float64, 4](
                 mats.alpha_m, mats.beta_k, mats.beta_k_init, mats.beta_k_comm
             ),

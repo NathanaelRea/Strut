@@ -5,6 +5,7 @@ from .beam_matrices import (
     elastic_section_tangent,
     integrate_beam_tangents,
     pack_beam_matrix,
+    uniform_elastic_beam_matrix,
 )
 from dense_linalg import invert_section_matrix
 from sections.nd_fiber import SectionMatrix
@@ -50,7 +51,7 @@ from elements.mvlem_3d import mvlem_3d_recorded_response, mvlem_3d_response
 from elements.beam_loads import beam2d_thermal_load
 from sections.fiber2d import fiber_section2d_fiber_stress_strain
 from sections.thermal_profile2d import ThermalProfile2d
-from sections.fiber3d import fiber_section3d_stress_strain
+from sections.fiber3d import fiber_section3d_stress_strain, fiber_section3d_set_trial_from_offset
 from elements.tpb1d import tpb1d_response
 from elements.force_beam_column2d import (
     elastic_beam_column2d_global_tangent_and_internal,
@@ -4391,6 +4392,130 @@ def _element_local_force_for_recorder(
     response: String = "",
     velocity: List[Float64] = List[Float64](),
 ) raises -> List[Float64]:
+    if response == "beamLocal energy":
+        var energy = 0.0
+        var offset = elem_uniaxial_offsets[elem_index]
+        var weights = beam_geometry_values(
+            elem, nodes, sections_by_id, u, "beamGeometry integrationWeights"
+        )
+        ref section = sections_by_id[elem.section]
+        if section.type == "FiberSection2d":
+            ref definition = fiber_section_defs[fiber_section_index_by_id[elem.section]]
+            if len(definition.runtime_work):
+                var instance = (
+                    offset - definition.runtime_state_offset_base
+                ) // definition.fiber_count
+                for i in range(len(weights)):
+                    energy += weights[i] * definition.runtime_work[instance + i]
+        elif section.type == "FiberSection3d":
+            ref definition = fiber_section3d_defs[fiber_section3d_index_by_id[elem.section]]
+            if len(definition.runtime_work):
+                var instance = (
+                    offset - definition.runtime_state_offset_base
+                ) // definition.fiber_count
+                for i in range(len(weights)):
+                    energy += weights[i] * definition.runtime_work[instance + i]
+        return [energy]
+    if response == "beamLocal basicStiffness":
+        ref section = sections_by_id[elem.section]
+        var length = beam_length(elem, nodes)
+        if section.type in ["ElasticSection2d", "ElasticSection3d"]:
+            return uniform_elastic_beam_matrix(elem, section, length)
+        var codes = beam_section_codes(elem, section)
+        if len(codes) == 0 or section.cbdi.enabled():
+            return []
+        var spatial = ndf == 6
+        var offset = elem_uniaxial_offsets[elem_index]
+        var tangents: List[SectionMatrix] = []
+        for i in range(elem.num_int_pts):
+            var matrix = SectionMatrix(fill=0.0)
+            if section.nd_fiber:
+                if spatial:
+                    ref definition = fiber_section3d_defs[
+                        fiber_section3d_index_by_id[elem.section]
+                    ].nd_section.value()
+                    matrix = definition.responses[offset // definition.stride() + i].tangent.copy()
+                else:
+                    ref definition = fiber_section_defs[
+                        fiber_section_index_by_id[elem.section]
+                    ].nd_section.value()
+                    matrix = definition.responses[offset // definition.stride() + i].tangent.copy()
+            else:
+                var deformation = _section_response_for_recorder(
+                    elem_index,
+                    elem,
+                    i + 1,
+                    ndf,
+                    u,
+                    element_loads,
+                    elem_load_offsets,
+                    elem_load_pool,
+                    1.0,
+                    nodes,
+                    sections_by_id,
+                    fiber_section_defs,
+                    fiber_section_cells,
+                    fiber_section_index_by_id,
+                    fiber_section3d_defs,
+                    fiber_section3d_cells,
+                    fiber_section3d_index_by_id,
+                    uniaxial_defs,
+                    uniaxial_states,
+                    elem_uniaxial_offsets,
+                    elem_uniaxial_counts,
+                    elem_uniaxial_state_ids,
+                    force_basic_offsets,
+                    force_basic_counts,
+                    force_basic_q,
+                    True,
+                    surface.coupled_sections,
+                )
+                if spatial and len(deformation) == 4:
+                    ref definition = fiber_section3d_defs[fiber_section3d_index_by_id[elem.section]]
+                    var entry = fiber_section3d_set_trial_from_offset(
+                        definition,
+                        uniaxial_states,
+                        offset + i * definition.fiber_count,
+                        definition.fiber_count,
+                        deformation[0],
+                        deformation[2],
+                        deformation[1],
+                    )
+                    matrix[0] = entry.k11
+                    matrix[1] = entry.k13
+                    matrix[2] = entry.k12
+                    matrix[6] = entry.k13
+                    matrix[7] = entry.k33
+                    matrix[8] = entry.k23
+                    matrix[12] = entry.k12
+                    matrix[13] = entry.k23
+                    matrix[14] = entry.k22
+                    matrix[21] = section.G * section.J
+                elif not spatial and len(deformation) == 2:
+                    ref definition = fiber_section_defs[fiber_section_index_by_id[elem.section]]
+                    var entry = fiber_section2d_set_trial_from_offset(
+                        definition,
+                        uniaxial_states,
+                        offset + i * definition.fiber_count,
+                        definition.fiber_count,
+                        deformation[0],
+                        deformation[1],
+                    )
+                    matrix[0] = entry.k11
+                    matrix[1] = entry.k12
+                    matrix[6] = entry.k12
+                    matrix[7] = entry.k22
+                else:
+                    return []
+            tangents.append(matrix^)
+        return integrate_beam_tangents(
+            elem,
+            codes,
+            tangents,
+            length,
+            spatial,
+            elem.type_tag in [ElementTypeTag.ForceBeamColumn2d, ElementTypeTag.ForceBeamColumn3d],
+        )
     if response in ["beamLocal tangentDrift", "beamLocal plasticDeformation"]:
         var local = _element_local_force_for_recorder(
             elem_index,

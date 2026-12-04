@@ -195,6 +195,7 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
     var axial_equilibrium: List[AxialEquilibriumPoint]
     var trial_response: List[FiberTrialResponse[FiberSection2dResponse, 2]]
     var runtime_state_offset_base: Int
+    var runtime_work: List[Float64]
     var runtime_state_count: Int
     var runtime_s2_state_count: Int
     var runtime_c2_state_count: Int
@@ -335,6 +336,7 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.axial_equilibrium = []
         self.trial_response = []
         self.runtime_state_offset_base = 0
+        self.runtime_work = []
         self.runtime_state_count = 0
         self.runtime_s2_state_count = 0
         self.runtime_c2_state_count = 0
@@ -475,6 +477,7 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.axial_equilibrium = []
         self.trial_response = []
         self.runtime_state_offset_base = 0
+        self.runtime_work = []
         self.runtime_state_count = 0
         self.runtime_s2_state_count = 0
         self.runtime_c2_state_count = 0
@@ -619,6 +622,7 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.axial_equilibrium = copy.axial_equilibrium.copy()
         self.trial_response = copy.trial_response.copy()
         self.runtime_state_offset_base = copy.runtime_state_offset_base
+        self.runtime_work = copy.runtime_work.copy()
         self.runtime_state_count = copy.runtime_state_count
         self.runtime_s2_state_count = copy.runtime_s2_state_count
         self.runtime_c2_state_count = copy.runtime_c2_state_count
@@ -4316,15 +4320,50 @@ def fiber_section2d_commit_runtime_all(mut defs: List[FiberSection2dDef]):
         for inst in range(len(sec_def.trial_response)):
             sec_def.trial_response[inst].valid = False
         var instance_count = sec_def.runtime_state_count // sec_def.fiber_count
+        if (
+            len(sec_def.steel01_nonlinear_indices)
+            or len(sec_def.concrete01_nonlinear_indices)
+            or sec_def.steel02_count
+            or sec_def.concrete02_count
+        ):
+            sec_def.runtime_work.resize(instance_count, 0.0)
         for inst in range(instance_count):
             var base = inst * sec_def.fiber_count + sec_def.elastic_count
             for j in range(len(sec_def.steel01_nonlinear_indices)):
-                _fiber_section2d_commit_steel01_slot(
-                    sec_def, base + sec_def.steel01_nonlinear_indices[j]
+                var fiber = sec_def.steel01_nonlinear_indices[j]
+                var slot = base + fiber
+                sec_def.runtime_work[inst] += (
+                    0.5
+                    * sec_def.nonlinear_area[fiber]
+                    * (sec_def.runtime_sig_t[slot] + sec_def.runtime_sig_c[slot])
+                    * (sec_def.runtime_eps_t[slot] - sec_def.runtime_eps_c[slot])
                 )
+                _fiber_section2d_commit_steel01_slot(sec_def, slot)
             for j in range(len(sec_def.concrete01_nonlinear_indices)):
-                _fiber_section2d_commit_concrete01_slot(
-                    sec_def, base + sec_def.concrete01_nonlinear_indices[j]
+                var fiber = sec_def.concrete01_nonlinear_indices[j]
+                var slot = base + fiber
+                sec_def.runtime_work[inst] += (
+                    0.5
+                    * sec_def.nonlinear_area[fiber]
+                    * (sec_def.runtime_sig_t[slot] + sec_def.runtime_sig_c[slot])
+                    * (sec_def.runtime_eps_t[slot] - sec_def.runtime_eps_c[slot])
+                )
+                _fiber_section2d_commit_concrete01_slot(sec_def, slot)
+            for i in range(sec_def.steel02_padded_count):
+                var slot = inst * sec_def.steel02_instance_stride + i
+                sec_def.runtime_work[inst] += (
+                    0.5
+                    * sec_def.steel02_area[i]
+                    * (sec_def.runtime_s2_sig_t[slot] + sec_def.runtime_s2_sig_c[slot])
+                    * (sec_def.runtime_s2_eps_t[slot] - sec_def.runtime_s2_eps_c[slot])
+                )
+            for i in range(sec_def.concrete02_padded_count):
+                var slot = inst * sec_def.concrete02_instance_stride + i
+                sec_def.runtime_work[inst] += (
+                    0.5
+                    * sec_def.concrete02_area[i]
+                    * (sec_def.runtime_c2_sig_t[slot] + sec_def.runtime_c2_sig_c[slot])
+                    * (sec_def.runtime_c2_eps_t[slot] - sec_def.runtime_c2_eps_c[slot])
                 )
             _fiber_section2d_commit_steel02_family_simd[FLOAT64_SIMD_WIDTH](
                 sec_def,

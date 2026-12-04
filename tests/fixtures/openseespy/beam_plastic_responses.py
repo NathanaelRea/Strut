@@ -15,7 +15,7 @@ for dimension in (2, 3):
         ops.patch("rect", 1, 8, 2, -5.0, -3.0, 5.0, 3.0)
         ops.beamIntegration("Lobatto", 1, 1, 3)
         ops.element(kind, 1, 1, 2, 1, 1)
-        for response in ("plasticRotation", "plasticDeformation"):
+        for response in ("plasticRotation", "plasticDeformation", "energy"):
             ops.recorder(
                 "Element",
                 "-file",
@@ -37,4 +37,5 @@ for dimension in (2, 3):
         ops.analyze(4)
         ops.eleResponse(1, "plasticRotation")
         ops.eleResponse(1, "plasticDeformation")
+        ops.eleResponse(1, "energy")
 ops.wipe()

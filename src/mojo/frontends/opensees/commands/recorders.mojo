@@ -1,6 +1,7 @@
 from .element_responses import (
     planar_beam_response,
     beam_geometry_response,
+    beam_dynamic_response,
     beam_local_response,
     spatial_beam_deformation_response,
 )
@@ -695,6 +696,8 @@ def handle[
     if family == "Element" and len(kinds) > 0 and (n - i == 1 or response == "cbdiDisplacements"):
         var geometry_response = beam_geometry_response(kinds[0], response)
         if not geometry_response:
+            geometry_response = beam_dynamic_response(kinds[0], response)
+        if not geometry_response:
             geometry_response = beam_local_response(kinds[0], response)
         if not geometry_response:
             geometry_response = spatial_beam_deformation_response(kinds[0], response)
@@ -702,6 +705,8 @@ def handle[
             var unanimous = True
             for kind in kinds:
                 var candidate = beam_geometry_response(kind, response)
+                if not candidate:
+                    candidate = beam_dynamic_response(kind, response)
                 if not candidate:
                     candidate = beam_local_response(kind, response)
                 if not candidate:
@@ -1332,6 +1337,12 @@ def handle[
                     "basicForce" if response
                     in ["basicForce", "basicForces"] else "basicDeformation"
                 )
+        elif response == "beamDynamic total":
+            rec.type_tag = RecorderTypeTag.ElementForce
+            rec.local_element_response = response
+        elif response.startswith("beamDynamic "):
+            rec.type_tag = RecorderTypeTag.ContinuumResponse
+            rec.continuum_response = response
         elif response == "beamSpatialDeformation":
             rec.type_tag = RecorderTypeTag.ElementDeformation
             rec.local_element_response = response

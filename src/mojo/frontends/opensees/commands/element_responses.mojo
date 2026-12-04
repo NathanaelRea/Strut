@@ -52,6 +52,22 @@ def beam_geometry_response(element_type: String, name: String) -> Optional[Strin
 
 
 def beam_local_response(element_type: String, name: String) -> Optional[String]:
+    if name == "energy" and element_type in [
+        "forceBeamColumn2d",
+        "forceBeamColumn3d",
+        "dispBeamColumn2d",
+        "dispBeamColumn3d",
+    ]:
+        return String("beamLocal energy")
+    if name == "basicStiffness" and element_type in [
+        "elasticBeamColumn2d",
+        "elasticBeamColumn3d",
+        "forceBeamColumn2d",
+        "forceBeamColumn3d",
+        "dispBeamColumn2d",
+        "dispBeamColumn3d",
+    ]:
+        return String("beamLocal basicStiffness")
     if name in ["plasticRotation", "plasticDeformation"] and element_type in [
         "forceBeamColumn2d",
         "forceBeamColumn3d",
@@ -91,4 +107,25 @@ def spatial_beam_deformation_response(element_type: String, name: String) -> Opt
         return String("") if element_type == "elasticBeamColumn3d" else String(
             "beamSpatialDeformation"
         )
+    return None
+
+
+def beam_dynamic_response(element_type: String, name: String) -> Optional[String]:
+    if element_type in [
+        "elasticBeamColumn2d",
+        "forceBeamColumn2d",
+        "forceBeamColumn3d",
+        "dispBeamColumn2d",
+        "dispBeamColumn3d",
+    ] and name in ["RayleighForces", "rayleighForces"]:
+        return String("beamDynamic damping")
+    if element_type in ["forceBeamColumn2d", "dispBeamColumn2d"] and name == "dampingForces":
+        return String("beamDynamic damping")
+    if element_type == "dispBeamColumn2d":
+        if name == "dampingForce":
+            return String("beamDynamic damping")
+        if name in ["dynamicForce", "dynamicForces"]:
+            return String("beamDynamic total")
+        if name in ["inertialForce", "inertialForces"]:
+            return String("beamDynamic inertia")
     return None

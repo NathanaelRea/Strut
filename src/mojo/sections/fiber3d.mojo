@@ -161,6 +161,7 @@ struct FiberSection3dDef(Defaultable, ImplicitlyCopyable, Movable):
     var trial_response: List[FiberTrialResponse[FiberSection3dResponse, 4]]
     var runtime_state_offset_base: Int
     var runtime_state_count: Int
+    var runtime_work: List[Float64]
     var runtime_instance_count: Int
 
     # Steel02 SoA runtime state (allocated only if steel02_padded_count > 0)
@@ -329,6 +330,7 @@ struct FiberSection3dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.trial_response = []
         self.runtime_state_offset_base = 0
         self.runtime_state_count = 0
+        self.runtime_work = []
         self.runtime_instance_count = 0
         self.runtime_s2_state_count = 0
         self.runtime_s2_eps_c = []
@@ -491,6 +493,7 @@ struct FiberSection3dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.trial_response = copy.trial_response.copy()
         self.runtime_state_offset_base = copy.runtime_state_offset_base
         self.runtime_state_count = copy.runtime_state_count
+        self.runtime_work = copy.runtime_work.copy()
         self.runtime_instance_count = copy.runtime_instance_count
         self.runtime_s2_state_count = copy.runtime_s2_state_count
         self.runtime_s2_eps_c = copy.runtime_s2_eps_c.copy()
@@ -3826,6 +3829,18 @@ def _fiber_section3d_store_runtime[commit: Bool](mut defs: List[FiberSection3dDe
             + sec_def.runtime_s1_state_count
             + len(sec_def.runtime_other_states)
         )
+        comptime if commit:
+            if sec_def.steel01_count:
+                sec_def.runtime_work.resize(instances, 0.0)
+                for inst in range(instances):
+                    for i in range(sec_def.steel01_padded_count):
+                        var slot = inst * sec_def.steel01_instance_stride + i
+                        sec_def.runtime_work[inst] += (
+                            0.5
+                            * sec_def.steel01_area[i]
+                            * (sec_def.runtime_s1_sig_t[slot] + sec_def.runtime_s1_sig_c[slot])
+                            * (sec_def.runtime_s1_eps_t[slot] - sec_def.runtime_s1_eps_c[slot])
+                        )
         if sec_def.concrete02_padded_count > 0:
             comptime if commit:
                 if sec_def.runtime_c2_defer_history:
