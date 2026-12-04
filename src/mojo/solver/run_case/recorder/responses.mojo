@@ -3509,6 +3509,8 @@ def _section_response_for_recorder(
             return []
     if section_no == 0 and fiber_response:
         var point_displacements = fiber_response.startswith("sectionDisplacements")
+        if point_displacements and not len(elem.beam_section_tags):
+            return []
         if point_displacements and elem.geom_tag == GeomTransfTag.Corotational:
             return List[Float64](length=3 * elem.num_int_pts, fill=0.0)
         var values: List[Float64] = []

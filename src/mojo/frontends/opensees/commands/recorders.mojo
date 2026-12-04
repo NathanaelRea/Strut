@@ -566,6 +566,7 @@ def handle[
     var all_inertia_truss = True
     var all_fiber_overlay = True
     var all_wave_without_response = True
+    var beam_section_elements: List[Int] = []
     var cap_materials: List[Int] = []
     for material in s.input.materials:
         if material.cap_plasticity:
@@ -575,6 +576,8 @@ def handle[
         for element in s.input.elements:
             if element.id == id:
                 selected.append(id)
+                if len(element.beam_section_tags):
+                    beam_section_elements.append(id)
                 all_cap_plasticity = all_cap_plasticity and element.material in cap_materials
                 all_wave_without_response = all_wave_without_response and element.type in [
                     "AC3D8",
@@ -712,6 +715,8 @@ def handle[
     if family == "Element" and response in ["sectionTags", "sectionDisplacements"]:
         var added = False
         for j in range(len(selected)):
+            if selected[j] not in beam_section_elements:
+                continue
             var resolved = beam_geometry_response(
                 kinds[j], response, args.token(i + 1) if i + 1 < n else String("")
             )

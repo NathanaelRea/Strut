@@ -2025,7 +2025,7 @@ struct OpenSeesSession:
             if elem.id != tag or tag in self.builder.analysis_state.removed_elements:
                 continue
             var response = beam_geometry_response(elem.type, name, option)
-            if not response:
+            if not response or not len(elem.beam_section_tags):
                 break
             if name == "sectionTags":
                 return Reply(beam_section_tag_values(elem))
