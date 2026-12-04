@@ -92,10 +92,12 @@ jobs:
           sh scripts/release/smoke_cli.sh "$RUNNER_TEMP/strut"
 
   publish:
-    name: Publish wheel
+    name: Publish wheel to PyPI
+    # Manual runs only build and smoke-test the packages.
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: smoke-test
     runs-on: ubuntu-latest
-    environment: ${{ github.event_name == 'workflow_dispatch' && 'testpypi' || 'pypi' }}
+    environment: pypi
     permissions:
       id-token: write
     steps:
@@ -104,8 +106,6 @@ jobs:
           name: strut-fea-wheel
           path: dist
       - uses: pypa/gh-action-pypi-publish@release/v1
-        with:
-          repository-url: ${{ github.event_name == 'workflow_dispatch' && 'https://test.pypi.org/legacy/' || 'https://upload.pypi.org/legacy/' }}
 
   github-release:
     name: Attach standalone CLI to GitHub Release
