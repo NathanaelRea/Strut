@@ -202,10 +202,10 @@ def feap_truss_response(name: String) -> String:
     return ""
 
 
-def zero_length_contact_response(name: String, planar: Bool) -> String:
+def zero_length_contact_response(name: String, has_pressure_and_gap: Bool) -> String:
     if name in ["stiff", "stiffness"]:
         return "contact stiffness"
-    if planar and name in ["pressure", "gap"]:
+    if has_pressure_and_gap and name in ["pressure", "gap"]:
         return "contact " + name
     var response = feap_truss_response(name)
     if response.startswith("fTruss "):

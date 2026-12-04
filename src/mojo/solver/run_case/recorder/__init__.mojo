@@ -571,6 +571,7 @@ struct RecorderSampler[mode: Int](Movable):
                         "zeroLengthContact3D",
                         "zeroLengthContactNTS2D",
                         "zeroLengthInterface2D",
+                        "zeroLengthImpact3D",
                     ] and rec.local_element_response.startswith("contact "):
                         values = zero_length_contact_values(
                             model,

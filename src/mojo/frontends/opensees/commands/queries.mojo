@@ -290,8 +290,11 @@ def element_response[
         "zeroLengthContact3D",
         "zeroLengthContactNTS2D",
         "zeroLengthInterface2D",
+        "zeroLengthImpact3D",
     ]:
-        kind = zero_length_contact_response(kind, element_type != "zeroLengthContact3D")
+        kind = zero_length_contact_response(
+            kind, element_type not in ["zeroLengthContact3D", "zeroLengthImpact3D"]
+        )
         if kind == "":
             return Reply(List[Float64]())
         if kind != "force":

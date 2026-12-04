@@ -103,7 +103,7 @@ def model(ops, kind):
             "-intType",
             1,
         )
-    elif kind in ("zeroLengthContact2D", "zeroLengthContact3D"):
+    elif kind in ("zeroLengthContact2D", "zeroLengthContact3D", "zeroLengthImpact3D"):
         dimension = 2 if kind == "zeroLengthContact2D" else 3
         ops.wipe()
         ops.model("basic", "-ndm", dimension, "-ndf", dimension)
@@ -123,7 +123,12 @@ def model(ops, kind):
             *range(1, dimension + 1),
         )
         contact = ("-normal", 0.0, 2.0) if dimension == 2 else (2.0, 3)
-        ops.element(kind, 1, 2, 1, 10000.0, 4000.0, 0.35, *contact)
+        if kind == "zeroLengthImpact3D":
+            ops.element(
+                kind, 1, 2, 1, 3, 0.0005, 0.35, 4000.0, 10000.0, 1500.0, 0.0012, 2.0
+            )
+        else:
+            ops.element(kind, 1, 2, 1, 10000.0, 4000.0, 0.35, *contact)
         ops.rayleigh(0.0, 0.001, 0.002, 0.003)
     elif kind == "fTruss2d":
         ops.wipe()
@@ -273,7 +278,7 @@ def model(ops, kind):
         ops.load(2, *(50.0, -120.0) if dimension == 2 else (50.0, 6.0, -120.0))
     elif kind == "zeroLengthContact2D":
         ops.load(2, 13.0, -120.0)
-    elif kind == "zeroLengthContact3D":
+    elif kind in ("zeroLengthContact3D", "zeroLengthImpact3D"):
         ops.load(2, 13.0, 6.0, -120.0)
     elif kind.startswith("N4BiaxialTruss"):
         ops.load(2, 120.0, *([0.0] * (dimension - 1)))
@@ -308,6 +313,7 @@ def model(ops, kind):
             "zeroLengthContact3D",
             "zeroLengthContactNTS2D",
             "zeroLengthInterface2D",
+            "zeroLengthImpact3D",
         )
     ):
         ops.integrator("Newmark", 0.5, 0.25)
@@ -429,6 +435,7 @@ CLASSES = {
     "zeroLengthContact3D": "zeroLength/ZeroLengthContact3D",
     "zeroLengthContactNTS2D": "zeroLength/ZeroLengthContactNTS2D",
     "zeroLengthInterface2D": "zeroLength/ZeroLengthInterface2D",
+    "zeroLengthImpact3D": "zeroLength/ZeroLengthImpact3D",
     "fTruss2d": "Element",
     "N4BiaxialTruss2d": "truss/N4BiaxialTruss",
     "N4BiaxialTruss3d": "truss/N4BiaxialTruss",

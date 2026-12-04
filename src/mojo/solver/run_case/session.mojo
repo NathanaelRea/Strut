@@ -1018,6 +1018,7 @@ struct SessionProgress(Movable):
                 "zeroLengthContact3D",
                 "zeroLengthContactNTS2D",
                 "zeroLengthInterface2D",
+                "zeroLengthImpact3D",
             ] and kind.startswith("contact "):
                 return SessionResponse(
                     values=zero_length_contact_values(
