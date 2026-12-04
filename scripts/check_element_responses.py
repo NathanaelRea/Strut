@@ -13,7 +13,35 @@ from functools import partial
 from pathlib import Path
 
 
-def model(ops, kind):
+def model_spatial_beam(ops, kind):
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 6)
+    ops.node(1, 0.0, 0.0, 0.0)
+    ops.node(2, 100.0, 0.0, 0.0)
+    ops.fix(1, 1, 1, 1, 1, 1, 1)
+    ops.uniaxialMaterial("Steel01", 1, 50.0, 29000.0, 0.02)
+    ops.section("Fiber", 1, "-GJ", 30000.0)
+    ops.patch("rect", 1, 8, 2, -5.0, -3.0, 5.0, 3.0)
+    ops.geomTransf("Linear", 1, 0.0, 0.0, 1.0)
+    ops.beamIntegration("Lobatto", 1, 1, 3)
+    ops.element(kind, 1, 1, 2, 1, 1)
+    ops.timeSeries("Linear", 1)
+    ops.pattern("Plain", 1, 1)
+    ops.load(2, -100.0, 5.0, 1.0, 2.0, 0.0, 0.0)
+    ops.constraints("Plain")
+    ops.numberer("Plain")
+    ops.system("BandGeneral")
+    ops.test("NormDispIncr", 1e-10, 20)
+    ops.algorithm("Newton")
+    ops.integrator("LoadControl", 1.0)
+    ops.analysis("Static")
+    ops.analyze(1)
+
+
+def model(ops, kind, dimension=2):
+    if dimension == 3:
+        model_spatial_beam(ops, kind)
+        return
     ops.wipe()
     ops.model("basic", "-ndm", 2, "-ndf", 3)
     ops.node(1, 0.0, 0.0)
@@ -149,14 +177,14 @@ def aliases(source):
     )
 
 
-def queries(kind, sample):
+def queries(kind, sample, dimension=2):
     element = list(ELE)
     material = list(MAT)
     section = list(SEC)
     if not sample:
         element += sorted(
             (
-                aliases("element/" + CLASSES[kind])
+                aliases("element/" + CLASSES[kind].replace("2d", f"{dimension}d"))
                 | aliases("element/Element")
                 | (
                     aliases("coordTransformation/CrdTransf")
@@ -172,7 +200,7 @@ def queries(kind, sample):
         )
         section += sorted(
             (
-                aliases("material/section/FiberSection2d")
+                aliases(f"material/section/FiberSection{dimension}d")
                 | aliases("material/section/SectionForceDeformation")
             )
             - set(section)
@@ -191,9 +219,36 @@ def queries(kind, sample):
     return result
 
 
-def query(mod, kind, args):
+def beam_section_queries(kind, sample, dimension, mode):
+    names = [
+        tokens
+        for tokens in queries(kind, sample, dimension)
+        if tokens[0] == "section" and (mode == "all" or tokens[2:3] == ["fiber"])
+    ]
+    if kind not in ("forceBeamColumn", "dispBeamColumn"):
+        return names
+    names.append(["section", 1, "fiber", 0, "stressStrain"])
+    if dimension == 2:
+        names += [
+            ["section", 1, "fiberIndex", 0, "stressStrain"],
+            ["section", 1, "fiberIndex", 1000, "stress"],
+        ]
+    if mode == "all":
+        names += [
+            ["sectionX", x, "force"]
+            for x in (0.0, 25.0, 25.00000001, 25.01, 75.0, 200.0)
+        ]
+        names += [
+            ["sectionX", 75.01, *tokens[2:]]
+            for tokens in queries(kind, sample, dimension)
+            if tokens[:2] == ["section", 1]
+        ]
+    return names
+
+
+def query(mod, kind, args, dimension=2):
     ops = importlib.import_module(mod)
-    model(ops, kind)
+    model(ops, kind, dimension)
     try:
         result = ops.eleResponse(1, *args)
     except Exception as exc:  # noqa: BLE001 - Capture any backend query error.
@@ -201,9 +256,18 @@ def query(mod, kind, args):
     print("RESULT " + json.dumps(result), flush=True)
 
 
-def run(python, module, kind, args):
+def run(python, module, kind, args, *, dimension=2):
     process = subprocess.run(
-        [python, __file__, "--query", module, kind, json.dumps(args)],
+        [
+            python,
+            __file__,
+            "--dimension",
+            str(dimension),
+            "--query",
+            module,
+            kind,
+            json.dumps(args),
+        ],
         check=False,
         capture_output=True,
         text=True,
@@ -232,36 +296,55 @@ def main():
     parser.add_argument("--candidate-python", default=sys.executable)
     parser.add_argument("--sample", action="store_true")
     parser.add_argument(
+        "--dimension",
+        type=int,
+        choices=(2, 3),
+        default=2,
+        help="model dimension (3 runs the two spatial beam-column models)",
+    )
+    parser.add_argument(
         "--beam-sections",
         choices=("all", "fibers"),
-        help="limit the inventory to planar beam-column section responses",
+        help="limit the inventory to beam-column section responses",
     )
     parser.add_argument("--query", nargs=3, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.query:
         module, kind, tokens = args.query
-        query(module, kind, json.loads(tokens))
+        query(module, kind, json.loads(tokens), args.dimension)
         return
     agree = total = 0
     with ThreadPoolExecutor(8) as pool:
-        for kind in CLASSES:
-            names = queries(kind, args.sample)
+        kinds = (
+            ("forceBeamColumn", "dispBeamColumn") if args.dimension == 3 else CLASSES
+        )
+        for kind in kinds:
+            names = queries(kind, args.sample, args.dimension)
             if args.beam_sections:
-                names = [
-                    tokens
-                    for tokens in names
-                    if tokens[0] == "section"
-                    and (args.beam_sections == "all" or tokens[2:3] == ["fiber"])
-                ]
+                names = beam_section_queries(
+                    kind, args.sample, args.dimension, args.beam_sections
+                )
             if not names:
                 continue
             element_agree = 0
             references = pool.map(
-                partial(run, args.reference_python, "openseespy.opensees", kind),
+                partial(
+                    run,
+                    args.reference_python,
+                    "openseespy.opensees",
+                    kind,
+                    dimension=args.dimension,
+                ),
                 names,
             )
             results = pool.map(
-                partial(run, args.candidate_python, "strut.opensees", kind),
+                partial(
+                    run,
+                    args.candidate_python,
+                    "strut.opensees",
+                    kind,
+                    dimension=args.dimension,
+                ),
                 names,
             )
             for tokens, reference, result in zip(names, references, results):

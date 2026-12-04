@@ -1806,10 +1806,12 @@ struct SessionProgress(Movable):
                 kind == "section_force"
                 or want_defo
                 or kind.startswith("section_fiber ")
+                or kind.startswith("section_fiber_index ")
                 or kind.startswith("fiber_section ")
             ):
                 var fiber_response = String("")
                 var fiber_y = 0.0
+                var fiber_z = 0.0
                 var fiber_material = -1
                 if kind.startswith("fiber_section "):
                     fiber_response = "section " + String(kind[byte=14:])
@@ -1836,10 +1838,14 @@ struct SessionProgress(Movable):
                                 frame3d,
                             )
                         return SessionResponse()
+                if kind.startswith("section_fiber_index "):
+                    fiber_response = "index " + String(kind[byte=20:])
                 if kind.startswith("section_fiber "):
                     var words = kind.split(" ")
                     fiber_response = String(words[1])
                     fiber_y = atof(StringSpan(words[2]))
+                    if len(words) == 5:
+                        fiber_z = atof(StringSpan(words[4]))
                     var raw = Int(atof(StringSpan(words[3])))
                     if raw != -1:
                         ref mapping = model.assembly.fiber_response_material_by_tag
@@ -1876,6 +1882,7 @@ struct SessionProgress(Movable):
                     shell_cache.coupled_sections,
                     fiber_material=fiber_material,
                     fiber_y=fiber_y,
+                    fiber_z=fiber_z,
                     curvature_interpolation=curvature_only,
                     fiber_response=fiber_response,
                     fiber_material_by_tag=model.assembly.fiber_response_material_by_tag,

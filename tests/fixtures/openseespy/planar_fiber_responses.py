@@ -124,6 +124,18 @@ for element in ("forceBeamColumn", "dispBeamColumn"):
         10.0,
         "stressAndStrain",
     )
+    ops.recorder(
+        "Element",
+        "-file",
+        f"{element}-indexed-fiber.out",
+        "-ele",
+        1,
+        "section",
+        1,
+        "fiberIndex",
+        0,
+        "stressStrain",
+    )
     ops.timeSeries("Linear", 1)
     ops.pattern("Plain", 1, 1)
     ops.load(2, -1.0, 0.0, 0.0)
@@ -135,6 +147,7 @@ for element in ("forceBeamColumn", "dispBeamColumn"):
     ops.integrator("DisplacementControl", 2, 1, -0.11)
     ops.analysis("Static")
     ops.analyze(3)
+    ops.eleResponse(1, "section", 1, "fiberIndex", 0, "stressStrain")
     for name in section_responses:
         ops.eleResponse(1, "section", 1, name)
         if name not in ("stiffness", "flexibility"):

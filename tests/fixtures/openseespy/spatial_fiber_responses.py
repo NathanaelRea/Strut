@@ -1,0 +1,125 @@
+if "ops" not in globals():
+    import openseespy.opensees as ops
+
+
+materials = (
+    ("Steel01", 50.0, 29000.0, 0.02),
+    ("Steel02", 50.0, 29000.0, 0.02, 18.0, 0.925, 0.15),
+    ("Concrete01", -4.0, -0.002, -1.0, -0.008),
+    ("Concrete02", -4.0, -0.002, -1.0, -0.008, 0.1, 0.4, 200.0),
+    ("Elastic", 29000.0),
+)
+accepted = (
+    "stress",
+    "strain",
+    "stressStrain",
+    "stressANDstrain",
+    "stressAndStrain",
+    "tangent",
+    "stressStrainTangent",
+    "stressANDstrainANDtangent",
+    "plasticStrain",
+    "TempElong",
+    "tempANDelong",
+    "energy",
+    "Energy",
+)
+rejected = ("strainAndStress", "stresses", "strains")
+for element in ("forceBeamColumn", "dispBeamColumn"):
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 6)
+    ops.node(1, 0.0, 0.0, 0.0)
+    ops.node(2, 100.0, 0.0, 0.0)
+    ops.fix(1, 1, 1, 1, 1, 1, 1)
+    ops.fix(2, 0, 1, 1, 1, 1, 1)
+    for tag, (material, *params) in enumerate(materials, 1):
+        ops.uniaxialMaterial(material, tag, *params)
+    ops.section("Fiber", 1, "-GJ", 1000.0)
+    for tag in range(1, len(materials) + 1):
+        ops.fiber(tag - 3, (-1, 1, -2, 2, 0)[tag - 1], 1.0, tag)
+    ops.fiber(-2, 2.0, 0.25, 1)
+    ops.geomTransf("Linear", 1, 0.0, 0.0, 1.0)
+    ops.beamIntegration("Lobatto", 1, 1, 3)
+    ops.element(element, 1, 1, 2, 1, 1)
+    for name in accepted:
+        ops.recorder(
+            "Element",
+            "-file",
+            f"{element}-{name}.out",
+            "-ele",
+            1,
+            "section",
+            1,
+            "fiber",
+            -1.5,
+            0.0,
+            name,
+        )
+    ops.recorder(
+        "Element",
+        "-file",
+        f"{element}-indexed-fiber.out",
+        "-ele",
+        1,
+        "section",
+        1,
+        "fiber",
+        0,
+        "stressStrain",
+    )
+    ops.timeSeries("Linear", 1)
+    ops.pattern("Plain", 1, 1)
+    ops.load(2, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    ops.constraints("Plain")
+    ops.numberer("Plain")
+    ops.system("BandGeneral")
+    ops.test("NormDispIncr", 1.0e-11, 30)
+    ops.algorithm("Newton")
+    ops.integrator("DisplacementControl", 2, 1, -0.11)
+    ops.analysis("Static")
+    ops.analyze(3)
+    ops.eleResponse(1, "section", 1, "fiber", 0, "stressStrain")
+    for name in (*accepted, *rejected):
+        ops.eleResponse(1, "section", 1, "fiber", -1.5, 0.0, name)
+        ops.eleResponse(1, "section", 1, "fiber", -1.5, 0.9, name)
+        for tag in range(1, len(materials) + 1):
+            ops.eleResponse(1, "section", 1, "fiber", 0.0, 0.0, tag, name)
+ops.wipe()
+
+ops.model("basic", "-ndm", 3, "-ndf", 6)
+ops.node(1, 0.0, 0.0, 0.0)
+ops.node(2, 100.0, 0.0, 0.0)
+ops.fix(1, 1, 1, 1, 1, 1, 1)
+ops.uniaxialMaterial("Steel01", 1, 50.0, 29000.0, 0.02)
+ops.section("Fiber", 1, "-GJ", 30000.0)
+ops.patch("rect", 1, 8, 2, -5.0, -3.0, 5.0, 3.0)
+ops.geomTransf("Linear", 1, 0.0, 0.0, 1.0)
+ops.beamIntegration("Lobatto", 1, 1, 3)
+ops.element("dispBeamColumn", 1, 1, 2, 1, 1)
+ops.recorder(
+    "Element",
+    "-file",
+    "spatial-bending-fiber.out",
+    "-ele",
+    1,
+    "section",
+    1,
+    "fiber",
+    4.0,
+    -1.5,
+    "stressStrainTangent",
+)
+ops.timeSeries("Linear", 1)
+ops.pattern("Plain", 1, 1)
+ops.load(2, -100.0, 5.0, 1.0, 2.0, 0.0, 0.0)
+ops.constraints("Plain")
+ops.numberer("Plain")
+ops.system("BandGeneral")
+ops.test("NormDispIncr", 1e-10, 20)
+ops.algorithm("Newton")
+ops.integrator("LoadControl", 1.0)
+ops.analysis("Static")
+ops.analyze(1)
+for z in (-1.5, 1.5):
+    ops.eleResponse(1, "section", 1, "fiber", 4.0, z, "stressStrainTangent")
+ops.wipe()

@@ -388,9 +388,16 @@ def remap_fiber_recorder_materials(mut recorders: List[RecorderInput], material_
             recorder.type_tag == RecorderTypeTag.SectionFiberStressStrain
             and recorder.fiber_material >= 0
         ):
-            recorder.fiber_material = _remap_compact_index_or_abort(
-                recorder.fiber_material, material_by_id, "fiber recorder uniaxial material"
-            )
+            var tag = recorder.fiber_material
+            if recorder.continuum_response and (
+                tag >= len(material_by_id) or material_by_id[tag] < 0
+            ):
+                # A coordinate selector with no matching material has no response.
+                recorder.fiber_material = -2
+            else:
+                recorder.fiber_material = _remap_compact_index_or_abort(
+                    tag, material_by_id, "fiber recorder uniaxial material"
+                )
 
 
 def _set_elem_dir(mut elem: ElementInput, idx: Int, value: Int):

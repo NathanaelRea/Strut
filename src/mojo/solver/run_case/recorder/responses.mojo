@@ -3484,7 +3484,8 @@ def _section_response_for_recorder(
         section_no = beam_section_at_location(
             elem, beam_length(elem, nodes), atof(StringSpan(words[1]))
         )
-        fiber_response = String(words[2], " ", words[3]) if len(words) == 4 else String(words[2])
+        var quantity = String(fiber_response[byte = 10 + words[1].byte_length() :])
+        fiber_response = quantity^
         if section_no <= 0:
             return []
     if section_no == 0 and fiber_response:
@@ -3528,7 +3529,19 @@ def _section_response_for_recorder(
             for value in section_values:
                 values.append(value)
         return values^
-    if fiber_material >= 0 and elem.type_tag == ElementTypeTag.ForceBeamColumn3d:
+    var requested_fiber: Optional[Int] = None
+    if fiber_response.startswith("index "):
+        var words = fiber_response.split(" ")
+        var index = Int(atof(StringSpan(words[1])))
+        if index < 0:
+            return []
+        requested_fiber = index
+        var quantity = String(words[2])
+        fiber_response = quantity^
+    if (fiber_material >= 0 or fiber_response) and elem.type_tag in [
+        ElementTypeTag.ForceBeamColumn3d,
+        ElementTypeTag.DispBeamColumn3d,
+    ]:
         if (
             elem.section < 0
             or elem.section >= len(fiber_section3d_index_by_id)
@@ -3536,25 +3549,52 @@ def _section_response_for_recorder(
             or section_no < 1
             or section_no > elem.num_int_pts
         ):
-            abort("fiber recorder requires a forceBeamColumn3d fiber integration point")
-        ref section = fiber_section3d_defs[fiber_section3d_index_by_id[elem.section]]
+            return []
+        var section_index = fiber_section3d_index_by_id[elem.section]
+        ref section = fiber_section3d_defs[section_index]
         if section.fiber_count <= 0 or section.nd_section or section.mixed:
-            abort("fiber recorder requires a uniaxial FiberSection3d")
+            return []
         var local_offset = elem_uniaxial_offsets[elem_index] - section.runtime_state_offset_base
         var point = section_no - 1
         var instance = local_offset // section.fiber_count + point
-        var eps0 = force_basic_offsets[elem_index] + 5 + point
+        var deformation = _beam_column3d_section_response(
+            elem_index,
+            elem,
+            section_no,
+            ndf,
+            u,
+            element_loads,
+            elem_load_offsets,
+            elem_load_pool,
+            load_scale,
+            nodes,
+            sections_by_id,
+            fiber_section3d_defs,
+            fiber_section3d_cells,
+            fiber_section3d_index_by_id,
+            uniaxial_defs,
+            uniaxial_states,
+            elem_uniaxial_offsets,
+            elem_uniaxial_counts,
+            elem_uniaxial_state_ids,
+            force_basic_offsets,
+            force_basic_counts,
+            force_basic_q,
+            True,
+        )
         return fiber_section3d_stress_strain(
-            section,
+            fiber_section3d_defs[section_index],
             fiber_section3d_cells,
             uniaxial_defs,
             instance,
             fiber_material,
             fiber_y,
             fiber_z,
-            force_basic_q[eps0],
-            force_basic_q[eps0 + elem.num_int_pts],
-            force_basic_q[eps0 + 2 * elem.num_int_pts],
+            deformation[0],
+            deformation[2],
+            deformation[1],
+            fiber_response,
+            requested_fiber,
         )
     if fiber_material >= 0 or fiber_response:
         if (
@@ -3642,6 +3682,7 @@ def _section_response_for_recorder(
             fiber_material,
             uniaxial_defs,
             fiber_response,
+            requested_fiber,
         )
     if coupled_sections.contains(elem_index):
         if section_no != 1:

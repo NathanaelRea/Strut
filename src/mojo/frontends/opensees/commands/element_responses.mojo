@@ -21,7 +21,7 @@ def planar_beam_response(element_type: String, name: String) -> Optional[String]
     return None
 
 
-def planar_fiber_response(name: String) -> String:
+def beam_fiber_material_response(name: String) -> String:
     if name in ["stressANDstrain", "stressAndStrain"]:
         return String("stressStrain")
     if name == "stressANDstrainANDtangent":

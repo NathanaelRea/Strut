@@ -1,6 +1,6 @@
 from .element_responses import (
     planar_beam_response,
-    planar_fiber_response,
+    beam_fiber_material_response,
     planar_fiber_section_quantity,
     composite_fiber_section_quantity,
 )
@@ -21,9 +21,9 @@ from engine_api.builder.recorders import (
     add_node_recorder,
     add_element_recorder,
     add_drift_recorder,
-    has_force_beam_fiber_section,
+    has_beam_fiber_section,
 )
-from ..args import CommandArgs, element_response_index, expect, require
+from ..args import CommandArgs, element_response_coordinate, element_response_index, expect, require
 
 
 def collect_ids[A: CommandArgs](args: A, var i: Int, n: Int) -> List[Int]:
@@ -1369,7 +1369,7 @@ def handle[
             response == "section"
             and n - i == 2
             and s.dimension == 2
-            and has_force_beam_fiber_section(s, selected)
+            and has_beam_fiber_section(s, selected)
         ):
             var quantity = composite_fiber_section_quantity(args.word(i + 1))
             if not quantity:
@@ -1387,40 +1387,39 @@ def handle[
             rec.continuum_response = "section " + quantity
             dofs = []
         elif response == "section" or (
-            response == "sectionX"
-            and s.dimension == 2
-            and has_force_beam_fiber_section(s, selected)
+            response == "sectionX" and s.dimension == 2 and has_beam_fiber_section(s, selected)
         ):
             expect(i + 2 < n, "section recorder expects index and response")
             var by_location = response == "sectionX"
             section = 1 if by_location else element_response_index(args, i + 1)
             var kind = args.word(i + 2)
-            if kind == "fiber" and s.dimension == 2:
-                if n - i not in [6, 7] or not has_force_beam_fiber_section(s, selected):
+            if kind in ["fiber", "fiberIndex"]:
+                if (
+                    n - i not in [5, 6, 7]
+                    or not has_beam_fiber_section(s, selected)
+                    or (kind == "fiberIndex" and (n - i != 5 or s.dimension == 3))
+                ):
                     return Reply()
-                var name = planar_fiber_response(args.word(n - 1))
+                var name = beam_fiber_material_response(args.word(n - 1))
                 if not name:
                     return Reply()
                 rec.type_tag = RecorderTypeTag.SectionFiberStressStrain
-                rec.continuum_response = name^
-                rec.fiber_y = args.number_token(i + 3)
-                if n - i == 7:
-                    rec.fiber_material = element_response_index(args, i + 5)
-            elif kind == "fiber":
-                if (
-                    n - i != 7
-                    or args.word(i + 6) != "stressStrain"
-                    or not has_force_beam_fiber_section(s, selected)
-                ):
-                    return Reply()
-                rec.type_tag = RecorderTypeTag.SectionFiberStressStrain
-                rec.fiber_y = args.number(i + 3)
-                rec.fiber_z = args.number(i + 4) if s.dimension == 3 else 0.0
-                rec.fiber_material = args.integer(i + 5)
-                require(rec.fiber_material >= 0, "section fiber stressStrain material tag")
+                if n - i == 5:
+                    rec.continuum_response = String(
+                        "index ", element_response_index(args, i + 3), " ", name
+                    )
+                else:
+                    rec.continuum_response = name^
+                    rec.fiber_y = element_response_coordinate(args, i + 3)
+                    if s.dimension == 3:
+                        rec.fiber_z = element_response_coordinate(args, i + 4)
+                    if n - i == 7:
+                        rec.fiber_material = element_response_index(args, i + 5)
+                        if rec.fiber_material < 0:
+                            rec.fiber_material = -2
             elif (
                 s.dimension == 2
-                and has_force_beam_fiber_section(s, selected)
+                and has_beam_fiber_section(s, selected)
                 and planar_fiber_section_quantity(kind)
             ):
                 rec.type_tag = RecorderTypeTag.SectionFiberStressStrain
@@ -1439,7 +1438,10 @@ def handle[
                     rec.continuum_response = "section deformation"
                 rec.type_tag = RecorderTypeTag.SectionFiberStressStrain
                 rec.continuum_response = String(
-                    "sectionX ", args.number_token(i + 1), " ", rec.continuum_response
+                    "sectionX ",
+                    element_response_coordinate(args, i + 1),
+                    " ",
+                    rec.continuum_response,
                 )
             elif rec.type_tag != RecorderTypeTag.SectionFiberStressStrain:
                 rec.delta_t = 0.0

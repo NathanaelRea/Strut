@@ -72,6 +72,11 @@ def element_response_index[A: CommandArgs](args: A, position: Int) -> Int:
     return Int(external_call["atoi", c_int](token.as_c_string_span().ptr()))
 
 
+def element_response_coordinate[A: CommandArgs](args: A, position: Int) -> Float64:
+    var token = args.token(position)
+    return external_call["atof", Float64](token.as_c_string_span().ptr())
+
+
 def optional_integer[A: CommandArgs](a: A, count: Int, index: Int, default: Int) raises -> Int:
     return a.integer(index) if index < count else default
 

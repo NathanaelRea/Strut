@@ -3527,3 +3527,10 @@ in `scripts/direct_tcl_support.py`. The CLI regression exercises the original
 - **Effect** Two nearby coordinates can select the same integration point when one is across the midpoint in double precision.
 - **Strut** The planar selector uses the same conversions before comparing the distances.
 - **Tests** The `planar_fiber_responses` fixture checks the `sectionX` query and recorder forms.
+
+## Out-of-range planar fiberIndex can crash
+
+- **Source** `FiberSection2d::setResponse` indexes `theMaterials` directly in the `fiberIndex` branch. The `fiber` branch checks the requested index first.
+- **Effect** Tcl and OpenSeesPy 3.8.0 can exit with SIGSEGV for a numbered section response such as `section 1 fiberIndex 1000 stress` on a small fiber section.
+- **Strut** Returns an empty response for an invalid index.
+- **Tests** The beam section inventory probes the invalid index in an isolated process. The `planar_fiber_responses` fixture exercises an in-range index.

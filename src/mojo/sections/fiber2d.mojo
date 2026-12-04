@@ -3973,7 +3973,7 @@ def fiber_section2d_init_states(
     return used_nonelastic
 
 
-def _planar_fiber_values(
+def _uniaxial_fiber_values(
     response: String, stress: Float64, strain: Float64, tangent: Float64, initial: Float64
 ) -> List[Float64]:
     if response == "failed":
@@ -4003,6 +4003,7 @@ def fiber_section2d_fiber_stress_strain(
     material: Int,
     materials: List[UniMaterialDef],
     response: String,
+    requested_fiber: Optional[Int] = None,
 ) -> List[Float64]:
     # FiberSection2d::setResponse uses the original y-coordinate, ignores z,
     # and retains the first matching fiber at an equal distance.
@@ -4010,7 +4011,22 @@ def fiber_section2d_fiber_stress_strain(
     var distance = 0.0
     if not sec_def.recorder_sites:
         return []
-    for site in sec_def.recorder_sites.value()[]:
+    ref sites = sec_def.recorder_sites.value()[]
+    if requested_fiber:
+        var index = requested_fiber.value()
+        if index >= len(sites):
+            return []
+        return _planar_fiber_cell_values(
+            sec_def,
+            cells,
+            section_state_offset,
+            eps0,
+            kappa,
+            sites[index].cell_index,
+            materials,
+            response,
+        )
+    for site in sites:
         if material == -1 or cells[sec_def.fiber_offset + site.cell_index].def_index == material:
             var dy = site.y - requested_y
             var candidate = dy * dy
@@ -4046,7 +4062,7 @@ def _planar_fiber_cell_values(
                 if response == "energy":
                     return [0.0]
                 var strain = eps0 - sec_def.elastic_y_rel[i] * kappa
-                return _planar_fiber_values(
+                return _uniaxial_fiber_values(
                     response,
                     sec_def.elastic_modulus[i] * strain,
                     strain,
@@ -4068,7 +4084,7 @@ def _planar_fiber_cell_values(
             var slot = _fiber_section2d_runtime_steel02_slot(sec_def, local_offset, i)
             if response == "energy":
                 return [sec_def.runtime_s2_energy[slot]]
-            return _planar_fiber_values(
+            return _uniaxial_fiber_values(
                 response,
                 sec_def.runtime_s2_sig_t[slot],
                 sec_def.runtime_s2_eps_t[slot],
@@ -4079,7 +4095,7 @@ def _planar_fiber_cell_values(
             var slot = _fiber_section2d_runtime_concrete02_slot(sec_def, local_offset, i)
             if response == "energy":
                 return [sec_def.runtime_c2_energy[slot]]
-            return _planar_fiber_values(
+            return _uniaxial_fiber_values(
                 response,
                 sec_def.runtime_c2_sig_t[slot],
                 sec_def.runtime_c2_eps_t[slot],
@@ -4102,13 +4118,13 @@ def _planar_fiber_cell_values(
                         or (len(state.ductile_fracture) > 0 and state.ductile_fracture[0].failed)
                     )
                     return [1.0 if failed else 0.0]
-                return _planar_fiber_values(
+                return _uniaxial_fiber_values(
                     response, state.sig_t, state.eps_t, state.tangent_t, initial
                 )
         var slot = local_offset + sec_def.elastic_count + i
         if response == "energy":
             return [sec_def.runtime_energy[slot]]
-        return _planar_fiber_values(
+        return _uniaxial_fiber_values(
             response,
             sec_def.runtime_sig_t[slot],
             sec_def.runtime_eps_t[slot],

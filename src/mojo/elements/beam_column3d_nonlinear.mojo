@@ -565,19 +565,22 @@ def beam_column3d_fiber_global_tangent_and_internal(
         var r_j = kin[5]
 
         var resp = fiber_section3d_set_trial_instance(
-            sec_def, elem_inst_base + ip, eps0, kappa_y, kappa_z
+            sec_def, elem_inst_base + ip, eps0, -kappa_y, kappa_z
         )
+        # Section My is conjugate to the negative of the local curvature
+        # used in the displacement interpolation.
+        var local_moment_y = -resp.moment_y
         if has_element_loads:
             var xi6 = 6.0 * xi
             q_basic_0 += wL * resp.axial_force
             q_basic_1 += (xi6 - 4.0) * wL * resp.moment_z
             q_basic_2 += (xi6 - 2.0) * wL * resp.moment_z
-            q_basic_3 += (xi6 - 4.0) * wL * resp.moment_y
-            q_basic_4 += (xi6 - 2.0) * wL * resp.moment_y
+            q_basic_3 += (xi6 - 4.0) * wL * local_moment_y
+            q_basic_4 += (xi6 - 2.0) * wL * local_moment_y
         else:
             axial_force_avg += weight * resp.axial_force
             var wN = wL * resp.axial_force
-            var wMy = wL * resp.moment_y
+            var wMy = wL * local_moment_y
             var wMz = wL * resp.moment_z
             f_n += wN
             f1 += wMz * t
@@ -588,10 +591,10 @@ def beam_column3d_fiber_global_tangent_and_internal(
             f11 -= wMz * r_j
 
         var wk11 = wL * resp.k11
-        var wk12 = wL * resp.k12
+        var wk12 = -wL * resp.k12
         var wk13 = wL * resp.k13
         var wk22 = wL * resp.k22
-        var wk23 = wL * resp.k23
+        var wk23 = -wL * resp.k23
         var wk33 = wL * resp.k33
 
         var tt = t * t
@@ -854,7 +857,7 @@ def beam_column3d_fiber_section_response(
         elem_state_offset + ip * fibers_per_section,
         fibers_per_section,
         eps0,
-        kappa_y,
+        -kappa_y,
         kappa_z,
     )
-    return [resp.axial_force, resp.moment_z, -resp.moment_y, G * J * twist]
+    return [resp.axial_force, resp.moment_z, resp.moment_y, G * J * twist]

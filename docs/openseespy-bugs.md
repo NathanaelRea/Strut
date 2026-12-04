@@ -400,3 +400,7 @@ add each section's matrix response to a composite.
 initializing the composite's output for matrix data. Strut returns an
 empty list for these four probe cases. The numbered section forms
 return their individual matrices.
+
+The beam section inventory also isolates invalid `fiberIndex` probes.
+The wheel and Tcl both crash on those probes. See
+[Out-of-range planar fiberIndex can crash](opensees-bugs.md#out-of-range-planar-fiberindex-can-crash).

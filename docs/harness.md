@@ -1186,3 +1186,9 @@ interpreter containing the pinned OpenSeesPy wheel.
 Use `--beam-sections all` to report the planar beam-column section inventory
 by element type. Use `--beam-sections fibers` to limit it to the
 coordinate-based fiber material queries.
+
+Pass `--dimension 3` with either filter to use the spatial force-based and
+displacement-based beam-column probe models. The expanded section inventory
+also checks the section selector and direct fiber indices. The spatial and
+planar fiber response fixtures exercise five uniaxial materials beyond the
+elastic range of the steels.

@@ -1,6 +1,6 @@
 from .element_responses import (
     planar_beam_response,
-    planar_fiber_response,
+    beam_fiber_material_response,
     planar_fiber_section_quantity,
     composite_fiber_section_quantity,
 )
@@ -28,7 +28,14 @@ from elements.masonry_panel import masonry_response
 from .recorders import canonical_uniaxial_response, quad_field_response
 from ..reply import Reply, numeric_reply
 from engine_api.session import CaseSession
-from ..args import CommandArgs, element_response_index, expect, optional_integer, require
+from ..args import (
+    CommandArgs,
+    element_response_coordinate,
+    element_response_index,
+    expect,
+    optional_integer,
+    require,
+)
 from ..value_args import CommandValue, ValueArgs
 
 
@@ -94,7 +101,7 @@ def element_response[
         if n < 5:
             return Reply(List[Float64]())
         var point = session.element_response(
-            tag, String("fiber_section_location ", args.number_token(3))
+            tag, String("fiber_section_location ", element_response_coordinate(args, 3))
         )
         if len(point) != 1 or point[0] <= 0.0:
             return Reply(List[Float64]())
@@ -720,19 +727,42 @@ def element_response[
         live
         and kind == "section"
         and n >= 6
-        and args.word(4) == "fiber"
-        and element_type in ["forceBeamColumn2d", "dispBeamColumn2d"]
+        and args.word(4) in ["fiber", "fiberIndex"]
+        and element_type
+        in ["forceBeamColumn2d", "dispBeamColumn2d", "forceBeamColumn3d", "dispBeamColumn3d"]
     ):
-        if n not in [8, 9]:
+        var index_alias = args.word(4) == "fiberIndex"
+        if n not in [7, 8, 9] or (index_alias and (n != 7 or model_dimension == 3)):
             return Reply(List[Float64]())
-        var name = planar_fiber_response(args.word(n - 1))
+        var name = beam_fiber_material_response(args.word(n - 1))
         if not name:
             return Reply(List[Float64]())
         var point = section if section_x else element_response_index(args, 3)
+        if n == 7:
+            return Reply(
+                session.element_response(
+                    tag,
+                    String("section_fiber_index ", element_response_index(args, 5), " ", name),
+                    point,
+                )
+            )
         var material = element_response_index(args, 7) if n == 9 else -1
+        if n == 9 and material < 0:
+            return Reply(List[Float64]())
         return Reply(
             session.element_response(
-                tag, String("section_fiber ", name, " ", args.number_token(5), " ", material), point
+                tag,
+                String(
+                    "section_fiber ",
+                    name,
+                    " ",
+                    element_response_coordinate(args, 5),
+                    " ",
+                    material,
+                    " ",
+                    element_response_coordinate(args, 6) if model_dimension == 3 else 0.0,
+                ),
+                point,
             )
         )
     elif live and kind == "section":
