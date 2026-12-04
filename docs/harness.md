@@ -1188,3 +1188,8 @@ truss is loaded past yield. The zero-length probe uses two materials, a rotated
 basis, and a transient analysis with Rayleigh damping. The
 `truss_zero_length_responses` fixture compares the queries and recorder
 histories for Steel01, Steel02, ElasticPP, Elastic, and Concrete01.
+
+The `corotTruss2d` and `corotTruss3d` probes load a diagonal truss past
+yield and check both material selector spellings. The
+`corot_truss_responses` fixture also checks recorder output for the accepted
+force and deformation names and time output for rejected names.

@@ -683,15 +683,14 @@ struct PythonSession(Movable):
             return Reply(values^)
         if self.session.opened and tag in self.session.elements:
             var element_type = self.session.elements[tag]
-            if element_type == "corotTruss" and kind == "localForce":
-                return Reply(List[Float64]())
+            if element_type == "corotTruss":
+                return self.session.dispatch("eleResponse", args)
             if element_type in [
                 "elasticBeamColumn2d",
                 "forceBeamColumn2d",
                 "dispBeamColumn2d",
                 "zeroLength",
                 "truss",
-                "corotTruss",
             ] and kind not in ["localForce", "localForces"]:
                 return self.session.dispatch("eleResponse", args)
         if (

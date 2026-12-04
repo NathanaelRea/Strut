@@ -1,4 +1,5 @@
 from .element_responses import (
+    corot_truss_response,
     planar_beam_response,
     truss_material_output,
     zero_length_metadata,
@@ -157,16 +158,18 @@ def element_response[
                 kind = resolved.value()
                 if kind == "":
                     return Reply(List[Float64]())
-        if element_type in ["truss", "corotTruss", "zeroLength"] and kind in [
+        if element_type in ["truss", "zeroLength"] and kind in [
             "defo",
             "deformation",
             "deformations",
         ]:
             kind = "basicDeformation"
-        if element_type in ["truss", "corotTruss"] and kind == "basicDefo":
+        if element_type == "truss" and kind == "basicDefo":
             kind = "basicDeformation"
-        if element_type == "corotTruss" and kind == "localForce":
-            return Reply(List[Float64]())
+        if element_type == "corotTruss":
+            kind = corot_truss_response(kind)
+            if kind == "":
+                return Reply(List[Float64]())
     var response_kind: String
     if (
         command == "eleResponse"

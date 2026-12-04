@@ -35,3 +35,20 @@ def zero_length_rayleigh_response_name(name: String) -> Bool:
 
 def zero_length_metadata(name: String) -> Bool:
     return name in ["xaxis", "yaxis", "zaxis", "directions", "materials"]
+
+
+def corot_truss_response(name: String) -> String:
+    if name in ["force", "forces", "globalForce", "globalForces"]:
+        return "force"
+    if name in ["axialForce", "basicForce", "basicForces", "localForces"]:
+        return "basicForce"
+    if name in [
+        "defo",
+        "deformation",
+        "deformations",
+        "basicDefo",
+        "basicDeformation",
+        "basicDeformations",
+    ]:
+        return "basicDeformation"
+    return ""

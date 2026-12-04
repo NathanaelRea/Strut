@@ -37,6 +37,16 @@ def model(ops, kind):
         ops.fix(2, 0, 1)
         ops.uniaxialMaterial("Steel01", 1, 50.0, 29000.0, 0.02)
         ops.element("truss", 1, 1, 2, 2.0, 1)
+    elif kind in ("corotTruss2d", "corotTruss3d"):
+        dimension = 2 if kind == "corotTruss2d" else 3
+        ops.wipe()
+        ops.model("basic", "-ndm", dimension, "-ndf", dimension)
+        ops.node(1, *([0.0] * dimension))
+        ops.node(2, *(10.0, 3.0, 2.0)[:dimension])
+        ops.fix(1, *([1] * dimension))
+        ops.fix(2, 0, *([1] * (dimension - 1)))
+        ops.uniaxialMaterial("Steel01", 1, 50.0, 29000.0, 0.02)
+        ops.element("corotTruss", 1, 1, 2, 2.0, 1)
     elif kind == "zeroLength":
         ops.wipe()
         ops.model("basic", "-ndm", 2, "-ndf", 2)
@@ -71,8 +81,10 @@ def model(ops, kind):
         ops.rayleigh(0.0, 0.001, 0.002, 0.003)
     ops.timeSeries("Linear", 1)
     ops.pattern("Plain", 1, 1)
-    if kind in ("truss", "zeroLength"):
-        ops.load(2, 120.0 if kind == "truss" else 3000.0, 0.0)
+    if kind == "corotTruss3d":
+        ops.load(2, 120.0, 0.0, 0.0)
+    elif kind in ("truss", "corotTruss2d", "zeroLength"):
+        ops.load(2, 3000.0 if kind == "zeroLength" else 120.0, 0.0)
     else:
         ops.load(2, 5.0, -100.0, 0.0)
     ops.constraints("Plain")
@@ -85,9 +97,10 @@ def model(ops, kind):
         ops.analysis("Transient")
         status = ops.analyze(10, 0.02)
     else:
-        ops.integrator("LoadControl", 0.5 if kind == "truss" else 1.0)
+        steps = 2 if kind in ("truss", "corotTruss2d", "corotTruss3d") else 1
+        ops.integrator("LoadControl", 1.0 / steps)
         ops.analysis("Static")
-        status = ops.analyze(2 if kind == "truss" else 1)
+        status = ops.analyze(steps)
     if status != 0:
         raise RuntimeError(f"{kind} analysis failed with status {status}")
 
@@ -167,6 +180,8 @@ CLASSES = {
     "dispBeamColumn": "dispBeamColumn/DispBeamColumn2d",
     "truss": "truss/Truss",
     "zeroLength": "zeroLength/ZeroLength",
+    "corotTruss2d": "truss/CorotTruss",
+    "corotTruss3d": "truss/CorotTruss",
 }
 ROOT = Path(__file__).resolve().parents[1] / "docs/agent-reference/OpenSees/SRC"
 ALIAS = re.compile(r'\bstrcmp\s*\(\s*argv\[0\]\s*,\s*"([^"]+)"')
@@ -218,6 +233,11 @@ def queries(kind, sample):
         result += [["material", name] for name in material]
         result += [["material", 1, name] for name in material]
         result += [[name] for name in material]
+    if kind in ("corotTruss2d", "corotTruss3d"):
+        for prefix in ("material", "-material"):
+            result += [[prefix, name] for name in material]
+            result += [[prefix, 1, name] for name in material]
+            result += [[prefix, 2, name] for name in material]
     return result
 
 

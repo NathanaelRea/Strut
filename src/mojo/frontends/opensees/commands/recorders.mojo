@@ -1,4 +1,5 @@
 from .element_responses import (
+    corot_truss_response,
     planar_beam_response,
     truss_material_output,
     zero_length_metadata,
@@ -371,7 +372,7 @@ def handle[
     var i = 2
     while i < n:
         var flag = args.word(i)
-        if not flag.startswith("-"):
+        if not flag.startswith("-") or (family == "Element" and flag == "-material"):
             break
         i += 1
         if flag in ["-time", "-load"]:
@@ -673,11 +674,15 @@ def handle[
     for kind in kinds:
         text_point_selector = text_point_selector and solid_points(kind) > 0 and kind != "MEFI"
     if family == "Element" and n - i == 1 and len(kinds) > 0:
-        var resolved = planar_beam_response(kinds[0], response)
+        var resolved = Optional(corot_truss_response(response)) if kinds[
+            0
+        ] == "corotTruss" else planar_beam_response(kinds[0], response)
         if resolved:
             var unanimous = True
             for kind in kinds:
-                var candidate = planar_beam_response(kind, response)
+                var candidate = Optional(
+                    corot_truss_response(response)
+                ) if kind == "corotTruss" else planar_beam_response(kind, response)
                 unanimous = unanimous and Bool(candidate) and candidate.value() == resolved.value()
             if unanimous:
                 response = resolved.value()
@@ -1055,8 +1060,10 @@ def handle[
             else:
                 return Reply()
             rec.type_tag = RecorderTypeTag.ContinuumResponse
-        elif not (all_masonry and len(selected) > 0) and continuum_response(
-            rec, kinds, all_cap_plasticity, args, i, n, text_point_selector
+        elif (
+            not (all_masonry and len(selected) > 0)
+            and not (all_axial and response in ["material", "-material"])
+            and continuum_response(rec, kinds, all_cap_plasticity, args, i, n, text_point_selector)
         ):
             filter_material_points = text_point_selector
             dofs = []
