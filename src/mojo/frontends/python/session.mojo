@@ -652,6 +652,7 @@ struct PythonSession(Movable):
                 "zeroLengthContact2D",
                 "zeroLengthContact3D",
                 "zeroLengthContactNTS2D",
+                "zeroLengthInterface2D",
                 "zeroLengthContactASDimplex",
                 "LehighJoint2D",
                 "elastomericBearingBoucWenMod",

@@ -666,6 +666,7 @@ def handle[
                     "zeroLengthContact2D",
                     "zeroLengthContact3D",
                     "zeroLengthContactNTS2D",
+                    "zeroLengthInterface2D",
                 ]
                 all_feap_truss = all_feap_truss and element.type == "fTruss"
                 all_truss = all_truss and element.type == "truss"
