@@ -1,5 +1,5 @@
 from sections.thermal_profile2d import ThermalProfile2d
-from sections.nd_fiber import NDFiberSection
+from sections.nd_fiber import NDFiberSection, SectionMatrix
 from elements.beam_integration import BeamPointQuadrature
 from elements.mixed_beam_section import MixedPointSection
 from solver.threads import element_worker_count
@@ -25,7 +25,12 @@ from materials import (
     uniaxial_revert_trial,
     uniaxial_set_trial_strain,
 )
-from sections.fiber2d import FiberCell, fiber_uniaxial_thermal_trial, _uniaxial_fiber_values
+from sections.fiber2d import (
+    FiberCell,
+    fiber_uniaxial_thermal_trial,
+    _uniaxial_fiber_values,
+    fiber_material_failure,
+)
 from sections.fiber_kernels import (
     CHECK_FIBER_TRIAL_RESPONSE,
     FiberTrialResponse,
@@ -3344,11 +3349,111 @@ def _spatial_fiber_cell_values(
         ref state = section.runtime_other_states[slot]
         if response == "energy":
             return [0.0]
+        if response == "failed":
+            return [fiber_material_failure(state)]
+        if state.min_max and state.min_max.value().committed_failed:
+            return _uniaxial_fiber_values(
+                response, 0.0, state.eps_c, state.min_max.value().failed_tangent, initial
+            )
         return _uniaxial_fiber_values(response, state.sig_c, state.eps_c, state.tangent_c, initial)
     if response == "energy":
         return [0.0]
     var strain = eps0 + z * kappa_y - y * kappa_z
     return _uniaxial_fiber_values(response, strain * initial, strain, initial, initial)
+
+
+def spatial_fiber_section_tangent(
+    section: FiberSection3dDef,
+    cells: List[FiberCell],
+    materials: List[UniMaterialDef],
+    instance: Int,
+    deformation: List[Float64],
+    torsion: Float64,
+) -> SectionMatrix:
+    var tangent = SectionMatrix(fill=0.0)
+    for i in range(section.fiber_count):
+        ref cell = cells[section.fiber_offset + i]
+        var ea = (
+            _spatial_fiber_cell_values(
+                section,
+                cells,
+                materials,
+                instance,
+                i,
+                deformation[0],
+                deformation[2],
+                deformation[1],
+                "tangent",
+            )[0]
+            * cell.area
+        )
+        var y = section.y_bar - cell.y
+        var z = cell.z - section.z_bar
+        tangent[0] += ea
+        tangent[1] += ea * y
+        tangent[2] += ea * z
+        tangent[7] += ea * y * y
+        tangent[8] += ea * y * z
+        tangent[14] += ea * z * z
+    tangent[6] = tangent[1]
+    tangent[12] = tangent[2]
+    tangent[13] = tangent[8]
+    tangent[21] = torsion
+    return tangent^
+
+
+def spatial_fiber_section_data(
+    section: FiberSection3dDef,
+    cells: List[FiberCell],
+    materials: List[UniMaterialDef],
+    instance: Int,
+    deformation: List[Float64],
+    material_by_tag: List[Int],
+    name: String,
+) -> List[Float64]:
+    if name == "centroid":
+        return [section.y_bar, section.z_bar]
+    if name == "code":
+        return [2.0, 1.0, 4.0, 6.0]
+    var tags: List[Int] = []
+    if name == "fiberData2":
+        tags.resize(len(materials), -1)
+        for tag in range(len(material_by_tag)):
+            var material = material_by_tag[tag]
+            if material >= 0:
+                tags[material] = tag
+    var values: List[Float64] = []
+    var total = 0.0
+    var detail = name in ["fiberData", "fiberData2"]
+    var quantity = String("stressStrain" if detail else "energy" if name == "energy" else "failed")
+    for i in range(section.fiber_count):
+        ref cell = cells[section.fiber_offset + i]
+        var state = _spatial_fiber_cell_values(
+            section,
+            cells,
+            materials,
+            instance,
+            i,
+            deformation[0],
+            deformation[2],
+            deformation[1],
+            quantity,
+        )
+        if detail:
+            values.append(cell.y)
+            values.append(cell.z)
+            values.append(cell.area)
+            if name == "fiberData2":
+                values.append(Float64(tags[cell.def_index]))
+            values.append(state[0])
+            values.append(state[1])
+        else:
+            total += state[0] * (cell.area if name == "energy" else 1.0)
+    if detail:
+        return values^
+    if name == "hasFailed":
+        return [1.0 if total == Float64(section.fiber_count) else 0.0]
+    return [total]
 
 
 def fiber_section3d_init_states(

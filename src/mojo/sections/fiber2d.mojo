@@ -3973,6 +3973,16 @@ def fiber_section2d_init_states(
     return used_nonelastic
 
 
+def fiber_material_failure(state: UniMaterialState) -> Float64:
+    var failed = (
+        state.fatigue.failed
+        or (state.min_max and state.min_max.value().committed_failed)
+        or (len(state.fracture) > 0 and state.fracture[0].committed_failed)
+        or (len(state.ductile_fracture) > 0 and state.ductile_fracture[0].failed)
+    )
+    return 1.0 if failed else 0.0
+
+
 def _uniaxial_fiber_values(
     response: String, stress: Float64, strain: Float64, tangent: Float64, initial: Float64
 ) -> List[Float64]:
@@ -4111,13 +4121,7 @@ def _planar_fiber_cell_values(
                     section * len(sec_def.other_nonlinear_indices) + j
                 ]
                 if response == "failed":
-                    var failed = (
-                        state.fatigue.failed
-                        or (state.min_max and state.min_max.value().committed_failed)
-                        or (len(state.fracture) > 0 and state.fracture[0].committed_failed)
-                        or (len(state.ductile_fracture) > 0 and state.ductile_fracture[0].failed)
-                    )
-                    return [1.0 if failed else 0.0]
+                    return [fiber_material_failure(state)]
                 return _uniaxial_fiber_values(
                     response, state.sig_t, state.eps_t, state.tangent_t, initial
                 )

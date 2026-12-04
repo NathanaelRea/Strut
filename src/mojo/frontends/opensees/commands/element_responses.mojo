@@ -43,7 +43,7 @@ def beam_fiber_material_response(name: String) -> String:
     return String("")
 
 
-def planar_fiber_section_quantity(name: String) -> String:
+def fiber_section_quantity(name: String) -> String:
     if name in ["numFailedFiber", "numFiberFailed"]:
         return String("numFailedFiber")
     if name in ["hasFailed", "hasSectionFailed", "sectionFailed"]:
@@ -68,7 +68,7 @@ def composite_fiber_section_quantity(name: String) -> String:
         return String("force")
     if name in ["deformation", "deformations"]:
         return String("deformation")
-    var quantity = planar_fiber_section_quantity(name)
+    var quantity = fiber_section_quantity(name)
     if quantity in ["stiffness", "flexibility"]:
         return String("")
     return quantity^

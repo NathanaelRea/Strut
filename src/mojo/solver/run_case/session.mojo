@@ -1815,11 +1815,9 @@ struct SessionProgress(Movable):
                 var fiber_material = -1
                 if kind.startswith("fiber_section "):
                     fiber_response = "section " + String(kind[byte=14:])
-                    if (
-                        elem.section < 0
-                        or model.assembly.typed_sections_by_id[elem.section].type
-                        != "FiberSection2d"
-                    ):
+                    if elem.section < 0 or model.assembly.typed_sections_by_id[
+                        elem.section
+                    ].type not in ["FiberSection2d", "FiberSection3d"]:
                         if fiber_response in ["section stiffness", "section flexibility"]:
                             return self.query(
                                 SessionQuery(

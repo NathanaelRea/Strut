@@ -1,7 +1,7 @@
 from .element_responses import (
     planar_beam_response,
     beam_fiber_material_response,
-    planar_fiber_section_quantity,
+    fiber_section_quantity,
     composite_fiber_section_quantity,
 )
 from elements.beam_gt import beam_gt_response_name
@@ -1417,13 +1417,9 @@ def handle[
                         rec.fiber_material = element_response_index(args, i + 5)
                         if rec.fiber_material < 0:
                             rec.fiber_material = -2
-            elif (
-                s.dimension == 2
-                and has_beam_fiber_section(s, selected)
-                and planar_fiber_section_quantity(kind)
-            ):
+            elif has_beam_fiber_section(s, selected) and fiber_section_quantity(kind):
                 rec.type_tag = RecorderTypeTag.SectionFiberStressStrain
-                rec.continuum_response = "section " + planar_fiber_section_quantity(kind)
+                rec.continuum_response = "section " + fiber_section_quantity(kind)
             elif kind in ["force", "forces"]:
                 rec.type_tag = RecorderTypeTag.SectionForce
             elif kind in ["deformation", "deformations"]:

@@ -1,7 +1,7 @@
 from .element_responses import (
     planar_beam_response,
     beam_fiber_material_response,
-    planar_fiber_section_quantity,
+    fiber_section_quantity,
     composite_fiber_section_quantity,
 )
 from engine_api.case_builder import CaseBuilder
@@ -785,8 +785,13 @@ def element_response[
         if not section_x:
             section = element_response_index(args, 3)
         var section_kind = args.word(4)
-        if element_type in ["forceBeamColumn2d", "dispBeamColumn2d"]:
-            var quantity = planar_fiber_section_quantity(section_kind)
+        if element_type in [
+            "forceBeamColumn2d",
+            "dispBeamColumn2d",
+            "forceBeamColumn3d",
+            "dispBeamColumn3d",
+        ]:
+            var quantity = fiber_section_quantity(section_kind)
             if quantity and quantity != "forceAndDeformation":
                 return Reply(session.element_response(tag, "fiber_section " + quantity, section))
         if section_kind in ["force", "forces"]:

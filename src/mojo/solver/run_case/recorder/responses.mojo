@@ -49,7 +49,11 @@ from solver.run_case.recorder.beam_matrices import (
     beam_section_at_location,
 )
 from sections.thermal_profile2d import ThermalProfile2d
-from sections.fiber3d import fiber_section3d_stress_strain
+from sections.fiber3d import (
+    fiber_section3d_stress_strain,
+    spatial_fiber_section_data,
+    spatial_fiber_section_tangent,
+)
 from elements.tpb1d import tpb1d_response
 from elements.force_beam_column2d import (
     elastic_beam_column2d_global_tangent_and_internal,
@@ -3582,6 +3586,62 @@ def _section_response_for_recorder(
             force_basic_q,
             True,
         )
+        if fiber_response.startswith("section "):
+            var name = String(fiber_response[byte=8:])
+            if name == "deformation":
+                return deformation^
+            if name in ["force", "forceAndDeformation"]:
+                var force = _beam_column3d_section_response(
+                    elem_index,
+                    elem,
+                    section_no,
+                    ndf,
+                    u,
+                    element_loads,
+                    elem_load_offsets,
+                    elem_load_pool,
+                    load_scale,
+                    nodes,
+                    sections_by_id,
+                    fiber_section3d_defs,
+                    fiber_section3d_cells,
+                    fiber_section3d_index_by_id,
+                    uniaxial_defs,
+                    uniaxial_states,
+                    elem_uniaxial_offsets,
+                    elem_uniaxial_counts,
+                    elem_uniaxial_state_ids,
+                    force_basic_offsets,
+                    force_basic_counts,
+                    force_basic_q,
+                    False,
+                )
+                if name == "force":
+                    return force^
+                for value in force:
+                    deformation.append(value)
+                return deformation^
+            ref current = fiber_section3d_defs[section_index]
+            if name in ["stiffness", "flexibility"]:
+                ref sec = sections_by_id[elem.section]
+                var tangent = spatial_fiber_section_tangent(
+                    current,
+                    fiber_section3d_cells,
+                    uniaxial_defs,
+                    instance,
+                    deformation,
+                    sec.beam_shear_modulus(elem.type_tag) * sec.J,
+                )
+                return section_matrix_values(tangent, 4, name == "flexibility")
+            return spatial_fiber_section_data(
+                current,
+                fiber_section3d_cells,
+                uniaxial_defs,
+                instance,
+                deformation,
+                fiber_material_by_tag,
+                name,
+            )
         return fiber_section3d_stress_strain(
             fiber_section3d_defs[section_index],
             fiber_section3d_cells,
