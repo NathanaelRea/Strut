@@ -596,6 +596,216 @@ essentially the same instruction count. An inline-dispatch experiment
 recovered part of the Concrete04 difference and still left slower paired
 controls. The table reports the byte-verified build with its original dispatch.
 
+### 2026-12-05 · Generic fiber material triage
+
+Measured on a Ryzen 7 9800X3D with Strut `3a476e83`. The study uses the
+same RC frame generator as the history crossover harness.
+The 2D frame has six bays and 12 stories, with 156 elements and 200 transient
+steps. The 3D frame has five bays in each direction and eight stories, with
+768 elements and 60 transient steps. Both include 10 gravity steps. Both use
+force-based elements, five Lobatto stations, `SparseSYM`, the generator's
+0.4 g excitation setting, and 12 core subdivisions per axis. The smaller
+patch mesh keeps the generic working sets practical while still exceeding
+the 96 MiB L3 in 3D. Every row keeps the original Steel02 bars and replaces
+the materials in the core and cover patches. This puts enough of each
+candidate in the same fiber loop to measure it, including materials normally
+used only in the bars. The material strengths and stiffnesses use the
+generator's kip–inch scale. [Frame generator](../scripts/gen_synthetic_case.py),
+[history crossover harness](../scripts/bench_fiber_history_crossover.py)
+
+The triage harness runs one CPU case at a time under the shared heavy-job
+lock. It checks the completed
+step count and compares the roof-displacement recorder across runs. Times
+come from Strut's analysis timer. Peak RSS comes from GNU `time` and includes
+the entire process. To reproduce the measurements, generate the release
+coverage report and run the harness. The optional counter uses a C compiler
+and Frida against the symbol-bearing Strut binary.
+[Triage harness](../scripts/bench_fiber_material_triage.py)
+
+```sh
+uv run python scripts/build_mojo_solver.py
+uv run scripts/command_coverage.py --json .tmp/fiber-material-coverage.json
+uv run --with frida==17.31.0 scripts/bench_fiber_material_triage.py \
+  --coverage .tmp/fiber-material-coverage.json --output .tmp/fiber-material-triage.json \
+  --perf-stat --count-evaluations --count-threads 8
+```
+
+`perf record -e cpu-clock:u` samples a separate 1t run at 997 Hz. The
+harness uses the solver's phase durations to approximate the analysis
+window and saves the symbol histogram in the output JSON. The lower
+overhead share counts identifiable generic state management and history
+copies. The upper share also counts shared section loops, mixed trial
+dispatch symbols, and unattributed memory copies. The denominator is that
+upper bucket plus named constitutive arithmetic and samples in Mojo math
+and libm. The
+section loop still performs resultants and tangent accumulation, and the
+compiler inlines some material arithmetic into the dispatch symbols. The
+upper share and its ceiling, `1 / (1 - upper share)`, are therefore
+optimistic estimates for removing overhead while keeping arithmetic fixed.
+The flat-bank experiment below tests that assumption.
+
+#### Calibration against the four existing banks
+
+The generic runs set `STRUT_FIBER_FLAT_HISTORY=0`. The flat runs use the
+default layout and automatic 3D defer policy. Figures are medians of two
+runs per configuration, with a separate 1t profile. The roof recorder was
+byte-identical in all pairs. One-minute load at the timing endpoints ranged
+from 2.6 to 18.9, including work in other checkouts. Treat the ratios as
+indicative, particularly at 8t.
+
+| Material | Dim | Generic s, 1t / 8t | Flat s, 1t / 8t | Generic / flat RSS MiB, 1t | Generic overhead, strict / broad | Fiber ceiling | Observed 1t / 8t |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Concrete04 | 2D | 1.414 / 0.496 | 0.386 / 0.110 | 172 / 40 | 22% / 71% | 3.41× | 3.67 / 4.52× |
+| Concrete04 | 3D | 17.471 / 6.231 | 2.070 / 0.597 | 2956 / 106 | 35% / 67% | 3.04× | 8.44 / 10.43× |
+| Hysteretic | 2D | 1.000 / 0.390 | 0.579 / 0.127 | 170 / 42 | 24% / 60% | 2.52× | 1.73 / 3.07× |
+| Hysteretic | 3D | 10.261 / 4.726 | 3.160 / 0.971 | 2885 / 176 | 55% / 80% | 5.09× | 3.25 / 4.87× |
+| SteelMPF | 2D | 2.720 / 0.835 | 1.392 / 0.340 | 195 / 61 | 21% / 43% | 1.75× | 1.95 / 2.45× |
+| SteelMPF | 3D | 24.494 / 8.142 | 11.964 / 2.599 | 3289 / 254 | 27% / 44% | 1.80× | 2.05 / 3.13× |
+| Steel4 | 2D | 8.866 / 1.787 | 5.430 / 1.017 | 184 / 50 | 9% / 15% | 1.18× | 1.63 / 1.76× |
+| Steel4 | 3D | 65.690 / 15.890 | 55.028 / 8.953 | 3547 / 317 | 12% / 18% | 1.22× | 1.19 / 1.77× |
+
+The 3D profile puts Steel4 near 1.2× and SteelMPF near 1.8×, close to their
+1t results of 1.19× and 2.05×. It overstates Hysteretic at 1t and misses
+most of the gain for Concrete04. In 3D, the original generic path evaluates
+sections even when their current deformation matches the previous trial.
+The default Concrete04 bank can reuse that response. A separate counted
+rerun dropped from 2.33 million section trial calls to 1.60 million with the
+same roof trace. Whole-analysis cost per patch trial fell from 30.8 to
+5.6 ns as well. That combines cheaper state access and the banked kernel,
+so dividing a percentage of the generic profile alone cannot reproduce the
+measured speedup. Hysteretic also spends time on section reduction and bank
+finalization after banking, both included in the broad overhead bucket. Its
+counted rerun made 986,880 section trials in each layout and fell from
+43.0 to 13.3 ns per patch trial.
+[`fiber_section3d_set_trial_instance`](../src/mojo/sections/fiber3d.mojo#L3621)
+
+In the Concrete04 rerun, generic cache misses rose from 0.53 billion at 1t
+to 3.07 billion at 8t, with user-space instructions changing by less than
+2%. The flat runs recorded 0.18 and 0.24 billion misses. These are
+process-wide `perf stat` counts, including loading. Together with the
+2,956 → 106 MiB RSS drop and the higher measured 8t speedups across all
+four 3D calibrators, the counters point to a memory penalty that the 1t
+symbol split cannot project. Hysteretic showed the same effect at fixed
+trial counts. Its generic misses rose from 0.39 to 2.67 billion, while
+the flat runs recorded 0.04 to 0.07 billion. The candidate ranking uses
+the strict overhead share, counted trial cost, 8t scaling and RSS as
+evidence. The ceilings remain profile diagnostics.
+
+The calibration variants use seven top-level generic state fields each
+for Concrete04, SteelMPF and Steel4, and nine for Hysteretic. The histories
+sit in `concrete04`, `wall_history`, `steel4`, or the committed and trial
+Hysteretic records. Hysteretic also retains its trial tangent on revert.
+The generic Steel4 calibration uses fixed-step history with curve memory
+disabled.
+
+#### Candidate ranking
+
+The command coverage probe recognized all requested factories in pinned
+OpenSees 3.8.0. The 2D and 3D section builders confirm the material routes.
+The isotropic Steel01 and Hardening measurements use the requested 2D scope.
+The control keeps its original Concrete02 core and cover and Steel02 bars.
+[Coverage probe](../scripts/command_coverage.py),
+[2D section builder](../src/mojo/sections/fiber2d.mojo#L3105),
+[3D section builder](../src/mojo/sections/fiber3d.mojo#L820)
+
+The ns/eval column divides 1t analysis time by the number of patch trial
+attempts. A separate 8t run counts entries to the section trial kernels and
+checks its roof trace against the timed run. The counts use 40 patch lanes
+per section in 2D after coordinate coalescing and 240 in 3D. They exclude
+cache hits and deferred commit replay. The estimate includes global solve,
+commit and revert time in the numerator. A 3D ElasticPP spot check at 1t
+counted 1,155,390 trials against 1,151,190 at 8t, a difference of 0.36%.
+Use `--count-threads 1` for a 1t denominator. The JSON also includes a
+fiber-only estimate weighted by the corresponding profile share.
+
+Field counts are live top-level members of the 146-field generic record.
+They include the six common committed/trial response members, material
+history, and material-specific response flags. They exclude shared
+dispatch bookkeeping and dormant fields touched only by unconditional
+generic copies. Concrete02 and Steel02 counts include the plastic-strain
+and alpha slots their generic trial code passes through. A nested history
+or list counts as one top-level field, with its size described in the last
+column. [Point state](../src/mojo/materials/uniaxial/core.mojo#L388),
+[trial, commit and revert](../src/mojo/materials/uniaxial/ops.mojo#L341)
+
+Rows are ordered by strict overhead share in 3D where available, with 2D
+shares used for 2D-only rows. Each ceiling uses `1 / (1 - share)` for its
+corresponding overhead estimate. An em dash in the broad column means the
+profile could not isolate constitutive arithmetic inside the mixed symbols.
+Very high broad estimates are grouped at >10× because their arithmetic
+denominators are small. SteelDRC is high in the ranking because its list
+copies are visible by type and add to generic commit and dispatch costs.
+
+Two-dimensional and three-dimensional results are ordered the same way
+within each cell. Candidate timings use one measured run per thread count,
+with retiming at lower load for cases affected by other worktrees and
+fresh profiles when material parameters changed. Timing endpoint
+one-minute load ranged from 1.8 to 13.4. Small differences
+in the rankings and 8t timings are directional. The piecewise
+models use early breakpoints. Sampled 3D patch strains crossed those
+breakpoints in ElasticPP, ElasticMultiLinear and MultiLinear. The FRP case uses the explicit ultimate-point
+form after the unjacketed 3D configuration failed local compatibility.
+
+| Rank | Material | Dim | s, 1t / 8t | RSS MiB, 1t / 8t | Overhead, strict / broad | Ceiling, strict / broad | 1t ns / eval | Fields | History and implementation |
+| ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 1 | SteelDRC | 2D<br>3D | 2.143 / 1.070<br>29.259 / 8.867 | 209 / 210<br>3810 / 3817 | 47% / 63%<br>65% / 73% | 1.89× / 2.70×<br>2.87× / 3.65× | 88<br>122 | 7 | Copies trial/committed step state, including two reversal-side lists. |
+| 2 | ElasticPP | 2D<br>3D | 1.265 / 0.926<br>9.924 / 4.484 | 170 / 170<br>2885 / 2892 | 44% / 98%<br>65% / 96% | 1.78× / >10×<br>2.86× / >10× | 35<br>36 | 10 | Plastic strain pair, response energy and retain-tangent flag. |
+| 3 | ElasticMultiLinear | 2D<br>3D | 0.933 / 0.422<br>9.182 / 4.498 | 169 / 170<br>2884 / 2892 | 36% / 96%<br>62% / 94% | 1.56× / >10×<br>2.67× / >10× | 24<br>30 | 8 | Shared piecewise curve and a per-fiber segment cursor. |
+| 4 | MultiLinear | 2D<br>3D | 0.946 / 0.486<br>10.052 / 5.000 | 175 / 174<br>3028 / 3034 | 41% / 97%<br>59% / 94% | 1.70× / >10×<br>2.41× / >10× | 25<br>35 | 7 | Per-fiber mutable segment list. Commit moves positive and negative anchors. |
+| 5 | Steel01 (iso) | 2D | 0.825 / 0.514 | 170 / 170 | 55% / 99% | 2.23× / >10× | 38 | 17 | Ten reversal and envelope-shift slots plus response energy. |
+| 6 | ElasticPPGap | 2D<br>3D | 1.066 / 0.497<br>12.169 / 5.754 | 171 / 171<br>2942 / 2949 | 55% / —<br>53% / — | 2.23× / —<br>2.14× / — | 25<br>24 | 7 | Two moving gap/yield edges. Preserve damage and asymmetric reversal. |
+| 7 | MinMax(Concrete02) | 2D<br>3D | 0.995 / 0.428<br>12.813 / 5.403 | 170 / 171<br>2884 / 2892 | 33% / 84%<br>49% / 83% | 1.49× / 6.10×<br>1.96× / 5.82× | 24<br>31 | 15 | Concrete02 history plus failure flags and hidden response. Sidecar on existing bank is plausible. |
+| 8 | ConfinedConcrete01 | 2D<br>3D | 1.007 / 0.398<br>12.820 / 5.181 | 170 / 170<br>2885 / 2892 | 28% / —<br>48% / — | 1.39× / —<br>1.92× / — | 21<br>22 | 12 | Three extra committed/trial pairs. Shared confinement envelope. |
+| 9 | SteelMP | 2D<br>3D | 1.394 / 0.481<br>12.973 / 5.042 | 175 / 173<br>2999 / 3006 | 21% / 45%<br>44% / 70% | 1.27× / 1.83×<br>1.79× / 3.30× | 56<br>55 | 7 | Two 8-field cyclic histories. |
+| 10 | Hardening | 2D | 0.583 / 0.320 | 169 / 170 | 43% / 99% | 1.77× / >10× | 26 | 11 | Plastic strain and accumulated strain pairs plus retain-response flag. 3D kernel exists. |
+| 11 | ConcreteSakaiKawashima | 2D<br>3D | 1.359 / 0.505<br>14.888 / 5.291 | 169 / 170<br>2885 / 2892 | 27% / 81%<br>41% / 89% | 1.37× / 5.20×<br>1.69× / 9.02× | 28<br>27 | 6 | Compression envelope and retained tangent at zero strain. |
+| 12 | Steel03 | 2D<br>3D | 2.020 / 0.565<br>16.214 / 5.641 | 173 / 173<br>3027 / 3035 | 15% / 30%<br>35% / 51% | 1.18× / 1.44×<br>1.55× / 2.06× | 81<br>68 | 7 | Two 10-field histories, including variable curvature. |
+| 13 | Concrete06 | 2D<br>3D | 1.797 / 0.600<br>18.431 / 7.279 | 174 / 175<br>3028 / 3035 | 18% / 53%<br>33% / 55% | 1.23× / 2.12×<br>1.50× / 2.22× | 36<br>37 | 7 | Two 10-field compression/tension histories. Shared parameters. |
+| 14 | Fatigue(Steel02) | 2D<br>3D | 1.663 / 0.660<br>22.917 / 6.476 | 170 / 171<br>2885 / 2892 | 14% / 31%<br>29% / 41% | 1.16× / 1.44×<br>1.40× / 1.69× | 66<br>97 | 28 | Steel02 response/history plus a 14-field rainflow state including parameter record. |
+| 15 | FRPConfinedConcrete02 | 2D<br>3D | 2.669 / 0.860<br>23.930 / 9.058 | 182 / 180<br>3405 / 3412 | 17% / 46%<br>28% / 55% | 1.20× / 1.87×<br>1.40× / 2.20× | 58<br>55 | 7 | Explicit ultimate point. Two 25-field histories plus previous response and confinement data. |
+| 16 | MinMax(Steel02) | 2D<br>3D | 1.569 / 0.533<br>21.276 / 6.153 | 170 / 170<br>2885 / 2891 | 17% / 34%<br>27% / 40% | 1.20× / 1.52×<br>1.38× / 1.65× | 62<br>90 | 28 | Steel02 history plus failure flags and hidden response. Same wrapper sidecar. |
+| 17 | ECC01 | 2D<br>3D | 3.232 / 0.915<br>25.913 / 7.903 | 172 / 172<br>2957 / 2964 | 12% / 65%<br>25% / 67% | 1.14× / 2.88×<br>1.33× / 3.06× | 27<br>25 | 7 | Two 5-field histories. Reversal and branch rules. |
+| 18 | ASDConcrete1D | 2D<br>3D | 4.631 / 1.623<br>40.637 / 14.095 | 216 / 216<br>3973 / 3980 | 11% / 50%<br>18% / 38% | 1.13× / 2.02×<br>1.22× / 1.61× | 32<br>42 | 8 | Two 9-field responses, damage laws, regularization and IMPL-EX state. |
+| 19 | ConcreteCM | 2D<br>3D | 4.774 / 1.354<br>47.665 / 11.434 | 193 / 193<br>3201 / 3209 | 11% / 29%<br>14% / 29% | 1.12× / 1.41×<br>1.16× / 1.42× | 100<br>102 | 7 | Monotonic envelope measured. Two 19-field wall histories allocated. |
+| 20 | ReinforcingSteel | 2D<br>3D | 5.574 / 1.507<br>56.425 / 12.770 | 227 / 229<br>4498 / 4504 | 9% / 17%<br>11% / 19% | 1.10× / 1.21×<br>1.12× / 1.23× | 179<br>193 | 7 | Large 68-field nested record with 11 curves and two 11-value arrays. |
+| 21 | Concrete07 | 2D | 5.939 / 1.838 | 175 / 176 | 7% / 30% | 1.08× / 1.42× | 103 | 7 | Two 18-field histories. Preserve crack-closure and combined-response semantics. |
+| — | Concrete02+Steel02 | 2D<br>3D | 0.230 / 0.074<br>0.854 / 0.302 | 40 / 40<br>102 / 107 | —<br>— | —<br>— | 8<br>3 | 14 / 27 | Already banked. Counts are generic equivalents for Concrete02 and Steel02. |
+
+The omissions below are convergence failures on the shared benchmark
+frames. All listed factories passed the release probe.
+
+- **Concrete07, 3D.** The gravity solve or force-based element compatibility
+  failed across parameter retries, including runs with a 50-iteration gravity budget.
+
+The ConcreteCM row measures its released monotonic-envelope option. The
+cyclic input failed transient convergence in 2D and force-based element
+compatibility in 3D. Four cyclic parameter retries failed the 2D screen.
+The envelope row characterizes that option’s storage and arithmetic.
+
+#### Recommendation
+
+Prototype compact generic point storage first. Several overhead-heavy
+materials use 7–11 live top-level fields. Even ElasticMultiLinear and ElasticPP retain about
+2.8 GiB in the 3D frame, while the already-banked control uses 102 MiB.
+A small common response record with typed history payloads and
+material-specific commit and revert can target both resident size and
+the dormant slots visited today. Keep immutable material data shared.
+The 8t counters and the Concrete04 cache-hit result justify measuring
+memory traffic and repeated section trials alongside the payload size
+in that prototype.
+
+Use **ElasticPP, ElasticMultiLinear, ElasticPPGap, 2D Hardening, and
+MinMax(Concrete02)** as the first targets. The first three have small
+histories, and Hardening already has a 3D kernel to reuse. For MinMax,
+test a failure-state sidecar on the existing Concrete02 bank. The same
+3D frame with wide limits went from 0.854 to 12.813 s at 1t and from
+102 to 2,884 MiB when the wrapper sent its Concrete02 patches down the
+generic path. Preserve the committed failure and hidden-response rules.
+SteelDRC ranks high on measured overhead, with about one fifth of its
+3D samples in the typed reversal-side list copy alone. Reducing that
+cost calls for changing the nested history representation. MultiLinear
+also keeps mutable per-fiber segment state.
+
 ### Merge with the full command coverage (#49) at `f7c032a3`
 
 Measured 2026-12-03 on the Ryzen 7 9800X3D, after main took #49 (`002eb179`) and this work was merged with it. The 1-minute load was 1.2 to 4.4. Builds: `c7a3df51` is main's solver before #49 (the three commits between them do not touch `src/mojo`), `a7c02920` is the previous section before the merge.
