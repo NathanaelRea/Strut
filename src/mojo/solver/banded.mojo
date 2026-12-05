@@ -1,5 +1,6 @@
 from std.collections import List
 from std.os import abort
+from solver.analysis_failure import analysis_failure
 from solver.simd_contiguous import (
     axpy_float64_segments,
     dot_float64_segments,
@@ -37,7 +38,7 @@ def banded_gaussian_elimination(
     for k in range(n):
         var pivot = mat[k][bw]
         if pivot == 0.0:
-            raise Error("BandGeneral matrix is singular")
+            raise analysis_failure("BandGeneral matrix is singular")
         var inv_pivot = 1.0 / pivot
         var j_end = k + bw
         if j_end > n - 1:

@@ -75,6 +75,7 @@ from solver.assembly import (
     assemble_global_stiffness_and_internal_native_soa,
     assemble_internal_forces_typed_soa,
 )
+from solver.analysis_failure import analysis_failure
 from solver.banded import banded_gaussian_elimination, banded_matrix, estimate_bandwidth_typed
 from solver.dof import node_dof_index, require_dof_in_range
 from solver.profile import (
@@ -1449,7 +1450,7 @@ def run_static_nonlinear_load_control(
             if adaptive_step and replay_failure_path != "":
                 with open(replay_failure_path, "w") as failure:
                     failure.write(String(current_step_size) + " " + String(completed_updates))
-            raise Error("static_nonlinear did not converge")
+            raise analysis_failure("static_nonlinear did not converge")
         if adaptive_step:
             last_step_iters = max(step_converged_iters, completed_updates)
         domain.sync_committed_2d_beam_displacements(
@@ -3191,10 +3192,14 @@ def run_static_nonlinear_displacement_control(
                     session.fail(step, lambda_base, status=failure_status)
                     break
                 if path_active:
-                    raise Error("static_nonlinear did not converge (" + integrator_name + ")")
+                    raise analysis_failure(
+                        "static_nonlinear did not converge (" + integrator_name + ")"
+                    )
                 if failure_status == -2:
-                    raise Error("static_nonlinear did not converge (DisplacementControl predictor)")
-                raise Error("static_nonlinear did not converge (DisplacementControl)")
+                    raise analysis_failure(
+                        "static_nonlinear did not converge (DisplacementControl predictor)"
+                    )
+                raise analysis_failure("static_nonlinear did not converge (DisplacementControl)")
 
             profile.open(PROFILE_FRAME_UNIAXIAL_COMMIT_ALL)
             if committed_rayleigh:

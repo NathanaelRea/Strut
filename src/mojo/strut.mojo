@@ -19,6 +19,7 @@ from frontends.tcl.output_capture import OutputCapture
 from frontends.tcl.session import run_tcl_session_script
 from std.ffi import external_call
 from strut_gpu import require_gpu_backend
+from solver.analysis_failure import is_analysis_failure
 from engine_api import submit_case, run_session_stdio, CaseInput
 from solver.run_case.precheck import precheck_case_input_native, precheck_typed_case
 from std.os.path import dirname, realpath
@@ -348,7 +349,7 @@ def run_automatic_tcl(
                 explain_backend,
             )
         except error:
-            if "did not converge" not in String(error):
+            if not is_analysis_failure(error):
                 finish_tcl_journal(journal, False)
                 stdout.restore(True)
                 stderr.restore(True)

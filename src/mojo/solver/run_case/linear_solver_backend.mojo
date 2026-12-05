@@ -7,6 +7,7 @@ from std.memory.alloc import unsafe_alloc
 from std.sys import simd_width_of
 from std.os import abort, getenv
 
+from solver.analysis_failure import analysis_failure
 from solver.profile import RuntimeProfileMetrics
 from solver.assembly.context import SparseStageCachePointer, SparseStageStorage
 from solver.reorder import min_degree_order, rcm_order
@@ -3193,7 +3194,7 @@ def try_factorize_loaded(
 
 def factorize_loaded(mut backend: LinearSolverBackend, mut metrics: RuntimeProfileMetrics) raises:
     if not try_factorize_loaded(backend, metrics):
-        raise Error("linear system factorization failed")
+        raise analysis_failure("linear system factorization failed")
 
 
 def factorize_from_full_matrix(

@@ -1,4 +1,5 @@
 from solver.run_case.analysis.transient_state import HHTEndpointHistory
+from solver.analysis_failure import analysis_failure
 from tag_types import GeomTransfTag
 from solver.run_case.recorder import RecorderMode, RecorderSampler, records_each_algorithm_update
 from solver.assembly.context import (
@@ -3677,7 +3678,7 @@ def run_transient_nonlinear(
                     continue
                 session.fail(step, committed_time)
                 break
-            raise Error(
+            raise analysis_failure(
                 "transient_nonlinear did not converge at step "
                 + String(step + 1)
                 + " (time "

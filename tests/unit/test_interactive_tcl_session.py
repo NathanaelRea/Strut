@@ -360,3 +360,52 @@ analyze 6
     )
     assert run.returncode > 0
     assert "did not converge" in run.stderr
+
+
+@pytest.mark.parametrize(
+    "analysis, system, damped",
+    [
+        ("Static", "BandGeneral", False),
+        ("Static", "ProfileSPD", False),
+        ("Transient", "BandGeneral", False),
+        ("Transient", "BandGeneral", True),
+    ],
+)
+def test_positional_tcl_replays_singular_analysis(tmp_path, analysis, system, damped):
+    integrator = "LoadControl 1" if analysis == "Static" else "Newmark 0.5 0.25"
+    analyze_args = "1" if analysis == "Static" else "1 0.1"
+    damping = "damping SecStif 1 0.001\n" if damped else ""
+    damping_option = " -damp 1" if damped else ""
+    script = tmp_path / "singular.tcl"
+    script.write_text(
+        f"""model basic -ndm 1 -ndf 1
+node 1 0
+node 2 0 -mass 1
+node 3 0
+fix 1 1
+uniaxialMaterial Elastic 1 10
+uniaxialMaterial Elastic 2 0
+{damping}element zeroLength 1 1 2 -mat 1 -dir 1{damping_option}
+element zeroLength 2 1 3 -mat 2 -dir 1
+pattern Plain 1 Linear {{load 2 1; load 3 1}}
+constraints Plain
+numberer Plain
+system {system}
+algorithm Linear
+integrator {integrator}
+analysis {analysis}
+puts stdout "analyze=[analyze {analyze_args}]"
+puts stdout continued
+""",
+        encoding="utf-8",
+    )
+    solver = find_solver(ROOT)
+    # OpenSees 3.8.0 returns -3 to Tcl, then executes the next command.
+    for mode, flags in (("live", ["--interactive-tcl"]), ("automatic", [])):
+        run = subprocess.run(
+            [solver, *flags, script, "--output", tmp_path / mode],
+            capture_output=True,
+            text=True,
+        )
+        assert run.returncode == 0, run.stderr
+        assert run.stdout.splitlines() == ["analyze=-3", "continued"]

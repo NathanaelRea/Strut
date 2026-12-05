@@ -1,4 +1,5 @@
 from solver.run_case.input_types import RayleighInput
+from solver.analysis_failure import analysis_failure
 from elements.pipe_kernel import pipe_update
 from solver.assembly.pipe_loads import pipe_member_loads
 from solver.run_case.recorder import RecorderMode, RecorderSampler
@@ -656,7 +657,7 @@ def run_transient_linear[
         profile.close[record_events](PROFILE_FRAME_FACTORIZE)
         if not factored:
             if not session.enabled:
-                raise Error("transient linear system factorization failed")
+                raise analysis_failure("transient linear system factorization failed")
             session.fail(0, analysis.start_time)
             return
 
@@ -832,7 +833,7 @@ def run_transient_linear[
             profile.close[record_events](PROFILE_FRAME_FACTORIZE)
             if not factored:
                 if not session.enabled:
-                    raise Error("transient linear system factorization failed")
+                    raise analysis_failure("transient linear system factorization failed")
                 domain.revert_element_trials()
                 session.fail(step, t - dt)
                 break
