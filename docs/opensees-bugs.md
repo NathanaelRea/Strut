@@ -874,6 +874,28 @@ When parity work turns up OpenSees behavior that looks wrong, match it in Strut 
 - **Strut** The native command reports the missing node as a script error. The Python converter does not register `rigidLink`.
 - **Cases** No enabled direct-Tcl case invokes `rigidLink`.
 
+## Hysteretic can retain response from an earlier trial
+
+- **Source** `material/uniaxial/HystereticMaterial.cpp:206–225,451–477`.
+- **Effect** A trial within epsilon of the committed strain can leave stress,
+  tangent and loading direction from the preceding trial. Revert restores the
+  committed strain and stress and leaves the trial tangent at its previous value.
+- **Strut** The generic and flat fiber paths share the early returns. The flat
+  banks preserve the trial tangent on revert.
+- **Cases** `strut_parity_uniaxial_hysteretic`, `hysteretic_cycle` and
+  `tests/mojo/test_fiber_trial.mojo`.
+
+## Steel4 can merge parent curves during a discarded trial
+
+- **Source** `material/uniaxial/Steel4.cpp:502–517,554–611,699–722`.
+- **Effect** A trial can change the parent cursor and reversal origins. Revert
+  restores the committed step and leaves the cursor and origins at their current
+  values. On a merged curve, the finite-difference tangent probe also saves
+  properties at the perturbed strain.
+- **Strut** Both paths keep the parent store and its cursor outside the banks and
+  use the same merged-curve stress and tangent calculation.
+- **Cases** `strut_parity_material_steel4` and `tests/mojo/test_fiber_trial.mojo`.
+
 ## HystereticSM's negative XY alias uses the global coordinate order
 
 - **Source** `material/uniaxial/HystereticSMMaterial.cpp:144–172` and `:272–275`.

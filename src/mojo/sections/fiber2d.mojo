@@ -1,3 +1,10 @@
+from sections.fiber_flat_history import (
+    FlatFiberHistory,
+    FlatFiberResponse,
+    FlatFiberStrain,
+    FlatFiberStress,
+    fiber_flat_history_enabled,
+)
 from sections.interaction import InteractionSection, InteractionStrip, InteractionFiber
 from sections.nd_fiber import NDFiberSection
 from elements.beam_integration import BeamPointQuadrature
@@ -190,6 +197,9 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
     var concrete02_count: Int
     var concrete02_padded_count: Int
     var concrete02_instance_stride: Int
+    var flat_history: FlatFiberHistory
+    var flat_index_by_nonlinear_index: List[Int]
+    var fallback_nonlinear_indices: List[Int]
     var other_nonlinear_indices: List[Int]
     var runtime_other_states: List[UniMaterialState]
     var axial_equilibrium: List[AxialEquilibriumPoint]
@@ -330,6 +340,9 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.concrete02_count = 0
         self.concrete02_padded_count = 0
         self.concrete02_instance_stride = 0
+        self.flat_history = FlatFiberHistory()
+        self.flat_index_by_nonlinear_index = []
+        self.fallback_nonlinear_indices = []
         self.other_nonlinear_indices = []
         self.runtime_other_states = []
         self.axial_equilibrium = []
@@ -470,6 +483,9 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.concrete02_count = 0
         self.concrete02_padded_count = 0
         self.concrete02_instance_stride = 0
+        self.flat_history = FlatFiberHistory()
+        self.flat_index_by_nonlinear_index = []
+        self.fallback_nonlinear_indices = []
         self.other_nonlinear_indices = []
         self.runtime_other_states = []
         self.axial_equilibrium = []
@@ -614,6 +630,9 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.concrete02_count = copy.concrete02_count
         self.concrete02_padded_count = copy.concrete02_padded_count
         self.concrete02_instance_stride = copy.concrete02_instance_stride
+        self.flat_history = copy.flat_history
+        self.flat_index_by_nonlinear_index = copy.flat_index_by_nonlinear_index.copy()
+        self.fallback_nonlinear_indices = copy.fallback_nonlinear_indices.copy()
         self.other_nonlinear_indices = copy.other_nonlinear_indices.copy()
         self.runtime_other_states = copy.runtime_other_states.copy()
         self.axial_equilibrium = copy.axial_equilibrium.copy()
@@ -1119,11 +1138,16 @@ def fiber_section2d_runtime_alloc_instances(
                 _fiber_section2d_runtime_init_concrete02_slot(
                     sec_def, concrete02_instance_offset + concrete02_pos, mat_def
                 )
-            else:
+            elif sec_def.flat_index_by_nonlinear_index[i] < 0:
                 _fiber_section2d_runtime_init_slot(
                     sec_def, instance_offset + sec_def.elastic_count + i, mat_def
                 )
-    if sec_def.nonlinear_count > 0 and len(sec_def.other_nonlinear_indices) == 0:
+    sec_def.flat_history.allocate(old_count // sec_def.fiber_count, instance_count)
+    if (
+        sec_def.nonlinear_count > 0
+        and len(sec_def.other_nonlinear_indices) == 0
+        and sec_def.flat_history.rebuildable
+    ):
         sec_def.trial_response.resize(
             new_count // sec_def.fiber_count, FiberTrialResponse[FiberSection2dResponse, 2]()
         )
@@ -1526,20 +1550,37 @@ def _fiber_section2d_apply_other_nonlinear_fallback_from_offset(
     thermal: ThermalProfile2d = ThermalProfile2d(),
     cooling_predictor: Bool = False,
 ):
-    var count = len(sec_def.other_nonlinear_indices)
-    var first_state = (local_offset // sec_def.fiber_count) * count
-    for j in range(count):
-        var i = sec_def.other_nonlinear_indices[j]
+    if len(sec_def.fallback_nonlinear_indices) == 0:
+        return
+    var inst = local_offset // sec_def.fiber_count
+    var flat: List[FlatFiberResponse] = []
+    if len(sec_def.flat_history) > 0:
+        flat = sec_def.flat_history.evaluate[False](
+            inst, SIMD[DType.float64, 4](eps0, 0.0, kappa, 0.0)
+        )
+    var other_slot = inst * len(sec_def.other_nonlinear_indices)
+    for i in sec_def.fallback_nonlinear_indices:
         var y_rel = sec_def.nonlinear_y_rel[i]
         var area = sec_def.nonlinear_area[i]
-        ref state = sec_def.runtime_other_states[first_state + j]
-        ref mat = sec_def.nonlinear_mat_defs[i]
-        var strain = eps0 - y_rel * kappa
-        fiber_uniaxial_thermal_trial(
-            mat, state, strain, y_rel + sec_def.y_bar, thermal, cooling_predictor
-        )
-        var fs = state.sig_t * area
-        var ks = state.tangent_t * area
+        var flat_index = sec_def.flat_index_by_nonlinear_index[i]
+        var stress: Float64
+        var tangent: Float64
+        if flat_index >= 0:
+            var response = flat[flat_index]
+            stress = response[0]
+            tangent = response[1]
+        else:
+            ref state = sec_def.runtime_other_states[other_slot]
+            ref mat = sec_def.nonlinear_mat_defs[i]
+            var strain = eps0 - y_rel * kappa
+            fiber_uniaxial_thermal_trial(
+                mat, state, strain, y_rel + sec_def.y_bar, thermal, cooling_predictor
+            )
+            stress = state.sig_t
+            tangent = state.tangent_t
+            other_slot += 1
+        var fs = stress * area
+        var ks = tangent * area
         axial_force += fs
         moment_z += -fs * y_rel
         k11 += ks
@@ -2877,6 +2918,7 @@ def _build_fiber_section2d_def(
     uniaxial_defs: List[UniMaterialDef],
 ) -> FiberSection2dDef:
     var sec_def = FiberSection2dDef(fiber_offset, fiber_count, y_bar)
+    var flat_enabled = fiber_flat_history_enabled()
     var initial_k11 = 0.0
     var initial_k12 = 0.0
     var initial_k22 = 0.0
@@ -2904,7 +2946,9 @@ def _build_fiber_section2d_def(
             sec_def.nonlinear_mat_defs.append(mat_def)
             sec_def.steel02_family_position_by_nonlinear_index.append(-1)
             sec_def.concrete02_family_position_by_nonlinear_index.append(-1)
+            sec_def.flat_index_by_nonlinear_index.append(-1)
             if mat_def.strain_limits or mat_def.fatigue.enabled:
+                sec_def.fallback_nonlinear_indices.append(nonlinear_index)
                 sec_def.other_nonlinear_indices.append(nonlinear_index)
             elif mat_def.mat_type == UniMaterialTypeTag.Steel01 and not mat_def.steel01_isotropic():
                 sec_def.steel01_nonlinear_indices.append(nonlinear_index)
@@ -2927,7 +2971,14 @@ def _build_fiber_section2d_def(
                 )
                 sec_def.concrete02_nonlinear_indices.append(nonlinear_index)
             else:
-                sec_def.other_nonlinear_indices.append(nonlinear_index)
+                sec_def.fallback_nonlinear_indices.append(nonlinear_index)
+                var flat = sec_def.flat_history.add(
+                    def_index, mat_def, y_rel, 0.0
+                ) if flat_enabled else -1
+                sec_def.flat_index_by_nonlinear_index[nonlinear_index] = flat
+                if flat < 0:
+                    sec_def.other_nonlinear_indices.append(nonlinear_index)
+    sec_def.flat_history.finish_definition()
     sec_def.elastic_count = len(sec_def.elastic_y_rel)
     sec_def.nonlinear_count = len(sec_def.nonlinear_y_rel)
     var steel02_nonlinear_indices = sec_def.steel02_nonlinear_indices.copy()
@@ -3979,6 +4030,13 @@ def fiber_section2d_fiber_stress_strain(
         if sec_def.concrete02_family_position_by_nonlinear_index[i] >= 0:
             var slot = _fiber_section2d_runtime_concrete02_slot(sec_def, local_offset, i)
             return [sec_def.runtime_c2_sig_t[slot], sec_def.runtime_c2_eps_t[slot]]
+        var flat = sec_def.flat_index_by_nonlinear_index[i]
+        if flat >= 0:
+            var inst = local_offset // sec_def.fiber_count
+            return [
+                sec_def.flat_history.banked_trial_value(inst, flat, FlatFiberStress),
+                sec_def.flat_history.banked_trial_value(inst, flat, FlatFiberStrain),
+            ]
         for j in range(len(sec_def.other_nonlinear_indices)):
             if sec_def.other_nonlinear_indices[j] == i:
                 var section = local_offset // sec_def.fiber_count
@@ -4011,7 +4069,8 @@ def fiber_section2d_trial_resultants(
     )
     var axial = elastic[0]
     var moment = elastic[1]
-    var other_slot = (local_offset // sec_def.fiber_count) * len(sec_def.other_nonlinear_indices)
+    var inst = local_offset // sec_def.fiber_count
+    var other_slot = inst * len(sec_def.other_nonlinear_indices)
     for i in range(sec_def.nonlinear_count):
         ref mat = sec_def.nonlinear_mat_defs[i]
         var stress: Float64
@@ -4021,6 +4080,11 @@ def fiber_section2d_trial_resultants(
         elif sec_def.concrete02_family_position_by_nonlinear_index[i] >= 0:
             var slot = _fiber_section2d_runtime_concrete02_slot(sec_def, local_offset, i)
             stress = sec_def.runtime_c2_sig_c[slot] if committed else sec_def.runtime_c2_sig_t[slot]
+        elif sec_def.flat_index_by_nonlinear_index[i] >= 0:
+            var flat = sec_def.flat_index_by_nonlinear_index[i]
+            stress = sec_def.flat_history.committed_value(
+                inst, flat, FlatFiberStress
+            ) if committed else sec_def.flat_history.banked_trial_value(inst, flat, FlatFiberStress)
         elif not mat.strain_limits and (
             (mat.mat_type == UniMaterialTypeTag.Steel01 and not mat.steel01_isotropic())
             or mat.mat_type == UniMaterialTypeTag.Concrete01
@@ -4198,8 +4262,10 @@ def fiber_section2d_commit_from_offset(
             (local_offset // sec_def.fiber_count) * sec_def.concrete02_instance_stride,
             sec_def.concrete02_padded_count,
         )
+    var inst = local_offset // sec_def.fiber_count
+    sec_def.flat_history.finish_trial[True](inst, inst + 1)
     var other_count = len(sec_def.other_nonlinear_indices)
-    var other_base = (local_offset // sec_def.fiber_count) * other_count
+    var other_base = inst * other_count
     for j in range(other_count):
         # FiberSection2d retains the last trial resultant through a fatigue failure commit.
         uniaxial_commit[keep_fatigue_stress=True](sec_def.runtime_other_states[other_base + j])
@@ -4237,8 +4303,10 @@ def fiber_section2d_revert_trial_from_offset(
             (local_offset // sec_def.fiber_count) * sec_def.concrete02_instance_stride,
             sec_def.concrete02_padded_count,
         )
+    var inst = local_offset // sec_def.fiber_count
+    sec_def.flat_history.finish_trial[False](inst, inst + 1)
     var other_count = len(sec_def.other_nonlinear_indices)
-    var other_base = (local_offset // sec_def.fiber_count) * other_count
+    var other_base = inst * other_count
     for j in range(other_count):
         uniaxial_revert_trial(sec_def.runtime_other_states[other_base + j])
 
@@ -4336,6 +4404,7 @@ def fiber_section2d_commit_runtime_all(mut defs: List[FiberSection2dDef]):
                 inst * sec_def.concrete02_instance_stride,
                 sec_def.concrete02_padded_count,
             )
+        sec_def.flat_history.finish_trial[True](0, instance_count)
         for j in range(len(sec_def.runtime_other_states)):
             uniaxial_commit[keep_fatigue_stress=True](sec_def.runtime_other_states[j])
 
@@ -4373,5 +4442,6 @@ def fiber_section2d_revert_trial_runtime_all(mut defs: List[FiberSection2dDef]):
                 inst * sec_def.concrete02_instance_stride,
                 sec_def.concrete02_padded_count,
             )
+        sec_def.flat_history.finish_trial[False](0, instance_count)
         for j in range(len(sec_def.runtime_other_states)):
             uniaxial_revert_trial(sec_def.runtime_other_states[j])
