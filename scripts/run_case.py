@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+from contextlib import ExitStack
 import hashlib
 import json
 import math
@@ -124,7 +125,7 @@ def _prepare_direct_tcl_entry(
     return direct_tcl_support.prepare_direct_tcl_entry(
         entry_tcl,
         source_files or [entry_tcl],
-        case_root / "generated" / "_direct_tcl_context",
+        case_root / direct_tcl_support.CASE_MIRROR_PATH,
         manifest_path=manifest_path,
         excluded_roots=[case_root],
     )
@@ -622,6 +623,17 @@ def _run_element_replay(case_data, config, case_root, uv, env, verbose):
 
 
 def main():
+    with ExitStack() as cleanup:
+        _run_case(cleanup)
+
+
+def _remove_direct_tcl_mirror(case_root: Path) -> None:
+    mirror_root = case_root / direct_tcl_support.CASE_MIRROR_PATH
+    if mirror_root.exists():
+        shutil.rmtree(mirror_root)
+
+
+def _run_case(cleanup: ExitStack) -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("case_input")
     args = parser.parse_args()
@@ -688,6 +700,7 @@ def main():
     if is_tcl:
         assert entry_tcl is not None
         source_files = _resolve_direct_tcl_source_files(entry_tcl, manifest_path)
+        cleanup.callback(_remove_direct_tcl_mirror, case_root)
         runtime_entry_tcl, runtime_hash_inputs = _prepare_direct_tcl_entry(
             entry_tcl, case_root, source_files, manifest_path=manifest_path
         )

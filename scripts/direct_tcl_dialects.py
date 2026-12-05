@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Sequence
 
 
 PINNED_TCL_VERSION = "3.8.0"
@@ -215,7 +215,9 @@ TCL_UPGRADES: dict[str, tuple[str, Callable[[bytes], bytes]]] = {
 }
 
 
-def upgrade_mirrored_tcl(source_version: str, mirrored_dir: Path) -> list[Path]:
+def upgrade_mirrored_tcl(
+    source_version: str, mirrored_dir: Path, *, extra_scripts: Sequence[Path] = ()
+) -> list[Path]:
     """Upgrade mirrored files and return inputs for the parity cache hash."""
     passes: dict[str, Callable[[bytes], bytes]] = {}
     version = source_version
@@ -232,7 +234,7 @@ def upgrade_mirrored_tcl(source_version: str, mirrored_dir: Path) -> list[Path]:
         return []
 
     hash_inputs = []
-    for script in sorted(mirrored_dir.rglob("*.tcl")):
+    for script in sorted({*mirrored_dir.rglob("*.tcl"), *extra_scripts}):
         original = script.read_bytes()
         upgraded = original
         for upgrade in passes.values():

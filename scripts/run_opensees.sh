@@ -76,7 +76,7 @@ prepare_runtime() {
   fi
 }
 
-run_script() {
+run_script() (
   local script_path="$1"
   local example_name="$2"
   local output_override="${3:-}"
@@ -105,6 +105,7 @@ run_script() {
   script_dir_name="$(basename "$script_dir")"
   local work_root
   work_root="$(mktemp -d)"
+  trap 'rm -rf -- "$work_root"' EXIT
   local mirrored_parent="${work_root}/$(basename "$script_parent")"
   local mirrored_script_dir="${mirrored_parent}/${script_dir_name}"
   local run_start_stamp="${work_root}/run_start.stamp"
@@ -154,8 +155,7 @@ run_script() {
     mkdir -p "${analysis_dir}/$(dirname "$rel_path")"
     cp "$produced_file" "${analysis_dir}/${rel_path}"
   done < <(find "$mirrored_script_dir" -type f -newer "$run_start_stamp" -print0)
-  rm -rf "$work_root"
-}
+)
 
 discover_scripts() {
   shopt -s nullglob

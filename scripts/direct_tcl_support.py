@@ -9,6 +9,18 @@ from pathlib import Path
 from typing import Sequence
 
 
+_FIXTURES_ROOT = Path(__file__).resolve().parents[1] / "tests" / "fixtures"
+CASE_MIRROR_PATH = Path("generated") / "_direct_tcl_context"
+
+# These cases write recorder files beside their entry Tcl. Their shared archive
+# siblings contain fixture inputs and are never destinations for Tcl output.
+_OPENSEES_LOCAL_OUTPUT_ENTRIES = {
+    Path("strut_concrete_s_cyclic_wall/wall.tcl"),
+    Path("strut_shell_element_check/model.tcl"),
+}
+_OPENSEES_SHARED_ARCHIVES = ("OpenSeesExamples", "OpenSeesPyDoc")
+
+
 PARITY_METADATA_KEYS = (
     "parity_tolerance",
     "parity_tolerance_by_category",
@@ -160,7 +172,10 @@ def _copy_direct_tcl_shared_assets(
             continue
         if not source.is_dir():
             continue
-        shutil.copytree(source, target, dirs_exist_ok=True)
+        if source.is_symlink():
+            target.symlink_to(source.resolve(), target_is_directory=True)
+        else:
+            shutil.copytree(source, target, dirs_exist_ok=True)
         mirrored_inputs.extend(
             sorted(path.resolve() for path in child.rglob("*") if path.is_file())
         )
@@ -990,17 +1005,26 @@ def _patch_direct_tcl_compatibility(
 
 
 def _apply_manifest_runtime_setup(
-    mirrored_script_dir: Path, manifest_path: Path | None
+    mirrored_script_dir: Path, mirror_root: Path, manifest_path: Path | None
 ) -> tuple[list[str], list[str], list[Path]]:
     if manifest_path is None or not manifest_path.exists():
         return [], [], []
     manifest = load_direct_tcl_manifest(manifest_path)
     extra_hash_inputs: list[Path] = []
 
+    def output_path(raw_path: str) -> Path:
+        path = mirrored_script_dir / raw_path
+        if not path.resolve().is_relative_to(mirror_root.resolve()):
+            raise SystemExit(
+                f"direct Tcl manifest output must stay in its mirror: "
+                f"{manifest_path}: {raw_path}"
+            )
+        return path
+
     raw_aliases = manifest.get("file_aliases")
     if isinstance(raw_aliases, dict):
         for alias_rel, target_rel in sorted(raw_aliases.items()):
-            alias_path = mirrored_script_dir / str(alias_rel)
+            alias_path = output_path(str(alias_rel))
             target_path = mirrored_script_dir / str(target_rel)
             if not target_path.exists():
                 raise SystemExit(
@@ -1013,7 +1037,7 @@ def _apply_manifest_runtime_setup(
     raw_extra_files = manifest.get("extra_files")
     if isinstance(raw_extra_files, dict):
         for rel_path, content in sorted(raw_extra_files.items()):
-            dest = mirrored_script_dir / str(rel_path)
+            dest = output_path(str(rel_path))
             dest.parent.mkdir(parents=True, exist_ok=True)
             if isinstance(content, list):
                 text = "\n".join(str(line) for line in content) + "\n"
@@ -1031,7 +1055,7 @@ def _apply_manifest_runtime_setup(
                 raise SystemExit(
                     f"direct Tcl manifest synthetic_ground_motions entry requires path: {manifest_path}"
                 )
-            dest = mirrored_script_dir / str(spec["path"])
+            dest = output_path(str(spec["path"]))
             dest.parent.mkdir(parents=True, exist_ok=True)
             param_kwargs = {
                 key: value
@@ -1087,26 +1111,64 @@ def prepare_direct_tcl_entry(
     if mirror_root_resolved not in excluded:
         excluded.append(mirror_root_resolved)
 
+    shared_archives = []
+    if (
+        script_parent == (_FIXTURES_ROOT / "opensees").resolve()
+        and entry_path.relative_to(script_parent) in _OPENSEES_LOCAL_OUTPUT_ENTRIES
+        and resolved_sources == [entry_path]
+    ):
+        for name in _OPENSEES_SHARED_ARCHIVES:
+            archive = script_parent / name
+            if (
+                archive.is_dir()
+                and not (script_dir / name).exists()
+                and not any(path.is_relative_to(archive) for path in excluded)
+            ):
+                shared_archives.append(archive)
+
     def _ignore(dirpath: str, names: list[str]) -> set[str]:
         resolved_dir = Path(dirpath).resolve()
         ignored: set[str] = set()
-        for excluded_root in excluded:
+        for excluded_root in (*excluded, *shared_archives):
             if excluded_root.parent == resolved_dir:
                 ignored.add(excluded_root.name)
         return ignored
 
-    if script_dir.name == "strut_parity" and script_parent.name == "fixtures":
-        mirrored_script_dir = mirrored_parent / script_dir.name
+    mirrored_script_dir = mirrored_parent / script_dir.name
+    is_fixture_bundle = script_parent == _FIXTURES_ROOT.resolve()
+    if is_fixture_bundle:
         shutil.copytree(
             script_dir, mirrored_script_dir, dirs_exist_ok=True, ignore=_ignore
         )
+        bundle_inputs = list(resolved_sources)
+        if manifest_path is not None and manifest_path.is_file():
+            manifest = load_direct_tcl_manifest(manifest_path)
+            aliases = manifest.get("file_aliases")
+            if isinstance(aliases, dict):
+                for target_rel in aliases.values():
+                    target_path = Path(str(target_rel))
+                    if not target_path.is_absolute():
+                        target_path = Path(os.path.abspath(script_dir / target_path))
+                        if target_path.is_relative_to(script_parent):
+                            bundle_inputs.append(target_path)
         shared_asset_inputs = []
+        for source_path in dict.fromkeys(bundle_inputs):
+            if not source_path.is_relative_to(script_dir):
+                target = mirrored_parent / source_path.relative_to(script_parent)
+                if source_path.is_file():
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(source_path, target)
+                    if source_path not in resolved_sources:
+                        shared_asset_inputs.append(source_path.resolve())
         compat_alias_inputs = []
     else:
         shutil.copytree(
             script_parent, mirrored_parent, dirs_exist_ok=True, ignore=_ignore
         )
-        mirrored_script_dir = mirrored_parent / script_dir.name
+        for archive in shared_archives:
+            (mirrored_parent / archive.name).symlink_to(
+                archive, target_is_directory=True
+            )
         shared_asset_inputs = _copy_direct_tcl_shared_assets(
             script_dir, mirrored_parent
         )
@@ -1178,27 +1240,33 @@ def prepare_direct_tcl_entry(
                     f"recorder_sample_dt must be positive in {manifest_path}"
                 )
     for source_path in patch_sources:
-        relative_path = source_path.relative_to(script_dir)
+        relative_path = source_path.relative_to(script_parent)
         _patch_direct_tcl_compatibility(
-            mirrored_script_dir / relative_path,
+            mirrored_parent / relative_path,
             source_path,
             recorder_sample_dt,
             transient_step_cap if source_path == entry_path else None,
             standalone=source_path == entry_path and len(resolved_sources) == 1,
         )
     prelude_lines, postlude_lines, manifest_hash_inputs = _apply_manifest_runtime_setup(
-        mirrored_script_dir, manifest_path
+        mirrored_script_dir, mirror_root, manifest_path
     )
     dialect_hash_inputs = []
     if tcl_source_version is not None:
         from direct_tcl_dialects import upgrade_mirrored_tcl
 
         dialect_hash_inputs = upgrade_mirrored_tcl(
-            tcl_source_version, mirrored_script_dir
+            tcl_source_version,
+            mirrored_script_dir,
+            extra_scripts=[
+                mirrored_parent / path.relative_to(script_parent)
+                for path in resolved_sources
+                if not path.is_relative_to(script_dir)
+            ],
         )
         # Hash the upstream sources as well as the staged rewrites.
         for staged in list(dialect_hash_inputs):
-            source = script_dir / staged.relative_to(mirrored_script_dir)
+            source = script_parent / staged.relative_to(mirrored_parent)
             if source.is_file() and source not in dialect_hash_inputs:
                 dialect_hash_inputs.append(source)
 
