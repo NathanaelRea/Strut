@@ -83,6 +83,20 @@ struct RecorderOutput[indexed: Bool, overwrite: Bool](Movable):
         self.recorder_element_file_indices = []
         self.recorder_section_file_indices = []
 
+    def index_existing_outputs(mut self, files: List[String]):
+        for i in range(len(self.output_file_index), len(files)):
+            self.output_file_index[files[i]] = i
+
+    def append_named(
+        mut self,
+        mut files: List[String],
+        mut buffers: List[String],
+        name: String,
+        values: List[Float64],
+    ):
+        var index = _output_buffer_index(files, buffers, self.output_file_index, name)
+        append_recorder_row(buffers[index], values)
+
     def prepare_indexed_outputs(
         mut self,
         model: AnalysisModel,
@@ -109,8 +123,7 @@ struct RecorderOutput[indexed: Bool, overwrite: Bool](Movable):
         if len(transient_output_files) != len(transient_output_buffers):
             abort("output files/buffers length mismatch")
 
-        for i in range(len(transient_output_files)):
-            self.output_file_index[transient_output_files[i]] = i
+        self.index_existing_outputs(transient_output_files)
 
         var recorder_count = len(recorders)
         self.recorder_node_dof_index_offsets.resize(recorder_count, -1)
@@ -150,13 +163,15 @@ struct RecorderOutput[indexed: Bool, overwrite: Bool](Movable):
                     if node_id >= len(id_to_index) or id_to_index[node_id] < 0:
                         abort("recorder node not found")
                     var node_index = id_to_index[node_id]
-                    var filename = recorder_filename[RecorderTarget.Node](rec.output, node_id)
-                    var file_index = _output_buffer_index(
-                        transient_output_files,
-                        transient_output_buffers,
-                        self.output_file_index,
-                        filename,
-                    )
+                    var file_index = -1
+                    if not rec.sink:
+                        var filename = recorder_filename[RecorderTarget.Node](rec.output, node_id)
+                        file_index = _output_buffer_index(
+                            transient_output_files,
+                            transient_output_buffers,
+                            self.output_file_index,
+                            filename,
+                        )
                     self.recorder_node_file_indices.append(file_index)
                     for j in range(rec.dof_count):
                         var dof = recorder_dofs_pool[rec.dof_offset + j]
@@ -216,15 +231,17 @@ struct RecorderOutput[indexed: Bool, overwrite: Bool](Movable):
                                 Array[Float64, 6](fill=0.0)
                             )
                     if not section_recorder:
-                        var filename = recorder_filename[RecorderTarget.Element](
-                            rec.output, elem_id
-                        )
-                        var file_index = _output_buffer_index(
-                            transient_output_files,
-                            transient_output_buffers,
-                            self.output_file_index,
-                            filename,
-                        )
+                        var file_index = -1
+                        if not rec.sink:
+                            var filename = recorder_filename[RecorderTarget.Element](
+                                rec.output, elem_id
+                            )
+                            file_index = _output_buffer_index(
+                                transient_output_files,
+                                transient_output_buffers,
+                                self.output_file_index,
+                                filename,
+                            )
                         self.recorder_element_file_indices.append(file_index)
 
             if section_recorder:
@@ -235,15 +252,17 @@ struct RecorderOutput[indexed: Bool, overwrite: Bool](Movable):
                     var elem_id = recorder_elements_pool[rec.element_offset + eidx]
                     for sidx in range(rec.section_count):
                         var sec_no = recorder_sections_pool[rec.section_offset + sidx]
-                        var filename = recorder_filename[RecorderTarget.Section](
-                            rec.output, elem_id, sec_no
-                        )
-                        var file_index = _output_buffer_index(
-                            transient_output_files,
-                            transient_output_buffers,
-                            self.output_file_index,
-                            filename,
-                        )
+                        var file_index = -1
+                        if not rec.sink:
+                            var filename = recorder_filename[RecorderTarget.Section](
+                                rec.output, elem_id, sec_no
+                            )
+                            file_index = _output_buffer_index(
+                                transient_output_files,
+                                transient_output_buffers,
+                                self.output_file_index,
+                                filename,
+                            )
                         self.recorder_section_file_indices.append(file_index)
 
             if rec.type_tag == RecorderTypeTag.Drift:
@@ -274,13 +293,18 @@ struct RecorderOutput[indexed: Bool, overwrite: Bool](Movable):
                 self.recorder_drift_i_dof_index[r] = node_dof_index(i_idx, dof, ndf)
                 self.recorder_drift_j_dof_index[r] = node_dof_index(j_idx, dof, ndf)
                 self.recorder_drift_denominator[r] = dx
-                var filename = recorder_filename[RecorderTarget.Drift](rec.output, i_node, j_node)
-                self.recorder_drift_file_index[r] = _output_buffer_index(
-                    transient_output_files,
-                    transient_output_buffers,
-                    self.output_file_index,
-                    filename,
-                )
+                var file_index = -1
+                if not rec.sink:
+                    var filename = recorder_filename[RecorderTarget.Drift](
+                        rec.output, i_node, j_node
+                    )
+                    file_index = _output_buffer_index(
+                        transient_output_files,
+                        transient_output_buffers,
+                        self.output_file_index,
+                        filename,
+                    )
+                self.recorder_drift_file_index[r] = file_index
 
     @always_inline
     def node_dof_index_base(
@@ -363,7 +387,21 @@ struct RecorderOutput[indexed: Bool, overwrite: Bool](Movable):
         values: List[Float64],
         envelope: Bool = False,
     ) raises:
-        if envelope and not rec.raw_envelope:
+        if rec.sink:
+            var sink = rec.sink.value()
+            var count = 0
+            comptime if Self.indexed and select_dofs:
+                if not envelope or select_envelope_dofs:
+                    count = rec.dof_count
+            sink[].fields(
+                Span(unsafe_ptr=values.unsafe_ptr(), length=len(values)),
+                model.recorder_dofs_pool,
+                rec.dof_offset,
+                count,
+                rec.sink_stride,
+            )
+            return
+        if envelope:
             comptime if Self.indexed:
                 var file_index = self.output_index[target](rec, r, first, second)
                 comptime if select_dofs and select_envelope_dofs:
@@ -389,7 +427,7 @@ struct RecorderOutput[indexed: Bool, overwrite: Bool](Movable):
             comptime if Self.overwrite:
                 output_file_path(out_dir.value(), filename).write_text(_format_values_line(values))
             else:
-                _append_recorder_row(files, buffers, filename, values)
+                self.append_named(files, buffers, filename, values)
 
     @always_inline
     def track_envelope(mut self, filename: String, values: List[Float64]):

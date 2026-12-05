@@ -92,12 +92,11 @@ def test_explicit_initial_and_committed_recorder_rows(tmp_path, kind):
             np.testing.assert_allclose(data, ref, rtol=2e-6, atol=1e-8)
 
 
-def test_reuse_recorder_path_after_removal(tmp_path, monkeypatch):
+def test_reuse_recorder_path_after_removal(tmp_path):
     from strut import opensees as ops
 
     history = tmp_path / "disp.out"
     other = tmp_path / "other.out"
-    monkeypatch.setenv("TMPDIR", str(tmp_path))
     ops.wipe()
     try:
         ops.model("basic", "-ndm", 2, "-ndf", 2)
@@ -120,10 +119,6 @@ def test_reuse_recorder_path_after_removal(tmp_path, monkeypatch):
         tag = ops.recorder("Node", "-file", str(history), *spec)
         ops.recorder("Node", "-file", str(other), *spec)
         assert ops.analyze(1) == 0
-        (scratch,) = tmp_path.glob("strut-python-*")
-        sources = sorted(scratch.glob("*.out"))
-        sources[0].unlink()
-        sources[1].write_bytes(b"")
         assert ops.analyze(1) == 0
         assert ops.remove("recorder", tag) is None
         assert history.read_bytes() == b"0.5 0.05\n1 0.1\n"

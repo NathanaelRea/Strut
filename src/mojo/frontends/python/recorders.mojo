@@ -1,42 +1,33 @@
-from std.ffi import external_call
-from std.os import SEEK_SET
+from std.memory.alloc import unsafe_alloc
+from solver.run_case.recorder_sink import RecorderSink, append_recorder_field as append_value
 from std.os.path import realpath
 from std.pathlib import Path
 
 from frontends.opensees.args import expect, require
 from frontends.opensees.value_args import ValueArgs
 from solver.run_case.input_types import CaseInput, ElementInput, NodeInput, RecorderInput
-from strut_io import RecorderFileStamp, recorder_file_stamp
 from tag_types import RecorderTypeTag
 
 
-struct FileRecorder(Copyable, Movable):
+struct FileRecorder(Movable):
+    var sink: Optional[Pointer[RecorderSink, MutUntrackedOrigin]]
+    var tag: Int
     var path: String
-    var files: List[String]
     var precision: Int
-    var time_file: String
     var lower_force: Bool
     var envelope: Bool
-    var delta_t: Float64
     var xml: Bool
-    var xml_opened: Bool
     var xml_metadata: String
-    var positions: List[RecorderFileStamp]
-    var output_stamp: RecorderFileStamp
 
     def __init__(out self, args: ValueArgs, dimension: Int) raises:
+        self.sink = None
+        self.tag = -1
         self.path = ""
-        self.files = []
         self.precision = 6
-        self.time_file = ""
         self.lower_force = dimension == 1 and args.word(1) in ["Element", "EnvelopeElement"]
         self.envelope = args.word(1) in ["EnvelopeNode", "EnvelopeElement"]
-        self.delta_t = 0.0
         self.xml = False
-        self.xml_opened = False
         self.xml_metadata = ""
-        self.positions = []
-        self.output_stamp = RecorderFileStamp(-1, 0, 0, 0)
         for i in range(2, args.count() - 1):
             var flag = args.token(i)
             if flag in ["-file", "-xml"]:
@@ -59,6 +50,7 @@ struct FileRecorder(Copyable, Movable):
         tag: Int,
         nodes: Dict[Int, NodeInput],
     ) raises:
+        self.tag = tag
         var include_time = False
         var no_elastic_beam_deformations = args.token(args.count() - 1) == "deformations"
         for i in range(2, args.count() - 1):
@@ -70,14 +62,14 @@ struct FileRecorder(Copyable, Movable):
                     "    <TimeOutput>\n        <ResponseType>time</ResponseType>\n   "
                     " </TimeOutput>\n"
                 )
+        var skipped: List[Int] = []
         for i in range(first, len(input.recorders)):
             ref recorder = input.recorders[i]
             var stem = "recorder_" + String(tag) + "_" + String(i - first)
             recorder.output = stem
             if recorder.type_tag == RecorderTypeTag.SessionTime:
-                self.time_file = stem + ".out"
-                recorder.output = self.time_file
-                self.delta_t = recorder.delta_t
+                skipped.append(i)
+                include_time = True
                 continue
             self.lower_force = self.lower_force and recorder.type_tag in [
                 RecorderTypeTag.ElementForce,
@@ -85,20 +77,14 @@ struct FileRecorder(Copyable, Movable):
                 RecorderTypeTag.EnvelopeElementForce,
                 RecorderTypeTag.EnvelopeElementLocalForce,
             ]
-            self.delta_t = recorder.delta_t
             if recorder.node_count > 0:
                 var node = input.recorder_nodes_pool[recorder.node_offset]
-                self.files.append(stem + "_node" + String(node) + ".out")
                 if self.xml:
                     expect(node in nodes, "XML node recorder requires an existing node")
                     self.xml_metadata += _node_metadata(
                         nodes[node], recorder, input.recorder_dofs_pool, self.precision
                     )
-            elif recorder.type_tag == RecorderTypeTag.Drift:
-                self.files.append(
-                    stem + "_i" + String(recorder.i_node) + "_j" + String(recorder.j_node) + ".out"
-                )
-            else:
+            elif recorder.type_tag != RecorderTypeTag.Drift:
                 var element = input.recorder_elements_pool[recorder.element_offset]
                 if (
                     no_elastic_beam_deformations
@@ -112,106 +98,48 @@ struct FileRecorder(Copyable, Movable):
                             break
                     if skip:
                         require(not self.xml, "XML elastic beam deformation spelling")
+                        skipped.append(i)
                         continue
                 if self.xml:
                     for item in input.elements:
                         if item.id == element:
                             self.xml_metadata += _element_metadata(item, recorder, nodes)
                             break
-                var name = stem + "_ele" + String(element)
-                if recorder.section_count > 0:
-                    name += "_sec" + String(input.recorder_sections_pool[recorder.section_offset])
-                self.files.append(name + ".out")
-        if include_time and len(input.recorders) > first and self.time_file == "":
-            self.time_file = "recorder_" + String(tag) + "_time.out"
-            var time_recorder = RecorderInput()
-            time_recorder.type_tag = RecorderTypeTag.SessionTime
-            time_recorder.output = self.time_file
-            time_recorder.delta_t = self.delta_t
-            input.recorders.append(time_recorder^)
-
-    def publish(mut self, scratch: String, finalize: Bool = False) raises:
-        if scratch == "" or (not len(self.files) and self.time_file == ""):
-            return
-
-        var directory = Path(scratch)
-        var paths: List[Path] = []
-        if self.time_file != "":
-            paths.append(directory / self.time_file)
-        for file in self.files:
-            paths.append(directory / file)
-        var positions: List[RecorderFileStamp] = []
-        for path in paths:
-            positions.append(recorder_file_stamp(path))
-
-        var output = Path(self.path)
-        # Envelope rows are snapshots, and XML is written as one document at
-        # close. For a replaced source or destination, rebuild all columns.
-        var rewrite = self.envelope or (self.xml and finalize) or not len(self.positions)
-        if not self.xml and not rewrite:
-            rewrite = not recorder_file_stamp(output).unchanged(self.output_stamp)
-        if not rewrite:
-            for i in range(len(paths)):
-                ref previous = self.positions[i]
-                ref current = positions[i]
-                if previous.size >= 0 and (
-                    not current.same_file(previous)
-                    or current.size < previous.size
-                    or (current.size == previous.size and not current.unchanged(previous))
-                ):
-                    rewrite = True
-                    break
-
-        var data: List[List[String]] = []
-        for i in range(len(paths)):
-            var offset = 0 if rewrite else max(0, self.positions[i].size)
-            data.append(read_rows(paths[i], positions[i], offset))
-        for i in range(1, len(data)):
-            expect(len(data[0]) == len(data[i]), "inconsistent recorder histories")
-
-        var text = String()
+        var header = String()
         if self.xml:
-            if len(data[0]) == 0 and not self.xml_opened:
-                self.positions = positions^
-                return
-            if not finalize:
-                if not self.xml_opened:
-                    # OpenSees buffers XML until the recorder stream is closed.
-                    output.write_text("")
-                    self.xml_opened = True
-                self.positions = positions^
-                return
-            text = (
+            header = (
                 '<?xml version="1.0" encoding="UTF-8"?>\n <OpenSees\n  xmlns:xsi ='
                 ' "http://www.w3.org/2001/XMLSchema-instance"\n  xsi:noNamespaceSchemaLocation ='
                 ' "http://OpenSees.berkeley.edu/xml-schema/xmlns/OpenSees.xsd">\n'
             )
-            text += self.xml_metadata + "    <Data>\n"
-        var format = "%." + String(self.precision) + "g"
-        for row in range(len(data[0])):
-            if self.xml:
-                text += "        "
-            var first = True
-            for i in range(len(data)):
-                var step = 2 if self.lower_force and (i > 0 or self.time_file == "") else 1
-                var column = 0
-                for field in data[i][row].split(" "):
-                    if field.byte_length() == 0:
-                        continue
-                    if column % step == 0:
-                        if not first:
-                            text += " "
-                        first = False
-                        append_value(text, Float64(field), format)
-                    column += 1
-            text += " \n" if self.xml else "\n"
-        if self.xml:
-            text += "        </Data>\n</OpenSees>\n"
-        if rewrite or text != "":
-            with open(output, "w" if rewrite else "a") as stream:
-                stream.write_all(text.as_bytes())
-            self.output_stamp = recorder_file_stamp(output)
-        self.positions = positions^
+            header += self.xml_metadata + "    <Data>\n"
+        var stream = RecorderSink(
+            self.path, self.precision, False, include_time, self.envelope, header^
+        )
+        var sink = unsafe_alloc[RecorderSink](1)
+        sink.unsafe_write(stream^)
+        self.sink = sink
+        for i in range(len(skipped) - 1, -1, -1):
+            if include_time and len(input.recorders) == first + 1:
+                input.recorders[skipped[i]].type_tag = RecorderTypeTag.SessionTime
+            else:
+                _ = input.recorders.pop(skipped[i])
+        for i in range(first, len(input.recorders)):
+            input.recorders[i].sink = sink
+            input.recorders[i].sink_stride = 2 if self.lower_force else 1
+
+    def __deinit__(deinit self):
+        if self.sink:
+            var sink = self.sink.value()
+            sink.unsafe_deinit_pointee()
+            sink.unsafe_free()
+
+    def flush(mut self, finalize: Bool = False) raises:
+        if self.sink:
+            if finalize:
+                self.sink.value()[].close()
+            else:
+                self.sink.value()[].flush()
 
 
 def _escaped_xml(value: String) -> String:
@@ -310,34 +238,3 @@ def _element_metadata(
     for label in labels:
         text += _response_type(label)
     return text + "    </ElementOutput>\n"
-
-
-def append_value(mut text: String, value: Float64, mut format: String) raises:
-    var buffer = Array[Byte, 96](uninitialized=True)
-    var count = external_call["strfromd", Int32](
-        buffer.unsafe_ptr(), UInt(len(buffer)), format.as_c_string_span().ptr(), value
-    )
-    expect(0 <= Int(count) < len(buffer), "could not format recorder value")
-    text += StringSlice(unsafe_from_utf8=Span(unsafe_ptr=buffer.unsafe_ptr(), length=Int(count)))
-
-
-def read_rows(path: Path, mut position: RecorderFileStamp, offset: Int) raises -> List[String]:
-    var rows: List[String] = []
-    if position.size <= offset:
-        return rows^
-    with open(path, "r") as stream:
-        # Match the libc binding used by Tcl output capture in test builds.
-        if (
-            offset != 0
-            and external_call["lseek", Int](Int32(stream.handle), offset, Int32(SEEK_SET)) < 0
-        ):
-            raise Error("could not seek in recorder scratch file: " + String(path))
-        var text = stream.read(position.size - offset)
-        # The solver flush writes whole rows synchronously. Leave any
-        # incomplete suffix unread if a scratch file was interrupted.
-        var complete = text.rfind("\n") + 1
-        position.size = offset + complete
-        for line in StringSlice(unsafe_from_utf8=text.as_bytes()[:complete]).split("\n"):
-            if line.byte_length():
-                rows.append(String(line))
-    return rows^

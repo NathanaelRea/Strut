@@ -1,3 +1,4 @@
+from std.collections import Dict
 from elements import ForceBeamColumn2dScratch, reset_force_beam_column2d_scratch
 from solver.run_case.recorder import RecorderTarget, recorder_filename
 from solver.run_case.analysis_context import AnalysisDomain, AnalysisModel
@@ -658,6 +659,9 @@ def run_modal_eigen(
     for i in range(modal_num_modes):
         values.append(eigvals_raw[order[i]])
 
+    var output_indices = Dict[String, Int]()
+    for i in range(len(static_output_files)):
+        output_indices[static_output_files[i]] = i
     var wrote_eigenvalues = False
     for r in range(len(recorders)):
         var rec = recorders[r]
@@ -672,6 +676,7 @@ def run_modal_eigen(
             _append_output(
                 static_output_files,
                 static_output_buffers,
+                output_indices,
                 recorder_filename[RecorderTarget.Eigenvalues](output),
                 eig_lines,
             )
@@ -700,6 +705,7 @@ def run_modal_eigen(
                 _append_output(
                     static_output_files,
                     static_output_buffers,
+                    output_indices,
                     filename,
                     _format_values_line(values),
                 )

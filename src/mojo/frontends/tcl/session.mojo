@@ -1,3 +1,4 @@
+from solver.run_case.recorder_sink import RecorderSink, copy_recorder_rows
 from frontends.opensees.reply import Reply
 from tag_types import AnalysisAlgorithmTag, IntegratorTypeTag
 from frontends.opensees.commands.stochastic_process import definition_commands
@@ -17,7 +18,6 @@ from std.os import getenv
 from std.os.path import dirname, realpath
 from std.pathlib import Path
 from solver.run_case.input_types import RecorderInput
-from solver.run_case.recorder.output import RecorderTarget, recorder_filename
 from strut_io import CaseSourceInfo, make_output_dir
 from tag_types import RecorderTypeTag
 from frontends.opensees.args import expect, require
@@ -41,7 +41,6 @@ from .arguments import (
 from .recorder_metadata import json_string
 from .fiber_body import handle_fiber_body_command
 from frontends.opensees.commands.process_timer import tcl_timer_command
-from .recorder_envelope import envelope_rows as reduce_envelope_rows
 from .runtime import TclRuntime, is_serial_command
 from .reliability import TclReliability
 from .host import TclHost
@@ -60,34 +59,30 @@ from .reply import (
 
 
 struct _RecorderGroup(Movable):
+    var sink: Optional[Pointer[RecorderSink, MutUntrackedOrigin]]
+    var sink_path: String
     var tag: Int
     var name: String
-    var time_file: String
     var algorithm_iteration: Bool
     var category: String
     var include_time: Bool
-    var files: List[String]
     var lower_force: Bool
-    var start_step: Int
-    var envelope_start: Int
-    var envelope_reset: Optional[Int]
-    var last_explicit_time: Float64
-    var explicit: List[Tuple[Int, Float64, String]]
 
-    def __init__(out self, tag: Int, var name: String, include_time: Bool, start_step: Int):
+    def __init__(out self, tag: Int, var name: String, include_time: Bool):
+        self.sink = None
+        self.sink_path = ""
         self.tag = tag
         self.name = name^
-        self.time_file = ""
         self.algorithm_iteration = False
         self.category = ""
         self.include_time = include_time
-        self.files = []
         self.lower_force = False
-        self.start_step = start_step
-        self.envelope_start = 0
-        self.envelope_reset = None
-        self.last_explicit_time = 0.0
-        self.explicit = []
+
+    def __deinit__(deinit self):
+        if self.sink:
+            var sink = self.sink.value()
+            sink.unsafe_deinit_pointee()
+            sink.unsafe_free()
 
 
 def check_recorder_path(name: String) raises:
@@ -144,7 +139,6 @@ struct _TclSessionScript:
     var converted_file: Bool
     var reliability: TclReliability
     var analyzed: Bool
-    var committed_steps: Int
     var domain_replay: Bool
     var output: String
     var scratch: String
@@ -191,7 +185,6 @@ struct _TclSessionScript:
         self.runtime = TclRuntime()
         self.reliability = TclReliability()
         self.analyzed = False
-        self.committed_steps = 0
 
     def track_modal(mut self, interp: Raw, words: Words, n: Int) raises -> Bool:
         if n < 3 or word(words, 1) != "Node":
@@ -321,7 +314,7 @@ struct _TclSessionScript:
                     for row in physical:
                         output.write(prefix + row + "\n")
 
-    def track_recorder(mut self, words: Words, count: Int, start: Int) raises:
+    def track_recorder(mut self, interp: Raw, words: Words, count: Int, start: Int) raises:
         if self.session.compute_only or start == len(self.session.builder.input.recorders):
             return
         var name = String()
@@ -338,9 +331,7 @@ struct _TclSessionScript:
         check_recorder_path(name)
         for i in range(len(self.recorder_groups)):
             require(self.recorder_groups[i].name != name, "reused interactive recorder filename")
-        var group = _RecorderGroup(
-            self.session.recorder_tag - 1, name^, include_time, self.committed_steps
-        )
+        var group = _RecorderGroup(self.session.recorder_tag - 1, name^, include_time)
         for i in range(start, len(self.session.builder.input.recorders)):
             ref rec = self.session.builder.input.recorders[i]
             if self.session.live and series >= 0:
@@ -348,17 +339,8 @@ struct _TclSessionScript:
             var stem = "__tcl_recorder_" + String(self.next_recorder_output)
             self.next_recorder_output += 1
             rec.output = stem
-            rec.raw_envelope = rec.type_tag in [
-                RecorderTypeTag.EnvelopeNodeDisplacement,
-                RecorderTypeTag.EnvelopeNodeAcceleration,
-                RecorderTypeTag.EnvelopeElementForce,
-                RecorderTypeTag.EnvelopeElementLocalForce,
-            ]
             if i == start:
                 group.algorithm_iteration = rec.algorithm_iteration
-                if include_time:
-                    rec.query_time = True
-                    group.time_file = stem + "_time.out"
             if rec.type_tag in [
                 RecorderTypeTag.NodeDisplacement,
                 RecorderTypeTag.NodeReaction,
@@ -367,8 +349,6 @@ struct _TclSessionScript:
                 RecorderTypeTag.EnvelopeNodeDisplacement,
                 RecorderTypeTag.EnvelopeNodeAcceleration,
             ]:
-                var tag = self.session.builder.input.recorder_nodes_pool[rec.node_offset]
-                group.files.append(recorder_filename[RecorderTarget.Node](stem, tag))
                 if rec.type_tag == RecorderTypeTag.NodeDisplacement:
                     group.category = "node_displacement"
                 elif rec.type_tag == RecorderTypeTag.NodeVelocity:
@@ -382,9 +362,6 @@ struct _TclSessionScript:
                 else:
                     group.category = "node_reaction"
             elif rec.type_tag == RecorderTypeTag.Drift:
-                group.files.append(
-                    recorder_filename[RecorderTarget.Drift](stem, rec.i_node, rec.j_node)
-                )
                 group.category = "drift"
             else:
                 require(rec.element_count == 1, "interactive recorder " + word(words, count - 1))
@@ -394,10 +371,8 @@ struct _TclSessionScript:
                     RecorderTypeTag.SectionDeformation,
                     RecorderTypeTag.SectionFiberStressStrain,
                 ]
-                var section = 0
                 if section_response:
                     require(rec.section_count == 1, "interactive multi-section recorder")
-                    section = self.session.builder.input.recorder_sections_pool[rec.section_offset]
                     if rec.type_tag == RecorderTypeTag.SectionForce:
                         group.category = "section_force"
                     elif rec.type_tag == RecorderTypeTag.SectionDeformation:
@@ -443,14 +418,33 @@ struct _TclSessionScript:
                                 break
                 else:
                     require(False, "interactive recorder " + word(words, count - 1))
-                group.files.append(
-                    recorder_filename[RecorderTarget.Section](
-                        stem, tag, section
-                    ) if section_response else recorder_filename[RecorderTarget.Element](stem, tag)
-                )
+        var envelope = group.category.startswith("envelope_")
+        if group.name.startswith("/"):
+            group.sink_path = group.name
+            if self.journal_files:
+                save_tcl_file(interp, group.sink_path)
+        elif not group.include_time:
+            group.sink_path = (
+                self.output + "/" + self.recorder_relative(group.name, self.session.live)
+            )
+            if self.journal_files:
+                save_tcl_file(interp, group.sink_path, create_parent=True)
+        else:
+            # The script reads the time column. The replay artifact omits it.
+            group.sink_path = self.session.output + "/__streams/" + String(group.tag)
+        make_output_dir(dirname(group.sink_path))
+        var stream = RecorderSink(group.sink_path, 17, True, group.include_time, envelope)
+        var sink = unsafe_alloc[RecorderSink](1)
+        sink.unsafe_write(stream^)
+        group.sink = sink
+        for i in range(start, len(self.session.builder.input.recorders)):
+            ref rec = self.session.builder.input.recorders[i]
+            rec.sink = sink
+            rec.sink_stride = 2 if group.lower_force else 1
+            rec.query_time = False
         self.recorder_groups.append(group^)
 
-    def record_static(mut self, interp: Raw) raises:
+    def record_static(mut self) raises:
         for index in range(len(self.recorder_groups)):
             ref group = self.recorder_groups[index]
             if group.algorithm_iteration:
@@ -458,19 +452,13 @@ struct _TclSessionScript:
             var row: List[Float64] = []
             var active = False
             for rec in self.session.builder.input.recorders:
-                if rec.output == MODAL_TIME_RECORDER:
+                if not rec.sink or rec.sink.value() != group.sink.value():
                     continue
-                var file = String()
-                if rec.type_tag == RecorderTypeTag.NodeDisplacement:
-                    var tag = self.session.builder.input.recorder_nodes_pool[rec.node_offset]
-                    file = recorder_filename[RecorderTarget.Node](rec.output, tag)
-                elif rec.type_tag == RecorderTypeTag.ElementForce:
-                    var tag = self.session.builder.input.recorder_elements_pool[rec.element_offset]
-                    file = recorder_filename[RecorderTarget.Element](rec.output, tag)
-                else:
-                    require(False, "explicit static record response")
-                if file not in group.files:
-                    continue
+                require(
+                    rec.type_tag
+                    in [RecorderTypeTag.NodeDisplacement, RecorderTypeTag.ElementForce],
+                    "explicit static record response",
+                )
                 active = True
                 require(rec.delta_t == 0.0, "explicit static record with -dT")
                 if rec.type_tag == RecorderTypeTag.NodeDisplacement:
@@ -496,140 +484,54 @@ struct _TclSessionScript:
                         values.resize(2 * self.session.builder.dofs, 0.0)
                         for value in values:
                             row.append(value)
-            if active:
-                group.last_explicit_time = self.session.time
-                group.explicit.append(
-                    (
-                        self.committed_steps - group.start_step,
-                        self.session.time,
-                        value_list(interp, row, 0, len(row), "%.17g") + "\n",
-                    )
-                )
+            if active and group.sink:
+                var sink = group.sink.value()
+                sink[].begin()
+                if group.include_time:
+                    sink[].field(self.session.time)
+                for value in row:
+                    sink[].field(value)
+                sink[].commit()
+                sink[].flush()
 
-    def recorder_value(mut self, interp: Raw, args: TclArgs) raises -> Float64:
+    def recorder_value(mut self, args: TclArgs) raises -> Float64:
         expect(args.count() >= 3, "recorderValue expects recorder tag and column")
         var tag = args.integer(1)
         var column = args.integer(2) - 1
         var offset = args.integer(3) if args.count() >= 4 else 0
         expect(column >= 0, "recorderValue columns start at one")
-        if self.session.opened:
-            self.session.solver.flush_recorders()
         for index in range(len(self.recorder_groups)):
             ref group = self.recorder_groups[index]
             if group.tag != tag:
                 continue
             require(not group.algorithm_iteration, "recorderValue algorithm recorder")
-            var envelope = group.category.startswith("envelope_")
-            if envelope:
+            var sink = group.sink.value()
+            if sink[].envelope:
                 expect(0 <= offset <= 2, "recorderValue envelope row offset")
-                var text = self.raw_recorder_text(interp, group)
-                var rows = self.envelope_rows(group, text)
-                if len(rows[0]) <= column:
+                ref row = sink[].envelope_rows[2 - offset]
+                if column >= len(row):
                     return 0.0
                 if args.count() >= 5 and args.token(4) == "-reset":
-                    # The reference keeps the old values until a new sample arrives.
-                    var sample_count = len(text.strip().split("\n"))
-                    if group.envelope_reset and group.envelope_reset.value() < sample_count:
-                        group.envelope_start = group.envelope_reset.value()
-                    group.envelope_reset = sample_count
-                return rows[2 - offset][column]
-            var text = self.raw_recorder_text(interp, group)
-            if text.strip() == "":
-                return 0.0
-            if group.include_time:
-                if column == 0:
-                    var path = Path(self.session.output + "/" + group.time_file)
-                    var sample_time = 0.0
-                    var samples = 0
-                    if path.exists():
-                        var times = path.read_text().split()
-                        samples = len(times)
-                        if samples > 0:
-                            sample_time = Float64(times[samples - 1])
-                    if len(group.explicit) > 0:
-                        var (index, _, _) = group.explicit[len(group.explicit) - 1].copy()
-                        if index >= samples:
-                            return group.last_explicit_time
-                    return sample_time
-                column -= 1
-            var lines = text.strip().split("\n")
-            var row = lines[len(lines) - 1].split()
-            return Float64(row[column]) if column < len(row) else 0.0
+                    sink[].envelope_reset = True
+                return row[column]
+            ref latest = sink[].latest
+            return latest[column] if column < len(latest) else 0.0
         raise Error("unknown recorder tag")
 
-    def envelope_rows(self, group: _RecorderGroup, text: String) raises -> List[List[Float64]]:
-        var times = String()
-        if group.include_time and text.strip().byte_length() > 0:
-            times = Path(self.session.output + "/" + group.time_file).read_text()
-        return reduce_envelope_rows(
-            text, times, group.include_time, group.envelope_start, group.envelope_reset
-        )
-
-    def recorder_text(
-        self, interp: Raw, group: _RecorderGroup, include_time: Bool = False
-    ) raises -> String:
-        if not group.category.startswith("envelope_"):
-            return self.raw_recorder_text(interp, group, include_time and group.include_time)
-        var raw = self.raw_recorder_text(interp, group)
-        var output = String()
-        for row in self.envelope_rows(group, raw):
-            if len(row) > 0:
-                if group.include_time and not include_time:
-                    var responses: List[Float64] = []
-                    for column in range(1, len(row), 2):
-                        responses.append(row[column])
-                    output += value_list(interp, responses, 0, len(responses), "%.17g") + "\n"
-                else:
-                    output += value_list(interp, row, 0, len(row), "%.17g") + "\n"
-        return output^
-
-    def raw_recorder_text(
-        self, interp: Raw, group: _RecorderGroup, include_time: Bool = False
-    ) raises -> String:
-        var columns: List[List[String]] = []
-        for name in group.files:
-            var file = Path(self.session.output + "/" + name)
-            var lines: List[String] = []
-            if file.exists():
-                var contents = file.read_text()
-                for line_slice in contents.split("\n"):
-                    if line_slice.byte_length() != 0:
-                        lines.append(String(line_slice))
-            columns.append(lines^)
-        var times: List[Float64] = []
-        if include_time and len(columns[0]):
-            var contents = Path(self.session.output + "/" + group.time_file).read_text()
-            for token in contents.split():
-                times.append(Float64(token))
-            expect(len(times) == len(columns[0]), "inconsistent recorder sample times")
-        var buffer = String()
-        var explicit = 0
-        for j in range(len(columns[0]) + 1):
-            while explicit < len(group.explicit) and group.explicit[explicit][0] == j:
-                if include_time:
-                    buffer += String(group.explicit[explicit][1]) + " "
-                buffer += group.explicit[explicit][2]
-                explicit += 1
-            if j == len(columns[0]):
-                break
-            var row: List[Float64] = []
-            if include_time:
-                row.append(times[j])
-            for i in range(len(columns)):
-                expect(len(columns[i]) == len(columns[0]), "inconsistent recorder histories")
-                var step = 2 if group.lower_force else 1
-                var column = 0
-                for part in columns[i][j].split(" "):
-                    if part.byte_length() != 0:
-                        if column % step == 0:
-                            row.append(Float64(part))
-                        column += 1
-            var fmt = (
-                "%.15g" if not self.session.live
-                and group.category.startswith("envelope_node_") else "%.17g"
-            )
-            buffer += value_list(interp, row, 0, len(row), fmt) + "\n"
-        return buffer^
+    def raw_recorder_text(self, interp: Raw, group: _RecorderGroup, destination: String) raises:
+        var sink = group.sink.value()
+        if sink[].envelope and group.include_time:
+            var text = String()
+            for row in sink[].envelope_rows:
+                if not len(row):
+                    continue
+                var responses: List[Float64] = []
+                for column in range(1, len(row), 2):
+                    responses.append(row[column])
+                text += value_list(interp, responses, 0, len(responses), "%.17g") + "\n"
+            Path(destination).write_text(text)
+            return
+        copy_recorder_rows(group.sink_path, destination, group.include_time)
 
     def scratch_path(self, name: String) raises -> String:
         require(name != "" and not name.startswith("/") and not name.startswith("|"), "open path")
@@ -650,17 +552,13 @@ struct _TclSessionScript:
             self.written_paths.append(name.copy())
         return path
 
-    def readable_path(mut self, interp: Raw, name: String) raises -> String:
+    def readable_path(mut self, name: String) raises -> String:
         for i in range(len(self.recorder_groups)):
             ref group = self.recorder_groups[i]
             if group.name != name:
                 continue
-            if self.session.opened:
-                self.session.solver.flush_recorders()
-            var path = self.session.output + "/published/" + name
-            make_output_dir(dirname(path))
-            Path(path).write_text(self.recorder_text(interp, group, include_time=True))
-            return path
+            group.sink.value()[].flush()
+            return group.sink_path.copy()
         for i in range(len(self.modal_recorders)):
             ref recorder = self.modal_recorders[i]
             if recorder.name == name:
@@ -670,14 +568,16 @@ struct _TclSessionScript:
             return scratch
         return self.session.source.case_dir + "/" + name
 
+    def recorder_relative(self, name: String, domain_output: Bool) -> String:
+        var relative = "__strut_absolute" + name if name.startswith("/") else name.copy()
+        if domain_output:
+            relative = "__strut_domains/" + String(self.domain) + "/" + relative
+        return relative^
+
     def publish_recorder(
         self, interp: Raw, name: String, text: String, domain_output: Bool
     ) raises -> String:
-        var relative = name.copy()
-        if name.startswith("/"):
-            relative = "__strut_absolute" + name
-        if domain_output:
-            relative = "__strut_domains/" + String(self.domain) + "/" + relative
+        var relative = self.recorder_relative(name, domain_output)
         var destination = self.output + "/" + relative
         if self.journal_files:
             save_tcl_file(interp, destination, create_parent=True)
@@ -689,16 +589,14 @@ struct _TclSessionScript:
         self.session.close_domain()
         for group_index in range(len(self.recorder_groups)):
             ref group = self.recorder_groups[group_index]
-            var buffer = self.recorder_text(interp, group)
-            if group.name.startswith("/"):
+            group.sink.value()[].close()
+            var relative = self.recorder_relative(group.name, self.session.live)
+            var destination = self.output + "/" + relative
+            if destination != group.sink_path:
                 if self.journal_files:
-                    save_tcl_file(interp, group.name)
-                Path(group.name).write_text(
-                    self.recorder_text(
-                        interp, group, include_time=True
-                    ) if group.include_time else buffer
-                )
-            var relative = self.publish_recorder(interp, group.name, buffer, self.session.live)
+                    save_tcl_file(interp, destination, create_parent=True)
+                make_output_dir(dirname(destination))
+                self.raw_recorder_text(interp, group, destination)
             if self.session.live:
                 self.metadata.append(
                     json_string(relative)
@@ -720,7 +618,6 @@ struct _TclSessionScript:
         self.modal_recorders.clear()
         self.modal_time_recording = False
         self.recorder_groups.clear()
-        self.committed_steps = 0
         self.domain += 1
         self.session.output = self.scratch + "/" + String(self.domain)
 
@@ -871,7 +768,7 @@ def _builder_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
                 state[].reliability.random_parameters[variable] = parameter
             return status
         if command == "recorderValue":
-            var value = state[].recorder_value(interp, args)
+            var value = state[].recorder_value(args)
             render_reply(interp, Reply(value), "%35.8f", "", round_trip_width=35)
             return 0
         var algorithm_recorder = command == "algorithmRecorder"
@@ -952,7 +849,7 @@ def _builder_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
             if algorithm_recorder:
                 for i in range(recorder_start, len(state[].session.builder.input.recorders)):
                     state[].session.builder.input.recorders[i].algorithm_iteration = True
-            state[].track_recorder(words, Int(count), recorder_start)
+            state[].track_recorder(interp, words, Int(count), recorder_start)
         if command in ["getNodeLoadData", "getEleLoadData"]:
             render_load_data(interp, reply)
         elif command == "nodeBounds" and len(state[].session.builder.nodes) == 0:
@@ -1042,7 +939,7 @@ def _session_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
             return 0
         if command == "initialize" or command == "record":
             _ = state[].session.dispatch(command, args, TclHost(args))
-            state[].record_static(interp)
+            state[].record_static()
             if state[].has_active_modal_recorders():
                 state[].session.ensure_mode_shapes()
             state[].sample_modes(interp, 1, explicit=True)
@@ -1084,21 +981,21 @@ def _session_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
             if state[].has_active_modal_recorders():
                 state[].session.ensure_mode_shapes()
         var reply = state[].session.dispatch(command, args, TclHost(args))
+        if command == "remove" and args.token(1) == "recorders":
+            for i in range(len(state[].recorder_groups)):
+                state[].recorder_groups[i].sink.value()[].close()
         if command == "getTime":
             render_reply(interp, reply, time_format)
         else:
             render_query_reply(interp, command, reply)
-        if command == "reset":
-            for i in range(len(state[].recorder_groups)):
-                ref group = state[].recorder_groups[i]
-                if group.category.startswith("envelope_"):
-                    group.envelope_start = 0
-                    group.envelope_reset = None
         if command in ["eigen", "modalProperties", "responseSpectrumAnalysis"]:
             state[].analyzed = True
         if command == "analyze":
             state[].analyzed = True
-            state[].committed_steps += state[].session.last_steps
+            for i in range(len(state[].recorder_groups)):
+                ref group = state[].recorder_groups[i]
+                if group.sink:
+                    group.sink.value()[].flush()
             var status = result_string(interp)
             state[].sample_modes(interp, state[].session.last_steps)
             result(interp, status)
@@ -1177,7 +1074,7 @@ def _file_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> Int
             make_output_dir(state[].scratch_path(name))
             result(interp, "")
         else:
-            result(interp, state[].readable_path(interp, name))
+            result(interp, state[].readable_path(name))
         return 0
     except error:
         return state[].fail(interp, "file" if command == "strut_session_mkdir" else "open", error)

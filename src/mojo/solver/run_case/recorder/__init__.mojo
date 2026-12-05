@@ -1,3 +1,4 @@
+from solver.run_case.recorder_sink import RecorderSink
 from .beam_geometry import beam_local_values, beam_spatial_deformation
 from solver.assembly.context import lagrange_constraint_force, auto_constraint_force
 from elements.sfi_mvlem_3d import (
@@ -154,6 +155,7 @@ struct RecorderSampler[mode: Int](Movable):
             for i in range(len(self.elem_force_cached)):
                 self.elem_force_cached[i] = False
 
+        self.output.index_existing_outputs(files)
         ref recorder_nodes_pool = model.recorder_nodes_pool
         ref recorder_elements_pool = model.recorder_elements_pool
         ref recorder_dofs_pool = model.recorder_dofs_pool
@@ -206,6 +208,7 @@ struct RecorderSampler[mode: Int](Movable):
             Pointer(to=node_displacement) if keep_element_displacement else Pointer(to=u)
         )[]
 
+        var active_sink: Optional[Pointer[RecorderSink, MutUntrackedOrigin]] = None
         for slot in range(count):
             var r = slot
             comptime if Self.transient:
@@ -222,8 +225,17 @@ struct RecorderSampler[mode: Int](Movable):
             elif Self.static_nonlinear:
                 if not _should_sample_cadence(transient_state, rec.delta_t, r, t):
                     continue
-            if rec.query_time:
-                _append_recorder_row(files, buffers, rec.output + "_time.out", [t])
+            if rec.sink:
+                var sink = rec.sink.value()
+                if not active_sink or sink != active_sink.value():
+                    if active_sink:
+                        active_sink.value()[].commit()
+                    active_sink = sink
+                    sink[].begin()
+                    if sink[].include_time:
+                        sink[].field(t)
+            if rec.query_time and not rec.sink:
+                self.output.append_named(files, buffers, rec.output + "_time.out", [t])
             comptime if Self.mode != RecorderMode.StaticFinal:
                 if rec.type_tag == RecorderTypeTag.ElementMaterialStressStrain:
                     _append_material_recorder_rows(
@@ -239,7 +251,8 @@ struct RecorderSampler[mode: Int](Movable):
                     )
                     continue
                 if rec.type_tag == RecorderTypeTag.SessionTime:
-                    _append_recorder_row(files, buffers, rec.output, [t])
+                    if not rec.sink:
+                        self.output.append_named(files, buffers, rec.output, [t])
                     continue
             if (
                 rec.type_tag == RecorderTypeTag.NodeDisplacement
@@ -431,17 +444,27 @@ struct RecorderSampler[mode: Int](Movable):
                             var beam_slot = cached_beam_slots[elem_index]
                             if beam_slot >= 0:
                                 ref force = cached_beam_forces[beam_slot]
-                                append_selected_recorder_row(
-                                    buffers[
-                                        self.output.output_index[RecorderTarget.Element](
-                                            rec, r, eidx, 0
-                                        )
-                                    ],
-                                    Span(unsafe_ptr=force.unsafe_ptr(), length=6),
-                                    recorder_dofs_pool,
-                                    rec.dof_offset,
-                                    rec.dof_count,
-                                )
+                                var values = Span(unsafe_ptr=force.unsafe_ptr(), length=6)
+                                if rec.sink:
+                                    rec.sink.value()[].fields(
+                                        values,
+                                        recorder_dofs_pool,
+                                        rec.dof_offset,
+                                        rec.dof_count,
+                                        rec.sink_stride,
+                                    )
+                                else:
+                                    append_selected_recorder_row(
+                                        buffers[
+                                            self.output.output_index[RecorderTarget.Element](
+                                                rec, r, eidx, 0
+                                            )
+                                        ],
+                                        values,
+                                        recorder_dofs_pool,
+                                        rec.dof_offset,
+                                        rec.dof_count,
+                                    )
                                 continue
                     comptime if Self.transient:
                         if not beam_dynamic and self.elem_force_cached[elem_index]:
@@ -918,7 +941,12 @@ struct RecorderSampler[mode: Int](Movable):
                         displacement[self.output.recorder_drift_j_dof_index[r]]
                         - displacement[self.output.recorder_drift_i_dof_index[r]]
                     ) / self.output.recorder_drift_denominator[r]
-                    _append_recorder_row(buffers, self.output.recorder_drift_file_index[r], value)
+                    if rec.sink:
+                        rec.sink.value()[].field(value)
+                    else:
+                        _append_recorder_row(
+                            buffers, self.output.recorder_drift_file_index[r], value
+                        )
                 else:
                     var value = _drift_value(rec, typed_nodes, id_to_index, ndf, u)
                     self.output.emit[RecorderTarget.Drift](
@@ -1018,6 +1046,8 @@ struct RecorderSampler[mode: Int](Movable):
                         )
             elif rec.type_tag != RecorderTypeTag.ModalEigen:
                 abort("unsupported recorder type")
+        if active_sink:
+            active_sink.value()[].commit()
 
 
 def _append_material_recorder_rows(
@@ -1030,7 +1060,7 @@ def _append_material_recorder_rows(
     elem_uniaxial_counts: List[Int],
     elem_uniaxial_state_ids: List[Int],
     uniaxial_states: List[UniMaterialState],
-):
+) raises:
     var point = recorder.integration_point
     for i in range(recorder.element_count):
         var tag = recorder_elements[recorder.element_offset + i]
@@ -1039,6 +1069,10 @@ def _append_material_recorder_rows(
             continue
         var offset = elem_uniaxial_offsets[elem] + point - 1
         ref state = uniaxial_states[elem_uniaxial_state_ids[offset]]
+        if recorder.sink:
+            recorder.sink.value()[].field(state.sig_c)
+            recorder.sink.value()[].field(state.eps_c)
+            continue
         _append_recorder_row(
             filenames,
             buffers,
