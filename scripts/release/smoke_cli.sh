@@ -17,7 +17,7 @@ run_strut() {
 
 run_strut Example1.tcl --output example
 run_strut amd.tcl --output amd
-for result in example/Node_node3.out amd/Node_node3.out; do
+for result in example/Node.out amd/Node.out; do
     awk 'NF { tip = $NF } END { exit !(tip < -0.70 && tip > -0.71) }' "$result"
 done
 run_strut "$repo/tests/fixtures/strut_parity_geo/asd_coupled_hinge.tcl" --output hinge
