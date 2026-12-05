@@ -2,10 +2,8 @@
   "name": "opensees_example_ex4_portal2d_analyze_dynamic_eq_bidirect",
   "entry_tcl": "tests/fixtures/opensees/OpenSeesExamplesAdvanced/opensees_example_4_portal_frame/Ex4.Portal2D.analyze.Dynamic.EQ.bidirect.tcl",
   "tcl_source_version": "3.7.1",
-  "enabled": false,
   "source_files": [
     "Ex4.Portal2D.build.InelasticFiberSection.tcl",
     "Ex4.Portal2D.analyze.Dynamic.EQ.bidirect.tcl"
-  ],
-  "disabled_reason": "The Tcl converter collapses the two simultaneous 2D UniformExcitation patterns. The approximation excluded every recorder from parity, so this case was never actually compared."
+  ]
 }

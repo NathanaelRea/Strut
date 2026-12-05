@@ -7,5 +7,5 @@
     "Ex6.genericFrame2D.build.InelasticFiberRCSection.tcl",
     "Ex6.genericFrame2D.analyze.Dynamic.sine.multipleSupport.tcl"
   ],
-  "disabled_reason": "The Tcl converter does not preserve this 2D MultipleSupport excitation with the specified constraint handler. The approximation excluded every recorder from parity, so this case was never actually compared."
+  "disabled_reason": "Full-precision node 12 mismatch at step 23, DOF 1. OpenSees -6.017502e-02, Strut -6.017429e-02, absolute error 7.375e-07, relative error 1.226e-05."
 }

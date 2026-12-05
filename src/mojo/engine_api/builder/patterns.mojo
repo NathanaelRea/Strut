@@ -371,8 +371,6 @@ def add_uniform_excitation(
         self.patterns_state.active_plain_tag = -1
     elif self.input.pattern.has_pattern:
         require_builder(self.input.pattern.type_tag == PatternTypeTag.UniformExcitation)
-        if not coupled and self.dimension != 3:
-            raise Error("unsupported concurrent UniformExcitation outside 3D and coupled soil")
     self.patterns_state.pattern_tags.append(tag)
     self.input.pattern.has_pattern = True
     self.patterns_state.excitation_series[tag] = series

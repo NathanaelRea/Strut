@@ -7,5 +7,5 @@
     "Ex6.genericFrame2D.build.InelasticFiberRCSection.tcl",
     "Ex6.genericFrame2D.analyze.Dynamic.EQ.bidirect.tcl"
   ],
-  "disabled_reason": "The Tcl converter collapses the two simultaneous 2D UniformExcitation patterns. The approximation excluded every recorder from parity, so this case was never actually compared."
+  "disabled_reason": "Recorder step counts differ. OpenSees records 1,011 rows and Strut records 1,010 for node displacements at nodes 44, 11, 12, 13, and 14. The same row count difference appears in the reaction, drift, element, and section recorders."
 }
