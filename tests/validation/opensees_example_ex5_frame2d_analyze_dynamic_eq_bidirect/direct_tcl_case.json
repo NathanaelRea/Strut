@@ -7,5 +7,5 @@
     "Ex5.Frame2D.build.InelasticFiberRCSection.tcl",
     "Ex5.Frame2D.analyze.Dynamic.EQ.bidirect.tcl"
   ],
-  "disabled_reason": "The Tcl converter collapses the two simultaneous 2D UniformExcitation patterns. The approximation excluded every recorder from parity, so this case was never actually compared."
+  "disabled_reason": "Full-precision node 41 mismatch at step 88, DOF 2. OpenSees -1.157858e-02, Strut -1.157855e-02, absolute error 3.087e-08, relative error 2.666e-06."
 }
