@@ -35,7 +35,15 @@ SIZES = [
 LAYOUTS = {"banks": "0", "defer": "1"}
 # Match FLOAT64_REDUCTION_WIDTH and the banked slot sizes used by the loader.
 GROUP_WIDTH = 8
-BANKED_SLOT_BYTES = {"Concrete02": 64, "Steel02": 168, "Concrete01": 96}
+BANKED_SLOT_BYTES = {
+    "Concrete02": 64,
+    "Steel02": 168,
+    "Concrete01": 96,
+    "Concrete04": 128,
+    "SteelMPF": 464,
+    "Hysteretic": 144,
+    "Steel4": 304,
+}
 
 
 def cache_bytes() -> int:
@@ -78,7 +86,14 @@ def generate_case(path: Path, bays: int, stories: int, steps: int) -> None:
 
 def fiber_history_counts(path: Path) -> tuple[int, int]:
     case = json.loads(path.read_text())
-    materials = {material["id"]: material["type"] for material in case["materials"]}
+    materials = {material["id"]: material for material in case["materials"]}
+    slot_bytes = {}
+    for tag, definition in materials.items():
+        kind = definition["type"]
+        size = BANKED_SLOT_BYTES.get(kind, 0)
+        if kind == "Steel4" and definition["params"]["values"][23] != 0:
+            size += 96  # Active origins, cursor and the growable curve list header.
+        slot_bytes[tag] = size
     counts = {}
     for section in case["sections"]:
         groups = {}
@@ -92,8 +107,13 @@ def fiber_history_counts(path: Path) -> tuple[int, int]:
         counts[section["id"]] = (
             sum(groups.values()),
             sum(
-                ((count + GROUP_WIDTH - 1) // GROUP_WIDTH * GROUP_WIDTH)
-                * BANKED_SLOT_BYTES.get(materials[material], 0)
+                (
+                    count
+                    if materials[material]["type"]
+                    in ("Concrete04", "SteelMPF", "Hysteretic", "Steel4")
+                    else (count + GROUP_WIDTH - 1) // GROUP_WIDTH * GROUP_WIDTH
+                )
+                * slot_bytes[material]
                 for material, count in groups.items()
             ),
         )

@@ -1,3 +1,11 @@
+from sections.fiber_flat_history import (
+    FlatFiberHistory,
+    FlatFiberResponse,
+    FlatFiberStrain,
+    FlatFiberStress,
+    FlatFiberTangent,
+    fiber_flat_history_enabled,
+)
 from sections.thermal_profile2d import ThermalProfile2d
 from sections.nd_fiber import NDFiberSection, SectionMatrix
 from elements.beam_integration import BeamPointQuadrature
@@ -29,6 +37,7 @@ from sections.fiber2d import (
     FiberCell,
     fiber_uniaxial_thermal_trial,
     _uniaxial_fiber_values,
+    fiber_fallback_energy,
     fiber_material_failure,
 )
 from sections.fiber_kernels import (
@@ -68,6 +77,7 @@ struct Fiber3dStateFamily:
     comptime Concrete01 = 3
     comptime Steel01 = 4
     comptime Other = 5
+    comptime Flat = 6
 
 
 struct FiberSection3dDef(Defaultable, ImplicitlyCopyable, Movable):
@@ -156,7 +166,9 @@ struct FiberSection3dDef(Defaultable, ImplicitlyCopyable, Movable):
     var steel01_group_padded_counts: List[Int]
     var steel01_group_mat_defs: List[UniMaterialDef]
 
-    # Scalar fallback family for any other uniaxial material
+    # Scalar fallback geometry in original fiber order, shared by both storage layouts.
+    var flat_history: FlatFiberHistory
+    var fallback_flat_indices: List[Int]
     var other_count: Int
     var other_y_rel: List[Float64]
     var other_z_rel: List[Float64]
@@ -334,6 +346,8 @@ struct FiberSection3dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.steel01_group_counts = []
         self.steel01_group_padded_counts = []
         self.steel01_group_mat_defs = []
+        self.flat_history = FlatFiberHistory()
+        self.fallback_flat_indices = []
         self.other_count = 0
         self.other_y_rel = []
         self.other_z_rel = []
@@ -503,6 +517,8 @@ struct FiberSection3dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.steel01_group_counts = copy.steel01_group_counts.copy()
         self.steel01_group_padded_counts = copy.steel01_group_padded_counts.copy()
         self.steel01_group_mat_defs = copy.steel01_group_mat_defs.copy()
+        self.flat_history = copy.flat_history
+        self.fallback_flat_indices = copy.fallback_flat_indices.copy()
         self.other_count = copy.other_count
         self.other_y_rel = copy.other_y_rel.copy()
         self.other_z_rel = copy.other_z_rel.copy()
@@ -703,6 +719,28 @@ def _fiber_section3d_pack_grouped_family(
     return (raw_count, padded_count, is_single, single_def)
 
 
+def _fiber_section3d_add_fallback(
+    mut section: FiberSection3dDef,
+    fiber: Int,
+    definition: UniMaterialDef,
+    y: Float64,
+    z: Float64,
+    area: Float64,
+    flat_index: Int,
+):
+    section.other_y_rel.append(y)
+    section.other_z_rel.append(z)
+    section.other_area.append(area)
+    section.fallback_flat_indices.append(flat_index)
+    if flat_index >= 0:
+        section.fiber_state_families[fiber] = Fiber3dStateFamily.Flat
+        section.fiber_state_slots[fiber] = flat_index
+    else:
+        section.fiber_state_families[fiber] = Fiber3dStateFamily.Other
+        section.fiber_state_slots[fiber] = len(section.other_mat_defs)
+        section.other_mat_defs.append(definition)
+
+
 def _build_fiber_section3d_def(
     fiber_offset: Int,
     fiber_count: Int,
@@ -712,6 +750,7 @@ def _build_fiber_section3d_def(
     uniaxial_defs: List[UniMaterialDef],
 ) -> FiberSection3dDef:
     var sec_def = FiberSection3dDef(fiber_offset, fiber_count, y_bar, z_bar)
+    var flat_enabled = fiber_flat_history_enabled()
     sec_def.all_def_indices.reserve(fiber_count)
     sec_def.fiber_state_slots.resize(fiber_count, 0)
     sec_def.fiber_state_families.resize(fiber_count, Fiber3dStateFamily.Elastic)
@@ -783,12 +822,7 @@ def _build_fiber_section3d_def(
             nonlinear_count += 1
             sec_def.has_nonelastic = True
             if mat_def.strain_limits:
-                sec_def.fiber_state_families[i] = Fiber3dStateFamily.Other
-                sec_def.fiber_state_slots[i] = len(sec_def.other_y_rel)
-                sec_def.other_y_rel.append(y_rel)
-                sec_def.other_z_rel.append(z_rel)
-                sec_def.other_area.append(cell.area)
-                sec_def.other_mat_defs.append(mat_def)
+                _fiber_section3d_add_fallback(sec_def, i, mat_def, y_rel, z_rel, cell.area, -1)
             elif mat_def.mat_type == UniMaterialTypeTag.Steel02 and not mat_def.fatigue.enabled:
                 sec_def.fiber_state_families[i] = Fiber3dStateFamily.Steel02
                 s2_fiber_indices.append(i)
@@ -825,12 +859,10 @@ def _build_fiber_section3d_def(
                 s1_area.append(cell.area)
                 s1_defs.append(mat_def)
             else:
-                sec_def.fiber_state_families[i] = Fiber3dStateFamily.Other
-                sec_def.fiber_state_slots[i] = len(sec_def.other_y_rel)
-                sec_def.other_y_rel.append(y_rel)
-                sec_def.other_z_rel.append(z_rel)
-                sec_def.other_area.append(cell.area)
-                sec_def.other_mat_defs.append(mat_def)
+                var flat = sec_def.flat_history.add(
+                    def_index, mat_def, y_rel, z_rel
+                ) if flat_enabled else -1
+                _fiber_section3d_add_fallback(sec_def, i, mat_def, y_rel, z_rel, cell.area, flat)
 
     sec_def.elastic_count = elastic_count
     sec_def.nonlinear_count = nonlinear_count
@@ -931,7 +963,8 @@ def _build_fiber_section3d_def(
     sec_def.steel01_single_definition = s1_meta[2]
     sec_def.steel01_single_mat_def = s1_meta[3]
 
-    sec_def.other_count = len(sec_def.other_y_rel)
+    sec_def.flat_history.finish_definition()
+    sec_def.other_count = len(sec_def.other_mat_defs)
     sec_def.steel02_only_single_def = (
         sec_def.steel02_padded_count > 0
         and sec_def.steel02_single_definition
@@ -939,7 +972,7 @@ def _build_fiber_section3d_def(
         and sec_def.concrete02_padded_count == 0
         and sec_def.concrete01_padded_count == 0
         and sec_def.steel01_padded_count == 0
-        and sec_def.other_count == 0
+        and len(sec_def.other_area) == 0
     )
     return sec_def^
 
@@ -1079,6 +1112,7 @@ def fiber_section3d_runtime_reserve_instances(
         sec_def.runtime_s1_tangent_t.reserve(cap)
         sec_def.runtime_s1_eps_p_t.reserve(cap)
         sec_def.runtime_s1_alpha_t.reserve(cap)
+    sec_def.flat_history.reserve(total_instances, defer_history)
     if sec_def.other_count > 0:
         sec_def.runtime_other_states.reserve(total_instances * sec_def.other_count)
 
@@ -1347,7 +1381,12 @@ def fiber_section3d_runtime_alloc_instances(
             for i in range(sec_def.other_count):
                 sec_def.runtime_other_states.append(UniMaterialState(sec_def.other_mat_defs[i]))
 
-    if sec_def.nonlinear_count > 0 and (sec_def.other_count == 0 or sec_def.runtime_defer_s2_c1):
+    sec_def.flat_history.allocate(sec_def.runtime_instance_count, instance_count)
+    if sec_def.nonlinear_count > 0 and (
+        (sec_def.other_count == 0 and sec_def.flat_history.rebuildable)
+        or sec_def.runtime_defer_s2_c1
+        or sec_def.flat_history.deferred
+    ):
         sec_def.trial_response.resize(
             sec_def.runtime_instance_count + instance_count,
             FiberTrialResponse[FiberSection3dResponse, 4](),
@@ -3377,11 +3416,25 @@ def _spatial_fiber_cell_values(
             section.runtime_c2_tangent_c[slot],
             initial,
         )
+    if family == Fiber3dStateFamily.Flat:
+        if response == "energy":
+            return [
+                section.flat_history.committed_energy(
+                    instance, offset, materials[cell.def_index].mat_type
+                )
+            ]
+        return _uniaxial_fiber_values(
+            response,
+            section.flat_history.committed_value(instance, offset, FlatFiberStress),
+            section.flat_history.committed_value(instance, offset, FlatFiberStrain),
+            section.flat_history.committed_value(instance, offset, FlatFiberTangent),
+            initial,
+        )
     if family == Fiber3dStateFamily.Other:
         var slot = instance * section.other_count + offset
         ref state = section.runtime_other_states[slot]
         if response == "energy":
-            return [0.0]
+            return [fiber_fallback_energy(state)]
         if response == "failed":
             return [fiber_material_failure(state)]
         if state.min_max and state.min_max.value().committed_failed:
@@ -3393,6 +3446,25 @@ def _spatial_fiber_cell_values(
         return [0.0]
     var strain = eps0 + z * kappa_y - y * kappa_z
     return _uniaxial_fiber_values(response, strain * initial, strain, initial, initial)
+
+
+def spatial_fallback_section_energy(
+    section: FiberSection3dDef, cells: List[FiberCell], inst: Int, materials: List[UniMaterialDef]
+) -> Float64:
+    var energy = 0.0
+    for fiber in range(section.fiber_count):
+        var family = section.fiber_state_families[fiber]
+        var slot = section.fiber_state_slots[fiber]
+        ref cell = cells[section.fiber_offset + fiber]
+        if family == Fiber3dStateFamily.Flat:
+            energy += cell.area * section.flat_history.committed_energy(
+                inst, slot, materials[cell.def_index].mat_type
+            )
+        elif family == Fiber3dStateFamily.Other:
+            energy += cell.area * fiber_fallback_energy(
+                section.runtime_other_states[inst * section.other_count + slot]
+            )
+    return energy
 
 
 def spatial_fiber_section_tangent(
@@ -3554,7 +3626,9 @@ def fiber_section3d_set_trial_instance(
     kappa_z: Float64,
     thermal: ThermalProfile2d = ThermalProfile2d(),
 ) -> FiberSection3dResponse:
-    if len(sec_def.trial_response) == 0 or (thermal.count > 0 and not sec_def.runtime_defer_s2_c1):
+    if len(sec_def.trial_response) == 0 or (
+        thermal.count > 0 and not (sec_def.runtime_defer_s2_c1 or sec_def.flat_history.deferred)
+    ):
         if len(sec_def.trial_response) > 0:
             sec_def.trial_response[inst].valid = False
         return _fiber_section3d_evaluate_trial(sec_def, inst, eps0, kappa_y, kappa_z, thermal)
@@ -3567,6 +3641,7 @@ def fiber_section3d_set_trial_instance(
     if (
         thermal.count == 0
         and sec_def.other_count == 0
+        and sec_def.flat_history.rebuildable
         and sec_def.trial_response[inst].matches(deformation)
     ):
         var cached = sec_def.trial_response[inst].response
@@ -3872,18 +3947,38 @@ def _fiber_section3d_evaluate_indexed_trial[
                     k33,
                 )
 
-    if not commit_deferred and sec_def.other_count > 0:
-        var other_base = inst * sec_def.other_count
-        for i in range(sec_def.other_count):
+    if not commit_deferred and len(sec_def.other_area) > 0:
+        # Evaluate by material definition, then add both kinds of scalar fibers
+        # in the original order so the section resultants retain their exact bits.
+        var flat: List[FlatFiberResponse] = []
+        if len(sec_def.flat_history) > 0:
+            flat = sec_def.flat_history.evaluate[True](
+                inst, SIMD[DType.float64, 4](eps0, kappa_y, kappa_z, 0.0)
+            )
+        var other_slot = inst * sec_def.other_count
+        var material_slot = 0
+        for i in range(len(sec_def.other_area)):
             var y_rel = sec_def.other_y_rel[i]
             var z_rel = sec_def.other_z_rel[i]
             var area = sec_def.other_area[i]
-            var mat_def = sec_def.other_mat_defs[i]
-            ref state = sec_def.runtime_other_states[other_base + i]
-            var strain = eps0 + z_rel * kappa_y - y_rel * kappa_z
-            fiber_uniaxial_thermal_trial(mat_def, state, strain, y_rel + sec_def.y_bar, thermal)
-            var fs = state.sig_t * area
-            var ks = state.tangent_t * area
+            var flat_index = sec_def.fallback_flat_indices[i]
+            var stress: Float64
+            var tangent: Float64
+            if flat_index >= 0:
+                var response = flat[flat_index]
+                stress = response[0]
+                tangent = response[1]
+            else:
+                ref mat_def = sec_def.other_mat_defs[material_slot]
+                ref state = sec_def.runtime_other_states[other_slot]
+                var strain = eps0 + z_rel * kappa_y - y_rel * kappa_z
+                fiber_uniaxial_thermal_trial(mat_def, state, strain, y_rel + sec_def.y_bar, thermal)
+                stress = state.sig_t
+                tangent = state.tangent_t
+                other_slot += 1
+                material_slot += 1
+            var fs = stress * area
+            var ks = tangent * area
             axial_force += fs
             moment_y += fs * z_rel
             moment_z += -fs * y_rel
@@ -3941,22 +4036,25 @@ def fiber_section3d_set_trial(
     )
 
 
-def _fiber_section3d_commit_deferred_s2_c1(mut sec_def: FiberSection3dDef, start: Int, end: Int):
+def _fiber_section3d_commit_deferred_history(mut sec_def: FiberSection3dDef, start: Int, end: Int):
     if sec_def.track_fiber_energy:
-        _fiber_section3d_commit_deferred_s2_c1_instances[True](sec_def, start, end)
+        _fiber_section3d_commit_deferred_instances[True](sec_def, start, end)
     else:
-        _fiber_section3d_commit_deferred_s2_c1_instances[False](sec_def, start, end)
+        _fiber_section3d_commit_deferred_instances[False](sec_def, start, end)
 
 
-def _fiber_section3d_commit_deferred_s2_c1_instances[
+def _fiber_section3d_commit_deferred_instances[
     track_energy: Bool
 ](mut sec_def: FiberSection3dDef, start: Int, end: Int):
     for inst in range(start, end):
         if sec_def.trial_response[inst].valid:
             var deformation = bitcast[DType.float64, 4](sec_def.trial_response[inst].deformation)
-            _ = _fiber_section3d_evaluate_indexed_trial[True, True, track_energy](
-                sec_def, inst, deformation[0], deformation[1], deformation[2]
-            )
+            if sec_def.runtime_defer_s2_c1:
+                _ = _fiber_section3d_evaluate_indexed_trial[True, True, track_energy](
+                    sec_def, inst, deformation[0], deformation[1], deformation[2]
+                )
+            if sec_def.flat_history.deferred:
+                sec_def.flat_history.rebuild_at_commit(inst, deformation)
             sec_def.trial_response[inst].valid = False
 
 
@@ -3993,8 +4091,8 @@ def fiber_section3d_commit_from_offset(
     var inst = _fiber_section3d_runtime_instance_index(
         sec_def, section_state_offset, section_state_count
     )
-    if sec_def.runtime_defer_s2_c1:
-        _fiber_section3d_commit_deferred_s2_c1(sec_def, inst, inst + 1)
+    if sec_def.runtime_defer_s2_c1 or sec_def.flat_history.deferred:
+        _fiber_section3d_commit_deferred_history(sec_def, inst, inst + 1)
     elif len(sec_def.trial_response) > 0:
         sec_def.trial_response[inst].valid = False
     if sec_def.steel02_padded_count > 0:
@@ -4017,6 +4115,7 @@ def fiber_section3d_commit_from_offset(
             inst * sec_def.steel01_instance_stride,
             sec_def.steel01_padded_count,
         )
+    sec_def.flat_history.finish_trial[True](inst, inst + 1)
     if sec_def.other_count > 0:
         var other_base = inst * sec_def.other_count
         for i in range(sec_def.other_count):
@@ -4050,6 +4149,7 @@ def fiber_section3d_revert_trial_from_offset(
         )
     if sec_def.steel01_padded_count > 0:
         _fiber_section3d_revert_steel01_instances(sec_def, inst, 1)
+    sec_def.flat_history.finish_trial[False](inst, inst + 1)
     if sec_def.other_count > 0:
         var other_base = inst * sec_def.other_count
         for i in range(sec_def.other_count):
@@ -4129,7 +4229,8 @@ def _fiber_section3d_store_runtime[commit: Bool](mut defs: List[FiberSection3dDe
         var instances = sec_def.runtime_instance_count
         if instances <= 0:
             continue
-        if not (commit and sec_def.runtime_defer_s2_c1):
+        var deferred = sec_def.runtime_defer_s2_c1 or sec_def.flat_history.deferred
+        if not (commit and deferred):
             for inst in range(len(sec_def.trial_response)):
                 sec_def.trial_response[inst].valid = False
         var work = (
@@ -4137,6 +4238,7 @@ def _fiber_section3d_store_runtime[commit: Bool](mut defs: List[FiberSection3dDe
             + sec_def.runtime_c1_state_count
             + sec_def.runtime_s1_state_count
             + len(sec_def.runtime_other_states)
+            + instances * len(sec_def.flat_history)
         )
         comptime if commit:
             if sec_def.track_beam_energy and sec_def.steel01_count:
@@ -4174,8 +4276,8 @@ def _fiber_section3d_store_runtime[commit: Bool](mut defs: List[FiberSection3dDe
             var count = (worker + 1) * instances // workers - start
             ref data = section[]
             comptime if commit:
-                if data.runtime_defer_s2_c1:
-                    _fiber_section3d_commit_deferred_s2_c1(data, start, start + count)
+                if deferred:
+                    _fiber_section3d_commit_deferred_history(data, start, start + count)
                 if data.runtime_c2_defer_history:
                     _fiber_section3d_finish_concrete02_trial[True](data, start, start + count)
             var s2_stride = data.steel02_instance_stride
@@ -4206,6 +4308,7 @@ def _fiber_section3d_store_runtime[commit: Bool](mut defs: List[FiberSection3dDe
                 )
             else:
                 _fiber_section3d_revert_steel01_instances(data, start, count)
+            data.flat_history.finish_trial[commit](start, start + count)
             for i in range(start * data.other_count, (start + count) * data.other_count):
                 comptime if commit:
                     uniaxial_commit(data.runtime_other_states[i])

@@ -54,6 +54,7 @@ from elements.mvlem_3d import mvlem_3d_recorded_response, mvlem_3d_response
 from elements.beam_loads import beam2d_thermal_load
 from sections.fiber2d import (
     fiber_section2d_fiber_stress_strain,
+    planar_fallback_section_energy,
     planar_fiber_section_data,
     planar_fiber_section_tangent,
 )
@@ -66,6 +67,7 @@ from sections.thermal_profile2d import ThermalProfile2d
 from sections.fiber3d import (
     fiber_section3d_stress_strain,
     fiber_section3d_set_trial_from_offset,
+    spatial_fallback_section_energy,
     spatial_fiber_section_data,
     spatial_fiber_section_tangent,
 )
@@ -4991,20 +4993,34 @@ def _element_local_force_for_recorder(
         ref section = sections_by_id[elem.section]
         if section.type == "FiberSection2d":
             ref definition = fiber_section_defs[fiber_section_index_by_id[elem.section]]
-            if len(definition.runtime_work):
+            if definition.fiber_count > 0 and (
+                len(definition.runtime_work) or len(definition.fallback_nonlinear_indices)
+            ):
                 var instance = (
                     offset - definition.runtime_state_offset_base
                 ) // definition.fiber_count
                 for i in range(len(weights)):
-                    energy += weights[i] * definition.runtime_work[instance + i]
+                    var work = definition.runtime_work[instance + i] if len(
+                        definition.runtime_work
+                    ) else 0.0
+                    work += planar_fallback_section_energy(definition, instance + i, uniaxial_defs)
+                    energy += weights[i] * work
         elif section.type == "FiberSection3d":
             ref definition = fiber_section3d_defs[fiber_section3d_index_by_id[elem.section]]
-            if len(definition.runtime_work):
+            if definition.fiber_count > 0 and (
+                len(definition.runtime_work) or len(definition.fallback_flat_indices)
+            ):
                 var instance = (
                     offset - definition.runtime_state_offset_base
                 ) // definition.fiber_count
                 for i in range(len(weights)):
-                    energy += weights[i] * definition.runtime_work[instance + i]
+                    var work = definition.runtime_work[instance + i] if len(
+                        definition.runtime_work
+                    ) else 0.0
+                    work += spatial_fallback_section_energy(
+                        definition, fiber_section3d_cells, instance + i, uniaxial_defs
+                    )
+                    energy += weights[i] * work
         return [energy]
     if response == "beamLocal basicStiffness":
         ref section = sections_by_id[elem.section]

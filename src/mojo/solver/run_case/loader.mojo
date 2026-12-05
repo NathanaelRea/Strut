@@ -4857,6 +4857,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 sec_def.concrete02_instance_stride * CONCRETE02_BANKED_SLOT_BYTES
                 + sec_def.steel02_instance_stride * STEEL02_BANKED_SLOT_BYTES
                 + sec_def.concrete01_instance_stride * CONCRETE01_BANKED_SLOT_BYTES
+                + sec_def.flat_history.banked_bytes()
             )
         var defer_history = fiber_state_bytes > 0 and fiber_history_defer_for_model(
             fiber_state_bytes
