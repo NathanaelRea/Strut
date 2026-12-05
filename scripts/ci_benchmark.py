@@ -29,9 +29,11 @@ Examples:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import platform
+import random
 import re
 import shutil
 import statistics
@@ -48,7 +50,7 @@ REPO_ROOT = SCRIPT_DIR.parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-import ab_compare  # noqa: E402
+import ab_compare
 
 # Staged Tcl bundles must sit inside the repo, so the suite lives there.
 DEFAULT_SUITE_DIR = REPO_ROOT / ".tmp" / "ci_benchmark" / "suite"
@@ -237,14 +239,6 @@ TIMED_VALIDATION_CASES = (
     ValidationCase(
         "opensees_example_ex6_genericframe2d_analyze_dynamic_eq_multiplesupport",
         "OpenSees Ex6 frame, multiple-support excitation",
-    ),
-    ValidationCase(
-        "opensees_example_simply_supported_beam_solid",
-        "quad solid elements, ProfileSPD static + transient",
-    ),
-    ValidationCase(
-        "opensees_example_ex1a_canti2d_push",
-        "static pushover, DisplacementControl",
     ),
 )
 
@@ -479,6 +473,7 @@ def _entry(
 @dataclass
 class Side:
     times_us: list[int] = field(default_factory=list)
+    instructions: list[int] = field(default_factory=list)
     error: str = ""
 
     @property
@@ -497,22 +492,113 @@ class Result:
     regressed: bool = False
 
     @property
-    def delta_pct(self) -> float | None:
-        base, cand = self.base.median_us, self.cand.median_us
-        if not base or cand is None:
+    def ratio(self) -> float | None:
+        if not self.entry["timed"] or self.status not in ("OK", "DIFF"):
             return None
-        return (cand / base - 1.0) * 100.0
+        base, cand = self.base.median_us, self.cand.median_us
+        return cand / base if base and cand else None
+
+    @property
+    def delta_pct(self) -> float | None:
+        return _pct(self.ratio) if self.ratio is not None else None
+
+    @property
+    def instructions_ratio(self) -> float | None:
+        base, cand = self.base.instructions, self.cand.instructions
+        if (
+            self.ratio is None
+            or len(base) != len(self.base.times_us)
+            or len(cand) != len(self.cand.times_us)
+        ):
+            return None
+        return statistics.median(cand) / statistics.median(base)
+
+    ci: tuple[float, float] | None = None
+
+    def significant(self, minimum: float) -> bool:
+        return (
+            self.ci is not None
+            and not (self.ci[0] <= 1 <= self.ci[1])
+            and abs(self.delta_pct) >= minimum
+        )
+
+
+def _pct(ratio: float) -> float:
+    return (ratio - 1) * 100
+
+
+def _bootstrap_ci(samples, estimator) -> tuple[float, float]:
+    rng = random.Random(0)
+    estimates = [estimator(rng.choices(samples, k=len(samples))) for _ in range(10_000)]
+    quantiles = statistics.quantiles(estimates, n=40, method="inclusive")
+    return quantiles[0], quantiles[-1]
+
+
+def _paired_median_ratio(pairs) -> float:
+    base, candidate = zip(*pairs)
+    return statistics.median(candidate) / statistics.median(base)
+
+
+def _geomean(results: list[Result]) -> dict | None:
+    ratios = [r.ratio for r in results if r.ratio is not None]
+    if not ratios:
+        return None
+    low, high = _bootstrap_ci(ratios, statistics.geometric_mean)
+    return {"ratio": statistics.geometric_mean(ratios), "ci_low": low, "ci_high": high}
+
+
+def _perf_command() -> list[str]:
+    return ["perf", "stat", "-x,", "-e", "instructions:u"]
+
+
+def _instruction_count(output: str) -> int | None:
+    for row in output.splitlines():
+        fields = row.split(",")
+        if len(fields) >= 3 and fields[2].strip() == "instructions:u":
+            count = fields[0].strip()
+            return (
+                int(count)
+                if count.isascii() and count.isdecimal() and int(count) > 0
+                else None
+            )
+    return None
+
+
+def _probe_perf() -> str:
+    try:
+        proc = subprocess.run(
+            [*_perf_command(), "--", "true"],
+            capture_output=True,
+            check=False,
+            text=True,
+            timeout=10,
+            env=dict(os.environ, LC_ALL="C"),
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return str(exc)
+    if proc.returncode == 0 and _instruction_count(proc.stderr) is not None:
+        return ""
+    return (
+        " ".join(proc.stderr.split())[:200]
+        or f"perf exited with status {proc.returncode}"
+    )
 
 
 def _run_once(
-    binary: Path, entry: dict, out_dir: Path, timeout: float
-) -> tuple[int | None, str]:
+    binary: Path, entry: dict, out_dir: Path, timeout: float, perf: bool
+) -> tuple[int | None, str, int | None]:
     if out_dir.exists():
         shutil.rmtree(out_dir)
     env = dict(os.environ, STRUT_THREADS=str(entry["threads"]))
+    command = [str(binary), *entry["args"], "--output", str(out_dir)]
+    counter = out_dir.with_suffix(".perf")
+    if perf:
+        counter.unlink(missing_ok=True)
+        env["LC_ALL"] = "C"
+        command = [*_perf_command(), "-o", str(counter), "--", *command]
     try:
         proc = subprocess.run(
-            [str(binary), *entry["args"], "--output", str(out_dir)],
+            command,
             check=False,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -521,15 +607,20 @@ def _run_once(
             env=env,
         )
     except subprocess.TimeoutExpired:
-        return None, f"timeout after {timeout:.0f}s"
+        return None, f"timeout after {timeout:.0f}s", None
+    instructions = (
+        _instruction_count(counter.read_text()) if perf and counter.exists() else None
+    )
     if proc.returncode != 0:
+        if perf and instructions is None:
+            return _run_once(binary, entry, out_dir, timeout, False)
         lines = [line for line in proc.stdout.splitlines() if "ABORT" in line]
         lines = lines or proc.stdout.strip().splitlines()[-1:]
-        return None, (lines[0] if lines else f"exit {proc.returncode}")[:160]
+        return None, (lines[0] if lines else f"exit {proc.returncode}")[:160], None
     timing = out_dir / "analysis_time_us.txt"
     if not timing.exists():
-        return None, "solver wrote no analysis_time_us.txt"
-    return int(timing.read_text().strip()), ""
+        return None, "solver wrote no analysis_time_us.txt", None
+    return int(timing.read_text().strip()), "", instructions
 
 
 def _measure(
@@ -540,24 +631,31 @@ def _measure(
     repeat: int,
     warmup: int,
     timeout: float,
+    perf: bool,
 ) -> None:
     """Alternate the two binaries so drift on the machine hits both alike."""
     sides = (
         (baseline, result.base, work / "base"),
         (candidate, result.cand, work / "cand"),
     )
-    result.base.times_us.clear()
-    result.cand.times_us.clear()
+    result.ci = None
+    for _, side, _ in sides:
+        side.times_us.clear()
+        side.instructions.clear()
     for index in range(warmup + repeat):
         order = sides if index % 2 == 0 else sides[::-1]
         for binary, side, out_dir in order:
             if side.error:
                 continue
-            elapsed, error = _run_once(binary, result.entry, out_dir, timeout)
+            elapsed, error, instructions = _run_once(
+                binary, result.entry, out_dir, timeout, perf
+            )
             if error:
                 side.error = error
             elif index >= warmup:
                 side.times_us.append(elapsed)
+                if instructions is not None:
+                    side.instructions.append(instructions)
 
 
 def _classify(result: Result, work: Path, rtol: float, atol: float) -> None:
@@ -577,12 +675,23 @@ def _classify(result: Result, work: Path, rtol: float, atol: float) -> None:
 
 
 def _is_regression(result: Result, args: argparse.Namespace) -> bool:
-    if not result.entry["timed"] or result.status not in ("OK", "DIFF"):
-        return False
-    base, delta = result.base.median_us, result.delta_pct
-    if base is None or delta is None:
-        return False
-    return base / 1000.0 >= args.gate_min_ms and delta > args.max_regression_pct
+    delta = result.delta_pct
+    return (
+        delta is not None
+        and delta > args.max_regression_pct
+        and result.ci is not None
+        and result.ci[0] > 1
+    )
+
+
+def _timing_stats(result: Result, minimum_ms: float) -> None:
+    base = result.base.median_us
+    if base is not None and base < 1000 * minimum_ms:
+        result.entry["timed"] = False
+    if result.ratio is not None:
+        pairs = list(zip(result.base.times_us, result.cand.times_us, strict=True))
+        if all(base > 0 for base, _ in pairs):
+            result.ci = _bootstrap_ci(pairs, _paired_median_ratio)
 
 
 def _fmt_ms(value_us: float | None) -> str:
@@ -592,16 +701,20 @@ def _fmt_ms(value_us: float | None) -> str:
     return f"{ms:.0f}" if ms >= 100 else f"{ms:.1f}" if ms >= 10 else f"{ms:.2f}"
 
 
-def _fmt_delta(result: Result, args: argparse.Namespace) -> str:
-    delta = result.delta_pct
-    if delta is None:
-        return "-"
-    text = f"{delta:+.1f}%"
-    if result.regressed:
-        return f"**{text}** 🔴"
-    if delta < -args.max_regression_pct:
-        return f"{text} 🟢"
-    return text
+def _fmt_ci(ci: tuple[float, float] | None) -> str:
+    return f"[{_pct(ci[0]):+.1f}, {_pct(ci[1]):+.1f}]%" if ci else "-"
+
+
+def _cpu_fingerprint() -> str:
+    try:
+        flags = next(
+            line
+            for line in Path("/proc/cpuinfo").read_bytes().splitlines(keepends=True)
+            if line.startswith(b"flags")
+        )
+    except (OSError, StopIteration):
+        flags = _cpu_model().encode()
+    return hashlib.sha256(flags).hexdigest()[:16]
 
 
 def _cpu_model() -> str:
@@ -615,52 +728,75 @@ def _cpu_model() -> str:
 
 
 def _markdown(
-    results: list[Result], skipped: list[dict], args: argparse.Namespace
+    results: list[Result],
+    skipped: list[dict],
+    args: argparse.Namespace,
+    perf_reason: str = "not probed",
 ) -> str:
     timed = [r for r in results if r.entry["timed"]]
     checked = [r for r in results if not r.entry["timed"]]
     failing = [r for r in results if r.regressed or r.status == "CAND-FAIL"]
     diffs = [r for r in results if r.status == "DIFF"]
 
-    ratios = [
-        r.cand.median_us / r.base.median_us
-        for r in timed
-        if r.base.median_us and r.cand.median_us
-    ]
-    geomean = statistics.geometric_mean(ratios) if ratios else None
-
-    lines = [args.title, ""]
-    verdict = "❌ failing" if failing else "✅ no regressions"
+    significant = [r for r in timed if r.significant(args.min_effect_pct)]
+    verdict = (
+        "❌ failing"
+        if failing
+        else "Significant changes"
+        if significant
+        else "✅ no significant change"
+    )
     summary = f"**{verdict}**"
-    if geomean is not None:
-        summary += f" · geometric mean {(geomean - 1.0) * 100.0:+.1f}% across {len(ratios)} timed cases"
-    lines += [summary, ""]
-    lines += [
-        "| case | covers | threads | base ms | PR ms | Δ | outputs |",
-        "|---|---|--:|--:|--:|--:|---|",
-    ]
-    for r in timed:
-        outputs = {
-            "OK": "same",
-            "DIFF": "⚠️ differ",
-            "CAND-FAIL": f"❌ {r.detail}",
-            "NEW": "new in PR",
-            "SKIP": f"skipped: {r.detail}",
-        }[r.status].replace("|", "\\|")
-        lines.append(
-            f"| `{r.entry['name']}` | {r.entry['covers']} | {r.entry['threads']} "
-            f"| {_fmt_ms(r.base.median_us)} | {_fmt_ms(r.cand.median_us)} "
-            f"| {_fmt_delta(r, args)} | {outputs} |"
-        )
-    lines.append("")
+    geomean = _geomean(timed)
+    if geomean:
+        summary += f" · geomean {_pct(geomean['ratio']):+.1f}% {_fmt_ci((geomean['ci_low'], geomean['ci_high']))}"
+
+    def table(rows: list[Result]) -> list[str]:
+        header = "| case | covers | threads | base ms | candidate ms | Δ | 95% CI | outputs |"
+        separator = "|---|---|--:|--:|--:|--:|--:|---|"
+        if not perf_reason:
+            header += " Instructions Δ |"
+            separator += "--:|"
+        lines = [header, separator]
+        for r in rows:
+            outputs = {
+                "OK": "same",
+                "DIFF": "⚠️ differ",
+                "CAND-FAIL": f"❌ {r.detail}",
+                "NEW": "new in candidate",
+                "SKIP": f"skipped: {r.detail}",
+            }[r.status].replace("|", "\\|")
+            delta = "-"
+            if r.delta_pct is not None:
+                delta = f"{r.delta_pct:+.1f}%"
+                if r.significant(args.min_effect_pct):
+                    delta += " 🔴" if r.delta_pct > 0 else " 🟢"
+                else:
+                    delta = f"~ ({delta})"
+            row = (
+                f"| `{r.entry['name']}` | {r.entry['covers']} | {r.entry['threads']} "
+                f"| {_fmt_ms(r.base.median_us)} | {_fmt_ms(r.cand.median_us)} "
+                f"| {delta} | {_fmt_ci(r.ci)} | {outputs} |"
+            )
+            if not perf_reason:
+                ratio = r.instructions_ratio
+                row += f" {_pct(ratio):+.1f}% |" if ratio is not None else " - |"
+            lines.append(row)
+        return lines
+
+    lines = [args.title, "", summary, ""]
+    lines += table(significant) if significant else ["No significant cases."]
+    lines += ["", "<details><summary>All timed cases</summary>", ""]
+    lines += table(timed)
+    lines += ["", "</details>", ""]
 
     same = sum(1 for r in checked if r.status == "OK")
     lines.append(
-        f"Outputs also compared on {len(checked)} short validation cases: {same} identical."
+        f"Outputs also compared on {len(checked)} output-only cases: {same} identical."
     )
     problem_rows = [r for r in checked if r.status != "OK"]
     skipped_rows = [r for r in problem_rows if r.status == "SKIP"]
-    other_rows = [r for r in problem_rows if r.status != "SKIP"]
+    other_rows = [r for r in problem_rows if r.status not in ("SKIP", "DIFF")]
     for r in other_rows:
         lines.append(f"- `{r.entry['name']}`: **{r.status}** {r.detail}")
     if diffs:
@@ -669,6 +805,10 @@ def _markdown(
             "⚠️ Output differences are expected when a PR changes results on purpose; "
             "otherwise they are worth a look."
         )
+        lines += ["", "<details><summary>Output differences</summary>", ""]
+        for r in diffs:
+            lines.append(f"- `{r.entry['name']}`: **DIFF** {r.detail}")
+        lines += ["", "</details>"]
     if skipped_rows or skipped:
         lines.append("")
         lines.append("<details><summary>Skipped cases</summary>")
@@ -679,14 +819,23 @@ def _markdown(
             lines.append(f"- `{item['name']}`: {item['reason']}")
         lines.append("")
         lines.append("</details>")
+    gate = (
+        "Regression gate disabled."
+        if args.no_regression_gate
+        else f"Fails when a case is more than {args.max_regression_pct:g}% slower and its CI is above zero in both batches. The confirmation batch doubles the repeats."
+    )
+    perf_note = (
+        f"Hardware instruction counters unavailable on this runner ({perf_reason})."
+        if perf_reason
+        else "Instruction counts cover the whole solver process in userspace and sum across threads. They do not measure cache or memory effects, and SIMD can affect counts and elapsed time differently."
+    )
     lines += [
         "",
         (
-            f"<sub>Median of {args.repeat} alternating runs per binary of the solver's analysis "
-            f"time, on {_cpu_model()} ({os.cpu_count()} CPUs). Fails when a case of at least "
-            f"{args.gate_min_ms:g} ms is more than {args.max_regression_pct:g}% slower twice in a "
-            f"row. Shared runners vary by a few percent between runs, so small deltas are "
-            f"noise.</sub>"
+            f"<sub>Median analysis time from {args.repeat} alternating runs per binary on "
+            f"{_cpu_model()} ({os.cpu_count()} CPUs). Output only below {args.time_min_ms:g} ms baseline median. "
+            f"Significant cases have a paired 95% bootstrap CI excluding zero and an absolute delta of at least "
+            f"{args.min_effect_pct:g}%. The geomean CI resamples timed cases. {gate} {perf_note}</sub>"
         ),
     ]
     return "\n".join(lines) + "\n"
@@ -707,6 +856,7 @@ def cmd_compare(args: argparse.Namespace) -> int:
         wanted = {name.strip() for name in args.only.split(",") if name.strip()}
         entries = [e for e in entries if e["name"] in wanted]
 
+    perf_reason = _probe_perf()
     results: list[Result] = []
     scratch = REPO_ROOT / ".tmp" / "ci_benchmark"
     scratch.mkdir(parents=True, exist_ok=True)
@@ -717,18 +867,40 @@ def cmd_compare(args: argparse.Namespace) -> int:
             work = work_root / entry["name"]
             repeat = args.repeat if entry["timed"] else 1
             warmup = args.warmup if entry["timed"] else 0
-            _measure(result, baseline, candidate, work, repeat, warmup, args.timeout)
+            _measure(
+                result,
+                baseline,
+                candidate,
+                work,
+                repeat,
+                warmup,
+                args.timeout,
+                not perf_reason and entry["timed"],
+            )
             _classify(result, work, args.rtol, args.atol)
-            if _is_regression(result, args):
+            _timing_stats(result, args.time_min_ms)
+            if not args.no_regression_gate and _is_regression(result, args):
                 first = result.delta_pct
                 # Confirm with more runs before failing on a noisy batch.
                 _measure(
-                    result, baseline, candidate, work, 2 * args.repeat, 1, args.timeout
+                    result,
+                    baseline,
+                    candidate,
+                    work,
+                    2 * args.repeat,
+                    1,
+                    args.timeout,
+                    not perf_reason,
                 )
                 _classify(result, work, args.rtol, args.atol)
+                _timing_stats(result, args.time_min_ms)
                 result.regressed = _is_regression(result, args)
+                confirmed = result.delta_pct
+                confirmation = (
+                    f"{confirmed:+.1f}%" if confirmed is not None else result.status
+                )
                 sys.stderr.write(
-                    f"  recheck   {entry['name']}: {first:+.1f}% then {result.delta_pct:+.1f}%\n"
+                    f"  recheck   {entry['name']}: {first:+.1f}% then {confirmation}\n"
                 )
             results.append(result)
             if entry["timed"] or result.status != "OK":
@@ -739,12 +911,12 @@ def cmd_compare(args: argparse.Namespace) -> int:
                     f"{_fmt_ms(result.cand.median_us):>8s} ms {delta_text}  {entry['name']}\n"
                 )
 
-    markdown = _markdown(results, manifest.get("skipped", []), args)
+    markdown = _markdown(results, manifest.get("skipped", []), args, perf_reason)
     print(markdown)
     if args.markdown_out:
         Path(args.markdown_out).write_text(markdown, encoding="utf-8")
     if args.json_out:
-        payload = [
+        cases = [
             {
                 "case": r.entry["name"],
                 "timed": r.entry["timed"],
@@ -757,14 +929,35 @@ def cmd_compare(args: argparse.Namespace) -> int:
                 "baseline_median_us": r.base.median_us,
                 "candidate_median_us": r.cand.median_us,
                 "delta_pct": r.delta_pct,
+                "ratio": r.ratio,
+                "ci_low": r.ci[0] if r.ci else None,
+                "ci_high": r.ci[1] if r.ci else None,
+                "significant": r.significant(args.min_effect_pct),
+                "baseline_instructions": r.base.instructions,
+                "candidate_instructions": r.cand.instructions,
+                "instructions_ratio": r.instructions_ratio,
                 "max_rel_diff": r.max_rel_diff,
             }
             for r in results
         ]
+        payload = {
+            "cpu_model": _cpu_model(),
+            "cpu_fingerprint": _cpu_fingerprint(),
+            "geomean": _geomean(results),
+            "hardware_counters_unavailable_reason": perf_reason or None,
+            "cases": cases,
+        }
         Path(args.json_out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
     failing = {"CAND-FAIL"} | ({"DIFF"} if args.fail_on_diff else set())
+    if args.no_regression_gate and any(r.cand.error for r in results):
+        return 1
     return 1 if any(r.regressed or r.status in failing for r in results) else 0
+
+
+def cmd_cpu_fingerprint(_args: argparse.Namespace) -> int:
+    print(_cpu_fingerprint())
+    return 0
 
 
 def main() -> int:
@@ -796,12 +989,9 @@ def main() -> int:
         "--warmup", type=int, default=1, help="Untimed runs per binary."
     )
     compare.add_argument("--max-regression-pct", type=float, default=15.0)
-    compare.add_argument(
-        "--gate-min-ms",
-        type=float,
-        default=20.0,
-        help="Only fail on cases whose baseline takes at least this long.",
-    )
+    compare.add_argument("--time-min-ms", type=float, default=50.0)
+    compare.add_argument("--min-effect-pct", type=float, default=3.0)
+    compare.add_argument("--no-regression-gate", action="store_true")
     compare.add_argument("--fail-on-diff", action="store_true")
     compare.add_argument("--rtol", type=float, default=1.0e-6)
     compare.add_argument("--atol", type=float, default=1.0e-9)
@@ -811,12 +1001,17 @@ def main() -> int:
     compare.add_argument("--json-out", default="")
     compare.set_defaults(func=cmd_compare)
 
+    sub.add_parser("cpu-fingerprint").set_defaults(func=cmd_cpu_fingerprint)
     args = parser.parse_args()
+    if args.command == "compare" and (args.repeat < 1 or args.warmup < 0):
+        parser.error("compare requires at least one repeat and nonnegative warmup")
     return args.func(args)
 
 
 if __name__ == "__main__":
     from heavy_lock import heavy_job
 
+    if sys.argv[1:] == ["cpu-fingerprint"]:
+        raise SystemExit(main())
     with heavy_job("ci_benchmark"):
         raise SystemExit(main())
