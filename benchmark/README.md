@@ -28,7 +28,7 @@ Use `--case` to repeat selected cases. Use `--threads default` for Strut's
 default worker count and `--engine openseespy` for reference-only timings
 through the oracle.
 
-The passing handwritten, Tcl-port and documentation cases run alongside four
+The passing handwritten, Tcl-port and documentation cases run alongside six
 generated workloads. The documentation inventory records the upstream examples
 excluded from timings.
 [Documentation example inventory](../docs/openseespy-examples-inventory.md)
@@ -36,6 +36,8 @@ excluded from timings.
 | Generated workload | Model and analysis |
 | --- | --- |
 | `bench_fiber_frame` | 14 stories, five bays, 154 displacement-based fiber elements, 150 Newmark steps |
+| `bench_fiber_wall_loop` | 60-story fiber cantilever wall with timed node displacements, element forces and section deformations at both integration points, 200 `analyze(1, dt)` calls |
+| `bench_fiber_wall_batch` | The same wall, recorders and step count in one `analyze(200, dt)` call |
 | `bench_truss_grid` | 45 columns by 21 rows of nodes, 2,660 bars, 20 static load steps |
 | `bench_analyze_loop` | One elastic bar, 4,000 `analyze(1)` calls |
 | `bench_analyze_batch` | The same bar and step count in one `analyze(4000)` call |

@@ -1,10 +1,12 @@
 from std.ffi import external_call
+from std.os import SEEK_SET
 from std.os.path import realpath
 from std.pathlib import Path
 
 from frontends.opensees.args import expect, require
 from frontends.opensees.value_args import ValueArgs
 from solver.run_case.input_types import CaseInput, ElementInput, NodeInput, RecorderInput
+from strut_io import RecorderFileStamp, recorder_file_stamp
 from tag_types import RecorderTypeTag
 
 
@@ -14,10 +16,13 @@ struct FileRecorder(Copyable, Movable):
     var precision: Int
     var time_file: String
     var lower_force: Bool
+    var envelope: Bool
     var delta_t: Float64
     var xml: Bool
     var xml_opened: Bool
     var xml_metadata: String
+    var positions: List[RecorderFileStamp]
+    var output_stamp: RecorderFileStamp
 
     def __init__(out self, args: ValueArgs, dimension: Int) raises:
         self.path = ""
@@ -25,10 +30,13 @@ struct FileRecorder(Copyable, Movable):
         self.precision = 6
         self.time_file = ""
         self.lower_force = dimension == 1 and args.word(1) in ["Element", "EnvelopeElement"]
+        self.envelope = args.word(1) in ["EnvelopeNode", "EnvelopeElement"]
         self.delta_t = 0.0
         self.xml = False
         self.xml_opened = False
         self.xml_metadata = ""
+        self.positions = []
+        self.output_stamp = RecorderFileStamp(-1, 0, 0, 0)
         for i in range(2, args.count() - 1):
             var flag = args.token(i)
             if flag in ["-file", "-xml"]:
@@ -125,22 +133,53 @@ struct FileRecorder(Copyable, Movable):
     def publish(mut self, scratch: String, finalize: Bool = False) raises:
         if scratch == "" or (not len(self.files) and self.time_file == ""):
             return
-        var data: List[List[String]] = []
+
+        var directory = Path(scratch)
+        var paths: List[Path] = []
         if self.time_file != "":
-            data.append(read_rows(scratch, self.time_file))
+            paths.append(directory / self.time_file)
         for file in self.files:
-            data.append(read_rows(scratch, file))
+            paths.append(directory / file)
+        var positions: List[RecorderFileStamp] = []
+        for path in paths:
+            positions.append(recorder_file_stamp(path))
+
+        var output = Path(self.path)
+        # Envelope rows are snapshots, and XML is written as one document at
+        # close. For a replaced source or destination, rebuild all columns.
+        var rewrite = self.envelope or (self.xml and finalize) or not len(self.positions)
+        if not self.xml and not rewrite:
+            rewrite = not recorder_file_stamp(output).unchanged(self.output_stamp)
+        if not rewrite:
+            for i in range(len(paths)):
+                ref previous = self.positions[i]
+                ref current = positions[i]
+                if previous.size >= 0 and (
+                    not current.same_file(previous)
+                    or current.size < previous.size
+                    or (current.size == previous.size and not current.unchanged(previous))
+                ):
+                    rewrite = True
+                    break
+
+        var data: List[List[String]] = []
+        for i in range(len(paths)):
+            var offset = 0 if rewrite else max(0, self.positions[i].size)
+            data.append(read_rows(paths[i], positions[i], offset))
         for i in range(1, len(data)):
             expect(len(data[0]) == len(data[i]), "inconsistent recorder histories")
+
         var text = String()
         if self.xml:
             if len(data[0]) == 0 and not self.xml_opened:
+                self.positions = positions^
                 return
             if not finalize:
                 if not self.xml_opened:
                     # OpenSees buffers XML until the recorder stream is closed.
-                    Path(self.path).write_text("")
+                    output.write_text("")
                     self.xml_opened = True
+                self.positions = positions^
                 return
             text = (
                 '<?xml version="1.0" encoding="UTF-8"?>\n <OpenSees\n  xmlns:xsi ='
@@ -168,7 +207,11 @@ struct FileRecorder(Copyable, Movable):
             text += " \n" if self.xml else "\n"
         if self.xml:
             text += "        </Data>\n</OpenSees>\n"
-        Path(self.path).write_text(text)
+        if rewrite or text != "":
+            with open(output, "w" if rewrite else "a") as stream:
+                stream.write_all(text.as_bytes())
+            self.output_stamp = recorder_file_stamp(output)
+        self.positions = positions^
 
 
 def _escaped_xml(value: String) -> String:
@@ -278,12 +321,23 @@ def append_value(mut text: String, value: Float64, mut format: String) raises:
     text += StringSlice(unsafe_from_utf8=Span(unsafe_ptr=buffer.unsafe_ptr(), length=Int(count)))
 
 
-def read_rows(directory: String, name: String) raises -> List[String]:
-    var path = Path(directory) / name
+def read_rows(path: Path, mut position: RecorderFileStamp, offset: Int) raises -> List[String]:
     var rows: List[String] = []
-    if path.is_file():
-        var text = path.read_text()
-        for line in text.split("\n"):
-            if line.byte_length() != 0:
+    if position.size <= offset:
+        return rows^
+    with open(path, "r") as stream:
+        # Match the libc binding used by Tcl output capture in test builds.
+        if (
+            offset != 0
+            and external_call["lseek", Int](Int32(stream.handle), offset, Int32(SEEK_SET)) < 0
+        ):
+            raise Error("could not seek in recorder scratch file: " + String(path))
+        var text = stream.read(position.size - offset)
+        # The solver flush writes whole rows synchronously. Leave any
+        # incomplete suffix unread if a scratch file was interrupted.
+        var complete = text.rfind("\n") + 1
+        position.size = offset + complete
+        for line in StringSlice(unsafe_from_utf8=text.as_bytes()[:complete]).split("\n"):
+            if line.byte_length():
                 rows.append(String(line))
     return rows^

@@ -117,6 +117,7 @@ struct PythonSession(Movable):
         self.meshes = {}
         self.mesh_start_node_tag = 1
         self.scratch = ""
+        self.session.solver.incremental_recorders = True
 
     def close(mut self) raises:
         self.session.close_domain()

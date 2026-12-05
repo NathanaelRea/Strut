@@ -93,8 +93,15 @@ from solver.sparse_pattern import SparsePattern
 from solver.time_series import TimeSeriesInput, eval_time_series_input
 from tag_types import ElementTypeTag, PatternTypeTag, GeomTransfTag
 from std.pathlib import Path
+from std.collections import Set
 from std.math import sqrt
-from strut_io import CaseSourceInfo, make_output_dir, output_file_path
+from strut_io import (
+    CaseSourceInfo,
+    RecorderFileStamp,
+    make_output_dir,
+    output_file_path,
+    recorder_file_stamp,
+)
 from std.ffi import c_int, c_ssize_t, external_call
 from std.sys._libc import close, dup, fclose, fdopen, FILE_ptr
 
@@ -133,11 +140,13 @@ struct RecorderSeed(Copyable, Movable):
     var files: List[String]
     var buffers: List[String]
     var times: List[Float64]
+    var file_stamps: Dict[String, RecorderFileStamp]
 
     def __init__(out self):
         self.files = []
         self.buffers = []
         self.times = []
+        self.file_stamps = {}
 
 
 struct SessionCommand(Movable):
@@ -409,6 +418,9 @@ struct SessionProgress(Movable):
     var model: SessionBorrow[AnalysisModel]
     var loads: SessionBorrow[StageLoads[ImmUntrackedOrigin]]
     var recorder_output_path: String
+    var incremental_recorders: Bool
+    var recorder_file_stamps: Dict[String, RecorderFileStamp]
+    var envelope_output_files: Set[String]
 
     def __init__(out self, enabled: Bool) raises:
         self.enabled = enabled
@@ -458,6 +470,9 @@ struct SessionProgress(Movable):
         self.model = SessionBorrow[AnalysisModel].unsafe_dangling()
         self.loads = SessionBorrow[StageLoads[ImmUntrackedOrigin]].unsafe_dangling()
         self.recorder_output_path = ""
+        self.incremental_recorders = False
+        self.recorder_file_stamps = {}
+        self.envelope_output_files = Set[String]()
 
     def bind_transient_soe(
         mut self, mats: TransientSparseMatrices, mass_scale: Float64, damping_scale: Float64
@@ -655,11 +670,42 @@ struct SessionProgress(Movable):
             observations += "]"
         self.protocol.reply(self.result(self.requested_steps, time, observations))
 
-    def write_recorder_files(self, filenames: List[String], buffers: List[String]) raises:
+    def write_recorder_files(mut self, filenames: List[String], buffers: List[String]) raises:
         make_output_dir(self.recorder_output_path)
         var directory = Path(self.recorder_output_path)
         for i in range(len(filenames)):
-            output_file_path(directory, filenames[i]).write_text(buffers[i])
+            ref name = filenames[i]
+            var path = output_file_path(directory, name)
+            if not self.incremental_recorders or name in self.envelope_output_files:
+                path.write_text(buffers[i])
+                continue
+            var current = recorder_file_stamp(path)
+            var size = buffers[i].byte_length()
+            if (
+                name in self.recorder_file_stamps
+                and current.unchanged(self.recorder_file_stamps[name])
+                and current.size <= size
+            ):
+                if current.size == size:
+                    continue
+                with open(path, "a") as stream:
+                    stream.write_all(buffers[i].as_bytes()[current.size :])
+            elif current.size >= 0:
+                # A seed or a replaced scratch file can change the prefix. Give
+                # the new file a different identity so readers rewind together.
+                var destination = String(path)
+                var temporary = destination + ".tmp"
+                Path(temporary).write_text(buffers[i])
+                if (
+                    external_call["rename", c_int](
+                        temporary.as_c_string_span().ptr(), destination.as_c_string_span().ptr()
+                    )
+                    != 0
+                ):
+                    raise Error("could not replace recorder scratch file: " + destination)
+            else:
+                path.write_text(buffers[i])
+            self.recorder_file_stamps[name] = recorder_file_stamp(path)
 
     def continue_steps(
         mut self,

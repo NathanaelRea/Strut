@@ -11,7 +11,7 @@ from elements import ForceBeamColumn2dScratch
 from elements.asd_absorbing_boundary import BoundaryVector
 from solver.assembly.frame3d_scratch import Frame3dAssemblyScratch
 from solver.run_case.analysis.transient_state import TransientState
-from std.collections import List
+from std.collections import List, Set
 from std.os import abort, getenv
 from std.pathlib import Path
 from std.time import perf_counter_ns
@@ -117,21 +117,21 @@ def _use_linear_transient_driver(
     )
 
 
-def _restart_envelopes(
+def _add_envelope_files(
+    mut files: Set[String],
     recorders: List[RecorderInput],
     nodes: List[Int],
     elements: List[Int],
-    files: List[String],
-    mut buffers: List[String],
 ):
     for recorder in recorders:
-        var names = List[String]()
         if recorder.type_tag in [
             RecorderTypeTag.EnvelopeNodeDisplacement,
             RecorderTypeTag.EnvelopeNodeAcceleration,
         ]:
             for i in range(recorder.node_offset, recorder.node_offset + recorder.node_count):
-                names.append(recorder_filename[RecorderTarget.Node](recorder.output, nodes[i]))
+                files.add(recorder_filename[RecorderTarget.Node](recorder.output, nodes[i]))
+            if recorder.query_time and recorder.node_count > 0:
+                files.add(recorder.output + "_time.out")
         elif recorder.type_tag in [
             RecorderTypeTag.EnvelopeElementForce,
             RecorderTypeTag.EnvelopeElementLocalForce,
@@ -139,14 +139,9 @@ def _restart_envelopes(
             for i in range(
                 recorder.element_offset, recorder.element_offset + recorder.element_count
             ):
-                names.append(
-                    recorder_filename[RecorderTarget.Element](recorder.output, elements[i])
-                )
-        if recorder.query_time and len(names):
-            names.append(recorder.output + "_time.out")
-        for i in range(len(files)):
-            if files[i] in names:
-                buffers[i] = ""
+                files.add(recorder_filename[RecorderTarget.Element](recorder.output, elements[i]))
+            if recorder.query_time and recorder.element_count > 0:
+                files.add(recorder.output + "_time.out")
 
 
 def _write_output_chunk_files(out_dir: Path, filenames: List[String], buffers: List[String]) raises:
@@ -578,6 +573,13 @@ def run_case_input(
         if session:
             step_result.source = source_info
             step_result.recorder_output_path = output_path
+            if step_result.incremental_recorders:
+                _add_envelope_files(
+                    step_result.envelope_output_files,
+                    recorders,
+                    recorder_nodes_pool,
+                    recorder_elements_pool,
+                )
             step_result.model = (
                 Pointer(to=state.model).as_imm().unsafe_origin_cast[ImmUntrackedOrigin]()
             )
@@ -698,9 +700,8 @@ def run_case_input(
                     step_result.acknowledge()
                     continue
                 if op == "close":
-                    make_output_dir(output_path)
-                    _write_output_chunk_files(
-                        out_dir, transient_output_files, transient_output_buffers
+                    step_result.write_recorder_files(
+                        transient_output_files, transient_output_buffers
                     )
                     return
                 var answered = step_result.answer_query(
@@ -720,6 +721,7 @@ def run_case_input(
                         var seed = command.recorder_seed.take()
                         swap(transient_output_files, seed.files)
                         swap(transient_output_buffers, seed.buffers)
+                        swap(step_result.recorder_file_stamps, seed.file_stamps)
                         for i in range(min(len(recorders), len(seed.times))):
                             transient_state.next_sample_times[i] = seed.times[i]
                     if op == "seedRecorders":
@@ -790,11 +792,15 @@ def run_case_input(
                     sampler.output.finish(transient_output_files, transient_output_buffers, out_dir)
                     swap(transient_state.next_sample_times, sample_state.next_sample_times)
                     if command.steps == 0:
+                        step_result.write_recorder_files(
+                            transient_output_files, transient_output_buffers
+                        )
                         step_result.save_recorder_seed(
                             RecorderSeed(
                                 transient_output_files.copy(),
                                 transient_output_buffers.copy(),
                                 transient_state.next_sample_times.copy(),
+                                step_result.recorder_file_stamps.copy(),
                             )
                         )
                     else:
@@ -902,13 +908,16 @@ def run_case_input(
                     replay_time = 0.0
                     load_control_time = 0.0
                     committed_pattern_scale = loads.plain_factor(replay_time)
-                    _restart_envelopes(
+                    var reset_files = Set[String]()
+                    _add_envelope_files(
+                        reset_files,
                         recorders,
                         recorder_nodes_pool,
                         recorder_elements_pool,
-                        transient_output_files,
-                        transient_output_buffers,
                     )
+                    for i in range(len(transient_output_files)):
+                        if transient_output_files[i] in reset_files:
+                            transient_output_buffers[i] = ""
                     var active = loads.elements_at(replay_time, committed_pattern_scale)
                     var scratch2d = ForceBeamColumn2dScratch()
                     _ = assemble_internal_forces_typed_soa(
@@ -971,6 +980,13 @@ def run_case_input(
                     swap(recorder_dofs_pool, recorder_input.recorder_dofs_pool)
                     swap(recorder_modes_pool, recorder_input.recorder_modes_pool)
                     swap(recorder_sections_pool, recorder_input.recorder_sections_pool)
+                    if step_result.incremental_recorders:
+                        _add_envelope_files(
+                            step_result.envelope_output_files,
+                            recorders,
+                            recorder_nodes_pool,
+                            recorder_elements_pool,
+                        )
                     transient_state.next_sample_times = []
                     for rec in recorders:
                         transient_state.next_sample_times.append(deadlines.get(rec.output, 0.0))
