@@ -197,6 +197,8 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
     var axial_equilibrium: List[AxialEquilibriumPoint]
     var trial_response: List[FiberTrialResponse[FiberSection2dResponse, 2]]
     var runtime_state_offset_base: Int
+    var track_beam_energy: Bool
+    var track_fiber_energy: Bool
     var runtime_work: List[Float64]
     var runtime_state_count: Int
     var runtime_s2_state_count: Int
@@ -341,6 +343,8 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.axial_equilibrium = []
         self.trial_response = []
         self.runtime_state_offset_base = 0
+        self.track_beam_energy = True
+        self.track_fiber_energy = True
         self.runtime_work = []
         self.runtime_state_count = 0
         self.runtime_s2_state_count = 0
@@ -485,6 +489,8 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.axial_equilibrium = []
         self.trial_response = []
         self.runtime_state_offset_base = 0
+        self.track_beam_energy = True
+        self.track_fiber_energy = True
         self.runtime_work = []
         self.runtime_state_count = 0
         self.runtime_s2_state_count = 0
@@ -633,6 +639,8 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.axial_equilibrium = copy.axial_equilibrium.copy()
         self.trial_response = copy.trial_response.copy()
         self.runtime_state_offset_base = copy.runtime_state_offset_base
+        self.track_beam_energy = copy.track_beam_energy
+        self.track_fiber_energy = copy.track_fiber_energy
         self.runtime_work = copy.runtime_work.copy()
         self.runtime_state_count = copy.runtime_state_count
         self.runtime_s2_state_count = copy.runtime_s2_state_count
@@ -2348,12 +2356,16 @@ def _fiber_section2d_batch_apply_concrete02_family(
 
 
 @always_inline
-def _fiber_section2d_commit_response_slot(mut sec_def: FiberSection2dDef, slot: Int):
-    sec_def.runtime_energy[slot] += (
-        0.5
-        * (sec_def.runtime_sig_t[slot] + sec_def.runtime_sig_c[slot])
-        * (sec_def.runtime_eps_t[slot] - sec_def.runtime_eps_c[slot])
-    )
+def _fiber_section2d_commit_response_slot[
+    allow_energy: Bool = True
+](mut sec_def: FiberSection2dDef, slot: Int):
+    comptime if allow_energy:
+        if sec_def.track_fiber_energy:
+            sec_def.runtime_energy[slot] += (
+                0.5
+                * (sec_def.runtime_sig_t[slot] + sec_def.runtime_sig_c[slot])
+                * (sec_def.runtime_eps_t[slot] - sec_def.runtime_eps_c[slot])
+            )
     sec_def.runtime_eps_c[slot] = sec_def.runtime_eps_t[slot]
     sec_def.runtime_sig_c[slot] = sec_def.runtime_sig_t[slot]
     sec_def.runtime_tangent_c[slot] = sec_def.runtime_tangent_t[slot]
@@ -2367,8 +2379,10 @@ def _fiber_section2d_revert_response_slot(mut sec_def: FiberSection2dDef, slot: 
 
 
 @always_inline
-def _fiber_section2d_commit_steel01_slot(mut sec_def: FiberSection2dDef, slot: Int):
-    _fiber_section2d_commit_response_slot(sec_def, slot)
+def _fiber_section2d_commit_steel01_slot[
+    allow_energy: Bool = True
+](mut sec_def: FiberSection2dDef, slot: Int):
+    _fiber_section2d_commit_response_slot[allow_energy](sec_def, slot)
     sec_def.runtime_eps_p_c[slot] = sec_def.runtime_eps_p_t[slot]
     sec_def.runtime_alpha_c[slot] = sec_def.runtime_alpha_t[slot]
 
@@ -2381,8 +2395,10 @@ def _fiber_section2d_revert_steel01_slot(mut sec_def: FiberSection2dDef, slot: I
 
 
 @always_inline
-def _fiber_section2d_commit_concrete01_slot(mut sec_def: FiberSection2dDef, slot: Int):
-    _fiber_section2d_commit_response_slot(sec_def, slot)
+def _fiber_section2d_commit_concrete01_slot[
+    allow_energy: Bool = True
+](mut sec_def: FiberSection2dDef, slot: Int):
+    _fiber_section2d_commit_response_slot[allow_energy](sec_def, slot)
     sec_def.runtime_min_strain_c[slot] = sec_def.runtime_min_strain_t[slot]
     sec_def.runtime_end_strain_c[slot] = sec_def.runtime_end_strain_t[slot]
     sec_def.runtime_unload_slope_c[slot] = sec_def.runtime_unload_slope_t[slot]
@@ -2398,11 +2414,12 @@ def _fiber_section2d_revert_concrete01_slot(mut sec_def: FiberSection2dDef, slot
 
 @always_inline
 def _fiber_section2d_commit_steel02_slot(mut sec_def: FiberSection2dDef, slot: Int):
-    sec_def.runtime_s2_energy[slot] += (
-        0.5
-        * (sec_def.runtime_s2_sig_t[slot] + sec_def.runtime_s2_sig_c[slot])
-        * (sec_def.runtime_s2_eps_t[slot] - sec_def.runtime_s2_eps_c[slot])
-    )
+    if sec_def.track_fiber_energy:
+        sec_def.runtime_s2_energy[slot] += (
+            0.5
+            * (sec_def.runtime_s2_sig_t[slot] + sec_def.runtime_s2_sig_c[slot])
+            * (sec_def.runtime_s2_eps_t[slot] - sec_def.runtime_s2_eps_c[slot])
+        )
     sec_def.runtime_s2_eps_c[slot] = sec_def.runtime_s2_eps_t[slot]
     sec_def.runtime_s2_sig_c[slot] = sec_def.runtime_s2_sig_t[slot]
     sec_def.runtime_s2_tangent_c[slot] = sec_def.runtime_s2_tangent_t[slot]
@@ -2433,11 +2450,12 @@ def _fiber_section2d_revert_steel02_slot(mut sec_def: FiberSection2dDef, slot: I
 
 @always_inline
 def _fiber_section2d_commit_concrete02_slot(mut sec_def: FiberSection2dDef, slot: Int):
-    sec_def.runtime_c2_energy[slot] += (
-        0.5
-        * (sec_def.runtime_c2_sig_t[slot] + sec_def.runtime_c2_sig_c[slot])
-        * (sec_def.runtime_c2_eps_t[slot] - sec_def.runtime_c2_eps_c[slot])
-    )
+    if sec_def.track_fiber_energy:
+        sec_def.runtime_c2_energy[slot] += (
+            0.5
+            * (sec_def.runtime_c2_sig_t[slot] + sec_def.runtime_c2_sig_c[slot])
+            * (sec_def.runtime_c2_eps_t[slot] - sec_def.runtime_c2_eps_c[slot])
+        )
     sec_def.runtime_c2_eps_c[slot] = sec_def.runtime_c2_eps_t[slot]
     sec_def.runtime_c2_sig_c[slot] = sec_def.runtime_c2_sig_t[slot]
     sec_def.runtime_c2_tangent_c[slot] = sec_def.runtime_c2_tangent_t[slot]
@@ -2454,24 +2472,97 @@ def _fiber_section2d_revert_concrete02_slot(mut sec_def: FiberSection2dDef, slot
     sec_def.runtime_c2_dept_t[slot] = sec_def.runtime_c2_dept_c[slot]
 
 
+# These family ranges include SIMD padding, so every load is a full vector.
+@always_inline
+def _commit_fiber_response_with_energy[
+    track_beam: Bool, track_fiber: Bool
+](
+    mut beam_work: Float64,
+    area: List[Float64],
+    mut energy: List[Float64],
+    mut eps_c: List[Float64],
+    mut sig_c: List[Float64],
+    eps_t: List[Float64],
+    sig_t: List[Float64],
+    start: Int,
+    count: Int,
+):
+    comptime width = FLOAT64_REDUCTION_WIDTH
+    var areas = area.unsafe_ptr()
+    var work = energy.unsafe_ptr()
+    var committed_eps = eps_c.unsafe_ptr()
+    var committed_sig = sig_c.unsafe_ptr()
+    var trial_eps = eps_t.unsafe_ptr()
+    var trial_sig = sig_t.unsafe_ptr()
+    for slot in range(start, start + count, width):
+        var old_eps = committed_eps.unsafe_load[width=width, alignment=1](slot)
+        var old_sig = committed_sig.unsafe_load[width=width, alignment=1](slot)
+        var new_eps = trial_eps.unsafe_load[width=width, alignment=1](slot)
+        var new_sig = trial_sig.unsafe_load[width=width, alignment=1](slot)
+        var stress_sum = new_sig + old_sig
+        var strain_change = new_eps - old_eps
+        comptime if track_fiber:
+            var previous = work.unsafe_load[width=width, alignment=1](slot)
+            work.unsafe_store[width=width, alignment=1](
+                slot, previous + 0.5 * stress_sum * strain_change
+            )
+        comptime if track_beam:
+            var a = areas.unsafe_load[width=width, alignment=1](slot - start)
+            var increments = 0.5 * a * stress_sum * strain_change
+            # The beam response adds increments in fiber order on every step.
+            comptime for lane in range(width):
+                beam_work += increments[lane]
+        committed_eps.unsafe_store[width=width, alignment=1](slot, new_eps)
+        committed_sig.unsafe_store[width=width, alignment=1](slot, new_sig)
+
+
 @always_inline
 def _fiber_section2d_commit_steel02_family_simd[
-    width: Int
-](mut sec_def: FiberSection2dDef, slot_start: Int, count: Int):
+    width: Int, allow_energy: Bool = True
+](
+    mut sec_def: FiberSection2dDef,
+    slot_start: Int,
+    count: Int,
+    track_beam_energy: Bool,
+    mut beam_work: Float64,
+):
     if count <= 0:
         return
-    for slot in range(slot_start, slot_start + count):
-        sec_def.runtime_s2_energy[slot] += (
-            0.5
-            * (sec_def.runtime_s2_sig_t[slot] + sec_def.runtime_s2_sig_c[slot])
-            * (sec_def.runtime_s2_eps_t[slot] - sec_def.runtime_s2_eps_c[slot])
+
+    var copy_response = True
+    comptime if allow_energy:
+
+        @always_inline
+        def commit_energy[
+            beam: Bool, fiber: Bool
+        ](mut section: FiberSection2dDef, mut work: Float64, start: Int, size: Int):
+            _commit_fiber_response_with_energy[beam, fiber](
+                work,
+                section.steel02_area,
+                section.runtime_s2_energy,
+                section.runtime_s2_eps_c,
+                section.runtime_s2_sig_c,
+                section.runtime_s2_eps_t,
+                section.runtime_s2_sig_t,
+                start,
+                size,
+            )
+
+        if track_beam_energy:
+            if sec_def.track_fiber_energy:
+                commit_energy[True, True](sec_def, beam_work, slot_start, count)
+            else:
+                commit_energy[True, False](sec_def, beam_work, slot_start, count)
+        elif sec_def.track_fiber_energy:
+            commit_energy[False, True](sec_def, beam_work, slot_start, count)
+        copy_response = not (track_beam_energy or sec_def.track_fiber_energy)
+    if copy_response:
+        _fiber_section2d_copy_float64_range_simd[width](
+            sec_def.runtime_s2_eps_c, slot_start, sec_def.runtime_s2_eps_t, slot_start, count
         )
-    _fiber_section2d_copy_float64_range_simd[width](
-        sec_def.runtime_s2_eps_c, slot_start, sec_def.runtime_s2_eps_t, slot_start, count
-    )
-    _fiber_section2d_copy_float64_range_simd[width](
-        sec_def.runtime_s2_sig_c, slot_start, sec_def.runtime_s2_sig_t, slot_start, count
-    )
+        _fiber_section2d_copy_float64_range_simd[width](
+            sec_def.runtime_s2_sig_c, slot_start, sec_def.runtime_s2_sig_t, slot_start, count
+        )
     _fiber_section2d_copy_float64_range_simd[width](
         sec_def.runtime_s2_tangent_c,
         slot_start,
@@ -2576,22 +2667,51 @@ def _fiber_section2d_revert_steel02_family_simd[
 
 @always_inline
 def _fiber_section2d_commit_concrete02_family_simd[
-    width: Int
-](mut sec_def: FiberSection2dDef, slot_start: Int, count: Int):
+    width: Int, allow_energy: Bool = True
+](
+    mut sec_def: FiberSection2dDef,
+    slot_start: Int,
+    count: Int,
+    track_beam_energy: Bool,
+    mut beam_work: Float64,
+):
     if count <= 0:
         return
-    for slot in range(slot_start, slot_start + count):
-        sec_def.runtime_c2_energy[slot] += (
-            0.5
-            * (sec_def.runtime_c2_sig_t[slot] + sec_def.runtime_c2_sig_c[slot])
-            * (sec_def.runtime_c2_eps_t[slot] - sec_def.runtime_c2_eps_c[slot])
+
+    var copy_response = True
+    comptime if allow_energy:
+
+        @always_inline
+        def commit_energy[
+            beam: Bool, fiber: Bool
+        ](mut section: FiberSection2dDef, mut work: Float64, start: Int, size: Int):
+            _commit_fiber_response_with_energy[beam, fiber](
+                work,
+                section.concrete02_area,
+                section.runtime_c2_energy,
+                section.runtime_c2_eps_c,
+                section.runtime_c2_sig_c,
+                section.runtime_c2_eps_t,
+                section.runtime_c2_sig_t,
+                start,
+                size,
+            )
+
+        if track_beam_energy:
+            if sec_def.track_fiber_energy:
+                commit_energy[True, True](sec_def, beam_work, slot_start, count)
+            else:
+                commit_energy[True, False](sec_def, beam_work, slot_start, count)
+        elif sec_def.track_fiber_energy:
+            commit_energy[False, True](sec_def, beam_work, slot_start, count)
+        copy_response = not (track_beam_energy or sec_def.track_fiber_energy)
+    if copy_response:
+        _fiber_section2d_copy_float64_range_simd[width](
+            sec_def.runtime_c2_eps_c, slot_start, sec_def.runtime_c2_eps_t, slot_start, count
         )
-    _fiber_section2d_copy_float64_range_simd[width](
-        sec_def.runtime_c2_eps_c, slot_start, sec_def.runtime_c2_eps_t, slot_start, count
-    )
-    _fiber_section2d_copy_float64_range_simd[width](
-        sec_def.runtime_c2_sig_c, slot_start, sec_def.runtime_c2_sig_t, slot_start, count
-    )
+        _fiber_section2d_copy_float64_range_simd[width](
+            sec_def.runtime_c2_sig_c, slot_start, sec_def.runtime_c2_sig_t, slot_start, count
+        )
     _fiber_section2d_copy_float64_range_simd[width](
         sec_def.runtime_c2_tangent_c,
         slot_start,
@@ -4399,17 +4519,22 @@ def fiber_section2d_commit_from_offset(
         _fiber_section2d_commit_concrete01_slot(
             sec_def, nonlinear_state_offset + sec_def.concrete01_nonlinear_indices[j]
         )
+    var unused_beam_work = 0.0
     if sec_def.steel02_padded_count > 0:
         _fiber_section2d_commit_steel02_family_simd[FLOAT64_SIMD_WIDTH](
             sec_def,
             (local_offset // sec_def.fiber_count) * sec_def.steel02_instance_stride,
             sec_def.steel02_padded_count,
+            False,
+            unused_beam_work,
         )
     if sec_def.concrete02_padded_count > 0:
         _fiber_section2d_commit_concrete02_family_simd[FLOAT64_SIMD_WIDTH](
             sec_def,
             (local_offset // sec_def.fiber_count) * sec_def.concrete02_instance_stride,
             sec_def.concrete02_padded_count,
+            False,
+            unused_beam_work,
         )
     var other_count = len(sec_def.other_nonlinear_indices)
     var other_base = (local_offset // sec_def.fiber_count) * other_count
@@ -4528,64 +4653,69 @@ def fiber_section2d_commit_runtime_all(mut defs: List[FiberSection2dDef]):
             sec_def.axial_equilibrium[point].commit()
         for inst in range(len(sec_def.trial_response)):
             sec_def.trial_response[inst].valid = False
-        var instance_count = sec_def.runtime_state_count // sec_def.fiber_count
-        if (
+        if sec_def.track_beam_energy or sec_def.track_fiber_energy:
+            _fiber_section2d_commit_instances[True](sec_def)
+        else:
+            _fiber_section2d_commit_instances[False](sec_def)
+
+
+def _fiber_section2d_commit_instances[allow_energy: Bool](mut sec_def: FiberSection2dDef):
+    var instance_count = sec_def.runtime_state_count // sec_def.fiber_count
+    var track_beam_energy = (
+        allow_energy
+        and sec_def.track_beam_energy
+        and (
             len(sec_def.steel01_nonlinear_indices)
             or len(sec_def.concrete01_nonlinear_indices)
             or sec_def.steel02_count
             or sec_def.concrete02_count
-        ):
-            sec_def.runtime_work.resize(instance_count, 0.0)
-        for inst in range(instance_count):
-            var base = inst * sec_def.fiber_count + sec_def.elastic_count
-            for j in range(len(sec_def.steel01_nonlinear_indices)):
-                var fiber = sec_def.steel01_nonlinear_indices[j]
-                var slot = base + fiber
-                sec_def.runtime_work[inst] += (
+        )
+    )
+    if track_beam_energy:
+        sec_def.runtime_work.resize(instance_count, 0.0)
+    for inst in range(instance_count):
+        var work = sec_def.runtime_work[inst] if track_beam_energy else 0.0
+        var base = inst * sec_def.fiber_count + sec_def.elastic_count
+        for j in range(len(sec_def.steel01_nonlinear_indices)):
+            var fiber = sec_def.steel01_nonlinear_indices[j]
+            var slot = base + fiber
+            if track_beam_energy:
+                work += (
                     0.5
                     * sec_def.nonlinear_area[fiber]
                     * (sec_def.runtime_sig_t[slot] + sec_def.runtime_sig_c[slot])
                     * (sec_def.runtime_eps_t[slot] - sec_def.runtime_eps_c[slot])
                 )
-                _fiber_section2d_commit_steel01_slot(sec_def, slot)
-            for j in range(len(sec_def.concrete01_nonlinear_indices)):
-                var fiber = sec_def.concrete01_nonlinear_indices[j]
-                var slot = base + fiber
-                sec_def.runtime_work[inst] += (
+            _fiber_section2d_commit_steel01_slot[allow_energy](sec_def, slot)
+        for j in range(len(sec_def.concrete01_nonlinear_indices)):
+            var fiber = sec_def.concrete01_nonlinear_indices[j]
+            var slot = base + fiber
+            if track_beam_energy:
+                work += (
                     0.5
                     * sec_def.nonlinear_area[fiber]
                     * (sec_def.runtime_sig_t[slot] + sec_def.runtime_sig_c[slot])
                     * (sec_def.runtime_eps_t[slot] - sec_def.runtime_eps_c[slot])
                 )
-                _fiber_section2d_commit_concrete01_slot(sec_def, slot)
-            for i in range(sec_def.steel02_padded_count):
-                var slot = inst * sec_def.steel02_instance_stride + i
-                sec_def.runtime_work[inst] += (
-                    0.5
-                    * sec_def.steel02_area[i]
-                    * (sec_def.runtime_s2_sig_t[slot] + sec_def.runtime_s2_sig_c[slot])
-                    * (sec_def.runtime_s2_eps_t[slot] - sec_def.runtime_s2_eps_c[slot])
-                )
-            for i in range(sec_def.concrete02_padded_count):
-                var slot = inst * sec_def.concrete02_instance_stride + i
-                sec_def.runtime_work[inst] += (
-                    0.5
-                    * sec_def.concrete02_area[i]
-                    * (sec_def.runtime_c2_sig_t[slot] + sec_def.runtime_c2_sig_c[slot])
-                    * (sec_def.runtime_c2_eps_t[slot] - sec_def.runtime_c2_eps_c[slot])
-                )
-            _fiber_section2d_commit_steel02_family_simd[FLOAT64_SIMD_WIDTH](
-                sec_def,
-                inst * sec_def.steel02_instance_stride,
-                sec_def.steel02_padded_count,
-            )
-            _fiber_section2d_commit_concrete02_family_simd[FLOAT64_SIMD_WIDTH](
-                sec_def,
-                inst * sec_def.concrete02_instance_stride,
-                sec_def.concrete02_padded_count,
-            )
-        for j in range(len(sec_def.runtime_other_states)):
-            uniaxial_commit[keep_fatigue_stress=True](sec_def.runtime_other_states[j])
+            _fiber_section2d_commit_concrete01_slot[allow_energy](sec_def, slot)
+        _fiber_section2d_commit_steel02_family_simd[FLOAT64_SIMD_WIDTH, allow_energy](
+            sec_def,
+            inst * sec_def.steel02_instance_stride,
+            sec_def.steel02_padded_count,
+            track_beam_energy,
+            work,
+        )
+        _fiber_section2d_commit_concrete02_family_simd[FLOAT64_SIMD_WIDTH, allow_energy](
+            sec_def,
+            inst * sec_def.concrete02_instance_stride,
+            sec_def.concrete02_padded_count,
+            track_beam_energy,
+            work,
+        )
+        if track_beam_energy:
+            sec_def.runtime_work[inst] = work
+    for j in range(len(sec_def.runtime_other_states)):
+        uniaxial_commit[keep_fatigue_stress=True](sec_def.runtime_other_states[j])
 
 
 def fiber_section2d_revert_trial_runtime_all(mut defs: List[FiberSection2dDef]):
