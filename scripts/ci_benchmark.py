@@ -996,7 +996,7 @@ def main() -> int:
         help=(
             "Report a timed case as output-only when its baseline median is below this. "
             "A safety net: short cases are marked untimed in the suite, and a cutoff near a "
-            "real case's runtime would drop it in and out of the nightly history."
+            "real case's runtime would drop it in and out of the main history."
         ),
     )
     compare.add_argument("--min-effect-pct", type=float, default=3.0)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read normalized main benchmark history or encode a row for the nightly job."""
+"""Read normalized main benchmark history or encode a row for the main benchmark job."""
 
 from __future__ import annotations
 
