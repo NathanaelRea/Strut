@@ -969,7 +969,10 @@ struct SessionProgress(Movable):
             if kind.startswith("fiber_section_location "):
                 var coordinate = atof(StringSpan(kind[byte=23:]))
                 var point = beam_section_at_location(
-                    elem, beam_length(elem, model.assembly.typed_nodes), coordinate
+                    elem,
+                    model.assembly.typed_sections_by_id[elem.section],
+                    beam_length(elem, model.assembly.typed_nodes),
+                    coordinate,
                 )
                 return SessionResponse(values=[Float64(point)])
             if kind.startswith("inertia truss "):

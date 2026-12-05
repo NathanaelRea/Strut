@@ -3567,7 +3567,7 @@ def _section_response_for_recorder(
     force_basic_offsets: List[Int],
     force_basic_counts: List[Int],
     mut force_basic_q: List[Float64],
-    want_deformation: Bool,
+    var want_deformation: Bool,
     coupled_sections: CoupledSectionCache,
     fiber_material: Int = -1,
     fiber_y: Float64 = 0.0,
@@ -3579,13 +3579,22 @@ def _section_response_for_recorder(
 ) raises -> List[Float64]:
     if fiber_response.startswith("sectionX "):
         var words = fiber_response.split(" ")
+        ref section = sections_by_id[elem.section]
         section_no = beam_section_at_location(
-            elem, beam_length(elem, nodes), atof(StringSpan(words[1]))
+            elem, section, beam_length(elem, nodes), atof(StringSpan(words[1]))
         )
-        var quantity = String(fiber_response[byte = 10 + words[1].byte_length() :])
-        fiber_response = quantity^
         if section_no <= 0:
             return []
+        var quantity = String(fiber_response[byte = 10 + words[1].byte_length() :])
+        if (section.mixed_point_count != 0 or section.hinge_radau.is_defined()) and quantity in [
+            "section force",
+            "section deformation",
+        ]:
+            # Integrated sections store each station's force and deformation separately.
+            want_deformation = quantity == "section deformation"
+            fiber_response = ""
+        else:
+            fiber_response = quantity^
     if section_no == 0 and fiber_response:
         var point_displacements = fiber_response.startswith("sectionDisplacements")
         if point_displacements and not len(elem.beam_section_tags):

@@ -3547,7 +3547,7 @@ in `scripts/direct_tcl_support.py`. The CLI regression exercises the original
 - **Source** `ForceBeamColumn2d::setResponse`, `ForceBeamColumn3d::setResponse`, `DispBeamColumn2d::setResponse`, and `DispBeamColumn3d::setResponse` store the `sectionX` coordinate and current minimum distance in `float` while comparing against double-precision integration locations.
 - **Effect** Two nearby coordinates can select the same integration point when one is across the midpoint in double precision.
 - **Strut** The selector uses the same conversions before comparing the distances.
-- **Tests** The planar and spatial fiber fixtures check the `sectionX` query and recorder forms.
+- **Tests** The planar and spatial fiber fixtures check the `sectionX` query and recorder forms. `beam_section_location_responses` exercises the same selection with custom quadrature and hinge stations in both dimensions.
 
 ## Out-of-range planar fiberIndex can crash
 
