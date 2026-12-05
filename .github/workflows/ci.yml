@@ -15,11 +15,12 @@ on:
       - "**/*.md"
       - "docs/**"
       - "scripts/docs/**"
+  merge_group:
   workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}-${{ github.event_name }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   STRUT_MOJO_ARCH: x86-64-v3
