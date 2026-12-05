@@ -313,6 +313,24 @@ def run_case_input(
     ref fiber_section_cells = state.model.assembly.fiber_section_cells
     ref fiber_section_index_by_id = state.model.assembly.fiber_section_index_by_id
     ref fiber_section3d_defs = state.domain.assembly.fiber_section3d_defs
+    # Batch recorders are known up front. A live query can arrive after any commit.
+    var track_beam_energy = session
+    var track_fiber_energy = session
+    for recorder in recorders:
+        track_beam_energy = (
+            track_beam_energy or recorder.local_element_response == "beamLocal energy"
+        )
+        track_fiber_energy = (
+            track_fiber_energy
+            or recorder.continuum_response == "energy"
+            or recorder.continuum_response.endswith(" energy")
+        )
+    for i in range(len(fiber_section_defs)):
+        fiber_section_defs[i].track_beam_energy = track_beam_energy
+        fiber_section_defs[i].track_fiber_energy = track_fiber_energy
+    for i in range(len(fiber_section3d_defs)):
+        fiber_section3d_defs[i].track_beam_energy = track_beam_energy
+        fiber_section3d_defs[i].track_fiber_energy = track_fiber_energy
     ref fiber_section3d_cells = state.model.assembly.fiber_section3d_cells
     ref fiber_section3d_index_by_id = state.model.assembly.fiber_section3d_index_by_id
     ref layered_shell_section_defs = state.model.assembly.layered_shell_section_defs
