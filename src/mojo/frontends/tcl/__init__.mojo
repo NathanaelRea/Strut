@@ -1,4 +1,4 @@
-from frontends.opensees.commands.log_file import configure_log, reset_tcl_log, write_diagnostic
+from frontends.opensees.commands.log_file import configure_log, write_diagnostic
 from frontends.opensees.args import expect
 from .files import LOG_PUTS
 from frontends.opensees.dispatch import dispatch_builder
@@ -17,7 +17,15 @@ from .reply import set_default_units, render_load_data, render_reply, render_tes
 from .case_json_export import write_case_json
 from .recorder_metadata import RecorderSource, write_recorder_metadata
 from frontends.opensees.commands.model import handle as model_command
-from .files import FILE_ALIASES, FILE_COMMANDS, set_file_context
+from .files import (
+    TclFileJournal,
+    FILE_ALIASES,
+    FILE_COMMANDS,
+    enable_file_journal,
+    read_file_journal,
+    save_tcl_file,
+    set_file_context,
+)
 from engine_api.builder.recorders import register_recorder_group
 from std.ffi import external_call
 from std.os.path import realpath
@@ -52,12 +60,13 @@ struct TclState:
     var next_recorder_tag: Int
     var recorder_sources: List[RecorderSource]
     var automatic: Bool
+    var journal_files: Bool
     var capture_recorders: Bool
     var evaluated_in_interpreter: Bool
     var model_metadata: ModelMetadata
     var object_classes: Dict[Tuple[String, Int], String]
 
-    def __init__(out self, capture_recorders: Bool, automatic: Bool):
+    def __init__(out self, capture_recorders: Bool, automatic: Bool, journal_files: Bool):
         self.builder = CaseBuilder()
         self.reason = ""
         self.exit_code = None
@@ -66,6 +75,7 @@ struct TclState:
         self.reliability = TclReliability()
         self.next_recorder_tag = 0
         self.automatic = automatic
+        self.journal_files = journal_files
         self.capture_recorders = capture_recorders
         self.evaluated_in_interpreter = False
         self.model_metadata = ModelMetadata()
@@ -155,19 +165,8 @@ def _dispatch_callback(
             result(interp, "")
             return 0
         if command == "logFile":
-            if state[].automatic and args.count() > 1:
-                var name = String("::strut_pending_log")
-                _ = external_call["Tcl_SetVar2Ex", Int](
-                    interp, name.as_c_string_span().ptr(), Int(0), words[unsafe_offset=1], Int32(0)
-                )
-                if (
-                    eval(
-                        interp,
-                        "::strut_io::save_for_replay [::strut_file normalize $::strut_pending_log]",
-                    )
-                    != 0
-                ):
-                    return 1
+            if state[].journal_files and args.count() > 1:
+                save_tcl_file(interp, args.word(1))
             if not configure_log(args):
                 return 1
             state[].evaluated_in_interpreter = True
@@ -352,7 +351,7 @@ def load_tcl_case_result(
     recorder_path: String = "",
     case_json_path: String = "",
 ) raises -> TclCaseResult:
-    var journal = String()
+    var journal = TclFileJournal()
     return evaluate_tcl_case(
         input_path, compute_only, recorder_path, case_json_path, False, journal
     )
@@ -364,10 +363,13 @@ def evaluate_tcl_case(
     recorder_path: String,
     case_json_path: String,
     automatic: Bool,
-    mut journal: String,
+    mut journal: TclFileJournal,
+    journal_files: Bool = False,
 ) raises -> TclCaseResult:
     var path = realpath(input_path)
-    var state = TclState(recorder_path != "" or case_json_path != "", automatic)
+    var state = TclState(
+        recorder_path != "" or case_json_path != "", automatic, automatic or journal_files
+    )
     var interp = create_interpreter()
     var alias_code = eval(interp, FILE_ALIASES)
     if alias_code != 0:
@@ -738,7 +740,7 @@ def evaluate_tcl_case(
                 if {[lrange $targetParts 0 [expr {[llength $baseParts] - 1}]] ne $baseParts} {
                     return [::strut_unsupported_file "mkdir outside the source directory"]
                 }
-                return [::strut_file mkdir $target]
+                return [::strut_io::mkdir $target]
             }
             if {$subcommand ni {dirname tail join exists isfile isdirectory extension rootname normalize split pathtype readable}} {
                 return [::strut_unsupported_file $subcommand]
@@ -761,23 +763,14 @@ def evaluate_tcl_case(
         }
     """
     var code = eval(interp, setup + FILE_COMMANDS)
-    if code == 0 and automatic:
-        code = eval(interp, "set ::strut_automatic 1")
+    if code == 0 and state.journal_files:
+        code = enable_file_journal(interp)
     if code == 0:
         var bytes = path.as_c_string_span()
         code = external_call["Tcl_EvalFile", Int32](interp, bytes.ptr())
     var message = result_string(interp)
-    if automatic:
-        var key = String("::strut_io::journal")
-        var entries = external_call["Tcl_GetVar2", Raw](
-            interp, key.as_c_string_span().ptr(), Int(0), Int32(0)
-        )
-        if Int(entries) != 0:
-            journal = tcl_string(entries)
-        for stream in [4, 8]:
-            var channel = external_call["Tcl_GetStdChannel", Raw](Int32(stream))
-            if Int(channel) != 0:
-                _ = external_call["Tcl_Flush", Int32](channel)
+    if state.journal_files:
+        journal = read_file_journal(interp)
     external_call["Tcl_DeleteInterp", NoneType](interp)
     if state.reason != "":
         raise Error("unsupported: " + state.reason)
@@ -820,40 +813,6 @@ def evaluate_tcl_case(
         return TclCaseResult(input^, exit_code)
     except error:
         raise Error("finish: " + String(error))
-
-
-def finish_tcl_journal(var journal: String, replay: Bool) raises:
-    if replay:
-        reset_tcl_log()
-    if journal == "":
-        return
-    var interp = create_interpreter()
-    try:
-        var name = String("journal")
-        var value = journal.as_c_string_span()
-        var obj = external_call["Tcl_NewStringObj", Raw](value.ptr(), journal.byte_length())
-        _ = external_call["Tcl_SetVar2Ex", Int](
-            interp, name.as_c_string_span().ptr(), Int(0), obj, Int32(0)
-        )
-        var cleanup = """
-            dict for {path backup} $journal {
-                if {$replay} {
-                    if {$backup eq {}} {
-                        file delete -- $path
-                    } else {
-                        file copy -force -- $backup $path
-                    }
-                }
-                if {$backup ne {}} {
-                    file delete -- $backup
-                }
-            }
-        """
-        var code = eval(interp, ("set replay 1\n" if replay else "set replay 0\n") + cleanup)
-        if code != 0:
-            raise Error(result_string(interp))
-    finally:
-        external_call["Tcl_DeleteInterp", NoneType](interp)
 
 
 def check_tcl() raises:

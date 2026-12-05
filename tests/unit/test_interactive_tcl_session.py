@@ -60,9 +60,9 @@ recorder Node -file disp.out -node 2 -dof 1 disp
 constraints Plain
 numberer Plain
 system BandGeneral
-algorithm Newton
+algorithm Newton # use the default tangent
 integrator LoadControl 1
-analysis Static
+analysis Static # run a static analysis
 initialize
 analyze 1
 set recorded [open disp.out]
@@ -409,3 +409,57 @@ puts stdout continued
         )
         assert run.returncode == 0, run.stderr
         assert run.stdout.splitlines() == ["analyze=-3", "continued"]
+
+
+def test_positional_tcl_falls_back_to_plain_staging_without_duplicate_effects(tmp_path):
+    from scripts.command_coverage import opensees_binary
+
+    try:
+        reference = opensees_binary()
+    except subprocess.CalledProcessError:
+        pytest.skip("OpenSees is unavailable. Run uv run scripts/setup_opensees.py.")
+
+    fixture = ROOT / "tests/fixtures/strut_parity/tcl_transient_explicit_record.tcl"
+    reference_dir = tmp_path / "reference"
+    reference_dir.mkdir()
+    subprocess.run(
+        [reference, fixture], cwd=reference_dir, check=True, capture_output=True
+    )
+
+    solver = find_solver(ROOT)
+    source = tmp_path / "record.tcl"
+    source.write_text(
+        """puts stdout started
+puts stderr diagnostic
+logFile journal.log -append
+puts logged
+set channel [open side.txt a]
+puts $channel written
+close $channel
+"""
+        + fixture.read_text().replace(
+            "record\nanalyze", "set time [getTime]\nrecord\nanalyze"
+        )
+        + "\nputs stdout finished\n"
+    )
+    (tmp_path / "side.txt").write_text("original\n")
+    run = subprocess.run(
+        [solver, source, "--output", "output"],
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+        check=True,
+    )
+    assert run.stdout.splitlines() == ["started", "finished"]
+    assert run.stderr.splitlines() == ["diagnostic", "logged"]
+    assert (tmp_path / "side.txt").read_text() == "original\nwritten\n"
+    assert (tmp_path / "journal.log").read_text() == "logged\n"
+
+    reference_disp = [
+        float(line.split()[-1])
+        for line in (reference_dir / "disp.out").read_text().splitlines()
+    ]
+    actual_disp = list(
+        map(float, (tmp_path / "output/disp_node2.out").read_text().split())
+    )
+    assert actual_disp == pytest.approx(reference_disp)

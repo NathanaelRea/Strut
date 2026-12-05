@@ -3625,3 +3625,17 @@ deformation would need the tangent at assignment time.
 - **Effect** A bare `eleResponse 1 sections` can terminate both pinned Tcl and OpenSeesPy 3.8.0 with SIGSEGV.
 - **Strut** Returns an empty result.
 - **Case** The `forceBeamColumn3d` response inventory in `scripts/check_element_responses.py`.
+
+## Tcl analysis and Linear algorithm silently ignore trailing words
+
+- **Source** `SRC/tcl/commands.cpp`, `specifyAnalysis`, and `SRC/analysis/algorithm/equiSolnAlgo/Linear.cpp`, `OPS_LinearAlgorithm`.
+- **Effect** A command such as `analysis Static # comment` reaches the C++ command with extra arguments because Tcl treats a hash mid-command as an ordinary word. OpenSees accepts the command and ignores those words.
+- **Strut** Both staged evaluation and the interactive session accept trailing hash annotations on `analysis` and `algorithm`.
+- **Parity** `Ex1a.Canti2D.EQ.modif.tcl` uses this form for the static analysis and its transient Linear algorithm.
+
+## A node recorder can write timestamps for an empty selection
+
+- **Source** `SRC/recorder/NodeRecorder.cpp`, `NodeRecorder::initialize`.
+- **Effect** The recorder skips missing node tags and still emits timestamps when the selection contains no valid nodes and the script requests `-time` or `-load`.
+- **Strut** The staged recorder skips the empty selection and produces no file. Positional Tcl recovers the same staged output when live pattern removal is unavailable.
+- **Parity** `OpenSeesSource/EXAMPLES/ExampleScripts/coupledZeroLength.tcl` requests node 4 in a domain containing only nodes 1 and 2.

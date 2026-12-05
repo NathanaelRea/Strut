@@ -11,10 +11,10 @@ from frontends.tcl import (
     TclCaseResult,
     check_tcl,
     evaluate_tcl_case,
-    finish_tcl_journal,
     load_tcl_case_result,
 )
 from frontends.opensees.commands.recorders import output_stem
+from frontends.tcl.files import TclFileJournal, finish_tcl_journal
 from frontends.tcl.output_capture import OutputCapture
 from frontends.tcl.session import run_tcl_session_script
 from std.ffi import external_call
@@ -322,7 +322,7 @@ def run_automatic_tcl(
     var stderr = OutputCapture(2)
     var started = Int(perf_counter_ns())
     var outcome = TclCaseResult(CaseInput(), 0)
-    var journal = String()
+    var journal = TclFileJournal()
     var replay = False
     try:
         outcome = evaluate_tcl_case(source, compute_only, "", "", True, journal)
@@ -360,12 +360,66 @@ def run_automatic_tcl(
     stdout.restore(not replay)
     stderr.restore(not replay)
     if replay:
-        try:
-            finish_tcl_exit(run_tcl_session_script(source, output, "", compute_only))
-        except error:
-            report_tcl_error(String(String(error).split("\n")[0]))
+        restart_tcl(source, output, compute_only, backend, explain_backend)
     else:
         finish_tcl_exit(outcome.exit_code)
+
+
+def restart_tcl(
+    source: String, output: String, compute_only: Bool, backend: String, explain_backend: Bool
+) raises:
+    var stdout = OutputCapture(1)
+    var stderr = OutputCapture(2)
+    var live_error: String
+    try:
+        var exit_code = run_tcl_session_script(source, output, "", compute_only, journal_files=True)
+        stdout.restore(True)
+        stderr.restore(True)
+        finish_tcl_exit(exit_code)
+        return
+    except error:
+        live_error = String(String(error).split("\n")[0])
+    var unsupported = live_error.startswith("unsupported: ")
+    stdout.restore(not unsupported)
+    stderr.restore(not unsupported)
+    if not unsupported:
+        report_tcl_error(live_error)
+        return
+
+    # Plain staged evaluation can finish scripts that hit a live-only restriction.
+    var staged_stdout = OutputCapture(1)
+    var staged_stderr = OutputCapture(2)
+    var journal = TclFileJournal()
+    var started = Int(perf_counter_ns())
+    var exit_code: Int
+    try:
+        var outcome = evaluate_tcl_case(
+            source, compute_only, "", "", False, journal, journal_files=True
+        )
+        exit_code = outcome.exit_code
+        if len(outcome.input.stages) > 0:
+            var input = CaseInput()
+            swap(input, outcome.input)
+            precheck_typed_case(input, not compute_only)
+            submit_case(
+                input^,
+                CaseSourceInfo(source, dirname(source)),
+                output,
+                "",
+                (Int(perf_counter_ns()) - started) // 1000,
+                backend,
+                explain_backend,
+            )
+    except:
+        finish_tcl_journal(journal, True)
+        staged_stdout.restore(False)
+        staged_stderr.restore(False)
+        report_tcl_error(live_error)
+        return
+    finish_tcl_journal(journal, False)
+    staged_stdout.restore(True)
+    staged_stderr.restore(True)
+    finish_tcl_exit(exit_code)
 
 
 def default_tcl_output(path: String) -> String:
