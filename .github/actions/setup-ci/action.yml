@@ -22,8 +22,4 @@ runs:
         key: strut-reference-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/opensees/opensees-linux-64.lock', 'tests/fixtures/opensees/reference-data.lock.json') }}
     - if: inputs.reference == 'true'
       shell: bash
-      run: |
-        uv run python scripts/setup_reference_data.py install --fixtures-only
-        uv run python scripts/setup_opensees.py install
-        prefix=$(uv run python scripts/setup_opensees.py path --prefix)
-        echo "$prefix/bin" >> "$GITHUB_PATH"
+      run: .github/scripts/setup_reference.sh

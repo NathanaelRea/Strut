@@ -11,6 +11,13 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  workflow-scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - run: uv run --locked --only-group workflow-lint python scripts/check_workflow_scripts.py
+
   ruff:
     runs-on: ubuntu-latest
     steps:
