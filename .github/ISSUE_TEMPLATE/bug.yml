@@ -55,3 +55,12 @@ body:
       options:
         - CPU
         - GPU
+  - type: checkboxes
+    id: credit
+    attributes:
+      label: Credit
+      options:
+        - label: >-
+            If this leads to a fix, add me as a co-author on the commit
+            (`Co-authored-by` with my GitHub noreply address).
+          required: false
