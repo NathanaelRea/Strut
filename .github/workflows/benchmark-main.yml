@@ -1,0 +1,169 @@
+name: Benchmark main
+
+# Records every merge that changes what the solver or the suite reads; the paths
+# match benchmark.yml. Pushes that queue behind a running job keep only the newest
+# pending one, so a burst of merges can record fewer rows than merges.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/mojo/**"
+      - "scripts/**"
+      - "!scripts/docs/**"
+      - "tests/validation/**"
+      - "tests/fixtures/**"
+      - "pyproject.toml"
+      - ".python-version"
+      - "uv.lock"
+      - ".github/workflows/benchmark-main.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: benchmark-main
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  # v0.1.0, pinned to its commit so a tag move cannot change the series.
+  ANCHOR_REF: 313ba1d9967a34f8c4c6bebb09b25f3c88dd2684
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+
+      - name: Check benchmark history
+        id: history
+        run: |
+          echo "main_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          if git ls-remote --exit-code --heads origin bench-data; then
+            git fetch origin refs/heads/bench-data:refs/remotes/origin/bench-data
+            git show origin/bench-data:history.jsonl > history.jsonl
+            if jq -es --arg sha "$(git rev-parse HEAD)" 'any(.[]; .main_sha == $sha)' history.jsonl >/dev/null; then
+              echo "recorded=true" >> "$GITHUB_OUTPUT"
+            fi
+            rm history.jsonl
+          else
+            status=$?
+            if [[ "$status" != 2 ]]; then exit "$status"; fi
+          fi
+
+      - uses: astral-sh/setup-uv@v10.4.0
+        if: steps.history.outputs.recorded != 'true'
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        if: steps.history.outputs.recorded != 'true'
+        run: uv sync --locked --managed-python
+
+      - name: Check out anchor
+        if: steps.history.outputs.recorded != 'true'
+        run: git worktree add --detach .bench-anchor "$ANCHOR_REF"
+
+      # Benchmark builds target the host CPU.
+      - name: Fingerprint runner CPU
+        if: steps.history.outputs.recorded != 'true'
+        id: cpu
+        run: echo "features=$(uv run scripts/ci_benchmark.py cpu-fingerprint)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache anchor Mojo build
+        if: steps.history.outputs.recorded != 'true'
+        uses: actions/cache@v6
+        with:
+          path: .bench-anchor/build/strut
+          key: mojo-bench-anchor-${{ runner.os }}-${{ steps.cpu.outputs.features }}-${{ hashFiles('.bench-anchor/uv.lock') }}-${{ hashFiles('.bench-anchor/src/mojo/**/*.mojo') }}
+
+      - name: Cache main Mojo build
+        if: steps.history.outputs.recorded != 'true'
+        uses: actions/cache@v6
+        with:
+          path: build/strut
+          key: mojo-build-${{ runner.os }}-${{ steps.cpu.outputs.features }}-${{ hashFiles('uv.lock') }}-${{ hashFiles('src/mojo/**/*.mojo') }}
+
+      - name: Build anchor solver
+        if: steps.history.outputs.recorded != 'true'
+        working-directory: .bench-anchor
+        run: |
+          uv sync --locked --managed-python
+          uv run python scripts/build_mojo_solver.py
+
+      - name: Build main solver
+        if: steps.history.outputs.recorded != 'true'
+        run: uv run python scripts/build_mojo_solver.py
+
+      - name: Prepare benchmark suite
+        if: steps.history.outputs.recorded != 'true'
+        run: uv run scripts/ci_benchmark.py prepare --synthetic-records
+
+      - name: Enable and probe hardware instruction counters
+        if: steps.history.outputs.recorded != 'true'
+        continue-on-error: true
+        run: bash scripts/setup_benchmark_perf.sh
+
+      - name: Compare main with anchor
+        if: steps.history.outputs.recorded != 'true'
+        run: |
+          uv run scripts/ci_benchmark.py compare \
+            --baseline .bench-anchor/build/strut/strut \
+            --candidate build/strut/strut \
+            --title "### Benchmark main vs anchor" \
+            --no-regression-gate \
+            --markdown-out benchmark.md \
+            --json-out benchmark.json
+
+      - name: Write job summary
+        if: always() && hashFiles('benchmark.md') != ''
+        run: cat benchmark.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Append benchmark history
+        if: steps.history.outputs.recorded != 'true'
+        env:
+          MAIN_SHA: ${{ steps.history.outputs.main_sha }}
+        run: |
+          uv run scripts/bench_history.py record benchmark.json "$MAIN_SHA" \
+            "$(git -C .bench-anchor rev-parse HEAD)" > benchmark-row.json
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          history_worktree=$(mktemp -d)
+          git worktree add --detach "$history_worktree" "${MAIN_SHA}"
+          source_worktree="$PWD"
+          row="$source_worktree/benchmark-row.json"
+          cd "$history_worktree"
+          for attempt in 1 2 3; do
+            if git -C "$source_worktree" ls-remote --exit-code --heads origin bench-data; then
+              git -C "$source_worktree" fetch origin refs/heads/bench-data:refs/remotes/origin/bench-data
+              git switch --detach origin/bench-data
+            else
+              status=$?
+              if [[ "$status" != 2 ]]; then exit "$status"; fi
+              git switch --orphan "bench-data-init-$attempt"
+            fi
+            if [[ -f history.jsonl ]] && jq -es --arg sha "$MAIN_SHA" 'any(.[]; .main_sha == $sha)' history.jsonl >/dev/null; then
+              exit 0
+            fi
+            cat "$row" >> history.jsonl
+            git add history.jsonl
+            git commit -m "Record benchmark for ${MAIN_SHA:0:12}"
+            if git -C "$source_worktree" push origin "$(git rev-parse HEAD):refs/heads/bench-data"; then exit 0; fi
+            if [[ "$attempt" == 3 ]]; then break; fi
+            if git -C "$source_worktree" fetch origin refs/heads/bench-data:refs/remotes/origin/bench-data; then
+              if git merge-base HEAD origin/bench-data >/dev/null; then
+                if git rebase origin/bench-data; then
+                  if git -C "$source_worktree" push origin "$(git rev-parse HEAD):refs/heads/bench-data"; then exit 0; fi
+                else
+                  git rebase --abort
+                fi
+              fi
+            fi
+            # Simultaneous appends can conflict at EOF, including the first row.
+            echo "History push failed on attempt $attempt. Reapplying the row on the remote tip."
+          done
+          exit 1

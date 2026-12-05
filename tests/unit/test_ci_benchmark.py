@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import sys
+from argparse import Namespace
 from pathlib import Path
 
 import pytest
@@ -97,7 +98,7 @@ def _compare(monkeypatch, suite: Path, base: Path, cand: Path, *extra: str) -> i
 
 def _results(suite: Path) -> dict[str, dict]:
     rows = json.loads((suite / "results.json").read_text(encoding="utf-8"))
-    return {row["case"]: row for row in rows}
+    return {row["case"]: row for row in rows["cases"]}
 
 
 def test_equal_builds_pass(tmp_path, monkeypatch):
@@ -125,12 +126,16 @@ def test_confirmed_slowdown_fails(tmp_path, monkeypatch, capsys):
     assert "+30.0%" in capsys.readouterr().out
 
 
-def test_slowdown_below_gate_floor_passes(tmp_path, monkeypatch):
+def test_short_baseline_is_output_only(tmp_path, monkeypatch):
     suite = _suite(tmp_path)
     base = _fake_solver(tmp_path / "base", 1_000)
     cand = _fake_solver(tmp_path / "cand", 2_000)
 
     assert _compare(monkeypatch, suite, base, cand) == 0
+    row = _results(suite)["timed_case"]
+    assert not row["timed"]
+    assert row["delta_pct"] is None
+    assert row["ci_low"] is None
 
 
 def test_candidate_crash_fails(tmp_path, monkeypatch):
@@ -191,3 +196,63 @@ def test_missing_pinned_records_get_synthetic_stand_ins(tmp_path: Path):
     (tmp_path / "Ex" / "BM68elc.acc").unlink()
     ci_benchmark.write_missing_synthetic_records(lock_path)
     assert (tmp_path / "Ex" / "BM68elc.acc").read_bytes() == first
+
+
+@pytest.mark.parametrize(
+    ("candidate", "crash", "significant", "marker"),
+    [
+        ([100_000] * 5, False, False, "~ (+0.0%)"),
+        ([90_000] * 5, False, True, "🟢"),
+        ([130_000] * 5, False, True, "🔴"),
+        ([80_000, 85_000, 130_000, 135_000, 140_000], False, False, "~ (+30.0%)"),
+        ([], True, False, "❌ boom"),
+    ],
+)
+def test_benchmark_markdown(candidate, crash, significant, marker):
+    args = Namespace(
+        title="### Benchmark",
+        repeat=5,
+        max_regression_pct=15,
+        min_effect_pct=3,
+        time_min_ms=50,
+        no_regression_gate=False,
+    )
+    result = ci_benchmark.Result(
+        entry={"name": "case", "timed": True, "covers": "test", "threads": 1},
+        base=ci_benchmark.Side(times_us=[100_000] * 5),
+        cand=ci_benchmark.Side(times_us=candidate),
+        status="CAND-FAIL" if crash else "OK",
+        detail="boom" if crash else "",
+    )
+    ci_benchmark._timing_stats(result, args.time_min_ms)
+    result.regressed = ci_benchmark._is_regression(result, args)
+    markdown = ci_benchmark._markdown([result], [], args)
+    top, full = markdown.split("<details><summary>All timed cases</summary>")
+    assert ("| `case` |" in top) == significant
+    assert marker in full
+    assert result.regressed == (marker == "🔴")
+    if not significant:
+        assert "🔴" not in markdown and "🟢" not in markdown
+    if crash:
+        assert "❌ failing" in top
+
+
+def test_bootstrap_preserves_pairs():
+    pairs = [(60_000, 66_000), (100_000, 110_000), (200_000, 220_000)]
+    low, high = ci_benchmark._bootstrap_ci(pairs, ci_benchmark._paired_median_ratio)
+    assert (low, high) == pytest.approx((1.1, 1.1))
+
+
+def test_history_comparison_skips_regression_gate_but_fails_on_crash(
+    tmp_path, monkeypatch
+):
+    suite = _suite(tmp_path)
+    base = _fake_solver(tmp_path / "base", 100_000)
+    cand = _fake_solver(tmp_path / "cand", 130_000)
+    assert _compare(monkeypatch, suite, base, cand, "--no-regression-gate") == 0
+    row = _results(suite)["timed_case"]
+    assert row["significant"] and not row["regressed"]
+    assert row["candidate_us"] == [130_000] * 2
+
+    broken = _fake_solver(tmp_path / "broken", 100_000, fail=True)
+    assert _compare(monkeypatch, suite, broken, broken, "--no-regression-gate") == 1

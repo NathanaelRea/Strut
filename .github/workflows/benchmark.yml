@@ -11,7 +11,7 @@ on:
       - "scripts/**"
       - "!scripts/docs/**"
       - "tests/validation/**"
-      - "tests/fixtures/opensees/**"
+      - "tests/fixtures/**"
       - "pyproject.toml"
       - ".python-version"
       - "uv.lock"
@@ -50,7 +50,7 @@ jobs:
       # Benchmark builds target the host CPU.
       - name: Fingerprint runner CPU
         id: cpu
-        run: echo "features=$(grep -m1 '^flags' /proc/cpuinfo | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+        run: echo "features=$(uv run scripts/ci_benchmark.py cpu-fingerprint)" >> "$GITHUB_OUTPUT"
 
       - name: Cache base Mojo build
         uses: actions/cache@v6
@@ -75,6 +75,10 @@ jobs:
 
       - name: Prepare benchmark suite
         run: uv run scripts/ci_benchmark.py prepare --synthetic-records
+
+      - name: Enable and probe hardware instruction counters
+        continue-on-error: true
+        run: bash scripts/setup_benchmark_perf.sh
 
       - name: Compare
         id: compare
