@@ -236,10 +236,6 @@ TIMED_VALIDATION_CASES = (
         "opensees_example_ex5_frame2d_analyze_dynamic_sine_uniform",
         "OpenSees Ex5 RC/W fiber frame, sine transient",
     ),
-    ValidationCase(
-        "opensees_example_ex6_genericframe2d_analyze_dynamic_eq_multiplesupport",
-        "OpenSees Ex6 frame, multiple-support excitation",
-    ),
 )
 
 

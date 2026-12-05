@@ -162,8 +162,7 @@ def analyze(
             require_builder(
                 stage.analysis.constraints_tag == ConstraintHandlerTag.Plain
                 or (
-                    self.dimension == 3
-                    and self.analysis_state.eigen_initialized_transient
+                    self.analysis_state.eigen_initialized_transient
                     and stage.analysis.constraints_tag == ConstraintHandlerTag.Transformation
                 )
             )
