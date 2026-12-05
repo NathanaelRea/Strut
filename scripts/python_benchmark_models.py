@@ -1,7 +1,7 @@
 """Deterministic OpenSeesPy models for the CPU benchmark runner."""
 
 import argparse
-from math import pi, sin
+from math import exp, pi, sin
 
 
 def fiber_frame(ops, bays, stories, steps):
@@ -42,6 +42,111 @@ def fiber_frame(ops, bays, stories, steps):
     for _ in range(steps):
         assert ops.analyze(1, dt) == 0
         ops.nodeDisp(node, 1)
+    ops.wipe()
+
+
+def fiber_wall(ops, steps, batch):
+    """The 60-story recorder-heavy cantilever wall from issue #53."""
+    node_count = 121
+    floor_nodes = range(3, node_count + 1, 2)
+    # Use MN and m to keep nearly zero force components within the oracle's
+    # absolute tolerance when the solvers round their internal forces.
+    floor_mass = 0.1
+    half_width = 4.0
+    half_thickness = 0.3
+    cover = 0.05
+    dt = 0.01
+
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 3)
+    ops.uniaxialMaterial("Concrete02", 1, -40.0, -0.002, -8.0, -0.006, 0.1, 3.0, 2000.0)
+    ops.uniaxialMaterial("Steel02", 2, 420.0, 200_000.0, 0.01, 18.0, 0.925, 0.15)
+    ops.section("Fiber", 1)
+    ops.patch(
+        "rect", 1, 24, 2, -half_width, -half_thickness, half_width, half_thickness
+    )
+    for depth in (-half_thickness + cover, half_thickness - cover):
+        ops.layer(
+            "straight",
+            2,
+            20,
+            500e-6,
+            -half_width + cover,
+            depth,
+            half_width - cover,
+            depth,
+        )
+    ops.geomTransf("PDelta", 1)
+    ops.beamIntegration("Legendre", 1, 1, 2)
+    for node in range(1, node_count + 1):
+        ops.node(node, 0.0, (node - 1) * 1.5)
+    ops.fix(1, 1, 1, 1)
+    for node in floor_nodes:
+        ops.mass(node, floor_mass, floor_mass, 0.0)
+    elements = range(1, node_count)
+    for element in elements:
+        ops.element("dispBeamColumn", element, element, element + 1, 1, 1)
+
+    ops.timeSeries("Linear", 1)
+    ops.pattern("Plain", 1, 1)
+    for node in floor_nodes:
+        ops.load(node, 0.0, -floor_mass * 9.81, 0.0)
+    ops.constraints("Plain")
+    ops.numberer("RCM")
+    ops.system("UmfPack")
+    ops.test("NormDispIncr", 1e-6, 30)
+    ops.algorithm("Newton")
+    ops.integrator("LoadControl", 0.1)
+    ops.analysis("Static")
+    assert ops.analyze(10) == 0
+    ops.loadConst("-time", 0.0)
+
+    samples = [
+        sin(2 * pi * 1.1 * i * dt) * exp(-0.05 * i * dt)
+        + 0.5 * sin(2 * pi * 3.7 * i * dt)
+        for i in range(max(steps, 3000) + 1)
+    ]
+    ops.timeSeries("Path", 2, "-dt", dt, "-values", *samples)
+    ops.pattern("UniformExcitation", 2, 1, "-accel", 2)
+    ops.rayleigh(0.1, 0.0, 0.0, 0.002)
+    ops.recorder(
+        "Node",
+        "-file",
+        "disp.out",
+        "-time",
+        "-node",
+        *range(1, node_count + 1),
+        "-dof",
+        1,
+        2,
+        3,
+        "disp",
+    )
+    ops.recorder("Element", "-file", "force.out", "-time", "-ele", *elements, "force")
+    for section in (1, 2):
+        ops.recorder(
+            "Element",
+            "-file",
+            f"sec{section}.out",
+            "-time",
+            "-ele",
+            *elements,
+            "section",
+            section,
+            "deformation",
+        )
+
+    ops.wipeAnalysis()
+    ops.constraints("Plain")
+    ops.numberer("RCM")
+    ops.system("UmfPack")
+    ops.test("NormDispIncr", 1e-6, 30)
+    ops.algorithm("KrylovNewton")
+    ops.integrator("Newmark", 0.5, 0.25)
+    ops.analysis("Transient")
+    for step in range(0, steps, batch):
+        assert ops.analyze(min(batch, steps - step), dt) == 0
+    ops.nodeDisp(node_count, 1)
     ops.wipe()
 
 
@@ -105,6 +210,8 @@ def analyze_loop(ops, steps, batch):
 
 MODELS = {
     "bench_fiber_frame": (fiber_frame, (5, 14, 150)),
+    "bench_fiber_wall_loop": (fiber_wall, (200, 1)),
+    "bench_fiber_wall_batch": (fiber_wall, (200, 200)),
     "bench_truss_grid": (truss_grid, (44, 20, 20)),
     "bench_analyze_loop": (analyze_loop, (4000, 1)),
     "bench_analyze_batch": (analyze_loop, (4000, 4000)),
