@@ -1,3 +1,4 @@
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -516,3 +517,88 @@ foreach query {axialForce basicForce basicForces localForce deformations
     assert len(actual) == len(expected)
     for actual_values, expected_values in zip(actual, expected):
         assert actual_values == pytest.approx(expected_values)
+
+
+@pytest.mark.parametrize("flags", [["--interactive-tcl"], []])
+def test_tcl_query_results_keep_the_committed_precision(tmp_path, flags):
+    from scripts.command_coverage import opensees_binary
+
+    try:
+        reference = opensees_binary()
+    except subprocess.CalledProcessError:
+        pytest.skip("OpenSees is unavailable. Run uv run scripts/setup_opensees.py.")
+
+    script = tmp_path / "precision.tcl"
+    script.write_text(
+        """model basic -ndm 2 -ndf 2
+node 1 0 0
+node 2 10 0
+fix 1 1 1
+fix 2 0 1
+mass 2 1.2345678901234567 1
+uniaxialMaterial Elastic 1 10
+element truss 1 1 2 1 1
+pattern Plain 1 Linear {load 2 10 0}
+constraints Plain
+numberer Plain
+system BandGeneral
+algorithm Newton
+integrator LoadControl 0.125
+analysis Static
+analyze 1
+nodeDisp 2 1
+setNodeDisp 2 1 14.99999999999996234 -commit
+setTime 0.5300927771322838
+puts stdout "below limit: [expr {[nodeDisp 2 1] < 15}]"
+foreach query {{nodeDisp 2 1} {nodeDisp 2} {nodeMass 2 1} {getTime}
+               {getTime %.17g} {getLoadFactor 1} {nodeVel 2 1} {nodeAccel 2 1}} {
+    puts stdout "[join $query /]|[{*}$query]|"
+}
+"""
+    )
+
+    def query_output(command):
+        return subprocess.run(
+            [*command, script],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.splitlines()
+
+    expected = query_output([reference])
+    assert len(expected) == 9
+    assert query_output([find_solver(ROOT), *flags]) == expected
+
+
+def test_rc_frame_pushover_positional_tcl_reaches_the_reference_step(tmp_path):
+    from scripts.command_coverage import opensees_binary
+
+    script = (
+        ROOT
+        / "tests/fixtures/opensees/OpenSeesExamplesBasic"
+        / "reinforced_concrete_frame_pushover_analysis/RCFramePushover.tcl"
+    )
+    if not script.is_file():
+        pytest.skip(
+            "OpenSees fixtures are unavailable. Run uv run scripts/setup_reference_data.py."
+        )
+    try:
+        reference = opensees_binary()
+    except subprocess.CalledProcessError:
+        pytest.skip("OpenSees is unavailable. Run uv run scripts/setup_opensees.py.")
+
+    work = tmp_path / "pushover"
+    shutil.copytree(script.parent, work)
+    script = work / script.name
+    subprocess.run([reference, script], cwd=work, check=True, capture_output=True)
+    expected = (work / "node32.out").read_text().splitlines()
+    out = tmp_path / "output"
+    subprocess.run(
+        [find_solver(ROOT), script, "--output", out],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+    )
+    actual = (out / "node32.out").read_text().splitlines()
+    assert len(actual) == len(expected) == 151

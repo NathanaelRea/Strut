@@ -52,6 +52,8 @@ from .reply import (
     set_default_units,
     render_load_data,
     render_reply,
+    render_query_reply,
+    time_result_format,
     render_tester_result,
     value_list,
 )
@@ -870,7 +872,7 @@ def _builder_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
             return status
         if command == "recorderValue":
             var value = state[].recorder_value(interp, args)
-            render_reply(interp, Reply(value), "%35.8f", "")
+            render_reply(interp, Reply(value), "%35.8f", "", round_trip_width=35)
             return 0
         var algorithm_recorder = command == "algorithmRecorder"
         if algorithm_recorder:
@@ -951,23 +953,12 @@ def _builder_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
                 for i in range(recorder_start, len(state[].session.builder.input.recorders)):
                     state[].session.builder.input.recorders[i].algorithm_iteration = True
             state[].track_recorder(words, Int(count), recorder_start)
-        if command in ["getParamValue", "nodeCoord", "nodeMass", "getLoadFactor"]:
-            render_reply(interp, reply, "%35.20f", "")
-            return 0
-        if command in ["sectionLocation", "sectionWeight"]:
-            if reply.value.isa[List[Float64]]():
-                render_load_data(interp, reply)
-            else:
-                render_reply(interp, reply)
-            return 0
         if command in ["getNodeLoadData", "getEleLoadData"]:
             render_load_data(interp, reply)
-            return 0
-        render_reply(
-            interp,
-            reply,
-            "%g" if command == "nodeBounds" and len(state[].session.builder.nodes) == 0 else "",
-        )
+        elif command == "nodeBounds" and len(state[].session.builder.nodes) == 0:
+            render_reply(interp, reply, "%g")
+        else:
+            render_query_reply(interp, command, reply)
         return 0
     except error:
         return state[].fail(interp, command, error)
@@ -999,22 +990,10 @@ def _session_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
         if command in ["exit", "quit"]:
             state[].exit_code = request_tcl_exit(args)
             return 1
-        var format_spec = String()
+        var time_format = String()
         if command == "getTime":
-            require(count <= 2, "getTime argument count")
-            format_spec = "%f" if count == 1 else word(words, 1)
-            require(format_spec in ["%f", "%g", "%.17g", "%.15g"], "getTime format " + format_spec)
+            time_format = time_result_format(args)
             args.size = 1
-        elif command in ["nodeDisp", "nodeVel", "nodeAccel", "eleForce", "eleResponse"]:
-            format_spec = "%.17g" if state[].session.live else "%.15g"
-        elif command == "nodeReaction":
-            format_spec = "%.17g"
-        elif command == "nodePressure":
-            format_spec = "%35.20f"
-        elif command in ["sensNodeVel", "sensNodeAccel", "sensNodePressure", "sensLambda"]:
-            format_spec = "%35.20f"
-        elif command in ["solveCPU", "accelCPU", "totalCPU"]:
-            format_spec = "%f"
         if command in ["reliability", "wipeReliability"]:
             state[].converted_file = True
             var enabled = command == "reliability"
@@ -1059,7 +1038,7 @@ def _session_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
                 render_reply(interp, reply)
                 result(interp, result_string(interp) + " ")
             else:
-                render_reply(interp, reply, "%35.20e", "")
+                render_query_reply(interp, command, reply)
             return 0
         if command == "initialize" or command == "record":
             _ = state[].session.dispatch(command, args, TclHost(args))
@@ -1068,10 +1047,6 @@ def _session_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
                 state[].session.ensure_mode_shapes()
             state[].sample_modes(interp, 1, explicit=True)
             result(interp, "")
-            return 0
-        if command == "nodeEigenvector":
-            var reply = state[].session.dispatch(command, args, TclHost(args))
-            render_reply(interp, reply, "%35.20f", "")
             return 0
         if command == "remove":
             if args.count() >= 2 and args.token(1) == "cutset":
@@ -1109,7 +1084,10 @@ def _session_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
             if state[].has_active_modal_recorders():
                 state[].session.ensure_mode_shapes()
         var reply = state[].session.dispatch(command, args, TclHost(args))
-        render_reply(interp, reply, format_spec)
+        if command == "getTime":
+            render_reply(interp, reply, time_format)
+        else:
+            render_query_reply(interp, command, reply)
         if command == "reset":
             for i in range(len(state[].recorder_groups)):
                 ref group = state[].recorder_groups[i]

@@ -3639,3 +3639,10 @@ deformation would need the tangent at assignment time.
 - **Effect** The recorder skips missing node tags and still emits timestamps when the selection contains no valid nodes and the script requests `-time` or `-load`.
 - **Strut** The staged recorder skips the empty selection and produces no file. Positional Tcl recovers the same staged output when live pattern removal is unavailable.
 - **Parity** `OpenSeesSource/EXAMPLES/ExampleScripts/coupledZeroLength.tcl` requests node 4 in a domain containing only nodes 1 and 2.
+
+## Tcl query display precision varies by command
+
+- **Source** `SRC/tcl/commands.cpp`, `getTime`, `nodeDisp`, `eigenAnalysis`, `basicDeformation`, `basicForce`, `sectionForce`, and `sectionDeformation`.
+- **Effect** Many queries print 20 decimal places, which can round very small values to zero. Basic queries print eight decimal places and section queries print eight significant digits. `getTime` defaults to six decimal places and accepts an explicit display format.
+- **Strut** Tcl result rendering uses the reference field formats when they preserve the value and keeps the full double precision otherwise. `getTime` keeps its default and caller-selected display precision.
+- **Parity** `RCFramePushover.tcl` compares the displacement against 15, and the Tcl precision unit test compares scalar and vector results against the pinned executable.

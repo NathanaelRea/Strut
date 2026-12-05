@@ -13,7 +13,14 @@ from frontends.opensees.commands.model_print import ModelMetadata
 from frontends.opensees.commands.class_types import register_object_class
 from strut_io import CaseSourceInfo
 from .fiber_body import handle_fiber_body_command
-from .reply import set_default_units, render_load_data, render_reply, render_tester_result
+from .reply import (
+    set_default_units,
+    render_load_data,
+    render_reply,
+    render_query_reply,
+    render_tester_result,
+    time_result_format,
+)
 from .case_json_export import write_case_json
 from .recorder_metadata import RecorderSource, write_recorder_metadata
 from frontends.opensees.commands.model import handle as model_command
@@ -144,6 +151,10 @@ def _dispatch_callback(
         ):
             state[].reason = command + ": requires live analysis results"
             return cancel_staged_eval(interp)
+        var time_format = String()
+        if command == "getTime":
+            time_format = time_result_format(args)
+            args.size = 1
         if command in ["exit", "quit"]:
             state[].exit_code = request_tcl_exit(args)
             return 1
@@ -247,23 +258,15 @@ def _dispatch_callback(
                 _ = eval(interp, "rename " + name + " {}")
             var commands = state[].commands.commands_for_tester(current_mode)
             register_family(interp, context, tester_callback, commands)
-        if command in ["getParamValue", "nodeCoord", "nodeMass", "getLoadFactor", "nodePressure"]:
-            render_reply(interp, reply, "%35.20f", "")
-            return 0
-        if command in ["sectionLocation", "sectionWeight"]:
-            if reply.value.isa[List[Float64]]():
-                render_load_data(interp, reply)
-            else:
-                render_reply(interp, reply)
-            return 0
         if command in ["getNodeLoadData", "getEleLoadData"]:
             render_load_data(interp, reply)
             return 0
-        render_reply(
-            interp,
-            reply,
-            "%g" if command == "nodeBounds" and len(state[].builder.nodes) == 0 else "",
-        )
+        if command == "getTime":
+            render_reply(interp, reply, time_format)
+        elif command == "nodeBounds" and len(state[].builder.nodes) == 0:
+            render_reply(interp, reply, "%g")
+        else:
+            render_query_reply(interp, command, reply)
         if (
             command == "recorder"
             and end > 1
