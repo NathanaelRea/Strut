@@ -306,7 +306,7 @@
       "tag": 69,
       "factor": 2.2,
       "dt": 0.01,
-      "values_path": "_direct_tcl_context/MegaTallBuildingBenchmark/Model1/GMX.txt"
+      "values_path": "tests/fixtures/opensees/OpenSeesExamples/MegaTallBuildingBenchmark/Model1/GMX.txt"
     }
   ],
   "analysis": {
@@ -437,7 +437,7 @@
       "include_time": false
     }
   ],
-  "source_example": "tests/validation/opensees_megatall_building_model1_dynamiccpu/generated/_direct_tcl_context/MegaTallBuildingBenchmark/Model1/__strut_dynamiccpu_entry.tcl",
+  "source_example": "tests/fixtures/opensees/OpenSeesExamples/MegaTallBuildingBenchmark/Model1/dynamiccpu.tcl",
   "pattern": {
     "type": "Plain",
     "tag": 6,

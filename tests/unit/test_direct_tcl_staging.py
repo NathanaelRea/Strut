@@ -1,4 +1,5 @@
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -8,6 +9,132 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
 import run_case
+
+
+def test_direct_fixture_bundle_stages_only_its_scripts_and_explicit_inputs(
+    tmp_path: Path,
+    monkeypatch,
+):
+    fixtures = tmp_path / "tests" / "fixtures"
+    monkeypatch.setattr(run_case.direct_tcl_support, "_FIXTURES_ROOT", fixtures)
+    bundle = fixtures / "future_bundle"
+    sibling = fixtures / "shared"
+    bundle.mkdir(parents=True)
+    sibling.mkdir()
+    entry = bundle / "entry.tcl"
+    entry.write_text("source helper.tcl\n")
+    (bundle / "helper.tcl").write_text("set x 1\n")
+    (bundle / "local.dat").write_text("local input\n")
+    peer = sibling / "peer.tcl"
+    peer.write_text("section Fiber 3 -GJ 2.0 {}\n")
+    data = sibling / "shared.dat"
+    data.write_text("shared input\n")
+    (sibling / "unrelated.dat").write_text("unrelated fixture\n")
+    (fixtures / "unrelated.txt").write_text("unrelated fixture\n")
+    manifest = tmp_path / "direct_tcl_case.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "file_aliases": {"alias.dat": "../shared/shared.dat"},
+                "source_files": ["../shared/peer.tcl", "entry.tcl"],
+                "tcl_source_version": "3.7.1",
+            }
+        )
+    )
+    sources = run_case._resolve_direct_tcl_source_files(entry, manifest)
+    wrapper, hash_inputs = run_case._prepare_direct_tcl_entry(
+        entry, tmp_path / "case", sources, manifest_path=manifest
+    )
+
+    mirror = wrapper.parent.parent
+    assert wrapper.read_text() == "source {../shared/peer.tcl}\nsource {entry.tcl}\n"
+    assert (wrapper.parent / "helper.tcl").is_file()
+    assert (wrapper.parent / "local.dat").is_file()
+    assert (wrapper.parent / "alias.dat").read_text() == "shared input\n"
+    assert {path.name for path in mirror.iterdir()} == {"shared", bundle.name}
+    assert sorted(path.name for path in (mirror / "shared").iterdir()) == [
+        "peer.tcl",
+        "shared.dat",
+    ]
+    assert peer in hash_inputs
+    assert data in hash_inputs
+    assert mirror / "shared" / "peer.tcl" in hash_inputs
+
+
+def test_direct_tcl_links_audited_archives_and_keeps_writable_dirs_local(
+    tmp_path: Path,
+    monkeypatch,
+):
+    fixtures = tmp_path / "tests" / "fixtures"
+    monkeypatch.setattr(run_case.direct_tcl_support, "_FIXTURES_ROOT", fixtures)
+    opensees = fixtures / "opensees"
+    scripts = opensees / "strut_shell_element_check"
+    (scripts / "Data").mkdir(parents=True)
+    entry = scripts / "model.tcl"
+    entry.write_text("set shellType ASDShellQ4\n")
+    archive = opensees / "OpenSeesPyDoc"
+    archive.mkdir()
+    original_input = archive / "motion.dat"
+    original_input.write_text("fixture input\n")
+    gmfiles = opensees / "GMfiles"
+    gmfiles.mkdir()
+    (gmfiles / "sample.at2").write_text("ground motion\n")
+
+    wrapper, hash_inputs = run_case._prepare_direct_tcl_entry(entry, tmp_path / "case")
+    mirrored_scripts = wrapper.parent
+    mirrored_parent = mirrored_scripts.parent
+    for directory in (mirrored_scripts, mirrored_parent):
+        assert (directory / archive.name).is_symlink()
+        assert (directory / archive.name / original_input.name).read_text() == (
+            "fixture input\n"
+        )
+        assert not (directory / "GMfiles").is_symlink()
+        assert (directory / "GMfiles" / "sample.dt2").is_file()
+    assert original_input in hash_inputs
+    assert not mirrored_scripts.is_symlink()
+    assert not (mirrored_scripts / "Data").is_symlink()
+    assert not (gmfiles / "sample.dt2").exists()
+    (mirrored_scripts / "Data" / "output.out").write_text("recorder output\n")
+    assert not (scripts / "Data" / "output.out").exists()
+
+    manifest = tmp_path / "direct_tcl_case.json"
+    manifest.write_text(
+        json.dumps({"extra_files": {"OpenSeesPyDoc/motion.dat": "overwrite"}})
+    )
+    with pytest.raises(SystemExit, match="output must stay in its mirror"):
+        run_case._prepare_direct_tcl_entry(
+            entry, tmp_path / "case", manifest_path=manifest
+        )
+    assert original_input.read_text() == "fixture input\n"
+
+
+def test_run_case_removes_direct_tcl_mirror_when_reference_fails(
+    tmp_path: Path,
+    monkeypatch,
+):
+    scripts = tmp_path / "fixtures" / "example"
+    scripts.mkdir(parents=True)
+    entry = scripts / "entry.tcl"
+    entry.write_text("set x 1\n")
+    case_root = tmp_path / "case"
+    case_root.mkdir()
+    manifest = case_root / "direct_tcl_case.json"
+    manifest.write_text(json.dumps({"entry_tcl": str(entry)}))
+    mirror_root = case_root / run_case.direct_tcl_support.CASE_MIRROR_PATH
+    monkeypatch.setattr(sys, "argv", ["run_case.py", str(manifest)])
+    monkeypatch.setenv("STRUT_REFRESH_REFERENCE", "1")
+
+    def fail_reference(cmd, **kwargs):
+        script = Path(cmd[cmd.index("--script") + 1])
+        assert script.is_file()
+        assert script.is_relative_to(mirror_root)
+        raise subprocess.CalledProcessError(1, cmd)
+
+    monkeypatch.setattr(run_case, "run", fail_reference)
+    with pytest.raises(subprocess.CalledProcessError):
+        run_case.main()
+    assert not mirror_root.exists()
+    assert entry.read_text() == "set x 1\n"
 
 
 def test_prepare_direct_tcl_entry_upgrades_versioned_sourced_series(tmp_path: Path):

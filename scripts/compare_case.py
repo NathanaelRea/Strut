@@ -461,27 +461,12 @@ def _load_direct_tcl_case_data(
                 data[key] = manifest[key]
         return data
 
-    mirror_root = case_root / "generated" / "_direct_tcl_context"
+    mirror_root = case_root / direct_tcl_support.CASE_MIRROR_PATH
     parser_source = entry_tcl.resolve()
     if manifest_path is not None and manifest_path.exists():
         parser_source = direct_tcl_support.resolve_entry_tcl_from_manifest(
             manifest_path, repo_root
         )
-
-    try:
-        parser_source.relative_to(mirror_root.resolve())
-    except ValueError:
-        parser_entry, _ = direct_tcl_support.prepare_direct_tcl_entry(
-            parser_source,
-            direct_tcl_support.resolve_direct_tcl_source_files(
-                parser_source, manifest_path
-            ),
-            mirror_root,
-            manifest_path=manifest_path,
-            excluded_roots=[case_root],
-        )
-    else:
-        parser_entry = parser_source
 
     from subprocess import run
     from tempfile import TemporaryDirectory
@@ -489,7 +474,20 @@ def _load_direct_tcl_case_data(
     from solver_runner import find_solver
 
     with TemporaryDirectory(prefix="strut-recorders-") as temporary:
-        dump = Path(temporary) / "recorders.json"
+        scratch = Path(temporary)
+        dump = scratch / "recorders.json"
+        if parser_source.is_relative_to(mirror_root.resolve()):
+            parser_entry = parser_source
+        else:
+            parser_entry, _ = direct_tcl_support.prepare_direct_tcl_entry(
+                parser_source,
+                direct_tcl_support.resolve_direct_tcl_source_files(
+                    parser_source, manifest_path
+                ),
+                scratch / "context",
+                manifest_path=manifest_path,
+                excluded_roots=[case_root],
+            )
         run(
             [
                 find_solver(repo_root),
