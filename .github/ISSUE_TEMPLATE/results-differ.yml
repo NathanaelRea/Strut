@@ -96,3 +96,12 @@ body:
     attributes:
       label: Smaller reproducer
       description: If you can isolate the difference to one command, paste or attach a short script that shows it.
+  - type: checkboxes
+    id: credit
+    attributes:
+      label: Credit
+      options:
+        - label: >-
+            If this leads to a fix, add me as a co-author on the commit
+            (`Co-authored-by` with my GitHub noreply address).
+          required: false
