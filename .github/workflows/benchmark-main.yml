@@ -11,7 +11,7 @@ on:
       - "scripts/**"
       - "!scripts/docs/**"
       - "tests/validation/**"
-      - "tests/fixtures/opensees/**"
+      - "tests/fixtures/**"
       - "pyproject.toml"
       - ".python-version"
       - "uv.lock"

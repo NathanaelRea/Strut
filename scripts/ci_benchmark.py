@@ -593,6 +593,8 @@ def _run_once(
     command = [str(binary), *entry["args"], "--output", str(out_dir)]
     counter = out_dir.with_suffix(".perf")
     if perf:
+        # perf opens its output file before the solver creates the work directory.
+        counter.parent.mkdir(parents=True, exist_ok=True)
         counter.unlink(missing_ok=True)
         env["LC_ALL"] = "C"
         command = [*_perf_command(), "-o", str(counter), "--", *command]
