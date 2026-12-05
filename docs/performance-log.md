@@ -418,6 +418,184 @@ Open, in the order they should be done:
 5. **`PressureIndependMultiYield`**: `set_trial_strain` was 46% of the soil column before the copies were cut and its share afterwards was not measured. Evaluating several Gauss points per SIMD lane was not tried.
 6. **The recorder writer calls a private standard-library symbol** (`std.builtin._format_float._to_decimal`). A Mojo upgrade can rename it; `tests/mojo/test_recorder_text.mojo` compares the writer with `write_to` and will catch a change in digits.
 
+### Flat history for Concrete04, SteelMPF, Hysteretic and Steel4
+
+The flat groups share material arithmetic with the generic state path and
+leave the section reduction in fiber order. Sizes below exclude section
+geometry and the response scratch array.
+
+| Material | Per bank | Banked per fiber | Can rebuild at commit in 3D |
+| --- | ---: | ---: | --- |
+| Concrete04 | 64 B | 128 B | Yes |
+| SteelMPF | 232 B | 464 B | Yes |
+| Hysteretic | 72 B | 144 B | No |
+| Steel4 | 152 B | 304 B with `-mem 0`, otherwise 400 B plus stored curves | No |
+
+SteelMPF resets its branch states in `SteelMPF.cpp:303–349` and still uses
+the same scalar `pow`. Hysteretic's zero-increment path can retain the last
+trial response and revert preserves its tangent
+(`HystereticMaterial.cpp:206–225,466–477`).
+
+Steel4 carries cycle plastic strain into the next trial and can change its
+parent cursor before commit (`Steel4.cpp:502–517,554–611`). OpenSees grows the
+parent vectors by `-mem` when they fill (`Steel4.cpp:655–692`). Strut stores
+88-byte parent records in a growable list outside the banks. Commit and
+revert copy the 152-byte step, and commit updates the parent store in place. Steel4 now shares its immutable parameters per flat
+group, reads sides and parent curves by reference, and evaluates the yield
+and ultimate denominators in two SIMD lanes with the existing power
+arithmetic. Default isotropic parameters give an exact zero shift for finite
+positive strain demand.
+
+Concrete04 results from the first phase follow.
+
+| Date | Change | Result | Status |
+| --- | --- | --- | --- |
+| 2026-12-04 | Store plain Concrete04 fibers in grouped Float64 banks. Evaluate each group with the shared Concrete04 kernel, then reduce the responses in the original fiber order. A record uses 64 bytes. 2D keeps two banks. 3D uses the existing whole-model cache rule to choose whether to rebuild trial history at commit. | The 768-element 3D frame with Concrete04 and Steel02 fell from 43.945 to 4.459 s and from 6,827 to 183 MiB at 1t. At 8t it fell from 15.006 to 1.209 s and from 6,834 to 189 MiB. The Concrete02+Steel02 controls improved slightly at both thread counts in both dimensions. | kept |
+
+`STRUT_FIBER_FLAT_HISTORY=0` sends eligible fibers through the generic state path.
+`STRUT_FIBER_DEFER_HISTORY=0|1` selects the 3D layout as before. Non-fiber
+Concrete04 uses the same arithmetic with one lane.
+
+The recorder comparison used 1 and 8 threads, automatic and forced history
+layouts, and both settings of the flat-history switch. All 372 recorder-file
+pairs matched `77d17301`, including Concrete04 stress and strain recorders in
+2D and 3D and a 60-step tension-enabled frame. The original 200-step
+tension-enabled input stopped at step 73 on both builds before writing
+recorders.
+
+The validation A/B sweep passed 933 cases at zero tolerance at both thread
+counts. The full mega-tall case hit the 90-second cap on both builds at each
+thread count. The 8t sweep also compared all 14,250 recorder files byte for byte.
+The bounds-checked suite passed 1,363 unit and JSON tests and 1,019
+parity tests, with 21 skips and seven expected failures.
+
+Best analysis time of three interleaved runs per binary, with the peak RSS
+from each fastest run. Both layout switches were unset. The tests ran on a
+Ryzen 7 9800X3D with one-minute load averages from 1.65 to 8.64, including
+concurrent worktree activity. The 3D frame has 768 elements and 60 steps.
+The 2D frame has 156 elements and 200 steps.
+
+| Frame | Materials | Threads | Base s | Flat s | Base RSS MiB | Flat RSS MiB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| f3d | `c04_s02` | 1 | 43.945 | 4.459 | 6827 | 183 |
+| f3d | `c04_s02` | 8 | 15.006 | 1.209 | 6834 | 189 |
+| f3d | `c04_s4` | 1 | 52.636 | 13.421 | 7070 | 430 |
+| f3d | `c04_s4` | 8 | 16.253 | 2.984 | 7076 | 438 |
+| f3d | `c02_s02` | 1 | 1.377 | 1.366 | 153 | 153 |
+| f3d | `c02_s02` | 8 | 0.447 | 0.443 | 162 | 163 |
+| f2d | `c04_s02` | 1 | 1.832 | 0.381 | 277 | 52 |
+| f2d | `c04_s02` | 8 | 0.951 | 0.119 | 275 | 52 |
+| f2d | `c04_s4` | 1 | 2.409 | 1.012 | 281 | 66 |
+| f2d | `c04_s4` | 8 | 1.090 | 0.232 | 280 | 66 |
+| f2d | `c02_s02` | 1 | 0.228 | 0.226 | 49 | 50 |
+| f2d | `c02_s02` | 8 | 0.083 | 0.081 | 49 | 49 |
+
+Phase two compared every recorder file against `strut_base` (`77d17301`).
+The matrix used 43 inputs and both thread counts. Each pair used automatic
+and forced history layouts with flat history enabled and disabled. It
+included the material-specific fiber recorders, cyclic Steel4 with
+`-iso -ult -asym -mem 1 -init`, and Hysteretic with pinching and damage.
+All 876 recorder-file comparisons matched across the 516 configuration
+runs and 80 timing repeats.
+On the 13-step asymmetric Steel4 input, OpenSees 3.8.0 and the existing
+Strut baseline differed by up to 1.56e-13 in recorded stress and 7.29e-17
+in strain. The new build reproduced the Strut baseline bytes on that input.
+
+The zero-tolerance validation A/B sweep passed 933 cases. The full mega-tall
+case exceeded the 600-second limit on both builds.
+
+The bounds-checked phase-two run passed 1,369 unit and JSON tests.
+In the parity suite, 1,018 passed, 21 skipped, seven were expected failures,
+and the OpenSeesPy Ex5 static pushover reached its 60-second timeout during
+the concurrent sweep. Ex5 passed in 24.94 seconds when rerun alone with
+bounds checks enabled. The final release build was a cache hit.
+
+The one-thread 3D profiles sampled user-space CPU cycles. In `all_mpf`,
+64.6% was in glibc `pow`, including its wrapper, and 19.2% in branch
+evaluation. In `all_hyst`, trial arithmetic took 48.5%, the flat group loop
+24.4%, section evaluation 11.0%, and bank finalization 10.4%. In `all_s4`,
+the stress calculation took 81.9% and the rest of material trial evaluation
+12.8%. The finite-difference tangent still needs two stress evaluations, and
+the parent check can call it again.
+
+Phase-two analysis seconds and maximum RSS in MiB. The base and phase-one
+columns use one run per input and thread count. The new column uses the
+fastest of three runs and its RSS. Both layout environment variables were
+unset for timings. The one-minute load averages were 0.58 to 28.49 across
+the shared-machine sweep.
+
+| Frame | Materials | Threads | Base s / MiB | Phase 1 s / MiB | New s / MiB |
+| --- | --- | ---: | ---: | ---: | ---: |
+| f3d | `all_s02` | 1 | 3.384 / 224 | 3.381 / 228 | 3.437 / 229 |
+| f3d | `all_s02` | 8 | 0.951 / 230 | 0.973 / 235 | 1.083 / 235 |
+| f3d | `all_mpf` | 1 | 55.199 / 7,823 | 47.651 / 7,828 | 23.852 / 541 |
+| f3d | `all_mpf` | 8 | 19.655 / 7,830 | 19.000 / 7,834 | 5.090 / 548 |
+| f3d | `all_hyst` | 1 | 24.597 / 6,850 | 21.207 / 6,855 | 8.299 / 352 |
+| f3d | `all_hyst` | 8 | 11.488 / 6,860 | 11.068 / 6,864 | 2.090 / 361 |
+| f3d | `all_s4` | 1 | 151.796 / 8,647 | 135.307 / 8,650 | 119.005 / 891 |
+| f3d | `all_s4` | 8 | 41.226 / 8,655 | 34.036 / 8,654 | 18.320 / 898 |
+| f3d | `c02_mpf` | 1 | 4.202 / 373 | 3.595 / 374 | 2.128 / 160 |
+| f3d | `c02_mpf` | 8 | 1.319 / 383 | 1.197 / 383 | 0.565 / 170 |
+| f3d | `c02_hyst` | 1 | 2.709 / 349 | 2.517 / 349 | 1.835 / 156 |
+| f3d | `c02_hyst` | 8 | 0.939 / 354 | 0.939 / 355 | 0.482 / 164 |
+| f3d | `c02_s4` | 1 | 7.969 / 397 | 7.618 / 397 | 6.301 / 169 |
+| f3d | `c02_s4` | 8 | 2.312 / 404 | 1.868 / 404 | 1.269 / 175 |
+| f3d | `c04_s4` | 1 | 51.500 / 7,070 | 17.452 / 430 | 11.943 / 202 |
+| f3d | `c04_s4` | 8 | 20.082 / 7,076 | 3.260 / 438 | 2.381 / 209 |
+| f3d | `c02_s02` | 1 | 1.394 / 153 | 1.397 / 153 | 1.327 / 154 |
+| f3d | `c02_s02` | 8 | 0.479 / 163 | 0.478 / 159 | 0.411 / 159 |
+| f3d | `c04_s02` | 1 | 42.983 / 6,828 | 4.646 / 183 | 4.369 / 183 |
+| f3d | `c04_s02` | 8 | 17.068 / 6,835 | 1.634 / 189 | 1.142 / 189 |
+| f2d | `all_s02` | 1 | 0.857 / 60 | 0.458 / 59 | 0.291 / 60 |
+| f2d | `all_s02` | 8 | 0.358 / 59 | 0.129 / 60 | 0.099 / 59 |
+| f2d | `all_mpf` | 1 | 4.220 / 292 | 3.401 / 290 | 1.593 / 87 |
+| f2d | `all_mpf` | 8 | 1.567 / 292 | 1.641 / 290 | 0.396 / 87 |
+| f2d | `all_hyst` | 1 | 1.496 / 277 | 1.369 / 274 | 0.320 / 53 |
+| f2d | `all_hyst` | 8 | 0.968 / 276 | 1.051 / 274 | 0.089 / 53 |
+| f2d | `all_s4` | 1 | 10.049 / 306 | 9.524 / 307 | 7.643 / 75 |
+| f2d | `all_s4` | 8 | 2.697 / 295 | 2.662 / 308 | 1.479 / 76 |
+| f2d | `c02_mpf` | 1 | 0.383 / 62 | 0.380 / 63 | 0.302 / 50 |
+| f2d | `c02_mpf` | 8 | 0.144 / 62 | 0.139 / 63 | 0.090 / 50 |
+| f2d | `c02_hyst` | 1 | 0.376 / 60 | 0.287 / 61 | 0.268 / 49 |
+| f2d | `c02_hyst` | 8 | 0.123 / 61 | 0.115 / 61 | 0.078 / 50 |
+| f2d | `c02_s4` | 1 | 0.745 / 62 | 0.754 / 63 | 0.723 / 50 |
+| f2d | `c02_s4` | 8 | 0.209 / 62 | 0.200 / 62 | 0.156 / 49 |
+| f2d | `c04_s4` | 1 | 2.569 / 281 | 2.003 / 66 | 0.980 / 52 |
+| f2d | `c04_s4` | 8 | 1.166 / 279 | 0.272 / 66 | 0.207 / 52 |
+| f2d | `c02_s02` | 1 | 0.231 / 49 | 0.228 / 50 | 0.229 / 50 |
+| f2d | `c02_s02` | 8 | 0.103 / 49 | 0.103 / 49 | 0.073 / 49 |
+| f2d | `c04_s02` | 1 | 1.860 / 276 | 0.382 / 52 | 0.385 / 52 |
+| f2d | `c04_s02` | 8 | 1.051 / 275 | 0.150 / 52 | 0.112 / 52 |
+
+The Steel02 controls got a second paired pass at lower load. The table
+uses the minimum of three runs per solver, with execution order alternated
+between builds. One-minute load ranged from 1.51 to 2.04. The paired control
+passes also matched 216 recorder-file pairs against the base.
+
+| Frame | Materials | Threads | Phase 1 s / MiB | New s / MiB | Change |
+| --- | --- | ---: | ---: | ---: | ---: |
+| f3d | `all_s02` | 1 | 3.296 / 224 | 3.279 / 224 | -0.5% |
+| f3d | `all_s02` | 8 | 0.912 / 230 | 0.910 / 230 | -0.3% |
+| f3d | `c02_s02` | 1 | 1.346 / 153 | 1.332 / 154 | -1.0% |
+| f3d | `c02_s02` | 8 | 0.403 / 159 | 0.415 / 159 | +3.0% |
+| f3d | `c04_s02` | 1 | 4.323 / 183 | 4.329 / 183 | +0.1% |
+| f3d | `c04_s02` | 8 | 1.101 / 189 | 1.126 / 190 | +2.3% |
+| f2d | `all_s02` | 1 | 0.290 / 59 | 0.289 / 60 | -0.5% |
+| f2d | `all_s02` | 8 | 0.099 / 60 | 0.098 / 60 | -0.7% |
+| f2d | `c02_s02` | 1 | 0.225 / 49 | 0.229 / 50 | +1.8% |
+| f2d | `c02_s02` | 8 | 0.074 / 50 | 0.074 / 49 | -0.5% |
+| f2d | `c04_s02` | 1 | 0.378 / 52 | 0.388 / 52 | +2.6% |
+| f2d | `c04_s02` | 8 | 0.119 / 52 | 0.111 / 52 | -6.6% |
+
+Several controls measured slightly slower in the paired pass. The pinned
+one-thread follow-up reproduced the 2D Concrete04 and Steel02 slowdown.
+Its median time was 379.8 ms for phase one and 389.0 ms for phase two.
+User-space cycles rose 2.4%, with 0.6% more retired instructions. The
+2D Concrete02 and Steel02 control rose from 226.5 to 230.0 ms with
+essentially the same instruction count. An inline-dispatch experiment
+recovered part of the Concrete04 difference and still left slower paired
+controls. The table reports the byte-verified build with its original dispatch.
+
 ### Merge with the full command coverage (#49) at `f7c032a3`
 
 Measured 2026-12-03 on the Ryzen 7 9800X3D, after main took #49 (`002eb179`) and this work was merged with it. The 1-minute load was 1.2 to 4.4. Builds: `c7a3df51` is main's solver before #49 (the three commits between them do not touch `src/mojo`), `a7c02920` is the previous section before the merge.

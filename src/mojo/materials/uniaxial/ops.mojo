@@ -879,35 +879,17 @@ def _hysteretic_set_trial(
     eps: Float64,
     limit_peak: Bool = True,
 ):
-    if state.hysteretic_t.direction == 0 and eps == 0.0:
-        return
-    ref trial = state.hysteretic_t
-    var previous_direction = trial.direction
-    trial = state.hysteretic_c
-    state.eps_t = eps
-    var delta = eps - state.eps_c
-    if abs(delta) < 2.220446049250313e-16:
-        trial.direction = previous_direction
-        return
-
-    var direction = 1 if delta > 0.0 else -1
-    if eps >= trial.strain_max:
-        trial.strain_max = eps
-        trial.direction = 1
-        state.sig_t = parameters.positive.stress(eps)
-        state.tangent_t = parameters.positive.tangent(eps)
-    elif eps <= trial.strain_min:
-        trial.strain_min = eps
-        trial.direction = -1
-        state.sig_t = -parameters.negative.stress(-eps)
-        state.tangent_t = parameters.negative.tangent(-eps)
-    else:
-        var response = trial.increment(
-            parameters, direction, state.eps_c, state.sig_c, eps, limit_peak
-        )
-        state.sig_t = response[0]
-        state.tangent_t = response[1]
-    trial.energy += 0.5 * (state.sig_c + state.sig_t) * delta
+    state.hysteretic_t.set_trial(
+        parameters,
+        state.hysteretic_c,
+        state.eps_c,
+        state.sig_c,
+        state.eps_t,
+        state.sig_t,
+        state.tangent_t,
+        eps,
+        limit_peak,
+    )
 
 
 def _accept_trial(mut state: UniMaterialPointState, eps: Float64) -> Bool:

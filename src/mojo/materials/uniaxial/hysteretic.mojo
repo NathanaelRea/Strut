@@ -138,6 +138,47 @@ struct HystereticHistory(ImplicitlyCopyable, Movable):
         self.energy = 0.0
         self.direction = 0
 
+    def set_trial(
+        mut self,
+        parameters: HystereticParameters,
+        committed: Self,
+        committed_strain: Float64,
+        committed_stress: Float64,
+        mut trial_strain: Float64,
+        mut stress: Float64,
+        mut tangent: Float64,
+        eps: Float64,
+        limit_peak: Bool = True,
+    ):
+        if self.direction == 0 and eps == 0.0:
+            return
+        var previous_direction = self.direction
+        self = committed
+        trial_strain = eps
+        var delta = eps - committed_strain
+        if abs(delta) < 2.220446049250313e-16:
+            self.direction = previous_direction
+            return
+
+        var direction = 1 if delta > 0.0 else -1
+        if eps >= self.strain_max:
+            self.strain_max = eps
+            self.direction = 1
+            stress = parameters.positive.stress(eps)
+            tangent = parameters.positive.tangent(eps)
+        elif eps <= self.strain_min:
+            self.strain_min = eps
+            self.direction = -1
+            stress = -parameters.negative.stress(-eps)
+            tangent = parameters.negative.tangent(-eps)
+        else:
+            var response = self.increment(
+                parameters, direction, committed_strain, committed_stress, eps, limit_peak
+            )
+            stress = response[0]
+            tangent = response[1]
+        self.energy += 0.5 * (committed_stress + stress) * delta
+
     def increment(
         mut self,
         params: HystereticParameters,
