@@ -90,3 +90,50 @@ def test_explicit_initial_and_committed_recorder_rows(tmp_path, kind):
     for state, pinned in zip(obtained, expected, strict=True):
         for data, ref in zip(state, pinned, strict=True):
             np.testing.assert_allclose(data, ref, rtol=2e-6, atol=1e-8)
+
+
+def test_reuse_recorder_path_after_removal(tmp_path, monkeypatch):
+    from strut import opensees as ops
+
+    history = tmp_path / "disp.out"
+    other = tmp_path / "other.out"
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    ops.wipe()
+    try:
+        ops.model("basic", "-ndm", 2, "-ndf", 2)
+        ops.node(1, 0.0, 0.0)
+        ops.node(2, 1.0, 0.0)
+        ops.fix(1, 1, 1)
+        ops.fix(2, 0, 1)
+        ops.uniaxialMaterial("Elastic", 1, 10.0)
+        ops.element("truss", 1, 1, 2, 1.0, 1)
+        ops.timeSeries("Linear", 1)
+        ops.pattern("Plain", 1, 1)
+        ops.load(2, 1.0, 0.0)
+        ops.constraints("Plain")
+        ops.numberer("Plain")
+        ops.system("BandGeneral")
+        ops.algorithm("Linear")
+        ops.integrator("LoadControl", 0.5)
+        ops.analysis("Static")
+        spec = ("-time", "-node", 2, "-dof", 1, "disp")
+        tag = ops.recorder("Node", "-file", str(history), *spec)
+        ops.recorder("Node", "-file", str(other), *spec)
+        assert ops.analyze(1) == 0
+        (scratch,) = tmp_path.glob("strut-python-*")
+        sources = sorted(scratch.glob("*.out"))
+        sources[0].unlink()
+        sources[1].write_bytes(b"")
+        assert ops.analyze(1) == 0
+        assert ops.remove("recorder", tag) is None
+        assert history.read_bytes() == b"0.5 0.05\n1 0.1\n"
+
+        ops.recorder("Node", "-file", str(history), *spec)
+        assert history.read_bytes() == b""
+        ops.integrator("LoadControl", 0.25)
+        assert ops.analyze(1) == 0
+        assert ops.remove("recorders") is None
+        assert history.read_bytes() == b"1.25 0.125\n"
+        assert other.read_bytes() == b"0.5 0.05\n1 0.1\n1.25 0.125\n"
+    finally:
+        ops.wipe()

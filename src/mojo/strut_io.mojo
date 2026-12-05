@@ -2,6 +2,7 @@ from std.os import mkdir
 from std.os.path import dirname, realpath
 from std.pathlib import Path
 from std.python import PythonObject
+from std.stat import S_ISREG
 from std.sys.arg import argv
 
 from json_native import (
@@ -66,6 +67,40 @@ def output_file_path(directory: Path, filename: String) -> Path:
     if filename.startswith("/"):
         return Path(filename)
     return directory / filename
+
+
+@fieldwise_init
+struct RecorderFileStamp(ImplicitlyCopyable, Movable):
+    var size: Int
+    var device: Int
+    var inode: Int
+    var changed_ns: Int
+
+    def same_file(self, other: Self) -> Bool:
+        return (
+            self.size >= 0
+            and other.size >= 0
+            and (self.device == other.device and self.inode == other.inode)
+        )
+
+    def unchanged(self, other: Self) -> Bool:
+        return (
+            self.same_file(other)
+            and self.size == other.size
+            and self.changed_ns == other.changed_ns
+        )
+
+
+def recorder_file_stamp(path: Path) -> RecorderFileStamp:
+    try:
+        var info = path.stat()
+        if S_ISREG(info.st_mode):
+            return RecorderFileStamp(
+                info.st_size, info.st_dev, info.st_ino, info.st_ctimespec.as_nanoseconds()
+            )
+    except:
+        pass
+    return RecorderFileStamp(-1, 0, 0, 0)
 
 
 def load_json_native(path: String) raises -> JsonDocument:

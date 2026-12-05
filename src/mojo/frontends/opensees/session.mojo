@@ -1995,7 +1995,7 @@ struct OpenSeesSession:
             return
         if not initialize and not len(self.builder.input.recorders):
             return
-        var temporary = CaseSession()
+        var temporary = CaseSession(self.solver.incremental_recorders)
         temporary.open(self.recording_input(), self.source, self.output.copy())
         try:
             if initialize:
@@ -2005,7 +2005,6 @@ struct OpenSeesSession:
                 command.recorder_seed = self.preanalysis_recording.copy()
                 var result = temporary.request(command^)
                 self.preanalysis_recording = result.recorder_seed.take()
-                temporary.flush_recorders()
         finally:
             temporary.wipe()
 

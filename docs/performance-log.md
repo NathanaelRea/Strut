@@ -660,6 +660,12 @@ include the recording proxy and process teardown. The full table includes
 spread and import time for every case.
 [Python benchmark results](../benchmark/README.md#cpu-results-2026-11-30)
 
+### Python recorder publishing
+
+| Date | Change | Result | Status |
+| --- | --- | --- | --- |
+| 2026-12-05 | Track published byte offsets and append new rows to Python recorder files and solver scratch files after `analyze` (#53). | `bench_fiber_wall_loop` 10.118 → 0.735 s and `bench_fiber_wall_batch` 0.381 → 0.296 s. Both passed OpenSeesPy parity at 1t, with three measured runs after one warmup. The 800-call force-only repro went from 69.4 → 0.810 s of analysis time. | kept |
+
 ## Same-model Tcl and Python CPU benchmarks
 
 Measured on the Ryzen 7 9800X3D with OpenSees Tcl 3.8.0, OpenSeesPy
