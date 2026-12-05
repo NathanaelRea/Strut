@@ -1,0 +1,57 @@
+name: Bug report
+description: Use this form when Strut breaks on its own and no OpenSees comparison is needed.
+labels: [bug]
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Describe what you expected and what happened, such as a crash, hang, install failure, or CLI or Python API error.
+    validations:
+      required: true
+  - type: textarea
+    id: command-output
+    attributes:
+      label: What you ran and the full output or traceback
+      description: >-
+        Paste the exact command, including the install command if it failed, and the full output
+        or traceback. If it hung or exited without output, say so.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: script
+    attributes:
+      label: Script that triggers it
+      description: >-
+        A few lines of Tcl or Python are usually enough. For a larger model, zip it with
+        all files it loads and drag the zip into this field to attach it to the issue.
+        If you can't share the model, describe its size, elements, and analysis setup.
+  - type: input
+    id: strut-version
+    attributes:
+      label: Strut version
+      description: Run `strut --version` or give the version you tried to install.
+      placeholder: strut 0.1.1
+  - type: dropdown
+    id: install-method
+    attributes:
+      label: Install method
+      options:
+        - PyPI wheel (strut-fea)
+        - GitHub Releases tarball
+        - Source build
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      description: Include your Linux distribution and version. Mention WSL2 if used.
+    validations:
+      required: true
+  - type: dropdown
+    id: backend
+    attributes:
+      label: Backend
+      options:
+        - CPU
+        - GPU

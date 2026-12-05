@@ -1,0 +1,98 @@
+name: Results differ from OpenSees
+description: Use this form when the same script behaves differently in Strut and OpenSees or OpenSeesPy 3.8.0.
+labels: [parity]
+body:
+  - type: input
+    id: opensees-version
+    attributes:
+      label: OpenSees or OpenSeesPy version
+      description: Which engine and version did you compare against?
+      placeholder: OpenSees 3.8.0
+    validations:
+      required: true
+  - type: dropdown
+    id: entry-point
+    attributes:
+      label: Entry point
+      options:
+        - Tcl CLI (strut script.tcl)
+        - OpenSeesPy drop-in (strut.opensees)
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: strut-version
+    attributes:
+      label: Strut version
+      description: Run `strut --version`.
+      placeholder: strut 0.1.1
+    validations:
+      required: true
+  - type: dropdown
+    id: install-method
+    attributes:
+      label: Install method
+      options:
+        - PyPI wheel (strut-fea)
+        - GitHub Releases tarball
+        - Source build
+    validations:
+      required: true
+  - type: input
+    id: cpu-os
+    attributes:
+      label: CPU model and OS
+      description: Include your Linux distribution and version. Mention WSL2 if used.
+    validations:
+      required: true
+  - type: textarea
+    id: commands
+    attributes:
+      label: Commands involved
+      description: List the element, material, and analysis commands involved, if known.
+  - type: textarea
+    id: difference
+    attributes:
+      label: What differs?
+      description: >-
+        Compare the OpenSees and Strut output. Include the size of any numerical difference,
+        the step where convergence differs, or the command Strut rejects. For recorder
+        differences, attach output from both engines or a plot.
+    validations:
+      required: true
+  - type: checkboxes
+    id: opensees-scope
+    attributes:
+      label: OpenSees 3.8.0 support
+      description: >-
+        Strut targets the pinned 3.8.0 release. Newer, legacy, and build-flag-only
+        commands are out of scope.
+      options:
+        - label: I confirmed OpenSees 3.8.0 accepts this script
+          required: true
+  - type: checkboxes
+    id: known-bugs
+    attributes:
+      label: Known OpenSees bugs
+      description: >-
+        Strut deliberately reproduces known OpenSees bugs to match its results.
+        See [OpenSees bugs](https://github.com/NathanaelRea/Strut/blob/main/docs/opensees-bugs.md)
+        and [OpenSeesPy bugs](https://github.com/NathanaelRea/Strut/blob/main/docs/openseespy-bugs.md).
+      options:
+        - label: I checked both lists for this behavior
+          required: true
+  - type: textarea
+    id: model-files
+    attributes:
+      label: Model files
+      description: >-
+        Zip the full model and everything it loads, including ground motion records,
+        sourced Tcl files, and Python modules. Drag the zip into this field to attach it
+        to the issue. If you can't share the model, describe its size, elements, and analysis setup.
+    validations:
+      required: true
+  - type: textarea
+    id: smaller-reproducer
+    attributes:
+      label: Smaller reproducer
+      description: If you can isolate the difference to one command, paste or attach a short script that shows it.

@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: README
+    url: https://github.com/NathanaelRea/Strut#readme
+    about: Find installation instructions and quick-start examples.
+  - name: Supported commands
+    url: https://github.com/NathanaelRea/Strut/blob/main/docs/supported-commands.md
+    about: Check which OpenSees commands Strut supports.
+  - name: Parity harness
+    url: https://github.com/NathanaelRea/Strut/blob/main/docs/harness.md
+    about: Learn how to compare Strut with OpenSees and OpenSeesPy.
