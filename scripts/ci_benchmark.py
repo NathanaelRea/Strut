@@ -989,7 +989,16 @@ def main() -> int:
         "--warmup", type=int, default=1, help="Untimed runs per binary."
     )
     compare.add_argument("--max-regression-pct", type=float, default=15.0)
-    compare.add_argument("--time-min-ms", type=float, default=50.0)
+    compare.add_argument(
+        "--time-min-ms",
+        type=float,
+        default=20.0,
+        help=(
+            "Report a timed case as output-only when its baseline median is below this. "
+            "A safety net: short cases are marked untimed in the suite, and a cutoff near a "
+            "real case's runtime would drop it in and out of the nightly history."
+        ),
+    )
     compare.add_argument("--min-effect-pct", type=float, default=3.0)
     compare.add_argument("--no-regression-gate", action="store_true")
     compare.add_argument("--fail-on-diff", action="store_true")
