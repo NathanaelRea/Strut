@@ -38,6 +38,7 @@ from sections.fiber_kernels import (
     _concrete01_eval_simd_step,
     _concrete02_eval_simd_step,
     _fiber_copy_float64_range_simd,
+    _accumulate_fiber_family_work,
     _fiber_copy_int32_range_simd,
     _fiber_padded_family_count,
     _steel01_eval_simd_step,
@@ -166,6 +167,8 @@ struct FiberSection3dDef(Defaultable, ImplicitlyCopyable, Movable):
     var trial_response: List[FiberTrialResponse[FiberSection3dResponse, 4]]
     var runtime_state_offset_base: Int
     var runtime_state_count: Int
+    var track_beam_energy: Bool
+    var track_fiber_energy: Bool
     var runtime_work: List[Float64]
     var runtime_instance_count: Int
 
@@ -339,6 +342,8 @@ struct FiberSection3dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.trial_response = []
         self.runtime_state_offset_base = 0
         self.runtime_state_count = 0
+        self.track_beam_energy = True
+        self.track_fiber_energy = True
         self.runtime_work = []
         self.runtime_instance_count = 0
         self.runtime_s2_state_count = 0
@@ -506,6 +511,8 @@ struct FiberSection3dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.trial_response = copy.trial_response.copy()
         self.runtime_state_offset_base = copy.runtime_state_offset_base
         self.runtime_state_count = copy.runtime_state_count
+        self.track_beam_energy = copy.track_beam_energy
+        self.track_fiber_energy = copy.track_fiber_energy
         self.runtime_work = copy.runtime_work.copy()
         self.runtime_instance_count = copy.runtime_instance_count
         self.runtime_s2_state_count = copy.runtime_s2_state_count
@@ -1354,7 +1361,7 @@ def fiber_section3d_runtime_alloc_instances(
 # directly to keep the alignment checks out of the material-point loops.
 @always_inline
 def _fiber_section3d_runtime_apply_steel02_group_simd[
-    width: Int, defer_trial: Bool, commit_deferred: Bool
+    width: Int, defer_trial: Bool, commit_deferred: Bool, track_energy: Bool
 ](
     mut sec_def: FiberSection3dDef,
     family_offset: Int,
@@ -1460,10 +1467,12 @@ def _fiber_section3d_runtime_apply_steel02_group_simd[
         var area_vec = area_ptr.unsafe_load[width=width, alignment=1](fi)
         var trial_eps = eps0_vec + z_vec * ky_vec - y_vec * kz_vec
 
+        var old_eps = eps_c_ptr.unsafe_load[width=width, alignment=1](slot)
+        var old_sig = sig_c_ptr.unsafe_load[width=width, alignment=1](slot)
         var step = _steel02_eval_simd_step[width](
             trial_eps,
-            eps_c_ptr.unsafe_load[width=width, alignment=1](slot),
-            sig_c_ptr.unsafe_load[width=width, alignment=1](slot),
+            old_eps,
+            old_sig,
             tan_c_ptr.unsafe_load[width=width, alignment=1](slot),
             emin_c_ptr.unsafe_load[width=width, alignment=1](slot),
             emax_c_ptr.unsafe_load[width=width, alignment=1](slot),
@@ -1489,13 +1498,12 @@ def _fiber_section3d_runtime_apply_steel02_group_simd[
             neg_inv_denom,
         )
         comptime if commit_deferred:
-            var work = sec_def.runtime_s2_work.unsafe_ptr()
-            var old_eps = eps_c_ptr.unsafe_load[width=width, alignment=1](slot)
-            var old_sig = sig_c_ptr.unsafe_load[width=width, alignment=1](slot)
-            var previous = work.unsafe_load[width=width, alignment=1](slot)
-            work.unsafe_store[width=width, alignment=1](
-                slot, previous + 0.5 * (step[1] + old_sig) * (step[0] - old_eps)
-            )
+            comptime if track_energy:
+                var work = sec_def.runtime_s2_work.unsafe_ptr()
+                var previous = work.unsafe_load[width=width, alignment=1](slot)
+                work.unsafe_store[width=width, alignment=1](
+                    slot, previous + 0.5 * (step[1] + old_sig) * (step[0] - old_eps)
+                )
         comptime if not defer_trial or commit_deferred:
             eps_out_ptr.unsafe_store[width=width, alignment=1](slot, step[0])
             sig_out_ptr.unsafe_store[width=width, alignment=1](slot, step[1])
@@ -1539,7 +1547,7 @@ def _fiber_section3d_runtime_apply_steel02_group_simd[
 
 @always_inline
 def _fiber_section3d_runtime_apply_concrete02_group_simd[
-    width: Int, commit: Bool, defer_history: Bool
+    width: Int, commit: Bool, defer_history: Bool, track_energy: Bool
 ](
     mut sec_def: FiberSection3dDef,
     family_offset: Int,
@@ -1641,12 +1649,12 @@ def _fiber_section3d_runtime_apply_concrete02_group_simd[
         comptime if not commit:
             previous_stress = previous_stress_ptr.unsafe_load[width=width, alignment=1](slot)
             previous_tangent = previous_tangent_ptr.unsafe_load[width=width, alignment=1](slot)
+        var old_strain = eps0_c + z_vec * ky_c - y_vec * kz_c
+        var old_stress = sig_c_ptr.unsafe_load[width=width, alignment=1](slot)
         var step = _concrete02_eval_simd_step[width](
             strain,
-            uninitialized.select(
-                SIMD[DType.float64, width](0.0), eps0_c + z_vec * ky_c - y_vec * kz_c
-            ),
-            sig_c_ptr.unsafe_load[width=width, alignment=1](slot),
+            uninitialized.select(SIMD[DType.float64, width](0.0), old_strain),
+            old_stress,
             previous_stress,
             previous_tangent,
             ecmin_c_ptr.unsafe_load[width=width, alignment=1](slot),
@@ -1664,6 +1672,16 @@ def _fiber_section3d_runtime_apply_concrete02_group_simd[
             sigmr,
         )
         comptime if commit:
+            comptime if track_energy:
+                var work = sec_def.runtime_c2_work.unsafe_ptr()
+                var new_stress = sig_t_ptr.unsafe_load[width=width, alignment=1](slot)
+                var stress_sum = (
+                    old_stress + new_stress if committed_in_trial_bank else new_stress + old_stress
+                )
+                var previous = work.unsafe_load[width=width, alignment=1](slot)
+                work.unsafe_store[width=width, alignment=1](
+                    slot, previous + 0.5 * stress_sum * (strain - old_strain)
+                )
             ecmin_c_ptr.unsafe_store[width=width, alignment=1](slot, step[2])
             dept_c_ptr.unsafe_store[width=width, alignment=1](slot, step[3])
         else:
@@ -1703,7 +1721,7 @@ def _fiber_section3d_runtime_apply_concrete02_group_simd[
 
 @always_inline
 def _fiber_section3d_runtime_apply_concrete01_group_simd[
-    width: Int, defer_trial: Bool, commit_deferred: Bool
+    width: Int, defer_trial: Bool, commit_deferred: Bool, track_energy: Bool
 ](
     mut sec_def: FiberSection3dDef,
     family_offset: Int,
@@ -1788,10 +1806,11 @@ def _fiber_section3d_runtime_apply_concrete01_group_simd[
         var strain = eps0_vec + z_vec * ky_vec - y_vec * kz_vec
 
         var committed_strain = eps_c_ptr.unsafe_load[width=width, alignment=1](slot)
+        var old_sig = sig_c_ptr.unsafe_load[width=width, alignment=1](slot)
         var step = _concrete01_eval_simd_step[width](
             strain,
             committed_strain,
-            sig_c_ptr.unsafe_load[width=width, alignment=1](slot),
+            old_sig,
             tan_c_ptr.unsafe_load[width=width, alignment=1](slot),
             min_c_ptr.unsafe_load[width=width, alignment=1](slot),
             end_c_ptr.unsafe_load[width=width, alignment=1](slot),
@@ -1804,13 +1823,12 @@ def _fiber_section3d_runtime_apply_concrete01_group_simd[
             softening_tangent,
         )
         comptime if commit_deferred:
-            var work = sec_def.runtime_c1_work.unsafe_ptr()
-            var old_eps = eps_c_ptr.unsafe_load[width=width, alignment=1](slot)
-            var old_sig = sig_c_ptr.unsafe_load[width=width, alignment=1](slot)
-            var previous = work.unsafe_load[width=width, alignment=1](slot)
-            work.unsafe_store[width=width, alignment=1](
-                slot, previous + 0.5 * (step[0] + old_sig) * (strain - old_eps)
-            )
+            comptime if track_energy:
+                var work = sec_def.runtime_c1_work.unsafe_ptr()
+                var previous = work.unsafe_load[width=width, alignment=1](slot)
+                work.unsafe_store[width=width, alignment=1](
+                    slot, previous + 0.5 * (step[0] + old_sig) * (strain - committed_strain)
+                )
         comptime if not defer_trial or commit_deferred:
             var unchanged = abs(strain - committed_strain).lt(2.220446049250313e-16)
             eps_out_ptr.unsafe_store[width=width, alignment=1](
@@ -2017,15 +2035,16 @@ def _fiber_section3d_commit_steel02_range_simd[
         return
     if count <= 0:
         return
-    _accumulate_spatial_work[width](
-        sec_def.runtime_s2_work,
-        slot_start,
-        count,
-        sec_def.runtime_s2_eps_c,
-        sec_def.runtime_s2_sig_c,
-        sec_def.runtime_s2_eps_t,
-        sec_def.runtime_s2_sig_t,
-    )
+    if sec_def.track_fiber_energy:
+        _accumulate_spatial_work[width](
+            sec_def.runtime_s2_work,
+            slot_start,
+            count,
+            sec_def.runtime_s2_eps_c,
+            sec_def.runtime_s2_sig_c,
+            sec_def.runtime_s2_eps_t,
+            sec_def.runtime_s2_sig_t,
+        )
     _fiber_copy_float64_range_simd[width](
         sec_def.runtime_s2_eps_c, slot_start, sec_def.runtime_s2_eps_t, slot_start, count
     )
@@ -2153,7 +2172,7 @@ def _fiber_section3d_revert_steel02_range_simd[
 
 
 def _fiber_section3d_apply_concrete02[
-    commit: Bool, defer_history: Bool
+    commit: Bool, defer_history: Bool, track_energy: Bool = False
 ](
     mut sec_def: FiberSection3dDef,
     inst: Int,
@@ -2180,7 +2199,7 @@ def _fiber_section3d_apply_concrete02[
     if sec_def.concrete02_single_definition:
         var mat_def = sec_def.concrete02_single_mat_def.params()
         _fiber_section3d_runtime_apply_concrete02_group_simd[
-            FLOAT64_REDUCTION_WIDTH, commit, defer_history
+            FLOAT64_REDUCTION_WIDTH, commit, defer_history, track_energy
         ](
             sec_def,
             0,
@@ -2208,7 +2227,7 @@ def _fiber_section3d_apply_concrete02[
             var g_off = sec_def.concrete02_group_offsets[g]
             var mat_def = sec_def.concrete02_group_mat_defs[g].params()
             _fiber_section3d_runtime_apply_concrete02_group_simd[
-                FLOAT64_REDUCTION_WIDTH, commit, defer_history
+                FLOAT64_REDUCTION_WIDTH, commit, defer_history, track_energy
             ](
                 sec_def,
                 g_off,
@@ -2245,37 +2264,64 @@ def _fiber_section3d_finish_concrete02_trial[
                 if sec_def.runtime_c2_defer_history:
                     var deformation = sec_def.runtime_c2_deformation_t[inst]
                     var unused = FiberSection3dResponse()
-                    _fiber_section3d_apply_concrete02[True, True](
-                        sec_def,
-                        inst,
-                        deformation[0],
-                        deformation[1],
-                        deformation[2],
-                        unused.axial_force,
-                        unused.moment_y,
-                        unused.moment_z,
-                        unused.k11,
-                        unused.k12,
-                        unused.k13,
-                        unused.k22,
-                        unused.k23,
-                        unused.k33,
-                    )
+                    if sec_def.track_fiber_energy:
+                        _fiber_section3d_apply_concrete02[True, True, True](
+                            sec_def,
+                            inst,
+                            deformation[0],
+                            deformation[1],
+                            deformation[2],
+                            unused.axial_force,
+                            unused.moment_y,
+                            unused.moment_z,
+                            unused.k11,
+                            unused.k12,
+                            unused.k13,
+                            unused.k22,
+                            unused.k23,
+                            unused.k33,
+                        )
+                    else:
+                        _fiber_section3d_apply_concrete02[True, True](
+                            sec_def,
+                            inst,
+                            deformation[0],
+                            deformation[1],
+                            deformation[2],
+                            unused.axial_force,
+                            unused.moment_y,
+                            unused.moment_z,
+                            unused.k11,
+                            unused.k12,
+                            unused.k13,
+                            unused.k22,
+                            unused.k23,
+                            unused.k33,
+                        )
                 var old = sec_def.runtime_c2_deformation_c[inst]
                 var new = sec_def.runtime_c2_deformation_t[inst]
                 var bank = committed[unsafe_offset=inst]
-                var stride = sec_def.concrete02_instance_stride
-                for local in range(stride):
-                    var slot = inst * stride + local
-                    var dy = sec_def.concrete02_y_rel[local]
-                    var dz = sec_def.concrete02_z_rel[local]
-                    var old_eps = old[0] + dz * old[1] - dy * old[2]
-                    var new_eps = new[0] + dz * new[1] - dy * new[2]
-                    sec_def.runtime_c2_work[slot] += (
-                        0.5
-                        * (sec_def.runtime_c2_sig_t[slot] + sec_def.runtime_c2_sig_c[slot])
-                        * (new_eps - old_eps)
-                    )
+                if sec_def.track_fiber_energy and not sec_def.runtime_c2_defer_history:
+                    # Both geometry and state banks are padded to a full vector.
+                    comptime width = FLOAT64_REDUCTION_WIDTH
+                    var stride = sec_def.concrete02_instance_stride
+                    var geometry_y = sec_def.concrete02_y_rel.unsafe_ptr()
+                    var geometry_z = sec_def.concrete02_z_rel.unsafe_ptr()
+                    var stress_t = sec_def.runtime_c2_sig_t.unsafe_ptr()
+                    var stress_c = sec_def.runtime_c2_sig_c.unsafe_ptr()
+                    var work = sec_def.runtime_c2_work.unsafe_ptr()
+                    for local in range(0, stride, width):
+                        var slot = inst * stride + local
+                        var dy = geometry_y.unsafe_load[width=width, alignment=1](local)
+                        var dz = geometry_z.unsafe_load[width=width, alignment=1](local)
+                        var old_eps = old[0] + dz * old[1] - dy * old[2]
+                        var new_eps = new[0] + dz * new[1] - dy * new[2]
+                        var sig_t = stress_t.unsafe_load[width=width, alignment=1](slot)
+                        var sig_c = stress_c.unsafe_load[width=width, alignment=1](slot)
+                        var previous = work.unsafe_load[width=width, alignment=1](slot)
+                        work.unsafe_store[width=width, alignment=1](
+                            slot, previous + 0.5 * (sig_t + sig_c) * (new_eps - old_eps)
+                        )
                 committed[unsafe_offset=inst] = not bank
                 sec_def.runtime_c2_deformation_c[inst] = new
         has_trial[unsafe_offset=inst] = False
@@ -2289,15 +2335,16 @@ def _fiber_section3d_commit_concrete01_range_simd[
         return
     if count <= 0:
         return
-    _accumulate_spatial_work[width](
-        sec_def.runtime_c1_work,
-        slot_start,
-        count,
-        sec_def.runtime_c1_eps_c,
-        sec_def.runtime_c1_sig_c,
-        sec_def.runtime_c1_eps_t,
-        sec_def.runtime_c1_sig_t,
-    )
+    if sec_def.track_fiber_energy:
+        _accumulate_spatial_work[width](
+            sec_def.runtime_c1_work,
+            slot_start,
+            count,
+            sec_def.runtime_c1_eps_c,
+            sec_def.runtime_c1_sig_c,
+            sec_def.runtime_c1_eps_t,
+            sec_def.runtime_c1_sig_t,
+        )
     _fiber_copy_float64_range_simd[width](
         sec_def.runtime_c1_eps_c, slot_start, sec_def.runtime_c1_eps_t, slot_start, count
     )
@@ -2384,15 +2431,16 @@ def _fiber_section3d_commit_steel01_range_simd[
 ](mut sec_def: FiberSection3dDef, slot_start: Int, count: Int):
     if count <= 0:
         return
-    _accumulate_spatial_work[width](
-        sec_def.runtime_s1_work,
-        slot_start,
-        count,
-        sec_def.runtime_s1_eps_c,
-        sec_def.runtime_s1_sig_c,
-        sec_def.runtime_s1_eps_t,
-        sec_def.runtime_s1_sig_t,
-    )
+    if sec_def.track_fiber_energy:
+        _accumulate_spatial_work[width](
+            sec_def.runtime_s1_work,
+            slot_start,
+            count,
+            sec_def.runtime_s1_eps_c,
+            sec_def.runtime_s1_sig_c,
+            sec_def.runtime_s1_eps_t,
+            sec_def.runtime_s1_sig_t,
+        )
     _fiber_copy_float64_range_simd[width](
         sec_def.runtime_s1_eps_c, slot_start, sec_def.runtime_s1_eps_t, slot_start, count
     )
@@ -3561,7 +3609,7 @@ def _fiber_section3d_evaluate_trial(
 
 
 def _fiber_section3d_evaluate_indexed_trial[
-    defer_trial: Bool, commit_deferred: Bool
+    defer_trial: Bool, commit_deferred: Bool, track_energy: Bool = False
 ](
     mut sec_def: FiberSection3dDef,
     inst: Int,
@@ -3584,7 +3632,7 @@ def _fiber_section3d_evaluate_indexed_trial[
         var slot_start = inst * sec_def.steel02_instance_stride
         var mat_def = sec_def.steel02_single_mat_def.params()
         _fiber_section3d_runtime_apply_steel02_group_simd[
-            FLOAT64_REDUCTION_WIDTH, defer_trial, commit_deferred
+            FLOAT64_REDUCTION_WIDTH, defer_trial, commit_deferred, track_energy
         ](
             sec_def,
             0,
@@ -3644,7 +3692,7 @@ def _fiber_section3d_evaluate_indexed_trial[
         if sec_def.steel02_single_definition:
             var mat_def = sec_def.steel02_single_mat_def.params()
             _fiber_section3d_runtime_apply_steel02_group_simd[
-                FLOAT64_REDUCTION_WIDTH, defer_trial, commit_deferred
+                FLOAT64_REDUCTION_WIDTH, defer_trial, commit_deferred, track_energy
             ](
                 sec_def,
                 0,
@@ -3669,7 +3717,7 @@ def _fiber_section3d_evaluate_indexed_trial[
                 var g_off = sec_def.steel02_group_offsets[g]
                 var mat_def = sec_def.steel02_group_mat_defs[g].params()
                 _fiber_section3d_runtime_apply_steel02_group_simd[
-                    FLOAT64_REDUCTION_WIDTH, defer_trial, commit_deferred
+                    FLOAT64_REDUCTION_WIDTH, defer_trial, commit_deferred, track_energy
                 ](
                     sec_def,
                     g_off,
@@ -3731,7 +3779,7 @@ def _fiber_section3d_evaluate_indexed_trial[
         if sec_def.concrete01_single_definition:
             var mat_def = sec_def.concrete01_single_mat_def.params()
             _fiber_section3d_runtime_apply_concrete01_group_simd[
-                FLOAT64_REDUCTION_WIDTH, defer_trial, commit_deferred
+                FLOAT64_REDUCTION_WIDTH, defer_trial, commit_deferred, track_energy
             ](
                 sec_def,
                 0,
@@ -3756,7 +3804,7 @@ def _fiber_section3d_evaluate_indexed_trial[
                 var g_off = sec_def.concrete01_group_offsets[g]
                 var mat_def = sec_def.concrete01_group_mat_defs[g].params()
                 _fiber_section3d_runtime_apply_concrete01_group_simd[
-                    FLOAT64_REDUCTION_WIDTH, defer_trial, commit_deferred
+                    FLOAT64_REDUCTION_WIDTH, defer_trial, commit_deferred, track_energy
                 ](
                     sec_def,
                     g_off,
@@ -3894,10 +3942,19 @@ def fiber_section3d_set_trial(
 
 
 def _fiber_section3d_commit_deferred_s2_c1(mut sec_def: FiberSection3dDef, start: Int, end: Int):
+    if sec_def.track_fiber_energy:
+        _fiber_section3d_commit_deferred_s2_c1_instances[True](sec_def, start, end)
+    else:
+        _fiber_section3d_commit_deferred_s2_c1_instances[False](sec_def, start, end)
+
+
+def _fiber_section3d_commit_deferred_s2_c1_instances[
+    track_energy: Bool
+](mut sec_def: FiberSection3dDef, start: Int, end: Int):
     for inst in range(start, end):
         if sec_def.trial_response[inst].valid:
             var deformation = bitcast[DType.float64, 4](sec_def.trial_response[inst].deformation)
-            _ = _fiber_section3d_evaluate_indexed_trial[True, True](
+            _ = _fiber_section3d_evaluate_indexed_trial[True, True, track_energy](
                 sec_def, inst, deformation[0], deformation[1], deformation[2]
             )
             sec_def.trial_response[inst].valid = False
@@ -4082,17 +4139,19 @@ def _fiber_section3d_store_runtime[commit: Bool](mut defs: List[FiberSection3dDe
             + len(sec_def.runtime_other_states)
         )
         comptime if commit:
-            if sec_def.steel01_count:
+            if sec_def.track_beam_energy and sec_def.steel01_count:
                 sec_def.runtime_work.resize(instances, 0.0)
                 for inst in range(instances):
-                    for i in range(sec_def.steel01_padded_count):
-                        var slot = inst * sec_def.steel01_instance_stride + i
-                        sec_def.runtime_work[inst] += (
-                            0.5
-                            * sec_def.steel01_area[i]
-                            * (sec_def.runtime_s1_sig_t[slot] + sec_def.runtime_s1_sig_c[slot])
-                            * (sec_def.runtime_s1_eps_t[slot] - sec_def.runtime_s1_eps_c[slot])
-                        )
+                    sec_def.runtime_work[inst] = _accumulate_fiber_family_work(
+                        sec_def.runtime_work[inst],
+                        sec_def.steel01_area,
+                        inst * sec_def.steel01_instance_stride,
+                        sec_def.steel01_padded_count,
+                        sec_def.runtime_s1_eps_c,
+                        sec_def.runtime_s1_eps_t,
+                        sec_def.runtime_s1_sig_c,
+                        sec_def.runtime_s1_sig_t,
+                    )
         if sec_def.concrete02_padded_count > 0:
             comptime if commit:
                 if sec_def.runtime_c2_defer_history:

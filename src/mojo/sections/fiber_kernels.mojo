@@ -59,6 +59,37 @@ def _fiber_padded_family_count(count: Int) -> Int:
     ) * FLOAT64_REDUCTION_WIDTH
 
 
+# Preserve the original addition order while computing work increments in SIMD.
+@always_inline
+def _accumulate_fiber_family_work(
+    var total: Float64,
+    area: List[Float64],
+    start: Int,
+    count: Int,
+    eps_c: List[Float64],
+    eps_t: List[Float64],
+    sig_c: List[Float64],
+    sig_t: List[Float64],
+) -> Float64:
+    comptime width = FLOAT64_REDUCTION_WIDTH
+    var areas = area.unsafe_ptr()
+    var committed_eps = eps_c.unsafe_ptr()
+    var trial_eps = eps_t.unsafe_ptr()
+    var committed_sig = sig_c.unsafe_ptr()
+    var trial_sig = sig_t.unsafe_ptr()
+    for i in range(0, count, width):
+        var slot = start + i
+        var a = areas.unsafe_load[width=width, alignment=1](i)
+        var ea = committed_eps.unsafe_load[width=width, alignment=1](slot)
+        var eb = trial_eps.unsafe_load[width=width, alignment=1](slot)
+        var sa = committed_sig.unsafe_load[width=width, alignment=1](slot)
+        var sb = trial_sig.unsafe_load[width=width, alignment=1](slot)
+        var increment = 0.5 * a * (sb + sa) * (eb - ea)
+        comptime for lane in range(width):
+            total += increment[lane]
+    return total
+
+
 @always_inline
 def _fiber_copy_float64_range_simd[
     width: Int
