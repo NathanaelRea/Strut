@@ -904,3 +904,111 @@ These landed before this log existed and were not re-measured for it. Their pull
 - Small-model element and progress overhead (#14).
 - Vectorised fiber kernels: structure-of-arrays parameters, grouped material dispatch, Steel02 and Concrete02 chunk fast paths (commits `ec2f89f`, `07ea68a`, `1d51f5a`, `240f49e`).
 - Sparse and banded backends in place of dense assembly (`75158ee`).
+
+### Recorder path before a shared sink
+
+| Date | Change | Result | Status |
+| --- | --- | --- | --- |
+| 2026-12-05 | Profile the existing recorders at `bffbc624` and add nonlinear static, live Tcl, and 2,048-node recorder workloads. | The wall loop added 2.84 ms per call relative to the same loop without recorders. Its premium over batching the same 200 steps was 2.21 ms per step. See the before timings and stage breakdown below. | kept |
+
+The Python before timings are end-to-end medians from
+`scripts/run_python_benchmarks.py` with one warmup and three measured runs
+per engine. The runner compared every sample against OpenSeesPy 3.8.0.
+The machine was a Ryzen 7 9800X3D with one Strut worker, one BLAS/OMP thread,
+and the optimized solver (`STRUT_MOJO_ASSERT=none`).
+
+| Case | Strut wall (ms) | Reference wall (ms) |
+| --- | ---: | ---: |
+| `bench_fiber_wall_loop` | 731.35 | 824.42 |
+| `bench_fiber_wall_batch` | 286.42 | 825.04 |
+| `bench_recorder_pushover` | 61.57 | 111.04 |
+| `bench_recorder_nodes_loop` | 848.35 | 137.70 |
+| `bench_recorder_nodes_batch` | 376.71 | 135.76 |
+| `strut_recorder_tcl_loop` | 125.18 | 15.53 |
+
+The live Tcl row is a separate end-to-end measurement under load, with one
+warmup and three alternating subprocesses per engine. It times the checked-in
+fixture with `strut --interactive-tcl` and pinned OpenSees Tcl 3.8.0. The
+staged Tcl parity harness compared 200 rows in each of the displacement and
+axial-force files. Both files contain response columns only.
+
+The profiler timed only transient `analyze` calls, excluding model generation,
+the gravity analysis, queries, and final teardown. In separate processes it
+ran each workload three times with recorder registration enabled and disabled.
+The 200-step loop medians were 654.74 / 85.90 ms with / without recorders.
+The corresponding batch medians were 213.21 / 82.67 ms, and the 3,000-step
+run (six calls of 500 steps each) was 3,092.80 / 1,221.51 ms. The incremental
+batch costs were 417 ns/value at 200 steps and 398 ns/value at 3,000 steps,
+using 1,567 fields per step including the four time columns. A single
+OpenSeesPy pair on the long case took 10.13 / 9.55 s (123 ns/value difference).
+
+Temporary Mojo monotonic-clock probes accumulated time inside
+`RecorderSampler.sample`, the text row formatter, the filename search,
+`write_recorder_files` and `FileRecorder.publish`. Three instrumented runs
+per configuration used the same model and build settings. The table reports
+stage medians, with an empty clock interval subtracted per formatted row.
+Sampling is derived by subtracting the measured formatter and filename
+search from the inclusive sampler scope. It includes walking 485 recorder
+inputs per wall step, element and section response evaluation, cadence and
+index handling, and the part of probe overhead outside the nested timers.
+The walk and response evaluation were timed together.
+
+| Stage | 200 calls, ms/call (% of 2.84 ms) | Loop premium, ms/step (% of 2.21 ms) | One 200-step call, ns/value (% of 417) | Six 500-step calls, ns/value (% of 398) |
+| --- | ---: | ---: | ---: | ---: |
+| Sampling and response evaluation | 0.366 (12.9%) | 0.013 (0.6%) | 225.0 (54.0%) | 223.8 (56.2%) |
+| Filename scan for time rows | 0.0013 (0.05%) | 0.0001 (0.01%) | 0.7 (0.2%) | 0.7 (0.2%) |
+| Solver text formatting and buffer append | 0.067 (2.4%) | 0.003 (0.1%) | 41.0 (9.8%) | 38.0 (9.6%) |
+| Scratch-file writes, including stats | 1.412 (49.6%) | 1.384 (62.7%) | 17.8 (4.3%) | 6.5 (1.6%) |
+| Python file publication | 1.078 (37.9%) | 0.821 (37.2%) | 164.3 (39.4%) | 154.7 (38.9%) |
+| Difference from uninstrumented control | −0.080 (−2.8%) | −0.013 (−0.6%) | −32.2 (−7.7%) | −25.7 (−6.5%) |
+
+The loop premium column subtracts batch stage time per step from loop stage
+time per step. The residual includes measurement perturbation, run-to-run
+variation, and changes outside the probe scopes. The total timed loop was
+2.4% slower with probes; the batch medians changed by +1.2% at 200 steps and
+−0.1% at 3,000 steps. The independent stage medians and the uninstrumented
+differences therefore have limited precision.
+
+| Inside Python publication | Loop, ms/call | 200-step batch, ns/value | 3,000 steps, ns/value |
+| --- | ---: | ---: | ---: |
+| Build paths and stat | 0.183 | 1.2 | 0.4 |
+| Open, read, split into rows and check histories | 0.643 | 18.0 | 14.9 |
+| Split fields, parse, format with `strfromd`, and join | 0.230 | 144.3 | 138.8 |
+| Open user file, append and stat | 0.021 | 0.8 | 0.7 |
+
+Retained scratch text was 15.66, 31.40, 47.13, 62.87, 78.66 and 94.37 MiB
+after each 500-step call (21.05 bytes/value at 3,000 steps). These are
+summed string lengths before the scratch writes. The uninstrumented
+process's median RSS rose from 97.61 to 229.78 MiB across the same checkpoints.
+With recorders disabled it stayed near 49.38 MiB. RSS includes allocator
+capacity and other process allocations. The four final user files totalled
+47.08 MiB.
+
+The loop premium is concentrated in scratch writes and Python's per-file
+read and stat work. Long batches spend about 224 ns/value in sampling and
+155 ns/value in Python publication. A sink can eliminate the scratch
+round trip, but matching the measured reference rate may also require
+reducing sampling or response evaluation. The four time-file scans per
+step are small on this wall. Static fan-out still warrants checking because
+the ordinary static paths scan for each entity row.
+
+The call-site audit found these filename searches.
+
+- `static_nonlinear.mojo` calls the four-argument, linear-scan
+  `_append_output` once per accepted HSConstraint step when
+  `STRUT_TCL_REPLAY=hs-window` and the analysis is in its final stage.
+  This diagnostic is inactive in the benchmark. Ordinary LoadControl
+  and DisplacementControl rows go through the unindexed
+  `RecorderOutput.emit` and the filename-taking `_append_recorder_row`,
+  once per emitted entity row on each eligible committed step, or on
+  eligible algorithm updates for iteration recorders. The timed static
+  rows also take the filename path.
+- `modal_eigen.mojo` uses the same linear-scan `_append_output` for the
+  concatenated eigenvalues once per solve if any modal recorder is
+  present, then once per requested mode/node pair per modal recorder.
+  The number of selected DOFs changes row width and leaves the append
+  count unchanged.
+- Live Tcl usually flushes recorder scratch files at domain close.
+  `recorderValue` and reads of a recorder filename can force a flush
+  during the loop. Tcl's end-to-end workload therefore measures a
+  different publication cadence from Python's per-`analyze` flush.
