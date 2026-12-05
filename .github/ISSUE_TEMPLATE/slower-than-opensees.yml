@@ -1,0 +1,104 @@
+name: Slower than OpenSees
+description: Use this form when results match OpenSees but Strut is slower, scales poorly with threads, or uses more memory.
+labels: [performance]
+body:
+  - type: input
+    id: opensees-version
+    attributes:
+      label: OpenSees or OpenSeesPy version
+      description: Which engine and version did you compare against?
+      placeholder: OpenSees 3.8.0
+    validations:
+      required: true
+  - type: dropdown
+    id: entry-point
+    attributes:
+      label: Entry point
+      options:
+        - Tcl CLI (strut script.tcl)
+        - OpenSeesPy drop-in (strut.opensees)
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: strut-version
+    attributes:
+      label: Strut version
+      description: Run `strut --version`.
+      placeholder: strut 0.1.1
+    validations:
+      required: true
+  - type: dropdown
+    id: install-method
+    attributes:
+      label: Install method
+      options:
+        - PyPI wheel (strut-fea)
+        - GitHub Releases tarball
+        - Source build
+    validations:
+      required: true
+  - type: input
+    id: cpu-os
+    attributes:
+      label: CPU model and OS
+      description: Include your Linux distribution and version. Mention WSL2 if used.
+    validations:
+      required: true
+  - type: textarea
+    id: timings
+    attributes:
+      label: Timings and measurement
+      description: >-
+        For timing reports, give the OpenSees and Strut times. Say how many runs you measured,
+        whether you report the median wall-clock time, and what the timing included
+        (for example, model setup, analysis, and recorder writes).
+  - type: input
+    id: threads-backend
+    attributes:
+      label: Threads and backend
+      description: Give the thread count for each engine and the Strut backend (CPU or GPU).
+    validations:
+      required: true
+  - type: textarea
+    id: model-size
+    attributes:
+      label: Model size
+      description: Include DOFs, node and element counts, and element and material types.
+    validations:
+      required: true
+  - type: textarea
+    id: analysis-setup
+    attributes:
+      label: Analysis setup
+      description: Include static or transient analysis, integrator, algorithm, system or solver, and number of steps.
+    validations:
+      required: true
+  - type: textarea
+    id: trigger
+    attributes:
+      label: What triggers the slowdown or extra memory use?
+      description: >-
+        Describe when it happens. For example, adding recorders, calling `analyze` one step
+        at a time, using a specific element or solver, or increasing the model size.
+    validations:
+      required: true
+  - type: textarea
+    id: memory
+    attributes:
+      label: Memory use
+      description: If relevant, give peak memory use for both engines and how you measured it.
+  - type: input
+    id: earlier-version
+    attributes:
+      label: Did an earlier Strut version run this faster? Which?
+  - type: textarea
+    id: model-files
+    attributes:
+      label: Model files
+      description: >-
+        Zip the full model and all files it loads. Drag the zip into this field to attach
+        it to the issue. A smaller model can hide the slowdown when size is the cause.
+        If you can't share the model, describe its size, elements, and analysis setup.
+    validations:
+      required: true
