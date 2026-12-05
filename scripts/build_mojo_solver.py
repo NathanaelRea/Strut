@@ -99,7 +99,6 @@ def _build_mojo(
     repo_root: Path,
     *,
     gpu: bool,
-    with_tcl: bool = True,
     python: bool = False,
     with_tests: bool = False,
 ) -> int:
@@ -131,15 +130,12 @@ def _build_mojo(
                 "$ORIGIN/../modular/lib",
             ]
         )
-    elif with_tcl:
+    else:
         try:
             target_args.extend(tcl_link_args())
         except FileNotFoundError as error:
             print(error, file=sys.stderr)
             return 1
-    else:
-        out_name += "_json"
-        target_args.extend(["-D", "STRUT_WITH_TCL=0"])
     if not python and (version := os.getenv("STRUT_VERSION")):
         target_args.extend(["-D", f"STRUT_VERSION={version}"])
     if with_tests:
@@ -264,15 +260,11 @@ def main() -> int:
     target.add_argument(
         "--with-tests", action="store_true", help="build the CI solver with Mojo suites"
     )
-    parser.add_argument("--without-tcl", action="store_true")
     args = parser.parse_args()
-    if args.with_tests and args.without_tcl:
-        parser.error("--with-tests requires Tcl support")
     repo_root = Path(__file__).resolve().parents[1]
     return _build_mojo(
         repo_root,
         gpu=args.gpu,
-        with_tcl=not args.without_tcl,
         python=args.python,
         with_tests=args.with_tests,
     )

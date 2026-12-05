@@ -39,8 +39,9 @@ reports that the operation requires a new domain.
 Use a uv-managed Python distribution that bundles Tcl 9 to build the binary.
 The build finds the Tcl shared library and its initialization scripts in that
 installation. At runtime `TCL_LIBRARY` can select another Tcl 9 script library.
-Pass `--without-tcl` to `scripts/build_mojo_solver.py` to build the JSON-only
-binary at `build/strut/strut_json`.
+Every CLI build includes Tcl. Run `strut model.json` for a JSON case or
+`strut model.bin` for a binary input cache. Both write to `model/` next to the
+input by default. Use `--output <dir>` to choose another directory.
 
 ## Port an OpenSees command family
 

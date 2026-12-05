@@ -28,6 +28,8 @@ strut Example_1.tcl
 
 Recorder output goes to `Example_1/`. Use `--output` to choose another directory. Positional Tcl scripts start in staged mode and restart live when they need analysis results during execution or use a command that requires live mode. Use `--interactive-tcl` to start live or `--input-tcl` to run staged only.
 
+Run JSON cases with `strut model.json` and binary input caches with `strut model.bin`. Both default to a `model/` output directory next to the input file.
+
 Needs Linux x86_64 (or WSL2) and an AVX2 CPU. A standalone build is on [Releases](https://github.com/nathanaelrea/strut/releases). To build from source, run `uv sync` and `uv run python scripts/build_mojo_solver.py`.
 
 ## Python

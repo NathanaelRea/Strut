@@ -37,7 +37,7 @@ from strut_io import (
 
 def usage() -> String:
     return (
-        "Usage: strut <script.tcl> [--interactive-tcl] [--output <dir>]\n"
+        "Usage: strut <case.tcl|case.json|case.bin> [--output <dir>]\n"
         "       strut --interactive-tcl <script.tcl> [--output <dir>]\n"
         "       strut (--input <case.json> | --input-bin <case.bin> | --input-tcl <script.tcl>)"
         " --output <dir>\n"
@@ -127,7 +127,12 @@ def run_cli() raises:
             index += 1
             if index >= len(args) or String(args[index]).startswith("--"):
                 raise Error(option + " requires a value")
-        elif positional == "" and not option.startswith("-") and option.lower().endswith(".tcl"):
+        elif positional == "" and not option.startswith("-"):
+            var filename = option.lower()
+            if not (
+                filename.endswith(".tcl") or filename.endswith(".json") or filename.endswith(".bin")
+            ):
+                raise Error("unexpected argument: " + option)
             positional = option
         else:
             raise Error("unexpected argument: " + option)
@@ -140,23 +145,35 @@ def run_cli() raises:
             or input_bin_path != ""
             or batch_path != ""
             or session
-            or write_input_bin_path != ""
         ):
-            raise Error("a positional Tcl script cannot be combined with other input modes")
-        if (
-            dump_path != ""
-            or recorder_path != ""
-            or case_json_path != ""
-            or profile_path != ""
-            or backend == "gpu"
-        ):
-            raise Error("use --input-tcl for Tcl input dumps, profiling, or the GPU backend")
-        if interactive or replay_mode != "":
-            interactive_path = positional
+            raise Error("a positional input file cannot be combined with other input modes")
+        var filename = positional.lower()
+        if filename.endswith(".json") or filename.endswith(".bin"):
+            if interactive or replay_mode != "":
+                raise Error("--interactive-tcl and --replay-mode require a Tcl script")
+            if not Path(positional).is_file():
+                raise Error("cannot open input file: " + positional)
+            if filename.endswith(".json"):
+                input_path = positional
+            else:
+                input_bin_path = positional
         else:
-            tcl_path = positional
+            if write_input_bin_path != "":
+                raise Error("--write-input-bin is unavailable for positional Tcl scripts")
+            if (
+                dump_path != ""
+                or recorder_path != ""
+                or case_json_path != ""
+                or profile_path != ""
+                or backend == "gpu"
+            ):
+                raise Error("use --input-tcl for Tcl input dumps, profiling, or the GPU backend")
+            if interactive or replay_mode != "":
+                interactive_path = positional
+            else:
+                tcl_path = positional
         if output_path == "":
-            output_path = default_tcl_output(positional)
+            output_path = default_case_output(positional)
     elif interactive:
         raise Error("--interactive-tcl requires a Tcl script")
 
@@ -422,7 +439,7 @@ def restart_tcl(
     finish_tcl_exit(exit_code)
 
 
-def default_tcl_output(path: String) -> String:
+def default_case_output(path: String) -> String:
     var parent = dirname(path)
     var stem = output_stem(path)
     return stem if parent == "" else String(Path(parent) / stem)
