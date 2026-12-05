@@ -463,3 +463,56 @@ close $channel
         map(float, (tmp_path / "output/disp_node2.out").read_text().split())
     )
     assert actual_disp == pytest.approx(reference_disp)
+
+
+@pytest.mark.parametrize("flags", [[], ["--interactive-tcl", "--replay-mode", "live"]])
+def test_tcl_element_responses_match_opensees(tmp_path, flags):
+    from scripts.command_coverage import opensees_binary
+
+    try:
+        reference = opensees_binary()
+    except subprocess.CalledProcessError:
+        pytest.skip("OpenSees is unavailable. Run uv run scripts/setup_opensees.py.")
+
+    script = tmp_path / "responses.tcl"
+    script.write_text(
+        """model basic -ndm 2 -ndf 2
+node 1 0 0
+node 2 10 0
+fix 1 1 1
+fix 2 0 1
+uniaxialMaterial Elastic 1 29000
+element truss 1 1 2 2 1
+pattern Plain 1 Linear {load 2 100 0}
+constraints Plain
+numberer Plain
+system BandGeneral
+algorithm Newton
+integrator LoadControl 1
+analysis Static
+recorder Element -file axial.out -precision 17 -ele 1 basicForces
+analyze 1
+foreach query {axialForce basicForce basicForces localForce deformations
+               {material stress} {material 1 strain} nodeTags bogus} {
+    puts stdout "RESPONSE [eleResponse 1 {*}$query]"
+}
+"""
+    )
+
+    def responses(command, work):
+        run = subprocess.run(
+            [*command, script], cwd=work, check=True, capture_output=True, text=True
+        )
+        return [
+            [float(token) for token in line.split()[1:]]
+            for line in run.stdout.splitlines()
+            if line.startswith("RESPONSE ")
+        ]
+
+    expected = responses([reference], tmp_path)
+    assert len(expected) == 9
+    assert all(expected[:-1]) and expected[-1] == []
+    actual = responses([find_solver(ROOT), *flags], tmp_path)
+    assert len(actual) == len(expected)
+    for actual_values, expected_values in zip(actual, expected):
+        assert actual_values == pytest.approx(expected_values)

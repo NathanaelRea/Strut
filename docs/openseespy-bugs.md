@@ -422,3 +422,10 @@ materials terminate the wheel with SIGSEGV. The isolated response harness
 covers both 2D and 3D and the `material`, `material 1`, and `-material`
 forms. Strut returns an empty list for these requests and retains the time
 column in a recorder with `-time`.
+
+## zeroLengthImpact3D can report different contact forces for query aliases
+
+- **Source** `SRC/domain/domain/Domain.cpp::getElementResponse` handles `forces` directly and sends `force` through `ZeroLengthImpact3D::setResponse` and `getResponse`. Both paths reach `getResistingForce` and recompute the contact residual.
+- **Effect** In the isolated `zeroLengthImpact3D` inventory case, OpenSeesPy 3.8.0 has returned a normal component of `-23.604394703182194` for `force` and `-23.760183713877264` for `forces`. The pinned Tcl executable returns the latter for both. The cause of the wheel's inconsistent result was not isolated.
+- **Strut** Both frontends use the same committed response for the two names, matching the pinned Tcl result.
+- **Case** `scripts/check_element_responses.py --tcl-session --element zeroLengthImpact3D`.

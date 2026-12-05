@@ -7,7 +7,8 @@ from .element_responses import (
     beam_fiber_material_response,
     fiber_section_quantity,
     composite_fiber_section_quantity,
-    corot_truss_response,
+    truss_or_zero_length_response,
+    canonical_uniaxial_response,
     asd_zero_length_contact_response,
     auxiliary_truss_response,
     gated_zero_length_response,
@@ -93,23 +94,6 @@ def output_stem(path: String) -> String:
     if first_non_dot >= start and first_non_dot < dot and dot < stop - 1:
         stop = dot
     return String(StringSlice(unsafe_from_utf8=bytes[start:stop]))
-
-
-def canonical_uniaxial_response(name: String) -> String:
-    var lower = name.lower()
-    if "beta" in name:
-        return "beta"
-    if lower in ["damage", "damages"]:
-        return "damage"
-    if lower in ["stiff", "stiffness"]:
-        return "stiffness"
-    if lower in ["unloading", "unloadingstiffness", "unloadingstiff"]:
-        return "unloading"
-    if name == "plasticStrain":
-        return name
-    if lower in ["plastic", "plasticdefo", "plasticdeformation", "plasticstrain"]:
-        return "plastic"
-    return name
 
 
 def quad_field_response(kind: String) -> String:
@@ -573,7 +557,6 @@ def handle[
     var all_truss2 = True
     var all_zero_length_contacts = True
     var all_feap_truss = True
-    var all_truss = True
     var all_coupled_zero_lengths = True
     var all_two_node_links = True
     var link_material_counts: List[Int] = []
@@ -699,7 +682,6 @@ def handle[
                     "zeroLengthImpact3D",
                 ]
                 all_feap_truss = all_feap_truss and element.type == "fTruss"
-                all_truss = all_truss and element.type == "truss"
                 all_coupled_zero_lengths = (
                     all_coupled_zero_lengths and element.type == "CoupledZeroLength"
                 )
@@ -815,9 +797,9 @@ def handle[
                     add_element_recorder(s, rec, selected[0], [], None)
             return Reply()
     if family == "Element" and n - i == 1 and len(kinds) > 0:
-        var resolved = Optional(
-            corot_truss_response(response)
-        ) if all_corot_trusses else planar_beam_response(kinds[0], response)
+        var resolved = planar_beam_response(kinds[0], response)
+        if all_corot_trusses or kinds[0] in ["truss", "zeroLength"]:
+            resolved = truss_or_zero_length_response(kinds[0], response)
         if all_vertical_gate:
             resolved = Optional(gated_zero_length_response(response))
         elif all_rocking:
@@ -845,9 +827,9 @@ def handle[
         if resolved:
             var unanimous = True
             for kind in kinds:
-                var candidate = Optional(
-                    corot_truss_response(response)
-                ) if all_corot_trusses else planar_beam_response(kind, response)
+                var candidate = planar_beam_response(kind, response)
+                if all_corot_trusses or kind in ["truss", "zeroLength"]:
+                    candidate = truss_or_zero_length_response(kind, response)
                 if all_vertical_gate:
                     candidate = Optional(gated_zero_length_response(response))
                 elif all_rocking:
@@ -1634,8 +1616,6 @@ def handle[
             if python:
                 rec.local_element_response = "loadedLocalForce"
         elif response in ["basicForce", "basicForces"]:
-            if all_truss:
-                return Reply()
             rec.type_tag = RecorderTypeTag.ElementBasicForce
         elif all_axial and response == "axialForce":
             rec.type_tag = RecorderTypeTag.ElementBasicForce

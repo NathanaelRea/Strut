@@ -1,6 +1,6 @@
 from frontends.opensees.commands.element_responses import (
-    truss_material_output,
-    link_material_response,
+    shared_element_responses,
+    uniaxial_query_response,
 )
 from solver.stochastic_process import StochasticDefinitions
 from frontends.opensees.commands.pipe_commands import pipe_temperature_updates
@@ -618,6 +618,12 @@ struct PythonSession(Movable):
     def element_response(mut self, args: ValueArgs) raises -> Reply:
         var tag = args.integer(1)
         var kind = args.word(2)
+        if kind == "nodeTags" or (
+            self.session.opened
+            and tag in self.session.elements
+            and shared_element_responses(self.session.response_element_type(tag))
+        ):
+            return self.session.dispatch("eleResponse", args)
         if (
             self.session.opened
             and tag in self.session.elements
@@ -674,37 +680,7 @@ struct PythonSession(Movable):
             and kind != "nodeTags"
         ):
             return self.session.dispatch("eleResponse", args)
-        if (
-            kind != "nodeTags"
-            and self.session.opened
-            and tag in self.session.elements
-            and (
-                self.session.elements[tag]
-                in ["zeroLengthSection", "CoupledZeroLength", "zeroLengthND", "InertiaTruss"]
-                or (
-                    self.session.elements[tag] == "twoNodeLink"
-                    and (
-                        kind != "material"
-                        or link_material_response(args.word(args.count() - 1)) != ""
-                    )
-                )
-                or self.session.response_element_type(tag)
-                in [
-                    "trussSection",
-                    "corotTrussSection",
-                    "truss2",
-                    "corotTruss2",
-                ]
-            )
-        ):
-            return self.session.dispatch("eleResponse", args)
         if kind in ["material", "-material"]:
-            if (
-                tag in self.session.elements
-                and self.session.elements[tag] in ["truss", "corotTruss", "zeroLength"]
-                and truss_material_output(args.word(args.count() - 1)) != ""
-            ):
-                return self.session.dispatch("eleResponse", args)
             if (
                 kind == "-material"
                 and tag in self.session.elements
@@ -712,27 +688,6 @@ struct PythonSession(Movable):
             ):
                 return Reply(List[Float64]())
             return self.material_response(tag, args)
-        if kind == "nodeTags":
-            var tags = external_nodes(self.session.builder, tag)
-            var values: List[Float64] = []
-            for node in tags:
-                values.append(Float64(node))
-            return Reply(values^)
-        if self.session.opened and tag in self.session.elements:
-            var element_type = self.session.elements[tag]
-            if element_type == "corotTruss":
-                return self.session.dispatch("eleResponse", args)
-            if element_type in [
-                "elasticBeamColumn2d",
-                "forceBeamColumn2d",
-                "dispBeamColumn2d",
-                "elasticBeamColumn3d",
-                "forceBeamColumn3d",
-                "dispBeamColumn3d",
-                "zeroLength",
-                "truss",
-            ] and kind not in ["localForce", "localForces"]:
-                return self.session.dispatch("eleResponse", args)
         if (
             kind in ["localForce", "localForces"]
             and self.session.opened
@@ -786,32 +741,8 @@ struct PythonSession(Movable):
                 material = Int(args.token(3))
             except:
                 return Reply(List[Float64]())
-        var result = args.word(3 if args.count() == 4 else 4)
-        var kind: String
-        if result == "stress":
-            kind = "material_stress"
-        elif result == "strain":
-            kind = "material_strain"
-        elif result == "tangent":
-            kind = "material_tangent"
-        elif result in ["stressStrain", "stressANDstrain", "stressAndStrain"]:
-            kind = "material_stress_strain"
-        elif result in ["stressStrainTangent", "stressANDstrainANDtangent"]:
-            kind = "material_stress_strain_tangent"
-        elif result == "plasticStrain":
-            kind = "material_plastic_strain"
-        elif "beta" in result:
-            kind = "beta"
-        elif result in [
-            "demand",
-            "ratchetCount",
-            "damage",
-            "failure",
-            "vgm",
-            "mvc",
-        ] or hysteretic_sm_response_name(result):
-            kind = result
-        else:
+        var kind = uniaxial_query_response(args.word(3 if args.count() == 4 else 4))
+        if kind == "":
             return Reply(List[Float64]())
         for element in self.session.builder.input.elements:
             if element.id != tag:

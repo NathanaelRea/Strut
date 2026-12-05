@@ -1,3 +1,38 @@
+from materials.uniaxial.hysteretic_sm import hysteretic_sm_response_name
+
+
+def shared_element_responses(element_type: String) -> Bool:
+    return element_type in [
+        "elasticBeamColumn2d",
+        "elasticBeamColumn3d",
+        "forceBeamColumn2d",
+        "forceBeamColumn3d",
+        "dispBeamColumn2d",
+        "dispBeamColumn3d",
+        "truss",
+        "corotTruss",
+        "truss2",
+        "corotTruss2",
+        "trussSection",
+        "corotTrussSection",
+        "zeroLength",
+        "zeroLengthSection",
+        "zeroLengthND",
+        "CoupledZeroLength",
+        "twoNodeLink",
+        "InertiaTruss",
+        "N4BiaxialTruss",
+        "ZeroLengthVG_HG",
+        "zeroLengthRocking",
+        "zeroLengthContactASDimplex",
+        "zeroLengthContact2D",
+        "zeroLengthContact3D",
+        "zeroLengthContactNTS2D",
+        "zeroLengthInterface2D",
+        "zeroLengthImpact3D",
+    ]
+
+
 def planar_beam_response(element_type: String, name: String) -> Optional[String]:
     """Resolve the common force and deformation responses of planar beam-columns.
 
@@ -225,6 +260,84 @@ def corot_truss_response(name: String) -> String:
         "basicDeformations",
     ]:
         return "basicDeformation"
+    return ""
+
+
+def truss_or_zero_length_response(element_type: String, name: String) -> Optional[String]:
+    if element_type in ["truss", "corotTruss"]:
+        if name in ["localForce", "localForces"] and element_type == "truss":
+            return String("localForce")
+        var response = corot_truss_response(name)
+        if (
+            response != ""
+            or element_type == "corotTruss"
+            or name in ["basicDisp", "basicDisplacement"]
+        ):
+            return response^
+    elif element_type == "zeroLength":
+        if name in ["force", "forces", "globalForces", "globalforces"]:
+            return String("force")
+        if name in ["basicForce", "basicForces", "localForce", "localForces"]:
+            return String("basicForce")
+        if name in ["defo", "deformation", "deformations", "basicDeformation"]:
+            return String("basicDeformation")
+        if name in [
+            "globalForce",
+            "axialForce",
+            "basicDeformations",
+            "basicDefo",
+            "basicDisp",
+            "basicDisplacement",
+            "basicDisplacements",
+        ]:
+            return String("")
+    return None
+
+
+def canonical_uniaxial_response(name: String) -> String:
+    var lower = name.lower()
+    if "beta" in name:
+        return "beta"
+    if lower in ["damage", "damages"]:
+        return "damage"
+    if lower in ["stiff", "stiffness"]:
+        return "stiffness"
+    if lower in ["unloading", "unloadingstiffness", "unloadingstiff"]:
+        return "unloading"
+    if name == "plasticStrain":
+        return name
+    if lower in ["plastic", "plasticdefo", "plasticdeformation", "plasticstrain"]:
+        return "plastic"
+    return name
+
+
+def uniaxial_query_response(name: String) -> String:
+    if name == "stress":
+        return "material_stress"
+    if name == "strain":
+        return "material_strain"
+    if name == "tangent":
+        return "material_tangent"
+    if name in ["stressStrain", "stressANDstrain", "stressAndStrain"]:
+        return "material_stress_strain"
+    if name in ["stressStrainTangent", "stressANDstrainANDtangent"]:
+        return "material_stress_strain_tangent"
+    if name == "plasticStrain":
+        return "material_plastic_strain"
+    var canonical = canonical_uniaxial_response(name)
+    if canonical in [
+        "beta",
+        "demand",
+        "ratchetCount",
+        "damage",
+        "failure",
+        "vgm",
+        "mvc",
+        "stiffness",
+        "unloading",
+        "plastic",
+    ] or hysteretic_sm_response_name(canonical):
+        return canonical^
     return ""
 
 

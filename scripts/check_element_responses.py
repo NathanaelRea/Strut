@@ -770,6 +770,74 @@ def run(python, module, kind, args, *, dimension=2, yielded=False):
     return f"CRASH rc={process.returncode}"
 
 
+class TclModel:
+    """Render the same model calls in Tcl, including scoped loads and fibers."""
+
+    def __init__(self):
+        self.lines = []
+        self.body = None
+
+    def finish_body(self):
+        if self.body is not None:
+            self.lines.append("}")
+            self.body = None
+
+    def __getattr__(self, command):
+        return partial(self.append, command)
+
+    def append(self, command, *args):
+        if self.body is not None and command not in self.body:
+            self.finish_body()
+        line = " ".join([command, *map(str, args)])
+        if command == "pattern":
+            self.body = {"load", "eleLoad", "sp"}
+            line += " {"
+        elif command == "section" and args[0] == "Fiber":
+            self.body = {"fiber", "patch", "layer"}
+            line += " {"
+        elif command == "analyze":
+            line = f'if {{[{line}] != 0}} {{error "probe analysis failed"}}'
+        self.lines.append(line)
+        return 0
+
+
+def run_tcl_session(binary, kind, names, *, dimension=2, yielded=False):
+    tcl = TclModel()
+    model(tcl, kind, dimension, yielded)
+    tcl.finish_body()
+    for index, tokens in enumerate(names):
+        command = "eleResponse 1 " + " ".join(
+            "{" + str(token) + "}" for token in tokens
+        )
+        tcl.lines.append(
+            f"puts stdout [list RESULT {index} [catch {{{command}}} value] $value]"
+        )
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        script = root / "responses.tcl"
+        script.write_text("\n".join(tcl.lines) + "\n")
+        process = subprocess.run(
+            [binary, "--interactive-tcl", script],
+            cwd=root,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    missing = f"CRASH rc={process.returncode}: {process.stderr.strip()}"
+    results = [missing] * len(names)
+    for line in process.stdout.splitlines():
+        if line.startswith("RESULT "):
+            _, index, status, response = line.split(" ", 3)
+            if status == "0":
+                results[int(index)] = [
+                    float(value) for value in response.strip("{}").split()
+                ]
+            else:
+                results[int(index)] = f"EXC {response}"
+    return results
+
+
 def same(reference, result):
     if isinstance(reference, list) and isinstance(result, list):
         return len(reference) == len(result) and all(
@@ -852,6 +920,11 @@ def main():
     parser.add_argument(
         "--candidate-tcl", type=Path, default=REPO / "build/strut/strut"
     )
+    parser.add_argument(
+        "--tcl-session",
+        action="store_true",
+        help="compare Strut's Tcl session against the same OpenSeesPy responses",
+    )
     parser.add_argument("--sample", action="store_true")
     parser.add_argument(
         "--yielded",
@@ -878,7 +951,7 @@ def main():
         return
     if args.yielded:
         args.beam_sections = "fibers"
-    agree = total = 0
+    agree = total = skipped = 0
     with ThreadPoolExecutor(8) as pool:
         kinds = args.element or (
             ("forceBeamColumn", "dispBeamColumn") if args.dimension == 3 else CLASSES
@@ -895,6 +968,10 @@ def main():
                     kind, args.sample, args.dimension, args.beam_sections, args.yielded
                 )
             if not names:
+                continue
+            if args.tcl_session and kind == "fTruss2d":
+                skipped += len(names)
+                print(f"{kind}: {len(names)} skipped (Python-only element factory)")
                 continue
             if kind == "ZeroLengthVG_HG":
                 from command_coverage import opensees_binary
@@ -915,17 +992,26 @@ def main():
                     ),
                     names,
                 )
-                results = pool.map(
-                    partial(
-                        run,
-                        args.candidate_python,
-                        "strut.opensees",
+                if args.tcl_session:
+                    results = run_tcl_session(
+                        args.candidate_tcl.resolve(),
                         kind,
+                        names,
                         dimension=args.dimension,
                         yielded=args.yielded,
-                    ),
-                    names,
-                )
+                    )
+                else:
+                    results = pool.map(
+                        partial(
+                            run,
+                            args.candidate_python,
+                            "strut.opensees",
+                            kind,
+                            dimension=args.dimension,
+                            yielded=args.yielded,
+                        ),
+                        names,
+                    )
             for tokens, reference, result in zip(names, references, results):
                 total += 1
                 expected, actual = comparable_responses(kind, tokens, reference, result)
@@ -959,6 +1045,8 @@ def main():
                     )
                 print(f"{kind}: {len(expected)} time-only recorder files match")
     print(f"{agree} agree, {total - agree} differ, of {total}")
+    if skipped:
+        print(f"{skipped} skipped")
 
 
 if __name__ == "__main__":

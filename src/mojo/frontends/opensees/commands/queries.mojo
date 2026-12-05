@@ -7,7 +7,9 @@ from .element_responses import (
     beam_fiber_material_response,
     fiber_section_quantity,
     composite_fiber_section_quantity,
-    corot_truss_response,
+    shared_element_responses,
+    truss_or_zero_length_response,
+    uniaxial_query_response,
     asd_zero_length_contact_response,
     auxiliary_truss_response,
     gated_zero_length_response,
@@ -42,7 +44,6 @@ from solver.run_case.recorder.beam_matrices import (
     section_matrix_values,
 )
 from elements.beam_gt import beam_gt_response_name
-from materials.uniaxial.hysteretic_sm import hysteretic_sm_response_name
 from elements.actuator_channel import remote_element_type, remote_response_name
 from .joint2d import inno3d_response_name
 from .joint2d import joint3d_response_name
@@ -50,7 +51,7 @@ from elements.fp_ptv_state import fp_ptv_response_name
 from elements.triple_pendulum_thermal import sliding_response_name
 from std.math import abs
 from elements.masonry_panel import masonry_response
-from .recorders import canonical_uniaxial_response, quad_field_response
+from .recorders import quad_field_response
 from ..reply import Reply, numeric_reply
 from engine_api.session import CaseSession
 from ..args import (
@@ -112,15 +113,16 @@ def element_response[
     var kind = String("forces")
     var section = 1
     var dof = 0
-    var material_stress = False
     if command == "eleForce":
         expect(n <= 3, "eleForce expects an element and optional DOF")
         dof = optional_integer(args, n, 2, 0)
     else:
         expect(n >= 3, "eleResponse expects an element and response")
         kind = args.word(2)
+    var shared_responses = shared_element_responses(element_type)
+    var full_responses = live or shared_responses
     var section_x = (
-        live
+        full_responses
         and kind == "sectionX"
         and element_type
         in ["forceBeamColumn2d", "dispBeamColumn2d", "forceBeamColumn3d", "dispBeamColumn3d"]
@@ -213,16 +215,15 @@ def element_response[
                 response = "element_deformation"
             return Reply(session.element_response(tag, response))
         if kind == "material" and n == 5:
-            var response = link_material_response(args.word(4))
+            var index = element_response_index(args, 3)
+            var name = args.word(4)
+            var response = link_material_response(name)
             if response != "":
-                var index: Int
-                try:
-                    index = args.integer(3)
-                except:
-                    return Reply(List[Float64]())
                 return Reply(session.element_response(tag, "link material " + response, index))
-        elif kind == "-material" or kind == "material":
-            return Reply(List[Float64]())
+            response = uniaxial_query_response(name)
+            if response != "":
+                return Reply(session.element_response(tag, response, index))
+        return Reply(List[Float64]())
     if command == "eleResponse" and element_type == "zeroLengthSection":
         var response = String("")
         if kind == "section" and (n == 4 or (n == 5 and args.token(3) == "1")):
@@ -245,19 +246,20 @@ def element_response[
             return Reply(session.element_response(tag, "truss energy"))
         if n == 3 and element_type == "zeroLength" and zero_length_metadata(kind):
             return Reply(session.element_response(tag, "zeroLength metadata " + kind))
-        if kind == "material" or (kind == "-material" and element_type != "zeroLength"):
-            if n in [4, 5]:
-                var response = truss_material_output(args.word(n - 1))
-                if response != "":
-                    if n == 4 and element_type == "zeroLength":
-                        return Reply(List[Float64]())
-                    var index = 1
-                    if n == 5:
-                        try:
-                            index = args.integer(3)
-                        except:
-                            return Reply(List[Float64]())
-                    return Reply(session.element_response(tag, "truss material " + response, index))
+        if kind in ["material", "-material"]:
+            if n not in [4, 5] or (element_type == "zeroLength" and (n != 5 or kind != "material")):
+                return Reply(List[Float64]())
+            var index = element_response_index(args, 3) if n == 5 else 1
+            if index < 1 or (element_type != "zeroLength" and index != 1):
+                return Reply(List[Float64]())
+            var name = args.word(n - 1)
+            var response = truss_material_output(name)
+            if response != "":
+                return Reply(session.element_response(tag, "truss material " + response, index))
+            response = uniaxial_query_response(name)
+            if response != "":
+                return Reply(session.element_response(tag, response, index))
+            return Reply(List[Float64]())
     if command == "eleResponse" and element_type == "zeroLength":
         if zero_length_rayleigh_response_name(kind):
             return Reply(session.element_response(tag, "zeroLength rayleigh"))
@@ -288,12 +290,6 @@ def element_response[
         if kind in ["sectionTags", "sectionDisplacements"]:
             return Reply(List[Float64]())
     if command == "eleResponse" and n == 3:
-        if element_type == "zeroLength" and kind in [
-            "globalForce",
-            "basicDeformations",
-            "axialForce",
-        ]:
-            return Reply(List[Float64]())
         if kind == "basicStiffness" and element_type in ["truss", "zeroLength"]:
             return Reply(session.element_response(tag, "frame_basic_stiffness"))
         if element_type == "zeroLength" and kind in [
@@ -315,24 +311,11 @@ def element_response[
             if local_response.value() == "":
                 return Reply(List[Float64]())
             return Reply(session.element_response(tag, local_response.value()))
-        if element_type == "zeroLength" and kind == "globalforces":
-            kind = "forces"
-        if element_type in ["elasticBeamColumn2d", "forceBeamColumn2d", "dispBeamColumn2d"]:
-            var resolved = planar_beam_response(element_type, kind)
-            if resolved:
-                kind = resolved.value()
-                if kind == "":
-                    return Reply(List[Float64]())
-        if element_type in ["truss", "zeroLength"] and kind in [
-            "defo",
-            "deformation",
-            "deformations",
-        ]:
-            kind = "basicDeformation"
-        if element_type == "truss" and kind == "basicDefo":
-            kind = "basicDeformation"
-        if element_type == "corotTruss":
-            kind = corot_truss_response(kind)
+        var resolved = truss_or_zero_length_response(element_type, kind)
+        if not resolved:
+            resolved = planar_beam_response(element_type, kind)
+        if resolved:
+            kind = resolved.value()
             if kind == "":
                 return Reply(List[Float64]())
     var response_kind: String
@@ -640,7 +623,7 @@ def element_response[
         and element_type == "componentElement2d"
         and kind in ["hingeDefoAndForce", "hingeTangent", "basicStiffness"]
     ):
-        return Reply(session.element_response(tag, kind, section, material_stress))
+        return Reply(session.element_response(tag, kind, section))
     if command == "eleResponse" and element_type == "pyMacro2D":
         if kind == "S":
             return Reply(List[Float64]())
@@ -706,7 +689,7 @@ def element_response[
         elif n != 4:
             return Reply(List[Float64]())
         response_kind = "tpb_material " + args.word(n - 1)
-    elif live and element_type == "N4BiaxialTruss":
+    elif full_responses and element_type == "N4BiaxialTruss":
         if kind in ["material", "-material"]:
             if n not in [4, 5] or (n == 5 and args.token(3) != "1"):
                 return Reply(List[Float64]())
@@ -786,48 +769,10 @@ def element_response[
         and kind in ["hystereticParameter", "hystParameter", "hystereticParam", "hystParam", "z"]
     ):
         response_kind = "z"
-    elif live and kind in ["localForce", "localForces"]:
+    elif full_responses and kind in ["localForce", "localForces"]:
         require(n == 3, "eleResponse trailing arguments")
-        response_kind = "element_local_force"
-    elif (
-        live
-        and kind in ["material", "-material"]
-        and n in [4, 5]
-        and (
-            hysteretic_sm_response_name(args.word(n - 1))
-            or canonical_uniaxial_response(args.word(n - 1))
-            in [
-                "demand",
-                "ratchetCount",
-                "damage",
-                "failure",
-                "vgm",
-                "mvc",
-                "stiffness",
-                "unloading",
-                "plastic",
-            ]
-        )
-    ):
-        require(
-            element_type
-            in ["truss", "corotTruss"] if n
-            == 4 else element_type
-            in ["truss", "corotTruss", "zeroLength", "twoNodeLink"],
-            "eleResponse uniaxial material response",
-        )
-        section = args.integer(3) if n == 5 else 1
-        response_kind = canonical_uniaxial_response(args.word(n - 1))
-    elif live and kind in ["axialForce", "material"]:
-        require(element_type in ["truss", "corotTruss"], "eleResponse " + kind)
-        material_stress = kind == "material"
-        require(
-            (material_stress and n == 4 and args.word(3) == "stress")
-            or (not material_stress and n == 3),
-            "eleResponse " + kind,
-        )
-        response_kind = "element_basic_force"
-    elif live and kind in ["basicForce", "basicForces"]:
+        response_kind = "element_loaded_local_force" if shared_responses else "element_local_force"
+    elif full_responses and kind in ["basicForce", "basicForces"]:
         require(n == 3, "eleResponse trailing arguments")
         response_kind = "element_basic_force"
     elif (
@@ -855,7 +800,7 @@ def element_response[
                 "dispBeamColumnNL2d",
             ]
             or (
-                live
+                full_responses
                 and element_type
                 in [
                     "truss",
@@ -870,7 +815,7 @@ def element_response[
         )
         response_kind = "element_deformation"
     elif (
-        live
+        full_responses
         and kind == "section"
         and n == 4
         and element_type
@@ -881,7 +826,7 @@ def element_response[
             return Reply(List[Float64]())
         return Reply(session.element_response(tag, "fiber_section " + quantity, 0))
     elif (
-        live
+        full_responses
         and kind == "section"
         and n >= 6
         and (args.token(3) in ["fiber", "fiberIndex"] or args.token(4) in ["fiber", "fiberIndex"])
@@ -929,7 +874,7 @@ def element_response[
                 point,
             )
         )
-    elif live and kind == "section":
+    elif full_responses and kind == "section":
         require(
             element_type
             in [
@@ -983,7 +928,7 @@ def element_response[
     else:
         return Reply(List[Float64]())
 
-    var values = session.element_response(tag, response_kind, section, material_stress)
+    var values = session.element_response(tag, response_kind, section)
     if model_dimension == 1 and response_kind == "element_force" and len(values) == 4:
         # Some two-node elements store a padded transverse force at each node.
         values[1] = values[2]

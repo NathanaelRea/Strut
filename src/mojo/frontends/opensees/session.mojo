@@ -63,7 +63,7 @@ from .commands.queries import (
     initial_beam_matrix_query,
     element_output_query,
 )
-from .commands.domain_queries import is_domain_query, domain_query, tag_reply
+from .commands.domain_queries import is_domain_query, domain_query, external_nodes, tag_reply
 from .commands.recorders import quad_field_response
 from .commands.iga import IGAPatch, create_iga_patch
 from solver.run_case.recorder.beam_displacement import (
@@ -1491,6 +1491,11 @@ struct OpenSeesSession:
                 return Reply(values[dof - 1]) if dof > 0 else Reply(values^)
             expect(n >= 2, command + " expects an element")
             var tag = args.integer(1)
+            if command == "eleResponse" and n == 3 and args.token(2) == "nodeTags":
+                var values: List[Float64] = []
+                for node in external_nodes(self.builder, tag):
+                    values.append(Float64(node))
+                return Reply(values^)
             if (
                 command == "eleResponse"
                 and not self.opened
