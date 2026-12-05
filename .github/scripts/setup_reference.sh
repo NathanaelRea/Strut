@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+uv run python scripts/setup_reference_data.py install --fixtures-only
+uv run python scripts/setup_opensees.py install
+prefix=$(uv run python scripts/setup_opensees.py path --prefix)
+echo "$prefix/bin" >> "$GITHUB_PATH"

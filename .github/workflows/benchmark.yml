@@ -15,6 +15,7 @@ on:
       - "pyproject.toml"
       - ".python-version"
       - "uv.lock"
+      - ".github/scripts/benchmark/**"
       - ".github/workflows/benchmark.yml"
 
 concurrency:
@@ -82,15 +83,11 @@ jobs:
 
       - name: Compare
         id: compare
+        env:
+          REPORT_EXIT_CODE: "1"
         run: |
-          set +e
-          uv run scripts/ci_benchmark.py compare \
-            --baseline .bench-base/build/strut/strut \
-            --candidate build/strut/strut \
-            --title "### Benchmark: PR vs \`${BASE_SHA::7}\`" \
-            --markdown-out benchmark.md \
-            --json-out benchmark.json
-          echo "exit_code=$?" >> "$GITHUB_OUTPUT"
+          .github/scripts/benchmark/compare.sh .bench-base/build/strut/strut \
+            "### Benchmark: PR vs \`${BASE_SHA::7}\`"
 
       - name: Write job summary
         if: always() && hashFiles('benchmark.md') != ''
@@ -111,16 +108,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
-        run: |
-          marker='<!-- strut-benchmark -->'
-          { echo "$marker"; cat benchmark.md; } > comment.md
-          id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate \
-            --jq ".[] | select(.body | startswith(\"$marker\")) | .id" | head -n1)
-          if [ -n "$id" ]; then
-            gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F body=@comment.md >/dev/null
-          else
-            gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" -F body=@comment.md >/dev/null
-          fi
+        run: .github/scripts/benchmark/update_pr_comment.sh
 
       - name: Fail on regression
         if: steps.compare.outputs.exit_code != '0'
