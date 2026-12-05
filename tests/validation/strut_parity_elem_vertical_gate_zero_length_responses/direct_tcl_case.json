@@ -1,0 +1,8 @@
+{
+  "name": "strut_parity_elem_vertical_gate_zero_length_responses",
+  "entry_tcl": "tests/fixtures/strut_parity/elem_vertical_gate_zero_length_responses.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "tcl_source_version": "3.8.0"
+}

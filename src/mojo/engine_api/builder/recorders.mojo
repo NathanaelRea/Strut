@@ -40,14 +40,14 @@ def add_element_recorder(
     self.input.recorders.append(recorder^)
 
 
-def has_force_beam_fiber_section(self: CaseBuilder, ids: List[Int]) -> Bool:
+def has_beam_fiber_section(self: CaseBuilder, ids: List[Int]) -> Bool:
     var suffix = String(self.dimension) + "d"
     var beam_type = "forceBeamColumn" + suffix
     var section_type = "FiberSection" + suffix
     for element in self.input.elements:
         if element.id not in ids:
             continue
-        if element.type != beam_type:
+        if element.type != beam_type and not (element.type == "dispBeamColumn" + suffix):
             return False
         var found = False
         for section in self.input.sections:

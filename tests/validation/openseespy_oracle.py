@@ -39,7 +39,11 @@ CORPUS_XFAIL = {
     "modal_frame_3d": (
         "Strut's eigensolver chooses a different sign for several 3D frame modes "
         "than OpenSees ARPACK and fullGenLapack. The oracle compares signed components."
-    )
+    ),
+    "modal_portal_arpack": (
+        "OpenSees ARPACK orientation depends on its starting residual. "
+        "The fresh-process portal reference has opposite signs in modes 1 and 4."
+    ),
 }
 CORPUS_BLOCKERS = {}
 
@@ -544,6 +548,8 @@ def compare(expected, actual):
     for name in sorted(expected.files.keys() & actual.files.keys()):
         defaults = DEFAULT_RECORDER_TOLERANCES.get(kinds.get(name), {})
         ref_file, got_file = expected.files[name], actual.files[name]
+        if ref_file.stat().st_size == got_file.stat().st_size == 0:
+            continue
         if name not in kinds and ref_file.read_bytes() == got_file.read_bytes():
             continue
         if name in modal_reports:

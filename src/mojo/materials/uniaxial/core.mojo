@@ -389,6 +389,7 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
     Defaultable, ImplicitlyCopyable, Movable
 ):
     var trial_only: Bool
+    var response_energy: Float64
     var eps_c: Float64
     var sig_c: Float64
     var tangent_c: Float64
@@ -545,6 +546,7 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
 
     def __init__(out self):
         self.trial_only = False
+        self.response_energy = 0.0
         self.eps_c = 0.0
         self.sig_c = 0.0
         self.tangent_c = 0.0
@@ -692,6 +694,7 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
 
     def __init__(out self, mat_def: UniMaterialDefinition):
         self.trial_only = False
+        self.response_energy = 0.0
         self.eps_c = 0.0
         self.sig_c = 0.0
         self.eps_p_c = 0.0
@@ -1325,6 +1328,7 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
     def copy_from(mut self, existing: Self):
         """Update a rollback snapshot, reusing storage for fixed material histories."""
         self.trial_only = existing.trial_only
+        self.response_energy = existing.response_energy
         self.eps_c = existing.eps_c
         self.sig_c = existing.sig_c
         self.tangent_c = existing.tangent_c

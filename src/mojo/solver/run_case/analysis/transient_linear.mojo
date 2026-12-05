@@ -1,3 +1,5 @@
+from solver.run_case.input_types import RayleighInput
+from solver.analysis_failure import analysis_failure
 from elements.pipe_kernel import pipe_update
 from solver.assembly.pipe_loads import pipe_member_loads
 from solver.run_case.recorder import RecorderMode, RecorderSampler
@@ -26,7 +28,7 @@ from solver.assembly.frame3d_scratch import (
 from solver.run_case.linear_solver_backend import (
     LinearSolverBackend,
     clear,
-    factorize_loaded,
+    try_factorize_loaded,
     initialize_symbolic_from_pattern,
     save_sparse_stage,
     initialize_structure,
@@ -46,7 +48,6 @@ from solver.sparse_pattern import (
     build_sparse_assembler,
     copy_values,
     link_filtered_values,
-    sparse_values_any_nonzero,
     zero_values,
 )
 from solver.run_case.analysis.transient_sparse import TransientSparseMatrices
@@ -523,8 +524,6 @@ def run_transient_linear[
     var excitation_mass: List[Float64] = []
     if len(loads.excitations) > 0:
         excitation_mass = shell_excitation_mass(shell_cache.shell.masses, M_total)
-    if not sparse_values_any_nonzero(mats.mass):
-        abort("transient_linear requires masses on free dofs")
     var force_beam_column2d_scratch = ForceBeamColumn2dScratch()
     var force_beam_column3d_scratch = Frame3dAssemblyScratch()
 
@@ -654,8 +653,13 @@ def run_transient_linear[
     if not has_zero_length_dampers:
         profile.open[record_events](PROFILE_FRAME_FACTORIZE)
         mats.load_effective(backend, a0, a1, False)
-        factorize_loaded(backend, runtime_metrics)
+        var factored = try_factorize_loaded(backend, runtime_metrics)
         profile.close[record_events](PROFILE_FRAME_FACTORIZE)
+        if not factored:
+            if not session.enabled:
+                raise analysis_failure("transient linear system factorization failed")
+            session.fail(0, analysis.start_time)
+            return
 
     ref v = transient_state.velocity
     ref a = transient_state.acceleration
@@ -683,7 +687,14 @@ def run_transient_linear[
     lu_rhs.resize(free_count, 0.0)
     var delta_u_f: List[Float64] = []
     delta_u_f.resize(free_count, 0.0)
-    var sampler = RecorderSampler[RecorderMode.TransientLinear](model, recorders, transient_state)
+    var recorder_rayleigh = RayleighInput()
+    recorder_rayleigh.alpha_m = rayleigh_alpha_m
+    recorder_rayleigh.beta_k = rayleigh_beta_k
+    recorder_rayleigh.beta_k_init = rayleigh_beta_k_init
+    recorder_rayleigh.beta_k_comm = rayleigh_beta_k_comm
+    var sampler = RecorderSampler[RecorderMode.TransientLinear](
+        model, recorders, transient_state, recorder_rayleigh
+    )
     var record_reactions = _has_recorder_type(recorders, RecorderTypeTag.NodeReaction)
 
     mats.freeze_damping()
@@ -818,8 +829,14 @@ def run_transient_linear[
                 F_zero_length_damp_committed_f[i] = F_zero_length_damp_committed[free[i]]
             profile.open[record_events](PROFILE_FRAME_FACTORIZE)
             mats.load_effective(backend, a0, a1, True)
-            factorize_loaded(backend, runtime_metrics)
+            var factored = try_factorize_loaded(backend, runtime_metrics)
             profile.close[record_events](PROFILE_FRAME_FACTORIZE)
+            if not factored:
+                if not session.enabled:
+                    raise analysis_failure("transient linear system factorization failed")
+                domain.revert_element_trials()
+                session.fail(step, t - dt)
+                break
         if has_zero_length_dampers:
             for i in range(free_count):
                 # The affine damper force is K_d * u - F_d,committed.
@@ -911,6 +928,7 @@ def run_transient_linear[
             transient_output_buffers,
             F_int_reaction,
             F_ext_step,
+            rayleigh=recorder_rayleigh,
         )
         profile.close_together[record_events](PROFILE_FRAME_RECORDERS, PROFILE_FRAME_TRANSIENT_STEP)
         if has_zero_length_dampers:

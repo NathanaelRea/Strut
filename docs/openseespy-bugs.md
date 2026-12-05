@@ -386,3 +386,46 @@ with Strut are:
 - **Effect** A 3D axial-force query can populate both Z entries. A subsequent six-DOF 2D truss can report those stale entries as end moments, including after `wipe`. The pinned 3.8.0 wheel reproduced the stale values in mixed beam/truss XML recorders.
 - **Strut** The 2D truss force response reports zero end moments.
 - **Tests** `test_python_xml_recorders_match_pinned_metadata_and_rows` runs its pinned model in a fresh process and checks every response column and metadata group.
+
+## All-section stiffness and flexibility queries can crash
+
+OpenSeesPy 3.8.0 exits with SIGSEGV for `eleResponse(tag, "section",
+"stiffness")` and `eleResponse(tag, "section", "flexibility")` on
+the planar and spatial force- and displacement-based beam-columns in
+`scripts/check_element_responses.py`. The all-section branches of
+the 2D and 3D `ForceBeamColumn` and `DispBeamColumn` response handlers
+add each section's matrix response to a composite.
+`SRC/recorder/response/CompositeResponse.cpp`,
+`CompositeResponse::addResponse`, stores those responses without
+initializing the composite's output for matrix data. Strut returns an
+empty list for these probes. The numbered section forms
+return their individual matrices.
+
+The beam section inventory also isolates invalid `fiberIndex` probes.
+The wheel and Tcl both crash on those probes. See
+[Out-of-range planar fiberIndex can crash](opensees-bugs.md#out-of-range-planar-fiberindex-can-crash).
+
+## zeroLengthND can ignore an optional uniaxial tag
+
+- **Source** `element/zeroLength/ZeroLengthND.cpp` calls `OPS_GetIntInput` for the optional scalar material tag with the count still set to four from the preceding integer list.
+- **Effect** In OpenSeesPy 3.8.0, an optional tag followed by `-orient` can be consumed without installing the uniaxial material. The element then rejects material responses such as `energy` and `TempElong` that would have reached that material.
+- **Strut** Retains the explicit optional spring supported by the Tcl input path and forwards the uniaxial response when the nD material declines it.
+- **Case** A planar `zeroLengthND` with an ElasticIsotropic material and a Steel01 tag before `-orient`.
+
+### N4BiaxialTruss can crash when both materials reject a response
+
+In OpenSeesPy 3.8.0, `N4BiaxialTruss::setResponse` in
+`SRC/element/truss/N4BiaxialTruss.cpp` returns a composite response even
+when both materials return null. The empty composite has no result vector.
+Queries with `strainAndStress`, `stresses`, and `strains` on its Steel01
+materials terminate the wheel with SIGSEGV. The isolated response harness
+covers both 2D and 3D and the `material`, `material 1`, and `-material`
+forms. Strut returns an empty list for these requests and retains the time
+column in a recorder with `-time`.
+
+## zeroLengthImpact3D can report different contact forces for query aliases
+
+- **Source** `SRC/domain/domain/Domain.cpp::getElementResponse` handles `forces` directly and sends `force` through `ZeroLengthImpact3D::setResponse` and `getResponse`. Both paths reach `getResistingForce` and recompute the contact residual.
+- **Effect** In the isolated `zeroLengthImpact3D` inventory case, OpenSeesPy 3.8.0 has returned a normal component of `-23.604394703182194` for `force` and `-23.760183713877264` for `forces`. The pinned Tcl executable returns the latter for both. The cause of the wheel's inconsistent result was not isolated.
+- **Strut** Both frontends use the same committed response for the two names, matching the pinned Tcl result.
+- **Case** `scripts/check_element_responses.py --tcl-session --element zeroLengthImpact3D`.

@@ -8,8 +8,8 @@ fix 1 1 1 1
 geomTransf Corotational 1
 element elasticBeamColumn 1 1 2 2.0 10000.0 0.5 1
 
-recorder Element -file global_force.out -ele 1 globalForce
-recorder Element -file local_force.out -ele 1 localForce
+recorder Element -file global_force.out -ele 1 globalForces
+recorder Element -file local_force.out -ele 1 localForces
 
 timeSeries Linear 1
 pattern Plain 1 1 {

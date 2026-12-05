@@ -61,6 +61,11 @@ def handle[
         expect(tag in s.nodes, "load node not found")
         var dofs = s.nodes[tag].ndf
         require(n - 2 >= dofs, "load vector shorter than node ndf")
+        if n - 2 > dofs and not host.python_semantics():
+            require(
+                args.token(2 + dofs) != "-const",
+                "load -const in a Tcl pattern (rejected by OpenSees 3.8.0)",
+            )
         if n - 2 > dofs and args.token(2 + dofs) not in ["-const", "-pattern"]:
             return Reply()
         var components = doubles(args, 2, 2 + dofs)

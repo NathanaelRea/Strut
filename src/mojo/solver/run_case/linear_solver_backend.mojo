@@ -7,6 +7,7 @@ from std.memory.alloc import unsafe_alloc
 from std.sys import simd_width_of
 from std.os import abort, getenv
 
+from solver.analysis_failure import analysis_failure
 from solver.profile import RuntimeProfileMetrics
 from solver.assembly.context import SparseStageCachePointer, SparseStageStorage
 from solver.reorder import min_degree_order, rcm_order
@@ -248,6 +249,7 @@ struct LinearSolverBackend(ElementMatrixSink, Movable):
     var chol_matrix: List[List[Float64]]
     var dense_matrix_flat: List[Float64]
     var lu_pivots: List[Int]
+    var lapack_rhs_unchanged: Bool
     var dense_failed_pivot: Int
     var solve_work: List[Float64]
     var sparse_symbolic_ready: Bool
@@ -332,6 +334,7 @@ struct LinearSolverBackend(ElementMatrixSink, Movable):
         self.chol_matrix = []
         self.dense_matrix_flat = []
         self.lu_pivots = []
+        self.lapack_rhs_unchanged = False
         self.dense_failed_pivot = -1
         self.solve_work = []
         self.sparse_symbolic_ready = False
@@ -601,12 +604,6 @@ def _try_factorize_dense_unsymmetric_loaded(
                     factor * backend.dense_matrix_flat[pivot_slot]
                 )
     return True
-
-
-def _factorize_unsymmetric(mut backend: LinearSolverBackend, A: List[List[Float64]]):
-    _load_dense_flat_from_square_matrix(backend.dense_matrix_flat, A, backend.free_count)
-    if not _try_factorize_dense_unsymmetric_loaded(backend):
-        abort("FullGeneral matrix is singular or near-singular")
 
 
 def _solve_dense_unsymmetric(
@@ -920,26 +917,24 @@ def _update_profile_values_from_dense(mut backend: LinearSolverBackend, A: List[
             backend.profile_values[idx] = _symmetric_entry(col, row, A)
 
 
-def _factorize_profile_spd_loaded(mut backend: LinearSolverBackend):
+def _factorize_profile_spd_loaded(mut backend: LinearSolverBackend) -> Bool:
     if backend.profile_single_precision:
         backend.profile_single_values.resize(len(backend.profile_values), 0.0)
         for i in range(len(backend.profile_values)):
             backend.profile_single_values[i] = Float32(backend.profile_values[i])
-        factor_profile_ldlt(
+        return factor_profile_ldlt(
             backend.profile_first_row,
             backend.profile_col_start,
             backend.profile_single_values,
             backend.profile_single_inverse_diagonal,
         )
-        return
     if backend.profile_uses_ldlt:
-        factor_profile_ldlt(
+        return factor_profile_ldlt(
             backend.profile_first_row,
             backend.profile_col_start,
             backend.profile_values,
             backend.profile_inverse_diagonal,
         )
-        return
     var n = backend.free_count
     ref starts = backend.profile_col_start
     ref first_rows = backend.profile_first_row
@@ -966,8 +961,9 @@ def _factorize_profile_spd_loaded(mut backend: LinearSolverBackend):
         # OpenSees' skyline solve uses unit triangular factors and a signed
         # diagonal. Only the leading pivot is required to be positive.
         if (col == 0 and pivot <= 0.0) or (col > 0 and abs(pivot) <= 1.0e-12):
-            abort("ProfileSPD has a rejected diagonal pivot")
+            return False
         values[diagonal] = pivot
+    return True
 
 
 def static_determinant_sign(backend: LinearSolverBackend) -> Float64:
@@ -988,12 +984,6 @@ def static_determinant_sign(backend: LinearSolverBackend) -> Float64:
             inverse_pivot = 1.0 / backend.profile_values[backend.profile_col_start[col + 1] - 1]
         inverse_determinant *= inverse_pivot
     return -1.0 if 1.0 / inverse_determinant < 0.0 else 1.0
-
-
-def _factorize_profile_spd(mut backend: LinearSolverBackend, A: List[List[Float64]]):
-    _ensure_profile_symbolic(backend, A)
-    _update_profile_values_from_dense(backend, A)
-    _factorize_profile_spd_loaded(backend)
 
 
 def _solve_profile_spd(
@@ -1076,7 +1066,7 @@ def _try_factorize_band_general_loaded(mut backend: LinearSolverBackend) -> Bool
     var half_bw = backend.band_general_half_bandwidth
     var width = 2 * half_bw + 1
     var column_stride = width - 1
-    var pivot_tol = 1.0e-14
+    var pivot_tol = 0.0
     var values = backend.band_general_values.unsafe_ptr()
     unsafe_memcpy(dest=backend.band_general_original.unsafe_ptr(), src=values, count=n * width)
     for k in range(n):
@@ -1090,11 +1080,13 @@ def _try_factorize_band_general_loaded(mut backend: LinearSolverBackend) -> Bool
                 pivot_abs = candidate_abs
                 pivot_row = k + offset
         if pivot_abs <= pivot_tol:
+            backend.dense_failed_pivot = k
             return False
         if pivot_row != k:
             return _try_factorize_band_general_pivoted(backend)
         var diag = values[unsafe_offset=diag_slot]
         if abs(diag) <= pivot_tol:
+            backend.dense_failed_pivot = k
             return False
         for offset in range(1, count + 1):
             var ik_slot = diag_slot + offset * column_stride
@@ -1189,7 +1181,7 @@ def _try_factorize_band_general_pivoted(mut backend: LinearSolverBackend) -> Boo
         unsafe_memcpy(dest=row, src=original.unsafe_offset(i * src_width), count=src_width)
         for offset in range(src_width, width):
             row[unsafe_offset=offset] = 0.0
-    var eps = 1.0e-14
+    var eps = 0.0
     for k in range(n):
         var i1 = k + kl
         if i1 > n - 1:
@@ -1202,6 +1194,7 @@ def _try_factorize_band_general_pivoted(mut backend: LinearSolverBackend) -> Boo
                 pivot_abs = candidate
                 pivot_row = row
         if pivot_abs <= eps:
+            backend.dense_failed_pivot = k
             return False
         var j_max = k + kl + ku
         if j_max > n - 1:
@@ -1216,6 +1209,7 @@ def _try_factorize_band_general_pivoted(mut backend: LinearSolverBackend) -> Boo
                 backend.band_lu_values[slot_p] = tmp
         var diag = backend.band_lu_values[k * width + kl]
         if abs(diag) <= eps:
+            backend.dense_failed_pivot = k
             return False
         for i in range(k + 1, i1 + 1):
             var ik_slot = i * width + (k - i + kl)
@@ -1279,15 +1273,7 @@ def _solve_band_general_pivoted(
         solution_out[i] = sum / backend.band_lu_values[i * width + kl]
 
 
-def _factorize_band_general(mut backend: LinearSolverBackend, A: List[List[Float64]]):
-    backend.band_general_half_bandwidth = _detect_general_band_half_width(A)
-    _ensure_banded_general_storage(backend, backend.free_count, backend.band_general_half_bandwidth)
-    _update_banded_general_values_from_dense(backend, A)
-    if not _try_factorize_band_general_loaded(backend):
-        abort("BandGeneral matrix is singular or near-singular")
-
-
-def _factorize_band_spd_loaded(mut backend: LinearSolverBackend):
+def _factorize_band_spd_loaded(mut backend: LinearSolverBackend) -> Bool:
     var n = backend.free_count
     var half_bw = backend.band_spd_half_bandwidth
     var width = half_bw + 1
@@ -1307,23 +1293,18 @@ def _factorize_band_spd_loaded(mut backend: LinearSolverBackend):
                 sum -= values[unsafe_offset=row_end - k] * values[unsafe_offset=col_end - k]
             var diag = values[unsafe_offset=col_diag]
             if diag == 0.0:
-                abort("BandSPD matrix is not positive definite")
+                return False
             values[unsafe_offset=entry] = sum / diag
 
         var diag_sum = values[unsafe_offset=row_diag]
         for col in range(first_col, row):
             var value = values[unsafe_offset=row_diag + row - col]
             diag_sum -= value * value
-        if diag_sum <= 0.0:
-            abort("BandSPD matrix is not positive definite")
+        if not isfinite(diag_sum) or diag_sum <= 0.0:
+            backend.dense_failed_pivot = row if isfinite(diag_sum) else -1
+            return False
         values[unsafe_offset=row_diag] = sqrt(diag_sum)
-
-
-def _factorize_band_spd(mut backend: LinearSolverBackend, A: List[List[Float64]]):
-    backend.band_spd_half_bandwidth = _detect_symmetric_band_half_width(A)
-    _ensure_banded_spd_storage(backend, backend.free_count, backend.band_spd_half_bandwidth)
-    _update_banded_spd_values_from_dense(backend, A)
-    _factorize_band_spd_loaded(backend)
+    return True
 
 
 def _solve_band_general(
@@ -1882,7 +1863,7 @@ def _flatten_sparse_factor_rows(
     backend.sparse_factor_row_start[n] = write_idx
 
 
-def _factorize_sparse_unsymmetric_loaded(mut backend: LinearSolverBackend):
+def _factorize_sparse_unsymmetric_loaded(mut backend: LinearSolverBackend) -> Bool:
     _ensure_sparse_col_permutation(backend)
     # OpenSees configures UMFPACK with a pivot tolerance of 1.0. The
     # symmetric LDLᵀ path is tried before this unsymmetric factorization.
@@ -1905,7 +1886,7 @@ def _factorize_sparse_unsymmetric_loaded(mut backend: LinearSolverBackend):
             pivot_rows,
         )
         if workspace.active:
-            return
+            return True
     var row_cols_rows: List[List[Int]] = []
     var row_vals_rows: List[List[Float64]] = []
     _build_sparse_rows_from_csc(backend, row_cols_rows, row_vals_rows)
@@ -1924,14 +1905,14 @@ def _factorize_sparse_unsymmetric_loaded(mut backend: LinearSolverBackend):
                     max_value = candidate_abs
                     pivot_row = row
             if max_value <= pivot_tol:
-                abort("sparse matrix is singular or near-singular")
+                return False
             _swap_sparse_factor_rows(row_cols_rows, row_vals_rows, k, pivot_row)
             var perm_tmp = row_permutation[k]
             row_permutation[k] = row_permutation[pivot_row]
             row_permutation[pivot_row] = perm_tmp
             pivot_value = _sparse_row_value(row_cols_rows[k], row_vals_rows[k], k)
         if abs(pivot_value) <= pivot_tol:
-            abort("sparse matrix is singular or near-singular")
+            return False
 
         var pivot_cols = row_cols_rows[k].copy()
         var pivot_vals = row_vals_rows[k].copy()
@@ -1944,15 +1925,10 @@ def _factorize_sparse_unsymmetric_loaded(mut backend: LinearSolverBackend):
                 k, factor, pivot_cols, pivot_vals, row_cols_rows[row], row_vals_rows[row]
             )
     _flatten_sparse_factor_rows(backend, row_cols_rows, row_vals_rows, row_permutation)
+    return True
 
 
-def _factorize_sparse_unsymmetric(mut backend: LinearSolverBackend, A: List[List[Float64]]):
-    _ensure_sparse_symbolic(backend, A)
-    _update_sparse_values_from_dense(backend, A)
-    _factorize_sparse_unsymmetric_loaded(backend)
-
-
-def _factorize_sparse_symmetric_loaded(mut backend: LinearSolverBackend):
+def _factorize_sparse_symmetric_loaded(mut backend: LinearSolverBackend) -> Bool:
     _ensure_sparse_col_permutation(backend)
     var row_cols_rows: List[List[Int]] = []
     var row_vals_rows: List[List[Float64]] = []
@@ -1964,7 +1940,7 @@ def _factorize_sparse_symmetric_loaded(mut backend: LinearSolverBackend):
     for k in range(n):
         var pivot_value = _sparse_row_value(row_cols_rows[k], row_vals_rows[k], k)
         if abs(pivot_value) <= pivot_tol:
-            abort("SparseSYM matrix is singular or near-singular")
+            return False
 
         var pivot_cols = row_cols_rows[k].copy()
         var pivot_vals = row_vals_rows[k].copy()
@@ -1977,12 +1953,7 @@ def _factorize_sparse_symmetric_loaded(mut backend: LinearSolverBackend):
                 k, factor, pivot_cols, pivot_vals, row_cols_rows[row], row_vals_rows[row]
             )
     _flatten_sparse_factor_rows(backend, row_cols_rows, row_vals_rows, row_permutation)
-
-
-def _factorize_sparse_symmetric(mut backend: LinearSolverBackend, A: List[List[Float64]]):
-    _ensure_sparse_symbolic(backend, A)
-    _update_sparse_values_from_dense(backend, A)
-    _factorize_sparse_symmetric_loaded(backend)
+    return True
 
 
 def _solve_sparse_unsymmetric(
@@ -3157,15 +3128,18 @@ def _try_factorize_sparse_ldlt(mut backend: LinearSolverBackend) -> Bool:
 def try_factorize_loaded(
     mut backend: LinearSolverBackend,
     mut metrics: RuntimeProfileMetrics,
-    minimum_dense_pivot: Float64 = 1.0e-14,
+    minimum_dense_pivot: Float64 = 0.0,
 ) -> Bool:
     if not backend.initialized:
         abort("linear solver backend not initialized")
 
     backend.factorized = False
+    backend.dense_failed_pivot = -1
+    # OpenSees LAPACK wrappers return 1 - INFO. INFO == 1 leaves X = B.
+    backend.lapack_rhs_unchanged = False
     if backend.gpu_required:
         if not _try_factorize_sparse_ldlt(backend) or not backend.sparse_ldlt.uses_gpu():
-            abort("GPU backend could not factor this matrix with symmetric sparse LDLT")
+            return False
     elif backend.system_tag == AnalysisSystemTag.Diagonal:
         if backend.diagonal_tolerance_checked:
             for pivot in backend.diagonal:
@@ -3175,23 +3149,37 @@ def try_factorize_loaded(
             backend.diagonal[i] = 1.0 / backend.diagonal[i]
     elif backend.system_tag == AnalysisSystemTag.BandGeneral:
         if not _try_factorize_band_general_loaded(backend):
-            return False
+            if backend.dense_failed_pivot != 0:
+                return False
+            backend.lapack_rhs_unchanged = True
     elif backend.system_tag == AnalysisSystemTag.BandSPD:
-        _factorize_band_spd_loaded(backend)
+        if not _factorize_band_spd_loaded(backend):
+            if backend.dense_failed_pivot != 0:
+                return False
+            backend.lapack_rhs_unchanged = True
     elif backend.system_tag == AnalysisSystemTag.ProfileSPD:
-        _factorize_profile_spd_loaded(backend)
+        if not _factorize_profile_spd_loaded(backend):
+            return False
     elif backend.system_tag == AnalysisSystemTag.SuperLU:
-        if not _try_factorize_sparse_ldlt(backend):
-            _factorize_sparse_unsymmetric_loaded(backend)
+        if not _try_factorize_sparse_ldlt(backend) and not _factorize_sparse_unsymmetric_loaded(
+            backend
+        ):
+            return False
     elif backend.system_tag == AnalysisSystemTag.UmfPack:
-        if not _try_factorize_sparse_ldlt(backend):
-            _factorize_sparse_unsymmetric_loaded(backend)
+        if not _try_factorize_sparse_ldlt(backend) and not _factorize_sparse_unsymmetric_loaded(
+            backend
+        ):
+            return False
     elif backend.system_tag == AnalysisSystemTag.SparseSYM:
-        if not _try_factorize_sparse_ldlt(backend):
-            _factorize_sparse_symmetric_loaded(backend)
+        if not _try_factorize_sparse_ldlt(backend) and not _factorize_sparse_symmetric_loaded(
+            backend
+        ):
+            return False
     elif backend.system_tag == AnalysisSystemTag.FullGeneral:
         if not _try_factorize_dense_unsymmetric_loaded(backend, minimum_dense_pivot):
-            return False
+            if backend.dense_failed_pivot != 0:
+                return False
+            backend.lapack_rhs_unchanged = True
     else:
         abort("unsupported analysis system tag")
 
@@ -3204,13 +3192,9 @@ def try_factorize_loaded(
     return True
 
 
-def factorize_loaded(mut backend: LinearSolverBackend, mut metrics: RuntimeProfileMetrics):
+def factorize_loaded(mut backend: LinearSolverBackend, mut metrics: RuntimeProfileMetrics) raises:
     if not try_factorize_loaded(backend, metrics):
-        if backend.system_tag == AnalysisSystemTag.BandGeneral:
-            abort("BandGeneral matrix is singular or near-singular")
-        if backend.system_tag == AnalysisSystemTag.Diagonal:
-            abort("Diagonal matrix pivot magnitude must exceed 1e-18")
-        abort("FullGeneral matrix is singular or near-singular")
+        raise analysis_failure("linear system factorization failed")
 
 
 def factorize_from_full_matrix(
@@ -3218,7 +3202,7 @@ def factorize_from_full_matrix(
     K_full: List[List[Float64]],
     free: List[Int],
     mut metrics: RuntimeProfileMetrics,
-):
+) raises:
     if not backend.initialized:
         abort("linear solver backend not initialized")
     _validate_full_matrix_and_free(K_full, free, backend.free_count)
@@ -3246,7 +3230,7 @@ def refactor_from_full_matrix_if_needed(
     matrix_changed: Bool,
     mut metrics: RuntimeProfileMetrics,
     force_refactor: Bool = False,
-) -> Bool:
+) raises -> Bool:
     var needs_refactor = force_refactor or not backend.factorized or matrix_changed
     if _force_refactor_every_solve(backend):
         needs_refactor = True
@@ -3283,7 +3267,7 @@ def factorize(
     mut backend: LinearSolverBackend,
     A: List[List[Float64]],
     mut metrics: RuntimeProfileMetrics,
-):
+) raises:
     if not backend.initialized:
         abort("linear solver backend not initialized")
     load_reduced_matrix(backend, A)
@@ -3297,6 +3281,11 @@ def solve(mut backend: LinearSolverBackend, rhs: List[Float64], mut solution_out
         abort("linear solver backend has no active factorization")
     if len(rhs) != backend.free_count:
         abort("linear solver backend rhs size mismatch")
+    if backend.lapack_rhs_unchanged:
+        solution_out.resize(len(rhs), 0.0)
+        for i in range(len(rhs)):
+            solution_out[i] = rhs[i]
+        return
 
     if backend.system_tag == AnalysisSystemTag.Diagonal:
         _ensure_vector_storage(solution_out, backend.free_count)
@@ -3338,7 +3327,7 @@ def refactor_if_needed(
     matrix_changed: Bool,
     mut metrics: RuntimeProfileMetrics,
     force_refactor: Bool = False,
-) -> Bool:
+) raises -> Bool:
     var needs_refactor = force_refactor or not backend.factorized or matrix_changed
     if _force_refactor_every_solve(backend):
         needs_refactor = True
@@ -3357,8 +3346,8 @@ def refactor_loaded_if_needed(
     if _force_refactor_every_solve(backend):
         needs_refactor = True
     if needs_refactor:
-        factorize_loaded(backend, metrics)
-    return needs_refactor
+        return try_factorize_loaded(backend, metrics)
+    return True
 
 
 def clear(mut backend: LinearSolverBackend):
@@ -3832,5 +3821,5 @@ def refactor_from_pattern_if_needed(
         needs_refactor = True
     if needs_refactor:
         load_pattern_values(backend, pattern, values)
-        factorize_loaded(backend, metrics)
-    return needs_refactor
+        return try_factorize_loaded(backend, metrics)
+    return True

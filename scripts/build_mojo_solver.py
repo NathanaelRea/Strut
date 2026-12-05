@@ -140,6 +140,8 @@ def _build_mojo(
     else:
         out_name += "_json"
         target_args.extend(["-D", "STRUT_WITH_TCL=0"])
+    if not python and (version := os.getenv("STRUT_VERSION")):
+        target_args.extend(["-D", f"STRUT_VERSION={version}"])
     if with_tests:
         test_root = repo_root / "tests" / "mojo"
         source_path = test_root / "ci_solver.mojo"

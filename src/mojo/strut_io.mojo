@@ -1,4 +1,4 @@
-from std.os import abort, mkdir
+from std.os import mkdir
 from std.os.path import dirname, realpath
 from std.pathlib import Path
 from std.python import PythonObject
@@ -79,30 +79,30 @@ def _append_cache_block(mut out: String, value: String):
     out += "\n"
 
 
-def _read_cache_line(text: String, position: Int) -> Tuple[String, Int]:
+def _read_cache_line(text: String, position: Int) raises -> Tuple[String, Int]:
     var bytes = text.as_bytes()
     var start = position
     var end = position
     while end < len(bytes) and bytes[end] != Byte(ord("\n")):
         end += 1
     if end >= len(bytes):
-        abort("invalid native input cache: truncated line")
+        raise Error("invalid native input cache: truncated line")
     return (
         String(StringSpan(unsafe_from_utf8=bytes[start:end])),
         end + 1,
     )
 
 
-def _read_cache_block(text: String, position: Int, block_len: Int) -> Tuple[String, Int]:
+def _read_cache_block(text: String, position: Int, block_len: Int) raises -> Tuple[String, Int]:
     var bytes = text.as_bytes()
     if block_len < 0:
-        abort("invalid native input cache: negative block length")
+        raise Error("invalid native input cache: negative block length")
     var block_start = position
     var block_end = block_start + block_len
     if block_end > len(bytes):
-        abort("invalid native input cache: truncated block")
+        raise Error("invalid native input cache: truncated block")
     if block_end >= len(bytes) or bytes[block_end] != Byte(ord("\n")):
-        abort("invalid native input cache: missing block terminator")
+        raise Error("invalid native input cache: missing block terminator")
     return (
         String(StringSpan(unsafe_from_utf8=bytes[block_start:block_end])),
         block_end + 1,
@@ -186,7 +186,7 @@ def load_json_cache(path: String) raises -> NativeCaseDocument:
     var (magic, next_position) = _read_cache_line(serialized, position)
     position = next_position
     if magic != "STRUT_JSON_CACHE_V1":
-        abort("invalid native input cache magic")
+        raise Error("invalid native input cache magic")
 
     var (json_path_len_line, json_path_len_position) = _read_cache_line(serialized, position)
     position = json_path_len_position
@@ -288,9 +288,9 @@ def load_case_document(
     if input_bin_path != "":
         sources += 1
     if sources > 1:
-        abort("use only one of --input or --input-bin")
+        raise Error("use only one of --input or --input-bin")
     if input_path == "" and input_bin_path == "":
-        abort("missing --input or --input-bin")
+        raise Error("missing --input or --input-bin")
     if input_bin_path != "":
         var loaded = load_json_cache(input_bin_path)
         if write_input_bin_path != "":

@@ -1,0 +1,23 @@
+{
+  "3d-NormalContactForce.out": "62c499119adf1c49c56643050271e284ad69f2453bbf72b16e73e1af22fa904b",
+  "3d-TangentialContactForce.out": "32613e5131568cfa1df37dfd15a9a3b5b58ec0c4e0302b39a7828193ce6de737",
+  "3d-axialForce.out": "aa95a3aba2892fae936e255f513790c6f084a2d9a6864be19c5c703ebd204274",
+  "3d-cres.out": "11a8a87a595d890b1190de7034256987b185bba50c45eaff7b24a20819ae0a15",
+  "3d-dampingForce.out": "aa95a3aba2892fae936e255f513790c6f084a2d9a6864be19c5c703ebd204274",
+  "3d-dispJump.out": "a46d4d9f0804146bd8fd7a9275c7b19ccc284ed5f81c5d6d0a52777bd2c78fde",
+  "3d-displacement.out": "a46d4d9f0804146bd8fd7a9275c7b19ccc284ed5f81c5d6d0a52777bd2c78fde",
+  "3d-force.out": "d0d45372193b6b2155dcbc3b781ee61e9de4ca940ac044c9c03b28ae7cfcbb34",
+  "3d-forces.out": "d0d45372193b6b2155dcbc3b781ee61e9de4ca940ac044c9c03b28ae7cfcbb34",
+  "3d-globalForce.out": "aa95a3aba2892fae936e255f513790c6f084a2d9a6864be19c5c703ebd204274",
+  "3d-globalForces.out": "aa95a3aba2892fae936e255f513790c6f084a2d9a6864be19c5c703ebd204274",
+  "3d-localDispJump.out": "bee66caa5f3f4c33912c9c2a742c8f3f2a34c87fbd35dd434ca0cc98d99ca9ae",
+  "3d-localDisplacement.out": "bee66caa5f3f4c33912c9c2a742c8f3f2a34c87fbd35dd434ca0cc98d99ca9ae",
+  "3d-localForce.out": "744df255ec7d1725572794b97301740da9382866e3cc290ecae5c64c806385d3",
+  "3d-localForceImplex.out": "beb03dfd234f321af4532e1cd5f7cb59e7dd99c098698ac85cc0dfa25a3e7a98",
+  "3d-localForces.out": "744df255ec7d1725572794b97301740da9382866e3cc290ecae5c64c806385d3",
+  "3d-localForcesImplex.out": "beb03dfd234f321af4532e1cd5f7cb59e7dd99c098698ac85cc0dfa25a3e7a98",
+  "3d-normalContactForce.out": "62c499119adf1c49c56643050271e284ad69f2453bbf72b16e73e1af22fa904b",
+  "3d-slip.out": "af4bc2b17e874ccba0179f69bd35b014136664fcb37469c81d4af2e751d385ee",
+  "3d-slipMultiplier.out": "af4bc2b17e874ccba0179f69bd35b014136664fcb37469c81d4af2e751d385ee",
+  "3d-tangentialContactForce.out": "32613e5131568cfa1df37dfd15a9a3b5b58ec0c4e0302b39a7828193ce6de737"
+}

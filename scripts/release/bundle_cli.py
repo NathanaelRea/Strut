@@ -37,12 +37,13 @@ def patchelf(*args):
     return run(*PATCHELF, *args, capture_output=True).stdout.strip()
 
 
-def build_native():
+def build_native(version):
     env = {
         **os.environ,
         "STRUT_MOJO_ARCH": "x86-64-v3",
         "STRUT_MOJO_ASSERT": "none",
         "STRUT_PROFILE": "0",
+        "STRUT_VERSION": version,
         # The CLI will find the Tcl scripts alongside the packaged executable.
         "STRUT_TCL_LIBRARY": "",
     }
@@ -207,7 +208,7 @@ def main():
         tempfile.TemporaryDirectory(prefix=".strut-release-", dir=output) as tmp,
     ):
         if not args.skip_build:
-            build_native()
+            build_native(version)
         temp = Path(tmp)
         artifacts = temp / "artifacts"
         artifacts.mkdir()

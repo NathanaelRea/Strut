@@ -647,6 +647,19 @@ struct FlatFiberHistory(ImplicitlyCopyable, Movable, Sized):
             + field * self._record_strides[index]
         ]
 
+    def committed_energy(self, inst: Int, index: Int, material: Int) -> Float64:
+        # Hysteretic already commits the energy used for damage. Concrete04,
+        # SteelMPF and Steel4 inherit OpenSees' zero energy response.
+        if material != UniMaterialTypeTag.Hysteretic:
+            return 0.0
+        var offset = inst * self._committed_stride + self._record_offsets[index] + 3
+        return (
+            self._committed.unsafe_ptr()
+            .unsafe_offset(offset)
+            .unsafe_bitcast[HystereticHistory]()[]
+            .energy
+        )
+
     # 2D uses matching banks and exposes trial responses to its recorders.
     def banked_trial_value(self, inst: Int, index: Int, field: Int) -> Float64:
         return self._trial[

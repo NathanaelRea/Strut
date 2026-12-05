@@ -2,12 +2,16 @@
 
 import os
 import sys
+from importlib.metadata import version
 from pathlib import Path
 
 from ._cpu import check_cpu
 
 
 def main() -> None:
+    if sys.argv[1:] == ["--version"]:
+        print(f"strut {version('strut-fea')}")
+        return
     try:
         check_cpu()
     except ImportError as error:

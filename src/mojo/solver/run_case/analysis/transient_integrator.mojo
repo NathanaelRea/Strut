@@ -540,7 +540,7 @@ struct KRAlphaOperators(Movable):
         mats: TransientSparseMatrices,
         integration: TransientIntegrator,
         mut metrics: RuntimeProfileMetrics,
-    ):
+    ) raises:
         var n = mats.pattern.n
         var lhs: List[List[Float64]] = []
         var mass: List[List[Float64]] = []

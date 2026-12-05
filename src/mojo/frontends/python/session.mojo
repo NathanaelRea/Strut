@@ -1,3 +1,7 @@
+from frontends.opensees.commands.element_responses import (
+    shared_element_responses,
+    uniaxial_query_response,
+)
 from solver.stochastic_process import StochasticDefinitions
 from frontends.opensees.commands.pipe_commands import pipe_temperature_updates
 from solver.run_case.session import SessionCommand
@@ -614,6 +618,12 @@ struct PythonSession(Movable):
     def element_response(mut self, args: ValueArgs) raises -> Reply:
         var tag = args.integer(1)
         var kind = args.word(2)
+        if kind == "nodeTags" or (
+            self.session.opened
+            and tag in self.session.elements
+            and shared_element_responses(self.session.response_element_type(tag))
+        ):
+            return self.session.dispatch("eleResponse", args)
         if (
             self.session.opened
             and tag in self.session.elements
@@ -621,7 +631,9 @@ struct PythonSession(Movable):
             and kind in ["stress", "stresses", "stress2D3", "strain", "strains", "strain2D3"]
         ):
             return self.session.dispatch("eleResponse", args)
-        if self.session.has_quad_field_response(tag, kind):
+        if self.session.has_quad_field_response(tag, kind) or (
+            not self.session.opened and kind in ["sectionTags", "sectionDisplacements"]
+        ):
             return self.session.dispatch("eleResponse", args)
         if (
             tag in self.session.elements
@@ -644,6 +656,14 @@ struct PythonSession(Movable):
             in [
                 "TPB1D",
                 "N4BiaxialTruss",
+                "fTruss",
+                "zeroLengthContact2D",
+                "zeroLengthContact3D",
+                "zeroLengthContactNTS2D",
+                "zeroLengthInterface2D",
+                "zeroLengthImpact3D",
+                "zeroLengthRocking",
+                "zeroLengthContactASDimplex",
                 "LehighJoint2D",
                 "elastomericBearingBoucWenMod",
                 "componentElement2d",
@@ -661,13 +681,13 @@ struct PythonSession(Movable):
         ):
             return self.session.dispatch("eleResponse", args)
         if kind in ["material", "-material"]:
+            if (
+                kind == "-material"
+                and tag in self.session.elements
+                and self.session.elements[tag] == "zeroLength"
+            ):
+                return Reply(List[Float64]())
             return self.material_response(tag, args)
-        if kind == "nodeTags":
-            var tags = external_nodes(self.session.builder, tag)
-            var values: List[Float64] = []
-            for node in tags:
-                values.append(Float64(node))
-            return Reply(values^)
         if (
             kind in ["localForce", "localForces"]
             and self.session.opened
@@ -704,6 +724,7 @@ struct PythonSession(Movable):
                 "basicDisp",
                 "basicDisplacement",
                 "section",
+                "sectionX",
             ]
             and self.session.opened
             and tag in self.session.elements
@@ -720,28 +741,8 @@ struct PythonSession(Movable):
                 material = Int(args.token(3))
             except:
                 return Reply(List[Float64]())
-        var result = args.word(3 if args.count() == 4 else 4)
-        var kind: String
-        if result == "stress":
-            kind = "material_stress"
-        elif result == "strain":
-            kind = "material_strain"
-        elif result == "tangent":
-            kind = "material_tangent"
-        elif result in ["stressStrain", "stressANDstrain", "stressAndStrain"]:
-            kind = "material_stress_strain"
-        elif "beta" in result:
-            kind = "beta"
-        elif result in [
-            "demand",
-            "ratchetCount",
-            "damage",
-            "failure",
-            "vgm",
-            "mvc",
-        ] or hysteretic_sm_response_name(result):
-            kind = result
-        else:
+        var kind = uniaxial_query_response(args.word(3 if args.count() == 4 else 4))
+        if kind == "":
             return Reply(List[Float64]())
         for element in self.session.builder.input.elements:
             if element.id != tag:

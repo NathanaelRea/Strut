@@ -1136,6 +1136,7 @@ struct ElementInput(Copyable, Movable):
     var material_5: Int
     var material_6: Int
     var inelastic_ys_beam: Optional[InelasticYSBeamProperties]
+    var beam_section_tags: List[Int]
     var gradient_sections: List[Int]
     var gradient_beam: Optional[Tuple[Float64, Bool, Int, Float64, Float64]]
     var pfem: Optional[PFEMTriangleProperties]
@@ -1382,6 +1383,7 @@ struct ElementInput(Copyable, Movable):
         self.material_5 = -1
         self.material_6 = -1
         self.inelastic_ys_beam = None
+        self.beam_section_tags = []
         self.gradient_sections = []
         self.gradient_beam = None
         self.pfem = None

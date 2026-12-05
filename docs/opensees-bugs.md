@@ -795,9 +795,9 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 ## zeroLengthContactASDimplex returns a padded planar IMPL-EX force
 
 - **Source:** `element/zeroLength/ZeroLengthContactASDimplex.cpp:690–698,817–824`.
-- **Effect:** The planar `localForceImplex` response allocates a three-entry vector and fills the first two entries.
-- **Strut:** Emits the two planar components followed by zero.
-- **Tests:** `strut_parity_elem_zero_length_contact_asdimplex_implex` compares the padded predictor and the corrected local force.
+- **Effect:** Both planar IMPL-EX force spellings allocate a three-entry response and fill the first two entries. The recorder retains the extra zero. The query returns the two-entry vector from `getResponse`. The dimension-sized static vectors survive model wipes, so querying 2D and then 3D in one process can corrupt the heap.
+- **Strut:** Preserves both response widths and sizes each element's vectors independently.
+- **Tests:** `strut_parity_elem_zero_length_contact_asdimplex_implex` compares the padded predictor and the corrected local force. The two OpenSeesPy ASD contact response fixtures run in separate processes and check both widths.
 
 ## zeroLengthContactASDimplex uses unit-step extrapolation in IMPL-EX
 
@@ -3490,3 +3490,181 @@ case in `test_plain_pattern_factor.py` exercises both forms.
 - **Effect** For rank-deficient component correlations, the conditional probability can round to zero over much of the sampled domain. Five initial zero weights give zero estimated error. The resulting zero intersection leaves the cutset union estimate equal to its upper bound even when the cutsets overlap.
 - **Strut** Preserves the release's stopping rule. An isolated fixed-clock probe of the same rank-deficient three-component system yielded the same report in both engines for six seeds, including one that stopped with zero intersection.
 - **Tests** `test_tcl_system_reliability_algorithms` uses three linearly independent component gradients so separate wall-clock seeds can be compared at the existing tolerances.
+
+### Tcl nodal `load -const` is parsed as an extra force
+
+The pinned OpenSees 3.8.0 Tcl executable rejects the trailing `-const` in
+`RCFrame1.tcl`. In `SRC/modelbuilder/tcl/TclModelBuilder.cpp`,
+`TclCommand_addNodalLoad` derives the force count from `argc - 2` and tries
+to parse the option as a floating-point force before reaching its option
+handler. Strut reports the unsupported Tcl option when it reads the load.
+The `opensees_source_rc_frame_1` and `opensees_source_rc_frame_2` parity cases
+already normalize these all-constant load patterns to a Constant time series
+in `scripts/direct_tcl_support.py`. The CLI regression exercises the original
+`RCFrame1.tcl` file.
+
+## The LAPACK linear solvers accept failure at the first pivot
+
+- **Source** `system_of_eqn/linearSOE/fullGEN/FullGenLinLapackSolver.cpp:107–135`, `bandGEN/BandGenLinLapackSolver.cpp:114–145`, and `bandSPD/BandSPDLinLapackSolver.cpp:105–134` within `system_of_eqn/linearSOE/`.
+- **Effect** The solvers copy the right-hand side to the solution before calling LAPACK. They return `1 - info` when LAPACK rejects the factorization, so a rejection at pivot one returns zero and the algorithm uses the unchanged right-hand side. A convergence test can accept that update.
+- **Strut** Uses the unchanged right-hand side for this LAPACK status. Other rejected pivots reach the analysis failure path.
+- **Case** `singular_elastic_pp` checks the return value, time and displacement after each step for these systems and for ProfileSPD, UmfPack and SparseGeneral.
+
+## SparseSYM aborts in the allocator on a one-equation ElasticPP spring
+
+- **Source** `system_of_eqn/linearSOE/sparseSYM/SymSparseLinSOE.cpp` owns the sparse block storage. `SymSparseLinSolver.cpp:97–109` defines the failure return from the numerical factorization. The precise allocation responsible for the allocator diagnostic was not isolated.
+- **Effect** Both pinned Tcl and OpenSeesPy 3.8.0 terminate with `free(): invalid size` on the one-equation spring used in `singular_elastic_pp` when run with SparseSYM.
+- **Strut** Reports a rejected tangent as analyze status `-3` and retains the committed state.
+- **Case** `test_session_returns_singular_tangent_failure` exercises SparseSYM directly, since the reference process cannot generate a trace.
+
+## ARPACK mode signs can depend on earlier eigen calls in the process
+
+- **Source** `system_of_eqn/eigenSOE/ArpackSolver.cpp:205–236, 370–382` asks ARPACK to choose the starting residual and extracts the returned Ritz vectors. In the bundled reference source, `OTHER/ARPACK/dgetv0.f:164, 203–206, 236` saves and advances the random seed across calls.
+- **Effect** Rebuilding the same two-storey portal frame with `wipe` before each `eigen(4)` in one OpenSeesPy 3.8.0 process gives mode 1 node 3 horizontal components of `+0.440364015`, `-0.440364015`, `+0.440364015`, `-0.440364015`, `+0.440364015`. Eigenvalues agree to numerical precision.
+- **Strut** Keeps the orientation produced by its eigensolver. The assembled stiffness and mass do not determine which of the OpenSees orientations will occur.
+
+## ARPACK can return a mode after the shift solve fails
+
+- **Source** `system_of_eqn/eigenSOE/ArpackSolver.cpp:247–277` consumes the linear system's solution vector without propagating a negative solve status through reverse communication.
+- **Effect** With one fixed node, one grounded elastic spring of stiffness 100, a separate free node, and unit masses at both free nodes, OpenSeesPy's default `eigen(1)` emits ProfileSPD pivot warnings and returns `[1.0]`. The same model with UmfPack reports an eigen error. The difference depends on what the linear solver leaves in its solution buffer.
+- **Strut** The current planar eigensolver returns `[100.0]` with ProfileSPD for this model, and the mode-shape query raises a catchable error. This discrepancy remains open. `modal_singular_shift` covers the catchable error on the UmfPack path with an massless free equation.
+
+## All-section matrix responses can dereference a null vector
+
+- **Source** The 2D and 3D force-based and displacement-based beam-column classes build a `CompositeResponse` for an unnumbered `section` query. `recorder/response/CompositeResponse.cpp` only initializes output storage for scalar, vector and ID responses, yet accepts matrix children. `element/Information.cpp` dereferences the resulting null vector in `getData()`.
+- **Effect** OpenSeesPy 3.8.0.0 exits with SIGSEGV on `section stiffness` and `section flexibility` for these planar and spatial elements. The pinned Tcl 3.8.0 binary also exits with SIGSEGV on these unnumbered spatial matrix queries and on the unnumbered planar stiffness query.
+- **Strut** Returns an empty result for these unnumbered forms. Numbered matrix queries use the selected section's response.
+- **Cases** The `forceBeamColumn` and `dispBeamColumn` cases in `scripts/check_element_responses.py`.
+
+## Planar beam and spring response spellings differ by class
+
+- **Source** `element/elasticBeamColumn/ElasticBeam2d.cpp` registers `deformatons` in `setResponse`. `element/zeroLength/ZeroLength.cpp` registers `globalForces` and `globalforces`. `element/truss/CorotTruss.cpp` registers `localForces` in the same branch as `axialForce`.
+- **Effect** The elastic beam accepts the misspelled response. The zero-length element rejects `globalForce`. The corotational truss returns a scalar axial force for `localForces` and rejects `localForce`.
+- **Strut** The query routing preserves those class-specific spellings. The regular truss returns a local end-force vector for both spellings.
+- **Cases** The source-derived planar beam and zero-length cases in `scripts/check_element_responses.py`, and the regular truss in `planar_element_responses`.
+
+## Force beam CBDI response arguments do not select a station
+
+- **Source** `element/forceBeamColumn/ForceBeamColumn2d.cpp:3059–3060` and `element/forceBeamColumn/ForceBeamColumn3d.cpp:3128–3129` create response 112 without setting its station. Their `getResponse` reads `Information::theDouble`, which the matrix constructor in `element/Information.cpp` leaves uninitialized.
+- **Effect** `cbdiDisplacements` ignores the supplied station. In fresh processes it can report the displacement at end I. Earlier calls can change the result or produce NaNs. Corotational point displacement is itself unimplemented and returns zeros.
+- **Strut** Uses end I for this exact response name. The separately exposed `cbdiDisplacement` command continues to accept a station.
+- **Cases** The force beam cases in `beam_geometry_responses` and `scripts/check_element_responses.py`.
+
+## Planar displacement beam inertial force returns the negative Rayleigh force
+
+- **Source** `element/Element.cpp:492–493` subtracts two response references from the dynamic force. `DispBeamColumn2d::getResistingForceIncInertia` and `getResistingForce` both return the class's static `P` buffer, so reading the resisting force overwrites the dynamic force.
+- **Effect** The two references to `P` cancel. The resulting vector is the negative Rayleigh damping force, including when acceleration and mass are nonzero.
+- **Strut** Computes the negative Rayleigh term for `inertialForce` and `inertialForces`.
+- **Case** `beam_damping_responses` checks both aliases after a transient step with nonzero Rayleigh damping and inertia.
+
+## Planar PDelta basic displacement sensitivity returns a one-entry vector
+
+- **Source** `element/dispBeamColumn/DispBeamColumn2d.cpp` response 6 calls the transformation's `getBasicDisplSensitivity`. `PDeltaCrdTransf2d` inherits the one-entry dummy response in `coordTransformation/CrdTransf.cpp`.
+- **Effect** Without sensitivity analysis, `dvdh` returns one zero for PDelta and three zeros for Linear and Corotational transformations.
+- **Strut** Preserves those query widths. The element recorder allocates three output columns from the original response vector and fills the extra slots with zeros.
+- **Case** `beam_geometry_responses` checks the PDelta fallback against the planar Linear response.
+
+## Beam-column sectionX can round a location across the midpoint
+
+- **Source** `ForceBeamColumn2d::setResponse`, `ForceBeamColumn3d::setResponse`, `DispBeamColumn2d::setResponse`, and `DispBeamColumn3d::setResponse` store the `sectionX` coordinate and current minimum distance in `float` while comparing against double-precision integration locations.
+- **Effect** Two nearby coordinates can select the same integration point when one is across the midpoint in double precision.
+- **Strut** The selector uses the same conversions before comparing the distances.
+- **Tests** The planar and spatial fiber fixtures check the `sectionX` query and recorder forms. `beam_section_location_responses` exercises the same selection with custom quadrature and hinge stations in both dimensions.
+
+## Out-of-range planar fiberIndex can crash
+
+- **Source** `FiberSection2d::setResponse` indexes `theMaterials` directly in the `fiberIndex` branch. The `fiber` branch checks the requested index first.
+- **Effect** Tcl and OpenSeesPy 3.8.0 can exit with SIGSEGV for a numbered section response such as `section 1 fiberIndex 1000 stress` on a small fiber section.
+- **Strut** Returns an empty response for an invalid index.
+- **Tests** The beam section inventory probes the invalid index in an isolated process. The `planar_fiber_responses` fixture exercises an in-range index.
+
+## Planar zero-length elements report the remapped rotation direction
+
+- **Source** `element/zeroLength/ZeroLength.cpp` maps direction 3 to 6 for planar models in the multi-material constructor. Response 24 returns the stored direction with one-based indexing.
+- **Effect** A planar element created with `-dir 3` reports 6 in its `directions` response.
+- **Strut** Returns the same remapped direction from both queries and recorders.
+- **Cases** `zeroLength` in `scripts/check_element_responses.py` and the `truss_zero_length_responses` Python fixture cover the direction response.
+
+## Steel01 and Concrete01 retain material energy after reset
+
+- **Source** `material/uniaxial/Steel01.cpp` and `material/uniaxial/Concrete01.cpp` update energy in `commitState` and omit it from `revertToStart`.
+- **Effect** A model reset returns the initial strain and stress, and subsequent energy responses include the work from before the reset.
+- **Strut** Carries forward those two materials' work totals during a session reset.
+- **Cases** Applies to the element and nested material energy responses in the truss and zero-length families.
+
+## Three-dimensional zeroLengthND reads beyond its orientation matrix
+
+- **Source** `element/zeroLength/ZeroLengthND.cpp` builds the deformation transformation by indexing every material component as a row of a 3-by-3 matrix. A six-component material reads three extra rows.
+- **Effect** Some force components depend on unrelated memory. Identical runs of the pinned OpenSeesPy model returned third components near −8, near ±10¹²³, and above 10³⁰⁴.
+- **Strut** Retains the pinned matrix's in-buffer column wrapping and uses zero for the out-of-buffer entries.
+- **Cases** `zeroLengthND3d` reports the full query results. The `zero_length_nd_responses` fixture captures 3D material and basic responses and 2D global forces.
+
+## Truss2 accepts the singular local-force name for a scalar
+
+- **Source** `element/truss/Truss2.cpp` registers `localForce` alongside `axialForce` in `setResponse`.
+- **Effect** `localForce` returns one axial force value. `localForces` returns an empty response.
+- **Strut** Uses the scalar response for the singular name in queries and recorders and declines the plural name.
+- **Cases** `Truss2-2d` and `Truss2-3d` in the query check and the `truss_auxiliary_responses` fixture.
+
+## InertiaTruss accepts `forces` through the domain query only
+
+- **Source** `domain/domain/Domain.cpp::getElementResponse` handles `forces` by calling the element's resisting-force accessor. `element/truss/InertiaTruss.cpp::setResponse` does not register that name.
+- **Effect** An `eleResponse` query returns the global resisting-force vector. The Element recorder produces no force columns for the same name.
+- **Strut** Uses the domain response for the query and preserves the recorder's time-only output.
+- **Cases** `InertiaTruss2d` and `InertiaTruss3d` in the query check and the `inertia_truss_responses` fixture.
+
+### FEAP truss inertial response subtracts Rayleigh damping
+
+`fElement::getResistingForceIncInertia` in `SRC/element/feap/fElement.cpp`
+returns the FEAP residual without adding Rayleigh damping. For the massless
+`fTruss`, this equals the static resisting force even during a damped transient.
+The base `Element::getResponse` then subtracts Rayleigh damping and the static
+force when evaluating `inertialForce` and `inertialForces`, giving the negative
+damping force. Strut matches these values in the OpenSeesPy 3.8.0 response and
+recorder fixture. The pinned Tcl release does not register this FEAP factory.
+
+### Planar zero-length contact inherits inertia subtraction
+
+`ZeroLengthContact2D::getResistingForceIncInertia` in
+`SRC/element/zeroLength/ZeroLengthContact2D.cpp` returns the contact residual
+without Rayleigh damping. The base `inertialForce` response therefore returns
+the negative Rayleigh force. The class also overrides `commitState` without
+updating the base committed damping stiffness. Strut matches the transient
+`zero_length_contact_2d_responses` fixture with Rayleigh factors applied to the
+undeformed contact. A later assignment of committed-stiffness damping after
+deformation would need the tangent at assignment time.
+
+## Corotational force beams report zero section displacements
+
+- **Source** The `sectionDisplacements` handlers in `ForceBeamColumn2d::getResponse` and `ForceBeamColumn3d::getResponse` call the point-displacement methods on their coordinate transformation. The implementations in `CorotCrdTransf2d.cpp` and `CorotCrdTransf3d.cpp` are stubs that return zero vectors.
+- **Effect** Global section displacements are zero at every integration point even under load. The 3D `local` option also returns zeros.
+- **Strut** Returns three zeros per point for these Corotational responses.
+- **Cases** The Corotational force beams in `beam_geometry_responses`.
+
+## Bare spatial force beam `sections` response can crash
+
+- **Source** `ForceBeamColumn3d::setResponse` forwards the arguments after `sections` to each section. `SectionForceDeformation::setResponse` reads the first argument without checking for an empty list.
+- **Effect** A bare `eleResponse 1 sections` can terminate both pinned Tcl and OpenSeesPy 3.8.0 with SIGSEGV.
+- **Strut** Returns an empty result.
+- **Case** The `forceBeamColumn3d` response inventory in `scripts/check_element_responses.py`.
+
+## Tcl analysis and Linear algorithm silently ignore trailing words
+
+- **Source** `SRC/tcl/commands.cpp`, `specifyAnalysis`, and `SRC/analysis/algorithm/equiSolnAlgo/Linear.cpp`, `OPS_LinearAlgorithm`.
+- **Effect** A command such as `analysis Static # comment` reaches the C++ command with extra arguments because Tcl treats a hash mid-command as an ordinary word. OpenSees accepts the command and ignores those words.
+- **Strut** Both staged evaluation and the interactive session accept trailing hash annotations on `analysis` and `algorithm`.
+- **Parity** `Ex1a.Canti2D.EQ.modif.tcl` uses this form for the static analysis and its transient Linear algorithm.
+
+## A node recorder can write timestamps for an empty selection
+
+- **Source** `SRC/recorder/NodeRecorder.cpp`, `NodeRecorder::initialize`.
+- **Effect** The recorder skips missing node tags and still emits timestamps when the selection contains no valid nodes and the script requests `-time` or `-load`.
+- **Strut** The staged recorder skips the empty selection and produces no file. Positional Tcl recovers the same staged output when live pattern removal is unavailable.
+- **Parity** `OpenSeesSource/EXAMPLES/ExampleScripts/coupledZeroLength.tcl` requests node 4 in a domain containing only nodes 1 and 2.
+
+## Tcl query display precision varies by command
+
+- **Source** `SRC/tcl/commands.cpp`, `getTime`, `nodeDisp`, `eigenAnalysis`, `basicDeformation`, `basicForce`, `sectionForce`, and `sectionDeformation`.
+- **Effect** Many queries print 20 decimal places, which can round very small values to zero. Basic queries print eight decimal places and section queries print eight significant digits. `getTime` defaults to six decimal places and accepts an explicit display format.
+- **Strut** Tcl result rendering uses the reference field formats when they preserve the value and keeps the full double precision otherwise. `getTime` keeps its default and caller-selected display precision.
+- **Parity** `RCFramePushover.tcl` compares the displacement against 15, and the Tcl precision unit test compares scalar and vector results against the pinned executable.

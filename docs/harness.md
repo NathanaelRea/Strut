@@ -1173,3 +1173,78 @@ changes rapidly.
 The Joint2D recorder cases cover the Transformation handler’s static
 displacement reset, both time-varying arm modes with a connected truss, and
 cyclic NormalizedPeak, ParkAng, Mehanny, and HystereticEnergy histories.
+
+`uv run python scripts/check_element_responses.py` compares the named element
+responses with the pinned OpenSeesPy wheel. Build the local extension with
+`uv run python scripts/build_mojo_solver.py --python`. The Tcl-only
+`ZeroLengthVG_HG` probe also needs the pinned OpenSees Tcl executable and the
+Strut CLI from `uv run python scripts/build_mojo_solver.py`. Use
+`--reference-tcl` and `--candidate-tcl` to override those executable paths.
+Each name runs in a fresh process so an upstream crash appears in the report
+and the remaining probes run. Use `--sample` for the shorter response-name
+list, or `--reference-python` to select a separate interpreter containing the
+pinned OpenSeesPy wheel.
+
+Use `--element` to select a probe model (repeatable) and `--element-level` to
+omit section queries. The planar and spatial `elasticBeamColumn`,
+`forceBeamColumn`, and `dispBeamColumn` models are included; the spatial model
+names end in `3d`.
+
+Use `--beam-sections all` to report the planar beam-column section inventory
+by element type. Use `--beam-sections fibers` to limit it to the
+coordinate-based fiber material queries.
+
+Pass `--dimension 3` with either filter to use the spatial force-based and
+displacement-based beam-column probe models. The expanded section inventory
+also checks the section selector and direct fiber indices. The spatial and
+planar fiber response fixtures exercise five uniaxial materials beyond the
+elastic range of the steels.
+
+Use `--yielded` to isolate the fiber material calls on both beam-column types
+after three displacement-controlled steps to 0.0033 compressive strain.
+This probes the closest fiber and each of the five material tags separately.
+
+Use `--element truss --element zeroLength` to select these two probes. The
+truss is loaded past yield. The zero-length probe uses two materials, a rotated
+basis, and a transient analysis with Rayleigh damping. The
+`truss_zero_length_responses` fixture compares the queries and recorder
+histories for Steel01, Steel02, ElasticPP, Elastic, and Concrete01.
+
+The `corotTruss2d` and `corotTruss3d` probes load a diagonal truss past
+yield and check both material selector spellings. The
+`corot_truss_responses` fixture also checks recorder output for the accepted
+force and deformation names and time output for rejected names.
+
+The `trussSection2d`, `trussSection3d`, `corotTrussSection2d`, and
+`corotTrussSection3d` probes use a yielding uniaxial section. They exercise the unnumbered and numbered section requests and a
+selector beyond the single available section. The `truss_section_responses`
+fixture adds elastic sections and checks recorder matrices and time columns.
+
+The `zeroLengthSection2d` and `zeroLengthSection3d` probes exercise a yielded
+axial section. The `zero_length_section_responses` fixture loads both axial
+and moment channels and checks the original section component order in
+queries and recorder files.
+
+The `twoNodeLink2d` and `twoNodeLink3d` probes use a diagonal link with
+two material directions and transient Rayleigh damping. The
+`two_node_link_responses` fixture checks local and basic responses, both
+materials, and the time column for rejected response names.
+
+The `CoupledZeroLength2d` and `CoupledZeroLength3d` probes load both coupled
+directions past yield. The `coupled_zero_length_responses` fixture covers
+the unnumbered material response syntax and rejects a numbered selector.
+
+The `zeroLengthND2d` and `zeroLengthND3d` probes compare the nD material and
+basic responses directly. The 3D global-force queries expose the pinned
+engine's out-of-bounds orientation reads. The check reports the four
+excluded entries for each alias and compares all reproducible values.
+The recorder fixture compares the reproducible responses.
+
+The `Truss2-2d`, `Truss2-3d`, `CorotTruss2-2d`, and `CorotTruss2-3d` probes
+exercise the four-node truss factories with yielded material states. The
+`truss_auxiliary_responses` fixture checks their different local-force
+spellings, both material selector spellings, and recorder time columns.
+
+The `InertiaTruss2d` and `InertiaTruss3d` probes generate relative acceleration
+in a Newmark analysis. The `inertia_truss_responses` fixture compares the
+acceleration and axial force aliases and rejected global-force names.

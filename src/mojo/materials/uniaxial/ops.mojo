@@ -1894,6 +1894,13 @@ def _commit_point[keep_fatigue_stress: Bool = False](mut state: UniMaterialPoint
     if len(state.imk_peak_history) != 0:
         state.imk_peak_history[0] = state.imk_peak_history[1]
         state.imk_peak_has_commit = True
+    if state.material_type in [
+        UniMaterialTypeTag.Steel01,
+        UniMaterialTypeTag.Steel02,
+        UniMaterialTypeTag.ElasticPP,
+        UniMaterialTypeTag.Concrete01,
+    ]:
+        state.response_energy += 0.5 * (state.sig_c + state.sig_t) * (state.eps_t - state.eps_c)
     state.eps_c = state.eps_t
     state.sig_c = state.sig_t
     state.tangent_c = state.tangent_t

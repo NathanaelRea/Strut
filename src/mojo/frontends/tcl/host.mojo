@@ -10,9 +10,13 @@ from .batch_analysis import displacement_limit, step_retry
 from .fiber_body import read_fiber_body
 
 
-@fieldwise_init
 struct TclHost(CommandHost):
     var args: TclArgs
+    var speculative: Bool
+
+    def __init__(out self, args: TclArgs, speculative: Bool = False):
+        self.args = args
+        self.speculative = speculative
 
     def input_path(self, name: String) raises -> String:
         if not name.startswith("/"):
@@ -33,6 +37,9 @@ struct TclHost(CommandHost):
         return name.copy()
 
     def batch_step_options(self, s: CaseBuilder, steps: Int) raises -> BatchStepOptions:
+        if self.speculative:
+            # A retry must execute in Tcl so it can observe the failure and run its branch.
+            return BatchStepOptions([], None, None)
         var args = self.args
         var options = step_retry(s, args.interp, args.size, args.words, steps)
         if steps == 1 and s.analysis_state.integrator:

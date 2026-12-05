@@ -1,3 +1,4 @@
+from .beam_geometry import beam_local_values, beam_spatial_deformation
 from solver.assembly.context import lagrange_constraint_force, auto_constraint_force
 from elements.sfi_mvlem_3d import (
     sfi_mvlem_3d_inertia_correction,
@@ -19,16 +20,26 @@ from solver.assembly.frame3d_scratch import Frame3dAssemblyScratch
 from solver.dof import node_dof_index, require_dof_in_range
 from solver.run_case.analysis_context import AnalysisModel
 from solver.run_case.analysis.transient_state import TransientState
-from solver.run_case.input_types import ElementInput, RecorderInput
+from solver.run_case.input_types import ElementInput, RayleighInput, RecorderInput
+from .element_dynamic_force import dynamic_element_force
 from solver.run_case.helpers import (
     _append_output,
     _format_values_line,
     _has_recorder_type,
 )
+from .element_dynamic_force import (
+    feap_truss_damping_response,
+    zero_length_contact_values,
+    zero_length_rayleigh_response,
+)
 from .output import RecorderOutput, RecorderTarget, _append_recorder_row, recorder_filename
 from .responses import (
     _drift_value,
     _element_basic_force_for_recorder,
+    zero_length_metadata_response,
+    zero_length_section_values,
+    two_node_link_kinematic_values,
+    truss_section_values,
     _elastic_beam2d_basic_force_for_recorder,
     _element_deformation_for_recorder,
     _element_force_global_for_recorder,
@@ -74,13 +85,16 @@ struct RecorderSampler[mode: Int](Movable):
     var elem_force_values: List[List[Float64]]
     var output: RecorderOutput[Self.indexed, Self.mode == RecorderMode.StaticFinal]
     var node_values: List[Float64]
+    var rayleigh: RayleighInput
 
     def __init__(
         out self,
         model: AnalysisModel,
         recorders: List[RecorderInput],
         state: TransientState,
+        rayleigh: RayleighInput = RayleighInput(),
     ):
+        self.rayleigh = rayleigh
         comptime if Self.transient:
             self.plan = TransientRecorderPlan(recorders, state)
         else:
@@ -130,6 +144,7 @@ struct RecorderSampler[mode: Int](Movable):
         algorithm_iteration: Bool = False,
         trial_velocity: List[Float64] = [],
         trial_acceleration: List[Float64] = [],
+        rayleigh: RayleighInput = RayleighInput(),
     ) raises:
         var count = len(recorders)
         comptime if Self.transient:
@@ -317,6 +332,22 @@ struct RecorderSampler[mode: Int](Movable):
                     var values: List[Float64] = []
                     if rec.continuum_response == "recorderTime":
                         values.append(t)
+                    elif rec.continuum_response.startswith("beamDynamic "):
+                        values.resize(typed_elements[elem_index].dof_count, 0.0)
+                        dynamic_element_force(
+                            model,
+                            assembly,
+                            elem_index,
+                            values,
+                            u,
+                            v,
+                            v,
+                            a,
+                            rayleigh,
+                            [],
+                            t,
+                            beam_response=rec.continuum_response,
+                        )
                     elif rec.continuum_response != "empty":
                         values = _solid_response_for_recorder(
                             elem_index,
@@ -389,8 +420,14 @@ struct RecorderSampler[mode: Int](Movable):
                 var envelope = rec.type_tag == RecorderTypeTag.EnvelopeElementForce
                 for eidx in range(rec.element_count):
                     var elem_index = self.output.element_index(model, rec, r, eidx)
+                    var beam_dynamic = rec.local_element_response == "beamDynamic total"
                     comptime if Self.indexed:
-                        if not envelope and recorder_forces_current and len(cached_beam_slots) > 0:
+                        if (
+                            not beam_dynamic
+                            and not envelope
+                            and recorder_forces_current
+                            and len(cached_beam_slots) > 0
+                        ):
                             var beam_slot = cached_beam_slots[elem_index]
                             if beam_slot >= 0:
                                 ref force = cached_beam_forces[beam_slot]
@@ -407,7 +444,7 @@ struct RecorderSampler[mode: Int](Movable):
                                 )
                                 continue
                     comptime if Self.transient:
-                        if self.elem_force_cached[elem_index]:
+                        if not beam_dynamic and self.elem_force_cached[elem_index]:
                             self.output.emit[RecorderTarget.Element, select_dofs=True](
                                 model,
                                 rec,
@@ -503,6 +540,21 @@ struct RecorderSampler[mode: Int](Movable):
                     if elem.type in ["elasticForceBeamColumnWarping", "forceBeamColumnWarping"]:
                         # The source initializes the recorder response with ten columns.
                         values.resize(10, 0.0)
+                    if beam_dynamic:
+                        dynamic_element_force(
+                            model,
+                            assembly,
+                            elem_index,
+                            values,
+                            u,
+                            v,
+                            v,
+                            a,
+                            rayleigh,
+                            [],
+                            t,
+                            beam_response=rec.local_element_response,
+                        )
                     self.output.emit[RecorderTarget.Element, select_dofs=True](
                         model,
                         rec,
@@ -516,8 +568,9 @@ struct RecorderSampler[mode: Int](Movable):
                         envelope,
                     )
                     comptime if Self.transient:
-                        self.elem_force_values[elem_index] = values^
-                        self.elem_force_cached[elem_index] = True
+                        if not beam_dynamic:
+                            self.elem_force_values[elem_index] = values^
+                            self.elem_force_cached[elem_index] = True
             elif (
                 rec.type_tag == RecorderTypeTag.ElementLocalForce
                 or rec.type_tag == RecorderTypeTag.EnvelopeElementLocalForce
@@ -528,7 +581,68 @@ struct RecorderSampler[mode: Int](Movable):
                     var elem = typed_elements[elem_index].copy()
                     var values: List[Float64]
                     var source = model.assembly.response_source(elem_index)
-                    if rec.local_element_response.startswith("remote "):
+                    if rec.local_element_response.startswith("twoNodeLink "):
+                        values = two_node_link_kinematic_values(
+                            model.assembly,
+                            assembly,
+                            elem_index,
+                            u,
+                            element_velocity,
+                            rec.local_element_response,
+                        )
+                    elif rec.local_element_response.startswith("zeroLengthSection "):
+                        values = zero_length_section_values(
+                            model.assembly,
+                            assembly,
+                            elem_index,
+                            String(rec.local_element_response[byte=18:]),
+                            u,
+                        )
+                    elif rec.local_element_response.startswith("truss section "):
+                        values = truss_section_values(
+                            model.assembly,
+                            assembly,
+                            elem_index,
+                            String(rec.local_element_response[byte=14:]),
+                            u,
+                            element_velocity,
+                        )
+                    elif elem.type in [
+                        "zeroLengthContact2D",
+                        "zeroLengthContact3D",
+                        "zeroLengthContactNTS2D",
+                        "zeroLengthInterface2D",
+                        "zeroLengthImpact3D",
+                    ] and rec.local_element_response.startswith("contact "):
+                        values = zero_length_contact_values(
+                            model,
+                            assembly,
+                            elem_index,
+                            u,
+                            element_velocity,
+                            self.rayleigh,
+                            rec.local_element_response,
+                        )
+                    elif rec.local_element_response in ["fTruss damping", "fTruss inertia"]:
+                        values = feap_truss_damping_response(
+                            model,
+                            elem_index,
+                            element_velocity,
+                            self.rayleigh,
+                            rec.local_element_response == "fTruss inertia",
+                        )
+                    elif rec.local_element_response == "zeroLength rayleigh":
+                        values = zero_length_rayleigh_response(
+                            model, assembly, elem_index, u, element_velocity, self.rayleigh
+                        )
+                    elif rec.local_element_response.startswith("zeroLength metadata "):
+                        values = zero_length_metadata_response(
+                            elem,
+                            typed_nodes,
+                            model.assembly.material_tags,
+                            String(rec.local_element_response[byte=20:]),
+                        )
+                    elif rec.local_element_response.startswith("remote "):
                         values = assembly.remote_response(
                             elem_index, elem, String(rec.local_element_response[byte=7:]), u
                         )
@@ -568,6 +682,13 @@ struct RecorderSampler[mode: Int](Movable):
                         Self.static_nonlinear
                         and elem.type_tag == ElementTypeTag.ForceBeamColumn2d
                         and typed_sections_by_id[elem.section].type == "FiberSection2d"
+                        and rec.local_element_response
+                        not in [
+                            "beamLocal tangentDrift",
+                            "beamLocal plasticDeformation",
+                            "beamLocal basicStiffness",
+                            "beamLocal energy",
+                        ]
                     ):
                         values = _force_beam_column2d_end_forces_from_basic_state(
                             elem_index,
@@ -614,6 +735,17 @@ struct RecorderSampler[mode: Int](Movable):
                             shell_cache,
                             rec.local_element_response,
                             velocity=element_velocity,
+                        )
+                    if rec.local_element_response.startswith(
+                        "beamLocal "
+                    ) and rec.local_element_response not in [
+                        "beamLocal tangentDrift",
+                        "beamLocal plasticDeformation",
+                        "beamLocal basicStiffness",
+                        "beamLocal energy",
+                    ]:
+                        values = beam_local_values(
+                            values, elem, typed_nodes, rec.local_element_response
                         )
                     self.output.emit[
                         RecorderTarget.Element, select_dofs=True, select_envelope_dofs=False
@@ -686,7 +818,11 @@ struct RecorderSampler[mode: Int](Movable):
                     var elem_index = self.output.element_index(model, rec, r, eidx)
                     var elem = typed_elements[elem_index].copy()
                     var values: List[Float64]
-                    if (
+                    if rec.local_element_response == "beamSpatialDeformation":
+                        values = beam_spatial_deformation(
+                            elem_index, elem, typed_nodes, u, frame3d.main
+                        )
+                    elif (
                         Self.mode == RecorderMode.TransientNonlinear
                         and recorder_forces_current
                         and len(bilin_trial_elements) > 0
@@ -799,16 +935,20 @@ struct RecorderSampler[mode: Int](Movable):
                     var elem = typed_elements[elem_index].copy()
                     for sidx in range(rec.section_count):
                         var sec_no = recorder_sections_pool[rec.section_offset + sidx]
-                        var values: List[Float64]
-                        if (
+                        var point_displacements = rec.continuum_response.startswith(
+                            "sectionDisplacements"
+                        )
+                        var committed_planar_basic = (
                             Self.committed_basic_state
-                            and rec.fiber_material < 0
+                            and rec.type_tag != RecorderTypeTag.SectionFiberStressStrain
                             and elem.type_tag == ElementTypeTag.ForceBeamColumn2d
                             and (
                                 typed_sections_by_id[elem.section].type == "FiberSection2d"
                                 or typed_sections_by_id[elem.section].hinge_radau.is_defined()
                             )
-                        ):
+                        )
+                        var values: List[Float64]
+                        if committed_planar_basic and not point_displacements:
                             values = _force_beam_column2d_section_response_from_basic_state(
                                 elem_index,
                                 elem,
@@ -859,6 +999,11 @@ struct RecorderSampler[mode: Int](Movable):
                                 rec.fiber_material,
                                 rec.fiber_y,
                                 rec.fiber_z,
+                                fiber_response=rec.continuum_response if rec.type_tag
+                                == RecorderTypeTag.SectionFiberStressStrain
+                                or point_displacements else String(""),
+                                fiber_material_by_tag=model.assembly.fiber_response_material_by_tag,
+                                committed_planar_basic=committed_planar_basic,
                             )
                         self.output.emit[RecorderTarget.Section](
                             model,

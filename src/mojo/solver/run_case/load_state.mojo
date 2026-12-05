@@ -474,6 +474,7 @@ struct StageLoads[origin: Origin[mut=False]](Movable):
         return _build_stage_nodal_force_vector(
             loads,
             model.assembly.id_to_index,
+            model.assembly.joint3d_auxiliary,
             model.assembly.ndf,
             model.total_dofs,
             collapse,
@@ -548,6 +549,7 @@ struct StageLoads[origin: Origin[mut=False]](Movable):
 def _build_stage_nodal_force_vector(
     loads: List[NodalLoadInput],
     id_to_index: List[Int],
+    joint3d_auxiliary: Dict[Int, Int],
     ndf: Int,
     total_dofs: Int,
     has_transformation_mpc: Bool,
@@ -563,8 +565,13 @@ def _build_stage_nodal_force_vector(
         if node_id >= len(id_to_index) or id_to_index[node_id] < 0:
             abort("load node not found")
         var dof = load.dof
+        var node = id_to_index[node_id]
+        # Live stages arrive after input loading has expanded the Joint3D center.
+        if dof > 6 and node in joint3d_auxiliary:
+            node = joint3d_auxiliary[node]
+            dof -= 6
         require_dof_in_range(dof, ndf, "load")
-        var idx = node_dof_index(id_to_index[node_id], dof, ndf)
+        var idx = node_dof_index(node, dof, ndf)
         F_stage[idx] += load.value
     if has_transformation_mpc:
         return _collapse_load_keeping_restrained(

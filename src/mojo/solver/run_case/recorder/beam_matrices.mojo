@@ -2,6 +2,7 @@ from std.math import sqrt
 from dense_linalg import invert_section_matrix
 from elements.beam_integration import beam_integration_rule
 from sections.nd_fiber import SectionMatrix, SectionVector
+from solver.run_case.recorder.beam_displacement import displacement_stations
 from solver.run_case.input_types import ElementInput, NodeInput, SectionInput
 from tag_types import ElementTypeTag
 
@@ -58,6 +59,25 @@ def beam_length(elem: ElementInput, nodes: List[NodeInput]) -> Float64:
     var dy = b.y - a.y
     var dz = b.z - a.z
     return sqrt(dx * dx + dy * dy + dz * dz)
+
+
+def beam_section_at_location(
+    elem: ElementInput, section: SectionInput, length: Float64, coordinate: Float64
+) -> Int:
+    if elem.num_int_pts <= 0 or length == 0.0:
+        return 0
+    var locations = displacement_stations(elem, section, length)
+    # The OpenSees handlers keep both the normalized coordinate and the
+    # current minimum in single precision.
+    var x = Float64(Float32(Float64(Float32(coordinate)) / length))
+    var nearest = 0
+    var minimum = Float32(abs(locations[0] - x))
+    for point in range(1, len(locations)):
+        var distance = abs(locations[point] - x)
+        if distance < Float64(minimum):
+            nearest = point
+            minimum = Float32(distance)
+    return nearest + 1
 
 
 def elastic_basic_matrix(section: SectionInput, length: Float64, spatial: Bool) -> List[Float64]:

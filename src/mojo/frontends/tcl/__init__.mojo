@@ -13,11 +13,26 @@ from frontends.opensees.commands.model_print import ModelMetadata
 from frontends.opensees.commands.class_types import register_object_class
 from strut_io import CaseSourceInfo
 from .fiber_body import handle_fiber_body_command
-from .reply import set_default_units, render_load_data, render_reply, render_tester_result
+from .reply import (
+    set_default_units,
+    render_load_data,
+    render_reply,
+    render_query_reply,
+    render_tester_result,
+    time_result_format,
+)
 from .case_json_export import write_case_json
 from .recorder_metadata import RecorderSource, write_recorder_metadata
 from frontends.opensees.commands.model import handle as model_command
-from .files import FILE_ALIASES, FILE_COMMANDS, set_file_context
+from .files import (
+    TclFileJournal,
+    FILE_ALIASES,
+    FILE_COMMANDS,
+    enable_file_journal,
+    read_file_journal,
+    save_tcl_file,
+    set_file_context,
+)
 from engine_api.builder.recorders import register_recorder_group
 from std.ffi import external_call
 from std.os.path import realpath
@@ -38,6 +53,7 @@ from .arguments import (
     register,
     create_interpreter,
     request_tcl_exit,
+    tcl_string,
 )
 
 
@@ -50,12 +66,14 @@ struct TclState:
     var reliability: TclReliability
     var next_recorder_tag: Int
     var recorder_sources: List[RecorderSource]
+    var automatic: Bool
+    var journal_files: Bool
     var capture_recorders: Bool
     var evaluated_in_interpreter: Bool
     var model_metadata: ModelMetadata
     var object_classes: Dict[Tuple[String, Int], String]
 
-    def __init__(out self, capture_recorders: Bool):
+    def __init__(out self, capture_recorders: Bool, automatic: Bool, journal_files: Bool):
         self.builder = CaseBuilder()
         self.reason = ""
         self.exit_code = None
@@ -63,6 +81,8 @@ struct TclState:
         self.runtime = TclRuntime()
         self.reliability = TclReliability()
         self.next_recorder_tag = 0
+        self.automatic = automatic
+        self.journal_files = journal_files
         self.capture_recorders = capture_recorders
         self.evaluated_in_interpreter = False
         self.model_metadata = ModelMetadata()
@@ -113,6 +133,28 @@ def _dispatch_callback(
             state[].commands.end_pattern(state[].builder)
             return 0
         var args = TclArgs(interp, words, end)
+        if (
+            state[].automatic
+            and len(state[].builder.input.stages) > 0
+            and command
+            in [
+                "nodeDisp",
+                "nodePressure",
+                "getTime",
+                "getLoadFactor",
+                "getEleLoadData",
+                "eigen",
+                "print",
+                "printModel",
+            ]
+            and not (command in ["print", "printModel"] and end > 1 and args.token(1) == "-JSON")
+        ):
+            state[].reason = command + ": requires live analysis results"
+            return cancel_staged_eval(interp)
+        var time_format = String()
+        if command == "getTime":
+            time_format = time_result_format(args)
+            args.size = 1
         if command in ["exit", "quit"]:
             state[].exit_code = request_tcl_exit(args)
             return 1
@@ -134,6 +176,8 @@ def _dispatch_callback(
             result(interp, "")
             return 0
         if command == "logFile":
+            if state[].journal_files and args.count() > 1:
+                save_tcl_file(interp, args.word(1))
             if not configure_log(args):
                 return 1
             state[].evaluated_in_interpreter = True
@@ -185,7 +229,12 @@ def _dispatch_callback(
             return 0
         var previous_mode = state[].commands.tester_mode()
         var reply = dispatch_builder(
-            state[].builder, state[].commands, command, args, TclHost(args), registered_as
+            state[].builder,
+            state[].commands,
+            command,
+            args,
+            TclHost(args, state[].automatic),
+            registered_as,
         )
         if command in [
             "convertBinaryToText",
@@ -209,23 +258,15 @@ def _dispatch_callback(
                 _ = eval(interp, "rename " + name + " {}")
             var commands = state[].commands.commands_for_tester(current_mode)
             register_family(interp, context, tester_callback, commands)
-        if command in ["getParamValue", "nodeCoord", "nodeMass", "getLoadFactor", "nodePressure"]:
-            render_reply(interp, reply, "%35.20f", "")
-            return 0
-        if command in ["sectionLocation", "sectionWeight"]:
-            if reply.value.isa[List[Float64]]():
-                render_load_data(interp, reply)
-            else:
-                render_reply(interp, reply)
-            return 0
         if command in ["getNodeLoadData", "getEleLoadData"]:
             render_load_data(interp, reply)
             return 0
-        render_reply(
-            interp,
-            reply,
-            "%g" if command == "nodeBounds" and len(state[].builder.nodes) == 0 else "",
-        )
+        if command == "getTime":
+            render_reply(interp, reply, time_format)
+        elif command == "nodeBounds" and len(state[].builder.nodes) == 0:
+            render_reply(interp, reply, "%g")
+        else:
+            render_query_reply(interp, command, reply)
         if (
             command == "recorder"
             and end > 1
@@ -252,6 +293,8 @@ def _dispatch_callback(
         var message = label + ": " + String(error)
         if String(error).startswith("unsupported ") and state[].reason == "":
             state[].reason = message
+            if state[].automatic:
+                return cancel_staged_eval(interp)
         result(interp, message)
         return 1
 
@@ -259,6 +302,12 @@ def _dispatch_callback(
 def register_family(interp: Raw, context: Raw, callback: Command, names: List[String]):
     for name in names:
         register(interp, name, callback, context)
+
+
+def cancel_staged_eval(interp: Raw) -> Int32:
+    # Prevent catch, finally, and nested source from continuing with speculative results.
+    _ = external_call["Tcl_CancelEval", Int32](interp, Int(0), Int(0), Int32(0x100000))
+    return 1
 
 
 def unsupported(context: Raw, interp: Raw, count: Int32, words: Words) -> Int32:
@@ -278,6 +327,8 @@ def unsupported(context: Raw, interp: Raw, count: Int32, words: Words) -> Int32:
     message = label + ": " + message
     if state[].reason == "":
         state[].reason = message
+    if state[].automatic:
+        return cancel_staged_eval(interp)
     result(interp, message)
     return 1
 
@@ -298,10 +349,30 @@ def load_tcl_case(
 
 
 def load_tcl_case_result(
-    input_path: String, compute_only: Bool, recorder_path: String = "", case_json_path: String = ""
+    input_path: String,
+    compute_only: Bool,
+    recorder_path: String = "",
+    case_json_path: String = "",
+) raises -> TclCaseResult:
+    var journal = TclFileJournal()
+    return evaluate_tcl_case(
+        input_path, compute_only, recorder_path, case_json_path, False, journal
+    )
+
+
+def evaluate_tcl_case(
+    input_path: String,
+    compute_only: Bool,
+    recorder_path: String,
+    case_json_path: String,
+    automatic: Bool,
+    mut journal: TclFileJournal,
+    journal_files: Bool = False,
 ) raises -> TclCaseResult:
     var path = realpath(input_path)
-    var state = TclState(recorder_path != "" or case_json_path != "")
+    var state = TclState(
+        recorder_path != "" or case_json_path != "", automatic, automatic or journal_files
+    )
     var interp = create_interpreter()
     var alias_code = eval(interp, FILE_ALIASES)
     if alias_code != 0:
@@ -672,7 +743,7 @@ def load_tcl_case_result(
                 if {[lrange $targetParts 0 [expr {[llength $baseParts] - 1}]] ne $baseParts} {
                     return [::strut_unsupported_file "mkdir outside the source directory"]
                 }
-                return [::strut_file mkdir $target]
+                return [::strut_io::mkdir $target]
             }
             if {$subcommand ni {dirname tail join exists isfile isdirectory extension rootname normalize split pathtype readable}} {
                 return [::strut_unsupported_file $subcommand]
@@ -695,10 +766,14 @@ def load_tcl_case_result(
         }
     """
     var code = eval(interp, setup + FILE_COMMANDS)
+    if code == 0 and state.journal_files:
+        code = enable_file_journal(interp)
     if code == 0:
         var bytes = path.as_c_string_span()
         code = external_call["Tcl_EvalFile", Int32](interp, bytes.ptr())
     var message = result_string(interp)
+    if state.journal_files:
+        journal = read_file_journal(interp)
     external_call["Tcl_DeleteInterp", NoneType](interp)
     if state.reason != "":
         raise Error("unsupported: " + state.reason)

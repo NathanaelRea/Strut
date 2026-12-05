@@ -1597,6 +1597,20 @@ struct ContinuumElement(Copyable, Movable):
             abort("ASDConcrete3D recorder has no trial response")
         return asd_material_response(self.asd.value(), self.asd_trials[point], name, average, args)
 
+    def record_zero_length_nd(
+        mut self, response: String, component: Int, u: List[Float64]
+    ) -> List[Float64]:
+        if response.startswith("material "):
+            return self.record_point_material(String(response[byte=9:]), component, u)
+        var stress = response == "basicForce"
+        var values = self.response(u, 0, stress)
+        if self.parallel_spring:
+            ref spring = self.parallel_spring.value()
+            values.append(spring.state.sig_t if stress else spring.state.eps_t)
+            # ZeroLengthND allocates a three-entry response when a spring is present.
+            values.resize(3, 0.0)
+        return values^
+
     def record_point_material(
         mut self, response: String, component: Int, u: List[Float64]
     ) -> List[Float64]:
@@ -1625,12 +1639,12 @@ struct ContinuumElement(Copyable, Movable):
                 for j in range(self.components):
                     values.append(constitutive[i * 6 + j])
             return values^
-        if response == "TempAndElong" and not self.soil:
+        if response == "TempAndElong":
             return [0.0]
         if self.parallel_spring:
             ref spring = self.parallel_spring.value()
             return joint_uniaxial_response(spring.definition, spring.state, response, spring.energy)
-        abort("unsupported zeroLengthND material recorder response " + response)
+        return []
 
     def response(
         self, u: List[Float64], point: Int, stress: Bool, state: Bool = False, components: Int = 0

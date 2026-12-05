@@ -86,6 +86,7 @@ from tag_types import (
     PatternTypeTag,
     RecorderTypeTag,
     TimeSeriesTypeTag,
+    UniMaterialTypeTag,
 )
 
 
@@ -312,6 +313,24 @@ def run_case_input(
     ref fiber_section_cells = state.model.assembly.fiber_section_cells
     ref fiber_section_index_by_id = state.model.assembly.fiber_section_index_by_id
     ref fiber_section3d_defs = state.domain.assembly.fiber_section3d_defs
+    # Batch recorders are known up front. A live query can arrive after any commit.
+    var track_beam_energy = session
+    var track_fiber_energy = session
+    for recorder in recorders:
+        track_beam_energy = (
+            track_beam_energy or recorder.local_element_response == "beamLocal energy"
+        )
+        track_fiber_energy = (
+            track_fiber_energy
+            or recorder.continuum_response == "energy"
+            or recorder.continuum_response.endswith(" energy")
+        )
+    for i in range(len(fiber_section_defs)):
+        fiber_section_defs[i].track_beam_energy = track_beam_energy
+        fiber_section_defs[i].track_fiber_energy = track_fiber_energy
+    for i in range(len(fiber_section3d_defs)):
+        fiber_section3d_defs[i].track_beam_energy = track_beam_energy
+        fiber_section3d_defs[i].track_fiber_energy = track_fiber_energy
     ref fiber_section3d_cells = state.model.assembly.fiber_section3d_cells
     ref fiber_section3d_index_by_id = state.model.assembly.fiber_section3d_index_by_id
     ref layered_shell_section_defs = state.model.assembly.layered_shell_section_defs
@@ -863,6 +882,11 @@ def run_case_input(
                         continue
                     for i in range(len(uniaxial_states)):
                         var reset = UniMaterialState(uniaxial_defs[uniaxial_state_defs[i]])
+                        if reset.material_type in [
+                            UniMaterialTypeTag.Steel01,
+                            UniMaterialTypeTag.Concrete01,
+                        ]:
+                            reset.response_energy = uniaxial_states[i].response_energy
                         if uniaxial_states[i].coupled_force:
                             reset.coupled_force = CoupledForceHistory()
                         if uniaxial_states[i].gate_gap:
@@ -1523,9 +1547,14 @@ def run_case_input(
                 step_result.number_equations(free_index, len(free), stage_analysis.constraints_tag)
                 if loads.pattern_type != PatternTypeTag.Plain:
                     abort("staged static_linear only supports Plain pattern")
-                run_static_linear(state.model, state.domain, profile, loads, stage_analysis)
-                stage_final_pattern_scale = loads.reference_factor(1.0)
-                replay_time = 1.0
+                try:
+                    run_static_linear(state.model, state.domain, profile, loads, stage_analysis)
+                    stage_final_pattern_scale = loads.reference_factor(1.0)
+                    replay_time = 1.0
+                except error:
+                    if not session:
+                        raise error
+                    step_result.fail(0, stage_analysis.start_time)
             elif stage_type_tag == AnalysisTypeTag.StaticNonlinear:
                 var stage_integrator_type = stage_analysis.integrator_type
                 var stage_integrator_tag = stage_analysis.integrator_tag

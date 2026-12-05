@@ -1,5 +1,4 @@
 from std.collections import List
-from std.os import abort
 
 
 def factor_profile_ldlt[
@@ -9,7 +8,7 @@ def factor_profile_ldlt[
     col_start: List[Int],
     mut values: List[SIMD[dtype, 1]],
     mut inverse_diagonal: List[SIMD[dtype, 1]],
-):
+) -> Bool:
     var columns = len(first_row)
     inverse_diagonal.resize(columns, 0.0)
     for col in range(columns):
@@ -28,8 +27,9 @@ def factor_profile_ldlt[
             values[offset + row] = multiplier
             diagonal -= multiplier * reduced
         if diagonal <= 0.0 if col == 0 else abs(diagonal) <= 1.0e-12:
-            abort("ProfileSPD has a zero or inadmissible pivot in the coupled system")
+            return False
         inverse_diagonal[col] = 1.0 / diagonal
+    return True
 
 
 def solve_profile_ldlt[
