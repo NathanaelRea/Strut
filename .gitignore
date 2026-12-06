@@ -19,11 +19,9 @@ wheels/
 
 # Benchmark artifacts
 .tmp/
-benches/results/
 benchmark/results/
 benchmark/speedscope/
 benchmark/archive/
-modular/
 notes/
 tests/validation/*/reference/*
 tests/validation/*/reference-original/*

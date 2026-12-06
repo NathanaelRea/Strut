@@ -9,10 +9,7 @@ This document describes the parity and benchmark harness used to compare Strut (
 - Consistent, machine-readable outputs for comparison.
 - Repeatable benchmarks with stored results.
 
-Phase-0 parity contract artifacts:
-
-- Beam-column parity contract: `docs/beam_column_parity_contract.md`
-- Validation case matrix: `tests/validation/PHASE0_CASE_MATRIX.md`
+The [parity coverage inventory](parity-coverage.md) lists the validation cases and the behavior they exercise.
 
 ## OpenSeesPy drop-in parity
 
