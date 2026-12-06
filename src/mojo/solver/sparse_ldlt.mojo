@@ -1046,8 +1046,8 @@ def _update_runs[
     b: Pointer[Float64, MutUntrackedOrigin],
     c: Pointer[Float64, MutUntrackedOrigin],
     d: Pointer[Float64, MutUntrackedOrigin],
-    mapped: Pointer[Int, MutUntrackedOrigin],
-    runs: Pointer[Int, MutUntrackedOrigin],
+    mapped: Pointer[Int32, MutUntrackedOrigin],
+    runs: Pointer[Int32, MutUntrackedOrigin],
     first: Int,
     count: Int,
     alpha: Float64,
@@ -1057,11 +1057,11 @@ def _update_runs[
 ):
     var i = first
     while i < count:
-        var end = runs[unsafe_offset=i]
+        var end = Int(runs[unsafe_offset=i])
         if end - i < FLOAT64_SIMD_WIDTH:
             # Scatter short segments without setting up a vector loop.
             for k in range(i, end):
-                var j = mapped[unsafe_offset=k]
+                var j = Int(mapped[unsafe_offset=k])
                 var value = fma(a[unsafe_offset=k], alpha, dst[unsafe_offset=j])
 
                 comptime if rank == 4:
@@ -1071,7 +1071,7 @@ def _update_runs[
                 dst[unsafe_offset=j] = value
         else:
             _update_columns[rank](
-                dst.unsafe_offset(mapped[unsafe_offset=i]),
+                dst.unsafe_offset(Int(mapped[unsafe_offset=i])),
                 a.unsafe_offset(i),
                 b.unsafe_offset(i),
                 c.unsafe_offset(i),
@@ -1108,18 +1108,18 @@ def _gemm_tile[
     dst: Pointer[Float64, MutUntrackedOrigin],
     offsets: Pointer[Int, _],
     rank: Int,
-    row_offsets: Pointer[Int, MutUntrackedOrigin],
+    row_offsets: Pointer[Int32, MutUntrackedOrigin],
 ):
     comptime lanes = FLOAT64_SIMD_WIDTH
     comptime Vec = SIMD[DType.float64, lanes]
     var top = Array[Vec, tile_cols](fill=Vec(0))
     var bottom = Array[Vec, tile_cols](fill=Vec(0))
-    var gather_lo = SIMD[DType.int64, lanes](0)
-    var gather_hi = SIMD[DType.int64, lanes](0)
+    var gather_lo = SIMD[DType.int32, lanes](0)
+    var gather_hi = SIMD[DType.int32, lanes](0)
 
     comptime if indirect:
-        gather_lo = row_offsets.unsafe_bitcast[Int64]().unsafe_load[width=lanes, alignment=1](0)
-        gather_hi = row_offsets.unsafe_bitcast[Int64]().unsafe_load[width=lanes, alignment=1](lanes)
+        gather_lo = row_offsets.unsafe_load[width=lanes, alignment=1](0)
+        gather_hi = row_offsets.unsafe_load[width=lanes, alignment=1](lanes)
 
     comptime for j in range(tile_cols):
         var ptr = dst.unsafe_offset(offsets[unsafe_offset=j])
@@ -1163,9 +1163,11 @@ def _target_column[
 
 
 @always_inline
-def _target_row[sparse: Bool](mapped: Pointer[Int, MutUntrackedOrigin], start: Int, i: Int) -> Int:
+def _target_row[
+    sparse: Bool
+](mapped: Pointer[Int32, MutUntrackedOrigin], start: Int, i: Int) -> Int:
     comptime if sparse:
-        return start + mapped[unsafe_offset=i]
+        return start + Int(mapped[unsafe_offset=i])
     else:
         return start + i
 
@@ -1180,7 +1182,7 @@ def _blocked_update_layout[
     source_row: Int,
     target_row: Int,
     target_cols: Pointer[Int32, MutUntrackedOrigin],
-    mapped: Pointer[Int, MutUntrackedOrigin],
+    mapped: Pointer[Int32, MutUntrackedOrigin],
     first_col: Int,
     end_col: Int,
     first_row: Int,
@@ -1325,7 +1327,7 @@ def _blocked_update[
     source_row: Int,
     target_row: Int,
     target_cols: Pointer[Int32, MutUntrackedOrigin],
-    mapped: Pointer[Int, MutUntrackedOrigin],
+    mapped: Pointer[Int32, MutUntrackedOrigin],
     first_col: Int,
     end_col: Int,
     first_row: Int,
@@ -1599,7 +1601,7 @@ def _parallel_trailing_update(context: Pointer[UInt8, MutUntrackedOrigin], lane:
         work.stop,
         work.stop,
         work.col_start.unsafe_bitcast[Int32](),
-        work.col_start,
+        work.col_start.unsafe_bitcast[Int32](),
         work.trailing * lane // work.workers,
         work.trailing * (lane + 1) // work.workers,
         0,
@@ -1690,7 +1692,7 @@ def _factor_blocked_panel(
                 stop,
                 stop,
                 col_start.unsafe_bitcast[Int32](),
-                col_start,
+                col_start.unsafe_bitcast[Int32](),
                 0,
                 trailing,
                 0,
@@ -1714,16 +1716,17 @@ struct _PanelJob(ImplicitlyCopyable, Movable):
 @always_inline
 def _row_bound(
     rows: Pointer[Int32, MutUntrackedOrigin],
-    local: Pointer[Int, _],
+    local: Pointer[Int32, _],
     first: Int,
     end: Int,
     row: Int,
 ) -> Int:
     var lo = first
     var hi = end
+    var target = Int32(row)
     while lo < hi:
         var mid = (lo + hi) // 2
-        if local[unsafe_offset=Int(rows[unsafe_offset=mid])] < row:
+        if local[unsafe_offset=Int(rows[unsafe_offset=mid])] < target:
             lo = mid + 1
         else:
             hi = mid
@@ -1762,7 +1765,7 @@ struct _NumericPanels(ImplicitlyCopyable):
     var factor: Pointer[Float64, MutUntrackedOrigin]
     var scale: Pointer[Float64, MutUntrackedOrigin]
     var values: Pointer[Float64, ImmUntrackedOrigin]
-    var indices: Pointer[Int, MutUntrackedOrigin]
+    var indices: Pointer[Int32, MutUntrackedOrigin]
     var pack: Pointer[Float64, MutUntrackedOrigin]
     var n: Int
     var max_front: Int
@@ -1819,9 +1822,11 @@ struct _NumericPanels(ImplicitlyCopyable):
 
         var local = self.indices.unsafe_offset(lane * (self.n + 2 * self.max_front))
         for j in range(start, end):
-            local[unsafe_offset=j] = j - start
+            local[unsafe_offset=j] = Int32(j - start)
         for p in range(row_begin, row_end):
-            local[unsafe_offset=Int(self.rows[unsafe_offset=p])] = end - start + p - row_begin
+            local[unsafe_offset=Int(self.rows[unsafe_offset=p])] = Int32(
+                end - start + p - row_begin
+            )
 
         # Incoming panels update disjoint row tiles, including when the
         # destination has only a few pivot columns and a tall rectangle.
@@ -1888,7 +1893,7 @@ struct _NumericPanels(ImplicitlyCopyable):
         target_start: Int,
         lo: Int,
         hi: Int,
-        local: Pointer[Int, MutUntrackedOrigin],
+        local: Pointer[Int32, MutUntrackedOrigin],
         lane: Int,
     ):
         var mapped = self.indices.unsafe_offset(lane * (self.n + 2 * self.max_front)).unsafe_offset(
@@ -1896,6 +1901,8 @@ struct _NumericPanels(ImplicitlyCopyable):
         )
         var runs = mapped.unsafe_offset(self.max_front)
         var scratch = self.pack.unsafe_offset(lane * _PACK_WORK)
+        var lo32 = Int32(lo)
+        var hi32 = Int32(hi)
         for i in range(
             self.updates_ptr[unsafe_offset=panel], self.updates_ptr[unsafe_offset=panel + 1]
         ):
@@ -1903,15 +1910,15 @@ struct _NumericPanels(ImplicitlyCopyable):
             var first = update.first
             var limit = self.row_ptr[unsafe_offset=update.source + 1]
             if (
-                local[unsafe_offset=Int(self.rows[unsafe_offset=first])] >= hi
-                or local[unsafe_offset=Int(self.rows[unsafe_offset=limit - 1])] < lo
+                local[unsafe_offset=Int(self.rows[unsafe_offset=first])] >= hi32
+                or local[unsafe_offset=Int(self.rows[unsafe_offset=limit - 1])] < lo32
             ):
                 continue
             var row_begin = first
             var row_end = limit
-            if local[unsafe_offset=Int(self.rows[unsafe_offset=first])] < lo:
+            if local[unsafe_offset=Int(self.rows[unsafe_offset=first])] < lo32:
                 row_begin = _row_bound(self.rows, local, first, limit, lo)
-            if local[unsafe_offset=Int(self.rows[unsafe_offset=limit - 1])] >= hi:
+            if local[unsafe_offset=Int(self.rows[unsafe_offset=limit - 1])] >= hi32:
                 row_end = _row_bound(self.rows, local, row_begin, limit, hi)
             self.apply_update(
                 update.source,
@@ -1938,9 +1945,9 @@ struct _NumericPanels(ImplicitlyCopyable):
         row_end: Int,
         full_overlap: Int,
         full_height: Int,
-        local: Pointer[Int, MutUntrackedOrigin],
-        mapped: Pointer[Int, MutUntrackedOrigin],
-        runs: Pointer[Int, MutUntrackedOrigin],
+        local: Pointer[Int32, MutUntrackedOrigin],
+        mapped: Pointer[Int32, MutUntrackedOrigin],
+        runs: Pointer[Int32, MutUntrackedOrigin],
         scratch: Pointer[Float64, MutUntrackedOrigin],
     ):
         var factor = self.factor
@@ -1972,11 +1979,11 @@ struct _NumericPanels(ImplicitlyCopyable):
             )
             return
 
-        var run_end = row_end
+        var run_end = Int32(row_end)
         for p in range(row_end - 1, row_begin - 1, -1):
             var row = local[unsafe_offset=Int(rows[unsafe_offset=first + p])]
-            if p + 1 < row_end and row + 1 != mapped[unsafe_offset=p + 1]:
-                run_end = p + 1
+            if p + 1 < row_end and row + Int32(1) != mapped[unsafe_offset=p + 1]:
+                run_end = Int32(p + 1)
             mapped[unsafe_offset=p] = row
             runs[unsafe_offset=p] = run_end
         for p in range(overlap):
@@ -2068,7 +2075,7 @@ def _parallel_init_panel(context: Pointer[UInt8, MutUntrackedOrigin], lane: Int)
 @fieldwise_init
 struct _IncomingWork(ImplicitlyCopyable):
     var view: _NumericPanels
-    var local: Pointer[Int, MutUntrackedOrigin]
+    var local: Pointer[Int32, MutUntrackedOrigin]
     var panel: Int
     var start: Int
     var cuts: Pointer[Int32, MutUntrackedOrigin]
@@ -2151,7 +2158,7 @@ struct SparseLDLT(Movable):
     var _threads: Int
     var _active_threads: Int
     var _pool: _WorkerPool
-    var _indices: List[Int]
+    var _indices: List[Int32]
     var _updates_ptr: List[Int]
     var _updates: List[PanelUpdate]
     var _panel_work: List[Int]
@@ -2644,7 +2651,9 @@ struct SparseLDLT(Movable):
                 self._updates[cursor[target]] = PanelUpdate(s, first, split)
                 cursor[target] += 1
                 first = split
-        self._indices.resize(self._active_threads * (len(self._order) + 2 * self._max_front), 0)
+        self._indices.resize(
+            self._active_threads * (len(self._order) + 2 * self._max_front), Int32(0)
+        )
         self._pack.resize(self._active_threads * _PACK_WORK, 0.0)
         self._remaining = []
         self._lane_ptr = _ints(self._active_threads + 1)
@@ -2734,7 +2743,7 @@ struct SparseLDLT(Movable):
         # Use the exact triangular update count below each cut instead.
         var stride = self._active_threads + 1
         self._row_cuts = List[Int32](length=self.supernode_count() * stride, fill=Int32(0))
-        var local_array = _ints(len(self._order))
+        var local_array = List[Int32](length=len(self._order), fill=Int32(0))
         var local = local_array.unsafe_ptr()
         var rows = unsafe_untrack(self._panel_rows.unsafe_ptr())
         var row_ptr = self._panel_row_ptr.unsafe_ptr()
@@ -2755,9 +2764,9 @@ struct SparseLDLT(Movable):
             if lanes == 1 or first_update == end_update:
                 continue
             for j in range(start, end):
-                local[unsafe_offset=j] = j - start
+                local[unsafe_offset=j] = Int32(j - start)
             for j in range(row_ptr[unsafe_offset=s], row_ptr[unsafe_offset=s + 1]):
-                local[unsafe_offset=Int(rows[unsafe_offset=j])] = (
+                local[unsafe_offset=Int(rows[unsafe_offset=j])] = Int32(
                     width + j - row_ptr[unsafe_offset=s]
                 )
             var total = 0
