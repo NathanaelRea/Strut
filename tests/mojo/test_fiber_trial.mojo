@@ -230,6 +230,8 @@ def _test_compact_fallback_kinds() raises:
         )
     )
     var generic_mat = lower_hardening(29000.0, 60.0, 1000.0, 500.0, 0.1)
+    # MinMax around a non-Concrete02 material keeps the generic point layout.
+    generic_mat.strain_limits = StrainLimits(-1.0, 1.0)
     var defs: List[UniMaterialDef] = [
         epp,
         eml,
@@ -249,6 +251,7 @@ def _test_compact_fallback_kinds() raises:
     assert_equal(mixed.uniform_kind(), CompactKind.Mixed)
     assert_false(mixed.cacheable_trial())
     mixed.allocate(2)
+    assert_equal(len(mixed.generic), 2)
     var thermal = ThermalProfile2d()
     # Include exact ElasticMultiLinear knot repeat after descent (-0.002) and
     # large excursions to trigger yielding, gap closure, and MinMax failure.
