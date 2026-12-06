@@ -257,5 +257,47 @@ def test_load_csc_pattern_and_score_ordering() raises:
             assert_true(relative_residual(matrix, x, rhs) <= 1.0e-10)
 
 
+def test_solve_block_matches_single_rhs_bytes() raises:
+    var matrix = make_lattice(5, 6, 4, 6)
+    var solver = SparseLDLT(1)
+    solver.analyze(matrix.n, matrix.col_ptr, matrix.rows, SparseOrdering.AMD)
+    assert_true(solver.factorize(matrix.values))
+    var n = matrix.n
+    var max_rhs = 12
+    var rhs_all = List[Float64](capacity=max_rhs * n)
+    var single_rhs = List[Float64](length=n, fill=0.0)
+    var single_x = List[Float64](length=n, fill=0.0)
+    var expected = List[Float64](length=max_rhs * n, fill=0.0)
+    for r in range(max_rhs):
+        for i in range(n):
+            var val = (0.25 + Float64((3 * i + 7 * r + 5) % 29) / 29.0) * (
+                1.0 if (i + r) % 2 == 0 else -1.0
+            )
+            rhs_all.append(val)
+            single_rhs[i] = val
+        solver.solve(single_rhs, single_x)
+        for i in range(n):
+            expected[r * n + i] = single_x[i]
+
+    var block_x = List[Float64](length=max_rhs * n, fill=0.0)
+    for count in [1, 2, 3, 4, 5, 7, 8, 10, 12]:
+        for i in range(len(block_x)):
+            block_x[i] = 0.0
+        solver.solve_block(rhs_all, block_x, count)
+        var exp_bits = expected.unsafe_ptr().unsafe_bitcast[UInt64]()
+        var act_bits = block_x.unsafe_ptr().unsafe_bitcast[UInt64]()
+        for i in range(count * n):
+            assert_equal(act_bits[unsafe_offset=i], exp_bits[unsafe_offset=i])
+
+    # Nonzero offsets into column-major buffers.
+    for i in range(len(block_x)):
+        block_x[i] = 0.0
+    solver.solve_block(rhs_all, block_x, 5, rhs_offset=3 * n, x_offset=2 * n)
+    var exp_bits = expected.unsafe_ptr().unsafe_bitcast[UInt64]()
+    var act_bits = block_x.unsafe_ptr().unsafe_bitcast[UInt64]()
+    for i in range(5 * n):
+        assert_equal(act_bits[unsafe_offset=2 * n + i], exp_bits[unsafe_offset=3 * n + i])
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()

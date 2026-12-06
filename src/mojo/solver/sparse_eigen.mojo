@@ -207,6 +207,8 @@ struct _Lanczos(Movable):
     var mass_basis: List[Float64]
     var rhs: List[Float64]
     var solution: List[Float64]
+    var block_rhs: List[Float64]
+    var block_solution: List[Float64]
     var projected: List[Float64]
     var coefficients: List[Float64]
     var pass_coefficients: List[Float64]
@@ -230,6 +232,10 @@ struct _Lanczos(Movable):
         self.rhs.resize(n, 0.0)
         self.solution = []
         self.solution.resize(n, 0.0)
+        self.block_rhs = []
+        self.block_rhs.resize(n * block, 0.0)
+        self.block_solution = []
+        self.block_solution.resize(n * block, 0.0)
         self.projected = []
         self.projected.resize(self.columns * self.columns, 0.0)
         self.coefficients = []
@@ -316,6 +322,35 @@ struct _Lanczos(Movable):
         var removed = self._orthogonalize(column, column)
         return self._accept(mass, column, removed) > 0.0
 
+    def _add_random_block(
+        mut self,
+        mut factor: SparseLDLT,
+        mass: _SymmetricOperator,
+        mut random: _Random,
+        count: Int,
+        start_column: Int,
+    ) -> Int:
+        """Generate `count` random vectors, solve them together, and orthonormalize in order."""
+        var n = self.n
+        for c in range(count):
+            for i in range(n):
+                self.solution[i] = random.next()
+            mass.apply(self.solution, 0, self.block_rhs, c * n)
+        factor.solve_block(self.block_rhs, self.block_solution, count)
+        self.solves += count
+        var accepted = 0
+        var solved = self.block_solution.unsafe_ptr()
+        for c in range(count):
+            var target = start_column + accepted
+            var destination = self._vector(target)
+            var source = solved.unsafe_offset(c * n)
+            for i in range(n):
+                destination[unsafe_offset=i] = source[unsafe_offset=i]
+            var removed = self._orthogonalize(target, target)
+            if self._accept(mass, target, removed) > 0.0:
+                accepted += 1
+        return accepted
+
     def _expand(
         mut self, mut factor: SparseLDLT, mass: _SymmetricOperator, mut random: _Random
     ) -> Int:
@@ -332,12 +367,18 @@ struct _Lanczos(Movable):
         var accepted = 0
         for p in range(self.block * self.block):
             self.coupling[p] = 0.0
+        if count > 0:
+            factor.solve_block(
+                self.mass_basis, self.block_solution, count, rhs_offset=first * n, x_offset=0
+            )
+            self.solves += count
+        var solved = self.block_solution.unsafe_ptr()
         for c in range(count):
             var target = self.size + accepted
-            var source = self._mass_vector(first + c)
+            var destination = self._vector(target)
+            var source = solved.unsafe_offset(c * n)
             for i in range(n):
-                self.rhs[i] = source[unsafe_offset=i]
-            self._solve_into(factor, target)
+                destination[unsafe_offset=i] = source[unsafe_offset=i]
             var removed = self._orthogonalize(target, target)
             for j in range(self.size):
                 self.projected[j * columns + first + c] = self.coefficients[j]
@@ -351,11 +392,18 @@ struct _Lanczos(Movable):
         self.expanded = self.size
         # Fresh directions keep the block full, so a subspace that closed
         # early still reaches every copy of a repeated eigenvalue.
-        for _ in range(self.block - accepted):
-            if self.expanded + accepted >= n:
-                break
-            if self._add_random(factor, mass, random, self.expanded + accepted):
-                accepted += 1
+        var missing = self.block - accepted
+        if missing > 0:
+            if self.expanded + self.block <= n:
+                accepted += self._add_random_block(
+                    factor, mass, random, missing, self.expanded + accepted
+                )
+            else:
+                for _ in range(missing):
+                    if self.expanded + accepted >= n:
+                        break
+                    if self._add_random(factor, mass, random, self.expanded + accepted):
+                        accepted += 1
         return accepted
 
     def _ritz(mut self) -> Bool:
@@ -436,9 +484,7 @@ def _lanczos_modes(
     result.eigenvalues.clear()
     result.vectors.clear()
 
-    for _ in range(block):
-        if state._add_random(factor, mass, random, state.size):
-            state.size += 1
+    state.size = state._add_random_block(factor, mass, random, block, 0)
 
     var found = 0
     var done = state.size == 0
@@ -492,24 +538,33 @@ def _lanczos_modes(
     mass_vector.resize(n, 0.0)
     result.vectors.resize(n * found, 0.0)
     var e = state.expanded
-    for mode in range(found):
-        state._combine(mode, True, unsafe_untrack(state.rhs.unsafe_ptr()))
-        factor.solve(state.rhs, state.solution)
-        result.solves += 1
-        mass.apply(state.solution, 0, mass_vector, 0)
-        var squared = 0.0
-        var weighted = 0.0
-        for i in range(n):
-            squared += state.solution[i] * mass_vector[i]
-            weighted += _sign_weight(i) * state.solution[i]
-        if not (squared > 0.0):
-            return
-        var scale = 1.0 / sqrt(squared)
-        if weighted < 0.0:
-            scale = -scale
-        for i in range(n):
-            result.vectors[mode * n + i] = scale * state.solution[i]
-        result.eigenvalues.append(1.0 / state.theta[e - 1 - mode])
+    var start_mode = 0
+    while start_mode < found:
+        var chunk = min(state.block, found - start_mode)
+        var rhs_ptr = unsafe_untrack(state.block_rhs.unsafe_ptr())
+        for c in range(chunk):
+            state._combine(start_mode + c, True, rhs_ptr.unsafe_offset(c * n))
+        factor.solve_block(state.block_rhs, state.block_solution, chunk)
+        result.solves += chunk
+        for c in range(chunk):
+            var mode = start_mode + c
+            var sol_base = c * n
+            mass.apply(state.block_solution, sol_base, mass_vector, 0)
+            var squared = 0.0
+            var weighted = 0.0
+            for i in range(n):
+                var value = state.block_solution[sol_base + i]
+                squared += value * mass_vector[i]
+                weighted += _sign_weight(i) * value
+            if not (squared > 0.0):
+                return
+            var scale = 1.0 / sqrt(squared)
+            if weighted < 0.0:
+                scale = -scale
+            for i in range(n):
+                result.vectors[mode * n + i] = scale * state.block_solution[sol_base + i]
+            result.eigenvalues.append(1.0 / state.theta[e - 1 - mode])
+        start_mode += chunk
     result.count = found
     result.converged = True
 

@@ -1073,6 +1073,175 @@ def _update_columns[
 
 
 @always_inline
+def _update_columns_block[
+    rank: Int, nrhs: Int
+](
+    dst: Pointer[Float64, MutUntrackedOrigin],
+    a: Pointer[Float64, MutUntrackedOrigin],
+    b: Pointer[Float64, MutUntrackedOrigin],
+    c: Pointer[Float64, MutUntrackedOrigin],
+    d: Pointer[Float64, MutUntrackedOrigin],
+    count: Int,
+    alpha: SIMD[DType.float64, nrhs],
+    beta: SIMD[DType.float64, nrhs],
+    gamma: SIMD[DType.float64, nrhs],
+    delta: SIMD[DType.float64, nrhs],
+):
+    comptime Vec = SIMD[DType.float64, nrhs]
+    var i = 0
+    while i + 2 <= count:
+        var v0 = dst.unsafe_load[width=nrhs, alignment=1](i * nrhs)
+        var v1 = dst.unsafe_load[width=nrhs, alignment=1]((i + 1) * nrhs)
+        v0 = fma(Vec(a[unsafe_offset=i]), alpha, v0)
+        v1 = fma(Vec(a[unsafe_offset=i + 1]), alpha, v1)
+
+        comptime if rank == 4:
+            v0 = fma(Vec(b[unsafe_offset=i]), beta, v0)
+            v1 = fma(Vec(b[unsafe_offset=i + 1]), beta, v1)
+            v0 = fma(Vec(c[unsafe_offset=i]), gamma, v0)
+            v1 = fma(Vec(c[unsafe_offset=i + 1]), gamma, v1)
+            v0 = fma(Vec(d[unsafe_offset=i]), delta, v0)
+            v1 = fma(Vec(d[unsafe_offset=i + 1]), delta, v1)
+        dst.unsafe_store[width=nrhs, alignment=1](i * nrhs, v0)
+        dst.unsafe_store[width=nrhs, alignment=1]((i + 1) * nrhs, v1)
+        i += 2
+    if i < count:
+        var v0 = dst.unsafe_load[width=nrhs, alignment=1](i * nrhs)
+        v0 = fma(Vec(a[unsafe_offset=i]), alpha, v0)
+
+        comptime if rank == 4:
+            v0 = fma(Vec(b[unsafe_offset=i]), beta, v0)
+            v0 = fma(Vec(c[unsafe_offset=i]), gamma, v0)
+            v0 = fma(Vec(d[unsafe_offset=i]), delta, v0)
+        dst.unsafe_store[width=nrhs, alignment=1](i * nrhs, v0)
+
+
+@always_inline
+def _dot_tail_block[
+    nrhs: Int
+](
+    lhs: Pointer[Float64, MutUntrackedOrigin],
+    rhs: Pointer[Float64, MutUntrackedOrigin],
+    count: Int,
+) -> SIMD[DType.float64, nrhs]:
+    # Eight striped accumulators with split-half tree reduction match _dot_tail bit-for-bit.
+    comptime Vec = SIMD[DType.float64, nrhs]
+    var s0 = Vec(0.0)
+    var s1 = Vec(0.0)
+    var s2 = Vec(0.0)
+    var s3 = Vec(0.0)
+    var s4 = Vec(0.0)
+    var s5 = Vec(0.0)
+    var s6 = Vec(0.0)
+    var s7 = Vec(0.0)
+    var i = 0
+    while i + 8 <= count:
+        s0 = fma(Vec(lhs[unsafe_offset=i]), rhs.unsafe_load[width=nrhs, alignment=1](i * nrhs), s0)
+        s1 = fma(
+            Vec(lhs[unsafe_offset=i + 1]),
+            rhs.unsafe_load[width=nrhs, alignment=1]((i + 1) * nrhs),
+            s1,
+        )
+        s2 = fma(
+            Vec(lhs[unsafe_offset=i + 2]),
+            rhs.unsafe_load[width=nrhs, alignment=1]((i + 2) * nrhs),
+            s2,
+        )
+        s3 = fma(
+            Vec(lhs[unsafe_offset=i + 3]),
+            rhs.unsafe_load[width=nrhs, alignment=1]((i + 3) * nrhs),
+            s3,
+        )
+        s4 = fma(
+            Vec(lhs[unsafe_offset=i + 4]),
+            rhs.unsafe_load[width=nrhs, alignment=1]((i + 4) * nrhs),
+            s4,
+        )
+        s5 = fma(
+            Vec(lhs[unsafe_offset=i + 5]),
+            rhs.unsafe_load[width=nrhs, alignment=1]((i + 5) * nrhs),
+            s5,
+        )
+        s6 = fma(
+            Vec(lhs[unsafe_offset=i + 6]),
+            rhs.unsafe_load[width=nrhs, alignment=1]((i + 6) * nrhs),
+            s6,
+        )
+        s7 = fma(
+            Vec(lhs[unsafe_offset=i + 7]),
+            rhs.unsafe_load[width=nrhs, alignment=1]((i + 7) * nrhs),
+            s7,
+        )
+        i += 8
+    var value = ((s0 + s4) + (s2 + s6)) + ((s1 + s5) + (s3 + s7))
+    for j in range(i, count):
+        value += Vec(lhs[unsafe_offset=j]) * rhs.unsafe_load[width=nrhs, alignment=1](j * nrhs)
+    return value
+
+
+@always_inline
+def _dot_tail2_block[
+    nrhs: Int
+](
+    a: Pointer[Float64, MutUntrackedOrigin],
+    b: Pointer[Float64, MutUntrackedOrigin],
+    rhs: Pointer[Float64, MutUntrackedOrigin],
+    count: Int,
+) -> Tuple[SIMD[DType.float64, nrhs], SIMD[DType.float64, nrhs]]:
+    comptime Vec = SIMD[DType.float64, nrhs]
+    var a0 = Vec(0.0)
+    var a1 = Vec(0.0)
+    var a2 = Vec(0.0)
+    var a3 = Vec(0.0)
+    var a4 = Vec(0.0)
+    var a5 = Vec(0.0)
+    var a6 = Vec(0.0)
+    var a7 = Vec(0.0)
+    var b0 = Vec(0.0)
+    var b1 = Vec(0.0)
+    var b2 = Vec(0.0)
+    var b3 = Vec(0.0)
+    var b4 = Vec(0.0)
+    var b5 = Vec(0.0)
+    var b6 = Vec(0.0)
+    var b7 = Vec(0.0)
+    var i = 0
+    while i + 8 <= count:
+        var r0 = rhs.unsafe_load[width=nrhs, alignment=1](i * nrhs)
+        a0 = fma(Vec(a[unsafe_offset=i]), r0, a0)
+        b0 = fma(Vec(b[unsafe_offset=i]), r0, b0)
+        var r1 = rhs.unsafe_load[width=nrhs, alignment=1]((i + 1) * nrhs)
+        a1 = fma(Vec(a[unsafe_offset=i + 1]), r1, a1)
+        b1 = fma(Vec(b[unsafe_offset=i + 1]), r1, b1)
+        var r2 = rhs.unsafe_load[width=nrhs, alignment=1]((i + 2) * nrhs)
+        a2 = fma(Vec(a[unsafe_offset=i + 2]), r2, a2)
+        b2 = fma(Vec(b[unsafe_offset=i + 2]), r2, b2)
+        var r3 = rhs.unsafe_load[width=nrhs, alignment=1]((i + 3) * nrhs)
+        a3 = fma(Vec(a[unsafe_offset=i + 3]), r3, a3)
+        b3 = fma(Vec(b[unsafe_offset=i + 3]), r3, b3)
+        var r4 = rhs.unsafe_load[width=nrhs, alignment=1]((i + 4) * nrhs)
+        a4 = fma(Vec(a[unsafe_offset=i + 4]), r4, a4)
+        b4 = fma(Vec(b[unsafe_offset=i + 4]), r4, b4)
+        var r5 = rhs.unsafe_load[width=nrhs, alignment=1]((i + 5) * nrhs)
+        a5 = fma(Vec(a[unsafe_offset=i + 5]), r5, a5)
+        b5 = fma(Vec(b[unsafe_offset=i + 5]), r5, b5)
+        var r6 = rhs.unsafe_load[width=nrhs, alignment=1]((i + 6) * nrhs)
+        a6 = fma(Vec(a[unsafe_offset=i + 6]), r6, a6)
+        b6 = fma(Vec(b[unsafe_offset=i + 6]), r6, b6)
+        var r7 = rhs.unsafe_load[width=nrhs, alignment=1]((i + 7) * nrhs)
+        a7 = fma(Vec(a[unsafe_offset=i + 7]), r7, a7)
+        b7 = fma(Vec(b[unsafe_offset=i + 7]), r7, b7)
+        i += 8
+    var va = ((a0 + a4) + (a2 + a6)) + ((a1 + a5) + (a3 + a7))
+    var vb = ((b0 + b4) + (b2 + b6)) + ((b1 + b5) + (b3 + b7))
+    for j in range(i, count):
+        var r = rhs.unsafe_load[width=nrhs, alignment=1](j * nrhs)
+        va += Vec(a[unsafe_offset=j]) * r
+        vb += Vec(b[unsafe_offset=j]) * r
+    return (va, vb)
+
+
+@always_inline
 def _update_runs[
     rank: Int
 ](
@@ -2216,6 +2385,8 @@ struct SparseLDLT(Movable):
     var gpu_requested: Bool
     var _time_numeric: Bool
     var _trace: LinearTrace
+    var _work_block: List[Float64]
+    var _solve_tail_block: List[Float64]
 
     def __init__(out self, threads: Int = 0):
         self._threads = max(1, num_performance_cores() if threads == 0 else threads)
@@ -2267,6 +2438,8 @@ struct SparseLDLT(Movable):
         self.gpu_requested = False
         self._time_numeric = getenv("STRUT_LDLT_TIMING") == "1"
         self._trace = LinearTrace()
+        self._work_block = []
+        self._solve_tail_block = []
 
     def uses_gpu(self) -> Bool:
         return Bool(self._gpu)
@@ -2946,14 +3119,21 @@ struct SparseLDLT(Movable):
         """Solve with the last successful factor and pre-sized vectors."""
         var n = len(self._order)
         debug_assert(self._valid and len(rhs) == n and len(x) == n, "invalid sparse LDLT solve")
+        self._solve_single_ptr(unsafe_untrack(rhs.unsafe_ptr()), unsafe_untrack(x.unsafe_ptr()))
+        self._trace.solution(rhs, x)
+
+    def _solve_single_ptr(
+        mut self,
+        b: Pointer[Float64, ImmUntrackedOrigin],
+        output: Pointer[Float64, MutUntrackedOrigin],
+    ):
+        var n = len(self._order)
         var order = self._order.unsafe_ptr()
         var col_start = self._col_start.unsafe_ptr()
         var panels = self._panel_start.unsafe_ptr()
         var row_ptr = self._panel_row_ptr.unsafe_ptr()
         var rows = unsafe_untrack(self._panel_rows.unsafe_ptr())
         var factor = unsafe_untrack(self._factor.unsafe_ptr())
-        var b = rhs.unsafe_ptr()
-        var output = x.unsafe_ptr()
         var y = unsafe_untrack(self._work.unsafe_ptr())
         var scratch = unsafe_untrack(self._solve_tail.unsafe_ptr())
         for i in range(n):
@@ -3087,4 +3267,246 @@ struct SparseLDLT(Movable):
                     y[unsafe_offset=j] = pivot_rhs
         for i in range(n):
             output[unsafe_offset=order[unsafe_offset=i]] = y[unsafe_offset=i]
-        self._trace.solution(rhs, x)
+
+    def solve_block(
+        mut self,
+        rhs: List[Float64],
+        mut x: List[Float64],
+        rhs_count: Int,
+        rhs_offset: Int = 0,
+        x_offset: Int = 0,
+    ):
+        """Solve `rhs_count` column-major right-hand sides with identical per-RHS arithmetic."""
+        var n = len(self._order)
+        debug_assert(
+            self._valid
+            and rhs_count >= 0
+            and rhs_offset >= 0
+            and x_offset >= 0
+            and rhs_offset + rhs_count * n <= len(rhs)
+            and x_offset + rhs_count * n <= len(x),
+            "invalid sparse LDLT block solve",
+        )
+        if rhs_count == 0 or n == 0:
+            return
+        var b_ptr = unsafe_untrack(rhs.unsafe_ptr()).unsafe_offset(rhs_offset)
+        var x_ptr = unsafe_untrack(x.unsafe_ptr()).unsafe_offset(x_offset)
+        var done = 0
+        while done < rhs_count:
+            var rem = rhs_count - done
+            if rem == 1:
+                self._solve_single_ptr(b_ptr.unsafe_offset(done * n), x_ptr.unsafe_offset(done * n))
+                done += 1
+            elif rem <= 4:
+                self._solve_block_fixed[4](
+                    b_ptr.unsafe_offset(done * n), x_ptr.unsafe_offset(done * n), rem
+                )
+                done += rem
+            else:
+                var batch = min(8, rem)
+                self._solve_block_fixed[8](
+                    b_ptr.unsafe_offset(done * n), x_ptr.unsafe_offset(done * n), batch
+                )
+                done += batch
+
+    def _solve_block_fixed[
+        nrhs: Int
+    ](
+        mut self,
+        b: Pointer[Float64, ImmUntrackedOrigin],
+        output: Pointer[Float64, MutUntrackedOrigin],
+        active: Int,
+    ):
+        comptime Vec = SIMD[DType.float64, nrhs]
+        var n = len(self._order)
+        if len(self._work_block) < n * nrhs:
+            self._work_block.resize(n * nrhs, 0.0)
+        if len(self._solve_tail_block) < self._max_front * nrhs:
+            self._solve_tail_block.resize(self._max_front * nrhs, 0.0)
+        var order = self._order.unsafe_ptr()
+        var col_start = self._col_start.unsafe_ptr()
+        var panels = self._panel_start.unsafe_ptr()
+        var row_ptr = self._panel_row_ptr.unsafe_ptr()
+        var rows = unsafe_untrack(self._panel_rows.unsafe_ptr())
+        var factor = unsafe_untrack(self._factor.unsafe_ptr())
+        var y = unsafe_untrack(self._work_block.unsafe_ptr())
+        var scratch = unsafe_untrack(self._solve_tail_block.unsafe_ptr())
+
+        for i in range(n):
+            var src_row = order[unsafe_offset=i]
+            var dst_row = y.unsafe_offset(i * nrhs)
+            for r in range(active):
+                dst_row[unsafe_offset=r] = b[unsafe_offset=r * n + src_row]
+            for r in range(active, nrhs):
+                dst_row[unsafe_offset=r] = 0.0
+
+        for s in range(self.supernode_count()):
+            var start = panels[unsafe_offset=s]
+            var end = panels[unsafe_offset=s + 1]
+            var start_row = row_ptr[unsafe_offset=s]
+            var count = row_ptr[unsafe_offset=s + 1] - start_row
+            for j in range(start, end):
+                var pivot_rhs = y.unsafe_load[width=nrhs, alignment=1](j * nrhs)
+                var base = col_start[unsafe_offset=j] - j
+                for i in range(j + 1, end):
+                    var yi = y.unsafe_load[width=nrhs, alignment=1](i * nrhs)
+                    y.unsafe_store[width=nrhs, alignment=1](
+                        i * nrhs, yi - Vec(factor[unsafe_offset=base + i]) * pivot_rhs
+                    )
+            if count == 0:
+                continue
+            var index = rows.unsafe_offset(start_row)
+            var direct = (
+                count >= 16
+                and Int(index[unsafe_offset=count - 1]) - Int(index[unsafe_offset=0]) == count - 1
+            )
+            var buffered = not direct and count >= 24 and end - start >= 4
+            if direct or buffered:
+                var tail = y.unsafe_offset(
+                    Int(index[unsafe_offset=0]) * nrhs
+                ) if direct else scratch
+                if buffered:
+                    for i in range(count):
+                        tail.unsafe_store[width=nrhs, alignment=1](
+                            i * nrhs,
+                            y.unsafe_load[width=nrhs, alignment=1](
+                                Int(index[unsafe_offset=i]) * nrhs
+                            ),
+                        )
+                var j = start
+                while j + 4 <= end:
+                    _update_columns_block[4, nrhs](
+                        tail,
+                        factor.unsafe_offset(col_start[unsafe_offset=j] - j + end),
+                        factor.unsafe_offset(col_start[unsafe_offset=j + 1] - (j + 1) + end),
+                        factor.unsafe_offset(col_start[unsafe_offset=j + 2] - (j + 2) + end),
+                        factor.unsafe_offset(col_start[unsafe_offset=j + 3] - (j + 3) + end),
+                        count,
+                        -y.unsafe_load[width=nrhs, alignment=1](j * nrhs),
+                        -y.unsafe_load[width=nrhs, alignment=1]((j + 1) * nrhs),
+                        -y.unsafe_load[width=nrhs, alignment=1]((j + 2) * nrhs),
+                        -y.unsafe_load[width=nrhs, alignment=1]((j + 3) * nrhs),
+                    )
+                    j += 4
+                while j < end:
+                    var external = factor.unsafe_offset(col_start[unsafe_offset=j] - j + end)
+                    _update_columns_block[1, nrhs](
+                        tail,
+                        external,
+                        external,
+                        external,
+                        external,
+                        count,
+                        -y.unsafe_load[width=nrhs, alignment=1](j * nrhs),
+                        Vec(0.0),
+                        Vec(0.0),
+                        Vec(0.0),
+                    )
+                    j += 1
+                if buffered:
+                    for i in range(count):
+                        y.unsafe_store[width=nrhs, alignment=1](
+                            Int(index[unsafe_offset=i]) * nrhs,
+                            tail.unsafe_load[width=nrhs, alignment=1](i * nrhs),
+                        )
+            else:
+                for j in range(start, end):
+                    var pivot_rhs = y.unsafe_load[width=nrhs, alignment=1](j * nrhs)
+                    var external = factor.unsafe_offset(col_start[unsafe_offset=j] - j + end)
+                    for i in range(count):
+                        var row = Int(index[unsafe_offset=i]) * nrhs
+                        var yi = y.unsafe_load[width=nrhs, alignment=1](row)
+                        y.unsafe_store[width=nrhs, alignment=1](
+                            row, yi - Vec(external[unsafe_offset=i]) * pivot_rhs
+                        )
+
+        for s in range(self.supernode_count() - 1, -1, -1):
+            var start = panels[unsafe_offset=s]
+            var end = panels[unsafe_offset=s + 1]
+            var start_row = row_ptr[unsafe_offset=s]
+            var count = row_ptr[unsafe_offset=s + 1] - start_row
+            var index = rows.unsafe_offset(start_row)
+            var direct = (
+                count >= 16
+                and Int(index[unsafe_offset=count - 1]) - Int(index[unsafe_offset=0]) == count - 1
+            )
+            var buffered = not direct and count >= 24 and end - start >= 4
+            if direct or buffered:
+                var tail = y.unsafe_offset(
+                    Int(index[unsafe_offset=0]) * nrhs
+                ) if direct else scratch
+                if buffered:
+                    for i in range(count):
+                        tail.unsafe_store[width=nrhs, alignment=1](
+                            i * nrhs,
+                            y.unsafe_load[width=nrhs, alignment=1](
+                                Int(index[unsafe_offset=i]) * nrhs
+                            ),
+                        )
+                var j = end - 1
+
+                comptime if FLOAT64_SIMD_WIDTH >= 8:
+                    while j - 1 >= start:
+                        var dots = _dot_tail2_block[nrhs](
+                            factor.unsafe_offset(col_start[unsafe_offset=j] - j + end),
+                            factor.unsafe_offset(col_start[unsafe_offset=j - 1] - (j - 1) + end),
+                            tail,
+                            count,
+                        )
+                        var p0 = y.unsafe_load[width=nrhs, alignment=1](j * nrhs) / Vec(
+                            factor[unsafe_offset=col_start[unsafe_offset=j]]
+                        )
+                        var base0 = col_start[unsafe_offset=j] - j
+                        for i in range(j + 1, end):
+                            p0 -= Vec(factor[unsafe_offset=base0 + i]) * y.unsafe_load[
+                                width=nrhs, alignment=1
+                            ](i * nrhs)
+                        y.unsafe_store[width=nrhs, alignment=1](j * nrhs, p0 - dots[0])
+
+                        var col1 = j - 1
+                        var p1 = y.unsafe_load[width=nrhs, alignment=1](col1 * nrhs) / Vec(
+                            factor[unsafe_offset=col_start[unsafe_offset=col1]]
+                        )
+                        var base1 = col_start[unsafe_offset=col1] - col1
+                        for i in range(col1 + 1, end):
+                            p1 -= Vec(factor[unsafe_offset=base1 + i]) * y.unsafe_load[
+                                width=nrhs, alignment=1
+                            ](i * nrhs)
+                        y.unsafe_store[width=nrhs, alignment=1](col1 * nrhs, p1 - dots[1])
+                        j -= 2
+                while j >= start:
+                    var pivot_rhs = y.unsafe_load[width=nrhs, alignment=1](j * nrhs) / Vec(
+                        factor[unsafe_offset=col_start[unsafe_offset=j]]
+                    )
+                    var base = col_start[unsafe_offset=j] - j
+                    for i in range(j + 1, end):
+                        pivot_rhs -= Vec(factor[unsafe_offset=base + i]) * y.unsafe_load[
+                            width=nrhs, alignment=1
+                        ](i * nrhs)
+                    var external = factor.unsafe_offset(base).unsafe_offset(end)
+                    y.unsafe_store[width=nrhs, alignment=1](
+                        j * nrhs, pivot_rhs - _dot_tail_block[nrhs](external, tail, count)
+                    )
+                    j -= 1
+            else:
+                for j in range(end - 1, start - 1, -1):
+                    var pivot_rhs = y.unsafe_load[width=nrhs, alignment=1](j * nrhs) / Vec(
+                        factor[unsafe_offset=col_start[unsafe_offset=j]]
+                    )
+                    var base = col_start[unsafe_offset=j] - j
+                    for i in range(j + 1, end):
+                        pivot_rhs -= Vec(factor[unsafe_offset=base + i]) * y.unsafe_load[
+                            width=nrhs, alignment=1
+                        ](i * nrhs)
+                    var external = factor.unsafe_offset(base).unsafe_offset(end)
+                    for i in range(count):
+                        pivot_rhs -= Vec(external[unsafe_offset=i]) * y.unsafe_load[
+                            width=nrhs, alignment=1
+                        ](Int(index[unsafe_offset=i]) * nrhs)
+                    y.unsafe_store[width=nrhs, alignment=1](j * nrhs, pivot_rhs)
+
+        for i in range(n):
+            var dst_row = order[unsafe_offset=i]
+            var src_row = y.unsafe_offset(i * nrhs)
+            for r in range(active):
+                output[unsafe_offset=r * n + dst_row] = src_row[unsafe_offset=r]
