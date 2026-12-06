@@ -9,7 +9,7 @@ Current timings against OpenSees are in [benchmark-opensees-examples.md](./bench
 One row per experiment, in the table for its area:
 
 - **Change**: what was done, specific enough to recognise the same idea later.
-- **Result**: before and after on a named case, with the thread count. Say how it was measured if it was not `scripts/ab_compare.py` on a quiet machine.
+- **Result**: before and after on a named case, with the thread count. Say how it was measured if you used a tool other than `scripts/ab_compare.py`.
 - **Status**: `kept`, `reverted`, `rejected` (measured, not worth it), or `open` (not built, or built and not measured).
 - **Why**, for anything not kept: the reason, so the next person can tell whether it still applies.
 
@@ -18,7 +18,7 @@ Results that were taken while other jobs were running are marked "under load". T
 ## Measuring: mistakes already made
 
 - **OpenSees threads.** The pinned conda OpenSees starts about 15 BLAS threads unless `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1` are set. That slows it on small models that reach LAPACK: `opensees_example_mrf_panel_zone_pushover` took 5.4 s unpinned and 1.09 s pinned. Numbers published before 2026-11-27 were unpinned. The harness now pins and records the setting. Pinning does not change the mega-tall: 845.0 s pinned, 845.1 s unpinned.
-- **Thread scaling under load.** With four agents building and two OpenSees jobs running, 4-to-8-thread factorization results reversed between runs. Take scaling numbers with the 1-minute load below 2, and print the load next to each number.
+- **Thread scaling under load.** With four agents building and two OpenSees jobs running, 4-to-8-thread factorization results reversed between runs.
 - **A script that errors is not a comparison.** On the two unconfined Ex9c sections OpenSees stops converging at step 24 of 100 and the script then dies on an undefined variable, while Strut completes the history. The old harness recorded a time for both engines. The manifests now carry `benchmark_skip` with the reason and the runner leaves them out.
 - **Zero is not a time.** The harness used to record 0 µs for OpenSees on all 17 Ex7/Ex8 cases and report OK, because its compute-only wrapper differed from the parity path and the script failed inside OpenSees. A zero or missing time is now a failure.
 - **Model build is outside "analysis time".** The mega-tall spent 24 s building its model next to a 27 s solve, and no table showed it. Check `phase_times_us.json` (`model_build_dof_map_us`, `case_load_parse_us`) and end-to-end time (`run_benchmarks.py --e2e`) as well.
@@ -293,7 +293,7 @@ The work counts use the release executables at one thread. An allocator interpos
 
 The solver-ready inputs passed A/B at zero relative and absolute tolerance. The 33 cases requiring native Tcl replay matched through that entry point. The two disabled Ex5 and Ex8 OpenSees comparisons reproduced their documented discrepancies in the pinned baseline. The bounds-checked candidate and baseline produced the same 40 recorder files for those two cases.
 
-The timing table uses analysis seconds with recorders enabled. Each cell reports median / minimum from accepted `headroom run --quiet` samples. The six shorter workloads use three alternating pairs.
+The timing table uses analysis seconds with recorders enabled. Each cell reports the median and minimum of samples taken alone on an idle machine. The six shorter workloads use three alternating pairs.
 
 | Workload | Threads | Baseline (s) | Combined (s) | Median ratio | 1-minute load |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -822,7 +822,7 @@ Mega-tall, 40 steps, analysis time, best of three interleaved rounds at 8 thread
 
 So the merged build is 1.60 times faster than main at 8 threads and 1.49 times at 1 thread, and #49 costs the mega-tall 1.0 to 1.3 s at 8 threads and 2.3 to 2.5 s at 1 thread on either side of the merge.
 
-The published benchmarks were then rerun on Strut only, with `scripts/run_benchmarks.py --engine strut` submitted as quiet `headroom` jobs on an idle machine (recorders removed, as on the benchmark page). 510-step mega-tall: 282.9 s at 8 threads and 710.4 s at 1 thread, against 502.3 and 1,066.1 s published at `86cfbe4`; a second pair of runs gave 285.0 and 711.8 s. Peak resident memory is 5.40 and 5.33 GiB, up from 4.24 and 4.20 GiB at `86cfbe4`. 40-step mega-tall: 16.95 and 38.68 s (25.6 and 55.2 s published). `rc_frame3d_force_5x5x8` 0.274 and 0.824 s (0.379 and 0.821 s), `rc_frame3d_disp_pdelta_5x5x8` 0.272 and 0.758 s (0.488 and 0.797 s). The 14 example cases over one second total 6.25 and 14.7 s, slower than the 5.85 and 14.2 s published at `fb7ded9`: on those small models #49 costs more than this work gains. A first attempt at these runs was thrown away: `gvfsd-metadata` was spinning on one core and the 510-step run took 310 s at 8 threads.
+The published benchmarks were then rerun with `scripts/run_benchmarks.py --engine strut`, each run alone on an idle machine, with recorders removed. 510-step mega-tall: 282.9 s at 8 threads and 710.4 s at 1 thread, against 502.3 and 1,066.1 s published at `86cfbe4`; a second pair of runs gave 285.0 and 711.8 s. Peak resident memory is 5.40 and 5.33 GiB, up from 4.24 and 4.20 GiB at `86cfbe4`. 40-step mega-tall: 16.95 and 38.68 s (25.6 and 55.2 s published). `rc_frame3d_force_5x5x8` 0.274 and 0.824 s (0.379 and 0.821 s), `rc_frame3d_disp_pdelta_5x5x8` 0.272 and 0.758 s (0.488 and 0.797 s). The 14 example cases over one second total 6.25 and 14.7 s, slower than the 5.85 and 14.2 s published at `fb7ded9`: on those small models #49 costs more than this work gains. A first attempt at these runs was thrown away: `gvfsd-metadata` was spinning on one core and the 510-step run took 310 s at 8 threads.
 
 `scripts/ci_benchmark.py compare`, 14 timed cases:
 

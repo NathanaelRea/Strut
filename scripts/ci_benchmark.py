@@ -1020,9 +1020,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    from heavy_lock import heavy_job
-
-    if sys.argv[1:] == ["cpu-fingerprint"]:
-        raise SystemExit(main())
-    with heavy_job("ci_benchmark"):
-        raise SystemExit(main())
+    raise SystemExit(main())

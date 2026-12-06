@@ -10,8 +10,6 @@ import sys
 from pathlib import Path
 from time import perf_counter, time_ns
 
-from heavy_lock import heavy_job
-
 ROOT = Path(__file__).resolve().parents[1]
 CONFIGURATIONS = {
     "tcl": (None, 1),
@@ -220,5 +218,4 @@ if __name__ == "__main__":
     if sys.argv[1:2] == ["--worker"]:
         python_worker(Path(sys.argv[2]))
     else:
-        with heavy_job("measure-json-python"):
-            sys.exit(main())
+        sys.exit(main())

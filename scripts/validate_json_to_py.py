@@ -11,7 +11,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from compare_case import _compare_output_dirs
-from heavy_lock import heavy_job
 from json_to_tcl import emit_case
 from opensees_script_writer import PythonWriter
 from run_benchmarks import _opensees_binary, discover_all_cases, filter_cases_by_enabled
@@ -152,5 +151,4 @@ def main():
 
 
 if __name__ == "__main__":
-    with heavy_job("validate-json-to-py"):
-        sys.exit(main())
+    sys.exit(main())

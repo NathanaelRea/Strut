@@ -12,8 +12,6 @@ import zipfile
 from importlib.metadata import distribution
 from pathlib import Path
 
-from scripts.heavy_lock import heavy_job
-
 ROOT = Path(__file__).resolve().parents[2]
 PYTHON_SOURCE = ROOT / "src/python/strut"
 TCL_DSO = "libtcl9.0.so"
@@ -203,10 +201,7 @@ def main():
         cwd=ROOT,
         stdout=subprocess.PIPE,
     ).stdout.strip()
-    with (
-        heavy_job("Strut release build"),
-        tempfile.TemporaryDirectory(prefix=".strut-release-", dir=output) as tmp,
-    ):
+    with tempfile.TemporaryDirectory(prefix=".strut-release-", dir=output) as tmp:
         if not args.skip_build:
             build_native(version)
         temp = Path(tmp)

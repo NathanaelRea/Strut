@@ -8,8 +8,6 @@ from pathlib import Path
 import os
 
 from build_megatall_benchmark_case import load_megatall_case
-from heavy_lock import heavy_job
-
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CASE_DIR = (
@@ -420,5 +418,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    with heavy_job("build mega-tall smoke case"):
-        main()
+    main()

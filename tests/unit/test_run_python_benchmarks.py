@@ -1,6 +1,5 @@
 import csv
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -38,7 +37,6 @@ def test_python_benchmark_checks_both_engines(tmp_path, case):
         capture_output=True,
         text=True,
         timeout=60,
-        env={**os.environ, "STRUT_HEAVY_LOCK": "0"},
     )
     assert result.returncode == 0, result.stdout + result.stderr
     summary = json.loads((tmp_path / "summary.json").read_text())

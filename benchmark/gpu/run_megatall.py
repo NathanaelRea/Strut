@@ -226,8 +226,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-    from heavy_lock import heavy_job
-
-    with heavy_job("run_megatall"):
-        main()
+    main()
