@@ -1012,3 +1012,44 @@ The call-site audit found these filename searches.
   `recorderValue` and reads of a recorder filename can force a flush
   during the loop. Tcl's end-to-end workload therefore measures a
   different publication cadence from Python's per-`analyze` flush.
+
+### Recorder sink and per-value cost
+
+| Date | Change | Result | Status |
+| --- | --- | --- | --- |
+| 2026-12-05 | Replace per-entity scratch files and Python publication with one buffered sink per user recorder file, shared by the Python and Tcl frontends (`eef40350`, fix `ab1c9aed`). | Looped `analyze(1)` now costs the same as one batched call: wall 2.55× → 1.00×, 2,048 nodes 2.25× → 1.01×. Rows no longer stay in memory after they are written. | kept |
+| 2026-12-05 | Borrow element and section inputs while sampling instead of copying them each step (`4966d3e5`). | 3,000-step wall recorder cost 302 → 180 ns/value. The copies' destructors were about 12% of the run with recorders on. | kept |
+| 2026-12-05 | Format `%.{p}g` with an exact fast path for precisions 1–12 that falls back to `strfromd` near ties, near powers of ten, outside [1e-11, 1e13), and under a non-default rounding mode or decimal point (`96197340`). | 180 → 127 ns/value. The formatter takes 31 ns/value against 81 ns for `strfromd`. A differential test checks 6.4 million values against `strfromd`; a one-off run of 56.8 million found no mismatch. | kept |
+
+Recorder files stayed byte-identical throughout. The five Python recorder
+cases and the Tcl loop, looped and batched, hash the same as at `19cd100c`.
+The optimized suite at `96197340` passed 1,430 unit and JSON tests and 1,052
+parity tests, with 21 skips and 8 expected failures.
+
+End-to-end medians after the sink (`ab1c9aed`), measured the same way as the
+before table but with other worktrees' test suites running (1-minute load
+about 7). The two later commits only cut per-value cost.
+
+| Case | Strut before (ms) | Strut after (ms) | Reference after (ms) |
+| --- | ---: | ---: | ---: |
+| `bench_fiber_wall_loop` | 731.35 | 253.50 | 890.84 |
+| `bench_fiber_wall_batch` | 286.42 | 252.74 | 906.11 |
+| `bench_recorder_pushover` | 61.57 | 57.98 | 174.96 |
+| `bench_recorder_nodes_loop` | 848.35 | 112.42 | 197.38 |
+| `bench_recorder_nodes_batch` | 376.71 | 111.74 | 197.67 |
+| `strut_recorder_tcl_loop` | 125.18 | 32.34 | 14.79 |
+
+Per-value cost is the recorder-on minus recorder-off time of the six
+`analyze(500)` calls on the wall, divided by 4,701,000 recorded values, with
+one Strut worker and one BLAS/OMP thread. At `ab1c9aed` eight alternating
+pairs gave Strut 302 ns/value and OpenSeesPy 153 ns/value (1-minute load
+1.5–4.4). At `96197340` three pairs gave Strut 127 ns/value (load about 4).
+In a recorder-on/off `perf` diff at `4966d3e5`, `strfromd` and its helpers
+took about 35% of the recorder cost. Recomputing beam integration rules and
+element state for force and section responses took most of the rest.
+
+The Tcl loop still trails OpenSees Tcl. At `ab1c9aed`, 200 `analyze 1` calls
+with two recorders took 30.8 ms in Strut against 14.7 ms, and 13.9 ms against
+8.1 ms without recorders. Recorders added 16.9 ms in Strut and 6.6 ms in
+OpenSees; the formatter change has since cut part of Strut's share. The
+remaining gap is about half fixed startup and per-command cost.
