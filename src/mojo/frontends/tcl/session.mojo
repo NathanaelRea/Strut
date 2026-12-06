@@ -67,6 +67,7 @@ struct _RecorderGroup(Movable):
     var category: String
     var include_time: Bool
     var lower_force: Bool
+    var close_on_write: Bool
 
     def __init__(out self, tag: Int, var name: String, include_time: Bool):
         self.sink = None
@@ -77,6 +78,7 @@ struct _RecorderGroup(Movable):
         self.category = ""
         self.include_time = include_time
         self.lower_force = False
+        self.close_on_write = False
 
     def __deinit__(deinit self):
         if self.sink:
@@ -320,10 +322,13 @@ struct _TclSessionScript:
         var name = String()
         var include_time = False
         var series = -1
+        var close_on_write = False
         for i in range(2, count - 1):
             var flag = word(words, i)
             if flag in ["-file", "-xml"]:
                 name = word(words, i + 1)
+            elif flag == "-closeOnWrite":
+                close_on_write = True
             elif flag in ["-time", "-load"]:
                 include_time = True
             elif flag == "-timeSeries":
@@ -332,6 +337,7 @@ struct _TclSessionScript:
         for i in range(len(self.recorder_groups)):
             require(self.recorder_groups[i].name != name, "reused interactive recorder filename")
         var group = _RecorderGroup(self.session.recorder_tag - 1, name^, include_time)
+        group.close_on_write = close_on_write
         for i in range(start, len(self.session.builder.input.recorders)):
             ref rec = self.session.builder.input.recorders[i]
             if self.session.live and series >= 0:
@@ -433,7 +439,14 @@ struct _TclSessionScript:
             # The script reads the time column. The replay artifact omits it.
             group.sink_path = self.session.output + "/__streams/" + String(group.tag)
         make_output_dir(dirname(group.sink_path))
-        var stream = RecorderSink(group.sink_path, 17, True, group.include_time, envelope)
+        var stream = RecorderSink(
+            group.sink_path,
+            17,
+            True,
+            group.include_time,
+            envelope,
+            close_on_write=group.close_on_write,
+        )
         var sink = unsafe_alloc[RecorderSink](1)
         sink.unsafe_write(stream^)
         group.sink = sink
@@ -443,6 +456,19 @@ struct _TclSessionScript:
             rec.sink_stride = 2 if group.lower_force else 1
             rec.query_time = False
         self.recorder_groups.append(group^)
+
+    def release_unused_recorder_groups(mut self):
+        """Frees the groups whose sink no recorder input points to any more."""
+        for index in range(len(self.recorder_groups) - 1, -1, -1):
+            ref group = self.recorder_groups[index]
+            var used = False
+            if group.sink:
+                for rec in self.session.builder.input.recorders:
+                    if rec.sink and rec.sink.value() == group.sink.value():
+                        used = True
+                        break
+            if not used:
+                _ = self.recorder_groups.pop(index)
 
     def record_static(mut self) raises:
         for index in range(len(self.recorder_groups)):
@@ -1002,12 +1028,12 @@ def _session_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
             if state[].domain_replay:
                 require(result_string(interp) == "0", "failed analysis during domains replay")
                 return 0
-        if (
-            command == "remove"
-            and args.token(1) not in ["mp", "MPconstraint"]
-            and not state[].session.opened
-        ):
-            state[].recorder_groups.clear()
+        if command == "remove" and not state[].session.opened:
+            # Each group owns the sink its recorder inputs point to. Free a
+            # group only once the builder has dropped those inputs; other
+            # removals keep recording, as in OpenSees.
+            if args.token(1) == "recorders":
+                state[].release_unused_recorder_groups()
         if state[].session.live and command in [
             "analyze",
             "nodeDisp",

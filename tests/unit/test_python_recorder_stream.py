@@ -1,4 +1,9 @@
-def _configure(ops, path, *, envelope=False):
+import importlib
+
+import pytest
+
+
+def _configure(ops, path, *, envelope=False, close_on_write=False):
     ops.wipe()
     ops.model("basic", "-ndm", 1, "-ndf", 1)
     ops.node(1, 0)
@@ -13,6 +18,7 @@ def _configure(ops, path, *, envelope=False):
         "EnvelopeNode" if envelope else "Node",
         "-file",
         str(path),
+        *(["-closeOnWrite"] if close_on_write else []),
         "-node",
         2,
         "-dof",
@@ -78,6 +84,29 @@ def test_recorder_keeps_open_file_after_path_replacement(tmp_path):
         original.write_bytes(b"")
         assert ops.analyze(1) == 0
         assert original.read_bytes() == b"\0" * 8 + b"0.3\n"
+    finally:
+        ops.wipe()
+
+
+@pytest.mark.parametrize("engine", ["strut.opensees", "openseespy.opensees"])
+def test_close_on_write_reopens_path_after_replacement(tmp_path, engine):
+    # DataFileStream with -closeOnWrite reopens the pathname in append mode
+    # for every row, so a replaced file gets the next rows and a truncated
+    # file gets no zero-filled gap.
+    ops = importlib.import_module(engine)
+    path = tmp_path / "rows.out"
+    original = tmp_path / "original.out"
+    try:
+        _configure(ops, path, close_on_write=True)
+        assert ops.analyze(1) == 0
+        path.rename(original)
+        path.write_bytes(b"replacement\n")
+        assert ops.analyze(1) == 0
+        assert original.read_bytes() == b"0.1\n"
+        assert path.read_bytes() == b"replacement\n0.2\n"
+        path.write_bytes(b"")
+        assert ops.analyze(1) == 0
+        assert path.read_bytes() == b"0.3\n"
     finally:
         ops.wipe()
 

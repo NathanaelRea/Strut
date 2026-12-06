@@ -18,6 +18,7 @@ struct FileRecorder(Movable):
     var envelope: Bool
     var xml: Bool
     var xml_metadata: String
+    var close_on_write: Bool
 
     def __init__(out self, args: ValueArgs, dimension: Int) raises:
         self.sink = None
@@ -28,6 +29,7 @@ struct FileRecorder(Movable):
         self.envelope = args.word(1) in ["EnvelopeNode", "EnvelopeElement"]
         self.xml = False
         self.xml_metadata = ""
+        self.close_on_write = False
         for i in range(2, args.count() - 1):
             var flag = args.token(i)
             if flag in ["-file", "-xml"]:
@@ -37,6 +39,8 @@ struct FileRecorder(Movable):
                 self.xml = flag == "-xml"
             elif flag == "-precision":
                 self.precision = args.integer(i + 1)
+            elif flag == "-closeOnWrite":
+                self.close_on_write = True
         expect(self.path != "", "recorder requires -file or -xml")
         if self.xml:
             require(args.word(1) in ["Node", "Element"], "XML recorder type " + args.word(1))
@@ -114,7 +118,13 @@ struct FileRecorder(Movable):
             )
             header += self.xml_metadata + "    <Data>\n"
         var stream = RecorderSink(
-            self.path, self.precision, False, include_time, self.envelope, header^
+            self.path,
+            self.precision,
+            False,
+            include_time,
+            self.envelope,
+            header^,
+            self.close_on_write,
         )
         var sink = unsafe_alloc[RecorderSink](1)
         sink.unsafe_write(stream^)

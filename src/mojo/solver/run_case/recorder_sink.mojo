@@ -42,6 +42,7 @@ struct RecorderSink(Movable):
     var envelope: Bool
     var envelope_rows: List[List[Float64]]
     var envelope_reset: Bool
+    var close_on_write: Bool
 
     def __init__(
         out self,
@@ -51,6 +52,7 @@ struct RecorderSink(Movable):
         include_time: Bool,
         envelope: Bool = False,
         var xml_header: String = "",
+        close_on_write: Bool = False,
     ) raises:
         self.file = None
         self.xml_body = None
@@ -66,6 +68,10 @@ struct RecorderSink(Movable):
         self.envelope = envelope
         self.envelope_rows = List[List[Float64]](length=3, fill=[])
         self.envelope_reset = False
+        # DataFileStream with -closeOnWrite closes after every row and reopens
+        # the pathname in append mode, so a replaced or truncated file gets the
+        # next row. Envelope and XML recorders keep a single handle.
+        self.close_on_write = close_on_write and not envelope and self.xml_header == ""
         if self.xml_header == "":
             self.file = _open(self.path)
 
@@ -121,7 +127,11 @@ struct RecorderSink(Movable):
         elif self.row != "":
             # DataFileStream emits no bytes for a zero-column response.
             self.row += "\n"
+            if not self.file:
+                self.file = _open(self.path, "ab")
             _write(self.file.value(), self.row.as_bytes())
+            if self.close_on_write and fclose(self.file.take()) != 0:
+                raise Error("could not close recorder file")
         self.row = ""
 
     def reduce_envelope(mut self):

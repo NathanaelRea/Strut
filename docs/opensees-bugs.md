@@ -3673,5 +3673,5 @@ deformation would need the tangent at assignment time.
 
 - **Source:** `handler/DataFileStream.cpp:155–203` and `:273–289`. The default stream opens once and writes through the same file handle until close.
 - **Effect:** Replacing the pathname leaves later rows in the original open file. Truncating that file leaves the stream's offset in place, so the next write can leave a zero-filled gap.
-- **Strut:** uses the same open-file semantics for text recorders. Each analysis flushes the open stream, and the solver does not retain past rows for reconstruction.
-- **Tests:** `test_recorder_keeps_open_file_after_path_replacement` covers both replacement and truncation between analysis calls.
+- **Strut:** uses the same open-file semantics for text recorders. Each analysis flushes the open stream, and the solver does not retain past rows for reconstruction. With `-closeOnWrite`, DataFileStream closes after every row and reopens the pathname in append mode, so Strut does the same and the next row goes to the replaced or truncated file. Envelope and XML recorders keep one handle.
+- **Tests:** `test_recorder_keeps_open_file_after_path_replacement` covers both replacement and truncation between analysis calls. `test_close_on_write_reopens_path_after_replacement` checks the `-closeOnWrite` case against Strut and OpenSeesPy.
