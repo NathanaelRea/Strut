@@ -986,6 +986,41 @@ def _dot_tail(
 
 
 @always_inline
+def _dot_tail4(
+    a: Pointer[Float64, MutUntrackedOrigin],
+    b: Pointer[Float64, MutUntrackedOrigin],
+    c: Pointer[Float64, MutUntrackedOrigin],
+    d: Pointer[Float64, MutUntrackedOrigin],
+    rhs: Pointer[Float64, MutUntrackedOrigin],
+    count: Int,
+) -> SIMD[DType.float64, 4]:
+    comptime lanes = FLOAT64_REDUCTION_WIDTH
+    var t0 = SIMD[DType.float64, lanes](0.0)
+    var t1 = SIMD[DType.float64, lanes](0.0)
+    var t2 = SIMD[DType.float64, lanes](0.0)
+    var t3 = SIMD[DType.float64, lanes](0.0)
+    var i = 0
+    while i + lanes <= count:
+        var r = rhs.unsafe_load[width=lanes, alignment=1](i)
+        t0 = fma(a.unsafe_load[width=lanes, alignment=1](i), r, t0)
+        t1 = fma(b.unsafe_load[width=lanes, alignment=1](i), r, t1)
+        t2 = fma(c.unsafe_load[width=lanes, alignment=1](i), r, t2)
+        t3 = fma(d.unsafe_load[width=lanes, alignment=1](i), r, t3)
+        i += lanes
+    var v0 = t0.reduce_add()
+    var v1 = t1.reduce_add()
+    var v2 = t2.reduce_add()
+    var v3 = t3.reduce_add()
+    for j in range(i, count):
+        var r = rhs[unsafe_offset=j]
+        v0 += a[unsafe_offset=j] * r
+        v1 += b[unsafe_offset=j] * r
+        v2 += c[unsafe_offset=j] * r
+        v3 += d[unsafe_offset=j] * r
+    return SIMD[DType.float64, 4](v0, v1, v2, v3)
+
+
+@always_inline
 def _update_columns[
     rank: Int
 ](
@@ -2928,23 +2963,41 @@ struct SparseLDLT(Movable):
             var end = panels[unsafe_offset=s + 1]
             var start_row = row_ptr[unsafe_offset=s]
             var count = row_ptr[unsafe_offset=s + 1] - start_row
+            for j in range(start, end):
+                var pivot_rhs = y[unsafe_offset=j]
+                var base = col_start[unsafe_offset=j] - j
+                for i in range(j + 1, end):
+                    y[unsafe_offset=i] -= factor[unsafe_offset=base + i] * pivot_rhs
+            if count == 0:
+                continue
             var index = rows.unsafe_offset(start_row)
             var direct = (
                 count >= 16
                 and Int(index[unsafe_offset=count - 1]) - Int(index[unsafe_offset=0]) == count - 1
             )
             var buffered = not direct and count >= 24 and end - start >= 4
-            var tail = y.unsafe_offset(Int(index[unsafe_offset=0])) if direct else scratch
-            if buffered:
-                for i in range(count):
-                    tail[unsafe_offset=i] = y[unsafe_offset=Int(index[unsafe_offset=i])]
-            for j in range(start, end):
-                var pivot_rhs = y[unsafe_offset=j]
-                var base = col_start[unsafe_offset=j] - j
-                for i in range(j + 1, end):
-                    y[unsafe_offset=i] -= factor[unsafe_offset=base + i] * pivot_rhs
-                var external = factor.unsafe_offset(base).unsafe_offset(end)
-                if direct or buffered:
+            if direct or buffered:
+                var tail = y.unsafe_offset(Int(index[unsafe_offset=0])) if direct else scratch
+                if buffered:
+                    for i in range(count):
+                        tail[unsafe_offset=i] = y[unsafe_offset=Int(index[unsafe_offset=i])]
+                var j = start
+                while j + 4 <= end:
+                    _update_columns[4](
+                        tail,
+                        factor.unsafe_offset(col_start[unsafe_offset=j] - j + end),
+                        factor.unsafe_offset(col_start[unsafe_offset=j + 1] - (j + 1) + end),
+                        factor.unsafe_offset(col_start[unsafe_offset=j + 2] - (j + 2) + end),
+                        factor.unsafe_offset(col_start[unsafe_offset=j + 3] - (j + 3) + end),
+                        count,
+                        -y[unsafe_offset=j],
+                        -y[unsafe_offset=j + 1],
+                        -y[unsafe_offset=j + 2],
+                        -y[unsafe_offset=j + 3],
+                    )
+                    j += 4
+                while j < end:
+                    var external = factor.unsafe_offset(col_start[unsafe_offset=j] - j + end)
                     _update_columns[1](
                         tail,
                         external,
@@ -2952,19 +3005,23 @@ struct SparseLDLT(Movable):
                         external,
                         external,
                         count,
-                        -pivot_rhs,
+                        -y[unsafe_offset=j],
                         0.0,
                         0.0,
                         0.0,
                     )
-                else:
+                    j += 1
+                if buffered:
+                    for i in range(count):
+                        y[unsafe_offset=Int(index[unsafe_offset=i])] = tail[unsafe_offset=i]
+            else:
+                for j in range(start, end):
+                    var pivot_rhs = y[unsafe_offset=j]
+                    var external = factor.unsafe_offset(col_start[unsafe_offset=j] - j + end)
                     for i in range(count):
                         y[unsafe_offset=Int(index[unsafe_offset=i])] -= (
                             external[unsafe_offset=i] * pivot_rhs
                         )
-            if buffered:
-                for i in range(count):
-                    y[unsafe_offset=Int(index[unsafe_offset=i])] = tail[unsafe_offset=i]
 
         for s in range(self.supernode_count() - 1, -1, -1):
             var start = panels[unsafe_offset=s]
@@ -2977,26 +3034,57 @@ struct SparseLDLT(Movable):
                 and Int(index[unsafe_offset=count - 1]) - Int(index[unsafe_offset=0]) == count - 1
             )
             var buffered = not direct and count >= 24 and end - start >= 4
-            var tail = y.unsafe_offset(Int(index[unsafe_offset=0])) if direct else scratch
-            if buffered:
-                for i in range(count):
-                    tail[unsafe_offset=i] = y[unsafe_offset=Int(index[unsafe_offset=i])]
-            for j in range(end - 1, start - 1, -1):
-                var pivot_rhs = (
-                    y[unsafe_offset=j] / factor[unsafe_offset=col_start[unsafe_offset=j]]
-                )
-                var base = col_start[unsafe_offset=j] - j
-                for i in range(j + 1, end):
-                    pivot_rhs -= factor[unsafe_offset=base + i] * y[unsafe_offset=i]
-                var external = factor.unsafe_offset(base).unsafe_offset(end)
-                if direct or buffered:
-                    pivot_rhs -= _dot_tail(external, tail, count)
-                else:
+            if direct or buffered:
+                var tail = y.unsafe_offset(Int(index[unsafe_offset=0])) if direct else scratch
+                if buffered:
+                    for i in range(count):
+                        tail[unsafe_offset=i] = y[unsafe_offset=Int(index[unsafe_offset=i])]
+                var j = end - 1
+                while j - 3 >= start:
+                    var dots = _dot_tail4(
+                        factor.unsafe_offset(col_start[unsafe_offset=j] - j + end),
+                        factor.unsafe_offset(col_start[unsafe_offset=j - 1] - (j - 1) + end),
+                        factor.unsafe_offset(col_start[unsafe_offset=j - 2] - (j - 2) + end),
+                        factor.unsafe_offset(col_start[unsafe_offset=j - 3] - (j - 3) + end),
+                        tail,
+                        count,
+                    )
+
+                    comptime for step in range(4):
+                        var col = j - step
+                        var pivot_rhs = (
+                            y[unsafe_offset=col]
+                            / factor[unsafe_offset=col_start[unsafe_offset=col]]
+                        )
+                        var base = col_start[unsafe_offset=col] - col
+                        for i in range(col + 1, end):
+                            pivot_rhs -= factor[unsafe_offset=base + i] * y[unsafe_offset=i]
+                        y[unsafe_offset=col] = pivot_rhs - dots[step]
+                    j -= 4
+                while j >= start:
+                    var pivot_rhs = (
+                        y[unsafe_offset=j] / factor[unsafe_offset=col_start[unsafe_offset=j]]
+                    )
+                    var base = col_start[unsafe_offset=j] - j
+                    for i in range(j + 1, end):
+                        pivot_rhs -= factor[unsafe_offset=base + i] * y[unsafe_offset=i]
+                    var external = factor.unsafe_offset(base).unsafe_offset(end)
+                    y[unsafe_offset=j] = pivot_rhs - _dot_tail(external, tail, count)
+                    j -= 1
+            else:
+                for j in range(end - 1, start - 1, -1):
+                    var pivot_rhs = (
+                        y[unsafe_offset=j] / factor[unsafe_offset=col_start[unsafe_offset=j]]
+                    )
+                    var base = col_start[unsafe_offset=j] - j
+                    for i in range(j + 1, end):
+                        pivot_rhs -= factor[unsafe_offset=base + i] * y[unsafe_offset=i]
+                    var external = factor.unsafe_offset(base).unsafe_offset(end)
                     for i in range(count):
                         pivot_rhs -= (
                             external[unsafe_offset=i] * y[unsafe_offset=Int(index[unsafe_offset=i])]
                         )
-                y[unsafe_offset=j] = pivot_rhs
+                    y[unsafe_offset=j] = pivot_rhs
         for i in range(n):
             output[unsafe_offset=order[unsafe_offset=i]] = y[unsafe_offset=i]
         self._trace.solution(rhs, x)
