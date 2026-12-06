@@ -857,15 +857,16 @@ def draw_megatall():
     names = list(megatall.PUBLISHED_SECONDS)
     seconds = np.array([megatall.PUBLISHED_SECONDS[n] for n in names])
     y = np.arange(len(names))[::-1]
-    bars.barh(y, seconds / 3600, height=0.55, color=[T.opensees, T.strut, T.strut])
+    bars.barh(y, seconds, height=0.55, color=[T.opensees, T.strut, T.strut])
     for yi, sec in zip(y, seconds):
-        text = f"{sec / 3600:.2f} h" if sec >= 3600 else f"{sec / 60:.1f} min"
-        note(bars, sec / 3600 + 0.06, yi, text, va="center", color=T.ink, fontsize=8.5)
+        note(
+            bars, sec + 25, yi, f"{sec:,.1f} s", va="center", color=T.ink, fontsize=8.5
+        )
     bars.set_yticks(y, names, color=T.ink, fontsize=8.5)
-    bars.set_xlabel("Analysis time (h)", color=T.muted, fontsize=8.5)
-    bars.set_xlim(0, seconds.max() / 3600 * 1.12)
+    bars.set_xlabel("Wall time (s)", color=T.muted, fontsize=8.5)
+    bars.set_xlim(0, seconds.max() * 1.22)
     bars.set_title(
-        "Published analysis time, 500 earthquake steps",
+        "Wall time with recorders, 10 gravity + 30 earthquake steps",
         loc="left",
         fontsize=10,
         fontweight="semibold",
@@ -945,7 +946,7 @@ def timing_line(name, samples):
 
 
 def timings():
-    """End-to-end seconds from the gallery runners and run_benchmarks.py --e2e."""
+    """End-to-end seconds from the gallery runners and run_benchmarks.py."""
     print("End-to-end timings (median [range] of measured samples, seconds)")
     for times in sorted(GALLERY.glob("*/times.json")):
         timing_line(times.parent.name, json.loads(times.read_text()))

@@ -3,13 +3,13 @@ import argparse
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Tuple
 
 
 @dataclass(frozen=True)
 class CaseTiming:
     name: str
-    analysis_us: float
+    timing_us: float
 
 
 @dataclass(frozen=True)
@@ -26,19 +26,22 @@ def _load_summary(path: Path) -> dict:
 
 def _extract_case_timings(summary: dict, engine: str) -> Dict[str, CaseTiming]:
     rows: Dict[str, CaseTiming] = {}
+    compute_only = summary.get("mode") == "compute_only"
+    field = "analysis_us" if compute_only else "median_s"
+    scale = 1 if compute_only else 1e6
     for case in summary.get("cases", []):
         if not isinstance(case, dict):
             continue
         stats = case.get(engine)
         if not isinstance(stats, dict):
             continue
-        analysis_us = stats.get("analysis_us")
-        if not isinstance(analysis_us, (int, float)):
+        value = stats.get(field)
+        if not isinstance(value, (int, float)) or not 0 < value < float("inf"):
             continue
         name = case.get("name")
         if not isinstance(name, str) or not name:
             continue
-        rows[name] = CaseTiming(name=name, analysis_us=float(analysis_us))
+        rows[name] = CaseTiming(name=name, timing_us=value * scale)
     return rows
 
 
@@ -77,11 +80,6 @@ def _metadata_mismatch(baseline: dict, candidate: dict) -> List[str]:
             baseline_meta.get("runner", {}).get("engine"),
             candidate_meta.get("runner", {}).get("engine"),
         ),
-        (
-            "runner.batch_mode",
-            baseline_meta.get("runner", {}).get("batch_mode"),
-            candidate_meta.get("runner", {}).get("batch_mode"),
-        ),
     ]
     for key, lhs, rhs in checks:
         if lhs != rhs:
@@ -94,8 +92,8 @@ def _compare_cases(
 ) -> List[ComparisonRow]:
     rows: List[ComparisonRow] = []
     for name in sorted(set(baseline.keys()) & set(candidate.keys())):
-        baseline_us = baseline[name].analysis_us
-        candidate_us = candidate[name].analysis_us
+        baseline_us = baseline[name].timing_us
+        candidate_us = candidate[name].timing_us
         if baseline_us == 0.0:
             continue
         delta_pct = ((candidate_us - baseline_us) / baseline_us) * 100.0
@@ -135,6 +133,16 @@ def compare_summaries(
     candidate_summary: dict,
     engine: str,
 ) -> Tuple[List[ComparisonRow], List[str]]:
+    baseline_mode = baseline_summary.get("mode", "wall_time")
+    candidate_mode = candidate_summary.get("mode", "wall_time")
+    if baseline_mode != candidate_mode:
+        raise SystemExit(
+            f"Benchmark modes must match (baseline: {baseline_mode}, "
+            f"candidate: {candidate_mode}). Compare compute-only with compute-only "
+            "or wall time with wall time."
+        )
+    if baseline_mode not in {"wall_time", "compute_only"}:
+        raise SystemExit(f"Unsupported benchmark mode: {baseline_mode}")
     baseline_rows = _extract_case_timings(baseline_summary, engine)
     candidate_rows = _extract_case_timings(candidate_summary, engine)
     rows = _compare_cases(baseline_rows, candidate_rows)
@@ -147,7 +155,10 @@ def compare_summaries(
     if missing_candidate:
         warnings.append("baseline-only cases ignored: " + ", ".join(missing_candidate))
     if not shared_names:
-        warnings.append("no shared benchmark cases with analysis_us were found")
+        metric = "analysis" if baseline_mode == "compute_only" else "wall"
+        warnings.append(
+            f"no shared benchmark cases with median {metric} times were found"
+        )
     return rows, warnings
 
 
@@ -173,7 +184,7 @@ def main() -> int:
         "--min-regression-us",
         type=float,
         default=0.0,
-        help="Ignore regressions smaller than this absolute analysis_us delta.",
+        help="Ignore regressions smaller than this absolute timing delta in microseconds.",
     )
     parser.add_argument(
         "--require-improvement",
@@ -217,7 +228,10 @@ def main() -> int:
                 f"{row.name}: improvement {actual_gain:.2f}% is below required {required_gain:.2f}%"
             )
 
-    print("Benchmark comparison")
+    if baseline_summary.get("mode") == "compute_only":
+        print("Benchmark compute-only comparison (analysis time)")
+    else:
+        print("Benchmark wall-time comparison")
     print(
         "Shared cases: {count} | engine={engine} | max_regression_pct={pct:.2f} | "
         "min_regression_us={delta:.2f}".format(

@@ -136,12 +136,12 @@ The end rotation reaches 4π. At M and at 2M the free end returns to the clamped
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/examples/megatall-dark.png">
-  <img alt="Wireframe of the 606 m mega-tall building model and a bar chart of published analysis times: OpenSees 4.89 hours, Strut 17.8 minutes on one thread and 8.4 minutes on eight threads." src="images/examples/megatall.png">
+  <img alt="Wireframe of the 606 m mega-tall building model and a bar chart of 40-step wall times with recorders: OpenSees 1765.7 s, Strut 40.9 s on one thread and 19.6 s on eight threads." src="images/examples/megatall.png">
 </picture>
 
 Source: Model 1 of the [OpenSees mega-tall building benchmark](https://opensees.berkeley.edu/wiki/index.php/Mega-Tall_Building_Benchmark_Models). Strut rebuilds it locally with the [mega-tall model generator](../scripts/megatall_recon/README.md). The model has 27,220 nodes, 50,350 elements and 162,624 free DOFs.
 
-This example was not rerun here. A full OpenSees run takes hours. The times are from [`megatall_model1_510steps`](benchmark-opensees-examples.md#megatall_model1_510steps): 10 gravity and 500 earthquake steps, analysis time only, recorders removed, one run per configuration, Strut revision `86cfbe4`. OpenSees took 17,620.5 s. Strut took 1,066.1 s on one thread and 502.3 s on eight threads. The agreement check is in [Do the large models match OpenSees?](../benchmark/README.md#do-the-large-models-match-opensees). In a 30-step run at a tight tolerance, the worst story-displacement, drift and reaction difference is 4 × 10⁻⁶ of the peak.
+The [40-step benchmark](benchmark-opensees-examples.md#megatall_model1_40steps) covers 10 gravity steps and 30 earthquake steps. Median wall times over three runs with recorders enabled were 1765.7 s for OpenSees, 40.9 s for Strut on one thread and 19.6 s on eight threads. The agreement check is in [Do the large models match OpenSees?](../benchmark/README.md#do-the-large-models-match-opensees). In a 30-step run at a tight tolerance, the worst story-displacement, drift and reaction difference is 4 × 10⁻⁶ of the peak.
 
 ## Runtime
 
@@ -156,7 +156,7 @@ Each time is the median of three runs after one warmup, with the range in bracke
 | Consolidation, 800 steps | 0.652 [0.652–0.657] | 0.276 [0.275–0.277] |
 | Shell strip, 40 steps | 0.147 [0.147–0.147] | 0.061 [0.061–0.061] |
 
-Strut was faster on five models. OpenSees was faster on the RW2 wall, by 4.8 s. The frame, pile and consolidation keep their fixture recorders and were timed with `run_benchmarks.py --e2e`. The wall, 3D frame and shell record only the responses plotted here and were timed by their runners. Other jobs were running on the workstation during the measurements.
+Strut was faster on five models. OpenSees was faster on the RW2 wall, by 4.8 s. The frame, pile and consolidation keep their fixture recorders and were timed with the wall-time mode of `run_benchmarks.py`. The wall, 3D frame and shell record only the responses plotted here and were timed by their runners. Other jobs were running on the workstation during the measurements.
 
 ## Reproduce
 
@@ -179,7 +179,7 @@ for runner in wall frame3d shell; do
     uv run "scripts/docs/example_gallery/$runner.py" --warmup 1 --repeat 3
 done
 uv run scripts/docs/plot_engine_examples.py
-uv run scripts/run_benchmarks.py --engine both --e2e --cases "$frame" --cases "$pile" \
+uv run scripts/run_benchmarks.py --engine both --cases "$frame" --cases "$pile" \
     --cases "$soil" --warmup 1 --repeat 3 --output-root build/gallery-times
 ```
 

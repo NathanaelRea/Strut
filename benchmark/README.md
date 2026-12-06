@@ -389,7 +389,6 @@ uv run scripts/run_benchmarks.py --cases elastic_beam_cantilever,elastic_frame_p
 uv run scripts/run_benchmarks.py --cases tests/validation/elastic_frame_two_story/elastic_frame_two_story.json
 uv run scripts/run_benchmarks.py --engine strut
 uv run scripts/run_benchmarks.py --engine all
-uv run scripts/run_benchmarks.py --no-batch
 uv run scripts/run_benchmarks.py --engine both --strut-single-thread --repeat 3
 uv run scripts/run_benchmarks.py --gen-frame-bays 18 --gen-frame-stories 17 --gen-frame-element forceBeamColumn2d --cases force_beam_column2d_fiber_frame_18bay_17story --no-archive
 uv run scripts/run_benchmarks.py --benchmark-suite root_cause_v1
@@ -405,35 +404,62 @@ uv run scripts/compare_benchmarks.py benchmark/results-profile/summary.json /tmp
 `strut_single_thread` next to the default-threads `strut` result. Use it when the
 question is how much of a speedup is threading and how much is the code.
 
-Use `--e2e` to measure process startup, Tcl input processing, analysis and
-recorder output. The runner invokes OpenSees and the prebuilt Strut binary
-directly on the staged Tcl bundle. Live and domain replay follow each
-case's manifest. JSON-authored cases run from emitted Tcl in OpenSees
-and JSON in Strut. For example:
+Each sample measures wall time from engine process startup through analysis
+and recorder output. OpenSees runs Tcl directly, and Strut uses the prebuilt
+binary. For JSON-authored cases, OpenSees runs emitted Tcl and Strut reads JSON.
+Tcl workloads use staged bundles. Live and domain replay follow the case manifest.
+OpenSeesMP wall time includes its MPI launcher.
+
+The summaries report median and minimum wall times in seconds. The secondary
+`analysis_us` metric is the median time spent in OpenSees `analyze` and `eigen`
+or the Strut solve phase, where available. These phases can include recorder work.
+
+### Wall time or compute-only?
+
+Wall time with recorders is what users experience, so it is the default and
+the only timing we publish against OpenSees.
+
+It is a poor tool for perf work. OpenSees is slow at recorder output: each
+reaction recorder recomputes reactions over the whole domain at every step,
+which doubles its mega-tall time. Next to that, Strut is nearly always faster,
+and recorder I/O drowns out the change from the element, material, or solver
+phase you are working on.
+
+`--compute-only` disables recorders on both engines and reports median and
+minimum analysis time: OpenSees's `analyze` and `eigen` calls and Strut's
+solve phase. Use it when optimizing or bisecting a specific part of the
+solver, and when checking that work for regressions. Compare compute-only
+runs only with each other, on the same machine, and confirm a win in wall time
+before publishing it. Live Tcl replay cases have no separate solve timer, so
+this mode skips them.
 
 ```bash
-uv run scripts/run_benchmarks.py --e2e --engine both --no-archive \
-    --cases opensees_example_basic_truss,opensees_source_example_4_1
+# Run one case on both engines.
+uv run scripts/run_benchmarks.py --compute-only --engine both --cases elastic_beam_cantilever
+
+# Run in the baseline and candidate checkouts, respectively, with the same settings.
+uv run scripts/run_benchmarks.py --compute-only --engine strut --cases force_beam_column2d_fiber_cantilever --repeat 5 --output-root /tmp/strut-baseline --no-archive
+uv run scripts/run_benchmarks.py --compute-only --engine strut --cases force_beam_column2d_fiber_cantilever --repeat 5 --output-root /tmp/strut-candidate --no-archive
+uv run scripts/compare_benchmarks.py /tmp/strut-baseline/summary.json /tmp/strut-candidate/summary.json
+
+# Profile the final Strut sample.
+uv run scripts/run_benchmarks.py --compute-only --engine strut --cases force_beam_column2d_fiber_cantilever --profile benchmark/speedscope
 ```
 
-The end-to-end summaries store `e2e_median_s` alongside `analysis_us` where
-the engine exposes it. OpenSees times `analyze` and `eigen`, which include any
-recorder work they perform. Strut live replay currently provides only
-end-to-end timings. OpenSees recorder outputs stay in the staged bundle under
-`benchmark/results-e2e/tcl/opensees/`.
+### Case selection
 
-The published validation suite starts from the enabled cases and excludes
-`opensees_megatall_building_model1_dynamiccpu`, which runs 2,000 earthquake
-steps. The separate MegaTall measurements use the shortened cases below.
+The default validation suite skips cases whose manifest sets a
+`benchmark_opt_in` reason, such as `opensees_megatall_building_model1_dynamiccpu`,
+which runs 2,000 earthquake steps. Use `--include-opt-in` to add them to the
+default suite or `--cases` to select one by name, path, or glob. The separate MegaTall
+measurements use the shortened cases below.
 The mega-tall builders export solver JSON from the native Tcl binary, then
 select the stages and recorder set for the shortened model.
-Run the suite with `--engine both --no-batch --strut-single-thread --repeat 3`
-and `STRUT_THREADS=8`, once for analysis timing and once with `--e2e`.
-To regenerate the report from the default output directories:
+To run the default validation suite and refresh the report, run:
 
 ```bash
-uv run scripts/plot_markdown_benchmarks.py --preserve-large-models \
-    --e2e-results benchmark/results-e2e/summary.json
+STRUT_THREADS=8 uv run scripts/run_benchmarks.py --engine both --strut-single-thread --repeat 3 --output-root benchmark/results-validation
+uv run scripts/plot_markdown_benchmarks.py --results benchmark/results-validation/summary.json --preserve-large-models
 ```
 
 A direct Tcl manifest can set `benchmark_skip` to a reason string. The runner
@@ -451,29 +477,31 @@ kinds of larger input fill that gap. Both are generated, so build them first;
 they are timed separately from the examples because OpenSees needs minutes on
 them.
 
-**MegaTall building.** The headline benchmark uses all 10 gravity steps and the
-first 500 of 2,000 earthquake steps. With a 0.02 s step, this covers 10 of the
-40 simulated seconds. Both engines use the same reconstructed model, synthetic
-ground motion, and solver settings. See the [measured results](../docs/benchmark-opensees-examples.md#megatall_model1_510steps).
+**MegaTall building.** The headline benchmark uses 10 gravity steps and the
+first 30 earthquake steps, covering 0.6 s of shaking. Both engines use the
+same reconstructed model, synthetic ground motion and solver settings.
+The 500-step earthquake run was retired because OpenSees needs about eight
+hours with recorders. See the [measured results](../docs/benchmark-opensees-examples.md#megatall_model1_40steps).
+
+Each of the 116 reaction recorders triggers a whole-domain reaction calculation
+per step in OpenSees. With recorders enabled, OpenSees takes about twice its
+previous compute-only time of 839 s. Strut's time rose by about 2 s.
+See `SRC/recorder/NodeRecorder.cpp`, lines 547–552, in the OpenSees source.
 
 ```bash
-uv run scripts/build_megatall_benchmark_case.py --gravity-steps 10 --transient-steps 500
-STRUT_THREADS=8 uv run scripts/run_benchmarks.py --engine both --no-batch --strut-single-thread --no-archive \
-    --cases benchmark/.tmp/megatall_model1_510steps/megatall_model1_510steps.json \
-    --output-root benchmark/results-megatall-510steps
+uv run scripts/build_megatall_benchmark_case.py
+STRUT_THREADS=8 uv run scripts/run_benchmarks.py --engine both --strut-single-thread --no-archive \
+    --cases benchmark/.tmp/megatall_model1_40steps/megatall_model1_40steps.json \
+    --repeat 3 --warmup 0 \
+    --output-root benchmark/results-megatall-40steps
 ```
 
-Allow roughly five hours for OpenSees on the benchmark machine. Check that
-OpenSees reaches 10 s of simulated time before using its timing. The case builder
-defaults to 30 earthquake steps for a shorter run of roughly 15 minutes.
-
-To refresh Strut timings against the recorded OpenSees baseline, use
-`--engine strut` in the benchmark command. The resource runner also reports peak
+For a Strut-only run, use `--engine strut`. The resource runner reports peak
 memory for a single Strut configuration:
 
 ```bash
 STRUT_THREADS=8 uv run scripts/measure_megatall_resources.py \
-    --input benchmark/.tmp/megatall_model1_510steps/megatall_model1_510steps.json \
+    --input benchmark/.tmp/megatall_model1_40steps/megatall_model1_40steps.json \
     --compute-only --timeout-seconds 3600 --output-report benchmark/.tmp/megatall-8.json
 ```
 
@@ -613,7 +641,7 @@ uv run python scripts/gen_synthetic_case.py rc_frame3d --bays 5 --bays-z 5 --sto
     --system SparseSYM --gravity nodal --element dispBeamColumn3d --geom-transf PDelta \
     --name rc_frame3d_disp_pdelta_5x5x8 \
     --output benchmark/.tmp/rc_frame3d_disp_pdelta_5x5x8/rc_frame3d_disp_pdelta_5x5x8.json
-uv run scripts/run_benchmarks.py --engine both --no-batch --strut-single-thread --no-archive --repeat 3 \
+STRUT_THREADS=8 uv run scripts/run_benchmarks.py --engine both --strut-single-thread --no-archive --repeat 3 \
     --cases benchmark/.tmp/rc_frame3d_force_5x5x8/rc_frame3d_force_5x5x8.json,benchmark/.tmp/rc_frame3d_disp_pdelta_5x5x8/rc_frame3d_disp_pdelta_5x5x8.json \
     --output-root benchmark/results-synthetic
 ```
@@ -644,8 +672,7 @@ instead of the model's own `SparseSYM` and `NormDispIncr 0.05`. With the model's
 settings OpenSees stops 2.5% (story displacements) and 4.5% (drifts) away from its
 own converged answer, because its `SparseSYM` is inexact on rigid-diaphragm systems.
 Strut, with the same loose settings, is within 0.01% and 0.1% of that answer. The
-timings use the model's own settings in both engines. The 500-step run verified
-completion in each engine with recorders disabled.
+timings use the model's own settings in both engines.
 
 `scripts/megatall_slice.py` cuts a few stories out of the model, with their real
 nodes, sections, beam orientations and diaphragms, fixes the lowest level and loads
@@ -694,41 +721,35 @@ unavailable.
 uv run scripts/setup_reference_data.py
 uv run scripts/run_benchmarks.py \
   --cases benchmark/OpenSees/centrifuge/direct_tcl_case.json \
-  --engine opensees --repeat 1 --warmup 0 --no-batch
+  --engine opensees --repeat 1 --warmup 0
 ```
 
 The Tcl recorder-loop case records displacements and axial forces over 200
-`analyze 1` calls. Use end-to-end mode to include recorder output in the timing.
+`analyze 1` calls.
 
 ```sh
-uv run scripts/run_benchmarks.py --e2e --engine both --cases strut_recorder_tcl_loop
+uv run scripts/run_benchmarks.py --engine both --cases strut_recorder_tcl_loop
 ```
 
 ## Results
 
 - `benchmark/results/` contains the latest run (summary plus last-run outputs).
-- Runs with `--profile` write to `benchmark/results-profile/` and default to `--no-archive`.
+- Compute-only runs write to `benchmark/results-compute/`. Wall-time runs with `--profile` write to `benchmark/results-profile/`. Profiling runs default to `--no-archive`.
 - `--profile` builds and reuses a dedicated `build/strut/strut_profile` binary, so switching between normal and profiled runs does not overwrite the default solver.
-- `--profile <DIR>` works in both per-case and batch runs and writes per-case files as `<case>.speedscope.json` into `DIR`.
-- Compute-only outputs are written to `benchmark/results/opensees/`, `benchmark/results/openseesmp/`, and `benchmark/results/strut/` (or the `results-profile` equivalents when profiling).
+- `--profile <DIR>` writes a `<case>.speedscope.json` file for the final Strut sample when supported by its input mode.
+- The final sample's recorder files are under `benchmark/results/<engine>/<case>/` (or the corresponding `results-profile` directory).
 - `metadata.json` records machine, build and run metadata, including the `OPENBLAS_NUM_THREADS=1` and `OMP_NUM_THREADS=1` settings applied to OpenSees and OpenSeesMP runs.
 - `uv run scripts/compare_benchmarks.py` compares two `summary.json` files and can fail on regressions or unmet improvement targets.
 - Use `--min-regression-us` to ignore tiny absolute timing swings on very small cases.
 - `phase_summary.csv` records per-case phase timing columns (parse/model-build/assembly/solve/output).
 - `phase_rollup.csv` records phase-level aggregates (mean/median/min/max).
 - `benchmark/archive/` contains timestamped summary snapshots.
-- The benchmark runner defaults to compute-only. Run `uv run run_tests.py` for full parity validation.
-- With compute-only timing, OpenSees, OpenSeesMP and Strut run without recorders. A missing or nonpositive analysis time fails the case.
-- The runner prints progress per case and pass while running.
-- `analysis_time_us.txt` is solve-only for all engines (OpenSees/OpenSeesMP `analyze/eigen`, Strut solve phase).
-- Batch mode is enabled for compatible OpenSees inputs by default. Direct Tcl and modal cases run in their own processes. Use `--no-batch` to run every case independently. OpenSeesMP and Strut run per case.
-- Batch Tcl workloads use the staged bundle for both engines. Strut times the native solver with `--input-tcl --compute-only`. Interactive Tcl workloads use `--e2e`.
-- `--engine both` runs the legacy OpenSees + Strut pair. `--engine all` runs OpenSees + OpenSeesMP + Strut.
-- `uv run scripts/run_benchmarks.py` now defaults to `--engine all`.
+- Run `uv run run_tests.py` for parity validation.
+- The runner prints progress per case and pass.
+- `--engine both` runs OpenSees and Strut and is the default. Use `--mp` or `--engine all` to add OpenSeesMP.
 - Default runs benchmark all enabled cases in `tests/validation/` on the selected engines.
 - `--include-disabled` adds disabled validation cases to the default run.
 - Benchmark participation is controlled by case selection plus `enabled`, not by a separate `status` flag.
-- Default batch runs (without `--cases` or `--gen-frame-*`) also auto-include generated medium-size frame benchmarks.
 
 Both directories are ignored by git.
 
@@ -740,12 +761,23 @@ The plot helper requires matplotlib:
 uv run scripts/plot_benchmarks.py --output benchmark/results/plots.pdf
 uv run scripts/plot_markdown_benchmarks.py --output docs/benchmark-opensees-examples.md
 uv run scripts/plot_markdown_benchmarks.py --mp --output docs/benchmark-opensees-examples.md
-uv run scripts/plot_markdown_benchmarks.py --large-results benchmark/results-megatall/summary.json \
+uv run scripts/plot_markdown_benchmarks.py --results benchmark/results-validation/summary.json \
+    --large-results benchmark/results-megatall-40steps/summary.json \
     --large-results benchmark/results-synthetic/summary.json
 ```
 
 Benchmark PDFs use a log-scale y-axis for both recent-case and archive charts.
-The Markdown mode groups the measured validation cases by source family and OpenSees run time (over one second, under one second). Cases where every engine took under 1 s still run, but the page leaves them out and only counts them, because start-up and timer noise swamp the difference below that. Cases with no timing at all stay listed. The same cutoff applies to the end-to-end table and the validation suite total. It lists every case where Strut takes longer, in descending order of extra time. Pass `--e2e-results benchmark/results-e2e/summary.json` to append a separate wall-clock table, and `--preserve-large-models` to retain the large-model measurements already in the output. Pass `--mp` to include OpenSeesMP.
+The Markdown report groups cases by source family and OpenSees wall time.
+It counts cases that finish in under 1 s on every measured engine and leaves
+them out of the charts, tables, and validation suite total. Cases with no
+timings stay listed. The slowdown table sorts published cases by extra Strut
+time. Pass `--preserve-large-models` to reuse the large-model timings from a
+previous wall-time report, including the hand-maintained MegaTall subsection
+“Solver JSON as Python.” Regenerating without that flag drops the subsection,
+so copy it into the new report when updating the large-model summaries.
+Pass `--mp` to include OpenSeesMP.
+After updating the headline table in the root README, run
+`uv run scripts/docs/plot_readme_benchmark.py` to refresh its chart.
 When the summary came from a `--strut-single-thread` run, the charts show `opensees`, `strut` (one thread) and `strut-<threads>`.
 `--large-results` takes the summary of a separate run and gives each of its cases its own chart under "Large models".
 `--note "..."` prints a sentence under the header; use it to say what else the machine was doing during the run.

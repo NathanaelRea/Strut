@@ -1390,12 +1390,15 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("json_file")
     parser.add_argument("tcl_out")
+    parser.add_argument(
+        "--compute-only", action="store_true", help="Emit analysis without recorders."
+    )
     args = parser.parse_args()
 
-    emit_case(Path(args.json_file), Path(args.tcl_out))
+    emit_case(Path(args.json_file), Path(args.tcl_out), compute_only=args.compute_only)
 
 
-def emit_case(json_path, output_path, writer=TclWriter):
+def emit_case(json_path, output_path, writer=TclWriter, *, compute_only=False):
     data = json.loads(json_path.read_text())
     case_dir = json_path.parent
     schema_version = data.get("schema_version", "1.0")
@@ -1467,7 +1470,7 @@ def emit_case(json_path, output_path, writer=TclWriter):
     ):
         builder_ndf = ndm
 
-    recorders = data.get("recorders", [])
+    recorders = [] if compute_only else data.get("recorders", [])
 
     with open_script(output_path, writer) as f:
         f.header()
@@ -5239,7 +5242,7 @@ def emit_case(json_path, output_path, writer=TclWriter):
                 if "start_time" in stage_analysis:
                     f.write(f"setTime {stage_analysis['start_time']}\n")
                 explicit_samples = stage.get("sample_before", [])
-                if explicit_samples:
+                if explicit_samples and not compute_only:
                     active_displacements = [
                         index
                         for index, recorder in enumerate(recorders)

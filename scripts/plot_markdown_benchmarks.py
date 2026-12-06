@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Write docs/benchmark-opensees-examples.md from benchmark summaries.
 
-The page groups the validation suite by source and OpenSees analysis time.
-It also shows end-to-end measurements when a Tcl replay summary is provided.
+The page groups the validation suite by source and OpenSees wall time, with recorders enabled.
 """
 
 import argparse
@@ -36,6 +35,11 @@ HIDDEN_LABEL_CHAR = chr(0x200B)
 # Cases where every engine finishes faster than this are left off the page:
 # below it start-up and timer noise swamp the difference.
 MIN_PUBLISHED_SECONDS = 1.0
+WALL_TIME_DESCRIPTION = (
+    "Times are median wall times from process startup through input processing, "
+    "analysis and recorder output. JSON-authored cases use JSON in Strut and "
+    "emitted Tcl in OpenSees."
+)
 # (heading, lower bound on the OpenSees time in seconds, has a chart). Every
 # published case has some engine at or above MIN_PUBLISHED_SECONDS, so the
 # last band takes the rest.
@@ -50,7 +54,7 @@ def _is_time(value) -> bool:
 
 
 def _case_times(case: dict) -> dict[str, float]:
-    """Analysis seconds per engine, for the engines this case was run on."""
+    """Median wall time in seconds per engine, for the engines this case was run on."""
     times = {}
     for key in ENGINE_KEYS:
         seconds = plot_benchmarks._case_time_seconds(case, key)
@@ -103,7 +107,7 @@ def _format_time(seconds, unit_of=None) -> str:
     unit, scale = _time_unit(unit_of if _is_time(unit_of) else seconds)
     value = seconds / scale
     if unit in ("µs", "ns"):
-        decimals = 0  # the summaries store whole microseconds
+        decimals = 0
     elif value >= 100:
         decimals = 1 if unit == "s" else 0
     else:
@@ -187,7 +191,7 @@ def _mermaid_chart(
         "    x-axis ["
         + ", ".join(json.dumps(label, ensure_ascii=False) for label in x_labels)
         + "]",
-        f'    y-axis "Analysis time ({unit})" 0 --> {axis_top}',
+        f'    y-axis "Wall time ({unit})" 0 --> {axis_top}',
     ]
     for name, _, values in series:
         title_part = f"{json.dumps(name)} " if name else ""
@@ -274,8 +278,6 @@ def _environment_lines(summary: dict) -> list[str]:
     date = generated_at[:10] if isinstance(generated_at, str) else ""
     return [
         f"Measured {date} on {', '.join(parts)}.",
-        "Times are the analysis only (OpenSees `analyze`/`eigen`, Strut solve phase), "
-        "with recorders removed.",
         "",
     ]
 
@@ -402,17 +404,15 @@ def _timing_keys(
     ]
 
 
-def _analysis_lines(summary: dict, *, include_mp: bool) -> list[str]:
+def _wall_time_lines(summary: dict, *, include_mp: bool) -> list[str]:
     rows, omitted = _benchmark_cases(summary)
     if not rows:
-        return (
-            ["## Analysis time", "", _omitted_sentence(omitted), ""] if omitted else []
-        )
+        return ["## Wall time", "", _omitted_sentence(omitted), ""] if omitted else []
     keys = _timing_keys(rows, include_mp)
     names = _engine_names(summary, keys)
     paired = sum("opensees" in times and "strut" in times for _, times in rows)
     lines = [
-        "## Analysis time",
+        "## Wall time",
         "",
         f"{paired} of {len(rows)} cases have timings for both engines. {_runs_phrase(summary)}".rstrip(),
         *([_omitted_sentence(omitted)] if omitted else []),
@@ -505,54 +505,6 @@ def _analysis_lines(summary: dict, *, include_mp: bool) -> list[str]:
     return lines
 
 
-def _e2e_lines(summary: dict, *, include_mp: bool) -> list[str]:
-    rows = []
-    for case in summary.get("cases", []):
-        times = {}
-        for key in ENGINE_KEYS:
-            seconds = (case.get(key) or {}).get("e2e_median_s")
-            if _is_time(seconds):
-                times[key] = seconds
-        rows.append((case, times))
-    rows, omitted = _published(rows)
-    keys = _timing_keys(rows, include_mp)
-    if not keys:
-        return (
-            ["## End-to-end time", "", _omitted_sentence(omitted), ""]
-            if omitted
-            else []
-        )
-    names = _engine_names(summary, keys)
-    rows.sort(key=lambda row: (_case_family(row[0]), row[0]["name"]))
-    paired = sum("opensees" in times and "strut" in times for _, times in rows)
-    lines = [
-        "## End-to-end time",
-        "",
-        f"{paired} of {len(rows)} cases have timings for both engines. {_runs_phrase(summary)}".rstrip(),
-        *([_omitted_sentence(omitted)] if omitted else []),
-        "Wall-clock time includes process startup, input processing, analysis and recorder output.",
-        "JSON-authored cases start from JSON in Strut and emitted Tcl in OpenSees.",
-        "",
-    ]
-    lines.extend(
-        _table(
-            ["Case", "Tcl replay", *[names[key] for key in keys], "Strut is"],
-            [
-                [
-                    f"`{case['name']}`",
-                    case.get("replay_tcl")
-                    or ("interactive" if case.get("interactive_tcl") else ""),
-                    *_time_cells(times, keys, False),
-                    _ratio(times.get("opensees"), times.get("strut")),
-                ]
-                for case, times in rows
-            ],
-            left=2,
-        )
-    )
-    return lines
-
-
 def _summary_lines(
     summary: dict, large_summaries: list[dict], *, include_mp: bool
 ) -> list[str]:
@@ -571,7 +523,7 @@ def _summary_lines(
     examples = [
         (case["name"], times, case.get("dofs"))
         for case, times in _benchmark_cases(summary)[0]
-        if summary.get("mode") != "e2e" and "opensees" in times and "strut" in times
+        if "opensees" in times and "strut" in times
     ]
     if examples:
         totals: dict[str, float] = {}
@@ -582,7 +534,7 @@ def _summary_lines(
         entries.append(
             (
                 f"Validation suite, {len(examples)} comparable cases",
-                f"up to {max(sizes):,}" if sizes else "",
+                f"up to {max(sizes):,}" if len(sizes) == len(examples) else "",
                 totals,
             )
         )
@@ -611,7 +563,6 @@ def write_opensees_examples_markdown(
     include_mp: bool = False,
     large_results_paths: tuple[Path, ...] = (),
     note: str = "",
-    e2e_results_path: Path | None = None,
     preserve_large_models: bool = False,
 ) -> Path:
     if not results_path.exists():
@@ -622,9 +573,14 @@ def write_opensees_examples_markdown(
 
     summary = plot_benchmarks.load_summary(results_path)
     large_summaries = [plot_benchmarks.load_summary(p) for p in large_results_paths]
-    e2e_summary = (
-        plot_benchmarks.load_summary(e2e_results_path) if e2e_results_path else summary
-    )
+    for path, source in zip(
+        (results_path, *large_results_paths), (summary, *large_summaries)
+    ):
+        if source.get("mode", "wall_time") != "wall_time":
+            raise SystemExit(
+                f"The published benchmark page uses wall time. "
+                f"Expected a wall-time benchmark summary at {path}."
+            )
     existing = output_path.read_text(encoding="utf-8") if preserve_large_models else ""
 
     lines = [
@@ -635,15 +591,10 @@ def write_opensees_examples_markdown(
     ]
     environment = _environment_lines(summary)
     lines.extend(environment)
+    lines.extend([WALL_TIME_DESCRIPTION, ""])
     settings = _opensees_thread_settings(summary)
-    e2e_settings = _opensees_thread_settings(e2e_summary)
-    if settings and settings == e2e_settings:
+    if settings:
         lines.extend([f"OpenSees ran with {settings}.", ""])
-    else:
-        if settings:
-            lines.extend([f"OpenSees analysis runs used {settings}.", ""])
-        if e2e_settings:
-            lines.extend([f"OpenSees end-to-end runs used {e2e_settings}.", ""])
     # The engine names come from the first summary that timed both Strut passes.
     for source in (summary, *large_summaries):
         keys = {key for case in source.get("cases", []) for key in _case_times(case)}
@@ -652,28 +603,28 @@ def write_opensees_examples_markdown(
             break
     if note:
         lines.extend([note, ""])
+    headline = _summary_lines(summary, large_summaries, include_mp=include_mp)
     if existing:
+        if WALL_TIME_DESCRIPTION not in existing:
+            raise ValueError(
+                "Use --large-results with fresh wall-time benchmarks to update this report"
+            )
         before_large, marker, after_large = existing.partition("\n## Large models\n")
         if not marker:
             raise ValueError("Existing Markdown has no Large models section")
         large_section = after_large.split("\n## ", 1)[0]
-        large_rows = [
-            line
-            for line in before_large.splitlines()
-            if line.startswith(("| Model | Free DOFs |", "| --- |", "| `"))
-        ]
-        if large_rows:
-            lines.extend(
-                [
-                    *large_rows[:2],
-                    *(line for line in large_rows[2:] if line.startswith("| `")),
-                    "",
-                ]
-            )
-        lines.extend(_summary_lines(summary, [], include_mp=include_mp))
+        _, table_start, table_tail = before_large.partition("| Model | Free DOFs |")
+        table = (table_start + table_tail).split("\n\n", 1)[0].splitlines()
+        large_rows = [*table[:2], *(row for row in table[2:] if row.startswith("| `"))]
+        if len(large_rows) > 2:
+            if headline and large_rows[0] == headline[0]:
+                headline = [*large_rows, *headline[2:]]
+            else:
+                headline = [*large_rows, "", *headline]
+        lines.extend(headline)
         lines.extend(["## Large models", *large_section.split("\n")])
     else:
-        lines.extend(_summary_lines(summary, large_summaries, include_mp=include_mp))
+        lines.extend(headline)
 
     large_lines: list[str] = []
     for large_summary in large_summaries:
@@ -685,9 +636,7 @@ def write_opensees_examples_markdown(
     if large_lines:
         lines.extend(["## Large models", "", *large_lines])
 
-    if summary.get("mode") != "e2e":
-        lines.extend(_analysis_lines(summary, include_mp=include_mp))
-    lines.extend(_e2e_lines(e2e_summary, include_mp=include_mp))
+    lines.extend(_wall_time_lines(summary, include_mp=include_mp))
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text("\n".join(lines), encoding="utf-8")
     print(f"Wrote {output_path}")
@@ -712,12 +661,6 @@ def main() -> None:
             "Summary from a separate large-model run. Every case in it gets its own "
             "chart under 'Large models'. Repeatable."
         ),
-    )
-    parser.add_argument(
-        "--e2e-results",
-        type=Path,
-        metavar="SUMMARY_JSON",
-        help="Append end-to-end timings from this summary.",
     )
     parser.add_argument(
         "--preserve-large-models",
@@ -761,7 +704,6 @@ def main() -> None:
         include_mp=args.mp,
         large_results_paths=tuple(Path(path) for path in args.large_results),
         note=args.note,
-        e2e_results_path=args.e2e_results,
         preserve_large_models=args.preserve_large_models,
     )
 

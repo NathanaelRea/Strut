@@ -1,10 +1,10 @@
 import importlib.util
+import io
 import json
 import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-import io
 
 import pytest
 
@@ -27,16 +27,6 @@ def _load_run_benchmarks_module():
 
 run_benchmarks = _load_run_benchmarks_module()
 import run_case
-
-synthetic_gm_spec = importlib.util.spec_from_file_location(
-    "strut_synthetic_ground_motion_benchmarks_test_module",
-    REPO_ROOT / "scripts" / "synthetic_ground_motion.py",
-)
-assert synthetic_gm_spec is not None
-assert synthetic_gm_spec.loader is not None
-synthetic_gm = importlib.util.module_from_spec(synthetic_gm_spec)
-sys.modules[synthetic_gm_spec.name] = synthetic_gm
-synthetic_gm_spec.loader.exec_module(synthetic_gm)
 
 
 def _load_compare_case_module():
@@ -150,6 +140,43 @@ def test_discover_default_cases_includes_enabled_direct_tcl_case(tmp_path: Path)
     assert cases[0].json_path is None
 
 
+def test_discover_default_cases_skips_opt_in_cases(tmp_path: Path, capsys):
+    slow_tcl = tmp_path / "slow_tcl" / "direct_tcl_case.json"
+    _write_direct_tcl_case(slow_tcl, entry_tcl=tmp_path / "model.tcl")
+    data = json.loads(slow_tcl.read_text())
+    data["benchmark_opt_in"] = "too slow"
+    slow_tcl.write_text(json.dumps(data))
+    slow_json = tmp_path / "slow_json" / "slow_json.json"
+    _write_case(slow_json)
+    data = json.loads(slow_json.read_text())
+    data["benchmark_opt_in"] = "too slow"
+    slow_json.write_text(json.dumps(data))
+    # A large size alone does not leave the default run.
+    _write_direct_tcl_case(
+        tmp_path / "large" / "direct_tcl_case.json",
+        entry_tcl=tmp_path / "model.tcl",
+        benchmark_size="large",
+    )
+
+    cases = run_benchmarks.discover_default_cases(tmp_path)
+    assert [case.name for case in cases] == ["large"]
+    assert capsys.readouterr().out.splitlines() == [
+        f"Skipping {name}: too slow (use --include-opt-in or --cases)"
+        for name in ("slow_json", "slow_tcl")
+    ]
+
+    args = run_benchmarks.build_argument_parser().parse_args(["--include-opt-in"])
+    cases = run_benchmarks.discover_default_cases(
+        tmp_path, include_opt_in=args.include_opt_in
+    )
+    assert [case.name for case in cases] == ["large", "slow_json", "slow_tcl"]
+    assert capsys.readouterr().out == ""
+    assert run_benchmarks.resolve_case_from_path(slow_json).name == "slow_json"
+    assert (
+        run_benchmarks.resolve_case_from_name(tmp_path, "slow_tcl").name == "slow_tcl"
+    )
+
+
 def test_discover_default_cases_ignores_non_case_json(tmp_path: Path):
     validation_root = tmp_path / "validation"
     case_dir = validation_root / "elastic_real_case"
@@ -251,6 +278,12 @@ def test_build_argument_parser_treats_bare_cases_as_interactive():
     args = parser.parse_args(["--cases"])
 
     assert args.cases == [run_benchmarks.INTERACTIVE_CASE_SENTINEL]
+
+
+def test_compute_only_is_opt_in():
+    parser = run_benchmarks.build_argument_parser()
+    assert parser.parse_args([]).compute_only is False
+    assert parser.parse_args(["--compute-only"]).compute_only is True
 
 
 def test_select_case_with_fzf_returns_selected_case_name(monkeypatch, tmp_path: Path):
@@ -358,13 +391,6 @@ def test_direct_tcl_case_spec_reads_benchmark_skip_reason(tmp_path: Path):
     assert case.benchmark_skip == "OpenSees stops early"
 
 
-def test_tcl_uses_eigen_reads_latin1_scripts(tmp_path: Path):
-    script = tmp_path / "model.tcl"
-    script.write_bytes(b"# \x93quoted\x94 comment\nset lambda [eigen 2]\n")
-
-    assert run_benchmarks._tcl_uses_eigen(script)
-
-
 def test_opt_full_suite_includes_new_ex9_direct_tcl_benchmarks():
     suite = run_benchmarks.BENCHMARK_SUITES["opt_full_v1"]
 
@@ -377,42 +403,25 @@ def test_strut_slower_than_opensees_lines_only_reports_slower_cases():
         [
             {
                 "name": "faster_case",
-                "opensees": {"analysis_us": 200},
-                "strut": {"analysis_us": 100},
+                "opensees": {"median_s": 0.0002},
+                "strut": {"median_s": 0.0001},
             },
             {
                 "name": "slower_case",
-                "opensees": {"analysis_us": 120},
-                "strut": {"analysis_us": 150},
+                "opensees": {"median_s": 0.00012, "analysis_us": 9999},
+                "strut": {"median_s": 0.00015},
             },
             {
                 "name": "tie_case",
-                "opensees": {"analysis_us": 50},
-                "strut": {"analysis_us": 50},
+                "opensees": {"median_s": 5e-05},
+                "strut": {"median_s": 5e-05},
             },
         ]
     )
 
     assert lines == [
-        "Strut slower than OpenSees (analysis_us):",
-        "- slower_case: strut=150 us opensees=120 us (x1.2 slower)",
-    ]
-
-
-def test_strut_slower_than_opensees_lines_uses_batch_metrics_by_default():
-    lines = run_benchmarks._strut_slower_than_opensees_lines(
-        [
-            {
-                "name": "batch_case",
-                "opensees_batch": {"analysis_us": 80},
-                "strut": {"analysis_us": 120},
-            }
-        ]
-    )
-
-    assert lines == [
-        "Strut slower than OpenSees (analysis_us):",
-        "- batch_case: strut=120 us opensees=80 us (x1.5 slower)",
+        "Strut slower than OpenSees (median wall time):",
+        "- slower_case: strut=0.000150 s opensees=0.000120 s (x1.2 slower)",
     ]
 
 
@@ -465,74 +474,7 @@ def test_ensure_strut_solver_builds_profile_binary_without_overwriting_default(
     assert calls[0][2] is True
 
 
-def test_direct_tcl_raw_output_paths_collects_unique_recorder_outputs():
-    case_data = {
-        "recorders": [
-            {"raw_path": "Data/Disp.out", "parity": True},
-            {"raw_path": "example.out"},
-            {"raw_path": "example.out"},
-            {"raw_path": "skip.out", "parity": False},
-        ]
-    }
-
-    assert run_benchmarks._direct_tcl_raw_output_paths(case_data) == [
-        "Data/Disp.out",
-        "example.out",
-    ]
-
-
-def test_write_direct_tcl_wrapper_copies_non_data_raw_outputs(tmp_path: Path):
-    wrapper_path = tmp_path / "wrapper.tcl"
-
-    run_benchmarks._write_direct_tcl_wrapper(
-        original_script_name="case.tcl",
-        wrapper_path=wrapper_path,
-        compute_only=False,
-        raw_output_paths=["Data/Disp.out", "example.out", "nested/out.dat"],
-    )
-
-    wrapper = wrapper_path.read_text(encoding="utf-8")
-
-    assert (
-        "file copy -force {Data/Disp.out} [file join $__strut_out_dir {Data/Disp.out}]"
-        in wrapper
-    )
-    assert (
-        "file copy -force {example.out} [file join $__strut_out_dir {example.out}]"
-        in wrapper
-    )
-    assert (
-        "file copy -force {nested/out.dat} [file join $__strut_out_dir {nested/out.dat}]"
-        in wrapper
-    )
-
-
-def test_write_direct_tcl_wrapper_compute_only_noops_display_commands(tmp_path: Path):
-    wrapper_path = tmp_path / "wrapper_compute.tcl"
-
-    run_benchmarks._write_direct_tcl_wrapper(
-        original_script_name="case.tcl",
-        wrapper_path=wrapper_path,
-        compute_only=True,
-        raw_output_paths=[],
-    )
-
-    wrapper = wrapper_path.read_text(encoding="utf-8")
-
-    assert "rename source __strut_orig_source" in wrapper
-    assert 'if {$tail == "DisplayModel2D.tcl"} {' in wrapper
-    assert "proc DisplayModel2D args { return {} }" in wrapper
-    assert 'if {$tail == "DisplayPlane.tcl"} {' in wrapper
-    assert "proc DisplayPlane args { return {} }" in wrapper
-    assert "rename exit __strut_orig_exit" in wrapper
-    assert "proc exit args { tailcall __strut_benchmark_exit {*}$args }" in wrapper
-    assert "rename quit __strut_orig_quit" in wrapper
-    assert "proc quit args { tailcall __strut_benchmark_exit {*}$args }" in wrapper
-    assert "foreach __strut_display_cmd {prp vup vpn viewWindow display} {" in wrapper
-    assert "proc $__strut_display_cmd args { return {} }" in wrapper
-
-
-def test_prepare_direct_tcl_wrappers_mirror_shared_parent_assets(tmp_path: Path):
+def test_prepare_benchmark_case_mirror_shared_parent_assets(tmp_path: Path):
     bundle_root = tmp_path / "OpenSeesExamplesAdvanced"
     script_dir = bundle_root / "example"
     script_dir.mkdir(parents=True, exist_ok=True)
@@ -547,15 +489,15 @@ def test_prepare_direct_tcl_wrappers_mirror_shared_parent_assets(tmp_path: Path)
     sibling_example.mkdir()
     (sibling_example / "other.tcl").write_text('puts "other"\n', encoding="utf-8")
 
-    case = run_benchmarks.CaseSpec(name="direct_case", tcl_path=entry_tcl)
-    timed_wrapper, compute_wrapper = run_benchmarks._prepare_direct_tcl_wrappers(
-        case,
-        {"recorders": []},
-        tmp_path / "validation_root",
+    manifest = tmp_path / "validation" / "direct_case" / "direct_tcl_case.json"
+    _write_direct_tcl_case(manifest, entry_tcl=entry_tcl)
+    case = run_benchmarks._direct_tcl_case_spec(manifest)
+    entry = run_benchmarks._prepare_benchmark_case(
+        case, tmp_path, tmp_path / "results", {}, False, reference=True, strut=False
     )
+    timed_wrapper = Path(entry["tcl"])
 
     mirrored_script_dir = timed_wrapper.parent
-    assert compute_wrapper.parent == mirrored_script_dir
     assert (mirrored_script_dir / "BM68elc.acc").read_text(encoding="utf-8") == "0.0\n"
     assert (mirrored_script_dir / "GMfiles" / "gm.dat").read_text(
         encoding="utf-8"
@@ -566,7 +508,7 @@ def test_prepare_direct_tcl_wrappers_mirror_shared_parent_assets(tmp_path: Path)
     assert not (mirrored_script_dir / "other_example").exists()
 
 
-def test_prepare_direct_tcl_wrappers_use_manifest_source_files_order(
+def test_prepare_benchmark_case_use_manifest_source_files_order(
     tmp_path: Path,
 ):
     bundle_root = tmp_path / "OpenSeesExamplesAdvanced"
@@ -591,11 +533,10 @@ def test_prepare_direct_tcl_wrappers_use_manifest_source_files_order(
         ],
     )
     case = run_benchmarks._direct_tcl_case_spec(manifest)
-    timed_wrapper, compute_wrapper = run_benchmarks._prepare_direct_tcl_wrappers(
-        case,
-        {"recorders": []},
-        tmp_path / "validation_root",
+    entry = run_benchmarks._prepare_benchmark_case(
+        case, tmp_path, tmp_path / "results", {}, False, reference=True, strut=False
     )
+    timed_wrapper = Path(entry["tcl"])
 
     mirrored_script_dir = timed_wrapper.parent
     entry_wrapper = mirrored_script_dir / f"__strut_{analyze.stem}_entry.tcl"
@@ -604,7 +545,6 @@ def test_prepare_direct_tcl_wrappers_use_manifest_source_files_order(
         "source {Ex3.Canti2D.analyze.Dynamic.EQ.Uniform.tcl}",
     ]
     timed_text = timed_wrapper.read_text(encoding="utf-8")
-    compute_text = compute_wrapper.read_text(encoding="utf-8")
     compat_wrapper = (
         mirrored_script_dir / f"__strut_opensees_{entry_wrapper.stem}_entry.tcl"
     )
@@ -612,9 +552,7 @@ def test_prepare_direct_tcl_wrappers_use_manifest_source_files_order(
     assert "in {Fiber fiberSec}" in compat_text
     assert "-torsion" in compat_text
     assert f"source {{{entry_wrapper.name}}}" in compat_text
-    assert f"source {{{compat_wrapper.name}}}" in timed_text
-    assert f"source {{{compat_wrapper.name}}}" in compute_text
-    assert not list(mirrored_script_dir.glob("*__strut_compute.tcl"))
+    assert f"{{{compat_wrapper.name}}}" in timed_text
 
 
 def test_prepare_direct_tcl_entry_uses_explicit_source_files_order(
@@ -706,75 +644,29 @@ def test_case_free_dofs_counts_boolean_and_index_constraints(tmp_path: Path):
     assert run_benchmarks._case_free_dofs(case_data) == 6
 
 
-def test_absolutize_time_series_paths_resolves_relative_values_path(tmp_path: Path):
-    case_json = tmp_path / "validation" / "case_a" / "case_a.json"
-    case_json.parent.mkdir(parents=True, exist_ok=True)
-    motion = case_json.parent / "gm.acc"
-    motion.write_text("0.0 1.0\n", encoding="utf-8")
-    case_data = {"time_series": [{"type": "Path", "tag": 1, "values_path": "gm.acc"}]}
-
-    run_benchmarks._absolutize_time_series_paths(case_data, case_json)
-
-    resolved = Path(case_data["time_series"][0]["values_path"])
-    assert resolved.is_absolute()
-    assert resolved == motion.resolve()
-
-
-def test_absolutize_time_series_paths_resolves_from_repo_root_when_needed(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
-    # The repo root comes from the module's own location. Point it at a scratch
-    # repo holding a synthetic motion so the real fixture tree is not needed.
-    repo_root = tmp_path / "repo"
-    motion_rel = "tests/fixtures/opensees/OpenSeesExamplesBasic/time_history_analysis_of_a_2d_elastic_cantilever_column/A10000.tcl"
-    synthetic_gm.write_motion(
-        repo_root / motion_rel,
-        synthetic_gm.MotionParams(seed=11, dt=0.005, npts=400, pga=0.1),
-    )
-    monkeypatch.setattr(
-        run_benchmarks, "__file__", str(repo_root / "scripts" / "run_benchmarks.py")
-    )
-    case_json = tmp_path / "validation" / "case_b" / "case_b.json"
-    case_json.parent.mkdir(parents=True, exist_ok=True)
-    case_data = {
-        "time_series": [
-            {
-                "type": "Path",
-                "tag": 1,
-                "values_path": motion_rel,
-            }
-        ]
+def test_prepare_json_case_resolves_staged_motion_before_timing(tmp_path: Path):
+    case_json = tmp_path / "case.json"
+    motion = tmp_path / "gm.acc"
+    motion.write_text("0.0 1.0\n")
+    data = {
+        "model": {"ndm": 2, "ndf": 3},
+        "analysis": {"stages": [{"time_series": [{"type": "Path", "path": "gm.acc"}]}]},
+        "recorders": [{"type": "node_displacement", "nodes": [1], "dofs": [2]}],
     }
+    case_json.write_text(json.dumps(data))
+    case = run_benchmarks.CaseSpec("case", json_path=case_json)
 
-    run_benchmarks._absolutize_time_series_paths(case_data, case_json)
+    entry = run_benchmarks._prepare_benchmark_case(
+        case, tmp_path, tmp_path / "results", {}, False, reference=False, strut=True
+    )
 
-    resolved = Path(case_data["time_series"][0]["values_path"])
-    expected = (repo_root / motion_rel).resolve()
-    assert resolved.is_absolute()
-    assert resolved == expected
-
-
-def test_absolutize_time_series_paths_resolves_relative_to_source_example(
-    tmp_path: Path,
-):
-    case_json = tmp_path / "validation" / "case_c" / "case_c.json"
-    case_json.parent.mkdir(parents=True, exist_ok=True)
-    example_dir = tmp_path / "examples"
-    example_dir.mkdir(parents=True, exist_ok=True)
-    example_tcl = example_dir / "example.tcl"
-    example_tcl.write_text("# placeholder\n", encoding="utf-8")
-    motion = example_dir / "gm.acc"
-    motion.write_text("0.0 1.0\n", encoding="utf-8")
-    case_data = {
-        "source_example": str(example_tcl.resolve()),
-        "time_series": [{"type": "Path", "tag": 1, "values_path": "gm.acc"}],
-    }
-
-    run_benchmarks._absolutize_time_series_paths(case_data, case_json)
-
-    resolved = Path(case_data["time_series"][0]["values_path"])
-    assert resolved.is_absolute()
-    assert resolved == motion.resolve()
+    assert Path(entry["json"]) == case_json
+    staged = json.loads(Path(entry["strut_input"]).read_text())
+    assert staged["analysis"]["stages"][0]["time_series"] == [
+        {"type": "Path", "values_path": str(motion)}
+    ]
+    assert staged["recorders"] == data["recorders"]
+    assert json.loads(case_json.read_text()) == data
 
 
 def test_inject_opensees_timing_wraps_all_analyze_calls_and_accumulates():
@@ -815,18 +707,6 @@ def test_inject_opensees_timing_requires_analyze_or_eigen():
         run_benchmarks._inject_opensees_timing(
             ["wipe", "puts ok"], "analysis_time_us.txt"
         )
-
-
-def test_tcl_uses_eigen_detects_eigen_command(tmp_path: Path):
-    tcl = tmp_path / "case.tcl"
-    tcl.write_text("set vals [eigen 2]\n", encoding="utf-8")
-    assert run_benchmarks._tcl_uses_eigen(tcl) is True
-
-
-def test_tcl_uses_eigen_false_without_eigen(tmp_path: Path):
-    tcl = tmp_path / "case.tcl"
-    tcl.write_text("analyze 1\n", encoding="utf-8")
-    assert run_benchmarks._tcl_uses_eigen(tcl) is False
 
 
 def test_normalize_opensees_benchmark_outputs_writes_parity_filenames(tmp_path: Path):
@@ -1129,7 +1009,7 @@ def test_format_subprocess_failure_prefers_abort_marker_over_stack_tail():
     )
 
     message = run_benchmarks._format_subprocess_failure(
-        "strut compute-only pass aborted", exc
+        "strut wall-time pass aborted", exc
     )
 
     assert (
@@ -1152,7 +1032,7 @@ def test_format_subprocess_failure_prefers_load_fail_marker():
     )
 
     message = run_benchmarks._format_subprocess_failure(
-        "strut compute-only pass aborted", exc
+        "strut wall-time pass aborted", exc
     )
 
     assert "stderr=[load-fail] rigidDiaphragm constrained_node not found" in message
@@ -1162,7 +1042,7 @@ def test_read_runtime_failures_collects_case_error_files(tmp_path: Path):
     case_dir = tmp_path / "results" / "opensees" / "beam_case"
     case_dir.mkdir(parents=True, exist_ok=True)
     (case_dir / "case_error.txt").write_text(
-        "opensees compute-only pass aborted (exit 1)\ncmd=run\nstderr=bad\n",
+        "opensees wall-time pass aborted (exit 1)\ncmd=run\nstderr=bad\n",
         encoding="utf-8",
     )
 
@@ -1180,8 +1060,8 @@ def test_read_runtime_failures_collects_case_error_files(tmp_path: Path):
             case_name="beam_case",
             case_file="/tmp/cases/beam_case.json",
             engine="opensees",
-            phase="compute-only",
-            detail="opensees compute-only pass aborted (exit 1) | cmd=run | stderr=bad",
+            phase="wall time",
+            detail="opensees wall-time pass aborted (exit 1) | cmd=run | stderr=bad",
             error_file=str(case_dir / "case_error.txt"),
         )
     ]
@@ -1345,30 +1225,9 @@ def test_write_benchmark_plots_calls_plot_helper(monkeypatch, tmp_path: Path):
     ]
 
 
-@pytest.mark.parametrize(
-    (
-        "engine",
-        "no_batch",
-        "expected_batch",
-        "expected_opensees_batch",
-        "expected_openseesmp_batch",
-    ),
-    [
-        ("strut", False, False, False, False),
-        ("both", False, True, True, False),
-        ("all", False, True, True, False),
-        ("opensees", True, False, False, False),
-    ],
-)
-def test_collect_run_metadata_tracks_batch_mode_per_engine(
-    monkeypatch,
-    tmp_path: Path,
-    engine: str,
-    no_batch: bool,
-    expected_batch: bool,
-    expected_opensees_batch: bool,
-    expected_openseesmp_batch: bool,
-):
+@pytest.mark.parametrize("engine", ["strut", "both", "all", "opensees"])
+def test_collect_run_metadata_tracks_threads_per_engine(monkeypatch, tmp_path, engine):
+    monkeypatch.setattr(run_benchmarks, "_opensees_version", lambda repo_root: "3.8.0")
     monkeypatch.setattr(run_benchmarks, "git_rev", lambda repo_root: "deadbeef")
     monkeypatch.setattr(run_benchmarks, "_git_branch", lambda repo_root: "main")
     monkeypatch.setattr(run_benchmarks, "_read_cpu_model", lambda: "cpu")
@@ -1380,8 +1239,8 @@ def test_collect_run_metadata_tracks_batch_mode_per_engine(
 
     args = SimpleNamespace(
         benchmark_suite=None,
+        compute_only=False,
         engine=engine,
-        no_batch=no_batch,
         repeat=2,
         warmup=1,
         profile=None,
@@ -1401,10 +1260,6 @@ def test_collect_run_metadata_tracks_batch_mode_per_engine(
         if engine != "strut"
         else {}
     )
-    assert runner["batch_mode"] is expected_batch
-    assert runner["opensees_batch_mode"] is expected_opensees_batch
-    assert runner["openseesmp_batch_mode"] is expected_openseesmp_batch
-    assert runner["strut_batch_mode"] is False
 
 
 def test_finalize_benchmark_outputs_skips_archive_when_disabled(
@@ -1603,7 +1458,6 @@ def test_no_positive_analysis_time(tmp_path, value):
 )
 def test_direct_timing_handles_nested_analysis_and_tcl_errors(tmp_path, ending, error):
     import shutil
-    import subprocess
 
     tclsh = shutil.which("tclsh")
     if not tclsh:
@@ -1616,15 +1470,16 @@ def test_direct_timing_handles_nested_analysis_and_tcl_errors(tmp_path, ending, 
         "proc solve {} {if {[analyze 1] != 0} {error failed}}\n"
     )
     (scripts / "entry.tcl").write_text("source nested.tcl\nsolve\n" + ending)
-    wrapper = run_benchmarks._write_direct_tcl_wrapper(
-        original_script_name="entry.tcl",
-        wrapper_path=scripts / "wrapper.tcl",
-        compute_only=True,
-        raw_output_paths=[],
+    wrapper = run_benchmarks._write_opensees_timing_wrapper(
+        scripts / "entry.tcl", direct_tcl=True
     )
     subprocess.run(
         [tclsh],
-        input=f"proc analyze {{args}} {{after 2; return 0}}\nsource {{{wrapper}}}\n",
+        input=(
+            "proc analyze {args} {after 2; return 0}\n"
+            "proc wipe {} {}\n"
+            f"source {{{wrapper}}}\n"
+        ),
         text=True,
         cwd=output,
         check=True,
@@ -1635,6 +1490,57 @@ def test_direct_timing_handles_nested_analysis_and_tcl_errors(tmp_path, ending, 
         assert not (output / "analysis_time_us.txt").exists()
     else:
         assert run_benchmarks._read_analysis_us(output / "analysis_time_us.txt") > 0
+
+
+def test_compute_only_disables_recorders_in_sourced_tcl(tmp_path):
+    import shutil
+
+    tclsh = shutil.which("tclsh")
+    if not tclsh:
+        pytest.skip("requires Tcl")
+    (tmp_path / "nested.tcl").write_text(
+        "recorder Node -file disp.out\n"
+        "remove recorder 1\n"
+        "remove recorders\n"
+        "remove loadPattern 42\n"
+        "analyze 1\n"
+    )
+    entry = tmp_path / "entry.tcl"
+    entry.write_text("source nested.tcl\n")
+    wrapper = run_benchmarks._write_opensees_timing_wrapper(
+        entry, direct_tcl=True, compute_only=True
+    )
+    script = tmp_path / "driver.tcl"
+    script.write_text(
+        "proc recorder args {error {recorder should be disabled}}\n"
+        "proc remove args {\n"
+        "  if {$args ne {loadPattern 42}} {error {unexpected remove}}\n"
+        "  close [open removed-load-pattern w]\n"
+        "}\n"
+        "proc analyze args {after 2; return 0}\n"
+        "proc wipe {} {}\n"
+        f"source {{{wrapper}}}\n"
+    )
+    subprocess.run([tclsh, script], cwd=tmp_path, check=True, capture_output=True)
+    assert (tmp_path / "removed-load-pattern").is_file()
+    assert run_benchmarks._read_analysis_us(tmp_path / "analysis_time_us.txt") > 0
+
+
+def test_compute_only_emits_modal_analysis_without_recorder_outputs(tmp_path):
+    from json_to_tcl import emit_case
+
+    case = (
+        REPO_ROOT
+        / "tests/validation/strut_shell_mitc4_modal/strut_shell_mitc4_modal.json"
+    )
+    wall_tcl = tmp_path / "wall.tcl"
+    compute_tcl = tmp_path / "compute.tcl"
+    emit_case(case, wall_tcl)
+    emit_case(case, compute_tcl, compute_only=True)
+    assert "eigen " in compute_tcl.read_text()
+    assert "eigenvalues.out" in wall_tcl.read_text()
+    assert "eigenvalues.out" not in compute_tcl.read_text()
+    assert "nodeEigenvector" not in compute_tcl.read_text()
 
 
 def test_preparation_failure_names_case_and_continues(capsys, tmp_path):
@@ -1667,54 +1573,48 @@ def test_preparation_failure_names_case_and_continues(capsys, tmp_path):
         ),
     ],
 )
-def test_strut_e2e_command(entry, args, tmp_path):
+def test_strut_command_uses_native_binary(entry, args, tmp_path):
     binary = tmp_path / "strut"
-    cmd = run_benchmarks._strut_e2e_command(tmp_path, binary, entry, tmp_path / "out")
-    if "json" in entry:
-        assert cmd[1] == str(tmp_path / "scripts" / "run_strut_case.py")
-        assert cmd[4:] == args
-    else:
-        assert cmd == [
-            str(binary),
-            *args[:2],
-            "--output",
-            str(tmp_path / "out"),
-            *args[2:],
-        ]
-    assert "--compute-only" not in cmd
+    cmd = run_benchmarks._strut_command(str(binary), entry, tmp_path / "out")
+    assert cmd == [
+        str(binary),
+        *args[:2],
+        "--output",
+        str(tmp_path / "out"),
+        *args[2:],
+    ]
 
 
-def test_e2e_times_results_without_requiring_a_strut_solve_metric(
+def test_wall_time_times_results_without_requiring_a_strut_solve_metric(
     monkeypatch, tmp_path
 ):
     target = tmp_path / "out"
     solver = tmp_path / "solver"
 
     def run(cmd, *, env, **kwargs):
-        assert env["STRUT_MOJO_BIN"] == str(solver)
+        assert cmd[0] == str(solver)
         assert cmd[-2:] == ["--replay-mode", "live"]
         (target / "result.out").write_text("42\n")
         (target / ".direct_tcl_recorders.json").write_text('{"result.out": {}}')
 
     monkeypatch.setattr(run_benchmarks, "run", run)
-    result = run_benchmarks._run_e2e_pass(
-        repo_root=tmp_path,
+    result = run_benchmarks._run_benchmark_pass(
         entry={"interactive_tcl": "script.tcl", "replay_tcl": "live"},
         engine="strut",
         target=target,
-        binary=solver,
+        launch=[str(solver)],
         env={},
         verbose=False,
         repeat=2,
         warmup=1,
     )
     assert len(result["times_s"]) == 2
-    assert result["e2e_median_s"] > 0
+    assert result["median_s"] > 0
     assert result["analysis_us"] is None
     assert (target / "result.out").exists()
 
 
-def test_e2e_strut_rejects_replay_without_recorders(monkeypatch, tmp_path):
+def test_wall_time_strut_rejects_replay_without_recorders(monkeypatch, tmp_path):
     target = tmp_path / "out"
 
     def run(*args, **kwargs):
@@ -1722,12 +1622,11 @@ def test_e2e_strut_rejects_replay_without_recorders(monkeypatch, tmp_path):
 
     monkeypatch.setattr(run_benchmarks, "run", run)
     with pytest.raises(ValueError, match="replay recorder output is missing"):
-        run_benchmarks._run_e2e_pass(
-            repo_root=tmp_path,
+        run_benchmarks._run_benchmark_pass(
             entry={"interactive_tcl": "script.tcl", "replay_tcl": "live"},
             engine="strut",
             target=target,
-            binary=tmp_path / "strut",
+            launch=[str(tmp_path / "strut")],
             env={},
             verbose=False,
             repeat=1,
@@ -1735,7 +1634,7 @@ def test_e2e_strut_rejects_replay_without_recorders(monkeypatch, tmp_path):
         )
 
 
-def test_e2e_opensees_requires_completion_marker(monkeypatch, tmp_path):
+def test_wall_time_opensees_requires_completion_marker(monkeypatch, tmp_path):
     target = tmp_path / "out"
 
     def run(cmd, *, cwd, **kwargs):
@@ -1744,12 +1643,11 @@ def test_e2e_opensees_requires_completion_marker(monkeypatch, tmp_path):
 
     monkeypatch.setattr(run_benchmarks, "run", run)
     with pytest.raises(ValueError, match="completion marker"):
-        run_benchmarks._run_e2e_pass(
-            repo_root=tmp_path,
+        run_benchmarks._run_benchmark_pass(
             entry={"tcl": "script.tcl"},
             engine="opensees",
             target=target,
-            binary=tmp_path / "OpenSees",
+            launch=[str(tmp_path / "OpenSees")],
             env={},
             verbose=False,
             repeat=1,
@@ -1757,12 +1655,245 @@ def test_e2e_opensees_requires_completion_marker(monkeypatch, tmp_path):
         )
 
 
-def test_reference_trials_report_median_analysis_time(tmp_path):
-    samples = iter([777, 25, 30, 31])
-    stats = run_benchmarks._run_reference_trials(
-        lambda: next(samples), tmp_path / "case", repeat=3, warmup=1
-    )
+@pytest.mark.parametrize("engine", ["opensees", "strut"])
+@pytest.mark.parametrize("metric", [None, "0"])
+def test_compute_only_fails_without_positive_analysis_time(
+    monkeypatch, tmp_path, engine, metric
+):
+    target = tmp_path / "out"
 
+    def run(*args, **kwargs):
+        if metric is not None:
+            (target / "analysis_time_us.txt").write_text(metric)
+
+    monkeypatch.setattr(run_benchmarks, "run", run)
+    with pytest.raises(ValueError, match="wrote no positive analysis time"):
+        run_benchmarks._run_benchmark_pass(
+            entry={"tcl": "script.tcl", "json": "case.json"},
+            engine=engine,
+            target=target,
+            launch=[engine],
+            env={},
+            verbose=False,
+            repeat=1,
+            warmup=0,
+            compute_only=True,
+        )
+
+
+@pytest.mark.parametrize("engine", ["opensees", "openseesmp"])
+def test_wall_time_references_retain_direct_tcl_outputs(monkeypatch, tmp_path, engine):
+    target = tmp_path / "out"
+    wrapper = tmp_path / "staged" / "wrap.tcl"
+    wrapper.parent.mkdir()
+    wrapper.write_text("source model.tcl\n")
+    ticks = iter([0, 99, 100, 104, 110, 112, 120, 126])
+    monkeypatch.setattr(run_benchmarks.time, "perf_counter", lambda: next(ticks))
+    launch = (
+        ["OpenSees"] if engine == "opensees" else ["mpiexec", "-n", "4", "OpenSeesMP"]
+    )
+    phase_times = iter([777, 31, 25, 30])
+
+    def run(cmd, *, cwd, **kwargs):
+        trial_wrapper = target / "bundle" / wrapper.name
+        assert cmd == [*launch, str(trial_wrapper)]
+        assert trial_wrapper.read_text() == "source model.tcl\n"
+        assert cwd == target
+        recorder = trial_wrapper.parent / "Data" / "recorder.txt"
+        assert not recorder.exists()
+        analysis_us = next(phase_times)
+        (target / "analysis_time_us.txt").write_text(str(analysis_us))
+        recorder.write_text(str(analysis_us))
+
+    monkeypatch.setattr(run_benchmarks, "run", run)
+    stats = run_benchmarks._run_benchmark_pass(
+        entry={"tcl": str(wrapper), "tcl_bundle": str(wrapper.parent)},
+        engine=engine,
+        target=target,
+        launch=launch,
+        env={},
+        verbose=False,
+        repeat=3,
+        warmup=1,
+    )
+    assert stats["times_s"] == [4, 2, 6]
+    assert stats["median_s"] == 4
+    assert stats["min_s"] == 2
     assert stats["analysis_us"] == 30
     assert stats["analysis_min_us"] == 25
     assert stats["repeats"] == 3
+    assert (target / "bundle" / "Data" / "recorder.txt").read_text() == "30"
+    assert not (wrapper.parent / "Data").exists()
+
+
+def test_json_tcl_wrapper_records_in_benchmark_output(tmp_path):
+    import shutil
+
+    tclsh = shutil.which("tclsh")
+    if not tclsh:
+        pytest.skip("requires Tcl")
+    model = tmp_path / "model.tcl"
+    model.write_text(
+        'recorder Node -file "disp.out"\nanalyze 1\n',
+        encoding="utf-8",
+    )
+    out = tmp_path / "out"
+    out.mkdir()
+    wrapper = run_benchmarks._write_opensees_timing_wrapper(model, direct_tcl=False)
+    subprocess.run(
+        [tclsh],
+        input=(
+            "proc recorder {type flag name} {close [open $name w]}\n"
+            "proc analyze {args} {after 2; return 0}\n"
+            "proc wipe {} {}\n"
+            f"source {{{wrapper}}}\n"
+        ),
+        text=True,
+        check=True,
+        cwd=out,
+        capture_output=True,
+    )
+    assert (out / "disp.out").exists()
+    assert (out / "analysis_time_us.txt").exists()
+    assert not (model.parent / "disp.out").exists()
+
+
+@pytest.mark.parametrize("compute_only", [False, True])
+def test_json_case_cli_writes_summaries_for_native_engines(
+    monkeypatch, tmp_path, compute_only
+):
+    import csv
+
+    from json_to_tcl import emit_case
+
+    case = (
+        REPO_ROOT
+        / "tests/validation/elastic_beam_cantilever/elastic_beam_cantilever.json"
+    )
+    result = tmp_path / "benchmark" / ("results-compute" if compute_only else "results")
+    mode = "compute_only" if compute_only else "wall_time"
+    monkeypatch.setattr(
+        run_benchmarks, "__file__", str(tmp_path / "scripts" / "run_benchmarks.py")
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "run_benchmarks.py",
+            "--cases",
+            str(case),
+            "--engine",
+            "both",
+            "--strut-single-thread",
+            "--repeat",
+            "2",
+            "--warmup",
+            "1",
+            *(["--compute-only"] if compute_only else []),
+            "--no-archive",
+        ],
+    )
+    monkeypatch.setenv("STRUT_THREADS", "8")
+    monkeypatch.setattr(
+        run_benchmarks, "_opensees_binary", lambda _: tmp_path / "OpenSees"
+    )
+    monkeypatch.setattr(
+        run_benchmarks, "ensure_strut_solver", lambda *_: tmp_path / "strut"
+    )
+    monkeypatch.setattr(run_benchmarks, "_opensees_version", lambda _: "3.8.0")
+    monkeypatch.setattr(run_benchmarks, "_safe_check_output", lambda *_, **__: None)
+    monkeypatch.setattr(
+        run_benchmarks, "_finalize_benchmark_outputs", lambda **_: result / "plots.pdf"
+    )
+    counts = {"opensees": 0, "strut": 0, "strut_single_thread": 0}
+
+    def run(cmd, *, env, cwd=None, **kwargs):
+        if cmd[0] == "uv":
+            assert ("--compute-only" in cmd) is compute_only
+            emit_case(Path(cmd[4]), Path(cmd[5]), compute_only=compute_only)
+            return
+        if cmd[0] == str(tmp_path / "OpenSees"):
+            engine = "opensees"
+            output = cwd
+            tcl = (Path(cmd[1]).parent / "model.tcl").read_text()
+            assert ("recorder Node" in tcl) is not compute_only
+        else:
+            assert cmd[:4] == [
+                str(tmp_path / "strut"),
+                "--input",
+                str(case),
+                "--output",
+            ]
+            assert cmd[5:] == (["--compute-only"] if compute_only else [])
+            output = Path(cmd[4])
+            engine = output.parent.name
+            assert env["STRUT_THREADS"] == (
+                "1" if engine == "strut_single_thread" else "8"
+            )
+        assert output == result / engine / case.stem
+        counts[engine] += 1
+        (output / "analysis_time_us.txt").write_text(
+            str([600, 10, 20][counts[engine] - 1])
+        )
+        if not compute_only:
+            (output / "node_disp_node2.out").write_text("0 0 0\n")
+
+    monkeypatch.setattr(run_benchmarks, "run", run)
+    run_benchmarks.main()
+
+    assert counts == {"opensees": 3, "strut": 3, "strut_single_thread": 3}
+    summary = json.loads((result / "summary.json").read_text())
+    assert summary["mode"] == mode
+    assert summary["metadata"]["runner"]["mode"] == mode
+    metadata = json.loads((result / "metadata.json").read_text())
+    assert metadata["runner"]["mode"] == mode
+    (entry,) = summary["cases"]
+    with (result / "summary.csv").open(newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    assert [row["engine"] for row in rows] == list(counts)
+    for engine, row in zip(counts, rows, strict=True):
+        assert len(entry[engine]["times_s"]) == 2
+        assert 0 < entry[engine]["min_s"] <= entry[engine]["median_s"]
+        assert entry[engine]["analysis_us"] == 15
+        assert entry[engine]["analysis_min_us"] == 10
+        recorder = result / engine / case.stem / "node_disp_node2.out"
+        assert recorder.exists() is not compute_only
+        if compute_only:
+            assert row["mode"] == mode
+            assert float(row["analysis_min_us"]) == 10
+        else:
+            assert "mode" not in row
+            assert "analysis_min_us" not in row
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected_times"),
+    [
+        ("compute_only", (20, 10)),
+        ("wall_time", (1000, 2000)),
+        (None, (1000, 2000)),
+    ],
+)
+def test_compare_benchmarks_uses_the_summary_mode(mode, expected_times):
+    from compare_benchmarks import compare_summaries
+
+    baseline = {
+        "cases": [{"name": "case", "strut": {"median_s": 0.001, "analysis_us": 20}}]
+    }
+    candidate = {
+        "cases": [{"name": "case", "strut": {"median_s": 0.002, "analysis_us": 10}}]
+    }
+    if mode is not None:
+        baseline["mode"] = candidate["mode"] = mode
+    rows, warnings = compare_summaries(baseline, candidate, engine="strut")
+    assert not warnings
+    (row,) = rows
+    assert (row.baseline_us, row.candidate_us) == expected_times
+
+
+@pytest.mark.parametrize("wall", [{}, {"mode": "wall_time"}])
+def test_compare_benchmarks_rejects_mixed_modes(wall):
+    from compare_benchmarks import compare_summaries
+
+    with pytest.raises(SystemExit, match="Benchmark modes must match"):
+        compare_summaries(wall, {"mode": "compute_only"}, engine="strut")

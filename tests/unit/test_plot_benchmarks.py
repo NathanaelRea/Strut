@@ -3,6 +3,7 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PLOT_BENCHMARKS_PATH = REPO_ROOT / "scripts" / "plot_markdown_benchmarks.py"
@@ -57,51 +58,51 @@ def test_write_opensees_examples_markdown_groups_examples_by_opensees_time(
                     {
                         "name": "bench_ex5_frame2d_analyze_static_push",
                         "size": "large",
-                        "opensees": {"analysis_us": 4_000_000},
-                        "openseesmp": {"analysis_us": 3_250_000},
-                        "strut": {"analysis_us": 2_500_000},
+                        "opensees": {"median_s": 4.0},
+                        "openseesmp": {"median_s": 3.25},
+                        "strut": {"median_s": 2.5},
                     },
                     {
                         "name": "opensees_example_ex50_frame2d_analyze_static_cycle",
                         "size": "medium",
-                        "opensees": {"analysis_us": 3_000_000},
-                        "openseesmp": {"analysis_us": 2_250_000},
-                        "strut": {"analysis_us": 1_500_000},
+                        "opensees": {"median_s": 3.0},
+                        "openseesmp": {"median_s": 2.25},
+                        "strut": {"median_s": 1.5},
                     },
                     {
                         "name": "opensees_example_ex50_frame2d_analyze_static_push",
                         "size": "medium",
-                        "opensees": {"analysis_us": 3_500_000},
-                        "openseesmp": {"analysis_us": 2_750_000},
-                        "strut": {"analysis_us": 2_000_000},
+                        "opensees": {"median_s": 3.5},
+                        "openseesmp": {"median_s": 2.75},
+                        "strut": {"median_s": 2.0},
                     },
                     {
                         "name": "cantilever_medium",
                         "size": "medium",
-                        "opensees": {"analysis_us": 25_000},
-                        "openseesmp": {"analysis_us": 20_000},
-                        "strut": {"analysis_us": 15_000},
+                        "opensees": {"median_s": 0.025},
+                        "openseesmp": {"median_s": 0.02},
+                        "strut": {"median_s": 0.015},
                     },
                     {
                         "name": "opensees_example_ex60_genericframe2d_analyze_dynamic_eq_uniform",
                         "size": "small",
-                        "opensees": {"analysis_us": 7.500},
-                        "openseesmp": {"analysis_us": 6.125},
-                        "strut": {"analysis_us": 5.250},
+                        "opensees": {"median_s": 7.5e-06},
+                        "openseesmp": {"median_s": 6.125e-06},
+                        "strut": {"median_s": 5.25e-06},
                     },
                     {
                         "name": "opensees_example_ex70_microframe_run_fast",
                         "size": "small",
-                        "opensees": {"analysis_us": 0.007},
-                        "openseesmp": {"analysis_us": 0.005},
-                        "strut": {"analysis_us": 0.004},
+                        "opensees": {"median_s": 7e-09},
+                        "openseesmp": {"median_s": 5e-09},
+                        "strut": {"median_s": 4e-09},
                     },
                     {
                         "name": "opensees_example_ex80_midframe_run_balanced",
                         "size": "small",
-                        "opensees": {"analysis_us": 2_500.0},
-                        "openseesmp": {"analysis_us": 2_000.0},
-                        "strut": {"analysis_us": 1_750.0},
+                        "opensees": {"median_s": 0.0025},
+                        "openseesmp": {"median_s": 0.002},
+                        "strut": {"median_s": 0.00175},
                     },
                 ],
             }
@@ -131,7 +132,7 @@ def test_write_opensees_examples_markdown_groups_examples_by_opensees_time(
     assert "ex60_genericframe2d_analyze_dynamic_eq_uniform" not in text
     hidden = plot_benchmarks.HIDDEN_LABEL_CHAR
     assert f'x-axis ["{hidden}", "1", "{hidden * 2}", "{hidden * 3}", "2"]' in text
-    assert 'y-axis "Analysis time (s)" 0 --> 3.85' in text
+    assert 'y-axis "Wall time (s)" 0 --> 3.85' in text
     assert 'bar "opensees" [3.500, 0, 0, 3.000, 0]' in text
     assert 'bar "strut" [0, 2.000, 0, 0, 1.500]' in text
     assert "bar [0, 0, 0, 0, 0]" in text
@@ -160,16 +161,16 @@ def test_write_opensees_examples_markdown_includes_mp_only_when_requested(
                     {
                         "name": "opensees_example_ex50_frame2d_analyze_static_cycle",
                         "size": "medium",
-                        "opensees": {"analysis_us": 3_000_000},
-                        "openseesmp": {"analysis_us": 2_250_000},
-                        "strut": {"analysis_us": 1_500_000},
+                        "opensees": {"median_s": 3.0},
+                        "openseesmp": {"median_s": 2.25},
+                        "strut": {"median_s": 1.5},
                     },
                     {
                         "name": "opensees_example_ex50_frame2d_analyze_static_push",
                         "size": "medium",
-                        "opensees": {"analysis_us": 3_500_000},
-                        "openseesmp": {"analysis_us": 2_750_000},
-                        "strut": {"analysis_us": 2_000_000},
+                        "opensees": {"median_s": 3.5},
+                        "openseesmp": {"median_s": 2.75},
+                        "strut": {"median_s": 2.0},
                     },
                 ],
             }
@@ -209,8 +210,8 @@ def test_write_plots_pdf_warns_when_summary_is_missing_openseesmp(
                     {
                         "name": "simple_case",
                         "size": "small",
-                        "opensees": {"analysis_us": 12_000},
-                        "strut": {"analysis_us": 8_000},
+                        "opensees": {"median_s": 0.012},
+                        "strut": {"median_s": 0.008},
                     }
                 ],
             }
@@ -230,9 +231,62 @@ def test_write_plots_pdf_warns_when_summary_is_missing_openseesmp(
     assert result == output_path
     assert output_path.exists()
     assert (
-        f"warning: no openseesmp analysis timings in {results_path}; "
+        f"warning: no openseesmp wall timings in {results_path}; "
         "summary.json is missing those engine results"
     ) in captured.out
+
+
+@pytest.mark.parametrize("use_large_results", [False, True])
+def test_published_markdown_rejects_compute_only(tmp_path, use_large_results):
+    wall = tmp_path / "wall.json"
+    compute = tmp_path / "compute.json"
+    output = tmp_path / "report.md"
+    wall.write_text('{"mode": "wall_time"}')
+    compute.write_text('{"mode": "compute_only"}')
+    with pytest.raises(SystemExit, match="published benchmark page uses wall time"):
+        plot_benchmarks.write_opensees_examples_markdown(
+            results_path=wall if use_large_results else compute,
+            large_results_paths=(compute,) if use_large_results else (),
+            output_path=output,
+        )
+    assert not output.exists()
+
+
+def test_compute_only_pdf_plots_analysis_time_and_filters_archive(
+    tmp_path, monkeypatch
+):
+    compute = {
+        "mode": "compute_only",
+        "cases": [{"name": "sample", "strut": {"median_s": 2, "analysis_us": 10}}],
+    }
+    archive = tmp_path / "archive"
+    archive.mkdir()
+    results = tmp_path / "summary.json"
+    results.write_text(json.dumps(compute))
+    (archive / "compute-summary.json").write_text(json.dumps(compute))
+    (archive / "wall-summary.json").write_text(
+        json.dumps({**compute, "mode": "wall_time"})
+    )
+    plot = plot_pdf_benchmarks.plot_recent_bar
+    plotted_labels = []
+
+    def capture_bar(*args, **kwargs):
+        fig = plot(*args, **kwargs)
+        plotted_labels.append(fig.axes[0].get_ylabel())
+        assert fig.axes[0].patches[0].get_height() == 10
+        return fig
+
+    monkeypatch.setattr(plot_pdf_benchmarks, "plot_recent_bar", capture_bar)
+    output = plot_pdf_benchmarks.write_plots_pdf(
+        results_path=results, archive_dir=archive, output_path=tmp_path / "plots.pdf"
+    )
+    timestamps, means, _ = plot_pdf_benchmarks.collect_archive_trend(
+        archive, "small", 1000, 1_000_000, mode="compute_only"
+    )
+    assert len(timestamps) == 1
+    assert means["strut"] == [10 / 1e6]
+    assert plotted_labels == ["Analysis time (us)"]
+    assert output.is_file()
 
 
 def test_write_opensees_examples_markdown_adds_single_thread_bar_when_measured(
@@ -260,15 +314,15 @@ def test_write_opensees_examples_markdown_adds_single_thread_bar_when_measured(
                 "cases": [
                     {
                         "name": "opensees_example_ex50_frame2d_analyze_static_cycle",
-                        "opensees": {"analysis_us": 3_000_000},
-                        "strut_single_thread": {"analysis_us": 2_000_000},
-                        "strut": {"analysis_us": 1_500_000},
+                        "opensees": {"median_s": 3.0},
+                        "strut_single_thread": {"median_s": 2.0},
+                        "strut": {"median_s": 1.5},
                     },
                     {
                         "name": "opensees_example_ex50_frame2d_analyze_static_push",
-                        "opensees": {"analysis_us": 3_500_000},
-                        "strut_single_thread": {"analysis_us": 2_500_000},
-                        "strut": {"analysis_us": 2_000_000},
+                        "opensees": {"median_s": 3.5},
+                        "strut_single_thread": {"median_s": 2.5},
+                        "strut": {"median_s": 2.0},
                     },
                 ],
             }
@@ -319,9 +373,9 @@ def test_write_opensees_examples_markdown_charts_each_large_model(tmp_path: Path
                     {
                         "name": "tower",
                         "dofs": 155130,
-                        "opensees": {"analysis_us": 100_000_000},
-                        "strut_single_thread": {"analysis_us": 20_000_000},
-                        "strut": {"analysis_us": 10_000_000},
+                        "opensees": {"median_s": 100.0},
+                        "strut_single_thread": {"median_s": 20.0},
+                        "strut": {"median_s": 10.0},
                     }
                 ],
             }
@@ -358,7 +412,7 @@ def test_write_opensees_examples_markdown_charts_each_large_model(tmp_path: Path
     )
 
 
-def test_markdown_lists_all_families_and_absolute_losses_with_e2e(
+def test_markdown_lists_all_families_and_absolute_wall_time_losses(
     tmp_path, monkeypatch
 ):
     # These fixtures time in milliseconds; keep them above the cutoff.
@@ -366,55 +420,36 @@ def test_markdown_lists_all_families_and_absolute_losses_with_e2e(
     cases = [
         {
             "name": "gallery_slow",
-            "opensees": {"analysis_us": 60_000},
-            "strut": {"analysis_us": 90_000},
+            "opensees": {"median_s": 0.06},
+            "strut": {"median_s": 0.09},
         },
         {
             "name": "opensees_source_example_99",
-            "opensees": {"analysis_us": 10_000},
-            "strut": {"analysis_us": 31_000},
+            "opensees": {"median_s": 0.01},
+            "strut": {"median_s": 0.031},
         },
         {
             "name": "opensees_example_soil",
             "tcl_source": "OpenSeesExamplesPractical/soil.tcl",
-            "opensees": {"analysis_us": 51_000},
-            "strut": {"analysis_us": 52_000},
+            "opensees": {"median_s": 0.051},
+            "strut": {"median_s": 0.052},
         },
-        {"name": "strut_incomplete", "strut": {"analysis_us": 10_000}},
+        {"name": "strut_incomplete", "strut": {"median_s": 0.01}},
         {"name": "strut_untimed"},
         {
             "name": "strut_tiny",
-            "opensees": {"analysis_us": 9_000},
-            "strut": {"analysis_us": 9_900},
+            "opensees": {"median_s": 0.009},
+            "strut": {"median_s": 0.0099},
         },
     ]
     path = tmp_path / "summary.json"
     path.write_text(json.dumps({"cases": cases}))
-    e2e = tmp_path / "e2e.json"
-    e2e.write_text(
-        json.dumps(
-            {
-                "cases": [
-                    {
-                        "name": "gallery_live",
-                        "replay_tcl": "live",
-                        "opensees": {"e2e_median_s": 0.01},
-                        "strut": {"e2e_median_s": 0.5},
-                    }
-                ]
-            }
-        )
-    )
     output = tmp_path / "output.md"
-    output.write_text("# Old\n\n## Large models\n\nKeep exactly.\n\n## Old cases\n")
     plot_benchmarks.write_opensees_examples_markdown(
         results_path=path,
         output_path=output,
-        e2e_results_path=e2e,
-        preserve_large_models=True,
     )
     text = output.read_text()
-    assert "## Large models\n\nKeep exactly.\n\n## Analysis time" in text
     assert "### Practical and geotechnical examples" in text
     assert "### OpenSees source examples and verification" in text
     assert "### STAIRlab gallery" in text
@@ -423,43 +458,82 @@ def test_markdown_lists_all_families_and_absolute_losses_with_e2e(
     assert "strut_tiny" not in text
     assert "strut_untimed" in text
     assert "1 more case ran under 10 ms on every engine" in text
-    loss_section, e2e_section = text.split("## Cases where Strut takes longer")[
-        1
-    ].split("## End-to-end time")
+    loss_section = text.split("## Cases where Strut takes longer")[1]
     assert loss_section.index("gallery_slow") < loss_section.index(
         "opensees_source_example_99"
     )
     assert "| `opensees_example_soil` | 51.0 ms | 52.0 ms | 1.00 ms |" in loss_section
-    assert "| `gallery_live` | live | 10.0 ms | 500 ms |" in e2e_section
 
 
-def test_markdown_keeps_sections_when_every_case_is_omitted(tmp_path):
-    tiny = {"opensees": {"analysis_us": 900}, "strut": {"analysis_us": 800}}
+def test_markdown_counts_fast_wall_cases_even_with_longer_analysis_metrics(tmp_path):
+    tiny = {
+        "opensees": {"median_s": 0.002, "analysis_us": 2_000_000},
+        "strut": {"median_s": 0.003, "analysis_us": 3_000_000},
+    }
     path = tmp_path / "summary.json"
     path.write_text(json.dumps({"cases": [{"name": "tiny_a", **tiny}]}))
-    e2e = tmp_path / "e2e.json"
-    e2e.write_text(
+    output = tmp_path / "output.md"
+    plot_benchmarks.write_opensees_examples_markdown(
+        results_path=path, output_path=output
+    )
+    text = output.read_text()
+    assert "## Wall time" in text
+    assert "1 more case ran under 1 s on every engine" in text
+    assert "tiny_a" not in text
+    assert "## End-to-end time" not in text
+    assert "analysis and recorder output" in text
+
+
+def test_markdown_preserves_large_models_and_updates_the_wall_time_total(tmp_path):
+    path = tmp_path / "summary.json"
+    large = tmp_path / "large.json"
+    output = tmp_path / "output.md"
+
+    def write_examples(seconds):
+        path.write_text(
+            json.dumps(
+                {
+                    "mode": "wall_time",
+                    "cases": [
+                        {
+                            "name": "example",
+                            "opensees": {"median_s": seconds, "analysis_us": 20},
+                            "strut": {"median_s": 1.25, "analysis_us": 10},
+                        },
+                    ],
+                }
+            )
+        )
+
+    write_examples(2)
+    large.write_text(
         json.dumps(
             {
+                "mode": "wall_time",
                 "cases": [
                     {
-                        "name": "tiny_live",
-                        "opensees": {"e2e_median_s": 0.002},
-                        "strut": {"e2e_median_s": 0.003},
-                    }
-                ]
+                        "name": "tower",
+                        "opensees": {"median_s": 50},
+                        "strut": {"median_s": 10},
+                    },
+                ],
             }
         )
     )
-    output = tmp_path / "output.md"
     plot_benchmarks.write_opensees_examples_markdown(
-        results_path=path, output_path=output, e2e_results_path=e2e
+        results_path=path, output_path=output, large_results_paths=(large,)
+    )
+    _, previous = output.read_text().split("## Large models\n", 1)
+    write_examples(5)
+    plot_benchmarks.write_opensees_examples_markdown(
+        results_path=path, output_path=output, preserve_large_models=True
     )
     text = output.read_text()
-    analysis, e2e_section = text.split("## Analysis time")[1].split(
-        "## End-to-end time"
+    headline, following = text.split("## Large models\n", 1)
+    assert headline.count("| Model |") == 1
+    assert "| `tower` |  | 50.0 s | 10.0 s (**5.0x faster**) |" in headline
+    assert (
+        "| Validation suite, 1 comparable cases |  | 5.00 s | 1.25 s (**4.0x faster**) |"
+        in headline
     )
-    assert "1 more case ran under 1 s on every engine" in analysis
-    assert "1 more case ran under 1 s on every engine" in e2e_section
-    assert "tiny_a" not in text
-    assert "tiny_live" not in text
+    assert previous.split("## Wall time")[0] == following.split("## Wall time")[0]
