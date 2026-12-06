@@ -274,6 +274,9 @@ struct LinearSolverBackend(ElementMatrixSink, Movable):
     # need a row interchange): rows of width 3 * half_bw + 1 holding columns
     # [i - kl, i + kl + ku], the step-k multipliers, and the pivot rows.
     var band_general_pivoted: Bool
+    # Set when the last factorization needed a row interchange. The next one
+    # then starts with partial pivoting instead of retrying without it.
+    var band_general_expect_pivot: Bool
     var band_lu_values: List[Float64]
     var band_lu_lower: List[Float64]
     var band_lu_pivots: List[Int]
@@ -356,6 +359,7 @@ struct LinearSolverBackend(ElementMatrixSink, Movable):
         self.band_general_values = []
         self.band_general_dense_fallback = False
         self.band_general_pivoted = False
+        self.band_general_expect_pivot = False
         self.band_lu_values = []
         self.band_lu_lower = []
         self.band_lu_pivots = []
@@ -1068,6 +1072,8 @@ def _try_factorize_band_general_loaded(mut backend: LinearSolverBackend) -> Bool
     var width = 2 * half_bw + 1
     var column_stride = width - 1
     var pivot_tol = 0.0
+    if backend.band_general_expect_pivot:
+        return _try_factorize_band_general_pivoted(backend, from_original=False)
     var values = backend.band_general_values.unsafe_ptr()
     unsafe_memcpy(dest=backend.band_general_original.unsafe_ptr(), src=values, count=n * width)
     for k in range(n):
@@ -1084,7 +1090,8 @@ def _try_factorize_band_general_loaded(mut backend: LinearSolverBackend) -> Bool
             backend.dense_failed_pivot = k
             return False
         if pivot_row != k:
-            return _try_factorize_band_general_pivoted(backend)
+            backend.band_general_expect_pivot = True
+            return _try_factorize_band_general_pivoted(backend, from_original=True)
         var diag = values[unsafe_offset=diag_slot]
         if abs(diag) <= pivot_tol:
             backend.dense_failed_pivot = k
@@ -1162,27 +1169,61 @@ def _vector_dot(
     return sum
 
 
-def _try_factorize_band_general_pivoted(mut backend: LinearSolverBackend) -> Bool:
+@always_inline
+def _copy_band_rows_with_fill(
+    dst: MutPointer[Float64, _], src: MutPointer[Float64, _], n: Int, src_width: Int, width: Int
+):
+    """Copy n rows of src_width values into rows of width values. Only the
+    extra slots for pivot fill need to be cleared."""
+    for i in range(n):
+        var row = dst.unsafe_offset(i * width)
+        unsafe_memcpy(dest=row, src=src.unsafe_offset(i * src_width), count=src_width)
+        for offset in range(src_width, width):
+            row[unsafe_offset=offset] = 0.0
+
+
+def _try_factorize_band_general_pivoted(
+    mut backend: LinearSolverBackend, from_original: Bool
+) -> Bool:
     """Banded LU with partial pivoting (LAPACK dgbtrf scheme).
 
     Pivots and arithmetic match a dense LU with partial pivoting of the same
     matrix (rows outside the band are structurally zero), without dense storage.
+    The matrix comes from `band_general_original` after a failed unpivoted
+    attempt, or straight from `band_general_values` otherwise.
+
+    As in LAPACK `dgbtf2`, each update stops at the last column `ju` that a
+    pivot row can reach. Columns beyond it are zero in the pivot row, so the
+    result is the same as updating the full `2 * kl` columns. While no row has
+    been exchanged, `ju` is `k + kl`, which is exactly the update of the
+    unpivoted elimination. A factorization that ends without an exchange is
+    therefore the unpivoted one, and it is stored and solved as such.
     """
     var n = backend.free_count
     var kl = backend.band_general_half_bandwidth
     var ku = kl
     var width = 2 * kl + ku + 1
     var src_width = 2 * kl + 1
-    var values = backend.band_lu_values.unsafe_ptr()
-    var original = backend.band_general_original.unsafe_ptr()
     # Row i stores column j at i * width + (j - i + kl).
-    # Only the extra slots for pivot fill need to be cleared.
-    for i in range(n):
-        var row = values.unsafe_offset(i * width)
-        unsafe_memcpy(dest=row, src=original.unsafe_offset(i * src_width), count=src_width)
-        for offset in range(src_width, width):
-            row[unsafe_offset=offset] = 0.0
+    if from_original:
+        _copy_band_rows_with_fill(
+            backend.band_lu_values.unsafe_ptr(),
+            backend.band_general_original.unsafe_ptr(),
+            n,
+            src_width,
+            width,
+        )
+    else:
+        _copy_band_rows_with_fill(
+            backend.band_lu_values.unsafe_ptr(),
+            backend.band_general_values.unsafe_ptr(),
+            n,
+            src_width,
+            width,
+        )
     var eps = 0.0
+    var ju = 0
+    var exchanged = False
     for k in range(n):
         var i1 = k + kl
         if i1 > n - 1:
@@ -1200,8 +1241,10 @@ def _try_factorize_band_general_pivoted(mut backend: LinearSolverBackend) -> Boo
         var j_max = k + kl + ku
         if j_max > n - 1:
             j_max = n - 1
+        ju = max(ju, min(pivot_row + ku, n - 1))
         backend.band_lu_pivots[k] = pivot_row
         if pivot_row != k:
+            exchanged = True
             for j in range(k, j_max + 1):
                 var slot_k = k * width + (j - k + kl)
                 var slot_p = pivot_row * width + (j - pivot_row + kl)
@@ -1224,11 +1267,37 @@ def _try_factorize_band_general_pivoted(mut backend: LinearSolverBackend) -> Boo
                 i * width + (k + 1 - i + kl),
                 k * width + kl + 1,
                 factor,
-                j_max - k,
+                ju - k,
             )
     backend.band_general_dense_fallback = False
-    backend.band_general_pivoted = True
+    backend.band_general_expect_pivot = exchanged
+    if exchanged:
+        backend.band_general_pivoted = True
+        return True
+    _store_band_general_unpivoted_factor(backend)
+    backend.band_general_pivoted = False
     return True
+
+
+def _store_band_general_unpivoted_factor(mut backend: LinearSolverBackend):
+    """Copy a pivoted factorization that made no row exchange into the
+    unpivoted layout: the step-k multipliers at the start of row k, and upper
+    column j above its diagonal at the end of row j."""
+    var n = backend.free_count
+    var kl = backend.band_general_half_bandwidth
+    var width = 2 * kl + 1
+    var lu_width = 3 * kl + 1
+    var dst = backend.band_general_values.unsafe_ptr()
+    var lu = backend.band_lu_values.unsafe_ptr()
+    var lower = backend.band_lu_lower.unsafe_ptr()
+    for k in range(n):
+        var count = min(kl, n - 1 - k)
+        for offset in range(1, count + 1):
+            dst[unsafe_offset=k * width + offset - 1] = lower[unsafe_offset=k * kl + offset - 1]
+            dst[unsafe_offset=(k + offset) * width + width - offset] = lu[
+                unsafe_offset=k * lu_width + kl + offset
+            ]
+        dst[unsafe_offset=k * width + kl] = lu[unsafe_offset=k * lu_width + kl]
 
 
 def _solve_band_general_pivoted(
@@ -2317,6 +2386,7 @@ def initialize_structure(
     backend.band_general_original.clear()
     backend.band_general_dense_fallback = False
     backend.band_general_pivoted = False
+    backend.band_general_expect_pivot = False
     backend.band_lu_values.clear()
     backend.band_lu_lower.clear()
     backend.band_lu_pivots.clear()
@@ -3384,6 +3454,7 @@ def clear(mut backend: LinearSolverBackend):
     backend.band_general_original.clear()
     backend.band_general_dense_fallback = False
     backend.band_general_pivoted = False
+    backend.band_general_expect_pivot = False
     backend.band_lu_values.clear()
     backend.band_lu_lower.clear()
     backend.band_lu_pivots.clear()
