@@ -111,7 +111,8 @@ struct RecorderSink(Movable):
                 self.row = "        "
             self.row += " \n"
             _write(self.xml_body.value(), self.row.as_bytes())
-        else:
+        elif self.row != "":
+            # DataFileStream emits no bytes for a zero-column response.
             self.row += "\n"
             _write(self.file.value(), self.row.as_bytes())
         self.row = ""
