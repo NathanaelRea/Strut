@@ -236,11 +236,75 @@ comptime SessionReceive = def(SessionContext) thin raises -> SessionCommand
 comptime SessionSend = def(SessionContext, var SessionResponse) thin raises
 
 
+struct ParkedDriver(Movable):
+    # The driver state a parked session answers read-only queries from.
+    var progress: Pointer[SessionProgress, MutUntrackedOrigin]
+    var time: Float64
+    var pattern_scale: Float64
+    var u: SessionBorrow[List[Float64]]
+    var v: SessionBorrow[List[Float64]]
+    var a: SessionBorrow[List[Float64]]
+    var assembly_state: Pointer[AssemblyState, MutUntrackedOrigin]
+    var frame3d: Pointer[Frame3dAssemblyScratch, MutUntrackedOrigin]
+    var element_displacement: SessionBorrow[List[Float64]]
+
+    def __init__(
+        out self,
+        mut progress: SessionProgress,
+        time: Float64,
+        pattern_scale: Float64,
+        u: List[Float64],
+        v: List[Float64],
+        a: List[Float64],
+        mut assembly_state: AssemblyState,
+        mut frame3d: Frame3dAssemblyScratch,
+        element_displacement: List[Float64],
+    ):
+        self.progress = Pointer(to=progress).unsafe_origin_cast[MutUntrackedOrigin]()
+        self.time = time
+        self.pattern_scale = pattern_scale
+        self.u = Pointer(to=u).unsafe_origin_cast[ImmUntrackedOrigin]()
+        self.v = Pointer(to=v).unsafe_origin_cast[ImmUntrackedOrigin]()
+        self.a = Pointer(to=a).unsafe_origin_cast[ImmUntrackedOrigin]()
+        self.assembly_state = Pointer(to=assembly_state).unsafe_origin_cast[MutUntrackedOrigin]()
+        self.frame3d = Pointer(to=frame3d).unsafe_origin_cast[MutUntrackedOrigin]()
+        self.element_displacement = Pointer(to=element_displacement).unsafe_origin_cast[
+            ImmUntrackedOrigin
+        ]()
+
+
+comptime ParkedDriverRef = Pointer[ParkedDriver, MutUntrackedOrigin]
+comptime SessionPark = def(SessionContext, Optional[ParkedDriverRef]) thin
+
+
+def parked_query_supported(operation: String) -> Bool:
+    # Queries that only read committed driver state.
+    return operation in ["node", "time", "testIter", "testNorm", "numIter", "numFact"]
+
+
+def answer_parked_query(
+    parked: ParkedDriverRef, request: SessionQuery
+) raises -> Optional[SessionResponse]:
+    ref driver = parked[]
+    return driver.progress[].query(
+        request,
+        driver.time,
+        driver.pattern_scale,
+        driver.u[],
+        driver.v[],
+        driver.a[],
+        driver.assembly_state[],
+        driver.frame3d[],
+        driver.element_displacement[],
+    )
+
+
 @fieldwise_init
 struct SessionCallbacks(Copyable, Movable):
     var context: SessionContext
     var receive: SessionReceive
     var send: SessionSend
+    var park: SessionPark
 
 
 struct SessionProtocol(Movable):
@@ -716,7 +780,28 @@ struct SessionProgress(Movable):
         while True:
             var command: SessionCommand
             if self.callbacks:
+                # The caller may answer read-only queries from this state while
+                # the driver waits for its next command.
+                var parked = ParkedDriver(
+                    self,
+                    time,
+                    pattern_scale,
+                    u,
+                    v,
+                    a,
+                    assembly_state,
+                    frame3d,
+                    element_displacement,
+                )
+                ref callbacks = self.callbacks.unsafe_value()
+                callbacks.park(
+                    callbacks.context,
+                    Pointer(to=parked).unsafe_origin_cast[MutUntrackedOrigin](),
+                )
                 command = self.receive()
+                callbacks.park(callbacks.context, None)
+                # Keep the parked state alive until the caller can no longer read it.
+                _ = parked^
             else:
                 var compact, line = self.protocol.read_driver_command()
                 if compact:

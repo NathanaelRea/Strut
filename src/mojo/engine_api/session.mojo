@@ -6,6 +6,9 @@ from std.sys import CompilationTarget
 from solver.run_case.input_types import CaseInput, StageInput
 from solver.run_case.main import run_typed_case
 from solver.run_case.session import (
+    ParkedDriverRef,
+    answer_parked_query,
+    parked_query_supported,
     SessionCallbacks,
     SessionCommand,
     SessionContext,
@@ -25,6 +28,8 @@ comptime _finished = Int32(3)
 
 struct _SessionWorker(Movable):
     var signal: Int32
+    var idle: Int32
+    var parked: Optional[ParkedDriverRef]
     var command: Optional[SessionCommand]
     var response: Optional[SessionResponse]
     var input: Optional[CaseInput]
@@ -42,6 +47,8 @@ struct _SessionWorker(Movable):
         recording_only: Bool,
     ):
         self.signal = _waiting_for_command
+        self.idle = 0
+        self.parked = None
         self.command = None
         self.response = None
         self.input = input^
@@ -81,11 +88,19 @@ struct _SessionWorker(Movable):
 
 def _receive(context: SessionContext) raises -> SessionCommand:
     var state = context.unsafe_bitcast[_SessionWorker]()
+    # Publish the parked driver state before the caller can see this thread idle.
+    _State.store[ordering=Ordering.RELEASE](Pointer(to=state[].idle), 1)
     var current = state[].value()
     while current != _command_ready:
         state[].wait_once(current)
         current = state[].value()
+    _State.store[ordering=Ordering.RELEASE](Pointer(to=state[].idle), 0)
     return state[].command.take()
+
+
+def _park(context: SessionContext, parked: Optional[ParkedDriverRef]):
+    var state = context.unsafe_bitcast[_SessionWorker]()
+    state[].parked = parked
 
 
 def _send(context: SessionContext, var response: SessionResponse) raises:
@@ -100,7 +115,7 @@ def _run(context: SessionContext) -> SessionContext:
         var progress = SessionProgress(False)
         progress.enabled = True
         progress.recording_only = state[].recording_only
-        progress.callbacks = SessionCallbacks(context, _receive, _send)
+        progress.callbacks = SessionCallbacks(context, _receive, _send, _park)
         run_typed_case(
             state[].input.take(), state[].source, state[].output, "", 0, progress, state[].backend
         )
@@ -208,6 +223,20 @@ struct CaseSession(Movable):
         return response.values.copy()
 
     def query(mut self, var query: SessionQuery) raises -> SessionResponse:
+        if self._worker and parked_query_supported(query.operation):
+            var state = self._worker.unsafe_value()
+            # The worker parks its driver state only while it waits for a
+            # command, and it reads no command until this thread sends one.
+            if (
+                _State.load[ordering=Ordering.ACQUIRE](Pointer(to=state[].idle)) == 1
+                and state[].parked
+            ):
+                var answer = answer_parked_query(state[].parked.unsafe_value(), query)
+                if answer:
+                    var response = answer.take()
+                    if response.error != "":
+                        raise Error(response.error)
+                    return response^
         var command = SessionCommand("")
         command.query = query^
         return self.request(command^)
