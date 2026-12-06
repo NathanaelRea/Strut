@@ -31,7 +31,6 @@ struct _SessionWorker(Movable):
     var source: CaseSourceInfo
     var output: String
     var backend: String
-    var incremental_recorders: Bool
 
     def __init__(
         out self,
@@ -39,7 +38,6 @@ struct _SessionWorker(Movable):
         var source: CaseSourceInfo,
         var output: String,
         var backend: String,
-        incremental_recorders: Bool,
     ):
         self.signal = _waiting_for_command
         self.command = None
@@ -48,7 +46,6 @@ struct _SessionWorker(Movable):
         self.source = source^
         self.output = output^
         self.backend = backend^
-        self.incremental_recorders = incremental_recorders
 
     def signal_state(mut self, value: Int32):
         var ptr = Pointer(to=self.signal)
@@ -100,7 +97,6 @@ def _run(context: SessionContext) -> SessionContext:
         var progress = SessionProgress(False)
         progress.enabled = True
         progress.callbacks = SessionCallbacks(context, _receive, _send)
-        progress.incremental_recorders = state[].incremental_recorders
         run_typed_case(
             state[].input.take(), state[].source, state[].output, "", 0, progress, state[].backend
         )
@@ -114,12 +110,10 @@ def _run(context: SessionContext) -> SessionContext:
 struct CaseSession(Movable):
     var _worker: Optional[Pointer[_SessionWorker, MutUntrackedOrigin]]
     var _thread: UInt
-    var incremental_recorders: Bool
 
-    def __init__(out self, incremental_recorders: Bool = False):
+    def __init__(out self):
         self._worker = None
         self._thread = 0
-        self.incremental_recorders = incremental_recorders
 
     def __deinit__(deinit self):
         if self._worker:
@@ -143,9 +137,7 @@ struct CaseSession(Movable):
         input.analysis.type = "staged"
         input.analysis.type_tag = AnalysisTypeTag.Staged
         var state = unsafe_alloc[_SessionWorker](1)
-        state.unsafe_write(
-            _SessionWorker(input^, source^, output^, backend^, self.incremental_recorders)
-        )
+        state.unsafe_write(_SessionWorker(input^, source^, output^, backend^))
         var run: def(SessionContext) thin -> SessionContext = _run
         var code = external_call["pthread_create", Int32](
             Pointer(to=self._thread), Int(0), run, state.unsafe_bitcast[UInt8]()

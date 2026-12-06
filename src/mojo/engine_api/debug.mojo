@@ -4793,8 +4793,6 @@ def _dump_PlainPatternInput(mut out: String, value: PlainPatternInput):
 def _dump_RecorderInput(mut out: String, value: RecorderInput):
     out += "algorithm_iteration\n"
     out += String(value.algorithm_iteration, "\n")
-    out += "raw_envelope\n"
-    out += String(value.raw_envelope, "\n")
     out += "query_time\n"
     out += String(value.query_time, "\n")
     out += "material_stress\n"

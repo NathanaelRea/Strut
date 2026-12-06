@@ -20,6 +20,17 @@ def render():
             if fields:
                 structs[match[1]] = (path, fields)
 
+    # Recorder stream bindings exist only inside a live frontend process.
+    recorder_path, recorder_fields = structs["RecorderInput"]
+    structs["RecorderInput"] = (
+        recorder_path,
+        [
+            (name, kind)
+            for name, kind in recorder_fields
+            if name not in {"sink", "sink_stride"}
+        ],
+    )
+
     # The generic material definition has two concrete input layouts.
     material = ROOT / "materials/uniaxial/core.mojo"
     definition = material.read_text().split("struct UniMaterialDefinition[", 1)[1]

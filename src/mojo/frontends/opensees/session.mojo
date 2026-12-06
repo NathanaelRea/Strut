@@ -1991,11 +1991,10 @@ struct OpenSeesSession:
             self.refresh_recorders()
             if len(self.builder.input.recorders):
                 _ = self.solver.request(command^)
-                self.solver.flush_recorders()
             return
         if not initialize and not len(self.builder.input.recorders):
             return
-        var temporary = CaseSession(self.solver.incremental_recorders)
+        var temporary = CaseSession()
         temporary.open(self.recording_input(), self.source, self.output.copy())
         try:
             if initialize:

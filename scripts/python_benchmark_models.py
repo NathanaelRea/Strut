@@ -208,10 +208,83 @@ def analyze_loop(ops, steps, batch):
     ops.wipe()
 
 
+def recorder_pushover(ops, steps):
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 3)
+    ops.node(1, 0.0, 0.0)
+    ops.node(2, 0.0, 3.0)
+    ops.fix(1, 1, 1, 1)
+    ops.uniaxialMaterial("Steel01", 1, 25.0, 20_000.0, 0.02)
+    ops.section("Fiber", 1)
+    ops.patch("rect", 1, 8, 2, -0.2, -0.1, 0.2, 0.1)
+    ops.geomTransf("Linear", 1)
+    ops.beamIntegration("Lobatto", 1, 1, 3)
+    ops.element("dispBeamColumn", 1, 1, 2, 1, 1)
+    ops.timeSeries("Linear", 1)
+    ops.pattern("Plain", 1, 1)
+    ops.load(2, 1.0, 0.0, 0.0)
+    ops.recorder("Node", "-file", "disp.out", "-time", "-node", 2, "-dof", 1, "disp")
+    ops.recorder("Element", "-file", "force.out", "-time", "-ele", 1, "force")
+    ops.recorder(
+        "Element",
+        "-file",
+        "section.out",
+        "-time",
+        "-ele",
+        1,
+        "section",
+        1,
+        "deformation",
+    )
+    ops.constraints("Plain")
+    ops.numberer("Plain")
+    ops.system("BandGeneral")
+    ops.test("NormDispIncr", 1e-10, 30)
+    ops.algorithm("Newton")
+    ops.integrator("DisplacementControl", 2, 1, 0.0005)
+    ops.analysis("Static")
+    for _ in range(steps):
+        assert ops.analyze(1) == 0
+    ops.wipe()
+
+
+def recorder_nodes(ops, node_count, steps, batch):
+    # Independent bars keep the bandwidth and solve cost small as recorder
+    # fan-out grows. A single support anchors every bar.
+    ops.wipe()
+    ops.model("basic", "-ndm", 1, "-ndf", 1)
+    ops.node(1, 0.0)
+    ops.fix(1, 1)
+    ops.uniaxialMaterial("Elastic", 1, 12.0)
+    nodes = range(2, node_count + 2)
+    for node in nodes:
+        ops.node(node, 1.0)
+        ops.element("truss", node, 1, node, 1.0, 1)
+    ops.timeSeries("Linear", 1)
+    ops.pattern("Plain", 1, 1)
+    for node in nodes:
+        ops.load(node, 1.0)
+    ops.recorder(
+        "Node", "-file", "disp.out", "-time", "-node", *nodes, "-dof", 1, "disp"
+    )
+    ops.constraints("Plain")
+    ops.numberer("Plain")
+    ops.system("BandGeneral")
+    ops.algorithm("Linear")
+    ops.integrator("LoadControl", 1.0 / steps)
+    ops.analysis("Static")
+    for step in range(0, steps, batch):
+        assert ops.analyze(min(batch, steps - step)) == 0
+    ops.wipe()
+
+
 MODELS = {
     "bench_fiber_frame": (fiber_frame, (5, 14, 150)),
     "bench_fiber_wall_loop": (fiber_wall, (200, 1)),
     "bench_fiber_wall_batch": (fiber_wall, (200, 200)),
+    "bench_recorder_pushover": (recorder_pushover, (120,)),
+    "bench_recorder_nodes_loop": (recorder_nodes, (2048, 24, 1)),
+    "bench_recorder_nodes_batch": (recorder_nodes, (2048, 24, 24)),
     "bench_truss_grid": (truss_grid, (44, 20, 20)),
     "bench_analyze_loop": (analyze_loop, (4000, 1)),
     "bench_analyze_batch": (analyze_loop, (4000, 4000)),

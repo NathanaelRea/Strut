@@ -23,7 +23,6 @@ from frontends.opensees.commands.units import default_units
 from solver.threads import solver_thread_count
 from std.tempfile import mkdtemp
 from std.tempfile.tempfile import _rmtree
-from std.pathlib import Path
 
 from engine_api.builder.model import declare_model
 from engine_api.builder.patterns import freeze_element_load_queries, add_series, next_series_tag
@@ -93,7 +92,7 @@ struct PythonSession(Movable):
     var process_timer: PythonProcessTimer
     var nd_test_points: Dict[Int, NDTestPoint]
     var metadata: ModelMetadata
-    var recorders: Dict[Int, FileRecorder]
+    var recorders: List[FileRecorder]
     var meshes: Dict[Int, MeshMembership]
     var mesh_start_node_tag: Int
     var scratch: String
@@ -113,26 +112,22 @@ struct PythonSession(Movable):
         self.process_timer = PythonProcessTimer()
         self.nd_test_points = {}
         self.metadata = ModelMetadata()
-        self.recorders = {}
+        self.recorders = []
         self.meshes = {}
         self.mesh_start_node_tag = 1
         self.scratch = ""
-        self.session.solver.incremental_recorders = True
 
     def close(mut self) raises:
         self.session.close_domain()
-        self.publish_recorders(finalize=True)
+        self.flush_recorders(finalize=True)
         self.recorders.clear()
         if self.scratch != "":
             _rmtree(self.scratch)
             self.scratch = ""
 
-    def publish_recorders(mut self, finalize: Bool = False) raises:
-        var tags: List[Int] = []
-        for tag in self.recorders.keys():
-            tags.append(tag)
-        for tag in tags:
-            self.recorders[tag].publish(self.scratch, finalize)
+    def flush_recorders(mut self, finalize: Bool = False) raises:
+        for i in range(len(self.recorders)):
+            self.recorders[i].flush(finalize)
 
     def prepare_solver_output(mut self) raises:
         if self.scratch == "":
@@ -155,17 +150,18 @@ struct PythonSession(Movable):
             self.session.recorder_changed = recorder_changed
             self.session.settings_changed = settings_changed
             raise error
-        if not recorder.xml:
-            Path(recorder.path).write_text("")
-        self.recorders[tag] = recorder^
+        self.recorders.append(recorder^)
         return reply^
 
     def remove_recorder(mut self, args: ValueArgs) raises:
         var tag = args.integer(2)
-        expect(tag in self.recorders, "unknown recorder tag")
-        if self.session.opened:
-            self.session.solver.flush_recorders()
-        self.recorders[tag].publish(self.scratch, finalize=True)
+        var index = -1
+        for i in range(len(self.recorders)):
+            if self.recorders[i].tag == tag:
+                index = i
+                break
+        expect(index >= 0, "unknown recorder tag")
+        self.recorders[index].flush(finalize=True)
         var prefix = "recorder_" + String(tag) + "_"
         ref recorders = self.session.builder.input.recorders
         for i in range(len(recorders) - 1, -1, -1):
@@ -175,12 +171,10 @@ struct PythonSession(Movable):
         self.session.settings_changed = True
         if self.session.opened:
             self.session.refresh_recorders()
-        _ = self.recorders.pop(tag)
+        _ = self.recorders.pop(index)
 
     def remove_recorders(mut self, args: ValueArgs) raises:
-        if self.session.opened:
-            self.session.solver.flush_recorders()
-        self.publish_recorders(finalize=True)
+        self.flush_recorders(finalize=True)
         _ = self.session.dispatch("remove", args)
         self.recorders.clear()
 
@@ -420,8 +414,7 @@ struct PythonSession(Movable):
             if self.session.last_steps > 0:
                 self.commit_tag += self.session.last_steps
             if self.session.opened and len(self.recorders):
-                self.session.solver.flush_recorders()
-                self.publish_recorders()
+                self.flush_recorders()
             return reply^
         if command in ["initialize", "record"]:
             var initialize = command == "initialize"
@@ -433,7 +426,7 @@ struct PythonSession(Movable):
             self.prepare_solver_output()
             self.session.record_python(initialize)
             self.commit_tag += 1
-            self.publish_recorders()
+            self.flush_recorders()
             return Reply()
         var n = args.count()
         if command == "wipe":
@@ -476,8 +469,7 @@ struct PythonSession(Movable):
             self.prepare_solver_output()
         if command == "responseSpectrumAnalysis":
             var reply = self.session.dispatch(command, args, PythonHost())
-            self.session.solver.flush_recorders()
-            self.publish_recorders()
+            self.flush_recorders()
             return reply^
         if command in ["getNodeTemperature", "setNodeTemperature"]:
             var setting = command == "setNodeTemperature"

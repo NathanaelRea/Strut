@@ -1,0 +1,9 @@
+{
+  "name": "strut_recorder_tcl_loop",
+  "entry_tcl": "tests/fixtures/strut_parity/recorder_analyze_loop.tcl",
+  "enabled": true,
+  "interactive_tcl": true,
+  "compare_files": ["disp.out", "forces.out"],
+  "parity_mode": "step",
+  "parity_history": true
+}

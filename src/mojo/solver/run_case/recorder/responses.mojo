@@ -2029,7 +2029,7 @@ def _force_beam_column2d_element_force_global(
     u_elem.resize(6, 0.0)
     for i in range(6):
         u_elem[i] = u[dof_map[i]]
-    var sec = sections_by_id[elem.section]
+    ref sec = sections_by_id[elem.section]
 
     if sec.type == "ElasticSection2d":
         if (
@@ -2424,7 +2424,7 @@ def _disp_beam_column2d_element_force_global(
     u_elem.resize(6, 0.0)
     for i in range(6):
         u_elem[i] = u[dof_map[i]]
-    var sec = sections_by_id[elem.section]
+    ref sec = sections_by_id[elem.section]
 
     if sec.type == "ElasticSection2d":
         if (
@@ -2688,7 +2688,7 @@ def _force_beam_column2d_section_response_from_basic_state(
     var q0 = force_basic_q[q_offset]
     var q1 = force_basic_q[q_offset + 1]
     var q2 = force_basic_q[q_offset + 2]
-    var sec = sections_by_id[elem.section]
+    ref sec = sections_by_id[elem.section]
     if sec.mixed_point_count != 0:
         var history = read_mixed_beam_history(
             force_basic_q,
@@ -2869,7 +2869,7 @@ def _disp_beam_column2d_section_response(
     u_local[5] = u[dof_map[5]]
 
     var inv_L = 1.0 / L
-    var sec = sections_by_id[elem.section]
+    ref sec = sections_by_id[elem.section]
     if sec.integrated_shear or sec.integrated_nonlinear:
         var point = force_beam_column2d_basic_displacement(
             L, u_local, elem.geom_tag == GeomTransfTag.Corotational
@@ -3061,7 +3061,7 @@ def _beam_column3d_section_response(
     for i in range(12):
         u_elem[i] = u[dof_map[i]]
 
-    var sec = sections_by_id[elem.section]
+    ref sec = sections_by_id[elem.section]
     if elem.disp_asym_center:
         if section_no < 1 or section_no > num_int_pts:
             abort("dispBeamColumnAsym section index out of range")

@@ -28,7 +28,7 @@ Use `--case` to repeat selected cases. Use `--threads default` for Strut's
 default worker count and `--engine openseespy` for reference-only timings
 through the oracle.
 
-The passing handwritten, Tcl-port and documentation cases run alongside six
+The passing handwritten, Tcl-port and documentation cases run alongside the
 generated workloads. The documentation inventory records the upstream examples
 excluded from timings.
 [Documentation example inventory](../docs/openseespy-examples-inventory.md)
@@ -38,6 +38,9 @@ excluded from timings.
 | `bench_fiber_frame` | 14 stories, five bays, 154 displacement-based fiber elements, 150 Newmark steps |
 | `bench_fiber_wall_loop` | 60-story fiber cantilever wall with timed node displacements, element forces and section deformations at both integration points, 200 `analyze(1, dt)` calls |
 | `bench_fiber_wall_batch` | The same wall, recorders and step count in one `analyze(200, dt)` call |
+| `bench_recorder_pushover` | Fiber cantilever under displacement control, 120 `analyze(1)` calls with timed node displacement, element force and section deformation |
+| `bench_recorder_nodes_loop` | 2,048 recorded bar-end nodes, 24 static `analyze(1)` calls |
+| `bench_recorder_nodes_batch` | The same bars and step count in one `analyze(24)` call |
 | `bench_truss_grid` | 45 columns by 21 rows of nodes, 2,660 bars, 20 static load steps |
 | `bench_analyze_loop` | One elastic bar, 4,000 `analyze(1)` calls |
 | `bench_analyze_batch` | The same bar and step count in one `analyze(4000)` call |
@@ -202,6 +205,23 @@ cases have OpenSeesPy-only timings.
 
 The [performance log](../docs/performance-log.md#same-model-tcl-and-python-cpu-benchmarks)
 includes the four-engine comparison and the status of the remaining ports.
+
+### Recorder workloads, CPU, 2026-12-05
+
+These cases time recorders on the same model looped and batched. Medians
+of three runs with one Strut worker, measured under load from other jobs
+(1-minute load about 7), after the shared recorder sink. The
+[performance log](../docs/performance-log.md#recorder-sink-and-per-value-cost)
+has the before numbers, the per-value cost and the method.
+
+| Case | OpenSeesPy wall (ms) | Strut wall (ms) | OpenSeesPy / Strut |
+| --- | ---: | ---: | ---: |
+| `bench_fiber_wall_loop` | 890.84 | 253.50 | 3.51× |
+| `bench_fiber_wall_batch` | 906.11 | 252.74 | 3.59× |
+| `bench_recorder_pushover` | 174.96 | 57.98 | 3.02× |
+| `bench_recorder_nodes_loop` | 197.38 | 112.42 | 1.76× |
+| `bench_recorder_nodes_batch` | 197.67 | 111.74 | 1.77× |
+| `strut_recorder_tcl_loop` (OpenSees Tcl) | 14.79 | 32.34 | 0.46× |
 
 ## When the GPU helps
 
@@ -675,6 +695,13 @@ uv run scripts/setup_reference_data.py
 uv run scripts/run_benchmarks.py \
   --cases benchmark/OpenSees/centrifuge/direct_tcl_case.json \
   --engine opensees --repeat 1 --warmup 0 --no-batch
+```
+
+The Tcl recorder-loop case records displacements and axial forces over 200
+`analyze 1` calls. Use end-to-end mode to include recorder output in the timing.
+
+```sh
+uv run scripts/run_benchmarks.py --e2e --engine both --cases strut_recorder_tcl_loop
 ```
 
 ## Results

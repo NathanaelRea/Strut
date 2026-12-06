@@ -1,3 +1,4 @@
+from solver.run_case.recorder_sink import RecorderSink
 from solver.run_case.analysis.variable_time_step import VariableTimeStep
 from solver.frequency_damping import DampingFilter
 from elements.embedded_beam_interface import InterfaceMaterialPoint
@@ -2338,8 +2339,11 @@ struct StageInput(ImplicitlyCopyable, Movable):
 
 
 struct RecorderInput(ImplicitlyCopyable, Movable):
+    # Interactive frontends own the stream across solver restarts. They access
+    # it only while the solver worker is waiting for its next command.
+    var sink: Optional[Pointer[RecorderSink, MutUntrackedOrigin]]
+    var sink_stride: Int
     var algorithm_iteration: Bool
-    var raw_envelope: Bool
     var query_time: Bool
     var material_stress: Bool
     var integration_point: Int
@@ -2378,8 +2382,9 @@ struct RecorderInput(ImplicitlyCopyable, Movable):
     var time_series_tag: Int
 
     def __init__(out self):
+        self.sink = None
+        self.sink_stride = 1
         self.algorithm_iteration = False
-        self.raw_envelope = False
         self.query_time = False
         self.material_stress = False
         self.integration_point = 0

@@ -573,13 +573,6 @@ def run_case_input(
         if session:
             step_result.source = source_info
             step_result.recorder_output_path = output_path
-            if step_result.incremental_recorders:
-                _add_envelope_files(
-                    step_result.envelope_output_files,
-                    recorders,
-                    recorder_nodes_pool,
-                    recorder_elements_pool,
-                )
             step_result.model = (
                 Pointer(to=state.model).as_imm().unsafe_origin_cast[ImmUntrackedOrigin]()
             )
@@ -719,11 +712,10 @@ def run_case_input(
                 if op in ["recordCurrent", "seedRecorders"]:
                     if command.recorder_seed:
                         var seed = command.recorder_seed.take()
-                        swap(transient_output_files, seed.files)
-                        swap(transient_output_buffers, seed.buffers)
-                        swap(step_result.recorder_file_stamps, seed.file_stamps)
-                        for i in range(min(len(recorders), len(seed.times))):
-                            transient_state.next_sample_times[i] = seed.times[i]
+                        for i in range(len(recorders)):
+                            transient_state.next_sample_times[i] = seed.times.get(
+                                recorders[i].output, 0.0
+                            )
                     if op == "seedRecorders":
                         step_result.acknowledge()
                         continue
@@ -792,17 +784,10 @@ def run_case_input(
                     sampler.output.finish(transient_output_files, transient_output_buffers, out_dir)
                     swap(transient_state.next_sample_times, sample_state.next_sample_times)
                     if command.steps == 0:
-                        step_result.write_recorder_files(
-                            transient_output_files, transient_output_buffers
-                        )
-                        step_result.save_recorder_seed(
-                            RecorderSeed(
-                                transient_output_files.copy(),
-                                transient_output_buffers.copy(),
-                                transient_state.next_sample_times.copy(),
-                                step_result.recorder_file_stamps.copy(),
-                            )
-                        )
+                        var times = Dict[String, Float64]()
+                        for i in range(len(recorders)):
+                            times[recorders[i].output] = transient_state.next_sample_times[i]
+                        step_result.save_recorder_seed(RecorderSeed(times^))
                     else:
                         step_result.acknowledge()
                     continue
@@ -908,6 +893,13 @@ def run_case_input(
                     replay_time = 0.0
                     load_control_time = 0.0
                     committed_pattern_scale = loads.plain_factor(replay_time)
+                    for rec in recorders:
+                        if rec.sink and rec.sink.value()[].envelope:
+                            var sink = rec.sink.value()
+                            for row in range(3):
+                                for column in range(len(sink[].envelope_rows[row])):
+                                    sink[].envelope_rows[row][column] = 0.0
+                            sink[].envelope_reset = True
                     var reset_files = Set[String]()
                     _add_envelope_files(
                         reset_files,
@@ -980,13 +972,6 @@ def run_case_input(
                     swap(recorder_dofs_pool, recorder_input.recorder_dofs_pool)
                     swap(recorder_modes_pool, recorder_input.recorder_modes_pool)
                     swap(recorder_sections_pool, recorder_input.recorder_sections_pool)
-                    if step_result.incremental_recorders:
-                        _add_envelope_files(
-                            step_result.envelope_output_files,
-                            recorders,
-                            recorder_nodes_pool,
-                            recorder_elements_pool,
-                        )
                     transient_state.next_sample_times = []
                     for rec in recorders:
                         transient_state.next_sample_times.append(deadlines.get(rec.output, 0.0))

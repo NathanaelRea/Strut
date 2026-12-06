@@ -1,3 +1,5 @@
+from std.tempfile import mkdtemp
+from std.tempfile.tempfile import _rmtree
 from std.testing import TestSuite, assert_equal, assert_true
 from frontends.opensees.dispatch import dispatch_builder
 from frontends.opensees.session import OpenSeesSession
@@ -263,21 +265,29 @@ def test_python_elastic_beam_deformations_recorder_keeps_time_only() raises:
     _ = model.run_words("node 2 0 4")
     _ = model.run_words("geomTransf Linear 1")
     _ = model.run_words("element elasticBeamColumn 1 1 2 2 10000 0.5 1")
-    var args = value_args("recorder Element -file mistaken.out -time -ele 1 deformations")
-    _ = dispatch_builder(model.builder, model.state, "recorder", args, PythonHost())
-    var time_only = FileRecorder(args, 2)
-    time_only.track(model.builder.input, args, 0, 0, model.builder.nodes)
-    assert_equal(len(time_only.files), 0)
-    assert_true(time_only.time_file != "")
-    assert_equal(len(model.builder.input.recorders), 1)
-    assert_equal(model.builder.input.recorders[0].type_tag, RecorderTypeTag.SessionTime)
+    var directory = mkdtemp(prefix="strut-recorder-config-")
+    try:
+        var args = value_args(
+            "recorder Element -file " + directory + "/mistaken.out -time -ele 1 deformations"
+        )
+        _ = dispatch_builder(model.builder, model.state, "recorder", args, PythonHost())
+        var time_only = FileRecorder(args, 2)
+        time_only.track(model.builder.input, args, 0, 0, model.builder.nodes)
+        assert_equal(len(model.builder.input.recorders), 1)
+        assert_equal(model.builder.input.recorders[0].type_tag, RecorderTypeTag.SessionTime)
+        assert_true(time_only.sink.value()[].include_time)
 
-    var valid_args = value_args("recorder Element -file valid.out -time -ele 1 basicDeformations")
-    _ = dispatch_builder(model.builder, model.state, "recorder", valid_args, PythonHost())
-    var valid = FileRecorder(valid_args, 2)
-    valid.track(model.builder.input, valid_args, 1, 1, model.builder.nodes)
-    assert_equal(len(valid.files), 1)
-    assert_true(valid.time_file != "")
+        var valid_args = value_args(
+            "recorder Element -file " + directory + "/valid.out -time -ele 1 basicDeformations"
+        )
+        _ = dispatch_builder(model.builder, model.state, "recorder", valid_args, PythonHost())
+        var valid = FileRecorder(valid_args, 2)
+        valid.track(model.builder.input, valid_args, 1, 1, model.builder.nodes)
+        assert_equal(len(model.builder.input.recorders), 2)
+        assert_equal(model.builder.input.recorders[1].type_tag, RecorderTypeTag.ElementDeformation)
+        assert_true(valid.sink.value()[].include_time)
+    finally:
+        _rmtree(directory)
 
 
 def test_beam_contact_friction_update_is_domain_wide() raises:
