@@ -239,9 +239,10 @@ struct CaseSession(Movable):
         )
         return response.values.copy()
 
-    def repeat(mut self, steps: Int) raises -> SessionResponse:
+    def repeat(mut self, steps: Int, reset_algorithm_stats: Bool = False) raises -> SessionResponse:
         var command = SessionCommand("repeat")
         command.steps = steps
+        command.reset_algorithm_stats = reset_algorithm_stats
         return self.request(command^)
 
     def get_time(mut self) raises -> Float64:

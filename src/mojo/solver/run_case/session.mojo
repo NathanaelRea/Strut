@@ -750,6 +750,8 @@ struct SessionProgress(Movable):
             ):
                 var steps = command.steps
                 if steps > 0:
+                    if command.reset_algorithm_stats:
+                        self.reset_algorithm_stats()
                     self.begin(command.observation_tags, steps, completed_steps)
                     return steps
             if self.answer_query(
