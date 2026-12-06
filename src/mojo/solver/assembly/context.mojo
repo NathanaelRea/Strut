@@ -301,12 +301,12 @@ struct AssemblyState(Movable):
             if _has_td_concrete(self.uniaxial_states[index]):
                 self.td_concrete_states.append(index)
         for index in range(len(self.fiber_section_defs)):
-            for state in self.fiber_section_defs[index].runtime_other_states:
+            for state in self.fiber_section_defs[index].runtime_other_states.generic:
                 if _has_td_concrete(state):
                     self.td_concrete_fibers2d.append(index)
                     break
         for index in range(len(self.fiber_section3d_defs)):
-            for state in self.fiber_section3d_defs[index].runtime_other_states:
+            for state in self.fiber_section3d_defs[index].runtime_other_states.generic:
                 if _has_td_concrete(state):
                     self.td_concrete_fibers3d.append(index)
                     break
@@ -499,9 +499,9 @@ struct AssemblyState(Movable):
             )
         for index in self.td_concrete_fibers2d:
             ref section = self.fiber_section_defs[index]
-            for i in range(len(section.runtime_other_states)):
+            for i in range(len(section.runtime_other_states.generic)):
                 _set_td_concrete_state_time(
-                    section.runtime_other_states[i],
+                    section.runtime_other_states.generic[i],
                     time,
                     self.creep_enabled,
                     self.reuse_td_concrete_response,
@@ -510,9 +510,9 @@ struct AssemblyState(Movable):
                 section.trial_response[i].valid = False
         for index in self.td_concrete_fibers3d:
             ref section = self.fiber_section3d_defs[index]
-            for i in range(len(section.runtime_other_states)):
+            for i in range(len(section.runtime_other_states.generic)):
                 _set_td_concrete_state_time(
-                    section.runtime_other_states[i],
+                    section.runtime_other_states.generic[i],
                     time,
                     self.creep_enabled,
                     self.reuse_td_concrete_response,

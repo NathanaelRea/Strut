@@ -73,6 +73,36 @@ def _concrete02_compr_envlp(
 def _concrete02_set_trial(
     mat_def: UniMaterialDefinition, mut state: UniMaterialPointState, strain: Float64
 ):
+    concrete02_response(
+        mat_def,
+        strain,
+        state.eps_c,
+        state.sig_c,
+        state.c2_ecmin_c,
+        state.c2_dept_c,
+        state.sig_t,
+        state.tangent_t,
+        state.c2_ecmin_t,
+        state.c2_dept_t,
+    )
+    state.eps_t = strain
+    state.eps_p_t = state.eps_p_c
+    state.alpha_t = state.alpha_c
+
+
+@always_inline
+def concrete02_response(
+    mat_def: UniMaterialDefinition,
+    strain: Float64,
+    committed_strain: Float64,
+    committed_stress: Float64,
+    committed_minimum: Float64,
+    committed_tension: Float64,
+    mut stress: Float64,
+    mut tangent: Float64,
+    mut minimum: Float64,
+    mut tension: Float64,
+):
     var fc = mat_def.p0
     var epsc0 = mat_def.p1
     var fcu = mat_def.p2
@@ -90,75 +120,65 @@ def _concrete02_set_trial(
     if eurocode_thermal:
         Ec0 = 1.5 * fc / epsc0
 
-    state.c2_ecmin_t = state.c2_ecmin_c
-    state.c2_dept_t = state.c2_dept_c
+    minimum = committed_minimum
+    tension = committed_tension
 
-    state.eps_t = strain
-    var deps = strain - state.eps_c
+    var deps = strain - committed_strain
     if (
         mat_def.mat_type != UniMaterialTypeTag.Concrete02Thermal
         and not eurocode_thermal
         and _abs(deps) < 2.220446049250313e-16
     ):
         # OpenSees preserves the preceding trial stress and tangent here.
-        state.eps_p_t = state.eps_p_c
-        state.alpha_t = state.alpha_c
         return
 
-    if strain < state.c2_ecmin_t:
+    if strain < minimum:
         var env = _concrete02_compr_envlp(
             fc, epsc0, fcu, epscu, strain, initial_stiffness, eurocode_thermal
         )
-        state.sig_t = env.stress
-        state.tangent_t = env.tangent
-        state.c2_ecmin_t = strain
-        state.eps_p_t = state.eps_p_c
-        state.alpha_t = state.alpha_c
+        stress = env.stress
+        tangent = env.tangent
+        minimum = strain
         return
 
     var epsr = (fcu - rat * Ec0 * epscu) / (Ec0 * (1.0 - rat))
     var sigmr = Ec0 * epsr
 
     var sigmm_env = _concrete02_compr_envlp(
-        fc, epsc0, fcu, epscu, state.c2_ecmin_t, initial_stiffness, eurocode_thermal
+        fc, epsc0, fcu, epscu, minimum, initial_stiffness, eurocode_thermal
     )
     var sigmm = sigmm_env.stress
 
-    var er = (sigmm - sigmr) / (state.c2_ecmin_t - epsr)
-    var ept = state.c2_ecmin_t - sigmm / er
+    var er = (sigmm - sigmr) / (minimum - epsr)
+    var ept = minimum - sigmm / er
 
     if strain <= ept:
-        var sigmin = sigmm + er * (strain - state.c2_ecmin_t)
+        var sigmin = sigmm + er * (strain - minimum)
         var sigmax = 0.5 * er * (strain - ept)
-        state.sig_t = state.sig_c + Ec0 * deps
-        state.tangent_t = Ec0
-        if state.sig_t <= sigmin:
-            state.sig_t = sigmin
-            state.tangent_t = er
-        if state.sig_t >= sigmax:
-            state.sig_t = sigmax
-            state.tangent_t = 0.5 * er
-        state.eps_p_t = state.eps_p_c
-        state.alpha_t = state.alpha_c
+        stress = committed_stress + Ec0 * deps
+        tangent = Ec0
+        if stress <= sigmin:
+            stress = sigmin
+            tangent = er
+        if stress >= sigmax:
+            stress = sigmax
+            tangent = 0.5 * er
         return
 
-    var epn = ept + state.c2_dept_t
+    var epn = ept + tension
     if strain <= epn:
         var sicn_env = _concrete02_tens_envlp(
-            fc, epsc0, ft, Ets, state.c2_dept_t, initial_stiffness, eurocode_thermal
+            fc, epsc0, ft, Ets, tension, initial_stiffness, eurocode_thermal
         )
         var e = Ec0
-        if state.c2_dept_t != 0.0:
-            e = sicn_env.stress / state.c2_dept_t
-        state.tangent_t = e
-        state.sig_t = e * (strain - ept)
+        if tension != 0.0:
+            e = sicn_env.stress / tension
+        tangent = e
+        stress = e * (strain - ept)
     else:
         var env = _concrete02_tens_envlp(
             fc, epsc0, ft, Ets, strain - ept, initial_stiffness, eurocode_thermal
         )
-        state.sig_t = env.stress
-        state.tangent_t = env.tangent
-        state.c2_dept_t = strain - ept
-
-    state.eps_p_t = state.eps_p_c
-    state.alpha_t = state.alpha_c
+        stress = env.stress
+        tangent = env.tangent
+        tension = strain - ept

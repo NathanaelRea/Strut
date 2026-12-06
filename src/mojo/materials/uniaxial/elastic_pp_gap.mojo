@@ -16,16 +16,28 @@ struct ElasticPPGapParameters(ImplicitlyCopyable, Movable):
 
 struct ElasticPPGapHistory(ImplicitlyCopyable, Movable):
     var parameters: ElasticPPGapParameters
+    var edges: ElasticPPGapEdges
+
+    def __init__(out self, parameters: ElasticPPGapParameters):
+        self.parameters = parameters
+        self.edges = ElasticPPGapEdges(parameters)
+
+    def evaluate(self, strain: Float64) -> Tuple[Float64, Float64]:
+        return self.edges.evaluate(self.parameters, strain)
+
+    def commit(mut self, strain: Float64, stress: Float64):
+        self.edges.commit(self.parameters, strain, stress)
+
+
+struct ElasticPPGapEdges(ImplicitlyCopyable, Movable):
     var gap_edge: Float64
     var yield_edge: Float64
 
     def __init__(out self, parameters: ElasticPPGapParameters):
-        self.parameters = parameters
         self.gap_edge = parameters.gap
         self.yield_edge = parameters.yield_stress / parameters.modulus + parameters.gap
 
-    def evaluate(self, strain: Float64) -> Tuple[Float64, Float64]:
-        ref p = self.parameters
+    def evaluate(self, p: ElasticPPGapParameters, strain: Float64) -> Tuple[Float64, Float64]:
         var direction = 1.0 if p.yield_stress >= 0.0 else -1.0
         if direction * strain > direction * self.yield_edge:
             var stress = (
@@ -37,8 +49,7 @@ struct ElasticPPGapHistory(ImplicitlyCopyable, Movable):
             return (0.0, 0.0)
         return (p.modulus * (strain - self.gap_edge), p.modulus)
 
-    def commit(mut self, strain: Float64, stress: Float64):
-        ref p = self.parameters
+    def commit(mut self, p: ElasticPPGapParameters, strain: Float64, stress: Float64):
         var direction = 1.0 if p.yield_stress >= 0.0 else -1.0
         if direction * strain > direction * self.yield_edge:
             self.yield_edge = strain
