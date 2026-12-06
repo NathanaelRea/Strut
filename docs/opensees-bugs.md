@@ -874,6 +874,34 @@ When parity work turns up OpenSees behavior that looks wrong, match it in Strut 
 - **Strut** The native command reports the missing node as a script error. The Python converter does not register `rigidLink`.
 - **Cases** No enabled direct-Tcl case invokes `rigidLink`.
 
+## ElasticPP can retain a rejected trial's tangent after revert
+
+- **Source** `material/uniaxial/ElasticPPMaterial.cpp:232–239`.
+- **Effect** Revert restores the committed strain and stress. The tangent can still reflect a rejected elastic or plastic trial.
+- **Strut** Both scalar fiber layouts retain the trial tangent and restore the other response fields.
+- **Cases** `strut_parity_uniaxial_elasticpp_asym` and the 2D and 3D ElasticPP fiber triage frames use this material.
+
+## Hardening can commit plastic history from a rejected trial
+
+- **Source** `material/uniaxial/HardeningMaterial.cpp:117–161,186–201`.
+- **Effect** An elastic trial leaves the previous trial's plastic strain and hardening intact. Revert leaves them intact as well. A later elastic commit can therefore store plastic history from an earlier rejected trial.
+- **Strut** The scalar and SIMD updates keep the previous trial plastic values on elastic steps. The 2D compact fiber path also keeps the previous trial response and plastic history on revert.
+- **Cases** `strut_parity_uniaxial_hardening` and the 2D Hardening fiber triage frame use this material.
+
+## Concrete02 can retain response from an earlier trial near committed strain
+
+- **Source** `material/uniaxial/Concrete02.cpp:168–185,293–304`.
+- **Effect** A strain within machine epsilon of the committed strain resets compression and tension history and updates strain. Stress and tangent can still come from an earlier trial.
+- **Strut** The scalar and banked kernels preserve the prior response on that branch. The compact MinMax path retains the underlying Concrete02 response while the wrapper reports failure.
+- **Cases** `strut_parity_uniaxial_concrete02_tension`, the Concrete02 fiber-history tests, and the MinMax(Concrete02) fiber triage frames cover the affected paths.
+
+## MinMax can keep a rejected trial's failure response after revert
+
+- **Source** `material/uniaxial/MinMaxMaterial.cpp:140–151,172–234`.
+- **Effect** Revert resets the wrapped material when failure has not been committed. The wrapper can still report zero stress and the failed tangent until the next accepted trial because revert leaves the trial failure flag set.
+- **Strut** Both scalar fiber layouts update the wrapped state on a successful revert and keep masking its response while the trial failure flag is set.
+- **Cases** `strut_parity_uniaxial_minmax` covers the wrapper. The compact MinMax case in `tests/mojo/test_fiber_trial.mojo` checks rejected and committed failures against the generic layout.
+
 ## Hysteretic can retain response from an earlier trial
 
 - **Source** `material/uniaxial/HystereticMaterial.cpp:206–225,451–477`.

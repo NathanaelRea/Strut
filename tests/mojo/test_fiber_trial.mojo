@@ -1,13 +1,21 @@
 from materials import (
     UniMaterialDef,
     UniMaterialState,
+    uni_mat_initial_tangent,
     uniaxial_commit,
     uniaxial_revert_trial,
     uniaxial_set_trial_strain,
 )
+from materials.uniaxial.min_max import StrainLimits
+from materials.uniaxial.multilinear import StressStrainPoint
+from sections.fiber_compact_history import CompactKind, FiberFallbackPoints, FiberPointResponse
 from materials.uniaxial.catalogue import (
     lower_concrete04,
+    lower_elastic_pp,
+    lower_elastic_pp_gap,
     lower_envelope_material,
+    lower_hardening,
+    lower_multilinear,
     lower_parameterized_material,
     pack_hysteretic_values,
     steel4_default_values,
@@ -129,6 +137,211 @@ def main() raises:
     _test_flat_steel_histories[False, False]()
     _test_flat_steel_histories[True, False]()
     _test_flat_steel_histories[True, True]()
+    _test_compact_minmax_failure_and_revert(concrete)
+    _test_compact_fallback_kinds()
+    _test_compact_section_caching()
+
+
+def _check_compact_trial(point: FiberPointResponse, generic: UniMaterialState) raises:
+    assert_true(fiber_same_bits(point.strain, generic.eps_t))
+    assert_true(fiber_same_bits(point.stress, generic.sig_t))
+    assert_true(fiber_same_bits(point.tangent, generic.tangent_t))
+
+
+def _test_compact_minmax_failure_and_revert(var definition: UniMaterialDef) raises:
+    definition.strain_limits = StrainLimits(-0.004, 0.004)
+    var generic = UniMaterialState(definition)
+    var compact = FiberFallbackPoints()
+    compact.add_site(definition, True, 0)
+    assert_equal(compact.uniform_kind(), CompactKind.LimitedConcrete02)
+    assert_true(compact.cacheable_trial())
+    compact.allocate(1)
+    var initial = uni_mat_initial_tangent(definition)
+    var strains: List[Float64] = [-0.002, 0.001, -0.004, -0.002, 0.004, 0.0]
+    for i in range(len(strains)):
+        var strain = strains[i]
+        uniaxial_set_trial_strain(definition, generic, strain)
+        var pair = compact.set_compact_trial[CompactKind.LimitedConcrete02](0, 0, strain)
+        assert_true(fiber_same_bits(pair[0], generic.sig_t))
+        assert_true(fiber_same_bits(pair[1], generic.tangent_t))
+        if i == 2:
+            uniaxial_revert_trial(generic)
+            compact.finish_range[False](0, 1)
+        elif i == 0 or i == 4:
+            uniaxial_commit(generic)
+            compact.finish_range[True](0, 1)
+        _check_compact_trial(compact.response(0, 0, False, initial), generic)
+        assert_equal(compact.failure(0, 0), 1.0 if i >= 4 else 0.0)
+        var committed = compact.response(0, 0, True, initial, mask_failure=True)
+        assert_true(fiber_same_bits(committed.strain, generic.eps_c))
+        assert_true(fiber_same_bits(committed.stress, 0.0 if i >= 4 else generic.sig_c))
+        assert_true(
+            fiber_same_bits(committed.tangent, 1.0e-8 * initial if i >= 4 else generic.tangent_c)
+        )
+
+
+def _test_compact_fallback_kinds() raises:
+    var epp = lower_elastic_pp(29000.0, 0.002, -0.0025, 0.0005)
+    var eml_points: List[StressStrainPoint] = [
+        StressStrainPoint(-0.01, -30.0),
+        StressStrainPoint(-0.002, -10.0),
+        StressStrainPoint(0.0, 0.0),
+        StressStrainPoint(0.002, 12.0),
+        StressStrainPoint(0.01, 24.0),
+    ]
+    var eml = lower_multilinear("ElasticMultiLinear", eml_points^, 0.0)
+    var gap_nodam = lower_elastic_pp_gap[False](29000.0, 60.0, 0.001, 0.05, False)
+    var gap_dam = lower_elastic_pp_gap[False](29000.0, -60.0, -0.001, 0.05, True)
+    var hard = lower_hardening(29000.0, 60.0, 1000.0, 500.0, 0.0)
+    var lim_c2 = UniMaterialDef(
+        UniMaterialTypeTag.Concrete02,
+        -5.0,
+        -0.002,
+        -1.0,
+        -0.006,
+        0.1,
+        0.5,
+        280.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+    )
+    lim_c2.strain_limits = StrainLimits(-0.005, 0.005)
+    var c4 = lower_concrete04(-5.0, -0.002, -0.006, 4200.0, 0.6, 0.002, 0.1)
+    var hys = lower_envelope_material[UniMaterialTypeTag.Hysteretic](
+        pack_hysteretic_values(
+            "Hysteretic",
+            [
+                60.0,
+                0.002,
+                75.0,
+                0.04,
+                -60.0,
+                -0.002,
+                -75.0,
+                -0.04,
+                0.4,
+                0.5,
+                0.02,
+                0.01,
+                0.2,
+            ],
+        )
+    )
+    var generic_mat = lower_hardening(29000.0, 60.0, 1000.0, 500.0, 0.1)
+    # MinMax around a non-Concrete02 material keeps the generic point layout.
+    generic_mat.strain_limits = StrainLimits(-1.0, 1.0)
+    var defs: List[UniMaterialDef] = [
+        epp,
+        eml,
+        gap_nodam,
+        gap_dam,
+        hard,
+        lim_c2,
+        c4,
+        hys,
+        generic_mat,
+    ]
+    var mixed = FiberFallbackPoints()
+    var states: List[UniMaterialState] = []
+    for i in range(len(defs)):
+        mixed.add_site(defs[i], True, i)
+        states.append(UniMaterialState(defs[i]))
+    assert_equal(mixed.uniform_kind(), CompactKind.Mixed)
+    assert_false(mixed.cacheable_trial())
+    mixed.allocate(2)
+    assert_equal(len(mixed.generic), 2)
+    var thermal = ThermalProfile2d()
+    # Include exact ElasticMultiLinear knot repeat after descent (-0.002) and
+    # large excursions to trigger yielding, gap closure, and MinMax failure.
+    var strains: List[Float64] = [
+        0.0,
+        0.003,
+        0.001,
+        -0.002,
+        -0.002,
+        -0.004,
+        0.004,
+        -0.006,
+        0.002,
+    ]
+    for step in range(len(strains)):
+        var eps = strains[step]
+        for lane in range(len(defs)):
+            uniaxial_set_trial_strain(defs[lane], states[lane], eps)
+            var out = mixed.set_trial_mixed(1, lane, eps, 0.0, thermal)
+            assert_true(fiber_same_bits(out[0], states[lane].sig_t))
+            assert_true(fiber_same_bits(out[1], states[lane].tangent_t))
+        if step % 3 == 1:
+            mixed.finish_range[False](1, 2)
+            for lane in range(len(defs)):
+                uniaxial_revert_trial(states[lane])
+        else:
+            mixed.finish_range[True](1, 2)
+            for lane in range(len(defs)):
+                uniaxial_commit(states[lane])
+        for lane in range(len(defs)):
+            var initial = uni_mat_initial_tangent(defs[lane])
+            _check_compact_trial(mixed.response(1, lane, False, initial), states[lane])
+            var committed = mixed.response(1, lane, True, initial)
+            assert_true(fiber_same_bits(committed.strain, states[lane].eps_c))
+            assert_true(fiber_same_bits(committed.stress, states[lane].sig_c))
+            assert_true(fiber_same_bits(committed.tangent, states[lane].tangent_c))
+            # Instance 0 remained untouched.
+            var untouched = mixed.response(0, lane, True, initial)
+            assert_true(fiber_same_bits(untouched.strain, 0.0))
+
+
+def _test_compact_section_caching() raises:
+    var epp = lower_elastic_pp(29000.0, 0.002, -0.002, 0.0)
+    var eml_points: List[StressStrainPoint] = [
+        StressStrainPoint(-0.01, -30.0),
+        StressStrainPoint(-0.002, -10.0),
+        StressStrainPoint(0.0, 0.0),
+        StressStrainPoint(0.002, 12.0),
+        StressStrainPoint(0.01, 24.0),
+    ]
+    var eml = lower_multilinear("ElasticMultiLinear", eml_points^, 0.0)
+    var fibers: List[FiberCell] = [
+        FiberCell(-1.0, -0.5, 1.0, 0),
+        FiberCell(1.0, 0.5, 1.0, 0),
+    ]
+    var epp_mats: List[UniMaterialDef] = [epp]
+    var sec2_epp = _build_fiber_section2d_def(0, 2, 0.0, fibers, epp_mats)
+    var sec3_epp = _build_fiber_section3d_def(0, 2, 0.0, 0.0, fibers, epp_mats)
+    assert_equal(sec2_epp.runtime_other_states.uniform_kind(), CompactKind.ElasticPP)
+    assert_equal(sec3_epp.runtime_other_states.uniform_kind(), CompactKind.ElasticPP)
+    assert_true(sec2_epp.runtime_other_states.cacheable_trial())
+    assert_true(sec3_epp.runtime_other_states.cacheable_trial())
+    var states: List[UniMaterialState] = []
+    var off2 = fiber_section2d_runtime_alloc_instances(sec2_epp, 1)
+    _ = fiber_section3d_runtime_alloc_instances(sec3_epp, 1)
+    var r2a = fiber_section2d_set_trial_from_offset(sec2_epp, states, off2, 2, 0.003, 0.001)
+    assert_true(sec2_epp.trial_response[0].valid)
+    var r2b = fiber_section2d_set_trial_from_offset(sec2_epp, states, off2, 2, 0.003, 0.001)
+    assert_true(fiber_same_bits(r2a.axial_force, r2b.axial_force))
+    assert_true(fiber_same_bits(r2a.k11, r2b.k11))
+    var r3a = fiber_section3d_set_trial_instance(sec3_epp, 0, 0.003, 0.001, -0.0005)
+    assert_true(sec3_epp.trial_response[0].valid)
+    var r3b = fiber_section3d_set_trial_instance(sec3_epp, 0, 0.003, 0.001, -0.0005)
+    assert_true(fiber_same_bits(r3a.axial_force, r3b.axial_force))
+    assert_true(fiber_same_bits(r3a.k11, r3b.k11))
+
+    # ElasticMultiLinear is not idempotent at an exact knot after descent, so
+    # trial_response caching stays disabled for it.
+    var eml_mats: List[UniMaterialDef] = [eml]
+    var sec2_eml = _build_fiber_section2d_def(0, 2, 0.0, fibers, eml_mats)
+    var sec3_eml = _build_fiber_section3d_def(0, 2, 0.0, 0.0, fibers, eml_mats)
+    assert_false(sec2_eml.runtime_other_states.cacheable_trial())
+    assert_false(sec3_eml.runtime_other_states.cacheable_trial())
+    var off2_eml = fiber_section2d_runtime_alloc_instances(sec2_eml, 1)
+    _ = fiber_section3d_runtime_alloc_instances(sec3_eml, 1)
+    var first = fiber_section2d_set_trial_from_offset(sec2_eml, states, off2_eml, 2, -0.002, 0.0)
+    assert_equal(len(sec2_eml.trial_response), 0)
+    assert_equal(len(sec3_eml.trial_response), 0)
+    var second = fiber_section2d_set_trial_from_offset(sec2_eml, states, off2_eml, 2, -0.002, 0.0)
+    assert_true(first.k11 != second.k11)
 
 
 def _test_thermal_deferred_history(material_type: Int) raises:

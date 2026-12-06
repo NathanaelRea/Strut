@@ -806,6 +806,127 @@ SteelDRC ranks high on measured overhead, with about one fifth of its
 cost calls for changing the nested history representation. MultiLinear
 also keeps mutable per-fiber segment state.
 
+### 2026-12-05 · Compact scalar fiber points
+
+This change moves ElasticPP, ElasticMultiLinear, ElasticPPGap, 2D Hardening,
+and MinMax(Concrete02) out of the generic `UniMaterialState` point array while
+preserving scalar fiber trial order and geometric-order section reduction.
+Concrete04 and Hysteretic also use compact points when their #55 flat banks are
+disabled (`STRUT_FIBER_FLAT_HISTORY=0`), giving two direct comparisons against
+the #55 banks with the same constitutive material. The existing 3D Hardening
+bank takes precedence.
+
+Each compact material stores its committed and trial response (48 bytes)
+co-located with its typed mutable history in a single contiguous per-kind
+buffer shared across the section's instances. Immutable `UniMaterialDef`
+records, initial tangents, and `ElasticPPGapParameters` are deduplicated once
+per distinct material definition on the section. A mixed section keeps compact
+and generic points in side-by-side pools with a site map from geometric fiber
+lanes to instance-local offsets. Uniform-kind sections dispatch once outside
+the fiber loop: generic-only sections run directly over
+`runtime_other_states.generic` and commit/revert via a flat contiguous loop
+in `finish_range`, avoiding per-point site/kind dispatch. Section
+`trial_response` caching is enabled whenever a section's fallback sites are
+all compact and exclude `ElasticMultiLinear` (which can switch segments when
+re-evaluated at a descending knot). MinMax keeps the underlying Concrete02
+response and uses two failure flags to decide when to mask that response or
+skip a commit or revert.
+[Compact scalar history](../src/mojo/sections/fiber_compact_history.mojo)
+
+The 146-field generic point includes 74 top-level list headers and three
+more in its inline wall and multilinear histories. Only populated lists
+allocate their backing storage. Several other histories sit directly in
+every point, including the two-bank soil spring state, fatigue, two
+Hysteretic records, and inline optional wrapper and element histories.
+Common commit and revert inspect these members even for simple materials.
+The ordinary path copies 18 scalar history or response fields, one
+Hysteretic record, and three damper fields even when most are dormant.
+Material-specific operations also copy active nested history. Moving only
+the largest embedded history out of line would leave the list headers and
+most of these copies in place.
+[Generic state](../src/mojo/materials/uniaxial/core.mojo#L388),
+[commit and revert](../src/mojo/materials/uniaxial/ops.mojo#L1724)
+
+On this build, `size_of[UniMaterialState]()` is 3,216 bytes and a leaf
+without the component list is 3,184 bytes. The 77 list headers account for
+1,848 bytes, the soil spring state for 408 bytes, fatigue for 128 bytes,
+and the Hysteretic pair for 96 bytes. The inline optional MinMax, Ratchet,
+and coupled-force histories account for another 152 bytes. Empty headers
+and inactive inline histories account for most of the cost of even a
+history-light material.
+
+The layout table adds constructor-allocated bytes to the inline point size,
+excluding shared pool buffers, allocator padding, deduplicated section
+definitions, and the 24-byte site map entry shared by every instance of a
+section. Co-locating response and history keeps the exact per-point byte
+sizes below in a single buffer per populated kind:
+
+| Material | Generic bytes | Generic allocations per point | Compact bytes | Compact allocations per point |
+| --- | ---: | ---: | ---: | ---: |
+| ElasticPP | 3,216 | 0 | 64 | 0 |
+| ElasticMultiLinear | 3,216 | 0 | 56 | 0 |
+| ElasticPPGap | 3,272 | 1 | 64 | 0 |
+| Hardening | 3,216 | 0 | 80 | 0 |
+| MinMax(Concrete02) | 3,216 | 0 | 88 | 0 |
+| Concrete04 | 3,296 | 1 | 128 | 0 |
+| Hysteretic | 3,216 | 0 | 144 | 0 |
+| ReinforcingSteel | 4,864 | 1 | — | — |
+| SteelDRC | 4,144 | 3 | — | — |
+
+Paired runs on the 2D and 3D triage frames, measured on the Ryzen 7 9800X3D
+with a one-minute load of 2 to 3. The baseline solver is `035c3ec2`, whose
+fiber and material code matches `origin/main`. Each row is the median of three
+repeats, with binary order alternated between repeats. Section trial counts
+come from a separate counted run. Every recorder file matched the baseline
+byte for byte, across all materials, dimensions and thread counts.
+
+| Material | Dim | Analysis s, 1t | Analysis s, 8t | RSS MiB, 1t / 8t | Section trials |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| ElasticPP | 2D | 0.889 → 0.197 | 0.398 → 0.078 | 170 → 37 / 171 → 37 | 911,215 → 641,854 |
+| ElasticPP | 3D | 8.926 → 0.965 | 4.081 → 0.311 | 2886 → 112 / 2893 → 119 | 1,156,790 → 863,114 |
+| ElasticMultiLinear | 2D | 0.861 → 0.292 | 0.365 → 0.080 | 170 → 37 / 170 → 37 | 979,845 |
+| ElasticMultiLinear | 3D | 9.249 → 1.498 | 4.486 → 0.419 | 2886 → 104 / 2892 → 111 | 1,260,620 |
+| ElasticPPGap | 2D | 0.974 → 0.230 | 0.411 → 0.086 | 171 → 38 / 172 → 37 | 1,081,285 → 753,391 |
+| ElasticPPGap | 3D | 12.335 → 1.638 | 5.258 → 0.520 | 2942 → 112 / 2949 → 118 | 2,095,105 → 1,448,978 |
+| Hardening | 2D | 0.658 → 0.134 | 0.336 → 0.054 | 169 → 38 / 170 → 38 | 550,470 → 440,471 |
+| MinMax(Concrete02) | 2D | 1.036 → 0.407 | 0.429 → 0.113 | 169 → 39 / 170 → 38 | 1,038,165 → 740,748 |
+| MinMax(Concrete02) | 3D | 12.786 → 3.317 | 5.427 → 0.816 | 2885 → 133 / 2892 → 140 | 1,731,370 → 1,212,034 |
+| Concrete04 | 2D | 1.417 → 0.535 | 0.524 → 0.144 | 171 → 40 / 172 → 41 | 1,193,065 → 828,454 |
+| Concrete04 | 3D | 17.156 → 5.693 | 6.166 → 1.436 | 2957 → 168 / 2964 → 175 | 2,337,780 → 1,603,764 |
+| Hysteretic | 2D | 0.974 → 0.487 | 0.354 → 0.108 | 170 → 42 / 170 → 42 | 571,100 → 452,489 |
+| Hysteretic | 3D | 10.286 → 3.041 | 4.467 → 0.929 | 2885 → 182 / 2892 → 189 | 992,480 → 775,605 |
+| Concrete02+Steel02 | 2D | 0.226 → 0.224 | 0.071 → 0.071 | 40 → 41 / 40 → 41 | 740,212 |
+| Concrete02+Steel02 | 3D | 0.839 → 0.861 | 0.299 → 0.315 | 102 → 102 / 112 → 112 | 1,212,018 |
+| ReinforcingSteel | 2D | 5.532 → 5.594 | 1.461 → 1.546 | 228 → 228 / 229 → 227 | 776,865 |
+| ReinforcingSteel | 3D | 56.515 → 55.326 | 13.010 → 12.988 | 4498 → 4497 / 4505 → 4505 | 1,223,690 |
+| SteelDRC | 2D | 2.295 → 2.226 | 1.045 → 1.051 | 210 → 210 / 210 → 210 | 611,425 |
+| SteelDRC | 3D | 35.412 → 30.028 | 10.513 → 9.864 | 3811 → 3810 / 3818 → 3818 | 1,004,210 |
+
+Section trials fall for the cached kinds because sections whose fallback
+points are all compact, other than ElasticMultiLinear, can reuse their last
+trial response. ElasticMultiLinear sections keep the original trial count.
+
+The calibration materials ran with `STRUT_FIBER_FLAT_HISTORY=0` for the
+generic and compact columns, and with the default layout for the #55 bank.
+
+| Material | Dim | Generic s, 1t / 8t | Compact s, 1t / 8t | #55 bank s, 1t / 8t | Speedup over generic: compact, bank (1t / 8t) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Concrete04 | 2D | 1.417 / 0.524 | 0.535 / 0.144 | 0.392 / 0.122 | 2.65× / 3.65×, 3.62× / 4.28× |
+| Concrete04 | 3D | 17.156 / 6.166 | 5.693 / 1.436 | 1.976 / 0.599 | 3.01× / 4.29×, 8.68× / 10.29× |
+| Hysteretic | 2D | 0.974 / 0.354 | 0.487 / 0.108 | 0.583 / 0.127 | 2.00× / 3.29×, 1.67× / 2.79× |
+| Hysteretic | 3D | 10.286 / 4.467 | 3.041 / 0.929 | 3.155 / 0.841 | 3.38× / 4.81×, 3.26× / 5.31× |
+
+The compact layout is faster than the Hysteretic bank at 1t and within 10% at
+8t. The Concrete04 bank stays
+2.4 to 2.9 times faster in 3D at equal section trial counts, so it keeps
+precedence.
+
+The generic controls, which this change does not route through compact
+storage, stay within noise. The 3D SteelDRC baseline ran slower than both
+other builds in the same session. A design that dispatched on material kind
+for every point, measured in the same session, was 1.2 to 3.3 times slower
+than this layout at 1t on the compact materials, at the same trial counts.
+
 ### Merge with the full command coverage (#49) at `f7c032a3`
 
 Measured 2026-12-03 on the Ryzen 7 9800X3D, after main took #49 (`002eb179`) and this work was merged with it. The 1-minute load was 1.2 to 4.4. Builds: `c7a3df51` is main's solver before #49 (the three commits between them do not touch `src/mojo`), `a7c02920` is the previous section before the merge.
