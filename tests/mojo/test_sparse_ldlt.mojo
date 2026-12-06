@@ -184,7 +184,7 @@ def _check_threaded(matrix: SparseBenchMatrix, permutation: List[Int] = []) rais
     assert_true(parallel.factorize(matrix.values))
     parallel.solve(rhs, repeat)
     for i in range(matrix.n):
-        assert_true(abs(x1[i] - x8[i]) <= 5.0e-12 * max(1.0, abs(x1[i])))
+        assert_equal(x1[i], x8[i])
         assert_equal(x8[i], repeat[i])
 
 
@@ -220,6 +220,53 @@ def test_floor_masters_and_independent_subtrees() raises:
     var matrix = make_lattice(12, 12, 8, 6, True)
     _check_threaded(matrix)
     _check_threaded(matrix, floor_dissection(12, 12, 8))
+
+
+def _same_bits(a: List[Float64], b: List[Float64]) raises:
+    assert_equal(len(a), len(b))
+    var lhs = a.unsafe_ptr().unsafe_bitcast[UInt64]()
+    var rhs = b.unsafe_ptr().unsafe_bitcast[UInt64]()
+    for i in range(len(a)):
+        assert_equal(lhs[unsafe_offset=i], rhs[unsafe_offset=i])
+
+
+def test_threaded_factor_bytes_match_serial() raises:
+    # Fronts run concurrently and split into chunks, but every factor
+    # entry must receive the same operations in the same order.
+    var matrix = make_lattice(10, 10, 24, 6, True)
+    for j in range(0, matrix.n, 7):
+        matrix.values[matrix.col_ptr[j]] *= -1.0
+    var rhs = make_rhs(matrix.n)
+    var serial = SparseLDLT(1)
+    serial.analyze(matrix.n, matrix.col_ptr, matrix.rows)
+    assert_true(serial.factorize(matrix.values))
+    var expected = rhs.copy()
+    serial.solve(rhs, expected)
+    for threads in [2, 3, 8]:
+        var solver = SparseLDLT(threads)
+        solver.analyze(matrix.n, matrix.col_ptr, matrix.rows)
+        for _ in range(2):
+            assert_true(solver.factorize(matrix.values))
+            assert_equal(solver.negative_pivots(), serial.negative_pivots())
+            _same_bits(solver._factor, serial._factor)
+            var x = rhs.copy()
+            solver.solve(rhs, x)
+            _same_bits(x, expected)
+
+
+def test_threaded_failure_in_leaf_and_root() raises:
+    var matrix = make_lattice(10, 10, 24, 6, True)
+    var solver = SparseLDLT(8)
+    solver.analyze(matrix.n, matrix.col_ptr, matrix.rows)
+    var rhs = make_rhs(matrix.n)
+    for column in [solver._order[0], solver._order[matrix.n - 1], solver._order[matrix.n // 2]]:
+        var broken = matrix.values.copy()
+        broken[matrix.col_ptr[column]] = nan[DType.float64]()
+        assert_true(not solver.factorize(broken))
+        assert_true(solver.factorize(matrix.values))
+        var x = rhs.copy()
+        solver.solve(rhs, x)
+        assert_true(relative_residual(matrix, x, rhs) <= 1.0e-10)
 
 
 def test_invalid_pattern_reports_error() raises:
