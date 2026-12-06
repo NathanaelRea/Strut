@@ -64,6 +64,7 @@ from solver.run_case.linear_solver_backend import (
 )
 from solver.sparse_pattern import (
     ElementScatterMap,
+    NullMatrixSink,
     SparseAssembler,
     SparsePattern,
     build_elem_free_pool,
@@ -991,6 +992,40 @@ def run_static_nonlinear_load_control(
                         material_domain_step=load_control_time - committed_time,
                         domain_time=load_control_time,
                     )
+                elif (
+                    not refresh_tangent
+                    or attempt_algorithm_mode == NonlinearAlgorithmMode.ModifiedNewtonInitial
+                ):
+                    # This iteration reads no assembled tangent: it keeps the
+                    # previous one, or ModifiedNewton -initial uses K_init.
+                    var force_only_sink = NullMatrixSink()
+                    assemble_global_stiffness_and_internal_native_soa(
+                        model.assembly,
+                        domain.assembly,
+                        profile,
+                        active_element_load_state,
+                        elem_dof_offsets,
+                        elem_free_pool_sparse,
+                        frame2d_elem_indices,
+                        quad_elem_indices,
+                        1.0,
+                        u,
+                        force_beam_column2d_scratch,
+                        force_beam_column3d_scratch,
+                        assembly_scratch,
+                        force_only_sink,
+                        F_int,
+                        material_domain_step=load_control_time - committed_time,
+                        domain_time=load_control_time,
+                    )
+                    if has_transformation_mpc:
+                        _collapse_vector_by_mpc_reusing(
+                            F_int,
+                            mpc_row_offsets,
+                            mpc_dof_pool,
+                            mpc_coeff_pool,
+                            mpc_force_work,
+                        )
                 else:
                     assemble_global_stiffness_and_internal_native_soa(
                         model.assembly,
@@ -2483,6 +2518,46 @@ def run_static_nonlinear_displacement_control(
                                 material_domain_step=load_factor - lambda_base,
                                 domain_time=load_factor,
                             )
+                        elif (
+                            (
+                                not refresh_tangent
+                                or iteration_algorithm_mode
+                                == NonlinearAlgorithmMode.ModifiedNewtonInitial
+                            )
+                            and not sparse_assembler.capture_tangent_scratch
+                            and acceleration_tangent != NewtonTangent.NoTangent
+                        ):
+                            # This iteration reads no assembled tangent: it keeps
+                            # the previous one, or ModifiedNewton -initial uses K_init.
+                            var force_only_sink = NullMatrixSink()
+                            assemble_global_stiffness_and_internal_native_soa(
+                                model.assembly,
+                                domain.assembly,
+                                profile,
+                                active_element_load_state,
+                                elem_dof_offsets,
+                                elem_free_pool_sparse,
+                                frame2d_elem_indices,
+                                quad_elem_indices,
+                                1.0,
+                                u,
+                                force_beam_column2d_scratch,
+                                force_beam_column3d_scratch,
+                                assembly_scratch,
+                                force_only_sink,
+                                F_int,
+                                material_domain_step=load_factor - lambda_base,
+                                domain_time=load_factor,
+                                reuse_sfi3d_trial=is_predictor,
+                            )
+                            if has_transformation_mpc:
+                                _collapse_vector_by_mpc_reusing(
+                                    F_int,
+                                    mpc_row_offsets,
+                                    mpc_dof_pool,
+                                    mpc_coeff_pool,
+                                    mpc_force_work,
+                                )
                         else:
                             assemble_global_stiffness_and_internal_native_soa(
                                 model.assembly,
