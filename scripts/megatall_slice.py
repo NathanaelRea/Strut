@@ -48,7 +48,6 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from build_megatall_benchmark_case import load_megatall_case
-from heavy_lock import heavy_job
 
 ELEVATION_TOLERANCE = 1.0e-6
 ALL_DOFS = [1, 2, 3, 4, 5, 6]
@@ -379,5 +378,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    with heavy_job("build mega-tall slice"):
-        raise SystemExit(main())
+    raise SystemExit(main())

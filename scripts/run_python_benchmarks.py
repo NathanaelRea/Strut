@@ -15,7 +15,6 @@ from pathlib import Path
 from statistics import mean, median
 from tempfile import TemporaryDirectory
 
-from heavy_lock import heavy_job
 from json_to_tcl import emit_case
 from opensees_script_writer import PythonWriter
 from python_benchmark_models import MODELS
@@ -309,5 +308,4 @@ def main():
 
 
 if __name__ == "__main__":
-    with heavy_job("python-benchmarks"):
-        sys.exit(main())
+    sys.exit(main())

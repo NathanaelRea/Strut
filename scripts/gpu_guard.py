@@ -5,8 +5,7 @@ On a workstation the compute GPU often also drives the display. A job that
 takes most of the VRAM forces the compositor's buffers into system RAM, and
 the desktop crashes when the kernel cannot place them. This wrapper:
 
-* takes a lock shared by every worktree, so GPU jobs never overlap, plus the
-  heavy-job lock (heavy_lock.py), so they never run next to a big CPU benchmark;
+* runs one GPU job at a time;
 * refuses to start when free RAM or VRAM is already low;
 * caps the MAX device allocator with MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_SIZE;
 * polls VRAM and MemAvailable, and kills the job before either runs out.
@@ -23,10 +22,17 @@ import sys
 import time
 from pathlib import Path
 
-from heavy_lock import cache_root, heavy_job
-
 GIB = 1 << 30
 CONTEXT_OVERHEAD = 512 << 20
+
+
+def cache_root() -> Path:
+    explicit = os.environ.get("STRUT_CACHE_DIR")
+    if explicit:
+        return Path(explicit).expanduser()
+    xdg = os.environ.get("XDG_CACHE_HOME")
+    base = Path(xdg).expanduser() if xdg else Path.home() / ".cache"
+    return base / "strut"
 
 
 def mem_available() -> int:
@@ -136,20 +142,13 @@ def main() -> int:
 
     lock_path = cache_root() / "gpu.lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True)
-    lock = lock_path.open("w")
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | (0 if args.wait else fcntl.LOCK_NB))
-    except BlockingIOError:
-        print(f"gpu_guard: another GPU job holds {lock_path}", file=sys.stderr)
-        return 75
-    try:
-        with heavy_job("gpu_guard " + " ".join(command)[:80], wait=args.wait):
-            return run_guarded(args, command, device, vram_total)
-    except BlockingIOError:
-        print(
-            "gpu_guard: a heavy benchmark is running (heavy_lock.py)", file=sys.stderr
-        )
-        return 75
+    with lock_path.open("w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | (0 if args.wait else fcntl.LOCK_NB))
+        except BlockingIOError:
+            print(f"gpu_guard: another GPU job holds {lock_path}", file=sys.stderr)
+            return 75
+        return run_guarded(args, command, device, vram_total)
 
 
 def run_guarded(args, command: list[str], device: Path, vram_total: int) -> int:

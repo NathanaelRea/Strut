@@ -150,16 +150,13 @@ def example_params():
 @pytest.mark.parametrize("case", list(example_params()))
 def test_openseespy_docs_examples(case, strut_backend, tmp_path):
     if case in EXAMPLE_HEAVY:
-        from heavy_lock import heavy_job
-
         require_reference_backend()
         baseline = tmp_path / "baseline"
         baseline.mkdir()
         try:
-            with heavy_job(f"OpenSeesPy documentation reference {case}"):
-                expected = capture(
-                    case, REFERENCE_BACKEND, baseline, timeout=180, env=CPU_ENV
-                )
+            expected = capture(
+                case, REFERENCE_BACKEND, baseline, timeout=180, env=CPU_ENV
+            )
         except TimeoutExpired:
             pytest.skip("OpenSeesPy did not finish in the 180-second opt-in window")
     else:

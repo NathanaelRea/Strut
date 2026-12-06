@@ -349,7 +349,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    from heavy_lock import heavy_job
-
-    with heavy_job("ab_compare"):
-        raise SystemExit(main())
+    raise SystemExit(main())

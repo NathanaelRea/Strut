@@ -9,8 +9,6 @@ import sys
 import tempfile
 from pathlib import Path
 
-from heavy_lock import heavy_job
-
 ROOT = Path(__file__).resolve().parents[1]
 SIZES = [
     (1, 1, 2000),
@@ -171,49 +169,48 @@ def main() -> int:
     slowdown = mismatch = False
     faster_sizes = {thread_count: [] for thread_count in threads}
     measured_sizes = []
-    with heavy_job("fiber history crossover"):
-        print(
-            f"Last-level cache: {cache / 2**20:g} MiB. Best of {args.repeat}.",
-            flush=True,
-        )
-        print(
-            "frame     fibers     MiB  thr   banks s   defer s    ratio   auto  same bytes   load",
-            flush=True,
-        )
-        for bays, stories, steps in SIZES:
-            name = f"{bays}x{bays}x{stories}"
-            case = directory / f"rc_{name}.json"
-            generate_case(case, bays, stories, steps)
-            fibers, state = fiber_history_counts(case)
-            measured_sizes.append(state / 2**20)
-            policy = "defer" if 3 * state >= 2 * cache else "banks"
-            for thread_count in threads:
-                best = dict.fromkeys(LAYOUTS, float("inf"))
-                expected = None
-                same = True
-                for repetition in range(args.repeat):
-                    layouts = list(LAYOUTS)
-                    if repetition % 2:
-                        layouts.reverse()
-                    for layout in layouts:
-                        seconds, recorders = run(
-                            args.binary.resolve(), case, thread_count, layout, directory
-                        )
-                        best[layout] = min(best[layout], seconds)
-                        if expected is None:
-                            expected = recorders
-                        same &= recorders == expected
-                ratio = best["defer"] / best["banks"]
-                if ratio < 1:
-                    faster_sizes[thread_count].append(state / 2**20)
-                slowdown |= best[policy] > 1.05 * min(best.values())
-                mismatch |= not same
-                print(
-                    f"{name:8} {fibers:9} {state / 2**20:7.1f} {thread_count:4}"
-                    f" {best['banks']:9.3f} {best['defer']:9.3f} {ratio:8.3f}"
-                    f" {policy:>6} {same!s:>11} {os.getloadavg()[0]:6.2f}",
-                    flush=True,
-                )
+    print(
+        f"Last-level cache: {cache / 2**20:g} MiB. Best of {args.repeat}.",
+        flush=True,
+    )
+    print(
+        "frame     fibers     MiB  thr   banks s   defer s    ratio   auto  same bytes   load",
+        flush=True,
+    )
+    for bays, stories, steps in SIZES:
+        name = f"{bays}x{bays}x{stories}"
+        case = directory / f"rc_{name}.json"
+        generate_case(case, bays, stories, steps)
+        fibers, state = fiber_history_counts(case)
+        measured_sizes.append(state / 2**20)
+        policy = "defer" if 3 * state >= 2 * cache else "banks"
+        for thread_count in threads:
+            best = dict.fromkeys(LAYOUTS, float("inf"))
+            expected = None
+            same = True
+            for repetition in range(args.repeat):
+                layouts = list(LAYOUTS)
+                if repetition % 2:
+                    layouts.reverse()
+                for layout in layouts:
+                    seconds, recorders = run(
+                        args.binary.resolve(), case, thread_count, layout, directory
+                    )
+                    best[layout] = min(best[layout], seconds)
+                    if expected is None:
+                        expected = recorders
+                    same &= recorders == expected
+            ratio = best["defer"] / best["banks"]
+            if ratio < 1:
+                faster_sizes[thread_count].append(state / 2**20)
+            slowdown |= best[policy] > 1.05 * min(best.values())
+            mismatch |= not same
+            print(
+                f"{name:8} {fibers:9} {state / 2**20:7.1f} {thread_count:4}"
+                f" {best['banks']:9.3f} {best['defer']:9.3f} {ratio:8.3f}"
+                f" {policy:>6} {same!s:>11} {os.getloadavg()[0]:6.2f}",
+                flush=True,
+            )
     largest = state / 2**20
     for thread_count, sizes in faster_sizes.items():
         sustained = next(

@@ -9,7 +9,6 @@ import numpy as np
 
 sys.path[:0] = [str(p) for p in Path(__file__).resolve().parents[1:3]]
 from example_gallery import engines
-from heavy_lock import heavy_job
 
 SOURCE = engines.ROOT / "tests/fixtures/opensees/OpenSeesWallExamples/MVLEM_RW2"
 RESULTS = engines.GALLERY / "rw2"
@@ -84,5 +83,4 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.repeat < 1 or args.warmup < 0:
         parser.error("repeat must be positive and warmup nonnegative")
-    with heavy_job("RW2 wall comparison"):
-        engines.run(RESULTS, stage, collect, args.repeat, args.warmup)
+    engines.run(RESULTS, stage, collect, args.repeat, args.warmup)

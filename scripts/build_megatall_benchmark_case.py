@@ -40,7 +40,6 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import direct_tcl_support  # noqa: E402
-from heavy_lock import heavy_job  # noqa: E402
 from solver_runner import find_solver  # noqa: E402
 
 FIXTURE_DIR = (
@@ -215,5 +214,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    with heavy_job("build mega-tall benchmark case"):
-        raise SystemExit(main())
+    raise SystemExit(main())

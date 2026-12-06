@@ -87,9 +87,9 @@ uv run python -u scripts/measure_json_python.py \
     --engine tcl --engine openseespy --engine strut-python-8
 ```
 
-The megatall runs hold the machine-wide heavy benchmark lock. The OpenSeesPy
-runs can take over half an hour each. The generated drift recorder writes
-the two intermediate displacement columns to a companion `.disp` file.
+The OpenSeesPy mega-tall runs can take over half an hour each. The generated
+drift recorder writes the two intermediate displacement columns to a companion
+`.disp` file.
 [OpenSeesPy Drift recorder behavior](../docs/openseespy-bugs.md#the-drift-recorder-misparses-its-node-and-direction-flags)
 
 The conversion sweep checked 51 enabled solver JSON validation cases and four
@@ -743,7 +743,7 @@ uv run scripts/plot_benchmarks.py --group-by config --group-config benchmark/gro
 Threaded element sweeps compute in parallel and scatter serially in element order, so
 results are bit-identical for any thread count.
 
-Run the 3D Concrete02 history crossover sweep on a quiet machine with
+Run the 3D Concrete02 history crossover sweep with
 `uv run scripts/bench_fiber_history_crossover.py --threads 1,4,8 --check`.
 It alternates forced layouts and compares recorder bytes. The check fails if
 the automatic choice is more than 5% slower than the other layout at any size.

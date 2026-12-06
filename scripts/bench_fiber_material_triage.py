@@ -23,8 +23,6 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 
-from heavy_lock import heavy_job
-
 ROOT = Path(__file__).resolve().parents[1]
 FRAMES = {2: (6, 12, 200), 3: (5, 8, 60)}
 CONTROL = "Concrete02+Steel02"
@@ -957,5 +955,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-    with heavy_job("fiber_material_triage"):
-        raise SystemExit(main())
+    raise SystemExit(main())

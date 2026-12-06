@@ -17,7 +17,6 @@ import numpy as np
 sys.path[:0] = [str(p) for p in Path(__file__).resolve().parents[1:3]]
 from example_gallery import engines
 from gen_synthetic_case import build_rc_frame3d
-from heavy_lock import heavy_job
 
 NAME = "rc_frame3d_force_5x5x8"
 RESULTS = engines.GALLERY / "frame3d"
@@ -124,10 +123,9 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.repeat < 1 or args.warmup < 0:
         parser.error("repeat must be positive and warmup nonnegative")
-    with heavy_job("3D RC frame comparison"):
-        tcl = emit()
+    tcl = emit()
 
-        def stage(work: Path) -> Path:
-            return Path(shutil.copy(tcl, work / tcl.name))
+    def stage(work: Path) -> Path:
+        return Path(shutil.copy(tcl, work / tcl.name))
 
-        engines.run(RESULTS, stage, collect, args.repeat, args.warmup)
+    engines.run(RESULTS, stage, collect, args.repeat, args.warmup)
