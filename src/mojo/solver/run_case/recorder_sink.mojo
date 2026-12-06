@@ -1,15 +1,16 @@
 from std.ffi import external_call
 from std.sys._libc import FILE_ptr, fclose
 
+from solver.run_case.recorder_format import fast_precision, format_recorder_value
 
-def append_recorder_field(mut text: String, value: Float64, mut format: String) raises:
+
+def append_recorder_field(
+    mut text: String, value: Float64, mut format: String, precision: Int = 0
+) raises:
+    """Appends `value` formatted as `format`; see `format_recorder_value`."""
     var buffer = Array[Byte, 96](uninitialized=True)
-    var count = external_call["strfromd", Int32](
-        buffer.unsafe_ptr(), UInt(len(buffer)), format.as_c_string_span().ptr(), value
-    )
-    if count < 0 or Int(count) >= len(buffer):
-        raise Error("could not format recorder value")
-    text += StringSlice(unsafe_from_utf8=Span(unsafe_ptr=buffer.unsafe_ptr(), length=Int(count)))
+    var count = format_recorder_value(value, format, precision, buffer)
+    text += StringSlice(unsafe_from_utf8=Span(unsafe_ptr=buffer.unsafe_ptr(), length=count))
 
 
 def _write(file: FILE_ptr, data: Span[Byte, _]) raises:
@@ -32,6 +33,8 @@ struct RecorderSink(Movable):
     var path: String
     var xml_header: String
     var format: String
+    var precision: Int
+    var fast_precision: Int
     var row: String
     var latest: List[Float64]
     var retain_latest: Bool
@@ -54,6 +57,8 @@ struct RecorderSink(Movable):
         self.path = path^
         self.xml_header = xml_header^
         self.format = "%." + String(precision) + "g"
+        self.precision = precision
+        self.fast_precision = fast_precision(precision)
         self.row = ""
         self.latest = []
         self.retain_latest = retain_latest
@@ -71,6 +76,8 @@ struct RecorderSink(Movable):
             _ = fclose(self.file.value())
 
     def begin(mut self):
+        # Recheck per row: scripts may change the locale or rounding mode.
+        self.fast_precision = fast_precision(self.precision)
         self.row = ""
         self.latest.clear()
 
@@ -83,7 +90,7 @@ struct RecorderSink(Movable):
             self.row += " "
         elif self.xml_header != "":
             self.row += "        "
-        append_recorder_field(self.row, value, self.format)
+        append_recorder_field(self.row, value, self.format, self.fast_precision)
 
     def fields(
         mut self, values: Span[Float64, _], dofs: List[Int], offset: Int, count: Int, stride: Int
@@ -144,6 +151,7 @@ struct RecorderSink(Movable):
             return
         var file = self.file.value()
         if self.envelope and len(self.envelope_rows[0]):
+            var precision = fast_precision(self.precision)
             if external_call["fseek", Int32](file, Int(0), Int32(0)) != 0:
                 raise Error("could not rewind recorder envelope")
             for row in self.envelope_rows:
@@ -151,7 +159,7 @@ struct RecorderSink(Movable):
                 for i in range(len(row)):
                     if i:
                         text += " "
-                    append_recorder_field(text, row[i], self.format)
+                    append_recorder_field(text, row[i], self.format, precision)
                 text += "\n"
                 _write(file, text.as_bytes())
         if external_call["fflush", Int32](file) != 0:
