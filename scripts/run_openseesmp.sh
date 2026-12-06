@@ -251,6 +251,11 @@ main() {
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
+      --print-command)
+        prepare_runtime
+        printf '%s\0' "${mpiexec_cmd[@]}" "$openseesmp_bin"
+        return
+        ;;
       -s|--script)
         if [[ $# -lt 2 ]]; then
           echo "error: --script expects a path argument" >&2

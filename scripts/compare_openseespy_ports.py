@@ -35,12 +35,12 @@ PORTS = (
 )
 
 
-def tcl_recorders(case, tcl_root):
+def tcl_recorders(case, opensees_root):
     if case.startswith("rc_"):
-        return tcl_root / case, None
+        return opensees_root / case, None
     name = "opensees_example_" + case
     manifest_path = ROOT / "tests" / "validation" / name / "direct_tcl_case.json"
-    case_root = tcl_root / "opensees" / name
+    case_root = opensees_root / name
     first = "Gdisplacement.out" if case == "total_stress_single" else "Data/DFree.out"
     matches = list(case_root.rglob(first))
     if len(matches) != 1:
@@ -52,9 +52,7 @@ def tcl_recorders(case, tcl_root):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "results", type=Path, help="Output root from run_benchmarks.py --e2e"
-    )
+    parser.add_argument("results", type=Path, help="Output root from run_benchmarks.py")
     parser.add_argument(
         "--case", action="append", choices=PORTS, help="Repeat to select cases"
     )
@@ -62,7 +60,7 @@ def main():
     passed = True
     for case in args.case or PORTS:
         expected = reference(case)
-        source, manifest_path = tcl_recorders(case, args.results / "tcl")
+        source, manifest_path = tcl_recorders(case, args.results / "opensees")
         manifest = json.loads(manifest_path.read_text()) if manifest_path else {}
         kinds = recorder_types(expected.calls)
         failures, metrics = [], []

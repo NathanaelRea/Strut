@@ -11,7 +11,6 @@ import subprocess
 import time
 import math
 import sys
-import tempfile
 import traceback
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -24,7 +23,8 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import direct_tcl_support
-from solver_runner import find_solver
+from run_strut_case import _normalize_time_series_paths
+from solver_runner import lower_one_dimensional_case, solver_environment
 
 ABS_TOL = 1e-8
 REL_TOL = 1e-5
@@ -282,7 +282,9 @@ def _resolve_engine_mode(
 
 
 def build_argument_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Run OpenSees vs Mojo benchmarks")
+    parser = argparse.ArgumentParser(
+        description="Measure engine wall time with recorders enabled"
+    )
     parser.add_argument(
         "--cases",
         action="append",
@@ -342,16 +344,6 @@ def build_argument_parser() -> argparse.ArgumentParser:
         help="Enable OpenSeesMP in the default engine selection. Without this flag, the default is the normal OpenSees + Strut run.",
     )
     parser.add_argument(
-        "--no-batch",
-        action="store_true",
-        help="Disable OpenSees batch mode and run OpenSees cases in separate processes. OpenSeesMP and Strut run per case.",
-    )
-    parser.add_argument(
-        "--e2e",
-        action="store_true",
-        help="Time each engine from its input script/model through recorder output, including live Tcl replay.",
-    )
-    parser.add_argument(
         "--strut-single-thread",
         action="store_true",
         help=(
@@ -390,6 +382,11 @@ def build_argument_parser() -> argparse.ArgumentParser:
         "--include-disabled",
         action="store_true",
         help="Include JSON cases marked enabled=false.",
+    )
+    parser.add_argument(
+        "--include-opt-in",
+        action="store_true",
+        help="Include cases marked benchmark_opt_in in the default selection.",
     )
     return parser
 
@@ -836,42 +833,17 @@ def _normalize_opensees_benchmark_outputs(case_data: dict, output_dir: Path) -> 
     _normalize_reference_outputs(case_data, output_dir, strict=False)
 
 
-def _normalize_opensees_output_root(entries: List[dict], output_root: Path) -> None:
-    for entry in entries:
-        _normalize_opensees_benchmark_outputs(
-            entry["case_data"], output_root / entry["name"]
-        )
-
-
 def _write_solver_input_json(case_data: dict, output_path: Path) -> Path:
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(json.dumps(case_data, indent=2) + "\n", encoding="utf-8")
     return output_path
 
 
-def _direct_tcl_raw_output_paths(case_data: dict) -> list[str]:
-    raw_paths: set[str] = set()
-    for recorder in case_data.get("recorders", []):
-        if recorder.get("parity", True) is False:
-            continue
-        raw_path = recorder.get("raw_path")
-        if isinstance(raw_path, str) and raw_path:
-            raw_paths.add(raw_path)
-    return sorted(raw_paths)
-
-
-def _write_direct_tcl_wrapper(
-    *,
-    original_script_name: str,
-    wrapper_path: Path,
-    compute_only: bool,
-    raw_output_paths: list[str],
-) -> Path:
+def _write_opensees_timing_wrapper(entry_tcl: Path, *, direct_tcl: bool) -> Path:
+    wrapper_path = entry_tcl.with_name("__strut_benchmark.tcl")
     lines = [
         "set __strut_out_dir [pwd]",
-        "set __strut_wrapper_dir [file dirname [info script]]",
         "set __strut_analysis_us 0",
-        "cd $__strut_wrapper_dir",
         "proc __strut_benchmark_exit {{status 0}} {",
         '  return -code error -errorcode [list STRUT BENCHMARK_EXIT $status] "script exited with status $status"',
         "}",
@@ -906,49 +878,11 @@ def _write_direct_tcl_wrapper(
         "  }",
         "}",
     ]
-    if compute_only:
-        lines.extend(
-            [
-                "if {[llength [info commands source]] > 0 && [llength [info commands __strut_orig_source]] == 0} {",
-                "  rename source __strut_orig_source",
-                "  proc source {args} {",
-                "    set tail [file tail [lindex $args end]]",
-                '    if {$tail == "DisplayModel2D.tcl"} {',
-                "      proc DisplayModel2D args { return {} }",
-                "      return {}",
-                "    }",
-                '    if {$tail == "DisplayModel3D.tcl"} {',
-                "      proc DisplayModel3D args { return {} }",
-                "      return {}",
-                "    }",
-                '    if {$tail == "DisplayPlane.tcl"} {',
-                "      proc DisplayPlane args { return {} }",
-                "      return {}",
-                "    }",
-                "    return [uplevel 1 [linsert $args 0 __strut_orig_source]]",
-                "  }",
-                "}",
-                "if {[llength [info commands recorder]] > 0 && [llength [info commands __strut_orig_recorder]] == 0} {",
-                "  rename recorder __strut_orig_recorder",
-                "  proc recorder args { return {} }",
-                "}",
-                "if {[llength [info commands remove]] > 0 && [llength [info commands __strut_orig_remove]] == 0} {",
-                "  rename remove __strut_orig_remove",
-                "  proc remove args {",
-                '    if {[lindex $args 0] eq "recorder"} { return {} }',
-                "    return [uplevel 1 [linsert $args 0 __strut_orig_remove]]",
-                "  }",
-                "}",
-                "foreach __strut_display_cmd {prp vup vpn viewWindow display} {",
-                "  if {[llength [info commands $__strut_display_cmd]] == 0} {",
-                "    proc $__strut_display_cmd args { return {} }",
-                "  }",
-                "}",
-            ]
-        )
+    if direct_tcl:
+        lines.append("cd [file dirname [info script]]")
     lines.extend(
         [
-            f"set __strut_case_rc [catch {{source {{{original_script_name}}}}} __strut_case_msg __strut_case_opts]",
+            f"set __strut_case_rc [catch {{source [file join [file dirname [info script]] {{{entry_tcl.name}}}]}} __strut_case_msg __strut_case_opts]",
             "if {$__strut_case_rc == 1 && [dict get $__strut_case_opts -errorcode] eq {STRUT BENCHMARK_EXIT 0}} {",
             "  set __strut_case_rc 0",
             "}",
@@ -962,25 +896,15 @@ def _write_direct_tcl_wrapper(
             "  cd $__strut_out_dir",
             "  return -options $__strut_case_opts $__strut_case_msg",
             "}",
-            "set __strut_fp [open [file join $__strut_out_dir analysis_time_us.txt] w]",
-            "puts $__strut_fp $__strut_analysis_us",
-            "close $__strut_fp",
-            "if {$__strut_out_dir ne $__strut_wrapper_dir} {",
-        ]
-    )
-    for raw_path in raw_output_paths:
-        lines.extend(
-            [
-                f"  if {{[file exists {{{raw_path}}}]}} {{",
-                f"    file mkdir [file dirname [file join $__strut_out_dir {{{raw_path}}}]]",
-                f"    file copy -force {{{raw_path}}} [file join $__strut_out_dir {{{raw_path}}}]",
-                "  }",
-            ]
-        )
-    lines.extend(
-        [
-            "}",
+            # Close and flush recorders even when an example exits explicitly.
+            "wipe",
             "cd $__strut_out_dir",
+            # OpenSeesMP ranks share the output directory.
+            "if {![llength [info commands getPID]] || [getPID] == 0} {",
+            "  set __strut_fp [open analysis_time_us.txt w]",
+            "  puts $__strut_fp $__strut_analysis_us",
+            "  close $__strut_fp",
+            "}",
         ]
     )
     wrapper_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -1065,7 +989,6 @@ def _prepare_opensees_compat_entry(entry_tcl: Path) -> Path:
                 "        return -options $opts $result",
                 "    }",
                 "}",
-                # Batch runs source this from each case's output directory.
                 f"source [file join [file dirname [info script]] {{{entry_tcl.name}}}]",
                 "",
             ]
@@ -1104,42 +1027,6 @@ def _prepare_direct_tcl_entry(
         manifest_path=manifest_path,
     )
     return entry_wrapper
-
-
-def _prepare_direct_tcl_wrappers(
-    case: CaseSpec, case_data: dict, tcl_root: Path
-) -> tuple[Path, Path]:
-    if case.tcl_path is None:
-        raise SystemExit(f"direct Tcl case `{case.name}` is missing tcl_path")
-
-    script_path = case.tcl_path.resolve()
-    source_files = _resolve_direct_tcl_source_files(case)
-    mirror_root = tcl_root / "_direct_tcl_mirror" / case.name
-    entry_wrapper = _prepare_direct_tcl_entry(
-        script_path,
-        mirror_root,
-        source_files=source_files,
-        manifest_path=case.metadata_path,
-    )
-    opensees_entry = _prepare_original_opensees_entry(entry_wrapper)
-    mirrored_script_dir = entry_wrapper.parent
-    for name in ("Data", "data"):
-        (mirrored_script_dir / name).mkdir(exist_ok=True)
-    raw_output_paths = _direct_tcl_raw_output_paths(case_data)
-
-    timed_wrapper = _write_direct_tcl_wrapper(
-        original_script_name=opensees_entry.name,
-        wrapper_path=mirrored_script_dir / f"__strut_{case.name}_timed.tcl",
-        compute_only=False,
-        raw_output_paths=raw_output_paths,
-    )
-    compute_wrapper = _write_direct_tcl_wrapper(
-        original_script_name=opensees_entry.name,
-        wrapper_path=mirrored_script_dir / f"__strut_{case.name}_compute.tcl",
-        compute_only=True,
-        raw_output_paths=raw_output_paths,
-    )
-    return timed_wrapper, compute_wrapper
 
 
 def _emit_case_tcl(
@@ -1243,102 +1130,6 @@ def load_case_enabled(path: Path) -> bool:
     return runnable
 
 
-def _absolutize_time_series_paths(case_data: dict, case_json_path: Path) -> None:
-    repo_root = Path(__file__).resolve().parents[1]
-
-    def _resolve_optional_repo_path(path_text):
-        if not isinstance(path_text, str) or not path_text:
-            return None
-        path_obj = Path(path_text)
-        if path_obj.is_absolute():
-            return path_obj
-        return (repo_root / path_obj).resolve()
-
-    def _iter_relative_path_candidates(base_dir: Path, rel_path: Path):
-        current = base_dir.resolve()
-        seen = set()
-        while True:
-            candidate = (current / rel_path).resolve()
-            if candidate not in seen:
-                seen.add(candidate)
-                yield candidate
-            if current.parent == current or current == repo_root:
-                break
-            current = current.parent
-
-    time_series = case_data.get("time_series")
-    if isinstance(time_series, dict):
-        entries = [time_series]
-    elif isinstance(time_series, list):
-        entries = time_series
-    else:
-        return
-    for ts in entries:
-        if not isinstance(ts, dict):
-            continue
-        key = None
-        if "values_path" in ts:
-            key = "values_path"
-        elif "path" in ts:
-            key = "path"
-        if key is None:
-            continue
-        raw = ts.get(key)
-        if not isinstance(raw, str):
-            continue
-        raw_path = Path(raw)
-        if raw_path.is_absolute():
-            continue
-        from_case_dir = next(
-            (
-                candidate
-                for candidate in _iter_relative_path_candidates(
-                    case_json_path.parent, raw_path
-                )
-                if candidate.exists()
-            ),
-            None,
-        )
-        if from_case_dir is not None:
-            ts[key] = str(from_case_dir)
-            continue
-        from_repo_root = repo_root / raw_path
-        if from_repo_root.exists():
-            ts[key] = str(from_repo_root.resolve())
-            continue
-        source_example = _resolve_optional_repo_path(case_data.get("source_example"))
-        if source_example is not None:
-            from_source_example = next(
-                (
-                    candidate
-                    for candidate in _iter_relative_path_candidates(
-                        source_example.parent, raw_path
-                    )
-                    if candidate.exists()
-                ),
-                None,
-            )
-            if from_source_example is not None:
-                ts[key] = str(from_source_example)
-                continue
-        source_doc = _resolve_optional_repo_path(case_data.get("source_doc"))
-        if source_doc is not None:
-            from_source_doc = next(
-                (
-                    candidate
-                    for candidate in _iter_relative_path_candidates(
-                        source_doc.parent, raw_path
-                    )
-                    if candidate.exists()
-                ),
-                None,
-            )
-            if from_source_doc is not None:
-                ts[key] = str(from_source_doc)
-                continue
-        ts[key] = str((case_json_path.parent / raw_path).resolve())
-
-
 def filter_cases_by_enabled(
     case_specs: List[CaseSpec],
     include_disabled: bool,
@@ -1418,8 +1209,24 @@ def expand_case_patterns(
     return sorted(unique.values(), key=lambda c: c.name)
 
 
-def discover_default_cases(validation_root: Path) -> List[CaseSpec]:
-    return discover_all_cases(validation_root)
+def discover_default_cases(
+    validation_root: Path, *, include_opt_in: bool = False
+) -> list[CaseSpec]:
+    cases = discover_all_cases(validation_root)
+    if include_opt_in:
+        return cases
+
+    selected = []
+    for case in cases:
+        manifest = case.json_path or case.metadata_path
+        reason = (
+            _load_case_metadata(manifest).get("benchmark_opt_in") if manifest else None
+        )
+        if isinstance(reason, str) and reason.strip():
+            log(f"Skipping {case.name}: {reason} (use --include-opt-in or --cases)")
+        else:
+            selected.append(case)
+    return selected
 
 
 def discover_all_cases(validation_root: Path) -> List[CaseSpec]:
@@ -1591,11 +1398,7 @@ def collect_run_metadata(
     strut_solver: Optional[Path],
     active_engines: Optional[Tuple[str, ...]] = None,
 ) -> dict:
-    requested_batch_mode = not args.no_batch
     selected_engines = active_engines or _selected_engines(args.engine)
-    opensees_batch_mode = requested_batch_mode and "opensees" in selected_engines
-    openseesmp_batch_mode = False
-    strut_batch_mode = False
     metadata = {
         "platform": {
             "system": platform.system(),
@@ -1611,18 +1414,11 @@ def collect_run_metadata(
         },
         "runner": {
             "benchmark_suite": args.benchmark_suite,
-            "e2e": getattr(args, "e2e", False),
             "opensees_thread_env": OPENSEES_THREAD_ENV.copy()
             if {"opensees", "openseesmp"}.intersection(selected_engines)
             else {},
             "engine": args.engine,
             "engines": list(selected_engines),
-            "batch_mode": opensees_batch_mode
-            or openseesmp_batch_mode
-            or strut_batch_mode,
-            "opensees_batch_mode": opensees_batch_mode,
-            "openseesmp_batch_mode": openseesmp_batch_mode,
-            "strut_batch_mode": strut_batch_mode,
             "repeat": args.repeat,
             "warmup": args.warmup,
             "strut_threads": os.getenv(STRUT_THREADS_ENV) or "performance cores",
@@ -1636,7 +1432,6 @@ def collect_run_metadata(
         },
         "build": {
             "strut_solver": str(strut_solver) if strut_solver is not None else None,
-            "opensees_runner": str(repo_root / "scripts" / "run_opensees.sh"),
             "opensees_version": (
                 _opensees_version(repo_root) if "opensees" in selected_engines else None
             ),
@@ -1653,33 +1448,14 @@ def collect_run_metadata(
     return metadata
 
 
-def _check_openseesmp_available(
-    repo_root: Path,
-    results_root: Path,
-    env: dict,
-    verbose: bool,
-) -> Tuple[bool, Optional[str]]:
-    smoke_root = results_root / ".tmp" / "openseesmp_smoke"
-    ensure_clean_dir(smoke_root)
-    smoke_tcl = smoke_root / "smoke.tcl"
-    smoke_out = smoke_root / "out"
-    smoke_tcl.write_text("wipe\n", encoding="utf-8")
-    try:
-        run(
-            [
-                str(repo_root / "scripts" / "run_openseesmp.sh"),
-                "--script",
-                str(smoke_tcl),
-                "--output",
-                str(smoke_out),
-            ],
-            env=env,
-            verbose=verbose,
-            capture_on_error=True,
-        )
-    except subprocess.CalledProcessError as exc:
-        return False, _format_subprocess_failure("openseesmp preflight failed", exc)
-    return True, None
+def _openseesmp_command(repo_root: Path, env: dict) -> list[str]:
+    # Share binary resolution and MPI launcher settings with the native runner.
+    command = subprocess.check_output(
+        [str(repo_root / "scripts" / "run_openseesmp.sh"), "--print-command"],
+        env=env,
+        text=True,
+    )
+    return command.rstrip("\0").split("\0")
 
 
 def _load_phase_times(path: Path) -> Dict[str, object]:
@@ -1856,39 +1632,18 @@ def write_summary_csv(path: Path, rows: List[dict]) -> None:
         "case",
         "dofs",
         "engine",
-        "mode",
         "repeat",
         "warmup",
         "mean_s",
         "median_s",
         "min_s",
         "analysis_us",
-        "e2e_median_s",
     ]
     with path.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=headers)
         writer.writeheader()
         for row in rows:
             writer.writerow(row)
-
-
-def run_engine(
-    cmd_builder,
-    output_root: Path,
-    repeat: int,
-    warmup: int,
-) -> List[float]:
-    if warmup > 0:
-        for _ in range(warmup):
-            cmd_builder(output_root, last_run=False)
-    times = []
-    for idx in range(repeat):
-        is_last = idx == repeat - 1
-        start = time.perf_counter()
-        cmd_builder(output_root, last_run=is_last)
-        end = time.perf_counter()
-        times.append(end - start)
-    return times
 
 
 def default_strut_solver_path(repo_root: Path, profile: bool) -> Path:
@@ -2117,33 +1872,6 @@ def _inject_opensees_timing(tcl_lines: List[str], timing_file: str) -> List[str]
     return out
 
 
-def _tcl_uses_eigen(path: Path) -> bool:
-    try:
-        lines = direct_tcl_support.read_tcl_text(path).splitlines()
-    except OSError:
-        return False
-    for line in lines:
-        stripped = line.lstrip()
-        if stripped.startswith("eigen ") or "[eigen " in stripped:
-            return True
-    return False
-
-
-def _load_case_metric(output_root: Path, entries: List[dict], filename: str) -> dict:
-    times = {}
-    for entry in entries:
-        case_name = entry["name"]
-        metric_file = output_root / case_name / filename
-        if metric_file.exists():
-            try:
-                times[case_name] = int(metric_file.read_text().strip())
-            except ValueError:
-                times[case_name] = None
-        else:
-            times[case_name] = None
-    return times
-
-
 def _read_analysis_us(path: Path) -> Optional[float]:
     if not path.exists():
         return None
@@ -2155,38 +1883,24 @@ def _read_analysis_us(path: Path) -> Optional[float]:
 
 
 def _strut_slower_than_opensees_lines(case_entries: List[dict]) -> List[str]:
-    slower: List[Tuple[str, int, int]] = []
-    for case_entry in case_entries:
-        opensees = case_entry.get("opensees")
-        if not isinstance(opensees, dict):
-            opensees = case_entry.get("opensees_batch")
-        strut = case_entry.get("strut")
-        if not isinstance(opensees, dict) or not isinstance(strut, dict):
-            continue
-        opensees_us = opensees.get("analysis_us")
-        strut_us = strut.get("analysis_us")
-        if not isinstance(opensees_us, (int, float)) or not isinstance(
-            strut_us, (int, float)
-        ):
-            continue
-        opensees_us_int = int(opensees_us)
-        strut_us_int = int(strut_us)
-        if strut_us_int <= opensees_us_int:
-            continue
-        slower.append((str(case_entry.get("name", "")), opensees_us_int, strut_us_int))
-
+    slower = []
+    for entry in case_entries:
+        opensees = entry.get("opensees", {}).get("median_s")
+        strut = entry.get("strut", {}).get("median_s")
+        if opensees is not None and strut is not None and strut > opensees:
+            slower.append((entry["name"], opensees, strut))
     if not slower:
         return []
 
     slower.sort(key=lambda row: (row[2] - row[1], row[0]), reverse=True)
-    lines = ["Strut slower than OpenSees (analysis_us):"]
-    for case_name, opensees_us, strut_us in slower:
-        slowdown = strut_us / opensees_us if opensees_us > 0 else math.inf
-        lines.append(
-            f"- {case_name}: strut={strut_us} us opensees={opensees_us} us "
-            f"(x{slowdown:.1f} slower)"
-        )
-    return lines
+    return [
+        "Strut slower than OpenSees (median wall time):",
+        *(
+            f"- {name}: strut={strut:.6f} s opensees={opensees:.6f} s "
+            f"(x{strut / opensees:.1f} slower)"
+            for name, opensees, strut in slower
+        ),
+    ]
 
 
 def _read_runtime_failures(
@@ -2195,7 +1909,7 @@ def _read_runtime_failures(
     engines: Optional[Iterable[str]] = None,
     run_opensees: Optional[bool] = None,
     run_strut: Optional[bool] = None,
-    phase: str = "compute-only",
+    phase: str = "wall time",
 ) -> List[RuntimeFailure]:
     failures: List[RuntimeFailure] = []
     seen = set()
@@ -2408,26 +2122,7 @@ def _summarize_parity_failures(parity_failures: List[str]) -> List[str]:
     return out
 
 
-def _run_reference_trials(run_trial, target: Path, repeat: int, warmup: int) -> dict:
-    analysis = []
-
-    def sample(output_root: Path, last_run: bool) -> None:
-        analysis.append(run_trial())
-
-    times = run_engine(sample, target.parent, repeat, warmup)
-    timed = analysis[-repeat:]
-    return {
-        "times_s": times,
-        "mean_s": mean(times),
-        "median_s": median(times),
-        "min_s": min(times),
-        "analysis_us": median(timed),
-        "analysis_min_us": min(timed),
-        "repeats": len(timed),
-    }
-
-
-def _prepare_e2e_case(
+def _prepare_wall_time_case(
     case: CaseSpec,
     repo_root: Path,
     results_root: Path,
@@ -2439,13 +2134,32 @@ def _prepare_e2e_case(
 ) -> dict:
     source = _case_metadata_path(case)
     data = _load_case_metadata(source)
-    entry = {"name": case.name, "case_file": str(source)}
+    entry = {
+        "name": case.name,
+        "case_file": str(source),
+        "dofs": _case_free_dofs(data),
+    }
+    notes = (data.get("metadata") or {}).get("notes")
+    if isinstance(notes, str) and notes:
+        entry["notes"] = notes
+    if size := case.benchmark_size or _case_size_override(data):
+        entry["size"] = size
+
     if case.tcl_path is None:
-        entry.update(json=str(_case_json_path(case)), dofs=_case_free_dofs(data))
+        case_json = _case_json_path(case).resolve()
+        entry["json"] = str(case_json)
+        if strut:
+            normalized = _normalize_time_series_paths(data, case_json, repo_root)
+            if lower_one_dimensional_case(data) or normalized:
+                entry["strut_input"] = str(
+                    _write_solver_input_json(
+                        data, results_root / ".tmp" / case.name / case_json.name
+                    )
+                )
         if not reference:
             return entry
         runtime = _emit_case_tcl(
-            _case_json_path(case),
+            case_json,
             results_root / "tcl" / case.name / "model.tcl",
             repo_root,
             env,
@@ -2475,76 +2189,78 @@ def _prepare_e2e_case(
         if not reference:
             return entry
         runtime = stage("opensees")
+        entry["tcl_bundle"] = str(results_root / "tcl" / "opensees" / case.name)
         compat = _prepare_original_opensees_entry(runtime)
     entry["tcl"] = str(
-        _write_direct_tcl_wrapper(
-            original_script_name=compat.name,
-            wrapper_path=runtime.with_name(f"__strut_{case.name}_e2e.tcl"),
-            compute_only=False,
-            raw_output_paths=[],
-        )
+        _write_opensees_timing_wrapper(compat, direct_tcl=case.tcl_path is not None)
     )
-    # Match the native parity runner's Linux handling of wiki output directories.
-    for name in ("Data", "data"):
-        (runtime.parent / name).mkdir(exist_ok=True)
     return entry
 
 
-def _strut_e2e_command(
-    repo_root: Path, binary: Path, entry: dict, target: Path
-) -> list[str]:
+def _strut_command(binary: str, entry: dict, target: Path) -> list[str]:
     output_args = ["--output", str(target)]
     if "interactive_tcl" in entry:
-        cmd = [str(binary), "--interactive-tcl", entry["interactive_tcl"], *output_args]
+        cmd = [binary, "--interactive-tcl", entry["interactive_tcl"], *output_args]
         if entry.get("replay_tcl"):
             cmd += ["--replay-mode", entry["replay_tcl"]]
         return cmd
     if "input_tcl" in entry:
-        return [str(binary), "--input-tcl", entry["input_tcl"], *output_args]
-    return [
-        sys.executable,
-        str(repo_root / "scripts" / "run_strut_case.py"),
-        *output_args,
-        "--input",
-        entry["json"],
-    ]
+        return [binary, "--input-tcl", entry["input_tcl"], *output_args]
+    return [binary, "--input", entry.get("strut_input", entry["json"]), *output_args]
 
 
-def _run_e2e_pass(
+def _run_wall_time_pass(
     *,
-    repo_root: Path,
     entry: dict,
     engine: str,
     target: Path,
-    binary: Path,
+    launch: list[str],
     env: dict,
     verbose: bool,
     repeat: int,
     warmup: int,
+    profile_path: Path | None = None,
 ) -> dict:
+    reference = engine in {"opensees", "openseesmp"}
+    bundle = entry.get("tcl_bundle") if reference else None
+    if reference:
+        cmd = [*launch, entry["tcl"]]
+        cwd = target
+    else:
+        cmd = _strut_command(launch[0], entry, target)
+        # Scripts may write recorders to relative paths; keep them in the
+        # case's output directory rather than the caller's working directory.
+        cwd = target
+
     times = []
     analysis = []
     for index in range(warmup + repeat):
         ensure_clean_dir(target)
-        if engine == "opensees":
-            cmd = [str(binary), entry["tcl"]]
-            cwd = target
-        else:
-            cmd = _strut_e2e_command(repo_root, binary, entry, target)
-            env = {**env, "STRUT_MOJO_BIN": str(binary)}
-            cwd = None
+        trial_cmd = cmd
+        if bundle:
+            # Tcl can read relative inputs and write beside them. Give each
+            # sample a fresh bundle inside its output directory before timing.
+            trial_bundle = target / "bundle"
+            shutil.copytree(bundle, trial_bundle, symlinks=True)
+            script = trial_bundle / Path(entry["tcl"]).relative_to(bundle)
+            for name in ("Data", "data"):
+                (script.parent / name).mkdir(exist_ok=True)
+            trial_cmd = [*launch, str(script)]
+        if profile_path is not None and index == warmup + repeat - 1:
+            trial_cmd = [*trial_cmd, "--profile", str(profile_path)]
         start = time.perf_counter()
-        run(cmd, env=env, verbose=verbose, capture_on_error=True, cwd=cwd)
+        run(trial_cmd, env=env, verbose=verbose, capture_on_error=True, cwd=cwd)
         wall_time = time.perf_counter() - start
+
         error_file = target / "case_error.txt"
         if error_file.exists():
             raise ValueError(error_file.read_text())
         timing_file = target / "analysis_time_us.txt"
-        if engine == "opensees" and not timing_file.is_file():
+        if reference and not timing_file.is_file():
             raise ValueError(
-                "OpenSees did not reach the Tcl wrapper's completion marker."
+                f"{ENGINE_LABELS[engine]} did not reach the Tcl wrapper's completion marker."
             )
-        if engine != "opensees" and entry.get("replay_tcl"):
+        if not reference and entry.get("replay_tcl"):
             recorder_index = target / ".direct_tcl_recorders.json"
             if not recorder_index.is_file():
                 raise ValueError("Strut did not write its replay recorder index.")
@@ -2553,16 +2269,16 @@ def _run_e2e_pass(
                 raise ValueError("Strut replay recorder output is missing.")
         if index >= warmup:
             times.append(wall_time)
-            analysis.append(_read_analysis_us(timing_file))
+            if (analysis_us := _read_analysis_us(timing_file)) is not None:
+                analysis.append(analysis_us)
+
     return {
         "times_s": times,
         "mean_s": mean(times),
         "median_s": median(times),
         "min_s": min(times),
-        "e2e_median_s": median(times),
-        "analysis_us": median(analysis)
-        if all(value is not None for value in analysis)
-        else None,
+        "analysis_us": median(analysis) if analysis else None,
+        "analysis_min_us": min(analysis) if analysis else None,
         "repeats": repeat,
     }
 
@@ -2631,27 +2347,10 @@ def main() -> None:
     args.engine = _resolve_engine_mode(args.engine, args.mp)
     if args.repeat < 1 or args.warmup < 0:
         parser.error("--repeat must be positive and --warmup must be nonnegative")
-    if args.e2e:
-        if args.engine in {"all", "openseesmp"} or args.profile:
-            parser.error("--e2e supports OpenSees and Strut without --profile")
-        args.no_batch = True
-    requested_batch_mode = not args.no_batch
     selected_engines = _selected_engines(args.engine)
     run_opensees = "opensees" in selected_engines
     run_openseesmp = "openseesmp" in selected_engines
     run_strut = "strut" in selected_engines
-    opensees_batch_mode = requested_batch_mode and run_opensees
-    openseesmp_batch_mode = False
-    auto_batch_default_gen = (
-        opensees_batch_mode
-        and args.cases is None
-        and args.gen_frame_bays is None
-        and args.gen_frame_stories is None
-    )
-    if auto_batch_default_gen:
-        args.gen_frame_bays = 18
-        args.gen_frame_stories = 17
-
     if (args.gen_frame_bays is None) != (args.gen_frame_stories is None):
         raise SystemExit(
             "--gen-frame-bays and --gen-frame-stories must be provided together."
@@ -2691,9 +2390,7 @@ def main() -> None:
             verbose=os.getenv("STRUT_VERBOSE") == "1",
         )
         generated_cases.append(CaseSpec(name=name, json_path=gen_path))
-        if (
-            auto_batch_default_gen or generate_suite_force_pair
-        ) and args.gen_frame_element != "forceBeamColumn2d":
+        if generate_suite_force_pair and args.gen_frame_element != "forceBeamColumn2d":
             fiber_name = (
                 f"force_beam_column2d_fiber_frame_{args.gen_frame_bays}bay_"
                 f"{args.gen_frame_stories}story"
@@ -2736,7 +2433,9 @@ def main() -> None:
                 else:
                     case_specs.extend(expand_case_patterns(validation_root, [part]))
     else:
-        case_specs = discover_default_cases(validation_root)
+        case_specs = discover_default_cases(
+            validation_root, include_opt_in=args.include_opt_in
+        )
 
     if generated_cases:
         case_specs.extend(generated_cases)
@@ -2745,18 +2444,6 @@ def main() -> None:
         raise SystemExit(
             "No benchmark cases found. Provide --cases or add validation cases."
         )
-
-    interactive_cases = [case.name for case in case_specs if case.interactive_tcl]
-    if interactive_cases and not args.e2e:
-        log(
-            "Skipping interactive Tcl parity cases in solver benchmarks: "
-            + ", ".join(interactive_cases)
-        )
-        case_specs = [case for case in case_specs if not case.interactive_tcl]
-        if not case_specs:
-            raise SystemExit(
-                "No selected cases support single-model solver benchmarking."
-            )
 
     not_comparable = [case for case in case_specs if case.benchmark_skip]
     if not_comparable:
@@ -2785,10 +2472,7 @@ def main() -> None:
         args.no_archive = True
 
     if args.output_root:
-        # Batch Tcl sources case scripts by path after changing directory.
         results_root = Path(args.output_root).resolve()
-    elif args.e2e:
-        results_root = repo_root / "benchmark" / "results-e2e"
     elif args.profile:
         results_root = repo_root / "benchmark" / "results-profile"
     else:
@@ -2800,7 +2484,7 @@ def main() -> None:
     )
     profile_root = None
     if args.profile:
-        profile_root = Path(args.profile)
+        profile_root = Path(args.profile).resolve()
         ensure_clean_dir(profile_root)
 
     for sub in (
@@ -2825,25 +2509,28 @@ def main() -> None:
         )
 
     if run_openseesmp:
-        openseesmp_ok, openseesmp_reason = _check_openseesmp_available(
-            repo_root=repo_root,
-            results_root=results_root,
-            env=opensees_env,
-            verbose=verbose,
-        )
-        if not openseesmp_ok:
-            log_err(
-                "OpenSeesMP preflight failed; skipping OpenSeesMP benchmarks. "
-                + (openseesmp_reason or "")
+        try:
+            mp_launch = _openseesmp_command(repo_root, opensees_env)
+            smoke = results_root / ".tmp" / "openseesmp_smoke.tcl"
+            smoke.write_text("wipe\n", encoding="utf-8")
+            run(
+                [*mp_launch, str(smoke)],
+                env=opensees_env,
+                verbose=verbose,
+                capture_on_error=True,
+                cwd=smoke.parent,
             )
+        except (OSError, subprocess.CalledProcessError) as exc:
+            reason = (
+                _format_subprocess_failure("OpenSeesMP preflight failed", exc)
+                if isinstance(exc, subprocess.CalledProcessError)
+                else str(exc)
+            )
+            log_err(f"Skipping OpenSeesMP benchmarks. {reason}")
             run_openseesmp = False
-            openseesmp_batch_mode = False
             selected_engines = tuple(
                 engine for engine in selected_engines if engine != "openseesmp"
             )
-
-    summary_cases = []
-    csv_rows = []
 
     log(f"Running {len(case_specs)} benchmark case(s).")
     log(
@@ -2864,118 +2551,21 @@ def main() -> None:
         active_engines=selected_engines,
     )
 
-    if run_openseesmp and not (repo_root / "scripts" / "run_openseesmp.sh").exists():
-        raise SystemExit("OpenSeesMP runner missing: scripts/run_openseesmp.sh")
     if not selected_engines:
         raise SystemExit(
             "No engines selected. Use --engine opensees|openseesmp|strut|both|all."
         )
 
     def prepare_case(case: CaseSpec) -> dict:
-        if args.e2e:
-            return _prepare_e2e_case(
-                case,
-                repo_root,
-                results_root,
-                env,
-                verbose,
-                reference=run_opensees,
-                strut=run_strut,
-            )
-        case_data = _load_case_metadata(_case_metadata_path(case))
-        native_entry = None
-        if case.tcl_path is not None and not case.opensees_only:
-            native_entry = _prepare_direct_tcl_entry(
-                case.tcl_path,
-                results_root / "tcl" / "strut" / case.name,
-                source_files=_resolve_direct_tcl_source_files(case),
-                manifest_path=case.metadata_path,
-            )
-            if not (case.interactive_tcl or case_data.get("replay_tcl")):
-                dump = native_entry.with_name("__strut_recorders.json")
-                run(
-                    [
-                        str(strut_solver or find_solver(repo_root)),
-                        "--input-tcl",
-                        str(native_entry),
-                        "--dump-recorders",
-                        str(dump),
-                    ],
-                    env=env,
-                    verbose=verbose,
-                    capture_on_error=True,
-                )
-                case_data = {**json.loads(dump.read_text()), **case_data}
-        case_name = case.name
-        case_entry = {
-            "name": case_name,
-            "case_data": case_data,
-            "dofs": _case_free_dofs(case_data),
-            "case_file": str(_case_metadata_path(case)),
-        }
-        # Caveats a generated case carries, shown next to its results.
-        notes = (case_data.get("metadata") or {}).get("notes")
-        if isinstance(notes, str) and notes:
-            case_entry["notes"] = notes
-        size_override = case.benchmark_size or _case_size_override(case_data)
-        if size_override is not None:
-            case_entry["size"] = size_override
-        if case.opensees_only:
-            _, compute = _prepare_direct_tcl_wrappers(
-                case, case_data, results_root / "tcl"
-            )
-            case_entry.update(
-                tcl=str(compute),
-                tcl_compute=str(compute),
-                uses_eigen=_tcl_uses_eigen(case.tcl_path),
-                opensees_input="original",
-            )
-            return case_entry
-        if native_entry is not None:
-            replay = case_data.get("replay_tcl")
-            if case.interactive_tcl or replay:
-                case_entry.update(interactive_tcl=str(native_entry), replay_tcl=replay)
-            else:
-                case_entry["input_tcl"] = str(native_entry)
-        else:
-            case_entry["json"] = str(_case_json_path(case))
-
-        if case.tcl_path is not None:
-            if not (run_opensees or run_openseesmp):
-                return case_entry
-            # Use the parity workload directly. Round-tripping through JSON
-            # can change the native analysis path even when recorder data match.
-            _, tcl_compute = _prepare_direct_tcl_wrappers(
-                case, case_data, results_root / "tcl"
-            )
-            case_entry["tcl"] = str(tcl_compute)
-            case_entry["uses_eigen"] = _tcl_uses_eigen(case.tcl_path)
-            case_entry["opensees_input"] = "original"
-        else:
-            case_json = _case_json_path(case)
-            tcl_out = _emit_case_tcl(
-                case_json,
-                results_root / "tcl" / f"{case_name}.tcl",
-                repo_root,
-                env,
-                verbose,
-            )
-            tcl_compute = tcl_out.parent / f"{tcl_out.stem}_compute.tcl"
-            tcl_lines = tcl_out.read_text().splitlines()
-            compute_lines = [
-                line for line in tcl_lines if not line.lstrip().startswith("recorder ")
-            ]
-            tcl_compute.write_text(
-                "\n".join(
-                    _inject_opensees_timing(compute_lines, "analysis_time_us.txt")
-                )
-                + "\n",
-                encoding="utf-8",
-            )
-            case_entry["tcl"] = str(tcl_out)
-            case_entry["uses_eigen"] = _tcl_uses_eigen(tcl_compute)
-        case_entry["tcl_compute"] = str(tcl_compute)
-        return case_entry
+        return _prepare_wall_time_case(
+            case,
+            repo_root,
+            results_root,
+            env,
+            verbose,
+            reference=run_opensees or run_openseesmp,
+            strut=run_strut,
+        )
 
     case_entries, setup_failures = _prepare_benchmark_cases(case_specs, prepare_case)
     if setup_failures:
@@ -2989,599 +2579,80 @@ def main() -> None:
                 log_err(failure)
             raise SystemExit(1)
         raise SystemExit("No runnable benchmark cases remain after preparation.")
-    # Direct Tcl and modal cases need fresh process state.
-    batch_entries = [
-        entry
-        for entry in case_entries
-        if not entry.get("tcl_source") and not entry.get("uses_eigen")
-    ]
-    batch_names = {entry["name"] for entry in batch_entries}
-    case_entries_by_name = {entry["name"]: entry for entry in case_entries}
-
-    def _write_batch_tcl(entries: List[dict], output_root: Path) -> Path:
-        lines = ["# Auto-generated by run_benchmarks.py", "set __strut_repo [pwd]"]
-        eigen_warmup_tcl: Optional[Path] = None
-        for entry in entries:
-            tcl_path = Path(entry["tcl_compute"])
-            if _tcl_uses_eigen(tcl_path):
-                eigen_warmup_tcl = tcl_path
-                break
-        if eigen_warmup_tcl is not None:
-            # Eigen has a heavy first-call initialization cost in OpenSees.
-            # Warm it once outside per-case timers using a real eigen case script.
-            lines.extend(
-                [
-                    "set __strut_eigen_warmup_dir [file join $__strut_repo __strut_eigen_warmup]",
-                    "file mkdir $__strut_eigen_warmup_dir",
-                    "cd $__strut_eigen_warmup_dir",
-                    "wipe",
-                    f"source {{{eigen_warmup_tcl}}}",
-                    "cd $__strut_repo",
-                    "wipe",
-                ]
-            )
-        for entry in entries:
-            case_name = entry["name"]
-            case_out = (output_root / case_name).resolve()
-            tcl_path = Path(entry["tcl_compute"])
-            lines.append(f"file mkdir {{{case_out}}}")
-            lines.append(f"cd {{{case_out}}}")
-            lines.append("wipe")
-            lines.append("set __strut_case_t0 [clock microseconds]")
-            lines.append(
-                f"set __strut_case_err [catch {{source {{{tcl_path}}}}} __strut_case_msg]"
-            )
-            lines.append("set __strut_case_t1 [clock microseconds]")
-            lines.append('set __strut_fp [open "case_time_us.txt" w]')
-            lines.append(
-                "puts $__strut_fp [expr {$__strut_case_t1 - $__strut_case_t0}]"
-            )
-            lines.append("close $__strut_fp")
-            lines.append("if {$__strut_case_err != 0} {")
-            lines.append('  set __strut_err_fp [open "case_error.txt" w]')
-            lines.append("  puts $__strut_err_fp $__strut_case_msg")
-            lines.append("  close $__strut_err_fp")
-            lines.append("}")
-            lines.append("cd $__strut_repo")
-            lines.append("wipe")
-        batch_path = results_root / "tcl" / "batch_opensees_compute.tcl"
-        batch_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        return batch_path
-
-    def run_reference_batch(
-        entries: List[dict], output_root: Path, runner_path: Path, label: str
-    ) -> bool:
-        ensure_clean_dir(output_root)
-        batch_script = _write_batch_tcl(entries, output_root)
-        try:
-            run(
-                [
-                    str(runner_path),
-                    "--script",
-                    str(batch_script),
-                    "--output",
-                    str(output_root),
-                ],
-                env=opensees_env,
-                verbose=verbose,
-                capture_on_error=True,
-            )
-        except subprocess.CalledProcessError as exc:
-            message = _format_subprocess_failure(f"{label} batch aborted", exc)
-            for entry in entries:
-                _write_case_error(output_root / entry["name"], message)
-            return False
-        return True
-
-    def run_reference_batch_repeated(
-        entries: List[dict],
-        output_root: Path,
-        repeat: int,
-        warmup: int,
-        runner_path: Path,
-        label: str,
-    ):
-        if not entries:
-            return [], {}, {}, False
-
-        pass_label = "compute-only"
-        n = len(entries)
-        names = [entry["name"] for entry in entries]
-        analysis_by_case = {name: [] for name in names}
-        total_by_case = {name: [] for name in names}
-        had_abort = False
-        case_errors = {}
-
-        def collect_errors():
-            for name in names:
-                error_file = output_root / name / "case_error.txt"
-                if error_file.exists():
-                    case_errors[name] = error_file.read_text()
-                elif (
-                    _read_analysis_us(output_root / name / "analysis_time_us.txt")
-                    is None
-                ):
-                    case_errors[name] = f"{label} wrote no positive analysis time."
-
-        for i in range(warmup):
-            log(f"{label} batch {pass_label} warmup {i + 1}/{warmup}...")
-            offset = i % n
-            rotated = entries[offset:] + entries[:offset]
-            ok = run_reference_batch(rotated, output_root, runner_path, label)
-            if not ok:
-                had_abort = True
-            collect_errors()
-
-        times = []
-        for i in range(repeat):
-            log(f"{label} batch {pass_label} repeat {i + 1}/{repeat}...")
-            offset = i % n
-            rotated = entries[offset:] + entries[:offset]
-            start = time.perf_counter()
-            ok = run_reference_batch(rotated, output_root, runner_path, label)
-            end = time.perf_counter()
-            if not ok:
-                had_abort = True
-            collect_errors()
-            times.append(end - start)
-
-            analysis_map = _load_case_metric(
-                output_root, entries, "analysis_time_us.txt"
-            )
-            total_map = _load_case_metric(output_root, entries, "case_time_us.txt")
-            for name in names:
-                analysis_us = analysis_map.get(name)
-                total_us = total_map.get(name)
-                if analysis_us is not None:
-                    analysis_by_case[name].append(analysis_us)
-                if total_us is not None:
-                    total_by_case[name].append(total_us)
-
-        for name, error in case_errors.items():
-            _write_case_error(output_root / name, error)
-            analysis_by_case[name].clear()
-
-        return times, analysis_by_case, total_by_case, had_abort or bool(case_errors)
-
-    run_opensees_per_case = run_opensees and not opensees_batch_mode
-    run_openseesmp_per_case = run_openseesmp and not openseesmp_batch_mode
-    run_strut_per_case = run_strut
-    if run_opensees and opensees_batch_mode and batch_entries:
-        log("Running OpenSees in batch mode.")
-        (
-            opensees_times,
-            batch_analysis_hist,
-            batch_total_hist,
-            opensees_batch_had_abort,
-        ) = run_reference_batch_repeated(
-            batch_entries,
-            results_root / "opensees",
-            repeat=args.repeat,
-            warmup=args.warmup,
-            runner_path=repo_root / "scripts" / "run_opensees.sh",
-            label="OpenSees",
-        )
-        if opensees_batch_had_abort:
-            log_err("OpenSees batch compute-only aborted for one or more cases.")
-        else:
-            log_ok("OpenSees batch compute-only pass OK.")
-        batch_stats = {
-            "times_s": opensees_times,
-            "mean_s": mean(opensees_times),
-            "median_s": median(opensees_times),
-            "min_s": min(opensees_times),
-        }
-        csv_rows.append(
-            {
-                "case": "opensees_batch",
-                "dofs": "",
-                "engine": "opensees",
-                "mode": "compute_only_batch",
-                "repeat": args.repeat,
-                "warmup": args.warmup,
-                "mean_s": f"{batch_stats['mean_s']:.6f}",
-                "median_s": f"{batch_stats['median_s']:.6f}",
-                "min_s": f"{batch_stats['min_s']:.6f}",
-                "analysis_us": "",
-            }
-        )
-        for case_entry in batch_entries:
-            case_name = case_entry["name"]
-            analysis_hist = batch_analysis_hist.get(case_name, [])
-            total_hist = batch_total_hist.get(case_name, [])
-            analysis_mean = int(mean(analysis_hist)) if analysis_hist else None
-            total_mean = int(mean(total_hist)) if total_hist else None
-            analysis_median = int(median(analysis_hist)) if analysis_hist else None
-            total_median = int(median(total_hist)) if total_hist else None
-            analysis_us = analysis_median
-            total_us = total_median
-            entry = case_entries_by_name.get(case_name)
-            if entry is None:
-                continue
-            batch_entry = {
-                "times_s": [],
-                "analysis_us": analysis_us,
-                "total_us": total_us,
-                "analysis_mean_us": analysis_mean,
-                "total_mean_us": total_mean,
-                "analysis_median_us": analysis_median,
-                "total_median_us": total_median,
-                "repeats": len(analysis_hist),
-            }
-            entry["opensees"] = dict(batch_entry)
-            entry["opensees_batch"] = dict(batch_entry)
-            csv_rows.append(
-                {
-                    "case": case_name,
-                    "dofs": entry.get("dofs", ""),
-                    "engine": "opensees",
-                    "mode": "compute_only_batch_case",
-                    "repeat": "",
-                    "warmup": "",
-                    "mean_s": (
-                        f"{(total_us or 0) / 1e6:.6f}" if total_us is not None else ""
-                    ),
-                    "median_s": (
-                        f"{(total_median or 0) / 1e6:.6f}"
-                        if total_median is not None
-                        else ""
-                    ),
-                    "min_s": (
-                        f"{(min(total_hist) if total_hist else 0) / 1e6:.6f}"
-                        if total_hist
-                        else ""
-                    ),
-                    "analysis_us": analysis_us,
-                }
-            )
-
-    if run_openseesmp and openseesmp_batch_mode and batch_entries:
-        log("Running OpenSeesMP in batch mode.")
-        (
-            openseesmp_times,
-            batch_analysis_hist,
-            batch_total_hist,
-            openseesmp_batch_had_abort,
-        ) = run_reference_batch_repeated(
-            batch_entries,
-            results_root / "openseesmp",
-            repeat=args.repeat,
-            warmup=args.warmup,
-            runner_path=repo_root / "scripts" / "run_openseesmp.sh",
-            label="OpenSeesMP",
-        )
-        if openseesmp_batch_had_abort:
-            log_err("OpenSeesMP batch compute-only aborted for one or more cases.")
-        else:
-            log_ok("OpenSeesMP batch compute-only pass OK.")
-        batch_stats = {
-            "times_s": openseesmp_times,
-            "mean_s": mean(openseesmp_times),
-            "median_s": median(openseesmp_times),
-            "min_s": min(openseesmp_times),
-        }
-        csv_rows.append(
-            {
-                "case": "openseesmp_batch",
-                "dofs": "",
-                "engine": "openseesmp",
-                "mode": "compute_only_batch",
-                "repeat": args.repeat,
-                "warmup": args.warmup,
-                "mean_s": f"{batch_stats['mean_s']:.6f}",
-                "median_s": f"{batch_stats['median_s']:.6f}",
-                "min_s": f"{batch_stats['min_s']:.6f}",
-                "analysis_us": "",
-            }
-        )
-        for case_entry in batch_entries:
-            case_name = case_entry["name"]
-            analysis_hist = batch_analysis_hist.get(case_name, [])
-            total_hist = batch_total_hist.get(case_name, [])
-            analysis_mean = int(mean(analysis_hist)) if analysis_hist else None
-            total_mean = int(mean(total_hist)) if total_hist else None
-            analysis_median = int(median(analysis_hist)) if analysis_hist else None
-            total_median = int(median(total_hist)) if total_hist else None
-            analysis_us = analysis_median
-            total_us = total_median
-            entry = case_entries_by_name.get(case_name)
-            if entry is None:
-                continue
-            batch_entry = {
-                "times_s": [],
-                "analysis_us": analysis_us,
-                "total_us": total_us,
-                "analysis_mean_us": analysis_mean,
-                "total_mean_us": total_mean,
-                "analysis_median_us": analysis_median,
-                "total_median_us": total_median,
-                "repeats": len(analysis_hist),
-            }
-            entry["openseesmp"] = dict(batch_entry)
-            entry["openseesmp_batch"] = dict(batch_entry)
-            csv_rows.append(
-                {
-                    "case": case_name,
-                    "dofs": entry.get("dofs", ""),
-                    "engine": "openseesmp",
-                    "mode": "compute_only_batch_case",
-                    "repeat": "",
-                    "warmup": "",
-                    "mean_s": (
-                        f"{(total_us or 0) / 1e6:.6f}" if total_us is not None else ""
-                    ),
-                    "median_s": (
-                        f"{(total_median or 0) / 1e6:.6f}"
-                        if total_median is not None
-                        else ""
-                    ),
-                    "min_s": (
-                        f"{(min(total_hist) if total_hist else 0) / 1e6:.6f}"
-                        if total_hist
-                        else ""
-                    ),
-                    "analysis_us": analysis_us,
-                }
-            )
-
-    opensees_binary = _opensees_binary(repo_root) if run_opensees else None
-    if args.e2e:
-        e2e_engines = []
-        if opensees_binary is not None:
-            e2e_engines.append(("opensees", opensees_binary, opensees_env))
-        if run_strut:
-            e2e_engines.append(("strut", strut_solver, env))
-            if args.strut_single_thread:
-                e2e_engines.append(
-                    (
-                        STRUT_SINGLE_THREAD_KEY,
-                        strut_solver,
-                        {**env, STRUT_THREADS_ENV: "1"},
-                    )
-                )
-        for entry in case_entries:
-            name = entry["name"]
-            for engine, binary, run_env in e2e_engines:
-                log(f"[{name}] {engine} end-to-end pass...")
-                target = results_root / engine / name
-                try:
-                    stats = _run_e2e_pass(
-                        repo_root=repo_root,
-                        entry=entry,
-                        engine=engine,
-                        target=target,
-                        binary=binary,
-                        env=run_env,
-                        verbose=verbose,
-                        repeat=args.repeat,
-                        warmup=args.warmup,
-                    )
-                except (OSError, ValueError, subprocess.CalledProcessError) as exc:
-                    message = (
-                        _format_subprocess_failure(
-                            f"{engine} end-to-end pass aborted", exc
-                        )
-                        if isinstance(exc, subprocess.CalledProcessError)
-                        else str(exc)
-                    )
-                    _write_case_error(target, message)
-                    log_err(
-                        f"[{name}] {engine} end-to-end pass failed: {_compact_error_text(message)}"
-                    )
-                    continue
-                entry[engine] = stats
-                csv_rows.append(
-                    {
-                        "case": name,
-                        "dofs": entry.get("dofs", ""),
-                        "engine": engine,
-                        "mode": "e2e",
-                        "repeat": args.repeat,
-                        "warmup": args.warmup,
-                        "mean_s": f"{stats['mean_s']:.6f}",
-                        "median_s": f"{stats['median_s']:.6f}",
-                        "min_s": f"{stats['min_s']:.6f}",
-                        "analysis_us": stats["analysis_us"],
-                        "e2e_median_s": f"{stats['e2e_median_s']:.6f}",
-                    }
-                )
-                log_ok(f"[{name}] {engine} end-to-end pass OK.")
-        summary_cases = case_entries
-
-    for case_entry in [] if args.e2e else case_entries:
-        case_name = case_entry["name"]
-
-        def run_reference_pass(engine_key: str, label: str, runner: str) -> None:
-            log(f"[{case_name}] {label} compute-only pass...")
-            target = results_root / engine_key / case_name
-
-            def run_trial(script: str) -> float:
-                ensure_clean_dir(target)
-                if engine_key == "opensees":
-                    # The original Tcl wrapper switches to its staged assets.
-                    # Emitted JSON cases already embed time series values.
-                    run(
-                        [str(opensees_binary), script],
-                        env=opensees_env,
-                        verbose=verbose,
-                        capture_on_error=True,
-                        cwd=target,
-                    )
-                else:
-                    run(
-                        [
-                            str(repo_root / "scripts" / runner),
-                            "--script",
-                            script,
-                            "--output",
-                            str(target),
-                        ],
-                        env=opensees_env,
-                        verbose=verbose,
-                        capture_on_error=True,
-                    )
-                error_file = target / "case_error.txt"
-                if error_file.exists():
-                    raise ValueError(error_file.read_text())
-                analysis_us = _read_analysis_us(target / "analysis_time_us.txt")
-                if analysis_us is None:
-                    raise ValueError(f"{label} wrote no positive analysis time.")
-                return analysis_us
-
-            try:
-                stats = _run_reference_trials(
-                    lambda: run_trial(case_entry["tcl_compute"]),
-                    target,
-                    args.repeat,
-                    args.warmup,
-                )
-            except subprocess.CalledProcessError as exc:
-                _write_case_error(
-                    target, _format_subprocess_failure(f"{label} pass aborted", exc)
-                )
-                log_err(f"[{case_name}] {label} pass aborted (exit {exc.returncode}).")
-                return
-            except (OSError, ValueError, SystemExit) as exc:
-                _write_case_error(target, str(exc))
-                log_err(
-                    f"[{case_name}] {label} pass failed: {_compact_error_text(str(exc))}"
-                )
-                return
-            case_entry[engine_key] = stats
-            csv_rows.append(
-                {
-                    "case": case_name,
-                    "dofs": case_entry.get("dofs", ""),
-                    "engine": engine_key,
-                    "mode": "compute_only",
-                    "repeat": args.repeat,
-                    "warmup": args.warmup,
-                    "mean_s": f"{stats['mean_s']:.6f}",
-                    "median_s": f"{stats['median_s']:.6f}",
-                    "min_s": f"{stats['min_s']:.6f}",
-                    "analysis_us": stats["analysis_us"],
-                }
-            )
-            log_ok(f"[{case_name}] {label} compute-only pass OK.")
-
-        def strut_cmd(
-            output_dir: Path,
-            last_run: bool,
-            run_env: dict,
-            analysis_hist: List[float],
-        ) -> None:
-            if last_run:
-                ensure_clean_dir(output_dir)
-                target_dir = output_dir
-            else:
-                tmp_dir = results_root / ".tmp" / output_dir.parent.name / case_name
-                ensure_clean_dir(tmp_dir)
-                target_dir = tmp_dir
-            if strut_solver is None:
-                raise SystemExit("Mojo solver not initialized.")
-            if "json" in case_entry:
-                cmd = [
-                    str(strut_solver),
-                    "--input",
-                    case_entry["json"],
-                    "--output",
-                    str(target_dir),
-                ]
-            else:
-                cmd = _strut_e2e_command(
-                    repo_root, strut_solver, case_entry, target_dir
-                )
-            cmd.append("--compute-only")
-            if args.profile and last_run and profile_root is not None:
-                profile_path = profile_root / f"{case_name}.speedscope.json"
-                cmd += ["--profile", str(profile_path)]
-            run(
-                cmd,
-                env=run_env,
-                verbose=verbose,
-                capture_on_error=True,
-            )
-            analysis_us = _read_analysis_us(target_dir / "analysis_time_us.txt")
-            if analysis_us is None:
-                raise ValueError("Strut wrote no positive analysis time.")
-            analysis_hist.append(analysis_us)
-            if not last_run:
-                shutil.rmtree(target_dir, ignore_errors=True)
-
-        def run_strut_pass(engine_key: str, label: str, run_env: dict) -> None:
-            log(f"[{case_name}] {label} compute-only pass...")
-            analysis_hist: List[float] = []
-            try:
-                strut_times = run_engine(
-                    lambda out, last_run: strut_cmd(
-                        out / case_name, last_run, run_env, analysis_hist
-                    ),
-                    results_root / engine_key,
-                    args.repeat,
-                    args.warmup,
-                )
-            except subprocess.CalledProcessError as exc:
-                _write_case_error(
-                    results_root / engine_key / case_name,
-                    _format_subprocess_failure(
-                        f"{label.lower()} compute-only pass aborted", exc
-                    ),
-                )
-                log_err(
-                    f"[{case_name}] {label} compute-only pass aborted (exit {exc.returncode})."
-                )
-                return
-            except ValueError as exc:
-                _write_case_error(results_root / engine_key / case_name, str(exc))
-                log_err(f"[{case_name}] {label} compute-only pass failed: {exc}")
-                return
-            log_ok(f"[{case_name}] {label} compute-only pass OK.")
-            # Warmup runs are timed by the solver too; keep only the repeats.
-            timed_hist = analysis_hist[-args.repeat :]
-            stats = {
-                "times_s": strut_times,
-                "mean_s": mean(strut_times),
-                "median_s": median(strut_times),
-                "min_s": min(strut_times),
-                "analysis_us": median(timed_hist) if timed_hist else None,
-                "analysis_min_us": min(timed_hist) if timed_hist else None,
-                "repeats": len(timed_hist),
-            }
-            case_entry[engine_key] = stats
-            csv_rows.append(
-                {
-                    "case": case_name,
-                    "dofs": case_entry.get("dofs", ""),
-                    "engine": engine_key,
-                    "mode": "compute_only",
-                    "repeat": args.repeat,
-                    "warmup": args.warmup,
-                    "mean_s": f"{stats['mean_s']:.6f}",
-                    "median_s": f"{stats['median_s']:.6f}",
-                    "min_s": f"{stats['min_s']:.6f}",
-                    "analysis_us": stats["analysis_us"],
-                }
-            )
-
-        if run_opensees and (run_opensees_per_case or case_name not in batch_names):
-            run_reference_pass("opensees", "OpenSees", "run_opensees.sh")
-
-        if run_strut_per_case:
-            run_strut_pass("strut", "Strut", env)
-            if args.strut_single_thread:
-                run_strut_pass(
+    launches = []
+    if run_opensees:
+        launches.append(("opensees", [str(_opensees_binary(repo_root))], opensees_env))
+    if run_openseesmp:
+        launches.append(("openseesmp", mp_launch, opensees_env))
+    if strut_solver is not None:
+        strut_launch = [str(strut_solver.resolve())]
+        strut_env = solver_environment()
+        launches.append(("strut", strut_launch, strut_env))
+        if args.strut_single_thread:
+            launches.append(
+                (
                     STRUT_SINGLE_THREAD_KEY,
-                    "Strut single-thread",
-                    {**env, STRUT_THREADS_ENV: "1"},
+                    strut_launch,
+                    {**strut_env, STRUT_THREADS_ENV: "1"},
                 )
+            )
 
-        if run_openseesmp_per_case:
-            run_reference_pass("openseesmp", "OpenSeesMP", "run_openseesmp.sh")
-        summary_cases.append(case_entry)
+    csv_rows = []
+    for entry in case_entries:
+        name = entry["name"]
+        for engine, launch, run_env in launches:
+            log(f"[{name}] {engine} wall-time pass...")
+            target = results_root / engine / name
+            profile_path = None
+            # Interactive Tcl replay does not support per-case speedscope output.
+            if (
+                profile_root is not None
+                and engine == "strut"
+                and "interactive_tcl" not in entry
+            ):
+                profile_path = profile_root / f"{name}.speedscope.json"
+            try:
+                stats = _run_wall_time_pass(
+                    entry=entry,
+                    engine=engine,
+                    target=target,
+                    launch=launch,
+                    env=run_env,
+                    verbose=verbose,
+                    repeat=args.repeat,
+                    warmup=args.warmup,
+                    profile_path=profile_path,
+                )
+            except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+                message = (
+                    _format_subprocess_failure(f"{engine} wall-time pass aborted", exc)
+                    if isinstance(exc, subprocess.CalledProcessError)
+                    else str(exc)
+                )
+                _write_case_error(target, message)
+                log_err(
+                    f"[{name}] {engine} wall-time pass failed: {_compact_error_text(message)}"
+                )
+                continue
+            entry[engine] = stats
+            csv_rows.append(
+                {
+                    "case": name,
+                    "dofs": entry.get("dofs", ""),
+                    "engine": engine,
+                    "repeat": args.repeat,
+                    "warmup": args.warmup,
+                    "mean_s": f"{stats['mean_s']:.6f}",
+                    "median_s": f"{stats['median_s']:.6f}",
+                    "min_s": f"{stats['min_s']:.6f}",
+                    "analysis_us": stats["analysis_us"],
+                }
+            )
+            log_ok(f"[{name}] {engine} wall-time pass OK.")
 
     phase_rows: List[dict] = []
     if run_strut:
-        for case_entry in summary_cases:
+        for case_entry in case_entries:
             case_name = case_entry["name"]
             phase_path = results_root / "strut" / case_name / "phase_times_us.json"
             phase_times = _load_phase_times(phase_path)
@@ -3607,7 +2678,6 @@ def main() -> None:
         case_entries,
         results_root,
         engines=failure_engines,
-        phase="end-to-end" if args.e2e else "compute-only",
     )
     case_file_map = {
         entry["name"]: str(entry.get("case_file", "")) for entry in case_entries
@@ -3615,7 +2685,7 @@ def main() -> None:
     generated_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     summary = {
         "generated_at": generated_at,
-        "mode": "e2e" if args.e2e else "compute_only",
+        "mode": "wall_time",
         "git_rev": run_metadata.get("git", {}).get("rev"),
         "repeat": args.repeat,
         "warmup": args.warmup,
@@ -3623,7 +2693,7 @@ def main() -> None:
         "phase_columns": PHASE_COLUMNS,
         "phase_extra_columns": PHASE_EXTRA_COLUMNS,
         "phase_summary": phase_rows,
-        "cases": summary_cases,
+        "cases": case_entries,
         "failures": [vars(failure) for failure in runtime_failures],
     }
 

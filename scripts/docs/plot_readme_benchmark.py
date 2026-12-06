@@ -21,7 +21,7 @@ import matplotlib.pyplot as plt
 from matplotlib import font_manager
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SUBTITLE = "Analysis time for 10 gravity + 500 earthquake steps. Shorter is faster."
+SUBTITLE = "Wall time with recorders for 10 gravity + 30 earthquake steps."
 
 # Series colors per theme, checked for color-vision-deficient separation and
 # contrast against GitHub's page background. Order: OpenSees, Strut on one

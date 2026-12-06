@@ -5,5 +5,6 @@
   "enabled": true,
   "status": "benchmark",
   "benchmark_size": "large",
+  "benchmark_opt_in": "runs 2,000 earthquake steps, about 20 minutes per Strut run; time the shortened megatall cases instead",
   "notes": "Core walls and coupling beams use ConcreteS as a stand-in for the unreleased PSUMAT. The mapping retains fc and ft, sets nu to 0.20 and E to 2*G*(1+nu), and sets Es to ft/(epstu-ft/E). The original transverse shear moduli and reinforcing layers are retained. Full-model Strut runs require substantially more memory than the smoke case."
 }

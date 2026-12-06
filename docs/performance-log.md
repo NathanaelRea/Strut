@@ -20,8 +20,8 @@ Results that were taken while other jobs were running are marked "under load". T
 - **OpenSees threads.** The pinned conda OpenSees starts about 15 BLAS threads unless `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1` are set. That slows it on small models that reach LAPACK: `opensees_example_mrf_panel_zone_pushover` took 5.4 s unpinned and 1.09 s pinned. Numbers published before 2026-11-27 were unpinned. The harness now pins and records the setting. Pinning does not change the mega-tall: 845.0 s pinned, 845.1 s unpinned.
 - **Thread scaling under load.** With four agents building and two OpenSees jobs running, 4-to-8-thread factorization results reversed between runs.
 - **A script that errors is not a comparison.** On the two unconfined Ex9c sections OpenSees stops converging at step 24 of 100 and the script then dies on an undefined variable, while Strut completes the history. The old harness recorded a time for both engines. The manifests now carry `benchmark_skip` with the reason and the runner leaves them out.
-- **Zero is not a time.** The harness used to record 0 µs for OpenSees on all 17 Ex7/Ex8 cases and report OK, because its compute-only wrapper differed from the parity path and the script failed inside OpenSees. A zero or missing time is now a failure.
-- **Model build is outside "analysis time".** The mega-tall spent 24 s building its model next to a 27 s solve, and no table showed it. Check `phase_times_us.json` (`model_build_dof_map_us`, `case_load_parse_us`) and end-to-end time (`run_benchmarks.py --e2e`) as well.
+- **Check that the script finished.** An early benchmark wrapper reported 0 µs for 17 Ex7/Ex8 cases after OpenSees stopped inside the Tcl script. The wall-time runner requires a completion marker from OpenSees and reports the analysis phase when available.
+- **Model build is outside "analysis time".** The mega-tall spent 24 s building its model next to a 27 s solve, and no table showed it. Check `phase_times_us.json` (`model_build_dof_map_us`, `case_load_parse_us`) and wall time (`run_benchmarks.py`) as well.
 - **The sampler has no call stacks.** `scripts/profile_sample.py` attributes by instruction pointer, so allocator and `memmove` time shows up as `libc` or `libAsyncRTRuntimeGlobals` with no caller. `gdb -p <pid> -batch -ex "bt 14"` on `build/strut/strut_g1` gives the caller.
 - **Address-space limits.** The mega-tall peaks at 4.0 GB resident, and the allocator maps 1 GB aligned regions on top of that. Under `ulimit -v 8000000` it aborts in the allocator at the first transient step, which reads like a solver crash. Use 16 GB or no limit.
 - **Auto-rebuild.** `scripts/run_strut_case.py` rebuilds `build/strut/strut` when a `.mojo` file is newer than the binary. Editing source during a timing run swaps the binary mid-run. Set `STRUT_MOJO_BIN`.
@@ -1105,7 +1105,7 @@ script through live Tcl reaches the same sampled-recorder restriction
 as Python.
 
 Recreate the staged Tcl recording outputs with
-`scripts/run_benchmarks.py --e2e --no-batch --strut-single-thread` and the
+`scripts/run_benchmarks.py --strut-single-thread` and the
 case manifests or generated JSON files. The two RC generators are listed
 in the benchmark README. Generate any missing local soil histories with
 `uv run scripts/generate_openseespy_references.py total_stress_single`.

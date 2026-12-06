@@ -18,7 +18,7 @@ Example:
   uv run scripts/build_megatall_benchmark_case.py
   uv run scripts/run_benchmarks.py --cases \
       benchmark/.tmp/megatall_model1_40steps/megatall_model1_40steps.json \
-      --no-batch --strut-single-thread --no-archive
+      --strut-single-thread --no-archive
 
   uv run scripts/build_megatall_benchmark_case.py --tight
   uv run scripts/parity_report.py --strut-system SparseSYM \

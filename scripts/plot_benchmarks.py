@@ -69,15 +69,9 @@ def parse_timestamp(path: Path, data: dict) -> datetime:
 def _case_time_seconds(case: dict, engine: str) -> float:
     stats = case.get(engine)
     if isinstance(stats, dict):
-        analysis_us = stats.get("analysis_us")
-        if isinstance(analysis_us, (int, float)):
-            return float(analysis_us) / 1e6
-    if engine == "opensees":
-        batch = case.get("opensees_batch")
-        if isinstance(batch, dict):
-            analysis_us = batch.get("analysis_us")
-            if isinstance(analysis_us, (int, float)):
-                return float(analysis_us) / 1e6
+        seconds = stats.get("median_s")
+        if isinstance(seconds, (int, float)):
+            return float(seconds)
     return float("nan")
 
 
@@ -117,16 +111,16 @@ def collect_recent_cases(
     return names, engines, errors
 
 
-def _missing_analysis_engines(cases: List[dict]) -> List[str]:
+def _missing_timing_engines(cases: List[dict]) -> List[str]:
     missing: List[str] = []
     for engine in ENGINE_ORDER:
-        has_analysis = False
+        has_timing = False
         for case in cases:
             value = _case_time_seconds(case, engine)
             if isinstance(value, (int, float)) and math.isfinite(value):
-                has_analysis = True
+                has_timing = True
                 break
-        if not has_analysis:
+        if not has_timing:
             missing.append(engine)
     return missing
 
@@ -240,16 +234,17 @@ def _case_size_override(case: dict) -> Optional[str]:
 def _case_size_from_timings(
     case: dict, medium_threshold_us: float, large_threshold_us: float
 ) -> str:
-    max_analysis_us = 0.0
-    for engine in ENGINE_ORDER:
-        stats = case.get(engine)
-        if isinstance(stats, dict):
-            analysis_us = stats.get("analysis_us")
-            if isinstance(analysis_us, (int, float)):
-                max_analysis_us = max(max_analysis_us, float(analysis_us))
-    if max_analysis_us > large_threshold_us:
+    max_wall_us = max(
+        (
+            value * 1e6
+            for engine in ENGINE_ORDER
+            if math.isfinite(value := _case_time_seconds(case, engine))
+        ),
+        default=0.0,
+    )
+    if max_wall_us > large_threshold_us:
         return "large"
-    if max_analysis_us > medium_threshold_us:
+    if max_wall_us > medium_threshold_us:
         return "medium"
     return "small"
 
@@ -282,6 +277,8 @@ def collect_archive_trend(
 
     for path in files:
         data = load_summary(path)
+        if data.get("mode") != "wall_time":
+            continue
         timestamp = parse_timestamp(path, data)
         if start_timestamp is not None and timestamp < start_timestamp:
             continue
@@ -463,7 +460,7 @@ def plot_recent_bar(
     group_spans: Optional[List[Tuple[str, int, int]]] = None,
     group_gap: float = 0.6,
     label_max_len: int = 28,
-    title: str = "Recent benchmark (analysis time per case)",
+    title: str = "Recent benchmark (wall time per case)",
     unit_label: str = "us",
     scale: float = 1.0,
     y_scale: str = "linear",
@@ -526,7 +523,7 @@ def plot_recent_bar(
             color=ENGINE_COLORS.get(engine),
         )
 
-    ax.set_ylabel(f"Analysis time ({unit_label})")
+    ax.set_ylabel(f"Wall time ({unit_label})")
     ax.set_title(title)
     ax.set_xticks(list(x))
     display_names = [_truncate_label(name, label_max_len) for name in names]
@@ -583,7 +580,7 @@ def plot_archive_trend(
                 capsize=3,
             )
 
-    ax.set_ylabel(f"Mean median analysis time ({unit_label})")
+    ax.set_ylabel(f"Mean median wall time ({unit_label})")
     ax.set_title(title)
     ax.grid(axis="y", linestyle=":", alpha=0.5)
     ax.legend()
@@ -612,12 +609,14 @@ def write_plots_pdf(
         raise SystemExit("--cutoff-days must be >= 0")
 
     summary = load_summary(results_path)
+    if summary.get("mode", "wall_time") != "wall_time":
+        raise SystemExit(f"Expected a wall-time benchmark summary: {results_path}")
     cases = _filter_enabled_cases(summary.get("cases", []))
     filtered_summary = dict(summary)
     filtered_summary["cases"] = cases
-    for engine in _missing_analysis_engines(cases):
+    for engine in _missing_timing_engines(cases):
         print(
-            f"warning: no {engine} analysis timings in {results_path}; "
+            f"warning: no {engine} wall timings in {results_path}; "
             "summary.json is missing those engine results"
         )
     small_indices: List[int] = []
@@ -767,13 +766,13 @@ def main() -> None:
         "--large-threshold",
         type=int,
         default=1_000_000,
-        help="Analysis-time threshold in microseconds to split large benchmarks (default: 1000000).",
+        help="Wall-time threshold in microseconds to split large benchmarks (default: 1000000).",
     )
     parser.add_argument(
         "--medium-threshold",
         type=int,
         default=1_000,
-        help="Analysis-time threshold in microseconds to split medium benchmarks (default: 1000).",
+        help="Wall-time threshold in microseconds to split medium benchmarks (default: 1000).",
     )
     parser.add_argument(
         "--cutoff-days",

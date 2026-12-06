@@ -9,7 +9,7 @@ from typing import Dict, List, Optional, Tuple
 @dataclass(frozen=True)
 class CaseTiming:
     name: str
-    analysis_us: float
+    wall_us: float
 
 
 @dataclass(frozen=True)
@@ -32,13 +32,13 @@ def _extract_case_timings(summary: dict, engine: str) -> Dict[str, CaseTiming]:
         stats = case.get(engine)
         if not isinstance(stats, dict):
             continue
-        analysis_us = stats.get("analysis_us")
-        if not isinstance(analysis_us, (int, float)):
+        median_s = stats.get("median_s")
+        if not isinstance(median_s, (int, float)) or not 0 < median_s < float("inf"):
             continue
         name = case.get("name")
         if not isinstance(name, str) or not name:
             continue
-        rows[name] = CaseTiming(name=name, analysis_us=float(analysis_us))
+        rows[name] = CaseTiming(name=name, wall_us=median_s * 1e6)
     return rows
 
 
@@ -77,11 +77,6 @@ def _metadata_mismatch(baseline: dict, candidate: dict) -> List[str]:
             baseline_meta.get("runner", {}).get("engine"),
             candidate_meta.get("runner", {}).get("engine"),
         ),
-        (
-            "runner.batch_mode",
-            baseline_meta.get("runner", {}).get("batch_mode"),
-            candidate_meta.get("runner", {}).get("batch_mode"),
-        ),
     ]
     for key, lhs, rhs in checks:
         if lhs != rhs:
@@ -94,8 +89,8 @@ def _compare_cases(
 ) -> List[ComparisonRow]:
     rows: List[ComparisonRow] = []
     for name in sorted(set(baseline.keys()) & set(candidate.keys())):
-        baseline_us = baseline[name].analysis_us
-        candidate_us = candidate[name].analysis_us
+        baseline_us = baseline[name].wall_us
+        candidate_us = candidate[name].wall_us
         if baseline_us == 0.0:
             continue
         delta_pct = ((candidate_us - baseline_us) / baseline_us) * 100.0
@@ -135,6 +130,9 @@ def compare_summaries(
     candidate_summary: dict,
     engine: str,
 ) -> Tuple[List[ComparisonRow], List[str]]:
+    for summary in (baseline_summary, candidate_summary):
+        if summary.get("mode", "wall_time") != "wall_time":
+            raise SystemExit("Both summaries must contain wall-time benchmark results.")
     baseline_rows = _extract_case_timings(baseline_summary, engine)
     candidate_rows = _extract_case_timings(candidate_summary, engine)
     rows = _compare_cases(baseline_rows, candidate_rows)
@@ -147,7 +145,7 @@ def compare_summaries(
     if missing_candidate:
         warnings.append("baseline-only cases ignored: " + ", ".join(missing_candidate))
     if not shared_names:
-        warnings.append("no shared benchmark cases with analysis_us were found")
+        warnings.append("no shared benchmark cases with median wall times were found")
     return rows, warnings
 
 
@@ -173,7 +171,7 @@ def main() -> int:
         "--min-regression-us",
         type=float,
         default=0.0,
-        help="Ignore regressions smaller than this absolute analysis_us delta.",
+        help="Ignore regressions smaller than this absolute wall-time delta.",
     )
     parser.add_argument(
         "--require-improvement",
@@ -217,7 +215,7 @@ def main() -> int:
                 f"{row.name}: improvement {actual_gain:.2f}% is below required {required_gain:.2f}%"
             )
 
-    print("Benchmark comparison")
+    print("Benchmark wall-time comparison")
     print(
         "Shared cases: {count} | engine={engine} | max_regression_pct={pct:.2f} | "
         "min_regression_us={delta:.2f}".format(

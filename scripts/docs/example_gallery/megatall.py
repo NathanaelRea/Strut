@@ -10,12 +10,12 @@ from example_gallery import engines
 
 CACHE = engines.GALLERY / "megatall/geometry.npz"
 FREE_DOFS = 162_624
-# Analysis-only seconds for 10 gravity and 500 earthquake steps, recorders off,
-# from docs/benchmark-opensees-examples.md (`megatall_model1_510steps`).
+# Median wall times in seconds with recorders for 10 gravity and 30 earthquake steps,
+# from docs/benchmark-opensees-examples.md (`megatall_model1_40steps`).
 PUBLISHED_SECONDS = {
-    "OpenSees": 17620.5,
-    "Strut, 1 thread": 1066.1,
-    "Strut, 8 threads": 502.3,
+    "OpenSees": 1765.7,
+    "Strut, 1 thread": 40.9,
+    "Strut, 8 threads": 19.6,
 }
 
 
