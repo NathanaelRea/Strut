@@ -1768,28 +1768,25 @@ struct _NumericPanels(ImplicitlyCopyable):
     var max_front: Int
     var slots: Pointer[_WorkerSlot, MutUntrackedOrigin]
 
-    def factor_panel(self, panel: Int, lane: Int, threads: Int) -> Int:
-        var start = self.panels[unsafe_offset=panel]
-        var end = self.panels[unsafe_offset=panel + 1]
-        var row_begin = self.row_ptr[unsafe_offset=panel]
-        var row_end = self.row_ptr[unsafe_offset=panel + 1]
-        var height = end - start + row_end - row_begin
+    def _init_panel_columns(self, col_begin: Int, col_end: Int):
+        if col_begin >= col_end:
+            return
         var factor = self.factor
         var col_start = self.col_start
         unsafe_memset_zero(
-            factor.unsafe_offset(col_start[unsafe_offset=start]),
-            col_start[unsafe_offset=end] - col_start[unsafe_offset=start],
+            factor.unsafe_offset(col_start[unsafe_offset=col_begin]),
+            col_start[unsafe_offset=col_end] - col_start[unsafe_offset=col_begin],
         )
         if self.compact_input and self.compact_scatter:
             for p in range(
-                self.matrix_ptr[unsafe_offset=start], self.matrix_ptr[unsafe_offset=end]
+                self.matrix_ptr[unsafe_offset=col_begin], self.matrix_ptr[unsafe_offset=col_end]
             ):
                 factor[unsafe_offset=Int(self.scatter[unsafe_offset=p])] = self.values[
                     unsafe_offset=Int(self.matrix_input[unsafe_offset=p])
                 ]
         else:
             for p in range(
-                self.matrix_ptr[unsafe_offset=start], self.matrix_ptr[unsafe_offset=end]
+                self.matrix_ptr[unsafe_offset=col_begin], self.matrix_ptr[unsafe_offset=col_end]
             ):
                 var dst = Int(
                     self.scatter[unsafe_offset=p]
@@ -1798,6 +1795,27 @@ struct _NumericPanels(ImplicitlyCopyable):
                     self.matrix_input[unsafe_offset=p]
                 ) if self.compact_input else self.wide_matrix_input[unsafe_offset=p]
                 factor[unsafe_offset=dst] = self.values[unsafe_offset=src]
+
+    def factor_panel(self, panel: Int, lane: Int, threads: Int) -> Int:
+        var start = self.panels[unsafe_offset=panel]
+        var end = self.panels[unsafe_offset=panel + 1]
+        var row_begin = self.row_ptr[unsafe_offset=panel]
+        var row_end = self.row_ptr[unsafe_offset=panel + 1]
+        var height = end - start + row_end - row_begin
+        var factor = self.factor
+        var col_start = self.col_start
+        var panel_entries = col_start[unsafe_offset=end] - col_start[unsafe_offset=start]
+        var init_workers = min(threads, min(end - start, panel_entries // 32_768))
+        if init_workers > 1:
+            var init_work = _PanelInitWork(self, start, end, init_workers)
+            _dispatch(
+                self.slots.unsafe_offset(lane),
+                init_workers,
+                _parallel_init_panel,
+                Pointer(to=init_work).unsafe_bitcast[UInt8](),
+            )
+        else:
+            self._init_panel_columns(start, end)
 
         var local = self.indices.unsafe_offset(lane * (self.n + 2 * self.max_front))
         for j in range(start, end):
@@ -2028,6 +2046,23 @@ struct _NumericPanels(ImplicitlyCopyable):
                     0.0,
                 )
                 k += 1
+
+
+@fieldwise_init
+struct _PanelInitWork(ImplicitlyCopyable):
+    var view: _NumericPanels
+    var start: Int
+    var end: Int
+    var workers: Int
+
+
+def _parallel_init_panel(context: Pointer[UInt8, MutUntrackedOrigin], lane: Int):
+    var work = context.unsafe_bitcast[_PanelInitWork]()[]
+    var width = work.end - work.start
+    work.view._init_panel_columns(
+        work.start + width * lane // work.workers,
+        work.start + width * (lane + 1) // work.workers,
+    )
 
 
 @fieldwise_init
