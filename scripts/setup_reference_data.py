@@ -28,9 +28,6 @@ output next to the scripts it mirrors and must never write into the cache.
 Subcommands:
   install (default)  Fetch anything missing and materialize it. Safe to re-run.
   check              Exit 1 and list what is missing or wrong in this checkout.
-  vendor-wiki        Maintainers only. Rebuild the committed example Tcl and the
-                     manifest's ``files`` from a fresh scrape made with
-                     ``scripts/setup-opensees-docs.py --root DIR``.
 """
 
 from __future__ import annotations
@@ -56,47 +53,7 @@ from setup_opensees import cache_root  # noqa: E402
 REPO_ROOT = Path(__file__).resolve().parent.parent
 FIXTURE_ROOT = REPO_ROOT / "tests" / "fixtures" / "opensees"
 MANIFEST = FIXTURE_ROOT / "reference-data.lock.json"
-FIXTURE_GITIGNORE = FIXTURE_ROOT / ".gitignore"
 AGENT_REFERENCE = REPO_ROOT / "docs" / "agent-reference"
-
-# Fixture directories built locally by a generator instead of downloaded.
-GENERATED_FIXTURE_DIRS = (
-    "OpenSeesExamples/MegaTallBuildingBenchmark",
-    "OpenSeesManual/Centrifuge",
-)
-
-GENERATED_FIXTURE_FILES = (
-    "OpenSeesExamplesPractical/dynamic_2d_effective_stress_analysis_of_slope/SlopeAnalysis2Deff.tcl",
-)
-
-# Wiki example directories that vendor-wiki syncs from a scrape.
-WIKI_EXAMPLE_DIRS = (
-    "OpenSeesExamplesBasic",
-    "OpenSeesExamplesAdvanced",
-    "OpenSeesExamplesPractical",
-    "OpenSeesExamplesSensitivity",
-)
-WIKI_PROVENANCE = "opensees-wiki-provenance.json"
-# Committed as source: example scripts. Everything else in a scrape is data
-# and goes through the manifest.
-VENDORED_SUFFIXES = {".tcl"}
-# Tcl files that are really ground-motion data (value lists read by
-# `timeSeries Path -values`), above this size, go through the manifest too.
-MAX_VENDORED_TCL_BYTES = 64 * 1024
-
-# Extra placements for scraped data files. The example Tcl reads
-# `$GMdir/$GMfile.at2` with GMdir "../GMfiles" and lower-case names such as
-# H-e12140, but the wiki zips extract H-E12140.AT2 at the manual root. On a
-# case-sensitive filesystem the scripts only find these copies.
-WIKI_ALIASES = {
-    "OpenSeesExamplesAdvanced/GMfiles/H-e12140.at2": "OpenSeesExamplesAdvanced/H-E12140.AT2",
-    "OpenSeesExamplesAdvanced/GMfiles/H-e12140.dt2": "OpenSeesExamplesAdvanced/H-E12140.DT2",
-    "OpenSeesExamplesAdvanced/GMfiles/H-E01140.at2": "OpenSeesExamplesAdvanced/H-E01140.AT2",
-    # The effective-stress archive omits the Gilroy history consumed by the Tcl.
-    "OpenSeesExamplesPractical/effective_stress_site_response_analysis_of_a_layered_soil_column/velocityHistory.out": (
-        "OpenSeesExamplesPractical/site_response_analysis_of_a_layered_soil_column_total_stress_analysis/siteResponseAnalysis/velocityHistory.out"
-    ),
-}
 
 USER_AGENT = "strut-reference-data/1.0"
 REQUEST_INTERVAL_S = 1.0
@@ -142,13 +99,6 @@ def load_manifest() -> dict:
     for key in ("sources", "files", "trees", "git"):
         data.setdefault(key, [] if key != "sources" else {})
     return data
-
-
-def write_manifest(data: dict) -> None:
-    data["files"] = sorted(data["files"], key=lambda item: item["path"])
-    data["sources"] = dict(sorted(data["sources"].items()))
-    MANIFEST.parent.mkdir(parents=True, exist_ok=True)
-    MANIFEST.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
 
 def safe_relative(raw: str) -> PurePosixPath:
@@ -479,104 +429,6 @@ def cmd_check(include_agent_reference: bool) -> None:
     print("reference data OK")
 
 
-def is_vendored(rel: PurePosixPath, size: int) -> bool:
-    # The wiki supplies this script inline, without a downloadable file.
-    if rel.as_posix() == "OpenSeesExamplesPractical/calling_matlab_from_a_scipt/getA.m":
-        return True
-    return rel.suffix.lower() in VENDORED_SUFFIXES and size <= MAX_VENDORED_TCL_BYTES
-
-
-def cmd_vendor_wiki(scrape_root: Path) -> None:
-    provenance_path = scrape_root / WIKI_PROVENANCE
-    if not provenance_path.is_file():
-        die(
-            f"{provenance_path} not found; scrape with "
-            "`uv run python scripts/setup-opensees-docs.py --root DIR` first"
-        )
-    provenance = json.loads(provenance_path.read_text(encoding="utf-8"))
-    manifest = (
-        load_manifest()
-        if MANIFEST.is_file()
-        else {"version": 1, "sources": {}, "files": [], "trees": [], "git": []}
-    )
-
-    # Replace everything previously vendored from the wiki.
-    for name in WIKI_EXAMPLE_DIRS:
-        shutil.rmtree(FIXTURE_ROOT / name, ignore_errors=True)
-    wiki_prefixes = tuple(f"{name}/" for name in WIKI_EXAMPLE_DIRS)
-    manifest["files"] = [
-        e for e in manifest["files"] if not e["path"].startswith(wiki_prefixes)
-    ]
-
-    vendored = 0
-    data_entries: dict[str, dict] = {}
-    for name in WIKI_EXAMPLE_DIRS:
-        base = scrape_root / name
-        if not base.is_dir():
-            die(f"scrape is missing {base}")
-        for path in sorted(p for p in base.rglob("*") if p.is_file()):
-            rel = PurePosixPath(path.relative_to(scrape_root).as_posix())
-            if rel.as_posix() in GENERATED_FIXTURE_FILES:
-                continue
-            data = path.read_bytes()
-            if is_vendored(rel, len(data)):
-                atomic_write(FIXTURE_ROOT / rel, data)
-                vendored += 1
-                continue
-            origin = provenance.get(rel.as_posix())
-            if origin is None:
-                die(f"no provenance for {rel}; it cannot be pinned to a download")
-            source_sha = origin["url_sha256"]
-            kind = "file" if origin["member"] is None else "zip"
-            source = manifest["sources"].setdefault(
-                source_sha, {"kind": kind, "urls": [origin["url"]]}
-            )
-            if origin["url"] not in source["urls"]:
-                source["urls"].append(origin["url"])
-            entry = {
-                "path": rel.as_posix(),
-                "sha256": sha256_bytes(data),
-                "size": len(data),
-                "source": source_sha,
-                "member": origin["member"],
-            }
-            manifest["files"].append(entry)
-            data_entries[entry["path"]] = entry
-            # Seed the cache so install does not re-download what we have.
-            if not blob_path(source_sha).is_file() and kind == "file":
-                atomic_write(blob_path(source_sha), data)
-            atomic_write(FIXTURE_ROOT / rel, data)
-
-    for alias, original in WIKI_ALIASES.items():
-        if original not in data_entries:
-            die(f"alias {alias} points at {original}, which the scrape did not produce")
-        entry = {**data_entries[original], "path": alias}
-        manifest["files"].append(entry)
-        atomic_write(FIXTURE_ROOT / alias, (FIXTURE_ROOT / original).read_bytes())
-
-    used = {e["source"] for e in [*manifest["files"], *manifest["trees"]]}
-    manifest["sources"] = {k: v for k, v in manifest["sources"].items() if k in used}
-    write_manifest(manifest)
-    write_fixture_gitignore(manifest)
-    log(
-        f"vendored {vendored} scripts; manifest lists {len(manifest['files'])} data files "
-        f"from {len(manifest['sources'])} sources"
-    )
-
-
-def write_fixture_gitignore(manifest: dict) -> None:
-    lines = [
-        "# Generated by scripts/setup_reference_data.py vendor-wiki.",
-        "# Pinned data that setup_reference_data.py installs; not committed.",
-    ]
-    lines += sorted(f"/{e['path']}" for e in manifest["files"])
-    lines += sorted(f"/{e['path']}/" for e in manifest["trees"])
-    lines.append("# Model bundles generated by setup_reference_data.py; not committed.")
-    lines += [f"/{path}/" for path in GENERATED_FIXTURE_DIRS]
-    lines += [f"/{path}" for path in GENERATED_FIXTURE_FILES]
-    FIXTURE_GITIGNORE.write_text("\n".join(lines) + "\n", encoding="utf-8")
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -592,18 +444,12 @@ def main() -> None:
     )
     check = sub.add_parser("check", help="report missing or mismatched data")
     check.add_argument("--fixtures-only", action="store_true")
-    vendor = sub.add_parser(
-        "vendor-wiki", help="maintainers: re-vendor from a wiki scrape"
-    )
-    vendor.add_argument("--from", dest="scrape_root", type=Path, required=True)
     args = parser.parse_args()
 
     if args.command in (None, "install"):
         cmd_install(skip_agent_reference=getattr(args, "fixtures_only", False))
     elif args.command == "check":
         cmd_check(include_agent_reference=not args.fixtures_only)
-    elif args.command == "vendor-wiki":
-        cmd_vendor_wiki(args.scrape_root.resolve())
 
 
 if __name__ == "__main__":

@@ -12,6 +12,17 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT_PATH = REPO_ROOT / "scripts" / "setup_reference_data.py"
 
 
+# Fixture directories built locally by a generator instead of downloaded.
+GENERATED_FIXTURE_DIRS = (
+    "OpenSeesExamples/MegaTallBuildingBenchmark",
+    "OpenSeesManual/Centrifuge",
+)
+
+GENERATED_FIXTURE_FILES = (
+    "OpenSeesExamplesPractical/dynamic_2d_effective_stress_analysis_of_slope/SlopeAnalysis2Deff.tcl",
+)
+
+
 def _load_module():
     spec = importlib.util.spec_from_file_location(
         "strut_setup_reference_data_test_module", SCRIPT_PATH
@@ -56,17 +67,16 @@ def test_manifest_entries_are_pinned_and_sourced():
 
 def test_fixture_gitignore_matches_manifest():
     manifest = _manifest()
+    gitignore = setup_reference_data.FIXTURE_ROOT / ".gitignore"
     lines = {
         line
-        for line in setup_reference_data.FIXTURE_GITIGNORE.read_text(
-            encoding="utf-8"
-        ).splitlines()
+        for line in gitignore.read_text(encoding="utf-8").splitlines()
         if line and not line.startswith("#")
     }
     expected = {f"/{entry['path']}" for entry in manifest["files"]}
     expected |= {f"/{entry['path']}/" for entry in manifest["trees"]}
-    expected |= {f"/{path}/" for path in setup_reference_data.GENERATED_FIXTURE_DIRS}
-    expected |= {f"/{path}" for path in setup_reference_data.GENERATED_FIXTURE_FILES}
+    expected |= {f"/{path}/" for path in GENERATED_FIXTURE_DIRS}
+    expected |= {f"/{path}" for path in GENERATED_FIXTURE_FILES}
     assert lines == expected
 
 

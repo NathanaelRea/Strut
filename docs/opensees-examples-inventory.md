@@ -48,7 +48,7 @@ Ex9 failures:
 
 ## 3. Practical examples (vendored in `tests/fixtures/opensees/OpenSeesExamplesPractical/`)
 
-`setup-opensees-docs.py` now scrapes the Examples index and the sensitivity index too. It follows MediaWiki `File:` pages to the real upload (the old Basic scrape had stored the `EigenAnal_twoStoreyFrame1.tcl` wiki page as HTML, which is why that example never had a case), writes inline `<pre>` scripts for the pages listed in `INLINE_SCRIPTS`, and skips GiD `*.flavia.*` output.
+The Practical and Sensitivity examples are committed Tcl fixtures, including scripts published inline on the wiki. External inputs are pinned in the [fixture manifest](../tests/fixtures/opensees/reference-data.lock.json).
 
 Structural:
 

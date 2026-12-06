@@ -15,7 +15,7 @@ Gallery copies of wiki models are omitted. The Chopra two-storey frames, SteelBu
 
 ## What is downloaded
 
-These are listed in `reference-data.lock.json` and in the generated `.gitignore`:
+These are listed in `reference-data.lock.json` and in the fixture `.gitignore`:
 
 - **Ground motions** (`*.AT2`, `*.acc`, `A10000.tcl`, ...). These are PEER and other earthquake records, which have their own terms of use. Each file is pinned by its own sha256 and by the sha256 of the wiki download it comes from.
 - The gallery's `elCentro.at2` is installed into both `content/validation/Basic` and `content/en/examples/NewmarkFamily` from commit-pinned raw URLs and verified by SHA-256.
@@ -33,17 +33,9 @@ The [OpenSees `v3.7.1` `ExampleScripts/ARL360.at2` record](https://github.com/Op
 
 `uv run scripts/setup_reference_data.py` installs them; `run_tests.py` runs it for you. Each download happens once per machine into `~/.cache/strut/reference/` and is copied into place in every checkout. The files are copied rather than linked because the harness writes outputs next to the scripts it mirrors.
 
-## Refreshing from the wiki
+## Updating wiki fixtures
 
-Only maintainers need this, when adding or updating examples:
-
-```bash
-uv run python scripts/setup-opensees-docs.py --root /tmp/opensees-wiki   # rate-limited scrape, ~3 min
-uv run python scripts/setup_reference_data.py vendor-wiki --from /tmp/opensees-wiki
-git diff --stat tests/fixtures/opensees
-```
-
-`vendor-wiki` replaces the committed wiki Tcl and rewrites the manifest's `files` and the `.gitignore`. It uses the provenance file the scraper writes. `trees` and `git` entries in the manifest are edited by hand.
+Commit new or updated example Tcl scripts under the relevant example directory. When a script needs an external input, pin the source URL and archive hash in `reference-data.lock.json`, record the input's path, size, and SHA-256 there, and add its path to the fixture `.gitignore`. Run `uv run scripts/setup_reference_data.py install --fixtures-only` to verify the pinned inputs.
 
 ## Published wall models
 
