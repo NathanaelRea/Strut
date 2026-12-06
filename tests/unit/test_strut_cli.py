@@ -9,6 +9,9 @@ from scripts.solver_runner import find_solver
 
 ROOT = Path(__file__).resolve().parents[2]
 EXAMPLES = ROOT / "tests/fixtures/opensees/OpenSeesSource/EXAMPLES/ExampleScripts"
+JSON_CASE = (
+    ROOT / "tests/validation/elastic_beam_cantilever/elastic_beam_cantilever.json"
+)
 
 
 def run_cli(*args, cwd=None):
@@ -32,7 +35,22 @@ def test_cli_information(flag):
         (["--output"], "--output requires a value"),
         (["--backend=other"], "--backend must be"),
         (["--unknown"], "unexpected argument"),
+        (["case.txt"], "unexpected argument: case.txt"),
         (["missing.tcl"], "cannot open Tcl script: missing.tcl"),
+        (["missing.json"], "cannot open input file: missing.json"),
+        (["missing.bin"], "cannot open input file: missing.bin"),
+        (
+            ["case.json", "--input", "another.json"],
+            "a positional input file cannot be combined with other input modes",
+        ),
+        (
+            ["--interactive-tcl", "case.json"],
+            "--interactive-tcl and --replay-mode require a Tcl script",
+        ),
+        (
+            ["case.bin", "--replay-mode", "live"],
+            "--interactive-tcl and --replay-mode require a Tcl script",
+        ),
     ],
 )
 def test_cli_input_errors(tmp_path, args, message):
@@ -108,6 +126,49 @@ def test_cli_default_output_next_to_script(tmp_path):
     result = run_cli("models/truss1.tcl", "--interactive-tcl", cwd=tmp_path)
     assert result.returncode == 0, result.stderr
     assert (models / "truss1").is_dir()
+
+
+@pytest.mark.parametrize(
+    ("suffix", "flag"), [(".json", "--input"), (".BIN", "--input-bin")]
+)
+def test_cli_positional_case_matches_explicit_input(tmp_path, suffix, flag):
+    models = tmp_path / "models"
+    models.mkdir()
+    case = models / ("beam.case" + suffix)
+    if flag == "--input-bin":
+        cache = run_cli("--input", JSON_CASE, "--write-input-bin", case, cwd=tmp_path)
+        assert cache.returncode == 0, cache.stderr
+    else:
+        shutil.copy(JSON_CASE, case)
+
+    path = case.relative_to(tmp_path)
+    explicit = run_cli(flag, path, "--output", "explicit", cwd=tmp_path)
+    assert explicit.returncode == 0, explicit.stderr
+    positional = run_cli(path, cwd=tmp_path)
+    assert positional.returncode == 0, positional.stderr
+
+    expected = (tmp_path / "explicit" / "node_disp_node2.out").read_bytes()
+    assert expected
+    assert (models / "beam.case" / "node_disp_node2.out").read_bytes() == expected
+
+
+def test_cli_positional_json_with_options(tmp_path):
+    shutil.copy(JSON_CASE, tmp_path / "beam.json")
+    result = run_cli(
+        "beam.json",
+        "--output",
+        "out",
+        "--compute-only",
+        "--dump-case-input",
+        "beam.txt",
+        "--write-input-bin",
+        "beam.bin",
+        cwd=tmp_path,
+    )
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "out").is_dir()
+    assert (tmp_path / "beam.txt").stat().st_size > 0
+    assert (tmp_path / "beam.bin").stat().st_size > 0
 
 
 def test_cli_rejects_invalid_input_cache(tmp_path):
