@@ -17,6 +17,7 @@ from std.collections import List
 from std.math import fma, sqrt
 
 from solver.eigen import symmetric_eigen_ql
+from solver.huge_pages import resize_huge
 from solver.parallel import unsafe_untrack
 from solver.simd_contiguous import FLOAT64_REDUCTION_WIDTH, FLOAT64_SIMD_WIDTH
 from solver.sparse_ldlt import SparseLDLT
@@ -223,9 +224,9 @@ struct _Lanczos(Movable):
         self.block = block
         self.columns = capacity + block
         self.basis = []
-        self.basis.resize(n * self.columns, 0.0)
+        resize_huge(self.basis, n * self.columns, 0.0)
         self.mass_basis = []
-        self.mass_basis.resize(n * self.columns, 0.0)
+        resize_huge(self.mass_basis, n * self.columns, 0.0)
         self.rhs = []
         self.rhs.resize(n, 0.0)
         self.solution = []
@@ -394,7 +395,7 @@ struct _Lanczos(Movable):
         var n = self.n
         var e = self.expanded
         var columns = self.columns
-        self.scratch.resize(n * keep, 0.0)
+        resize_huge(self.scratch, n * keep, 0.0)
         var scratch = unsafe_untrack(self.scratch.unsafe_ptr())
         for pass_index in range(2):
             var mass_product = pass_index == 1
@@ -525,7 +526,7 @@ def _count_below(
 ) raises -> Int:
     """Number of eigenvalues below `sigma`, or -1 when the factorization fails."""
     var shifted: List[Float64] = []
-    shifted.resize(len(stiffness), 0.0)
+    resize_huge(shifted, len(stiffness), 0.0)
     for p in range(len(stiffness)):
         shifted[p] = stiffness[p] - sigma * mass[p]
     var factor = SparseLDLT(threads)
@@ -612,8 +613,8 @@ def sparse_pattern_eigen(
     build_lower_csc(pattern, col_start, row_index, slot)
     var k_values: List[Float64] = []
     var m_values: List[Float64] = []
-    k_values.resize(len(slot), 0.0)
-    m_values.resize(len(slot), 0.0)
+    resize_huge(k_values, len(slot), 0.0)
+    resize_huge(m_values, len(slot), 0.0)
     for p in range(len(slot)):
         k_values[p] = stiffness[slot[p]]
         m_values[p] = mass[slot[p]]

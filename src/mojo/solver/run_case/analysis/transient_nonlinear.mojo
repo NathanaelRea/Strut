@@ -1,3 +1,4 @@
+from solver.huge_pages import resize_huge
 from solver.run_case.analysis.transient_state import HHTEndpointHistory
 from solver.analysis_failure import analysis_failure
 from tag_types import GeomTransfTag
@@ -864,9 +865,9 @@ def _prepare_element_rayleigh(
     if not len(mats.element_rayleigh):
         return (False, False, False)
     var support_count = len(mats.assembler.support_values)
-    mats.element_rayleigh_fixed.resize(mats.nnz(), 0.0)
-    mats.element_rayleigh_trial.resize(mats.nnz(), 0.0)
-    mats.element_rayleigh_committed.resize(mats.nnz(), 0.0)
+    resize_huge(mats.element_rayleigh_fixed, mats.nnz(), 0.0)
+    resize_huge(mats.element_rayleigh_trial, mats.nnz(), 0.0)
+    resize_huge(mats.element_rayleigh_committed, mats.nnz(), 0.0)
     mats.element_rayleigh_support_fixed.resize(support_count, 0.0)
     mats.element_rayleigh_support_trial.resize(support_count, 0.0)
     mats.element_rayleigh_support_committed.resize(support_count, 0.0)
@@ -1683,7 +1684,7 @@ def run_transient_nonlinear(
         # The diagonal masses of independent fixed DOFs have no free row.
         # Retain the columns of consistent element masses when present.
         var support_mass_scratch: List[Float64] = []
-        support_mass_scratch.resize(mats.nnz(), 0.0)
+        resize_huge(support_mass_scratch, mats.nnz(), 0.0)
         shell_cache.continuum.add_consistent_mass(
             mats.assembler, support_mass_scratch, elem_dof_offsets, elem_free_pool
         )
@@ -1794,7 +1795,7 @@ def run_transient_nonlinear(
             )
 
     if has_boundary_dynamics:
-        mats.c_boundary.resize(mats.nnz(), 0.0)
+        resize_huge(mats.c_boundary, mats.nnz(), 0.0)
         mats.support_c_boundary.resize(len(mats.assembler.support_values), 0.0)
         swap(mats.assembler.values, mats.c_boundary)
         swap(mats.assembler.support_values, mats.support_c_boundary)
@@ -2803,7 +2804,7 @@ def run_transient_nonlinear(
                     var support_values = mats.assembler.support_values.copy()
                     var capture_tangent = mats.assembler.capture_tangent_scratch
                     mats.assembler.capture_tangent_scratch = False
-                    mats.c_trial_material.resize(mats.nnz(), 0.0)
+                    resize_huge(mats.c_trial_material, mats.nnz(), 0.0)
                     swap(mats.assembler.values, mats.c_trial_material)
                     assemble_zero_length_damping_sparse[trial_materials=True](
                         model.assembly,
@@ -2864,8 +2865,8 @@ def run_transient_nonlinear(
                         F_zero_length_damp_f,
                     )
                     if has_inerter_pdelta and (need_tangent_matrix or not k_eff_initialized):
-                        mats.m_matrix_link_tangent.resize(mats.nnz(), 0.0)
-                        mats.c_matrix_link_tangent.resize(mats.nnz(), 0.0)
+                        resize_huge(mats.m_matrix_link_tangent, mats.nnz(), 0.0)
+                        resize_huge(mats.c_matrix_link_tangent, mats.nnz(), 0.0)
                         var saved_support = mats.assembler.support_values.copy()
                         var saved_scratch = mats.assembler.capture_tangent_scratch
                         var saved_damping_index: List[Int] = []
@@ -2947,7 +2948,7 @@ def run_transient_nonlinear(
                     # GimmeMCK solves the assembled system but discards the correction.
                     # FullGeneral converts a singular LAPACK pivot to 1 - INFO.
                     # Only a failure at the first pivot passes the algorithm's check.
-                    mats.k_effective.resize(mats.nnz(), 0.0)
+                    resize_huge(mats.k_effective, mats.nnz(), 0.0)
                     for s in range(mats.nnz()):
                         var value = mats.effective_value(
                             s,
@@ -3098,7 +3099,7 @@ def run_transient_nonlinear(
                     var did_factor = effective_matrix_changed or not k_eff_factored
                     if did_factor:
                         if use_mass_tangent:
-                            mats.k_effective.resize(len(secant_mass), 0.0)
+                            resize_huge(mats.k_effective, len(secant_mass), 0.0)
                             for slot in range(len(secant_mass)):
                                 var value = tangent_v * (rayleigh_alpha_m * secant_mass[slot])
                                 value += tangent_a * secant_mass[slot]
