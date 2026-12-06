@@ -3,6 +3,7 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PLOT_BENCHMARKS_PATH = REPO_ROOT / "scripts" / "plot_markdown_benchmarks.py"
@@ -233,6 +234,59 @@ def test_write_plots_pdf_warns_when_summary_is_missing_openseesmp(
         f"warning: no openseesmp wall timings in {results_path}; "
         "summary.json is missing those engine results"
     ) in captured.out
+
+
+@pytest.mark.parametrize("use_large_results", [False, True])
+def test_published_markdown_rejects_compute_only(tmp_path, use_large_results):
+    wall = tmp_path / "wall.json"
+    compute = tmp_path / "compute.json"
+    output = tmp_path / "report.md"
+    wall.write_text('{"mode": "wall_time"}')
+    compute.write_text('{"mode": "compute_only"}')
+    with pytest.raises(SystemExit, match="published benchmark page uses wall time"):
+        plot_benchmarks.write_opensees_examples_markdown(
+            results_path=wall if use_large_results else compute,
+            large_results_paths=(compute,) if use_large_results else (),
+            output_path=output,
+        )
+    assert not output.exists()
+
+
+def test_compute_only_pdf_plots_analysis_time_and_filters_archive(
+    tmp_path, monkeypatch
+):
+    compute = {
+        "mode": "compute_only",
+        "cases": [{"name": "sample", "strut": {"median_s": 2, "analysis_us": 10}}],
+    }
+    archive = tmp_path / "archive"
+    archive.mkdir()
+    results = tmp_path / "summary.json"
+    results.write_text(json.dumps(compute))
+    (archive / "compute-summary.json").write_text(json.dumps(compute))
+    (archive / "wall-summary.json").write_text(
+        json.dumps({**compute, "mode": "wall_time"})
+    )
+    plot = plot_pdf_benchmarks.plot_recent_bar
+    plotted_labels = []
+
+    def capture_bar(*args, **kwargs):
+        fig = plot(*args, **kwargs)
+        plotted_labels.append(fig.axes[0].get_ylabel())
+        assert fig.axes[0].patches[0].get_height() == 10
+        return fig
+
+    monkeypatch.setattr(plot_pdf_benchmarks, "plot_recent_bar", capture_bar)
+    output = plot_pdf_benchmarks.write_plots_pdf(
+        results_path=results, archive_dir=archive, output_path=tmp_path / "plots.pdf"
+    )
+    timestamps, means, _ = plot_pdf_benchmarks.collect_archive_trend(
+        archive, "small", 1000, 1_000_000, mode="compute_only"
+    )
+    assert len(timestamps) == 1
+    assert means["strut"] == [10 / 1e6]
+    assert plotted_labels == ["Analysis time (us)"]
+    assert output.is_file()
 
 
 def test_write_opensees_examples_markdown_adds_single_thread_bar_when_measured(

@@ -998,8 +998,8 @@ displacement is checked in its original units and sign.
 - Recorder entries may set `"parity": false` to generate outputs but exclude that recorder from parity checks.
 - Benchmarks run all `"enabled": true` validation cases by default; `--include-disabled` adds disabled cases too.
 - OpenSees reference outputs are cached by the hash of the input bundle and reference runner in `tests/validation/<case>/reference/.ref_hash`. Set `STRUT_REFRESH_REFERENCE=1` to regenerate.
-- Benchmarks use `scripts/run_benchmarks.py`. The latest run is written to `benchmark/results/` (`benchmark/results-profile/` when `--profile`), and summary snapshots are archived in `benchmark/archive/` (both ignored by git). Runs with `--profile` default to `--no-archive`.
-- `scripts/run_benchmarks.py` measures wall time with recorders enabled. Run `uv run run_tests.py` for parity comparisons.
+- Benchmarks use `scripts/run_benchmarks.py`. Wall-time results go to `benchmark/results/` (`benchmark/results-profile/` with `--profile`). Compute-only results go to `benchmark/results-compute/`. Summary snapshots are archived in `benchmark/archive/` unless `--no-archive` or `--profile` is set.
+- The runner measures wall time with recorders enabled by default. Use `--compute-only` for analysis time with recorders disabled on both engines. Run `uv run run_tests.py` for parity comparisons.
 
 ### Native Tcl
 

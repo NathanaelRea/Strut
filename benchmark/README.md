@@ -414,6 +414,40 @@ The summaries report median and minimum wall times in seconds. The secondary
 `analysis_us` metric is the median time spent in OpenSees `analyze` and `eigen`
 or the Strut solve phase, where available. These phases can include recorder work.
 
+### Wall time or compute-only?
+
+Wall time with recorders is what users experience, so it is the default and
+the only timing we publish against OpenSees.
+
+It is a poor tool for perf work. OpenSees is slow at recorder output: each
+reaction recorder recomputes reactions over the whole domain at every step,
+which doubles its mega-tall time. Next to that, Strut is nearly always faster,
+and recorder I/O drowns out the change from the element, material, or solver
+phase you are working on.
+
+`--compute-only` disables recorders on both engines and reports median and
+minimum analysis time: OpenSees's `analyze` and `eigen` calls and Strut's
+solve phase. Use it when optimizing or bisecting a specific part of the
+solver, and when checking that work for regressions. Compare compute-only
+runs only with each other, on the same machine, and confirm a win in wall time
+before publishing it. Live Tcl replay cases have no separate solve timer, so
+this mode skips them.
+
+```bash
+# Run one case on both engines.
+uv run scripts/run_benchmarks.py --compute-only --engine both --cases elastic_beam_cantilever
+
+# Run in the baseline and candidate checkouts, respectively, with the same settings.
+uv run scripts/run_benchmarks.py --compute-only --engine strut --cases force_beam_column2d_fiber_cantilever --repeat 5 --output-root /tmp/strut-baseline --no-archive
+uv run scripts/run_benchmarks.py --compute-only --engine strut --cases force_beam_column2d_fiber_cantilever --repeat 5 --output-root /tmp/strut-candidate --no-archive
+uv run scripts/compare_benchmarks.py /tmp/strut-baseline/summary.json /tmp/strut-candidate/summary.json
+
+# Profile the final Strut sample.
+uv run scripts/run_benchmarks.py --compute-only --engine strut --cases force_beam_column2d_fiber_cantilever --profile benchmark/speedscope
+```
+
+### Case selection
+
 The default validation suite skips cases whose manifest sets a
 `benchmark_opt_in` reason, such as `opensees_megatall_building_model1_dynamiccpu`,
 which runs 2,000 earthquake steps. Use `--include-opt-in` to add them to the
@@ -700,7 +734,7 @@ uv run scripts/run_benchmarks.py --engine both --cases strut_recorder_tcl_loop
 ## Results
 
 - `benchmark/results/` contains the latest run (summary plus last-run outputs).
-- Runs with `--profile` write to `benchmark/results-profile/` and default to `--no-archive`.
+- Compute-only runs write to `benchmark/results-compute/`. Wall-time runs with `--profile` write to `benchmark/results-profile/`. Profiling runs default to `--no-archive`.
 - `--profile` builds and reuses a dedicated `build/strut/strut_profile` binary, so switching between normal and profiled runs does not overwrite the default solver.
 - `--profile <DIR>` writes a `<case>.speedscope.json` file for the final Strut sample when supported by its input mode.
 - The final sample's recorder files are under `benchmark/results/<engine>/<case>/` (or the corresponding `results-profile` directory).

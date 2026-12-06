@@ -577,7 +577,10 @@ def write_opensees_examples_markdown(
         (results_path, *large_results_paths), (summary, *large_summaries)
     ):
         if source.get("mode", "wall_time") != "wall_time":
-            raise SystemExit(f"Expected a wall-time benchmark summary: {path}")
+            raise SystemExit(
+                f"The published benchmark page uses wall time. "
+                f"Expected a wall-time benchmark summary at {path}."
+            )
     existing = output_path.read_text(encoding="utf-8") if preserve_large_models else ""
 
     lines = [

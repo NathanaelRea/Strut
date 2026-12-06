@@ -358,9 +358,17 @@ def build_argument_parser() -> argparse.ArgumentParser:
         help="Warmup runs per engine (not timed).",
     )
     parser.add_argument(
+        "--compute-only",
+        action="store_true",
+        help="Disable recorders and compare only analysis time.",
+    )
+    parser.add_argument(
         "--output-root",
         default=None,
-        help="Results root (default: benchmark/results or benchmark/results-profile with --profile).",
+        help=(
+            "Results root (default: benchmark/results, benchmark/results-profile "
+            "with --profile, or benchmark/results-compute with --compute-only)."
+        ),
     )
     parser.add_argument(
         "--archive-root",
@@ -839,7 +847,9 @@ def _write_solver_input_json(case_data: dict, output_path: Path) -> Path:
     return output_path
 
 
-def _write_opensees_timing_wrapper(entry_tcl: Path, *, direct_tcl: bool) -> Path:
+def _write_opensees_timing_wrapper(
+    entry_tcl: Path, *, direct_tcl: bool, compute_only: bool = False
+) -> Path:
     wrapper_path = entry_tcl.with_name("__strut_benchmark.tcl")
     lines = [
         "set __strut_out_dir [pwd]",
@@ -878,6 +888,19 @@ def _write_opensees_timing_wrapper(entry_tcl: Path, *, direct_tcl: bool) -> Path
         "  }",
         "}",
     ]
+    if direct_tcl and compute_only:
+        # Disable recorders throughout the sourced bundle, including inside Tcl procedures.
+        # The compatibility wrapper forwards recorder calls to this stub.
+        lines.extend(
+            [
+                "proc recorder args { return {} }",
+                "rename remove __strut_orig_remove",
+                "proc remove args {",
+                "  if {[lindex $args 0] in {recorder recorders}} { return {} }",
+                "  tailcall __strut_orig_remove {*}$args",
+                "}",
+            ]
+        )
     if direct_tcl:
         lines.append("cd [file dirname [info script]]")
     lines.extend(
@@ -1037,17 +1060,21 @@ def _emit_case_tcl(
     verbose: bool,
     *,
     capture_on_error: bool = False,
+    compute_only: bool = False,
 ) -> Path:
     tcl_out.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        "uv",
+        "run",
+        "python",
+        str(repo_root / "scripts" / "json_to_tcl.py"),
+        str(case_json),
+        str(tcl_out),
+    ]
+    if compute_only:
+        cmd.append("--compute-only")
     run(
-        [
-            "uv",
-            "run",
-            "python",
-            str(repo_root / "scripts" / "json_to_tcl.py"),
-            str(case_json),
-            str(tcl_out),
-        ],
+        cmd,
         env=env,
         verbose=verbose,
         capture_on_error=capture_on_error,
@@ -1413,6 +1440,7 @@ def collect_run_metadata(
             "branch": _git_branch(repo_root),
         },
         "runner": {
+            "mode": "compute_only" if args.compute_only else "wall_time",
             "benchmark_suite": args.benchmark_suite,
             "opensees_thread_env": OPENSEES_THREAD_ENV.copy()
             if {"opensees", "openseesmp"}.intersection(selected_engines)
@@ -1627,18 +1655,18 @@ def log_phase_table(rows: List[dict]) -> None:
         log(f"  {phase:<24} mean={avg_ms:>8.3f}  median={med_ms:>8.3f}")
 
 
-def write_summary_csv(path: Path, rows: List[dict]) -> None:
-    headers = [
-        "case",
-        "dofs",
-        "engine",
-        "repeat",
-        "warmup",
-        "mean_s",
-        "median_s",
-        "min_s",
-        "analysis_us",
-    ]
+def write_summary_csv(
+    path: Path, rows: List[dict], *, compute_only: bool = False
+) -> None:
+    headers = ["case", "dofs", "engine"]
+    if compute_only:
+        headers.append("mode")
+    headers.extend(["repeat", "warmup"])
+    if compute_only:
+        headers.extend(["analysis_us", "analysis_min_us"])
+    headers.extend(["mean_s", "median_s", "min_s"])
+    if not compute_only:
+        headers.append("analysis_us")
     with path.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=headers)
         writer.writeheader()
@@ -1882,11 +1910,18 @@ def _read_analysis_us(path: Path) -> Optional[float]:
         return None
 
 
-def _strut_slower_than_opensees_lines(case_entries: List[dict]) -> List[str]:
+def _strut_slower_than_opensees_lines(
+    case_entries: List[dict], *, compute_only: bool = False
+) -> List[str]:
+    metric, unit, label = (
+        ("analysis_us", "µs", "analysis time")
+        if compute_only
+        else ("median_s", "s", "wall time")
+    )
     slower = []
     for entry in case_entries:
-        opensees = entry.get("opensees", {}).get("median_s")
-        strut = entry.get("strut", {}).get("median_s")
+        opensees = entry.get("opensees", {}).get(metric)
+        strut = entry.get("strut", {}).get(metric)
         if opensees is not None and strut is not None and strut > opensees:
             slower.append((entry["name"], opensees, strut))
     if not slower:
@@ -1894,9 +1929,9 @@ def _strut_slower_than_opensees_lines(case_entries: List[dict]) -> List[str]:
 
     slower.sort(key=lambda row: (row[2] - row[1], row[0]), reverse=True)
     return [
-        "Strut slower than OpenSees (median wall time):",
+        f"Strut slower than OpenSees (median {label}):",
         *(
-            f"- {name}: strut={strut:.6f} s opensees={opensees:.6f} s "
+            f"- {name}: strut={strut:.6f} {unit} opensees={opensees:.6f} {unit} "
             f"(x{strut / opensees:.1f} slower)"
             for name, opensees, strut in slower
         ),
@@ -2122,7 +2157,7 @@ def _summarize_parity_failures(parity_failures: List[str]) -> List[str]:
     return out
 
 
-def _prepare_wall_time_case(
+def _prepare_benchmark_case(
     case: CaseSpec,
     repo_root: Path,
     results_root: Path,
@@ -2131,6 +2166,7 @@ def _prepare_wall_time_case(
     *,
     reference: bool,
     strut: bool,
+    compute_only: bool = False,
 ) -> dict:
     source = _case_metadata_path(case)
     data = _load_case_metadata(source)
@@ -2164,6 +2200,7 @@ def _prepare_wall_time_case(
             repo_root,
             env,
             verbose,
+            compute_only=compute_only,
         )
         compat = _prepare_opensees_compat_entry(runtime)
     else:
@@ -2192,7 +2229,9 @@ def _prepare_wall_time_case(
         entry["tcl_bundle"] = str(results_root / "tcl" / "opensees" / case.name)
         compat = _prepare_original_opensees_entry(runtime)
     entry["tcl"] = str(
-        _write_opensees_timing_wrapper(compat, direct_tcl=case.tcl_path is not None)
+        _write_opensees_timing_wrapper(
+            compat, direct_tcl=case.tcl_path is not None, compute_only=compute_only
+        )
     )
     return entry
 
@@ -2209,7 +2248,7 @@ def _strut_command(binary: str, entry: dict, target: Path) -> list[str]:
     return [binary, "--input", entry.get("strut_input", entry["json"]), *output_args]
 
 
-def _run_wall_time_pass(
+def _run_benchmark_pass(
     *,
     entry: dict,
     engine: str,
@@ -2220,17 +2259,16 @@ def _run_wall_time_pass(
     repeat: int,
     warmup: int,
     profile_path: Path | None = None,
+    compute_only: bool = False,
 ) -> dict:
     reference = engine in {"opensees", "openseesmp"}
     bundle = entry.get("tcl_bundle") if reference else None
     if reference:
         cmd = [*launch, entry["tcl"]]
-        cwd = target
     else:
         cmd = _strut_command(launch[0], entry, target)
-        # Scripts may write recorders to relative paths; keep them in the
-        # case's output directory rather than the caller's working directory.
-        cwd = target
+        if compute_only:
+            cmd.append("--compute-only")
 
     times = []
     analysis = []
@@ -2249,27 +2287,34 @@ def _run_wall_time_pass(
         if profile_path is not None and index == warmup + repeat - 1:
             trial_cmd = [*trial_cmd, "--profile", str(profile_path)]
         start = time.perf_counter()
-        run(trial_cmd, env=env, verbose=verbose, capture_on_error=True, cwd=cwd)
+        run(trial_cmd, env=env, verbose=verbose, capture_on_error=True, cwd=target)
         wall_time = time.perf_counter() - start
 
         error_file = target / "case_error.txt"
         if error_file.exists():
             raise ValueError(error_file.read_text())
         timing_file = target / "analysis_time_us.txt"
-        if reference and not timing_file.is_file():
+        if reference and not compute_only and not timing_file.is_file():
             raise ValueError(
                 f"{ENGINE_LABELS[engine]} did not reach the Tcl wrapper's completion marker."
             )
-        if not reference and entry.get("replay_tcl"):
+        if not compute_only and not reference and entry.get("replay_tcl"):
             recorder_index = target / ".direct_tcl_recorders.json"
             if not recorder_index.is_file():
                 raise ValueError("Strut did not write its replay recorder index.")
             outputs = json.loads(recorder_index.read_text())
             if not outputs or any(not (target / name).is_file() for name in outputs):
                 raise ValueError("Strut replay recorder output is missing.")
+        analysis_us = (
+            _read_analysis_us(timing_file) if compute_only or index >= warmup else None
+        )
+        if compute_only and analysis_us is None:
+            raise ValueError(
+                f"{ENGINE_LABELS.get(engine, 'Strut')} wrote no positive analysis time."
+            )
         if index >= warmup:
             times.append(wall_time)
-            if (analysis_us := _read_analysis_us(timing_file)) is not None:
+            if analysis_us is not None:
                 analysis.append(analysis_us)
 
     return {
@@ -2314,6 +2359,8 @@ def main() -> None:
     repo_root = Path(__file__).resolve().parents[1]
     parser = build_argument_parser()
     args = parser.parse_args()
+    mode = "compute_only" if args.compute_only else "wall_time"
+    pass_label = "compute-only" if args.compute_only else "wall-time"
 
     if args.list_benchmark_suites:
         print("Available benchmark suites:")
@@ -2445,6 +2492,17 @@ def main() -> None:
             "No benchmark cases found. Provide --cases or add validation cases."
         )
 
+    interactive_cases = [case.name for case in case_specs if case.interactive_tcl]
+    if interactive_cases and args.compute_only:
+        # Live Tcl replay has no separate solve timer to report.
+        log(
+            "Skipping live Tcl replay cases in compute-only mode: "
+            + ", ".join(interactive_cases)
+        )
+        case_specs = [case for case in case_specs if not case.interactive_tcl]
+        if not case_specs:
+            raise SystemExit("No selected cases support compute-only timing.")
+
     not_comparable = [case for case in case_specs if case.benchmark_skip]
     if not_comparable:
         for case in not_comparable:
@@ -2473,6 +2531,8 @@ def main() -> None:
 
     if args.output_root:
         results_root = Path(args.output_root).resolve()
+    elif args.compute_only:
+        results_root = repo_root / "benchmark" / "results-compute"
     elif args.profile:
         results_root = repo_root / "benchmark" / "results-profile"
     else:
@@ -2557,7 +2617,7 @@ def main() -> None:
         )
 
     def prepare_case(case: CaseSpec) -> dict:
-        return _prepare_wall_time_case(
+        return _prepare_benchmark_case(
             case,
             repo_root,
             results_root,
@@ -2565,6 +2625,7 @@ def main() -> None:
             verbose,
             reference=run_opensees or run_openseesmp,
             strut=run_strut,
+            compute_only=args.compute_only,
         )
 
     case_entries, setup_failures = _prepare_benchmark_cases(case_specs, prepare_case)
@@ -2601,7 +2662,7 @@ def main() -> None:
     for entry in case_entries:
         name = entry["name"]
         for engine, launch, run_env in launches:
-            log(f"[{name}] {engine} wall-time pass...")
+            log(f"[{name}] {engine} {pass_label} pass...")
             target = results_root / engine / name
             profile_path = None
             # Interactive Tcl replay does not support per-case speedscope output.
@@ -2612,7 +2673,7 @@ def main() -> None:
             ):
                 profile_path = profile_root / f"{name}.speedscope.json"
             try:
-                stats = _run_wall_time_pass(
+                stats = _run_benchmark_pass(
                     entry=entry,
                     engine=engine,
                     target=target,
@@ -2622,33 +2683,42 @@ def main() -> None:
                     repeat=args.repeat,
                     warmup=args.warmup,
                     profile_path=profile_path,
+                    compute_only=args.compute_only,
                 )
             except (OSError, ValueError, subprocess.CalledProcessError) as exc:
                 message = (
-                    _format_subprocess_failure(f"{engine} wall-time pass aborted", exc)
+                    _format_subprocess_failure(
+                        f"{engine} {pass_label} pass aborted", exc
+                    )
                     if isinstance(exc, subprocess.CalledProcessError)
                     else str(exc)
                 )
                 _write_case_error(target, message)
                 log_err(
-                    f"[{name}] {engine} wall-time pass failed: {_compact_error_text(message)}"
+                    f"[{name}] {engine} {pass_label} pass failed: {_compact_error_text(message)}"
                 )
                 continue
             entry[engine] = stats
-            csv_rows.append(
-                {
-                    "case": name,
-                    "dofs": entry.get("dofs", ""),
-                    "engine": engine,
-                    "repeat": args.repeat,
-                    "warmup": args.warmup,
-                    "mean_s": f"{stats['mean_s']:.6f}",
-                    "median_s": f"{stats['median_s']:.6f}",
-                    "min_s": f"{stats['min_s']:.6f}",
-                    "analysis_us": stats["analysis_us"],
-                }
-            )
-            log_ok(f"[{name}] {engine} wall-time pass OK.")
+            row = {
+                "case": name,
+                "dofs": entry.get("dofs", ""),
+                "engine": engine,
+                "repeat": args.repeat,
+                "warmup": args.warmup,
+                "mean_s": f"{stats['mean_s']:.6f}",
+                "median_s": f"{stats['median_s']:.6f}",
+                "min_s": f"{stats['min_s']:.6f}",
+                "analysis_us": stats["analysis_us"],
+            }
+            details = ""
+            if args.compute_only:
+                row.update(mode=mode, analysis_min_us=stats["analysis_min_us"])
+                details = (
+                    f" (median {stats['analysis_us']:g} µs, "
+                    f"min {stats['analysis_min_us']:g} µs)"
+                )
+            csv_rows.append(row)
+            log_ok(f"[{name}] {engine} {pass_label} pass OK.{details}")
 
     phase_rows: List[dict] = []
     if run_strut:
@@ -2678,6 +2748,7 @@ def main() -> None:
         case_entries,
         results_root,
         engines=failure_engines,
+        phase="compute-only" if args.compute_only else "wall time",
     )
     case_file_map = {
         entry["name"]: str(entry.get("case_file", "")) for entry in case_entries
@@ -2685,7 +2756,7 @@ def main() -> None:
     generated_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     summary = {
         "generated_at": generated_at,
-        "mode": "wall_time",
+        "mode": mode,
         "git_rev": run_metadata.get("git", {}).get("rev"),
         "repeat": args.repeat,
         "warmup": args.warmup,
@@ -2703,7 +2774,7 @@ def main() -> None:
     phase_summary_csv = results_root / "phase_summary.csv"
     phase_rollup_csv = results_root / "phase_rollup.csv"
     summary_json.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
-    write_summary_csv(summary_csv, csv_rows)
+    write_summary_csv(summary_csv, csv_rows, compute_only=args.compute_only)
     metadata_json.write_text(
         json.dumps(run_metadata, indent=2) + "\n", encoding="utf-8"
     )
@@ -2728,7 +2799,9 @@ def main() -> None:
     print(f"Wrote {phase_summary_csv}")
     print(f"Wrote {phase_rollup_csv}")
     print(f"Wrote {plots_pdf}")
-    for line in _strut_slower_than_opensees_lines(case_entries):
+    for line in _strut_slower_than_opensees_lines(
+        case_entries, compute_only=args.compute_only
+    ):
         print(line)
     if runtime_failures:
         log_err("BENCHMARK FAILED")
