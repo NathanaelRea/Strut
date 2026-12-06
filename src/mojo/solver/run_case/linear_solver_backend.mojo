@@ -3,7 +3,7 @@ from solver.simd_contiguous import FLOAT64_REDUCTION_WIDTH
 from std.algorithm import vectorize
 from std.collections import List
 from std.math import isfinite, sqrt
-from std.memory import unsafe_memcpy
+from std.memory import bitcast, unsafe_memcpy
 from std.memory.alloc import unsafe_alloc
 from std.sys import simd_width_of
 from std.os import abort, getenv
@@ -274,6 +274,9 @@ struct LinearSolverBackend(ElementMatrixSink, Movable):
     # need a row interchange): rows of width 3 * half_bw + 1 holding columns
     # [i - kl, i + kl + ku], the step-k multipliers, and the pivot rows.
     var band_general_pivoted: Bool
+    # Counts factorization attempts, so a driver can tell whether the factors
+    # it left in the backend are still the ones there.
+    var factor_epoch: Int
     # Set when the last factorization needed a row interchange. The next one
     # then starts with partial pivoting instead of retrying without it.
     var band_general_expect_pivot: Bool
@@ -359,6 +362,7 @@ struct LinearSolverBackend(ElementMatrixSink, Movable):
         self.band_general_values = []
         self.band_general_dense_fallback = False
         self.band_general_pivoted = False
+        self.factor_epoch = 0
         self.band_general_expect_pivot = False
         self.band_lu_values = []
         self.band_lu_lower = []
@@ -3209,6 +3213,7 @@ def try_factorize_loaded(
         abort("linear solver backend not initialized")
 
     backend.factorized = False
+    backend.factor_epoch += 1
     backend.dense_failed_pivot = -1
     # OpenSees LAPACK wrappers return 1 - INFO. INFO == 1 leaves X = B.
     backend.lapack_rhs_unchanged = False
@@ -3880,6 +3885,72 @@ def add_pattern_values(
     else:
         abort("unsupported analysis system tag")
     backend.factorized = False
+
+
+struct ReusedFactorization(Movable):
+    """The matrix a driver last loaded and factored itself, and the backend's
+    factorization count at that time.
+
+    Factoring identical values again gives identical factors, so a driver
+    whose matrix often repeats (ModifiedNewton -initial across steps) can keep
+    the factors instead. Values are compared bit for bit.
+    """
+
+    var values: List[Float64]
+    var epoch: Int
+
+    def __init__(out self):
+        self.values = []
+        self.epoch = -1
+
+    def matches(self, backend: LinearSolverBackend, values: List[Float64]) -> Bool:
+        """True when the backend still holds the factors of exactly `values`."""
+        if (
+            self.epoch < 0
+            or not backend.factorized
+            or backend.factor_epoch != self.epoch
+            or _force_refactor_every_solve(backend)
+            or len(values) != len(self.values)
+        ):
+            return False
+        for i in range(len(values)):
+            if bitcast[DType.uint64](values[i]) != bitcast[DType.uint64](self.values[i]):
+                return False
+        return True
+
+    def capture(mut self, backend: LinearSolverBackend, values: List[Float64]):
+        """Record `values` after the backend factored them."""
+        if not backend.factorized:
+            self.epoch = -1
+            return
+        if len(self.values) != len(values):
+            self.values.resize(len(values), 0.0)
+        for i in range(len(values)):
+            self.values[i] = values[i]
+        self.epoch = backend.factor_epoch
+
+
+def refactor_from_pattern_reusing(
+    mut backend: LinearSolverBackend,
+    pattern: SparsePattern,
+    values: List[Float64],
+    matrix_changed: Bool,
+    mut metrics: RuntimeProfileMetrics,
+    mut reused: ReusedFactorization,
+    force_refactor: Bool = False,
+) -> Bool:
+    """`refactor_from_pattern_if_needed` that keeps the factors when `values`
+    are bit for bit the matrix the backend last factored for `reused`."""
+    var needs_refactor = force_refactor or not backend.factorized or matrix_changed
+    if _force_refactor_every_solve(backend):
+        needs_refactor = True
+    if not needs_refactor or reused.matches(backend, values):
+        return True
+    load_pattern_values(backend, pattern, values)
+    if not try_factorize_loaded(backend, metrics):
+        return False
+    reused.capture(backend, values)
+    return True
 
 
 def refactor_from_pattern_if_needed(

@@ -56,6 +56,8 @@ from solver.run_case.linear_solver_backend import (
     refactor_from_pattern_if_needed,
     refactor_loaded_if_needed,
     try_factorize_loaded,
+    refactor_from_pattern_reusing,
+    ReusedFactorization,
     load_pattern_values,
     static_determinant_sign,
     solve,
@@ -510,6 +512,9 @@ def run_static_nonlinear_load_control(
             runtime_metrics.active_nnz = 0
             runtime_metrics.active_profile_size = 0
     var backend = LinearSolverBackend()
+    # ModifiedNewton -initial loads the same matrix at every step. Keep its
+    # factors while the backend still holds them.
+    var initial_factor = ReusedFactorization()
     var native_direct_backend_available = (
         not harmonic
         and not use_penalty
@@ -1181,6 +1186,17 @@ def run_static_nonlinear_load_control(
                             backend, refresh_tangent, runtime_metrics, force_refactor
                         ):
                             break
+                    elif attempt_algorithm_mode == NonlinearAlgorithmMode.ModifiedNewtonInitial:
+                        if not refactor_from_pattern_reusing(
+                            backend,
+                            sparse_pattern,
+                            K_ff_values,
+                            refresh_tangent,
+                            runtime_metrics,
+                            initial_factor,
+                            force_refactor,
+                        ):
+                            break
                     else:
                         if not refactor_from_pattern_if_needed(
                             backend,
@@ -1772,6 +1788,9 @@ def run_static_nonlinear_displacement_control(
     F_int.resize(total_dofs, 0.0)
 
     var backend = LinearSolverBackend()
+    # ModifiedNewton -initial loads the same matrix at every step. Keep its
+    # factors while the backend still holds them.
+    var initial_factor = ReusedFactorization()
     var native_direct_backend_available = (
         not use_penalty
         and not has_transformation_mpc
@@ -2664,13 +2683,13 @@ def run_static_nonlinear_displacement_control(
                         elif (
                             iteration_algorithm_mode == NonlinearAlgorithmMode.ModifiedNewtonInitial
                         ):
-                            if not refactor_from_pattern_if_needed(
+                            if not refactor_from_pattern_reusing(
                                 backend,
                                 sparse_pattern,
                                 K_init_values,
                                 not tangent_factored,
                                 runtime_metrics,
-                                False,
+                                initial_factor,
                             ):
                                 break
                         else:

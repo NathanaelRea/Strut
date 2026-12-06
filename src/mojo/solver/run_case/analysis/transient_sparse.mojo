@@ -411,6 +411,17 @@ struct TransientSparseMatrices(Movable):
         stiffness_scale: Float64 = 1.0,
     ):
         """Form K_eff slot-wise and load it into the solver backend."""
+        self.form_effective(a0, a1, include_zero_length_damp, stiffness_scale)
+        load_pattern_values(backend, self.pattern, self.k_effective)
+
+    def form_effective(
+        mut self,
+        a0: Float64,
+        a1: Float64,
+        include_zero_length_damp: Bool,
+        stiffness_scale: Float64 = 1.0,
+    ):
+        """Form K_eff slot-wise into `k_effective`."""
         var nnz = self.pattern.value_count()
         if len(self.k_effective) != nnz:
             resize_huge(self.k_effective, nnz, 0.0)
@@ -425,4 +436,3 @@ struct TransientSparseMatrices(Movable):
             )
 
         vectorize[simd_width_of[DType.float64]()](nnz, form)
-        load_pattern_values(backend, self.pattern, self.k_effective)

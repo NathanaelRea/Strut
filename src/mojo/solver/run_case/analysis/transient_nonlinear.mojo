@@ -81,6 +81,7 @@ from solver.run_case.linear_solver_backend import (
     LinearSolverBackend,
     clear,
     try_factorize_loaded,
+    ReusedFactorization,
     initialize_symbolic_from_pattern,
     save_sparse_stage,
     initialize_structure,
@@ -1948,6 +1949,9 @@ def run_transient_nonlinear(
     )
     var need_comm_damp_tangent = need_link_rayleigh_filter and rayleigh_beta_k_comm != 0.0
     var backend = LinearSolverBackend()
+    # ModifiedNewton -initial forms the same K_eff at every step while dt and
+    # the damping stay fixed. Keep its factors instead of factoring it again.
+    var initial_factor = ReusedFactorization()
     if not uses_explicit_diagonal:
         initialize_structure(backend, analysis, free_count)
         # OpenSees' profile LDLᵀ factorization accepts negative pivots beyond the
@@ -3169,12 +3173,27 @@ def run_transient_nonlinear(
                                     value += mats.penalty.stiffness[slot]
                                 mats.k_effective[slot] = value
                             load_pattern_values(backend, mats.pattern, mats.k_effective)
-                        elif not reuse_modified_tangent:
+                            if not try_factorize_loaded(backend, runtime_metrics):
+                                break
+                        elif attempt_algorithm_mode == NonlinearAlgorithmMode.ModifiedNewtonInitial:
+                            mats.form_effective(
+                                tangent_a, tangent_v, has_zero_length_dampers, tangent_u
+                            )
+                            if not initial_factor.matches(backend, mats.k_effective):
+                                load_pattern_values(backend, mats.pattern, mats.k_effective)
+                                if not try_factorize_loaded(backend, runtime_metrics):
+                                    break
+                                initial_factor.capture(backend, mats.k_effective)
+                        elif reuse_modified_tangent:
+                            # -factorOnce factors the matrix the backend already holds.
+                            if not try_factorize_loaded(backend, runtime_metrics):
+                                break
+                        else:
                             mats.load_effective(
                                 backend, tangent_a, tangent_v, has_zero_length_dampers, tangent_u
                             )
-                        if not try_factorize_loaded(backend, runtime_metrics):
-                            break
+                            if not try_factorize_loaded(backend, runtime_metrics):
+                                break
                         k_eff_initialized = True
                     if did_factor:
                         profile.record_interval(PROFILE_FRAME_FACTORIZE, fac_start_us)
