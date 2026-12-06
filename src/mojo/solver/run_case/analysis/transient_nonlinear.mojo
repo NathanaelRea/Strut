@@ -2783,7 +2783,10 @@ def run_transient_nonlinear(
                     )
                     profile.close(PROFILE_FRAME_CONSTRAINTS)
                 reaction_internal_current = True
-                if need_link_rayleigh_filter:
+                # Only the current-stiffness Rayleigh term reads the filtered
+                # link matrices here. The main assembly has already set every
+                # link at this displacement.
+                if need_link_rayleigh_filter and need_current_damp_tangent:
                     _assemble_link_filter_pair(
                         model.assembly,
                         domain.assembly,
@@ -2792,13 +2795,12 @@ def run_transient_nonlinear(
                         elem_free_pool,
                         F_link_scratch,
                     )
-                    if need_current_damp_tangent:
-                        link_filtered_values(
-                            mats.k_current_damp,
-                            mats.assembler.values,
-                            mats.k_link_all,
-                            mats.k_link_rayleigh,
-                        )
+                    link_filtered_values(
+                        mats.k_current_damp,
+                        mats.assembler.values,
+                        mats.k_link_all,
+                        mats.k_link_rayleigh,
+                    )
                 elif need_current_damp_tangent or modified_newton_current_damp:
                     copy_values(mats.k_current_damp, mats.assembler.values)
                 if rayleigh_beta_k != 0.0 and len(mats.assembler.support_values) > 0:
@@ -3808,7 +3810,9 @@ def run_transient_nonlinear(
                     shell_cache.shell,
                     False,
                 )
-                if need_link_rayleigh_filter:
+                # The committed-stiffness Rayleigh term is the only reader of
+                # the filtered link matrices at commit.
+                if need_comm_damp_tangent:
                     _assemble_link_filter_pair(
                         model.assembly,
                         domain.assembly,
@@ -3817,16 +3821,12 @@ def run_transient_nonlinear(
                         elem_free_pool,
                         F_link_scratch,
                     )
-                    if need_comm_damp_tangent:
-                        link_filtered_values(
-                            mats.k_comm_damp,
-                            mats.k_comm,
-                            mats.k_link_all,
-                            mats.k_link_rayleigh,
-                        )
-                else:
-                    if need_comm_damp_tangent:
-                        copy_values(mats.k_comm_damp, mats.k_comm)
+                    link_filtered_values(
+                        mats.k_comm_damp,
+                        mats.k_comm,
+                        mats.k_link_all,
+                        mats.k_link_rayleigh,
+                    )
         profile.open(PROFILE_FRAME_UNIAXIAL_COMMIT_ALL)
         if len(mats.updating_shell_masses) > 0:
             _update_nonlinear_shell_mass(mats, shell_cache, u)
