@@ -483,7 +483,7 @@ struct RecorderSampler[mode: Int](Movable):
                             continue
                     var response_index = model.assembly.response_source(elem_index)
                     var values: List[Float64]
-                    var elem = typed_elements[response_index].copy()
+                    ref elem = typed_elements[response_index]
                     if (
                         Self.indexed
                         and elem.type_tag == ElementTypeTag.SFIMVLEM3D
@@ -601,7 +601,7 @@ struct RecorderSampler[mode: Int](Movable):
                 var envelope = rec.type_tag == RecorderTypeTag.EnvelopeElementLocalForce
                 for eidx in range(rec.element_count):
                     var elem_index = self.output.element_index(model, rec, r, eidx)
-                    var elem = typed_elements[elem_index].copy()
+                    ref elem = typed_elements[elem_index]
                     var values: List[Float64]
                     var source = model.assembly.response_source(elem_index)
                     if rec.local_element_response.startswith("twoNodeLink "):
@@ -787,7 +787,7 @@ struct RecorderSampler[mode: Int](Movable):
             elif rec.type_tag == RecorderTypeTag.ElementBasicForce:
                 for eidx in range(rec.element_count):
                     var elem_index = self.output.element_index(model, rec, r, eidx)
-                    var elem = typed_elements[elem_index].copy()
+                    ref elem = typed_elements[elem_index]
                     var values: List[Float64]
                     if (
                         elem.type_tag == ElementTypeTag.ElasticBeamColumn2d
@@ -839,7 +839,7 @@ struct RecorderSampler[mode: Int](Movable):
             elif rec.type_tag == RecorderTypeTag.ElementDeformation:
                 for eidx in range(rec.element_count):
                     var elem_index = self.output.element_index(model, rec, r, eidx)
-                    var elem = typed_elements[elem_index].copy()
+                    ref elem = typed_elements[elem_index]
                     var values: List[Float64]
                     if rec.local_element_response == "beamSpatialDeformation":
                         values = beam_spatial_deformation(
@@ -960,7 +960,7 @@ struct RecorderSampler[mode: Int](Movable):
                 var want_defo = rec.type_tag == RecorderTypeTag.SectionDeformation
                 for eidx in range(rec.element_count):
                     var elem_index = self.output.element_index(model, rec, r, eidx)
-                    var elem = typed_elements[elem_index].copy()
+                    ref elem = typed_elements[elem_index]
                     for sidx in range(rec.section_count):
                         var sec_no = recorder_sections_pool[rec.section_offset + sidx]
                         var point_displacements = rec.continuum_response.startswith(
