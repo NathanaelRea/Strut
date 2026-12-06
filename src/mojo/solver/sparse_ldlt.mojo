@@ -1093,10 +1093,10 @@ comptime _WIDE_TILE_COLS = 12
 comptime _CACHE_ROWS = 192
 comptime _MAX_PANEL_COLS = 192
 comptime _PIVOT_BLOCK = 16
-comptime _PACK_LEFT = _CACHE_ROWS * _MAX_PANEL_COLS
-comptime _PACK_RIGHT = (
-    (_MAX_PANEL_COLS + _WIDE_TILE_COLS - 1) // _WIDE_TILE_COLS
-) * _WIDE_TILE_COLS * _MAX_PANEL_COLS
+comptime _PACK_LEFT = (_CACHE_ROWS // _TILE_ROWS) * (_TILE_ROWS * _MAX_PANEL_COLS + 8)
+comptime _PACK_RIGHT = ((_MAX_PANEL_COLS + _TILE_COLS - 1) // _TILE_COLS) * (
+    _TILE_COLS * _MAX_PANEL_COLS + 8
+)
 comptime _PACK_WORK = _PACK_LEFT + _PACK_RIGHT + _TILE_ROWS * _WIDE_TILE_COLS
 
 
@@ -1201,48 +1201,85 @@ def _blocked_update_layout[
         var j = first_pivot + k
         slots[k] = col_start[unsafe_offset=j] + source_row - j
 
-    for p in range(first_col, end_col, tile_cols):
-        var packed = b_pack.unsafe_offset((p - first_col) * rank)
-        var cols = min(tile_cols, end_col - p)
+    var b_stride = tile_cols * rank + 8
+    var col_count = end_col - first_col
+    if col_count > 0:
+        var full_col_end = first_col + (col_count // tile_cols) * tile_cols
+        var tail_cols = end_col - full_col_end
         for k in range(rank):
-            var src = factor.unsafe_offset(slots[k]).unsafe_offset(p)
+            var src_col = factor.unsafe_offset(slots[k])
             var weight = -factor[unsafe_offset=col_start[unsafe_offset=first_pivot + k]]
-            var dst = packed.unsafe_offset(k * tile_cols)
-            for j in range(cols):
-                dst[unsafe_offset=j] = weight * src[unsafe_offset=j]
-            for j in range(cols, tile_cols):
-                dst[unsafe_offset=j] = 0.0
+            var dst = b_pack.unsafe_offset(k * tile_cols)
+            var p = first_col
+            while p < full_col_end:
+                var src = src_col.unsafe_offset(p)
 
-    for base in range(max(first_row, first_col), end_row, _CACHE_ROWS):
-        var limit = min(end_row, base + _CACHE_ROWS)
-        for r in range(base, limit, _TILE_ROWS):
-            var packed = scratch.unsafe_offset((r - base) * rank)
-            var rows = min(_TILE_ROWS, limit - r)
-            for k in range(rank):
-                var src = factor.unsafe_offset(slots[k]).unsafe_offset(r)
-                var dst = packed.unsafe_offset(k * _TILE_ROWS)
-                if rows == _TILE_ROWS:
-                    dst.unsafe_store[width=lanes, alignment=1](
-                        0, src.unsafe_load[width=lanes, alignment=1](0)
+                comptime if tile_cols == 12 and lanes == 8:
+                    dst.unsafe_store[width=8, alignment=1](
+                        0, SIMD[DType.float64, 8](weight) * src.unsafe_load[width=8, alignment=1](0)
                     )
-                    dst.unsafe_store[width=lanes, alignment=1](
-                        lanes, src.unsafe_load[width=lanes, alignment=1](lanes)
+                    dst.unsafe_store[width=4, alignment=1](
+                        8, SIMD[DType.float64, 4](weight) * src.unsafe_load[width=4, alignment=1](8)
+                    )
+                elif tile_cols == 6:
+                    dst.unsafe_store[width=4, alignment=1](
+                        0, SIMD[DType.float64, 4](weight) * src.unsafe_load[width=4, alignment=1](0)
+                    )
+                    dst.unsafe_store[width=2, alignment=1](
+                        4, SIMD[DType.float64, 2](weight) * src.unsafe_load[width=2, alignment=1](4)
                     )
                 else:
-                    for i in range(rows):
-                        dst[unsafe_offset=i] = src[unsafe_offset=i]
-                    for i in range(rows, _TILE_ROWS):
-                        dst[unsafe_offset=i] = 0.0
+                    comptime for j in range(tile_cols):
+                        dst[unsafe_offset=j] = weight * src[unsafe_offset=j]
+                p += tile_cols
+                dst = dst.unsafe_offset(b_stride)
+            if tail_cols > 0:
+                var src = src_col.unsafe_offset(full_col_end)
+                for j in range(tail_cols):
+                    dst[unsafe_offset=j] = weight * src[unsafe_offset=j]
+                for j in range(tail_cols, tile_cols):
+                    dst[unsafe_offset=j] = 0.0
 
+    var a_stride = _TILE_ROWS * rank + 8
+    for base in range(max(first_row, first_col), end_row, _CACHE_ROWS):
+        var limit = min(end_row, base + _CACHE_ROWS)
+        var full_row_end = base + ((limit - base) // _TILE_ROWS) * _TILE_ROWS
+        var tail_rows = limit - full_row_end
+        for k in range(rank):
+            var src_col = factor.unsafe_offset(slots[k])
+            var dst = scratch.unsafe_offset(k * _TILE_ROWS)
+            var r = base
+            while r < full_row_end:
+                var src = src_col.unsafe_offset(r)
+                dst.unsafe_store[width=lanes, alignment=1](
+                    0, src.unsafe_load[width=lanes, alignment=1](0)
+                )
+                dst.unsafe_store[width=lanes, alignment=1](
+                    lanes, src.unsafe_load[width=lanes, alignment=1](lanes)
+                )
+                r += _TILE_ROWS
+                dst = dst.unsafe_offset(a_stride)
+            if tail_rows > 0:
+                var src = src_col.unsafe_offset(full_row_end)
+                for i in range(tail_rows):
+                    dst[unsafe_offset=i] = src[unsafe_offset=i]
+                for i in range(tail_rows, _TILE_ROWS):
+                    dst[unsafe_offset=i] = 0.0
+
+        var col_tile = 0
         for p in range(first_col, min(end_col, limit), tile_cols):
-            var packed_b = b_pack.unsafe_offset((p - first_col) * rank)
+            var packed_b = b_pack.unsafe_offset(col_tile * b_stride)
+            col_tile += 1
             var cols = min(tile_cols, end_col - p)
             var col_base = Array[Int, tile_cols](fill=0)
             for j in range(cols):
                 var column = _target_column[sparse](target_cols, target_row, p + j)
                 col_base[j] = col_start[unsafe_offset=column] - column
-            for r in range(base + (max(0, p - base) // _TILE_ROWS) * _TILE_ROWS, limit, _TILE_ROWS):
-                var packed_a = scratch.unsafe_offset((r - base) * rank)
+            var first_tile = max(0, p - base) // _TILE_ROWS
+            var row_tile = first_tile
+            for r in range(base + first_tile * _TILE_ROWS, limit, _TILE_ROWS):
+                var packed_a = scratch.unsafe_offset(row_tile * a_stride)
+                row_tile += 1
                 var rows = min(_TILE_ROWS, limit - r)
                 var start = _target_row[sparse](mapped, target_row, r)
                 var last = _target_row[sparse](mapped, target_row, r + rows - 1)
