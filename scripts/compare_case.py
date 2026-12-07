@@ -41,6 +41,7 @@ RECORDER_TOLERANCE_CATEGORIES = {
     "node_acceleration": "acceleration",
     "envelope_node_acceleration": "acceleration",
     "node_reaction": "reaction",
+    "envelope_node_reaction": "reaction",
     "element_force": "force",
     "element_local_force": "force",
     "element_basic_force": "force",
@@ -650,6 +651,8 @@ def _compare_output_dirs(
         if rec.get("parity", True) is False:
             continue
         rec_type = rec["type"]
+        if rec_type == "recorder_time" and not rec.get("include_time"):
+            continue
         tolerance_type = rec.get("category", rec_type)
         rec_rtol, rec_atol = _resolve_recorder_tolerance(
             tolerance_type,
@@ -801,6 +804,7 @@ _NODE_OUTPUTS = {
     "envelope_node_displacement": "envelope_node_displacement",
     "envelope_node_velocity": "envelope_node_velocity",
     "envelope_node_acceleration": "envelope_node_acceleration",
+    "envelope_node_reaction": "envelope_node_reaction",
 }
 _ELEMENT_OUTPUTS = {
     "element_force",
@@ -829,7 +833,9 @@ def _recorder_outputs(rec, mode):
     output = rec.get("output", _NODE_OUTPUTS.get(rec_type, rec_type))
     if rec_type.startswith("envelope_"):
         mode = "step"
-    if rec_type == "raw_table":
+    if rec_type == "recorder_time":
+        yield rec["raw_path"], rec["raw_path"], "step", {"expected_width": 1}
+    elif rec_type == "raw_table":
         filename = rec["file"]
         mode_shapes = rec.get("category") == "modal_eigen" and not filename.startswith(
             "__strut_query_"

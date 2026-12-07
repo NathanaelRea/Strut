@@ -13,33 +13,94 @@ comptime FILE_ALIASES = """
 comptime FILE_JOURNAL = """
 namespace eval ::strut_io {
     variable journal {}
-    variable directories {}
+    variable savedWrites {}
 }
 
-# Save the original file once, including when the script opens it repeatedly.
+proc ::strut_io::backup {path} {
+    set channel [::strut_file tempfile backup]
+    ::strut_io_close $channel
+    # Copy to a nonexistent path so Tcl preserves symlinks and directories.
+    ::strut_file delete -- $backup
+    ::strut_file copy -- $path $backup
+    return $backup
+}
+
+# Save the original file once between deletions, even for repeated opens.
 proc ::strut_io::save_for_replay {path} {
     variable journal
-    if {[dict exists $journal $path]} {
+    variable savedWrites
+    set path [follow_links [::strut_file normalize $path]]
+    if {[dict exists $savedWrites $path]} {
         return
     }
-    set backup {}
     if {[::strut_file isfile $path]} {
-        set channel [::strut_file tempfile backup]
-        ::strut_io_close $channel
-        ::strut_file copy -force -- $path $backup
+        lappend journal [list write $path [backup $path]]
+    } elseif {![::strut_file exists $path]} {
+        lappend journal [list create $path {}]
     }
-    dict set journal $path $backup
+    dict set savedWrites $path 1
 }
 
 proc ::strut_io::mkdir {path} {
     if {[info exists ::strut_journal_files]} {
+        set missing {}
         set parent $path
         while {![::strut_file exists $parent]} {
-            lappend ::strut_io::directories $parent
+            lappend missing $parent
             set parent [::strut_file dirname $parent]
+        }
+        foreach directory [lreverse $missing] {
+            lappend ::strut_io::journal [list mkdir $directory {}]
         }
     }
     ::strut_file mkdir $path
+}
+
+proc ::strut_io::delete {base args} {
+    variable journal
+    variable savedWrites
+    set options {}
+    while {[lindex $args 0] eq "-force"} {
+        set options {-force}
+        set args [lrange $args 1 end]
+    }
+    if {[lindex $args 0] eq "--"} {
+        set args [lrange $args 1 end]
+    } elseif {[string match -* [lindex $args 0]]} {
+        return [::strut_file delete {*}$options {*}$args]
+    }
+    foreach name $args {
+        if {$name ne {} && [::strut_file pathtype $name] eq "relative"} {
+            set name [::strut_file join $base $name]
+        }
+        set path [::strut_file normalize $name]
+        set saved {}
+        if {[info exists ::strut_journal_files]
+            && ![catch {::strut_file lstat $path metadata}]} {
+            set saved [backup $path]
+        }
+        if {[catch {::strut_file delete {*}$options -- $path} message details]} {
+            if {$saved ne {}} {
+                ::strut_file delete -force -- $saved
+            }
+            return -options $details $message
+        }
+        if {$saved ne {}} {
+            lappend journal [list delete $path $saved]
+            set savedWrites {}
+        }
+    }
+    return {}
+}
+
+proc ::strut_io::follow_links {path} {
+    for {set links 0} {$links < 40} {incr links} {
+        if {[catch {::strut_file readlink $path} link]} {
+            break
+        }
+        set path [::strut_file normalize [::strut_file join [::strut_file dirname $path] $link]]
+    }
+    return $path
 }
 """
 
@@ -111,12 +172,7 @@ proc ::strut_io::resolve_path {raw mode} {
     if {$mode eq "r"} {
         set path [peer_alias $path]
     }
-    for {set links 0} {$links < 40} {incr links} {
-        if {[catch {::strut_file readlink $path} link]} {
-            break
-        }
-        set path [::strut_file normalize [::strut_file join [::strut_file dirname $path] $link]]
-    }
+    set path [follow_links $path]
     set pathParts [::strut_file split $path]
     set roots [list $entry $current]
     if {[string match __strut_*_entry.tcl [::strut_file tail $::strut_io_entry]]} {
@@ -147,10 +203,10 @@ proc open {args} {
     }
     set path [::strut_io::resolve_path $raw $mode]
     if {$mode ne "r"} {
+        ::strut_io::mkdir [::strut_file dirname $path]
         if {[info exists ::strut_journal_files]} {
             ::strut_io::save_for_replay $path
         }
-        ::strut_io::mkdir [::strut_file dirname $path]
     }
     set channel [::strut_io_open $path $mode]
     dict set ::strut_io::channels $channel 1
@@ -258,12 +314,24 @@ def flush_tcl_output():
 
 
 struct TclFileJournal(Movable):
-    var files: String
-    var directories: String
+    var entries: String
 
     def __init__(out self):
-        self.files = ""
-        self.directories = ""
+        self.entries = ""
+
+    def append(mut self, later: TclFileJournal):
+        if later.entries != "":
+            self.entries += " " + later.entries
+
+
+def create_file_journal_interp() raises -> Raw:
+    var interp = create_interpreter()
+    if eval(interp, FILE_ALIASES + "rename file ::strut_file\n" + FILE_JOURNAL) == 0:
+        if enable_file_journal(interp) == 0:
+            return interp
+    var message = result_string(interp)
+    external_call["Tcl_DeleteInterp", NoneType](interp)
+    raise Error(message)
 
 
 def _journal_variable(interp: Raw, var name: String) -> String:
@@ -277,43 +345,43 @@ def read_file_journal(interp: Raw) -> TclFileJournal:
     flush_tcl_output()
     # Read the variables directly, since a speculative evaluation may have been cancelled.
     var journal = TclFileJournal()
-    journal.files = _journal_variable(interp, "::strut_io::journal")
-    journal.directories = _journal_variable(interp, "::strut_io::directories")
+    journal.entries = _journal_variable(interp, "::strut_io::journal")
     return journal^
 
 
 def finish_tcl_journal(journal: TclFileJournal, replay: Bool) raises:
     if replay:
         reset_tcl_log()
-    if journal.files == "" and journal.directories == "":
+    if journal.entries == "":
         return
     var interp = create_interpreter()
     try:
-        for variable in ["files", "directories"]:
-            var name = variable.copy()
-            var contents = journal.files.copy() if name == "files" else journal.directories.copy()
-            var value = contents.as_c_string_span()
-            var obj = external_call["Tcl_NewStringObj", Raw](value.ptr(), contents.byte_length())
-            _ = external_call["Tcl_SetVar2Ex", Int](
-                interp, name.as_c_string_span().ptr(), Int(0), obj, Int32(0)
-            )
+        var name = String("journal")
+        var contents = journal.entries.copy()
+        var value = contents.as_c_string_span()
+        var obj = external_call["Tcl_NewStringObj", Raw](value.ptr(), contents.byte_length())
+        _ = external_call["Tcl_SetVar2Ex", Int](
+            interp, name.as_c_string_span().ptr(), Int(0), obj, Int32(0)
+        )
         var cleanup = """
-            dict for {path backup} $files {
+            foreach entry [lreverse $journal] {
+                lassign $entry action path backup
                 if {$replay} {
-                    if {$backup eq {}} {
-                        file delete -- $path
-                    } else {
-                        file copy -force -- $backup $path
+                    switch -- $action {
+                        create {file delete -- $path}
+                        mkdir {
+                            # Preserve directories if an unrelated writer used them.
+                            catch {file delete -- $path}
+                        }
+                        write {file copy -force -- $backup $path}
+                        delete {
+                            file delete -force -- $path
+                            file copy -- $backup $path
+                        }
                     }
                 }
                 if {$backup ne {}} {
-                    file delete -- $backup
-                }
-            }
-            if {$replay} {
-                foreach path [lsort -decreasing -unique $directories] {
-                    # Preserve directories if an unrelated writer used them.
-                    catch {file delete -- $path}
+                    file delete -force -- $backup
                 }
             }
         """

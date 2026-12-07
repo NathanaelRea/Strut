@@ -65,6 +65,13 @@ def empty_element_recorder(
     return Reply()
 
 
+def empty_tcl_element_recorder(mut s: CaseBuilder, var rec: RecorderInput) -> Reply:
+    rec.type_tag = RecorderTypeTag.SessionTime
+    rec.start_stage = len(s.input.stages)
+    s.input.recorders.append(rec^)
+    return Reply()
+
+
 def collect_ids[A: CommandArgs](args: A, var i: Int, n: Int) -> List[Int]:
     var ids: List[Int] = []
     while i < n:
@@ -387,6 +394,7 @@ def handle[
     var perp: Optional[Int] = None
     var nodes: List[Int] = []
     var elements: List[Int] = []
+    var explicit_elements = False
     var dofs: List[Int] = []
     var i_nodes: List[Int] = []
     var j_nodes: List[Int] = []
@@ -413,6 +421,7 @@ def handle[
                 i += len(nodes)
         elif flag == "-ele":
             elements = collect_ids(args, i, n)
+            explicit_elements = True
             i += len(elements)
         elif flag == "-region":
             require(i < n, "recorder -region requires a tag")
@@ -420,6 +429,7 @@ def handle[
             require(tag in s.analysis_state.regions, "unknown recorder region " + String(tag))
             nodes = s.analysis_state.regions[tag][0].copy()
             elements = s.analysis_state.regions[tag][1].copy()
+            explicit_elements = True
             i += 1
         elif flag == "-dof":
             dofs = collect_ids(args, i, n)
@@ -442,6 +452,7 @@ def handle[
                 sort(nodes)
             else:
                 elements = []
+                explicit_elements = True
                 for element in s.input.elements:
                     if first <= element.id <= last:
                         elements.append(element.id)
@@ -467,6 +478,7 @@ def handle[
             i += 1
 
     expect(path != "", "recorder requires -file")
+    require(python or not xml_output, "Tcl -xml recorder output")
     var rec = RecorderInput()
     rec.output = output_stem(path)
     if family == "Drift":
@@ -491,8 +503,6 @@ def handle[
                 rec.type_tag = RecorderTypeTag.NodeVelocity
             elif response == "accel":
                 rec.type_tag = RecorderTypeTag.NodeAcceleration
-            elif response == "reaction":
-                rec.type_tag = RecorderTypeTag.NodeReaction
         else:
             expect(
                 len(nodes) > 0 and len(dofs) > 0, "EnvelopeNode recorder requires -node and -dof"
@@ -501,7 +511,25 @@ def handle[
                 rec.type_tag = RecorderTypeTag.EnvelopeNodeDisplacement
             elif response == "accel":
                 rec.type_tag = RecorderTypeTag.EnvelopeNodeAcceleration
+        if response == "reaction" and (family == "Node" or not python):
+            rec.type_tag = RecorderTypeTag.NodeReaction
+        elif not python:
+            if response in [
+                "reactionIncInertia",
+                "reactionInclInertia",
+                "reactionIncludingInertia",
+            ]:
+                rec.type_tag = RecorderTypeTag.NodeReaction
+                rec.node_reaction_flag = 1
+            elif response in ["rayleighForces", "rayleighDampingForces"]:
+                rec.type_tag = RecorderTypeTag.NodeReaction
+                rec.node_reaction_flag = 2
+            elif family == "Node" and response == "nodalRayleighForces":
+                rec.type_tag = RecorderTypeTag.NodeReaction
+                rec.node_reaction_flag = -1
         require(rec.type_tag != RecorderTypeTag.Unknown, family + " recorder response " + response)
+        if rec.type_tag == RecorderTypeTag.NodeReaction:
+            rec.delta_t = delta
         if response == "accel":
             rec.time_series_tag = series
         for node in nodes:
@@ -1754,8 +1782,17 @@ def handle[
                 add_element_recorder(s, rec, selected[0], [], None)
         return Reply()
     require(rec.type_tag != RecorderTypeTag.Unknown, family + " recorder response " + response)
+    if explicit_elements and len(selected) == 0 and family == "Element" and not python:
+        return empty_tcl_element_recorder(s, rec^)
     var recorded = 0
     for j in range(len(selected)):
+        if (
+            not python
+            and response == "section"
+            and kinds[j] in ["elasticBeamColumn2d", "elasticBeamColumn3d"]
+        ):
+            # ElasticBeam2d/3d::setResponse do not supply a section response.
+            continue
         if filter_material_points and not 0 <= rec.integration_point < solid_points(kinds[j]):
             # setResponse has no response object for this element.
             continue
@@ -1774,6 +1811,9 @@ def handle[
             solver_section = 1 if point == 1 else 3
         add_element_recorder(s, rec, id, dofs, solver_section)
         recorded += 1
+    if recorded == 0 and not python and family == "Element" and response == "section":
+        rec.delta_t = delta
+        return empty_tcl_element_recorder(s, rec^)
     if (
         (filter_material_points or filter_link_material_points or filter_zero_length_nd_springs)
         and recorded == 0

@@ -2,11 +2,76 @@ import subprocess
 import sys
 from pathlib import Path
 
+import numpy as np
 import pytest
+
+from scripts.centrifuge_recon.verify import opensees_executable
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 from solver_runner import find_solver
+
+
+@pytest.mark.parametrize("mode", ["--input-tcl", "--interactive-tcl"])
+@pytest.mark.parametrize("element", ["forceBeamColumn", "dispBeamColumn"])
+@pytest.mark.parametrize("section", ["1 P 2 Mz", "2 Mz 1 P"])
+def test_aggregator_basic_stiffness_recorder(tmp_path, mode, element, section):
+    pinned = opensees_executable()
+    if not pinned.is_file():
+        pytest.skip("Pinned OpenSees unavailable")
+    model = f"""\
+model basic -ndm 2 -ndf 3
+node 1 0 0
+node 2 100 0
+fix 1 1 1 1
+uniaxialMaterial Elastic 1 1000.0
+uniaxialMaterial Elastic 2 50000.0
+section Aggregator 1 {section}
+geomTransf Linear 1
+beamIntegration Legendre 1 1 3
+element {element} 1 1 2 1 1
+recorder Element -file stiffness.out -ele 1 basicStiffness
+pattern Plain 1 Linear {{load 2 1.0 2.0 3.0}}
+system BandGeneral
+numberer Plain
+constraints Plain
+integrator LoadControl 0.5
+algorithm Newton
+test NormDispIncr 1e-10 10
+analysis Static
+if {{[analyze 2] != 0}} {{error "static analysis failed"}}
+"""
+    if mode == "--interactive-tcl":
+        model += 'puts "BASIC [basicStiffness 1]"\n'
+    rows = []
+    for name, command, flags in (
+        ("reference", [pinned], []),
+        ("strut", [find_solver(ROOT), mode], ["--output", "."]),
+    ):
+        directory = tmp_path / name
+        directory.mkdir()
+        (directory / "model.tcl").write_text(model)
+        result = subprocess.run(
+            [*command, "model.tcl", *flags],
+            cwd=directory,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        data = np.loadtxt(directory / "stiffness.out", ndmin=2)
+        assert data.shape == (2, 9), result.stderr
+        if mode == "--interactive-tcl":
+            (basic,) = (
+                line
+                for line in (result.stdout + result.stderr).splitlines()
+                if line.startswith("BASIC ")
+            )
+            np.testing.assert_allclose(
+                list(map(float, basic.split()[1:])), data[-1], rtol=5e-6, atol=1e-10
+            )
+        rows.append(data)
+    np.testing.assert_allclose(rows[0][0], [10, 0, 0, 0, 2000, 1000, 0, 1000, 2000])
+    np.testing.assert_allclose(rows[1], rows[0], rtol=5e-6, atol=1e-10)
 
 
 def _elastic(ops, spatial, element):

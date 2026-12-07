@@ -29,14 +29,9 @@ def test_pinching_limit_state_crossing_and_cyclic_response(tmp_path, mode):
         check=True,
     )
 
-    for response, target in [
-        ("displacement", "node2"),
-        ("stress", "ele2"),
-        ("tangent", "ele2"),
-    ]:
+    for response in ("displacement", "stress", "tangent"):
         reference_values = np.loadtxt(reference_output / f"{response}.out")
-        suffix = f"_{target}" if mode == "--input-tcl" else ""
-        strut_values = np.loadtxt(strut_output / f"{response}{suffix}.out")
+        strut_values = np.loadtxt(strut_output / f"{response}.out")
         assert reference_values.shape == (198,)
         np.testing.assert_allclose(strut_values, reference_values, rtol=1e-6, atol=1e-6)
         if response == "tangent":

@@ -31,6 +31,7 @@ struct _SessionWorker(Movable):
     var source: CaseSourceInfo
     var output: String
     var backend: String
+    var recording_only: Bool
 
     def __init__(
         out self,
@@ -38,6 +39,7 @@ struct _SessionWorker(Movable):
         var source: CaseSourceInfo,
         var output: String,
         var backend: String,
+        recording_only: Bool,
     ):
         self.signal = _waiting_for_command
         self.command = None
@@ -46,6 +48,7 @@ struct _SessionWorker(Movable):
         self.source = source^
         self.output = output^
         self.backend = backend^
+        self.recording_only = recording_only
 
     def signal_state(mut self, value: Int32):
         var ptr = Pointer(to=self.signal)
@@ -96,6 +99,7 @@ def _run(context: SessionContext) -> SessionContext:
     try:
         var progress = SessionProgress(False)
         progress.enabled = True
+        progress.recording_only = state[].recording_only
         progress.callbacks = SessionCallbacks(context, _receive, _send)
         run_typed_case(
             state[].input.take(), state[].source, state[].output, "", 0, progress, state[].backend
@@ -131,13 +135,14 @@ struct CaseSession(Movable):
         var source: CaseSourceInfo,
         var output: String,
         var backend: String = "",
+        recording_only: Bool = False,
     ) raises:
         if self._worker:
             raise Error("a solver session domain is already open")
         input.analysis.type = "staged"
         input.analysis.type_tag = AnalysisTypeTag.Staged
         var state = unsafe_alloc[_SessionWorker](1)
-        state.unsafe_write(_SessionWorker(input^, source^, output^, backend^))
+        state.unsafe_write(_SessionWorker(input^, source^, output^, backend^, recording_only))
         var run: def(SessionContext) thin -> SessionContext = _run
         var code = external_call["pthread_create", Int32](
             Pointer(to=self._thread), Int(0), run, state.unsafe_bitcast[UInt8]()

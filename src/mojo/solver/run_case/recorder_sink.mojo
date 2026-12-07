@@ -27,6 +27,15 @@ def _open(var path: String, var mode: String = "wb") raises -> FILE_ptr:
     return file
 
 
+comptime RecorderStageContext = Pointer[UInt8, MutUntrackedOrigin]
+
+
+@fieldwise_init
+struct RecorderStageCallback(ImplicitlyCopyable, Movable):
+    var context: RecorderStageContext
+    var activate: def(RecorderStageContext, Int) thin raises
+
+
 struct RecorderSink(Movable):
     var file: Optional[FILE_ptr]
     var xml_body: Optional[FILE_ptr]
@@ -53,6 +62,7 @@ struct RecorderSink(Movable):
         envelope: Bool = False,
         var xml_header: String = "",
         close_on_write: Bool = False,
+        defer_open: Bool = False,
     ) raises:
         self.file = None
         self.xml_body = None
@@ -72,8 +82,11 @@ struct RecorderSink(Movable):
         # the pathname in append mode, so a replaced or truncated file gets the
         # next row. Envelope and XML recorders keep a single handle.
         self.close_on_write = close_on_write and not envelope and self.xml_header == ""
-        if self.xml_header == "":
-            self.file = _open(self.path)
+        if self.xml_header == "" and not defer_open:
+            self.open_for_write()
+
+    def open_for_write(mut self) raises:
+        self.file = _open(self.path)
 
     def __deinit__(deinit self):
         if self.xml_body:

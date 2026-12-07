@@ -26,6 +26,29 @@ def _run_live(tmp_path, script):
     return out
 
 
+def test_record_before_analysis_with_no_free_dofs(tmp_path):
+    script = tmp_path / "fixed.tcl"
+    script.write_text(
+        """\
+model basic -ndm 2 -ndf 2
+node 1 0 0
+fix 1 1 1
+recorder Node -file disp.out -time -node 1 -dof 1 2 disp
+record
+puts done
+"""
+    )
+    result = subprocess.run(
+        [find_solver(ROOT), "--interactive-tcl", script, "--output", "."],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "done" in result.stdout.splitlines()
+    assert (tmp_path / "disp.out").read_text().splitlines() == ["0 0 0"]
+
+
 def test_session_survives_bearing_local_iteration_failure(tmp_path):
     fixture = (
         ROOT / "tests/fixtures/strut_parity/elem_bearing_local_iteration_retry.tcl"
@@ -456,13 +479,8 @@ close $channel
     assert (tmp_path / "side.txt").read_text() == "original\nwritten\n"
     assert (tmp_path / "journal.log").read_text() == "logged\n"
 
-    reference_disp = [
-        float(line.split()[-1])
-        for line in (reference_dir / "disp.out").read_text().splitlines()
-    ]
-    actual_disp = list(
-        map(float, (tmp_path / "output/disp_node2.out").read_text().split())
-    )
+    reference_disp = list(map(float, (reference_dir / "disp.out").read_text().split()))
+    actual_disp = list(map(float, (tmp_path / "output/disp.out").read_text().split()))
     assert actual_disp == pytest.approx(reference_disp)
 
 

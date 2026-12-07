@@ -196,7 +196,7 @@ from elements.lysmer_triangle import LysmerTriangleParameters
 from materials.drucker_prager import DruckerPragerDefinition
 from elements.wave_boundary3d import ViscousBoundary3DProperties
 from elements.fluid_structure2d import AcousticProperties, AcousticMatrices
-from std.collections import Array, List
+from std.collections import Array, Dict, List
 from std.memory import ArcPointer
 from std.pathlib import Path
 from std.os import abort
@@ -461,6 +461,7 @@ struct SectionInput(ImplicitlyCopyable, Movable):
     var shear_y_material: Int
     var shear_z_material: Int
     var aggregator_order: StaticTuple[Int, 6]
+    var aggregator_materials: StaticTuple[Int, 6]
     var base_section: Int
     var fiber_patch_offset: Int
     var fiber_patch_count: Int
@@ -547,6 +548,7 @@ struct SectionInput(ImplicitlyCopyable, Movable):
         self.shear_y_material = -1
         self.shear_z_material = -1
         self.aggregator_order = StaticTuple[Int, 6](fill=0)
+        self.aggregator_materials = StaticTuple[Int, 6](fill=-1)
         self.base_section = -1
         self.fiber_patch_offset = 0
         self.fiber_patch_count = 0
@@ -618,6 +620,7 @@ struct SectionInput(ImplicitlyCopyable, Movable):
         self.shear_y_material = -1
         self.shear_z_material = -1
         self.aggregator_order = StaticTuple[Int, 6](fill=0)
+        self.aggregator_materials = StaticTuple[Int, 6](fill=-1)
         self.base_section = -1
         self.fiber_patch_offset = 0
         self.fiber_patch_count = 0
@@ -2342,6 +2345,7 @@ struct RecorderInput(ImplicitlyCopyable, Movable):
     # Interactive frontends own the stream across solver restarts. They access
     # it only while the solver worker is waiting for its next command.
     var sink: Optional[Pointer[RecorderSink, MutUntrackedOrigin]]
+    var node_reaction_flag: Int
     var sink_stride: Int
     var algorithm_iteration: Bool
     var query_time: Bool
@@ -2383,6 +2387,7 @@ struct RecorderInput(ImplicitlyCopyable, Movable):
 
     def __init__(out self):
         self.sink = None
+        self.node_reaction_flag = 0
         self.sink_stride = 1
         self.algorithm_iteration = False
         self.query_time = False

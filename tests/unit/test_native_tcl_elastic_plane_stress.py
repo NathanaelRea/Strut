@@ -76,7 +76,7 @@ wipe
         capture_output=True,
         text=True,
     )
-    displacement = float((output / "displacement_node2.out").read_text())
-    stress = list(map(float, (output / "stress_ele1.out").read_text().split()))
+    displacement = float((output / "displacement.out").read_text())
+    stress = list(map(float, (output / "stress.out").read_text().split()))
     assert displacement == pytest.approx(extension, abs=1e-12)
     assert stress == pytest.approx([30.0, transverse_stress, 0.0], abs=1e-10)

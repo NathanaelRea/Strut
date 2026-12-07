@@ -39,6 +39,23 @@ def nd_beam_section_map(
     return map^
 
 
+def _section_beam_map(
+    section: NDFiberSection, xi: Float64, inv_length: Float64, force_based: Bool
+) -> SectionMatrix:
+    var standard = nd_beam_section_map(
+        section.dimensions, xi, inv_length, force_based, Bool(section.asymmetric_torsion)
+    )
+    if len(section.resultant_materials) == 0:
+        return standard^
+    var map = standard.copy()
+    for i in range(len(section.resultant_materials)):
+        var row = section.resultant_start + i
+        var response = section.resultant_materials[i].response
+        for j in range(3):
+            map[6 * row + j] = standard[6 * response + j] if response >= 0 else 0.0
+    return map^
+
+
 def timoshenko_section_map(xi: Float64, length: Float64, ei: Float64, ga: Float64) -> SectionMatrix:
     var phi = 12.0 * ei / (ga * length * length) if ga != 0.0 else 0.0
     var map = SectionMatrix(fill=0.0)
@@ -275,9 +292,7 @@ def nd_disp_beam_response(
                 xi[p], length, section.initial_tangent[7], section.initial_tangent[14]
             )
         else:
-            map = nd_beam_section_map(
-                section.dimensions, xi[p], 1.0 / length, False, Bool(section.asymmetric_torsion)
-            )
+            map = _section_beam_map(section, xi[p], 1.0 / length, False)
         if not geometric:
             deformation = section_matvec(map, basic, order, basic_order)
         var point = NDSectionResponse()
@@ -285,6 +300,8 @@ def nd_disp_beam_response(
             point.tangent = section.initial_tangent.copy()
         else:
             point = section.evaluate(offset + p * section.stride(), deformation)
+        if len(section.resultant_group_orders) > 1:
+            section.apply_nested_aggregator_workspace(point.tangent)
         if geometric and section.dimensions == 2:
             integrate_planar_beam_section(
                 result, map, point.force, point.tangent, order, length * weights[p], xi[p], True
@@ -309,14 +326,12 @@ def nd_initial_basic_stiffness(
     var order = section.order()
     var basic_order = 3 if section.dimensions == 2 else 6
     var initial_flexibility = SectionMatrix(fill=0.0)
-    if not invert_section_matrix(section.initial_tangent, order, initial_flexibility):
+    if not section.flexibility(section.initial_tangent, initial_flexibility, initial=True):
         abort("singular initial NDFiber section tangent")
     var initial = NDSectionResponse()
     var zero = SectionVector(fill=0.0)
     for p in range(len(xi)):
-        var map = nd_beam_section_map(
-            section.dimensions, xi[p], 1.0 / length, True, Bool(section.asymmetric_torsion)
-        )
+        var map = _section_beam_map(section, xi[p], 1.0 / length, True)
         integrate_beam_section(
             initial, map, zero, initial_flexibility, order, basic_order, length * weights[p]
         )
@@ -343,13 +358,21 @@ def nd_force_beam_response(
     var stride = section.stride()
     var maps: List[SectionMatrix] = []
     var initial_flexibility = SectionMatrix(fill=0.0)
-    if not invert_section_matrix(section.initial_tangent, order, initial_flexibility):
+    if not section.flexibility(section.initial_tangent, initial_flexibility, initial=True):
         abort("singular initial NDFiber section tangent")
+    var section_loads = loads.copy()
+    if len(section.resultant_materials):
+        for p in range(len(loads)):
+            for i in range(len(section.resultant_materials)):
+                var response = section.resultant_materials[i].response
+                section_loads[p][section.resultant_start + i] = (
+                    loads[p][response] if response >= 0 else 0.0
+                )
     var initial = NDSectionResponse()
     var zero = SectionVector(fill=0.0)
     for p in range(len(xi)):
-        var map = warping_maps[p].copy() if len(warping_maps) else nd_beam_section_map(
-            section.dimensions, xi[p], 1.0 / length, True, Bool(section.asymmetric_torsion)
+        var map = warping_maps[p].copy() if len(warping_maps) else _section_beam_map(
+            section, xi[p], 1.0 / length, True
         )
         integrate_beam_section(
             initial, map, zero, initial_flexibility, order, basic_order, length * weights[p]
@@ -374,7 +397,7 @@ def nd_force_beam_response(
         norm += remaining[i] * remaining[i]
     if initialized and norm <= 4.930380657631324e-32:
         var has_load = False
-        for load in loads:
+        for load in section_loads:
             for i in range(order):
                 has_load = has_load or load[i] != 0.0
         if not has_load:
@@ -389,7 +412,7 @@ def nd_force_beam_response(
             point_force.append(response.force.copy())
             point_deformation.append(section.deformations[instance + p].copy())
             var flexibility = SectionMatrix(fill=0.0)
-            if not invert_section_matrix(response.tangent, order, flexibility):
+            if not section.flexibility(response.tangent, flexibility):
                 abort("singular stored NDFiber section tangent")
             point_flexibility.append(flexibility^)
         else:
@@ -417,7 +440,7 @@ def nd_force_beam_response(
                     var target_force = section_matvec(maps[p], estimate.force, order, basic_order)
                     var residual = SectionVector(fill=0.0)
                     for j in range(order):
-                        target_force[j] += loads[p][j]
+                        target_force[j] += section_loads[p][j]
                         residual[j] = target_force[j] - force[p][j]
                     var correction = section_matvec(
                         initial_flexibility.copy() if scheme == 1
@@ -429,7 +452,7 @@ def nd_force_beam_response(
                         deformation[p][j] += correction[j]
                     var point = section.evaluate(offset + p * stride, deformation[p])
                     force[p] = point.force.copy()
-                    if not invert_section_matrix(point.tangent, order, flexibility[p]):
+                    if not section.flexibility(point.tangent, flexibility[p]):
                         abort("singular trial NDFiber section tangent")
                     for j in range(order):
                         residual[j] = target_force[j] - point.force[j]

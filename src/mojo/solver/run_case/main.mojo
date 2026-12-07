@@ -6,6 +6,7 @@ from materials.von_papa_damage import von_papa_parameter
 from materials import uniaxial_commit_all
 from solver.run_case.recorder import RecorderMode, RecorderSampler
 from solver.run_case.recorder import RecorderTarget, recorder_filename, sample_explicit_displacement
+from solver.run_case.recorder.node_reaction import dynamic_reaction_error
 from solver.assembly.context import ActiveElementLoadState
 from elements import ForceBeamColumn2dScratch
 from elements.asd_absorbing_boundary import BoundaryVector
@@ -72,6 +73,7 @@ from solver.run_case.loader import (
 )
 from solver.run_case.precheck import precheck_case_input_native
 from solver.run_case.quad_stage_domain import QuadStageDomain
+from solver.run_case.recorder_sink import RecorderStageCallback
 from solver.run_case.session import (
     SessionProtocol,
     SessionProgress,
@@ -233,6 +235,7 @@ def run_case_input(
     backend: String = "",
     explain_backend: Bool = False,
     modal_query: Optional[Pointer[List[Float64], MutUntrackedOrigin]] = None,
+    recorder_stage: Optional[RecorderStageCallback] = None,
 ) raises:
     var session = step_result.enabled
     var out_dir = Path(output_path)
@@ -259,7 +262,7 @@ def run_case_input(
     profile.start(safe_case_load_us)
 
     var root_sp_constraints = input.pattern.sp_constraints.copy()
-    var state = load_case_state_from_input(input^, progress_path)
+    var state = load_case_state_from_input(input^, progress_path, step_result.recording_only)
     if state.analysis.constraints_tag == ConstraintHandlerTag.Auto:
         prepare_auto_constraints(state.model, state.domain, state.analysis.auto_constraints)
 
@@ -296,6 +299,10 @@ def run_case_input(
     ref recorder_sections_pool = state.model.recorder_sections_pool
     ref recorders = state.model.recorders
     ref stages = state.stages
+    if analysis_type_tag in [AnalysisTypeTag.TransientLinear, AnalysisTypeTag.TransientNonlinear]:
+        var error = dynamic_reaction_error(state.model, recorders, rayleigh)
+        if error:
+            raise Error(error)
 
     ref id_to_index = state.model.assembly.id_to_index
     ref typed_sections_by_id = state.model.assembly.typed_sections_by_id
@@ -552,8 +559,7 @@ def run_case_input(
         var stage_rayleigh_beta_k_init = rayleigh_beta_k_init
         var stage_rayleigh_beta_k_comm = rayleigh_beta_k_comm
         var stage_rayleigh = rayleigh.copy()
-        if session:
-            step_result.applied_rayleigh = stage_rayleigh
+        step_result.applied_rayleigh = stage_rayleigh
         var committed_pattern_scale = 0.0
         # The frozen loads are the baseline for each command. The active state
         # also retains the last command's stage-local constants for session queries.
@@ -778,8 +784,11 @@ def run_case_input(
                         transient_output_buffers,
                         internal,
                         external,
+                        step_result.reaction_sample,
+                        Bool(step_result.callbacks),
                         F_int=internal.copy(),
                         use_solver_internal_for_reaction=True,
+                        rayleigh=step_result.applied_rayleigh,
                     )
                     sampler.output.finish(transient_output_files, transient_output_buffers, out_dir)
                     swap(transient_state.next_sample_times, sample_state.next_sample_times)
@@ -787,9 +796,9 @@ def run_case_input(
                         var times = Dict[String, Float64]()
                         for i in range(len(recorders)):
                             times[recorders[i].output] = transient_state.next_sample_times[i]
-                        step_result.save_recorder_seed(RecorderSeed(times^))
+                        step_result.reply_recording(RecorderSeed(times^))
                     else:
-                        step_result.acknowledge()
+                        step_result.reply_recording()
                     continue
                 if op == "responseSpectrumAnalysis":
                     var index = command.query.section
@@ -848,12 +857,15 @@ def run_case_input(
                         transient_output_buffers,
                         internal,
                         external,
+                        step_result.reaction_sample,
+                        Bool(step_result.callbacks),
                         F_int=internal.copy(),
                         use_solver_internal_for_reaction=True,
+                        rayleigh=step_result.applied_rayleigh,
                     )
                     sampler.output.finish(transient_output_files, transient_output_buffers, out_dir)
                     step_result.path_reference.clear()
-                    step_result.acknowledge()
+                    step_result.reply_recording()
                     continue
                 if op == "reset":
                     var supported = not has_removed_entities
@@ -1047,7 +1059,24 @@ def run_case_input(
                 step_result.begin(command.observation_tags, stage.analysis.steps)
             else:
                 stage = stages[stage_idx + 1]
+            if stage.analysis.type_tag in [
+                AnalysisTypeTag.TransientLinear,
+                AnalysisTypeTag.TransientNonlinear,
+            ]:
+                var error = dynamic_reaction_error(
+                    state.model,
+                    recorders,
+                    stage.rayleigh if stage.rayleigh.has_rayleigh else stage_rayleigh,
+                )
+                if error:
+                    if not session:
+                        raise Error(error)
+                    step_result.acknowledge(error=error)
+                    continue
             stage_idx += 1
+            if recorder_stage:
+                ref callback = recorder_stage.unsafe_value()
+                callback.activate(callback.context, stage_idx)
             if len(stage.removed_nodes) != 0 or len(stage.removed_elements) != 0:
                 if (
                     len(shell_cache.quads) + len(shell_cache.contacts) + len(frame2d_elem_indices)
@@ -1530,19 +1559,17 @@ def run_case_input(
                 loads.constant_nodal = build_active_nodal_load(frozen_nodal, extra, 1.0)
             loads.constant_elements = frozen_elements.copy()
             append_scaled_element_loads(loads.constant_elements, stage.constant_element_loads, 1.0)
-            for index in stage.sample_before:
-                sample_explicit_displacement(
-                    state.model,
-                    u,
-                    transient_state,
-                    stage_recorders,
-                    index,
-                    stage_analysis.start_time,
-                    transient_output_files,
-                    transient_output_buffers,
-                )
-            if session:
-                step_result.applied_rayleigh = stage_rayleigh
+            sample_explicit_displacement(
+                state.model,
+                u,
+                transient_state,
+                stage_recorders,
+                stage.sample_before,
+                stage_analysis.start_time,
+                transient_output_files,
+                transient_output_buffers,
+            )
+            step_result.applied_rayleigh = stage_rayleigh
             var stage_final_pattern_scale = 0.0
             if stage_type_tag == AnalysisTypeTag.StaticLinear:
                 step_result.number_equations(free_index, len(free), stage_analysis.constraints_tag)
@@ -1869,10 +1896,17 @@ def run_case_input(
         replay_time_path.write_text(String(replay_time) + "\n")
     var analysis_path = output_file_path(out_dir, "analysis_time_us.txt")
     analysis_path.write_text(String(analysis_us) + "\n")
+    var staged_output = len(transient_output_files) > 0
+    if analysis_type_tag == AnalysisTypeTag.Staged and not staged_output:
+        # File sinks receive the committed steps directly and leave the buffers empty.
+        for recorder in recorders:
+            if recorder.sink:
+                staged_output = True
+                break
     if (
         analysis_type_tag == AnalysisTypeTag.TransientLinear
         or analysis_type_tag == AnalysisTypeTag.TransientNonlinear
-        or (analysis_type_tag == AnalysisTypeTag.Staged and len(transient_output_files) > 0)
+        or (analysis_type_tag == AnalysisTypeTag.Staged and staged_output)
     ):
         _write_output_chunk_files(out_dir, transient_output_files, transient_output_buffers)
     elif analysis_type_tag == AnalysisTypeTag.ModalEigen:
@@ -1929,6 +1963,9 @@ def run_case_input(
             static_output_buffers,
             F_int_reaction,
             F_ext_reaction,
+            step_result.reaction_sample,
+            Bool(step_result.callbacks),
+            rayleigh=rayleigh,
             out_dir=out_dir,
         )
         sampler.output.finish(static_output_files, static_output_buffers, out_dir)
@@ -2100,6 +2137,7 @@ def run_typed_case(
     mut step_result: SessionProgress,
     backend: String = "",
     explain_backend: Bool = False,
+    recorder_stage: Optional[RecorderStageCallback] = None,
 ) raises:
     var supports_gpu = _supports_gpu_factorization(input.analysis)
     if input.analysis.type_tag == AnalysisTypeTag.Staged:
@@ -2146,7 +2184,15 @@ def run_typed_case(
                 ),
             )
     run_case_input(
-        input^, output_path, profile_path, case_load_us, step_result, source_info, backend, explain
+        input^,
+        output_path,
+        profile_path,
+        case_load_us,
+        step_result,
+        source_info,
+        backend,
+        explain,
+        recorder_stage=recorder_stage,
     )
 
 

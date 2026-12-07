@@ -6,7 +6,7 @@ from elements.corot_truss import CorotTrussChord, TrussVector
 from elements.elastic_timoshenko_mass import consistent_beam_mass
 from materials.uniaxial.core import uni_mat_initial_tangent, uni_mat_is_elastic
 from solver.assembly.context import AssemblyState
-from solver.assembly.frame_mass import add_frame_recorded_excitation
+from solver.assembly.frame_mass import add_frame_recorded_excitation, lumped_beam_end_mass
 from solver.assembly.stiffness_internal_links import (
     _two_node_link_tgl,
     _two_node_link_tlb,
@@ -77,6 +77,7 @@ def dynamic_element_force(
     excitations: List[UniformExcitationInput],
     time: Float64,
     beam_response: String = "",
+    reaction_flag: Int = 0,
 ) raises:
     ref assembly = model.assembly
     ref elem = assembly.typed_elements[element_index]
@@ -93,7 +94,7 @@ def dynamic_element_force(
     var zero_length = elem.type_tag == ElementTypeTag.ZeroLength
     var link = elem.type_tag == ElementTypeTag.TwoNodeLink
     var frame = not (truss or zero_length or link)
-    var factors = _rayleigh_coefficients(elem, damping)
+    var factors = _rayleigh_coefficients(elem, damping, reaction_flag != 2)
     var beta = factors[1] + factors[3]
 
     var local_mass: List[Float64] = []
@@ -107,7 +108,7 @@ def dynamic_element_force(
         local_mass = consistent_beam_mass(elem, section, a, b, width, euler_bernoulli=True)
     if len(local_mass) == 0:
         local_mass.resize(width * width, 0.0)
-        var lump = 0.5 * (elem.element_mass if link else elem.rho * length)
+        var lump = 0.5 * elem.element_mass if link else lumped_beam_end_mass(elem.rho, length)
         for i in range(ndm):
             local_mass[i * width + i] = lump
             local_mass[(i + half) * width + i + half] = lump
@@ -132,7 +133,7 @@ def dynamic_element_force(
                 ground[j] += value * excitation.rotation_component(j + 1, ndm, a.x, a.y, a.z)
                 ground[half + j] += value * excitation.rotation_component(j + 1, ndm, b.x, b.y, b.z)
     var excitation_factor = 2.0 if elem.type_tag == ElementTypeTag.ElasticBeamColumn2d else 1.0
-    if frame and beam_response == "":
+    if frame and beam_response == "" and reaction_flag == 0:
         # The recorder already includes one stored excitation contribution for some beam masses.
         var recorded = List[Float64](length=width, fill=0.0)
         add_frame_recorded_excitation(state.shell_cache.frame_masses, element_index, recorded)
@@ -174,10 +175,11 @@ def dynamic_element_force(
                 extension / length - history.actuator_control_strain
             ) + material.p1 * (rate / length)
         var resisting = stress * elem.area
-        force.resize(width, 0.0)
-        for i in range(ndm):
-            force[i] = -resisting * direction[i]
-            force[half + i] = -force[i]
+        if reaction_flag == 0:
+            force.resize(width, 0.0)
+            for i in range(ndm):
+                force[i] = -resisting * direction[i]
+                force[half + i] = -force[i]
         var current_tangent = beta * tangent * elem.area / length
         var initial_tangent = factors[2] * uni_mat_initial_tangent(material) * elem.area / length
         for i in range(ndm):
@@ -280,7 +282,9 @@ def dynamic_element_force(
                 for j in range(width):
                     stiffness[i * width + j] = scale * matrix[i][j]
 
-    var include_inertia = beam_response == "" or beam_response == "beamDynamic total"
+    var include_inertia = reaction_flag == 1 or (
+        reaction_flag == 0 and (beam_response == "" or beam_response == "beamDynamic total")
+    )
     var sign = -1.0 if beam_response == "beamDynamic inertia" else 1.0
     for i in range(width):
         for j in range(width):
@@ -290,7 +294,8 @@ def dynamic_element_force(
             var speed = velocity[dof] if dof < len(velocity) else 0.0
             force[i] += local_mass[i * width + j] * (accel + sign * factors[0] * speed)
             force[i] += sign * stiffness[i * width + j] * speed
-    if elem.link_reduced_1d:
+    # Reaction assembly uses the full element DOF map.
+    if elem.link_reduced_1d and reaction_flag == 0:
         force[1] = force[half]
         force.resize(2, 0.0)
 

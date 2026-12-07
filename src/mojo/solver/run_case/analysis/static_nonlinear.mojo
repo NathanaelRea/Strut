@@ -144,7 +144,12 @@ def _solve_displacement_control_augmented_from_factorized_backend(
     solve(backend, rhs_free, rhs_solve)
     solve(backend, load_column_free, load_solve)
     return _apply_displacement_control(
-        rhs_solve, load_solve, control_free, control_row, disp_constraint_rhs, solution_aug
+        rhs_solve,
+        load_solve,
+        control_free,
+        control_row,
+        disp_constraint_rhs,
+        solution_aug,
     )
 
 
@@ -1359,6 +1364,8 @@ def run_static_nonlinear_load_control(
                         static_output_buffers,
                         F_int_reaction,
                         F_step,
+                        session.reaction_sample,
+                        Bool(session.callbacks),
                         algorithm_iteration=True,
                     )
                 completed_updates += 1
@@ -1472,7 +1479,10 @@ def run_static_nonlinear_load_control(
             static_output_buffers,
             F_int_reaction,
             F_step,
+            session.reaction_sample,
+            Bool(session.callbacks),
             refresh_updated_reactions=record_updated_shell_reactions,
+            rayleigh=session.applied_rayleigh,
         )
         step += 1
         if session.enabled and step == step_limit:
@@ -3095,6 +3105,8 @@ def run_static_nonlinear_displacement_control(
                                 static_output_buffers,
                                 unused_reaction,
                                 F_step,
+                                session.reaction_sample,
+                                Bool(session.callbacks),
                                 algorithm_iteration=True,
                             )
                         if express:
@@ -3292,7 +3304,10 @@ def run_static_nonlinear_displacement_control(
             static_output_buffers,
             F_int_reaction,
             F_step,
+            session.reaction_sample,
+            Bool(session.callbacks),
             refresh_updated_reactions=reassemble_reactions,
+            rayleigh=session.applied_rayleigh,
         )
         step += 1
         if session.enabled and step == step_limit:

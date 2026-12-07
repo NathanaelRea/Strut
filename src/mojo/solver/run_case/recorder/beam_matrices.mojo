@@ -1,7 +1,7 @@
 from std.math import sqrt
 from dense_linalg import invert_section_matrix
 from elements.beam_integration import beam_integration_rule
-from sections.nd_fiber import SectionMatrix, SectionVector
+from sections.nd_fiber import NDFiberSection, SectionMatrix, SectionVector
 from solver.run_case.recorder.beam_displacement import displacement_stations
 from solver.run_case.input_types import ElementInput, NodeInput, SectionInput
 from tag_types import ElementTypeTag
@@ -50,6 +50,36 @@ def flatten_beam_matrix(matrix: SectionMatrix, order: Int) -> List[Float64]:
         for j in range(order):
             values.append(matrix[6 * i + j])
     return values^
+
+
+def planar_aggregator_codes(section: NDFiberSection) -> List[Int]:
+    var codes: List[Int] = []
+    for i in range(section.resultant_start):
+        codes.append(i)
+    for mode in section.resultant_materials:
+        codes.append(mode.response)
+    return codes^
+
+
+def planar_aggregator_basic_stiffness(
+    elem: ElementInput, section: NDFiberSection, offset: Int, length: Float64
+) -> List[Float64]:
+    var instance = offset // section.stride()
+    if elem.type_tag == ElementTypeTag.ForceBeamColumn2d:
+        # OpenSees returns kv from the last force-based element update.
+        ref trial = section.beam_trial[instance]
+        if trial:
+            return flatten_beam_matrix(trial.value().response.tangent, 3)
+        return List[Float64](length=9, fill=0.0)
+    var points: List[SectionMatrix] = []
+    for i in range(elem.num_int_pts):
+        var tangent = section.responses[instance + i].tangent.copy()
+        if len(section.resultant_group_orders) > 1:
+            section.apply_nested_aggregator_workspace(tangent)
+        points.append(tangent^)
+    return integrate_beam_tangents(
+        elem, planar_aggregator_codes(section), points, length, False, False
+    )
 
 
 def beam_length(elem: ElementInput, nodes: List[NodeInput]) -> Float64:
@@ -145,7 +175,11 @@ def integrate_beam_tangents(
             [0.0, 0.0, 0.0, 0.0, 0.0, axial],
         ]
         for a in range(section_order):
+            if codes[a] < 0:
+                continue
             for b in range(section_order):
+                if codes[b] < 0:
+                    continue
                 var scale = weights[p] * length * tangent[6 * a + b]
                 for i in range(order):
                     for j in range(order):

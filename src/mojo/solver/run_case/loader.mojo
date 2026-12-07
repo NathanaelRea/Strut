@@ -1,3 +1,4 @@
+from std.utils import StaticTuple
 from solver.assembly.context import AssemblyModel, AutoConstraintGroup, LagrangeGroup
 from solver.frequency_damping import FrequencyDampingHistory
 from .material_namespaces import lower_material_definitions, lower_material_namespaces
@@ -31,7 +32,7 @@ from solver.run_case.joint2d_input import expand_joint2d_center_nodes
 from solver.run_case.joint3d_input import expand_joint3d_center_nodes, joint3d_point
 from elements.joint3d import joint_arm_matrix
 from elements.elastic_timoshenko_mass import consistent_beam_mass
-from solver.assembly.frame_mass import FrameMass
+from solver.assembly.frame_mass import FrameMass, lumped_beam_end_mass
 from elements.acoustic_hex import acoustic_hex_matrices
 from elements.wave_boundary3d import (
     spatial_acoustic_interface,
@@ -70,6 +71,7 @@ from sections.beam_aggregator import (
     axial_bending_components,
     elastic_aggregator_3d,
     fiber_aggregated_shear_flexibility,
+    planar_beam_aggregator,
 )
 from std.collections import Array, List
 from elements.continuum import continuum_dimension
@@ -457,6 +459,39 @@ def _element_supports_linear_transient_fast_path(
     return False
 
 
+def _require_elastic_beam_aggregator(
+    sec: SectionInput,
+    sections: List[SectionInput],
+    uniaxial_defs: List[UniMaterialDef],
+    uniaxial_def_by_id: List[Int],
+    beam_col_type: String,
+) raises:
+    var section = sec
+    for _ in range(len(sections)):
+        if section.type not in ["AggregatorSection2d", "AggregatorSection3d"]:
+            return
+        var materials = section.aggregator_materials
+        if section.aggregator_order[0] == 0:
+            materials = StaticTuple[Int, 6](
+                section.axial_material,
+                section.flexural_material,
+                section.moment_y_material,
+                section.torsion_material,
+                section.shear_y_material,
+                section.shear_z_material,
+            )
+        for i in range(6):
+            var material = materials[i]
+            if material >= 0:
+                var index = uniaxial_def_by_id[material]
+                if index < 0 or not uni_mat_is_elastic(uniaxial_defs[index]):
+                    raise Error(beam_col_type + " does not support nonelastic Aggregator materials")
+        if section.base_section < 0:
+            return
+        section = sections[section.base_section]
+    raise Error(beam_col_type + " does not support cyclic Aggregator base sections")
+
+
 def _coerce_aggregator_section2d_for_beam_column(
     mut sec: SectionInput,
     sections_by_id: List[SectionInput],
@@ -466,6 +501,9 @@ def _coerce_aggregator_section2d_for_beam_column(
 ) raises -> SectionInput:
     if sec.type != "AggregatorSection2d":
         return sec
+    _require_elastic_beam_aggregator(
+        sec, sections_by_id, uniaxial_defs, uniaxial_def_by_id, beam_col_type
+    )
     if sec.base_section >= 0 and sections_by_id[sec.base_section].type == "ElasticSection2d":
         var base = sections_by_id[sec.base_section]
         if (
@@ -500,6 +538,35 @@ def _coerce_aggregator_section2d_for_beam_column(
     return sec
 
 
+def _planar_aggregator_beam_section(
+    var section: SectionInput,
+    mut sections: List[SectionInput],
+    definitions: List[UniMaterialDef],
+    definitions_by_id: List[Int],
+    mut fiber_definitions: List[FiberSection2dDef],
+    mut fiber_index: List[Int],
+    fibers: List[FiberCell],
+    mut beam_section_by_id: Dict[Int, Int],
+) raises -> Int:
+    var original = section.id
+    if original in beam_section_by_id:
+        return beam_section_by_id[original]
+    var definition = planar_beam_aggregator(
+        section, sections, definitions, definitions_by_id, fiber_definitions, fiber_index, fibers
+    )
+    # Keep the source definition for other elements that use the same section.
+    section.type = "FiberSection2d"
+    section.nd_fiber = True
+    section.id = len(sections)
+    var index = section.id
+    _ensure_id_slot(fiber_index, index)
+    fiber_index[index] = len(fiber_definitions)
+    fiber_definitions.append(definition^)
+    beam_section_by_id[original] = index
+    sections.append(section^)
+    return index
+
+
 def _hinge_end_materials(
     section: Int,
     sections_by_id: List[SectionInput],
@@ -507,11 +574,17 @@ def _hinge_end_materials(
     fiber_index: List[Int],
     mut uniaxial_defs: List[UniMaterialDef],
     uniaxial_def_by_id: List[Int],
-) -> Tuple[Int, Int]:
+) raises -> Tuple[Int, Int]:
     ref end = sections_by_id[section]
     if end.type == "AggregatorSection2d":
-        if end.shear_y_material >= 0:
-            abort("beamWithHinges end sections require independent P and Mz responses")
+        if (
+            end.shear_y_material >= 0
+            or end.shear_z_material >= 0
+            or end.moment_y_material >= 0
+            or end.torsion_material >= 0
+            or end.aggregator_order[2] != 0
+        ):
+            raise Error("beamWithHinges Aggregator end sections require one P and one Mz response")
         return axial_bending_components(end, sections_by_id, uniaxial_def_by_id)
 
     var ea = 0.0
@@ -1004,7 +1077,7 @@ def _accumulate_beam_element_lumped_mass(
     var l = sqrt(dx * dx + dy * dy + dz * dz)
     if l == 0.0:
         abort("zero-length element")
-    var lump = 0.5 * rho * l
+    var lump = lumped_beam_end_mass(rho, l)
     m_total[node_dof_index(elem.node_index_1, 1, ndf)] += lump
     m_total[node_dof_index(elem.node_index_2, 1, ndf)] += lump
     if ndf >= 2:
@@ -1850,7 +1923,9 @@ def _expand_constraint_elements(
         _add_lagrange_group(input, node_index, [row^], node_tag, element_tag, False, assembly)
 
 
-def load_case_state_from_input(var input: CaseInput, progress_path: String) raises -> RunCaseState:
+def load_case_state_from_input(
+    var input: CaseInput, progress_path: String, recording_only: Bool = False
+) raises -> RunCaseState:
     var nd_material_alias = lower_material_namespaces(input)
     expand_parallel_frames(input)
     expand_joint2d_center_nodes(input)
@@ -2056,6 +2131,10 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 sec.shear_z_material,
                 material_index_by_raw_id,
                 "AggregatorSection2d shear-z material",
+            )
+        for j in range(6):
+            sec.aggregator_materials[j] = _remap_compact_index_or_abort(
+                sec.aggregator_materials[j], material_index_by_raw_id, "Aggregator material"
             )
         if sec.base_section >= 0 and sec.added_torsional_rigidity == 0.0:
             sec.base_section = _remap_compact_index_or_abort(
@@ -2515,6 +2594,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
 
     var continuum_indices: List[Int] = []
     var has_force_beam_column2d = False
+    var planar_aggregator_beam_sections = Dict[Int, Int]()
     for i in range(elem_count):
         var elem = typed_elements[i].copy()
         if elem.type_tag == ElementTypeTag.Unknown:
@@ -2642,10 +2722,25 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 beam_integration_validate_or_abort(
                     beam_col_type, elem.integration, elem.num_int_pts
                 )
-                sec = _coerce_aggregator_section2d_for_beam_column(
-                    sec, typed_sections_by_id, uniaxial_defs, uniaxial_def_by_id, beam_col_type
-                )
-                typed_sections_by_id[elem.section] = sec
+                if sec.type == "AggregatorSection2d" and not elem.cbdi.enabled():
+                    elem.section = _planar_aggregator_beam_section(
+                        sec,
+                        typed_sections_by_id,
+                        uniaxial_defs,
+                        uniaxial_def_by_id,
+                        fiber_section_defs,
+                        fiber_section_index_by_id,
+                        fiber_section_cells,
+                        planar_aggregator_beam_sections,
+                    )
+                    sec = typed_sections_by_id[elem.section]
+                elif sec.type == "AggregatorSection2d":
+                    var cbdi_type = (
+                        "forceBeamColumnCSBDI" if elem.cbdi.include_shear else "forceBeamColumnCBDI"
+                    )
+                    sec = _coerce_aggregator_section2d_for_beam_column(
+                        sec, typed_sections_by_id, uniaxial_defs, uniaxial_def_by_id, cbdi_type
+                    )
                 if sec.type != "FiberSection2d" and sec.type != "ElasticSection2d":
                     abort(beam_col_type + " requires FiberSection2d or ElasticSection2d")
             elem.exclude_frame_rayleigh = (
@@ -2707,10 +2802,25 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             var sec = typed_sections_by_id[elem.section]
             if sec.id < 0:
                 abort("dispBeamColumn2d section not found")
-            sec = _coerce_aggregator_section2d_for_beam_column(
-                sec, typed_sections_by_id, uniaxial_defs, uniaxial_def_by_id, "dispBeamColumn2d"
-            )
-            typed_sections_by_id[elem.section] = sec
+            if sec.type == "AggregatorSection2d" and elem.type not in [
+                "timoshenkoBeamColumn2d",
+                "dispBeamColumnNL2d",
+            ]:
+                elem.section = _planar_aggregator_beam_section(
+                    sec,
+                    typed_sections_by_id,
+                    uniaxial_defs,
+                    uniaxial_def_by_id,
+                    fiber_section_defs,
+                    fiber_section_index_by_id,
+                    fiber_section_cells,
+                    planar_aggregator_beam_sections,
+                )
+                sec = typed_sections_by_id[elem.section]
+            elif sec.type == "AggregatorSection2d":
+                sec = _coerce_aggregator_section2d_for_beam_column(
+                    sec, typed_sections_by_id, uniaxial_defs, uniaxial_def_by_id, elem.type
+                )
             if sec.type != "FiberSection2d" and sec.type != "ElasticSection2d":
                 abort("dispBeamColumn2d requires FiberSection2d or ElasticSection2d")
             if elem.axial_equilibrium and (sec.nd_fiber or sec.type != "FiberSection2d"):
@@ -2802,6 +2912,9 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             if sec.id < 0:
                 abort(beam_col_type + " section not found")
             if sec.type == "AggregatorSection3d":
+                _require_elastic_beam_aggregator(
+                    sec, typed_sections_by_id, uniaxial_defs, uniaxial_def_by_id, beam_col_type
+                )
                 if sec.base_section >= 0:
                     sec = _coerce_aggregator_section3d_for_beam_column(
                         sec, typed_sections_by_id, uniaxial_defs, uniaxial_def_by_id
@@ -6002,7 +6115,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 var dx = b.x - a.x + shift[0]
                 var dy = b.y - a.y + shift[1]
                 var dz = b.z - a.z + shift[2]
-                var lump = 0.5 * mass_elem.rho * sqrt(dx * dx + dy * dy + dz * dz)
+                var lump = lumped_beam_end_mass(mass_elem.rho, sqrt(dx * dx + dy * dy + dz * dz))
                 var width = len(dofs)
                 values.resize(width * width, 0.0)
                 for d in range(ndm):
@@ -6891,7 +7004,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         active_index_by_dof[i] = free_count
         free_count += 1
 
-    if free_count == 0:
+    if free_count == 0 and not recording_only:
         abort("no free dofs")
 
     var system_is_banded = (

@@ -18,10 +18,10 @@ import direct_tcl_support
 from solver_runner import find_solver
 
 
-def run(cmd, env=None, verbose=False):
+def run(cmd, env=None, verbose=False, cwd=None):
     if verbose:
         print("+", " ".join(cmd))
-    subprocess.check_call(cmd, env=env)
+    subprocess.check_call(cmd, env=env, cwd=cwd)
 
 
 def ensure_clean_dir(path: Path) -> None:
@@ -318,6 +318,8 @@ def _normalized_recorder_outputs(recorder: dict):
     if recorder.get("parity", True) is False:
         return []
     rec_type = recorder["type"]
+    if rec_type == "recorder_time":
+        return []
     output = recorder.get("output", rec_type)
     if rec_type in (
         "node_displacement",
@@ -326,6 +328,7 @@ def _normalized_recorder_outputs(recorder: dict):
         "node_acceleration",
         "envelope_node_displacement",
         "envelope_node_acceleration",
+        "envelope_node_reaction",
     ):
         nodes = recorder.get("nodes", [])
         if len(nodes) != 1:
@@ -395,7 +398,11 @@ def _normalized_recorder_outputs(recorder: dict):
 
 
 def _normalize_reference_outputs(
-    case_data: dict | Path, reference_dir: Path, *, strut_dir: Path | None = None
+    case_data: dict | Path,
+    reference_dir: Path,
+    *,
+    strut_dir: Path | None = None,
+    native: bool = False,
 ):
     if isinstance(case_data, Path):
         data = json.loads(case_data.read_text(encoding="utf-8"))
@@ -437,11 +444,16 @@ def _normalize_reference_outputs(
         preserve_existing_targets = all(
             (reference_dir / rel_name).exists() for rel_name in targets
         )
-        source = _reference_output_path(reference_dir, raw_path)
+        source = (
+            reference_dir / raw_path
+            if native
+            else _reference_output_path(reference_dir, raw_path)
+        )
         if source is None or not source.exists():
-            if preserve_existing_targets:
+            if preserve_existing_targets and not native:
                 continue
-            raise SystemExit(f"missing raw OpenSees recorder output: {raw_path}")
+            engine = "Strut" if native else "OpenSees"
+            raise SystemExit(f"missing raw {engine} recorder output: {raw_path}")
         normalized_rows = []
         for line_number, line in enumerate(
             source.read_text(encoding="utf-8").splitlines(), start=1
@@ -457,6 +469,15 @@ def _normalize_reference_outputs(
                 raise SystemExit(
                     f"empty recorder column in {source}, line {line_number}"
                 )
+            if native and envelope and strip_time:
+                if len(parts) % 2 or not all(
+                    math.isfinite(float(time)) for time in parts[::2]
+                ):
+                    raise SystemExit(
+                        f"invalid recorder time/value pairs in {source}, line {line_number}"
+                    )
+                normalized_rows.append(parts[1::2])
+                continue
             if envelope and (group_layout or native_widths) and strip_time:
                 normalized_rows.append(parts)
                 continue
@@ -765,17 +786,17 @@ def _run_case(cleanup: ExitStack) -> None:
     ensure_clean_dir(case_root / "strut")
     if is_tcl:
         strut_cmd = [
-            str(find_solver(repo_root, verbose=verbose)),
+            str(find_solver(repo_root, verbose=verbose).resolve()),
             "--interactive-tcl" if is_interactive_tcl else "--input-tcl",
-            str(runtime_entry_tcl),
+            str(runtime_entry_tcl.resolve()),
             "--output",
-            str(case_root / "strut"),
+            str((case_root / "strut").resolve()),
         ]
         if replay_mode:
             strut_cmd += ["--replay-mode", replay_mode]
         if not is_interactive_tcl:
             recorder_metadata = case_root / "generated" / "recorders.json"
-            strut_cmd += ["--dump-recorders", str(recorder_metadata)]
+            strut_cmd += ["--dump-recorders", str(recorder_metadata.resolve())]
     else:
         strut_cmd = [
             uv,
@@ -787,12 +808,24 @@ def _run_case(cleanup: ExitStack) -> None:
             "--output",
             str(case_root / "strut"),
         ]
-    run(strut_cmd, env=env, verbose=verbose)
+    # Like OpenSees, Strut writes cwd-relative files (for example `print -file`)
+    # into the working directory. Keep them in the case output, not the repo root.
+    run(strut_cmd, env=env, verbose=verbose, cwd=case_root / "strut")
 
-    if is_tcl and not is_interactive_tcl:
+    if is_tcl and is_interactive_tcl:
+        # Tcl channels write beside the script. Keep declared comparison files
+        # together with the solver's recorders before removing the script mirror.
+        for name in manifest_data.get("compare_files", []):
+            source = runtime_entry_tcl.parent / name
+            destination = case_root / "strut" / name
+            if not destination.exists() and source.is_file():
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, destination)
+    elif is_tcl:
         case_data = _merge_direct_tcl_manifest_metadata(
             json.loads(recorder_metadata.read_text()), manifest_path
         )
+        _normalize_reference_outputs(case_data, case_root / "strut", native=True)
         _normalize_reference_outputs(
             case_data, case_root / "reference", strut_dir=case_root / "strut"
         )

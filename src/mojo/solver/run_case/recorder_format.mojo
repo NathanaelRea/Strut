@@ -8,6 +8,7 @@ whenever it cannot prove the result matches, so callers fall back to
 """
 
 from std.ffi import external_call
+from std.math import floor, fma
 from std.memory import bitcast
 
 # Binary64 represents the integral powers of ten exactly through 10^22.
@@ -82,7 +83,7 @@ comptime _NEGATIVE_POWERS = SIMD[DType.float64, 32](
     0.0,
     0.0,
 )
-comptime FAST_PRECISION_LIMIT = 12
+comptime FAST_PRECISION_LIMIT = 17
 
 
 @always_inline
@@ -104,8 +105,8 @@ def format_general(
     """Writes `value` as `%.{precision}g` would and returns the byte count.
 
     Returns 0 when the value or precision is outside the proven fast path:
-    precision above 12, magnitudes outside [1e-11, 1e13), values within
-    1e-15 relative of a power of ten, and scaled values within 2^-13 of a
+    precision above 17, magnitudes outside [1e-11, 1e13), values within
+    1e-15 relative of a power of ten, and scaled values too close to a
     rounding tie. Callers must then use `strfromd`.
     """
     if not 1 <= precision <= FAST_PRECISION_LIMIT:
@@ -132,18 +133,43 @@ def format_general(
     if _near(magnitude, _power(exponent)) or _near(magnitude, _power(exponent + 1)):
         return 0
 
-    # One correctly rounded multiply or divide by an exact power of ten.
-    # The result is below 10^12 < 2^40, so its rounding error is at most
-    # 2^-14. Splitting off the fraction is exact (Sterbenz), and a margin of
-    # 2^-13 around the tie keeps the rounding direction of the exact value.
     var scale = precision - 1 - exponent
-    var scaled = magnitude * _POWERS[scale] if scale >= 0 else magnitude / _POWERS[-scale]
-    var integer = UInt64(scaled)
-    var fraction = scaled - Float64(integer)
-    if abs(fraction - 0.5) <= 0.0001220703125:
-        return 0
-    if fraction > 0.5:
-        integer += 1
+    var integer: UInt64
+    if precision <= 12:
+        # The result is below 2^40. The scaling error is at most 2^-14.
+        var scaled = magnitude * _POWERS[scale] if scale >= 0 else magnitude / _POWERS[-scale]
+        integer = UInt64(scaled)
+        var fraction = scaled - Float64(integer)
+        if abs(fraction - 0.5) <= 0.0001220703125:
+            return 0
+        if fraction > 0.5:
+            integer += 1
+    else:
+        # Recover the scaling error with FMA. The two-product case splits
+        # powers above 22 into two exactly representable factors.
+        var scaled: Float64
+        var correction: Float64
+        # Here the precision is at least 13 and the exponent is at most 12.
+        if scale <= 22:
+            var factor = _POWERS[scale]
+            scaled = magnitude * factor
+            correction = fma(magnitude, factor, -scaled)
+        else:
+            var first = magnitude * 1e22
+            var factor = _POWERS[scale - 22]
+            scaled = first * factor
+            correction = fma(magnitude, 1e22, -first) * factor + fma(first, factor, -scaled)
+        # Keep the integral and fractional parts separate so a rounded
+        # 17-digit product cannot discard the low digits of its correction.
+        integer = UInt64(scaled)
+        var remainder = scaled - Float64(integer) + correction
+        var whole = floor(remainder)
+        var fraction = remainder - whole
+        # The corrections are at most tens of units. This margin exceeds
+        # the rounding error from combining them and forming the fraction.
+        if abs(fraction - 0.5) <= 2.2737367544323206e-13:
+            return 0
+        integer = UInt64(Int64(integer) + Int64(whole) + Int64(fraction > 0.5))
     if integer == UInt64(_POWERS[precision]):
         integer //= 10
         exponent += 1

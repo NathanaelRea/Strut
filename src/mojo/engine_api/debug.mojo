@@ -418,6 +418,10 @@ def _dump_SectionInput(mut out: String, value: SectionInput):
     out += String(6, "\n")
     for i4 in range(6):
         out += String(value.aggregator_order[i4], "\n")
+    out += "aggregator_materials\n"
+    out += String(6, "\n")
+    for i4 in range(6):
+        out += String(value.aggregator_materials[i4], "\n")
     out += "base_section\n"
     out += String(value.base_section, "\n")
     out += "fiber_patch_offset\n"
@@ -4791,6 +4795,8 @@ def _dump_PlainPatternInput(mut out: String, value: PlainPatternInput):
 
 
 def _dump_RecorderInput(mut out: String, value: RecorderInput):
+    out += "node_reaction_flag\n"
+    out += String(value.node_reaction_flag, "\n")
     out += "algorithm_iteration\n"
     out += String(value.algorithm_iteration, "\n")
     out += "query_time\n"

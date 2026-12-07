@@ -14,14 +14,22 @@ from frontends.tcl import (
     load_tcl_case_result,
 )
 from frontends.opensees.commands.recorders import output_stem
-from frontends.tcl.files import TclFileJournal, finish_tcl_journal
+from frontends.tcl.arguments import Raw
+from frontends.tcl.files import (
+    TclFileJournal,
+    create_file_journal_interp,
+    finish_tcl_journal,
+    read_file_journal,
+)
 from frontends.tcl.output_capture import OutputCapture
+from frontends.tcl.recorder_metadata import StagedRecorderFiles, activate_staged_recorders
 from frontends.tcl.session import run_tcl_session_script
 from std.ffi import external_call
 from strut_gpu import require_gpu_backend
 from solver.analysis_failure import is_analysis_failure
 from engine_api import submit_case, run_session_stdio, CaseInput
 from solver.run_case.precheck import precheck_case_input_native, precheck_typed_case
+from solver.run_case.recorder_sink import RecorderStageCallback, RecorderStageContext
 from std.os.path import dirname, realpath
 from solver.run_case.session import SessionProtocol
 from solver.run_case.input_types import _json_get_string
@@ -271,29 +279,29 @@ def run_cli() raises:
                 report_tcl_error(String(error))
                 return
             var exit_code = outcome.exit_code
-            var input = CaseInput()
-            swap(input, outcome.input)
-            if len(input.stages) == 0:
+            if len(outcome.input.stages) == 0:
                 # Model queries and standalone testers finish within the Tcl interpreter.
                 if dump_path != "":
-                    Path(dump_path).write_text(dump_case_input(input))
+                    Path(dump_path).write_text(dump_case_input(outcome.input))
                 finish_tcl_exit(exit_code)
                 return
-            precheck_typed_case(input, not compute_only)
+            precheck_typed_case(outcome.input, not compute_only)
             if dump_path != "":
-                Path(dump_path).write_text(dump_case_input(input))
+                Path(dump_path).write_text(dump_case_input(outcome.input))
             if output_path == "":
                 finish_tcl_exit(exit_code)
                 return
             var load_us = (Int(perf_counter_ns()) - t_load_start) // 1000
-            submit_case(
-                input^,
-                CaseSourceInfo(source, dirname(source)),
+            var journal = TclFileJournal()
+            submit_tcl_case(
+                outcome,
+                source,
                 output_path,
                 profile_path,
                 load_us,
                 backend,
                 explain_backend,
+                journal,
             )
             finish_tcl_exit(exit_code)
             return
@@ -353,17 +361,17 @@ def run_automatic_tcl(
         replay = True
     if not replay and len(outcome.input.stages) > 0:
         try:
-            var input = CaseInput()
-            swap(input, outcome.input)
-            precheck_typed_case(input, not compute_only)
-            submit_case(
-                input^,
-                CaseSourceInfo(source, dirname(source)),
+            precheck_typed_case(outcome.input, not compute_only)
+            submit_tcl_case(
+                outcome,
+                source,
                 output,
                 "",
                 (Int(perf_counter_ns()) - started) // 1000,
                 backend,
                 explain_backend,
+                journal,
+                journal_files=True,
             )
         except error:
             if not is_analysis_failure(error):
@@ -415,17 +423,17 @@ def restart_tcl(
         )
         exit_code = outcome.exit_code
         if len(outcome.input.stages) > 0:
-            var input = CaseInput()
-            swap(input, outcome.input)
-            precheck_typed_case(input, not compute_only)
-            submit_case(
-                input^,
-                CaseSourceInfo(source, dirname(source)),
+            precheck_typed_case(outcome.input, not compute_only)
+            submit_tcl_case(
+                outcome,
+                source,
                 output,
                 "",
                 (Int(perf_counter_ns()) - started) // 1000,
                 backend,
                 explain_backend,
+                journal,
+                journal_files=True,
             )
     except:
         finish_tcl_journal(journal, True)
@@ -437,6 +445,51 @@ def restart_tcl(
     staged_stdout.restore(True)
     staged_stderr.restore(True)
     finish_tcl_exit(exit_code)
+
+
+def submit_tcl_case(
+    mut outcome: TclCaseResult,
+    source: String,
+    output: String,
+    profile: String,
+    load_us: Int,
+    backend: String,
+    explain_backend: Bool,
+    mut journal: TclFileJournal,
+    journal_files: Bool = False,
+) raises:
+    var interp: Optional[Raw] = None
+    if journal_files and len(outcome.recorder_sources) > 0:
+        interp = create_file_journal_interp()
+    var sinks = StagedRecorderFiles(interp)
+    try:
+        sinks.attach(outcome.input, output, outcome.recorder_sources, outcome.recorder_tags)
+        var context = RecorderStageContext(unsafe_from_address=Int(Pointer(to=sinks)))
+        var input = CaseInput()
+        swap(input, outcome.input)
+        submit_case(
+            input^,
+            CaseSourceInfo(source, dirname(source)),
+            output,
+            profile,
+            load_us,
+            backend,
+            explain_backend,
+            recorder_stage=RecorderStageCallback(context, activate_staged_recorders),
+        )
+        sinks.close()
+    except error:
+        # OpenSees writes the accumulated envelope on recorder destruction.
+        # Preserve the analysis failure if finalizing the output fails too.
+        try:
+            sinks.close()
+        except:
+            pass
+        raise error
+    finally:
+        if interp:
+            journal.append(read_file_journal(interp.value()))
+            external_call["Tcl_DeleteInterp", NoneType](interp.value())
 
 
 def default_case_output(path: String) -> String:

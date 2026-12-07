@@ -4,6 +4,41 @@ Strut matches the pinned OpenSees 3.8.0 behavior, including behavior that looks 
 
 Each entry gives the source location, the effect, what Strut does, and where it shows up in tests. "Reproduced" means Strut copies the behavior. "Disabled" means the parity case is switched off and its `disabled_reason` has the measured difference.
 
+## Drift recorder ignores the `-load` alias for `-time`
+
+- **Source:** `recorder/TclRecorderCommands.cpp:313`, `:1134–1142`, and `:1623–1643`.
+- **Effect:** Tcl node and element recorders accept both flags. The drift recorder silently ignores `-load` and writes only the response columns.
+- **Strut:** follows the same flag behavior for Tcl recorder files.
+- **Tests:** `test_tcl_recorder_output.py` compares both flags against OpenSees 3.8.0 in staged and live mode.
+
+## SectionAggregator substitutes finite flexibility for zero trial stiffness
+
+- **Source** `material/section/SectionAggregator.cpp:530–559`.
+- **Effect** A perfectly plastic addition keeps its zero tangent, but the force-based element receives a flexibility of `1e14` for that addition and can keep iterating through a plastic plateau.
+- **Strut** Uses the same flexibility in the 2D force-based beam compatibility iteration.
+- **Tests** The `elastic-pp` cases in `test_aggregator_cantilever` compare base reactions and section responses. The displacement-based cases continue past yield, while the force-based ones cover the singular tangent described below.
+
+## OpenBLAS kernel dispatch changes plastic-hinge convergence
+
+- **Source** `system_of_eqn/linearSOE/bandGEN/BandGenLinLapackSolver.cpp:109–139` and `system_of_eqn/linearSOE/fullGEN/FullGenLinLapackSolver.cpp:111–129`. The locked OpenSees Tcl 3.8.0 conda-forge package is a CMake Release build with GCC 15.3. It links OpenBLAS 0.3.34 built with OpenMP, LAPACK, and dynamic CPU kernel dispatch. The three-equation cantilever reaches `dgbsv → dgbtrf → dgbtf2 → dger → daxpy`. With `OPENBLAS_CORETYPE=Haswell`, the two-entry update uses separate multiply and add instructions. The Haswell kernel only fuses complete 16-entry blocks for this unit-stride update. The Cooperlake kernel fuses the short update too. `DisplacementControl::update` calls the C++ `Vector::addVector` loop, which uses separate multiply and add instructions in the same executable (`analysis/integrator/DisplacementControl.cpp:330–336`, `matrix/Vector.cpp:253–281`).
+- **Effect** With an ElasticPP moment addition, OpenSees `BandGeneral` running Haswell stops at the first plastic step. It commits 33 steps for the standalone Aggregator and 66 for the elastic-base Aggregator, both ending at a base moment of 990. With Cooperlake it completes 100 steps at a base moment of 1000. `FullGeneral` stops at first yield with either kernel.
+- **Strut** Uses separate multiply and add operations for band elimination and displacement corrections across models. Live Tcl matches the Haswell reference through the last committed step. Forced staged Tcl commits one additional step before nonconvergence, recording 34 or 67 steps and ending at a base moment of 1000.
+- **Tests** The `elastic-pp` force-based cases in `test_aggregator_cantilever` pin Haswell. The six staged comparisons verify the common recorder prefix and mark the measured extra step as an expected failure.
+
+## A nested SectionAggregator can lose a base response
+
+- **Source** `material/section/SectionAggregator.cpp:212–217, 270–274, 539–546`. The inner and outer matrices from `getSectionFlexibility` share storage and can have different strides.
+- **Effect** When the base is itself an Aggregator with elastic `P` and `Mz` and the outer Aggregator adds `Steel01` in `Mz`, the pinned Tcl force-based cantilever reports zero force for the base `Mz` slot. Its final base moment is 1126.18, as if only one `Mz` response were present.
+- **Strut** Reproduces the overlapping matrix copy in the 2D beam's section tangent and flexibility.
+- **Tests** `test_nested_aggregator_cantilever` checks both moment slots step by step.
+
+## A padded Tcl nodal load fails only when applied
+
+- **Source** `modelbuilder/tcl/TclModelBuilder.cpp:1684–1696`, `domain/node/NodalLoad.cpp:123–139`, and `domain/node/Node.cpp:937–944`.
+- **Effect** The legacy Tcl `load` command sizes the load vector from its arguments. A six-entry load on a three-DOF node is accepted when defined and discarded during analysis, which leaves the Ex2b displacement-control step without a lateral reference load.
+- **Strut** The parity harness truncates the published Ex2b load vector to three entries before either engine runs, so both perform the pushover.
+- **Cases** `opensees_example_ex2b_canti2d_inelasticsection_push`.
+
 ## Reliability start-point file uses its last number for every variable
 
 - **Source:** `reliability/tcl/TclReliabilityBuilder.cpp:3581–3611` and `interpreter/OpenSeesReliabilityCommands.cpp:1684–1725`.
@@ -3550,6 +3585,14 @@ in `scripts/direct_tcl_support.py`. The CLI regression exercises the original
 - **Source** `system_of_eqn/eigenSOE/ArpackSolver.cpp:205–236, 370–382` asks ARPACK to choose the starting residual and extracts the returned Ritz vectors. In the bundled reference source, `OTHER/ARPACK/dgetv0.f:164, 203–206, 236` saves and advances the random seed across calls.
 - **Effect** Rebuilding the same two-storey portal frame with `wipe` before each `eigen(4)` in one OpenSeesPy 3.8.0 process gives mode 1 node 3 horizontal components of `+0.440364015`, `-0.440364015`, `+0.440364015`, `-0.440364015`, `+0.440364015`. Eigenvalues agree to numerical precision.
 - **Strut** Keeps the orientation produced by its eigensolver. The assembled stiffness and mass do not determine which of the OpenSees orientations will occur.
+- **Case** `test_node_range_eigen_recorder` covers the signed output of one `eigen 2` call in a fresh Tcl process.
+
+## Ordinary nodal reactions include mass-proportional Rayleigh damping
+
+- **Source** `domain/node/Node.cpp:2167–2192` handles flag 0 in a separate `if`, then enters the `else` attached to flag 1. `recorder/NodeRecorder.cpp:547–552` and `recorder/EnvelopeNodeRecorder.cpp:548–553` select the flag when a recorder samples.
+- **Effect** A `reaction` recorder adds the nodal mass-proportional damping term even though it omits inertia and element Rayleigh forces. Its sample replaces the stored reaction at every node. The `nodalRayleighForces` response has the opposite sign and leaves the stored reactions alone.
+- **Strut** Includes the nodal damping term and updates `nodeReaction` from the domain reaction sample.
+- **Cases** `test_reaction_recorder_responses_match_opensees` compares recorder files and the stored reactions on a damped Tcl truss. `test_transient_reaction_recorder_matches_across_frontends` compares ordinary reaction recorder files across staged Tcl, live Tcl and OpenSeesPy.
 
 ## ARPACK can return a mode after the shift solve fails
 

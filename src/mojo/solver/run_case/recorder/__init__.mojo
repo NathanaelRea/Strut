@@ -1,6 +1,6 @@
 from solver.run_case.recorder_sink import RecorderSink
 from .beam_geometry import beam_local_values, beam_spatial_deformation
-from solver.assembly.context import lagrange_constraint_force, auto_constraint_force
+from .node_reaction import nodal_reaction_sample, resisting_reaction
 from elements.sfi_mvlem_3d import (
     sfi_mvlem_3d_inertia_correction,
     sfi_mvlem_3d_recorded_force,
@@ -86,6 +86,7 @@ struct RecorderSampler[mode: Int](Movable):
     var elem_force_values: List[List[Float64]]
     var output: RecorderOutput[Self.indexed, Self.mode == RecorderMode.StaticFinal]
     var node_values: List[Float64]
+    var reaction_nodal_mass: List[Float64]
     var rayleigh: RayleighInput
 
     def __init__(
@@ -104,6 +105,7 @@ struct RecorderSampler[mode: Int](Movable):
         self.elem_force_values = []
         self.output = RecorderOutput[Self.indexed, Self.mode == RecorderMode.StaticFinal]()
         self.node_values = []
+        self.reaction_nodal_mass = []
         comptime if Self.transient:
             if _has_recorder_type(recorders, RecorderTypeTag.ElementForce) or _has_recorder_type(
                 recorders, RecorderTypeTag.EnvelopeElementForce
@@ -129,6 +131,8 @@ struct RecorderSampler[mode: Int](Movable):
         mut buffers: List[String],
         mut F_int_reaction: List[Float64],
         F_ext_step: List[Float64],
+        mut reaction_sample: List[Float64],
+        capture_reactions: Bool,
         out_dir: Optional[Path] = None,
         refresh_updated_reactions: Bool = False,
         node_displacement: List[Float64] = [],
@@ -204,6 +208,8 @@ struct RecorderSampler[mode: Int](Movable):
         )[]
         var sfi_reactions_updated = False
         var use_solver_internal = use_solver_internal_for_reaction
+        var sampled_reaction_flag = -2
+        var nodal_reactions: List[Float64] = []
         ref displacement = (
             Pointer(to=node_displacement) if keep_element_displacement else Pointer(to=u)
         )[]
@@ -236,6 +242,10 @@ struct RecorderSampler[mode: Int](Movable):
                         sink[].field(t)
             if rec.query_time and not rec.sink:
                 self.output.append_named(files, buffers, rec.output + "_time.out", [t])
+            if rec.type_tag == RecorderTypeTag.SessionTime:
+                if not rec.sink:
+                    self.output.append_named(files, buffers, rec.output, [t])
+                continue
             comptime if Self.mode != RecorderMode.StaticFinal:
                 if rec.type_tag == RecorderTypeTag.ElementMaterialStressStrain:
                     _append_material_recorder_rows(
@@ -249,10 +259,6 @@ struct RecorderSampler[mode: Int](Movable):
                         elem_uniaxial_state_ids,
                         uniaxial_states,
                     )
-                    continue
-                if rec.type_tag == RecorderTypeTag.SessionTime:
-                    if not rec.sink:
-                        self.output.append_named(files, buffers, rec.output, [t])
                     continue
             if (
                 rec.type_tag == RecorderTypeTag.NodeDisplacement
@@ -344,7 +350,8 @@ struct RecorderSampler[mode: Int](Movable):
                     var elem_index = self.output.element_index(model, rec, r, eidx)
                     var values: List[Float64] = []
                     if rec.continuum_response == "recorderTime":
-                        values.append(t)
+                        if not rec.sink:
+                            values.append(t)
                     elif rec.continuum_response.startswith("beamDynamic "):
                         values.resize(typed_elements[elem_index].dof_count, 0.0)
                         dynamic_element_force(
@@ -913,25 +920,52 @@ struct RecorderSampler[mode: Int](Movable):
                         ).as_imm()
                     )
                 )[]
+                var selected_only = (
+                    not capture_reactions
+                    and rec.node_reaction_flag == 0
+                    and len(assembly.auto_constraint_weights) == 0
+                    and len(rayleigh.node_alpha_m) == 0
+                )
+                var add_nodal_damping = selected_only and rayleigh.alpha_m != 0.0
+                if add_nodal_damping and len(self.reaction_nodal_mass) == 0:
+                    self.reaction_nodal_mass.resize(model.total_dofs, 0.0)
+                    for mass in model.nodal_masses:
+                        var node = id_to_index[mass.node]
+                        var dof = model.assembly.node_response_dof(node, mass.dof)
+                        self.reaction_nodal_mass[dof] += mass.value
+                if not selected_only and sampled_reaction_flag != rec.node_reaction_flag:
+                    # nodalRayleighForces reads damping directly and leaves the
+                    # domain reaction from earlier recorders in place.
+                    if (
+                        capture_reactions
+                        and sampled_reaction_flag >= 0
+                        and rec.node_reaction_flag < 0
+                    ):
+                        swap(reaction_sample, nodal_reactions)
+                    nodal_reactions = nodal_reaction_sample(
+                        model,
+                        assembly,
+                        u,
+                        v,
+                        a,
+                        internal_forces,
+                        F_ext_step,
+                        rayleigh,
+                        rec.node_reaction_flag,
+                    )
+                    sampled_reaction_flag = rec.node_reaction_flag
                 for nidx in range(rec.node_count):
                     var dof_index_base = self.output.node_dof_index_base(model, rec, r, nidx)
                     self.node_values.resize(rec.dof_count, 0.0)
                     for j in range(rec.dof_count):
                         var dof_index = self.output.node_dof(model, rec, dof_index_base, j)
-                        self.node_values[j] = (
-                            internal_forces[dof_index]
-                            - F_ext_step[dof_index]
-                            - auto_constraint_force(
-                                model.assembly, assembly.auto_constraint_weights, dof_index, u
+                        self.node_values[j] = resisting_reaction(
+                            model, assembly, u, internal_forces, F_ext_step, dof_index
+                        ) if selected_only else nodal_reactions[dof_index]
+                        if add_nodal_damping:
+                            self.node_values[j] += self.reaction_nodal_mass[dof_index] * (
+                                rayleigh.alpha_m * v[dof_index]
                             )
-                            - lagrange_constraint_force(
-                                model.assembly,
-                                dof_index,
-                                u,
-                                assembly.lagrange_sp,
-                                assembly.lagrange_mp,
-                            )
-                        )
                     self.output.emit[RecorderTarget.Node](
                         model, rec, r, nidx, 0, files, buffers, out_dir, self.node_values
                     )
@@ -1046,6 +1080,8 @@ struct RecorderSampler[mode: Int](Movable):
                         )
             elif rec.type_tag != RecorderTypeTag.ModalEigen:
                 abort("unsupported recorder type")
+        if capture_reactions and sampled_reaction_flag >= 0:
+            swap(reaction_sample, nodal_reactions)
         if active_sink:
             active_sink.value()[].commit()
 
@@ -1145,32 +1181,56 @@ def sample_explicit_displacement(
     u: List[Float64],
     mut state: TransientState,
     recorders: List[RecorderInput],
-    index: Int,
+    indices: List[Int],
     time: Float64,
     mut files: List[String],
     mut buffers: List[String],
-):
-    if index < 0 or index >= len(recorders):
-        abort("explicit recorder index out of range")
-    ref recorder = recorders[index]
-    if recorder.type_tag != RecorderTypeTag.NodeDisplacement:
-        abort("explicit recorder sample requires a node displacement recorder")
-    if not should_sample_transient(state, recorder, index, time):
-        return
-    for node_slot in range(recorder.node_count):
-        var node_id = model.recorder_nodes_pool[recorder.node_offset + node_slot]
-        var values: List[Float64] = []
-        for dof_slot in range(recorder.dof_count):
-            var dof = model.recorder_dofs_pool[recorder.dof_offset + dof_slot]
-            values.append(
-                u[node_dof_index(model.assembly.id_to_index[node_id], dof, model.assembly.ndf)]
-            )
-        _append_output(
-            files,
-            buffers,
-            recorder_filename[RecorderTarget.Node](recorder.output, node_id),
-            _format_values_line(values),
-        )
+) raises:
+    var active_sink: Optional[Pointer[RecorderSink, MutUntrackedOrigin]] = None
+    var previous_index = -1
+    for index in indices:
+        if index < 0 or index >= len(recorders):
+            abort("explicit recorder index out of range")
+        ref recorder = recorders[index]
+        if recorder.type_tag != RecorderTypeTag.NodeDisplacement:
+            abort("explicit recorder sample requires a node displacement recorder")
+        if not should_sample_transient(state, recorder, index, time):
+            continue
+        # A new explicit record command restarts the ascending index sequence.
+        if active_sink and (
+            not recorder.sink
+            or recorder.sink.value() != active_sink.value()
+            or index <= previous_index
+        ):
+            active_sink.value()[].commit()
+            active_sink = None
+        if recorder.sink and not active_sink:
+            active_sink = recorder.sink
+            var sink = active_sink.value()
+            sink[].begin()
+            if sink[].include_time:
+                sink[].field(time)
+        previous_index = index
+        for node_slot in range(recorder.node_count):
+            var node_id = model.recorder_nodes_pool[recorder.node_offset + node_slot]
+            var values: List[Float64] = []
+            for dof_slot in range(recorder.dof_count):
+                var dof = model.recorder_dofs_pool[recorder.dof_offset + dof_slot]
+                values.append(
+                    u[node_dof_index(model.assembly.id_to_index[node_id], dof, model.assembly.ndf)]
+                )
+            if active_sink:
+                for value in values:
+                    active_sink.value()[].field(value)
+            else:
+                _append_output(
+                    files,
+                    buffers,
+                    recorder_filename[RecorderTarget.Node](recorder.output, node_id),
+                    _format_values_line(values),
+                )
+    if active_sink:
+        active_sink.value()[].commit()
 
 
 def sfi_wall_record_transient_force(

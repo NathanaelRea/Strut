@@ -39,6 +39,52 @@ wipe
 """
 
 
+@pytest.mark.parametrize(
+    "flags",
+    [[], ["--interactive-tcl"], ["--input-tcl"]],
+    ids=["default", "interactive", "staged"],
+)
+def test_node_range_eigen_recorder(tmp_path, flags):
+    script = tmp_path / "model.tcl"
+    script.write_text("""\
+model basic -ndm 2 -ndf 3
+node 1 0 0
+node 2 0 100
+node 3 0 200
+fix 1 1 1 1
+mass 2 1 1 0
+mass 3 1 1 0
+geomTransf Linear 1
+element elasticBeamColumn 1 1 2 10 1000 1000 1
+element elasticBeamColumn 2 2 3 10 1000 1000 1
+recorder Node -file mode1.out -nodeRange 2 3 -dof 1 {eigen 1}
+eigen 2
+record
+""")
+    pinned = opensees_executable()
+    if not pinned.is_file():
+        pytest.skip("Pinned OpenSees unavailable")
+    subprocess.run([pinned, script], cwd=tmp_path, capture_output=True, check=True)
+    expected = (tmp_path / "mode1.out").read_text().split()
+    output = tmp_path / "native"
+    result = subprocess.run(
+        [find_solver(ROOT), *flags, script, "--output", output],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if flags == ["--input-tcl"]:
+        assert result.returncode != 0
+        assert (
+            "recorder: unsupported Node eigen recorder in staged Tcl" in result.stderr
+        )
+        assert not (output / "mode1.out").exists()
+    else:
+        assert result.returncode == 0, result.stderr
+        assert (output / "mode1.out").read_text().split() == expected
+
+
 def test_modal_recorder_physical_files_and_removal(tmp_path):
     pinned = opensees_executable()
     if not pinned.is_file():
