@@ -182,6 +182,8 @@ def test_cli_rejects_invalid_input_cache(tmp_path):
 def test_automatic_query_unwinds_catch_and_replays_output(tmp_path):
     script = tmp_path / "query.tcl"
     (tmp_path / "trace.out").write_text("original\n")
+    existing_directory = tmp_path / "existing"
+    existing_directory.mkdir()
     (tmp_path / "query_body.tcl").write_text(
         """
 proc check_result {} {
@@ -201,6 +203,7 @@ puts "before analysis"
 set trace [open trace.out a]
 puts $trace "appended once"
 close $trace
+if {![catch {open existing w}]} {error "opened a directory for writing"}
 model basic -ndm 1 -ndf 1
 node 1 0
 node 2 1
@@ -222,8 +225,9 @@ source query_body.tcl
     result = run_cli(script.name, cwd=tmp_path)
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines() == ["before analysis", "query completed"]
-    assert (tmp_path / "trace.out").read_text() == "original\n"
-    assert (tmp_path / "query" / "trace.out").read_text() == "original\nappended once\n"
+    assert (tmp_path / "trace.out").read_text() == "original\nappended once\n"
+    assert not (tmp_path / "query" / "trace.out").exists()
+    assert existing_directory.is_dir()
 
 
 def test_automatic_keeps_staged_recorder_files(tmp_path):
