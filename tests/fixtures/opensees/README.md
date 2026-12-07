@@ -17,7 +17,7 @@ Gallery copies of wiki models are omitted. The Chopra two-storey frames, SteelBu
 
 These are listed in `reference-data.lock.json` and in the fixture `.gitignore`:
 
-- **Ground motions** (`*.AT2`, `*.acc`, `A10000.tcl`, ...). These are PEER and other earthquake records, which have their own terms of use. Each file is pinned by its own sha256 and by the sha256 of the wiki download it comes from.
+- **Ground motions** (`*.AT2`, `*.acc`, `A10000.tcl`, ...). These are PEER and other earthquake records, which have their own terms of use. Each file is pinned by its own sha256 and by the sha256 of its source file or archive. OpenSees wiki sources are fetched from a commit-pinned mirror on the `reference-data` branch, with the original URLs as fallbacks.
 - The gallery's `elCentro.at2` is installed into both `content/validation/Basic` and `content/en/examples/NewmarkFamily` from commit-pinned raw URLs and verified by SHA-256.
 The direct-Tcl parity cases read these files. Unit tests do not: they copy the example Tcl into a temporary directory and write synthetic motions from `scripts/synthetic_ground_motion.py` next to it. Never write synthetic files over the real ones here.
 
