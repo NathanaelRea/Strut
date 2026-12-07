@@ -18,10 +18,10 @@ import direct_tcl_support
 from solver_runner import find_solver
 
 
-def run(cmd, env=None, verbose=False):
+def run(cmd, env=None, verbose=False, cwd=None):
     if verbose:
         print("+", " ".join(cmd))
-    subprocess.check_call(cmd, env=env)
+    subprocess.check_call(cmd, env=env, cwd=cwd)
 
 
 def ensure_clean_dir(path: Path) -> None:
@@ -785,17 +785,17 @@ def _run_case(cleanup: ExitStack) -> None:
     ensure_clean_dir(case_root / "strut")
     if is_tcl:
         strut_cmd = [
-            str(find_solver(repo_root, verbose=verbose)),
+            str(find_solver(repo_root, verbose=verbose).resolve()),
             "--interactive-tcl" if is_interactive_tcl else "--input-tcl",
-            str(runtime_entry_tcl),
+            str(runtime_entry_tcl.resolve()),
             "--output",
-            str(case_root / "strut"),
+            str((case_root / "strut").resolve()),
         ]
         if replay_mode:
             strut_cmd += ["--replay-mode", replay_mode]
         if not is_interactive_tcl:
             recorder_metadata = case_root / "generated" / "recorders.json"
-            strut_cmd += ["--dump-recorders", str(recorder_metadata)]
+            strut_cmd += ["--dump-recorders", str(recorder_metadata.resolve())]
     else:
         strut_cmd = [
             uv,
@@ -807,7 +807,9 @@ def _run_case(cleanup: ExitStack) -> None:
             "--output",
             str(case_root / "strut"),
         ]
-    run(strut_cmd, env=env, verbose=verbose)
+    # Like OpenSees, Strut writes cwd-relative files (for example `print -file`)
+    # into the working directory. Keep them in the case output, not the repo root.
+    run(strut_cmd, env=env, verbose=verbose, cwd=case_root / "strut")
 
     if is_tcl and is_interactive_tcl:
         # Tcl channels write beside the script. Keep declared comparison files
