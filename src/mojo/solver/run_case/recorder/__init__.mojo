@@ -1,6 +1,6 @@
 from solver.run_case.recorder_sink import RecorderSink
 from .beam_geometry import beam_local_values, beam_spatial_deformation
-from .node_reaction import nodal_reaction_sample
+from .node_reaction import nodal_reaction_sample, resisting_reaction
 from elements.sfi_mvlem_3d import (
     sfi_mvlem_3d_inertia_correction,
     sfi_mvlem_3d_recorded_force,
@@ -86,6 +86,7 @@ struct RecorderSampler[mode: Int](Movable):
     var elem_force_values: List[List[Float64]]
     var output: RecorderOutput[Self.indexed, Self.mode == RecorderMode.StaticFinal]
     var node_values: List[Float64]
+    var reaction_nodal_mass: List[Float64]
     var rayleigh: RayleighInput
 
     def __init__(
@@ -104,6 +105,7 @@ struct RecorderSampler[mode: Int](Movable):
         self.elem_force_values = []
         self.output = RecorderOutput[Self.indexed, Self.mode == RecorderMode.StaticFinal]()
         self.node_values = []
+        self.reaction_nodal_mass = []
         comptime if Self.transient:
             if _has_recorder_type(recorders, RecorderTypeTag.ElementForce) or _has_recorder_type(
                 recorders, RecorderTypeTag.EnvelopeElementForce
@@ -918,7 +920,20 @@ struct RecorderSampler[mode: Int](Movable):
                         ).as_imm()
                     )
                 )[]
-                if sampled_reaction_flag != rec.node_reaction_flag:
+                var selected_only = (
+                    not capture_reactions
+                    and rec.node_reaction_flag == 0
+                    and len(assembly.auto_constraint_weights) == 0
+                    and len(rayleigh.node_alpha_m) == 0
+                )
+                var add_nodal_damping = selected_only and rayleigh.alpha_m != 0.0
+                if add_nodal_damping and len(self.reaction_nodal_mass) == 0:
+                    self.reaction_nodal_mass.resize(model.total_dofs, 0.0)
+                    for mass in model.nodal_masses:
+                        var node = id_to_index[mass.node]
+                        var dof = model.assembly.node_response_dof(node, mass.dof)
+                        self.reaction_nodal_mass[dof] += mass.value
+                if not selected_only and sampled_reaction_flag != rec.node_reaction_flag:
                     # nodalRayleighForces reads damping directly and leaves the
                     # domain reaction from earlier recorders in place.
                     if (
@@ -944,7 +959,13 @@ struct RecorderSampler[mode: Int](Movable):
                     self.node_values.resize(rec.dof_count, 0.0)
                     for j in range(rec.dof_count):
                         var dof_index = self.output.node_dof(model, rec, dof_index_base, j)
-                        self.node_values[j] = nodal_reactions[dof_index]
+                        self.node_values[j] = resisting_reaction(
+                            model, assembly, u, internal_forces, F_ext_step, dof_index
+                        ) if selected_only else nodal_reactions[dof_index]
+                        if add_nodal_damping:
+                            self.node_values[j] += self.reaction_nodal_mass[dof_index] * (
+                                rayleigh.alpha_m * v[dof_index]
+                            )
                     self.output.emit[RecorderTarget.Node](
                         model, rec, r, nidx, 0, files, buffers, out_dir, self.node_values
                     )

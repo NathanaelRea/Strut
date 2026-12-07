@@ -1,4 +1,4 @@
-from solver.assembly.context import AssemblyState, auto_constraint_force, lagrange_constraint_force
+from solver.assembly.context import AssemblyState, lagrange_constraint_force
 from solver.run_case.analysis_context import AnalysisModel
 from solver.run_case.input_types import RayleighInput
 from .element_dynamic_force import (
@@ -16,11 +16,12 @@ def resisting_reaction(
     internal: List[Float64],
     external: List[Float64],
     dof: Int,
+    auto_force: Float64 = 0.0,
 ) raises -> Float64:
     return (
         internal[dof]
         - external[dof]
-        - auto_constraint_force(model.assembly, state.auto_constraint_weights, dof, displacement)
+        - auto_force
         - lagrange_constraint_force(
             model.assembly, dof, displacement, state.lagrange_sp, state.lagrange_mp
         )
@@ -40,8 +41,25 @@ def nodal_reaction_sample(
 ) raises -> List[Float64]:
     var values = List[Float64](length=model.total_dofs, fill=0.0)
     if flag == 0 or flag == 1:
+        ref assembly = model.assembly
+        for i in range(len(state.auto_constraint_weights)):
+            ref group = assembly.auto_groups[i]
+            var element = assembly.elem_id_to_index[group.element]
+            var offset = assembly.elem_dof_offsets[element]
+            var width = assembly.elem_dof_offsets[element + 1] - offset
+            var weight = state.auto_constraint_weights[i]
+            for row in range(width):
+                ref force = values[assembly.elem_dof_pool[offset + row]]
+                for column in range(width):
+                    force += (
+                        weight
+                        * group.tangent[row * width + column]
+                        * displacement[assembly.elem_dof_pool[offset + column]]
+                    )
         for dof in range(len(values)):
-            values[dof] = resisting_reaction(model, state, displacement, internal, external, dof)
+            values[dof] = resisting_reaction(
+                model, state, displacement, internal, external, dof, values[dof]
+            )
 
     # Node::resetReactionForce adds nodal mass-proportional damping for all
     # three flags. The separate nodalRayleighForces output has the opposite sign.
