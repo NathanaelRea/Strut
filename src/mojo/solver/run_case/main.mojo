@@ -552,8 +552,7 @@ def run_case_input(
         var stage_rayleigh_beta_k_init = rayleigh_beta_k_init
         var stage_rayleigh_beta_k_comm = rayleigh_beta_k_comm
         var stage_rayleigh = rayleigh.copy()
-        if session:
-            step_result.applied_rayleigh = stage_rayleigh
+        step_result.applied_rayleigh = stage_rayleigh
         var committed_pattern_scale = 0.0
         # The frozen loads are the baseline for each command. The active state
         # also retains the last command's stage-local constants for session queries.
@@ -778,6 +777,8 @@ def run_case_input(
                         transient_output_buffers,
                         internal,
                         external,
+                        step_result.reaction_sample,
+                        Bool(step_result.callbacks),
                         F_int=internal.copy(),
                         use_solver_internal_for_reaction=True,
                         rayleigh=step_result.applied_rayleigh,
@@ -788,9 +789,9 @@ def run_case_input(
                         var times = Dict[String, Float64]()
                         for i in range(len(recorders)):
                             times[recorders[i].output] = transient_state.next_sample_times[i]
-                        step_result.save_recorder_seed(RecorderSeed(times^))
+                        step_result.reply_recording(RecorderSeed(times^))
                     else:
-                        step_result.acknowledge()
+                        step_result.reply_recording()
                     continue
                 if op == "responseSpectrumAnalysis":
                     var index = command.query.section
@@ -849,12 +850,15 @@ def run_case_input(
                         transient_output_buffers,
                         internal,
                         external,
+                        step_result.reaction_sample,
+                        Bool(step_result.callbacks),
                         F_int=internal.copy(),
                         use_solver_internal_for_reaction=True,
+                        rayleigh=step_result.applied_rayleigh,
                     )
                     sampler.output.finish(transient_output_files, transient_output_buffers, out_dir)
                     step_result.path_reference.clear()
-                    step_result.acknowledge()
+                    step_result.reply_recording()
                     continue
                 if op == "reset":
                     var supported = not has_removed_entities
@@ -1541,8 +1545,7 @@ def run_case_input(
                 transient_output_files,
                 transient_output_buffers,
             )
-            if session:
-                step_result.applied_rayleigh = stage_rayleigh
+            step_result.applied_rayleigh = stage_rayleigh
             var stage_final_pattern_scale = 0.0
             if stage_type_tag == AnalysisTypeTag.StaticLinear:
                 step_result.number_equations(free_index, len(free), stage_analysis.constraints_tag)
@@ -1936,6 +1939,9 @@ def run_case_input(
             static_output_buffers,
             F_int_reaction,
             F_ext_reaction,
+            step_result.reaction_sample,
+            Bool(step_result.callbacks),
+            rayleigh=rayleigh,
             out_dir=out_dir,
         )
         sampler.output.finish(static_output_files, static_output_buffers, out_dir)

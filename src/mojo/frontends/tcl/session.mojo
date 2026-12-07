@@ -1,5 +1,4 @@
 from solver.run_case.recorder_sink import RecorderSink, copy_recorder_rows
-from solver.parallel import unsafe_untrack
 from frontends.opensees.reply import Reply
 from tag_types import AnalysisAlgorithmTag, IntegratorTypeTag
 from frontends.opensees.commands.stochastic_process import definition_commands
@@ -375,9 +374,6 @@ struct _TclSessionScript:
                         "envelope_node_reaction" if args.token(1)
                         == "EnvelopeNode" else "node_reaction"
                     )
-                    if rec.node_reaction_flag >= 0:
-                        # The session owns this cache and waits for the sampler before querying it.
-                        rec.reaction_cache = unsafe_untrack(Pointer(to=self.session.reactions))
             elif rec.type_tag == RecorderTypeTag.Drift:
                 group.category = "drift"
             elif rec.type_tag == RecorderTypeTag.SessionTime:
@@ -484,60 +480,6 @@ struct _TclSessionScript:
             if not used:
                 _ = self.recorder_groups.pop(index)
 
-    def record_static(mut self) raises:
-        for index in range(len(self.recorder_groups)):
-            ref group = self.recorder_groups[index]
-            if group.algorithm_iteration:
-                continue
-            var row: List[Float64] = []
-            var active = False
-            for rec in self.session.builder.input.recorders:
-                if not rec.sink or rec.sink.value() != group.sink.value():
-                    continue
-                require(
-                    rec.type_tag
-                    in [
-                        RecorderTypeTag.NodeDisplacement,
-                        RecorderTypeTag.ElementForce,
-                        RecorderTypeTag.SessionTime,
-                    ],
-                    "explicit static record response",
-                )
-                active = True
-                require(rec.delta_t == 0.0, "explicit static record with -dT")
-                if rec.type_tag == RecorderTypeTag.NodeDisplacement:
-                    var tag = self.session.builder.input.recorder_nodes_pool[rec.node_offset]
-                    var values: List[Float64] = []
-                    if self.session.opened:
-                        var response = self.session.solver.node_state(tag)
-                        swap(values, response.values)
-                    else:
-                        values.resize(self.session.builder.nodes[tag].ndf, 0.0)
-                    for i in range(rec.dof_count):
-                        var dof = self.session.builder.input.recorder_dofs_pool[rec.dof_offset + i]
-                        row.append(values[dof - 1])
-                elif rec.type_tag == RecorderTypeTag.ElementForce:
-                    var tag = self.session.builder.input.recorder_elements_pool[rec.element_offset]
-                    var values: List[Float64] = []
-                    if self.session.opened:
-                        values = self.session.solver.element_response(tag, "element_force")
-                        for i in range(len(values)):
-                            if not group.lower_force or i % 2 == 0:
-                                row.append(values[i])
-                    else:
-                        values.resize(2 * self.session.builder.dofs, 0.0)
-                        for value in values:
-                            row.append(value)
-            if active and group.sink:
-                var sink = group.sink.value()
-                sink[].begin()
-                if group.include_time:
-                    sink[].field(self.session.time)
-                for value in row:
-                    sink[].field(value)
-                sink[].commit()
-                sink[].flush()
-
     def recorder_value(mut self, args: TclArgs) raises -> Float64:
         expect(args.count() >= 3, "recorderValue expects recorder tag and column")
         var tag = args.integer(1)
@@ -577,10 +519,9 @@ struct _TclSessionScript:
             return
         copy_recorder_rows(group.sink_path, destination, group.include_time)
 
-    def script_path(self, name: String) raises -> String:
-        require(name != "" and not name.startswith("/") and not name.startswith("|"), "open path")
-        for component in name.split("/"):
-            require(String(component) != "..", "open path outside the script directory")
+    def script_path(self, name: String) -> String:
+        if name == "" or name.startswith("/") or name.startswith("~"):
+            return name.copy()
         return self.session.source.case_dir + "/" + name
 
     def readable_path(mut self, name: String) raises -> String:
@@ -951,19 +892,9 @@ def _session_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
             return 0
         if command == "initialize" or command == "record":
             var has_modal_recorder = state[].has_active_modal_recorders()
-            var has_reaction_recorder = False
-            for recorder in state[].session.builder.input.recorders:
-                has_reaction_recorder = (
-                    has_reaction_recorder or recorder.type_tag == RecorderTypeTag.NodeReaction
-                )
-            if command == "record" and (has_modal_recorder or has_reaction_recorder):
-                expect(args.count() == 1, "record takes no arguments")
-            else:
-                _ = state[].session.dispatch(command, args, TclHost(args))
-            if has_reaction_recorder:
+            _ = state[].session.dispatch(command, args, TclHost(args))
+            if command == "initialize":
                 state[].session.record_current(False)
-            else:
-                state[].record_static()
             if has_modal_recorder:
                 state[].session.ensure_mode_shapes()
             state[].sample_modes(interp, 1, explicit=True)
@@ -1056,6 +987,9 @@ def _file_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> Int
     var state = registration[].state.unsafe_bitcast[_TclSessionScript]()
     var command = registration[].name.copy()
     try:
+        if command == "strut_session_file_base":
+            result(interp, state[].session.source.case_dir)
+            return 0
         expect(count == 2, "expected a path")
         var name = word(words, 1)
         if command == "strut_session_read_path":
@@ -1236,26 +1170,14 @@ def _run_tcl_session_script(
             interp alias {} ::strut_file {} ::strut_session_file
             proc file {subcommand args} {
                 if {$subcommand eq "delete"} {
-                    set force [expr {[lindex $args 0] eq "-force"}]
-                    set names [lrange $args $force end]
-                    if {[lindex $names 0] eq "--"} {
-                        set names [lrange $names 1 end]
-                    }
-                    foreach name $names {
+                    return [::strut_io::delete [strut_session_file_base] {*}$args]
+                }
+                if {$subcommand eq "mkdir"} {
+                    foreach name $args {
                         set target [::strut_session_file normalize [strut_session_file_path $name]]
-                        if {![catch {::strut_session_file lstat $target metadata}]
-                            && $target ni $::strut_io::directories
-                            && (![dict exists $::strut_session::writtenFiles $target]
-                                || ![dict get $::strut_session::writtenFiles $target])} {
-                            return [strut_unsupported_file "delete of a source fixture"]
-                        }
-                        ::strut_session_file delete {*}[lrange {-force} 0 [expr {$force-1}]] -- $target
+                        ::strut_io::mkdir $target
                     }
                     return {}
-                }
-                if {$subcommand eq "mkdir" && [llength $args] == 1} {
-                    set target [::strut_session_file normalize [strut_session_file_path {*}$args]]
-                    return [::strut_io::mkdir $target 1]
                 }
                 if {$subcommand eq "exists" && [llength $args] == 1} {
                     return [::strut_session_file exists [strut_session_read_path {*}$args]]
@@ -1274,6 +1196,9 @@ def _run_tcl_session_script(
                 variable writtenFiles {}
             }
             proc open {path {mode r}} {
+                if {[string match |* $path]} {
+                    return [strut_unsupported_session "open pipeline"]
+                }
                 if {$mode eq "r"} {
                     set resolved [strut_session_read_path $path]
                     if {![::strut_session_file isfile $resolved]} {
@@ -1281,17 +1206,16 @@ def _run_tcl_session_script(
                     }
                 } elseif {$mode in {w a a+}} {
                     set resolved [::strut_session_file normalize [strut_session_write_path $path]]
-                    ::strut_io::mkdir [::strut_session_file dirname $resolved] 1
+                    ::strut_io::mkdir [::strut_session_file dirname $resolved]
                     if {[info exists ::strut_journal_files]} {
                         ::strut_io::save_for_replay $resolved
                     }
-                    set created [catch {::strut_session_file lstat $resolved metadata}]
                 } else {
                     return [strut_unsupported_session "open mode $mode"]
                 }
                 set chan [::strut_session_open $resolved $mode]
-                if {$mode ne "r" && ![dict exists $::strut_session::writtenFiles $resolved]} {
-                    dict set ::strut_session::writtenFiles $resolved $created
+                if {$mode ne "r"} {
+                    dict set ::strut_session::writtenFiles $resolved 1
                 }
                 dict set ::strut_session::readPaths $chan $path
                 return $chan
@@ -1359,6 +1283,7 @@ def _run_tcl_session_script(
             _file_callback,
             [
                 "strut_session_file_path",
+                "strut_session_file_base",
                 "strut_session_read_path",
                 "strut_session_write_path",
             ],

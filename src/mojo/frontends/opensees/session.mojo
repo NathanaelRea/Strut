@@ -266,6 +266,8 @@ struct OpenSeesSession:
             and self.repeat_dt == dt
         ):
             var response = self.solver.repeat(steps)
+            if response.reactions:
+                self.reactions = response.reactions.take()
             self.last_steps = response.steps
             self.advance_time(response.time.or_else(self.time), response.steps, reported_dt)
             self.finish_node_edits(response.steps)
@@ -417,6 +419,8 @@ struct OpenSeesSession:
             refresh_static_reference=self.pattern_changed,
             recorders=recorder_input^,
         )
+        if response.reactions:
+            self.reactions = response.reactions.take()
         self.query_algorithm_fresh = False
         self.last_steps = response.steps
         self.advance_time(
@@ -1034,7 +1038,9 @@ struct OpenSeesSession:
             request.query.section = j
             request.query.tag = width
             request.time = multiplier
-            _ = self.solver.request(request^)
+            var response = self.solver.request(request^)
+            if response.reactions:
+                self.reactions = response.reactions.take()
         self.can_repeat = False
         return Reply(clear=True)
 
@@ -1567,14 +1573,16 @@ struct OpenSeesSession:
         elif command == "reset":
             self.reset()
             return Reply(clear=not host.python_semantics())
-        elif command in ["initialize", "record"]:
-            expect(n == 1, command + " takes no arguments")
+        elif command == "record":
+            expect(n == 1, "record takes no arguments")
+            self.record_current(False)
+        elif command == "initialize":
+            expect(n == 1, "initialize takes no arguments")
             require(
-                not self.builder.analysis_state.transient_analysis
-                and (command == "initialize" or self.live),
-                command + " outside static live analysis",
+                not self.builder.analysis_state.transient_analysis,
+                "initialize outside static live analysis",
             )
-            if command == "initialize" and self.builder.analysis_state.static_analysis:
+            if self.builder.analysis_state.static_analysis:
                 if not self.opened:
                     promote_plain_constraints(self.builder)
                     finish_series(self.builder)
@@ -1990,7 +1998,9 @@ struct OpenSeesSession:
                     swap(solver, self.solver)
             self.refresh_recorders()
             if len(self.builder.input.recorders):
-                _ = self.solver.request(command^)
+                var response = self.solver.request(command^)
+                if response.reactions:
+                    self.reactions = response.reactions.take()
             return
         if not initialize and not len(self.builder.input.recorders):
             return
@@ -2004,6 +2014,8 @@ struct OpenSeesSession:
                 command.recorder_seed = self.preanalysis_recording.copy()
                 var result = temporary.request(command^)
                 self.preanalysis_recording = result.recorder_seed.take()
+                if result.reactions:
+                    self.reactions = result.reactions.take()
         finally:
             temporary.wipe()
 

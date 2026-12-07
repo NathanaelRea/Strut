@@ -60,6 +60,7 @@ def sample[
     mut rows: List[String],
 ) raises:
     var internal = List[Float64]()
+    var reaction_sample = List[Float64]()
     recorder.sample(
         model,
         domain.assembly,
@@ -73,6 +74,8 @@ def sample[
         rows,
         internal,
         [],
+        reaction_sample,
+        False,
     )
 
 
