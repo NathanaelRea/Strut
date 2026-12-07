@@ -26,6 +26,7 @@ notes/
 tests/validation/*/reference/*
 tests/validation/*/reference-original/*
 tests/validation/*/generated/*
+tests/validation/*/strut/*
 tests/validation/**/*.out
 tests/validation/**/*.txt
 tests/validation/**/*.AT2
