@@ -56,6 +56,12 @@ struct NDFiberBar(ImplicitlyCopyable, Movable):
 
 
 @fieldwise_init
+struct SectionResultantMaterial(ImplicitlyCopyable, Movable):
+    var response: Int
+    var material: UniMaterialDef
+
+
+@fieldwise_init
 struct NDFiberCell(ImplicitlyCopyable, Movable):
     var y: Float64
     var z: Float64
@@ -238,6 +244,10 @@ struct NDFiberSection(ImplicitlyCopyable, Movable):
     var cells: List[NDFiberCell]
     var bars: List[NDFiberBar]
     var bar_states: List[UniMaterialState]
+    var resultant_materials: List[SectionResultantMaterial]
+    var resultant_states: List[UniMaterialState]
+    var resultant_start: Int
+    var resultant_group_orders: List[Int]
     var committed: List[NDFiberMaterialState]
     var trial: List[NDFiberMaterialState]
     var responses: List[NDSectionResponse]
@@ -261,6 +271,8 @@ struct NDFiberSection(ImplicitlyCopyable, Movable):
         parallel: Bool,
         warping: Bool = False,
         asymmetric_torsion: Optional[Float64] = None,
+        var resultant_materials: List[SectionResultantMaterial] = [],
+        var resultant_group_orders: List[Int] = [],
     ):
         self.dimensions = dimensions
         self.shear_scale = sqrt(alpha)
@@ -275,6 +287,10 @@ struct NDFiberSection(ImplicitlyCopyable, Movable):
             self.warping_height = height
         self.bars = []
         self.bar_states = []
+        self.resultant_materials = resultant_materials^
+        self.resultant_states = []
+        self.resultant_start = 2 if len(bars) and len(self.resultant_materials) else 0
+        self.resultant_group_orders = resultant_group_orders^
         self.nonlinear = False
         for cell in self.cells:
             self.nonlinear = (
@@ -317,6 +333,12 @@ struct NDFiberSection(ImplicitlyCopyable, Movable):
                     self.initial_tangent[6 * row + col] += basis[row] * stiffness * basis[col]
         if self.asymmetric_torsion:
             self.initial_tangent[28] = self.asymmetric_torsion.value()
+        for i in range(len(self.resultant_materials)):
+            ref mode = self.resultant_materials[i]
+            self.initial_tangent[7 * (self.resultant_start + i)] = uni_mat_initial_tangent(
+                mode.material
+            )
+            self.nonlinear = self.nonlinear or not uni_mat_is_elastic(mode.material)
 
     def __init__(out self, *, copy: Self):
         self.dimensions = copy.dimensions
@@ -328,6 +350,10 @@ struct NDFiberSection(ImplicitlyCopyable, Movable):
         self.cells = copy.cells.copy()
         self.bars = copy.bars.copy()
         self.bar_states = copy.bar_states.copy()
+        self.resultant_materials = copy.resultant_materials.copy()
+        self.resultant_states = copy.resultant_states.copy()
+        self.resultant_start = copy.resultant_start
+        self.resultant_group_orders = copy.resultant_group_orders.copy()
         self.committed = copy.committed.copy()
         self.trial = copy.trial.copy()
         self.responses = copy.responses.copy()
@@ -361,6 +387,8 @@ struct NDFiberSection(ImplicitlyCopyable, Movable):
                 self.trial.append(NDFiberMaterialState())
             for bar in self.bars:
                 self.bar_states.append(UniMaterialState(bar.material))
+            for mode in self.resultant_materials:
+                self.resultant_states.append(UniMaterialState(mode.material))
         return offset
 
     def commit(mut self):
@@ -373,6 +401,8 @@ struct NDFiberSection(ImplicitlyCopyable, Movable):
             self.committed[i] = self.trial[i]
         for i in range(len(self.bar_states)):
             uniaxial_commit(self.bar_states[i])
+        for i in range(len(self.resultant_states)):
+            uniaxial_commit(self.resultant_states[i])
 
     def revert(mut self):
         self.responses = self.committed_responses.copy()
@@ -384,15 +414,59 @@ struct NDFiberSection(ImplicitlyCopyable, Movable):
             self.trial[i] = self.committed[i]
         for i in range(len(self.bar_states)):
             uniaxial_revert_trial(self.bar_states[i])
+        for i in range(len(self.resultant_states)):
+            uniaxial_revert_trial(self.resultant_states[i])
 
     def stride(self) -> Int:
+        if len(self.resultant_materials):
+            return self.order()
         return len(self.bars) if self.asymmetric_torsion else len(self.cells)
 
     def order(self) -> Int:
+        if len(self.resultant_materials):
+            return self.resultant_start + len(self.resultant_materials)
         return (
             5 if self.asymmetric_torsion
             or self.warping_height else 3 if self.dimensions == 2 else 6
         )
+
+    def flexibility(
+        self, tangent: SectionMatrix, mut flexibility: SectionMatrix, initial: Bool = False
+    ) -> Bool:
+        if len(self.resultant_materials) == 0:
+            return invert_section_matrix(tangent, self.order(), flexibility)
+        # Aggregator additions have uncoupled tangents. OpenSees assigns a
+        # flexibility of 1e14 to an addition with zero trial stiffness.
+        var regularized = tangent.copy()
+        if not initial:
+            for i in range(self.resultant_start, self.order()):
+                if regularized[7 * i] == 0.0:
+                    regularized[7 * i] = 1.0e-14
+        if not invert_section_matrix(regularized, self.order(), flexibility):
+            return False
+        if len(self.resultant_group_orders) > 1:
+            self.apply_nested_aggregator_workspace(flexibility)
+        return True
+
+    def apply_nested_aggregator_workspace(self, mut matrix: SectionMatrix):
+        # Nested OpenSees Aggregators copy the base block in place between
+        # column-major views of the same workspace with different strides.
+        var storage = SectionMatrix(fill=0.0)
+        var base_order = self.resultant_group_orders[0]
+        for row in range(base_order):
+            for col in range(base_order):
+                storage[base_order * col + row] = matrix[6 * row + col]
+        for group in range(1, len(self.resultant_group_orders)):
+            var order = self.resultant_group_orders[group]
+            for row in range(base_order):
+                for col in range(base_order):
+                    storage[order * col + row] = storage[base_order * col + row]
+            for i in range(base_order, order):
+                storage[(order + 1) * i] = matrix[7 * i]
+            base_order = order
+        for row in range(base_order):
+            for col in range(base_order):
+                matrix[6 * row + col] = storage[base_order * col + row]
 
     def evaluate(
         mut self, offset: Int, deformation: SectionVector, initial: Bool = False
@@ -494,6 +568,15 @@ struct NDFiberSection(ImplicitlyCopyable, Movable):
         if self.asymmetric_torsion:
             result.force[4] = self.asymmetric_torsion.value() * deformation[4]
             result.tangent[28] = self.asymmetric_torsion.value()
+        var first_resultant = instance * len(self.resultant_materials)
+        for i in range(len(self.resultant_materials)):
+            var slot = self.resultant_start + i
+            ref state = self.resultant_states[first_resultant + i]
+            uniaxial_set_trial_strain[combined_response=True](
+                self.resultant_materials[i].material, state, deformation[slot]
+            )
+            result.force[slot] = state.sig_t
+            result.tangent[7 * slot] = state.tangent_t
         self.responses[instance] = result
         self.deformations[instance] = deformation.copy()
         if self.parallel_deformation:

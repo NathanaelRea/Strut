@@ -1,7 +1,7 @@
 from solver.simd_contiguous import FLOAT64_REDUCTION_WIDTH
 from std.algorithm import vectorize
 from std.collections import List
-from std.math import isfinite, sqrt
+from std.math import fma, isfinite, sqrt
 from std.memory import unsafe_memcpy
 from std.memory.alloc import unsafe_alloc
 from std.sys import simd_width_of
@@ -1119,7 +1119,9 @@ def _band_row_axpy(ptr: MutPointer[Float64, _], dst: Int, src: Int, factor: Floa
     def body[w: Int](j: Int) {imm}:
         var d = ptr.unsafe_load[width=w](dst + j)
         var s = ptr.unsafe_load[width=w](src + j)
-        ptr.unsafe_store(dst + j, d - SIMD[DType.float64, w](factor) * s)
+        # The pinned OpenBLAS DGER keeps sub-ulp elimination residuals in its
+        # fused update. Rounding the product can zero a plastic-hinge pivot.
+        ptr.unsafe_store(dst + j, fma(-SIMD[DType.float64, w](factor), s, d))
 
     vectorize[width](count, body)
 

@@ -32,6 +32,7 @@ from solver.run_case.nonlinear_convergence import (
     test_needs_updated_residual,
 )
 from std.collections import List
+from std.math import fma
 from solver.run_case.analysis.penalty import PenaltyConstraints, PenaltyMPRows
 from elements import (
     ForceBeamColumn2dScratch,
@@ -171,7 +172,9 @@ def _apply_displacement_control(
     if len(solution_aug) != free_count + 1:
         solution_aug.resize(free_count + 1, 0.0)
     for i in range(free_count):
-        solution_aug[i] = rhs_solve[i] - load_solve[i] * delta_lambda
+        # After a plastic hinge forms the two solves can have large, nearly
+        # equal contributions. Keep their small correction through the subtraction.
+        solution_aug[i] = fma(-load_solve[i], delta_lambda, rhs_solve[i])
     # The bordered equation prescribes this entry exactly. Avoid
     # cancellation when the two solved vectors have large components here.
     # A slaved control DOF (control_row) has no single free entry to pin.

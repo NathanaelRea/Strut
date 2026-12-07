@@ -461,6 +461,7 @@ struct SectionInput(ImplicitlyCopyable, Movable):
     var shear_y_material: Int
     var shear_z_material: Int
     var aggregator_order: StaticTuple[Int, 6]
+    var aggregator_materials: StaticTuple[Int, 6]
     var base_section: Int
     var fiber_patch_offset: Int
     var fiber_patch_count: Int
@@ -547,6 +548,7 @@ struct SectionInput(ImplicitlyCopyable, Movable):
         self.shear_y_material = -1
         self.shear_z_material = -1
         self.aggregator_order = StaticTuple[Int, 6](fill=0)
+        self.aggregator_materials = StaticTuple[Int, 6](fill=-1)
         self.base_section = -1
         self.fiber_patch_offset = 0
         self.fiber_patch_count = 0
@@ -618,6 +620,7 @@ struct SectionInput(ImplicitlyCopyable, Movable):
         self.shear_y_material = -1
         self.shear_z_material = -1
         self.aggregator_order = StaticTuple[Int, 6](fill=0)
+        self.aggregator_materials = StaticTuple[Int, 6](fill=-1)
         self.base_section = -1
         self.fiber_patch_offset = 0
         self.fiber_patch_count = 0
