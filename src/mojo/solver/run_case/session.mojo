@@ -201,6 +201,7 @@ struct SessionResponse(Movable):
     var node_dofs: Int
     var time: Optional[Float64]
     var recorder_seed: Optional[RecorderSeed]
+    var reactions: Optional[Dict[Int, List[Float64]]]
 
     def __init__(
         out self,
@@ -213,6 +214,7 @@ struct SessionResponse(Movable):
         node_dofs: Int = 0,
         var time: Optional[Float64] = None,
         var recorder_seed: Optional[RecorderSeed] = None,
+        var reactions: Optional[Dict[Int, List[Float64]]] = None,
     ):
         self.error = error^
         self.status = status
@@ -223,6 +225,7 @@ struct SessionResponse(Movable):
         self.node_dofs = node_dofs
         self.time = time^
         self.recorder_seed = recorder_seed^
+        self.reactions = reactions^
 
 
 comptime SessionContext = Pointer[UInt8, MutUntrackedOrigin]
@@ -385,6 +388,7 @@ struct SessionProgress(Movable):
     var equation_count: Int
     var equation_constraints: Int
     var applied_rayleigh: RayleighInput
+    var reaction_sample: List[Float64]
     var requested_steps: Int
     var command_start_step: Int
     var replied: Bool
@@ -437,6 +441,7 @@ struct SessionProgress(Movable):
         self.equation_count = -1
         self.equation_constraints = ConstraintHandlerTag.Plain
         self.applied_rayleigh = RayleighInput()
+        self.reaction_sample = []
         self.requested_steps = 0
         self.command_start_step = 0
         self.replied = False
@@ -549,10 +554,27 @@ struct SessionProgress(Movable):
         ref callbacks = self.callbacks.unsafe_value()
         return callbacks.receive(callbacks.context)
 
-    def save_recorder_seed(self, var seed: RecorderSeed) raises:
+    def take_reactions(mut self) raises -> Optional[Dict[Int, List[Float64]]]:
+        if not len(self.reaction_sample):
+            return None
+        var reactions = Dict[Int, List[Float64]]()
+        ref assembly = self.model[].assembly
+        for i in range(len(assembly.typed_nodes)):
+            ref node = assembly.typed_nodes[i]
+            var values = List[Float64](capacity=node.ndf)
+            for dof in range(1, node.ndf + 1):
+                values.append(self.reaction_sample[assembly.node_response_dof(i, dof)])
+            reactions[node.id] = values^
+        self.reaction_sample.clear()
+        return reactions^
+
+    def reply_recording(mut self, var seed: Optional[RecorderSeed] = None) raises:
         if self.callbacks:
+            var reactions = self.take_reactions()
             ref callbacks = self.callbacks.unsafe_value()
-            callbacks.send(callbacks.context, SessionResponse(recorder_seed=seed^))
+            callbacks.send(
+                callbacks.context, SessionResponse(recorder_seed=seed^, reactions=reactions^)
+            )
         else:
             self.acknowledge()
 
@@ -611,11 +633,13 @@ struct SessionProgress(Movable):
         a: List[Float64],
     ) raises:
         if self.callbacks:
+            var reactions = self.take_reactions()
             ref callbacks = self.callbacks.unsafe_value()
             callbacks.send(
                 callbacks.context,
                 SessionResponse(
                     status=self.failure_status if self.failed else 0,
+                    reactions=reactions^,
                     steps=self.steps if self.failed else self.requested_steps,
                     time=self.time if self.failed else time,
                     increment=self.increment if self.failed else 0.0,

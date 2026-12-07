@@ -937,6 +937,7 @@ def _patch_direct_tcl_compatibility(
         # The parity reader consumes the same recorder columns as plain text.
         text = text.replace("recorder Node -xml", "recorder Node -precision 16 -file")
     if original_tcl.name in {
+        "Ex3.Canti2D.build.ElasticElement.tcl",
         "Ex3.Canti2D.build.InelasticFiberSection.tcl",
         "Ex3.Canti2D.build.InelasticSection.tcl",
         "Ex7.Frame3D.build.RCsec.tcl",

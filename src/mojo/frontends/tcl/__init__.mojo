@@ -1,3 +1,4 @@
+from frontends.opensees.args import require
 from frontends.opensees.commands.log_file import configure_log, write_diagnostic
 from frontends.opensees.args import expect
 from .files import LOG_PUTS
@@ -132,11 +133,8 @@ def _dispatch_callback(
             state[].commands.end_pattern(state[].builder)
             return 0
         var args = TclArgs(interp, words, end)
-        if (
-            state[].automatic
-            and command == "recorder"
-            and node_eigen_response_index(words, end) >= 0
-        ):
+        if command == "recorder" and node_eigen_response_index(words, end) >= 0:
+            require(state[].automatic, "Node eigen recorder in staged Tcl (use --interactive-tcl)")
             state[].reason = "recorder: requires live eigenvectors"
             return cancel_staged_eval(interp)
         if (
@@ -739,6 +737,9 @@ def evaluate_tcl_case(
         rename source ::strut_source
         rename file ::strut_file
         proc file {subcommand args} {
+            if {$subcommand eq "delete"} {
+                return [::strut_io::delete [::strut_file dirname [info script]] {*}$args]
+            }
             if {$subcommand eq "mkdir"} {
                 if {[llength $args] != 1} {
                     return -code error "file mkdir expects one path"

@@ -928,6 +928,8 @@ def run_transient_linear[
             transient_output_buffers,
             F_int_reaction,
             F_ext_step,
+            session.reaction_sample,
+            Bool(session.callbacks),
             rayleigh=recorder_rayleigh,
         )
         profile.close_together[record_events](PROFILE_FRAME_RECORDERS, PROFILE_FRAME_TRANSIENT_STEP)
