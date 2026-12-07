@@ -66,8 +66,11 @@ def test_recorder_files_match_opensees(tmp_path, flags, recorders, files):
     reference = tmp_path / "reference"
     reference.mkdir()
     script = reference / "recorder.tcl"
+    # A tip moment keeps every envelope value above roundoff. Otherwise the zero
+    # tip moment is +/-1e-14 noise whose envelope time depends on the BLAS kernel.
+    model = MODEL.replace("{load 2 1 0 0}", "{load 2 1 0 10}")
     script.write_text(
-        MODEL + recorders + 'if {[analyze 2] != 0} {error "analysis failed"}\n'
+        model + recorders + 'if {[analyze 2] != 0} {error "analysis failed"}\n'
     )
     subprocess.run([opensees, script], cwd=reference, check=True, capture_output=True)
 
