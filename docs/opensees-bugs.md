@@ -15,7 +15,7 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 
 - **Source** `system_of_eqn/linearSOE/bandGEN/BandGenLinLapackSolver.cpp:109–139` and `system_of_eqn/linearSOE/fullGEN/FullGenLinLapackSolver.cpp:111–129`. The pinned OpenBLAS band factorization uses a fused rank-one update.
 - **Effect** The two solvers round near-zero pivots differently. With an ElasticPP moment addition at first yield, `BandGeneral` can continue where `FullGeneral` reports a singular matrix.
-- **Strut** Uses a fused update in `BandGeneral` to preserve the same pivot residual.
+- **Strut** Uses a fused `BandGeneral` update for displacement control with nonlinear planar Aggregators to preserve the pivot residual.
 - **Tests** The `elastic-pp` force-based cases in `test_aggregator_cantilever` use `BandGeneral`.
 
 ## A nested SectionAggregator can lose a base response

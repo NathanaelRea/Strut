@@ -5155,14 +5155,35 @@ def _element_local_force_for_recorder(
         if response == "beamLocal plasticDeformation":
             ref section = sections_by_id[elem.section]
             var codes = beam_section_codes(elem, section)
-            var order = len(codes)
-            if not order or section.nd_fiber or len(local) not in [6, 12]:
+            if not len(codes) or len(local) not in [6, 12]:
                 return []
             var length = beam_length(elem, nodes)
             var spatial = ndf == 6
             var width = 6 if spatial else 3
             var tangent = elastic_section_tangent(section, codes)
-            if section.type == "FiberSection2d":
+            var initial_flexibility: Optional[SectionMatrix] = None
+            if section.nd_fiber:
+                if spatial:
+                    return []
+                ref definition = fiber_section_defs[
+                    fiber_section_index_by_id[elem.section]
+                ].nd_section.value()
+                if len(definition.resultant_materials) == 0:
+                    return []
+                codes.clear()
+                for i in range(definition.resultant_start):
+                    codes.append(i)
+                for mode in definition.resultant_materials:
+                    codes.append(mode.response)
+                tangent = definition.initial_tangent.copy()
+                if elem.type_tag == ElementTypeTag.ForceBeamColumn2d:
+                    var flexibility = SectionMatrix(fill=0.0)
+                    if not definition.flexibility(tangent, flexibility, initial=True):
+                        return []
+                    initial_flexibility = flexibility^
+                elif len(definition.resultant_group_orders) > 1:
+                    definition.apply_nested_aggregator_workspace(tangent)
+            elif section.type == "FiberSection2d":
                 tangent = SectionMatrix(fill=0.0)
                 ref definition = fiber_section_defs[fiber_section_index_by_id[elem.section]]
                 for i in range(definition.fiber_count):
@@ -5217,8 +5238,11 @@ def _element_local_force_for_recorder(
                         result[j] -= flexibility[6 * j + k] * force[k]
                 return result^
 
-            var flexibility = SectionMatrix(fill=0.0)
-            if not invert_section_matrix(tangent, order, flexibility):
+            var order = len(codes)
+            var flexibility = initial_flexibility.value().copy() if initial_flexibility else (
+                SectionMatrix(fill=0.0)
+            )
+            if not initial_flexibility and not invert_section_matrix(tangent, order, flexibility):
                 return result^
             var points = beam_geometry_values(
                 elem, nodes, sections_by_id, u, "beamGeometry integrationPoints"
