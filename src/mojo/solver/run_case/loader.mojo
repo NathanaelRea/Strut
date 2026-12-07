@@ -32,7 +32,7 @@ from solver.run_case.joint2d_input import expand_joint2d_center_nodes
 from solver.run_case.joint3d_input import expand_joint3d_center_nodes, joint3d_point
 from elements.joint3d import joint_arm_matrix
 from elements.elastic_timoshenko_mass import consistent_beam_mass
-from solver.assembly.frame_mass import FrameMass
+from solver.assembly.frame_mass import FrameMass, lumped_beam_end_mass
 from elements.acoustic_hex import acoustic_hex_matrices
 from elements.wave_boundary3d import (
     spatial_acoustic_interface,
@@ -1077,7 +1077,7 @@ def _accumulate_beam_element_lumped_mass(
     var l = sqrt(dx * dx + dy * dy + dz * dz)
     if l == 0.0:
         abort("zero-length element")
-    var lump = 0.5 * rho * l
+    var lump = lumped_beam_end_mass(rho, l)
     m_total[node_dof_index(elem.node_index_1, 1, ndf)] += lump
     m_total[node_dof_index(elem.node_index_2, 1, ndf)] += lump
     if ndf >= 2:
@@ -1923,7 +1923,9 @@ def _expand_constraint_elements(
         _add_lagrange_group(input, node_index, [row^], node_tag, element_tag, False, assembly)
 
 
-def load_case_state_from_input(var input: CaseInput, progress_path: String) raises -> RunCaseState:
+def load_case_state_from_input(
+    var input: CaseInput, progress_path: String, recording_only: Bool = False
+) raises -> RunCaseState:
     var nd_material_alias = lower_material_namespaces(input)
     expand_parallel_frames(input)
     expand_joint2d_center_nodes(input)
@@ -6113,7 +6115,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 var dx = b.x - a.x + shift[0]
                 var dy = b.y - a.y + shift[1]
                 var dz = b.z - a.z + shift[2]
-                var lump = 0.5 * mass_elem.rho * sqrt(dx * dx + dy * dy + dz * dz)
+                var lump = lumped_beam_end_mass(mass_elem.rho, sqrt(dx * dx + dy * dy + dz * dz))
                 var width = len(dofs)
                 values.resize(width * width, 0.0)
                 for d in range(ndm):
@@ -7002,7 +7004,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         active_index_by_dof[i] = free_count
         free_count += 1
 
-    if free_count == 0:
+    if free_count == 0 and not recording_only:
         abort("no free dofs")
 
     var system_is_banded = (

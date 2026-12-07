@@ -34,6 +34,7 @@ from solver.run_case.recorder.beam_matrices import (
     flatten_beam_matrix,
     integrate_beam_tangents,
     pack_beam_matrix,
+    planar_aggregator_basic_stiffness,
     section_matrix_values,
     uniform_elastic_beam_matrix,
 )
@@ -363,6 +364,7 @@ struct SessionProtocol(Movable):
 
 struct SessionProgress(Movable):
     var enabled: Bool
+    var recording_only: Bool
     var protocol: SessionProtocol
     var callbacks: Optional[SessionCallbacks]
     var pending: Optional[SessionCommand]
@@ -416,6 +418,7 @@ struct SessionProgress(Movable):
 
     def __init__(out self, enabled: Bool) raises:
         self.enabled = enabled
+        self.recording_only = False
         self.protocol = SessionProtocol(enabled)
         self.callbacks = None
         self.pending = None
@@ -1290,6 +1293,16 @@ struct SessionProgress(Movable):
                         return SessionResponse(
                             values=uniform_elastic_beam_matrix(elem, sec, length)
                         )
+                    if sec.type == "FiberSection2d" and sec.nd_fiber:
+                        ref definition = fiber_section_defs[
+                            model.assembly.fiber_section_index_by_id[elem.section]
+                        ].nd_section.value()
+                        if len(definition.resultant_materials):
+                            return SessionResponse(
+                                values=planar_aggregator_basic_stiffness(
+                                    elem, definition, offset, length
+                                )
+                            )
                     if len(section_codes) == 0 or sec.nd_fiber or sec.cbdi.enabled():
                         return SessionResponse()
                     if elem.type == "forceBeamColumn2d" or elem.type == "forceBeamColumn3d":

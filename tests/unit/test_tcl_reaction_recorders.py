@@ -254,3 +254,113 @@ ops.wipe()
         np.testing.assert_allclose(
             np.loadtxt(path, ndmin=2), expected, rtol=5e-6, atol=1e-12
         )
+
+
+@pytest.mark.parametrize("mode", ["--input-tcl", "--interactive-tcl"])
+@pytest.mark.parametrize(
+    "element,mass,rayleigh",
+    [
+        (element, mass, rayleigh)
+        for element in ("forceBeamColumn", "dispBeamColumn")
+        for mass, rayleigh in (
+            ("", "rayleigh 0.1 0 0 0"),
+            ("-mass 0.01", ""),
+            ("-mass 0.01", "rayleigh 0.1 0 0 0"),
+            ("-mass 0.01", "rayleigh 0.1 0.0001 0.0002 0.0003"),
+        )
+    ]
+    + [
+        ("dispBeamColumn", "-mass 0.01 -cMass", "rayleigh 0.1 0 0 0"),
+    ],
+)
+def test_planar_beam_reaction_including_inertia(
+    tmp_path, mode, element, mass, rayleigh
+):
+    pinned = opensees_executable()
+    if not pinned.is_file():
+        pytest.skip("Pinned OpenSees unavailable")
+    model = f"""\
+model basic -ndm 2 -ndf 3
+node 1 0 0
+node 2 100 0
+fix 1 1 1 1
+mass 2 1.0 1.0 0.0
+section Elastic 1 1000.0 10.0 100.0
+geomTransf Linear 1
+beamIntegration Lobatto 1 1 3
+element {element} 1 1 2 1 1 {mass}
+recorder Node -file reaction.out -time -node 1 2 -dof 1 2 3 reactionIncInertia
+pattern Plain 1 Linear {{load 2 1.0 1.0 0.0}}
+{rayleigh}
+system BandGeneral
+numberer Plain
+constraints Plain
+integrator Newmark 0.5 0.25
+algorithm Newton
+test NormDispIncr 1e-10 10
+analysis Transient
+if {{[analyze 3 0.1] != 0}} {{error "transient analysis failed"}}
+"""
+    rows = []
+    for name, command, flags in (
+        ("reference", [pinned], []),
+        ("strut", [find_solver(ROOT), mode], ["--output", "."]),
+    ):
+        directory = tmp_path / name
+        directory.mkdir()
+        (directory / "model.tcl").write_text(model)
+        result = subprocess.run(
+            [*command, "model.tcl", *flags],
+            cwd=directory,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert "dynamic reaction recorder" not in result.stderr
+        data = np.loadtxt(directory / "reaction.out", ndmin=2)
+        assert data.shape == (3, 7), result.stderr
+        rows.append(data)
+    np.testing.assert_allclose(rows[1], rows[0], rtol=5e-6, atol=1e-10)
+
+
+def test_unsupported_beam_reaction_damping_errors_before_advancing(tmp_path):
+    script = tmp_path / "model.tcl"
+    script.write_text(
+        """\
+model basic -ndm 2 -ndf 3
+node 1 0 0
+node 2 100 0
+fix 1 1 1 1
+mass 2 1.0 1.0 0.0
+section Elastic 1 1000.0 10.0 100.0
+geomTransf PDelta 1
+element forceBeamColumn 1 1 2 1 Lobatto 1 3
+recorder Node -file reaction.out -time -node 1 -dof 2 reactionIncInertia
+pattern Plain 1 Linear {load 2 0.0 1.0 0.0}
+rayleigh 0 0 0 0.001
+system BandGeneral
+numberer Plain
+constraints Plain
+integrator Newmark 0.5 0.25
+algorithm Newton
+analysis Transient
+if {![catch {analyze 3 0.1} message] ||
+    ![string match "*dynamic reaction recorder*forceBeamColumn2d*" $message] ||
+    [getTime] != 0} {
+    error "expected a dynamic reaction error before the first step: $message"
+}
+rayleigh 0.1 0 0 0
+if {[analyze 3 0.1] != 0} {error "retry failed"}
+"""
+    )
+    result = subprocess.run(
+        [find_solver(ROOT), "--interactive-tcl", script, "--output", "."],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 1, result.stderr
+    assert "dynamic reaction recorder for forceBeamColumn2d" in result.stderr
+    rows = np.loadtxt(tmp_path / "reaction.out", ndmin=2)
+    assert rows.shape == (3, 2)
+    np.testing.assert_allclose(rows[:, 0], [0.1, 0.2, 0.3])

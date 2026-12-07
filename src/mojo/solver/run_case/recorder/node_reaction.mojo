@@ -1,11 +1,82 @@
 from solver.assembly.context import AssemblyState, lagrange_constraint_force
 from solver.run_case.analysis_context import AnalysisModel
-from solver.run_case.input_types import RayleighInput
+from solver.run_case.input_types import ElementInput, RayleighInput, RecorderInput
+from tag_types import ElementTypeTag, RecorderTypeTag, GeomTransfTag
 from .element_dynamic_force import (
     _rayleigh_coefficients,
     dynamic_element_force,
     dynamic_force_supported,
 )
+
+
+def _is_beam_column(element: ElementInput) -> Bool:
+    return element.type_tag in [
+        ElementTypeTag.ForceBeamColumn2d,
+        ElementTypeTag.DispBeamColumn2d,
+        ElementTypeTag.ForceBeamColumn3d,
+        ElementTypeTag.DispBeamColumn3d,
+    ]
+
+
+def _reaction_damping(
+    element: ElementInput, rayleigh: RayleighInput, flag: Int
+) -> SIMD[DType.float64, 4]:
+    var factors = _rayleigh_coefficients(element, rayleigh, flag == 1)
+    if element.rho == 0.0 and _is_beam_column(element):
+        factors[0] = 0.0
+    return factors
+
+
+def _reaction_force_supported(
+    element: ElementInput, model: AnalysisModel, stiffness_damping: Bool
+) -> Bool:
+    if _is_beam_column(element):
+        if element.damping_tag >= 0:
+            return False
+        if not stiffness_damping:
+            return True
+        ref section = model.assembly.typed_sections_by_id[element.section]
+        return (
+            element.type_tag in [ElementTypeTag.ForceBeamColumn2d, ElementTypeTag.DispBeamColumn2d]
+            and element.geom_tag == GeomTransfTag.Linear
+            and section.type == "ElasticSection2d"
+            and not section.bending_z
+            and not section.cbdi.enabled()
+            and not section.elastic_force
+            and not section.hinge_radau.is_defined()
+            and not section.mixed_elastic
+            and not section.integrated_shear
+            and not section.integrated_nonlinear
+            and section.shear_rigidity_y == 0.0
+        )
+    return dynamic_force_supported(element, model)
+
+
+def dynamic_reaction_error(
+    model: AnalysisModel, recorders: List[RecorderInput], rayleigh: RayleighInput
+) -> String:
+    var inertia = False
+    var damping = False
+    for recorder in recorders:
+        if recorder.type_tag == RecorderTypeTag.NodeReaction:
+            inertia = inertia or recorder.node_reaction_flag == 1
+            damping = damping or recorder.node_reaction_flag == 2
+    if not (inertia or damping):
+        return ""
+    for element in model.assembly.typed_elements:
+        if not _is_beam_column(element):
+            continue
+        var factors = _reaction_damping(element, rayleigh, 2 if damping else 1)
+        var stiffness = factors[1] != 0.0 or factors[2] != 0.0 or factors[3] != 0.0
+        if (
+            stiffness
+            or factors[0] != 0.0
+            or (inertia and (element.rho != 0.0 or element.element_mass != 0.0))
+        ) and not _reaction_force_supported(element, model, stiffness):
+            return "unsupported element inertia or damping in dynamic reaction recorder for " + (
+                element.type
+            )
+    return ""
 
 
 @always_inline
@@ -81,7 +152,7 @@ def nodal_reaction_sample(
         ref element = assembly.typed_elements[index]
         var offset = assembly.elem_dof_offsets[index]
         var width = element.dof_count
-        var factors = _rayleigh_coefficients(element, rayleigh, flag == 1)
+        var factors = _reaction_damping(element, rayleigh, flag)
         var has_dynamic_force = False
         for i in range(width):
             var dof = assembly.elem_dof_pool[offset + i]
@@ -96,8 +167,13 @@ def nodal_reaction_sample(
             )
         if not has_dynamic_force:
             continue
-        if not dynamic_force_supported(element, model):
-            raise Error("unsupported dynamic reaction recorder for " + element.type)
+        if not _reaction_force_supported(
+            element, model, factors[1] != 0.0 or factors[2] != 0.0 or factors[3] != 0.0
+        ):
+            raise Error(
+                "unsupported element inertia or damping in dynamic reaction recorder for "
+                + element.type
+            )
         var local = List[Float64](length=width, fill=0.0)
         dynamic_element_force(
             model,
