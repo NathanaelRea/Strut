@@ -620,6 +620,7 @@ def _patch_direct_tcl_compatibility(
 
     if original_tcl.name in {
         "Ex2a.Canti2D.ElasticElement.Push.tcl",
+        "Ex2b.Canti2D.InelasticSection.Push.tcl",
         "Ex2c.Canti2D.InelasticFiberSection.Push.tcl",
         "Ex3.Canti2D.analyze.Static.Push.tcl",
         "Ex4.Portal2D.analyze.Static.Push.tcl",
@@ -627,8 +628,8 @@ def _patch_direct_tcl_compatibility(
         "Ex5.Frame2D.analyze.Static.Push.tcl",
         "Ex5.Frame2D.analyze.Static.Cycle.tcl",
     }:
-        # OpenSees 3.7.1 uses the supplied vector length. These 2D examples
-        # have three DOFs per node and pad the lateral load with three zeros.
+        # These 2D examples pad the lateral load with three extra zeros.
+        # OpenSees rejects a load vector whose size differs from the node's DOF count.
         text = re.sub(
             r"^([ \t]*load[ \t]+\S+[ \t]+\S+[ \t]+0\.0[ \t]+0\.0)"
             r"(?:[ \t]+0\.0){3}(?=[ \t]*(?:;|$))",

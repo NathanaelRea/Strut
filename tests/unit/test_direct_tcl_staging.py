@@ -11,6 +11,19 @@ sys.path.insert(0, str(REPO_ROOT / "scripts"))
 import run_case
 
 
+def test_ex2b_stages_a_three_dof_pushover_load(tmp_path):
+    entry = tmp_path / "Ex2b.Canti2D.InelasticSection.Push.tcl"
+    original = "\tload 2 $Hload 0.0 0.0 0.0 0.0 0.0; # lateral load\n"
+    entry.write_text(original)
+
+    wrapper, _ = run_case._prepare_direct_tcl_entry(entry, tmp_path / "case")
+
+    assert wrapper.with_name(entry.name).read_text() == (
+        "\tload 2 $Hload 0.0 0.0; # lateral load\n"
+    )
+    assert entry.read_text() == original
+
+
 def test_direct_fixture_bundle_stages_only_its_scripts_and_explicit_inputs(
     tmp_path: Path,
     monkeypatch,

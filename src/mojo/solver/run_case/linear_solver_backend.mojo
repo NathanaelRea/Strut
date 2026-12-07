@@ -1,7 +1,7 @@
 from solver.simd_contiguous import FLOAT64_REDUCTION_WIDTH
 from std.algorithm import vectorize
 from std.collections import List
-from std.math import isfinite, sqrt
+from std.math import fma, isfinite, sqrt
 from std.memory import unsafe_memcpy
 from std.memory.alloc import unsafe_alloc
 from std.sys import simd_width_of
@@ -273,6 +273,7 @@ struct LinearSolverBackend(ElementMatrixSink, Movable):
     # need a row interchange): rows of width 3 * half_bw + 1 holding columns
     # [i - kl, i + kl + ku], the step-k multipliers, and the pivot rows.
     var band_general_pivoted: Bool
+    var fused_band_elimination: Bool
     var band_lu_values: List[Float64]
     var band_lu_lower: List[Float64]
     var band_lu_pivots: List[Int]
@@ -355,6 +356,7 @@ struct LinearSolverBackend(ElementMatrixSink, Movable):
         self.band_general_values = []
         self.band_general_dense_fallback = False
         self.band_general_pivoted = False
+        self.fused_band_elimination = False
         self.band_lu_values = []
         self.band_lu_lower = []
         self.band_lu_pivots = []
@@ -1061,7 +1063,7 @@ def _copy_band_general_values_to_dense_flat(
                 backend.dense_matrix_flat[_dense_flat_index(n, row, col)] = band_values[slot]
 
 
-def _try_factorize_band_general_loaded(mut backend: LinearSolverBackend) -> Bool:
+def _try_factorize_band_general_loaded[fused: Bool](mut backend: LinearSolverBackend) -> Bool:
     var n = backend.free_count
     var half_bw = backend.band_general_half_bandwidth
     var width = 2 * half_bw + 1
@@ -1083,7 +1085,7 @@ def _try_factorize_band_general_loaded(mut backend: LinearSolverBackend) -> Bool
             backend.dense_failed_pivot = k
             return False
         if pivot_row != k:
-            return _try_factorize_band_general_pivoted(backend)
+            return _try_factorize_band_general_pivoted[fused](backend)
         var diag = values[unsafe_offset=diag_slot]
         if abs(diag) <= pivot_tol:
             backend.dense_failed_pivot = k
@@ -1096,7 +1098,7 @@ def _try_factorize_band_general_loaded(mut backend: LinearSolverBackend) -> Bool
             # the step's lower column contiguously for forward solve.
             values[unsafe_offset=k * width + offset - 1] = factor
             if factor != 0.0:
-                _band_row_axpy(values, ik_slot + 1, diag_slot + 1, factor, count)
+                _band_row_axpy[fused](values, ik_slot + 1, diag_slot + 1, factor, count)
     # Upper columns also fit in the existing band storage. Work backward
     # so every destination row has already been read in its original layout.
     for row in range(n - 1, -1, -1):
@@ -1112,14 +1114,21 @@ def _try_factorize_band_general_loaded(mut backend: LinearSolverBackend) -> Bool
 
 
 @always_inline
-def _band_row_axpy(ptr: MutPointer[Float64, _], dst: Int, src: Int, factor: Float64, count: Int):
+def _band_row_axpy[
+    fused: Bool
+](ptr: MutPointer[Float64, _], dst: Int, src: Int, factor: Float64, count: Int):
     """ptr[dst + j] -= factor * ptr[src + j] for j < count (non-overlapping rows)."""
     comptime width = simd_width_of[DType.float64]()
 
     def body[w: Int](j: Int) {imm}:
         var d = ptr.unsafe_load[width=w](dst + j)
         var s = ptr.unsafe_load[width=w](src + j)
-        ptr.unsafe_store(dst + j, d - SIMD[DType.float64, w](factor) * s)
+        comptime if fused:
+            # The pinned OpenBLAS DGER keeps sub-ulp elimination residuals in
+            # its fused update. Rounding the product can zero a plastic-hinge pivot.
+            ptr.unsafe_store(dst + j, fma(-SIMD[DType.float64, w](factor), s, d))
+        else:
+            ptr.unsafe_store(dst + j, d - SIMD[DType.float64, w](factor) * s)
 
     vectorize[width](count, body)
 
@@ -1161,7 +1170,7 @@ def _vector_dot(
     return sum
 
 
-def _try_factorize_band_general_pivoted(mut backend: LinearSolverBackend) -> Bool:
+def _try_factorize_band_general_pivoted[fused: Bool](mut backend: LinearSolverBackend) -> Bool:
     """Banded LU with partial pivoting (LAPACK dgbtrf scheme).
 
     Pivots and arithmetic match a dense LU with partial pivoting of the same
@@ -1218,7 +1227,7 @@ def _try_factorize_band_general_pivoted(mut backend: LinearSolverBackend) -> Boo
             backend.band_lu_lower[k * kl + (i - k - 1)] = factor
             if factor == 0.0:
                 continue
-            _band_row_axpy(
+            _band_row_axpy[fused](
                 backend.band_lu_values.unsafe_ptr(),
                 i * width + (k + 1 - i + kl),
                 k * width + kl + 1,
@@ -3148,7 +3157,10 @@ def try_factorize_loaded(
         for i in range(backend.free_count):
             backend.diagonal[i] = 1.0 / backend.diagonal[i]
     elif backend.system_tag == AnalysisSystemTag.BandGeneral:
-        if not _try_factorize_band_general_loaded(backend):
+        var factored = _try_factorize_band_general_loaded[True](
+            backend
+        ) if backend.fused_band_elimination else _try_factorize_band_general_loaded[False](backend)
+        if not factored:
             if backend.dense_failed_pivot != 0:
                 return False
             backend.lapack_rhs_unchanged = True

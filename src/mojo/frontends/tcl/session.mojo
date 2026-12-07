@@ -372,7 +372,7 @@ struct _TclSessionScript:
                     group.category = "envelope_node_acceleration"
                 else:
                     group.category = (
-                        "envelope_node_reaction" if word(words, 1)
+                        "envelope_node_reaction" if args.token(1)
                         == "EnvelopeNode" else "node_reaction"
                     )
                     if rec.node_reaction_flag >= 0:

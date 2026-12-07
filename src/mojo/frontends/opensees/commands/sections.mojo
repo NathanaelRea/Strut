@@ -901,6 +901,10 @@ def handle[
                 continue
             var material = args.integer(i)
             var response = args.word(i + 1)
+            if count < 6:
+                section.aggregator_materials[count] = material
+            elif builder.dimension == 2:
+                raise Error("2D section Aggregator supports at most six additions")
             if response == "P":
                 if count < 6:
                     section.aggregator_order[count] = 1
