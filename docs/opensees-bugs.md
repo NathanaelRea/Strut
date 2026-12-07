@@ -3557,6 +3557,14 @@ in `scripts/direct_tcl_support.py`. The CLI regression exercises the original
 - **Source** `system_of_eqn/eigenSOE/ArpackSolver.cpp:205–236, 370–382` asks ARPACK to choose the starting residual and extracts the returned Ritz vectors. In the bundled reference source, `OTHER/ARPACK/dgetv0.f:164, 203–206, 236` saves and advances the random seed across calls.
 - **Effect** Rebuilding the same two-storey portal frame with `wipe` before each `eigen(4)` in one OpenSeesPy 3.8.0 process gives mode 1 node 3 horizontal components of `+0.440364015`, `-0.440364015`, `+0.440364015`, `-0.440364015`, `+0.440364015`. Eigenvalues agree to numerical precision.
 - **Strut** Keeps the orientation produced by its eigensolver. The assembled stiffness and mass do not determine which of the OpenSees orientations will occur.
+- **Case** `test_node_range_eigen_recorder` covers the signed output of one `eigen 2` call in a fresh Tcl process.
+
+## Ordinary nodal reactions include mass-proportional Rayleigh damping
+
+- **Source** `domain/node/Node.cpp:2167–2192` handles flag 0 in a separate `if`, then enters the `else` attached to flag 1. `recorder/NodeRecorder.cpp:547–552` and `recorder/EnvelopeNodeRecorder.cpp:548–553` select the flag when a recorder samples.
+- **Effect** A `reaction` recorder adds the nodal mass-proportional damping term even though it omits inertia and element Rayleigh forces. Its sample replaces the stored reaction at every node. The `nodalRayleighForces` response has the opposite sign and leaves the stored reactions alone.
+- **Strut** Includes the nodal damping term and updates `nodeReaction` from the domain reaction sample.
+- **Case** `test_reaction_recorder_responses_match_opensees` compares the response types on a damped Tcl truss.
 
 ## ARPACK can return a mode after the shift solve fails
 

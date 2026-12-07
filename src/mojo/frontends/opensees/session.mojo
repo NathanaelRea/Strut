@@ -1973,7 +1973,7 @@ struct OpenSeesSession:
             promote_plain_constraints(snapshot)
         return finish(snapshot, False)
 
-    def record_python(mut self, initialize: Bool) raises:
+    def record_current(mut self, initialize: Bool) raises:
         var command = SessionCommand("recordCurrent")
         command.time = self.time
         command.node_states = self.committed_node_edits.copy()

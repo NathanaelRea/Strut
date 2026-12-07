@@ -424,7 +424,7 @@ struct PythonSession(Movable):
             ):
                 return Reply()
             self.prepare_solver_output()
-            self.session.record_python(initialize)
+            self.session.record_current(initialize)
             self.commit_tag += 1
             self.flush_recorders()
             return Reply()

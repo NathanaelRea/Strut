@@ -1473,6 +1473,7 @@ def run_static_nonlinear_load_control(
             F_int_reaction,
             F_step,
             refresh_updated_reactions=record_updated_shell_reactions,
+            rayleigh=session.applied_rayleigh,
         )
         step += 1
         if session.enabled and step == step_limit:
@@ -3293,6 +3294,7 @@ def run_static_nonlinear_displacement_control(
             F_int_reaction,
             F_step,
             refresh_updated_reactions=reassemble_reactions,
+            rayleigh=session.applied_rayleigh,
         )
         step += 1
         if session.enabled and step == step_limit:
