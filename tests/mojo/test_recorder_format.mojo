@@ -154,6 +154,6 @@ def main() raises:
 
     if counts.fast < counts.checked // 4:
         raise Error(String("fast path used for only ", counts.fast, " of ", counts.checked))
-    if fast_precision(6) != 6 or fast_precision(13) != 0:
+    if fast_precision(6) != 6 or fast_precision(17) != 17 or fast_precision(18) != 0:
         raise Error("fast_precision gate")
     print("recorder format: checked", counts.checked, "values, fast path", counts.fast)

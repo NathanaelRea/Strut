@@ -6,6 +6,7 @@ from materials.von_papa_damage import von_papa_parameter
 from materials import uniaxial_commit_all
 from solver.run_case.recorder import RecorderMode, RecorderSampler
 from solver.run_case.recorder import RecorderTarget, recorder_filename, sample_explicit_displacement
+from solver.run_case.recorder.node_reaction import dynamic_reaction_error
 from solver.assembly.context import ActiveElementLoadState
 from elements import ForceBeamColumn2dScratch
 from elements.asd_absorbing_boundary import BoundaryVector
@@ -261,7 +262,7 @@ def run_case_input(
     profile.start(safe_case_load_us)
 
     var root_sp_constraints = input.pattern.sp_constraints.copy()
-    var state = load_case_state_from_input(input^, progress_path)
+    var state = load_case_state_from_input(input^, progress_path, step_result.recording_only)
     if state.analysis.constraints_tag == ConstraintHandlerTag.Auto:
         prepare_auto_constraints(state.model, state.domain, state.analysis.auto_constraints)
 
@@ -298,6 +299,10 @@ def run_case_input(
     ref recorder_sections_pool = state.model.recorder_sections_pool
     ref recorders = state.model.recorders
     ref stages = state.stages
+    if analysis_type_tag in [AnalysisTypeTag.TransientLinear, AnalysisTypeTag.TransientNonlinear]:
+        var error = dynamic_reaction_error(state.model, recorders, rayleigh)
+        if error:
+            raise Error(error)
 
     ref id_to_index = state.model.assembly.id_to_index
     ref typed_sections_by_id = state.model.assembly.typed_sections_by_id
@@ -1054,6 +1059,20 @@ def run_case_input(
                 step_result.begin(command.observation_tags, stage.analysis.steps)
             else:
                 stage = stages[stage_idx + 1]
+            if stage.analysis.type_tag in [
+                AnalysisTypeTag.TransientLinear,
+                AnalysisTypeTag.TransientNonlinear,
+            ]:
+                var error = dynamic_reaction_error(
+                    state.model,
+                    recorders,
+                    stage.rayleigh if stage.rayleigh.has_rayleigh else stage_rayleigh,
+                )
+                if error:
+                    if not session:
+                        raise Error(error)
+                    step_result.acknowledge(error=error)
+                    continue
             stage_idx += 1
             if recorder_stage:
                 ref callback = recorder_stage.unsafe_value()

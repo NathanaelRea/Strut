@@ -6,7 +6,7 @@ from elements.corot_truss import CorotTrussChord, TrussVector
 from elements.elastic_timoshenko_mass import consistent_beam_mass
 from materials.uniaxial.core import uni_mat_initial_tangent, uni_mat_is_elastic
 from solver.assembly.context import AssemblyState
-from solver.assembly.frame_mass import add_frame_recorded_excitation
+from solver.assembly.frame_mass import add_frame_recorded_excitation, lumped_beam_end_mass
 from solver.assembly.stiffness_internal_links import (
     _two_node_link_tgl,
     _two_node_link_tlb,
@@ -108,7 +108,7 @@ def dynamic_element_force(
         local_mass = consistent_beam_mass(elem, section, a, b, width, euler_bernoulli=True)
     if len(local_mass) == 0:
         local_mass.resize(width * width, 0.0)
-        var lump = 0.5 * (elem.element_mass if link else elem.rho * length)
+        var lump = 0.5 * elem.element_mass if link else lumped_beam_end_mass(elem.rho, length)
         for i in range(ndm):
             local_mass[i * width + i] = lump
             local_mass[(i + half) * width + i + half] = lump

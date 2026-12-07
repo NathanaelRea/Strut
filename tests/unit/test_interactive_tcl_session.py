@@ -26,6 +26,29 @@ def _run_live(tmp_path, script):
     return out
 
 
+def test_record_before_analysis_with_no_free_dofs(tmp_path):
+    script = tmp_path / "fixed.tcl"
+    script.write_text(
+        """\
+model basic -ndm 2 -ndf 2
+node 1 0 0
+fix 1 1 1
+recorder Node -file disp.out -time -node 1 -dof 1 2 disp
+record
+puts done
+"""
+    )
+    result = subprocess.run(
+        [find_solver(ROOT), "--interactive-tcl", script, "--output", "."],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "done" in result.stdout.splitlines()
+    assert (tmp_path / "disp.out").read_text().splitlines() == ["0 0 0"]
+
+
 def test_session_survives_bearing_local_iteration_failure(tmp_path):
     fixture = (
         ROOT / "tests/fixtures/strut_parity/elem_bearing_local_iteration_retry.tcl"

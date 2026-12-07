@@ -1,6 +1,10 @@
 from solver.sparse_pattern import SparseAssembler
 
 
+def lumped_beam_end_mass(density: Float64, length: Float64) -> Float64:
+    return 0.5 * density * length
+
+
 struct FrameMass(Movable):
     var element: Int
     var uniform_excitation: Bool

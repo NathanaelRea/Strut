@@ -2005,7 +2005,7 @@ struct OpenSeesSession:
         if not initialize and not len(self.builder.input.recorders):
             return
         var temporary = CaseSession()
-        temporary.open(self.recording_input(), self.source, self.output.copy())
+        temporary.open(self.recording_input(), self.source, self.output.copy(), recording_only=True)
         try:
             if initialize:
                 self.number_for_recording(temporary, True)

@@ -6,6 +6,8 @@ from .beam_matrices import (
     elastic_section_tangent,
     integrate_beam_tangents,
     pack_beam_matrix,
+    planar_aggregator_basic_stiffness,
+    planar_aggregator_codes,
     uniform_elastic_beam_matrix,
 )
 from dense_linalg import invert_section_matrix
@@ -5032,6 +5034,12 @@ def _element_local_force_for_recorder(
             return []
         var spatial = ndf == 6
         var offset = elem_uniaxial_offsets[elem_index]
+        if section.nd_fiber and not spatial:
+            ref definition = fiber_section_defs[
+                fiber_section_index_by_id[elem.section]
+            ].nd_section.value()
+            if len(definition.resultant_materials):
+                return planar_aggregator_basic_stiffness(elem, definition, offset, length)
         var tangents: List[SectionMatrix] = []
         for i in range(elem.num_int_pts):
             var matrix = SectionMatrix(fill=0.0)
@@ -5170,11 +5178,7 @@ def _element_local_force_for_recorder(
                 ].nd_section.value()
                 if len(definition.resultant_materials) == 0:
                     return []
-                codes.clear()
-                for i in range(definition.resultant_start):
-                    codes.append(i)
-                for mode in definition.resultant_materials:
-                    codes.append(mode.response)
+                codes = planar_aggregator_codes(definition)
                 tangent = definition.initial_tangent.copy()
                 if elem.type_tag == ElementTypeTag.ForceBeamColumn2d:
                     var flexibility = SectionMatrix(fill=0.0)
