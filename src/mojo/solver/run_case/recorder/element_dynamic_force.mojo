@@ -294,7 +294,8 @@ def dynamic_element_force(
             var speed = velocity[dof] if dof < len(velocity) else 0.0
             force[i] += local_mass[i * width + j] * (accel + sign * factors[0] * speed)
             force[i] += sign * stiffness[i * width + j] * speed
-    if elem.link_reduced_1d:
+    # Reaction assembly uses the full element DOF map.
+    if elem.link_reduced_1d and reaction_flag == 0:
         force[1] = force[half]
         force.resize(2, 0.0)
 
