@@ -14,11 +14,17 @@ steps solved to `NormDispIncr 1e-7` with `UmfPack`. The model's own settings
 converged answer in the story displacements, because its `SparseSYM` is inexact
 on rigid-diaphragm systems, so they cannot show whether two engines match.
 
+`--system NAME` overrides the linear system in each stage and keeps the model's
+other solver settings, including fallbacks. Use it to time OpenSees with UmfPack
+against the published SparseSYM baseline.
+
 Example:
   uv run scripts/build_megatall_benchmark_case.py
   uv run scripts/run_benchmarks.py --cases \
       benchmark/.tmp/megatall_model1_40steps/megatall_model1_40steps.json \
       --strut-single-thread --no-archive
+
+  uv run scripts/build_megatall_benchmark_case.py --system UmfPack
 
   uv run scripts/build_megatall_benchmark_case.py --tight
   uv run scripts/parity_report.py --strut-system SparseSYM \
@@ -39,8 +45,9 @@ REPO_ROOT = SCRIPT_DIR.parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-import direct_tcl_support  # noqa: E402
-from solver_runner import find_solver  # noqa: E402
+import direct_tcl_support
+from json_to_tcl import _canonicalize_system_name
+from solver_runner import find_solver
 
 FIXTURE_DIR = (
     REPO_ROOT
@@ -99,7 +106,13 @@ def load_megatall_case() -> dict:
     return data
 
 
-def build_case(gravity_steps: int, transient_steps: int, tight: bool = False) -> dict:
+def build_case(
+    gravity_steps: int,
+    transient_steps: int,
+    tight: bool = False,
+    *,
+    system: str | None = None,
+) -> dict:
     data = load_megatall_case()
     stages = data["analysis"]["stages"]
     transient = [s for s in stages if s["analysis"]["type"] == "transient_nonlinear"]
@@ -141,8 +154,12 @@ def build_case(gravity_steps: int, transient_steps: int, tight: bool = False) ->
         data["analysis"]["stages"] = [stages[0]]
         name = f"megatall_model1_gravity{gravity_steps}"
 
+    solver_notes = ", with the model's own solver settings."
     if tight:
         name += "_tight"
+        solver_notes = (
+            f", solved to NormDispIncr {TIGHT_TOLERANCE:g} with {TIGHT_SYSTEM}."
+        )
         for stage in data["analysis"]["stages"]:
             stage["analysis"]["tol"] = TIGHT_TOLERANCE
             stage["analysis"]["max_iters"] = TIGHT_MAX_ITERS
@@ -153,6 +170,11 @@ def build_case(gravity_steps: int, transient_steps: int, tight: bool = False) ->
                     tol=TIGHT_TOLERANCE,
                     max_iters=TIGHT_MAX_ITERS,
                 )
+    elif system is not None:
+        name += f"_{system.lower()}"
+        solver_notes = f", with the model's own solver settings except system {system}."
+        for stage in data["analysis"]["stages"]:
+            stage["analysis"]["system"] = system
     data["recorders"] = [
         recorder
         for recorder in data["recorders"]
@@ -167,12 +189,7 @@ def build_case(gravity_steps: int, transient_steps: int, tight: bool = False) ->
         "name": name,
         "notes": (
             f"Mega-tall Model1 cut to {gravity_steps} gravity and {transient_steps} "
-            "transient steps"
-            + (
-                f", solved to NormDispIncr {TIGHT_TOLERANCE:g} with {TIGHT_SYSTEM}."
-                if tight
-                else ", with the model's own solver settings."
-            )
+            f"transient steps{solver_notes}"
         ),
     }
     return data
@@ -186,17 +203,31 @@ def main() -> int:
     parser.add_argument(
         "--transient-steps", type=int, default=30, help="0 drops the transient stage."
     )
-    parser.add_argument(
+    solver_options = parser.add_mutually_exclusive_group()
+    solver_options.add_argument(
         "--tight",
         action="store_true",
         help="Tight tolerance and UmfPack, for checking that the engines agree.",
+    )
+    solver_options.add_argument(
+        "--system",
+        metavar="NAME",
+        help="Override the linear system in every analysis stage.",
     )
     parser.add_argument("--output", default="", help="Output JSON path.")
     args = parser.parse_args()
     if args.transient_steps < 0:
         raise SystemExit("--transient-steps must not be negative")
+    system = args.system
+    if system is not None:
+        try:
+            system = _canonicalize_system_name(system)
+        except ValueError as error:
+            parser.error(f"--system: {error}")
 
-    data = build_case(args.gravity_steps, args.transient_steps, args.tight)
+    data = build_case(
+        args.gravity_steps, args.transient_steps, args.tight, system=system
+    )
     name = data["metadata"]["name"]
     output = (
         Path(args.output)

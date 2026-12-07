@@ -968,6 +968,50 @@ Open:
 1. **Recover #49's cost on existing models.** In order of size: find why the two `dynamic_shell` scripts no longer take the linear transient driver; remove the `SectionInput` and `ElementInput` copies made during the analysis; classify elements once at model build so the 2D frame loop does not test for the new variants per element; keep the state of the original uniaxial materials out of the enlarged `UniMaterialPointState` and its 69-branch commit.
 2. **The benchmark gate has no aggregate limit.** A change that slows every case by 8% passes. A limit on the geometric mean would have caught this.
 
+### 2026-12-06 · OpenSees with `UmfPack` as a stronger mega-tall baseline
+
+Measured 2026-12-06 22:40 to 2026-12-07 01:57 on the Ryzen 7 9800X3D (8 cores, 30 GB), OpenSees 3.8.0 (the pinned conda build), Strut at `14b30a7c` with Mojo 1.2.0. Each run started only when the 1-minute load was below 1.0; the start loads were 0.61 to 0.99. Another worktree's build overlapped the end of UmfPack 1-thread run 3 (load 3.46 at its end, 18:01 against 17:15 and 17:28), which is not the median. The published OpenSees time of 1,765.7 s for the model as written (`SparseSYM`) is unchanged.
+
+The input is the standard 40-step mega-tall (10 gravity and 30 transient steps) with only `system SparseSYM` changed to `system UmfPack` in both stages. The tolerance (`NormDispIncr 0.05`), iteration limits, fallback chain and the model's own test print flags (1 in gravity, 2 in the transient stage) are those of the published run, so the timed runs print as much as the published one did. The OpenSees runs used the Tcl and timing wrapper that `run_benchmarks.py` generates, run directly under `/usr/bin/time -v` for wall time and peak RSS. Strut used the standard case with `SparseSYM`.
+
+| Configuration | Wall, 1 BLAS thread | Wall, default BLAS threads | Newton iterations | Factorizations | Fallbacks | Peak RSS |
+| --- | ---: | ---: | ---: | ---: | --- | ---: |
+| OpenSees + `SparseSYM` (as published) | 1,765.7 s (published); 1,724.9 s in one count run | not measured | 50 (2 per gravity step, 1 per transient step) | 40, inferred | none | 3.32 GiB |
+| OpenSees + `UmfPack` | **1,047.8 s** (1,035.4 / 1,047.8 / 1,081.1) | **1,002.4 s** (1,015.8 / 1,002.4 / 993.1) | 50 (same per step) | 40, inferred | none | 4.34 GiB |
+| Strut, 1 thread | 39.94 s (median of 3) | | 50 | 40 | none | 6.27 GiB |
+| Strut, 8 threads | 18.30 s (median of 3) | | 50 | 40 | none | 6.33 GiB |
+
+- UmfPack is 1.69 times faster than SparseSYM in OpenSees at one BLAS thread, and default BLAS threads (16 OS threads, about 2.7 cores busy) save another 4%. Against UmfPack at one BLAS thread, Strut is 26.2 times faster on one thread and 57.3 times faster on eight; against UmfPack with default threads, 25.1 and 54.8 times.
+- Every OpenSees run, with either system, converged at every step on the first attempt: `KrylovNewton` in gravity and `NewtonLineSearch 0.75` with `NormDispIncr` in the transient stage. No `failed to converge` warning was printed, so no step reached the fallback chain. The per-step iteration counts are identical in all seven OpenSees runs.
+- OpenSees does not report factorizations. `KrylovNewton` forms the tangent once per step at two iterations (`KrylovNewton.cpp:162`, re-forming only past `maxDim`), and `NewtonLineSearch` once per iteration, which gives 10 + 30 = 40. Strut's count comes from its profile build (`tangent_factorizations`).
+- Strut's iteration and factorization counts and peak RSS come from the `STRUT_PROFILE=1` build with `--profile`, one run each at 1 and 8 threads (42.4 s and 22.2 s wall). Its wall times come from the normal build through `run_benchmarks.py`. Strut has no per-step iteration output, so the per-step split of its 50 iterations is not recorded.
+- Peak RSS is `Maximum resident set size` from `/usr/bin/time -v`. For OpenSees + UmfPack it is the largest of the six runs; they agreed within 9 MiB.
+
+Commands (`$B` is `benchmark/.tmp/umfpack_baseline`, `$OS` the pinned OpenSees binary):
+
+```bash
+uv run scripts/build_megatall_benchmark_case.py
+uv run scripts/build_megatall_benchmark_case.py --system UmfPack
+# Tcl and timing wrapper exactly as run_benchmarks.py writes them
+#   (scripts/run_benchmarks.py: _prepare_benchmark_case(..., reference=True, strut=False)).
+cd $B/runs/<run>   # a fresh empty directory per run
+env OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 /usr/bin/time -v -o time.txt \
+  $OS $B/prep/tcl/megatall_model1_40steps_umfpack/__strut_benchmark.tcl
+env -u OPENBLAS_NUM_THREADS -u OMP_NUM_THREADS /usr/bin/time -v -o time.txt \
+  $OS $B/prep/tcl/megatall_model1_40steps_umfpack/__strut_benchmark.tcl
+env OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 /usr/bin/time -v -o time.txt \
+  $OS $B/prep/tcl/megatall_model1_40steps/__strut_benchmark.tcl   # SparseSYM counts
+uv run scripts/run_benchmarks.py --engine strut --strut-single-thread --repeat 3 --no-archive \
+  --output-root $B/strut_results \
+  --cases benchmark/.tmp/megatall_model1_40steps/megatall_model1_40steps.json
+STRUT_PROFILE=1 uv run python scripts/build_mojo_solver.py
+STRUT_THREADS=1 build/strut/strut_profile \
+  --input benchmark/.tmp/megatall_model1_40steps/megatall_model1_40steps.json \
+  --output $B/strut_profile_1t/out --profile $B/strut_profile_1t/profile.json   # and STRUT_THREADS=8
+```
+
+Iterations were counted from each OpenSees run's stderr: one `iteration: N` line per iteration followed by a blank line at convergence in gravity (print flag 1), and one line with the converged count per transient step (print flag 2).
+
 ## OpenSeesPy end-to-end baseline
 
 Measured 2026-11-30 on a Ryzen 7 9800X3D with one worker per engine,
