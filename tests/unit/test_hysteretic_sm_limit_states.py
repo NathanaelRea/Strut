@@ -42,10 +42,9 @@ def test_hysteretic_sm_limit_state_recorders(tmp_path, mode):
         capture_output=True,
         check=True,
     )
-    suffix = "_ele1" if mode == "--input-tcl" else ""
     for response, width in RECORDERS.items():
         expected = np.loadtxt(reference_output / f"{response}.out", ndmin=2)
-        observed = np.loadtxt(strut_output / f"{response}{suffix}.out", ndmin=2)
+        observed = np.loadtxt(strut_output / f"{response}.out", ndmin=2)
         assert expected.shape == (89, width)
         np.testing.assert_allclose(
             observed, expected, rtol=1e-6, atol=1e-6, err_msg=response
