@@ -34,8 +34,7 @@ if {[info exists ::PI]} {error "defaultUnits set a global in a local scope"}
         cwd=tmp_path,
         check=True,
     )
-    output_root = tmp_path / "native" if mode == "--interactive-tcl" else tmp_path
-    assert (output_root / "units.out").read_bytes() == expected
+    assert (tmp_path / "units.out").read_bytes() == expected
 
 
 def test_python_default_units():

@@ -809,7 +809,16 @@ def _run_case(cleanup: ExitStack) -> None:
         ]
     run(strut_cmd, env=env, verbose=verbose)
 
-    if is_tcl and not is_interactive_tcl:
+    if is_tcl and is_interactive_tcl:
+        # Tcl channels write beside the script. Keep declared comparison files
+        # together with the solver's recorders before removing the script mirror.
+        for name in manifest_data.get("compare_files", []):
+            source = runtime_entry_tcl.parent / name
+            destination = case_root / "strut" / name
+            if not destination.exists() and source.is_file():
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, destination)
+    elif is_tcl:
         case_data = _merge_direct_tcl_manifest_metadata(
             json.loads(recorder_metadata.read_text()), manifest_path
         )
