@@ -4791,6 +4791,8 @@ def _dump_PlainPatternInput(mut out: String, value: PlainPatternInput):
 
 
 def _dump_RecorderInput(mut out: String, value: RecorderInput):
+    out += "node_reaction_flag\n"
+    out += String(value.node_reaction_flag, "\n")
     out += "algorithm_iteration\n"
     out += String(value.algorithm_iteration, "\n")
     out += "query_time\n"

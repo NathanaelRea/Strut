@@ -39,6 +39,36 @@ wipe
 """
 
 
+@pytest.mark.parametrize(
+    "flags", [[], ["--interactive-tcl"]], ids=["default", "interactive"]
+)
+def test_node_range_eigen_recorder(tmp_path, flags):
+    script = tmp_path / "model.tcl"
+    script.write_text("""\
+model basic -ndm 2 -ndf 3
+node 1 0 0
+node 2 0 100
+node 3 0 200
+fix 1 1 1 1
+mass 2 1 1 0
+mass 3 1 1 0
+geomTransf Linear 1
+element elasticBeamColumn 1 1 2 10 1000 1000 1
+element elasticBeamColumn 2 2 3 10 1000 1000 1
+recorder Node -file mode1.out -nodeRange 2 3 -dof 1 {eigen 1}
+eigen 2
+record
+""")
+    subprocess.run(
+        [find_solver(ROOT), *flags, script, "--output", "."],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert (tmp_path / "mode1.out").read_text().split() == ["-0.305177", "-0.952296"]
+
+
 def test_modal_recorder_physical_files_and_removal(tmp_path):
     pinned = opensees_executable()
     if not pinned.is_file():

@@ -780,6 +780,7 @@ def run_case_input(
                         external,
                         F_int=internal.copy(),
                         use_solver_internal_for_reaction=True,
+                        rayleigh=step_result.applied_rayleigh,
                     )
                     sampler.output.finish(transient_output_files, transient_output_buffers, out_dir)
                     swap(transient_state.next_sample_times, sample_state.next_sample_times)
