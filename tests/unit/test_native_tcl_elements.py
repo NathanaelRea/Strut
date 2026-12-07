@@ -84,7 +84,7 @@ analyze 1
         capture_output=True,
         text=True,
     )
-    actual = [float(value) for value in (output / "disp_node2.out").read_text().split()]
+    actual = [float(value) for value in (output / "disp.out").read_text().split()]
     assert actual == pytest.approx(expected, abs=1e-12)
 
 
@@ -139,9 +139,9 @@ analyze 1
     )
 
     # OpenSees 3.8.0 reference solution for the same model.
-    disp = [float(x) for x in (output / "disp_node2.out").read_text().split()]
-    stress = [float(x) for x in (output / "stress_ele1.out").read_text().split()]
-    stresses = [float(x) for x in (output / "stresses_ele1.out").read_text().split()]
+    disp = [float(x) for x in (output / "disp.out").read_text().split()]
+    stress = [float(x) for x in (output / "stress.out").read_text().split()]
+    stresses = [float(x) for x in (output / "stresses.out").read_text().split()]
     assert disp == pytest.approx(
         [
             factor * value
@@ -207,8 +207,8 @@ analyze 1
     )
 
     # OpenSees 3.8.0 uses four components for the mixed quad's material response.
-    disp = [float(x) for x in (output / "disp_node2.out").read_text().split()]
-    stress = [float(x) for x in (output / "stress_ele1.out").read_text().split()]
+    disp = [float(x) for x in (output / "disp.out").read_text().split()]
+    stress = [float(x) for x in (output / "stress.out").read_text().split()]
     assert disp == pytest.approx([0.01078981754349172401, 0.03008166059373454382])
     assert stress == pytest.approx(
         [-7.180402102780675, 2.443945878501211, 1.53444988088755, 1.636475647303902]
@@ -261,7 +261,7 @@ analyze 1
     )
 
     # These eigenvalues and displacements match OpenSees 3.8.0.
-    disp = [float((output / f"disp_node{tag}.out").read_text()) for tag in (2, 4)]
+    disp = [float(value) for value in (output / "disp.out").read_text().split()]
     assert disp == pytest.approx([0.001, 0.002])
 
 
@@ -308,13 +308,13 @@ analyze 2
     )
 
     # Reference responses from OpenSees 3.8.0 at load factors 0.25 and 0.50.
-    for tag in (1, 2, 3, 4):
-        disp = [float(x) for x in (output / f"disp_node{tag}.out").read_text().split()]
-        assert disp == pytest.approx([0.015, 0.03] if tag == 4 else [0.075, 0.09])
-    quad_force = [float(x) for x in (output / "pressure_ele5.out").read_text().split()]
-    tri_force = [float(x) for x in (output / "pressure_ele6.out").read_text().split()]
-    assert quad_force == pytest.approx([0, 0, -1.5] * 4 + [0, 0, -3] * 4)
-    assert tri_force == pytest.approx([0, 0, -6] * 6)
+    disp = [float(x) for x in (output / "disp.out").read_text().split()]
+    assert disp == pytest.approx([0.075] * 3 + [0.015] + [0.09] * 3 + [0.03])
+    forces = (output / "pressure.out").read_text().splitlines()
+    assert len(forces) == 2
+    for row, quad_pressure in zip(forces, (-1.5, -3), strict=True):
+        expected = [0, 0, quad_pressure] * 4 + [0, 0, -6] * 3
+        assert list(map(float, row.split())) == pytest.approx(expected)
 
 
 def test_mefi_integrates_unequal_strips_on_a_skewed_panel(tmp_path):
@@ -361,10 +361,10 @@ analyze 1
         text=True,
     )
 
-    disp = [float(x) for x in (output / "disp_node3.out").read_text().split()]
-    stress = [float(x) for x in (output / "stress_ele1.out").read_text().split()]
-    strain = [float(x) for x in (output / "strain_ele1.out").read_text().split()]
-    fiber = [float(x) for x in (output / "fiber_ele1.out").read_text().split()]
+    disp = [float(x) for x in (output / "disp.out").read_text().split()]
+    stress = [float(x) for x in (output / "stress.out").read_text().split()]
+    strain = [float(x) for x in (output / "strain.out").read_text().split()]
+    fiber = [float(x) for x in (output / "fiber.out").read_text().split()]
     assert disp == pytest.approx(
         [0.005138481969243851, 0.01500225715276301, 0.01653195901260204]
     )
@@ -453,9 +453,9 @@ analyze 4 0.1
         text=True,
     )
 
-    disp = [float(x) for x in (output / "disp_node2.out").read_text().split()]
-    acceleration = [float(x) for x in (output / "accel_ele2.out").read_text().split()]
-    force = [float(x) for x in (output / "force_ele2.out").read_text().split()]
+    disp = [float(x) for x in (output / "disp.out").read_text().split()]
+    acceleration = [float(x) for x in (output / "accel.out").read_text().split()]
+    force = [float(x) for x in (output / "force.out").read_text().split()]
     assert len(disp) == 8
     assert disp[-2:] == pytest.approx([0.01377605340925937, -0.004075903670140083])
     assert acceleration == pytest.approx(
@@ -548,10 +548,10 @@ analyze 1
         text=True,
     )
 
-    disp = [float(x) for x in (output / f"disp_node{watched}.out").read_text().split()]
-    force = [float(x) for x in (output / "force_ele2.out").read_text().split()]
+    disp = [float(x) for x in (output / "disp.out").read_text().split()]
+    force = [float(x) for x in (output / "force.out").read_text().split()]
     assert disp == pytest.approx(displacement)
-    assert float((output / "axial_ele2.out").read_text()) == pytest.approx(axial)
+    assert float((output / "axial.out").read_text()) == pytest.approx(axial)
     assert len(force) == (24 if spatial else 8)
     assert force[(watched - 1) * dimensions : watched * dimensions] == pytest.approx(
         nodal_force
@@ -647,7 +647,7 @@ algorithm Newton
         capture_output=True,
         text=True,
     )
-    rows = (output / "disp_node2.out").read_text().splitlines()
+    rows = (output / "disp.out").read_text().splitlines()
     assert len(rows) == (4 if dynamic else 1)
     assert [float(x) for x in rows[-1].split()] == pytest.approx(expected)
 
@@ -681,7 +681,7 @@ analyze 1
         capture_output=True,
         text=True,
     )
-    values = [float(x) for x in (output / "disp_node2.out").read_text().split()]
+    values = [float(x) for x in (output / "disp.out").read_text().split()]
     assert values == pytest.approx(
         [0.000525, -0.002156521739130435, -0.002124057971014493]
     )
@@ -741,12 +741,12 @@ algorithm Newton
         capture_output=True,
         text=True,
     )
-    rows = (output / "disp_node2.out").read_text().splitlines()
+    rows = (output / "disp.out").read_text().splitlines()
     assert len(rows) == (4 if dynamic else 1)
     assert [float(x) for x in rows[-1].split()] == pytest.approx(expected)
     if pdelta:
-        inertia = (output / "inerter_ele2.out").read_text().splitlines()
-        elastic = (output / "spring_ele1.out").read_text().splitlines()
+        inertia = (output / "inerter.out").read_text().splitlines()
+        elastic = (output / "spring.out").read_text().splitlines()
         assert [float(x) for x in inertia[-1].split()] == pytest.approx(
             [
                 -0.05657775607001425,
@@ -801,9 +801,9 @@ analyze 2
         text=True,
     )
     for name, expected in [
-        ("disp_node3", [1 / 1500, 0.0, 2 / 1500, 0.0]),
-        ("force_ele1", [1.0, 10.0, 2.0, 20.0]),
-        ("scalar_ele1", [10.0, 1.0, 20.0, 2.0]),
+        ("disp", [1 / 1500, 0.0, 2 / 1500, 0.0]),
+        ("force", [1.0, 10.0, 2.0, 20.0]),
+        ("scalar", [10.0, 1.0, 20.0, 2.0]),
     ]:
         values = [float(x) for x in (output / f"{name}.out").read_text().split()]
         assert values == pytest.approx(expected)
@@ -867,9 +867,9 @@ analyze 2
         text=True,
     )
     for name, expected in [
-        ("disp_node5", [*first, -0.2, *last, 0.0]),
-        ("force_ele1", [0.0, 0.0, 0.0, *friction, 20.0]),
-        ("scalar_ele1", [0.0, 0.0, 0.0, 20.0, *friction]),
+        ("disp", [*first, -0.2, *last, 0.0]),
+        ("force", [0.0, 0.0, 0.0, *friction, 20.0]),
+        ("scalar", [0.0, 0.0, 0.0, 20.0, *friction]),
     ]:
         values = [float(x) for x in (output / f"{name}.out").read_text().split()]
         assert values == pytest.approx(expected)
@@ -907,9 +907,9 @@ analyze 4 0.1
         text=True,
     )
     for name, expected in [
-        ("disp_node2", [0.01408258314493573]),
-        ("spring_ele1", [-0.1689909977392288, 0.1689909977392288]),
-        ("inertia_ele2", [-1.306981782962553, 1.306981782962553]),
+        ("disp", [0.01408258314493573]),
+        ("spring", [-0.1689909977392288, 0.1689909977392288]),
+        ("inertia", [-1.306981782962553, 1.306981782962553]),
     ]:
         rows = (output / f"{name}.out").read_text().splitlines()
         assert len(rows) == 4
@@ -954,10 +954,11 @@ analyze 4 0.1
         capture_output=True,
         text=True,
     )
-    for node, expected in [(2, 0.2428425886603711), (3, -0.169124018018203)]:
-        rows = (output / f"pressure_node{node}.out").read_text().splitlines()
-        assert len(rows) == 4
-        assert float(rows[-1]) == pytest.approx(expected)
+    rows = (output / "pressure.out").read_text().splitlines()
+    assert len(rows) == 4
+    assert list(map(float, rows[-1].split())) == pytest.approx(
+        [0.2428425886603711, -0.169124018018203]
+    )
 
 
 def test_fluid_structure_interface_uses_nonsymmetric_coupling_blocks(tmp_path):
@@ -995,7 +996,7 @@ analyze 4 0.1
         capture_output=True,
         text=True,
     )
-    rows = (output / "values_node2.out").read_text().splitlines()
+    rows = (output / "values.out").read_text().splitlines()
     assert len(rows) == 4
     assert [float(x) for x in rows[-1].split()] == pytest.approx(
         [0.02584269808117902, 0.01299006524311125]
@@ -1047,15 +1048,11 @@ analyze 4 0.1
         capture_output=True,
         text=True,
     )
-    for node, expected in [
-        (2, 4.325286387199592),
-        (3, -1.529410592641824),
-        (6, 1.150366114811187),
-        (7, 0.3767283083203619),
-    ]:
-        rows = (output / f"pressure_node{node}.out").read_text().splitlines()
-        assert len(rows) == 4
-        assert float(rows[-1]) == pytest.approx(expected)
+    rows = (output / "pressure.out").read_text().splitlines()
+    assert len(rows) == 4
+    assert list(map(float, rows[-1].split())) == pytest.approx(
+        [4.325286387199592, -1.529410592641824, 1.150366114811187, 0.3767283083203619]
+    )
 
 
 def test_spatial_wave_elements_couple_and_absorb_transient_motion(tmp_path):
@@ -1117,8 +1114,8 @@ analyze 4 0.1
         text=True,
     )
     for name, expected in [
-        ("motion_node3", 0.01365015106515027),
-        ("pressure_node7", 4.09036976966108),
+        ("motion", 0.01365015106515027),
+        ("pressure", 4.09036976966108),
     ]:
         rows = (output / f"{name}.out").read_text().splitlines()
         assert len(rows) == 4
@@ -1182,10 +1179,10 @@ analyze 4
         text=True,
     )
     assert [
-        float(x) for x in (output / "force_ele1.out").read_text().split()
+        float(x) for x in (output / "force.out").read_text().split()
     ] == pytest.approx(force)
     assert [
-        float(x) for x in (output / "beta_ele1.out").read_text().split()
+        float(x) for x in (output / "beta.out").read_text().split()
     ] == pytest.approx(beta)
 
 
@@ -1241,5 +1238,5 @@ analyze 4 .10
         text=True,
     )
     assert [
-        float(x) for x in (output / "disp_node2.out").read_text().split()
+        float(x) for x in (output / "disp.out").read_text().split()
     ] == pytest.approx(expected)

@@ -60,12 +60,9 @@ wipe
         ],
         check=True,
     )
-    for raw, normalized in [
-        ("disp.out", "disp_node2.out"),
-        ("force.out", "force_ele1.out"),
-    ]:
-        reference = np.loadtxt(tmp_path / raw)
+    for filename in ("disp.out", "force.out"):
+        reference = np.loadtxt(tmp_path / filename)
         assert len(reference) == 10
         np.testing.assert_allclose(
-            np.loadtxt(output / normalized), reference, rtol=1e-10, atol=1e-11
+            np.loadtxt(output / filename), reference, rtol=1e-10, atol=1e-11
         )

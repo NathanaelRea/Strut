@@ -96,10 +96,10 @@ foreach du {0.02 -0.06 0.055 -0.011 0.004 0.022 -0.011 0.004} {
     strain = np.array([0.02, -0.04, 0.015, 0.004, 0.008, 0.03, 0.019, 0.023])
     stress = np.array([10.0, -0.001, 5.0, -0.0006, -0.0002, 10.0, -0.0001, 3.0])
     np.testing.assert_allclose(
-        np.loadtxt(out_dir / "disp_node2.out"), strain, rtol=1e-9, atol=1e-12
+        np.loadtxt(out_dir / "disp.out"), strain, rtol=1e-9, atol=1e-12
     )
     np.testing.assert_allclose(
-        np.loadtxt(out_dir / "force_ele1.out")[:, 0],
+        np.loadtxt(out_dir / "force.out")[:, 0],
         -(100.0 * strain + stress),
         rtol=1e-9,
         atol=1e-12,

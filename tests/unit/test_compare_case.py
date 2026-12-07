@@ -139,6 +139,33 @@ def test_reference_normalization_validates_time_and_columns(tmp_path, row, error
         run_case._normalize_reference_outputs({"recorders": [recorder]}, tmp_path)
 
 
+def test_staged_parity_reads_grouped_envelope_files(tmp_path):
+    reference, native = tmp_path / "reference", tmp_path / "native"
+    recorders = [
+        {
+            "type": "envelope_node_displacement",
+            "nodes": [node],
+            "dofs": [1],
+            "output": "disp",
+            "raw_path": "Data/disp.out",
+            "include_time": True,
+        }
+        for node in (2, 1)
+    ]
+    rows = "0.5 2 1 4\n1 3 0.5 5\n1 3 0.5 5\n"
+    for directory in (reference, native):
+        (directory / "Data").mkdir(parents=True)
+        (directory / "Data/disp.out").write_text(rows)
+    data = {"recorders": recorders}
+    run_case._normalize_reference_outputs(data, native, native=True)
+    run_case._normalize_reference_outputs(data, reference, strut_dir=native)
+    for directory in (reference, native):
+        assert (directory / "Data/disp.out").read_text() == rows
+        assert (directory / "disp_node2.out").read_text() == "2\n3\n3\n"
+        assert (directory / "disp_node1.out").read_text() == "4\n5\n5\n"
+    assert compare_case._compare_output_dirs(data, reference, native) == []
+
+
 @pytest.mark.parametrize("got", ["2\n4\n", "-1\n-2\n"])
 def test_static_displacement_compares_magnitude_and_sign(outputs, got):
     assert outputs("1\n2\n", got)

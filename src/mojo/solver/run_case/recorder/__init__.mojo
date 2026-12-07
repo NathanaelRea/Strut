@@ -236,6 +236,10 @@ struct RecorderSampler[mode: Int](Movable):
                         sink[].field(t)
             if rec.query_time and not rec.sink:
                 self.output.append_named(files, buffers, rec.output + "_time.out", [t])
+            if rec.type_tag == RecorderTypeTag.SessionTime:
+                if not rec.sink:
+                    self.output.append_named(files, buffers, rec.output, [t])
+                continue
             comptime if Self.mode != RecorderMode.StaticFinal:
                 if rec.type_tag == RecorderTypeTag.ElementMaterialStressStrain:
                     _append_material_recorder_rows(
@@ -249,10 +253,6 @@ struct RecorderSampler[mode: Int](Movable):
                         elem_uniaxial_state_ids,
                         uniaxial_states,
                     )
-                    continue
-                if rec.type_tag == RecorderTypeTag.SessionTime:
-                    if not rec.sink:
-                        self.output.append_named(files, buffers, rec.output, [t])
                     continue
             if (
                 rec.type_tag == RecorderTypeTag.NodeDisplacement
@@ -344,7 +344,8 @@ struct RecorderSampler[mode: Int](Movable):
                     var elem_index = self.output.element_index(model, rec, r, eidx)
                     var values: List[Float64] = []
                     if rec.continuum_response == "recorderTime":
-                        values.append(t)
+                        if not rec.sink:
+                            values.append(t)
                     elif rec.continuum_response.startswith("beamDynamic "):
                         values.resize(typed_elements[elem_index].dof_count, 0.0)
                         dynamic_element_force(
@@ -1145,32 +1146,56 @@ def sample_explicit_displacement(
     u: List[Float64],
     mut state: TransientState,
     recorders: List[RecorderInput],
-    index: Int,
+    indices: List[Int],
     time: Float64,
     mut files: List[String],
     mut buffers: List[String],
-):
-    if index < 0 or index >= len(recorders):
-        abort("explicit recorder index out of range")
-    ref recorder = recorders[index]
-    if recorder.type_tag != RecorderTypeTag.NodeDisplacement:
-        abort("explicit recorder sample requires a node displacement recorder")
-    if not should_sample_transient(state, recorder, index, time):
-        return
-    for node_slot in range(recorder.node_count):
-        var node_id = model.recorder_nodes_pool[recorder.node_offset + node_slot]
-        var values: List[Float64] = []
-        for dof_slot in range(recorder.dof_count):
-            var dof = model.recorder_dofs_pool[recorder.dof_offset + dof_slot]
-            values.append(
-                u[node_dof_index(model.assembly.id_to_index[node_id], dof, model.assembly.ndf)]
-            )
-        _append_output(
-            files,
-            buffers,
-            recorder_filename[RecorderTarget.Node](recorder.output, node_id),
-            _format_values_line(values),
-        )
+) raises:
+    var active_sink: Optional[Pointer[RecorderSink, MutUntrackedOrigin]] = None
+    var previous_index = -1
+    for index in indices:
+        if index < 0 or index >= len(recorders):
+            abort("explicit recorder index out of range")
+        ref recorder = recorders[index]
+        if recorder.type_tag != RecorderTypeTag.NodeDisplacement:
+            abort("explicit recorder sample requires a node displacement recorder")
+        if not should_sample_transient(state, recorder, index, time):
+            continue
+        # A new explicit record command restarts the ascending index sequence.
+        if active_sink and (
+            not recorder.sink
+            or recorder.sink.value() != active_sink.value()
+            or index <= previous_index
+        ):
+            active_sink.value()[].commit()
+            active_sink = None
+        if recorder.sink and not active_sink:
+            active_sink = recorder.sink
+            var sink = active_sink.value()
+            sink[].begin()
+            if sink[].include_time:
+                sink[].field(time)
+        previous_index = index
+        for node_slot in range(recorder.node_count):
+            var node_id = model.recorder_nodes_pool[recorder.node_offset + node_slot]
+            var values: List[Float64] = []
+            for dof_slot in range(recorder.dof_count):
+                var dof = model.recorder_dofs_pool[recorder.dof_offset + dof_slot]
+                values.append(
+                    u[node_dof_index(model.assembly.id_to_index[node_id], dof, model.assembly.ndf)]
+                )
+            if active_sink:
+                for value in values:
+                    active_sink.value()[].field(value)
+            else:
+                _append_output(
+                    files,
+                    buffers,
+                    recorder_filename[RecorderTarget.Node](recorder.output, node_id),
+                    _format_values_line(values),
+                )
+    if active_sink:
+        active_sink.value()[].commit()
 
 
 def sfi_wall_record_transient_force(
