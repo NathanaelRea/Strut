@@ -19,6 +19,7 @@ namespace eval ::strut_io {
 # Save the original file once, including when the script opens it repeatedly.
 proc ::strut_io::save_for_replay {path} {
     variable journal
+    set path [follow_links [::strut_file normalize $path]]
     if {[dict exists $journal $path]} {
         return
     }
@@ -27,12 +28,14 @@ proc ::strut_io::save_for_replay {path} {
         set channel [::strut_file tempfile backup]
         ::strut_io_close $channel
         ::strut_file copy -force -- $path $backup
+    } elseif {[::strut_file exists $path]} {
+        return
     }
     dict set journal $path $backup
 }
 
-proc ::strut_io::mkdir {path} {
-    if {[info exists ::strut_journal_files]} {
+proc ::strut_io::mkdir {path {track 0}} {
+    if {$track || [info exists ::strut_journal_files]} {
         set parent $path
         while {![::strut_file exists $parent]} {
             lappend ::strut_io::directories $parent
@@ -40,6 +43,16 @@ proc ::strut_io::mkdir {path} {
         }
     }
     ::strut_file mkdir $path
+}
+
+proc ::strut_io::follow_links {path} {
+    for {set links 0} {$links < 40} {incr links} {
+        if {[catch {::strut_file readlink $path} link]} {
+            break
+        }
+        set path [::strut_file normalize [::strut_file join [::strut_file dirname $path] $link]]
+    }
+    return $path
 }
 """
 
@@ -111,12 +124,7 @@ proc ::strut_io::resolve_path {raw mode} {
     if {$mode eq "r"} {
         set path [peer_alias $path]
     }
-    for {set links 0} {$links < 40} {incr links} {
-        if {[catch {::strut_file readlink $path} link]} {
-            break
-        }
-        set path [::strut_file normalize [::strut_file join [::strut_file dirname $path] $link]]
-    }
+    set path [follow_links $path]
     set pathParts [::strut_file split $path]
     set roots [list $entry $current]
     if {[string match __strut_*_entry.tcl [::strut_file tail $::strut_io_entry]]} {

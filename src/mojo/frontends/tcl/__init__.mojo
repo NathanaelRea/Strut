@@ -793,6 +793,8 @@ def evaluate_tcl_case(
             state.builder.dofs = 6
         return TclCaseResult(finish(state.builder, compute_only), exit_code)
     if state.builder.dimension == 0:
+        if len(state.builder.input.stages) == 0:
+            return TclCaseResult(CaseInput(), exit_code)
         raise Error("model was never defined")
     append_final_modal_stage(state.builder)
     try:

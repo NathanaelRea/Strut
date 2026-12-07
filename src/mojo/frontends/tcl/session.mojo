@@ -138,9 +138,7 @@ struct _TclSessionScript:
     var next_recorder_output: Int
     var unsupported: String
     var exit_code: Optional[Int]
-    var converted_file: Bool
     var reliability: TclReliability
-    var analyzed: Bool
     var domain_replay: Bool
     var output: String
     var scratch: String
@@ -152,7 +150,6 @@ struct _TclSessionScript:
     var metadata: List[String]
     var model_metadata: ModelMetadata
     var registrations: List[Raw]
-    var written_paths: List[String]
     var journal_files: Bool
 
     def __init__(
@@ -174,7 +171,6 @@ struct _TclSessionScript:
         self.metadata = []
         self.model_metadata = ModelMetadata()
         self.registrations = []
-        self.written_paths = []
         self.journal_files = journal_files
         self.session = OpenSeesSession(
             source^, self.scratch + "/1", replay_mode != "", compute_only, scoped_patterns=True
@@ -183,10 +179,8 @@ struct _TclSessionScript:
         self.next_recorder_output = 0
         self.unsupported = ""
         self.exit_code = None
-        self.converted_file = False
         self.runtime = TclRuntime()
         self.reliability = TclReliability()
-        self.analyzed = False
 
     def track_modal(mut self, interp: Raw, words: Words, n: Int) raises -> Bool:
         if n < 3 or word(words, 1) != "Node":
@@ -559,24 +553,11 @@ struct _TclSessionScript:
             return
         copy_recorder_rows(group.sink_path, destination, group.include_time)
 
-    def scratch_path(self, name: String) raises -> String:
+    def script_path(self, name: String) raises -> String:
         require(name != "" and not name.startswith("/") and not name.startswith("|"), "open path")
         for component in name.split("/"):
             require(String(component) != "..", "open path outside the script directory")
-        return self.scratch + "/io/" + name
-
-    def writable_path(mut self, name: String, mode: String) raises -> String:
-        var path = self.scratch_path(name)
-        for i in range(len(self.recorder_groups)):
-            require(self.recorder_groups[i].name != name, "open for writing over a recorder")
-        make_output_dir(dirname(path))
-        if mode != "w" and not Path(path).exists():
-            var original = Path(self.session.source.case_dir + "/" + name)
-            if original.exists():
-                Path(path).write_text(original.read_text())
-        if name not in self.written_paths:
-            self.written_paths.append(name.copy())
-        return path
+        return self.session.source.case_dir + "/" + name
 
     def readable_path(mut self, name: String) raises -> String:
         for i in range(len(self.recorder_groups)):
@@ -589,10 +570,7 @@ struct _TclSessionScript:
             ref recorder = self.modal_recorders[i]
             if recorder.name == name:
                 return name.copy()
-        var scratch = self.scratch_path(name)
-        if Path(scratch).exists():
-            return scratch
-        return self.session.source.case_dir + "/" + name
+        return self.script_path(name)
 
     def recorder_relative(self, name: String, domain_output: Bool) -> String:
         var relative = "__strut_absolute" + name if name.startswith("/") else name.copy()
@@ -649,11 +627,6 @@ struct _TclSessionScript:
 
     def finish_output(mut self) raises:
         if not self.session.live:
-            for name in self.written_paths:
-                if name.endswith(".out") and Path(self.scratch_path(name)).exists():
-                    var destination = self.output + "/" + name
-                    make_output_dir(dirname(destination))
-                    Path(destination).write_text(Path(self.scratch_path(name)).read_text())
             return
         make_output_dir(self.output)
         for name in self.queries.keys():
@@ -729,12 +702,10 @@ def _builder_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
                 save_tcl_file(interp, args.word(1))
             if not configure_log(args):
                 return 1
-            state[].converted_file = True
             return eval(interp, LOG_PUTS)
         if command in ["start", "stop", "setPrecision"]:
             if not tcl_timer_command(command, args):
                 return 1
-            state[].converted_file = True
             result(interp, "")
             return 0
         if command == "strut_end_pattern":
@@ -742,17 +713,14 @@ def _builder_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
             return 0
         if is_serial_command(command):
             var response = state[].runtime.apply(command)
-            state[].converted_file = True
             render_reply(interp, response)
             return 0
         if command == "defaultUnits":
             set_default_units(interp, args)
             state[].model_metadata.set_units(args)
-            state[].converted_file = True
             return 0
         if command in ["print", "printModel"]:
             print_tcl_model(state[].session, state[].model_metadata, args)
-            state[].converted_file = True
             result(interp, "")
             return 0
         if command == "generateInterfacePoints":
@@ -843,16 +811,6 @@ def _builder_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
             for variable in state[].reliability.random_parameters.keys():
                 if state[].reliability.random_parameters[variable] == parameter:
                     state[].reliability.variables[variable].value = args.number(2)
-        if command in [
-            "convertBinaryToText",
-            "convertTextToBinary",
-            "stripXML",
-            "ShallowFoundationGen",
-            "PySimple1Gen",
-            "TzSimple1Gen",
-            "printGID",
-        ]:
-            state[].converted_file = True
         if command == "model":
             if not state[].runtime.model_declared:
                 _register(
@@ -894,7 +852,6 @@ def _tester_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> I
     try:
         var args = TclArgs(interp, words, Int(count))
         var reply = state[].session.dispatch(command, args, TclHost(args))
-        state[].analyzed = True
         render_tester_result(interp, reply)
         return 0
     except error:
@@ -918,7 +875,6 @@ def _session_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
             time_format = time_result_format(args)
             args.size = 1
         if command in ["reliability", "wipeReliability"]:
-            state[].converted_file = True
             var enabled = command == "reliability"
             state[].reliability.update(interp, enabled)
             state[].session.reliability_enabled = enabled
@@ -1014,10 +970,7 @@ def _session_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
             render_reply(interp, reply, time_format)
         else:
             render_query_reply(interp, command, reply)
-        if command in ["eigen", "modalProperties", "responseSpectrumAnalysis"]:
-            state[].analyzed = True
         if command == "analyze":
-            state[].analyzed = True
             for i in range(len(state[].recorder_groups)):
                 ref group = state[].recorder_groups[i]
                 if group.sink:
@@ -1061,49 +1014,21 @@ def _file_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> Int
     var state = registration[].state.unsafe_bitcast[_TclSessionScript]()
     var command = registration[].name.copy()
     try:
-        if command == "strut_session_write_path":
-            expect(count == 3, "open expects a path and mode")
-            result(interp, state[].writable_path(word(words, 1), word(words, 2)))
-            return 0
         expect(count == 2, "expected a path")
         var name = word(words, 1)
-        if command == "strut_session_delete_path":
-            var target = state[].scratch_path(name)
-            var original = Path(state[].session.source.case_dir + "/" + name)
-            require(not original.exists(), "file delete of a source fixture")
-            result(interp, target)
-            return 0
-        if command == "strut_session_series_path":
-            # An unchanged path still uses the shared time-series resolver's
-            # source-relative and parent-directory lookup.
-            if name.startswith("/"):
-                result(interp, name)
-            else:
-                var scratch = state[].scratch_path(name)
-                if not Path(scratch).exists():
-                    result(interp, name)
-                else:
-                    var text = Path(scratch).read_text()
-                    var parts = text.split("*** End Data ***")
-                    if len(parts) > 1:
-                        var numeric = scratch + ".strut-values"
-                        Path(numeric).write_text(String(parts[0]))
-                        result(interp, numeric)
-                    else:
-                        result(interp, scratch)
-            return 0
-        if command == "strut_session_mkdir":
-            require(name != "" and not name.startswith("/"), "file mkdir path")
-            for component in name.split("/"):
-                var part = String(component)
-                require(part != "..", "file mkdir outside the output directory")
-            make_output_dir(state[].scratch_path(name))
-            result(interp, "")
-        else:
+        if command == "strut_session_read_path":
             result(interp, state[].readable_path(name))
+        else:
+            if command == "strut_session_write_path":
+                for index in range(len(state[].recorder_groups)):
+                    require(
+                        state[].recorder_groups[index].name != name,
+                        "open for writing over a recorder",
+                    )
+            result(interp, state[].script_path(name))
         return 0
     except error:
-        return state[].fail(interp, "file" if command == "strut_session_mkdir" else "open", error)
+        return state[].fail(interp, "open", error)
 
 
 def _unsupported_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> Int32:
@@ -1193,6 +1118,16 @@ def _run_tcl_session_script(
                 }
                 tailcall puts {*}$args
             }
+            proc strut_session_series_path {path} {
+                if {[::strut_session_file pathtype $path] eq "relative"} {
+                    set resolved [::strut_session_file normalize [strut_session_file_path $path]]
+                    if {[dict exists $::strut_session::writtenFiles $resolved]
+                        && [::strut_session_file isfile $resolved]} {
+                        return $resolved
+                    }
+                }
+                return $path
+            }
             proc strut_session_series_args {args} {
                 foreach flag {-filePath -fileTime} {
                     set i [lsearch -exact $args $flag]
@@ -1256,17 +1191,29 @@ def _run_tcl_session_script(
             }
             interp alias {} pattern {} strut_session_pattern
             rename file ::strut_session_file
+            interp alias {} ::strut_file {} ::strut_session_file
             proc file {subcommand args} {
                 if {$subcommand eq "delete"} {
                     set force [expr {[lindex $args 0] eq "-force"}]
-                    foreach name [lrange $args $force end] {
-                        set target [strut_session_delete_path $name]
-                        ::strut_session_file delete {*}[lrange {-force} 0 [expr {$force-1}]] $target
+                    set names [lrange $args $force end]
+                    if {[lindex $names 0] eq "--"} {
+                        set names [lrange $names 1 end]
+                    }
+                    foreach name $names {
+                        set target [::strut_session_file normalize [strut_session_file_path $name]]
+                        if {![catch {::strut_session_file lstat $target metadata}]
+                            && $target ni $::strut_io::directories
+                            && (![dict exists $::strut_session::writtenFiles $target]
+                                || ![dict get $::strut_session::writtenFiles $target])} {
+                            return [strut_unsupported_file "delete of a source fixture"]
+                        }
+                        ::strut_session_file delete {*}[lrange {-force} 0 [expr {$force-1}]] -- $target
                     }
                     return {}
                 }
                 if {$subcommand eq "mkdir" && [llength $args] == 1} {
-                    return [strut_session_mkdir {*}$args]
+                    set target [::strut_session_file normalize [strut_session_file_path {*}$args]]
+                    return [::strut_io::mkdir $target 1]
                 }
                 if {$subcommand eq "exists" && [llength $args] == 1} {
                     return [::strut_session_file exists [strut_session_read_path {*}$args]]
@@ -1278,9 +1225,12 @@ def _run_tcl_session_script(
             }
             rename open ::strut_session_open
             rename read ::strut_session_read
-            rename close ::strut_session_close
+            rename close ::strut_io_close
             rename gets ::strut_session_gets
-            namespace eval ::strut_session {variable readPaths {}}
+            namespace eval ::strut_session {
+                variable readPaths {}
+                variable writtenFiles {}
+            }
             proc open {path {mode r}} {
                 if {$mode eq "r"} {
                     set resolved [strut_session_read_path $path]
@@ -1288,11 +1238,19 @@ def _run_tcl_session_script(
                         return [strut_unsupported_session "open missing file $path"]
                     }
                 } elseif {$mode in {w a a+}} {
-                    set resolved [strut_session_write_path $path $mode]
+                    set resolved [::strut_session_file normalize [strut_session_write_path $path]]
+                    ::strut_io::mkdir [::strut_session_file dirname $resolved] 1
+                    if {[info exists ::strut_journal_files]} {
+                        ::strut_io::save_for_replay $resolved
+                    }
+                    set created [catch {::strut_session_file lstat $resolved metadata}]
                 } else {
                     return [strut_unsupported_session "open mode $mode"]
                 }
                 set chan [::strut_session_open $resolved $mode]
+                if {$mode ne "r" && ![dict exists $::strut_session::writtenFiles $resolved]} {
+                    dict set ::strut_session::writtenFiles $resolved $created
+                }
                 dict set ::strut_session::readPaths $chan $path
                 return $chan
             }
@@ -1316,7 +1274,7 @@ def _run_tcl_session_script(
                 if {![dict exists $::strut_session::readPaths $chan]} {
                     return [strut_unsupported_session "close channel $chan"]
                 }
-                ::strut_session_close $chan
+                ::strut_io_close $chan
                 dict unset ::strut_session::readPaths $chan
                 return {}
             }
@@ -1335,17 +1293,10 @@ def _run_tcl_session_script(
                 uplevel 1 [list ::strut_session_source -encoding utf-8 $resolved]
             }
         """
-        if eval(interp, setup) != 0:
+        if eval(interp, setup + FILE_JOURNAL) != 0:
             raise Error(result_string(interp))
         if journal_files:
-            expect(
-                eval(
-                    interp, "interp alias {} ::strut_file {} ::strut_session_file\n" + FILE_JOURNAL
-                )
-                == 0
-                and enable_file_journal(interp) == 0,
-                result_string(interp),
-            )
+            expect(enable_file_journal(interp) == 0, result_string(interp))
         _register(
             interp,
             context,
@@ -1365,11 +1316,9 @@ def _run_tcl_session_script(
             context,
             _file_callback,
             [
-                "strut_session_mkdir",
+                "strut_session_file_path",
                 "strut_session_read_path",
                 "strut_session_write_path",
-                "strut_session_series_path",
-                "strut_session_delete_path",
             ],
         )
         _register(
@@ -1637,13 +1586,6 @@ def _run_tcl_session_script(
             raise Error("unsupported: " + state.unsupported)
         if code != 0 and not state.exit_code:
             raise Error(result_string(interp))
-        if (
-            not state.exit_code
-            and not state.analyzed
-            and not state.converted_file
-            and not state.runtime.model_declared
-        ):
-            raise Error("unsupported: no interactive analysis was run")
         if state.exit_code:
             # TCL_CANCEL_UNWIND still prevents evaluation on the script interpreter.
             # Recorder formatting needs Tcl's format command after the solver has stopped.
