@@ -201,6 +201,22 @@ def add_aggregator_section(mut builder: CaseBuilder, var section: SectionInput) 
             not has_shear and section.torsion_material < 0
         ):
             break
+        # This clone keeps only elastic rigidities for its additions. Inspect
+        # the ordered list before the named slots can hide a repeated response.
+        for i in range(6):
+            var tag = section.aggregator_materials[i]
+            if tag < 0:
+                break
+            var elastic = False
+            for material in builder.input.materials:
+                if material.id == tag:
+                    elastic = material.type == "Elastic" and (
+                        not material.elastic_negative_modulus
+                        or material.elastic_negative_modulus.value() == material.E
+                    )
+                    break
+            if not elastic:
+                raise Error("3D Aggregator with a fiber or elastic base requires elastic additions")
         var clone = base
         clone.id = section.id
         if section.torsion_material >= 0:

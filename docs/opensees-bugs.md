@@ -16,14 +16,14 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Source** `material/section/SectionAggregator.cpp:530–559`.
 - **Effect** A perfectly plastic addition keeps its zero tangent, but the force-based element receives a flexibility of `1e14` for that addition and can keep iterating through a plastic plateau.
 - **Strut** Uses the same flexibility in the 2D force-based beam compatibility iteration.
-- **Tests** The `elastic-pp` cases in `test_aggregator_cantilever` compare base reactions and section responses through the plateau.
+- **Tests** The `elastic-pp` cases in `test_aggregator_cantilever` compare base reactions and section responses. The displacement-based cases continue past yield, while the force-based ones cover the singular tangent described below.
 
-## BandGeneral can retain a pivot that FullGeneral loses at a plastic hinge
+## OpenBLAS kernel dispatch changes plastic-hinge convergence
 
-- **Source** `system_of_eqn/linearSOE/bandGEN/BandGenLinLapackSolver.cpp:109–139` and `system_of_eqn/linearSOE/fullGEN/FullGenLinLapackSolver.cpp:111–129`. The pinned OpenBLAS band factorization uses a fused rank-one update.
-- **Effect** The two solvers round near-zero pivots differently. With an ElasticPP moment addition at first yield, `BandGeneral` can continue where `FullGeneral` reports a singular matrix.
-- **Strut** Uses a fused `BandGeneral` update for displacement control with nonlinear planar Aggregators to preserve the pivot residual.
-- **Tests** The `elastic-pp` force-based cases in `test_aggregator_cantilever` use `BandGeneral`.
+- **Source** `system_of_eqn/linearSOE/bandGEN/BandGenLinLapackSolver.cpp:109–139` and `system_of_eqn/linearSOE/fullGEN/FullGenLinLapackSolver.cpp:111–129`. The locked OpenSees Tcl 3.8.0 conda-forge package is a CMake Release build with GCC 15.3. It links OpenBLAS 0.3.34 built with OpenMP, LAPACK, and dynamic CPU kernel dispatch. The three-equation cantilever reaches `dgbsv → dgbtrf → dgbtf2 → dger → daxpy`. With `OPENBLAS_CORETYPE=Haswell`, the two-entry update uses separate multiply and add instructions. The Haswell kernel only fuses complete 16-entry blocks for this unit-stride update. The Cooperlake kernel fuses the short update too. `DisplacementControl::update` calls the C++ `Vector::addVector` loop, which uses separate multiply and add instructions in the same executable (`analysis/integrator/DisplacementControl.cpp:330–336`, `matrix/Vector.cpp:253–281`).
+- **Effect** With an ElasticPP moment addition, OpenSees `BandGeneral` running Haswell stops at the first plastic step. It commits 33 steps for the standalone Aggregator and 66 for the elastic-base Aggregator, both ending at a base moment of 990. With Cooperlake it completes 100 steps at a base moment of 1000. `FullGeneral` stops at first yield with either kernel.
+- **Strut** Uses separate multiply and add operations for band elimination and displacement corrections across models. Live Tcl matches the Haswell reference through the last committed step. Forced staged Tcl commits one additional step before nonconvergence, recording 34 or 67 steps and ending at a base moment of 1000.
+- **Tests** The `elastic-pp` force-based cases in `test_aggregator_cantilever` pin Haswell. The six staged comparisons verify the common recorder prefix and mark the measured extra step as an expected failure.
 
 ## A nested SectionAggregator can lose a base response
 
