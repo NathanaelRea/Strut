@@ -2345,7 +2345,6 @@ struct RecorderInput(ImplicitlyCopyable, Movable):
     # Interactive frontends own the stream across solver restarts. They access
     # it only while the solver worker is waiting for its next command.
     var sink: Optional[Pointer[RecorderSink, MutUntrackedOrigin]]
-    var reaction_cache: Optional[Pointer[Dict[Int, List[Float64]], MutUntrackedOrigin]]
     var node_reaction_flag: Int
     var sink_stride: Int
     var algorithm_iteration: Bool
@@ -2388,7 +2387,6 @@ struct RecorderInput(ImplicitlyCopyable, Movable):
 
     def __init__(out self):
         self.sink = None
-        self.reaction_cache = None
         self.node_reaction_flag = 0
         self.sink_stride = 1
         self.algorithm_iteration = False

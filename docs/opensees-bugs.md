@@ -3592,7 +3592,7 @@ in `scripts/direct_tcl_support.py`. The CLI regression exercises the original
 - **Source** `domain/node/Node.cpp:2167–2192` handles flag 0 in a separate `if`, then enters the `else` attached to flag 1. `recorder/NodeRecorder.cpp:547–552` and `recorder/EnvelopeNodeRecorder.cpp:548–553` select the flag when a recorder samples.
 - **Effect** A `reaction` recorder adds the nodal mass-proportional damping term even though it omits inertia and element Rayleigh forces. Its sample replaces the stored reaction at every node. The `nodalRayleighForces` response has the opposite sign and leaves the stored reactions alone.
 - **Strut** Includes the nodal damping term and updates `nodeReaction` from the domain reaction sample.
-- **Case** `test_reaction_recorder_responses_match_opensees` compares the response types on a damped Tcl truss.
+- **Cases** `test_reaction_recorder_responses_match_opensees` compares recorder files and the stored reactions on a damped Tcl truss. `test_transient_reaction_recorder_matches_across_frontends` compares ordinary reaction recorder files across staged Tcl, live Tcl and OpenSeesPy.
 
 ## ARPACK can return a mode after the shift solve fails
 
