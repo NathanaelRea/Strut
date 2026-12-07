@@ -11,6 +11,34 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut:** follows the same flag behavior for Tcl recorder files.
 - **Tests:** `test_tcl_recorder_output.py` compares both flags against OpenSees 3.8.0 in staged and live mode.
 
+## SectionAggregator substitutes finite flexibility for zero trial stiffness
+
+- **Source** `material/section/SectionAggregator.cpp:530–559`.
+- **Effect** A perfectly plastic addition keeps its zero tangent, but the force-based element receives a flexibility of `1e14` for that addition and can keep iterating through a plastic plateau.
+- **Strut** Uses the same flexibility in the 2D force-based beam compatibility iteration.
+- **Tests** The `elastic-pp` cases in `test_aggregator_cantilever` compare base reactions and section responses through the plateau.
+
+## BandGeneral can retain a pivot that FullGeneral loses at a plastic hinge
+
+- **Source** `system_of_eqn/linearSOE/bandGEN/BandGenLinLapackSolver.cpp:109–139` and `system_of_eqn/linearSOE/fullGEN/FullGenLinLapackSolver.cpp:111–129`. The pinned OpenBLAS band factorization uses a fused rank-one update.
+- **Effect** The two solvers round near-zero pivots differently. With an ElasticPP moment addition at first yield, `BandGeneral` can continue where `FullGeneral` reports a singular matrix.
+- **Strut** Uses a fused `BandGeneral` update for displacement control with nonlinear planar Aggregators to preserve the pivot residual.
+- **Tests** The `elastic-pp` force-based cases in `test_aggregator_cantilever` use `BandGeneral`.
+
+## A nested SectionAggregator can lose a base response
+
+- **Source** `material/section/SectionAggregator.cpp:212–217, 270–274, 539–546`. The inner and outer matrices from `getSectionFlexibility` share storage and can have different strides.
+- **Effect** When the base is itself an Aggregator with elastic `P` and `Mz` and the outer Aggregator adds `Steel01` in `Mz`, the pinned Tcl force-based cantilever reports zero force for the base `Mz` slot. Its final base moment is 1126.18, as if only one `Mz` response were present.
+- **Strut** Reproduces the overlapping matrix copy in the 2D beam's section tangent and flexibility.
+- **Tests** `test_nested_aggregator_cantilever` checks both moment slots step by step.
+
+## A padded Tcl nodal load fails only when applied
+
+- **Source** `modelbuilder/tcl/TclModelBuilder.cpp:1684–1696`, `domain/node/NodalLoad.cpp:123–139`, and `domain/node/Node.cpp:937–944`.
+- **Effect** The legacy Tcl `load` command sizes the load vector from its arguments. A six-entry load on a three-DOF node is accepted when defined and discarded during analysis, which leaves the Ex2b displacement-control step without a lateral reference load.
+- **Strut** The parity harness truncates the published Ex2b load vector to three entries before either engine runs, so both perform the pushover.
+- **Cases** `opensees_example_ex2b_canti2d_inelasticsection_push`.
+
 ## Reliability start-point file uses its last number for every variable
 
 - **Source:** `reliability/tcl/TclReliabilityBuilder.cpp:3581–3611` and `interpreter/OpenSeesReliabilityCommands.cpp:1684–1725`.

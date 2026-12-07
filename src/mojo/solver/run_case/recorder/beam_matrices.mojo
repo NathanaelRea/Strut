@@ -145,7 +145,11 @@ def integrate_beam_tangents(
             [0.0, 0.0, 0.0, 0.0, 0.0, axial],
         ]
         for a in range(section_order):
+            if codes[a] < 0:
+                continue
             for b in range(section_order):
+                if codes[b] < 0:
+                    continue
                 var scale = weights[p] * length * tangent[6 * a + b]
                 for i in range(order):
                     for j in range(order):
