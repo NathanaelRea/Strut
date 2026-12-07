@@ -987,17 +987,21 @@ def _session_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
                 render_query_reply(interp, command, reply)
             return 0
         if command == "initialize" or command == "record":
-            _ = state[].session.dispatch(command, args, TclHost(args))
+            var has_modal_recorder = state[].has_active_modal_recorders()
             var has_reaction_recorder = False
             for recorder in state[].session.builder.input.recorders:
                 has_reaction_recorder = (
                     has_reaction_recorder or recorder.type_tag == RecorderTypeTag.NodeReaction
                 )
+            if command == "record" and (has_modal_recorder or has_reaction_recorder):
+                expect(args.count() == 1, "record takes no arguments")
+            else:
+                _ = state[].session.dispatch(command, args, TclHost(args))
             if has_reaction_recorder:
                 state[].session.record_current(False)
             else:
                 state[].record_static()
-            if state[].has_active_modal_recorders():
+            if has_modal_recorder:
                 state[].session.ensure_mode_shapes()
             state[].sample_modes(interp, 1, explicit=True)
             result(interp, "")

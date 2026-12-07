@@ -20,14 +20,14 @@ def render():
             if fields:
                 structs[match[1]] = (path, fields)
 
-    # Recorder stream bindings exist only inside a live frontend process.
+    # Recorder stream bindings and the reaction cache exist only in a live frontend.
     recorder_path, recorder_fields = structs["RecorderInput"]
     structs["RecorderInput"] = (
         recorder_path,
         [
             (name, kind)
             for name, kind in recorder_fields
-            if name not in {"sink", "sink_stride"}
+            if name not in {"sink", "sink_stride", "reaction_cache"}
         ],
     )
 

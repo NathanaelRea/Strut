@@ -1569,8 +1569,11 @@ struct OpenSeesSession:
             return Reply(clear=not host.python_semantics())
         elif command in ["initialize", "record"]:
             expect(n == 1, command + " takes no arguments")
-            if command == "initialize":
-                require(not self.builder.analysis_state.transient_analysis, "transient initialize")
+            require(
+                not self.builder.analysis_state.transient_analysis
+                and (command == "initialize" or self.live),
+                command + " outside static live analysis",
+            )
             if command == "initialize" and self.builder.analysis_state.static_analysis:
                 if not self.opened:
                     promote_plain_constraints(self.builder)
