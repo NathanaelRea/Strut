@@ -21,5 +21,5 @@ for result in example/Node.out amd/Node.out; do
     awk 'NF { tip = $NF } END { exit !(tip < -0.70 && tip > -0.71) }' "$result"
 done
 run_strut "$repo/tests/fixtures/strut_parity_geo/asd_coupled_hinge.tcl" --output hinge
-test "$(wc -l < hinge/disp_node2.out)" -eq 80
+test "$(wc -l < hinge/disp.out)" -eq 80
 printf 'CLI solved the truss, AMD-numbered truss, and hinge models\n'
