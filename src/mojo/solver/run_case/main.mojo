@@ -72,6 +72,7 @@ from solver.run_case.loader import (
 )
 from solver.run_case.precheck import precheck_case_input_native
 from solver.run_case.quad_stage_domain import QuadStageDomain
+from solver.run_case.recorder_sink import RecorderStageCallback
 from solver.run_case.session import (
     SessionProtocol,
     SessionProgress,
@@ -233,6 +234,7 @@ def run_case_input(
     backend: String = "",
     explain_backend: Bool = False,
     modal_query: Optional[Pointer[List[Float64], MutUntrackedOrigin]] = None,
+    recorder_stage: Optional[RecorderStageCallback] = None,
 ) raises:
     var session = step_result.enabled
     var out_dir = Path(output_path)
@@ -1053,6 +1055,9 @@ def run_case_input(
             else:
                 stage = stages[stage_idx + 1]
             stage_idx += 1
+            if recorder_stage:
+                ref callback = recorder_stage.unsafe_value()
+                callback.activate(callback.context, stage_idx)
             if len(stage.removed_nodes) != 0 or len(stage.removed_elements) != 0:
                 if (
                     len(shell_cache.quads) + len(shell_cache.contacts) + len(frame2d_elem_indices)
@@ -2113,6 +2118,7 @@ def run_typed_case(
     mut step_result: SessionProgress,
     backend: String = "",
     explain_backend: Bool = False,
+    recorder_stage: Optional[RecorderStageCallback] = None,
 ) raises:
     var supports_gpu = _supports_gpu_factorization(input.analysis)
     if input.analysis.type_tag == AnalysisTypeTag.Staged:
@@ -2159,7 +2165,15 @@ def run_typed_case(
                 ),
             )
     run_case_input(
-        input^, output_path, profile_path, case_load_us, step_result, source_info, backend, explain
+        input^,
+        output_path,
+        profile_path,
+        case_load_us,
+        step_result,
+        source_info,
+        backend,
+        explain,
+        recorder_stage=recorder_stage,
     )
 
 

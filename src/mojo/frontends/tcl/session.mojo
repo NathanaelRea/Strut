@@ -68,6 +68,7 @@ struct _RecorderGroup(Movable):
     var include_time: Bool
     var lower_force: Bool
     var close_on_write: Bool
+    var active: Bool
 
     def __init__(out self, tag: Int, var name: String, include_time: Bool):
         self.sink = None
@@ -79,6 +80,7 @@ struct _RecorderGroup(Movable):
         self.include_time = include_time
         self.lower_force = False
         self.close_on_write = False
+        self.active = True
 
     def __deinit__(deinit self):
         if self.sink:
@@ -334,10 +336,12 @@ struct _TclSessionScript:
             if args.token(i) == "-timeSeries":
                 series = args.integer_token(i + 1)
         check_recorder_path(source.path)
+        var replaced_group = -1
         for i in range(len(self.recorder_groups)):
-            require(
-                self.recorder_groups[i].name != source.path, "reused interactive recorder filename"
-            )
+            if self.recorder_groups[i].name == source.path:
+                require(not self.recorder_groups[i].active, "reused interactive recorder filename")
+                replaced_group = i
+                break
         var group = _RecorderGroup(
             self.session.recorder_tag - 1, source.path.copy(), source.include_time
         )
@@ -371,8 +375,7 @@ struct _TclSessionScript:
                     group.category = "envelope_node_acceleration"
                 else:
                     group.category = (
-                        "envelope_node_reaction" if args.token(1)
-                        == "EnvelopeNode" else "node_reaction"
+                        "envelope_node_reaction" if source.envelope else "node_reaction"
                     )
             elif rec.type_tag == RecorderTypeTag.Drift:
                 group.category = "drift"
@@ -465,6 +468,8 @@ struct _TclSessionScript:
             rec.sink = sink
             rec.sink_stride = 2 if group.lower_force else 1
             rec.query_time = False
+        if replaced_group >= 0:
+            _ = self.recorder_groups.pop(replaced_group)
         self.recorder_groups.append(group^)
 
     def release_unused_recorder_groups(mut self):
@@ -938,7 +943,9 @@ def _session_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
         var reply = state[].session.dispatch(command, args, TclHost(args))
         if command == "remove" and args.token(1) == "recorders":
             for i in range(len(state[].recorder_groups)):
-                state[].recorder_groups[i].sink.value()[].close()
+                ref group = state[].recorder_groups[i]
+                group.sink.value()[].close()
+                group.active = False
         if command == "getTime":
             render_reply(interp, reply, time_format)
         else:

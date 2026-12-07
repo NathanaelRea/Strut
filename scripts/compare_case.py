@@ -41,6 +41,7 @@ RECORDER_TOLERANCE_CATEGORIES = {
     "node_acceleration": "acceleration",
     "envelope_node_acceleration": "acceleration",
     "node_reaction": "reaction",
+    "envelope_node_reaction": "reaction",
     "element_force": "force",
     "element_local_force": "force",
     "element_basic_force": "force",
@@ -803,6 +804,7 @@ _NODE_OUTPUTS = {
     "envelope_node_displacement": "envelope_node_displacement",
     "envelope_node_velocity": "envelope_node_velocity",
     "envelope_node_acceleration": "envelope_node_acceleration",
+    "envelope_node_reaction": "envelope_node_reaction",
 }
 _ELEMENT_OUTPUTS = {
     "element_force",

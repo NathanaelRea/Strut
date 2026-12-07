@@ -203,10 +203,10 @@ proc open {args} {
     }
     set path [::strut_io::resolve_path $raw $mode]
     if {$mode ne "r"} {
+        ::strut_io::mkdir [::strut_file dirname $path]
         if {[info exists ::strut_journal_files]} {
             ::strut_io::save_for_replay $path
         }
-        ::strut_io::mkdir [::strut_file dirname $path]
     }
     set channel [::strut_io_open $path $mode]
     dict set ::strut_io::channels $channel 1
@@ -318,6 +318,20 @@ struct TclFileJournal(Movable):
 
     def __init__(out self):
         self.entries = ""
+
+    def append(mut self, later: TclFileJournal):
+        if later.entries != "":
+            self.entries += " " + later.entries
+
+
+def create_file_journal_interp() raises -> Raw:
+    var interp = create_interpreter()
+    if eval(interp, FILE_ALIASES + "rename file ::strut_file\n" + FILE_JOURNAL) == 0:
+        if enable_file_journal(interp) == 0:
+            return interp
+    var message = result_string(interp)
+    external_call["Tcl_DeleteInterp", NoneType](interp)
+    raise Error(message)
 
 
 def _journal_variable(interp: Raw, var name: String) -> String:

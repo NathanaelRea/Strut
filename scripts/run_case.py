@@ -328,6 +328,7 @@ def _normalized_recorder_outputs(recorder: dict):
         "node_acceleration",
         "envelope_node_displacement",
         "envelope_node_acceleration",
+        "envelope_node_reaction",
     ):
         nodes = recorder.get("nodes", [])
         if len(nodes) != 1:

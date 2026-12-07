@@ -2,10 +2,11 @@ from std.memory.alloc import unsafe_alloc
 from std.os.path import dirname
 from std.pathlib import Path
 from solver.run_case.input_types import CaseInput
-from solver.run_case.recorder_sink import RecorderSink
+from solver.run_case.recorder_sink import RecorderSink, RecorderStageContext
 from strut_io import make_output_dir, output_file_path
 from tag_types import AnalysisTypeTag, RecorderTypeTag
-from .arguments import TclArgs
+from .arguments import Raw, TclArgs
+from .files import save_tcl_file
 
 
 struct RecorderSource(ImplicitlyCopyable, Movable):
@@ -49,11 +50,20 @@ struct RecorderSource(ImplicitlyCopyable, Movable):
                         i += 1
 
 
-struct StagedRecorderFiles(Movable):
-    var sinks: List[Optional[Pointer[RecorderSink, MutUntrackedOrigin]]]
+@fieldwise_init
+struct _StagedRecorderFile(ImplicitlyCopyable, Movable):
+    var sink: Pointer[RecorderSink, MutUntrackedOrigin]
+    var start_stage: Int
+    var end_stage: Int
 
-    def __init__(out self):
+
+struct StagedRecorderFiles(Movable):
+    var sinks: List[Optional[_StagedRecorderFile]]
+    var journal_interp: Optional[Raw]
+
+    def __init__(out self, journal_interp: Optional[Raw]):
         self.sinks = []
+        self.journal_interp = journal_interp
 
     def attach(
         mut self,
@@ -70,7 +80,6 @@ struct StagedRecorderFiles(Movable):
                 continue
             if not self.sinks[tag]:
                 var path = String(output_file_path(Path(output), source.path))
-                make_output_dir(dirname(path))
                 var stream = RecorderSink(
                     path,
                     17,
@@ -78,22 +87,45 @@ struct StagedRecorderFiles(Movable):
                     source.include_time,
                     source.envelope,
                     close_on_write=source.close_on_write,
+                    defer_open=True,
                 )
                 var sink = unsafe_alloc[RecorderSink](1)
                 sink.unsafe_write(stream^)
-                self.sinks[tag] = sink
-            input.recorders[i].sink = self.sinks[tag]
+                ref recorder = input.recorders[i]
+                self.sinks[tag] = _StagedRecorderFile(
+                    sink, recorder.start_stage, recorder.end_stage
+                )
+            input.recorders[i].sink = self.sinks[tag].value().sink
+
+    def activate(mut self, stage: Int) raises:
+        # Finalize each retired stream before a new stream can truncate its path.
+        for entry in self.sinks:
+            if entry and entry.value().end_stage == stage:
+                entry.value().sink[].close()
+        for entry in self.sinks:
+            if entry and entry.value().start_stage == stage:
+                var sink = entry.value().sink
+                if self.journal_interp:
+                    save_tcl_file(self.journal_interp.value(), sink[].path, create_parent=True)
+                else:
+                    make_output_dir(dirname(sink[].path))
+                sink[].open_for_write()
 
     def close(mut self) raises:
-        for sink in self.sinks:
-            if sink:
-                sink.value()[].close()
+        for entry in self.sinks:
+            if entry:
+                entry.value().sink[].close()
 
     def __deinit__(deinit self):
-        for sink in self.sinks:
-            if sink:
-                sink.value().unsafe_deinit_pointee()
-                sink.value().unsafe_free()
+        for entry in self.sinks:
+            if entry:
+                var sink = entry.value().sink
+                sink.unsafe_deinit_pointee()
+                sink.unsafe_free()
+
+
+def activate_staged_recorders(context: RecorderStageContext, stage: Int) raises:
+    context.unsafe_bitcast[StagedRecorderFiles]()[].activate(stage)
 
 
 def json_string(value: String) -> String:
@@ -230,6 +262,8 @@ def recorder_json(
         separator = ",\n"
         ref source = sources[tags[i]]
         var category = recorder_category(recorder.type_tag)
+        if for_parity and recorder.type_tag == RecorderTypeTag.NodeReaction and source.envelope:
+            category = "envelope_node_reaction"
         if for_parity and recorder.continuum_response == "recorderTime":
             category = "recorder_time"
         out += '{"type":' + json_string(category)

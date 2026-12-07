@@ -14,15 +14,22 @@ from frontends.tcl import (
     load_tcl_case_result,
 )
 from frontends.opensees.commands.recorders import output_stem
-from frontends.tcl.files import TclFileJournal, finish_tcl_journal
+from frontends.tcl.arguments import Raw
+from frontends.tcl.files import (
+    TclFileJournal,
+    create_file_journal_interp,
+    finish_tcl_journal,
+    read_file_journal,
+)
 from frontends.tcl.output_capture import OutputCapture
-from frontends.tcl.recorder_metadata import StagedRecorderFiles
+from frontends.tcl.recorder_metadata import StagedRecorderFiles, activate_staged_recorders
 from frontends.tcl.session import run_tcl_session_script
 from std.ffi import external_call
 from strut_gpu import require_gpu_backend
 from solver.analysis_failure import is_analysis_failure
 from engine_api import submit_case, run_session_stdio, CaseInput
 from solver.run_case.precheck import precheck_case_input_native, precheck_typed_case
+from solver.run_case.recorder_sink import RecorderStageCallback, RecorderStageContext
 from std.os.path import dirname, realpath
 from solver.run_case.session import SessionProtocol
 from solver.run_case.input_types import _json_get_string
@@ -285,6 +292,7 @@ def run_cli() raises:
                 finish_tcl_exit(exit_code)
                 return
             var load_us = (Int(perf_counter_ns()) - t_load_start) // 1000
+            var journal = TclFileJournal()
             submit_tcl_case(
                 outcome,
                 source,
@@ -293,6 +301,7 @@ def run_cli() raises:
                 load_us,
                 backend,
                 explain_backend,
+                journal,
             )
             finish_tcl_exit(exit_code)
             return
@@ -361,6 +370,8 @@ def run_automatic_tcl(
                 (Int(perf_counter_ns()) - started) // 1000,
                 backend,
                 explain_backend,
+                journal,
+                journal_files=True,
             )
         except error:
             if not is_analysis_failure(error):
@@ -421,6 +432,8 @@ def restart_tcl(
                 (Int(perf_counter_ns()) - started) // 1000,
                 backend,
                 explain_backend,
+                journal,
+                journal_files=True,
             )
     except:
         finish_tcl_journal(journal, True)
@@ -442,12 +455,18 @@ def submit_tcl_case(
     load_us: Int,
     backend: String,
     explain_backend: Bool,
+    mut journal: TclFileJournal,
+    journal_files: Bool = False,
 ) raises:
-    var sinks = StagedRecorderFiles()
-    sinks.attach(outcome.input, output, outcome.recorder_sources, outcome.recorder_tags)
-    var input = CaseInput()
-    swap(input, outcome.input)
+    var interp: Optional[Raw] = None
+    if journal_files and len(outcome.recorder_sources) > 0:
+        interp = create_file_journal_interp()
+    var sinks = StagedRecorderFiles(interp)
     try:
+        sinks.attach(outcome.input, output, outcome.recorder_sources, outcome.recorder_tags)
+        var context = RecorderStageContext(unsafe_from_address=Int(Pointer(to=sinks)))
+        var input = CaseInput()
+        swap(input, outcome.input)
         submit_case(
             input^,
             CaseSourceInfo(source, dirname(source)),
@@ -456,7 +475,9 @@ def submit_tcl_case(
             load_us,
             backend,
             explain_backend,
+            recorder_stage=RecorderStageCallback(context, activate_staged_recorders),
         )
+        sinks.close()
     except error:
         # OpenSees writes the accumulated envelope on recorder destruction.
         # Preserve the analysis failure if finalizing the output fails too.
@@ -465,7 +486,10 @@ def submit_tcl_case(
         except:
             pass
         raise error
-    sinks.close()
+    finally:
+        if interp:
+            journal.append(read_file_journal(interp.value()))
+            external_call["Tcl_DeleteInterp", NoneType](interp.value())
 
 
 def default_case_output(path: String) -> String:
