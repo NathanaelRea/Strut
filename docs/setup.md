@@ -28,6 +28,13 @@
   - `lock` re-resolves the spec in the script and rewrites the lockfile. To upgrade OpenSees, edit `CONDA_SPECS` and then run `lock`.
 - **Cleanup:** delete stale prefixes under `~/.cache/strut/opensees/` once no branch uses their lock.
 
+## Solver builds
+
+`scripts/build_mojo_solver.py` skips the build when `build/strut/<name>.src-sha256` matches. The fingerprint covers the Mojo sources, the build flags, the Mojo compiler version and the two build scripts.
+
+- **Shared across worktrees:** each CPU build (the CLI, `--python` and `--with-tests`) is also published to `~/.cache/strut/builds/<fingerprint>/`. Another checkout with identical source links it in and prints `Build cache hit (shared)`. Set `STRUT_BUILD_CACHE` to move the cache, or `STRUT_BUILD_CACHE=0` to turn it off. The newest 20 entries are kept (`STRUT_BUILD_CACHE_MAX_ENTRIES`). `--gpu` builds stay in the worktree, since their self-check depends on the device.
+- **Compiler threads:** builds pass `--num-threads 2`, which cuts peak memory by a few GiB at about the same wall time. Override with `STRUT_MOJO_BUILD_THREADS` (`0` uses every core).
+
 ## Pull request tests
 
 CI builds the CLI and the Python extension in parallel and passes both binaries
