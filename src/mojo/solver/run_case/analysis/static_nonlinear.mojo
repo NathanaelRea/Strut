@@ -32,7 +32,6 @@ from solver.run_case.nonlinear_convergence import (
     test_needs_updated_residual,
 )
 from std.collections import List
-from std.math import fma
 from solver.run_case.analysis.penalty import PenaltyConstraints, PenaltyMPRows
 from elements import (
     ForceBeamColumn2dScratch,
@@ -151,7 +150,6 @@ def _solve_displacement_control_augmented_from_factorized_backend(
         control_row,
         disp_constraint_rhs,
         solution_aug,
-        backend.fused_band_elimination,
     )
 
 
@@ -162,7 +160,6 @@ def _apply_displacement_control(
     control_row: List[Float64],
     disp_constraint_rhs: Float64,
     mut solution_aug: List[Float64],
-    fused: Bool,
 ) -> Bool:
     var free_count = len(rhs_solve)
     var control_rhs: Float64
@@ -179,11 +176,7 @@ def _apply_displacement_control(
     if len(solution_aug) != free_count + 1:
         solution_aug.resize(free_count + 1, 0.0)
     for i in range(free_count):
-        # After a plastic hinge forms the two solves can have large, nearly
-        # equal contributions. Keep their small correction through the subtraction.
-        solution_aug[i] = fma(-load_solve[i], delta_lambda, rhs_solve[i]) if fused else (
-            rhs_solve[i] - load_solve[i] * delta_lambda
-        )
+        solution_aug[i] = rhs_solve[i] - load_solve[i] * delta_lambda
     # The bordered equation prescribes this entry exactly. Avoid
     # cancellation when the two solved vectors have large components here.
     # A slaved control DOF (control_row) has no single free entry to pin.
@@ -1794,16 +1787,6 @@ def run_static_nonlinear_displacement_control(
     if native_direct_backend_available:
         elem_free_pool_native = build_elem_free_pool(elem_dof_pool, free_index_native)
     initialize_structure(backend, analysis, free_count)
-    if analysis.system_tag == AnalysisSystemTag.BandGeneral:
-        for i in range(len(fiber_section_defs)):
-            ref definition = fiber_section_defs[i].nd_section
-            if (
-                definition
-                and definition.value().nonlinear
-                and len(definition.value().resultant_materials)
-            ):
-                backend.fused_band_elimination = True
-                break
     if needs_sparse_global_matrix:
         initialize_symbolic_from_pattern(
             backend, sparse_pattern, domain.assembly.sparse_stage_cache
@@ -2778,7 +2761,6 @@ def run_static_nonlinear_displacement_control(
                                 control_row,
                                 rhs_aug[free_count],
                                 sol_aug,
-                                backend.fused_band_elimination,
                             ):
                                 break
                         if iteration_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton:
@@ -2812,7 +2794,6 @@ def run_static_nonlinear_displacement_control(
                                     control_row,
                                     rhs_aug[free_count],
                                     sol_aug,
-                                    backend.fused_band_elimination,
                                 ):
                                     break
                         elif bfgs and not is_predictor:
@@ -2830,7 +2811,6 @@ def run_static_nonlinear_displacement_control(
                                     control_row,
                                     rhs_aug[free_count],
                                     sol_aug,
-                                    backend.fused_band_elimination,
                                 ):
                                     break
 
