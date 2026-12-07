@@ -4,6 +4,13 @@ Strut matches the pinned OpenSees 3.8.0 behavior, including behavior that looks 
 
 Each entry gives the source location, the effect, what Strut does, and where it shows up in tests. "Reproduced" means Strut copies the behavior. "Disabled" means the parity case is switched off and its `disabled_reason` has the measured difference.
 
+## Drift recorder ignores the `-load` alias for `-time`
+
+- **Source:** `recorder/TclRecorderCommands.cpp:313`, `:1134–1142`, and `:1623–1643`.
+- **Effect:** Tcl node and element recorders accept both flags. The drift recorder silently ignores `-load` and writes only the response columns.
+- **Strut:** follows the same flag behavior for Tcl recorder files.
+- **Tests:** `test_tcl_recorder_output.py` compares both flags against OpenSees 3.8.0 in staged and live mode.
+
 ## Reliability start-point file uses its last number for every variable
 
 - **Source:** `reliability/tcl/TclReliabilityBuilder.cpp:3581–3611` and `interpreter/OpenSeesReliabilityCommands.cpp:1684–1725`.

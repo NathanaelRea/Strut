@@ -38,7 +38,7 @@ from .arguments import (
     tcl_string,
     word,
 )
-from .recorder_metadata import json_string
+from .recorder_metadata import json_string, RecorderSource
 from .fiber_body import handle_fiber_body_command
 from frontends.opensees.commands.process_timer import tcl_timer_command
 from .runtime import TclRuntime, is_serial_command
@@ -316,28 +316,23 @@ struct _TclSessionScript:
                     for row in physical:
                         output.write(prefix + row + "\n")
 
-    def track_recorder(mut self, interp: Raw, words: Words, count: Int, start: Int) raises:
+    def track_recorder(mut self, interp: Raw, args: TclArgs, start: Int) raises:
         if self.session.compute_only or start == len(self.session.builder.input.recorders):
             return
-        var name = String()
-        var include_time = False
+        var source = RecorderSource(args)
         var series = -1
-        var close_on_write = False
-        for i in range(2, count - 1):
-            var flag = word(words, i)
-            if flag in ["-file", "-xml"]:
-                name = word(words, i + 1)
-            elif flag == "-closeOnWrite":
-                close_on_write = True
-            elif flag in ["-time", "-load"]:
-                include_time = True
-            elif flag == "-timeSeries":
-                series = Int(word(words, i + 1))
-        check_recorder_path(name)
+        for i in range(2, args.count() - 1):
+            if args.token(i) == "-timeSeries":
+                series = args.integer_token(i + 1)
+        check_recorder_path(source.path)
         for i in range(len(self.recorder_groups)):
-            require(self.recorder_groups[i].name != name, "reused interactive recorder filename")
-        var group = _RecorderGroup(self.session.recorder_tag - 1, name^, include_time)
-        group.close_on_write = close_on_write
+            require(
+                self.recorder_groups[i].name != source.path, "reused interactive recorder filename"
+            )
+        var group = _RecorderGroup(
+            self.session.recorder_tag - 1, source.path.copy(), source.include_time
+        )
+        group.close_on_write = source.close_on_write
         for i in range(start, len(self.session.builder.input.recorders)):
             ref rec = self.session.builder.input.recorders[i]
             if self.session.live and series >= 0:
@@ -369,8 +364,12 @@ struct _TclSessionScript:
                     group.category = "node_reaction"
             elif rec.type_tag == RecorderTypeTag.Drift:
                 group.category = "drift"
+            elif rec.type_tag == RecorderTypeTag.SessionTime:
+                group.category = "recorder_time"
             else:
-                require(rec.element_count == 1, "interactive recorder " + word(words, count - 1))
+                require(
+                    rec.element_count == 1, "interactive recorder " + args.token(args.count() - 1)
+                )
                 var tag = self.session.builder.input.recorder_elements_pool[rec.element_offset]
                 var section_response = rec.type_tag in [
                     RecorderTypeTag.SectionForce,
@@ -423,13 +422,12 @@ struct _TclSessionScript:
                                 group.lower_force = False
                                 break
                 else:
-                    require(False, "interactive recorder " + word(words, count - 1))
-        var envelope = group.category.startswith("envelope_")
+                    require(False, "interactive recorder " + args.token(args.count() - 1))
         if group.name.startswith("/"):
             group.sink_path = group.name
             if self.journal_files:
                 save_tcl_file(interp, group.sink_path)
-        elif not group.include_time:
+        elif not self.session.live or not group.include_time:
             group.sink_path = (
                 self.output + "/" + self.recorder_relative(group.name, self.session.live)
             )
@@ -444,7 +442,7 @@ struct _TclSessionScript:
             17,
             True,
             group.include_time,
-            envelope,
+            source.envelope,
             close_on_write=group.close_on_write,
         )
         var sink = unsafe_alloc[RecorderSink](1)
@@ -482,7 +480,11 @@ struct _TclSessionScript:
                     continue
                 require(
                     rec.type_tag
-                    in [RecorderTypeTag.NodeDisplacement, RecorderTypeTag.ElementForce],
+                    in [
+                        RecorderTypeTag.NodeDisplacement,
+                        RecorderTypeTag.ElementForce,
+                        RecorderTypeTag.SessionTime,
+                    ],
                     "explicit static record response",
                 )
                 active = True
@@ -498,7 +500,7 @@ struct _TclSessionScript:
                     for i in range(rec.dof_count):
                         var dof = self.session.builder.input.recorder_dofs_pool[rec.dof_offset + i]
                         row.append(values[dof - 1])
-                else:
+                elif rec.type_tag == RecorderTypeTag.ElementForce:
                     var tag = self.session.builder.input.recorder_elements_pool[rec.element_offset]
                     var values: List[Float64] = []
                     if self.session.opened:
@@ -616,22 +618,26 @@ struct _TclSessionScript:
         for group_index in range(len(self.recorder_groups)):
             ref group = self.recorder_groups[group_index]
             group.sink.value()[].close()
+            if not self.session.live:
+                continue
             var relative = self.recorder_relative(group.name, self.session.live)
             var destination = self.output + "/" + relative
             if destination != group.sink_path:
                 if self.journal_files:
                     save_tcl_file(interp, destination, create_parent=True)
                 make_output_dir(dirname(destination))
-                self.raw_recorder_text(interp, group, destination)
-            if self.session.live:
-                self.metadata.append(
-                    json_string(relative)
-                    + ': {"category": '
-                    + json_string(group.category)
-                    + ', "include_time": '
-                    + ("true" if group.include_time else "false")
-                    + "}"
-                )
+                if group.category == "recorder_time":
+                    copy_recorder_rows(group.sink_path, destination, False)
+                else:
+                    self.raw_recorder_text(interp, group, destination)
+            self.metadata.append(
+                json_string(relative)
+                + ': {"category": '
+                + json_string(group.category)
+                + ', "include_time": '
+                + ("true" if group.include_time else "false")
+                + "}"
+            )
         for i in range(len(self.modal_recorders)):
             ref recorder = self.modal_recorders[i]
             var relative = self.publish_recorder(interp, recorder.name, recorder.text, True)
@@ -875,7 +881,7 @@ def _builder_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
             if algorithm_recorder:
                 for i in range(recorder_start, len(state[].session.builder.input.recorders)):
                     state[].session.builder.input.recorders[i].algorithm_iteration = True
-            state[].track_recorder(interp, words, Int(count), recorder_start)
+            state[].track_recorder(interp, args, recorder_start)
         if command in ["getNodeLoadData", "getEleLoadData"]:
             render_load_data(interp, reply)
         elif command == "nodeBounds" and len(state[].session.builder.nodes) == 0:

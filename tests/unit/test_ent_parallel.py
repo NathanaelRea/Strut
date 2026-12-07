@@ -98,5 +98,5 @@ analyze 1
         check=True,
     )
     assert float(
-        (out_dir / "displacement_node2.out").read_text().split()[-1]
+        (out_dir / "displacement.out").read_text().split()[-1]
     ) == pytest.approx(displacement)

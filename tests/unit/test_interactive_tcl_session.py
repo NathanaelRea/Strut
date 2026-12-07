@@ -456,13 +456,8 @@ close $channel
     assert (tmp_path / "side.txt").read_text() == "original\nwritten\n"
     assert (tmp_path / "journal.log").read_text() == "logged\n"
 
-    reference_disp = [
-        float(line.split()[-1])
-        for line in (reference_dir / "disp.out").read_text().splitlines()
-    ]
-    actual_disp = list(
-        map(float, (tmp_path / "output/disp_node2.out").read_text().split())
-    )
+    reference_disp = list(map(float, (reference_dir / "disp.out").read_text().split()))
+    actual_disp = list(map(float, (tmp_path / "output/disp.out").read_text().split()))
     assert actual_disp == pytest.approx(reference_disp)
 
 

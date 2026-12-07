@@ -89,7 +89,7 @@ analyze 1
         metadata = json.loads((output / ".direct_tcl_recorders.json").read_text())
         (path,) = [path for path in metadata if Path(path).name == "displacement.out"]
     else:
-        path = "displacement_node2.out"
+        path = "displacement.out"
     np.testing.assert_allclose(np.loadtxt(output / path), expected, atol=1e-12)
 
 

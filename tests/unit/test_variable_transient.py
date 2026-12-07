@@ -108,9 +108,11 @@ analyze 2 .015 .002 .028 3
         check=True,
     )
     rows = [
-        float(value) for value in (out / "displacement_node2.out").read_text().split()
+        tuple(map(float, line.split()))
+        for line in (out / "displacement.out").read_text().splitlines()
     ]
-    assert rows == pytest.approx(
+    assert rows[-1][0] == pytest.approx(0.1835)
+    assert [value for _, value in rows] == pytest.approx(
         [
             0.00004815848324724415,
             0.0007770968605990459,

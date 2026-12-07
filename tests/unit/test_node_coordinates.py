@@ -54,12 +54,10 @@ wipe
         metadata = json.loads((output / ".direct_tcl_recorders.json").read_text())
         (output_file,) = [path for path in metadata if Path(path).name == "d.out"]
         assert metadata[output_file]["include_time"] is True
+        expected = expected[1]
     else:
-        output_file = "d_node2.out"
-    # Native recorder files store response columns without OpenSees pseudo-time.
-    np.testing.assert_allclose(
-        np.loadtxt(output / output_file), expected[1], atol=1e-12
-    )
+        output_file = "d.out"
+    np.testing.assert_allclose(np.loadtxt(output / output_file), expected, atol=1e-12)
 
 
 @pytest.mark.parametrize(

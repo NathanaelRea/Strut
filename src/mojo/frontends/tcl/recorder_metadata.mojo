@@ -1,15 +1,99 @@
+from std.memory.alloc import unsafe_alloc
+from std.os.path import dirname
 from std.pathlib import Path
 from solver.run_case.input_types import CaseInput
+from solver.run_case.recorder_sink import RecorderSink
+from strut_io import make_output_dir, output_file_path
 from tag_types import AnalysisTypeTag, RecorderTypeTag
+from .arguments import TclArgs
 
 
 struct RecorderSource(ImplicitlyCopyable, Movable):
     var path: String
     var include_time: Bool
+    var envelope: Bool
+    var close_on_write: Bool
 
-    def __init__(out self, var path: String, include_time: Bool):
-        self.path = path^
-        self.include_time = include_time
+    def __init__(out self, args: TclArgs):
+        self.path = ""
+        self.include_time = False
+        var family = args.token(1)
+        self.envelope = family in ["EnvelopeNode", "EnvelopeElement"]
+        self.close_on_write = False
+        var i = 2
+        while i < args.count():
+            var flag = args.token(i)
+            if not flag.startswith("-") or flag == "-material":
+                break
+            i += 1
+            if flag in ["-file", "-xml"]:
+                self.path = args.token(i)
+                i += 1
+            elif flag == "-time" or (flag == "-load" and family != "Drift"):
+                self.include_time = True
+            elif flag == "-closeOnWrite":
+                self.close_on_write = True
+            elif flag in ["-precision", "-dT", "-timeSeries", "-perpDirn", "-region"]:
+                i += 1
+            elif flag in ["-nodeRange", "-eleRange"]:
+                i += 2
+            elif flag in ["-node", "-nodes", "-ele", "-dof", "-iNode", "-jNode"]:
+                if i < args.count() and args.token(i) == "all":
+                    i += 1
+                else:
+                    while i < args.count():
+                        try:
+                            _ = args.integer_token(i)
+                        except:
+                            break
+                        i += 1
+
+
+struct StagedRecorderFiles(Movable):
+    var sinks: List[Optional[Pointer[RecorderSink, MutUntrackedOrigin]]]
+
+    def __init__(out self):
+        self.sinks = []
+
+    def attach(
+        mut self,
+        mut input: CaseInput,
+        output: String,
+        sources: List[RecorderSource],
+        tags: List[Int],
+    ) raises:
+        self.sinks.resize(len(sources), None)
+        for i in range(len(input.recorders)):
+            var tag = tags[i]
+            ref source = sources[tag]
+            if source.path == "":
+                continue
+            if not self.sinks[tag]:
+                var path = String(output_file_path(Path(output), source.path))
+                make_output_dir(dirname(path))
+                var stream = RecorderSink(
+                    path,
+                    17,
+                    False,
+                    source.include_time,
+                    source.envelope,
+                    close_on_write=source.close_on_write,
+                )
+                var sink = unsafe_alloc[RecorderSink](1)
+                sink.unsafe_write(stream^)
+                self.sinks[tag] = sink
+            input.recorders[i].sink = self.sinks[tag]
+
+    def close(mut self) raises:
+        for sink in self.sinks:
+            if sink:
+                sink.value()[].close()
+
+    def __deinit__(deinit self):
+        for sink in self.sinks:
+            if sink:
+                sink.value().unsafe_deinit_pointee()
+                sink.value().unsafe_free()
 
 
 def json_string(value: String) -> String:
@@ -61,6 +145,7 @@ def recorder_category(tag: Int) -> String:
         "continuum_response",
         "asd_response",
         "section_fiber_stress_strain",
+        "recorder_time",
     ]
     return names[tag]
 
@@ -107,7 +192,7 @@ def write_recorder_metadata(
             )
         out += '{"id":' + String(element.id) + ',"type":' + json_string(element.type)
         out += ',"nodes":' + json_ids(nodes, 0, element.node_count) + "}"
-    out += '\n],"recorders":' + recorder_json(input, sources, tags)
+    out += '\n],"recorders":' + recorder_json(input, sources, tags, for_parity=True)
     Path(path).write_text(out + "}\n")
 
 
@@ -132,14 +217,22 @@ def geometry_nodes(input: CaseInput) -> String:
     return out + "\n]"
 
 
-def recorder_json(input: CaseInput, sources: List[RecorderSource], tags: List[Int]) -> String:
+def recorder_json(
+    input: CaseInput, sources: List[RecorderSource], tags: List[Int], for_parity: Bool = False
+) -> String:
     var out = String("[\n")
+    var separator = String()
     for i in range(len(input.recorders)):
-        if i > 0:
-            out += ",\n"
         ref recorder = input.recorders[i]
+        if not for_parity and recorder.type_tag == RecorderTypeTag.SessionTime:
+            continue
+        out += separator
+        separator = ",\n"
         ref source = sources[tags[i]]
-        out += '{"type":' + json_string(recorder_category(recorder.type_tag))
+        var category = recorder_category(recorder.type_tag)
+        if for_parity and recorder.continuum_response == "recorderTime":
+            category = "recorder_time"
+        out += '{"type":' + json_string(category)
         out += ',"output":' + json_string(recorder.output)
         out += ',"raw_path":' + json_string(source.path)
         if recorder.wall_response != "":

@@ -1530,17 +1530,16 @@ def run_case_input(
                 loads.constant_nodal = build_active_nodal_load(frozen_nodal, extra, 1.0)
             loads.constant_elements = frozen_elements.copy()
             append_scaled_element_loads(loads.constant_elements, stage.constant_element_loads, 1.0)
-            for index in stage.sample_before:
-                sample_explicit_displacement(
-                    state.model,
-                    u,
-                    transient_state,
-                    stage_recorders,
-                    index,
-                    stage_analysis.start_time,
-                    transient_output_files,
-                    transient_output_buffers,
-                )
+            sample_explicit_displacement(
+                state.model,
+                u,
+                transient_state,
+                stage_recorders,
+                stage.sample_before,
+                stage_analysis.start_time,
+                transient_output_files,
+                transient_output_buffers,
+            )
             if session:
                 step_result.applied_rayleigh = stage_rayleigh
             var stage_final_pattern_scale = 0.0
@@ -1869,10 +1868,17 @@ def run_case_input(
         replay_time_path.write_text(String(replay_time) + "\n")
     var analysis_path = output_file_path(out_dir, "analysis_time_us.txt")
     analysis_path.write_text(String(analysis_us) + "\n")
+    var staged_output = len(transient_output_files) > 0
+    if analysis_type_tag == AnalysisTypeTag.Staged and not staged_output:
+        # File sinks receive the committed steps directly and leave the buffers empty.
+        for recorder in recorders:
+            if recorder.sink:
+                staged_output = True
+                break
     if (
         analysis_type_tag == AnalysisTypeTag.TransientLinear
         or analysis_type_tag == AnalysisTypeTag.TransientNonlinear
-        or (analysis_type_tag == AnalysisTypeTag.Staged and len(transient_output_files) > 0)
+        or (analysis_type_tag == AnalysisTypeTag.Staged and staged_output)
     ):
         _write_output_chunk_files(out_dir, transient_output_files, transient_output_buffers)
     elif analysis_type_tag == AnalysisTypeTag.ModalEigen:
