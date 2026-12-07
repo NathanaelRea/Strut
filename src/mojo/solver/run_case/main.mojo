@@ -1530,17 +1530,16 @@ def run_case_input(
                 loads.constant_nodal = build_active_nodal_load(frozen_nodal, extra, 1.0)
             loads.constant_elements = frozen_elements.copy()
             append_scaled_element_loads(loads.constant_elements, stage.constant_element_loads, 1.0)
-            for index in stage.sample_before:
-                sample_explicit_displacement(
-                    state.model,
-                    u,
-                    transient_state,
-                    stage_recorders,
-                    index,
-                    stage_analysis.start_time,
-                    transient_output_files,
-                    transient_output_buffers,
-                )
+            sample_explicit_displacement(
+                state.model,
+                u,
+                transient_state,
+                stage_recorders,
+                stage.sample_before,
+                stage_analysis.start_time,
+                transient_output_files,
+                transient_output_buffers,
+            )
             if session:
                 step_result.applied_rayleigh = stage_rayleigh
             var stage_final_pattern_scale = 0.0

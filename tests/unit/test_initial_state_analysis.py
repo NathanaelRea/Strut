@@ -58,13 +58,13 @@ analyze 1
     # points see the same vertical strain and a stress of -9.
     strain = -9.0 / (270000.0 + 4.0 / 3.0 * 90000.0)
     np.testing.assert_allclose(
-        np.loadtxt(output / "disp_node3.out"), [strain, 0.0], atol=1e-12
+        np.loadtxt(output / "disp.out"), [strain, 0.0], atol=1e-12
     )
     np.testing.assert_allclose(
-        np.loadtxt(output / "strain_ele1.out")[:, 1], [strain, strain], atol=1e-12
+        np.loadtxt(output / "strain.out")[:, 1], [strain, strain], atol=1e-12
     )
     np.testing.assert_allclose(
-        np.loadtxt(output / "stress_ele1.out")[:, 1], [-9.0, -9.0], atol=1e-12
+        np.loadtxt(output / "stress.out")[:, 1], [-9.0, -9.0], atol=1e-12
     )
 
 
@@ -120,8 +120,8 @@ analyze 2
         cwd=ROOT,
     )
     np.testing.assert_allclose(
-        np.loadtxt(output / "retained_node3.out"), [-0.027, -0.009, -0.009], atol=1e-12
+        np.loadtxt(output / "retained.out"), [-0.027, -0.009, -0.009], atol=1e-12
     )
     np.testing.assert_allclose(
-        np.loadtxt(output / "removed_node5.out"), -0.036, atol=1e-12
+        np.loadtxt(output / "removed.out"), [-0.036, -0.036], atol=1e-12
     )

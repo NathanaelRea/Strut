@@ -68,12 +68,11 @@ struct TclState:
     var recorder_sources: List[RecorderSource]
     var automatic: Bool
     var journal_files: Bool
-    var capture_recorders: Bool
     var evaluated_in_interpreter: Bool
     var model_metadata: ModelMetadata
     var object_classes: Dict[Tuple[String, Int], String]
 
-    def __init__(out self, capture_recorders: Bool, automatic: Bool, journal_files: Bool):
+    def __init__(out self, automatic: Bool, journal_files: Bool):
         self.builder = CaseBuilder()
         self.reason = ""
         self.exit_code = None
@@ -83,7 +82,6 @@ struct TclState:
         self.next_recorder_tag = 0
         self.automatic = automatic
         self.journal_files = journal_files
-        self.capture_recorders = capture_recorders
         self.evaluated_in_interpreter = False
         self.model_metadata = ModelMetadata()
         self.object_classes = {}
@@ -272,16 +270,7 @@ def _dispatch_callback(
             and end > 1
             and word(words, 1) not in ["display", "plot", "plotDifferent"]
         ):
-            if state[].capture_recorders:
-                var path = String()
-                var include_time = False
-                for i in range(2, end - 1):
-                    var flag = word(words, i)
-                    if flag in ["-file", "-xml"]:
-                        path = word(words, i + 1)
-                    elif flag in ["-time", "-load"]:
-                        include_time = True
-                state[].recorder_sources.append(RecorderSource(path^, include_time))
+            state[].recorder_sources.append(RecorderSource(args))
             register_recorder_group(state[].builder, state[].next_recorder_tag)
             result(interp, String(state[].next_recorder_tag))
             state[].next_recorder_tag += 1
@@ -333,10 +322,23 @@ def unsupported(context: Raw, interp: Raw, count: Int32, words: Words) -> Int32:
     return 1
 
 
-@fieldwise_init
 struct TclCaseResult(Movable):
     var input: CaseInput
     var exit_code: Int
+    var recorder_sources: List[RecorderSource]
+    var recorder_tags: List[Int]
+
+    def __init__(
+        out self,
+        var input: CaseInput,
+        exit_code: Int,
+        var recorder_sources: List[RecorderSource] = [],
+        var recorder_tags: List[Int] = [],
+    ):
+        self.input = input^
+        self.exit_code = exit_code
+        self.recorder_sources = recorder_sources^
+        self.recorder_tags = recorder_tags^
 
 
 def load_tcl_case(
@@ -370,9 +372,7 @@ def evaluate_tcl_case(
     journal_files: Bool = False,
 ) raises -> TclCaseResult:
     var path = realpath(input_path)
-    var state = TclState(
-        recorder_path != "" or case_json_path != "", automatic, automatic or journal_files
-    )
+    var state = TclState(automatic, automatic or journal_files)
     var interp = create_interpreter()
     var alias_code = eval(interp, FILE_ALIASES)
     if alias_code != 0:
@@ -813,7 +813,12 @@ def evaluate_tcl_case(
                 state.recorder_sources,
                 state.builder.analysis_state.recorder_tags,
             )
-        return TclCaseResult(input^, exit_code)
+        return TclCaseResult(
+            input^,
+            exit_code,
+            state.recorder_sources.copy(),
+            state.builder.analysis_state.recorder_tags.copy(),
+        )
     except error:
         raise Error("finish: " + String(error))
 

@@ -96,9 +96,7 @@ def test_tcl_plain_pattern_factor(tmp_path, live):
         ):
             assert got == pytest.approx(expected)
     else:
-        rows = [
-            float(value) for value in (output / "disp_node2.out").read_text().split()
-        ]
+        rows = [float(value) for value in (output / "disp.out").read_text().split()]
         assert rows == pytest.approx(reference)
 
 

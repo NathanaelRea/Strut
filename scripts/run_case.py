@@ -318,6 +318,8 @@ def _normalized_recorder_outputs(recorder: dict):
     if recorder.get("parity", True) is False:
         return []
     rec_type = recorder["type"]
+    if rec_type == "recorder_time":
+        return []
     output = recorder.get("output", rec_type)
     if rec_type in (
         "node_displacement",
@@ -395,7 +397,11 @@ def _normalized_recorder_outputs(recorder: dict):
 
 
 def _normalize_reference_outputs(
-    case_data: dict | Path, reference_dir: Path, *, strut_dir: Path | None = None
+    case_data: dict | Path,
+    reference_dir: Path,
+    *,
+    strut_dir: Path | None = None,
+    native: bool = False,
 ):
     if isinstance(case_data, Path):
         data = json.loads(case_data.read_text(encoding="utf-8"))
@@ -437,11 +443,16 @@ def _normalize_reference_outputs(
         preserve_existing_targets = all(
             (reference_dir / rel_name).exists() for rel_name in targets
         )
-        source = _reference_output_path(reference_dir, raw_path)
+        source = (
+            reference_dir / raw_path
+            if native
+            else _reference_output_path(reference_dir, raw_path)
+        )
         if source is None or not source.exists():
-            if preserve_existing_targets:
+            if preserve_existing_targets and not native:
                 continue
-            raise SystemExit(f"missing raw OpenSees recorder output: {raw_path}")
+            engine = "Strut" if native else "OpenSees"
+            raise SystemExit(f"missing raw {engine} recorder output: {raw_path}")
         normalized_rows = []
         for line_number, line in enumerate(
             source.read_text(encoding="utf-8").splitlines(), start=1
@@ -457,6 +468,15 @@ def _normalize_reference_outputs(
                 raise SystemExit(
                     f"empty recorder column in {source}, line {line_number}"
                 )
+            if native and envelope and strip_time:
+                if len(parts) % 2 or not all(
+                    math.isfinite(float(time)) for time in parts[::2]
+                ):
+                    raise SystemExit(
+                        f"invalid recorder time/value pairs in {source}, line {line_number}"
+                    )
+                normalized_rows.append(parts[1::2])
+                continue
             if envelope and (group_layout or native_widths) and strip_time:
                 normalized_rows.append(parts)
                 continue
@@ -793,6 +813,7 @@ def _run_case(cleanup: ExitStack) -> None:
         case_data = _merge_direct_tcl_manifest_metadata(
             json.loads(recorder_metadata.read_text()), manifest_path
         )
+        _normalize_reference_outputs(case_data, case_root / "strut", native=True)
         _normalize_reference_outputs(
             case_data, case_root / "reference", strut_dir=case_root / "strut"
         )
