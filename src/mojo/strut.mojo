@@ -447,15 +447,24 @@ def submit_tcl_case(
     sinks.attach(outcome.input, output, outcome.recorder_sources, outcome.recorder_tags)
     var input = CaseInput()
     swap(input, outcome.input)
-    submit_case(
-        input^,
-        CaseSourceInfo(source, dirname(source)),
-        output,
-        profile,
-        load_us,
-        backend,
-        explain_backend,
-    )
+    try:
+        submit_case(
+            input^,
+            CaseSourceInfo(source, dirname(source)),
+            output,
+            profile,
+            load_us,
+            backend,
+            explain_backend,
+        )
+    except error:
+        # OpenSees writes the accumulated envelope on recorder destruction.
+        # Preserve the analysis failure if finalizing the output fails too.
+        try:
+            sinks.close()
+        except:
+            pass
+        raise error
     sinks.close()
 
 

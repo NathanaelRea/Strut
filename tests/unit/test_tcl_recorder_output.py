@@ -120,3 +120,77 @@ analyze 2
         [[0, 0, 0], [0, 0, 0], [0.5, 1 / 6, 0], [1, 1 / 3, 0]],
         atol=1e-12,
     )
+
+
+@pytest.mark.parametrize("flags", [[], ["--input-tcl"], ["--interactive-tcl"]])
+def test_tcl_xml_recorder_reports_unsupported(tmp_path, flags):
+    from xml.etree import ElementTree
+
+    pinned = opensees_executable()
+    if not pinned.is_file():
+        pytest.skip("Pinned OpenSees unavailable")
+    script = tmp_path / "model.tcl"
+    script.write_text(
+        MODEL + "recorder Node -xml disp.xml -time -node 2 -dof 1 disp\nanalyze 1\n"
+    )
+    subprocess.run([pinned, script], cwd=tmp_path, capture_output=True, check=True)
+    reference = ElementTree.parse(tmp_path / "disp.xml").getroot()
+    assert reference.tag == "OpenSees"
+    assert reference.find("Data") is not None
+
+    output = tmp_path / "native"
+    result = subprocess.run(
+        [find_solver(ROOT), *flags, script, "--output", output],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "recorder: unsupported Tcl -xml recorder output" in result.stderr
+    assert not (output / "disp.xml").exists()
+
+
+def test_staged_envelope_retains_samples_after_analysis_failure(tmp_path):
+    pinned = opensees_executable()
+    if not pinned.is_file():
+        pytest.skip("Pinned OpenSees unavailable")
+    script = tmp_path / "model.tcl"
+    script.write_text("""\
+model basic -ndm 1 -ndf 1
+node 1 0
+node 2 0
+fix 1 1
+uniaxialMaterial ElasticPP 1 100 0.02
+element zeroLength 1 1 2 -mat 1 -dir 1
+pattern Plain 1 Linear {load 2 1}
+constraints Plain
+numberer Plain
+system ProfileSPD
+test NormDispIncr 1e-12 10
+algorithm Newton
+integrator LoadControl 0.5
+analysis Static
+recorder EnvelopeNode -file envelope.out -node 2 -dof 1 -time disp
+puts "STATUS [analyze 6]"
+""")
+    reference = subprocess.run(
+        [pinned, script], cwd=tmp_path, capture_output=True, text=True, check=True
+    )
+    assert "STATUS -3" in reference.stdout + reference.stderr
+    expected = np.loadtxt(tmp_path / "envelope.out", ndmin=2)
+    assert expected.shape == (3, 2)
+
+    output = tmp_path / "native"
+    result = subprocess.run(
+        [find_solver(ROOT), "--input-tcl", script, "--output", output],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "did not converge" in result.stderr
+    np.testing.assert_allclose(
+        np.loadtxt(output / "envelope.out", ndmin=2), expected, rtol=5e-6, atol=1e-12
+    )

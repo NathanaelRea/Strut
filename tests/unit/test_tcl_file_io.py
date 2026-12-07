@@ -3,8 +3,8 @@ from pathlib import Path
 
 import pytest
 
+from scripts.centrifuge_recon.verify import opensees_executable
 from scripts.solver_runner import find_solver
-
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -24,6 +24,7 @@ puts converted
         cwd=tmp_path,
         capture_output=True,
         text=True,
+        check=False,
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout == "converted\n"
@@ -74,9 +75,89 @@ if {abs([nodeDisp 2 1] - 1) > 1e-12} {error "wrong series displacement"}
         cwd=tmp_path,
         capture_output=True,
         text=True,
+        check=False,
     )
     assert result.returncode == 0, result.stderr
     assert (tmp_path / "empty").is_dir()
     assert (tmp_path / "motion/nested/series.dat").read_text() == "0\n2\n"
     assert log.read_text() == "original\nappended\n"
     assert not (output / "log.txt").exists()
+
+
+@pytest.mark.parametrize("flags", [[], ["--interactive-tcl"]])
+def test_live_tcl_open_and_mkdir_accept_absolute_and_parent_paths(tmp_path, flags):
+    pinned = opensees_executable()
+    if not pinned.is_file():
+        pytest.skip("Pinned OpenSees unavailable")
+    for mode, command in (
+        ("reference", [pinned]),
+        ("strut", [find_solver(ROOT), *flags]),
+    ):
+        cwd = tmp_path / mode / "model"
+        cwd.mkdir(parents=True)
+        source = cwd / "convert.tcl"
+        source.write_text("""\
+set absolute [file join [pwd] absolute]
+file mkdir $absolute
+file mkdir ../parent
+foreach path [list $absolute/result.txt ../parent/result.txt] {
+    set channel [open $path w]
+    puts $channel converted
+    close $channel
+    set channel [open $path r]
+    if {[gets $channel] ne "converted"} {error "wrong file contents"}
+    close $channel
+}
+""")
+        subprocess.run([*command, source], cwd=cwd, capture_output=True, check=True)
+        assert (cwd / "absolute/result.txt").read_text() == "converted\n"
+        assert (cwd.parent / "parent/result.txt").read_text() == "converted\n"
+
+
+@pytest.mark.parametrize("flags", [[], ["--interactive-tcl"]])
+def test_tcl_delete_and_regenerate_on_rerun(tmp_path, flags):
+    pinned = opensees_executable()
+    if not pinned.is_file():
+        pytest.skip("Pinned OpenSees unavailable")
+    for mode, command in (
+        ("reference", [pinned]),
+        ("strut", [find_solver(ROOT), *flags]),
+    ):
+        cwd = tmp_path / mode
+        cwd.mkdir()
+        source = cwd / "convert.tcl"
+        source.write_text("""\
+# Read a result from the previous invocation before replacing it.
+set previous 0
+if {[file exists converted.dat]} {
+    set channel [open converted.dat r]
+    set previous [gets $channel]
+    close $channel
+}
+if {$previous == 1} {
+    file delete -force -force -- converted.dat
+} else {
+    file delete converted.dat
+}
+set channel [open converted.dat w]
+puts $channel [expr {$previous + 1}]
+close $channel
+model basic -ndm 1 -ndf 1
+node 1 0
+node 2 1
+fix 1 1
+uniaxialMaterial Elastic 1 1
+element truss 1 1 2 1 1
+pattern Plain 1 Linear {load 2 1}
+constraints Plain
+numberer Plain
+system BandGeneral
+algorithm Linear
+integrator LoadControl 1
+analysis Static
+analyze 1
+if {[nodeDisp 2 1] != 1} {error "wrong displacement"}
+""")
+        for expected in ("1\n", "2\n", "3\n"):
+            subprocess.run([*command, source], cwd=cwd, capture_output=True, check=True)
+            assert (cwd / "converted.dat").read_text() == expected

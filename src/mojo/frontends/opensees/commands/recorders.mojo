@@ -478,6 +478,7 @@ def handle[
             i += 1
 
     expect(path != "", "recorder requires -file")
+    require(python or not xml_output, "Tcl -xml recorder output")
     var rec = RecorderInput()
     rec.output = output_stem(path)
     if family == "Drift":

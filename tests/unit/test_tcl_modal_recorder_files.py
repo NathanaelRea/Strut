@@ -40,7 +40,9 @@ wipe
 
 
 @pytest.mark.parametrize(
-    "flags", [[], ["--interactive-tcl"]], ids=["default", "interactive"]
+    "flags",
+    [[], ["--interactive-tcl"], ["--input-tcl"]],
+    ids=["default", "interactive", "staged"],
 )
 def test_node_range_eigen_recorder(tmp_path, flags):
     script = tmp_path / "model.tcl"
@@ -59,14 +61,28 @@ recorder Node -file mode1.out -nodeRange 2 3 -dof 1 {eigen 1}
 eigen 2
 record
 """)
-    subprocess.run(
-        [find_solver(ROOT), *flags, script, "--output", "."],
+    pinned = opensees_executable()
+    if not pinned.is_file():
+        pytest.skip("Pinned OpenSees unavailable")
+    subprocess.run([pinned, script], cwd=tmp_path, capture_output=True, check=True)
+    expected = (tmp_path / "mode1.out").read_text().split()
+    output = tmp_path / "native"
+    result = subprocess.run(
+        [find_solver(ROOT), *flags, script, "--output", output],
         cwd=tmp_path,
         capture_output=True,
         text=True,
-        check=True,
+        check=False,
     )
-    assert (tmp_path / "mode1.out").read_text().split() == ["-0.305177", "-0.952296"]
+    if flags == ["--input-tcl"]:
+        assert result.returncode != 0
+        assert (
+            "recorder: unsupported Node eigen recorder in staged Tcl" in result.stderr
+        )
+        assert not (output / "mode1.out").exists()
+    else:
+        assert result.returncode == 0, result.stderr
+        assert (output / "mode1.out").read_text().split() == expected
 
 
 def test_modal_recorder_physical_files_and_removal(tmp_path):

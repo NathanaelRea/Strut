@@ -1,6 +1,6 @@
 from solver.run_case.recorder_sink import RecorderSink
 from .beam_geometry import beam_local_values, beam_spatial_deformation
-from .node_reaction import nodal_reaction_sample, resisting_reaction
+from .node_reaction import nodal_reaction_sample
 from elements.sfi_mvlem_3d import (
     sfi_mvlem_3d_inertia_correction,
     sfi_mvlem_3d_recorded_force,
@@ -129,6 +129,8 @@ struct RecorderSampler[mode: Int](Movable):
         mut buffers: List[String],
         mut F_int_reaction: List[Float64],
         F_ext_step: List[Float64],
+        mut reaction_sample: List[Float64],
+        capture_reactions: Bool,
         out_dir: Optional[Path] = None,
         refresh_updated_reactions: Bool = False,
         node_displacement: List[Float64] = [],
@@ -916,8 +918,15 @@ struct RecorderSampler[mode: Int](Movable):
                         ).as_imm()
                     )
                 )[]
-                var sample_domain = Bool(rec.reaction_cache) or rec.node_reaction_flag != 0
-                if sample_domain and sampled_reaction_flag != rec.node_reaction_flag:
+                if sampled_reaction_flag != rec.node_reaction_flag:
+                    # nodalRayleighForces reads damping directly and leaves the
+                    # domain reaction from earlier recorders in place.
+                    if (
+                        capture_reactions
+                        and sampled_reaction_flag >= 0
+                        and rec.node_reaction_flag < 0
+                    ):
+                        swap(reaction_sample, nodal_reactions)
                     nodal_reactions = nodal_reaction_sample(
                         model,
                         assembly,
@@ -930,26 +939,12 @@ struct RecorderSampler[mode: Int](Movable):
                         rec.node_reaction_flag,
                     )
                     sampled_reaction_flag = rec.node_reaction_flag
-                    if rec.reaction_cache:
-                        ref cache = rec.reaction_cache.value()[]
-                        cache.clear()
-                        for node in range(len(typed_nodes)):
-                            var values = List[Float64](capacity=typed_nodes[node].ndf)
-                            for dof in range(1, typed_nodes[node].ndf + 1):
-                                values.append(
-                                    nodal_reactions[model.assembly.node_response_dof(node, dof)]
-                                )
-                            cache[typed_nodes[node].id] = values^
                 for nidx in range(rec.node_count):
                     var dof_index_base = self.output.node_dof_index_base(model, rec, r, nidx)
                     self.node_values.resize(rec.dof_count, 0.0)
                     for j in range(rec.dof_count):
                         var dof_index = self.output.node_dof(model, rec, dof_index_base, j)
-                        self.node_values[j] = nodal_reactions[
-                            dof_index
-                        ] if sample_domain else resisting_reaction(
-                            model, assembly, u, internal_forces, F_ext_step, dof_index
-                        )
+                        self.node_values[j] = nodal_reactions[dof_index]
                     self.output.emit[RecorderTarget.Node](
                         model, rec, r, nidx, 0, files, buffers, out_dir, self.node_values
                     )
@@ -1064,6 +1059,8 @@ struct RecorderSampler[mode: Int](Movable):
                         )
             elif rec.type_tag != RecorderTypeTag.ModalEigen:
                 abort("unsupported recorder type")
+        if capture_reactions and sampled_reaction_flag >= 0:
+            swap(reaction_sample, nodal_reactions)
         if active_sink:
             active_sink.value()[].commit()
 

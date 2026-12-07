@@ -1371,6 +1371,8 @@ def run_static_nonlinear_load_control(
                         static_output_buffers,
                         F_int_reaction,
                         F_step,
+                        session.reaction_sample,
+                        Bool(session.callbacks),
                         algorithm_iteration=True,
                     )
                 completed_updates += 1
@@ -1484,6 +1486,8 @@ def run_static_nonlinear_load_control(
             static_output_buffers,
             F_int_reaction,
             F_step,
+            session.reaction_sample,
+            Bool(session.callbacks),
             refresh_updated_reactions=record_updated_shell_reactions,
             rayleigh=session.applied_rayleigh,
         )
@@ -3121,6 +3125,8 @@ def run_static_nonlinear_displacement_control(
                                 static_output_buffers,
                                 unused_reaction,
                                 F_step,
+                                session.reaction_sample,
+                                Bool(session.callbacks),
                                 algorithm_iteration=True,
                             )
                         if express:
@@ -3318,6 +3324,8 @@ def run_static_nonlinear_displacement_control(
             static_output_buffers,
             F_int_reaction,
             F_step,
+            session.reaction_sample,
+            Bool(session.callbacks),
             refresh_updated_reactions=reassemble_reactions,
             rayleigh=session.applied_rayleigh,
         )
