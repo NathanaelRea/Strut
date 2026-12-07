@@ -418,6 +418,10 @@ def _dump_SectionInput(mut out: String, value: SectionInput):
     out += String(6, "\n")
     for i4 in range(6):
         out += String(value.aggregator_order[i4], "\n")
+    out += "aggregator_materials\n"
+    out += String(6, "\n")
+    for i4 in range(6):
+        out += String(value.aggregator_materials[i4], "\n")
     out += "base_section\n"
     out += String(value.base_section, "\n")
     out += "fiber_patch_offset\n"
