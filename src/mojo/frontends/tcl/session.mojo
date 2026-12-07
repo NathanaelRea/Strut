@@ -1,4 +1,5 @@
 from solver.run_case.recorder_sink import RecorderSink, copy_recorder_rows
+from solver.parallel import unsafe_untrack
 from frontends.opensees.reply import Reply
 from tag_types import AnalysisAlgorithmTag, IntegratorTypeTag
 from frontends.opensees.commands.stochastic_process import definition_commands
@@ -100,6 +101,15 @@ def check_recorder_path(name: String) raises:
 comptime MODAL_TIME_RECORDER = "__tcl_modal_recording"
 
 
+def node_eigen_response_index(words: Words, count: Int) -> Int:
+    if count >= 3 and word(words, 1) == "Node":
+        if word(words, count - 1).startswith("eigen"):
+            return count - 1
+        if count >= 4 and word(words, count - 2) == "eigen":
+            return count - 2
+    return -1
+
+
 struct _ModalRecorder(Movable):
     var tag: Int
     var active: Bool
@@ -189,21 +199,17 @@ struct _TclSessionScript:
         self.analyzed = False
 
     def track_modal(mut self, interp: Raw, words: Words, n: Int) raises -> Bool:
-        if n < 3 or word(words, 1) != "Node":
+        var response_index = node_eigen_response_index(words, n)
+        if response_index < 0:
             return False
-        var response = word(words, n - 1)
-        var response_index = n - 1
+        var response = word(words, response_index)
         var mode = 0
-        if not response.startswith("eigen"):
-            if n < 4 or word(words, n - 2) != "eigen":
-                return False
-            response_index = n - 2
+        if response_index == n - 2:
             mode = integer(interp, words, n - 1)
         elif response != "eigen":
             var parts = response.split(" ")
             require(len(parts) == 2, "Node eigen recorder mode")
             mode = Int(parts[1])
-        require(self.session.live, "Node eigen recorder outside replay mode")
         var name = String()
         var nodes: List[Int] = []
         var dofs: List[Int] = []
@@ -227,7 +233,7 @@ struct _TclSessionScript:
                 require(i + 1 < response_index, "Node eigen recorder range")
                 var first = integer(interp, words, i)
                 var last = integer(interp, words, i + 1)
-                for tag in range(first, last + 1):
+                for tag in range(min(first, last), max(first, last) + 1):
                     nodes.append(tag)
                 i += 2
             elif option == "-node" or option == "-nodes" or option == "-dof":
@@ -250,7 +256,12 @@ struct _TclSessionScript:
             for i in range(len(self.modal_recorders) - 1, -1, -1):
                 if self.modal_recorders[i].name == name and not self.modal_recorders[i].active:
                     _ = self.modal_recorders.pop(i)
-            Path(name).write_text("")
+            var path = self.modal_recorder_path(name)
+            if self.journal_files:
+                save_tcl_file(interp, path, create_parent=not self.session.live)
+            if not self.session.live:
+                make_output_dir(dirname(path))
+            Path(path).write_text("")
             self.modal_recorders.append(
                 _ModalRecorder(
                     name^, nodes^, dofs^, mode, include_time, self.session.recorder_tag, precision
@@ -265,6 +276,11 @@ struct _TclSessionScript:
                 self.session.recorder_changed = True
                 self.modal_time_recording = True
         return True
+
+    def modal_recorder_path(self, name: String) -> String:
+        if self.session.live or name.startswith("/"):
+            return name.copy()
+        return self.output + "/" + name
 
     def has_active_modal_recorders(self) -> Bool:
         for i in range(len(self.modal_recorders)):
@@ -304,7 +320,7 @@ struct _TclSessionScript:
                             row.append(values[dof - 1])
                 normalized += value_list(interp, row, 0, len(row), "%.17g") + "\n"
                 physical.append(value_list(interp, row, 0, len(row), fmt))
-            with open(recorder.name, "a") as output:
+            with open(self.modal_recorder_path(recorder.name), "a") as output:
                 for step in range(count):
                     recorder.text += normalized
                     var prefix = String()
@@ -366,7 +382,13 @@ struct _TclSessionScript:
                 elif rec.type_tag == RecorderTypeTag.EnvelopeNodeAcceleration:
                     group.category = "envelope_node_acceleration"
                 else:
-                    group.category = "node_reaction"
+                    group.category = (
+                        "envelope_node_reaction" if word(words, 1)
+                        == "EnvelopeNode" else "node_reaction"
+                    )
+                    if rec.node_reaction_flag >= 0:
+                        # The session owns this cache and waits for the sampler before querying it.
+                        rec.reaction_cache = unsafe_untrack(Pointer(to=self.session.reactions))
             elif rec.type_tag == RecorderTypeTag.Drift:
                 group.category = "drift"
             else:
@@ -588,7 +610,7 @@ struct _TclSessionScript:
         for i in range(len(self.modal_recorders)):
             ref recorder = self.modal_recorders[i]
             if recorder.name == name:
-                return name.copy()
+                return self.modal_recorder_path(name)
         var scratch = self.scratch_path(name)
         if Path(scratch).exists():
             return scratch
@@ -632,15 +654,16 @@ struct _TclSessionScript:
                     + ("true" if group.include_time else "false")
                     + "}"
                 )
-        for i in range(len(self.modal_recorders)):
-            ref recorder = self.modal_recorders[i]
-            var relative = self.publish_recorder(interp, recorder.name, recorder.text, True)
-            self.metadata.append(
-                json_string(relative)
-                + ': {"category": "modal_eigen", "include_time": '
-                + ("true" if recorder.include_time else "false")
-                + "}"
-            )
+        if self.session.live:
+            for i in range(len(self.modal_recorders)):
+                ref recorder = self.modal_recorders[i]
+                var relative = self.publish_recorder(interp, recorder.name, recorder.text, True)
+                self.metadata.append(
+                    json_string(relative)
+                    + ': {"category": "modal_eigen", "include_time": '
+                    + ("true" if recorder.include_time else "false")
+                    + "}"
+                )
         self.modal_recorders.clear()
         self.modal_time_recording = False
         self.recorder_groups.clear()
@@ -965,7 +988,15 @@ def _session_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
             return 0
         if command == "initialize" or command == "record":
             _ = state[].session.dispatch(command, args, TclHost(args))
-            state[].record_static()
+            var has_reaction_recorder = False
+            for recorder in state[].session.builder.input.recorders:
+                has_reaction_recorder = (
+                    has_reaction_recorder or recorder.type_tag == RecorderTypeTag.NodeReaction
+                )
+            if has_reaction_recorder:
+                state[].session.record_current(False)
+            else:
+                state[].record_static()
             if state[].has_active_modal_recorders():
                 state[].session.ensure_mode_shapes()
             state[].sample_modes(interp, 1, explicit=True)

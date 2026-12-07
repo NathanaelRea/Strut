@@ -491,8 +491,6 @@ def handle[
                 rec.type_tag = RecorderTypeTag.NodeVelocity
             elif response == "accel":
                 rec.type_tag = RecorderTypeTag.NodeAcceleration
-            elif response == "reaction":
-                rec.type_tag = RecorderTypeTag.NodeReaction
         else:
             expect(
                 len(nodes) > 0 and len(dofs) > 0, "EnvelopeNode recorder requires -node and -dof"
@@ -501,7 +499,25 @@ def handle[
                 rec.type_tag = RecorderTypeTag.EnvelopeNodeDisplacement
             elif response == "accel":
                 rec.type_tag = RecorderTypeTag.EnvelopeNodeAcceleration
+        if response == "reaction" and (family == "Node" or not python):
+            rec.type_tag = RecorderTypeTag.NodeReaction
+        elif not python:
+            if response in [
+                "reactionIncInertia",
+                "reactionInclInertia",
+                "reactionIncludingInertia",
+            ]:
+                rec.type_tag = RecorderTypeTag.NodeReaction
+                rec.node_reaction_flag = 1
+            elif response in ["rayleighForces", "rayleighDampingForces"]:
+                rec.type_tag = RecorderTypeTag.NodeReaction
+                rec.node_reaction_flag = 2
+            elif family == "Node" and response == "nodalRayleighForces":
+                rec.type_tag = RecorderTypeTag.NodeReaction
+                rec.node_reaction_flag = -1
         require(rec.type_tag != RecorderTypeTag.Unknown, family + " recorder response " + response)
+        if rec.type_tag == RecorderTypeTag.NodeReaction:
+            rec.delta_t = delta
         if response == "accel":
             rec.time_series_tag = series
         for node in nodes:

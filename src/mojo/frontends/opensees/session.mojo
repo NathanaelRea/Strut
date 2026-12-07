@@ -1569,11 +1569,8 @@ struct OpenSeesSession:
             return Reply(clear=not host.python_semantics())
         elif command in ["initialize", "record"]:
             expect(n == 1, command + " takes no arguments")
-            require(
-                not self.builder.analysis_state.transient_analysis
-                and (command == "initialize" or self.live),
-                command + " outside static live analysis",
-            )
+            if command == "initialize":
+                require(not self.builder.analysis_state.transient_analysis, "transient initialize")
             if command == "initialize" and self.builder.analysis_state.static_analysis:
                 if not self.opened:
                     promote_plain_constraints(self.builder)
@@ -1973,7 +1970,7 @@ struct OpenSeesSession:
             promote_plain_constraints(snapshot)
         return finish(snapshot, False)
 
-    def record_python(mut self, initialize: Bool) raises:
+    def record_current(mut self, initialize: Bool) raises:
         var command = SessionCommand("recordCurrent")
         command.time = self.time
         command.node_states = self.committed_node_edits.copy()

@@ -23,6 +23,7 @@ from .reply import (
 )
 from .case_json_export import write_case_json
 from .recorder_metadata import RecorderSource, write_recorder_metadata
+from .session import node_eigen_response_index
 from frontends.opensees.commands.model import handle as model_command
 from .files import (
     TclFileJournal,
@@ -133,6 +134,13 @@ def _dispatch_callback(
             state[].commands.end_pattern(state[].builder)
             return 0
         var args = TclArgs(interp, words, end)
+        if (
+            state[].automatic
+            and command == "recorder"
+            and node_eigen_response_index(words, end) >= 0
+        ):
+            state[].reason = "recorder: requires live eigenvectors"
+            return cancel_staged_eval(interp)
         if (
             state[].automatic
             and len(state[].builder.input.stages) > 0
