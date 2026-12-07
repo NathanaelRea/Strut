@@ -10,8 +10,9 @@ What gets installed:
 
 * ``files``: data files (ground motions and other non-Tcl inputs) that the
   committed example Tcl reads. Each one is pinned by its own sha256 and by the
-  sha256 of the wiki download (a single file or a zip) it came from. Each is
-  copied into ``tests/fixtures/opensees/<path>``.
+  sha256 of its source file or archive. OpenSees wiki sources are fetched
+  from a commit-pinned mirror first. Each file is copied into
+  ``tests/fixtures/opensees/<path>``.
 * ``trees``: whole archives extracted into ``tests/fixtures/opensees/<path>``.
   This includes the pinned OpenSeesPy documentation scripts and input data.
 * The mega-tall, centrifuge, and effective-stress slope models are generated from rules and
