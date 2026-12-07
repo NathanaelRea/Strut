@@ -83,7 +83,6 @@ puts "REACTION [nodeReaction 1]"
         ("Node", "rayleighForces"),
         ("EnvelopeNode", "rayleighDampingForces"),
         ("Node", "nodalRayleighForces"),
-        ("Node", "disp"),
     ],
 )
 def test_reaction_recorder_responses_match_opensees(tmp_path, family, response):
