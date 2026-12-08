@@ -1012,6 +1012,25 @@ STRUT_THREADS=1 build/strut/strut_profile \
 
 Iterations were counted from each OpenSees run's stderr: one `iteration: N` line per iteration followed by a blank line at convergence in gravity (print flag 1), and one line with the converged count per transient step (print flag 2).
 
+### 2026-12-08 · Speed-up prototypes on `34dd11dd`
+
+Twenty-five prototypes tested the ideas in [the speed-up research](./research/strut-10x-speedup.md) against `main` at 34dd11dd. Each one was checked byte for byte on all 950 output-writing cases, at 1 and 8 threads. Each was timed with quiet, interleaved A/B runs, and the result is the median paired speedup. The changes worth keeping get their own rows as they land. The rows below are the ones not to rebuild, plus one open lead. The RC-frame throughput row was measured on 6eee10ed.
+
+| Date | Change | Result | Status |
+| --- | --- | --- | --- |
+| 2026-12-08 | Zero only the Rayleigh link slots each step instead of the whole 20.8 MB array. | Mega-tall 1.00x at 1t and 8t. | rejected |
+| 2026-12-08 | `madvise(MADV_HUGEPAGE)` on every large mapping, not only the solver buffers. | No gain over advising the solver buffers alone. | rejected |
+| 2026-12-08 | Krylov iterations against a stale factorization instead of refactoring. | The 1-thread solver replay ran 1.5–1.7x faster. At 8t it ran 0.44–0.74x, because one factorization costs less than 6–10 triangular solves there. Round-off differences. | rejected |
+| 2026-12-08 | Relaxed supernode amalgamation, and choosing the ordering from a portfolio. | Small gains, with round-off differences. | rejected |
+| 2026-12-08 | Blocked, register-tiled BandGeneral elimination. | Slower on Ex8, because 70% of its multipliers are zero. | rejected |
+| 2026-12-08 | Non-temporal stores for the Concrete02 trial bank, and lazy loads of the previous trial. | Non-temporal stores ran 30–40% slower at 8t; the fiber sweep is not DRAM-bound here. Lazy loads were within noise. | rejected |
+| 2026-12-08 | A shorter runtime busy-wait for idle workers. | 0.99–1.00x. | rejected |
+| 2026-12-08 | Per-material-kind batches for uniaxial commit and revert, on top of per-point tag dispatch. | 0.997x at 1t and 1.008x at 8t over tag dispatch alone. | rejected |
+| 2026-12-08 | Hoist `D·dvol` and `stress·dvol` out of the MITC4 Gauss-point loops. | Exact. 1.18 G fewer instructions (0.17 s at 1t on the mega-tall), under the 2% bar. | rejected |
+| 2026-12-08 | `perf/sparse-assembly-data-movement`, rebased onto 34dd11dd. | Mega-tall 0.979x at 1t and 0.944x at 8t, with round-off differences. | rejected |
+| 2026-12-08 | Eight concurrent 1-thread runs of the RC fiber frame, instead of eight 8-thread runs back to back. | 2.72–2.82 s against 2.62–2.71 s, so no throughput gain; both saturate memory. Four 2-thread mega-tall runs do gain (1.81x analyses per hour). | rejected |
+| 2026-12-08 | Keep tiny models on one thread, with a 64k-work serial floor. | Under 16 busy loops, Ex8 EQ went from 4.20 s to 0.95 s. Ex7 EQ and the soil column did not improve: they stay 5–6x slower at 8t than at 1t under load. | open: find the blocking region, then calibrate the floor per call site |
+
 ## OpenSeesPy end-to-end baseline
 
 Measured 2026-11-30 on a Ryzen 7 9800X3D with one worker per engine,
