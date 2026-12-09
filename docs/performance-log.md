@@ -1031,6 +1031,7 @@ Twenty-five prototypes tested the ideas in [the speed-up research](./research/st
 | 2026-12-08 | `perf/sparse-assembly-data-movement`, rebased onto 34dd11dd. | Mega-tall 0.979x at 1t and 0.944x at 8t, with round-off differences. | rejected |
 | 2026-12-08 | Eight concurrent 1-thread runs of the RC fiber frame, instead of eight 8-thread runs back to back. | 2.72–2.82 s against 2.62–2.71 s, so no throughput gain; both saturate memory. Four 2-thread mega-tall runs do gain (1.81x analyses per hour). | rejected |
 | 2026-12-08 | Keep tiny models on one thread, with a 64k-work serial floor. | Under 16 busy loops, Ex8 EQ went from 4.20 s to 0.95 s. Ex7 EQ and the soil column did not improve: they stay 5–6x slower at 8t than at 1t under load. | open: find the blocking region, then calibrate the floor per call site |
+| 2026-12-08 | `strut_parallelize` gives each task a pointer to the caller's closure, instead of starting it from a local closure whose captures the compiler could reuse before the join. A lifetime fix that S04's bounds-checked run exposed, not a speed-up. | The bounds-checked mega-tall with S04 at 8t completes instead of exiting 139. Release outputs byte-identical on all 950 cases at 1t and 8t. Mega-tall 1.004x at 1t and 0.997x at 8t, `rc_force` 1.000x at 1t and 8t (`abtime`, quiet, paired; no change). | kept |
 
 ## OpenSeesPy end-to-end baseline
 
