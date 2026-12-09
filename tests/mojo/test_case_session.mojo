@@ -4,7 +4,8 @@ from std.sys import argv
 from std.testing import assert_equal, assert_false, assert_true
 from std.pathlib import Path
 from engine_api.session import CaseSession
-from frontends.opensees.reply import Reply
+from frontends.opensees.command_table import command_spec
+from frontends.opensees.reply import EmptyReply, Reply
 from frontends.opensees.session import OpenSeesSession
 from json_native import parse_json_native
 from solver.run_case.input_types import (
@@ -132,6 +133,115 @@ def test_parked_queries_match_the_worker(output: String) raises:
     assert_true(iterated, "the steps never yielded")
 
 
+def _reply_text(reply: Reply) -> String:
+    ref value = reply.value
+    if value.isa[Float64]():
+        return String(_bits(value[Float64]))
+    if value.isa[List[Float64]]():
+        var text = String("[")
+        for number in value[List[Float64]]:
+            text += String(_bits(number)) + " "
+        return text + "]"
+    if value.isa[Int]():
+        return String(value[Int])
+    if value.isa[String]():
+        return value[String].copy()
+    if value.isa[EmptyReply]():
+        return "clear" if value[EmptyReply].clear else "empty"
+    return "other"
+
+
+def _run_text(mut session: OpenSeesSession, command: String) -> String:
+    try:
+        return _reply_text(run_session(session, command))
+    except error:
+        return "error: " + String(error)
+
+
+def _load_query_state(session: OpenSeesSession) raises -> String:
+    # What `apply_element_load_queries` writes.
+    ref patterns = session.builder.patterns_state
+    var text = String(_bits(patterns.last_application_time), "\n")
+    for entry in patterns.applied_nodal_loads.items():
+        var (node, dof) = entry.key
+        text += String(node, " ", dof, " ", _bits(entry.value), "\n")
+    for tag in patterns.pattern_tags:
+        if tag in patterns.load_queries:
+            ref rows = patterns.load_queries[tag]
+            text += String(tag, " ", _bits(rows.applied_factor), " ", rows.frozen)
+            for number in rows.element_data:
+                text += String(" ", _bits(number))
+            text += "\n"
+    return text^
+
+
+def test_deferred_load_queries_match_eager(output: String) raises:
+    # `analyze` defers the builder's load queries. Every command that may read
+    # or change them must see what applying them right away would give.
+    var lazy = OpenSeesSession(CaseSourceInfo("", ""), output + "/lazy", live=True)
+    var eager = OpenSeesSession(CaseSourceInfo("", ""), output + "/eager", live=True)
+    for line in [
+        "model basic -ndm 2 -ndf 3",
+        "node 1 0 0",
+        "node 2 0 3",
+        "fix 1 1 1 1",
+        "mass 2 1 1 0",
+        "geomTransf Linear 1",
+        "element elasticBeamColumn 1 1 2 10 1000 1 1",
+        "timeSeries Linear 1",
+        "timeSeries Linear 2 -factor 3",
+        "pattern Plain 1 1",
+        "load 2 5 2 0",
+        "eleLoad -ele 1 -type -beamUniform 2",
+        "pattern UniformExcitation 2 1 -accel 2",
+        "constraints Plain",
+        "numberer Plain",
+        "system BandGeneral",
+        "test NormDispIncr 1e-12 20",
+        "algorithm Newton",
+        "integrator Newmark 0.5 0.25",
+        "analysis Transient",
+    ]:
+        _ = run_session(lazy, line)
+        _ = run_session(eager, line)
+    var commands: List[String] = [
+        "analyze 1 0.01",
+        "nodeDisp 2 1",
+        "analyze 2 0.01",
+        "getLoadFactor 1",
+        "nodeResponse 2 1 7",
+        "analyze 1 0.01",
+        "getEleLoadData",
+        "analyze 1 0.01",
+        "nodeUnbalance 2",
+        "analyze 1 0.01",
+        "setTime 0.05",
+        "analyze 1 0.01",
+        "loadConst -time 0.0",
+        "getLoadFactor 1",
+        "nodeResponse 2 2 7",
+        "analyze 2 0.01",
+        "getLoadFactor 2",
+        "reset",
+        "getLoadFactor 1",
+        "analyze 1 0.01",
+        "reactions",
+        "nodeReaction 1",
+    ]
+    var deferred = False
+    for command in commands:
+        var from_lazy = _run_text(lazy, command)
+        var from_eager = _run_text(eager, command)
+        eager.flush_load_queries()
+        assert_equal(from_lazy, from_eager, command)
+        var name = command.split(" ")[0]
+        deferred = deferred or lazy.load_queries_dirty
+        if not command_spec(name).keeps_load_queries():
+            assert_false(lazy.load_queries_dirty, command)
+            assert_equal(_load_query_state(lazy), _load_query_state(eager), command)
+    assert_true(deferred, "analyze never deferred the load queries")
+
+
 def main() raises:
     var path = "tests/validation/elastic_truss_3d_basic/elastic_truss_3d_basic.json"
     var input = parse_case_input_native(parse_json_native(Path(path).read_text()))
@@ -168,3 +278,4 @@ def main() raises:
     assert_true(session.get_time() == 0.0, "new domain did not start at zero")
     session.wipe()
     test_parked_queries_match_the_worker(String(argv()[1]))
+    test_deferred_load_queries_match_eager(String(argv()[1]))

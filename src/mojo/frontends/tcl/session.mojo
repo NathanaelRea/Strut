@@ -1,4 +1,11 @@
 from solver.run_case.recorder_sink import RecorderSink, copy_recorder_rows
+from frontends.opensees.command_table import (
+    CommandId,
+    CommandSpec,
+    QUERY_LOG_SLOTS,
+    command_spec,
+    query_log_name,
+)
 from frontends.opensees.reply import Reply
 from tag_types import AnalysisAlgorithmTag, IntegratorTypeTag
 from frontends.opensees.commands.stochastic_process import definition_commands
@@ -48,6 +55,9 @@ from .model_print import print_tcl_model
 from frontends.opensees.commands.interface_points import generate_interface_points
 from frontends.opensees.commands.model_print import ModelMetadata
 from .reply import (
+    FIXED,
+    FIXED_35_20,
+    NumberText,
     set_default_units,
     render_load_data,
     render_reply,
@@ -157,7 +167,10 @@ struct _TclSessionScript:
     var recorder_groups: List[_RecorderGroup]
     var modal_recorders: List[_ModalRecorder]
     var modal_time_recording: Bool
-    var queries: Dict[String, String]
+    # Live query replies by `CommandSpec.log_slot`, and the slots in the order
+    # they were first written, which orders `.direct_tcl_recorders.json`.
+    var query_logs: List[String]
+    var query_log_order: List[Int]
     var metadata: List[String]
     var model_metadata: ModelMetadata
     var registrations: List[Raw]
@@ -178,7 +191,8 @@ struct _TclSessionScript:
         self.recorder_groups = []
         self.modal_recorders = []
         self.modal_time_recording = False
-        self.queries = {}
+        self.query_logs = List[String](length=QUERY_LOG_SLOTS, fill=String())
+        self.query_log_order = []
         self.metadata = []
         self.model_metadata = ModelMetadata()
         self.registrations = []
@@ -605,9 +619,9 @@ struct _TclSessionScript:
         if not self.session.live:
             return
         make_output_dir(self.output)
-        for name in self.queries.keys():
-            var path = "__strut_query_" + name + ".out"
-            Path(self.output + "/" + path).write_text(self.queries[name])
+        for slot in self.query_log_order:
+            var path = "__strut_query_" + query_log_name(slot) + ".out"
+            Path(self.output + "/" + path).write_text(self.query_logs[slot])
             self.metadata.append('"' + path + '": {"category": "raw_table"}')
         var index = "{\n"
         for i in range(len(self.metadata)):
@@ -615,6 +629,51 @@ struct _TclSessionScript:
                 index += ",\n"
             index += self.metadata[i]
         Path(self.output + "/.direct_tcl_recorders.json").write_text(index + "\n}\n")
+
+    def analyze(mut self, interp: Raw, args: TclArgs, log_slot: Int) raises:
+        ref builder = self.session.builder
+        if (
+            builder.analysis_state.integrator
+            and builder.analysis_state.integrator.value().integrator_tag
+            == IntegratorTypeTag.DisplacementControl
+        ):
+            for element in builder.input.elements:
+                if element.type == "ElastomericX" or element.type == "LeadRubberX":
+                    raise Error("unsupported live DisplacementControl for element " + element.type)
+        var modal = self.has_active_modal_recorders()
+        if modal:
+            self.session.ensure_mode_shapes()
+        var status = String(self.session.dispatch_analyze(args))
+        for i in range(len(self.recorder_groups)):
+            ref group = self.recorder_groups[i]
+            if group.sink:
+                group.sink.value()[].flush()
+        if modal:
+            self.sample_modes(interp, self.session.last_steps)
+        result(interp, status.copy())
+        if self.domain_replay:
+            require(status == "0", "failed analysis during domains replay")
+            return
+        if self.session.live:
+            self.note_query_log(log_slot)
+            self.query_logs[log_slot] += status
+            self.query_logs[log_slot] += "\n"
+
+    def note_query_log(mut self, slot: Int):
+        # Call before writing to `query_logs[slot]`: the logs are written to
+        # the output in the order they were first used.
+        if self.query_logs[slot].byte_length() == 0:
+            self.query_log_order.append(slot)
+
+    def log_result(mut self, interp: Raw, slot: Int):
+        self.note_query_log(slot)
+        var text = external_call["Tcl_GetString", Raw](
+            external_call["Tcl_GetObjResult", Raw](interp)
+        )
+        self.query_logs[slot] += StringSlice(
+            unsafe_from_utf8=Span(unsafe_ptr=text, length=external_call["strlen", Int](text))
+        )
+        self.query_logs[slot] += "\n"
 
     def fail(mut self, interp: Raw, command: String, error: Error) -> Int32:
         var message = command + ": " + String(error)
@@ -627,8 +686,21 @@ struct _TclSessionScript:
 @fieldwise_init
 struct _RegisteredCommand(Movable):
     var state: Raw
+    # The command's OpenSees name and table row, resolved when it is registered.
     var name: String
+    var spec: CommandSpec
     var callback: Command
+
+
+def _command_name(registered: String) -> String:
+    # The OpenSees command a registered Tcl command runs.
+    if registered == "strut_begin_pattern":
+        return "pattern"
+    if registered == "strut_session_time_series":
+        return "timeSeries"
+    if registered.startswith("::"):
+        return String(registered[byte=2:])
+    return registered.copy()
 
 
 def _release_command(context: Raw):
@@ -641,14 +713,9 @@ def _builder_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
     var registration = context.unsafe_bitcast[_RegisteredCommand]()
     var state = registration[].state.unsafe_bitcast[_TclSessionScript]()
     var command = registration[].name.copy()
-    if command == "strut_begin_pattern":
-        command = "pattern"
-    elif command == "strut_session_time_series":
-        command = "timeSeries"
-    elif command.startswith("::"):
-        var unqualified = String(command[byte=2:])
-        command = unqualified^
+    var spec = registration[].spec
     try:
+        state[].session.prepare_command(spec)
         var args = TclArgs(interp, words, Int(count))
         if command in ["analysis", "algorithm"]:
             # Match staged Tcl when a hash follows the analysis or algorithm type.
@@ -773,13 +840,14 @@ def _builder_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
                 "algorithmRecorder type",
             )
             command = "recorder"
+            spec = command_spec(command)
         var recorder_start = len(state[].session.builder.input.recorders)
         if command == "recorder":
             state[].session.check_builder_command(command, args)
             if state[].track_modal(interp, words, Int(count)):
                 result(interp, String(state[].session.next_recorder_tag()))
                 return 0
-        var reply = state[].session.dispatch(command, args, TclHost(args))
+        var reply = state[].session.dispatch_command(spec, command, args, TclHost(args))
         if command == "randomNumberGenerator":
             state[].reliability.random_generator_configured = True
         if command == "wipe":
@@ -817,7 +885,7 @@ def _builder_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
         elif command == "nodeBounds" and len(state[].session.builder.nodes) == 0:
             render_reply(interp, reply, "%g")
         else:
-            render_query_reply(interp, command, reply)
+            render_query_reply(interp, spec, reply)
         return 0
     except error:
         return state[].fail(interp, command, error)
@@ -826,10 +894,12 @@ def _builder_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
 def _tester_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> Int32:
     var registration = context.unsafe_bitcast[_RegisteredCommand]()
     var state = registration[].state.unsafe_bitcast[_TclSessionScript]()
-    var command = registration[].name.copy()
+    ref command = registration[].name
     try:
         var args = TclArgs(interp, words, Int(count))
-        var reply = state[].session.dispatch(command, args, TclHost(args))
+        var reply = state[].session.dispatch_command(
+            registration[].spec, command, args, TclHost(args)
+        )
         render_tester_result(interp, reply)
         return 0
     except error:
@@ -839,21 +909,44 @@ def _tester_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> I
 def _session_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> Int32:
     var registration = context.unsafe_bitcast[_RegisteredCommand]()
     var state = registration[].state.unsafe_bitcast[_TclSessionScript]()
-    var command = registration[].name.copy()
-    if command.startswith("::"):
-        var unqualified = String(command[byte=2:])
-        command = unqualified^
+    ref command = registration[].name
+    var spec = registration[].spec
+    var id = spec.id
     try:
+        state[].session.prepare_command(spec)
         var args = TclArgs(interp, words, Int(count))
-        if command in ["exit", "quit"]:
+        # analyze, getTime and single-value node queries run in every step of
+        # a live loop, so they skip the generic dispatch and reply rendering.
+        if id == CommandId.Analyze:
+            state[].analyze(interp, args, spec.log_slot)
+            return 0
+        if id == CommandId.GetTime and count == 1:
+            var time = state[].session.reported_transient_time.or_else(state[].session.time)
+            var text = NumberText(FIXED, time)
+            text.set_result(interp)
+            if state[].session.live:
+                state[].note_query_log(spec.log_slot)
+                text.append_line(state[].query_logs[spec.log_slot])
+            return 0
+        if id == CommandId.NodeDisp or id == CommandId.NodeVel or id == CommandId.NodeAccel:
+            var field = 0 if id == CommandId.NodeDisp else (1 if id == CommandId.NodeVel else 2)
+            var value = 0.0
+            if state[].session.try_node_value(field, args, value):
+                var text = NumberText(FIXED_35_20, value, round_trip_width=35)
+                text.set_result(interp)
+                if state[].session.live:
+                    state[].note_query_log(spec.log_slot)
+                    text.append_line(state[].query_logs[spec.log_slot])
+                return 0
+        if id == CommandId.Exit or id == CommandId.Quit:
             state[].exit_code = request_tcl_exit(args)
             return 1
         var time_format = String()
-        if command == "getTime":
+        if id == CommandId.GetTime:
             time_format = time_result_format(args)
             args.size = 1
-        if command in ["reliability", "wipeReliability"]:
-            var enabled = command == "reliability"
+        if id == CommandId.Reliability or id == CommandId.WipeReliability:
+            var enabled = id == CommandId.Reliability
             state[].reliability.update(interp, enabled)
             state[].session.reliability_enabled = enabled
             for command_name in definition_commands():
@@ -868,10 +961,12 @@ def _session_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
                 state[].session.builder.stochastic.clear_definitions()
             result(interp, "")
             return 0
-        if command == "nodeDOFs" and not state[].session.query_numbered:
+        if id == CommandId.NodeDOFs and not state[].session.query_numbered:
             result(interp, "")
             return -1
-        if command in ["testIter", "testNorm", "testNorms"] and not (
+        if (
+            id == CommandId.TestIter or id == CommandId.TestNorm or id == CommandId.TestNorms
+        ) and not (
             state[].session.builder.analysis_state.has_test
             or (
                 (
@@ -883,31 +978,31 @@ def _session_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
         ):
             result(interp, "")
             return 1
-        if command == "findNodeWithID":
-            var reply = state[].session.dispatch(command, args, TclHost(args))
+        if id == CommandId.FindNodeWithID:
+            var reply = state[].session.dispatch_command(spec, command, args, TclHost(args))
             render_reply(interp, reply)
             if len(reply.value[List[Int]]):
                 result(interp, result_string(interp) + " ")
             return 0
-        if command in ["testNorm", "testNorms", "nodeDOFs"]:
-            var reply = state[].session.dispatch(command, args, TclHost(args))
-            if command == "nodeDOFs":
+        if id == CommandId.TestNorm or id == CommandId.TestNorms or id == CommandId.NodeDOFs:
+            var reply = state[].session.dispatch_command(spec, command, args, TclHost(args))
+            if id == CommandId.NodeDOFs:
                 render_reply(interp, reply)
                 result(interp, result_string(interp) + " ")
             else:
-                render_query_reply(interp, command, reply)
+                render_query_reply(interp, spec, reply)
             return 0
-        if command == "initialize" or command == "record":
+        if id == CommandId.Initialize or id == CommandId.Record:
             var has_modal_recorder = state[].has_active_modal_recorders()
-            _ = state[].session.dispatch(command, args, TclHost(args))
-            if command == "initialize":
+            _ = state[].session.dispatch_command(spec, command, args, TclHost(args))
+            if id == CommandId.Initialize:
                 state[].session.record_current(False)
             if has_modal_recorder:
                 state[].session.ensure_mode_shapes()
             state[].sample_modes(interp, 1, explicit=True)
             result(interp, "")
             return 0
-        if command == "remove":
+        if id == CommandId.Remove:
             if args.count() >= 2 and args.token(1) == "cutset":
                 expect(state[].reliability.enabled, "remove cutset requires reliability")
                 state[].reliability.cutsets.remove(args)
@@ -928,64 +1023,24 @@ def _session_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
                 for i in range(len(state[].modal_recorders)):
                     state[].modal_recorders[i].active = False
                 state[].modal_time_recording = False
-        if command == "analyze":
-            ref builder = state[].session.builder
-            if (
-                builder.analysis_state.integrator
-                and builder.analysis_state.integrator.value().integrator_tag
-                == IntegratorTypeTag.DisplacementControl
-            ):
-                for element in builder.input.elements:
-                    require(
-                        element.type not in ["ElastomericX", "LeadRubberX"],
-                        "live DisplacementControl for element " + element.type,
-                    )
-            if state[].has_active_modal_recorders():
-                state[].session.ensure_mode_shapes()
-        var reply = state[].session.dispatch(command, args, TclHost(args))
-        if command == "remove" and args.token(1) == "recorders":
+        var reply = state[].session.dispatch_command(spec, command, args, TclHost(args))
+        if id == CommandId.Remove and args.token(1) == "recorders":
             for i in range(len(state[].recorder_groups)):
                 ref group = state[].recorder_groups[i]
                 group.sink.value()[].close()
                 group.active = False
-        if command == "getTime":
+        if id == CommandId.GetTime:
             render_reply(interp, reply, time_format)
         else:
-            render_query_reply(interp, command, reply)
-        if command == "analyze":
-            for i in range(len(state[].recorder_groups)):
-                ref group = state[].recorder_groups[i]
-                if group.sink:
-                    group.sink.value()[].flush()
-            var status = result_string(interp)
-            state[].sample_modes(interp, state[].session.last_steps)
-            result(interp, status)
-            if state[].domain_replay:
-                require(result_string(interp) == "0", "failed analysis during domains replay")
-                return 0
-        if command == "remove" and not state[].session.opened:
+            render_query_reply(interp, spec, reply)
+        if id == CommandId.Remove and not state[].session.opened:
             # Each group owns the sink its recorder inputs point to. Free a
             # group only once the builder has dropped those inputs; other
             # removals keep recording, as in OpenSees.
             if args.token(1) == "recorders":
                 state[].release_unused_recorder_groups()
-        if state[].session.live and command in [
-            "analyze",
-            "nodeDisp",
-            "nodeVel",
-            "nodePressure",
-            "nodeAccel",
-            "nodeReaction",
-            "eleResponse",
-            "eleForce",
-            "getTime",
-            "eigen",
-        ]:
-            var row = result_string(interp) + "\n"
-            if command in state[].queries:
-                state[].queries[command] += row
-            else:
-                state[].queries[command] = row^
+        if state[].session.live and spec.log_slot >= 0:
+            state[].log_result(interp, spec.log_slot)
         return 0
     except error:
         return state[].fail(interp, command, error)
@@ -1032,8 +1087,10 @@ def _unsupported_callback(context: Raw, interp: Raw, count: Int32, words: Words)
 
 def _register(interp: Raw, context: Raw, callback: Command, names: List[String]):
     for name in names:
+        var command = _command_name(name)
+        var spec = command_spec(command)
         var registration = unsafe_alloc[_RegisteredCommand](1)
-        registration.unsafe_write(_RegisteredCommand(context, name.copy(), callback))
+        registration.unsafe_write(_RegisteredCommand(context, command^, spec, callback))
         var raw = registration.unsafe_bitcast[UInt8]()
         context.unsafe_bitcast[_TclSessionScript]()[].registrations.append(raw)
         register(interp, name, callback, raw)

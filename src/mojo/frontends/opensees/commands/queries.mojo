@@ -52,6 +52,7 @@ from elements.triple_pendulum_thermal import sliding_response_name
 from std.math import abs
 from elements.masonry_panel import masonry_response
 from .recorders import quad_field_response
+from ..command_table import command_spec
 from ..reply import Reply, numeric_reply
 from engine_api.session import CaseSession
 from ..args import (
@@ -1071,25 +1072,6 @@ def section_code_reply(codes: List[Int], component: Int) -> Reply:
     return Reply(labels^)
 
 
-def is_beam_matrix_query(command: String) -> Bool:
-    return command in [
-        "basicStiffness",
-        "sectionStiffness",
-        "sectionFlexibility",
-        "sectionResponseType",
-    ]
-
-
-def is_element_output_query(command: String) -> Bool:
-    return command in [
-        "basicForce",
-        "basicDeformation",
-        "localForce",
-        "sectionForce",
-        "sectionDeformation",
-    ] or is_beam_matrix_query(command)
-
-
 def element_output_query[
     A: CommandArgs
 ](
@@ -1101,7 +1083,7 @@ def element_output_query[
 ) raises -> Reply:
     var n = args.count()
     var tag = args.integer(1)
-    if is_beam_matrix_query(command):
+    if command_spec(command).beam_matrix():
         if command == "basicStiffness":
             return matrix_output_reply(
                 session.element_response(tag, "frame_basic_stiffness"), python

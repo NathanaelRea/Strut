@@ -7,6 +7,7 @@ from strut import main as run_solver
 from test_case_input_native import main as run_case_input
 from test_case_session import main as run_case_session
 from test_opensees_builder import main as run_builder
+from test_tcl_reply_format import main as run_tcl_reply_format
 from test_uniaxial_catalogue import main as run_catalogue
 
 
@@ -25,5 +26,7 @@ def main() raises:
         run_builder()
     elif suite == "uniaxial_catalogue":
         run_catalogue()
+    elif suite == "tcl_reply_format":
+        run_tcl_reply_format()
     else:
         raise Error("unknown Mojo suite or incorrect number of arguments")

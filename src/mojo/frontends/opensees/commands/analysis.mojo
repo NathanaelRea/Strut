@@ -40,6 +40,16 @@ def read_analyze_time[
     A: CommandArgs
 ](s: CaseBuilder, args: A) raises -> Tuple[Optional[Float64], Optional[VariableTimeStep]]:
     var n = args.count()
+    if n == 3 and s.analysis_state.transient_analysis:
+        # Live loops run `analyze 1 $dt` every step. Read the step before any
+        # string form of `$dt`: only a step that is not a number can be the
+        # trailing -noFlush, which leaves no step.
+        try:
+            return (Optional(args.number(2)), None)
+        except error:
+            if args.token(2) == "-noFlush":
+                require(False, "analyze expects steps, timestep and optional adaptive bounds")
+            raise error^
     if n > 2 and args.token(n - 1) == "-noFlush":
         n -= 1
     if not s.analysis_state.transient_analysis:

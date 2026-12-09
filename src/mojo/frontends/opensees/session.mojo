@@ -58,8 +58,6 @@ from .commands.session_elements import prepare_truss_section, add_uniform_elasti
 from .commands.queries import (
     node_response,
     element_response,
-    is_element_output_query,
-    is_beam_matrix_query,
     initial_beam_matrix_query,
     element_output_query,
 )
@@ -74,6 +72,7 @@ from solver.run_case.recorder.beam_geometry import beam_section_tag_values
 from .commands.element_responses import beam_geometry_response
 from .commands.class_types import object_class_type, register_object_class
 from .commands.sdf_response import sdf_response
+from .command_table import CommandId, CommandSpec, command_spec
 from .dispatch import changes_settings, dispatch_builder
 from engine_api.debug import _dump_ConvergenceTestOptions, _dump_SolverAttemptInput
 from std.memory import bitcast
@@ -149,6 +148,11 @@ struct OpenSeesSession:
     var reliability_enabled: Bool
     var sensitivity_mode: Int
     var sensitivities_ready: Bool
+    # `analyze` refreshes the builder's element load queries (applied loads,
+    # pattern factors, thermal data) lazily. Commands that read or change them
+    # call `prepare_command`, which applies them at `load_queries_time` first.
+    var load_queries_dirty: Bool
+    var load_queries_time: Float64
 
     @inline(.never)
     def __deinit__(deinit self):
@@ -198,6 +202,8 @@ struct OpenSeesSession:
         self.reliability_enabled = False
         self.sensitivity_mode = 0
         self.sensitivities_ready = False
+        self.load_queries_dirty = False
+        self.load_queries_time = 0.0
         self.time = 0.0
         self.can_repeat = False
         self.repeat_dt = None
@@ -314,7 +320,7 @@ struct OpenSeesSession:
             self.advance_time(response.time.or_else(self.time), response.steps, reported_dt)
             self.finish_node_edits(response.steps)
             if response.steps > 0:
-                apply_element_load_queries(self.builder, self.time)
+                self.defer_load_queries()
             self.builder.analysis_state.current_time = self.time
             self.can_repeat = response.status == 0
             if (
@@ -475,7 +481,7 @@ struct OpenSeesSession:
         )
         self.finish_node_edits(response.steps)
         if response.steps > 0:
-            apply_element_load_queries(self.builder, self.time)
+            self.defer_load_queries()
         self.can_repeat = not variable_step and response.status == 0
         self.repeat_dt = dt
         if (
@@ -716,9 +722,27 @@ struct OpenSeesSession:
                     return True
         return False
 
+    def defer_load_queries(mut self):
+        # Live loops mostly query nodes between steps and never read applied
+        # loads, so `analyze` leaves them to the first command that may.
+        self.load_queries_dirty = True
+        self.load_queries_time = self.time
+
+    def flush_load_queries(mut self) raises:
+        if self.load_queries_dirty:
+            self.load_queries_dirty = False
+            apply_element_load_queries(self.builder, self.load_queries_time)
+
+    def prepare_command(mut self, command: CommandSpec) raises:
+        """Applies deferred load queries unless `command` keeps them."""
+        if self.load_queries_dirty and not command.keeps_load_queries():
+            self.flush_load_queries()
+
     def reset(mut self) raises:
         if self.opened:
             self.solver.reset()
+        # Applying at time zero replaces whatever `analyze` deferred.
+        self.load_queries_dirty = False
         apply_element_load_queries(self.builder, 0.0)
         self.time = 0.0
         self.builder.analysis_state.current_time = 0.0
@@ -745,6 +769,8 @@ struct OpenSeesSession:
     def load_const(mut self, time: Optional[Float64]) raises:
         require(self.opened, "loadConst before analyze")
         self.solver.load_const(time)
+        # Freezing keeps the factors of the last application.
+        self.flush_load_queries()
         freeze_element_load_queries(self.builder)
         self.frozen_loads = True
         self.reported_transient_time = None
@@ -752,6 +778,8 @@ struct OpenSeesSession:
         self.settings_changed = True
 
     def close_domain(mut self) raises:
+        # The builder outlives the domain, so it keeps the last applied loads.
+        self.flush_load_queries()
         self.preanalysis_recording = RecorderSeed()
         self.preanalysis_equations.clear()
         self.preanalysis_system_size = None
@@ -1158,49 +1186,73 @@ struct OpenSeesSession:
         self.builder.analysis_state.current_time = 0.0
         self.builder.analysis_state.load_control_has_run = False
 
-    def dispatch_session[
-        A: CommandArgs, H: CommandHost
-    ](mut self, command: String, args: A, host: H) raises -> Reply:
+    def dispatch_analyze[A: CommandArgs](mut self, args: A) raises -> Int:
         var n = args.count()
-        if command == "analyze":
-            if (
-                self.builder.analysis_state.eigen_initialized_transient
-                and not self.builder.analysis_state.transient_analysis
-            ):
-                require(n == 3, "analyze arguments after eigen")
-                self.builder.analysis_state.transient_analysis = True
-                if not self.builder.analysis_state.integrator:
-                    var integrator = AnalysisInput()
-                    integrator.integrator_type = "Newmark"
-                    integrator.integrator_tag = IntegratorTypeTag.Newmark
-                    integrator.integrator_gamma = 0.5
-                    integrator.integrator_beta = 0.25
-                    self.builder.analysis_state.integrator = integrator
-                if not self.builder.analysis_state.has_constraints:
-                    self.builder.input.analysis.constraints = "Transformation"
-                    self.builder.input.analysis.constraints_tag = (
-                        ConstraintHandlerTag.Transformation
-                    )
-                if self.builder.analysis_state.numberer == "":
-                    self.builder.analysis_state.numberer = "RCM"
-                if not self.builder.analysis_state.has_system:
-                    set_system(self.builder, "ProfileSPD", [])
-            var (dt, variable_step) = read_analyze_time(self.builder, args)
-            var count = args.integer(1)
-            var status = self.analyze(count, dt, variable_step)
-            if count > 0 and self.opened:
-                self.query_numbered = True
-                self.query_system_fresh = False
-                if not self.builder.analysis_state.linear_algorithm:
-                    self.query_test_fresh = False
-            if self.last_steps > 0:
-                self.sensitivities_ready = self.sensitivity_mode == 1
-            return Reply(status)
-        elif command == "reliability":
+        if (
+            self.builder.analysis_state.eigen_initialized_transient
+            and not self.builder.analysis_state.transient_analysis
+        ):
+            require(n == 3, "analyze arguments after eigen")
+            self.builder.analysis_state.transient_analysis = True
+            if not self.builder.analysis_state.integrator:
+                var integrator = AnalysisInput()
+                integrator.integrator_type = "Newmark"
+                integrator.integrator_tag = IntegratorTypeTag.Newmark
+                integrator.integrator_gamma = 0.5
+                integrator.integrator_beta = 0.25
+                self.builder.analysis_state.integrator = integrator
+            if not self.builder.analysis_state.has_constraints:
+                self.builder.input.analysis.constraints = "Transformation"
+                self.builder.input.analysis.constraints_tag = ConstraintHandlerTag.Transformation
+            if self.builder.analysis_state.numberer == "":
+                self.builder.analysis_state.numberer = "RCM"
+            if not self.builder.analysis_state.has_system:
+                set_system(self.builder, "ProfileSPD", [])
+        var (dt, variable_step) = read_analyze_time(self.builder, args)
+        var count = args.integer(1)
+        var status = self.analyze(count, dt, variable_step)
+        if count > 0 and self.opened:
+            self.query_numbered = True
+            self.query_system_fresh = False
+            if not self.builder.analysis_state.linear_algorithm:
+                self.query_test_fresh = False
+        if self.last_steps > 0:
+            self.sensitivities_ready = self.sensitivity_mode == 1
+        return status
+
+    def try_node_value[
+        A: CommandArgs
+    ](mut self, field: Int, args: A, mut value: Float64) raises -> Bool:
+        """Answers a one-value `nodeDisp`, `nodeVel` or `nodeAccel` (`field` 0, 1
+        or 2) from a parked driver, raising the errors `dispatch_command` would.
+        False leaves the command to `dispatch_command`."""
+        var n = args.count()
+        if n < 2 or n > 3 or not self.opened or len(self.committed_node_edits) > 0:
+            return False
+        var tag = args.integer(1)
+        if tag not in self.builder.nodes:
+            raise Error("unknown node " + String(tag))
+        var dofs = self.builder.nodes[tag].ndf
+        var dof = args.integer(2) if n == 3 else 0
+        if dof > dofs:
+            raise Error("node " + String(tag) + " has " + String(dofs) + " DOFs")
+        if dof > 0:
+            return self.solver.try_parked_node_value(tag, field, dof, value)
+        # A one-DOF node's list reply prints as its single value.
+        return dofs == 1 and self.solver.try_parked_node_value(tag, field, 1, value)
+
+    def dispatch_session_command[
+        A: CommandArgs, H: CommandHost
+    ](mut self, spec: CommandSpec, command: String, args: A, host: H) raises -> Reply:
+        var n = args.count()
+        var id = spec.id
+        if id == CommandId.Analyze:
+            return Reply(self.dispatch_analyze(args))
+        elif id == CommandId.Reliability:
             expect(n == 1, "reliability takes no arguments")
             self.reliability_enabled = True
             return Reply()
-        elif command == "sensitivityAlgorithm":
+        elif id == CommandId.SensitivityAlgorithm:
             expect(n == 2, "sensitivityAlgorithm expects a computation mode")
             require(
                 host.python_semantics() or self.reliability_enabled,
@@ -1215,7 +1267,7 @@ struct OpenSeesSession:
             require(mode in ["-computeAtEachStep", "-computeByCommand"], "sensitivity mode")
             self.sensitivity_mode = 1 if mode == "-computeAtEachStep" else 2
             return Reply()
-        elif command == "computeGradients":
+        elif id == CommandId.ComputeGradients:
             expect(n == 1, "computeGradients takes no arguments")
             if not host.python_semantics():
                 return Reply()
@@ -1224,7 +1276,7 @@ struct OpenSeesSession:
             )
             self.sensitivities_ready = True
             return Reply()
-        elif command == "sensSectionForce":
+        elif id == CommandId.SensSectionForce:
             expect(
                 n >= 4, "sensSectionForce expects an element, optional section, DOF and parameter"
             )
@@ -1279,7 +1331,7 @@ struct OpenSeesSession:
                     return Reply(values^)
                 return Reply(values[component - 1])
             return Reply(0.0)
-        elif command == "sensNodeDisp":
+        elif id == CommandId.SensNodeDisp:
             expect(n == 4, "sensNodeDisp expects node, DOF and parameter tags")
             var node = args.integer(1)
             var dof = args.integer(2)
@@ -1300,15 +1352,15 @@ struct OpenSeesSession:
                 targets += String(element) + " " + property + "\n"
             var result = self.solver.query(SessionQuery("sensNodeDisp", node, targets^, False, dof))
             return Reply(result.values[0])
-        elif command == "printA" or command == "printB" or command == "printX":
+        elif id == CommandId.PrintA or id == CommandId.PrintB or id == CommandId.PrintX:
             return self.print_soe(command, args, host)
-        elif command == "modalProperties":
+        elif id == CommandId.ModalProperties:
             return self.modal_properties(args, host)
-        elif command == "responseSpectrumAnalysis":
+        elif id == CommandId.ResponseSpectrumAnalysis:
             return self.response_spectrum(args)
-        elif command == "eigen":
+        elif id == CommandId.Eigen:
             return self.eigen(args)
-        elif command == "setParameter":
+        elif id == CommandId.SetParameter:
             var name = args.word(n - 1)
             var truss = len(self.builder.input.elements) > 0
             for element in self.builder.input.elements:
@@ -1319,17 +1371,23 @@ struct OpenSeesSession:
                 var reply = parameters(self.builder, command, args, host.python_semantics())
                 self.settings_changed = True
                 return reply^
-        elif command == "exit":
+        elif id == CommandId.Exit:
             expect(n == 1, "exit takes no arguments")
             return Reply(clear=True)
-        elif command in ["numIter", "numFact", "solveCPU", "accelCPU", "totalCPU"]:
+        elif (
+            id == CommandId.NumIter
+            or id == CommandId.NumFact
+            or id == CommandId.SolveCPU
+            or id == CommandId.AccelCPU
+            or id == CommandId.TotalCPU
+        ):
             expect(
                 self.query_algorithm_configured
                 or self.builder.analysis_state.static_analysis
                 or self.builder.analysis_state.transient_analysis,
                 "no algorithm is set",
             )
-            if command in ["solveCPU", "accelCPU", "totalCPU"]:
+            if id == CommandId.SolveCPU or id == CommandId.AccelCPU or id == CommandId.TotalCPU:
                 # The released algorithms inherit the base class timer queries, which return zero.
                 return Reply(0.0)
             var value = 0
@@ -1340,10 +1398,10 @@ struct OpenSeesSession:
             ):
                 var response = self.solver.query(SessionQuery(command, 0, "", False, 1))
                 value = Int(response.values[0])
-            if command == "numFact" and host.python_semantics():
+            if id == CommandId.NumFact and host.python_semantics():
                 return Reply(Float64(value))
             return Reply(value)
-        elif command == "findNodeWithID":
+        elif id == CommandId.FindNodeWithID:
             expect(n >= 2, "findNodeWithID expects an equation number")
             var equation = args.integer(1)
             var tags: List[Int] = []
@@ -1362,8 +1420,14 @@ struct OpenSeesSession:
                         tags.append(tag)
             sort(tags)
             return Reply(tags^)
-        elif command in ["systemSize", "nodeDOFs", "testIter", "testNorm", "testNorms"]:
-            if command == "nodeDOFs":
+        elif (
+            id == CommandId.SystemSize
+            or id == CommandId.NodeDOFs
+            or id == CommandId.TestIter
+            or id == CommandId.TestNorm
+            or id == CommandId.TestNorms
+        ):
+            if id == CommandId.NodeDOFs:
                 expect(n >= 2, "nodeDOFs expects a node tag")
                 var node = args.integer(1)
                 expect(node in self.builder.nodes, "unknown node")
@@ -1375,22 +1439,22 @@ struct OpenSeesSession:
                     return Reply(numbers^)
                 if node in self.preanalysis_equations:
                     return Reply(self.preanalysis_equations[node].copy())
-            elif command == "systemSize":
+            elif id == CommandId.SystemSize:
                 if self.preanalysis_system_size:
                     return Reply(self.preanalysis_system_size.value())
                 if self.query_numbered and not self.query_system_fresh:
                     var response = self.solver.query(SessionQuery(command, 0, "", False, 1))
                     return Reply(Int(response.values[0]))
             elif self.opened and not self.query_test_fresh:
-                var query = "testIter" if command == "testIter" else "testNorm"
+                var query = "testIter" if id == CommandId.TestIter else "testNorm"
                 var response = self.solver.query(SessionQuery(query, 0, "", False, 1))
-                if command == "testIter":
+                if id == CommandId.TestIter:
                     return Reply(Int(response.values[0]))
                 if len(response.values):
                     return Reply(response.values.copy())
             return empty_analysis_response(self.builder, command, host.python_semantics())
-        elif command == "nodePressure" or command == "setNodePressure":
-            var setter = command == "setNodePressure"
+        elif id == CommandId.NodePressure or id == CommandId.SetNodePressure:
+            var setter = id == CommandId.SetNodePressure
             expect(
                 n >= (3 if setter else 2), command + " expects a node tag and pressure if setting"
             )
@@ -1405,8 +1469,8 @@ struct OpenSeesSession:
                     var width = self.builder.nodes[pressure_node].ndf
                     return Reply(self.node_state_component(pressure_node, width, 1, 1))
             return Reply() if setter else Reply(0.0)
-        elif command == "nodeResponse" or command == "nodeUnbalance":
-            var single = command == "nodeResponse"
+        elif id == CommandId.NodeResponse or id == CommandId.NodeUnbalance:
+            var single = id == CommandId.NodeResponse
             expect(n >= (4 if single else 2), command + " expects a node and an optional DOF")
             var tag = args.integer(1)
             expect(tag in self.builder.nodes, "unknown node " + String(tag))
@@ -1439,15 +1503,26 @@ struct OpenSeesSession:
             if code == 7:
                 return Reply(self.builder.patterns_state.applied_nodal_loads.get((tag, dof), 0.0))
             return Reply(self.nodal_rayleigh_force(tag, width, dof))
-        elif command in ["setNodeDisp", "setNodeVel", "setNodeAccel"]:
-            var field = 0 if command == "setNodeDisp" else (1 if command == "setNodeVel" else 2)
+        elif (
+            id == CommandId.SetNodeDisp
+            or id == CommandId.SetNodeVel
+            or id == CommandId.SetNodeAccel
+        ):
+            var field = 0 if id == CommandId.SetNodeDisp else (
+                1 if id == CommandId.SetNodeVel else 2
+            )
             return self.set_node_state(args, field)
-        elif command in ["nodeDisp", "nodeVel", "nodeAccel", "nodeReaction"]:
+        elif (
+            id == CommandId.NodeDisp
+            or id == CommandId.NodeVel
+            or id == CommandId.NodeAccel
+            or id == CommandId.NodeReaction
+        ):
             expect(n >= 2, "node query requires an existing node")
             var tag = args.integer(1)
             expect(tag in self.builder.nodes, "unknown node " + String(tag))
             var dofs = self.builder.nodes[tag].ndf
-            if command == "nodeReaction":
+            if id == CommandId.NodeReaction:
                 expect(2 <= n <= 3, "nodeReaction expects an optional DOF")
                 var dof = optional_integer(args, n, 2, 0)
                 expect(dof <= dofs, "nodeReaction DOF out of range")
@@ -1461,7 +1536,7 @@ struct OpenSeesSession:
                 expect(n in [2, 3], "node query expects a node and optional DOF")
                 var dof = optional_integer(args, n, 2, 0)
                 expect(dof <= dofs, "node " + String(tag) + " has " + String(dofs) + " DOFs")
-                var field = 0 if command == "nodeDisp" else (1 if command == "nodeVel" else 2)
+                var field = 0 if id == CommandId.NodeDisp else (1 if id == CommandId.NodeVel else 2)
                 return numeric_reply(
                     self.committed_node_edits[tag],
                     field * dofs + (dof - 1 if dof > 0 else 0),
@@ -1469,7 +1544,7 @@ struct OpenSeesSession:
                     dof > 0,
                 )
             return node_response(self.solver, command, n, args, dofs, self.opened)
-        elif command == "nodeEigenvector":
+        elif id == CommandId.NodeEigenvector:
             expect(n in [3, 4], "nodeEigenvector expects a node, mode and optional DOF")
             var tag = args.integer(1)
             var mode = args.integer(2)
@@ -1481,7 +1556,7 @@ struct OpenSeesSession:
             self.ensure_mode_shapes()
             var values = self.solver.node_eigenvector(tag, mode)
             return numeric_reply(values, dof - 1 if dof > 0 else 0, width, dof > 0)
-        elif command == "reactions":
+        elif id == CommandId.Reactions:
             require(n == 1, "reactions with inertia or Rayleigh damping")
             self.reactions.clear()
             if self.opened:
@@ -1500,22 +1575,22 @@ struct OpenSeesSession:
                             - self.nodal_rayleigh_force(tags[i], node_width, j + 1)
                         )
                     self.reactions[tags[i]] = values^
-        elif is_element_output_query(command):
+        elif spec.element_output():
             expect(n >= 2, command + " expects an element")
             var tag = args.integer(1)
-            if is_beam_matrix_query(command):
+            if spec.beam_matrix():
                 var python = host.python_semantics()
                 expect(
-                    python or command != "sectionResponseType",
+                    python or id != CommandId.SectionResponseType,
                     "unsupported command sectionResponseType",
                 )
                 expect(
-                    n >= 3 or command == "basicStiffness",
+                    n >= 3 or id == CommandId.BasicStiffness,
                     command + " expects an element and section",
                 )
                 if not self.opened:
                     return initial_beam_matrix_query(self.builder, command, args, tag, python)
-            if command == "localForce" and tag not in self.elements:
+            if id == CommandId.LocalForce and tag not in self.elements:
                 return Reply(clear=True)
             require(self.opened, command + " before analyze")
             expect(tag in self.elements, "unknown element " + String(tag))
@@ -1526,7 +1601,7 @@ struct OpenSeesSession:
                 self.elements[tag],
                 host.python_semantics(),
             )
-        elif command == "eleDynamicalForce":
+        elif id == CommandId.EleDynamicalForce:
             expect(n >= 2, "eleDynamicalForce expects an element")
             var tag = args.integer(1)
             var dof = optional_integer(args, n, 2, 0)
@@ -1537,21 +1612,21 @@ struct OpenSeesSession:
                     return Reply([values[dof - 1]])
                 return Reply(values[dof - 1])
             return Reply(values^)
-        elif command in ["eleForce", "eleResponse"]:
-            if command == "eleForce" and self.restored_database and not self.opened:
+        elif id == CommandId.EleForce or id == CommandId.EleResponse:
+            if id == CommandId.EleForce and self.restored_database and not self.opened:
                 var values = self.restored_element_force(args.integer(1))
                 var dof = args.integer(2) if n > 2 else 0
                 expect(dof <= len(values), "element force DOF out of range")
                 return Reply(values[dof - 1]) if dof > 0 else Reply(values^)
             expect(n >= 2, command + " expects an element")
             var tag = args.integer(1)
-            if command == "eleResponse" and n == 3 and args.token(2) == "nodeTags":
+            if id == CommandId.EleResponse and n == 3 and args.token(2) == "nodeTags":
                 var values: List[Float64] = []
                 for node in external_nodes(self.builder, tag):
                     values.append(Float64(node))
                 return Reply(values^)
             if (
-                command == "eleResponse"
+                id == CommandId.EleResponse
                 and not self.opened
                 and n >= 3
                 and self.has_quad_field_response(tag, args.word(2))
@@ -1560,7 +1635,7 @@ struct OpenSeesSession:
                     self.solver, command, n, args, self.builder.dimension, "fourNodeQuad", False
                 )
             if (
-                command == "eleResponse"
+                id == CommandId.EleResponse
                 and not self.opened
                 and n >= 3
                 and args.token(2)
@@ -1578,9 +1653,9 @@ struct OpenSeesSession:
             return element_response(
                 self.solver, command, n, args, self.builder.dimension, kind, self.live
             )
-        elif command == "domainChange":
+        elif id == CommandId.DomainChange:
             self.settings_changed = True
-        elif command == "updateElementDomain":
+        elif id == CommandId.UpdateElementDomain:
             if self.opened:
                 require(
                     self.builder.analysis_state.static_analysis
@@ -1615,16 +1690,16 @@ struct OpenSeesSession:
             for i in range(len(self.builder.input.elements)):
                 self.refresh_truss_reference(i)
             self.builder.stale_element_coordinates.clear()
-        elif command == "getTime":
+        elif id == CommandId.GetTime:
             require(n == 1, "getTime argument count")
             return Reply(self.reported_transient_time.or_else(self.time))
-        elif command == "reset":
+        elif id == CommandId.Reset:
             self.reset()
             return Reply(clear=not host.python_semantics())
-        elif command == "record":
+        elif id == CommandId.Record:
             expect(n == 1, "record takes no arguments")
             self.record_current(False)
-        elif command == "initialize":
+        elif id == CommandId.Initialize:
             expect(n == 1, "initialize takes no arguments")
             require(
                 not self.builder.analysis_state.transient_analysis,
@@ -1653,28 +1728,16 @@ struct OpenSeesSession:
                 )
                 self.query_numbered = True
                 self.query_system_fresh = False
-        elif command in [
-            "prp",
-            "vup",
-            "vpn",
-            "vrp",
-            "projection",
-            "plane",
-            "port",
-            "fill",
-            "viewWindow",
-            "display",
-            "viewPort",
-        ]:
+        elif id == CommandId.Display:
             return Reply(clear=True)
-        elif command in ["getPID", "getNP"]:
+        elif id == CommandId.GetPID or id == CommandId.GetNP:
             expect(n == 1, command + " takes no arguments")
-            return Reply(0 if command == "getPID" else 1)
-        elif command == "setTime":
+            return Reply(0 if id == CommandId.GetPID else 1)
+        elif id == CommandId.SetTime:
             expect(n == 2, "setTime expects one argument")
             self.set_time(args.number(1))
             set_builder_time(self.builder, self.time)
-        elif command == "loadConst":
+        elif id == CommandId.LoadConst:
             require(n == 1 or (n == 3 and args.word(1) == "-time"), "loadConst arguments")
             var time: Optional[Float64] = None
             if n == 3:
@@ -1688,7 +1751,7 @@ struct OpenSeesSession:
             if not self.commands.scoped_patterns:
                 self.commands.end_pattern(self.builder)
             set_builder_time(self.builder, self.time)
-        elif command == "remove":
+        elif id == CommandId.Remove:
             require(n >= 2, "remove arguments")
             var kind = args.word(1)
             if kind == "recorders":
@@ -2153,6 +2216,15 @@ struct OpenSeesSession:
     def dispatch[
         A: CommandArgs, H: CommandHost
     ](mut self, command: String, args: A, host: H) raises -> Reply:
+        return self.dispatch_command(command_spec(command), command, args, host)
+
+    def dispatch_command[
+        A: CommandArgs, H: CommandHost
+    ](mut self, spec: CommandSpec, command: String, args: A, host: H) raises -> Reply:
+        """Dispatches `command`, whose table row the caller has looked up."""
+        self.prepare_command(spec)
+        if spec.session() and len(self.iga_patches) == 0:
+            return self.dispatch_session_command(spec, command, args, host)
         if command == "IGA":
             if not host.python_semantics():
                 expect(args.count() >= 3, "IGA requires a subcommand and tag")
@@ -2215,72 +2287,8 @@ struct OpenSeesSession:
             return sdf_response(self.builder, args, host)
         if command in ["cbdiDisplacement", "sectionDisplacement"]:
             return self.point_displacement(command, args, host.python_semantics())
-        if command in [
-            "analyze",
-            "eigen",
-            "numIter",
-            "numFact",
-            "solveCPU",
-            "accelCPU",
-            "totalCPU",
-            "printA",
-            "printB",
-            "printX",
-            "systemSize",
-            "nodeDOFs",
-            "findNodeWithID",
-            "testIter",
-            "testNorm",
-            "testNorms",
-            "modalProperties",
-            "responseSpectrumAnalysis",
-            "nodeEigenvector",
-            "exit",
-            "setParameter",
-            "reset",
-            "initialize",
-            "record",
-            "nodeDisp",
-            "nodeVel",
-            "nodePressure",
-            "setNodePressure",
-            "nodeResponse",
-            "nodeUnbalance",
-            "nodeAccel",
-            "setNodeDisp",
-            "setNodeVel",
-            "setNodeAccel",
-            "nodeReaction",
-            "reliability",
-            "sensitivityAlgorithm",
-            "computeGradients",
-            "sensNodeDisp",
-            "sensSectionForce",
-            "reactions",
-            "getTime",
-            "domainChange",
-            "updateElementDomain",
-            "getPID",
-            "getNP",
-            "prp",
-            "vup",
-            "vpn",
-            "vrp",
-            "projection",
-            "plane",
-            "port",
-            "fill",
-            "viewWindow",
-            "display",
-            "viewPort",
-            "setTime",
-            "loadConst",
-            "eleForce",
-            "eleResponse",
-            "eleDynamicalForce",
-            "remove",
-        ] or is_element_output_query(command):
-            return self.dispatch_session(command, args, host)
+        if spec.session():
+            return self.dispatch_session_command(spec, command, args, host)
         if command == "wipe":
             expect(
                 args.count() == 1 or (args.count() == 2 and args.word(1).lower() == "all"),
