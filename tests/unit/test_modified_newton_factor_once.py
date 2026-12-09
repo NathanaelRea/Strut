@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from _opensees_subprocess import run_pinned_solve
 from scripts.solver_runner import find_solver
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -121,17 +122,22 @@ def test_python_failed_convergence_rearms_factor_once():
             ops.wipe()
 
 
+def _fresh_secant_first(ops):
+    _python_model(ops, ("-secant", "-factoronce"))
+    try:
+        return [ops.analyze(1), ops.getTime()]
+    finally:
+        ops.wipe()
+
+
 def test_python_secant_first_does_not_enable_factor_once():
-    from openseespy import opensees as reference
+    # A fresh secant analysis depends on OpenSees process state that `wipe` does
+    # not reset: in-process OpenSeesPy returned 0 here after other test files ran
+    # in the same pytest worker. The reference therefore runs in a fresh process.
     from strut import opensees as actual
 
-    for ops in (reference, actual):
-        _python_model(ops, ("-secant", "-factoronce"))
-        try:
-            assert ops.analyze(1) == -3
-            assert ops.getTime() == 0.0
-        finally:
-            ops.wipe()
+    assert run_pinned_solve(__file__, "_fresh_secant_first") == [-3, 0.0]
+    assert _fresh_secant_first(actual) == [-3, 0.0]
 
 
 def test_staged_tcl_json_round_trip_preserves_modified_newton_tangent(tmp_path):
