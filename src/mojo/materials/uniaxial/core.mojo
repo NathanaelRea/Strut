@@ -385,10 +385,23 @@ struct SeriesComponentHistory(ImplicitlyCopyable, Movable):
     var flexibility: Float64
 
 
+struct UniPointKind:
+    """How `uniaxial_commit` and `uniaxial_revert_trial` treat a point.
+
+    A plain Elastic, Steel01, Steel02, Concrete01 or Concrete02 point keeps its
+    material type tag (0 to 4) and commits and reverts only its own history.
+    """
+
+    comptime Unclassified = -1
+    comptime Generic = -2
+
+
 struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
     Defaultable, ImplicitlyCopyable, Movable
 ):
     var trial_only: Bool
+    # A `UniPointKind`, set on the first commit or revert.
+    var point_kind: Int
     var response_energy: Float64
     var eps_c: Float64
     var sig_c: Float64
@@ -546,6 +559,7 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
 
     def __init__(out self):
         self.trial_only = False
+        self.point_kind = UniPointKind.Unclassified
         self.response_energy = 0.0
         self.eps_c = 0.0
         self.sig_c = 0.0
@@ -694,6 +708,7 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
 
     def __init__(out self, mat_def: UniMaterialDefinition):
         self.trial_only = False
+        self.point_kind = UniPointKind.Unclassified
         self.response_energy = 0.0
         self.eps_c = 0.0
         self.sig_c = 0.0
@@ -1328,6 +1343,7 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
     def copy_from(mut self, existing: Self):
         """Update a rollback snapshot, reusing storage for fixed material histories."""
         self.trial_only = existing.trial_only
+        self.point_kind = existing.point_kind
         self.response_energy = existing.response_energy
         self.eps_c = existing.eps_c
         self.sig_c = existing.sig_c
