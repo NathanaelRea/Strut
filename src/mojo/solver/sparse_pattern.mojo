@@ -35,6 +35,7 @@ rows ascending). For a symmetric matrix the value of lower entry `(i, j)` is
 pattern slots, so a factorization can read `values[slot[p]]` directly.
 """
 
+from solver.huge_pages import reserve_huge_growth, resize_huge
 from std.collections import List
 from std.os import abort
 
@@ -146,7 +147,7 @@ def build_transpose_slots(pattern: SparsePattern) -> List[Int]:
     for i in range(n):
         cursor[i] = pattern.row_start[i]
     var out: List[Int] = []
-    out.resize(pattern.nnz(), -1)
+    resize_huge(out, pattern.nnz(), -1)
     for i in range(n):
         for s in range(pattern.row_start[i], pattern.row_start[i + 1]):
             var j = pattern.col_index[s]
@@ -171,8 +172,8 @@ def build_lower_csc(
     for j in range(n):
         col_start[j + 1] = col_start[j] + (pattern.row_start[j + 1] - pattern.diag_slot[j])
     var total = col_start[n]
-    row_index.resize(total, 0)
-    slot.resize(total, 0)
+    resize_huge(row_index, total, 0)
+    resize_huge(slot, total, 0)
     var p = 0
     for j in range(n):
         for s in range(pattern.diag_slot[j], pattern.row_start[j + 1]):
@@ -302,7 +303,7 @@ struct SparseAssembler(ElementMatrixSink, Movable):
     def __init__(out self, var scatter: ElementScatterMap, nnz: Int):
         self.scatter = scatter^
         self.values = []
-        self.values.resize(nnz, 0.0)
+        resize_huge(self.values, nnz, 0.0)
         self.constrained_column_offset = -1
         self.support_columns = []
         self.support_values = []
@@ -675,7 +676,11 @@ def _append_dof_terms(
     mut term_coeff: List[Float64],
 ):
     if use_mpc:
-        for t in range(mpc_row_offsets[dof], mpc_row_offsets[dof + 1]):
+        var mpc_start = mpc_row_offsets[dof]
+        var mpc_end = mpc_row_offsets[dof + 1]
+        reserve_huge_growth(term_free, len(term_free) + (mpc_end - mpc_start))
+        reserve_huge_growth(term_coeff, len(term_coeff) + (mpc_end - mpc_start))
+        for t in range(mpc_start, mpc_end):
             var reduced = free_index[mpc_dof_pool[t]]
             if reduced < 0:
                 continue
@@ -684,6 +689,8 @@ def _append_dof_terms(
         return
     var reduced = free_index[dof]
     if reduced >= 0:
+        reserve_huge_growth(term_free, len(term_free) + 1)
+        reserve_huge_growth(term_coeff, len(term_coeff) + 1)
         term_free.append(reduced)
         term_coeff.append(1.0)
 
@@ -718,7 +725,7 @@ def build_sparse_assembler(
     var scatter = ElementScatterMap()
     scatter.elem_count = elem_count
     scatter.elem_dof_start = elem_dof_offsets.copy()
-    scatter.dof_term_start.resize(len(elem_dof_pool) + 1, 0)
+    resize_huge(scatter.dof_term_start, len(elem_dof_pool) + 1, 0)
     for p in range(len(elem_dof_pool)):
         scatter.dof_term_start[p] = len(scatter.term_free)
         _append_dof_terms(
@@ -757,6 +764,7 @@ def build_sparse_assembler(
         group_start.append(len(group_member))
         var t0 = scatter.dof_term_start[elem_dof_offsets[e]]
         var t1 = scatter.dof_term_start[elem_dof_offsets[e + 1]]
+        reserve_huge_growth(group_member, len(group_member) + (t1 - t0))
         for t in range(t0, t1):
             group_member.append(scatter.term_free[t])
     var mass_free: List[Int] = []
@@ -798,7 +806,7 @@ def build_sparse_assembler(
         inc_start[i + 1] += inc_start[i]
     var inc_fill = inc_start.copy()
     var inc_group: List[Int] = []
-    inc_group.resize(len(group_member), 0)
+    resize_huge(inc_group, len(group_member), 0)
     for g in range(group_count):
         for m in range(group_start[g], group_start[g + 1]):
             var r = group_member[m]
@@ -826,6 +834,7 @@ def build_sparse_assembler(
                     marker[c] = r
                     row_cols.append(c)
         sort(row_cols)
+        reserve_huge_growth(pattern.col_index, len(pattern.col_index) + len(row_cols))
         for k in range(len(row_cols)):
             if row_cols[k] == r:
                 pattern.diag_slot[r] = len(pattern.col_index)
@@ -833,7 +842,7 @@ def build_sparse_assembler(
         pattern.row_start[r + 1] = len(pattern.col_index)
 
     # Element slot blocks.
-    scatter.elem_slot_start.resize(elem_count + 1, 0)
+    resize_huge(scatter.elem_slot_start, elem_count + 1, 0)
     var slot_total = 0
     for e in range(elem_count):
         scatter.elem_slot_start[e] = slot_total
@@ -843,7 +852,7 @@ def build_sparse_assembler(
         )
         slot_total += count * count
     scatter.elem_slot_start[elem_count] = slot_total
-    scatter.slots.resize(slot_total, Int32(-1))
+    resize_huge(scatter.slots, slot_total, Int32(-1))
     for e in range(elem_count):
         var t0 = scatter.dof_term_start[elem_dof_offsets[e]]
         var t1 = scatter.dof_term_start[elem_dof_offsets[e + 1]]
@@ -872,7 +881,7 @@ def build_reduced_mass_values(
 ) -> List[Float64]:
     """Reduced mass `T^T diag(m) T` as values over `pattern`."""
     var values: List[Float64] = []
-    values.resize(pattern.value_count(), 0.0)
+    resize_huge(values, pattern.value_count(), 0.0)
     var term_free: List[Int] = []
     var term_coeff: List[Float64] = []
     for d in range(len(mass_diag)):
@@ -919,14 +928,14 @@ def sparse_matvec(
 
 def copy_values(mut dst: List[Float64], src: List[Float64]):
     if len(dst) != len(src):
-        dst.resize(len(src), 0.0)
+        resize_huge(dst, len(src), 0.0)
     for i in range(len(src)):
         dst[i] = src[i]
 
 
 def zero_values(mut values: List[Float64], nnz: Int):
     if len(values) != nnz:
-        values.resize(nnz, 0.0)
+        resize_huge(values, nnz, 0.0)
     for i in range(nnz):
         values[i] = 0.0
 
@@ -939,7 +948,7 @@ def link_filtered_values(
 ):
     """dst = K - K_link_all + K_link_rayleigh (slot-wise)."""
     if len(dst) != len(k_values):
-        dst.resize(len(k_values), 0.0)
+        resize_huge(dst, len(k_values), 0.0)
     for s in range(len(k_values)):
         dst[s] = k_values[s] - link_all[s] + link_rayleigh[s]
 

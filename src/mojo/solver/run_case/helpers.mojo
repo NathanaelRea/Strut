@@ -11,6 +11,7 @@ from materials import (
     uniaxial_set_trial_strain,
 )
 from solver.dof import node_dof_index
+from solver.huge_pages import copy_huge
 from solver.run_case.input_types import (
     ElementInput,
     NodeInput,
@@ -115,7 +116,7 @@ def _copy_nonlinear_vector(mut destination: List[Float64], source: List[Float64]
 
 def _copy_uniaxial_states(mut destination: List[UniMaterialState], source: List[UniMaterialState]):
     if len(destination) != len(source):
-        destination = source.copy()
+        destination = copy_huge(source)
     else:
         for i in range(len(source)):
             destination[i].copy_from(source[i])

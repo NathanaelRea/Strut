@@ -1,3 +1,4 @@
+from solver.huge_pages import reserve_huge
 from solver.run_case.recorder_sink import RecorderSink
 from solver.run_case.analysis.variable_time_step import VariableTimeStep
 from solver.frequency_damping import DampingFilter
@@ -7510,7 +7511,9 @@ def _parse_case_elements(mut case_input: CaseInput, doc: JsonDocument, root: Int
             friction_models.append(_parse_friction_model(doc, model))
 
     var elements_raw = _json_require_key(doc, root, "elements")
-    for i in range(_json_expect_array_len(doc, elements_raw, "elements")):
+    var elem_count = _json_expect_array_len(doc, elements_raw, "elements")
+    reserve_huge(case_input.elements, elem_count)
+    for i in range(elem_count):
         var elem = doc.array_item(elements_raw, i)
         var parsed = ElementInput()
         parsed.id = _json_get_int(doc, elem, "id", 0)

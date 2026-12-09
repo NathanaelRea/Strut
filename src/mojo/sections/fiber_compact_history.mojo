@@ -1,3 +1,4 @@
+from solver.huge_pages import reserve_huge
 from std.collections import Array
 from std.os import getenv
 
@@ -254,14 +255,14 @@ struct FiberFallbackPoints(ImplicitlyCopyable, Movable):
         self._counts[kind] += 1
 
     def reserve(mut self, instances: Int):
-        self.generic.reserve(instances * self._counts[CompactKind.Generic])
-        self._elastic_pp.reserve(instances * self._counts[CompactKind.ElasticPP])
-        self._multilinear.reserve(instances * self._counts[CompactKind.ElasticMultiLinear])
-        self._gap.reserve(instances * self._counts[CompactKind.ElasticPPGap])
-        self._hardening.reserve(instances * self._counts[CompactKind.Hardening])
-        self._limited.reserve(instances * self._counts[CompactKind.LimitedConcrete02])
-        self._concrete04.reserve(instances * self._counts[CompactKind.Concrete04])
-        self._hysteretic.reserve(instances * self._counts[CompactKind.Hysteretic])
+        reserve_huge(self.generic, instances * self._counts[CompactKind.Generic])
+        reserve_huge(self._elastic_pp, instances * self._counts[CompactKind.ElasticPP])
+        reserve_huge(self._multilinear, instances * self._counts[CompactKind.ElasticMultiLinear])
+        reserve_huge(self._gap, instances * self._counts[CompactKind.ElasticPPGap])
+        reserve_huge(self._hardening, instances * self._counts[CompactKind.Hardening])
+        reserve_huge(self._limited, instances * self._counts[CompactKind.LimitedConcrete02])
+        reserve_huge(self._concrete04, instances * self._counts[CompactKind.Concrete04])
+        reserve_huge(self._hysteretic, instances * self._counts[CompactKind.Hysteretic])
 
     def allocate(mut self, instance_count: Int):
         if instance_count <= 0 or len(self._sites) == 0:

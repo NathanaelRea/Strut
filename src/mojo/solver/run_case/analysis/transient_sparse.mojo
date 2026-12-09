@@ -33,6 +33,7 @@ from solver.run_case.linear_solver_backend import (
     LinearSolverBackend,
     load_pattern_values,
 )
+from solver.huge_pages import resize_huge
 from solver.assembly.surface_cache import SurfaceAssemblyCache
 from solver.parallel import strut_parallelize, unsafe_untrack
 from solver.threads import element_worker_count
@@ -290,7 +291,7 @@ struct TransientSparseMatrices(Movable):
     def freeze_damping(mut self):
         """Form C slot-wise once, for `newmark_residual_frozen`."""
         var nnz = self.pattern.value_count()
-        self.frozen_damping.resize(nnz, 0.0)
+        resize_huge(self.frozen_damping, nnz, 0.0)
         for s in range(nnz):
             self.frozen_damping[s] = self.damping_value(
                 s, True
@@ -386,7 +387,7 @@ struct TransientSparseMatrices(Movable):
         if len(surface.pile_toe_elements) == 0 or beta_sum == 0.0:
             return
         var support = self.assembler.support_values.copy()
-        self.c_pile_toe_tangent.resize(self.nnz(), 0.0)
+        resize_huge(self.c_pile_toe_tangent, self.nnz(), 0.0)
         swap(self.assembler.values, self.c_pile_toe_tangent)
         for e in surface.pile_toe_elements:
             self.assembler.add_element_matrix_flat(
@@ -412,7 +413,7 @@ struct TransientSparseMatrices(Movable):
         """Form K_eff slot-wise and load it into the solver backend."""
         var nnz = self.pattern.value_count()
         if len(self.k_effective) != nnz:
-            self.k_effective.resize(nnz, 0.0)
+            resize_huge(self.k_effective, nnz, 0.0)
         if len(self.k_tangent) != nnz or len(self.mass) != nnz:
             abort("transient sparse matrices not initialized")
         var effective = self.k_effective.unsafe_ptr()
