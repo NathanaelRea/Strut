@@ -55,3 +55,28 @@ struct LinearTrace(Movable):
         self.write(file, rhs.unsafe_ptr().unsafe_bitcast[UInt8](), len(rhs))
         self.write(file, solution.unsafe_ptr().unsafe_bitcast[UInt8](), len(solution))
         self.close_record(file)
+
+    def solutions(
+        self,
+        rhs: List[Float64],
+        solution: List[Float64],
+        n: Int,
+        count: Int,
+        rhs_offset: Int,
+        solution_offset: Int,
+    ):
+        """Write one solve record per column of a column-major block.
+
+        Column `r` starts at `rhs_offset + r * n` in `rhs` and at
+        `solution_offset + r * n` in `solution`. The records match those of
+        `count` calls to `solution`, one per column in order.
+        """
+        if self.path == "":
+            return
+        for r in range(count):
+            var file = self.open_record(3)
+            var b = rhs.unsafe_ptr().unsafe_offset(rhs_offset + r * n)
+            var x = solution.unsafe_ptr().unsafe_offset(solution_offset + r * n)
+            self.write(file, b.unsafe_bitcast[UInt8](), n)
+            self.write(file, x.unsafe_bitcast[UInt8](), n)
+            self.close_record(file)
