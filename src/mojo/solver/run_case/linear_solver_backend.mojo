@@ -3911,9 +3911,16 @@ struct ReusedFactorization(Movable):
     """The matrix a driver last loaded and factored itself, and the backend's
     factorization count at that time.
 
-    Factoring identical values again gives identical factors, so a driver
-    whose matrix often repeats (ModifiedNewton -initial across steps) can keep
-    the factors instead. Values are compared bit for bit.
+    OpenSees' ModifiedNewton forms its tangent again at the start of every
+    step, unless `-factorOnce` has already formed it (ModifiedNewton.cpp:136-145).
+    `formTangent` zeroes A (IncrementalIntegrator.cpp:97), which marks the
+    system unfactored (BandGenLinSOE.cpp:461), so the next solve factors it
+    again (BandGenLinLapackSolver.cpp:131-136). Under `-initial` the matrix is
+    the initial stiffness plus the integrator's damping and mass terms
+    (Newmark.cpp:295-298), so it repeats from step to step while dt and the
+    damping stay fixed. Factoring identical values gives identical factors,
+    so a driver can keep them instead. Values are compared bit for bit, and
+    any other factorization of the backend since then invalidates them.
     """
 
     var values: List[Float64]
