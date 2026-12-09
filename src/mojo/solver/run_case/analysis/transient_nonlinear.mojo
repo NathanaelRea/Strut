@@ -65,7 +65,7 @@ from materials import (
     UniMaterialState,
 )
 from std.math import sqrt
-from std.os import abort
+from std.os import abort, getenv
 from sections import (
     LayeredShellSectionDef,
 )
@@ -264,6 +264,63 @@ def _has_zero_length_dampers(elements: List[ElementInput]) -> Bool:
         if elem.type_tag == ElementTypeTag.ZeroLength and elem.damping_tag >= 0:
             return True
     return False
+
+
+@fieldwise_init
+struct _AcceptedStateSweep(ImplicitlyCopyable, Movable):
+    """The element sweep at the accepted displacement before a step commits.
+
+    It runs when `needed` and the solver's last sweep did not already leave
+    `F_int` at that displacement (`reaction_internal_current`).
+    """
+
+    var needed: Bool
+    var force_only: Bool
+
+
+def _accepted_state_sweep(
+    standard_newmark: Bool,
+    need_comm_tangent: Bool,
+    has_uniaxial_states: Bool,
+    needs_trial_velocity: Bool,
+    has_bearing_states: Bool,
+    has_soil_materials: Bool,
+    has_boundary_dynamics: Bool,
+    record_reactions: Bool,
+    tangent_sweeps_counted: Bool,
+    shell_cache: SurfaceAssemblyCache,
+) -> _AcceptedStateSweep:
+    var needed = (
+        not standard_newmark
+        or need_comm_tangent
+        # Displacement-only tests can accept without assembling the final
+        # correction. Update trial material state before committing it.
+        # Compact shell rebar is material state outside the uniaxial list.
+        or has_uniaxial_states
+        or shell_cache.shell.rebars.compact_count > 0
+        or needs_trial_velocity
+        or has_bearing_states
+        or has_soil_materials
+        or len(shell_cache.continuum.nonlinear) > 0
+        or len(shell_cache.shell.j2_states) > 0
+        or len(shell_cache.coupled_sections.elements) > 0
+        or has_boundary_dynamics
+        or len(shell_cache.lysmer_triangles) > 0
+        or len(shell_cache.sfi_wall_indices) > 0
+        or len(shell_cache.shell.asd_triangles) > 0
+    )
+    # Only committed-stiffness damping reads the matrix of this sweep. Keep
+    # the tangent path for other integrators, bearings and reaction output,
+    # and for thermal shells, which count the sweeps that form a tangent.
+    # Soil models took this path first.
+    var force_only = (
+        standard_newmark
+        and not need_comm_tangent
+        and not record_reactions
+        and not has_bearing_states
+        and (has_soil_materials or not tangent_sweeps_counted)
+    )
+    return _AcceptedStateSweep(needed, force_only)
 
 
 def _matrix_link_trial_forces(
@@ -2439,6 +2496,49 @@ def run_transient_nonlinear(
         and len(mats.ssp_quad_up_rayleigh.initial) == 0
         and not tangent_sweeps_counted
     )
+    var accepted_sweep = _accepted_state_sweep(
+        standard_newmark,
+        need_comm_tangent,
+        len(elem_uniaxial_state_ids) > 0,
+        needs_trial_velocity,
+        len(bearing_state_ids) > 0,
+        has_soil_materials,
+        has_boundary_dynamics,
+        record_reactions,
+        tangent_sweeps_counted,
+        shell_cache,
+    )
+    # NewtonLineSearch sweeps the elements at each updated displacement, for
+    # forces only, to test the line search. The next iteration then sweeps
+    # the same displacement again for its tangent, as does the accepted-state
+    # sweep after the last update. OpenSees determines each trial state once.
+    # So in steps that run the accepted-state sweep, the update's sweep also
+    # does the work of the sweep that follows it:
+    # - NormDispIncr and MaxDispIncr read only the correction. When it passes,
+    #   no line search runs and the test accepts the update, so the sweep
+    #   forms what the accepted state needs, with or without the tangent.
+    # - Otherwise it forms the tangent too, for the next iteration, or for the
+    #   accepted state when a residual test then passes. A line search move
+    #   leaves that tangent at a displacement no later sweep uses, so after a
+    #   move the next update's sweep forms forces only.
+    # Steps without the accepted-state sweep keep the separate sweeps: their
+    # recorders take forces assembled after commit, and a fused update would
+    # hand them the solver's instead. STRUT_FUSE_LINE_SEARCH_SWEEP=0 keeps the
+    # separate sweeps everywhere, for debugging.
+    var fuse_line_search_sweep = (
+        standard_newmark
+        and accepted_sweep.needed
+        and not has_zero_length_dampers
+        # Sweeps capture current (iteration) and committed (accepted-state)
+        # element Rayleigh tangents into different buffers.
+        and not (element_rayleigh[0] or element_rayleigh[2])
+        and len(domain.assembly.clients) == 0
+        # NLDKGT shells form their committed tangent in a sweep of its own.
+        and not (need_comm_tangent and len(shell_cache.shell.nonlinear) > 0)
+        and not tangent_sweeps_counted
+        and getenv("STRUT_FUSE_LINE_SEARCH_SWEEP") != "0"
+    )
+    var line_search_moved = False
     var step_limit = steps
     var step = 0
     while current_time_increment < target_time_increment if adaptive else step < step_limit:
@@ -2787,6 +2887,8 @@ def run_transient_nonlinear(
                     or attempt_algorithm_mode == NonlinearAlgorithmMode.ModifiedNewtonInitial
                 )
                 profile.open(PROFILE_FRAME_ASSEMBLE_STIFFNESS)
+                if runtime_metrics.enabled and not assembled_at_trial:
+                    runtime_metrics.transient_iteration_sweeps += 1
                 if assembled_at_trial:
                     assembled_at_trial = False
                 elif skip_tangent_assembly:
@@ -3435,9 +3537,27 @@ def run_transient_nonlinear(
                 var updated_force_only = (
                     reuse_updated_assembly and force_only_allowed and next_keeps_tangent
                 )
+                if line_search and fuse_line_search_sweep:
+                    # The update's sweep stands in for the one that follows it.
+                    var commits_update = (
+                        attempt_test_mode == NonlinearTestTypeTag.NormDispIncr
+                        or attempt_test_mode == NonlinearTestTypeTag.MaxDispIncr
+                    ) and not line_search_required(
+                        attempt_test_mode, test_options, du_f, R_f, free_count, attempt_tol
+                    )
+                    if commits_update:
+                        reuse_updated_assembly = True
+                        updated_force_only = accepted_sweep.force_only
+                    else:
+                        reuse_updated_assembly = not line_search_moved
                 if attempt_algorithm_tag == AnalysisAlgorithmTag.Broyden:
                     broyden_history.record_residual(R_f, free_count)
                 if line_search or check_updated_residual or check_bfgs_residual:
+                    if runtime_metrics.enabled:
+                        if reuse_updated_assembly and not updated_force_only:
+                            runtime_metrics.transient_update_tangent_sweeps += 1
+                        else:
+                            runtime_metrics.transient_update_force_sweeps += 1
                     var s0 = -dot_float64_contiguous(du_f, R_f, free_count)
                     _transient_residual(
                         domain.assembly,
@@ -3504,10 +3624,17 @@ def run_transient_nonlinear(
                         s0,
                         -dot_float64_contiguous(du_f, R_f, free_count),
                     )
+                    var moved = False
                     while True:
                         var delta_eta = search.next_delta()
                         if delta_eta == 0.0:
                             break
+                        if assembled_at_trial:
+                            # The tangent formed at the update is not at the new state.
+                            assembled_at_trial = False
+                            if runtime_metrics.enabled:
+                                runtime_metrics.transient_update_tangent_discarded += 1
+                        moved = True
                         if standard_newmark:
                             for i in range(free_count):
                                 var delta = delta_eta * du_f[i]
@@ -3528,6 +3655,8 @@ def run_transient_nonlinear(
                                 mpc_coeff_pool,
                             )
                         shell_cache.continuum.update_beam_gt(u)
+                        if runtime_metrics.enabled:
+                            runtime_metrics.transient_line_search_sweeps += 1
                         _transient_residual(
                             domain.assembly,
                             profile,
@@ -3581,6 +3710,8 @@ def run_transient_nonlinear(
                             break
                         reaction_probe_current = can_record_trial_reactions
                         search.evaluate(du_f, R_f, free_count)
+                    if line_search:
+                        line_search_moved = moved
                     for i in range(free_count):
                         du_f[i] *= search.solution_eta
                 if bearing_update_failed(
@@ -3698,27 +3829,6 @@ def run_transient_nonlinear(
             if converged:
                 break
 
-        var refresh_accepted_state = (
-            not standard_newmark
-            or need_comm_tangent
-            # Displacement-only tests can accept without assembling the final
-            # correction. Update trial material state before committing it.
-            # Compact shell rebar is material state outside the uniaxial list.
-            or (
-                not reaction_internal_current
-                and (len(elem_uniaxial_state_ids) > 0 or shell_cache.shell.rebars.compact_count > 0)
-            )
-            or needs_trial_velocity
-            or len(bearing_state_ids) > 0
-            or has_soil_materials
-            or len(shell_cache.continuum.nonlinear) > 0
-            or len(shell_cache.shell.j2_states) > 0
-            or len(shell_cache.coupled_sections.elements) > 0
-            or has_boundary_dynamics
-            or len(shell_cache.lysmer_triangles) > 0
-            or len(shell_cache.sfi_wall_indices) > 0
-            or len(shell_cache.shell.asd_triangles) > 0
-        )
         if converged:
             if not standard_newmark:
                 integration.commit(u_n, v_n, a_n, u_f, v_trial, a_trial)
@@ -3771,7 +3881,9 @@ def run_transient_nonlinear(
                     if state.node_count == 3:
                         state.evaluating_committed_tangent = True
                         reaction_internal_current = False
-            if refresh_accepted_state and not reaction_internal_current:
+            if accepted_sweep.needed and not reaction_internal_current:
+                if runtime_metrics.enabled:
+                    runtime_metrics.transient_accepted_sweeps += 1
                 profile.open(PROFILE_FRAME_ASSEMBLE_STIFFNESS)
 
                 ref assembly_state = domain.assembly
@@ -3808,18 +3920,7 @@ def run_transient_nonlinear(
                         domain_time=t,
                     )
 
-                # The accepted state still needs a final trial update. Only
-                # committed-stiffness damping reads the matrix of this sweep.
-                # Keep the tangent path for other integrators, bearings and
-                # reaction output, and for thermal shells, which count the
-                # sweeps that form a tangent. Soil models took this path first.
-                if (
-                    standard_newmark
-                    and not need_comm_tangent
-                    and not record_reactions
-                    and len(bearing_state_ids) == 0
-                    and (has_soil_materials or not tangent_sweeps_counted)
-                ):
+                if accepted_sweep.force_only:
                     var force_only_sink = NullMatrixSink()
                     assemble_accepted_state(force_only_sink)
                 else:
@@ -3893,7 +3994,7 @@ def run_transient_nonlinear(
                 + ")"
             )
 
-        if refresh_accepted_state:
+        if accepted_sweep.needed:
             reaction_internal_current = True
             if need_comm_tangent:
                 if element_rayleigh[2]:

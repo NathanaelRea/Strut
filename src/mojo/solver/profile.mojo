@@ -58,6 +58,14 @@ struct RuntimeProfileMetrics(Movable):
     var local_commit_revert_ns: Int
     var shell_compute_ns: Int
     var shell_scatter_ns: Int
+    # Element sweeps of the nonlinear transient driver by purpose, and the
+    # update tangents that a line search move discarded.
+    var transient_iteration_sweeps: Int
+    var transient_update_force_sweeps: Int
+    var transient_update_tangent_sweeps: Int
+    var transient_line_search_sweeps: Int
+    var transient_accepted_sweeps: Int
+    var transient_update_tangent_discarded: Int
     var element_type_call_counts: Array[Int, PROFILE_ELEMENT_TYPE_CAPACITY]
     var element_type_total_ns: Array[Int, PROFILE_ELEMENT_TYPE_CAPACITY]
 
@@ -80,6 +88,12 @@ struct RuntimeProfileMetrics(Movable):
         self.local_commit_revert_ns = 0
         self.shell_compute_ns = 0
         self.shell_scatter_ns = 0
+        self.transient_iteration_sweeps = 0
+        self.transient_update_force_sweeps = 0
+        self.transient_update_tangent_sweeps = 0
+        self.transient_line_search_sweeps = 0
+        self.transient_accepted_sweeps = 0
+        self.transient_update_tangent_discarded = 0
         self.element_type_call_counts = Array[Int, PROFILE_ELEMENT_TYPE_CAPACITY](fill=0)
         self.element_type_total_ns = Array[Int, PROFILE_ELEMENT_TYPE_CAPACITY](fill=0)
 
