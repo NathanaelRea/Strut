@@ -242,7 +242,8 @@ def test_threaded_factor_bytes_match_serial() raises:
     assert_true(serial.factorize(matrix.values))
     var expected = rhs.copy()
     serial.solve(rhs, expected)
-    for threads in [2, 3, 8]:
+    # 16 threads on an 8-core host also exercises oversubscribed waiting.
+    for threads in [2, 3, 4, 8, 16]:
         var solver = SparseLDLT(threads)
         solver.analyze(matrix.n, matrix.col_ptr, matrix.rows)
         for _ in range(2):

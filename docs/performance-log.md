@@ -195,6 +195,7 @@ The full record (10 gravity and 2,000 transient steps) completes in Strut: 2,202
 | 2026-11-27 | Taller SIMD microtile. | 984 / 575 / 389 / 370 ms (under load). | reverted |
 | 2026-11-27 | Parallel row-scale pass. | Saved 2 ms of a 330 ms factorization. | reverted |
 | 2026-11-27 | `RelativeNormDispIncr` convergence test. Not a speed-up: the mega-tall's fallback chain names it, and the run aborted at the transient stage without it. | Mega-tall 40-step input runs again. | kept |
+| 2026-12-08 | Supernodal LDLT: schedule fronts by their etree dependencies in a DAG with per-front lane counts, process single-RHS solves in 4-column chunks, add a multi-RHS `solve_block` for block Lanczos, pack blocked update columns, and split panel zeroing and scatter across column slices. Every factor entry keeps its operation order, so output does not depend on thread count. | Quiet paired `abtime` against `e5fbfa90`, megatall 2 rounds: 1t 40.23 → 39.76 s (1.012×, range 1.009–1.014), 8t 18.22 → 16.85 s (1.081×, range 1.078–1.084). `rc_force` 5 rounds: 1t 1.003× (0.994–1.032), 8t 1.024× (1.011–1.061). Parity IDENTICAL 950 at 1 and 8 threads. | kept |
 
 Known limit: the mega-tall stops scaling at 4 threads. The 40-step run takes 55.7 / 36.9 / 28.3 / 26.0 s at 1 / 2 / 4 / 8 threads on a quiet machine, and the fewer flops from the new ordering save 9.6 s at one thread and 1.5 s at eight. Factorization of its pattern took 921 / 537 / 350 / 329 ms at 1 / 2 / 4 / 8 threads (under load), and 98% of the modelled work is in 163 wide upper fronts.
 

@@ -2319,8 +2319,15 @@ def _dag_lock(dag: Pointer[_DagState, MutUntrackedOrigin]):
         var expected = Int32(0)
         if Atomic[Int32].compare_exchange(lock_ptr, expected, Int32(1)):
             return
+        # The holder only pushes or pops the heap, but it can be preempted
+        # when threads outnumber cores. Yield after a short spin so waiters
+        # do not burn a time slice that the holder needs.
+        var spins = 0
         while Atomic[Int32].load[ordering=Ordering.RELAXED](lock_ptr) != 0:
-            pass
+            spins += 1
+            if spins == 256:
+                spins = 0
+                _ = external_call["sched_yield", Int32]()
 
 
 @always_inline

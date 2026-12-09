@@ -545,10 +545,12 @@ def _lanczos_modes(
         for c in range(chunk):
             state._combine(start_mode + c, True, rhs_ptr.unsafe_offset(c * n))
         factor.solve_block(state.block_rhs, state.block_solution, chunk)
-        result.solves += chunk
         for c in range(chunk):
             var mode = start_mode + c
             var sol_base = c * n
+            # Count each solve as it is consumed, so an early return reports
+            # the same total as the one-solve-per-mode loop it replaces.
+            result.solves += 1
             mass.apply(state.block_solution, sol_base, mass_vector, 0)
             var squared = 0.0
             var weighted = 0.0
