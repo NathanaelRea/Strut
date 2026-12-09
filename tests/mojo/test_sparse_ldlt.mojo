@@ -1,4 +1,5 @@
 from std.math import inf, nan
+from std.tempfile import TemporaryDirectory
 from std.testing import assert_equal, assert_raises, assert_true, TestSuite
 
 from solver.sparse_ldlt import (
@@ -357,6 +358,57 @@ def test_solve_block_matches_single_rhs_bytes() raises:
     var act_bits = block_x.unsafe_ptr().unsafe_bitcast[UInt64]()
     for i in range(5 * n):
         assert_equal(act_bits[unsafe_offset=2 * n + i], exp_bits[unsafe_offset=3 * n + i])
+
+
+def _file_bytes(path: String) raises -> List[UInt8]:
+    with open(path, "r") as file:
+        return file.read_bytes()
+
+
+def test_solve_block_traces_each_rhs_like_solve() raises:
+    # Block Lanczos solves through solve_block, so a linear trace must get
+    # the records of one `solve` per right-hand side, read from each buffer
+    # at its own offset. The counts cover every batch path: one RHS, a
+    # 4-wide batch, a full and a partial 8-wide batch, and their mixes.
+    var matrix = make_lattice(5, 6, 4, 6)
+    var n = matrix.n
+    var solver = SparseLDLT(1)
+    solver.analyze(n, matrix.col_ptr, matrix.rows, SparseOrdering.AMD)
+    assert_true(solver.factorize(matrix.values))
+    var rhs_all = List[Float64](length=16 * n, fill=0.0)
+    for i in range(len(rhs_all)):
+        rhs_all[i] = Float64((5 * i + 3) % 31) / 31.0 - 0.5
+    var block_x = List[Float64](length=16 * n, fill=0.0)
+    var single_rhs = List[Float64](length=n, fill=0.0)
+    var single_x = List[Float64](length=n, fill=0.0)
+    var rhs_offset = 2 * n + 1
+    var x_offset = n + 3
+    var counts: List[Int] = [1, 3, 8, 9, 11, 13]
+    var blocks: List[List[UInt8]] = []
+    var singles: List[List[UInt8]] = []
+    # TemporaryDirectory swallows an error raised inside its block, so the
+    # block only writes and reads the traces and every check follows it.
+    with TemporaryDirectory() as directory:
+        for count in counts:
+            var block_path = directory + "/block" + String(count) + ".bin"
+            var single_path = directory + "/single" + String(count) + ".bin"
+            solver._trace.path = block_path
+            solver.solve_block(rhs_all, block_x, count, rhs_offset, x_offset)
+            solver._trace.path = single_path
+            for r in range(count):
+                for i in range(n):
+                    single_rhs[i] = rhs_all[rhs_offset + r * n + i]
+                solver.solve(single_rhs, single_x)
+            solver._trace.path = ""
+            blocks.append(_file_bytes(block_path))
+            singles.append(_file_bytes(single_path))
+    assert_equal(len(blocks), len(counts))
+    assert_equal(len(singles), len(counts))
+    for k in range(len(counts)):
+        assert_equal(len(blocks[k]), counts[k] * 8 * (1 + 2 * n))
+        assert_equal(len(blocks[k]), len(singles[k]))
+        for i in range(len(blocks[k])):
+            assert_equal(blocks[k][i], singles[k][i])
 
 
 def main() raises:

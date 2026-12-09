@@ -3764,12 +3764,10 @@ struct SparseLDLT(Movable):
             and x_offset + rhs_count * n <= len(x),
             "invalid sparse LDLT block solve",
         )
-        if rhs_count == 0 or n == 0:
-            return
         var b_ptr = unsafe_untrack(rhs.unsafe_ptr()).unsafe_offset(rhs_offset)
         var x_ptr = unsafe_untrack(x.unsafe_ptr()).unsafe_offset(x_offset)
         var done = 0
-        while done < rhs_count:
+        while n > 0 and done < rhs_count:
             var rem = rhs_count - done
             if rem == 1:
                 self._solve_single_ptr(b_ptr.unsafe_offset(done * n), x_ptr.unsafe_offset(done * n))
@@ -3785,6 +3783,9 @@ struct SparseLDLT(Movable):
                     b_ptr.unsafe_offset(done * n), x_ptr.unsafe_offset(done * n), batch
                 )
                 done += batch
+        # Leave the trace records of `rhs_count` single solves, so a replay
+        # still covers every right-hand side that block Lanczos solves.
+        self._trace.solutions(rhs, x, n, rhs_count, rhs_offset, x_offset)
 
     def _solve_block_fixed[
         nrhs: Int

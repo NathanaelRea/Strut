@@ -1,5 +1,7 @@
 from std.collections import List
 from std.math import cos, sqrt
+from std.os import setenv, unsetenv
+from std.tempfile import TemporaryDirectory
 from std.testing import TestSuite, assert_equal, assert_false, assert_true
 
 from solver.eigen import symmetric_eigen_ql
@@ -242,6 +244,66 @@ def test_indefinite_stiffness_is_reported() raises:
     var modes = matrix.solve(3)
     assert_false(modes.positive_definite)
     assert_false(modes.usable())
+
+
+def _trace_word(data: List[UInt8], index: Int) -> Int:
+    var value = 0
+    for b in range(8):
+        value |= Int(data[8 * index + b]) << (8 * b)
+    return value
+
+
+def _trace_record_counts(data: List[UInt8]) raises -> List[Int]:
+    """Count the pattern, tangent and solve records (tags 1, 2, 3) of a linear trace."""
+    var counts: List[Int] = [0, 0, 0]
+    var words = len(data) // 8
+    assert_equal(len(data), 8 * words)
+    var n = 0
+    var nnz = 0
+    var word = 0
+    while word < words:
+        var tag = _trace_word(data, word)
+        assert_true(tag >= 1 and tag <= 3)
+        counts[tag - 1] += 1
+        if tag == 1:
+            n = _trace_word(data, word + 1)
+            nnz = _trace_word(data, word + 2)
+            word += 3 + (n + 1) + nnz
+        elif tag == 2:
+            word += 1 + nnz
+        else:
+            word += 1 + 2 * n
+    assert_equal(word, words)
+    return counts^
+
+
+def test_linear_trace_records_every_solve() raises:
+    # Block Lanczos solves several right-hand sides per call. A linear
+    # trace must still hold one solve record per solve, so a replay of the
+    # capture covers all of them. Twelve modes use 8- and 4-wide batches.
+    var matrix = _chains(6, 40, 2.0)
+    var modes = SparseEigenModes()
+    var traced = False
+    var data: List[UInt8] = []
+    # TemporaryDirectory swallows an error raised inside its block, so the
+    # block only runs the traced solve and every check follows it.
+    with TemporaryDirectory() as directory:
+        var path = directory + "/trace.bin"
+        traced = setenv("STRUT_LINEAR_TRACE", path)
+        try:
+            modes = matrix.solve(12)
+        finally:
+            _ = unsetenv("STRUT_LINEAR_TRACE")
+        with open(path, "r") as file:
+            data = file.read_bytes()
+    assert_true(traced)
+    assert_true(modes.usable())
+    assert_equal(modes.count, 12)
+    var counts = _trace_record_counts(data)
+    assert_equal(counts[0], 1)
+    assert_equal(counts[1], 1)
+    assert_true(modes.solves > 12)
+    assert_equal(counts[2], modes.solves)
 
 
 def main() raises:
