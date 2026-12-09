@@ -1897,3 +1897,64 @@ def test_compare_benchmarks_rejects_mixed_modes(wall):
 
     with pytest.raises(SystemExit, match="Benchmark modes must match"):
         compare_summaries(wall, {"mode": "compute_only"}, engine="strut")
+
+
+def test_wall_time_pass_records_median_resource_usage(monkeypatch, tmp_path):
+    target = tmp_path / "out"
+    rss = iter([500.0, 100.0, 120.0, 110.0])
+
+    def run(cmd, **kwargs):
+        (target / "analysis_time_us.txt").write_text("10")
+        return {"peak_rss_mib": next(rss), "minor_page_faults": 7}
+
+    monkeypatch.setattr(run_benchmarks, "run", run)
+    stats = run_benchmarks._run_benchmark_pass(
+        entry={"json": "case.json"},
+        engine="strut",
+        target=target,
+        launch=["strut"],
+        env={},
+        verbose=False,
+        repeat=3,
+        warmup=1,
+    )
+    # The warmup run's 500 MiB is left out.
+    assert stats["resource_usage"] == {"peak_rss_mib": 110.0, "minor_page_faults": 7}
+
+
+def test_run_returns_child_resource_usage(tmp_path):
+    usage = run_benchmarks.run(
+        [sys.executable, "-c", "print('hi')"], capture_on_error=True, cwd=tmp_path
+    )
+    assert usage["peak_rss_mib"] > 0
+    with pytest.raises(subprocess.CalledProcessError) as error:
+        run_benchmarks.run(
+            [sys.executable, "-c", "import sys; print('bad'); sys.exit(2)"],
+            capture_on_error=True,
+        )
+    assert error.value.returncode == 2
+    assert error.value.output == "bad\n"
+
+
+def test_compare_benchmarks_shows_resource_use_where_both_have_it():
+    from compare_benchmarks import resource_lines
+
+    def summary(rss, faults):
+        usage = {
+            "peak_rss_mib": rss,
+            "minor_page_faults": faults,
+            "cpu_utilization": 1.0,
+        }
+        return {
+            "cases": [
+                {"name": "both", "strut": {"median_s": 1.0, "resource_usage": usage}},
+                {"name": "old", "strut": {"median_s": 1.0}},
+            ]
+        }
+
+    lines = resource_lines(summary(100.0, 10_000), summary(150.0, 30_000), "strut")
+    assert lines == [
+        "both: peak RSS (MiB)=100.0->150.0 (+50.0%) CPU/wall=1.00->1.00 (+0.0%) "
+        "minor page faults=10,000->30,000 (+200.0%)"
+    ]
+    assert resource_lines({"cases": []}, summary(1.0, 1), "strut") == []

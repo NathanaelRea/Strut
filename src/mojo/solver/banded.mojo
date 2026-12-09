@@ -1,6 +1,8 @@
 from std.collections import List
 from std.os import abort
+from std.time import perf_counter_ns
 from solver.analysis_failure import analysis_failure
+from solver.profile import LINEAR_TIMING_MIN_EQUATIONS, LinearSolverStats
 from solver.simd_contiguous import (
     axpy_float64_segments,
     dot_float64_segments,
@@ -24,6 +26,21 @@ def banded_add(mut mat: List[List[Float64]], bw: Int, i: Int, j: Int, value: Flo
     if offset < 0 or offset >= width:
         abort("banded_add out of band")
     mat[i][offset] += value
+
+
+def timed_banded_gaussian_elimination(
+    mut mat: List[List[Float64]], bw: Int, mut b: List[Float64], mut stats: LinearSolverStats
+) raises -> List[Float64]:
+    """Run `banded_gaussian_elimination` and record it in `stats`."""
+    var n = len(b)
+    if n < LINEAR_TIMING_MIN_EQUATIONS:
+        var x = banded_gaussian_elimination(mat, bw, b)
+        stats.note_banded_elimination(n, bw, 0)
+        return x^
+    var start = Int(perf_counter_ns())
+    var x = banded_gaussian_elimination(mat, bw, b)
+    stats.note_banded_elimination(n, bw, Int(perf_counter_ns()) - start)
+    return x^
 
 
 def banded_gaussian_elimination(

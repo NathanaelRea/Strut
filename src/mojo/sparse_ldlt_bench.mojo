@@ -424,22 +424,9 @@ struct _PanelTreeShape(ImplicitlyCopyable):
 
 
 def _panel_tree_shape(solver: SparseLDLT) -> _PanelTreeShape:
-    var count = solver.supernode_count()
-    var heights = List[Int](length=count, fill=1)
-    var leaves = count
-    var height = 0
-    var roots = 0
-    for panel in range(count):
-        var begin = solver._panel_row_ptr[panel]
-        var end = solver._panel_row_ptr[panel + 1]
-        height = max(height, heights[panel])
-        if begin == end:
-            roots += 1
-        else:
-            var parent = solver._panel_of[Int(solver._panel_rows[begin])]
-            leaves -= Int(heights[parent] == 1)
-            heights[parent] = max(heights[parent], heights[panel] + 1)
-    return _PanelTreeShape(height, leaves, roots)
+    return _PanelTreeShape(
+        solver.panel_tree_height(), solver.panel_tree_leaves(), solver.panel_tree_roots()
+    )
 
 
 @fieldwise_init

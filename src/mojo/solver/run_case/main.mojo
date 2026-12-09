@@ -26,6 +26,8 @@ from solver.profile import (
     PROFILE_BUILD,
     _profile_enabled,
     _profile_metrics_element_type_name,
+    linear_kernel_name,
+    linear_system_name,
 )
 
 from solver.run_case.analysis.static_linear import run_static_linear
@@ -2045,6 +2047,24 @@ def run_case_input(
     phase_json += '  "active_bandwidth": ' + String(runtime_metrics.active_bandwidth) + ",\n"
     phase_json += '  "active_nnz": ' + String(runtime_metrics.active_nnz) + ",\n"
     phase_json += '  "active_profile_size": ' + String(runtime_metrics.active_profile_size) + ",\n"
+    ref linear = runtime_metrics.linear
+    phase_json += '  "linear_system": "' + String(linear_system_name(linear.system_tag)) + '",\n'
+    phase_json += '  "linear_solver_kernel": "' + String(linear_kernel_name(linear.kernel)) + '",\n'
+    phase_json += '  "linear_equations": ' + String(linear.equations) + ",\n"
+    phase_json += '  "linear_factor_nnz": ' + String(linear.factor_nnz) + ",\n"
+    phase_json += '  "linear_factor_flops": ' + String(linear.factor_flops) + ",\n"
+    phase_json += '  "linear_supernodes": ' + String(linear.supernodes) + ",\n"
+    phase_json += '  "linear_largest_supernode": ' + String(linear.largest_supernode) + ",\n"
+    phase_json += '  "linear_largest_front": ' + String(linear.largest_front) + ",\n"
+    phase_json += '  "linear_etree_height": ' + String(linear.etree_height) + ",\n"
+    phase_json += '  "linear_etree_leaves": ' + String(linear.etree_leaves) + ",\n"
+    phase_json += '  "linear_etree_roots": ' + String(linear.etree_roots) + ",\n"
+    phase_json += '  "linear_symbolic_analyses": ' + String(linear.symbolic_analyses) + ",\n"
+    phase_json += '  "linear_factorizations": ' + String(linear.factorizations) + ",\n"
+    phase_json += '  "linear_solves": ' + String(linear.solves) + ",\n"
+    phase_json += '  "linear_symbolic_us": ' + String(linear.symbolic_ns // 1000) + ",\n"
+    phase_json += '  "linear_factor_us": ' + String(linear.factor_ns // 1000) + ",\n"
+    phase_json += '  "linear_solve_us": ' + String(linear.solve_ns // 1000) + ",\n"
     phase_json += '  "output_write_us": ' + String(output_write_us) + ",\n"
     phase_json += '  "total_case_us": ' + String(total_us) + ",\n"
     if runtime_metrics.enabled:

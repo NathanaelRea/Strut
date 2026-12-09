@@ -7,9 +7,15 @@ from std.memory import bitcast, unsafe_memcpy
 from std.memory.alloc import unsafe_alloc
 from std.sys import simd_width_of
 from std.os import abort, getenv
+from std.time import perf_counter_ns
 
 from solver.analysis_failure import analysis_failure
-from solver.profile import RuntimeProfileMetrics
+from solver.profile import (
+    LINEAR_TIMING_MIN_EQUATIONS,
+    LinearKernel,
+    LinearSolverStats,
+    RuntimeProfileMetrics,
+)
 from solver.assembly.context import SparseStageCachePointer, SparseStageStorage
 from solver.reorder import min_degree_order, rcm_order
 from solver.sparse_ldlt import SparseLDLT
@@ -252,8 +258,10 @@ struct _SparseLU(Copyable, Movable):
     var touched: List[Int]
     var state: Int
     var active: Bool
+    var factor_nnz: Int
 
     def __init__(out self):
+        self.factor_nnz = 0
         self.lower_start = []
         self.lower_row = []
         self.lower_value = []
@@ -414,6 +422,7 @@ struct _SparseLU(Copyable, Movable):
                 self.first_elimination[row] = min(self.first_elimination[row], k)
                 l_end += 1
             self.lower_start[k + 1] = l_end
+        self.factor_nnz = l_end + u_end + n
         return True
 
     def solve(
@@ -526,6 +535,7 @@ struct LinearSolverBackend(ElementMatrixSink, Movable):
     # Unpivoted BandGeneral factors in the layout of `band_general_values`.
     var band_general_factors: List[Float64]
     var reuse: _FactorReuse
+    var stats: LinearSolverStats
 
     @inline(.never)
     def __deinit__(deinit self):
@@ -607,6 +617,7 @@ struct LinearSolverBackend(ElementMatrixSink, Movable):
         self.sparse_lu = []
         self.band_general_factors = []
         self.reuse = _FactorReuse()
+        self.stats = LinearSolverStats()
 
     def configure_copies(mut self, pairs: List[Tuple[Int, Int]], offsets: List[Int]):
         self.generic_copies = pairs.copy()
@@ -1867,6 +1878,7 @@ def _ensure_sparse_col_permutation(mut backend: LinearSolverBackend):
     var n = backend.free_count
     if len(backend.sparse_col_permutation) == n:
         return
+    var start = Int(perf_counter_ns())
     if backend.system_tag == AnalysisSystemTag.SuperLU:
         backend.sparse_col_permutation = _build_superlu_column_permutation(
             backend, n, backend.sparse_col_start, backend.sparse_row_indices
@@ -1883,6 +1895,8 @@ def _ensure_sparse_col_permutation(mut backend: LinearSolverBackend):
         backend.sparse_col_permutation = _identity_permutation(n)
     if not _is_valid_permutation(backend.sparse_col_permutation, n):
         backend.sparse_col_permutation = _identity_permutation(n)
+    backend.stats.symbolic_analyses += 1
+    backend.stats.symbolic_ns += Int(perf_counter_ns()) - start
 
 
 def _build_sparse_symbolic(mut backend: LinearSolverBackend, A: List[List[Float64]]):
@@ -3410,7 +3424,11 @@ def _try_factorize_sparse_ldlt(mut backend: LinearSolverBackend) -> Bool:
     if backend.sparse_ldlt_state < 0 or not backend.sparse_symbolic_ready:
         return False
     if backend.sparse_ldlt_state == 0:
-        if not _analyze_sparse_ldlt(backend):
+        var start = Int(perf_counter_ns())
+        var analyzed = _analyze_sparse_ldlt(backend)
+        backend.stats.symbolic_analyses += 1
+        backend.stats.symbolic_ns += Int(perf_counter_ns()) - start
+        if not analyzed:
             backend.sparse_ldlt_state = -1
             return False
         backend.sparse_ldlt_state = 1
@@ -3666,6 +3684,28 @@ def _factorize_loaded_now(
     mut metrics: RuntimeProfileMetrics,
     minimum_dense_pivot: Float64,
 ) -> Bool:
+    """Factor the loaded matrix, replacing the current factors, and record
+    the factorization in `backend.stats`."""
+    var factored: Bool
+    if backend.free_count < LINEAR_TIMING_MIN_EQUATIONS:
+        factored = _factorize_loaded_unmeasured(backend, metrics, minimum_dense_pivot)
+    else:
+        var start = Int(perf_counter_ns())
+        var symbolic_before = backend.stats.symbolic_ns
+        factored = _factorize_loaded_unmeasured(backend, metrics, minimum_dense_pivot)
+        var elapsed = Int(perf_counter_ns()) - start
+        backend.stats.factor_ns += elapsed - (backend.stats.symbolic_ns - symbolic_before)
+    if factored:
+        backend.stats.factorizations += 1
+        _note_factor_structure(backend)
+    return factored
+
+
+def _factorize_loaded_unmeasured(
+    mut backend: LinearSolverBackend,
+    mut metrics: RuntimeProfileMetrics,
+    minimum_dense_pivot: Float64,
+) -> Bool:
     """Factor the loaded matrix, replacing the current factors."""
     if not backend.initialized:
         abort("linear solver backend not initialized")
@@ -3777,6 +3817,67 @@ def refactor_from_full_matrix_if_needed(
     return needs_refactor
 
 
+def _note_factor_structure(mut backend: LinearSolverBackend):
+    """Record which kernel factored the system and the size of its factor."""
+    ref stats = backend.stats
+    var n = backend.free_count
+    var tag = backend.system_tag
+    stats.set_structure(tag, LinearKernel.Unknown, n, 0)
+    if backend.sparse_ldlt_active:
+        ref ldlt = backend.sparse_ldlt
+        stats.kernel = LinearKernel.SparseLDLTGPU if ldlt.uses_gpu() else LinearKernel.SparseLDLT
+        stats.factor_nnz = ldlt.factor_nnz()
+        stats.factor_flops = ldlt.factor_flops()
+        stats.supernodes = ldlt.supernode_count()
+        stats.largest_supernode = ldlt.largest_supernode()
+        stats.largest_front = ldlt.largest_front()
+        stats.etree_height = ldlt.panel_tree_height()
+        stats.etree_leaves = ldlt.panel_tree_leaves()
+        stats.etree_roots = ldlt.panel_tree_roots()
+    elif tag == AnalysisSystemTag.Diagonal:
+        stats.kernel = LinearKernel.Diagonal
+        stats.factor_nnz = n
+    elif tag == AnalysisSystemTag.BandGeneral:
+        var half_bw = backend.band_general_half_bandwidth
+        if backend.band_general_dense_fallback:
+            stats.kernel = LinearKernel.DenseLU
+            stats.factor_nnz = n * n
+        elif backend.band_general_pivoted:
+            stats.kernel = LinearKernel.BandLUPivoted
+            stats.factor_nnz = n * (3 * half_bw + 1)
+        else:
+            stats.kernel = LinearKernel.BandLU
+            stats.factor_nnz = n * (2 * half_bw + 1)
+    elif tag == AnalysisSystemTag.BandSPD:
+        stats.kernel = LinearKernel.BandSPD
+        stats.factor_nnz = n * (backend.band_spd_half_bandwidth + 1)
+    elif tag == AnalysisSystemTag.ProfileSPD:
+        stats.kernel = LinearKernel.ProfileSPD
+        stats.factor_nnz = len(backend.profile_values)
+    elif tag == AnalysisSystemTag.FullGeneral:
+        stats.kernel = LinearKernel.DenseLU
+        stats.factor_nnz = n * n
+    elif tag == AnalysisSystemTag.SuperLU or tag == AnalysisSystemTag.UmfPack:
+        stats.kernel = LinearKernel.SparseLU
+        if len(backend.sparse_lu) != 0 and backend.sparse_lu[0].active:
+            stats.factor_nnz = backend.sparse_lu[0].factor_nnz
+        else:
+            stats.factor_nnz = len(backend.sparse_factor_col_indices)
+    elif tag == AnalysisSystemTag.SparseSYM:
+        stats.kernel = LinearKernel.SparseSymmetricElimination
+        stats.factor_nnz = len(backend.sparse_factor_col_indices)
+
+
+def collect_linear_solver_stats(
+    mut backend: LinearSolverBackend, mut metrics: RuntimeProfileMetrics
+):
+    """Move the backend's linear solver statistics into the run metrics.
+
+    Call before the backend is cleared, saved to the stage cache, or dropped.
+    """
+    metrics.linear.take_from(backend.stats)
+
+
 def _update_active_structure_metrics(
     backend: LinearSolverBackend, mut metrics: RuntimeProfileMetrics
 ):
@@ -3813,6 +3914,16 @@ def factorize(
 
 
 def solve(mut backend: LinearSolverBackend, rhs: List[Float64], mut solution_out: List[Float64]):
+    backend.stats.solves += 1
+    if backend.free_count < LINEAR_TIMING_MIN_EQUATIONS:
+        _solve(backend, rhs, solution_out)
+        return
+    var start = Int(perf_counter_ns())
+    _solve(backend, rhs, solution_out)
+    backend.stats.solve_ns += Int(perf_counter_ns()) - start
+
+
+def _solve(mut backend: LinearSolverBackend, rhs: List[Float64], mut solution_out: List[Float64]):
     if not backend.initialized:
         abort("linear solver backend not initialized")
     if not backend.factorized:

@@ -19,10 +19,8 @@ import argparse
 import json
 import math
 import shutil
-import subprocess
 import sys
 import tempfile
-import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -31,8 +29,9 @@ REPO_ROOT = SCRIPT_DIR.parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-import direct_tcl_support  # noqa: E402
-import run_strut_case  # noqa: E402
+import bench_metrics
+import direct_tcl_support
+import run_strut_case
 
 VALIDATION_ROOT = REPO_ROOT / "tests" / "validation"
 
@@ -115,21 +114,17 @@ def _run_solver(
     best_analysis_us = None
     best_wall_s = None
     error = None
+    phase_runs: list[dict] = []
+    usage_runs: list[dict] = []
     for _ in range(max(1, repeat)):
         if out_dir.exists():
             shutil.rmtree(out_dir)
-        start = time.perf_counter()
-        try:
-            proc = subprocess.run(
-                [str(binary), *input_args, "--output", str(out_dir)],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                timeout=timeout,
-            )
-        except subprocess.TimeoutExpired:
+        proc = bench_metrics.run_child(
+            [str(binary), *input_args, "--output", str(out_dir)], timeout=timeout
+        )
+        if proc.timed_out:
             return {"error": f"timeout after {timeout:.0f}s"}
-        wall_s = time.perf_counter() - start
+        wall_s = proc.wall_s
         if proc.returncode != 0:
             first_line = (proc.stdout + proc.stderr).strip().splitlines()[:1]
             error = first_line[0] if first_line else f"exit {proc.returncode}"
@@ -144,7 +139,93 @@ def _run_solver(
             best_analysis_us = analysis_us
         if best_wall_s is None or wall_s < best_wall_s:
             best_wall_s = wall_s
-    return {"analysis_us": best_analysis_us, "wall_s": best_wall_s, "error": error}
+        phases = bench_metrics.load_phase_times(out_dir)
+        if phases is not None:
+            phase_runs.append(phases)
+        if proc.usage is not None:
+            usage_runs.append(proc.usage)
+    return {
+        "analysis_us": best_analysis_us,
+        "wall_s": best_wall_s,
+        "error": error,
+        "phases": bench_metrics.aggregate_phases(phase_runs),
+        "resource_usage": bench_metrics.aggregate_usage(usage_runs),
+    }
+
+
+def _phase_report(entry: dict, min_pct: float) -> dict:
+    """Phase, count and resource deltas for a case both binaries ran."""
+    base, cand = entry["baseline"]["phases"], entry["candidate"]["phases"]
+    rows = bench_metrics.diff_phases(base, cand)
+    material = bench_metrics.material_phases(
+        rows, bench_metrics.phase_total_us(base), min_pct
+    )
+    usage = bench_metrics.diff_usage(
+        entry["baseline"]["resource_usage"], entry["candidate"]["resource_usage"]
+    )
+    return {
+        "material": material,
+        "label_changes": bench_metrics.label_changes(base, cand),
+        "resource_usage": usage,
+        "material_usage": bench_metrics.material_usage(usage),
+    }
+
+
+def _print_phase_report(name: str, report: dict, full: bool) -> None:
+    rows = (
+        report["material"]
+        if full
+        else [row for row in report["material"] if row.kind == "count"]
+    )
+    usage = report["material_usage"] if full else {}
+    labels = report["label_changes"]
+    if not (rows or usage or labels):
+        return
+    print(f"  {name}")
+    for row in rows:
+        change = (
+            f"{row.delta_pct:+7.1f}%" if row.delta_pct is not None else f"{'new':>8s}"
+        )
+        print(
+            f"    {bench_metrics.phase_label(row):58s} {bench_metrics.fmt_phase(row.kind, row.base):>12s} "
+            f"{bench_metrics.fmt_phase(row.kind, row.cand):>12s} {change}"
+        )
+    for key, (base, cand) in labels.items():
+        print(f"    {key:58s} {base:>12s} {cand:>12s}  changed")
+    for key, row in usage.items():
+        change = (
+            f"{row['delta_pct']:+7.1f}%"
+            if row["delta_pct"] is not None
+            else f"{'new':>8s}"
+        )
+        print(
+            f"    {bench_metrics.USAGE_LABELS[key]:58s} {bench_metrics.fmt_usage(key, row['baseline']):>12s} "
+            f"{bench_metrics.fmt_usage(key, row['candidate']):>12s} {change}"
+        )
+
+
+def _has_phase_output(report: dict, full: bool) -> bool:
+    if report["label_changes"]:
+        return True
+    if full:
+        return bool(report["material"] or report["material_usage"])
+    return any(row.kind == "count" for row in report["material"])
+
+
+def _json_ready(entry: dict) -> dict:
+    out = dict(entry)
+    for side in ("baseline", "candidate"):
+        if isinstance(out.get(side), dict) and "phases" in out[side]:
+            out[side] = dict(out[side], phases=out[side]["phases"].to_json())
+    report = out.get("phase_changes")
+    if report is not None:
+        out["phase_changes"] = {
+            "material": [row.to_json() for row in report["material"]],
+            "label_changes": report["label_changes"],
+            "resource_usage": report["resource_usage"],
+            "material_usage": sorted(report["material_usage"]),
+        }
+    return out
 
 
 def _load_rows(path: Path) -> list[list[float]]:
@@ -236,6 +317,20 @@ def main() -> int:
     parser.add_argument(
         "--json-out", default="", help="Write machine-readable results here."
     )
+    parser.add_argument(
+        "--phases",
+        action="store_true",
+        help=(
+            "Also print each case's material phase-time and resource changes. "
+            "Count changes (iterations, factorizations, ...) always print."
+        ),
+    )
+    parser.add_argument(
+        "--min-effect-pct",
+        type=float,
+        default=5.0,
+        help="Smallest phase-time change --phases lists.",
+    )
     args = parser.parse_args()
 
     baseline = Path(args.baseline).resolve()
@@ -302,6 +397,7 @@ def main() -> int:
                 entry.update(
                     status="OK" if ok else "DIFF", max_rel_diff=worst, detail=detail
                 )
+                entry["phase_changes"] = _phase_report(entry, args.min_effect_pct)
             results.append(entry)
             sys.stderr.write(f"  {entry['status']:9s} {name}\n")
 
@@ -342,8 +438,23 @@ def main() -> int:
             f"{'TOTAL (cases that ran on both)':66s} {total_base / 1000.0:10.3f} {total_cand / 1000.0:10.3f} "
             f"{total_base / total_cand:7.2f}x"
         )
+    reports = [
+        (entry["case"], entry["phase_changes"])
+        for entry in results
+        if "phase_changes" in entry
+    ]
+    heading = "Phase, count and resource changes" if args.phases else "Count changes"
+    printed = False
+    for name, report in reports:
+        if not printed and _has_phase_output(report, args.phases):
+            print(f"\n{heading} (baseline, candidate):")
+            printed = True
+        _print_phase_report(name, report, args.phases)
     if args.json_out:
-        Path(args.json_out).write_text(json.dumps(results, indent=2), encoding="utf-8")
+        Path(args.json_out).write_text(
+            json.dumps([_json_ready(entry) for entry in results], indent=2),
+            encoding="utf-8",
+        )
     bad = [e for e in results if e["status"] in ("DIFF", "CAND-FAIL")]
     return 1 if bad else 0
 

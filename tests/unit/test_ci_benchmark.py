@@ -28,7 +28,13 @@ def _load_module():
 ci_benchmark = _load_module()
 
 
-def _fake_solver(path: Path, analysis_us: int, value: float = 1.0, fail: bool = False):
+def _fake_solver(
+    path: Path,
+    analysis_us: int,
+    value: float = 1.0,
+    fail: bool = False,
+    phases: dict | None = None,
+):
     """A stand-in solver: writes one recorder file and a fixed analysis time."""
     body = (
         "import sys\n"
@@ -41,6 +47,8 @@ def _fake_solver(path: Path, analysis_us: int, value: float = 1.0, fail: bool = 
         f"(out / 'disp.out').write_text('0.0 {value!r}\\n')\n"
         f"(out / 'analysis_time_us.txt').write_text('{analysis_us}\\n')\n"
     )
+    if phases is not None:
+        body += f"(out / 'phase_times_us.json').write_text({json.dumps(phases)!r})\n"
     path.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
     path.chmod(0o755)
     return path
@@ -256,3 +264,74 @@ def test_history_comparison_skips_regression_gate_but_fails_on_crash(
 
     broken = _fake_solver(tmp_path / "broken", 100_000, fail=True)
     assert _compare(monkeypatch, suite, broken, broken, "--no-regression-gate") == 1
+
+
+def _phases(analysis_us: int, iterations: int, solver: str = "SparseSYM") -> dict:
+    return {
+        "analysis_us": analysis_us,
+        "total_case_us": analysis_us + 5_000,
+        "output_write_us": 1_000,
+        "global_nonlinear_iterations": iterations,
+        "linear_solver": solver,
+        "element_type_timing_us": {"forceBeamColumn2d": analysis_us // 2},
+        "element_type_call_counts": {"forceBeamColumn2d": 10 * iterations},
+    }
+
+
+def test_phase_and_count_changes_reach_markdown_and_json(tmp_path, monkeypatch):
+    suite = _suite(tmp_path)
+    base = _fake_solver(tmp_path / "base", 100_000, phases=_phases(100_000, 40))
+    cand = _fake_solver(
+        tmp_path / "cand", 100_000, phases=_phases(80_000, 50, "UmfPack")
+    )
+    markdown_path = tmp_path / "out.md"
+    assert (
+        _compare(monkeypatch, suite, base, cand, "--markdown-out", str(markdown_path))
+        == 0
+    )
+    markdown = markdown_path.read_text(encoding="utf-8")
+    section = markdown.split("<summary>Phase, count and resource changes")[1]
+    timed, short = section.split("`short_case`")
+    assert "`timed_case`" in timed
+    assert "| global_nonlinear_iterations | 40 | 50 | +10 (+25.0%) |" in timed
+    assert "| analysis_us ms | 100 | 80.0 | -20.0% |" in timed
+    assert "| element_type_timing_us.forceBeamColumn2d ms |" in timed
+    # 1 ms is under the absolute floor.
+    assert "output_write_us" not in section
+    assert "| linear_solver | SparseSYM | UmfPack | changed |" in timed
+    # An output-only case lists counts, not times.
+    assert "global_nonlinear_iterations" in short
+    assert "analysis_us" not in short
+
+    row = _results(suite)["timed_case"]
+    phases = row["phases"]
+    assert phases["baseline"]["medians"]["analysis_us"] == 100_000
+    assert phases["baseline"]["runs"] == 2
+    assert phases["candidate"]["labels"] == {"linear_solver": "UmfPack"}
+    material = {item["key"]: item for item in phases["material"]}
+    assert material["global_nonlinear_iterations"]["delta"] == 10
+    assert "output_write_us" not in material
+    assert phases["label_changes"] == {"linear_solver": ["SparseSYM", "UmfPack"]}
+    usage = row["resource_usage"]
+    assert len(usage["baseline_runs"]) == 2
+    assert usage["baseline"]["peak_rss_mib"] > 0
+    assert set(usage["diff"]) >= {"peak_rss_mib", "minor_page_faults"}
+
+
+def test_unchanged_phases_add_no_markdown_section(tmp_path, monkeypatch):
+    suite = _suite(tmp_path)
+    base = _fake_solver(tmp_path / "base", 100_000, phases=_phases(100_000, 40))
+    cand = _fake_solver(tmp_path / "cand", 100_000, phases=_phases(100_000, 40))
+    markdown_path = tmp_path / "out.md"
+    _compare(monkeypatch, suite, base, cand, "--markdown-out", str(markdown_path))
+    assert "Phase, count and resource" not in markdown_path.read_text(encoding="utf-8")
+
+
+def test_missing_phase_file_is_tolerated(tmp_path, monkeypatch):
+    suite = _suite(tmp_path)
+    base = _fake_solver(tmp_path / "base", 100_000)
+    cand = _fake_solver(tmp_path / "cand", 100_000, phases=_phases(100_000, 40))
+    assert _compare(monkeypatch, suite, base, cand) == 0
+    phases = _results(suite)["timed_case"]["phases"]
+    assert phases["baseline"]["medians"] == {}
+    assert phases["material"] == []
