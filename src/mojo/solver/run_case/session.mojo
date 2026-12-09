@@ -18,8 +18,8 @@ from solver.run_case.recorder.element_dynamic_force import (
     dynamic_element_force,
     dynamic_force_supported,
 )
-from sections.fiber2d import fiber_section2d_set_trial_from_offset
-from sections.fiber3d import fiber_section3d_set_trial_from_offset
+from sections.fiber2d import fiber_section2d_set_trial_from_offset, planar_fiber_section_tangent
+from sections.fiber3d import fiber_section3d_set_trial_from_offset, spatial_fiber_section_tangent
 from sections.nd_fiber import SectionMatrix
 from solver.run_case.recorder.beam_geometry import (
     beam_geometry_values,
@@ -31,7 +31,7 @@ from solver.run_case.recorder.beam_matrices import (
     beam_section_index,
     beam_section_at_location,
     elastic_section_tangent,
-    flatten_beam_matrix,
+    stored_force_beam_stiffness,
     integrate_beam_tangents,
     pack_beam_matrix,
     planar_aggregator_basic_stiffness,
@@ -68,6 +68,8 @@ from solver.run_case.recorder.responses import (
     two_node_link_kinematic_values,
     truss_section_values,
     _elastic_beam2d_basic_force_for_recorder,
+    _force_beam_column2d_element_force_global,
+    force_beam_column2d_uses_elastic_matrix,
     component_record,
     n4_biaxial_material_response,
     _element_deformation_for_recorder,
@@ -1305,35 +1307,16 @@ struct SessionProgress(Movable):
                             )
                     if len(section_codes) == 0 or sec.nd_fiber or sec.cbdi.enabled():
                         return SessionResponse()
-                    if elem.type == "forceBeamColumn2d" or elem.type == "forceBeamColumn3d":
-                        var state = model.assembly.force_basic_offsets[elem_index]
-                        var count = model.assembly.force_basic_counts[elem_index]
-                        var n = elem.num_int_pts
-                        if elem.type == "forceBeamColumn2d" and count >= 14 + 2 * n:
-                            var k = state + 6 + 2 * n
-                            if force_basic_q[k + 7] != 0.0:
-                                return SessionResponse(
-                                    values=[
-                                        force_basic_q[k],
-                                        force_basic_q[k + 1],
-                                        force_basic_q[k + 2],
-                                        force_basic_q[k + 3],
-                                        force_basic_q[k + 4],
-                                        force_basic_q[k + 5],
-                                        force_basic_q[k + 2],
-                                        force_basic_q[k + 5],
-                                        force_basic_q[k + 6],
-                                    ]
-                                )
-                        if elem.type == "forceBeamColumn3d" and count >= 37 + 3 * n:
-                            var k = state + 11 + 3 * n
-                            if force_basic_q[k + 25] != 0.0:
-                                var matrix = SectionMatrix(fill=0.0)
-                                for i in range(5):
-                                    for j in range(5):
-                                        matrix[6 * i + j] = force_basic_q[k + 5 * i + j]
-                                matrix[35] = sec.G * sec.J / length
-                                return SessionResponse(values=flatten_beam_matrix(matrix, 6))
+                    var stored = stored_force_beam_stiffness(
+                        elem,
+                        sec,
+                        length,
+                        model.assembly.force_basic_offsets[elem_index],
+                        model.assembly.force_basic_counts[elem_index],
+                        force_basic_q,
+                    )
+                    if len(stored):
+                        return SessionResponse(values=stored^)
                     if elem.type not in [
                         "forceBeamColumn2d",
                         "forceBeamColumn3d",
@@ -1405,13 +1388,22 @@ struct SessionProgress(Movable):
                         ref section = fiber_section_defs[
                             model.assembly.fiber_section_index_by_id[elem.section]
                         ]
-                        var entry = fiber_section2d_set_trial_from_offset(
+                        var point_offset = offset + point * section.fiber_count
+                        var entry = planar_fiber_section_tangent(
                             section,
-                            uniaxial_states,
-                            offset + point * section.fiber_count,
-                            section.fiber_count,
-                            deformation[0],
-                            deformation[1],
+                            model.assembly.fiber_section_cells,
+                            point_offset,
+                            deformation,
+                            model.assembly.uniaxial_defs,
+                        ) if elem.type_tag == ElementTypeTag.ForceBeamColumn2d else (
+                            fiber_section2d_set_trial_from_offset(
+                                section,
+                                uniaxial_states,
+                                point_offset,
+                                section.fiber_count,
+                                deformation[0],
+                                deformation[1],
+                            )
                         )
                         tangent[0] = entry.k11
                         tangent[1] = entry.k12
@@ -1421,25 +1413,38 @@ struct SessionProgress(Movable):
                         ref section = fiber_section3d_defs[
                             model.assembly.fiber_section3d_index_by_id[elem.section]
                         ]
-                        var entry = fiber_section3d_set_trial_from_offset(
-                            section,
-                            uniaxial_states,
-                            offset + point * section.fiber_count,
-                            section.fiber_count,
-                            deformation[0],
-                            deformation[2],
-                            deformation[1],
-                        )
-                        tangent[0] = entry.k11
-                        tangent[1] = entry.k13
-                        tangent[2] = entry.k12
-                        tangent[6] = entry.k13
-                        tangent[7] = entry.k33
-                        tangent[8] = entry.k23
-                        tangent[12] = entry.k12
-                        tangent[13] = entry.k23
-                        tangent[14] = entry.k22
-                        tangent[21] = sec.G * sec.J
+                        if elem.type_tag == ElementTypeTag.ForceBeamColumn3d:
+                            var instance = (
+                                offset - section.runtime_state_offset_base
+                            ) // section.fiber_count + point
+                            tangent = spatial_fiber_section_tangent(
+                                section,
+                                model.assembly.fiber_section3d_cells,
+                                model.assembly.uniaxial_defs,
+                                instance,
+                                deformation,
+                                sec.G * sec.J,
+                            )
+                        else:
+                            var entry = fiber_section3d_set_trial_from_offset(
+                                section,
+                                uniaxial_states,
+                                offset + point * section.fiber_count,
+                                section.fiber_count,
+                                deformation[0],
+                                deformation[2],
+                                deformation[1],
+                            )
+                            tangent[0] = entry.k11
+                            tangent[1] = entry.k13
+                            tangent[2] = entry.k12
+                            tangent[6] = entry.k13
+                            tangent[7] = entry.k33
+                            tangent[8] = entry.k23
+                            tangent[12] = entry.k12
+                            tangent[13] = entry.k23
+                            tangent[14] = entry.k22
+                            tangent[21] = sec.G * sec.J
                     else:
                         return SessionResponse()
                 return SessionResponse(
@@ -1484,18 +1489,31 @@ struct SessionProgress(Movable):
                 and elem.type == "forceBeamColumn2d"
                 and not elem.axial_equilibrium
             ):
-                if model.assembly.typed_sections_by_id[elem.section].type == "ElasticSection2d":
-                    # The elastic assembly shortcut derives basic forces on demand.
-                    _ = self.query(
-                        SessionQuery("element", tag, "element_force", False, 0),
-                        replay_time,
-                        committed_pattern_scale,
-                        u,
-                        v,
-                        a,
-                        assembly_state,
-                        frame3d,
+                ref sec = model.assembly.typed_sections_by_id[elem.section]
+                if sec.type == "ElasticSection2d":
+                    var active_loads = self.loads[].elements_at(
+                        replay_time, committed_pattern_scale
                     )
+                    if force_beam_column2d_uses_elastic_matrix(
+                        elem_index, elem, sec, active_loads.elem_load_offsets
+                    ):
+                        var local = _force_beam_column2d_element_force_global(
+                            elem_index,
+                            elem,
+                            model.assembly.typed_nodes,
+                            model.assembly.typed_sections_by_id,
+                            model.assembly.ndf,
+                            u,
+                            model.assembly.force_basic_offsets,
+                            model.assembly.force_basic_counts,
+                            force_basic_q,
+                            active_loads.element_loads,
+                            active_loads.elem_load_offsets,
+                            active_loads.elem_load_pool,
+                            1.0,
+                            local_elastic_force=True,
+                        )
+                        return SessionResponse(values=[local[3], local[2], local[5]])
                 var offset = model.assembly.force_basic_offsets[elem_index]
                 var values: List[Float64] = []
                 for i in range(3):

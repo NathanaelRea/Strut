@@ -9,7 +9,7 @@ from elements.force_beam_column3d import (
     ForceBeamColumn3dScratch,
     _force_beam_column3d_basic_state,
 )
-from elements.corotational3d import Corotational3dTrial
+from elements.corotational3d import Corotational3dState, Corotational3dTrial
 from tag_types import GeomTransfTag
 from elements.beam_integration import beam_integration_rule
 from solver.run_case.input_types import ElementInput, NodeInput, SectionInput
@@ -134,7 +134,7 @@ def beam_spatial_deformation(
     elem: ElementInput,
     nodes: List[NodeInput],
     u: List[Float64],
-    mut scratch: ForceBeamColumn3dScratch,
+    scratch: ForceBeamColumn3dScratch,
 ) -> List[Float64]:
     ref first = nodes[elem.node_index_1]
     ref last = nodes[elem.node_index_2]
@@ -160,7 +160,11 @@ def beam_spatial_deformation(
         for axis in range(3):
             for i in range(3):
                 reference[3 * axis + i] = axes[axis][i]
-        var state = scratch.corotational_trial(elem_index, displacement)
+        var state = (
+            scratch.corotational_states[elem_index] if elem_index >= 0
+            and elem_index < len(scratch.corotational_states) else Corotational3dState()
+        )
+        state.update(displacement)
         var trial = Corotational3dTrial(reference, length, displacement, state)
         var values: List[Float64] = []
         for i in range(6):

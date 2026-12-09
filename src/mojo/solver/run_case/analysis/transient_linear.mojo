@@ -852,7 +852,8 @@ def run_transient_linear[
             v_f[i] = v_predict[i] + a1 * delta_u_f[i]
             a_f[i] = a_predict[i] + a0 * delta_u_f[i]
         var need_full_state = (
-            has_transformation_mpc
+            len(force_basic_q) != 0
+            or has_transformation_mpc
             or record_reactions
             or len(recorders) > 0
             or step == step_limit - 1
@@ -903,7 +904,7 @@ def run_transient_linear[
                 force_beam_column2d_scratch,
                 force_beam_column3d_scratch,
             )
-        elif has_zero_length_dampers:
+        elif has_zero_length_dampers or len(force_basic_q):
             _ = assemble_internal_forces_typed_soa(
                 model.assembly,
                 domain.assembly,

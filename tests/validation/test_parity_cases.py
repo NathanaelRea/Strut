@@ -226,3 +226,39 @@ def test_parity_case(case_path: Path):
         )
     except subprocess.CalledProcessError as exc:
         pytest.fail(f"parity failed for {case_path.name} (exit {exc.returncode})")
+
+
+@pytest.mark.requires_pinned_fixtures(
+    "OpenSeesExamplesAdvanced/opensees_example_8_generic_3d_frame_nstory_nbayx_nbayz_reinforced_concrete_section_steel_w_section"
+)
+def test_ex8_pushover_node_history_is_independent_of_element_recorders(tmp_path):
+    from scripts.ab_compare import _resolved_input
+    from scripts.solver_runner import find_solver
+
+    repo = _repo_root()
+    case = (
+        repo
+        / "tests/validation/opensees_example_ex8_genericframe3d_analyze_static_push"
+        / "direct_tcl_case.json"
+    )
+    _, args = _resolved_input(case, tmp_path)
+    build_script = Path(args[1]).with_name("Ex8.genericFrame3D.build.RCsec.tcl")
+    solver = find_solver(repo)
+    with_recorders = tmp_path / "with"
+    without_recorders = tmp_path / "without"
+    subprocess.run([solver, *args, "--output", with_recorders], check=True)
+
+    lines = build_script.read_text().splitlines(keepends=True)
+    build_script.write_text(
+        "".join(
+            line for line in lines if not line.lstrip().startswith("recorder Element ")
+        )
+    )
+    subprocess.run([solver, *args, "--output", without_recorders], check=True)
+
+    for name in ("DFree.out", "DBase.out", "RBase.out"):
+        recorded = next(with_recorders.rglob(name)).read_bytes()
+        unrecorded = next(without_recorders.rglob(name)).read_bytes()
+        assert recorded == unrecorded, name
+    assert list(with_recorders.rglob("Fel1.out"))
+    assert not list(without_recorders.rglob("Fel1.out"))

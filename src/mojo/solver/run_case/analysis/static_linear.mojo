@@ -17,6 +17,7 @@ from solver.assembly import (
     assemble_global_stiffness_and_internal_native_soa,
     assemble_global_stiffness_and_internal,
     assemble_global_stiffness_and_internal_soa,
+    assemble_internal_forces_typed_soa,
 )
 from solver.banded import banded_gaussian_elimination, estimate_bandwidth_typed
 from solver.profile import (
@@ -243,4 +244,19 @@ def run_static_linear(
             mpc_row_offsets,
             mpc_dof_pool,
             mpc_coeff_pool,
+        )
+
+    if len(domain.assembly.force_basic_q):
+        # Stiffness assembly precedes the solve. Update force-beam history at
+        # the solved displacement before recorders or live queries read it.
+        _ = assemble_internal_forces_typed_soa(
+            model.assembly,
+            domain.assembly,
+            active_element_load_state,
+            frame2d_elem_indices,
+            quad_elem_indices,
+            1.0,
+            u,
+            force_beam_column2d_scratch,
+            force_beam_column3d_scratch,
         )

@@ -67,6 +67,7 @@ def force_beam_column3d_fiber_state_count(num_points: Int) -> Int:
 struct ForceBeamColumn3dScratch(Copyable, Movable):
     var reuse_trial_state: Bool
     var corotational_states: List[Corotational3dState]
+    var response_rotation: Optional[Corotational3dState]
     var integration_cache: BeamIntegrationCache
     var R: Beam3dMat3
     var u_local: Beam3dVec12
@@ -131,6 +132,7 @@ struct ForceBeamColumn3dScratch(Copyable, Movable):
     def __init__(out self):
         self.reuse_trial_state = False
         self.corotational_states = []
+        self.response_rotation = None
         self.integration_cache = BeamIntegrationCache()
         self.R = Beam3dMat3(fill=0.0)
         self.mixed_geometry = StaticTuple[Float64, 5](fill=0.0)
@@ -2654,7 +2656,7 @@ def force_beam_column3d_fiber_global_tangent_and_internal(
 
 
 def force_beam_column3d_fiber_global_tangent_and_internal[
-    use_cached_tangent: Bool = False
+    use_cached_tangent: Bool = False, read_only_response: Bool = False
 ](
     elem_index: Int,
     x1: Float64,
@@ -2693,7 +2695,7 @@ def force_beam_column3d_fiber_global_tangent_and_internal[
     record_thermal_state: Bool = False,
 ):
     if sec_def.added_shear_flexibility_y != 0.0 or sec_def.added_shear_flexibility_z != 0.0:
-        _force_beam_column3d_fiber_with_section[True, use_cached_tangent](
+        _force_beam_column3d_fiber_with_section[True, use_cached_tangent, read_only_response](
             elem_index,
             x1,
             y1,
@@ -2731,7 +2733,7 @@ def force_beam_column3d_fiber_global_tangent_and_internal[
             record_thermal_state,
         )
     else:
-        _force_beam_column3d_fiber_with_section[False, use_cached_tangent](
+        _force_beam_column3d_fiber_with_section[False, use_cached_tangent, read_only_response](
             elem_index,
             x1,
             y1,
@@ -2771,7 +2773,7 @@ def force_beam_column3d_fiber_global_tangent_and_internal[
 
 
 def _force_beam_column3d_fiber_with_section[
-    has_shear: Bool, use_cached_tangent: Bool
+    has_shear: Bool, use_cached_tangent: Bool, read_only_response: Bool
 ](
     elem_index: Int,
     x1: Float64,
@@ -2937,7 +2939,14 @@ def _force_beam_column3d_fiber_with_section[
     var torsion_basic: Float64
     var corotational = Optional[Corotational3dTrial]()
     if geom_transf == "Corotational":
-        var state = scratch.corotational_trial(elem_index, u_elem_global)
+        var state: Corotational3dState
+        comptime if read_only_response:
+            state = (
+                scratch.response_rotation.value() if scratch.response_rotation else Corotational3dState()
+            )
+            state.update(u_elem_global)
+        else:
+            state = scratch.corotational_trial(elem_index, u_elem_global)
         corotational = Corotational3dTrial(scratch.R, L, u_elem_global, state)
         ref basic = corotational.value().basic
         v_basic_0 = basic[0]
@@ -2957,37 +2966,42 @@ def _force_beam_column3d_fiber_with_section[
         ) = _force_beam_column3d_basic_state(scratch.u_local, inv_L)
 
     if sec_def.nd_section:
-        var basic: SectionVector = [
-            v_basic_0,
-            v_basic_1,
-            v_basic_2,
-            v_basic_3,
-            v_basic_4,
-            torsion_basic,
-        ]
-        var loads: List[SectionVector] = []
-        for ip in range(num_int_pts):
-            var load = beam3d_section_load_response(
-                element_loads,
-                elem_load_offsets,
-                elem_load_pool,
-                elem_index,
-                load_scale,
-                scratch.integration_cache.xis[ip] * L,
+        var result = NDSectionResponse()
+        if read_only_response:
+            for j in range(6):
+                result.force[j] = force_basic_q_state[force_basic_q_offset + j]
+        else:
+            var basic: SectionVector = [
+                v_basic_0,
+                v_basic_1,
+                v_basic_2,
+                v_basic_3,
+                v_basic_4,
+                torsion_basic,
+            ]
+            var loads: List[SectionVector] = []
+            for ip in range(num_int_pts):
+                var load = beam3d_section_load_response(
+                    element_loads,
+                    elem_load_offsets,
+                    elem_load_pool,
+                    elem_index,
+                    load_scale,
+                    scratch.integration_cache.xis[ip] * L,
+                    L,
+                )
+                loads.append([load[0], load[2], load[1], load[3], load[4], 0.0])
+            result = nd_force_beam_response(
+                sec_def.nd_section.value(),
+                elem_state_offset,
                 L,
+                scratch.integration_cache.xis,
+                scratch.integration_cache.weights,
+                basic,
+                loads,
             )
-            loads.append([load[0], load[2], load[1], load[3], load[4], 0.0])
-        var result = nd_force_beam_response(
-            sec_def.nd_section.value(),
-            elem_state_offset,
-            L,
-            scratch.integration_cache.xis,
-            scratch.integration_cache.weights,
-            basic,
-            loads,
-        )
-        for j in range(5):
-            force_basic_q_state[force_basic_q_offset + j] = result.force[j]
+            for j in range(6):
+                force_basic_q_state[force_basic_q_offset + j] = result.force[j]
         nd_beam3d_basic_to_global(
             inv_L,
             geom_transf,
@@ -3013,11 +3027,11 @@ def _force_beam_column3d_fiber_with_section[
         var initialized = force_basic_q_state[history_offset] != 0.0
         var state = read_mixed_beam_history(force_basic_q_state, history_offset, 5, num_int_pts)
         var displacement: List[Float64] = [v_basic_0, v_basic_1, v_basic_2, v_basic_3, v_basic_4]
-        if not initialized and sec_def.elastic_force_points:
+        if not initialized and not read_only_response and sec_def.elastic_force_points:
             elastic_force_section_flexibilities(
                 sec_def.mixed_points, scratch.integration_cache, L, state
             )
-        elif not initialized:
+        elif not initialized and not read_only_response:
             var initial = MixedBeamLinearization(5)
             var zero: List[Float64] = [0.0, 0.0, 0.0, 0.0, 0.0]
             for point in range(num_int_pts):
@@ -3052,7 +3066,9 @@ def _force_beam_column3d_fiber_with_section[
         if sec_def.mixed_geom_nonlinear and corotational:
             current_length = corotational.value().length
         var previous_axial_force = state.force[0]
-        if not initialized or not scratch.reuse_trial_state or displacement != state.basic:
+        if not read_only_response and (
+            not initialized or not scratch.reuse_trial_state or displacement != state.basic
+        ):
             if sec_def.elastic_force_points:
                 elastic_force_update_basic(displacement, state)
             else:
@@ -3149,7 +3165,10 @@ def _force_beam_column3d_fiber_with_section[
                 sec_def.mixed_points[0].torsional_rigidity * torsion_basic / current_length
             )
             torsion_k = sec_def.mixed_points[num_int_pts - 1].torsional_rigidity / current_length
-        force_basic_q_state[kz_offset + num_int_pts + 5] = torsion_force
+        if read_only_response:
+            torsion_force = force_basic_q_state[kz_offset + num_int_pts + 5]
+        else:
+            force_basic_q_state[kz_offset + num_int_pts + 5] = torsion_force
         scratch.elastic_basic_force = StaticTuple[Float64, 6](q0, q1, q2, q3, q4, torsion_force)
         if corotational:
             _force_beam_column3d_corotational_response(
@@ -3260,7 +3279,7 @@ def _force_beam_column3d_fiber_with_section[
         + remaining_4 * remaining_4
         + twist_increment * twist_increment
     )
-    var read_cached_tangent = False
+    var read_cached_tangent = read_only_response
     comptime if use_cached_tangent:
         # Eigenanalysis reads the last successful element tangent, including
         # when a distributed load would otherwise trigger a compatibility update.
@@ -3413,6 +3432,9 @@ def _force_beam_column3d_fiber_with_section[
     var torsion_k = 0.0
     if G > 0.0 and J > 0.0:
         torsion_k = G * J * inv_L
+    var q_basic_5 = torsion_k * torsion_basic
+    if read_only_response:
+        q_basic_5 = torsion_k * force_basic_q_state[basic_state_offset + 5]
     if geom_transf == "Corotational":
         _force_beam_column3d_corotational_response(
             corotational.value(),
@@ -3421,7 +3443,7 @@ def _force_beam_column3d_fiber_with_section[
             q2,
             q3,
             q4,
-            torsion_k * torsion_basic,
+            q_basic_5,
             torsion_k,
             fe5,
             fe6,
@@ -3440,7 +3462,6 @@ def _force_beam_column3d_fiber_with_section[
     if geom_transf == "PDelta":
         _beam3d_add_axial_geometric_stiffness_flat(scratch.k_local_flat, q0, inv_L)
 
-    var q_basic_5 = torsion_k * torsion_basic
     _beam3d_assemble_local_force_from_basic(q0, q1, q2, q3, q4, q_basic_5, inv_L, scratch.f_local)
     if has_elem_loads:
         scratch.f_local[0] += fe5

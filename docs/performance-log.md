@@ -118,6 +118,7 @@ example reads the committed beam force from the session.
 
 | Date | Change | Result | Status |
 | --- | --- | --- | --- |
+| 2026-12-08 | Element recorders and live queries read stored force-beam state instead of re-running the element, as OpenSees `getResponse` does. | Quiet paired `abtime` against `34dd11dd`, five rounds. Ex8 pushover was 1.557× at 1t (2.947 → 1.888 s) and 1.573× at 8t (1.737 → 1.115 s). Ex7 pushover was 1.103× at 1t (0.088 → 0.080 s) and 1.142× at 8t (0.052 → 0.043 s). Ex8 correctors fell from 6,951 to 3,385, the count it already had with its Element recorders removed. | kept |
 | 2026-11-27 | Thread sweeps by estimated work (integration points × fibers or layers) instead of element count. The old rule needed 64 elements, so Ex7/Ex8 (42 expensive elements) never threaded. | Ex8 pushover 7.35 s → 1.89 s (8t). | kept |
 | 2026-11-27 | Compute-then-scatter threading for 2D fiber frames, quads, u-p elements and bricks. Scatter stays serial in element order, so results are bit-identical for any thread count. | Ex5 dynamic 0.60 s → 0.20 s; soil column `total_stress_single` 9.5 s → 2.7 s (8t) and 5.5 s (1t). | kept |
 | 2026-11-27 | 3D local-to-global stiffness rotation as two block products over contiguous inline storage. The old version indexed tuples at run time. | It was 16% of Ex8 pushover and 46% of the laterally loaded pile; now 0.4%. Pile 449 ms → 165 ms, lateral spreading 203 ms → 52 ms (1t). | kept |
