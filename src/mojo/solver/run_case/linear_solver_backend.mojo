@@ -470,6 +470,8 @@ struct LinearSolverBackend(ElementMatrixSink, Movable):
     var lu_pivots: List[Int]
     var lapack_rhs_unchanged: Bool
     var dense_failed_pivot: Int
+    # Scratch for the solves. The pivoted BandGeneral elimination also keeps
+    # the current column here; every solve writes an entry before it reads it.
     var solve_work: List[Float64]
     var sparse_symbolic_ready: Bool
     var sparse_col_start: List[Int]
@@ -489,8 +491,8 @@ struct LinearSolverBackend(ElementMatrixSink, Movable):
     var band_general_values: List[Float64]
     var band_general_dense_fallback: Bool
     # Banded LU with partial pivoting (used when the no-pivot band LU would
-    # need a row interchange): rows of width 3 * half_bw + 1 holding columns
-    # [i - kl, i + kl + ku], the step-k multipliers, and the pivot rows.
+    # need a row interchange): the eliminated rows in the layout of
+    # `_band_lu_layout`, the step-k multipliers, and the pivot rows.
     var band_general_pivoted: Bool
     # Set when the last factorization needed a row interchange. The next one
     # then starts with partial pivoting instead of retrying without it.
@@ -990,7 +992,7 @@ def _ensure_banded_general_storage(mut backend: LinearSolverBackend, n: Int, hal
         backend.reuse.reset()
     if len(backend.band_general_factors) != size:
         resize_huge(backend.band_general_factors, size, 0.0)
-    var pivot_size = n * (3 * half_bw + 1)
+    var pivot_size = n * _band_lu_layout(n, half_bw).width
     if len(backend.band_lu_values) != pivot_size:
         resize_huge(backend.band_lu_values, pivot_size, 0.0)
     if len(backend.band_lu_lower) != n * half_bw:
@@ -1403,17 +1405,100 @@ def _vector_dot(
     return sum
 
 
+@fieldwise_init
+struct _BandLULayout(TrivialRegisterPassable):
+    """Where the pivoted band LU keeps column j of row i: slot
+    `i * stride + j + offset`, in rows of `width` slots."""
+
+    var stride: Int
+    var offset: Int
+    var width: Int
+
+    @always_inline
+    def slot(self, row: Int, col: Int) -> Int:
+        return row * self.stride + col + self.offset
+
+
 @always_inline
-def _copy_band_rows_with_fill(
-    dst: MutPointer[Float64, _], src: MutPointer[Float64, _], n: Int, src_width: Int, width: Int
+def _band_lu_layout(n: Int, kl: Int) -> _BandLULayout:
+    """Row layout of the pivoted band LU.
+
+    Row i needs columns [i - kl, i + 2 * kl]: its band and the fill that row
+    exchanges can bring. Band rows hold exactly those 3 * kl + 1 columns. When
+    that is at least n, full rows of n columns are shorter: the Ex8 pushover
+    matrix (n = 174, kl = 162) copies and clears 174 slots per row instead of
+    487. Each layout keeps a row's columns contiguous, so the elimination and
+    the solve only differ in `stride` and `offset`.
+    """
+    if 3 * kl + 1 >= n:
+        return _BandLULayout(n, 0, n)
+    return _BandLULayout(3 * kl, kl, 3 * kl + 1)
+
+
+@always_inline
+def _copy_band_rows_to_lu(
+    dst: MutPointer[Float64, _], src: MutPointer[Float64, _], n: Int, kl: Int
 ):
-    """Copy n rows of src_width values into rows of width values. Only the
-    extra slots for pivot fill need to be cleared."""
+    """Copy the band rows of `src` (column j of row i at
+    i * (2 * kl + 1) + j - i + kl) into the LU rows of `dst`, and clear the
+    fill columns (i + kl, i + 2 * kl]. The elimination and the solve read no
+    other slot of row i, and no column outside the matrix."""
+    var layout = _band_lu_layout(n, kl)
+    var src_width = 2 * kl + 1
     for i in range(n):
-        var row = dst.unsafe_offset(i * width)
-        unsafe_memcpy(dest=row, src=src.unsafe_offset(i * src_width), count=src_width)
-        for offset in range(src_width, width):
-            row[unsafe_offset=offset] = 0.0
+        var first = max(0, i - kl)
+        var last = min(n - 1, i + kl)
+        unsafe_memcpy(
+            dest=dst.unsafe_offset(layout.slot(i, first)),
+            src=src.unsafe_offset(i * src_width + first - i + kl),
+            count=last - first + 1,
+        )
+        for j in range(last + 1, min(n - 1, i + 2 * kl) + 1):
+            dst[unsafe_offset=layout.slot(i, j)] = 0.0
+
+
+@always_inline
+def _first_max_abs(column: MutPointer[Float64, _], count: Int) -> Int:
+    """Offset of the pivot in column[0 .. count), as a sequential scan that
+    keeps only strictly larger magnitudes picks it (reference BLAS IDAMAX):
+    the first entry of largest magnitude. A NaN is never picked, and a NaN at
+    offset 0 stays the pivot, since nothing compares larger than it."""
+    comptime width = simd_width_of[DType.float64]()
+    var first = abs(column[unsafe_offset=0])
+    # A lane takes a candidate only when the ordered compare is true, so the
+    # lanes hold no NaN unless `first` is NaN, and then no lane changes.
+    var lanes = SIMD[DType.float64, width](first)
+    var j = 1
+    while j + width <= count:
+        var candidates = abs(column.unsafe_load[width=width](j))
+        lanes = candidates.gt(lanes).select(candidates, lanes)
+        j += width
+    var best = lanes.reduce_max()
+    while j < count:
+        var candidate = abs(column[unsafe_offset=j])
+        if candidate > best:
+            best = candidate
+        j += 1
+    if not (best > first):
+        return 0
+    for i in range(1, count):
+        if abs(column[unsafe_offset=i]) == best:
+            return i
+    return 0
+
+
+@always_inline
+def _divide_into(
+    dst: MutPointer[Float64, _], src: MutPointer[Float64, _], divisor: Float64, count: Int
+):
+    """dst[j] = src[j] / divisor for j < count. Division is correctly rounded
+    in every lane, so each quotient equals the scalar one."""
+    comptime width = simd_width_of[DType.float64]()
+
+    def body[w: Int](j: Int) {imm}:
+        dst.unsafe_store(j, src.unsafe_load[width=w](j) / SIMD[DType.float64, w](divisor))
+
+    vectorize[width](count, body)
 
 
 def _try_factorize_band_general_pivoted(
@@ -1437,43 +1522,45 @@ def _try_factorize_band_general_pivoted(
     Started without the unpivoted attempt (`after_unpivoted=False`), this run
     also fails where that attempt would have failed before its first exchange,
     so the result never depends on which path ran first.
+
+    Each step copies column k into `solve_work`, which every solve refills
+    before reading. The pivot search scans that copy with the rules of a
+    scalar scan (`_first_max_abs`), and one vector division of it gives the
+    multipliers, which go to `band_lu_lower` only: nothing reads the
+    eliminated slots of the LU rows. So the pivots, multipliers and U are bit
+    for bit those of the scalar elimination this replaced.
     """
     var n = backend.free_count
     var kl = backend.band_general_half_bandwidth
     var ku = kl
-    var width = 2 * kl + ku + 1
-    var src_width = 2 * kl + 1
-    # Row i stores column j at i * width + (j - i + kl).
-    _copy_band_rows_with_fill(
-        backend.band_lu_values.unsafe_ptr(),
-        backend.band_general_values.unsafe_ptr(),
-        n,
-        src_width,
-        width,
+    var layout = _band_lu_layout(n, kl)
+    var stride = layout.stride
+    _copy_band_rows_to_lu(
+        backend.band_lu_values.unsafe_ptr(), backend.band_general_values.unsafe_ptr(), n, kl
     )
+    _ensure_vector_storage(backend.solve_work, n)
+    var a = backend.band_lu_values.unsafe_ptr()
+    var lower = backend.band_lu_lower.unsafe_ptr()
+    var column = backend.solve_work.unsafe_ptr()
     var eps = 0.0
     var ju = 0
     var exchanged = False
     var unpivoted_search = not after_unpivoted
     for k in range(n):
-        var i1 = k + kl
-        if i1 > n - 1:
-            i1 = n - 1
-        var pivot_row = k
-        var pivot_abs = abs(backend.band_lu_values[k * width + kl])
-        for row in range(k + 1, i1 + 1):
-            var candidate = abs(backend.band_lu_values[row * width + (k - row + kl)])
-            if candidate > pivot_abs:
-                pivot_abs = candidate
-                pivot_row = row
+        var count = min(kl, n - 1 - k) + 1
+        var diag_slot = layout.slot(k, k)
+        for t in range(count):
+            column[unsafe_offset=t] = a[unsafe_offset=diag_slot + t * stride]
+        var pivot_row = k + _first_max_abs(column, count)
+        var pivot_abs = abs(column[unsafe_offset=pivot_row - k])
         if unpivoted_search and isnan(pivot_abs):
             # This search keeps a NaN diagonal as the pivot, as LAPACK's IDAMAX
             # does. The unpivoted search skips it: it fails when no other entry
             # of the column is nonzero, and otherwise hands over to this
             # elimination, which keeps the NaN pivot.
             var nonzero_below = False
-            for row in range(k + 1, i1 + 1):
-                if abs(backend.band_lu_values[row * width + (k - row + kl)]) > 0.0:
+            for t in range(1, count):
+                if abs(column[unsafe_offset=t]) > 0.0:
                     nonzero_below = True
                     break
             if not nonzero_below:
@@ -1483,38 +1570,32 @@ def _try_factorize_band_general_pivoted(
         if pivot_abs <= eps:
             backend.dense_failed_pivot = k
             return False
-        var j_max = k + kl + ku
-        if j_max > n - 1:
-            j_max = n - 1
+        var j_max = min(k + kl + ku, n - 1)
         ju = max(ju, min(pivot_row + ku, n - 1))
         backend.band_lu_pivots[k] = pivot_row
         if pivot_row != k:
             exchanged = True
             unpivoted_search = False
-            for j in range(k, j_max + 1):
-                var slot_k = k * width + (j - k + kl)
-                var slot_p = pivot_row * width + (j - pivot_row + kl)
-                var tmp = backend.band_lu_values[slot_k]
-                backend.band_lu_values[slot_k] = backend.band_lu_values[slot_p]
-                backend.band_lu_values[slot_p] = tmp
-        var diag = backend.band_lu_values[k * width + kl]
+            var pivot_slot = layout.slot(pivot_row, k)
+            for offset in range(j_max - k + 1):
+                var tmp = a[unsafe_offset=diag_slot + offset]
+                a[unsafe_offset=diag_slot + offset] = a[unsafe_offset=pivot_slot + offset]
+                a[unsafe_offset=pivot_slot + offset] = tmp
+            var pivot_entry = column[unsafe_offset=pivot_row - k]
+            column[unsafe_offset=pivot_row - k] = column[unsafe_offset=0]
+            column[unsafe_offset=0] = pivot_entry
+        var diag = column[unsafe_offset=0]
         if abs(diag) <= eps:
             backend.dense_failed_pivot = k
             return False
-        for i in range(k + 1, i1 + 1):
-            var ik_slot = i * width + (k - i + kl)
-            var factor = backend.band_lu_values[ik_slot] / diag
-            backend.band_lu_values[ik_slot] = factor
-            backend.band_lu_lower[k * kl + (i - k - 1)] = factor
+        var multipliers = lower.unsafe_offset(k * kl)
+        _divide_into(multipliers, column.unsafe_offset(1), diag, count - 1)
+        for t in range(count - 1):
+            var factor = multipliers[unsafe_offset=t]
             if factor == 0.0:
                 continue
-            _band_row_axpy(
-                backend.band_lu_values.unsafe_ptr(),
-                i * width + (k + 1 - i + kl),
-                k * width + kl + 1,
-                factor,
-                ju - k,
-            )
+            # Row k + 1 + t from column k + 1 on, minus factor times row k.
+            _band_row_axpy(a, diag_slot + (t + 1) * stride + 1, diag_slot + 1, factor, ju - k)
     backend.band_general_dense_fallback = False
     backend.band_general_expect_pivot = exchanged
     if exchanged:
@@ -1532,18 +1613,19 @@ def _store_band_general_unpivoted_factor(mut backend: LinearSolverBackend):
     var n = backend.free_count
     var kl = backend.band_general_half_bandwidth
     var width = 2 * kl + 1
-    var lu_width = 3 * kl + 1
+    var layout = _band_lu_layout(n, kl)
     var dst = backend.band_general_factors.unsafe_ptr()
     var lu = backend.band_lu_values.unsafe_ptr()
     var lower = backend.band_lu_lower.unsafe_ptr()
     for k in range(n):
         var count = min(kl, n - 1 - k)
+        var diag = layout.slot(k, k)
         for offset in range(1, count + 1):
             dst[unsafe_offset=k * width + offset - 1] = lower[unsafe_offset=k * kl + offset - 1]
             dst[unsafe_offset=(k + offset) * width + width - offset] = lu[
-                unsafe_offset=k * lu_width + kl + offset
+                unsafe_offset=diag + offset
             ]
-        dst[unsafe_offset=k * width + kl] = lu[unsafe_offset=k * lu_width + kl]
+        dst[unsafe_offset=k * width + kl] = lu[unsafe_offset=diag]
 
 
 def _solve_band_general_pivoted(
@@ -1552,7 +1634,7 @@ def _solve_band_general_pivoted(
     var n = backend.free_count
     var kl = backend.band_general_half_bandwidth
     var ku = kl
-    var width = 2 * kl + ku + 1
+    var layout = _band_lu_layout(n, kl)
     if len(solution_out) != n:
         solution_out.resize(n, 0.0)
     _ensure_vector_storage(backend.solve_work, n)
@@ -1583,10 +1665,9 @@ def _solve_band_general_pivoted(
         var j1 = i + kl + ku
         if j1 > n - 1:
             j1 = n - 1
-        var sum = backend.solve_work[i] - _vector_dot(
-            lu_ptr, i * width + kl + 1, x_ptr, i + 1, j1 - i
-        )
-        solution_out[i] = sum / backend.band_lu_values[i * width + kl]
+        var diag = layout.slot(i, i)
+        var sum = backend.solve_work[i] - _vector_dot(lu_ptr, diag + 1, x_ptr, i + 1, j1 - i)
+        solution_out[i] = sum / backend.band_lu_values[diag]
 
 
 def _factorize_band_spd_loaded(mut backend: LinearSolverBackend) -> Bool:
@@ -3844,7 +3925,7 @@ def _note_factor_structure(mut backend: LinearSolverBackend):
             stats.factor_nnz = n * n
         elif backend.band_general_pivoted:
             stats.kernel = LinearKernel.BandLUPivoted
-            stats.factor_nnz = n * (3 * half_bw + 1)
+            stats.factor_nnz = n * _band_lu_layout(n, half_bw).width
         else:
             stats.kernel = LinearKernel.BandLU
             stats.factor_nnz = n * (2 * half_bw + 1)

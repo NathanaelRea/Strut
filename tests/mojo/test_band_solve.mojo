@@ -1,5 +1,6 @@
-from std.math import isnan, nan
+from std.math import inf, isnan, nan
 from std.memory import bitcast
+from std.sys import simd_width_of
 from std.testing import assert_equal, assert_false, assert_true, TestSuite
 
 from solver.assembly.context import SparseStageStorage
@@ -8,6 +9,8 @@ from solver.run_case.input_types import AnalysisInput
 from solver.run_case.linear_solver_backend import (
     HASH_WIDTH,
     LinearSolverBackend,
+    _band_lu_layout,
+    _first_max_abs,
     factorize,
     hash_add,
     hash_lanes_add,
@@ -171,6 +174,317 @@ def test_band_general_nan_pivot_matches_unpivoted_start() raises:
         solve(primed, rhs, primed_solution)
         assert_true(isnan(fresh_solution[0]))
         _assert_same_bits(fresh_solution, primed_solution)
+
+
+# Vectorized pivoted elimination. Its pivot search, multipliers and row layout
+# must give exactly what the scalar elimination it replaced gave.
+
+
+def _scan_first_max_abs(column: List[Float64]) -> Int:
+    """The scalar pivot scan: keep only strictly larger magnitudes."""
+    var best = 0
+    var best_abs = abs(column[0])
+    for i in range(1, len(column)):
+        if abs(column[i]) > best_abs:
+            best_abs = abs(column[i])
+            best = i
+    return best
+
+
+def _vector_first_max_abs(column: List[Float64]) -> Int:
+    var copy = column.copy()
+    return _first_max_abs(copy.unsafe_ptr(), len(copy))
+
+
+def test_first_max_abs_keeps_the_scan_rules() raises:
+    var not_a_number = nan[DType.float64]()
+    var infinity = inf[DType.float64]()
+    # The first of equal magnitudes wins, and offset 0 wins every tie.
+    assert_equal(_vector_first_max_abs([1.0, -3.0, 3.0, 2.0]), 1)
+    assert_equal(_vector_first_max_abs([-5.0, 5.0, -5.0]), 0)
+    assert_equal(_vector_first_max_abs([0.0, -0.0, 0.0]), 0)
+    assert_equal(_vector_first_max_abs([1.0, -infinity, infinity]), 1)
+    # A NaN at offset 0 stays the pivot. A NaN below is never chosen.
+    assert_equal(_vector_first_max_abs([not_a_number, 4.0, 9.0]), 0)
+    assert_equal(_vector_first_max_abs([1.0, not_a_number, 0.5]), 0)
+    assert_equal(_vector_first_max_abs([0.0, not_a_number, 0.0]), 0)
+    assert_equal(_vector_first_max_abs([0.5, not_a_number, 2.0]), 2)
+    # Every length up to four vectors plus a tail, with ties, signed zeros,
+    # infinities and NaNs in the vector lanes and in the tail.
+    comptime width = simd_width_of[DType.float64]()
+    var levels: List[Float64] = [
+        0.0,
+        -0.0,
+        1.0,
+        -1.0,
+        2.5,
+        -2.5,
+        4.0,
+        not_a_number,
+        infinity,
+    ]
+    var state = UInt64(2024)
+    for count in range(1, 4 * width + 4):
+        for _ in range(64):
+            var column: List[Float64] = []
+            for _ in range(count):
+                state = state * 6364136223846793005 + 1442695040888963407
+                column.append(levels[Int(state >> 33) % len(levels)])
+            assert_equal(_vector_first_max_abs(column), _scan_first_max_abs(column))
+
+
+@fieldwise_init
+struct _ScalarBandLU(Movable):
+    """What the scalar pivoted elimination produced."""
+
+    # The step whose column had no usable pivot, or -1.
+    var failed_pivot: Int
+    var exchanged: Bool
+    var pivots: List[Int]
+    # The step-k multipliers at k * kl.
+    var lower: List[Float64]
+    # n x n, row-major: row k holds U from column k on.
+    var rows: List[Float64]
+
+
+def _scalar_band_lu(matrix: List[List[Float64]], kl: Int) -> _ScalarBandLU:
+    """The pivoted band elimination as written before it was vectorized, on
+    dense rows: a pivot scan that keeps strictly larger magnitudes, one scalar
+    division per multiplier, row exchanges over columns k to k + 2 kl, and row
+    updates that stop at LAPACK's `ju` and skip zero multipliers."""
+    var n = len(matrix)
+    var a: List[Float64] = []
+    for i in range(n):
+        for j in range(n):
+            a.append(matrix[i][j] if abs(i - j) <= kl else 0.0)
+    var pivots: List[Int] = []
+    pivots.resize(n, 0)
+    var lower: List[Float64] = []
+    lower.resize(n * kl, 0.0)
+    var exchanged = False
+    var ju = 0
+    for k in range(n):
+        var i1 = min(k + kl, n - 1)
+        var pivot_row = k
+        var pivot_abs = abs(a[k * n + k])
+        for row in range(k + 1, i1 + 1):
+            if abs(a[row * n + k]) > pivot_abs:
+                pivot_abs = abs(a[row * n + k])
+                pivot_row = row
+        if pivot_abs <= 0.0:
+            return _ScalarBandLU(k, exchanged, pivots^, lower^, a^)
+        ju = max(ju, min(pivot_row + kl, n - 1))
+        pivots[k] = pivot_row
+        if pivot_row != k:
+            exchanged = True
+            for j in range(k, min(k + 2 * kl, n - 1) + 1):
+                var tmp = a[k * n + j]
+                a[k * n + j] = a[pivot_row * n + j]
+                a[pivot_row * n + j] = tmp
+        var diag = a[k * n + k]
+        for i in range(k + 1, i1 + 1):
+            var factor = a[i * n + k] / diag
+            lower[k * kl + i - k - 1] = factor
+            if factor == 0.0:
+                continue
+            for j in range(k + 1, ju + 1):
+                a[i * n + j] = a[i * n + j] - factor * a[k * n + j]
+    return _ScalarBandLU(-1, exchanged, pivots^, lower^, a^)
+
+
+def _assert_same_value(actual: Float64, expected: Float64) raises:
+    assert_equal(bitcast[DType.uint64](actual), bitcast[DType.uint64](expected))
+
+
+def _assert_factors_match(backend: LinearSolverBackend, expected: _ScalarBandLU) raises:
+    """The backend's factors, in whichever layout it stored them, against the
+    scalar elimination's, bit for bit."""
+    assert_equal(backend.dense_failed_pivot, expected.failed_pivot)
+    if expected.failed_pivot >= 0:
+        return
+    var n = backend.free_count
+    var kl = backend.band_general_half_bandwidth
+    var width = 2 * kl + 1
+    var layout = _band_lu_layout(n, kl)
+    assert_equal(backend.band_general_pivoted, expected.exchanged)
+    for k in range(n):
+        if expected.exchanged:
+            assert_equal(backend.band_lu_pivots[k], expected.pivots[k])
+        for t in range(min(kl, n - 1 - k)):
+            var multiplier: Float64
+            if expected.exchanged:
+                multiplier = backend.band_lu_lower[k * kl + t]
+            else:
+                multiplier = backend.band_general_factors[k * width + t]
+            _assert_same_value(multiplier, expected.lower[k * kl + t])
+        for j in range(k, min(k + 2 * kl, n - 1) + 1):
+            var upper = expected.rows[k * n + j]
+            if expected.exchanged:
+                _assert_same_value(backend.band_lu_values[layout.slot(k, j)], upper)
+            elif j - k <= kl:
+                # Unpivoted layout: upper column j sits at the end of row j.
+                var slot = k * width + kl if j == k else j * width + width - (j - k)
+                _assert_same_value(backend.band_general_factors[slot], upper)
+            else:
+                # Without an exchange nothing fills in beyond the band.
+                _assert_same_value(upper, 0.0)
+
+
+def _pivoting_band_matrix(n: Int, kl: Int, seed: Int) -> List[List[Float64]]:
+    """A band matrix of half-bandwidth kl that needs row exchanges: small or
+    zero diagonals, a third of the entries exact zeros of either sign, and
+    few distinct magnitudes, so pivot candidates tie."""
+    var levels: List[Float64] = [
+        0.0,
+        0.0,
+        0.0,
+        -0.0,
+        0.5,
+        -0.5,
+        1.0,
+        -1.0,
+        0.75,
+        1.0 / 3.0,
+        -2.0 / 7.0,
+        1.25,
+    ]
+    var state = UInt64(seed) * 2654435761 + 1
+    var matrix: List[List[Float64]] = []
+    for i in range(n):
+        var row: List[Float64] = []
+        for j in range(n):
+            var value = 0.0
+            if abs(i - j) <= kl:
+                state = state * 6364136223846793005 + 1442695040888963407
+                value = levels[Int(state >> 33) % len(levels)]
+                if i == j:
+                    value *= 0.25
+            row.append(value)
+        matrix.append(row^)
+    if kl > 0:
+        # The backend reads the half-bandwidth off the nonzero entries.
+        matrix[n - 1][n - 1 - kl] = 0.625
+    return matrix^
+
+
+def test_pivoted_elimination_matches_scalar_elimination() raises:
+    # Random band matrices of many widths, in both row layouts and on both
+    # sides of the switch between them, started pivoted and unpivoted.
+    var shapes: List[Tuple[Int, Int]] = [
+        (1, 0),
+        (2, 1),
+        (6, 0),
+        (7, 2),
+        (8, 2),
+        (13, 4),
+        (14, 4),
+        (20, 1),
+        (24, 7),
+        (33, 16),
+        (40, 3),
+        (64, 9),
+        (64, 21),
+        (30, 29),
+    ]
+    var metrics = RuntimeProfileMetrics()
+    var exchanging = 0
+    var factored = 0
+    for shape in shapes:
+        var n = shape[0]
+        var kl = shape[1]
+        for seed in range(4):
+            var matrix = _pivoting_band_matrix(n, kl, 100 * n + 10 * kl + seed)
+            var expected = _scalar_band_lu(matrix, kl)
+            for primed in [False, True]:
+                var backend = _band_backend(n)
+                load_reduced_matrix(backend, matrix)
+                assert_equal(backend.band_general_half_bandwidth, kl)
+                backend.band_general_expect_pivot = primed
+                _ = try_factorize_loaded(backend, metrics)
+                _assert_factors_match(backend, expected)
+                if expected.failed_pivot < 0:
+                    factored += 1
+                    if expected.exchanged:
+                        exchanging += 1
+    # Three quarters of these factor, and most of those exchange rows
+    # (94 and 86 of 112).
+    assert_true(factored >= 6 * len(shapes))
+    assert_true(exchanging >= 5 * len(shapes))
+
+
+def _assert_small_residual(matrix: List[List[Float64]], x: List[Float64], b: List[Float64]) raises:
+    var norm_a = 0.0
+    var norm_x = 0.0
+    var norm_b = 0.0
+    var residual = 0.0
+    for i in range(len(matrix)):
+        var row_sum = 0.0
+        var product = 0.0
+        for j in range(len(matrix)):
+            row_sum += abs(matrix[i][j])
+            product += matrix[i][j] * x[j]
+        norm_a = max(norm_a, row_sum)
+        norm_x = max(norm_x, abs(x[i]))
+        norm_b = max(norm_b, abs(b[i]))
+        residual = max(residual, abs(product - b[i]))
+    assert_true(residual <= 1.0e-12 * (norm_a * norm_x + norm_b))
+
+
+def _narrow_exchanging_matrix(n: Int, kl: Int, seed: Int) -> List[List[Float64]]:
+    """A band matrix whose small diagonals need a row exchange at most steps."""
+    var matrix = _banded_matrix(n, kl, seed)
+    for i in range(n):
+        matrix[i][i] = Float64(i % 3 + 1) / 64.0
+    return matrix^
+
+
+def test_band_rows_when_the_band_is_narrow() raises:
+    # Rows hold columns [i - kl, i + 2 kl] until that is n columns or more.
+    assert_equal(_band_lu_layout(7, 2).width, 7)
+    assert_equal(_band_lu_layout(8, 2).width, 7)
+    assert_equal(_band_lu_layout(8, 2).stride, 6)
+    assert_equal(_band_lu_layout(8, 2).offset, 2)
+    assert_equal(_band_lu_layout(7, 2).stride, 7)
+    assert_equal(_band_lu_layout(7, 2).offset, 0)
+
+    var n = 48
+    var kl = 4
+    var metrics = _counting_metrics()
+    var rhs = _rhs(n)
+    var first = _narrow_exchanging_matrix(n, kl, 41)
+    var second = _narrow_exchanging_matrix(n, kl, 43)
+    var solutions: List[List[Float64]] = []
+    for matrix in [first.copy(), second.copy()]:
+        var fresh = _band_backend(n)
+        load_reduced_matrix(fresh, matrix)
+        assert_true(try_factorize_loaded(fresh, metrics))
+        assert_true(fresh.band_general_pivoted)
+        assert_equal(len(fresh.band_lu_values), n * (3 * kl + 1))
+        _assert_factors_match(fresh, _scalar_band_lu(matrix, kl))
+        var solution = _solution(fresh, rhs)
+        _assert_small_residual(matrix, solution, rhs)
+        # Started pivoted, it stores and solves the same bits.
+        var primed = _band_backend(n)
+        load_reduced_matrix(primed, matrix)
+        primed.band_general_expect_pivot = True
+        assert_true(try_factorize_loaded(primed, metrics))
+        _assert_same_bits(_solution(primed, rhs), solution)
+        solutions.append(solution^)
+
+    # One backend, factorizations between solves. The elimination uses the
+    # solve's scratch, and kept factors must not depend on it.
+    var backend = _band_backend(n)
+    var factorizations = metrics.tangent_factorizations
+    var skipped = metrics.tangent_factorizations_skipped
+    for step in range(5):
+        var index = 0 if step != 2 else 1
+        var matrix = first.copy() if index == 0 else second.copy()
+        load_reduced_matrix(backend, matrix)
+        assert_true(try_factorize_loaded(backend, metrics))
+        _assert_same_bits(_solution(backend, rhs), solutions[index])
+    # Steps 0, 2 and 3 factor; steps 1 and 4 keep the factors.
+    assert_equal(metrics.tangent_factorizations, factorizations + 3)
+    assert_equal(metrics.tangent_factorizations_skipped, skipped + 2)
 
 
 # Factorization reuse. Every solution below must equal, bit for bit, the one
