@@ -81,6 +81,7 @@ from solver.run_case.linear_solver_backend import (
     LinearSolverBackend,
     clear,
     try_factorize_loaded,
+    ReusedFactorization,
     initialize_symbolic_from_pattern,
     save_sparse_stage,
     initialize_structure,
@@ -366,13 +367,15 @@ def _transient_residual(
     mut link_rate_acceleration: List[Float64],
     mut link_rate_force: List[Float64],
     integration: TransientIntegrator,
+    force_only: Bool = False,
 ) raises:
     """R_f at the current trial state.
 
     With `assemble_tangent`, the tangent is assembled into `mats.assembler` and
     the uncollapsed internal force left in `F_int_full`, so the next Newton
     iteration can use them instead of evaluating every element again at the
-    same displacement.
+    same displacement. `force_only` leaves the internal force there but no
+    tangent, for a next iteration that keeps its tangent.
     """
     ref assembly_model = model.assembly
     ref elem_dof_offsets = assembly_model.elem_dof_offsets
@@ -411,7 +414,30 @@ def _transient_residual(
             len(mats.supports.dofs) > 0,
         )
     var capture = mats.has_trial_element_rayleigh
-    if assemble_tangent or capture:
+    if assemble_tangent and force_only and not capture:
+        var force_only_sink = NullMatrixSink()
+        assemble_global_stiffness_and_internal_native_soa(
+            assembly_model,
+            assembly_state,
+            profile,
+            active_loads,
+            elem_dof_offsets,
+            elem_free_pool,
+            frame2d_elem_indices,
+            quad_elem_indices,
+            1.0,
+            u,
+            force_beam_column2d_scratch,
+            force_beam_column3d_scratch,
+            assembly_scratch,
+            force_only_sink,
+            F_int_full,
+            v_full,
+            dt,
+            domain_time=t,
+            record_events=False,
+        )
+    elif assemble_tangent or capture:
         var saved_matrix: List[Float64] = []
         var saved_support: List[Float64] = []
         if not assemble_tangent:
@@ -1947,7 +1973,18 @@ def run_transient_nonlinear(
         rayleigh_beta_k_init != 0.0 or need_initial_tangent
     )
     var need_comm_damp_tangent = need_link_rayleigh_filter and rayleigh_beta_k_comm != 0.0
+    # The iteration's link filter feeds the current-stiffness term. It also
+    # takes the excluded links out of the support columns of imposed motions.
+    # The committed-stiffness term copies those columns at commit when no
+    # sweep assembles the accepted state again, as when NormUnbalance accepts.
+    var need_iteration_link_filter = need_link_rayleigh_filter and (
+        need_current_damp_tangent
+        or (need_comm_damp_tangent and not use_penalty and len(mats.supports.dofs) > 0)
+    )
     var backend = LinearSolverBackend()
+    # ModifiedNewton -initial forms the same K_eff at every step while dt and
+    # the damping stay fixed. Keep its factors instead of factoring it again.
+    var initial_factor = ReusedFactorization()
     if not uses_explicit_diagonal:
         initialize_structure(backend, analysis, free_count)
         # OpenSees' profile LDLᵀ factorization accepts negative pivots beyond the
@@ -2386,6 +2423,25 @@ def run_transient_nonlinear(
     var krylov_history = KrylovHistory()
     var bfgs_history = BFGSHistory()
     var linear_correction: List[Float64] = []
+    # An iteration that keeps its tangent may sweep the elements for forces
+    # only. Besides the algorithm's own tangent, the assembled stiffness is
+    # read by current-stiffness damping, by the matrix updates in the
+    # iteration, and at commit by committed-stiffness damping, which takes
+    # the last iteration's matrix when the converged state was assembled.
+    var tangent_sweeps_counted = model.assembly.state_counts_tangent_sweeps()
+    var force_only_allowed = (
+        not need_current_damp_tangent
+        and rayleigh_beta_k == 0.0
+        and not need_comm_tangent
+        and not element_rayleigh[0]
+        and not matrix_only
+        and not is_kr_alpha
+        and len(mats.asd_initial_tangents) == 0
+        and len(mats.asd_t3_initial_tangents) == 0
+        and len(mats.updating_shell_masses) == 0
+        and len(mats.ssp_quad_up_rayleigh.initial) == 0
+        and not tangent_sweeps_counted
+    )
     var step_limit = steps
     var step = 0
     while current_time_increment < target_time_increment if adaptive else step < step_limit:
@@ -2694,9 +2750,70 @@ def run_transient_nonlinear(
                             mpc_coeff_pool,
                             len(mats.supports.dofs) > 0,
                         )
+                var krylov_max_dim = attempt_krylov_max_dim
+                if krylov_max_dim > free_count:
+                    krylov_max_dim = free_count
+                var acceleration_tangent = secant_history.tangent(
+                    attempt_algorithm_tag, acceleration_options, iteration
+                ) if accelerated else NewtonTangent.Reuse
+                var need_tangent_matrix: Bool
+                if express:
+                    need_tangent_matrix = iteration == 0 and not reuse_express_tangent
+                elif accelerated:
+                    need_tangent_matrix = acceleration_tangent != NewtonTangent.Reuse
+                elif bfgs:
+                    need_tangent_matrix = bfgs_history.refresh
+                elif attempt_algorithm_mode == NonlinearAlgorithmMode.Newton:
+                    if attempt_algorithm_tag == AnalysisAlgorithmTag.Broyden:
+                        need_tangent_matrix = (
+                            not tangent_initialized or broyden_history.updates == broyden_count
+                        )
+                    elif attempt_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton:
+                        need_tangent_matrix = (
+                            not tangent_initialized or len(krylov_history.updates) > krylov_max_dim
+                        )
+                    else:
+                        need_tangent_matrix = True
+                elif attempt_algorithm_mode == NonlinearAlgorithmMode.ModifiedNewton:
+                    need_tangent_matrix = not tangent_initialized
+                else:
+                    need_tangent_matrix = not tangent_initialized
+                if (
+                    need_tangent_matrix
+                    and attempt_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton
+                ):
+                    krylov_history.reset()
+                # An iteration that keeps its tangent, or ModifiedNewton -initial,
+                # which takes K_init, reads no assembled stiffness.
+                var skip_tangent_assembly = force_only_allowed and (
+                    not need_tangent_matrix
+                    or attempt_algorithm_mode == NonlinearAlgorithmMode.ModifiedNewtonInitial
+                )
                 profile.open(PROFILE_FRAME_ASSEMBLE_STIFFNESS)
                 if assembled_at_trial:
                     assembled_at_trial = False
+                elif skip_tangent_assembly:
+                    var force_only_sink = NullMatrixSink()
+                    assemble_global_stiffness_and_internal_native_soa(
+                        model.assembly,
+                        domain.assembly,
+                        profile,
+                        active_element_load_state,
+                        elem_dof_offsets,
+                        elem_free_pool,
+                        frame2d_elem_indices,
+                        quad_elem_indices,
+                        1.0,
+                        u,
+                        force_beam_column2d_scratch,
+                        force_beam_column3d_scratch,
+                        assembly_scratch,
+                        force_only_sink,
+                        F_int,
+                        v,
+                        dt,
+                        domain_time=t,
+                    )
                 else:
                     mats.assembler.capture_element_rayleigh = element_rayleigh[0]
                     assemble_global_stiffness_and_internal_native_soa(
@@ -2735,39 +2852,6 @@ def run_transient_nonlinear(
                     bearing_state_ids, uniaxial_states
                 ) or shell_cache.asd_update_failed(uniaxial_states):
                     break
-                var krylov_max_dim = attempt_krylov_max_dim
-                if krylov_max_dim > free_count:
-                    krylov_max_dim = free_count
-                var acceleration_tangent = secant_history.tangent(
-                    attempt_algorithm_tag, acceleration_options, iteration
-                ) if accelerated else NewtonTangent.Reuse
-                var need_tangent_matrix: Bool
-                if express:
-                    need_tangent_matrix = iteration == 0 and not reuse_express_tangent
-                elif accelerated:
-                    need_tangent_matrix = acceleration_tangent != NewtonTangent.Reuse
-                elif bfgs:
-                    need_tangent_matrix = bfgs_history.refresh
-                elif attempt_algorithm_mode == NonlinearAlgorithmMode.Newton:
-                    if attempt_algorithm_tag == AnalysisAlgorithmTag.Broyden:
-                        need_tangent_matrix = (
-                            not tangent_initialized or broyden_history.updates == broyden_count
-                        )
-                    elif attempt_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton:
-                        need_tangent_matrix = (
-                            not tangent_initialized or len(krylov_history.updates) > krylov_max_dim
-                        )
-                    else:
-                        need_tangent_matrix = True
-                elif attempt_algorithm_mode == NonlinearAlgorithmMode.ModifiedNewton:
-                    need_tangent_matrix = not tangent_initialized
-                else:
-                    need_tangent_matrix = not tangent_initialized
-                if (
-                    need_tangent_matrix
-                    and attempt_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton
-                ):
-                    krylov_history.reset()
                 if has_transformation_mpc:
                     profile.open(PROFILE_FRAME_CONSTRAINTS)
                     _collapse_vector_by_mpc_reusing(
@@ -2779,7 +2863,11 @@ def run_transient_nonlinear(
                     )
                     profile.close(PROFILE_FRAME_CONSTRAINTS)
                 reaction_internal_current = True
-                if need_link_rayleigh_filter:
+                # Only the current-stiffness Rayleigh term reads the filtered
+                # link matrices here. The filtered support columns also reach
+                # the committed-stiffness term at commit. The main assembly has
+                # already set every link at this displacement.
+                if need_iteration_link_filter:
                     _assemble_link_filter_pair(
                         model.assembly,
                         domain.assembly,
@@ -3169,12 +3257,27 @@ def run_transient_nonlinear(
                                     value += mats.penalty.stiffness[slot]
                                 mats.k_effective[slot] = value
                             load_pattern_values(backend, mats.pattern, mats.k_effective)
-                        elif not reuse_modified_tangent:
+                            if not try_factorize_loaded(backend, runtime_metrics):
+                                break
+                        elif attempt_algorithm_mode == NonlinearAlgorithmMode.ModifiedNewtonInitial:
+                            mats.form_effective(
+                                tangent_a, tangent_v, has_zero_length_dampers, tangent_u
+                            )
+                            if not initial_factor.matches(backend, mats.k_effective):
+                                load_pattern_values(backend, mats.pattern, mats.k_effective)
+                                if not try_factorize_loaded(backend, runtime_metrics):
+                                    break
+                                initial_factor.capture(backend, mats.k_effective)
+                        elif reuse_modified_tangent:
+                            # -factorOnce factors the matrix the backend already holds.
+                            if not try_factorize_loaded(backend, runtime_metrics):
+                                break
+                        else:
                             mats.load_effective(
                                 backend, tangent_a, tangent_v, has_zero_length_dampers, tangent_u
                             )
-                        if not try_factorize_loaded(backend, runtime_metrics):
-                            break
+                            if not try_factorize_loaded(backend, runtime_metrics):
+                                break
                         k_eff_initialized = True
                     if did_factor:
                         profile.record_interval(PROFILE_FRAME_FACTORIZE, fac_start_us)
@@ -3303,6 +3406,24 @@ def run_transient_nonlinear(
                     and not line_search
                     and not has_zero_length_dampers
                 )
+                # The next iteration of ModifiedNewton keeps its tangent, and
+                # KrylovNewton keeps it until its subspace is full.
+                var next_keeps_tangent = (
+                    not bfgs
+                    and not accelerated
+                    and not express
+                    and (
+                        attempt_algorithm_mode != NonlinearAlgorithmMode.Newton
+                        or (
+                            attempt_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton
+                            and len(krylov_history.updates)
+                            < min(attempt_krylov_max_dim, free_count)
+                        )
+                    )
+                )
+                var updated_force_only = (
+                    reuse_updated_assembly and force_only_allowed and next_keeps_tangent
+                )
                 if attempt_algorithm_tag == AnalysisAlgorithmTag.Broyden:
                     broyden_history.record_residual(R_f, free_count)
                 if line_search or check_updated_residual or check_bfgs_residual:
@@ -3353,6 +3474,7 @@ def run_transient_nonlinear(
                         link_rate_acceleration,
                         link_rate_force,
                         integration,
+                        force_only=updated_force_only,
                     )
                     if bearing_update_failed(
                         bearing_state_ids, uniaxial_states
@@ -3671,14 +3793,17 @@ def run_transient_nonlinear(
                         domain_time=t,
                     )
 
-                # The soil state still needs a final trial update. Use the same
-                # tangent path for other integrators, bearings and reaction output.
+                # The accepted state still needs a final trial update. Only
+                # committed-stiffness damping reads the matrix of this sweep.
+                # Keep the tangent path for other integrators, bearings and
+                # reaction output, and for thermal shells, which count the
+                # sweeps that form a tangent. Soil models took this path first.
                 if (
                     standard_newmark
-                    and has_soil_materials
                     and not need_comm_tangent
                     and not record_reactions
                     and len(bearing_state_ids) == 0
+                    and (has_soil_materials or not tangent_sweeps_counted)
                 ):
                     var force_only_sink = NullMatrixSink()
                     assemble_accepted_state(force_only_sink)
@@ -3767,6 +3892,9 @@ def run_transient_nonlinear(
                         mats.element_rayleigh_support_committed,
                     )
                 copy_values(mats.k_comm, mats.assembler.values)
+                # The support columns of the last assembly. The iteration's link
+                # filter has already filtered them unless a later assembly
+                # replaced them. The commit-time filter below comes too late.
                 mats.support_k_comm = mats.assembler.support_values.copy()
                 mats.ssp_quad_up_rayleigh.capture_committed(
                     mats.assembler, shell_cache, elem_dof_offsets, elem_free_pool
@@ -3789,7 +3917,9 @@ def run_transient_nonlinear(
                     shell_cache.shell,
                     False,
                 )
-                if need_link_rayleigh_filter:
+                # The committed-stiffness Rayleigh term is the only reader of
+                # the filtered link matrices at commit.
+                if need_comm_damp_tangent:
                     _assemble_link_filter_pair(
                         model.assembly,
                         domain.assembly,
@@ -3798,16 +3928,12 @@ def run_transient_nonlinear(
                         elem_free_pool,
                         F_link_scratch,
                     )
-                    if need_comm_damp_tangent:
-                        link_filtered_values(
-                            mats.k_comm_damp,
-                            mats.k_comm,
-                            mats.k_link_all,
-                            mats.k_link_rayleigh,
-                        )
-                else:
-                    if need_comm_damp_tangent:
-                        copy_values(mats.k_comm_damp, mats.k_comm)
+                    link_filtered_values(
+                        mats.k_comm_damp,
+                        mats.k_comm,
+                        mats.k_link_all,
+                        mats.k_link_rayleigh,
+                    )
         profile.open(PROFILE_FRAME_UNIAXIAL_COMMIT_ALL)
         if len(mats.updating_shell_masses) > 0:
             _update_nonlinear_shell_mass(mats, shell_cache, u)

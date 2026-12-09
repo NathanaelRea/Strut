@@ -397,8 +397,11 @@ def _frame3d_compute_batch[
     start: Int,
     count: Int,
     workers: Int,
+    tangent: Bool = True,
 ):
     """Evaluate elements [start, start + count) into scratch.matrices/forces.
+
+    Without `tangent`, only the forces are copied out.
 
     Large batches use contiguous ranges. Small batches assign elements as
     workers finish. Each worker uses its own scratch, and each element owns
@@ -451,12 +454,13 @@ def _frame3d_compute_batch[
             worker_k[unsafe_offset=worker],
             worker_f[unsafe_offset=worker],
         )
-        var matrix = matrices.unsafe_offset(local_idx * FRAME3D_MATRIX_SIZE)
-        for row in range(FRAME3D_DOFS):
-            var source = worker_k[unsafe_offset=worker][row].unsafe_ptr()
-            var destination = matrix.unsafe_offset(row * FRAME3D_DOFS)
-            for col in range(FRAME3D_DOFS):
-                destination[unsafe_offset=col] = source[unsafe_offset=col]
+        if tangent:
+            var matrix = matrices.unsafe_offset(local_idx * FRAME3D_MATRIX_SIZE)
+            for row in range(FRAME3D_DOFS):
+                var source = worker_k[unsafe_offset=worker][row].unsafe_ptr()
+                var destination = matrix.unsafe_offset(row * FRAME3D_DOFS)
+                for col in range(FRAME3D_DOFS):
+                    destination[unsafe_offset=col] = source[unsafe_offset=col]
         var force = forces.unsafe_offset(local_idx * FRAME3D_DOFS)
         var force_source = worker_f[unsafe_offset=worker].unsafe_ptr()
         for a in range(FRAME3D_DOFS):
@@ -559,6 +563,7 @@ def _assemble_frame3d_native_soa_indices[
         if not scratch.has_corotational:
             workers = scratch.plan.worker_count(0, element_count)
 
+    var tangent = backend.accepts_element_matrices()
     if workers > 1:
         scratch.ensure_workers(workers, min(FRAME3D_BATCH, element_count))
         var ctx = _Frame3dComputeContext(
@@ -601,19 +606,20 @@ def _assemble_frame3d_native_soa_indices[
             if runtime_metrics.enabled:
                 t_batch_start = Int(perf_counter_ns())
             _frame3d_compute_batch[use_cached_tangent](
-                ctx, force_beam_column3d_scratch, start, count, batch_workers
+                ctx, force_beam_column3d_scratch, start, count, batch_workers, tangent
             )
             # Scatter on this thread in element order, so sums match the serial loop.
             for local_idx in range(count):
                 var e = frame3d_elem_indices[start + local_idx]
-                backend.add_element_matrix_flat(
-                    e,
-                    elem_free_pool,
-                    elem_free_offsets[e],
-                    FRAME3D_DOFS,
-                    force_beam_column3d_scratch.matrices,
-                    local_idx * FRAME3D_MATRIX_SIZE,
-                )
+                if tangent:
+                    backend.add_element_matrix_flat(
+                        e,
+                        elem_free_pool,
+                        elem_free_offsets[e],
+                        FRAME3D_DOFS,
+                        force_beam_column3d_scratch.matrices,
+                        local_idx * FRAME3D_MATRIX_SIZE,
+                    )
                 var dof_offset = elem_dof_offsets[e]
                 var force_offset = local_idx * FRAME3D_DOFS
                 for a in range(FRAME3D_DOFS):
@@ -706,7 +712,10 @@ def _assemble_frame3d_native_soa_indices[
                 t0,
             )
             _profile_scope_close(do_profile, events, events_need_comma, frame_assemble_fiber, t0)
-        backend.add_element_matrix(e, elem_free_pool, elem_free_offsets[e], FRAME3D_DOFS, k_elem12)
+        if tangent:
+            backend.add_element_matrix(
+                e, elem_free_pool, elem_free_offsets[e], FRAME3D_DOFS, k_elem12
+            )
         var dof_offset = elem_dof_offsets[e]
         for a in range(FRAME3D_DOFS):
             F_int[elem_dof_pool[dof_offset + a]] += f_elem12[a]

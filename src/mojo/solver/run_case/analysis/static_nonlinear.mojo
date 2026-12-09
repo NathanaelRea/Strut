@@ -56,12 +56,15 @@ from solver.run_case.linear_solver_backend import (
     refactor_from_pattern_if_needed,
     refactor_loaded_if_needed,
     try_factorize_loaded,
+    refactor_from_pattern_reusing,
+    ReusedFactorization,
     load_pattern_values,
     static_determinant_sign,
     solve,
 )
 from solver.sparse_pattern import (
     ElementScatterMap,
+    NullMatrixSink,
     SparseAssembler,
     SparsePattern,
     build_elem_free_pool,
@@ -510,6 +513,11 @@ def run_static_nonlinear_load_control(
             runtime_metrics.active_nnz = 0
             runtime_metrics.active_profile_size = 0
     var backend = LinearSolverBackend()
+    # ModifiedNewton -initial loads the same matrix at every step. Keep its
+    # factors while the backend still holds them.
+    var initial_factor = ReusedFactorization()
+    # Thermal shells count the sweeps that form a tangent, so they keep it.
+    var tangent_sweeps_counted = model.assembly.state_counts_tangent_sweeps()
     var native_direct_backend_available = (
         not harmonic
         and not use_penalty
@@ -986,6 +994,40 @@ def run_static_nonlinear_load_control(
                         material_domain_step=load_control_time - committed_time,
                         domain_time=load_control_time,
                     )
+                elif (
+                    not refresh_tangent
+                    or attempt_algorithm_mode == NonlinearAlgorithmMode.ModifiedNewtonInitial
+                ) and not tangent_sweeps_counted:
+                    # This iteration reads no assembled tangent: it keeps the
+                    # previous one, or ModifiedNewton -initial uses K_init.
+                    var force_only_sink = NullMatrixSink()
+                    assemble_global_stiffness_and_internal_native_soa(
+                        model.assembly,
+                        domain.assembly,
+                        profile,
+                        active_element_load_state,
+                        elem_dof_offsets,
+                        elem_free_pool_sparse,
+                        frame2d_elem_indices,
+                        quad_elem_indices,
+                        1.0,
+                        u,
+                        force_beam_column2d_scratch,
+                        force_beam_column3d_scratch,
+                        assembly_scratch,
+                        force_only_sink,
+                        F_int,
+                        material_domain_step=load_control_time - committed_time,
+                        domain_time=load_control_time,
+                    )
+                    if has_transformation_mpc:
+                        _collapse_vector_by_mpc_reusing(
+                            F_int,
+                            mpc_row_offsets,
+                            mpc_dof_pool,
+                            mpc_coeff_pool,
+                            mpc_force_work,
+                        )
                 else:
                     assemble_global_stiffness_and_internal_native_soa(
                         model.assembly,
@@ -1179,6 +1221,17 @@ def run_static_nonlinear_load_control(
                     elif use_native_direct_solve:
                         if not refactor_loaded_if_needed(
                             backend, refresh_tangent, runtime_metrics, force_refactor
+                        ):
+                            break
+                    elif attempt_algorithm_mode == NonlinearAlgorithmMode.ModifiedNewtonInitial:
+                        if not refactor_from_pattern_reusing(
+                            backend,
+                            sparse_pattern,
+                            K_ff_values,
+                            refresh_tangent,
+                            runtime_metrics,
+                            initial_factor,
+                            force_refactor,
                         ):
                             break
                     else:
@@ -1772,6 +1825,11 @@ def run_static_nonlinear_displacement_control(
     F_int.resize(total_dofs, 0.0)
 
     var backend = LinearSolverBackend()
+    # ModifiedNewton -initial loads the same matrix at every step. Keep its
+    # factors while the backend still holds them.
+    var initial_factor = ReusedFactorization()
+    # Thermal shells count the sweeps that form a tangent, so they keep it.
+    var tangent_sweeps_counted = model.assembly.state_counts_tangent_sweeps()
     var native_direct_backend_available = (
         not use_penalty
         and not has_transformation_mpc
@@ -2464,6 +2522,47 @@ def run_static_nonlinear_displacement_control(
                                 material_domain_step=load_factor - lambda_base,
                                 domain_time=load_factor,
                             )
+                        elif (
+                            (
+                                not refresh_tangent
+                                or iteration_algorithm_mode
+                                == NonlinearAlgorithmMode.ModifiedNewtonInitial
+                            )
+                            and not sparse_assembler.capture_tangent_scratch
+                            and acceleration_tangent != NewtonTangent.NoTangent
+                            and not tangent_sweeps_counted
+                        ):
+                            # This iteration reads no assembled tangent: it keeps
+                            # the previous one, or ModifiedNewton -initial uses K_init.
+                            var force_only_sink = NullMatrixSink()
+                            assemble_global_stiffness_and_internal_native_soa(
+                                model.assembly,
+                                domain.assembly,
+                                profile,
+                                active_element_load_state,
+                                elem_dof_offsets,
+                                elem_free_pool_sparse,
+                                frame2d_elem_indices,
+                                quad_elem_indices,
+                                1.0,
+                                u,
+                                force_beam_column2d_scratch,
+                                force_beam_column3d_scratch,
+                                assembly_scratch,
+                                force_only_sink,
+                                F_int,
+                                material_domain_step=load_factor - lambda_base,
+                                domain_time=load_factor,
+                                reuse_sfi3d_trial=is_predictor,
+                            )
+                            if has_transformation_mpc:
+                                _collapse_vector_by_mpc_reusing(
+                                    F_int,
+                                    mpc_row_offsets,
+                                    mpc_dof_pool,
+                                    mpc_coeff_pool,
+                                    mpc_force_work,
+                                )
                         else:
                             assemble_global_stiffness_and_internal_native_soa(
                                 model.assembly,
@@ -2664,13 +2763,13 @@ def run_static_nonlinear_displacement_control(
                         elif (
                             iteration_algorithm_mode == NonlinearAlgorithmMode.ModifiedNewtonInitial
                         ):
-                            if not refactor_from_pattern_if_needed(
+                            if not refactor_from_pattern_reusing(
                                 backend,
                                 sparse_pattern,
                                 K_init_values,
                                 not tangent_factored,
                                 runtime_metrics,
-                                False,
+                                initial_factor,
                             ):
                                 break
                         else:

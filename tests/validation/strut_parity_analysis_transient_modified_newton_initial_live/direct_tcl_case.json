@@ -1,0 +1,15 @@
+{
+  "name": "strut_parity_analysis_transient_modified_newton_initial_live",
+  "entry_tcl": "tests/fixtures/strut_parity/analysis_nonlinear_transient_benchmark.tcl",
+  "tcl_source_version": "3.8.0",
+  "tcl_prelude": [
+    "set algoCmd {algorithm ModifiedNewton -initial}",
+    "set testCmd {test NormDispIncr 1.0e-12 1000 0}",
+    "set rayleighCmd {rayleigh 0.3 0.0 0.0 0.0}",
+    "set recordModes 1"
+  ],
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "replay_tcl": "live"
+}
