@@ -268,19 +268,71 @@ def test_threaded_factor_bytes_match_serial() raises:
                 _same_bits(x, expected)
 
 
-def test_threaded_failure_in_leaf_and_root() raises:
+def _dag_task_of(solver: SparseLDLT, panel: Int) -> Int:
+    # The DAG task that factors `panel`: a leaf subtree or the panel's own front.
+    for u in range(len(solver._dag_panel)):
+        var begin = solver._dag_post_begin[u]
+        if begin < 0:
+            if solver._dag_panel[u] == panel:
+                return u
+            continue
+        for k in range(begin, solver._dag_post_end[u]):
+            if solver._panel_post[k] == panel:
+                return u
+    return -1
+
+
+def test_threaded_failure_in_leaf_split_front_and_root() raises:
+    # A zero row and column keep the input finite, so the scale scan passes
+    # and the zero pivot stops the threaded numeric factorization itself.
+    # Permuted column 0 fails in a leaf subtree task while other workers
+    # run. An interior front split across workers fails inside its slot.
+    # Column n - 1 fails in the root after every other front, so the
+    # negative pivots counted before it match a serial attempt. Each time,
+    # the next factorization must match the serial factor bytes.
     var matrix = make_lattice(10, 10, 24, 6, True)
-    var solver = SparseLDLT(8)
-    solver.analyze(matrix.n, matrix.col_ptr, matrix.rows)
-    var rhs = make_rhs(matrix.n)
-    for column in [solver._order[0], solver._order[matrix.n - 1], solver._order[matrix.n // 2]]:
-        var broken = matrix.values.copy()
-        broken[matrix.col_ptr[column]] = nan[DType.float64]()
-        assert_true(not solver.factorize(broken))
-        assert_true(solver.factorize(matrix.values))
-        var x = rhs.copy()
-        solver.solve(rhs, x)
-        assert_true(relative_residual(matrix, x, rhs) <= 1.0e-10)
+    var n = matrix.n
+    for j in range(0, n, 7):
+        matrix.values[matrix.col_ptr[j]] *= -1.0
+    var rhs = make_rhs(n)
+    var serial = SparseLDLT(1)
+    serial.analyze(n, matrix.col_ptr, matrix.rows)
+    assert_true(serial.factorize(matrix.values))
+    var expected = rhs.copy()
+    serial.solve(rhs, expected)
+    var attempt = SparseLDLT(1)
+    attempt.analyze(n, matrix.col_ptr, matrix.rows)
+    for threads in [2, 8, 16]:
+        var solver = SparseLDLT(threads)
+        solver.analyze(n, matrix.col_ptr, matrix.rows)
+        var leaf = _dag_task_of(solver, solver._panel_of[0])
+        assert_true(leaf >= 0 and solver._dag_post_begin[leaf] >= 0)
+        var root = _dag_task_of(solver, solver._panel_of[n - 1])
+        assert_true(root >= 0 and solver._dag_parent[root] == -1)
+        var split = -1
+        for u in range(len(solver._dag_panel)):
+            if solver._dag_lanes[u] > 1 and solver._dag_parent[u] >= 0:
+                split = solver._panel_start[solver._dag_panel[u]]
+                break
+        assert_true(split > 0)
+        for position in [0, split, n - 1]:
+            var column = solver._order[position]
+            var broken = matrix.values.copy()
+            for j in range(n):
+                for p in range(matrix.col_ptr[j], matrix.col_ptr[j + 1]):
+                    if j == column or matrix.rows[p] == column:
+                        broken[p] = 0.0
+            assert_true(not solver.factorize(broken))
+            if position == n - 1:
+                assert_true(not attempt.factorize(broken))
+                assert_true(attempt.negative_pivots() > 0)
+                assert_equal(solver.negative_pivots(), attempt.negative_pivots())
+            assert_true(solver.factorize(matrix.values))
+            assert_equal(solver.negative_pivots(), serial.negative_pivots())
+            _same_bits(solver._factor, serial._factor)
+            var x = rhs.copy()
+            solver.solve(rhs, x)
+            _same_bits(x, expected)
 
 
 def test_invalid_pattern_reports_error() raises:
