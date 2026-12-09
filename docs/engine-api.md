@@ -26,8 +26,8 @@ result. The Tcl caller keeps its interpreter on the original thread. Closing the
 domain joins the worker. The engine also exposes a stdio adapter for typed
 session commands, including compact repeats.
 
-Use `--interactive-tcl` for Tcl scripts that inspect committed results between
-analyses. The harness selects this mode for manifests marked `interactive_tcl`
+Positional Tcl scripts and `--interactive-tcl` can inspect committed results
+between analyses. The harness selects the live runner for manifests marked `interactive_tcl`
 or `replay_tcl`. Live replay publishes recorder rows to open Tcl channels and
 captures statuses, queries, and domain snapshots. Domains replay publishes
 the domain recorder layout and omits analyze-status rows. The session opens

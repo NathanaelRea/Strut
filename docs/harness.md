@@ -1001,16 +1001,19 @@ displacement is checked in its original units and sign.
 - OpenSees reference outputs are cached by the hash of the input bundle and reference runner in `tests/validation/<case>/reference/.ref_hash`. Set `STRUT_REFRESH_REFERENCE=1` to regenerate.
 - Benchmarks use `scripts/run_benchmarks.py`. Wall-time results go to `benchmark/results/` (`benchmark/results-profile/` with `--profile`). Compute-only results go to `benchmark/results-compute/`. Summary snapshots are archived in `benchmark/archive/` unless `--no-archive` or `--profile` is set.
 - The runner measures wall time with recorders enabled by default. Use `--compute-only` for analysis time with recorders disabled on both engines. Run `uv run run_tests.py` for parity comparisons.
+- Benchmark results in `summary.json` report `strut_tcl_mode` for direct Tcl cases.
 
 ### Native Tcl
 
-`build/strut/strut model.tcl` embeds Tcl 9 and submits the typed case in the
-same process. Set `--output` to choose the results directory, or use
-`--input-tcl model.tcl --output results` to name both paths explicitly.
-Interactive and replay scripts use `--interactive-tcl` and can select
-`--replay-mode live` or `--replay-mode domains`. Validation and benchmarks run
-the staged bundle so each engine sees the same source order and compatibility
-updates. Relative `source` paths resolve from the sourcing file.
+`build/strut/strut model.tcl` embeds Tcl 9 and runs each `analyze` command
+as the script executes. Set `--output` to choose the results directory. Use
+`--input-tcl model.tcl --output results` to evaluate the script in batch and
+then solve the assembled analysis stages.
+Validation and benchmarks run the same prepared bundle in both engines so they
+see the same source order and compatibility updates. Direct Tcl manifests with
+`"replay_tcl": "live"` or `"replay_tcl": "domains"` select the corresponding
+`--replay-mode` on Strut's live runner. Relative `source` paths resolve from
+the sourcing file.
 
 Unsupported commands and forms exit with status 1 and name the command on
 stderr. The batch front end reports unsupported model commands even when

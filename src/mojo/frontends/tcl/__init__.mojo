@@ -26,15 +26,7 @@ from .case_json_export import write_case_json
 from .recorder_metadata import RecorderSource, write_recorder_metadata
 from .session import node_eigen_response_index
 from frontends.opensees.commands.model import handle as model_command
-from .files import (
-    TclFileJournal,
-    FILE_ALIASES,
-    FILE_COMMANDS,
-    enable_file_journal,
-    read_file_journal,
-    save_tcl_file,
-    set_file_context,
-)
+from .files import FILE_ALIASES, FILE_COMMANDS, set_file_context
 from engine_api.builder.recorders import register_recorder_group
 from std.ffi import external_call
 from std.os.path import realpath
@@ -68,13 +60,11 @@ struct TclState:
     var reliability: TclReliability
     var next_recorder_tag: Int
     var recorder_sources: List[RecorderSource]
-    var automatic: Bool
-    var journal_files: Bool
     var evaluated_in_interpreter: Bool
     var model_metadata: ModelMetadata
     var object_classes: Dict[Tuple[String, Int], String]
 
-    def __init__(out self, automatic: Bool, journal_files: Bool):
+    def __init__(out self):
         self.builder = CaseBuilder()
         self.reason = ""
         self.exit_code = None
@@ -82,8 +72,6 @@ struct TclState:
         self.runtime = TclRuntime()
         self.reliability = TclReliability()
         self.next_recorder_tag = 0
-        self.automatic = automatic
-        self.journal_files = journal_files
         self.evaluated_in_interpreter = False
         self.model_metadata = ModelMetadata()
         self.object_classes = {}
@@ -134,27 +122,7 @@ def _dispatch_callback(
             return 0
         var args = TclArgs(interp, words, end)
         if command == "recorder" and node_eigen_response_index(words, end) >= 0:
-            require(state[].automatic, "Node eigen recorder in staged Tcl (use --interactive-tcl)")
-            state[].reason = "recorder: requires live eigenvectors"
-            return cancel_staged_eval(interp)
-        if (
-            state[].automatic
-            and len(state[].builder.input.stages) > 0
-            and command
-            in [
-                "nodeDisp",
-                "nodePressure",
-                "getTime",
-                "getLoadFactor",
-                "getEleLoadData",
-                "eigen",
-                "print",
-                "printModel",
-            ]
-            and not (command in ["print", "printModel"] and end > 1 and args.token(1) == "-JSON")
-        ):
-            state[].reason = command + ": requires live analysis results"
-            return cancel_staged_eval(interp)
+            require(False, "Node eigen recorder in staged Tcl (use --interactive-tcl)")
         var time_format = String()
         if command == "getTime":
             time_format = time_result_format(args)
@@ -180,8 +148,6 @@ def _dispatch_callback(
             result(interp, "")
             return 0
         if command == "logFile":
-            if state[].journal_files and args.count() > 1:
-                save_tcl_file(interp, args.word(1))
             if not configure_log(args):
                 return 1
             state[].evaluated_in_interpreter = True
@@ -237,7 +203,7 @@ def _dispatch_callback(
             state[].commands,
             command,
             args,
-            TclHost(args, state[].automatic),
+            TclHost(args),
             registered_as,
         )
         if command in [
@@ -288,8 +254,6 @@ def _dispatch_callback(
         var message = label + ": " + String(error)
         if String(error).startswith("unsupported ") and state[].reason == "":
             state[].reason = message
-            if state[].automatic:
-                return cancel_staged_eval(interp)
         result(interp, message)
         return 1
 
@@ -297,12 +261,6 @@ def _dispatch_callback(
 def register_family(interp: Raw, context: Raw, callback: Command, names: List[String]):
     for name in names:
         register(interp, name, callback, context)
-
-
-def cancel_staged_eval(interp: Raw) -> Int32:
-    # Prevent catch, finally, and nested source from continuing with speculative results.
-    _ = external_call["Tcl_CancelEval", Int32](interp, Int(0), Int(0), Int32(0x100000))
-    return 1
 
 
 def unsupported(context: Raw, interp: Raw, count: Int32, words: Words) -> Int32:
@@ -322,8 +280,6 @@ def unsupported(context: Raw, interp: Raw, count: Int32, words: Words) -> Int32:
     message = label + ": " + message
     if state[].reason == "":
         state[].reason = message
-    if state[].automatic:
-        return cancel_staged_eval(interp)
     result(interp, message)
     return 1
 
@@ -362,23 +318,8 @@ def load_tcl_case_result(
     recorder_path: String = "",
     case_json_path: String = "",
 ) raises -> TclCaseResult:
-    var journal = TclFileJournal()
-    return evaluate_tcl_case(
-        input_path, compute_only, recorder_path, case_json_path, False, journal
-    )
-
-
-def evaluate_tcl_case(
-    input_path: String,
-    compute_only: Bool,
-    recorder_path: String,
-    case_json_path: String,
-    automatic: Bool,
-    mut journal: TclFileJournal,
-    journal_files: Bool = False,
-) raises -> TclCaseResult:
     var path = realpath(input_path)
-    var state = TclState(automatic, automatic or journal_files)
+    var state = TclState()
     var interp = create_interpreter()
     var alias_code = eval(interp, FILE_ALIASES)
     if alias_code != 0:
@@ -752,7 +693,7 @@ def evaluate_tcl_case(
                 if {[lrange $targetParts 0 [expr {[llength $baseParts] - 1}]] ne $baseParts} {
                     return [::strut_unsupported_file "mkdir outside the source directory"]
                 }
-                return [::strut_io::mkdir $target]
+                return [::strut_file mkdir $target]
             }
             if {$subcommand ni {dirname tail join exists isfile isdirectory extension rootname normalize split pathtype readable}} {
                 return [::strut_unsupported_file $subcommand]
@@ -775,14 +716,10 @@ def evaluate_tcl_case(
         }
     """
     var code = eval(interp, setup + FILE_COMMANDS)
-    if code == 0 and state.journal_files:
-        code = enable_file_journal(interp)
     if code == 0:
         var bytes = path.as_c_string_span()
         code = external_call["Tcl_EvalFile", Int32](interp, bytes.ptr())
     var message = result_string(interp)
-    if state.journal_files:
-        journal = read_file_journal(interp)
     external_call["Tcl_DeleteInterp", NoneType](interp)
     if state.reason != "":
         raise Error("unsupported: " + state.reason)

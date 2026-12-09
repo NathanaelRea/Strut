@@ -115,6 +115,7 @@ struct OpenSeesSession:
     var open_constraints: String
     var equivalent_plain_constraints: Bool
     var open_penalty_overlay: Bool
+    var pending_transformation: Bool
     var modal_count: Int
     var modal_data: List[Float64]
     var modal_standard: Bool
@@ -194,6 +195,7 @@ struct OpenSeesSession:
         self.open_constraints = ""
         self.equivalent_plain_constraints = False
         self.open_penalty_overlay = False
+        self.pending_transformation = False
         self.modal_count = 0
         self.modal_data = []
         self.modal_standard = False
@@ -814,6 +816,7 @@ struct OpenSeesSession:
         self.open_constraints = ""
         self.equivalent_plain_constraints = False
         self.open_penalty_overlay = False
+        self.pending_transformation = False
         self.can_repeat = False
         self.repeat_dt = None
         self.reported_transient_time = None
@@ -876,6 +879,10 @@ struct OpenSeesSession:
             self.builder.analysis_state.eigen_modes = len(eigenvalues)
             self.builder.analysis_state.eigen_standard = standard
             self.builder.analysis_state.eigen_largest = largest and not sorts_ascending
+            if self.open_penalty_overlay and self.builder.analysis_state.transient_analysis:
+                # A pre-motion eigen query initializes the transient analysis.
+                # Later patterns use the same motion rules as staged Tcl.
+                self.builder.analysis_state.eigen_initialized_transient = True
         self.modal_data.clear()
         self.modal_count = len(eigenvalues)
         self.modal_standard = standard
@@ -897,6 +904,11 @@ struct OpenSeesSession:
             requested
         ) else requested
         stage.analysis.constraints_tag = constraint_handler_tag(stage.analysis.constraints)
+        require(
+            stage.analysis.constraints == self.open_constraints
+            and stage.analysis.constraints_tag != ConstraintHandlerTag.Penalty,
+            "eigen with the active session constraint handler",
+        )
         var values = self.solver.eigen(stage^)
         self.modes_ready = True
         return values^
@@ -2300,14 +2312,20 @@ struct OpenSeesSession:
         if (
             command == "constraints"
             and self.open_penalty_overlay
-            and args.count() == 2
+            and self.builder.input.analysis.constraints != "Transformation"
+            and args.count() >= 2
             and args.word(1) == "Transformation"
             and (
                 self.builder.analysis_state.static_analysis
                 or self.builder.analysis_state.transient_analysis
             )
         ):
-            host.write_diagnostic("WARNING can't set handler after analysis is created\n")
+            if host.python_semantics():
+                host.write_diagnostic("WARNING can't set handler after analysis is created\n")
+            else:
+                # Tcl keeps the current handler until a different analysis is created.
+                # The prepared Transformation layout retains the committed gravity state.
+                self.pending_transformation = True
             return Reply()
         if command == "model":
             self.recovered_builder_dimensions = False
@@ -2329,7 +2347,31 @@ struct OpenSeesSession:
                         "section recorder with a lowered 3D beamWithHinges",
                     )
         var settings_before = self.solver_settings_signature(command)
+        var static_before = self.builder.analysis_state.static_analysis
+        var transient_before = self.builder.analysis_state.transient_analysis
+        var variable_before = self.builder.analysis_state.variable_transient_analysis
         var reply = dispatch_builder(self.builder, self.commands, command, args, host)
+        if command in ["constraints", "wipeAnalysis"]:
+            self.pending_transformation = False
+        elif (
+            command == "analysis"
+            and self.pending_transformation
+            and (
+                static_before != self.builder.analysis_state.static_analysis
+                or transient_before != self.builder.analysis_state.transient_analysis
+                or variable_before != self.builder.analysis_state.variable_transient_analysis
+            )
+        ):
+            var previous_analysis = "StaticAnalysis" if static_before else "TransientAnalysis"
+            host.write_diagnostic(
+                "WARNING: analysis .. "
+                + previous_analysis
+                + " already exists => wipeAnalysis not invoked, problems may arise\n"
+            )
+            self.builder.input.analysis.constraints = "Transformation"
+            self.builder.input.analysis.constraints_tag = ConstraintHandlerTag.Transformation
+            self.builder.analysis_state.has_constraints = True
+            self.pending_transformation = False
         if command == "pattern" and args.count() >= 2 and args.token(1) == "UniformExcitation":
             var latest = len(self.builder.input.pattern.excitations) - 1
             var excitation = self.builder.input.pattern.excitations[latest]

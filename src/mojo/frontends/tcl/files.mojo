@@ -1,7 +1,6 @@
 from std.ffi import external_call
-from frontends.opensees.args import expect, require
-from frontends.opensees.commands.log_file import reset_tcl_log
-from .arguments import Raw, create_interpreter, eval, result_string, tcl_string
+from frontends.opensees.args import require
+from .arguments import Raw, eval, result_string
 
 comptime FILE_ALIASES = """
     set ::strut_io_cwd [pwd]
@@ -10,55 +9,10 @@ comptime FILE_ALIASES = """
     }
 """
 
-comptime FILE_JOURNAL = """
-namespace eval ::strut_io {
-    variable journal {}
-    variable savedWrites {}
-}
-
-proc ::strut_io::backup {path} {
-    set channel [::strut_file tempfile backup]
-    ::strut_io_close $channel
-    # Copy to a nonexistent path so Tcl preserves symlinks and directories.
-    ::strut_file delete -- $backup
-    ::strut_file copy -- $path $backup
-    return $backup
-}
-
-# Save the original file once between deletions, even for repeated opens.
-proc ::strut_io::save_for_replay {path} {
-    variable journal
-    variable savedWrites
-    set path [follow_links [::strut_file normalize $path]]
-    if {[dict exists $savedWrites $path]} {
-        return
-    }
-    if {[::strut_file isfile $path]} {
-        lappend journal [list write $path [backup $path]]
-    } elseif {![::strut_file exists $path]} {
-        lappend journal [list create $path {}]
-    }
-    dict set savedWrites $path 1
-}
-
-proc ::strut_io::mkdir {path} {
-    if {[info exists ::strut_journal_files]} {
-        set missing {}
-        set parent $path
-        while {![::strut_file exists $parent]} {
-            lappend missing $parent
-            set parent [::strut_file dirname $parent]
-        }
-        foreach directory [lreverse $missing] {
-            lappend ::strut_io::journal [list mkdir $directory {}]
-        }
-    }
-    ::strut_file mkdir $path
-}
+comptime FILE_PATH_HELPERS = """
+namespace eval ::strut_io {}
 
 proc ::strut_io::delete {base args} {
-    variable journal
-    variable savedWrites
     set options {}
     while {[lindex $args 0] eq "-force"} {
         set options {-force}
@@ -73,22 +27,7 @@ proc ::strut_io::delete {base args} {
         if {$name ne {} && [::strut_file pathtype $name] eq "relative"} {
             set name [::strut_file join $base $name]
         }
-        set path [::strut_file normalize $name]
-        set saved {}
-        if {[info exists ::strut_journal_files]
-            && ![catch {::strut_file lstat $path metadata}]} {
-            set saved [backup $path]
-        }
-        if {[catch {::strut_file delete {*}$options -- $path} message details]} {
-            if {$saved ne {}} {
-                ::strut_file delete -force -- $saved
-            }
-            return -options $details $message
-        }
-        if {$saved ne {}} {
-            lappend journal [list delete $path $saved]
-            set savedWrites {}
-        }
+        ::strut_file delete {*}$options -- [::strut_file normalize $name]
     }
     return {}
 }
@@ -105,7 +44,7 @@ proc ::strut_io::follow_links {path} {
 """
 
 
-comptime FILE_COMMANDS = FILE_JOURNAL + """
+comptime FILE_COMMANDS = FILE_PATH_HELPERS + """
 namespace eval ::strut_io {
     variable channels {}
 }
@@ -203,10 +142,7 @@ proc open {args} {
     }
     set path [::strut_io::resolve_path $raw $mode]
     if {$mode ne "r"} {
-        ::strut_io::mkdir [::strut_file dirname $path]
-        if {[info exists ::strut_journal_files]} {
-            ::strut_io::save_for_replay $path
-        }
+        ::strut_file mkdir [::strut_file dirname $path]
     }
     set channel [::strut_io_open $path $mode]
     dict set ::strut_io::channels $channel 1
@@ -274,122 +210,6 @@ proc ::strut_io::read_script {path} {
     }
 }
 """
-
-
-def enable_file_journal(interp: Raw) -> Int32:
-    return eval(interp, "set ::strut_journal_files 1")
-
-
-def save_tcl_file(interp: Raw, var path: String, create_parent: Bool = False) raises:
-    var name = String("::strut_pending_file")
-    var bytes = path.as_c_string_span()
-    var obj = external_call["Tcl_NewStringObj", Raw](bytes.ptr(), path.byte_length())
-    _ = external_call["Tcl_SetVar2Ex", Int](
-        interp, name.as_c_string_span().ptr(), Int(0), obj, Int32(0)
-    )
-    if create_parent:
-        expect(
-            eval(
-                interp,
-                (
-                    "::strut_io::mkdir [::strut_file dirname [::strut_file normalize"
-                    " $::strut_pending_file]]"
-                ),
-            )
-            == 0,
-            result_string(interp),
-        )
-    expect(
-        eval(interp, "::strut_io::save_for_replay [::strut_file normalize $::strut_pending_file]")
-        == 0,
-        result_string(interp),
-    )
-
-
-def flush_tcl_output():
-    for stream in [4, 8]:
-        var channel = external_call["Tcl_GetStdChannel", Raw](Int32(stream))
-        if Int(channel) != 0:
-            _ = external_call["Tcl_Flush", Int32](channel)
-
-
-struct TclFileJournal(Movable):
-    var entries: String
-
-    def __init__(out self):
-        self.entries = ""
-
-    def append(mut self, later: TclFileJournal):
-        if later.entries != "":
-            self.entries += " " + later.entries
-
-
-def create_file_journal_interp() raises -> Raw:
-    var interp = create_interpreter()
-    if eval(interp, FILE_ALIASES + "rename file ::strut_file\n" + FILE_JOURNAL) == 0:
-        if enable_file_journal(interp) == 0:
-            return interp
-    var message = result_string(interp)
-    external_call["Tcl_DeleteInterp", NoneType](interp)
-    raise Error(message)
-
-
-def _journal_variable(interp: Raw, var name: String) -> String:
-    var entries = external_call["Tcl_GetVar2", Raw](
-        interp, name.as_c_string_span().ptr(), Int(0), Int32(0)
-    )
-    return "" if Int(entries) == 0 else tcl_string(entries)
-
-
-def read_file_journal(interp: Raw) -> TclFileJournal:
-    flush_tcl_output()
-    # Read the variables directly, since a speculative evaluation may have been cancelled.
-    var journal = TclFileJournal()
-    journal.entries = _journal_variable(interp, "::strut_io::journal")
-    return journal^
-
-
-def finish_tcl_journal(journal: TclFileJournal, replay: Bool) raises:
-    if replay:
-        reset_tcl_log()
-    if journal.entries == "":
-        return
-    var interp = create_interpreter()
-    try:
-        var name = String("journal")
-        var contents = journal.entries.copy()
-        var value = contents.as_c_string_span()
-        var obj = external_call["Tcl_NewStringObj", Raw](value.ptr(), contents.byte_length())
-        _ = external_call["Tcl_SetVar2Ex", Int](
-            interp, name.as_c_string_span().ptr(), Int(0), obj, Int32(0)
-        )
-        var cleanup = """
-            foreach entry [lreverse $journal] {
-                lassign $entry action path backup
-                if {$replay} {
-                    switch -- $action {
-                        create {file delete -- $path}
-                        mkdir {
-                            # Preserve directories if an unrelated writer used them.
-                            catch {file delete -- $path}
-                        }
-                        write {file copy -force -- $backup $path}
-                        delete {
-                            file delete -force -- $path
-                            file copy -- $backup $path
-                        }
-                    }
-                }
-                if {$backup ne {}} {
-                    file delete -force -- $backup
-                }
-            }
-        """
-        var code = eval(interp, ("set replay 1\n" if replay else "set replay 0\n") + cleanup)
-        if code != 0:
-            raise Error(result_string(interp))
-    finally:
-        external_call["Tcl_DeleteInterp", NoneType](interp)
 
 
 def set_file_context(interp: Raw, var entry: String) raises:

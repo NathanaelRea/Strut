@@ -5,8 +5,7 @@ from solver.run_case.input_types import CaseInput
 from solver.run_case.recorder_sink import RecorderSink, RecorderStageContext
 from strut_io import make_output_dir, output_file_path
 from tag_types import AnalysisTypeTag, RecorderTypeTag
-from .arguments import Raw, TclArgs
-from .files import save_tcl_file
+from .arguments import TclArgs
 
 
 struct RecorderSource(ImplicitlyCopyable, Movable):
@@ -59,11 +58,9 @@ struct _StagedRecorderFile(ImplicitlyCopyable, Movable):
 
 struct StagedRecorderFiles(Movable):
     var sinks: List[Optional[_StagedRecorderFile]]
-    var journal_interp: Optional[Raw]
 
-    def __init__(out self, journal_interp: Optional[Raw]):
+    def __init__(out self):
         self.sinks = []
-        self.journal_interp = journal_interp
 
     def attach(
         mut self,
@@ -105,10 +102,7 @@ struct StagedRecorderFiles(Movable):
         for entry in self.sinks:
             if entry and entry.value().start_stage == stage:
                 var sink = entry.value().sink
-                if self.journal_interp:
-                    save_tcl_file(self.journal_interp.value(), sink[].path, create_parent=True)
-                else:
-                    make_output_dir(dirname(sink[].path))
+                make_output_dir(dirname(sink[].path))
                 sink[].open_for_write()
 
     def close(mut self) raises:

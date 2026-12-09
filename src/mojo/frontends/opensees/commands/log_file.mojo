@@ -53,11 +53,3 @@ def configure_log[A: CommandArgs](args: A) raises -> Bool:
     log[].file = external_call["fopen", FILE_ptr](path.as_c_string_span(), mode.as_c_string_span())
     # The release checks badbit after open, so a nonexistent parent returns success.
     return True
-
-
-def reset_tcl_log() raises:
-    var log = _stream.get_or_create_ptr()
-    if log[].file:
-        _ = fclose(log[].file)
-    log[].file = FILE_ptr()
-    log[].echo = True

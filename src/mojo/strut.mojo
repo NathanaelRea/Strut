@@ -10,23 +10,13 @@ from json_native import JsonValueTag
 from frontends.tcl import (
     TclCaseResult,
     check_tcl,
-    evaluate_tcl_case,
     load_tcl_case_result,
 )
 from frontends.opensees.commands.recorders import output_stem
-from frontends.tcl.arguments import Raw
-from frontends.tcl.files import (
-    TclFileJournal,
-    create_file_journal_interp,
-    finish_tcl_journal,
-    read_file_journal,
-)
-from frontends.tcl.output_capture import OutputCapture
 from frontends.tcl.recorder_metadata import StagedRecorderFiles, activate_staged_recorders
 from frontends.tcl.session import run_tcl_session_script
 from std.ffi import external_call
 from strut_gpu import require_gpu_backend
-from solver.analysis_failure import is_analysis_failure
 from engine_api import submit_case, run_session_stdio, CaseInput
 from solver.run_case.precheck import precheck_case_input_native, precheck_typed_case
 from solver.run_case.recorder_sink import RecorderStageCallback, RecorderStageContext
@@ -51,7 +41,7 @@ def usage() -> String:
         " --output <dir>\n"
         "       strut --batch <manifest.json> | --session | --help | --version\n"
         "\n"
-        "Positional Tcl scripts try staged analysis first and switch to live when needed.\n"
+        "Positional Tcl scripts run live. Use --input-tcl for staged Tcl evaluation.\n"
         "Options: --backend cpu|gpu|auto, --compute-only, --explain-backend,\n"
         "         --profile <file>, --write-input-bin <file>, --dump-case-input <file>,\n"
         "         --dump-recorders <file>, --emit-case-json <file>"
@@ -176,10 +166,7 @@ def run_cli() raises:
                 or backend == "gpu"
             ):
                 raise Error("use --input-tcl for Tcl input dumps, profiling, or the GPU backend")
-            if interactive or replay_mode != "":
-                interactive_path = positional
-            else:
-                tcl_path = positional
+            interactive_path = positional
         if output_path == "":
             output_path = default_case_output(positional)
     elif interactive:
@@ -266,11 +253,6 @@ def run_cli() raises:
     var loaded: NativeCaseDocument
     if tcl_path != "":
         comptime if get_defined_string["STRUT_WITH_TCL", "1"]() == "1":
-            if positional != "":
-                run_automatic_tcl(
-                    realpath(tcl_path), output_path, compute_only, backend, explain_backend
-                )
-                return
             var outcome: TclCaseResult
             var source = realpath(tcl_path)
             try:
@@ -292,7 +274,6 @@ def run_cli() raises:
                 finish_tcl_exit(exit_code)
                 return
             var load_us = (Int(perf_counter_ns()) - t_load_start) // 1000
-            var journal = TclFileJournal()
             submit_tcl_case(
                 outcome,
                 source,
@@ -301,7 +282,6 @@ def run_cli() raises:
                 load_us,
                 backend,
                 explain_backend,
-                journal,
             )
             finish_tcl_exit(exit_code)
             return
@@ -340,113 +320,6 @@ def run_cli() raises:
     )
 
 
-def run_automatic_tcl(
-    source: String, output: String, compute_only: Bool, backend: String, explain_backend: Bool
-) raises:
-    var stdout = OutputCapture(1)
-    var stderr = OutputCapture(2)
-    var started = Int(perf_counter_ns())
-    var outcome = TclCaseResult(CaseInput(), 0)
-    var journal = TclFileJournal()
-    var replay = False
-    try:
-        outcome = evaluate_tcl_case(source, compute_only, "", "", True, journal)
-    except error:
-        if "load -const in a Tcl pattern" in String(error):
-            finish_tcl_journal(journal, False)
-            stdout.restore(True)
-            stderr.restore(True)
-            report_tcl_error(String(error))
-            return
-        replay = True
-    if not replay and len(outcome.input.stages) > 0:
-        try:
-            precheck_typed_case(outcome.input, not compute_only)
-            submit_tcl_case(
-                outcome,
-                source,
-                output,
-                "",
-                (Int(perf_counter_ns()) - started) // 1000,
-                backend,
-                explain_backend,
-                journal,
-                journal_files=True,
-            )
-        except error:
-            if not is_analysis_failure(error):
-                finish_tcl_journal(journal, False)
-                stdout.restore(True)
-                stderr.restore(True)
-                report_tcl_error(String(error))
-                return
-            replay = True
-    finish_tcl_journal(journal, replay)
-    stdout.restore(not replay)
-    stderr.restore(not replay)
-    if replay:
-        restart_tcl(source, output, compute_only, backend, explain_backend)
-    else:
-        finish_tcl_exit(outcome.exit_code)
-
-
-def restart_tcl(
-    source: String, output: String, compute_only: Bool, backend: String, explain_backend: Bool
-) raises:
-    var stdout = OutputCapture(1)
-    var stderr = OutputCapture(2)
-    var live_error: String
-    try:
-        var exit_code = run_tcl_session_script(source, output, "", compute_only, journal_files=True)
-        stdout.restore(True)
-        stderr.restore(True)
-        finish_tcl_exit(exit_code)
-        return
-    except error:
-        live_error = String(String(error).split("\n")[0])
-    var unsupported = live_error.startswith("unsupported: ")
-    stdout.restore(not unsupported)
-    stderr.restore(not unsupported)
-    if not unsupported:
-        report_tcl_error(live_error)
-        return
-
-    # Plain staged evaluation can finish scripts that hit a live-only restriction.
-    var staged_stdout = OutputCapture(1)
-    var staged_stderr = OutputCapture(2)
-    var journal = TclFileJournal()
-    var started = Int(perf_counter_ns())
-    var exit_code: Int
-    try:
-        var outcome = evaluate_tcl_case(
-            source, compute_only, "", "", False, journal, journal_files=True
-        )
-        exit_code = outcome.exit_code
-        if len(outcome.input.stages) > 0:
-            precheck_typed_case(outcome.input, not compute_only)
-            submit_tcl_case(
-                outcome,
-                source,
-                output,
-                "",
-                (Int(perf_counter_ns()) - started) // 1000,
-                backend,
-                explain_backend,
-                journal,
-                journal_files=True,
-            )
-    except:
-        finish_tcl_journal(journal, True)
-        staged_stdout.restore(False)
-        staged_stderr.restore(False)
-        report_tcl_error(live_error)
-        return
-    finish_tcl_journal(journal, False)
-    staged_stdout.restore(True)
-    staged_stderr.restore(True)
-    finish_tcl_exit(exit_code)
-
-
 def submit_tcl_case(
     mut outcome: TclCaseResult,
     source: String,
@@ -455,13 +328,8 @@ def submit_tcl_case(
     load_us: Int,
     backend: String,
     explain_backend: Bool,
-    mut journal: TclFileJournal,
-    journal_files: Bool = False,
 ) raises:
-    var interp: Optional[Raw] = None
-    if journal_files and len(outcome.recorder_sources) > 0:
-        interp = create_file_journal_interp()
-    var sinks = StagedRecorderFiles(interp)
+    var sinks = StagedRecorderFiles()
     try:
         sinks.attach(outcome.input, output, outcome.recorder_sources, outcome.recorder_tags)
         var context = RecorderStageContext(unsafe_from_address=Int(Pointer(to=sinks)))
@@ -486,10 +354,6 @@ def submit_tcl_case(
         except:
             pass
         raise error
-    finally:
-        if interp:
-            journal.append(read_file_journal(interp.value()))
-            external_call["Tcl_DeleteInterp", NoneType](interp.value())
 
 
 def default_case_output(path: String) -> String:

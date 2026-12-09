@@ -198,7 +198,7 @@ def test_transient_reaction_recorder_matches_across_frontends(tmp_path):
     for mode, command in (
         ("reference", [pinned]),
         ("staged", [solver, "--input-tcl"]),
-        ("automatic", [solver]),
+        ("positional", [solver]),
         ("live", [solver, "--interactive-tcl"]),
     ):
         directory = tmp_path / mode
@@ -214,7 +214,7 @@ def test_transient_reaction_recorder_matches_across_frontends(tmp_path):
 
     expected = np.loadtxt(tmp_path / "reference/reaction.out", ndmin=2)
     assert expected.shape == (3, 3)
-    for mode in ("staged", "automatic", "live"):
+    for mode in ("staged", "positional", "live"):
         actual = np.loadtxt(tmp_path / mode / "reaction.out", ndmin=2)
         np.testing.assert_allclose(actual, expected, rtol=5e-6, atol=1e-12)
 
