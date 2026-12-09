@@ -25,6 +25,7 @@ from solver.run_case.analysis.wall3d_rayleigh import (
 )
 from solver.run_case.nonlinear_acceleration import (
     apply_tangent_weights,
+    lagrange_multiplier_slots,
     is_accelerated_newton,
     is_weighted_newton,
     NewtonTangent,
@@ -1912,6 +1913,14 @@ def run_transient_nonlinear(
         or not standard_newmark
         or has_weighted_newton
     ) and rayleigh_beta_k != 0.0
+    # OpenSees forms each element's Rayleigh force from its current stiffness,
+    # also while ModifiedNewton keeps solving with an older tangent.
+    var modified_newton_current_damp = False
+    if rayleigh_beta_k != 0.0:
+        for i in range(retry_attempt_count):
+            if attempts[i].algorithm_tag == AnalysisAlgorithmTag.ModifiedNewton:
+                modified_newton_current_damp = True
+                break
     var need_acceleration_initial = matrix_only and (
         analysis.integrator_theta != 0.0 or rayleigh_beta_k_init != 0.0
     )
@@ -1920,7 +1929,14 @@ def run_transient_nonlinear(
             need_acceleration_initial = True
             break
     var acceleration_initial: List[Float64] = []
+    # The transient tangent arrays exclude penalty stiffness, which
+    # effective_value() adds unweighted. Lagrange terms sit in the tangent.
     var no_tangent_constraints: List[Float64] = []
+    var multiplier_slots: List[Bool] = []
+    if has_weighted_newton:
+        multiplier_slots = lagrange_multiplier_slots(
+            model.assembly.lagrange_groups, free_index, mats.pattern
+        )
     var need_initial_tangent = rayleigh_beta_k_init != 0.0 or is_kr_alpha
     for i in range(retry_attempt_count):
         if attempts[i].algorithm_mode == NonlinearAlgorithmMode.ModifiedNewtonInitial:
@@ -1948,9 +1964,10 @@ def run_transient_nonlinear(
     mats.beta_k_init = rayleigh_beta_k_init
     mats.beta_k_comm = rayleigh_beta_k_comm
     mats.use_k_damp = need_current_damp_tangent
-    mats.use_current_k_damp = (
+    var use_current_k_damp = (
         has_coupled_elements or not standard_newmark or has_weighted_newton
     ) and need_current_damp_tangent
+    mats.use_current_k_damp = use_current_k_damp
     mats.use_k_init_damp = need_initial_damp_tangent
     mats.use_k_comm_damp = need_comm_damp_tangent
     mats.has_c_zero_length = has_linear_material_damping
@@ -1963,6 +1980,7 @@ def run_transient_nonlinear(
         zero_values(mats.k_link_rayleigh, mats.nnz())
     if need_current_damp_tangent:
         zero_values(mats.k_damp, mats.nnz())
+    if need_current_damp_tangent or modified_newton_current_damp:
         zero_values(mats.k_current_damp, mats.nnz())
     if need_initial_tangent:
         zero_values(mats.k_init, mats.nnz())
@@ -2577,6 +2595,10 @@ def run_transient_nonlinear(
                 and acceleration_options.factor_once
             )
             var reuse_modified_tangent = modified_factor_once and modified_tangent_formed[attempt]
+            mats.use_current_k_damp = use_current_k_damp or (
+                modified_newton_current_damp
+                and attempt_algorithm_tag == AnalysisAlgorithmTag.ModifiedNewton
+            )
             var secant_history = SecantHistory()
             var tangent_initialized = reuse_modified_tangent
             # Set when the previous iteration's updated residual already assembled
@@ -2772,7 +2794,7 @@ def run_transient_nonlinear(
                             mats.k_link_all,
                             mats.k_link_rayleigh,
                         )
-                elif need_current_damp_tangent:
+                elif need_current_damp_tangent or modified_newton_current_damp:
                     copy_values(mats.k_current_damp, mats.assembler.values)
                 if rayleigh_beta_k != 0.0 and len(mats.assembler.support_values) > 0:
                     mats.support_k_current = mats.assembler.support_values.copy()
@@ -2795,6 +2817,7 @@ def run_transient_nonlinear(
                                 mats.k_tangent,
                                 acceleration_initial,
                                 no_tangent_constraints,
+                                multiplier_slots,
                                 weights[0],
                                 weights[1],
                             )
@@ -2811,7 +2834,8 @@ def run_transient_nonlinear(
                             apply_tangent_weights(
                                 mats.k_tangent,
                                 acceleration_initial,
-                                mats.penalty.stiffness,
+                                no_tangent_constraints,
+                                multiplier_slots,
                                 acceleration_options.initial_weight,
                                 acceleration_options.current_weight,
                             )

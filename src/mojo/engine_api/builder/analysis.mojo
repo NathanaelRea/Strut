@@ -271,11 +271,17 @@ def analyze(
         and self.analysis_state.algorithm.acceleration.factor_once
     ):
         stage.resume_modified_newton = self.analysis_state.modified_newton_has_run
-        stage.reset_modified_newton_system = (
-            stage.resume_modified_newton and self.analysis_state.modified_newton_system_changed
+        # A resized SOE zeroes its matrix, except UmfPack, which keeps its values.
+        var resized = (
+            self.analysis_state.modified_newton_system_resized
+            and stage.analysis.system_tag != AnalysisSystemTag.UmfPack
+        )
+        stage.reset_modified_newton_system = stage.resume_modified_newton and (
+            self.analysis_state.modified_newton_system_changed or resized
         )
         self.analysis_state.modified_newton_has_run = True
         self.analysis_state.modified_newton_system_changed = False
+        self.analysis_state.modified_newton_system_resized = False
     append_analysis_stage(self, stage^)
     self.analysis_state.pending_samples.clear()
     self.analysis_state.permeability_updates.clear()

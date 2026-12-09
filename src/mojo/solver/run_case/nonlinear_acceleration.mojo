@@ -2,7 +2,9 @@ from std.math import exp
 from tag_types import AnalysisAlgorithmTag
 from std.collections import List
 
+from solver.assembly.context import LagrangeGroup
 from solver.run_case.helpers import _copy_nonlinear_vector
+from solver.sparse_pattern import SparsePattern
 
 
 struct NewtonTangent:
@@ -174,16 +176,51 @@ def apply_tangent_weights(
     mut values: List[Float64],
     initial: List[Float64],
     constraints: List[Float64],
+    multiplier_slots: List[Bool],
     initial_weight: Float64,
     current_weight: Float64,
 ):
+    """Weight the element part of a tangent, as OpenSees' HALL_TANGENT does.
+
+    `values` and `initial` both include the penalty stiffness in `constraints`.
+    Slots marked in `multiplier_slots` hold only Lagrange constraint terms.
+    OpenSees adds both kinds of constraint tangent without the weights.
+    """
     var has_constraints = len(constraints) > 0
+    var has_multipliers = len(multiplier_slots) > 0
     for slot in range(len(values)):
+        if has_multipliers and multiplier_slots[slot]:
+            continue
         var constraint = constraints[slot] if has_constraints else 0.0
         var value = (values[slot] - constraint) * current_weight
         if initial_weight != 0.0:
             value += (initial[slot] - constraint) * initial_weight
         values[slot] = value + constraint
+
+
+def lagrange_multiplier_slots(
+    groups: List[LagrangeGroup], free_index: List[Int], pattern: SparsePattern
+) -> List[Bool]:
+    """Mark the pattern slots in a Lagrange multiplier row or column.
+
+    Only Lagrange constraint elements reach the multiplier equations, so these
+    slots hold constraint terms alone. Returns an empty list without groups.
+    """
+    var slots: List[Bool] = []
+    if len(groups) == 0:
+        return slots^
+    var multiplier: List[Bool] = []
+    multiplier.resize(pattern.n, False)
+    for group in groups:
+        for row in range(group.multiplier_count):
+            var equation = free_index[group.multiplier_dof + row]
+            if equation >= 0:
+                multiplier[equation] = True
+    slots.resize(pattern.value_count(), False)
+    for row in range(pattern.n):
+        for slot in range(pattern.row_start[row], pattern.row_start[row + 1]):
+            slots[slot] = multiplier[row] or multiplier[pattern.col_index[slot]]
+    return slots^
 
 
 def is_weighted_newton(tag: Int) -> Bool:

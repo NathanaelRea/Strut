@@ -59,6 +59,9 @@ def _arguments(text):
 
 
 class TclWriter:
+    # The Tcl numberer command only stores the numberer for the next analysis.
+    numberer_resizes_analysis = False
+
     def __init__(self, stream):
         self.stream = stream
         self.depth = 0
@@ -170,6 +173,9 @@ class TclWriter:
 
 
 class PythonWriter(TclWriter):
+    # OpenSeesPy gives a numberer to the current analysis, which resizes its SOE.
+    numberer_resizes_analysis = True
+
     def __init__(self, stream):
         super().__init__(stream)
         self.drifts = []

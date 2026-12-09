@@ -18,6 +18,7 @@ from solver.assembly.shell_mass import add_shell_mass_sparse
 from solver.sparse_pattern import build_reduced_mass_values
 from solver.run_case.nonlinear_acceleration import (
     apply_tangent_weights,
+    lagrange_multiplier_slots,
     is_accelerated_newton,
     is_weighted_newton,
     NewtonTangent,
@@ -611,6 +612,11 @@ def run_static_nonlinear_load_control(
             var frequency = (2.0 * 3.14159265358979323846) / analysis.integrator_theta
             for slot in range(len(harmonic_mass)):
                 harmonic_mass[slot] *= -frequency * frequency
+    var multiplier_slots: List[Bool] = []
+    if chain_has_weighted_newton:
+        multiplier_slots = lagrange_multiplier_slots(
+            model.assembly.lagrange_groups, free_index, sparse_pattern
+        )
     var elem_free_pool_native: List[Int] = []
     if native_direct_backend_available:
         elem_free_pool_native = build_elem_free_pool(elem_dof_pool, free_index)
@@ -1061,6 +1067,7 @@ def run_static_nonlinear_load_control(
                                     K_ff_values,
                                     K_init_values,
                                     penalty.stiffness,
+                                    multiplier_slots,
                                     weights[0],
                                     weights[1],
                                 )
@@ -1083,6 +1090,7 @@ def run_static_nonlinear_load_control(
                                     K_ff_values,
                                     K_init_values,
                                     penalty.stiffness,
+                                    multiplier_slots,
                                     acceleration_options.initial_weight,
                                     acceleration_options.current_weight,
                                 )
@@ -1156,8 +1164,11 @@ def run_static_nonlinear_load_control(
                         for slot in range(len(harmonic_mass)):
                             K_ff_values[slot] += harmonic_mass[slot]
                     var force_refactor = direct_newton_solve or not tangent_factored
-                    if reuse_modified_tangent and not backend.factorized:
-                        if not try_factorize_loaded(backend, runtime_metrics):
+                    if reuse_modified_tangent:
+                        # The backend holds the reused tangent. A resumed call
+                        # has not assembled K_ff_values, and UmfPack refactors
+                        # before every solve, as OpenSees does.
+                        if not refactor_loaded_if_needed(backend, False, runtime_metrics):
                             break
                     elif analysis.system_tag == AnalysisSystemTag.Diagonal:
                         if force_refactor or refresh_tangent:
@@ -1851,6 +1862,11 @@ def run_static_nonlinear_displacement_control(
             for e in range(len(typed_elements)):
                 elem_ids.append(typed_elements[e].id)
             sparse_assembler.prepare_tangent_scratch(elem_dof_offsets, elem_ids)
+    var multiplier_slots: List[Bool] = []
+    if chain_has_weighted_newton:
+        multiplier_slots = lagrange_multiplier_slots(
+            model.assembly.lagrange_groups, free_index_native, sparse_pattern
+        )
     var elem_free_pool_native: List[Int] = []
     if native_direct_backend_available:
         elem_free_pool_native = build_elem_free_pool(elem_dof_pool, free_index_native)
@@ -2528,6 +2544,7 @@ def run_static_nonlinear_displacement_control(
                                         K_ff_values,
                                         K_init_values,
                                         penalty.stiffness,
+                                        multiplier_slots,
                                         weights[0],
                                         weights[1],
                                     )
@@ -2558,6 +2575,7 @@ def run_static_nonlinear_displacement_control(
                                         K_ff_values,
                                         K_init_values,
                                         penalty.stiffness,
+                                        multiplier_slots,
                                         acceleration_options.initial_weight,
                                         acceleration_options.current_weight,
                                     )

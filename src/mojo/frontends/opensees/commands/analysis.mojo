@@ -121,7 +121,11 @@ def handle[
         if kind == "AMD":
             require_amd_library()
         s.analysis_state.numberer = kind^
-        s.analysis_state.modified_newton_system_changed = True
+        # OpenSeesPy gives a numberer to the current analysis, which resizes its
+        # SOE. Tcl keeps a numberer or handler for the next analysis object, and
+        # OpenSeesPy refuses a handler once an analysis exists.
+        if host.python_semantics():
+            s.analysis_state.modified_newton_system_resized = True
     elif command == "constraints":
         expect(n >= 2, "constraints expects a handler")
         var kind = args.word(1)
@@ -176,7 +180,6 @@ def handle[
                 "constraints " + kind,
             )
         s.analysis_state.has_constraints = True
-        s.analysis_state.modified_newton_system_changed = True
         s.input.analysis.constraints = kind
         s.input.analysis.constraints_tag = constraint_handler_tag(kind)
     elif command == "algorithm":
@@ -199,6 +202,14 @@ def handle[
         require(variable or kind in ["Static", "Transient"], "analysis " + kind)
         if kind == "Transient" and s.analysis_state.variable_transient_analysis:
             return Reply()
+        # A new analysis object resizes the SOE before its first step. Tcl keeps
+        # an analysis of the same kind, while OpenSeesPy always replaces it.
+        if (
+            host.python_semantics()
+            or (kind == "Static") != s.analysis_state.static_analysis
+            or variable != s.analysis_state.variable_transient_analysis
+        ):
+            s.analysis_state.modified_newton_system_resized = True
         s.analysis_state.preserve_newmark_on_initial_state_reset = False
         s.analysis_state.static_analysis = kind == "Static"
         s.analysis_state.transient_analysis = kind == "Transient" or variable

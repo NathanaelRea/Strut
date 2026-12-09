@@ -412,11 +412,14 @@ struct OpenSeesSession:
                     )
                 if not primary_changed:
                     _ = node_states.pop(node)
+        # The builder also resets a factor-once system that a new analysis
+        # object or an OpenSeesPy numberer resizes.
+        var reset_system = self.system_changed or stage.reset_modified_newton_system
         var response = self.solver.analyze(
             stage^,
             node_states=node_states^,
             reset_algorithm_stats=self.query_algorithm_fresh,
-            reset_system=self.system_changed,
+            reset_system=reset_system,
             resume_integrator=(path or (transient and tag == IntegratorTypeTag.TRBDF3))
             and not self.integrator_changed,
             refresh_static_reference=self.pattern_changed,
@@ -2324,7 +2327,7 @@ struct OpenSeesSession:
             self.query_algorithm_configured = command == "algorithm"
         if command == "system" or command == "wipeAnalysis":
             self.query_system_fresh = True
-        if command in ["system", "numberer", "constraints", "wipeAnalysis"]:
+        if command in ["system", "wipeAnalysis"]:
             self.system_changed = True
         if command == "wipeAnalysis":
             self.query_numbered = False
