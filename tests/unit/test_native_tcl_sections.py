@@ -137,19 +137,42 @@ foreach e {.002 .014 -.003 -.009} {
         assert actual == pytest.approx(reference, rel=1e-9, abs=1e-11)
 
 
+# The second form gives the same values through expressions, which the tester's Tcl
+# interpreter evaluates at every commit. The `[` expression runs in an interpreter of its own.
+HINGE_PROPERTIES = [
+    ("600", "420", ".047", ".072", ".18", ".15"),
+    (
+        "{600+0*__N__}",
+        "{420+0*abs(__M__)}",
+        "{.047+0*__Vy__}",
+        "{.072+0*__My__}",
+        "{[expr {.18}]+0*__Mz__}",
+        "{.15+0*__V__}",
+    ),
+]
+
+
+@pytest.mark.parametrize("properties", HINGE_PROPERTIES, ids=["numbers", "expressions"])
 @pytest.mark.parametrize("mode", ["--input-tcl", "--interactive-tcl"])
-def test_coupled_hinge_point_domain(tmp_path, mode):
+def test_coupled_hinge_point_domain(tmp_path, mode, properties):
+    stiffness_y, stiffness_z, cap_y, cap_z, postcap_y, postcap_z = properties
     entry = tmp_path / "hinge.tcl"
-    entry.write_text("""model sectionTest
-section ASDCoupledHinge3D 28 800 900 1000 11000 -initialFlexuralStiffness 600 420 -strengthDomainByPoints 3 4 {-90 -90 -90 -90 -8 -8 -8 -8 82 82 82 82} {0 0 0 0 13 0 -13 0 0 0 0 0} {0 0 0 0 0 8 0 -8 0 0 0 0} -thetaP .047 .072 -thetaPC .18 .15
-sectionTest 28
+    entry.write_text(
+        "model sectionTest\n"
+        "section ASDCoupledHinge3D 28 800 900 1000 11000"
+        f" -initialFlexuralStiffness {stiffness_y} {stiffness_z}"
+        " -strengthDomainByPoints 3 4 {-90 -90 -90 -90 -8 -8 -8 -8 82 82 82 82}"
+        " {0 0 0 0 13 0 -13 0 0 0 0 0} {0 0 0 0 0 8 0 -8 0 0 0 0}"
+        f" -thetaP {cap_y} {cap_z} -thetaPC {postcap_y} {postcap_z}\n"
+        """sectionTest 28
 foreach deformation {{.0003 .012 -.021 .003 -.005 .011} {.0004 .042 -.051 .002 -.009 .017} {-.001 -.059 .027 -.002 .007 -.006}} {
     strainSectionTest {*}$deformation
     puts [stressSectionTest]
     set k [tangSectionTest]
     puts "[lindex $k 7] [lindex $k 14]"
 }
-""")
+"""
+    )
     result = subprocess.run(
         [find_solver(ROOT), mode, entry, "--output", tmp_path / "out"],
         capture_output=True,
@@ -166,3 +189,28 @@ foreach deformation {{.0003 .012 -.021 .003 -.005 .011} {.0004 .042 -.051 .002 -
     ]
     for row, reference in zip(result.stdout.splitlines(), expected, strict=True):
         assert [float(v) for v in row.split()] == pytest.approx(reference)
+
+
+def test_coupled_hinge_expressions_in_live_session(tmp_path):
+    # A live session commits on its worker thread, which keeps one interpreter for the
+    # hinge expressions through all three analyze commands. Batch and live runs differ
+    # only by round-off in the load factor.
+    script = ROOT / "tests" / "fixtures" / "strut_parity_geo" / "asd_coupled_hinge.tcl"
+    rows = {}
+    for mode in ("--input-tcl", "--interactive-tcl"):
+        output = tmp_path / mode.strip("-")
+        subprocess.run(
+            [find_solver(ROOT), mode, script, "--output", output],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        rows[mode] = [
+            [float(v) for v in line.split()]
+            for line in (output / "force.out").read_text().splitlines()
+        ]
+    batch = rows["--input-tcl"]
+    live = rows["--interactive-tcl"]
+    assert len(batch) == len(live) == 80
+    for live_row, batch_row in zip(live, batch, strict=True):
+        assert live_row == pytest.approx(batch_row, rel=1e-12, abs=1e-12)

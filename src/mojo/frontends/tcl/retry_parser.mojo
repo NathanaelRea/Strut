@@ -80,6 +80,26 @@ proc ::strut_retry::body {script name actual frame3d level locals} {
     if {!$frame3d} {
         catch {set script [uplevel #$level [list subst -nocommands -nobackslashes $script]]}
     }
+    # The probe runs on every analyze, so memoize the walk where that is exact. The walk
+    # reads variables only through words that start with `$`, here or in nested bodies,
+    # and list parsing can spell such a word from a backslash escape like \\x24. Text
+    # with neither `$` nor a backslash reads no variable, so its walk depends only on
+    # the key below.
+    if {[string first {$} $script] >= 0 || [string first "\\\\" $script] >= 0} {
+        return [walk $script $name $actual $frame3d $level $locals]
+    }
+    variable body_cache
+    set key [list $name $actual $frame3d $script]
+    if {![info exists body_cache($key)]} {
+        if {[array size body_cache] >= 4096} {
+            array unset body_cache
+        }
+        set body_cache($key) [walk $script $name $actual $frame3d $level $locals]
+    }
+    return $body_cache($key)
+}
+
+proc ::strut_retry::walk {script name actual frame3d level locals} {
     set attempts {}
     set continue 0
     set algorithm {}
@@ -154,7 +174,15 @@ proc ::strut_retry::body {script name actual frame3d level locals} {
     return [list $continue $attempts]
 }
 
-proc ::strut_retry::policy {script line actual frame3d level} {
+proc ::strut_retry::branch {script line} {
+    # The retry branch after the analyze call on `line`, as {name text locals}, or {}
+    # when there is none. Pure in the script text, so memoized per call site.
+    variable branch_cache
+    set key "$line $script"
+    if {[info exists branch_cache($key)]} {
+        return $branch_cache($key)
+    }
+    set branch {}
     set commands [commands [join [lrange [split $script "\\n"] [expr {$line - 1}] end] "\\n"]]
     set assignment [assignment [lindex $commands 0]]
     if {$assignment ne {}} {
@@ -168,12 +196,25 @@ proc ::strut_retry::policy {script line actual frame3d level} {
                 dict set locals [lindex $command 1] [lindex $command 2]
             }
             if {[lindex $command 0] eq "if" && [condition [lindex $command 1] $name]} {
-                set policy [body [lindex $command 2] $name $actual $frame3d $level $locals]
-                if {[lindex $policy 0] || [llength [lindex $policy 1]]} {
-                    return $policy
-                }
+                set branch [list $name [lindex $command 2] $locals]
                 break
             }
+        }
+    }
+    if {[array size branch_cache] >= 256} {
+        array unset branch_cache
+    }
+    set branch_cache($key) $branch
+    return $branch
+}
+
+proc ::strut_retry::policy {script line actual frame3d level} {
+    set branch [branch $script $line]
+    if {$branch ne {}} {
+        lassign $branch name text locals
+        set policy [body $text $name $actual $frame3d $level $locals]
+        if {[lindex $policy 0] || [llength [lindex $policy 1]]} {
+            return $policy
         }
     }
 

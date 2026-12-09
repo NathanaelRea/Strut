@@ -1,5 +1,5 @@
 from std.os import abort
-from sections.hinge_expression import hinge_value
+from sections.hinge_expression import HingeExpressionEvaluator, hinge_text
 from sections.nd_fiber import SectionVector, SectionMatrix, NDSectionResponse
 from std.math import atan2, cos, sin, pi, sqrt
 from materials.uniaxial.pinching4 import Pinching4History
@@ -198,7 +198,12 @@ struct HingeState(Copyable, Movable):
         self.bending[0].trial(y)
         self.bending[1].trial(z)
 
-    def commit(mut self, definition: HingeDefinition, force: SectionVector):
+    def commit(
+        mut self,
+        definition: HingeDefinition,
+        force: SectionVector,
+        mut expressions: HingeExpressionEvaluator,
+    ):
         var axial = force[0]
         var direction = List[Float64]()
         for i in range(2):
@@ -223,7 +228,7 @@ struct HingeState(Copyable, Movable):
                 ref expression = definition.expressions[2 * j + i]
                 if expression != "":
                     try:
-                        properties[j] = hinge_value(expression, force, i)
+                        properties[j] = expressions.value(hinge_text(expression, force, i))
                     except error:
                         abort(String(error))
             var values = hinge_envelope(
@@ -252,7 +257,12 @@ struct HingeState(Copyable, Movable):
                 ) / 1.0e-9
         return response^
 
-    def commit_response(mut self, definition: HingeDefinition, mut response: NDSectionResponse):
-        self.commit(definition, response.force)
+    def commit_response(
+        mut self,
+        definition: HingeDefinition,
+        mut response: NDSectionResponse,
+        mut expressions: HingeExpressionEvaluator,
+    ):
+        self.commit(definition, response.force, expressions)
         for i in range(2):
             response.force[1 + i] = self.bending[i].stress
