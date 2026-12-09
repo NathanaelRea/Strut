@@ -22,8 +22,14 @@ the caller thread. Large supernodal factors reuse native workers and scratch
 space created in analyze. Each instance supports one call at a time.
 """
 
-from solver.huge_pages import copy_huge, make_huge_list, resize_huge
-from solver.parallel import strut_parallelize, unsafe_untrack
+from solver.huge_pages import copy_huge, make_huge_list, reserve_huge_growth, resize_huge
+from solver.parallel import (
+    bulk_begin,
+    bulk_workers,
+    parallel_memset_zero,
+    strut_parallelize,
+    unsafe_untrack,
+)
 from std.collections import Array, List
 from std.math import fma, isfinite, sqrt
 from std.memory import unsafe_memset_zero
@@ -258,7 +264,8 @@ def _amd[
     var ptr = graph.ptr.unsafe_ptr()
     var rows = graph.rows.unsafe_ptr()
     var buckets = _DegreeBuckets(n)
-    var links: List[List[Int]] = List[List[Int]](capacity=n)
+    # Lists hold 32-bit labels, which halves their memory traffic.
+    var links: List[List[Int32]] = List[List[Int32]](capacity=n)
     var live_list = _ints(n, 1)
     var size_list = _ints(n, -1)
     var stamp_list = _ints(n, -1)
@@ -286,12 +293,13 @@ def _amd[
             live[unsafe_offset=i] = 0
             dense.append(i)
     for i in range(n):
-        var neighbors: List[Int] = []
+        var neighbors: List[Int32] = []
         if live[unsafe_offset=i] != 0:
+            neighbors.reserve(ptr[unsafe_offset=i + 1] - ptr[unsafe_offset=i])
             for p in range(ptr[unsafe_offset=i], ptr[unsafe_offset=i + 1]):
                 var j = Int(rows[unsafe_offset=p])
                 if live[unsafe_offset=j] != 0:
-                    neighbors.append(j)
+                    neighbors.append(Int32(j))
 
             comptime if partitioned:
                 buckets.degree[i] = len(neighbors)
@@ -329,7 +337,7 @@ def _amd[
         # Form the new frontier and absorb elements incident on the pivot.
         var count = 0
         for p in range(len(lists[unsafe_offset=pivot])):
-            var entry = lists[unsafe_offset=pivot].unsafe_ptr()[unsafe_offset=p]
+            var entry = Int(lists[unsafe_offset=pivot].unsafe_ptr()[unsafe_offset=p])
             if entry >= 0:
                 if live[unsafe_offset=entry] != 0 and stamp[unsafe_offset=entry] != pivot:
                     stamp[unsafe_offset=entry] = pivot
@@ -341,13 +349,13 @@ def _amd[
                     continue
                 var members = lists[unsafe_offset=element].unsafe_ptr()
                 for k in range(len(lists[unsafe_offset=element])):
-                    var j = members[unsafe_offset=k]
+                    var j = Int(members[unsafe_offset=k])
                     if live[unsafe_offset=j] != 0 and stamp[unsafe_offset=j] != pivot:
                         stamp[unsafe_offset=j] = pivot
                         frontier.unsafe_ptr()[unsafe_offset=count] = j
                         count += 1
                 size[unsafe_offset=element] = -1
-                lists[unsafe_offset=element] = List[Int]()
+                lists[unsafe_offset=element] = List[Int32]()
 
         # Count E \ frontier once per old element. Update each degree using
         # the sum of its external element sizes, without forming their union.
@@ -362,7 +370,7 @@ def _amd[
                 buckets.remove(i)
             var neighbors = lists[unsafe_offset=i].unsafe_ptr()
             for q in range(len(lists[unsafe_offset=i])):
-                var entry = neighbors[unsafe_offset=q]
+                var entry = Int(neighbors[unsafe_offset=q])
                 if entry < 0:
                     var element = -entry - 1
                     if size[unsafe_offset=element] >= 0:
@@ -378,7 +386,7 @@ def _amd[
             var length = 0
             var degree = 0
             for q in range(len(lists[unsafe_offset=i])):
-                var entry = neighbors[unsafe_offset=q]
+                var entry = Int(neighbors[unsafe_offset=q])
                 if entry >= 0:
                     if live[unsafe_offset=entry] == 0 or stamp[unsafe_offset=entry] == pivot:
                         continue
@@ -390,10 +398,10 @@ def _amd[
                     if external[unsafe_offset=element] == 0:
                         # The new element subsumes this old one.
                         size[unsafe_offset=element] = -1
-                        lists[unsafe_offset=element] = List[Int]()
+                        lists[unsafe_offset=element] = List[Int32]()
                         continue
                     degree += external[unsafe_offset=element]
-                neighbors[unsafe_offset=length] = entry
+                neighbors[unsafe_offset=length] = Int32(entry)
                 length += 1
 
             if length == 0 and (not partitioned or group[unsafe_offset=i] == active_region):
@@ -404,20 +412,20 @@ def _amd[
 
                 comptime if partitioned:
                     active_count -= 1
-                lists[unsafe_offset=i] = List[Int]()
+                lists[unsafe_offset=i] = List[Int32]()
             else:
-                lists[unsafe_offset=i].resize(length, 0)
-                lists[unsafe_offset=i].append(-pivot - 1)
+                lists[unsafe_offset=i].resize(length, Int32(0))
+                lists[unsafe_offset=i].append(Int32(-pivot - 1))
                 buckets.degree.unsafe_ptr()[unsafe_offset=i] = min(
                     degree, buckets.degree.unsafe_ptr()[unsafe_offset=i]
                 )
                 members[unsafe_offset=kept] = i
                 kept += 1
 
-        lists[unsafe_offset=pivot] = List[Int](capacity=kept)
+        lists[unsafe_offset=pivot] = List[Int32](capacity=kept)
         for k in range(kept):
             var i = members[unsafe_offset=k]
-            lists[unsafe_offset=pivot].append(i)
+            lists[unsafe_offset=pivot].append(Int32(i))
             var degree = min(remaining - 1, buckets.degree.unsafe_ptr()[unsafe_offset=i] + kept - 1)
 
             comptime if partitioned:
@@ -850,8 +858,8 @@ def _nested_symbolic(graph: _Graph, amd_order: List[Int]) -> _SymbolicOrder:
     return _SymbolicOrder(graph, SparseOrdering.NestedDissection, order)
 
 
-def _multilevel_symbolic(graph: _Graph) -> _SymbolicOrder:
-    var partition = nested_dissection_regions(graph.ptr, graph.rows)
+def _multilevel_symbolic(graph: _Graph, threads: Int = 1, first_worker: Int = 0) -> _SymbolicOrder:
+    var partition = nested_dissection_regions(graph.ptr, graph.rows, threads, first_worker)
     var order = _amd[True](graph, 64, partition[0], partition[1])
     return _SymbolicOrder(graph, SparseOrdering.MultilevelDissection, order)
 
@@ -860,69 +868,229 @@ def _reduces_factor_work(current: _SymbolicOrder, trial: _SymbolicOrder) -> Bool
     return trial.nnz <= current.nnz and trial.flops <= current.flops - (current.flops // 100 * 15)
 
 
-def _choose_symbolic(
+# The orderings Auto can compare, numbered by `_auto_candidate`.
+comptime _RCM_CANDIDATE = 0
+comptime _AMD_CANDIDATE = 1
+comptime _HUB_AMD_CANDIDATE = 2
+comptime _DEFERRED_AMD_CANDIDATE = 3
+comptime _MULTILEVEL_CANDIDATE = 4
+comptime _AUTO_CANDIDATES = 5
+
+
+@fieldwise_init
+struct _AutoPlan(ImplicitlyCopyable):
+    """Which hub-aware AMD variants suit an Auto pattern."""
+
+    # High-degree hubs can benefit from the looser, sqrt(n)-limited AMD
+    # cutoff. Test it only for larger patterns with degree outliers.
+    var hub_cutoffs: Bool
+    # The wide cutoff keeps every hub. Also try postponing only the
+    # highest-degree class, while keeping other hubs in the quotient graph.
+    var defer_largest: Bool
+    var defer_limit: Int
+
+
+def _auto_plan(graph: _Graph, dense_multiplier: Int) -> _AutoPlan:
+    var plan = _AutoPlan(False, False, 0)
+    var n = len(graph.ptr) - 1
+    if dense_multiplier != 8 or n < 8192:
+        return plan
+    var threshold = 16 * max(1, len(graph.rows) // n)
+    var max_degree = 0
+    for j in range(n):
+        max_degree = max(max_degree, graph.ptr[j + 1] - graph.ptr[j])
+    if max_degree > threshold:
+        plan.hub_cutoffs = True
+        var broad_limit = min(Int(10.0 * sqrt(Float64(n))), 64 * (len(graph.rows) // n))
+        if n >= 32_768 and max_degree <= broad_limit:
+            plan.defer_largest = True
+            plan.defer_limit = max_degree - 1
+    return plan
+
+
+def _auto_candidate(
+    graph: _Graph,
+    candidate: Int,
+    dense_multiplier: Int,
+    plan: _AutoPlan,
+    threads: Int = 1,
+    first_worker: Int = 0,
+) -> _SymbolicOrder:
+    if candidate == _RCM_CANDIDATE:
+        return _SymbolicOrder(graph, SparseOrdering.RCM)
+    if candidate == _AMD_CANDIDATE:
+        return _SymbolicOrder(graph, SparseOrdering.AMD, dense_multiplier=dense_multiplier)
+    if candidate == _HUB_AMD_CANDIDATE:
+        return _SymbolicOrder(graph, SparseOrdering.AMD, dense_multiplier=64)
+    if candidate == _DEFERRED_AMD_CANDIDATE:
+        return _SymbolicOrder(graph, SparseOrdering.AMD, dense_limit_override=plan.defer_limit)
+    return _multilevel_symbolic(graph, threads, first_worker)
+
+
+struct _AutoCandidates(Movable):
+    """Candidate orderings by number. `take` hands over one computed ahead of
+    time, or computes it now."""
+
+    var found: List[Optional[_SymbolicOrder]]
+
+    def __init__(out self):
+        self.found = List[Optional[_SymbolicOrder]](capacity=_AUTO_CANDIDATES)
+        for _ in range(_AUTO_CANDIDATES):
+            self.found.append(None)
+
+    def take(
+        mut self,
+        graph: _Graph,
+        candidate: Int,
+        dense_multiplier: Int,
+        plan: _AutoPlan,
+        threads: Int,
+    ) -> _SymbolicOrder:
+        if self.found[candidate]:
+            return self.found[candidate].take()
+        return _auto_candidate(graph, candidate, dense_multiplier, plan, threads)
+
+
+def _choose_auto(
     graph: _Graph,
     matrix_nnz: Int,
-    ordering: Int,
-    permutation: List[Int],
     dense_multiplier: Int,
+    plan: _AutoPlan,
+    mut candidates: _AutoCandidates,
+    threads: Int,
 ) -> _SymbolicOrder:
-    var custom_order = len(permutation) > 0
-    if not custom_order and ordering == SparseOrdering.NestedDissection:
-        return _nested_symbolic(graph, _amd(graph, dense_multiplier))
-    if not custom_order and ordering == SparseOrdering.MultilevelDissection:
-        return _multilevel_symbolic(graph)
-    var kind = SparseOrdering.RCM
-    if not custom_order and ordering == SparseOrdering.AMD:
-        kind = SparseOrdering.AMD
-    var symbolic = _SymbolicOrder(graph, kind, permutation, dense_multiplier)
+    """Pick the Auto ordering. Candidates missing from `candidates` are
+    computed when a rule first needs them, so the choice never depends on
+    which ones were computed ahead of time."""
+    var n = len(graph.ptr) - 1
+    var symbolic = candidates.take(graph, _RCM_CANDIDATE, dense_multiplier, plan, threads)
     # RCM can preserve a band without any fill. That is optimal, so
     # skip the more expensive quotient-graph search in that case.
-    if not custom_order and ordering == SparseOrdering.Auto and symbolic.nnz > matrix_nnz:
-        var amd = _SymbolicOrder(graph, SparseOrdering.AMD, dense_multiplier=dense_multiplier)
+    if symbolic.nnz > matrix_nnz:
+        var amd = candidates.take(graph, _AMD_CANDIDATE, dense_multiplier, plan, threads)
         if amd.nnz <= symbolic.nnz:
             symbolic = amd^
-    # High-degree hubs can benefit from the looser, sqrt(n)-limited AMD
-    # cutoff. Test it only for larger Auto patterns with degree outliers.
-    if not custom_order and ordering == SparseOrdering.Auto and dense_multiplier == 8:
-        var n = len(graph.ptr) - 1
-        if n >= 8192 and symbolic.nnz > matrix_nnz:
-            var threshold = 16 * max(1, len(graph.rows) // n)
-            var max_degree = 0
-            for j in range(n):
-                max_degree = max(max_degree, graph.ptr[j + 1] - graph.ptr[j])
-            if max_degree > threshold:
-                var alternate = _SymbolicOrder(graph, SparseOrdering.AMD, dense_multiplier=64)
-                if alternate.nnz < symbolic.nnz and alternate.flops < symbolic.flops:
-                    symbolic = alternate^
-                var broad_limit = min(Int(10.0 * sqrt(Float64(n))), 64 * (len(graph.rows) // n))
-                if n >= 32_768 and max_degree <= broad_limit:
-                    # The wide cutoff keeps every hub. Try postponing only
-                    # the highest-degree class, while keeping other hubs in
-                    # the quotient graph.
-                    var defer_largest = _SymbolicOrder(
-                        graph, SparseOrdering.AMD, dense_limit_override=max_degree - 1
-                    )
-                    if _reduces_factor_work(symbolic, defer_largest):
-                        symbolic = defer_largest^
+    if plan.hub_cutoffs and symbolic.nnz > matrix_nnz:
+        var alternate = candidates.take(graph, _HUB_AMD_CANDIDATE, dense_multiplier, plan, threads)
+        if alternate.nnz < symbolic.nnz and alternate.flops < symbolic.flops:
+            symbolic = alternate^
+        if plan.defer_largest:
+            var defer_largest = candidates.take(
+                graph, _DEFERRED_AMD_CANDIDATE, dense_multiplier, plan, threads
+            )
+            if _reduces_factor_work(symbolic, defer_largest):
+                symbolic = defer_largest^
     # Symbolic work must be large enough to repay a second ordering.
     # Require at least a 15% predicted FLOP reduction with no fill increase.
-    if (
-        not custom_order
-        and ordering == SparseOrdering.Auto
-        and symbolic.kind == SparseOrdering.AMD
-        and len(graph.ptr) - 1 >= 8192
-        and symbolic.flops >= 50_000_000
-    ):
+    if symbolic.kind == SparseOrdering.AMD and n >= 8192 and symbolic.flops >= 50_000_000:
         # The multilevel cut beat the breadth-first one on every measured
         # pattern. Try it first and keep the layered cut as the fallback.
-        var multilevel = _multilevel_symbolic(graph)
+        var multilevel = candidates.take(
+            graph, _MULTILEVEL_CANDIDATE, dense_multiplier, plan, threads
+        )
         if _reduces_factor_work(symbolic, multilevel):
             return multilevel^
         var nd = _nested_symbolic(graph, symbolic.order)
         if _reduces_factor_work(symbolic, nd):
             symbolic = nd^
     return symbolic^
+
+
+def _compute_auto_candidates(
+    graph: _Graph,
+    dense_multiplier: Int,
+    plan: _AutoPlan,
+    mut candidates: _AutoCandidates,
+    threads: Int,
+    multilevel: Bool,
+):
+    """Compute, side by side, the candidates `_choose_auto` will probably
+    need once RCM leaves fill. Each candidate is computed exactly as on its
+    own, so the choice stays the same at every thread count."""
+    # The longest first: the caller runs task 0, and only the caller may
+    # start the nested batch that splits the multilevel partition.
+    var tasks = List[Int](capacity=_AUTO_CANDIDATES)
+    if multilevel:
+        tasks.append(_MULTILEVEL_CANDIDATE)
+    if plan.hub_cutoffs:
+        tasks.append(_HUB_AMD_CANDIDATE)
+    if plan.defer_largest:
+        tasks.append(_DEFERRED_AMD_CANDIDATE)
+    tasks.append(_AMD_CANDIDATE)
+    var lanes = min(threads, len(tasks))
+    if lanes < 2:
+        return
+    # Lane k starts with task k, then each lane takes the next unstarted
+    # task. The multilevel partition uses the threads the lanes leave.
+    var nested_threads = max(1, threads - (lanes - 1))
+    var next_task = Int32(lanes)
+    var next_ptr = unsafe_untrack(Pointer(to=next_task))
+    var found = unsafe_untrack(candidates.found.unsafe_ptr())
+    var task_codes = unsafe_untrack(tasks.unsafe_ptr())
+    var task_count = len(tasks)
+
+    def run_lane(lane: Int) {imm}:
+        var task = lane
+        while task < task_count:
+            var candidate = task_codes[unsafe_offset=task]
+            found[unsafe_offset=candidate] = _auto_candidate(
+                graph,
+                candidate,
+                dense_multiplier,
+                plan,
+                nested_threads if lane == 0 else 1,
+                lanes - 1,
+            )
+            task = Int(Atomic[Int32].fetch_add[ordering=Ordering.RELAXED](next_ptr, Int32(1)))
+
+    strut_parallelize(run_lane, lanes)
+    # Workers reach these only through untracked pointers.
+    _ = len(tasks)
+    _ = next_task
+
+
+def _choose_symbolic(
+    graph: _Graph,
+    matrix_nnz: Int,
+    ordering: Int,
+    permutation: List[Int],
+    dense_multiplier: Int,
+    threads: Int = 1,
+) -> _SymbolicOrder:
+    var custom_order = len(permutation) > 0
+    if not custom_order and ordering == SparseOrdering.NestedDissection:
+        return _nested_symbolic(graph, _amd(graph, dense_multiplier))
+    if not custom_order and ordering == SparseOrdering.MultilevelDissection:
+        return _multilevel_symbolic(graph, threads)
+    if custom_order or ordering != SparseOrdering.Auto:
+        var kind = SparseOrdering.AMD if (
+            not custom_order and ordering == SparseOrdering.AMD
+        ) else SparseOrdering.RCM
+        return _SymbolicOrder(graph, kind, permutation, dense_multiplier)
+    var plan = _auto_plan(graph, dense_multiplier)
+    var candidates = _AutoCandidates()
+    # RCM alone decides whether any other candidate is needed. The multilevel
+    # one is only worth computing ahead for a large pattern whose factor work
+    # already passes the bar `_choose_auto` sets for it.
+    var rcm = _auto_candidate(graph, _RCM_CANDIDATE, dense_multiplier, plan)
+    if threads > 1 and rcm.nnz > matrix_nnz:
+        var n = len(graph.ptr) - 1
+        var multilevel = n >= 8192 and len(graph.rows) >= 200_000 and rcm.flops >= 50_000_000
+        _compute_auto_candidates(graph, dense_multiplier, plan, candidates, threads, multilevel)
+    candidates.found[_RCM_CANDIDATE] = rcm^
+    return _choose_auto(graph, matrix_nnz, dense_multiplier, plan, candidates, threads)
+
+
+def _resize_zeroed(mut values: List[Float64], length: Int, threads: Int):
+    """`resize_huge(values, length, 0.0)` that zeroes new elements in parallel,
+    which also spreads their first-touch page faults over the workers."""
+    var old = len(values)
+    reserve_huge_growth(values, length)
+    values.resize(unsafe_uninit_length=length)
+    if length > old:
+        parallel_memset_zero(
+            unsafe_untrack(values.unsafe_ptr()).unsafe_offset(old), length - old, threads
+        )
 
 
 @fieldwise_init
@@ -2996,7 +3164,7 @@ struct SparseLDLT(Movable):
         self._mode = mode
         var graph = _adjacency(n, col_ptr, row_idx)
         var symbolic = _choose_symbolic(
-            graph, len(row_idx), ordering, requested_order, dense_multiplier
+            graph, len(row_idx), ordering, requested_order, dense_multiplier, self._threads
         )
         symbolic.apply_postorder()
         self._order = symbolic.order.copy()
@@ -3004,9 +3172,7 @@ struct SparseLDLT(Movable):
         for j in range(n):
             self._inverse[self._order[j]] = j
         self._input_ptr = col_ptr.copy()
-        resize_huge(self._scale_row, len(row_idx), Int32(0))
-        for p in range(len(row_idx)):
-            self._scale_row[p] = Int32(self._inverse[row_idx[p]])
+        self._fill_scale_rows(row_idx)
         self._parent = symbolic.parent.copy()
         self._nnz = symbolic.nnz
         self._flops = symbolic.flops
@@ -3032,7 +3198,7 @@ struct SparseLDLT(Movable):
             self._schedule_panels()
             if not self.gpu_requested:
                 self._pool.start(self._active_threads)
-        resize_huge(self._factor, self._col_start[n], 0.0)
+        _resize_zeroed(self._factor, self._col_start[n], self._threads)
 
         comptime if gpu_build_enabled():
             if self.gpu_requested:
@@ -3053,6 +3219,24 @@ struct SparseLDLT(Movable):
         self._measure_panel_tree()
         self._analyzed = True
         self._trace.pattern(n, col_ptr, row_idx)
+
+    def _fill_scale_rows(mut self, row_idx: List[Int]):
+        """Store the permuted row of every input entry."""
+        var count = len(row_idx)
+        reserve_huge_growth(self._scale_row, count)
+        self._scale_row.resize(unsafe_uninit_length=count)
+        var scale_rows = unsafe_untrack(self._scale_row.unsafe_ptr())
+        var rows = unsafe_untrack(row_idx.unsafe_ptr())
+        var inverse = unsafe_untrack(self._inverse.unsafe_ptr())
+        var workers = bulk_workers(count, self._threads)
+
+        def fill(worker: Int) {imm}:
+            for p in range(
+                bulk_begin(count, worker, workers), bulk_begin(count, worker + 1, workers)
+            ):
+                scale_rows[unsafe_offset=p] = Int32(inverse[unsafe_offset=rows[unsafe_offset=p]])
+
+        strut_parallelize(fill, workers)
 
     def _install_pattern(mut self, col_ptr: List[Int], row_idx: List[Int]):
         var simple = self._mode == SparseFactorMode.Simplicial

@@ -19,7 +19,6 @@ and the effective Newmark matrix is
     K_eff = k_tangent (+ k_zero_length_damp) (+ a1 * C) + a0 * mass.
 """
 
-from std.algorithm import vectorize
 from std.collections import Array, List
 from std.sys import simd_width_of
 from elements.shell4 import SHELL4_MATRIX_SIZE
@@ -43,7 +42,7 @@ from solver.run_case.linear_solver_backend import (
 )
 from solver.huge_pages import resize_huge
 from solver.assembly.surface_cache import SurfaceAssemblyCache
-from solver.parallel import strut_parallelize, unsafe_untrack
+from solver.parallel import bulk_begin, bulk_workers, strut_parallelize, unsafe_untrack
 from solver.threads import element_worker_count
 from solver.sparse_pattern import SparseAssembler, SparsePattern
 from elements.shell_mass import ShellMass
@@ -436,21 +435,37 @@ struct TransientSparseMatrices(Movable):
         include_zero_length_damp: Bool,
         stiffness_scale: Float64 = 1.0,
     ):
-        """Form K_eff slot-wise into `k_effective`."""
+        """Form K_eff slot-wise into `k_effective`, on blocks of slots for
+        large models. Each slot is formed on its own, so neither the blocks
+        nor the SIMD width change it."""
         var nnz = self.pattern.value_count()
         if len(self.k_effective) != nnz:
             resize_huge(self.k_effective, nnz, 0.0)
         if len(self.k_tangent) != nnz or len(self.mass) != nnz:
             abort("transient sparse matrices not initialized")
-        var effective = self.k_effective.unsafe_ptr()
+        comptime width = simd_width_of[DType.float64]()
+        var effective = unsafe_untrack(self.k_effective.unsafe_ptr())
+        var workers = bulk_workers(nnz)
 
-        def form[width: Int](s: Int) {imm}:
-            effective.unsafe_store(
-                s,
-                self._effective_slots[width](s, a0, a1, include_zero_length_damp, stiffness_scale),
-            )
+        def form(worker: Int) {imm}:
+            var s = bulk_begin(nnz, worker, workers, width)
+            var end = bulk_begin(nnz, worker + 1, workers, width)
+            while s + width <= end:
+                effective.unsafe_store(
+                    s,
+                    self._effective_slots[width](
+                        s, a0, a1, include_zero_length_damp, stiffness_scale
+                    ),
+                )
+                s += width
+            while s < end:
+                effective.unsafe_store(
+                    s,
+                    self._effective_slots[1](s, a0, a1, include_zero_length_damp, stiffness_scale),
+                )
+                s += 1
 
-        vectorize[simd_width_of[DType.float64]()](nnz, form)
+        strut_parallelize(form, workers)
 
     def form_effective_hashed(
         mut self,

@@ -18,6 +18,7 @@ from solver.profile import (
 )
 from solver.assembly.context import SparseStageCachePointer, SparseStageStorage
 from solver.reorder import min_degree_order, rcm_order
+from solver.parallel import bulk_begin, bulk_workers, strut_parallelize, unsafe_untrack
 from solver.sparse_ldlt import SparseLDLT
 from solver.threads import solver_thread_count
 from solver.sparse_pattern import (
@@ -4391,35 +4392,58 @@ def _load_sparse_symmetric_pattern(
     scale: Float64,
 ):
     # Upper CSR rows enumerate the lower CSC columns in storage order. For
-    # each entry use its lower value, as in add_pattern_values.
+    # each entry use its lower value, as in add_pattern_values. Blocks of rows
+    # load in parallel; each stops at its first asymmetric entry, and the
+    # lowest such row is reported, as a serial pass would.
     var n = pattern.n
-    var row_start = pattern.row_start.unsafe_ptr()
-    var diag_slot = pattern.diag_slot.unsafe_ptr()
-    var columns = pattern.col_index.unsafe_ptr()
-    var transpose = backend.pattern_transpose.unsafe_ptr()
-    var csc_start = backend.sparse_col_start.unsafe_ptr()
-    var src = values.unsafe_ptr()
-    var dst = backend.sparse_values.unsafe_ptr()
+    var row_start = unsafe_untrack(pattern.row_start.unsafe_ptr())
+    var diag_slot = unsafe_untrack(pattern.diag_slot.unsafe_ptr())
+    var columns = unsafe_untrack(pattern.col_index.unsafe_ptr())
+    var transpose = unsafe_untrack(backend.pattern_transpose.unsafe_ptr())
+    var csc_start = unsafe_untrack(backend.sparse_col_start.unsafe_ptr())
+    var src = unsafe_untrack(values.unsafe_ptr())
+    var dst = unsafe_untrack(backend.sparse_values.unsafe_ptr())
+    var workers = bulk_workers(len(values))
+    var first_bad = List[Int](length=workers, fill=-1)
+    var bad_out = unsafe_untrack(first_bad.unsafe_ptr())
 
-    for i in range(n):
-        var diag = diag_slot[unsafe_offset=i]
-        var end = row_start[unsafe_offset=i + 1]
-        var out_slot = csc_start[unsafe_offset=i]
-        var diagonal = src[unsafe_offset=diag]
-        dst[unsafe_offset=out_slot] = 0.0 + scale * diagonal
-        for s in range(diag + 1, end):
-            var lower = src[unsafe_offset=transpose[unsafe_offset=s]]
-            var upper = src[unsafe_offset=s]
-            var col = columns[unsafe_offset=s]
-            var mirror_diagonal = src[unsafe_offset=diag_slot[unsafe_offset=col]]
-            if _entries_asymmetric(lower, upper, diagonal, mirror_diagonal):
-                abort(
-                    _pattern_asymmetry_detail(
-                        "SparseSYM", i, col, upper, lower, diagonal, mirror_diagonal
-                    )
+    def load(worker: Int) {imm}:
+        for i in range(bulk_begin(n, worker, workers), bulk_begin(n, worker + 1, workers)):
+            var diag = diag_slot[unsafe_offset=i]
+            var end = row_start[unsafe_offset=i + 1]
+            var out_slot = csc_start[unsafe_offset=i]
+            var diagonal = src[unsafe_offset=diag]
+            dst[unsafe_offset=out_slot] = 0.0 + scale * diagonal
+            for s in range(diag + 1, end):
+                var lower = src[unsafe_offset=transpose[unsafe_offset=s]]
+                var upper = src[unsafe_offset=s]
+                var col = columns[unsafe_offset=s]
+                var mirror_diagonal = src[unsafe_offset=diag_slot[unsafe_offset=col]]
+                if _entries_asymmetric(lower, upper, diagonal, mirror_diagonal):
+                    bad_out[unsafe_offset=worker] = s
+                    return
+                out_slot += 1
+                dst[unsafe_offset=out_slot] = 0.0 + scale * lower
+
+    strut_parallelize(load, workers)
+    for worker in range(workers):
+        var s = first_bad[worker]
+        if s >= 0:
+            var i = bulk_begin(n, worker, workers)
+            while pattern.row_start[i + 1] <= s:
+                i += 1
+            var col = pattern.col_index[s]
+            abort(
+                _pattern_asymmetry_detail(
+                    "SparseSYM",
+                    i,
+                    col,
+                    values[s],
+                    values[backend.pattern_transpose[s]],
+                    values[pattern.diag_slot[i]],
+                    values[pattern.diag_slot[col]],
                 )
-            out_slot += 1
-            dst[unsafe_offset=out_slot] = 0.0 + scale * lower
+            )
     backend.factorized = False
 
 

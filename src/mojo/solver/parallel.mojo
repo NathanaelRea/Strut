@@ -2,10 +2,21 @@
 
 The caller runs a chunk to avoid waking another worker. Batches larger than
 the runtime pool reuse worker queues so every worker index is valid.
+
+A chunk that runs on a worker must not start a batch of its own: waiting for
+it could hold up a queue that batch needs. The caller's chunk 0 may, and then
+passes `first_worker` past the queues the outer batch keeps busy.
 """
 
+from solver.threads import solver_thread_count
+from std.memory import unsafe_memcpy, unsafe_memset_zero
 from std.runtime import parallelism_level
 from std.runtime._asyncrt import TaskGroup
+
+# A memory-bound pass over fewer elements stays on the caller, and each worker
+# gets at least `_BULK_CHUNK` of them: waking a worker costs more otherwise.
+comptime _BULK_MINIMUM = 262_144
+comptime _BULK_CHUNK = 65_536
 
 
 @inline(.always)
@@ -15,7 +26,12 @@ __async def _run_task[F: def(Int) -> None, origin: ImmOrigin](index: Int, func: 
 
 
 @inline(.always)
-def strut_parallelize[F: def(Int) -> None](func: F, count: Int):
+def strut_parallelize[F: def(Int) -> None](func: F, count: Int, first_worker: Int = 0):
+    """Run `func(0)` to `func(count - 1)` and return when all have finished.
+
+    The caller runs chunk 0. Chunk `i > 0` starts on worker queue
+    `(first_worker + i - 1) % parallelism_level()`.
+    """
     if count <= 0:
         return
     if count == 1:
@@ -31,7 +47,7 @@ def strut_parallelize[F: def(Int) -> None](func: F, count: Int):
     var workers = parallelism_level()
     var group = TaskGroup()
     for i in range(1, count):
-        group._create_task(_run_task(i, Pointer(to=func)), (i - 1) % workers)
+        group._create_task(_run_task(i, Pointer(to=func)), (first_worker + i - 1) % workers)
     func(0)
     group.wait()
 
@@ -42,3 +58,67 @@ def unsafe_untrack[
 ](ptr: Pointer[T, origin]) -> Pointer[T, UntrackedOrigin[mut=mut]]:
     """Borrow a raw pointer for a synchronous batch whose caller retains the storage."""
     return ptr.unsafe_origin_cast[UntrackedOrigin[mut=mut]]()
+
+
+def bulk_workers(count: Int, threads: Int = 0) -> Int:
+    """Workers for a memory-bound pass over `count` elements, at most
+    `threads`, or the solver thread count when it is 0."""
+    if count < _BULK_MINIMUM:
+        return 1
+    var limit = threads if threads > 0 else solver_thread_count()
+    return max(1, min(limit, count // _BULK_CHUNK))
+
+
+@always_inline
+def bulk_begin(count: Int, worker: Int, workers: Int, align: Int = 1) -> Int:
+    """First element of `worker`'s share of `count`, a multiple of `align`.
+    The share ends where the next worker's begins, and the last at `count`."""
+    if worker >= workers:
+        return count
+    return count * worker // workers // align * align
+
+
+def parallel_memset_zero[
+    T: AnyType
+](ptr: Pointer[T, MutUntrackedOrigin], count: Int, threads: Int = 0):
+    """Zero `count` elements from `ptr`, split as `bulk_workers` says."""
+    if count <= 0:
+        return
+    var workers = bulk_workers(count, threads)
+    if workers == 1:
+        unsafe_memset_zero(ptr, count)
+        return
+
+    def zero(worker: Int) {imm}:
+        var begin = bulk_begin(count, worker, workers)
+        unsafe_memset_zero(ptr.unsafe_offset(begin), bulk_begin(count, worker + 1, workers) - begin)
+
+    strut_parallelize(zero, workers)
+
+
+def parallel_memcpy[
+    T: AnyType
+](
+    dest: Pointer[T, MutUntrackedOrigin],
+    src: Pointer[T, ImmUntrackedOrigin],
+    count: Int,
+    threads: Int = 0,
+):
+    """Copy `count` elements between buffers that do not overlap, split as
+    `bulk_workers` says."""
+    if count <= 0:
+        return
+    var workers = bulk_workers(count, threads)
+    if workers == 1:
+        unsafe_memcpy(dest=dest, src=src, count=count)
+        return
+
+    def copy(worker: Int) {imm}:
+        var begin = bulk_begin(count, worker, workers)
+        unsafe_memcpy(
+            dest=dest.unsafe_offset(begin),
+            src=src.unsafe_offset(begin),
+            count=bulk_begin(count, worker + 1, workers) - begin,
+        )
+
+    strut_parallelize(copy, workers)

@@ -3,11 +3,21 @@ from std.tempfile import TemporaryDirectory
 from std.testing import assert_equal, assert_raises, assert_true, TestSuite
 
 from solver.sparse_ldlt import (
+    _adjacency,
+    _AMD_CANDIDATE,
+    _auto_candidate,
+    _auto_plan,
+    _AutoCandidates,
+    _compute_auto_candidates,
+    _HUB_AMD_CANDIDATE,
+    _MULTILEVEL_CANDIDATE,
+    _SymbolicOrder,
     estimate_sparse_ldlt_ordering,
     SparseFactorMode,
     SparseLDLT,
     SparseOrdering,
 )
+from solver.sparse_nd import nested_dissection_regions
 from sparse_ldlt_bench import (
     floor_dissection,
     load_csc_pattern,
@@ -266,6 +276,111 @@ def test_threaded_factor_bytes_match_serial() raises:
                 var x = rhs.copy()
                 solver.solve(rhs, x)
                 _same_bits(x, expected)
+
+
+def _first_bit_difference(a: List[Float64], b: List[Float64]) -> Int:
+    """First index where the bits differ, or -1. One assert per list keeps
+    large comparisons fast."""
+    if len(a) != len(b):
+        return min(len(a), len(b))
+    var lhs = a.unsafe_ptr().unsafe_bitcast[UInt64]()
+    var rhs = b.unsafe_ptr().unsafe_bitcast[UInt64]()
+    for i in range(len(a)):
+        if lhs[unsafe_offset=i] != rhs[unsafe_offset=i]:
+            return i
+    return -1
+
+
+def _first_difference(a: List[Int], b: List[Int]) -> Int:
+    if len(a) != len(b):
+        return min(len(a), len(b))
+    for i in range(len(a)):
+        if a[i] != b[i]:
+            return i
+    return -1
+
+
+def test_auto_ordering_matches_at_every_thread_count() raises:
+    # Floors of 12 x 12 nodes with three DOFs each, tied to diaphragm
+    # masters. The masters are hubs, so Auto also tries the wide AMD cutoff,
+    # and the pattern is large enough to compute the multilevel candidate
+    # ahead. With threads those candidates run side by side, and the
+    # multilevel partition splits on the threads left over. None of that may
+    # change the ordering, the factor or the solution by a bit.
+    var matrix = make_lattice(12, 12, 19, 3, True)
+    var n = matrix.n
+    var graph = _adjacency(n, matrix.col_ptr, matrix.rows)
+    var rcm = _SymbolicOrder(graph, SparseOrdering.RCM)
+    assert_true(n >= 8192)
+    assert_true(len(graph.rows) >= 200_000)
+    assert_true(_auto_plan(graph, 8).hub_cutoffs)
+    assert_true(rcm.nnz > len(matrix.rows))
+    assert_true(rcm.flops >= 50_000_000)
+    # Each candidate computed side by side equals the one computed alone.
+    var plan = _auto_plan(graph, 8)
+    for threads in [2, 4, 8]:
+        var ahead = _AutoCandidates()
+        _compute_auto_candidates(graph, 8, plan, ahead, threads, True)
+        for candidate in [_MULTILEVEL_CANDIDATE, _HUB_AMD_CANDIDATE, _AMD_CANDIDATE]:
+            assert_true(Bool(ahead.found[candidate]))
+            var found = ahead.found[candidate].take()
+            var alone = _auto_candidate(graph, candidate, 8, plan)
+            assert_equal(found.kind, alone.kind)
+            assert_equal(found.nnz, alone.nnz)
+            assert_equal(found.flops, alone.flops)
+            assert_equal(_first_difference(found.order, alone.order), -1)
+    var rhs = make_rhs(n)
+    var serial = SparseLDLT(1)
+    serial.analyze(n, matrix.col_ptr, matrix.rows)
+    assert_true(serial.factorize(matrix.values))
+    var expected = rhs.copy()
+    serial.solve(rhs, expected)
+    for threads in [4, 8]:
+        var solver = SparseLDLT(threads)
+        solver.analyze(n, matrix.col_ptr, matrix.rows)
+        assert_equal(solver.factor_nnz(), serial.factor_nnz())
+        assert_equal(solver.factor_flops(), serial.factor_flops())
+        assert_equal(_first_difference(solver._order, serial._order), -1)
+        assert_true(solver.factorize(matrix.values))
+        assert_equal(solver.negative_pivots(), serial.negative_pivots())
+        assert_equal(_first_bit_difference(solver._factor, serial._factor), -1)
+        var x = rhs.copy()
+        solver.solve(rhs, x)
+        assert_equal(_first_bit_difference(x, expected), -1)
+
+
+def _star(n: Int) -> SparseBenchMatrix:
+    # Column 0 couples to every other column, so the rest share no edge.
+    var matrix = SparseBenchMatrix(n, n - 1, 2 * n - 1)
+    matrix.col_ptr.append(0)
+    matrix.append(0, Float64(n))
+    for i in range(1, n):
+        matrix.append(i, -0.5)
+    for i in range(1, n):
+        matrix.col_ptr.append(len(matrix.rows))
+        matrix.append(i, 1.5)
+    matrix.col_ptr.append(len(matrix.rows))
+    return matrix^
+
+
+def test_parallel_nested_dissection_matches_serial() raises:
+    # The top splits and their subtrees run side by side, but every vertex
+    # must land in the region, and every region at the number, that a serial
+    # partition gives it. The shapes cover halves that split again, halves
+    # too small to split, a top split that fails, and hub vertices.
+    var matrices = List[SparseBenchMatrix]()
+    matrices.append(make_lattice(16, 17, 1))
+    matrices.append(make_lattice(20, 15, 1))
+    matrices.append(make_lattice(9, 9, 9))
+    matrices.append(make_lattice(12, 12, 19, 3, True))
+    matrices.append(_star(400))
+    for m in range(len(matrices)):
+        var graph = _adjacency(matrices[m].n, matrices[m].col_ptr, matrices[m].rows)
+        var serial = nested_dissection_regions(graph.ptr, graph.rows)
+        for threads in [2, 3, 4, 5, 8]:
+            var split = nested_dissection_regions(graph.ptr, graph.rows, threads, threads - 1)
+            assert_equal(_first_difference(split[0], serial[0]), -1)
+            assert_equal(_first_difference(split[1], serial[1]), -1)
 
 
 def _dag_task_of(solver: SparseLDLT, panel: Int) -> Int:
