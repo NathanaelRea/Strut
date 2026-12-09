@@ -119,8 +119,11 @@ def test_parked_queries_match_the_worker(output: String) raises:
         assert_equal(status.value[Int], 0, "analyze failed")
         # The driver parks before its reply, so the next query always finds it.
         _check_parked_queries(session)
-        var iterations = _reply_values(run_session(session, "testNorm"))
-        iterated = iterated or len(iterations) > 2
+        # testNorm is sized to the iteration limit, so count with testIter. An
+        # elastic step converges on its second NormDispIncr check.
+        var iterations = run_session(session, "testIter")
+        assert_true(iterations.value.isa[Int](), "expected an iteration count")
+        iterated = iterated or iterations.value[Int] > 2
         if step % 50 == 49:
             # A command the driver cannot answer withdraws its parked state.
             _ = run_session(session, "setTime " + String(session.time))
