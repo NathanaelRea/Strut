@@ -239,11 +239,137 @@ comptime SessionReceive = def(SessionContext) thin raises -> SessionCommand
 comptime SessionSend = def(SessionContext, var SessionResponse) thin raises
 
 
+struct ParkedDriver(Movable):
+    # The committed driver state a live session's caller reads while the driver
+    # waits in `continue_steps`. The driver publishes it before its reply wakes
+    # the caller and withdraws it before it handles a command that changes the
+    # state, so the caller only reads it while the driver is idle.
+    var progress: Pointer[SessionProgress, MutUntrackedOrigin]
+    var time: Float64
+    var pattern_scale: Float64
+    var u: SessionBorrow[List[Float64]]
+    var v: SessionBorrow[List[Float64]]
+    var a: SessionBorrow[List[Float64]]
+    var assembly_state: Pointer[AssemblyState, MutUntrackedOrigin]
+    var frame3d: Pointer[Frame3dAssemblyScratch, MutUntrackedOrigin]
+    var element_displacement: SessionBorrow[List[Float64]]
+
+    def __init__(
+        out self,
+        mut progress: SessionProgress,
+        time: Float64,
+        pattern_scale: Float64,
+        u: List[Float64],
+        v: List[Float64],
+        a: List[Float64],
+        mut assembly_state: AssemblyState,
+        mut frame3d: Frame3dAssemblyScratch,
+        element_displacement: List[Float64],
+    ):
+        self.progress = Pointer(to=progress).unsafe_origin_cast[MutUntrackedOrigin]()
+        self.time = time
+        self.pattern_scale = pattern_scale
+        self.u = Pointer(to=u).unsafe_origin_cast[ImmUntrackedOrigin]()
+        self.v = Pointer(to=v).unsafe_origin_cast[ImmUntrackedOrigin]()
+        self.a = Pointer(to=a).unsafe_origin_cast[ImmUntrackedOrigin]()
+        self.assembly_state = Pointer(to=assembly_state).unsafe_origin_cast[MutUntrackedOrigin]()
+        self.frame3d = Pointer(to=frame3d).unsafe_origin_cast[MutUntrackedOrigin]()
+        self.element_displacement = Pointer(to=element_displacement).unsafe_origin_cast[
+            ImmUntrackedOrigin
+        ]()
+
+
+comptime ParkedDriverRef = Pointer[ParkedDriver, MutUntrackedOrigin]
+comptime SessionPark = def(SessionContext, Optional[ParkedDriverRef]) thin
+
+
+def parked_query_supported(operation: String) -> Bool:
+    # Queries that only read committed driver state.
+    return (
+        operation == "node"
+        or operation == "time"
+        or operation == "testIter"
+        or operation == "testNorm"
+        or operation == "numIter"
+        or operation == "numFact"
+    )
+
+
+def _parked_node_index(parked: ParkedDriverRef, tag: Int, count: Int) -> Int:
+    # The node's assembly index when the "node" query's response holds its
+    # first `count` components in each field, or -1 when it does not.
+    ref assembly = parked[].progress[].model[].assembly
+    ref remap = assembly.id_to_index
+    if tag < 0 or tag >= len(remap) or remap[tag] < 0:
+        return -1
+    var index = remap[tag]
+    var width = 9 if index in assembly.joint3d_auxiliary else assembly.ndf
+    return index if count <= width else -1
+
+
+def _parked_node_component(
+    parked: ParkedDriverRef, index: Int, field: Int, component: Int
+) -> Float64:
+    # The value the "node" query reports for `component` (from 1) of `field`
+    # (0 displacement, 1 velocity, 2 acceleration).
+    ref driver = parked[]
+    var dof = driver.progress[].model[].assembly.node_response_dof(index, component)
+    if field == 0:
+        return driver.u[][dof]
+    if field == 1:
+        return driver.assembly_state[].remote_node_kinematics(dof, False, driver.v[][dof])
+    return driver.assembly_state[].remote_node_kinematics(dof, True, driver.a[][dof])
+
+
+def parked_node_scalar(
+    parked: ParkedDriverRef, tag: Int, field: Int, dof: Int, mut value: Float64
+) -> Bool:
+    # One component of the "node" query without building its response. False
+    # leaves the query to `answer_parked_query`, which reports any error.
+    var index = _parked_node_index(parked, tag, dof)
+    if index < 0 or dof < 1:
+        return False
+    value = _parked_node_component(parked, index, field, dof)
+    return True
+
+
+def parked_node_vector(
+    parked: ParkedDriverRef, tag: Int, field: Int, count: Int, mut values: List[Float64]
+) -> Bool:
+    # The first `count` components of one "node" query field, as above.
+    var index = _parked_node_index(parked, tag, count)
+    if index < 0:
+        return False
+    values.clear()
+    values.reserve(count)
+    for component in range(1, count + 1):
+        values.append(_parked_node_component(parked, index, field, component))
+    return True
+
+
+def answer_parked_query(
+    parked: ParkedDriverRef, request: SessionQuery
+) raises -> Optional[SessionResponse]:
+    ref driver = parked[]
+    return driver.progress[].query(
+        request,
+        driver.time,
+        driver.pattern_scale,
+        driver.u[],
+        driver.v[],
+        driver.a[],
+        driver.assembly_state[],
+        driver.frame3d[],
+        driver.element_displacement[],
+    )
+
+
 @fieldwise_init
 struct SessionCallbacks(Copyable, Movable):
     var context: SessionContext
     var receive: SessionReceive
     var send: SessionSend
+    var park: SessionPark
 
 
 struct SessionProtocol(Movable):
@@ -650,6 +776,17 @@ struct SessionProgress(Movable):
         self.increment = increment
         self.iterations = iterations
 
+    def result_response(mut self, time: Float64) raises -> SessionResponse:
+        var reactions = self.take_reactions()
+        return SessionResponse(
+            status=self.failure_status if self.failed else 0,
+            reactions=reactions^,
+            steps=self.steps if self.failed else self.requested_steps,
+            time=self.time if self.failed else time,
+            increment=self.increment if self.failed else 0.0,
+            iterations=self.iterations if self.failed else 0,
+        )
+
     def reply_result(
         mut self,
         time: Float64,
@@ -658,19 +795,9 @@ struct SessionProgress(Movable):
         a: List[Float64],
     ) raises:
         if self.callbacks:
-            var reactions = self.take_reactions()
+            var response = self.result_response(time)
             ref callbacks = self.callbacks.unsafe_value()
-            callbacks.send(
-                callbacks.context,
-                SessionResponse(
-                    status=self.failure_status if self.failed else 0,
-                    reactions=reactions^,
-                    steps=self.steps if self.failed else self.requested_steps,
-                    time=self.time if self.failed else time,
-                    increment=self.increment if self.failed else 0.0,
-                    iterations=self.iterations if self.failed else 0,
-                ),
-            )
+            callbacks.send(callbacks.context, response^)
             return
         var ndf = self.model[].assembly.ndf
         if self.binary_reply:
@@ -729,63 +856,158 @@ struct SessionProgress(Movable):
         can_continue: Bool = True,
         element_displacement: List[Float64] = [],
     ) raises -> Int:
-        self.reply_result(time, u, v, a)
-        self.replied = True
-        self.has_driver_time = True
-        self.time = time
-        while True:
-            var command: SessionCommand
-            if self.callbacks:
-                command = self.receive()
-            else:
+        if not self.callbacks:
+            self.reply_result(time, u, v, a)
+            self.replied = True
+            self.has_driver_time = True
+            self.time = time
+            while True:
                 var compact, line = self.protocol.read_driver_command()
                 if compact:
                     if not can_continue:
                         raise Error("compact repeat requires an active solver driver")
                     self.begin_command(1, completed_steps, True)
                     return 1
-                command = self.protocol.decode_command(line, self.source, time)
-            var op = command.query.operation
-            if op == "flush_recorders":
-                self.write_recorder_files(recorder_files, recorder_buffers)
-                var directory = Path(self.recorder_output_path)
-                for i in range(len(envelope_files)):
-                    var previous = String()
-                    for j in range(len(recorder_files)):
-                        if recorder_files[j] == envelope_files[i]:
-                            previous = recorder_buffers[j]
-                            break
-                    output_file_path(directory, envelope_files[i]).write_text(
-                        _merge_envelope_rows(
-                            previous, envelope_min[i], envelope_max[i], envelope_abs[i]
-                        )
-                    )
-                self.acknowledge()
-                continue
-            if (
-                can_continue
-                and op == "repeat"
-                and command.time.or_else(time) == time
-                and command.resume
-            ):
-                var steps = command.steps
-                if steps > 0:
-                    self.begin(command.observation_tags, steps, completed_steps)
+                var steps = self.serve_waiting_command(
+                    self.protocol.decode_command(line, self.source, time),
+                    completed_steps,
+                    time,
+                    pattern_scale,
+                    u,
+                    v,
+                    a,
+                    assembly_state,
+                    frame3d,
+                    recorder_files,
+                    recorder_buffers,
+                    envelope_files,
+                    envelope_min,
+                    envelope_max,
+                    envelope_abs,
+                    can_continue,
+                    element_displacement,
+                )
+                if steps >= 0:
                     return steps
-            if self.answer_query(
-                command.query,
-                time,
-                pattern_scale,
-                u,
-                v,
-                a,
-                assembly_state,
-                frame3d,
-                element_displacement,
-            ):
-                continue
-            self.pending = command^
-            return 0
+        var response = self.result_response(time)
+        self.replied = True
+        self.has_driver_time = True
+        self.time = time
+        # The caller may answer read-only queries from this state on its own
+        # thread while the driver waits (see `ParkedDriver`). Publish it before
+        # the reply wakes the caller, so a query sent right after `analyze`
+        # always finds it, and withdraw it before returning to change the state.
+        var parked = ParkedDriver(
+            self,
+            time,
+            pattern_scale,
+            u,
+            v,
+            a,
+            assembly_state,
+            frame3d,
+            element_displacement,
+        )
+        var callbacks = self.callbacks.unsafe_value().copy()
+        callbacks.park(
+            callbacks.context, Pointer(to=parked).unsafe_origin_cast[MutUntrackedOrigin]()
+        )
+        try:
+            callbacks.send(callbacks.context, response^)
+            while True:
+                var steps = self.serve_waiting_command(
+                    callbacks.receive(callbacks.context),
+                    completed_steps,
+                    time,
+                    pattern_scale,
+                    u,
+                    v,
+                    a,
+                    assembly_state,
+                    frame3d,
+                    recorder_files,
+                    recorder_buffers,
+                    envelope_files,
+                    envelope_min,
+                    envelope_max,
+                    envelope_abs,
+                    can_continue,
+                    element_displacement,
+                )
+                if steps >= 0:
+                    return steps
+        finally:
+            # Runs on every return and error, before the driver changes the state.
+            callbacks.park(callbacks.context, None)
+            # Keep the parked state alive until the caller can no longer read it.
+            _ = parked^
+
+    def serve_waiting_command(
+        mut self,
+        var command: SessionCommand,
+        completed_steps: Int,
+        time: Float64,
+        pattern_scale: Float64,
+        u: List[Float64],
+        v: List[Float64],
+        a: List[Float64],
+        mut assembly_state: AssemblyState,
+        mut frame3d: Frame3dAssemblyScratch,
+        recorder_files: List[String],
+        recorder_buffers: List[String],
+        envelope_files: List[String],
+        envelope_min: List[List[Float64]],
+        envelope_max: List[List[Float64]],
+        envelope_abs: List[List[Float64]],
+        can_continue: Bool,
+        element_displacement: List[Float64],
+    ) raises -> Int:
+        # Handles one command for a driver waiting in `continue_steps`. Returns
+        # the steps to resume with, 0 to leave the command to the dispatcher, or
+        # -1 to keep waiting.
+        var op = command.query.operation
+        if op == "flush_recorders":
+            self.write_recorder_files(recorder_files, recorder_buffers)
+            var directory = Path(self.recorder_output_path)
+            for i in range(len(envelope_files)):
+                var previous = String()
+                for j in range(len(recorder_files)):
+                    if recorder_files[j] == envelope_files[i]:
+                        previous = recorder_buffers[j]
+                        break
+                output_file_path(directory, envelope_files[i]).write_text(
+                    _merge_envelope_rows(
+                        previous, envelope_min[i], envelope_max[i], envelope_abs[i]
+                    )
+                )
+            self.acknowledge()
+            return -1
+        if (
+            can_continue
+            and op == "repeat"
+            and command.time.or_else(time) == time
+            and command.resume
+        ):
+            var steps = command.steps
+            if steps > 0:
+                if command.reset_algorithm_stats:
+                    self.reset_algorithm_stats()
+                self.begin(command.observation_tags, steps, completed_steps)
+                return steps
+        if self.answer_query(
+            command.query,
+            time,
+            pattern_scale,
+            u,
+            v,
+            a,
+            assembly_state,
+            frame3d,
+            element_displacement,
+        ):
+            return -1
+        self.pending = command^
+        return 0
 
     def answer_query(
         self,

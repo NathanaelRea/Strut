@@ -995,6 +995,8 @@ def run_case_input(
                     stage.analysis.steps = command.steps
                     stage.analysis.start_time = command.time.or_else(replay_time)
                     stage.resume_load_control = command.resume
+                    if command.reset_algorithm_stats:
+                        step_result.reset_algorithm_stats()
                 elif op != "analyze" and op != "eigen":
                     step_result.acknowledge(error="unknown session command")
                     continue

@@ -75,6 +75,8 @@ from .commands.element_responses import beam_geometry_response
 from .commands.class_types import object_class_type, register_object_class
 from .commands.sdf_response import sdf_response
 from .dispatch import changes_settings, dispatch_builder
+from engine_api.debug import _dump_ConvergenceTestOptions, _dump_SolverAttemptInput
+from std.memory import bitcast
 from .host import CommandHost, DefaultHost
 from .reply import Reply, numeric_reply
 from .state import CommandState, begin_fiber_section, end_fiber_section
@@ -217,6 +219,43 @@ struct OpenSeesSession:
         self.trial_node_edits = {}
         self.node_displacement_deltas = {}
 
+    def solver_settings_signature(self, command: String) -> String:
+        # The exact test or algorithm state a `test` or `algorithm` command writes.
+        var out = String()
+        ref state = self.builder.analysis_state
+        if command == "test":
+            out = String(
+                state.has_test,
+                " ",
+                state.test_type.byte_length(),
+                ":",
+                state.test_type,
+                " ",
+                bitcast[DType.uint64](state.tolerance),
+                " ",
+                state.max_iterations,
+                "\n",
+            )
+            _dump_ConvergenceTestOptions(out, state.test_options)
+        elif command == "algorithm":
+            out = String(state.linear_algorithm, "\n")
+            _dump_SolverAttemptInput(out, state.algorithm)
+        return out^
+
+    def keeps_solver_settings(self, command: String, before: String) -> Bool:
+        # OpenSees replaces the test or algorithm object. A test keeps no state
+        # between steps, and a running driver resets the algorithm counters on
+        # its next step. ExpressNewton -factorOnce keeps its tangent across steps,
+        # so a new object must start a new stage.
+        if command not in ["test", "algorithm"] or before == "":
+            return False
+        if before != self.solver_settings_signature(command):
+            return False
+        return not (
+            command == "algorithm"
+            and self.builder.analysis_state.algorithm.acceleration.factor_once
+        )
+
     def advance_time(mut self, committed: Float64, steps: Int, dt: Optional[Float64]):
         if not dt:
             self.reported_transient_time = None
@@ -267,7 +306,8 @@ struct OpenSeesSession:
             and not self.settings_changed
             and self.repeat_dt == dt
         ):
-            var response = self.solver.repeat(steps)
+            var response = self.solver.repeat(steps, self.query_algorithm_fresh)
+            self.query_algorithm_fresh = False
             if response.reactions:
                 self.reactions = response.reactions.take()
             self.last_steps = response.steps
@@ -2280,6 +2320,7 @@ struct OpenSeesSession:
                         args.token(i) != "section",
                         "section recorder with a lowered 3D beamWithHinges",
                     )
+        var settings_before = self.solver_settings_signature(command)
         var reply = dispatch_builder(self.builder, self.commands, command, args, host)
         if command == "pattern" and args.count() >= 2 and args.token(1) == "UniformExcitation":
             var latest = len(self.builder.input.pattern.excitations) - 1
@@ -2331,7 +2372,7 @@ struct OpenSeesSession:
             self.system_changed = True
         if command == "wipeAnalysis":
             self.query_numbered = False
-        if changes_settings(command):
+        if changes_settings(command) and not self.keeps_solver_settings(command, settings_before):
             self.settings_changed = True
             if command == "integrator" or command == "wipeAnalysis":
                 self.integrator_changed = True

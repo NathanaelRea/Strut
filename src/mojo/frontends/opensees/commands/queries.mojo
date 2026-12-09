@@ -78,23 +78,32 @@ def node_response[
     expect(2 <= n <= 3, "node query requires an existing node and optional DOF")
     var tag = args.integer(1)
     var dof = optional_integer(args, n, 2, 0)
-    expect(dof <= dofs, "node " + String(tag) + " has " + String(dofs) + " DOFs")
-    var start = 0
-    var values: List[Float64] = []
-    if opened:
-        var response = session.node_state(tag)
-        var field = 0
-        if command == "nodeVel":
-            field = 1
-        elif command == "nodeAccel":
-            field = 2
-        start = field * response.node_dofs
-        swap(values, response.values)
-    else:
-        values.resize(dofs, 0.0)
+    if dof > dofs:
+        raise Error("node " + String(tag) + " has " + String(dofs) + " DOFs")
+    if not opened:
+        if dof > 0:
+            return Reply(0.0)
+        var zeros = List[Float64](length=dofs, fill=0.0)
+        return Reply(zeros^)
+    var field = 0
+    if command == "nodeVel":
+        field = 1
+    elif command == "nodeAccel":
+        field = 2
+    # A parked driver answers without a round trip or a full nodal response.
     if dof > 0:
-        return numeric_reply(values, start + dof - 1, 1, True)
-    return numeric_reply(values, start, dofs, False)
+        var value = 0.0
+        if session.try_parked_node_value(tag, field, dof, value):
+            return Reply(value)
+    else:
+        var values: List[Float64] = []
+        if session.try_parked_node_values(tag, field, dofs, values):
+            return Reply(values^)
+    var response = session.node_state(tag)
+    var start = field * response.node_dofs
+    if dof > 0:
+        return numeric_reply(response.values, start + dof - 1, 1, True)
+    return numeric_reply(response.values, start, dofs, False)
 
 
 def element_response[
