@@ -60,11 +60,13 @@ def advise_huge_pages[T: Movable](list: List[T]):
 @always_inline
 def reserve_huge[T: Movable](mut list: List[T], capacity: Int):
     """Reserve `capacity` elements and advise any newly grown backing buffer."""
-    var old_capacity = list.capacity()
-    list.reserve(capacity)
     comptime if CompilationTarget.is_linux():
+        var old_capacity = list.capacity()
+        list.reserve(capacity)
         if list.capacity() > old_capacity:
             advise_huge_pages(list)
+    else:
+        list.reserve(capacity)
 
 
 @always_inline
