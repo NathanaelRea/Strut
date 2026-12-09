@@ -15,6 +15,7 @@ from materials.uniaxial.saws import saws_trial
 from materials.uniaxial.bond_sp01 import bond_sp01_set_trial
 from std.collections import Array, List
 from materials.fsam import PanelVector
+from std.memory import bitcast
 from std.os import abort
 from std.math import pow
 
@@ -46,6 +47,7 @@ from materials.uniaxial.core import (
     UniMaterialParams,
     UniMaterialPointState,
     UniMaterialState,
+    UniPointKind,
     uni_mat_initial_tangent,
 )
 from materials.uniaxial.concrete04 import concrete04_set_trial
@@ -2236,8 +2238,137 @@ def _revert_material_point(mut state: UniMaterialPointState) -> Bool:
     return state.material_type != UniMaterialTypeTag.PathIndependent
 
 
+def _classify_point(state: UniMaterialState) -> Int:
+    """Return the material tag of a plain simple point, else `UniPointKind.Generic`.
+
+    A plain point has no wrapper or element-owned history, so the generic
+    commit and revert reduce to copying its own history. The history fields its
+    material never writes must already match, so skipping their copies cannot
+    change the state.
+
+    The result is cached in `point_kind` on the first commit or revert, so the
+    check above holds only while each listed material's trial update writes the
+    shared response (`eps`, `sig`, `tangent`, `eps_p`, `alpha`) and its own
+    history group alone: the `s2_` fields for Steel01 and Steel02,
+    `min_strain`, `end_strain` and `unload_slope` for Concrete01, and the `c2_`
+    fields for Concrete02. A material whose trial update writes another kind's
+    history fields, as Steel01's isotropic hardening writes the `s2_` fields,
+    must be added to that group here and in `_commit_plain_point` and
+    `_revert_plain_point`, or its commits would drop the write.
+    `tests/mojo/test_uniaxial_commit_dispatch.mojo` compares every field with
+    the generic path.
+    """
+    if not uniaxial_revert_restores_step(state):
+        return UniPointKind.Generic
+    var kind = state.material_type
+    var unused_match = (
+        state.coulomb_flips == 0
+        and _same_bits(state.vd_vel_t, state.vd_vel_c)
+        and _same_bits(state.vd_pugr_t, state.vd_pugr_c)
+        and _same_bits(state.vd_nugr_t, state.vd_nugr_c)
+        and _same_bits(state.hysteretic_t.strain_max, state.hysteretic_c.strain_max)
+        and _same_bits(state.hysteretic_t.strain_min, state.hysteretic_c.strain_min)
+        and _same_bits(state.hysteretic_t.unload_positive, state.hysteretic_c.unload_positive)
+        and _same_bits(state.hysteretic_t.unload_negative, state.hysteretic_c.unload_negative)
+        and _same_bits(state.hysteretic_t.energy, state.hysteretic_c.energy)
+        and state.hysteretic_t.direction == state.hysteretic_c.direction
+    )
+    if kind != UniMaterialTypeTag.Concrete01:
+        unused_match = (
+            unused_match
+            and _same_bits(state.min_strain_t, state.min_strain_c)
+            and _same_bits(state.end_strain_t, state.end_strain_c)
+            and _same_bits(state.unload_slope_t, state.unload_slope_c)
+        )
+    if kind != UniMaterialTypeTag.Steel01 and kind != UniMaterialTypeTag.Steel02:
+        unused_match = (
+            unused_match
+            and _same_bits(state.s2_epsmin_t, state.s2_epsmin_c)
+            and _same_bits(state.s2_epsmax_t, state.s2_epsmax_c)
+            and _same_bits(state.s2_epspl_t, state.s2_epspl_c)
+            and _same_bits(state.s2_epss0_t, state.s2_epss0_c)
+            and _same_bits(state.s2_sigs0_t, state.s2_sigs0_c)
+            and _same_bits(state.s2_epsr_t, state.s2_epsr_c)
+            and _same_bits(state.s2_sigr_t, state.s2_sigr_c)
+            and state.s2_kon_t == state.s2_kon_c
+        )
+    if kind != UniMaterialTypeTag.Concrete02:
+        unused_match = (
+            unused_match
+            and _same_bits(state.c2_ecmin_t, state.c2_ecmin_c)
+            and _same_bits(state.c2_dept_t, state.c2_dept_c)
+        )
+    return kind if unused_match else UniPointKind.Generic
+
+
+@always_inline
+def _point_kind(mut state: UniMaterialState) -> Int:
+    if state.point_kind == UniPointKind.Unclassified:
+        state.point_kind = _classify_point(state)
+    return state.point_kind
+
+
+@always_inline
+def _commit_plain_point(mut state: UniMaterialState, kind: Int):
+    # The generic commit of these materials, without the wrapper checks.
+    if kind != UniMaterialTypeTag.Elastic and kind != UniMaterialTypeTag.Concrete02:
+        state.response_energy += 0.5 * (state.sig_c + state.sig_t) * (state.eps_t - state.eps_c)
+    state.eps_c = state.eps_t
+    state.sig_c = state.sig_t
+    state.tangent_c = state.tangent_t
+    state.eps_p_c = state.eps_p_t
+    state.alpha_c = state.alpha_t
+    if kind == UniMaterialTypeTag.Steel02 or kind == UniMaterialTypeTag.Steel01:
+        state.s2_epsmin_c = state.s2_epsmin_t
+        state.s2_epsmax_c = state.s2_epsmax_t
+        state.s2_epspl_c = state.s2_epspl_t
+        state.s2_epss0_c = state.s2_epss0_t
+        state.s2_sigs0_c = state.s2_sigs0_t
+        state.s2_epsr_c = state.s2_epsr_t
+        state.s2_sigr_c = state.s2_sigr_t
+        state.s2_kon_c = state.s2_kon_t
+    elif kind == UniMaterialTypeTag.Concrete01:
+        state.min_strain_c = state.min_strain_t
+        state.end_strain_c = state.end_strain_t
+        state.unload_slope_c = state.unload_slope_t
+    elif kind == UniMaterialTypeTag.Concrete02:
+        state.c2_ecmin_c = state.c2_ecmin_t
+        state.c2_dept_c = state.c2_dept_t
+
+
+@always_inline
+def _revert_plain_point(mut state: UniMaterialState, kind: Int):
+    # The generic revert of these materials, without the wrapper checks.
+    state.eps_t = state.eps_c
+    state.sig_t = state.sig_c
+    state.tangent_t = state.tangent_c
+    state.eps_p_t = state.eps_p_c
+    state.alpha_t = state.alpha_c
+    if kind == UniMaterialTypeTag.Steel02 or kind == UniMaterialTypeTag.Steel01:
+        state.s2_epsmin_t = state.s2_epsmin_c
+        state.s2_epsmax_t = state.s2_epsmax_c
+        state.s2_epspl_t = state.s2_epspl_c
+        state.s2_epss0_t = state.s2_epss0_c
+        state.s2_sigs0_t = state.s2_sigs0_c
+        state.s2_epsr_t = state.s2_epsr_c
+        state.s2_sigr_t = state.s2_sigr_c
+        state.s2_kon_t = state.s2_kon_c
+    elif kind == UniMaterialTypeTag.Concrete01:
+        state.min_strain_t = state.min_strain_c
+        state.end_strain_t = state.end_strain_c
+        state.unload_slope_t = state.unload_slope_c
+    elif kind == UniMaterialTypeTag.Concrete02:
+        state.c2_ecmin_t = state.c2_ecmin_c
+        state.c2_dept_t = state.c2_dept_c
+    state.damping_tangent = 0.0
+
+
 def uniaxial_commit[keep_fatigue_stress: Bool = False](mut state: UniMaterialState):
     if state.trial_only:
+        return
+    var kind = _point_kind(state)
+    if kind != UniPointKind.Generic:
+        _commit_plain_point(state, kind)
         return
     if len(state.bearing_history) != 0:
         state.bearing_history[0].commit()
@@ -2383,6 +2514,10 @@ def _revert_composite_children(
 def uniaxial_revert_trial(mut state: UniMaterialState):
     if state.trial_only:
         return
+    var kind = _point_kind(state)
+    if kind != UniPointKind.Generic:
+        _revert_plain_point(state, kind)
+        return
     if state.gate_gap:
         state.gate_gap.value()[0] = state.gate_gap.value()[1]
     if len(state.component) != 0:
@@ -2408,6 +2543,59 @@ def uniaxial_revert_trial(mut state: UniMaterialState):
         _refresh_wrapped_response(
             state, child.eps_t, child.sig_t, child.tangent_t, child.damping_tangent
         )
+
+
+@always_inline
+def _same_bits(a: Float64, b: Float64) -> Bool:
+    return bitcast[DType.uint64](a) == bitcast[DType.uint64](b)
+
+
+def uniaxial_revert_restores_step(state: UniMaterialState) -> Bool:
+    """Whether `uniaxial_revert_trial` resets every field that `state`'s trial update writes.
+
+    True for a plain Elastic, Steel01, Steel02, Concrete01 or Concrete02 state
+    with no wrapper or element-owned history: their trial update writes only
+    trial fields that revert resets. The OpenSees `revertToLastCommit` of
+    Steel01, Steel02, Concrete01 and Concrete02 resets the same history.
+    ElasticMaterial keeps its trial strain there, but Strut's Elastic revert
+    already resets it. Materials that keep a trial field on revert, such as the
+    trial tangent of Hysteretic and ElasticPP, and every wrapper or
+    element-owned history return False. `_classify_point` dispatches commit and
+    revert on the material tag only for states that pass.
+    """
+    if state.trial_only or state.retain_trial_tangent or state.retain_trial_response:
+        return False
+    if state.material_type not in [
+        UniMaterialTypeTag.Elastic,
+        UniMaterialTypeTag.Steel01,
+        UniMaterialTypeTag.Steel02,
+        UniMaterialTypeTag.Concrete01,
+        UniMaterialTypeTag.Concrete02,
+    ]:
+        return False
+    if (
+        state.components
+        or state.min_max
+        or state.ratchet
+        or state.coupled_force
+        or state.gate_gap
+        or state.asd_steel_slip
+        or state.fsam_components
+        or state.fatigue.params.enabled
+    ):
+        return False
+    return (
+        len(state.bearing_history) == 0
+        and len(state.component) == 0
+        and len(state.gnl_beam) == 0
+        and len(state.py_macro) == 0
+        and len(state.fsam) == 0
+        and len(state.ductile_fracture) == 0
+        and len(state.steel02_fatigue) == 0
+        and len(state.wall_history.concrete) == 0
+        and len(state.wall_history.steel) == 0
+        and not state.has_py_tz_qz
+    )
 
 
 def uniaxial_commit_all(mut states: List[UniMaterialState]):
