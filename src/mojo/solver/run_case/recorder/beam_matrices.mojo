@@ -239,3 +239,38 @@ def uniform_elastic_beam_matrix(
         spatial,
         elem.type_tag in [ElementTypeTag.ForceBeamColumn2d, ElementTypeTag.ForceBeamColumn3d],
     )
+
+
+def stored_force_beam_stiffness(
+    elem: ElementInput,
+    section: SectionInput,
+    length: Float64,
+    offset: Int,
+    count: Int,
+    basic_state: List[Float64],
+) -> List[Float64]:
+    var points = elem.num_int_pts
+    if elem.type == "forceBeamColumn2d" and count >= 14 + 2 * points:
+        var k = offset + 6 + 2 * points
+        if basic_state[k + 7] != 0.0:
+            return [
+                basic_state[k],
+                basic_state[k + 1],
+                basic_state[k + 2],
+                basic_state[k + 3],
+                basic_state[k + 4],
+                basic_state[k + 5],
+                basic_state[k + 2],
+                basic_state[k + 5],
+                basic_state[k + 6],
+            ]
+    if elem.type == "forceBeamColumn3d" and count >= 37 + 3 * points:
+        var k = offset + 11 + 3 * points
+        if basic_state[k + 25] != 0.0:
+            var values = List[Float64](length=36, fill=0.0)
+            for i in range(5):
+                for j in range(5):
+                    values[6 * i + j] = basic_state[k + 5 * i + j]
+            values[35] = section.G * section.J / length
+            return values^
+    return []
