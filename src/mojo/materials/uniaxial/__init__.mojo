@@ -11,6 +11,8 @@ from materials.uniaxial.ops import (
     uniaxial_commit,
     uniaxial_commit_all,
     uniaxial_revert_trial,
+    uniaxial_revert_is_identity,
+    uniaxial_revert_restores_step,
     uniaxial_revert_trial_all,
     uniaxial_set_trial_strain_concrete01,
     uniaxial_set_trial_strain_concrete02,
