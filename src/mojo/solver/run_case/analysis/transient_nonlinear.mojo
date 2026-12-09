@@ -2415,6 +2415,25 @@ def run_transient_nonlinear(
     var krylov_history = KrylovHistory()
     var bfgs_history = BFGSHistory()
     var linear_correction: List[Float64] = []
+    # An iteration that keeps its tangent may sweep the elements for forces
+    # only. Besides the algorithm's own tangent, the assembled stiffness is
+    # read by current-stiffness damping, by the matrix updates in the
+    # iteration, and at commit by committed-stiffness damping, which takes
+    # the last iteration's matrix when the converged state was assembled.
+    var tangent_sweeps_counted = model.assembly.state_counts_tangent_sweeps()
+    var force_only_allowed = (
+        not need_current_damp_tangent
+        and rayleigh_beta_k == 0.0
+        and not need_comm_tangent
+        and not element_rayleigh[0]
+        and not matrix_only
+        and not is_kr_alpha
+        and len(mats.asd_initial_tangents) == 0
+        and len(mats.asd_t3_initial_tangents) == 0
+        and len(mats.updating_shell_masses) == 0
+        and len(mats.ssp_quad_up_rayleigh.initial) == 0
+        and not tangent_sweeps_counted
+    )
     var step_limit = steps
     var step = 0
     while current_time_increment < target_time_increment if adaptive else step < step_limit:
@@ -2611,22 +2630,6 @@ def run_transient_nonlinear(
 
             shell_cache.continuum.update_beam_gt(u)
             var test_options = attempts[attempt].test_options
-            # Besides the algorithm's own tangent, the assembled stiffness is
-            # read by current-stiffness damping, by the matrix updates below,
-            # and at commit by committed-stiffness damping, which takes the
-            # last iteration's matrix when the converged state was assembled.
-            var force_only_allowed = (
-                not need_current_damp_tangent
-                and rayleigh_beta_k == 0.0
-                and not need_comm_tangent
-                and not element_rayleigh[0]
-                and not matrix_only
-                and not is_kr_alpha
-                and len(mats.asd_initial_tangents) == 0
-                and len(mats.asd_t3_initial_tangents) == 0
-                and len(mats.updating_shell_masses) == 0
-                and len(mats.ssp_quad_up_rayleigh.initial) == 0
-            )
             var test_state = ConvergenceTestState()
             session.begin_algorithm_step(attempt_algorithm_tag)
             test_state.history = session.begin_test(attempt_test_mode, attempt_max_iters, adaptive)
@@ -3783,12 +3786,14 @@ def run_transient_nonlinear(
                 # The accepted state still needs a final trial update. Only
                 # committed-stiffness damping reads the matrix of this sweep.
                 # Keep the tangent path for other integrators, bearings and
-                # reaction output.
+                # reaction output, and for thermal shells, which count the
+                # sweeps that form a tangent. Soil models took this path first.
                 if (
                     standard_newmark
                     and not need_comm_tangent
                     and not record_reactions
                     and len(bearing_state_ids) == 0
+                    and (has_soil_materials or not tangent_sweeps_counted)
                 ):
                     var force_only_sink = NullMatrixSink()
                     assemble_accepted_state(force_only_sink)

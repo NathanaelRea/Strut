@@ -101,6 +101,20 @@ struct AssemblyModel(Movable):
             abort("recorder DOF is out of range")
         return node * self.ndf + dof - 1
 
+    def state_counts_tangent_sweeps(self) -> Bool:
+        """True when element state depends on whether a sweep forms a tangent.
+
+        OpenSees' thermal shells correct their stress in the first two element
+        calls after a temperature change, counting every residual and tangent
+        call (ShellMITC4Thermal.cpp:1538 and 1648). A sweep that forms the
+        tangent stands for two calls, a force-only sweep for one, so models
+        with them keep the tangent in every sweep that formed it before.
+        """
+        for section in self.layered_shell_section_defs:
+            if section.thermal_shell:
+                return True
+        return False
+
     def __init__(out self):
         self.ndm = 0
         self.ndf = 0

@@ -94,7 +94,7 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 
 - **Source:** `element/shell/ShellMITC4Thermal.cpp:901–912`, `:1532–1547`, and `:1648`. The initial section resultants are computed in `material/section/MembranePlateFiberSectionThermal.cpp:460–471` and `material/section/LayeredShellFiberSectionThermal.cpp:479–497`.
 - **Effect:** The first two element residual and tangent calls after applying a temperature profile retain the previous material strain and subtract a thermal membrane and bending resultant. The homogeneous plate estimates these resultants from the endpoint temperatures, including a fixed expansion coefficient. The layered plate uses the change in its integrated modulus times thermal elongation and thickness. Later calls use mechanical strain minus thermal elongation.
-- **Strut:** stores the section's thermal resultants and remaining calls at each Gauss point and applies the same phase distinction.
+- **Strut:** stores the section's thermal resultants and remaining calls at each Gauss point and applies the same phase distinction. A sweep that forms the tangent counts as two calls and a force-only sweep as one. Iterations that keep their tangent skip forming a new one, except in models with thermal shell sections (`AssemblyModel.state_counts_tangent_sweeps`), whose call counts therefore stay as they were before that skip.
 - **Tests:** the thermal ShellMITC4 parity fixtures load both thermal section forms with Newton iteration.
 
 ## BWBN reports a tangent inconsistent with its residual derivative

@@ -516,6 +516,8 @@ def run_static_nonlinear_load_control(
     # ModifiedNewton -initial loads the same matrix at every step. Keep its
     # factors while the backend still holds them.
     var initial_factor = ReusedFactorization()
+    # Thermal shells count the sweeps that form a tangent, so they keep it.
+    var tangent_sweeps_counted = model.assembly.state_counts_tangent_sweeps()
     var native_direct_backend_available = (
         not harmonic
         and not use_penalty
@@ -995,7 +997,7 @@ def run_static_nonlinear_load_control(
                 elif (
                     not refresh_tangent
                     or attempt_algorithm_mode == NonlinearAlgorithmMode.ModifiedNewtonInitial
-                ):
+                ) and not tangent_sweeps_counted:
                     # This iteration reads no assembled tangent: it keeps the
                     # previous one, or ModifiedNewton -initial uses K_init.
                     var force_only_sink = NullMatrixSink()
@@ -1826,6 +1828,8 @@ def run_static_nonlinear_displacement_control(
     # ModifiedNewton -initial loads the same matrix at every step. Keep its
     # factors while the backend still holds them.
     var initial_factor = ReusedFactorization()
+    # Thermal shells count the sweeps that form a tangent, so they keep it.
+    var tangent_sweeps_counted = model.assembly.state_counts_tangent_sweeps()
     var native_direct_backend_available = (
         not use_penalty
         and not has_transformation_mpc
@@ -2526,6 +2530,7 @@ def run_static_nonlinear_displacement_control(
                             )
                             and not sparse_assembler.capture_tangent_scratch
                             and acceleration_tangent != NewtonTangent.NoTangent
+                            and not tangent_sweeps_counted
                         ):
                             # This iteration reads no assembled tangent: it keeps
                             # the previous one, or ModifiedNewton -initial uses K_init.
