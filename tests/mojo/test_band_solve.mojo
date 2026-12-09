@@ -25,7 +25,8 @@ from solver.run_case.linear_solver_backend import (
     try_factorize_pattern,
     try_factorize_pattern_hashed,
 )
-from solver.sparse_pattern import SparsePattern
+from solver.run_case.analysis.transient_sparse import TransientSparseMatrices
+from solver.sparse_pattern import ElementScatterMap, SparseAssembler, SparsePattern
 from tag_types import AnalysisSystemTag
 
 
@@ -463,6 +464,31 @@ def test_changing_matrices_back_off_and_probe_again() raises:
         _assert_same_bits(_solution(backend, rhs), expected)
     assert_equal(metrics.tangent_factorizations, 5 + 9)
     assert_equal(metrics.tangent_factorizations_skipped, 2)
+
+
+def test_folded_hash_backs_off_and_probes_again() raises:
+    # The transient drivers fold the hash into forming K_eff. Four misses in a
+    # row pause it for 8 factorizations, which form K_eff without the hash. The
+    # next one hashes again, and a repeat of its K_eff is reused.
+    var pattern = _test_pattern(12)
+    var rhs = _rhs(12)
+    var a0 = 3.0 / 7.0
+    for tag in [AnalysisSystemTag.SparseSYM, AnalysisSystemTag.BandGeneral]:
+        var mats = TransientSparseMatrices(pattern.copy(), SparseAssembler(ElementScatterMap(), 0))
+        mats.mass = _pattern_values(pattern, True, 1)
+        var backend = _pattern_backend(tag, pattern)
+        var metrics = _counting_metrics()
+        for seed in range(5):
+            mats.k_tangent = _pattern_values(pattern, True, 10 + seed)
+            assert_true(mats.factorize_effective(backend, a0, 0.0, False, metrics))
+        mats.k_tangent = _pattern_values(pattern, True, 6)
+        mats.form_effective(a0, 0.0, False)
+        var expected = _fresh_solution(tag, pattern, mats.k_effective, rhs)
+        for _ in range(11):
+            assert_true(mats.factorize_effective(backend, a0, 0.0, False, metrics))
+            _assert_same_bits(_solution(backend, rhs), expected)
+        assert_equal(metrics.tangent_factorizations, 5 + 9)
+        assert_equal(metrics.tangent_factorizations_skipped, 2)
 
 
 def test_folded_hash_matches_hash_values() raises:

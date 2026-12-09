@@ -19,7 +19,9 @@ and the effective Newmark matrix is
     K_eff = k_tangent (+ k_zero_length_damp) (+ a1 * C) + a0 * mass.
 """
 
+from std.algorithm import vectorize
 from std.collections import Array, List
+from std.sys import simd_width_of
 from elements.shell4 import SHELL4_MATRIX_SIZE
 
 from solver.run_case.analysis.penalty import PenaltyConstraints
@@ -31,10 +33,12 @@ from solver.profile import RuntimeProfileMetrics
 from solver.run_case.linear_solver_backend import (
     HASH_WIDTH,
     LinearSolverBackend,
+    factorize_pattern_now,
     hash_add,
     hash_lanes_add,
     hash_lanes_finish,
     hash_lanes_start,
+    reuse_hashing,
     try_factorize_pattern_hashed,
 )
 from solver.huge_pages import resize_huge
@@ -417,8 +421,12 @@ struct TransientSparseMatrices(Movable):
         stiffness_scale: Float64 = 1.0,
     ) -> Bool:
         """Form K_eff and factor it. The backend keeps its factors, and skips
-        the load, when they were made from a K_eff with the same bits."""
-        var hash = self.form_effective(a0, a1, include_zero_length_damp, stiffness_scale)
+        the load, when they were made from a K_eff with the same bits. While
+        the backend pauses hashing after misses, K_eff is formed without it."""
+        if not reuse_hashing(backend):
+            self.form_effective(a0, a1, include_zero_length_damp, stiffness_scale)
+            return factorize_pattern_now(backend, self.pattern, self.k_effective, metrics)
+        var hash = self.form_effective_hashed(a0, a1, include_zero_length_damp, stiffness_scale)
         return try_factorize_pattern_hashed(backend, self.pattern, self.k_effective, hash, metrics)
 
     def form_effective(
@@ -427,9 +435,32 @@ struct TransientSparseMatrices(Movable):
         a1: Float64,
         include_zero_length_damp: Bool,
         stiffness_scale: Float64 = 1.0,
+    ):
+        """Form K_eff slot-wise into `k_effective`."""
+        var nnz = self.pattern.value_count()
+        if len(self.k_effective) != nnz:
+            resize_huge(self.k_effective, nnz, 0.0)
+        if len(self.k_tangent) != nnz or len(self.mass) != nnz:
+            abort("transient sparse matrices not initialized")
+        var effective = self.k_effective.unsafe_ptr()
+
+        def form[width: Int](s: Int) {imm}:
+            effective.unsafe_store(
+                s,
+                self._effective_slots[width](s, a0, a1, include_zero_length_damp, stiffness_scale),
+            )
+
+        vectorize[simd_width_of[DType.float64]()](nnz, form)
+
+    def form_effective_hashed(
+        mut self,
+        a0: Float64,
+        a1: Float64,
+        include_zero_length_damp: Bool,
+        stiffness_scale: Float64 = 1.0,
     ) -> UInt64:
-        """Form K_eff slot-wise into `k_effective`. Returns its `hash_values`
-        hash, folded into the same pass."""
+        """`form_effective` that also returns the `hash_values` hash of K_eff,
+        folded into the same pass."""
         var nnz = self.pattern.value_count()
         if len(self.k_effective) != nnz:
             resize_huge(self.k_effective, nnz, 0.0)

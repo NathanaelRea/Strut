@@ -46,8 +46,10 @@ from tag_types import AnalysisSystemTag
 #   loading, so a hit also skips the load) or as the loaded storage
 #   (`try_factorize_loaded`, compared after the load). Every factorization
 #   forgets it first, and so does every change of the symbolic structure.
-# - Paths that hash in a separate pass stop hashing for a while after repeated
-#   misses, so a model whose matrix changes every time pays almost nothing.
+# - Every path stops hashing for a while after repeated misses
+#   (`reuse_hashing`). A model whose matrix changes every time then does the
+#   work it did before reuse existed: the transient drivers, which fold the
+#   hash into forming K_eff, form it without the hash.
 
 comptime _REUSE_NONE: Int = 0
 comptime _REUSE_PATTERN: Int = 1
@@ -56,8 +58,8 @@ comptime _REUSE_LOADED: Int = 2
 # comparison. A larger one keeps only its hash until a second matrix with the
 # same hash arrives, so a large model whose matrix always changes stores no copy.
 comptime _REUSE_KEEP_LIMIT: Int = 65536
-# After this many misses without a hit, the separately hashed paths stop
-# hashing for 8 calls. Each probe that misses after a pause doubles it, up to 64.
+# After this many misses without a hit, a path stops hashing for 8
+# factorizations. Each probe that misses after a pause doubles it, up to 64.
 comptime _REUSE_MISS_LIMIT: Int = 4
 comptime _REUSE_BACKOFF_MIN: Int = 8
 comptime _REUSE_BACKOFF_MAX: Int = 64
@@ -154,7 +156,7 @@ def _copy_values(source: List[Float64], mut destination: List[Float64]):
 
 struct _FactorReuse(Movable):
     """The matrix behind the backend's current factors (see "Factorization
-    reuse" above), and the miss history of the separately hashed paths."""
+    reuse" above), and the miss history that pauses hashing."""
 
     var enabled: Bool
     # _REUSE_NONE when the factors belong to no remembered matrix.
@@ -191,7 +193,7 @@ struct _FactorReuse(Movable):
         self.probing = False
 
     def bypass(mut self) -> Bool:
-        """True while a separately hashed path backs off. Counts the call."""
+        """True while hashing backs off. Counts the call."""
         if self.countdown == 0:
             return False
         self.countdown -= 1
@@ -203,9 +205,9 @@ struct _FactorReuse(Movable):
         self.probing = False
 
     def back_off_after_miss(mut self, compared: Bool) -> Bool:
-        """Record a factorization by a separately hashed path. `compared` is
-        True when a remembered matrix was there to compare with. Returns True
-        when the path backs off; the caller then remembers nothing."""
+        """Record a factorization of a hashed matrix. `compared` is True when
+        a remembered matrix was there to compare with. Returns True when
+        hashing backs off; the caller then remembers nothing."""
         if not compared:
             # The first factorization after a pause probes for repeats.
             self.probing = self.backoff > 0
@@ -3508,6 +3510,16 @@ def _keep_factors(mut backend: LinearSolverBackend, mut metrics: RuntimeProfileM
         metrics.tangent_factorizations_skipped += 1
 
 
+def reuse_hashing(mut backend: LinearSolverBackend) -> Bool:
+    """True when the next factorization should hash its matrix to look for
+    reusable factors. False while reuse is off, or while hashing backs off
+    after misses; such a call counts toward the pause. Call it once per
+    factorization. A driver that folds the hash into forming its matrix calls
+    it first, then `try_factorize_pattern_hashed` or `factorize_pattern_now`.
+    """
+    return backend.reuse.enabled and not backend.reuse.bypass()
+
+
 def try_factorize_loaded(
     mut backend: LinearSolverBackend,
     mut metrics: RuntimeProfileMetrics,
@@ -3517,7 +3529,7 @@ def try_factorize_loaded(
     were made from a loaded matrix with the same bits."""
     if not backend.initialized:
         abort("linear solver backend not initialized")
-    if not backend.reuse.enabled or backend.reuse.bypass():
+    if not reuse_hashing(backend):
         return _factorize_loaded_now(backend, metrics, minimum_dense_pivot)
     var pivot_bits = bitcast[DType.uint64, 1](minimum_dense_pivot)
     var hash = _hash_loaded(backend)
@@ -3565,6 +3577,50 @@ def _keep_pattern_factors(
     return True
 
 
+def factorize_pattern_now(
+    mut backend: LinearSolverBackend,
+    pattern: SparsePattern,
+    values: List[Float64],
+    mut metrics: RuntimeProfileMetrics,
+) -> Bool:
+    """Load `values` over `pattern` and factor them without looking for
+    reusable factors, for a factorization that `reuse_hashing` turned away."""
+    load_pattern_values(backend, pattern, values)
+    return _factorize_loaded_now(backend, metrics, 0.0)
+
+
+def _factorize_pattern_or_keep(
+    mut backend: LinearSolverBackend,
+    pattern: SparsePattern,
+    values: List[Float64],
+    hash: UInt64,
+    mut metrics: RuntimeProfileMetrics,
+    mut keep_values: Bool,
+) -> Bool:
+    """Keep the current factors when they were made from pattern values with
+    the bits of `values`, whose hash is `hash`. Otherwise load and factor
+    `values`, and set `keep_values` when the caller must store them as the
+    remembered matrix."""
+    keep_values = False
+    if not backend.reuse.enabled:
+        return factorize_pattern_now(backend, pattern, values, metrics)
+    var compared = backend.reuse.source == _REUSE_PATTERN
+    var same_hash = compared and backend.reuse.hash == hash
+    var hash_only = same_hash and not backend.reuse.has_values
+    if _keep_pattern_factors(backend, pattern, values, hash, metrics):
+        return True
+    if not factorize_pattern_now(backend, pattern, values, metrics):
+        return False
+    if backend.lapack_rhs_unchanged:
+        return True
+    # A large matrix that only kept its hash repeats now; keep its values.
+    if not hash_only and backend.reuse.back_off_after_miss(compared):
+        return True
+    keep_values = same_hash or len(values) <= _REUSE_KEEP_LIMIT
+    backend.reuse.keep(_REUSE_PATTERN, hash, 0, keep_values)
+    return True
+
+
 def try_factorize_pattern(
     mut backend: LinearSolverBackend,
     pattern: SparsePattern,
@@ -3574,24 +3630,13 @@ def try_factorize_pattern(
     """Load `values` over `pattern` and factor them. Keeps the current factors,
     and skips the load, when they were made from pattern values with the same
     bits."""
-    if not backend.reuse.enabled or backend.reuse.bypass():
-        load_pattern_values(backend, pattern, values)
-        return _factorize_loaded_now(backend, metrics, 0.0)
-    var hash = hash_values(values)
-    var compared = backend.reuse.source == _REUSE_PATTERN
-    var same_hash = compared and backend.reuse.hash == hash
-    var hash_only = same_hash and not backend.reuse.has_values
-    if _keep_pattern_factors(backend, pattern, values, hash, metrics):
-        return True
-    load_pattern_values(backend, pattern, values)
-    if not _factorize_loaded_now(backend, metrics, 0.0):
+    if not reuse_hashing(backend):
+        return factorize_pattern_now(backend, pattern, values, metrics)
+    var keep_values = False
+    if not _factorize_pattern_or_keep(
+        backend, pattern, values, hash_values(values), metrics, keep_values
+    ):
         return False
-    if backend.lapack_rhs_unchanged:
-        return True
-    if not hash_only and backend.reuse.back_off_after_miss(compared):
-        return True
-    var keep_values = same_hash or len(values) <= _REUSE_KEEP_LIMIT
-    backend.reuse.keep(_REUSE_PATTERN, hash, 0, keep_values)
     if keep_values:
         _copy_values(values, backend.reuse.values)
     return True
@@ -3605,22 +3650,12 @@ def try_factorize_pattern_hashed(
     mut metrics: RuntimeProfileMetrics,
 ) -> Bool:
     """`try_factorize_pattern` for values whose `hash_values` hash the caller
-    computed while forming them. It never backs off, since the hash cost
-    nothing. To keep the values it swaps them out of `values`, which then
-    holds stale values of any length."""
-    if not backend.reuse.enabled:
-        load_pattern_values(backend, pattern, values)
-        return _factorize_loaded_now(backend, metrics, 0.0)
-    var same_hash = backend.reuse.source == _REUSE_PATTERN and backend.reuse.hash == hash
-    if _keep_pattern_factors(backend, pattern, values, hash, metrics):
-        return True
-    load_pattern_values(backend, pattern, values)
-    if not _factorize_loaded_now(backend, metrics, 0.0):
+    computed while forming them, once `reuse_hashing` returned True. To keep
+    the values it swaps them out of `values`, which then holds stale values
+    of any length."""
+    var keep_values = False
+    if not _factorize_pattern_or_keep(backend, pattern, values, hash, metrics, keep_values):
         return False
-    if backend.lapack_rhs_unchanged:
-        return True
-    var keep_values = same_hash or len(values) <= _REUSE_KEEP_LIMIT
-    backend.reuse.keep(_REUSE_PATTERN, hash, 0, keep_values)
     if keep_values:
         swap(values, backend.reuse.values)
     return True
