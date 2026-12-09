@@ -232,7 +232,10 @@ def _same_bits(a: List[Float64], b: List[Float64]) raises:
 
 def test_threaded_factor_bytes_match_serial() raises:
     # Fronts run concurrently and split into chunks, but every factor
-    # entry must receive the same operations in the same order.
+    # entry must receive the same operations in the same order. Priorities
+    # only choose which ready task a worker takes next, and a worker can
+    # read a stale one while a slot is reused. Inverted and scrambled
+    # priorities give very different schedules and must not change a byte.
     var matrix = make_lattice(10, 10, 24, 6, True)
     for j in range(0, matrix.n, 7):
         matrix.values[matrix.col_ptr[j]] *= -1.0
@@ -246,13 +249,22 @@ def test_threaded_factor_bytes_match_serial() raises:
     for threads in [2, 3, 4, 8, 16]:
         var solver = SparseLDLT(threads)
         solver.analyze(matrix.n, matrix.col_ptr, matrix.rows)
-        for _ in range(2):
-            assert_true(solver.factorize(matrix.values))
-            assert_equal(solver.negative_pivots(), serial.negative_pivots())
-            _same_bits(solver._factor, serial._factor)
-            var x = rhs.copy()
-            solver.solve(rhs, x)
-            _same_bits(x, expected)
+        var nodes = len(solver._dag_priority)
+        assert_true(nodes > 1)
+        var planned = solver._dag_priority.copy()
+        for schedule in range(3):
+            for u in range(nodes):
+                if schedule == 1:
+                    solver._dag_priority[u] = -planned[u]
+                elif schedule == 2:
+                    solver._dag_priority[u] = (u * 40_503) % 65_521
+            for _ in range(2):
+                assert_true(solver.factorize(matrix.values))
+                assert_equal(solver.negative_pivots(), serial.negative_pivots())
+                _same_bits(solver._factor, serial._factor)
+                var x = rhs.copy()
+                solver.solve(rhs, x)
+                _same_bits(x, expected)
 
 
 def test_threaded_failure_in_leaf_and_root() raises:

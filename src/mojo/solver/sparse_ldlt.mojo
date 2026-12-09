@@ -2199,6 +2199,12 @@ comptime _STAGE_TRAILED = 4
 struct _ActivePanel(ImplicitlyCopyable, Movable):
     # One active multi-lane panel slot. `ticket` packs (gen << 32 | remaining_unclaimed)
     # so workers claim chunks lock-free without ABA across phase transitions.
+    # Workers scan `ticket` and `priority` of slots they do not own, so both
+    # are only accessed atomically; the claiming CAS on `ticket` orders every
+    # other field. A scan can still pair a ticket with the priority of the
+    # panel that reuses the slot next. That only changes which task a worker
+    # takes: every factor entry receives the same updates in the same order
+    # whichever worker runs them, so no factor byte depends on the schedule.
     var ticket: Int64
     var occupied: Int32
     var remaining_done: Int32
@@ -2628,7 +2634,8 @@ def _dag_find_best_slot(
         var slot = dag[].active.unsafe_offset(idx)
         var t = Atomic[Int64].load[ordering=Ordering.ACQUIRE](Pointer(to=slot[].ticket))
         if (t & Int64(0xFFFF_FFFF)) > 0:
-            var p = slot[].priority
+            # The slot can be freed and reused between these two loads.
+            var p = Atomic[Int].load[ordering=Ordering.RELAXED](Pointer(to=slot[].priority))
             if best_slot < 0 or p > best_prio:
                 best_slot = idx
                 best_prio = p
@@ -2730,7 +2737,9 @@ def _dag_worker(context: Pointer[UInt8, MutUntrackedOrigin], lane: Int):
             slot[].first = start
             slot[].stop = start
             slot[].max_lanes = dag[].dag_lanes[unsafe_offset=popped]
-            slot[].priority = dag[].dag_priority[unsafe_offset=popped]
+            Atomic[Int].store[ordering=Ordering.RELAXED](
+                Pointer(to=slot[].priority), dag[].dag_priority[unsafe_offset=popped]
+            )
             slot[].negatives = 0
             slot[].local = dag[].slot_local.unsafe_offset(claimed_slot * view.n)
             preferred_slot = claimed_slot
