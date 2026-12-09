@@ -2,7 +2,7 @@ from solver.huge_pages import copy_huge, reserve_huge, resize_huge
 from solver.simd_contiguous import FLOAT64_REDUCTION_WIDTH
 from std.algorithm import vectorize
 from std.collections import List
-from std.math import isfinite, sqrt
+from std.math import isfinite, isnan, sqrt
 from std.memory import bitcast, unsafe_memcpy
 from std.memory.alloc import unsafe_alloc
 from std.sys import simd_width_of
@@ -1202,6 +1202,10 @@ def _try_factorize_band_general_pivoted(
     been exchanged, `ju` is `k + kl`, which is exactly the update of the
     unpivoted elimination. A factorization that ends without an exchange is
     therefore the unpivoted one, and it is stored and solved as such.
+
+    Started without the unpivoted attempt (`from_original=False`), this run
+    also fails where that attempt would have failed before its first exchange,
+    so the result never depends on which path ran first.
     """
     var n = backend.free_count
     var kl = backend.band_general_half_bandwidth
@@ -1228,6 +1232,7 @@ def _try_factorize_band_general_pivoted(
     var eps = 0.0
     var ju = 0
     var exchanged = False
+    var unpivoted_search = not from_original
     for k in range(n):
         var i1 = k + kl
         if i1 > n - 1:
@@ -1239,6 +1244,20 @@ def _try_factorize_band_general_pivoted(
             if candidate > pivot_abs:
                 pivot_abs = candidate
                 pivot_row = row
+        if unpivoted_search and isnan(pivot_abs):
+            # This search keeps a NaN diagonal as the pivot, as LAPACK's IDAMAX
+            # does. The unpivoted search skips it: it fails when no other entry
+            # of the column is nonzero, and otherwise hands over to this
+            # elimination, which keeps the NaN pivot.
+            var nonzero_below = False
+            for row in range(k + 1, i1 + 1):
+                if abs(backend.band_lu_values[row * width + (k - row + kl)]) > 0.0:
+                    nonzero_below = True
+                    break
+            if not nonzero_below:
+                backend.dense_failed_pivot = k
+                return False
+            unpivoted_search = False
         if pivot_abs <= eps:
             backend.dense_failed_pivot = k
             return False
@@ -1249,6 +1268,7 @@ def _try_factorize_band_general_pivoted(
         backend.band_lu_pivots[k] = pivot_row
         if pivot_row != k:
             exchanged = True
+            unpivoted_search = False
             for j in range(k, j_max + 1):
                 var slot_k = k * width + (j - k + kl)
                 var slot_p = pivot_row * width + (j - pivot_row + kl)
