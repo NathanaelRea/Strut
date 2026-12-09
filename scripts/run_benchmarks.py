@@ -179,6 +179,7 @@ PHASE_EXTRA_COLUMNS = [
     "local_force_beam_column_iterations",
     "subdivision_fallback_iterations",
     "tangent_factorizations",
+    "tangent_factorizations_skipped",
     "section_evaluations",
     "active_bandwidth",
     "active_nnz",

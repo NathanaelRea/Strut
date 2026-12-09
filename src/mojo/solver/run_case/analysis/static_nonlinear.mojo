@@ -56,8 +56,6 @@ from solver.run_case.linear_solver_backend import (
     refactor_from_pattern_if_needed,
     refactor_loaded_if_needed,
     try_factorize_loaded,
-    refactor_from_pattern_reusing,
-    ReusedFactorization,
     load_pattern_values,
     static_determinant_sign,
     solve,
@@ -513,9 +511,6 @@ def run_static_nonlinear_load_control(
             runtime_metrics.active_nnz = 0
             runtime_metrics.active_profile_size = 0
     var backend = LinearSolverBackend()
-    # ModifiedNewton -initial loads the same matrix at every step. Keep its
-    # factors while the backend still holds them.
-    var initial_factor = ReusedFactorization()
     # Thermal shells count the sweeps that form a tangent, so they keep it.
     var tangent_sweeps_counted = model.assembly.state_counts_tangent_sweeps()
     var native_direct_backend_available = (
@@ -1208,8 +1203,9 @@ def run_static_nonlinear_load_control(
                     var force_refactor = direct_newton_solve or not tangent_factored
                     if reuse_modified_tangent:
                         # The backend holds the reused tangent. A resumed call
-                        # has not assembled K_ff_values, and UmfPack refactors
-                        # before every solve, as OpenSees does.
+                        # has not assembled K_ff_values. OpenSees' UmfPack
+                        # factors it again before every solve, which would give
+                        # the same factors, so the backend keeps them.
                         if not refactor_loaded_if_needed(backend, False, runtime_metrics):
                             break
                     elif analysis.system_tag == AnalysisSystemTag.Diagonal:
@@ -1221,17 +1217,6 @@ def run_static_nonlinear_load_control(
                     elif use_native_direct_solve:
                         if not refactor_loaded_if_needed(
                             backend, refresh_tangent, runtime_metrics, force_refactor
-                        ):
-                            break
-                    elif attempt_algorithm_mode == NonlinearAlgorithmMode.ModifiedNewtonInitial:
-                        if not refactor_from_pattern_reusing(
-                            backend,
-                            sparse_pattern,
-                            K_ff_values,
-                            refresh_tangent,
-                            runtime_metrics,
-                            initial_factor,
-                            force_refactor,
                         ):
                             break
                     else:
@@ -1825,9 +1810,6 @@ def run_static_nonlinear_displacement_control(
     F_int.resize(total_dofs, 0.0)
 
     var backend = LinearSolverBackend()
-    # ModifiedNewton -initial loads the same matrix at every step. Keep its
-    # factors while the backend still holds them.
-    var initial_factor = ReusedFactorization()
     # Thermal shells count the sweeps that form a tangent, so they keep it.
     var tangent_sweeps_counted = model.assembly.state_counts_tangent_sweeps()
     var native_direct_backend_available = (
@@ -2763,13 +2745,13 @@ def run_static_nonlinear_displacement_control(
                         elif (
                             iteration_algorithm_mode == NonlinearAlgorithmMode.ModifiedNewtonInitial
                         ):
-                            if not refactor_from_pattern_reusing(
+                            if not refactor_from_pattern_if_needed(
                                 backend,
                                 sparse_pattern,
                                 K_init_values,
                                 not tangent_factored,
                                 runtime_metrics,
-                                initial_factor,
+                                False,
                             ):
                                 break
                         else:
