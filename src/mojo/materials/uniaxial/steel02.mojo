@@ -1,6 +1,6 @@
 from std.ffi import external_call
 from materials.uniaxial.core import _abs, UniMaterialDefinition, UniMaterialPointState
-from simd_math import pow_nonneg
+from simd_math import pow_below_half_ulp_of_one, pow_nonneg
 
 
 def _steel02_set_trial(
@@ -191,8 +191,14 @@ def steel02_trial_response[
     var xi = _abs((epspl - epss0) / epsy)
     var R = R0 * (1.0 - (cR1 * xi) / (cR2 + xi))
     var epsrat = (eps - epsr) / (epss0 - epsr)
-    var dum1 = 1.0 + _steel02_power[reference_pow](_abs(epsrat), R)
-    var dum2 = _steel02_power[reference_pow](dum1, 1.0 / R)
+    var abs_epsrat = _abs(epsrat)
+    # When |epsrat|**R is below half an ulp of one, 1 + |epsrat|**R rounds to exactly 1
+    # and pow(1, 1/R) is 1, so both powers can be skipped with identical bits.
+    var dum1 = 1.0
+    var dum2 = 1.0
+    if not pow_below_half_ulp_of_one[1](abs_epsrat, R)[0]:
+        dum1 = 1.0 + _steel02_power[reference_pow](abs_epsrat, R)
+        dum2 = _steel02_power[reference_pow](dum1, 1.0 / R)
 
     var sig = b * epsrat + (1.0 - b) * epsrat / dum2
     sig = sig * (sigs0 - sigr) + sigr

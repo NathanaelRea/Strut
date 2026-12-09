@@ -7,7 +7,7 @@ from std.sys.defines import get_defined_string
 from materials import UniMaterialDef
 from materials.uniaxial.concrete01 import _concrete01_reload
 from materials.uniaxial.core import _abs, _sign
-from simd_math import simd_pow_nonneg
+from simd_math import pow_below_half_ulp_of_one, simd_pow_nonneg
 from solver.simd_contiguous import (
     FLOAT64_REDUCTION_WIDTH,
     copy_float64_contiguous_simd,
@@ -496,9 +496,12 @@ def _steel02_eval_simd_step[
     var xi = _simd_abs_float64[width]((epspl_t - epss0_t) / epsy)
     var r = r0 * (SIMD[DType.float64, width](1.0) - (cr1 * xi) / (cr2 + xi))
     var epsrat = (eps - epsr_t) / (epss0_t - epsr_t)
-    var dum1 = SIMD[DType.float64, width](1.0) + (
-        simd_pow_nonneg[width](_simd_abs_float64[width](epsrat), r)
-    )
+    var abs_epsrat = _simd_abs_float64[width](epsrat)
+    # 1 + |epsrat|**r is exactly 1 when the power is below half an ulp of one, so skip
+    # the power only when that holds in every lane whose result is kept.
+    var dum1 = SIMD[DType.float64, width](1.0)
+    if not all(pow_below_half_ulp_of_one[width](abs_epsrat, r) | no_change_mask):
+        dum1 = SIMD[DType.float64, width](1.0) + simd_pow_nonneg[width](abs_epsrat, r)
     var dum2 = SIMD[DType.float64, width](1.0)
     var inverse_r = dum2 / r
     if not all(dum1.eq(1.0) & _simd_abs_float64[width](inverse_r).le(Float64.MAX_FINITE)):
