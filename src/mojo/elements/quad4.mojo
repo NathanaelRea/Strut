@@ -63,6 +63,9 @@ struct QuadPoint(ImplicitlyCopyable, Movable):
             strain[3] += self.dy[i] * u[2 * i] + self.dx[i] * u[2 * i + 1]
         return strain
 
+    # The loops are unrolled at compile time on purpose. A runtime-indexed loop over these
+    # StaticTuple values keeps them on the stack, and store-forwarding stalls dominate the
+    # cost. Keep the operation order here: it fixes the bits of the result.
     def add_force(self, stress: SoilVector, bx: Float64, by: Float64, mut force: QuadVector):
         comptime for i in range(4):
             force[2 * i] += self.weight * (self.dx[i] * stress[0] + self.dy[i] * stress[3])

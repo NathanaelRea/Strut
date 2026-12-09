@@ -167,6 +167,11 @@ struct PressureIndependMultiYieldDef(Copyable, Movable):
 # xx, yy, zz, xy, yz and zx components. A surface row also keeps its size in lane 6 and its
 # plastic modulus in lane 7. Each step repeats the scalar helpers in multi_yield.mojo lane by
 # lane, with their reduction order, so results match them bit for bit.
+#
+# Why registers: the trial update used to index 6-component StaticTuple values with runtime
+# loop counters. Those values lived on the stack, and each reload stalled on store forwarding,
+# which dominated PIMY's cost. Keep new hot loops on _V lanes or compile-time (comptime) loops,
+# not runtime-indexed StaticTuple loops.
 comptime _V = SIMD[DType.float64, 8]
 comptime _SIZE = 6
 comptime _MODULUS = 7
