@@ -29,9 +29,17 @@ from solver.run_case.analysis.ssp_quad_up_rayleigh import SSPQuadUPRayleigh
 from solver.run_case.analysis.support_motion import SupportKinematics
 from std.os import abort
 
+from solver.profile import RuntimeProfileMetrics
 from solver.run_case.linear_solver_backend import (
+    HASH_WIDTH,
     LinearSolverBackend,
-    load_pattern_values,
+    factorize_pattern_now,
+    hash_add,
+    hash_lanes_add,
+    hash_lanes_finish,
+    hash_lanes_start,
+    reuse_hashing,
+    try_factorize_pattern_hashed,
 )
 from solver.huge_pages import resize_huge
 from solver.assembly.surface_cache import SurfaceAssemblyCache
@@ -105,7 +113,8 @@ struct TransientSparseMatrices(Movable):
     var k_link_rayleigh: List[Float64]
     # C, formed once by `freeze_damping` for analyses whose matrices stay fixed.
     var frozen_damping: List[Float64]
-    # Scratch.
+    # Scratch. `factorize_effective` may swap it with the backend's copy of
+    # the last factored matrix, so it is formed again before every use.
     var k_effective: List[Float64]
     # M a from the last `newmark_residual`, for integrators that reweight it.
     var inertia_force: List[Float64]
@@ -402,17 +411,23 @@ struct TransientSparseMatrices(Movable):
         for i in range(len(self.c_pile_toe_tangent)):
             self.c_pile_toe_tangent[i] *= beta_sum
 
-    def load_effective(
+    def factorize_effective(
         mut self,
         mut backend: LinearSolverBackend,
         a0: Float64,
         a1: Float64,
         include_zero_length_damp: Bool,
+        mut metrics: RuntimeProfileMetrics,
         stiffness_scale: Float64 = 1.0,
-    ):
-        """Form K_eff slot-wise and load it into the solver backend."""
-        self.form_effective(a0, a1, include_zero_length_damp, stiffness_scale)
-        load_pattern_values(backend, self.pattern, self.k_effective)
+    ) -> Bool:
+        """Form K_eff and factor it. The backend keeps its factors, and skips
+        the load, when they were made from a K_eff with the same bits. While
+        the backend pauses hashing after misses, K_eff is formed without it."""
+        if not reuse_hashing(backend):
+            self.form_effective(a0, a1, include_zero_length_damp, stiffness_scale)
+            return factorize_pattern_now(backend, self.pattern, self.k_effective, metrics)
+        var hash = self.form_effective_hashed(a0, a1, include_zero_length_damp, stiffness_scale)
+        return try_factorize_pattern_hashed(backend, self.pattern, self.k_effective, hash, metrics)
 
     def form_effective(
         mut self,
@@ -436,3 +451,38 @@ struct TransientSparseMatrices(Movable):
             )
 
         vectorize[simd_width_of[DType.float64]()](nnz, form)
+
+    def form_effective_hashed(
+        mut self,
+        a0: Float64,
+        a1: Float64,
+        include_zero_length_damp: Bool,
+        stiffness_scale: Float64 = 1.0,
+    ) -> UInt64:
+        """`form_effective` that also returns the `hash_values` hash of K_eff,
+        folded into the same pass."""
+        var nnz = self.pattern.value_count()
+        if len(self.k_effective) != nnz:
+            resize_huge(self.k_effective, nnz, 0.0)
+        if len(self.k_tangent) != nnz or len(self.mass) != nnz:
+            abort("transient sparse matrices not initialized")
+        var effective = self.k_effective.unsafe_ptr()
+        # Each slot is formed on its own, so the SIMD width does not change it.
+        var lanes = hash_lanes_start()
+        var s = 0
+        while s + HASH_WIDTH <= nnz:
+            var value = self._effective_slots[HASH_WIDTH](
+                s, a0, a1, include_zero_length_damp, stiffness_scale
+            )
+            effective.unsafe_store(s, value)
+            lanes = hash_lanes_add(lanes, value)
+            s += HASH_WIDTH
+        var hash = hash_lanes_finish(lanes, nnz)
+        while s < nnz:
+            var value = self._effective_slots[1](
+                s, a0, a1, include_zero_length_damp, stiffness_scale
+            )
+            effective.unsafe_store(s, value)
+            hash = hash_add(hash, value)
+            s += 1
+        return hash

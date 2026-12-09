@@ -28,7 +28,6 @@ from solver.assembly.frame3d_scratch import (
 from solver.run_case.linear_solver_backend import (
     LinearSolverBackend,
     clear,
-    try_factorize_loaded,
     initialize_symbolic_from_pattern,
     save_sparse_stage,
     initialize_structure,
@@ -652,8 +651,7 @@ def run_transient_linear[
     F_zero_length_damp_committed_f.resize(free_count, 0.0)
     if not has_zero_length_dampers:
         profile.open[record_events](PROFILE_FRAME_FACTORIZE)
-        mats.load_effective(backend, a0, a1, False)
-        var factored = try_factorize_loaded(backend, runtime_metrics)
+        var factored = mats.factorize_effective(backend, a0, a1, False, runtime_metrics)
         profile.close[record_events](PROFILE_FRAME_FACTORIZE)
         if not factored:
             if not session.enabled:
@@ -828,8 +826,7 @@ def run_transient_linear[
             for i in range(free_count):
                 F_zero_length_damp_committed_f[i] = F_zero_length_damp_committed[free[i]]
             profile.open[record_events](PROFILE_FRAME_FACTORIZE)
-            mats.load_effective(backend, a0, a1, True)
-            var factored = try_factorize_loaded(backend, runtime_metrics)
+            var factored = mats.factorize_effective(backend, a0, a1, True, runtime_metrics)
             profile.close[record_events](PROFILE_FRAME_FACTORIZE)
             if not factored:
                 if not session.enabled:

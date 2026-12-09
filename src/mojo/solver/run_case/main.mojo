@@ -2035,6 +2035,11 @@ def run_case_input(
     phase_json += (
         '  "tangent_factorizations": ' + String(runtime_metrics.tangent_factorizations) + ",\n"
     )
+    phase_json += (
+        '  "tangent_factorizations_skipped": '
+        + String(runtime_metrics.tangent_factorizations_skipped)
+        + ",\n"
+    )
     phase_json += '  "gpu_factorizations": ' + String(gpu_factors) + ",\n"
     phase_json += '  "section_evaluations": ' + String(runtime_metrics.section_evaluations) + ",\n"
     phase_json += '  "active_bandwidth": ' + String(runtime_metrics.active_bandwidth) + ",\n"

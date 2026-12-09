@@ -23,6 +23,214 @@ from solver.run_case.input_types import AnalysisInput
 from solver.run_case.profile_ldlt import factor_profile_ldlt, solve_profile_ldlt
 from tag_types import AnalysisSystemTag
 
+# Factorization reuse
+#
+# Drivers often factor a matrix that is bit for bit the one the backend
+# factored last: elastic and piecewise-linear models under Newton,
+# ModifiedNewton -initial at every step, a fixed secant mass. Every
+# factorization below is a deterministic function of the loaded values and the
+# symbolic structure, so factoring the same bits again gives the same factors.
+# The backend therefore remembers the matrix behind its current factors
+# (`_FactorReuse`) and keeps the factors when the next matrix is identical.
+#
+# - A 64-bit hash only filters candidates. An exact comparison of the IEEE-754
+#   bit patterns decides, so a collision cannot change a result, and 0.0 and
+#   -0.0 count as different values.
+# - Factors live apart from the loaded matrix (`band_general_factors`,
+#   `band_spd_factors`, `profile_factors`, `dense_factors_flat`; the sparse
+#   factors always did). Loading a matrix keeps the previous factors, and the
+#   loaded storage always holds the matrix last loaded. Diagonal inverts in
+#   place and never reuses.
+# - The matrix is remembered either as the pattern values a driver passed to
+#   `try_factorize_pattern` or `try_factorize_pattern_hashed` (compared before
+#   loading, so a hit also skips the load) or as the loaded storage
+#   (`try_factorize_loaded`, compared after the load). Every factorization
+#   forgets it first, and so does every change of the symbolic structure.
+# - Every path stops hashing for a while after repeated misses
+#   (`reuse_hashing`). A model whose matrix changes every time then does the
+#   work it did before reuse existed: the transient drivers, which fold the
+#   hash into forming K_eff, form it without the hash.
+
+comptime _REUSE_NONE: Int = 0
+comptime _REUSE_PATTERN: Int = 1
+comptime _REUSE_LOADED: Int = 2
+# A factored matrix of up to this many values (512 KiB) is kept for the exact
+# comparison. A larger one keeps only its hash until a second matrix with the
+# same hash arrives, so a large model whose matrix always changes stores no copy.
+comptime _REUSE_KEEP_LIMIT: Int = 65536
+# After this many misses without a hit, a path stops hashing for 8
+# factorizations. Each probe that misses after a pause doubles it, up to 64.
+comptime _REUSE_MISS_LIMIT: Int = 4
+comptime _REUSE_BACKOFF_MIN: Int = 8
+comptime _REUSE_BACKOFF_MAX: Int = 64
+
+comptime HASH_WIDTH = simd_width_of[DType.float64]()
+comptime _HASH_SEED: UInt64 = 1469598103934665603
+comptime _HASH_PRIME: UInt64 = 1099511628211
+comptime _HASH_LANE_STEP: UInt64 = 7046029254386353131
+
+
+@always_inline
+def hash_lanes_start() -> SIMD[DType.uint64, HASH_WIDTH]:
+    """Start a hash of float64 values fed `HASH_WIDTH` at a time.
+
+    Feed whole groups with `hash_lanes_add`, then `hash_lanes_finish`, then
+    any remaining values one by one with `hash_add`. `hash_values` does the
+    same over a list, so both give the same hash for the same values.
+    """
+    var lanes = SIMD[DType.uint64, HASH_WIDTH](_HASH_SEED)
+    comptime for lane in range(HASH_WIDTH):
+        lanes[lane] = _HASH_SEED + UInt64(lane) * _HASH_LANE_STEP
+    return lanes
+
+
+@always_inline
+def hash_lanes_add(
+    lanes: SIMD[DType.uint64, HASH_WIDTH], values: SIMD[DType.float64, HASH_WIDTH]
+) -> SIMD[DType.uint64, HASH_WIDTH]:
+    return (lanes ^ bitcast[DType.uint64, HASH_WIDTH](values)) * SIMD[DType.uint64, HASH_WIDTH](
+        _HASH_PRIME
+    )
+
+
+@always_inline
+def hash_lanes_finish(lanes: SIMD[DType.uint64, HASH_WIDTH], count: Int) -> UInt64:
+    """Fold the lanes; `count` is the number of values in the whole list."""
+    var hash = _HASH_SEED ^ UInt64(count)
+    comptime for lane in range(HASH_WIDTH):
+        hash = (hash ^ lanes[lane]) * _HASH_PRIME
+    return hash
+
+
+@always_inline
+def hash_add(hash: UInt64, value: Float64) -> UInt64:
+    return (hash ^ bitcast[DType.uint64, 1](value)) * _HASH_PRIME
+
+
+def hash_values(values: List[Float64]) -> UInt64:
+    """Hash the bit patterns of `values` (a filter for `_same_bits` only)."""
+    var count = len(values)
+    var data = values.unsafe_ptr()
+    var lanes = hash_lanes_start()
+    var i = 0
+    while i + HASH_WIDTH <= count:
+        lanes = hash_lanes_add(lanes, data.unsafe_load[width=HASH_WIDTH](i))
+        i += HASH_WIDTH
+    var hash = hash_lanes_finish(lanes, count)
+    while i < count:
+        hash = hash_add(hash, data[unsafe_offset=i])
+        i += 1
+    return hash
+
+
+def _same_bits(a: List[Float64], b: List[Float64]) -> Bool:
+    """True when both lists hold the same IEEE-754 bit patterns."""
+    var count = len(a)
+    if count != len(b):
+        return False
+    var left = a.unsafe_ptr()
+    var right = b.unsafe_ptr()
+    var i = 0
+    while i + HASH_WIDTH <= count:
+        var lhs = bitcast[DType.uint64, HASH_WIDTH](left.unsafe_load[width=HASH_WIDTH](i))
+        var rhs = bitcast[DType.uint64, HASH_WIDTH](right.unsafe_load[width=HASH_WIDTH](i))
+        if lhs.ne(rhs).reduce_or():
+            return False
+        i += HASH_WIDTH
+    while i < count:
+        if bitcast[DType.uint64, 1](left[unsafe_offset=i]) != bitcast[DType.uint64, 1](
+            right[unsafe_offset=i]
+        ):
+            return False
+        i += 1
+    return True
+
+
+def _copy_values(source: List[Float64], mut destination: List[Float64]):
+    var count = len(source)
+    if len(destination) != count:
+        resize_huge(destination, count, 0.0)
+    if count > 0:
+        unsafe_memcpy(dest=destination.unsafe_ptr(), src=source.unsafe_ptr(), count=count)
+
+
+struct _FactorReuse(Movable):
+    """The matrix behind the backend's current factors (see "Factorization
+    reuse" above), and the miss history that pauses hashing."""
+
+    var enabled: Bool
+    # _REUSE_NONE when the factors belong to no remembered matrix.
+    var source: Int
+    var hash: UInt64
+    var values: List[Float64]
+    # False while a large matrix keeps only its hash.
+    var has_values: Bool
+    var pivot_bits: UInt64
+    var misses: Int
+    var backoff: Int
+    var countdown: Int
+    var probing: Bool
+
+    def __init__(out self):
+        self.enabled = False
+        self.source = _REUSE_NONE
+        self.hash = 0
+        self.values = []
+        self.has_values = False
+        self.pivot_bits = 0
+        self.misses = 0
+        self.backoff = 0
+        self.countdown = 0
+        self.probing = False
+
+    def reset(mut self):
+        """Forget the matrix and the miss history, for a new structure."""
+        self.source = _REUSE_NONE
+        self.has_values = False
+        self.misses = 0
+        self.backoff = 0
+        self.countdown = 0
+        self.probing = False
+
+    def bypass(mut self) -> Bool:
+        """True while hashing backs off. Counts the call."""
+        if self.countdown == 0:
+            return False
+        self.countdown -= 1
+        return True
+
+    def note_hit(mut self):
+        self.misses = 0
+        self.backoff = 0
+        self.probing = False
+
+    def back_off_after_miss(mut self, compared: Bool) -> Bool:
+        """Record a factorization of a hashed matrix. `compared` is True when
+        a remembered matrix was there to compare with. Returns True when
+        hashing backs off; the caller then remembers nothing."""
+        if not compared:
+            # The first factorization after a pause probes for repeats.
+            self.probing = self.backoff > 0
+            return False
+        self.misses += 1
+        if self.probing:
+            self.backoff = min(max(2 * self.backoff, _REUSE_BACKOFF_MIN), _REUSE_BACKOFF_MAX)
+        elif self.misses >= _REUSE_MISS_LIMIT:
+            self.backoff = _REUSE_BACKOFF_MIN
+        else:
+            return False
+        self.countdown = self.backoff
+        self.probing = False
+        return True
+
+    def keep(mut self, source: Int, hash: UInt64, pivot_bits: UInt64, keep_values: Bool):
+        """Remember the matrix just factored. With `keep_values` the caller
+        then stores its values in `values`."""
+        self.source = source
+        self.hash = hash
+        self.pivot_bits = pivot_bits
+        self.has_values = keep_values
+
 
 struct _SparseLU(Copyable, Movable):
     # L columns store original row numbers so a later pivot never moves
@@ -249,6 +457,7 @@ struct LinearSolverBackend(ElementMatrixSink, Movable):
     var lu_matrix: List[List[Float64]]
     var chol_matrix: List[List[Float64]]
     var dense_matrix_flat: List[Float64]
+    var dense_factors_flat: List[Float64]
     var lu_pivots: List[Int]
     var lapack_rhs_unchanged: Bool
     var dense_failed_pivot: Int
@@ -274,9 +483,6 @@ struct LinearSolverBackend(ElementMatrixSink, Movable):
     # need a row interchange): rows of width 3 * half_bw + 1 holding columns
     # [i - kl, i + kl + ku], the step-k multipliers, and the pivot rows.
     var band_general_pivoted: Bool
-    # Counts factorization attempts, so a driver can tell whether the factors
-    # it left in the backend are still the ones there.
-    var factor_epoch: Int
     # Set when the last factorization needed a row interchange. The next one
     # then starts with partial pivoting instead of retrying without it.
     var band_general_expect_pivot: Bool
@@ -285,6 +491,7 @@ struct LinearSolverBackend(ElementMatrixSink, Movable):
     var band_lu_pivots: List[Int]
     var band_spd_half_bandwidth: Int
     var band_spd_values: List[Float64]
+    var band_spd_factors: List[Float64]
     # Sparse LDL^T for SparseSYM, and for SuperLU/UmfPack when the loaded matrix
     # is numerically symmetric. state: 0 = not analyzed, 1 = ready, -1 = unusable
     # for the current symbolic structure.
@@ -300,6 +507,7 @@ struct LinearSolverBackend(ElementMatrixSink, Movable):
     var profile_col_start: List[Int]
     var profile_first_row: List[Int]
     var profile_values: List[Float64]
+    var profile_factors: List[Float64]
     var profile_uses_ldlt: Bool
     var diagonal: List[Float64]
     var diagonal_tolerance_checked: Bool
@@ -315,7 +523,9 @@ struct LinearSolverBackend(ElementMatrixSink, Movable):
     var pattern_slot_map: List[Int]
     var pattern_transpose: List[Int]
     var sparse_lu: List[_SparseLU]
-    var band_general_original: List[Float64]
+    # Unpivoted BandGeneral factors in the layout of `band_general_values`.
+    var band_general_factors: List[Float64]
+    var reuse: _FactorReuse
 
     @inline(.never)
     def __deinit__(deinit self):
@@ -340,6 +550,7 @@ struct LinearSolverBackend(ElementMatrixSink, Movable):
         self.lu_matrix = []
         self.chol_matrix = []
         self.dense_matrix_flat = []
+        self.dense_factors_flat = []
         self.lu_pivots = []
         self.lapack_rhs_unchanged = False
         self.dense_failed_pivot = -1
@@ -362,13 +573,13 @@ struct LinearSolverBackend(ElementMatrixSink, Movable):
         self.band_general_values = []
         self.band_general_dense_fallback = False
         self.band_general_pivoted = False
-        self.factor_epoch = 0
         self.band_general_expect_pivot = False
         self.band_lu_values = []
         self.band_lu_lower = []
         self.band_lu_pivots = []
         self.band_spd_half_bandwidth = 0
         self.band_spd_values = []
+        self.band_spd_factors = []
         self.sparse_ldlt = SparseLDLT(solver_thread_count())
         self.sparse_ldlt_state = 0
         self.sparse_ldlt_active = False
@@ -381,6 +592,7 @@ struct LinearSolverBackend(ElementMatrixSink, Movable):
         self.profile_col_start = []
         self.profile_first_row = []
         self.profile_values = []
+        self.profile_factors = []
         self.profile_uses_ldlt = False
         self.diagonal = []
         self.diagonal_tolerance_checked = True
@@ -393,7 +605,8 @@ struct LinearSolverBackend(ElementMatrixSink, Movable):
         self.pattern_slot_map = []
         self.pattern_transpose = []
         self.sparse_lu = []
-        self.band_general_original = []
+        self.band_general_factors = []
+        self.reuse = _FactorReuse()
 
     def configure_copies(mut self, pairs: List[Tuple[Int, Int]], offsets: List[Int]):
         self.generic_copies = pairs.copy()
@@ -489,6 +702,7 @@ def _reset_sparse_factors(mut backend: LinearSolverBackend):
     backend.sparse_ldlt_state = 0
     backend.sparse_ldlt_active = False
     backend.sparse_lu.clear()
+    backend.reuse.reset()
 
 
 def _ensure_square_storage(mut mat: List[List[Float64]], n: Int):
@@ -575,6 +789,8 @@ def _try_factorize_dense_unsymmetric_loaded(
 ) -> Bool:
     backend.dense_failed_pivot = -1
     var n = backend.free_count
+    _copy_values(backend.dense_matrix_flat, backend.dense_factors_flat)
+    ref factors = backend.dense_factors_flat
     if len(backend.lu_pivots) != n:
         backend.lu_pivots.resize(n, 0)
     for i in range(n):
@@ -582,9 +798,9 @@ def _try_factorize_dense_unsymmetric_loaded(
 
     for col in range(n):
         var pivot_row = col
-        var pivot_abs = abs(backend.dense_matrix_flat[_dense_flat_index(n, col, col)])
+        var pivot_abs = abs(factors[_dense_flat_index(n, col, col)])
         for row in range(col + 1, n):
-            var candidate = abs(backend.dense_matrix_flat[_dense_flat_index(n, row, col)])
+            var candidate = abs(factors[_dense_flat_index(n, row, col)])
             if candidate > pivot_abs:
                 pivot_abs = candidate
                 pivot_row = row
@@ -592,26 +808,24 @@ def _try_factorize_dense_unsymmetric_loaded(
             backend.dense_failed_pivot = col
             return False
         if pivot_row != col:
-            _swap_dense_flat_rows(backend.dense_matrix_flat, n, col, pivot_row)
+            _swap_dense_flat_rows(factors, n, col, pivot_row)
             var pivot_tmp = backend.lu_pivots[col]
             backend.lu_pivots[col] = backend.lu_pivots[pivot_row]
             backend.lu_pivots[pivot_row] = pivot_tmp
-        var diag = backend.dense_matrix_flat[_dense_flat_index(n, col, col)]
+        var diag = factors[_dense_flat_index(n, col, col)]
         if abs(diag) <= minimum_pivot:
             backend.dense_failed_pivot = col
             return False
         for row in range(col + 1, n):
             var row_col_slot = _dense_flat_index(n, row, col)
-            var factor = backend.dense_matrix_flat[row_col_slot] / diag
-            backend.dense_matrix_flat[row_col_slot] = factor
+            var factor = factors[row_col_slot] / diag
+            factors[row_col_slot] = factor
             if factor == 0.0:
                 continue
             for rhs_col in range(col + 1, n):
                 var row_slot = _dense_flat_index(n, row, rhs_col)
                 var pivot_slot = _dense_flat_index(n, col, rhs_col)
-                backend.dense_matrix_flat[row_slot] -= (
-                    factor * backend.dense_matrix_flat[pivot_slot]
-                )
+                factors[row_slot] -= factor * factors[pivot_slot]
     return True
 
 
@@ -621,17 +835,18 @@ def _solve_dense_unsymmetric(
     var n = backend.free_count
     if len(solution_out) != n:
         solution_out.resize(n, 0.0)
+    ref factors = backend.dense_factors_flat
     for i in range(n):
         var s = rhs[backend.lu_pivots[i]]
         for j in range(i):
-            s -= backend.dense_matrix_flat[_dense_flat_index(n, i, j)] * backend.solve_work[j]
+            s -= factors[_dense_flat_index(n, i, j)] * backend.solve_work[j]
         backend.solve_work[i] = s
 
     for i in range(n - 1, -1, -1):
         var s = backend.solve_work[i]
         for j in range(i + 1, n):
-            s -= backend.dense_matrix_flat[_dense_flat_index(n, i, j)] * solution_out[j]
-        solution_out[i] = s / backend.dense_matrix_flat[_dense_flat_index(n, i, i)]
+            s -= factors[_dense_flat_index(n, i, j)] * solution_out[j]
+        solution_out[i] = s / factors[_dense_flat_index(n, i, i)]
 
 
 def _solve_spd(
@@ -761,8 +976,9 @@ def _ensure_banded_general_storage(mut backend: LinearSolverBackend, n: Int, hal
     var size = n * width
     if len(backend.band_general_values) != size:
         resize_huge(backend.band_general_values, size, 0.0)
-    if len(backend.band_general_original) != size:
-        resize_huge(backend.band_general_original, size, 0.0)
+        backend.reuse.reset()
+    if len(backend.band_general_factors) != size:
+        resize_huge(backend.band_general_factors, size, 0.0)
     var pivot_size = n * (3 * half_bw + 1)
     if len(backend.band_lu_values) != pivot_size:
         resize_huge(backend.band_lu_values, pivot_size, 0.0)
@@ -777,6 +993,7 @@ def _ensure_banded_spd_storage(mut backend: LinearSolverBackend, n: Int, half_bw
     var size = n * width
     if len(backend.band_spd_values) != size:
         resize_huge(backend.band_spd_values, size, 0.0)
+        backend.reuse.reset()
 
 
 def _band_general_slot(half_bw: Int, row: Int, col: Int) -> Int:
@@ -871,6 +1088,7 @@ def _build_profile_symbolic(mut backend: LinearSolverBackend, A: List[List[Float
         backend.profile_col_start[col + 1] = backend.profile_col_start[col] + (col - first_row + 1)
     backend.profile_values.resize(backend.profile_col_start[n], 0.0)
     backend.profile_symbolic_ready = True
+    backend.reuse.reset()
 
 
 def _dense_matches_profile_pattern(
@@ -937,17 +1155,18 @@ def _factorize_profile_spd_loaded(mut backend: LinearSolverBackend) -> Bool:
             backend.profile_single_values,
             backend.profile_single_inverse_diagonal,
         )
+    _copy_values(backend.profile_values, backend.profile_factors)
     if backend.profile_uses_ldlt:
         return factor_profile_ldlt(
             backend.profile_first_row,
             backend.profile_col_start,
-            backend.profile_values,
+            backend.profile_factors,
             backend.profile_inverse_diagonal,
         )
     var n = backend.free_count
     ref starts = backend.profile_col_start
     ref first_rows = backend.profile_first_row
-    ref values = backend.profile_values
+    ref values = backend.profile_factors
     for col in range(n):
         var first_col = first_rows[col]
         var col_base = starts[col] - first_col
@@ -990,7 +1209,7 @@ def static_determinant_sign(backend: LinearSolverBackend) -> Float64:
         if backend.profile_uses_ldlt:
             inverse_pivot = backend.profile_inverse_diagonal[col]
         else:
-            inverse_pivot = 1.0 / backend.profile_values[backend.profile_col_start[col + 1] - 1]
+            inverse_pivot = 1.0 / backend.profile_factors[backend.profile_col_start[col + 1] - 1]
         inverse_determinant *= inverse_pivot
     return -1.0 if 1.0 / inverse_determinant < 0.0 else 1.0
 
@@ -1019,7 +1238,7 @@ def _solve_profile_spd(
         solve_profile_ldlt(
             backend.profile_first_row,
             backend.profile_col_start,
-            backend.profile_values,
+            backend.profile_factors,
             backend.profile_inverse_diagonal,
             rhs,
             solution_out,
@@ -1032,7 +1251,7 @@ def _solve_profile_spd(
 
     ref first_rows = backend.profile_first_row
     ref starts = backend.profile_col_start
-    ref values = backend.profile_values
+    ref values = backend.profile_factors
     for row in range(n):
         var first = first_rows[row]
         var base = starts[row] - first
@@ -1077,9 +1296,9 @@ def _try_factorize_band_general_loaded(mut backend: LinearSolverBackend) -> Bool
     var column_stride = width - 1
     var pivot_tol = 0.0
     if backend.band_general_expect_pivot:
-        return _try_factorize_band_general_pivoted(backend, from_original=False)
-    var values = backend.band_general_values.unsafe_ptr()
-    unsafe_memcpy(dest=backend.band_general_original.unsafe_ptr(), src=values, count=n * width)
+        return _try_factorize_band_general_pivoted(backend, after_unpivoted=False)
+    var values = backend.band_general_factors.unsafe_ptr()
+    unsafe_memcpy(dest=values, src=backend.band_general_values.unsafe_ptr(), count=n * width)
     for k in range(n):
         var count = min(half_bw, n - 1 - k)
         var diag_slot = k * width + half_bw
@@ -1095,7 +1314,7 @@ def _try_factorize_band_general_loaded(mut backend: LinearSolverBackend) -> Bool
             return False
         if pivot_row != k:
             backend.band_general_expect_pivot = True
-            return _try_factorize_band_general_pivoted(backend, from_original=True)
+            return _try_factorize_band_general_pivoted(backend, after_unpivoted=True)
         var diag = values[unsafe_offset=diag_slot]
         if abs(diag) <= pivot_tol:
             backend.dense_failed_pivot = k
@@ -1187,14 +1406,15 @@ def _copy_band_rows_with_fill(
 
 
 def _try_factorize_band_general_pivoted(
-    mut backend: LinearSolverBackend, from_original: Bool
+    mut backend: LinearSolverBackend, after_unpivoted: Bool
 ) -> Bool:
     """Banded LU with partial pivoting (LAPACK dgbtrf scheme).
 
     Pivots and arithmetic match a dense LU with partial pivoting of the same
     matrix (rows outside the band are structurally zero), without dense storage.
-    The matrix comes from `band_general_original` after a failed unpivoted
-    attempt, or straight from `band_general_values` otherwise.
+    The matrix comes from `band_general_values`, which factorization never
+    changes. `after_unpivoted` is True when the unpivoted elimination already
+    ran and needed a row exchange.
 
     As in LAPACK `dgbtf2`, each update stops at the last column `ju` that a
     pivot row can reach. Columns beyond it are zero in the pivot row, so the
@@ -1203,7 +1423,7 @@ def _try_factorize_band_general_pivoted(
     unpivoted elimination. A factorization that ends without an exchange is
     therefore the unpivoted one, and it is stored and solved as such.
 
-    Started without the unpivoted attempt (`from_original=False`), this run
+    Started without the unpivoted attempt (`after_unpivoted=False`), this run
     also fails where that attempt would have failed before its first exchange,
     so the result never depends on which path ran first.
     """
@@ -1213,26 +1433,17 @@ def _try_factorize_band_general_pivoted(
     var width = 2 * kl + ku + 1
     var src_width = 2 * kl + 1
     # Row i stores column j at i * width + (j - i + kl).
-    if from_original:
-        _copy_band_rows_with_fill(
-            backend.band_lu_values.unsafe_ptr(),
-            backend.band_general_original.unsafe_ptr(),
-            n,
-            src_width,
-            width,
-        )
-    else:
-        _copy_band_rows_with_fill(
-            backend.band_lu_values.unsafe_ptr(),
-            backend.band_general_values.unsafe_ptr(),
-            n,
-            src_width,
-            width,
-        )
+    _copy_band_rows_with_fill(
+        backend.band_lu_values.unsafe_ptr(),
+        backend.band_general_values.unsafe_ptr(),
+        n,
+        src_width,
+        width,
+    )
     var eps = 0.0
     var ju = 0
     var exchanged = False
-    var unpivoted_search = not from_original
+    var unpivoted_search = not after_unpivoted
     for k in range(n):
         var i1 = k + kl
         if i1 > n - 1:
@@ -1305,13 +1516,13 @@ def _try_factorize_band_general_pivoted(
 
 def _store_band_general_unpivoted_factor(mut backend: LinearSolverBackend):
     """Copy a pivoted factorization that made no row exchange into the
-    unpivoted layout: the step-k multipliers at the start of row k, and upper
-    column j above its diagonal at the end of row j."""
+    unpivoted layout of `band_general_factors`: the step-k multipliers at the
+    start of row k, and upper column j above its diagonal at the end of row j."""
     var n = backend.free_count
     var kl = backend.band_general_half_bandwidth
     var width = 2 * kl + 1
     var lu_width = 3 * kl + 1
-    var dst = backend.band_general_values.unsafe_ptr()
+    var dst = backend.band_general_factors.unsafe_ptr()
     var lu = backend.band_lu_values.unsafe_ptr()
     var lower = backend.band_lu_lower.unsafe_ptr()
     for k in range(n):
@@ -1371,7 +1582,8 @@ def _factorize_band_spd_loaded(mut backend: LinearSolverBackend) -> Bool:
     var n = backend.free_count
     var half_bw = backend.band_spd_half_bandwidth
     var width = half_bw + 1
-    var values = backend.band_spd_values.unsafe_ptr()
+    _copy_values(backend.band_spd_values, backend.band_spd_factors)
+    var values = backend.band_spd_factors.unsafe_ptr()
     for row in range(n):
         var first_col = max(0, row - half_bw)
         var row_diag = row * width
@@ -1411,7 +1623,7 @@ def _solve_band_general(
     for i in range(n):
         solution_out[i] = rhs[i]
     var band_width = 2 * half_bw + 1
-    var values = backend.band_general_values.unsafe_ptr()
+    var values = backend.band_general_factors.unsafe_ptr()
     var x = solution_out.unsafe_ptr()
 
     for col in range(n):
@@ -1440,7 +1652,7 @@ def _solve_band_spd(
         solution_out.resize(n, 0.0)
 
     var width = half_bw + 1
-    var values = backend.band_spd_values.unsafe_ptr()
+    var values = backend.band_spd_factors.unsafe_ptr()
     var x = solution_out.unsafe_ptr()
     for row in range(n):
         var first = max(0, row - half_bw)
@@ -2285,6 +2497,7 @@ def initialize_symbolic_from_element_free_map(
         abort("linear solver backend invalid elem_free_offsets size")
     if len(elem_free_pool) != elem_free_offsets[len(elem_free_offsets) - 1]:
         abort("linear solver backend invalid elem_free_pool size")
+    backend.reuse.reset()
 
     if backend.system_tag == AnalysisSystemTag.BandGeneral:
         backend.band_general_half_bandwidth = _detect_band_half_width_from_elem_free_map(
@@ -2359,6 +2572,11 @@ def initialize_structure(
     mut backend: LinearSolverBackend, analysis: AnalysisInput, free_count: Int
 ):
     backend.system_tag = analysis.system_tag
+    # Diagonal inverts in place, and GPU factors are not kept on the host.
+    backend.reuse.reset()
+    backend.reuse.enabled = (
+        backend.system_tag != AnalysisSystemTag.Diagonal and not analysis.gpu_requested
+    )
     backend.diagonal.clear()
     backend.diagonal_lumped = analysis.diagonal_lumped()
     if backend.system_tag == AnalysisSystemTag.Diagonal:
@@ -2388,6 +2606,7 @@ def initialize_structure(
             backend.lu_pivots.resize(free_count, 0)
     else:
         backend.dense_matrix_flat.clear()
+        backend.dense_factors_flat.clear()
         backend.lu_pivots.clear()
     _ensure_vector_storage(backend.solve_work, free_count)
 
@@ -2407,7 +2626,7 @@ def initialize_structure(
 
     backend.band_general_half_bandwidth = 0
     backend.band_general_values.clear()
-    backend.band_general_original.clear()
+    backend.band_general_factors.clear()
     backend.band_general_dense_fallback = False
     backend.band_general_pivoted = False
     backend.band_general_expect_pivot = False
@@ -2416,10 +2635,12 @@ def initialize_structure(
     backend.band_lu_pivots.clear()
     backend.band_spd_half_bandwidth = 0
     backend.band_spd_values.clear()
+    backend.band_spd_factors.clear()
     backend.profile_symbolic_ready = False
     backend.profile_col_start.clear()
     backend.profile_first_row.clear()
     backend.profile_values.clear()
+    backend.profile_factors.clear()
     backend.pattern_nnz = -1
     backend.pattern_slot_map.clear()
     backend.pattern_transpose.clear()
@@ -3224,16 +3445,233 @@ def _try_factorize_sparse_ldlt(mut backend: LinearSolverBackend) -> Bool:
     return backend.sparse_ldlt_active
 
 
+def _loaded_count(backend: LinearSolverBackend) -> Int:
+    var tag = backend.system_tag
+    if tag == AnalysisSystemTag.BandGeneral:
+        return len(backend.band_general_values)
+    elif tag == AnalysisSystemTag.BandSPD:
+        return len(backend.band_spd_values)
+    elif tag == AnalysisSystemTag.ProfileSPD:
+        return len(backend.profile_values)
+    elif tag == AnalysisSystemTag.FullGeneral:
+        return len(backend.dense_matrix_flat)
+    return len(backend.sparse_values)
+
+
+def _hash_loaded(backend: LinearSolverBackend) -> UInt64:
+    var tag = backend.system_tag
+    if tag == AnalysisSystemTag.BandGeneral:
+        return hash_values(backend.band_general_values)
+    elif tag == AnalysisSystemTag.BandSPD:
+        return hash_values(backend.band_spd_values)
+    elif tag == AnalysisSystemTag.ProfileSPD:
+        return hash_values(backend.profile_values)
+    elif tag == AnalysisSystemTag.FullGeneral:
+        return hash_values(backend.dense_matrix_flat)
+    return hash_values(backend.sparse_values)
+
+
+def _loaded_matches_kept(backend: LinearSolverBackend) -> Bool:
+    """True when the loaded matrix has the bits of the remembered one."""
+    var tag = backend.system_tag
+    if tag == AnalysisSystemTag.BandGeneral:
+        return _same_bits(backend.band_general_values, backend.reuse.values)
+    elif tag == AnalysisSystemTag.BandSPD:
+        return _same_bits(backend.band_spd_values, backend.reuse.values)
+    elif tag == AnalysisSystemTag.ProfileSPD:
+        return _same_bits(backend.profile_values, backend.reuse.values)
+    elif tag == AnalysisSystemTag.FullGeneral:
+        return _same_bits(backend.dense_matrix_flat, backend.reuse.values)
+    return _same_bits(backend.sparse_values, backend.reuse.values)
+
+
+def _keep_loaded_values(mut backend: LinearSolverBackend):
+    var tag = backend.system_tag
+    if tag == AnalysisSystemTag.BandGeneral:
+        _copy_values(backend.band_general_values, backend.reuse.values)
+    elif tag == AnalysisSystemTag.BandSPD:
+        _copy_values(backend.band_spd_values, backend.reuse.values)
+    elif tag == AnalysisSystemTag.ProfileSPD:
+        _copy_values(backend.profile_values, backend.reuse.values)
+    elif tag == AnalysisSystemTag.FullGeneral:
+        _copy_values(backend.dense_matrix_flat, backend.reuse.values)
+    else:
+        _copy_values(backend.sparse_values, backend.reuse.values)
+
+
+def _keep_factors(mut backend: LinearSolverBackend, mut metrics: RuntimeProfileMetrics):
+    """Solve with the current factors, which belong to the remembered matrix.
+    That factorization succeeded with a usable pivot at every step."""
+    backend.factorized = True
+    backend.dense_failed_pivot = -1
+    backend.lapack_rhs_unchanged = False
+    backend.reuse.note_hit()
+    if metrics.enabled:
+        metrics.tangent_factorizations_skipped += 1
+
+
+def reuse_hashing(mut backend: LinearSolverBackend) -> Bool:
+    """True when the next factorization should hash its matrix to look for
+    reusable factors. False while reuse is off, or while hashing backs off
+    after misses; such a call counts toward the pause. Call it once per
+    factorization. A driver that folds the hash into forming its matrix calls
+    it first, then `try_factorize_pattern_hashed` or `factorize_pattern_now`.
+    """
+    return backend.reuse.enabled and not backend.reuse.bypass()
+
+
 def try_factorize_loaded(
     mut backend: LinearSolverBackend,
     mut metrics: RuntimeProfileMetrics,
     minimum_dense_pivot: Float64 = 0.0,
 ) -> Bool:
+    """Factor the loaded matrix. Keeps the current factors instead when they
+    were made from a loaded matrix with the same bits."""
+    if not backend.initialized:
+        abort("linear solver backend not initialized")
+    if not reuse_hashing(backend):
+        return _factorize_loaded_now(backend, metrics, minimum_dense_pivot)
+    var pivot_bits = bitcast[DType.uint64, 1](minimum_dense_pivot)
+    var hash = _hash_loaded(backend)
+    var compared = backend.reuse.source == _REUSE_LOADED and backend.reuse.pivot_bits == pivot_bits
+    var same_hash = compared and backend.reuse.hash == hash
+    var hash_only = same_hash and not backend.reuse.has_values
+    if same_hash and backend.reuse.has_values and _loaded_matches_kept(backend):
+        _keep_factors(backend, metrics)
+        return True
+    if not _factorize_loaded_now(backend, metrics, minimum_dense_pivot):
+        return False
+    if backend.lapack_rhs_unchanged:
+        return True
+    # A large matrix that only kept its hash repeats now; keep its values.
+    if not hash_only and backend.reuse.back_off_after_miss(compared):
+        return True
+    var keep_values = same_hash or _loaded_count(backend) <= _REUSE_KEEP_LIMIT
+    backend.reuse.keep(_REUSE_LOADED, hash, pivot_bits, keep_values)
+    if keep_values:
+        _keep_loaded_values(backend)
+    return True
+
+
+def _keep_pattern_factors(
+    mut backend: LinearSolverBackend,
+    pattern: SparsePattern,
+    values: List[Float64],
+    hash: UInt64,
+    mut metrics: RuntimeProfileMetrics,
+) -> Bool:
+    """True when the current factors were made from pattern values with the
+    bits of `values`. They then become the active factorization."""
+    if not (
+        backend.reuse.source == _REUSE_PATTERN
+        and backend.reuse.hash == hash
+        and backend.reuse.has_values
+        and _same_bits(values, backend.reuse.values)
+    ):
+        return False
+    if not backend.factorized:
+        # The loaded matrix changed since then. Load these values again so
+        # that it matches the factors.
+        load_pattern_values(backend, pattern, values)
+    _keep_factors(backend, metrics)
+    return True
+
+
+def factorize_pattern_now(
+    mut backend: LinearSolverBackend,
+    pattern: SparsePattern,
+    values: List[Float64],
+    mut metrics: RuntimeProfileMetrics,
+) -> Bool:
+    """Load `values` over `pattern` and factor them without looking for
+    reusable factors, for a factorization that `reuse_hashing` turned away."""
+    load_pattern_values(backend, pattern, values)
+    return _factorize_loaded_now(backend, metrics, 0.0)
+
+
+def _factorize_pattern_or_keep(
+    mut backend: LinearSolverBackend,
+    pattern: SparsePattern,
+    values: List[Float64],
+    hash: UInt64,
+    mut metrics: RuntimeProfileMetrics,
+    mut keep_values: Bool,
+) -> Bool:
+    """Keep the current factors when they were made from pattern values with
+    the bits of `values`, whose hash is `hash`. Otherwise load and factor
+    `values`, and set `keep_values` when the caller must store them as the
+    remembered matrix."""
+    keep_values = False
+    if not backend.reuse.enabled:
+        return factorize_pattern_now(backend, pattern, values, metrics)
+    var compared = backend.reuse.source == _REUSE_PATTERN
+    var same_hash = compared and backend.reuse.hash == hash
+    var hash_only = same_hash and not backend.reuse.has_values
+    if _keep_pattern_factors(backend, pattern, values, hash, metrics):
+        return True
+    if not factorize_pattern_now(backend, pattern, values, metrics):
+        return False
+    if backend.lapack_rhs_unchanged:
+        return True
+    # A large matrix that only kept its hash repeats now; keep its values.
+    if not hash_only and backend.reuse.back_off_after_miss(compared):
+        return True
+    keep_values = same_hash or len(values) <= _REUSE_KEEP_LIMIT
+    backend.reuse.keep(_REUSE_PATTERN, hash, 0, keep_values)
+    return True
+
+
+def try_factorize_pattern(
+    mut backend: LinearSolverBackend,
+    pattern: SparsePattern,
+    values: List[Float64],
+    mut metrics: RuntimeProfileMetrics,
+) -> Bool:
+    """Load `values` over `pattern` and factor them. Keeps the current factors,
+    and skips the load, when they were made from pattern values with the same
+    bits."""
+    if not reuse_hashing(backend):
+        return factorize_pattern_now(backend, pattern, values, metrics)
+    var keep_values = False
+    if not _factorize_pattern_or_keep(
+        backend, pattern, values, hash_values(values), metrics, keep_values
+    ):
+        return False
+    if keep_values:
+        _copy_values(values, backend.reuse.values)
+    return True
+
+
+def try_factorize_pattern_hashed(
+    mut backend: LinearSolverBackend,
+    pattern: SparsePattern,
+    mut values: List[Float64],
+    hash: UInt64,
+    mut metrics: RuntimeProfileMetrics,
+) -> Bool:
+    """`try_factorize_pattern` for values whose `hash_values` hash the caller
+    computed while forming them, once `reuse_hashing` returned True. To keep
+    the values it swaps them out of `values`, which then holds stale values
+    of any length."""
+    var keep_values = False
+    if not _factorize_pattern_or_keep(backend, pattern, values, hash, metrics, keep_values):
+        return False
+    if keep_values:
+        swap(values, backend.reuse.values)
+    return True
+
+
+def _factorize_loaded_now(
+    mut backend: LinearSolverBackend,
+    mut metrics: RuntimeProfileMetrics,
+    minimum_dense_pivot: Float64,
+) -> Bool:
+    """Factor the loaded matrix, replacing the current factors."""
     if not backend.initialized:
         abort("linear solver backend not initialized")
 
+    backend.reuse.source = _REUSE_NONE
     backend.factorized = False
-    backend.factor_epoch += 1
     backend.dense_failed_pivot = -1
     # OpenSees LAPACK wrappers return 1 - INFO. INFO == 1 leaves X = B.
     backend.lapack_rhs_unchanged = False
@@ -3442,8 +3880,12 @@ def refactor_loaded_if_needed(
     mut metrics: RuntimeProfileMetrics,
     force_refactor: Bool = False,
 ) -> Bool:
+    # OpenSees' UmfPack factors before every solve (UmfpackGenLinSolver::solve).
+    # A factorized backend still holds the factors of exactly the loaded
+    # matrix, and factoring it again would give the same bits, so they stay
+    # unless reuse is off.
     var needs_refactor = force_refactor or not backend.factorized or matrix_changed
-    if _force_refactor_every_solve(backend):
+    if not backend.reuse.enabled and _force_refactor_every_solve(backend):
         needs_refactor = True
     if needs_refactor:
         return try_factorize_loaded(backend, metrics)
@@ -3455,10 +3897,14 @@ def clear(mut backend: LinearSolverBackend):
     backend.free_count = 0
     backend.initialized = False
     backend.factorized = False
+    backend.reuse.reset()
+    backend.reuse.enabled = False
+    backend.reuse.values.clear()
     backend.diagonal.clear()
     backend.lu_matrix.clear()
     backend.chol_matrix.clear()
     backend.dense_matrix_flat.clear()
+    backend.dense_factors_flat.clear()
     backend.lu_pivots.clear()
     backend.solve_work.clear()
     backend.sparse_symbolic_ready = False
@@ -3476,7 +3922,7 @@ def clear(mut backend: LinearSolverBackend):
     backend.sparse_row_permutation.clear()
     backend.band_general_half_bandwidth = 0
     backend.band_general_values.clear()
-    backend.band_general_original.clear()
+    backend.band_general_factors.clear()
     backend.band_general_dense_fallback = False
     backend.band_general_pivoted = False
     backend.band_general_expect_pivot = False
@@ -3485,10 +3931,12 @@ def clear(mut backend: LinearSolverBackend):
     backend.band_lu_pivots.clear()
     backend.band_spd_half_bandwidth = 0
     backend.band_spd_values.clear()
+    backend.band_spd_factors.clear()
     backend.profile_symbolic_ready = False
     backend.profile_col_start.clear()
     backend.profile_first_row.clear()
     backend.profile_values.clear()
+    backend.profile_factors.clear()
     backend.pattern_nnz = -1
     backend.pattern_slot_map.clear()
     backend.pattern_transpose.clear()
@@ -3552,6 +4000,8 @@ struct _SparseStageCache(Movable):
         return True
 
     def save(mut self, mut backend: LinearSolverBackend, mut pattern: SparsePattern):
+        # The backend gives its symbolic structure and factors to the cache.
+        backend.reuse.reset()
         self.threads = solver_thread_count()
         swap(self.pattern, pattern)
         swap(self.slot_map, backend.pattern_slot_map)
@@ -3616,6 +4066,8 @@ def initialize_symbolic_from_pattern(
         abort("linear solver backend not initialized")
     if pattern.n != backend.free_count:
         abort("linear solver backend pattern size mismatch")
+    # The same pattern values can load into a different layout now.
+    backend.reuse.reset()
     if stage_cache.pointer and _can_reuse_sparse_stage(backend, pattern):
         var cache = stage_cache.pointer.unsafe_value().unsafe_bitcast[_SparseStageCache]()
         if cache[].restore(backend, pattern):
@@ -3907,79 +4359,6 @@ def add_pattern_values(
     backend.factorized = False
 
 
-struct ReusedFactorization(Movable):
-    """The matrix a driver last loaded and factored itself, and the backend's
-    factorization count at that time.
-
-    OpenSees' ModifiedNewton forms its tangent again at the start of every
-    step, unless `-factorOnce` has already formed it (ModifiedNewton.cpp:136-145).
-    `formTangent` zeroes A (IncrementalIntegrator.cpp:97), which marks the
-    system unfactored (BandGenLinSOE.cpp:461), so the next solve factors it
-    again (BandGenLinLapackSolver.cpp:131-136). Under `-initial` the matrix is
-    the initial stiffness plus the integrator's damping and mass terms
-    (Newmark.cpp:295-298), so it repeats from step to step while dt and the
-    damping stay fixed. Factoring identical values gives identical factors,
-    so a driver can keep them instead. Values are compared bit for bit, and
-    any other factorization of the backend since then invalidates them.
-    """
-
-    var values: List[Float64]
-    var epoch: Int
-
-    def __init__(out self):
-        self.values = []
-        self.epoch = -1
-
-    def matches(self, backend: LinearSolverBackend, values: List[Float64]) -> Bool:
-        """True when the backend still holds the factors of exactly `values`."""
-        if (
-            self.epoch < 0
-            or not backend.factorized
-            or backend.factor_epoch != self.epoch
-            or _force_refactor_every_solve(backend)
-            or len(values) != len(self.values)
-        ):
-            return False
-        for i in range(len(values)):
-            if bitcast[DType.uint64](values[i]) != bitcast[DType.uint64](self.values[i]):
-                return False
-        return True
-
-    def capture(mut self, backend: LinearSolverBackend, values: List[Float64]):
-        """Record `values` after the backend factored them."""
-        if not backend.factorized:
-            self.epoch = -1
-            return
-        if len(self.values) != len(values):
-            self.values.resize(len(values), 0.0)
-        for i in range(len(values)):
-            self.values[i] = values[i]
-        self.epoch = backend.factor_epoch
-
-
-def refactor_from_pattern_reusing(
-    mut backend: LinearSolverBackend,
-    pattern: SparsePattern,
-    values: List[Float64],
-    matrix_changed: Bool,
-    mut metrics: RuntimeProfileMetrics,
-    mut reused: ReusedFactorization,
-    force_refactor: Bool = False,
-) -> Bool:
-    """`refactor_from_pattern_if_needed` that keeps the factors when `values`
-    are bit for bit the matrix the backend last factored for `reused`."""
-    var needs_refactor = force_refactor or not backend.factorized or matrix_changed
-    if _force_refactor_every_solve(backend):
-        needs_refactor = True
-    if not needs_refactor or reused.matches(backend, values):
-        return True
-    load_pattern_values(backend, pattern, values)
-    if not try_factorize_loaded(backend, metrics):
-        return False
-    reused.capture(backend, values)
-    return True
-
-
 def refactor_from_pattern_if_needed(
     mut backend: LinearSolverBackend,
     pattern: SparsePattern,
@@ -3991,9 +4370,10 @@ def refactor_from_pattern_if_needed(
     """Pattern counterpart of `refactor_if_needed`: load `values` and factor
     only when a refactorization is required."""
     var needs_refactor = force_refactor or not backend.factorized or matrix_changed
+    # UmfPack factors before every solve, as OpenSees does. The caller's
+    # values may differ from the loaded ones, so they are compared.
     if _force_refactor_every_solve(backend):
         needs_refactor = True
     if needs_refactor:
-        load_pattern_values(backend, pattern, values)
-        return try_factorize_loaded(backend, metrics)
+        return try_factorize_pattern(backend, pattern, values, metrics)
     return True
