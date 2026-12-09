@@ -121,6 +121,7 @@ def handle[
         if kind == "AMD":
             require_amd_library()
         s.analysis_state.numberer = kind^
+        s.analysis_state.modified_newton_system_changed = True
     elif command == "constraints":
         expect(n >= 2, "constraints expects a handler")
         var kind = args.word(1)
@@ -175,12 +176,14 @@ def handle[
                 "constraints " + kind,
             )
         s.analysis_state.has_constraints = True
+        s.analysis_state.modified_newton_system_changed = True
         s.input.analysis.constraints = kind
         s.input.analysis.constraints_tag = constraint_handler_tag(kind)
     elif command == "algorithm":
         if n >= 2 and args.token(1) == "MillerNewton":
             expect(s.analysis_state.has_test, "MillerNewton requires a convergence test")
         s.analysis_state.algorithm = read_algorithm(n, args)
+        s.analysis_state.modified_newton_has_run = False
         s.analysis_state.linear_algorithm = args.word(1) == "Linear"
     elif command == "analysis":
         expect(n >= 2, "analysis expects a type")
@@ -538,7 +541,26 @@ def read_algorithm[A: CommandArgs](n: Int, args: A) raises -> SolverAttemptInput
     if kind == "Linear":
         require(n == 2, "algorithm Linear options")
         kind = "Newton"
-    elif kind in ["Newton", "ModifiedNewton"]:
+    elif kind == "ModifiedNewton":
+        # OPS_ModifiedNewton interprets the first option only. Hall consumes
+        # coefficients only when exactly two arguments follow it.
+        attempt.algorithm_tag = AnalysisAlgorithmTag.ModifiedNewton
+        if n > 2:
+            var option = args.word(2)
+            if option in ["-factoronce", "-FactorOnce"]:
+                attempt.acceleration.factor_once = True
+            elif option == "-initial":
+                kind = "ModifiedNewtonInitial"
+                attempt.algorithm_tag = AnalysisAlgorithmTag.ModifiedNewtonInitial
+            elif option == "-secant":
+                attempt.algorithm_tag = AnalysisAlgorithmTag.ModifiedNewtonSecant
+            elif option in ["-hall", "-Hall"]:
+                attempt.algorithm_tag = AnalysisAlgorithmTag.ModifiedNewtonHall
+                attempt.acceleration.initial_weight = args.number(3) if n == 5 else 0.1
+                attempt.acceleration.current_weight = args.number(4) if n == 5 else 0.9
+        attempt.algorithm = kind
+        return attempt
+    elif kind == "Newton":
         require(n == 2 or (n == 3 and args.word(2) == "-initial"), "algorithm " + kind + " options")
         if n == 3:
             kind = "ModifiedNewtonInitial"

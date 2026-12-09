@@ -188,10 +188,12 @@ struct CaseSession(Movable):
         var recorders: Optional[CaseInput] = None,
         var node_states: Dict[Int, List[Float64]] = {},
         reset_algorithm_stats: Bool = False,
+        reset_system: Bool = False,
     ) raises -> SessionResponse:
         var command = SessionCommand("analyze")
         command.node_states = node_states^
         command.reset_algorithm_stats = reset_algorithm_stats
+        command.reset_system = reset_system
         command.stage = stage^
         command.resume_integrator = resume_integrator
         command.refresh_static_reference = refresh_static_reference

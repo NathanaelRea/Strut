@@ -729,6 +729,21 @@ def _algorithm_cmd(algorithm_name, cfg):
         raise ValueError("algorithm_options must be an object")
     if algorithm_name == "ModifiedNewtonInitial":
         return "ModifiedNewton -initial"
+    if algorithm_name == "ModifiedNewton":
+        tangent = algorithm_options.get("tangent", "current")
+        if tangent == "hall":
+            initial = float(algorithm_options.get("initialFactor", 0.1))
+            current = float(algorithm_options.get("currentFactor", 0.9))
+            return f"ModifiedNewton -hall {initial} {current}"
+        if tangent in {"initial", "secant"}:
+            return f"ModifiedNewton -{tangent}"
+        if tangent != "current":
+            raise ValueError(f"unsupported ModifiedNewton tangent: {tangent}")
+        return (
+            "ModifiedNewton -factoronce"
+            if algorithm_options.get("factorOnce", False)
+            else "ModifiedNewton"
+        )
     if algorithm_name == "Broyden":
         count = int(cfg.get("broyden_count", algorithm_options.get("max_iters", 10)))
         return f"Broyden -count {count}"
@@ -5224,7 +5239,13 @@ def emit_case(json_path, output_path, writer=TclWriter, *, compute_only=False):
                 )
                 if bool(stage.get("initialize", False)):
                     f.write("initialize\n")
-                if not preserve_newmark:
+                resume_modified_newton = stage_idx > 0 and stage.get(
+                    "resume_modified_newton", False
+                )
+                if resume_modified_newton:
+                    if stage.get("reset_modified_newton_system", False):
+                        f.write(stage_system_line + "\n")
+                elif not preserve_newmark:
                     if stage_idx and not (
                         stage.get("resume_load_control")
                         or stage.get("resume_static_path")
@@ -5296,7 +5317,8 @@ def emit_case(json_path, output_path, writer=TclWriter, *, compute_only=False):
                         )
                         + "\n"
                     )
-                    f.write(f"algorithm {primary_attempt['algorithm_cmd']}\n")
+                    if not resume_modified_newton:
+                        f.write(f"algorithm {primary_attempt['algorithm_cmd']}\n")
                     integrator = stage_analysis.get(
                         "integrator", {"type": "LoadControl"}
                     )
@@ -5311,7 +5333,8 @@ def emit_case(json_path, output_path, writer=TclWriter, *, compute_only=False):
                                 )
                                 + "\n"
                             )
-                        f.write("analysis Static\n")
+                        if not resume_modified_newton:
+                            f.write("analysis Static\n")
                         if len(solver_chain) > 1:
                             stage_static_nl_post = partial(
                                 _emit_retry_loop,
@@ -5325,15 +5348,18 @@ def emit_case(json_path, output_path, writer=TclWriter, *, compute_only=False):
                         f.write(
                             f"integrator EQPath {integrator['arc_length']} {integrator['method']}\n"
                         )
-                        f.write("analysis Static\n")
+                        if not resume_modified_newton:
+                            f.write("analysis Static\n")
                     elif integrator_type == "MinUnbalDispNorm":
                         f.write(_min_unbal_disp_norm_integrator_line(integrator) + "\n")
-                        f.write("analysis Static\n")
+                        if not resume_modified_newton:
+                            f.write("analysis Static\n")
                     elif integrator_type in {"ArcLength", "ArcLength1"}:
                         arc = integrator["arc_length"]
                         alpha = integrator.get("alpha", 1.0)
                         f.write(f"integrator {integrator_type} {arc} {alpha}\n")
-                        f.write("analysis Static\n")
+                        if not resume_modified_newton:
+                            f.write("analysis Static\n")
                     elif integrator_type == "HSConstraint":
                         arc = integrator["arc_length"]
                         psi_u = integrator.get("psi_u", 1.0)
@@ -5342,7 +5368,8 @@ def emit_case(json_path, output_path, writer=TclWriter, *, compute_only=False):
                         f.write(
                             f"integrator HSConstraint {arc} {psi_u} {psi_f} {u_ref}\n"
                         )
-                        f.write("analysis Static\n")
+                        if not resume_modified_newton:
+                            f.write("analysis Static\n")
                     elif integrator_type == "DisplacementControl":
                         node = integrator.get("node")
                         dof = integrator.get("dof")
@@ -5355,7 +5382,8 @@ def emit_case(json_path, output_path, writer=TclWriter, *, compute_only=False):
                                 integrator, "DisplacementControl"
                             )
                         )
-                        f.write("analysis Static\n")
+                        if not resume_modified_newton:
+                            f.write("analysis Static\n")
                         dc_integrator_line = _displacement_control_integrator_line(
                             integrator,
                             node,
@@ -5450,9 +5478,11 @@ def emit_case(json_path, output_path, writer=TclWriter, *, compute_only=False):
                         )
                         + "\n"
                     )
-                    f.write(f"algorithm {primary_attempt['algorithm_cmd']}\n")
+                    if not resume_modified_newton:
+                        f.write(f"algorithm {primary_attempt['algorithm_cmd']}\n")
                     f.write(integrator_command + "\n")
-                    f.write("analysis Transient\n")
+                    if not resume_modified_newton:
+                        f.write("analysis Transient\n")
                     if deferred_support_motions:
                         f.write(f"eigen {_format_list(support_motion_eigen)}\n")
                         _emit_support_motions(

@@ -187,4 +187,8 @@ def apply_tangent_weights(
 
 
 def is_weighted_newton(tag: Int) -> Bool:
-    return tag == AnalysisAlgorithmTag.ExpressNewton or tag == AnalysisAlgorithmTag.NewtonHallM
+    return tag in [
+        AnalysisAlgorithmTag.ExpressNewton,
+        AnalysisAlgorithmTag.NewtonHallM,
+        AnalysisAlgorithmTag.ModifiedNewtonHall,
+    ]

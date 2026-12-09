@@ -171,6 +171,7 @@ Open:
 | 2026-11-28 | Reuse current raw internal forces for compatible reaction recorders, current Bilin hinge responses and elastic PDelta end forces. Return PDelta force scratch in a fixed-width array. | Final moment-frame allocation count across these recorder changes 258.17 → 50.13 per committed step at 1t. The old PDelta force scratch site made 1,227,746 allocations and disappeared from the native assembly path. Four cases passed a bounds-checked byte comparison. | kept |
 | 2026-11-28 | Recorder changes together against `64cc5a7`. | Three alternating 1t pairs. `mrf_dynamic_concentrated` median 1.266 → 0.766 s (−39.5%, load 1.99–2.15). `total_stress_single` 5.531 → 4.938 s (−10.7%, load 1.69–2.06). All 4,527 recorder files byte-identical. | kept |
 | 2026-11-28 | Relink both recorder binaries with 0, 16, 32 and 48 bytes of text padding to check small-case timing flags. | At 1t, plane strain, source Examples 6.1 and 7.1, Ex5 dynamic and shell circle all switched the sign of their before-and-after timing gap across placements. No sub-10% gain or slowdown is attributed to the change on these cases. | kept |
+| 2026-12-08 | Accept OpenSees 3.8.0's `ModifiedNewton -factoronce` option and retain its formed tangent across analysis steps. | `strut_parity_analysis_modified_newton_factoronce` uses 1 numeric factorization at 1t with the flag and 3 without it, counted at the solver entry point in the release binary. | kept |
 
 Open:
 
