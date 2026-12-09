@@ -9,6 +9,7 @@ from test_case_session import main as run_case_session
 from test_opensees_builder import main as run_builder
 from test_tcl_reply_format import main as run_tcl_reply_format
 from test_uniaxial_catalogue import main as run_catalogue
+from test_uniaxial_commit_dispatch import main as run_commit_dispatch
 
 
 def main() raises:
@@ -28,5 +29,7 @@ def main() raises:
         run_catalogue()
     elif suite == "tcl_reply_format":
         run_tcl_reply_format()
+    elif suite == "uniaxial_commit_dispatch":
+        run_commit_dispatch()
     else:
         raise Error("unknown Mojo suite or incorrect number of arguments")
