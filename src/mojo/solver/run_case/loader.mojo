@@ -1,5 +1,6 @@
 from std.utils import StaticTuple
 from solver.assembly.context import AssemblyModel, AutoConstraintGroup, LagrangeGroup
+from sections.shell_rebar_bank import ShellRebarBank
 from solver.frequency_damping import FrequencyDampingHistory
 from .material_namespaces import lower_material_definitions, lower_material_namespaces
 from elements.tfp_state import TFPHistory
@@ -5647,6 +5648,7 @@ def load_case_state_from_input(
             point_count = 3
         layered_shell_instance_counts[sec_index] += point_count
     var first_shell_rebar_state = len(uniaxial_states)
+    var shell_rebars = ShellRebarBank()
     if layered_shell_runtime_alloc_instances(
         layered_shell_section_defs,
         layered_shell_instance_counts,
@@ -5654,12 +5656,15 @@ def load_case_state_from_input(
         uniaxial_states,
         uniaxial_state_defs,
         layered_shell_section_uniaxial_offsets,
+        shell_rebars,
     ):
         used_nonelastic_uniaxial = True
+    # Only rebar with a generic material state joins the uniaxial list.
     for state_id in range(first_shell_rebar_state, len(uniaxial_states)):
         elem_uniaxial_state_ids.append(state_id)
 
     var shell_cache = SurfaceAssemblyCache()
+    shell_cache.shell.rebars = shell_rebars^
     for i in range(len(uniaxial_states)):
         ref state = uniaxial_states[i]
         var pinching = len(state.pinching_limit_state) != 0

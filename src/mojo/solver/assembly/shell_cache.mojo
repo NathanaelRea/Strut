@@ -50,6 +50,7 @@ from tag_types import ElementLoadTypeTag
 from std.os import abort
 from materials import UniMaterialDef, UniMaterialState
 from sections import LayeredShellSectionDef, layered_shell_set_trial_from_offset
+from sections.shell_rebar_bank import ShellRebarBank, ShellRebarStates
 from solver.huge_pages import reserve_huge, resize_huge
 from solver.assembly.stiffness_internal_shared import _elem_dof
 from solver.assembly.parallel_elements import ParallelElementWork
@@ -121,6 +122,8 @@ struct ShellAssemblyCache(Movable):
     var layered_geometry: List[Float64]
     var elastic_matrices: List[Float64]
     var concrete_states: List[ConcreteSState]
+    # Rebar points; entries' `state_offset` index this bank.
+    var rebars: ShellRebarBank
     var j2_states: List[ShellNDLayerState]
     var has_asd_concrete: Bool
     var material_dt: Float64
@@ -143,6 +146,7 @@ struct ShellAssemblyCache(Movable):
         self.layered_geometry = []
         self.elastic_matrices = []
         self.concrete_states = []
+        self.rebars = ShellRebarBank()
         self.j2_states = []
         self.has_asd_concrete = False
         self.material_dt = 0.0
@@ -285,7 +289,7 @@ struct ShellAssemblyCache(Movable):
                 layered_shell_set_trial_from_offset[False](
                     section,
                     definitions.unsafe_ptr(),
-                    states.unsafe_ptr().unsafe_offset(
+                    self.rebars.states(states).unsafe_offset(
                         entry.state_offset + gp * len(section.rebars)
                     ),
                     self.concrete_states.unsafe_ptr().unsafe_offset(
@@ -497,7 +501,7 @@ struct ShellAssemblyCache(Movable):
                     shell9_response[True, True](
                         definition,
                         Pointer[UniMaterialDef, ImmUntrackedOrigin].unsafe_dangling(),
-                        Pointer[UniMaterialState, MutUntrackedOrigin].unsafe_dangling(),
+                        ShellRebarStates.dangling(),
                         Pointer[ConcreteSState, MutUntrackedOrigin].unsafe_dangling(),
                         Pointer[ShellNDLayerState, MutUntrackedOrigin].unsafe_dangling(),
                         Pointer(to=packed[0]),
@@ -746,7 +750,9 @@ struct ShellAssemblyCache(Movable):
                     and self.asd_triangles[entry.asd_triangle_index].reduced
                 ):
                     gp = 0
-                var value = states[entry.state_offset + gp * len(definition.rebars) + slot].sig_t
+                var value = self.rebars.stress(
+                    states, entry.state_offset + gp * len(definition.rebars) + slot
+                )
                 if layer.axis >= 0:
                     stress_values[layer.axis] = value
                 else:
@@ -836,7 +842,7 @@ struct ShellAssemblyCache(Movable):
                 shell4_layered_stiffness_and_residual[False](
                     layered_sections[entry.section],
                     uniaxial_defs.unsafe_ptr(),
-                    uniaxial_states.unsafe_ptr().unsafe_offset(entry.state_offset),
+                    self.rebars.states(uniaxial_states).unsafe_offset(entry.state_offset),
                     self.concrete_states.unsafe_ptr().unsafe_offset(entry.concrete_offset),
                     self.j2_states.unsafe_ptr().unsafe_offset(entry.j2_offset),
                     self.layered_geometry.unsafe_ptr().unsafe_offset(entry.offset),
@@ -1000,7 +1006,7 @@ struct ShellAssemblyCache(Movable):
                 layered_shell_set_trial_from_offset[False](
                     section,
                     uniaxial_defs.unsafe_ptr(),
-                    uniaxial_states.unsafe_ptr().unsafe_offset(
+                    self.rebars.states(uniaxial_states).unsafe_offset(
                         entry.state_offset + gp * len(section.rebars)
                     ),
                     self.concrete_states.unsafe_ptr().unsafe_offset(

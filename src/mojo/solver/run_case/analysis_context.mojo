@@ -17,6 +17,7 @@ from sections import (
     fiber_section3d_commit_runtime_all,
     fiber_section3d_revert_trial_runtime_all,
 )
+from sections.shell_rebar_bank import ShellRebarStepBase
 from solver.run_case.helpers import (
     _copy_nonlinear_vector,
     _sync_force_beam_column2d_committed_basic_states,
@@ -200,11 +201,13 @@ struct AnalysisStepBase(Movable):
     var u: List[Float64]
     var force_basic_q: List[Float64]
     var uniaxial: UniaxialStepBase
+    var rebars: ShellRebarStepBase
 
     def __init__(out self):
         self.u = []
         self.force_basic_q = []
         self.uniaxial = UniaxialStepBase()
+        self.rebars = ShellRebarStepBase()
 
 
 @always_inline
@@ -264,6 +267,7 @@ struct AnalysisDomain(Movable):
         for i in range(len(self.assembly.actuators)):
             actuator_ids.append(self.assembly.actuators[i].state_index)
         base.uniaxial.save(self.assembly.uniaxial_states, actuator_ids)
+        self.assembly.shell_cache.shell.rebars.save_step(base.rebars)
 
     @always_inline
     def restore_step_base(mut self, base: AnalysisStepBase):
@@ -281,6 +285,7 @@ struct AnalysisDomain(Movable):
     def restore_element_step_base(mut self, base: AnalysisStepBase):
         _copy_nonlinear_vector(self.assembly.force_basic_q, base.force_basic_q)
         base.uniaxial.restore(self.assembly.uniaxial_states)
+        self.assembly.shell_cache.shell.rebars.restore_step(base.rebars)
 
     # Transient prediction already keeps a reduced displacement vector, even without retries.
     @always_inline
@@ -306,6 +311,7 @@ struct AnalysisDomain(Movable):
             self.revert_to_committed(active_ids)
         else:
             _uniaxial_revert_trial_active_states(self.assembly.uniaxial_states, active_ids)
+            self.assembly.shell_cache.shell.rebars.revert()
             fiber_section2d_revert_trial_runtime_all(self.assembly.fiber_section_defs)
             comptime if displacement_control:
                 self.frame3d_scratch.revert_corotational()
@@ -314,6 +320,7 @@ struct AnalysisDomain(Movable):
     @always_inline
     def revert_to_committed(mut self, active_ids: List[Int]):
         _uniaxial_revert_trial_active_states(self.assembly.uniaxial_states, active_ids)
+        self.assembly.shell_cache.shell.rebars.revert()
         self.revert_element_trials()
 
     @always_inline
@@ -377,6 +384,7 @@ struct AnalysisDomain(Movable):
             model, self.assembly.uniaxial_states, self.assembly.frequency_damping, time, dt
         )
         uniaxial_commit_all(self.assembly.uniaxial_states)
+        self.assembly.shell_cache.shell.rebars.commit()
         self.assembly.shell_cache.commit()
         self._commit_fibers()
 
@@ -413,6 +421,7 @@ struct AnalysisDomain(Movable):
     @always_inline
     def _commit_materials_and_contacts(mut self, active_ids: List[Int]) raises:
         _uniaxial_commit_active_states(self.assembly.uniaxial_states, active_ids)
+        self.assembly.shell_cache.shell.rebars.commit()
         for i in range(len(self.assembly.clients)):
             self.assembly.clients[i].command(5)
         self.assembly.shell_cache.commit_zero_length_contacts(self.u)

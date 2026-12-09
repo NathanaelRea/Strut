@@ -2,7 +2,8 @@
 
 from std.collections import Array
 from std.os import abort
-from materials import UniMaterialDef, UniMaterialState
+from materials import UniMaterialDef
+from sections.shell_rebar_bank import ShellRebarStates
 from materials.concrete_s import ConcreteSDef, ConcreteSState
 from materials.rotating_membrane import RotatingMembranePoint
 from materials.rc_plane_stress import RCPlaneStressPoint
@@ -100,11 +101,10 @@ struct MembraneSection(ImplicitlyCopyable, Movable):
         # The membrane law uses the in-plane block of the layered section. It
         # has no uniaxial rebar slots and every layer is at zero curvature.
         var defs = List[UniMaterialDef]()
-        var states = List[UniMaterialState]()
         layered_shell_set_trial_from_offset[True](
             self.definition,
             defs.unsafe_ptr(),
-            states.unsafe_ptr(),
+            ShellRebarStates.dangling(),
             self.concrete_states.unsafe_ptr(),
             self.nd_states.unsafe_ptr(),
             Pointer(to=deformation[0]),

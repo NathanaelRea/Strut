@@ -23,6 +23,11 @@ from elements.shell_asd_transform import (
 )
 from materials import UniMaterialDef, UniMaterialState
 from materials.concrete_s import ConcreteSState
+from sections.shell_rebar_bank import (
+    ShellRebarStates,
+    generic_rebar_points,
+    shell_rebar_states,
+)
 from sections import LayeredShellSectionDef, layered_shell_set_trial_from_offset
 from std.os import abort
 
@@ -342,7 +347,7 @@ struct ASDShellT3State(Movable):
         mut self,
         section: LayeredShellSectionDef,
         definitions: Pointer[UniMaterialDef, _],
-        states: MutPointer[UniMaterialState, _],
+        states: ShellRebarStates,
         concrete: MutPointer[ConcreteSState, _],
         j2_states: MutPointer[ShellNDLayerState, _],
         u: Pointer[Float64, _],
@@ -440,7 +445,7 @@ struct ASDShellT3State(Movable):
         mut self,
         section: LayeredShellSectionDef,
         definitions: Pointer[UniMaterialDef, _],
-        states: MutPointer[UniMaterialState, _],
+        states: ShellRebarStates,
         concrete: MutPointer[ConcreteSState, _],
         j2_states: MutPointer[ShellNDLayerState, _],
         u: Pointer[Float64, _],
@@ -505,6 +510,7 @@ def asd_t3_initial_tangent(
     var states: List[UniMaterialState] = []
     for layer in section.rebars:
         states.append(UniMaterialState(definitions[layer.definition]))
+    var rebars = generic_rebar_points(len(states))
     var concretes: List[ConcreteSState] = []
     concretes.resize(len(section.concretes), ConcreteSState())
     var j2_states: List[ShellNDLayerState] = []
@@ -516,7 +522,7 @@ def asd_t3_initial_tangent(
     layered_shell_set_trial_from_offset[True](
         section,
         definitions.unsafe_ptr(),
-        states.unsafe_ptr(),
+        shell_rebar_states(rebars, states),
         concretes.unsafe_ptr(),
         j2_states.unsafe_ptr(),
         Pointer(to=strain[0]),

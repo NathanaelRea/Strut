@@ -6,9 +6,10 @@ from elements.utils import _cross
 from elements.shell4 import SHELL4_DOFS, SHELL4_GEOMETRY_SIZE, shell4_layered_stiffness_and_residual
 from elements.shell_discrete_kirchhoff import _dk_basis, discrete_kirchhoff_updated_geometry
 from elements.shell_mass import _shell_quad_mass_projected, shell_triangle_mass
-from materials import UniMaterialDef, UniMaterialState
+from materials import UniMaterialDef
 from materials.concrete_s import ConcreteSState
 from sections.shell_layered import ShellNDLayerState
+from sections.shell_rebar_bank import ShellRebarStates
 from sections import LayeredShellSectionDef
 
 
@@ -97,7 +98,7 @@ struct ShellNLDKGQState(Copyable, Movable):
         mut self,
         sec_def: LayeredShellSectionDef,
         definitions: Pointer[UniMaterialDef, _],
-        states: MutPointer[UniMaterialState, _],
+        states: ShellRebarStates,
         concrete_states: MutPointer[ConcreteSState, _],
         j2_states: MutPointer[ShellNDLayerState, _],
         u: Pointer[Float64, _],

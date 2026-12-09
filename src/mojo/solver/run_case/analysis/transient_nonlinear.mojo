@@ -596,7 +596,7 @@ def _replace_nldkgq_initial_stiffness(
     var kernel = _ShellComputeData(
         unsafe_untrack(section_defs.unsafe_ptr()),
         unsafe_untrack(definitions.unsafe_ptr()),
-        unsafe_untrack(states.unsafe_ptr()),
+        cache.rebars.states(states),
         unsafe_untrack(cache.concrete_states.unsafe_ptr()),
         0.0,
         unsafe_untrack(cache.j2_states.unsafe_ptr()),
@@ -3570,7 +3570,11 @@ def run_transient_nonlinear(
             or need_comm_tangent
             # Displacement-only tests can accept without assembling the final
             # correction. Update trial material state before committing it.
-            or (not reaction_internal_current and len(elem_uniaxial_state_ids) > 0)
+            # Compact shell rebar is material state outside the uniaxial list.
+            or (
+                not reaction_internal_current
+                and (len(elem_uniaxial_state_ids) > 0 or shell_cache.shell.rebars.compact_count > 0)
+            )
             or needs_trial_velocity
             or len(bearing_state_ids) > 0
             or has_soil_materials

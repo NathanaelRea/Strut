@@ -828,6 +828,7 @@ def run_case_input(
                         frame3d_scratch,
                     )
                     uniaxial_commit_all(uniaxial_states)
+                    shell_cache.shell.rebars.commit()
                     shell_cache.commit(replay_time, transient_state.velocity)
                     var external = _zero_nodal_force_vector(total_dofs)
                     loads.plain_nodal_at(replay_time, committed_pattern_scale, external)
