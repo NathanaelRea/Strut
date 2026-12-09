@@ -250,7 +250,8 @@ struct QuadAssemblyEntry(Copyable, Movable):
         mut matrix: QuadMatrix,
     ):
         var tangent = self.elastic_tangent
-        for i in range(8):
+        # Unrolled: a runtime-indexed StaticTuple loop stalls on store forwarding (see quad4.mojo).
+        comptime for i in range(8):
             force[i] = -self.pressure_force[i]
         for i in range(4):
             var point = self.points[i]

@@ -163,6 +163,86 @@ struct PressureIndependMultiYieldDef(Copyable, Movable):
         return min(_HIGH, elastic * slope / (elastic - slope))
 
 
+# The state keeps stress vectors and yield surfaces in 8-lane registers. Lanes 0-5 hold the
+# xx, yy, zz, xy, yz and zx components. A surface row also keeps its size in lane 6 and its
+# plastic modulus in lane 7. Each step repeats the scalar helpers in multi_yield.mojo lane by
+# lane, with their reduction order, so results match them bit for bit.
+#
+# Why registers: the trial update used to index 6-component StaticTuple values with runtime
+# loop counters. Those values lived on the stack, and each reload stalled on store forwarding,
+# which dominated PIMY's cost. Keep new hot loops on _V lanes or compile-time (comptime) loops,
+# not runtime-indexed StaticTuple loops.
+comptime _V = SIMD[DType.float64, 8]
+comptime _SIZE = 6
+comptime _MODULUS = 7
+# Shear components count twice in the deviatoric inner product.
+comptime _DOT_WEIGHTS = _V(1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 0.0, 0.0)
+comptime _CENTER_LANES = SIMD[DType.bool, 8](True, True, True, True, True, True, False, False)
+
+
+@always_inline
+def _load(a: SoilVector) -> _V:
+    var v = _V(0.0)
+    comptime for i in range(6):
+        v[i] = a[i]
+    return v
+
+
+@always_inline
+def _store(v: _V) -> SoilVector:
+    var a = SoilVector(fill=0.0)
+    comptime for i in range(6):
+        a[i] = v[i]
+    return a
+
+
+@always_inline
+def _vdot(a: _V, b: _V) -> Float64:
+    # As _dot: ((0 + t0) + t1) + t2 with t_i = a_i b_i + (2 a_{i+3}) b_{i+3}.
+    var products = (a * _DOT_WEIGHTS) * b
+    var terms = products.slice[4]() + products.slice[4, offset=3]()
+    return ((0.0 + terms[0]) + terms[1]) + terms[2]
+
+
+@always_inline
+def _vdeviator(a: _V) -> _V:
+    var mean = (a[0] + a[1] + a[2]) / 3.0
+    # Subtracting +0.0 leaves the shear lanes bitwise unchanged.
+    return a - _V(mean, mean, mean, 0.0, 0.0, 0.0, 0.0, 0.0)
+
+
+@always_inline
+def _vequivalent(a: _V) -> Float64:
+    return sqrt(1.5 * _vdot(a, a))
+
+
+@always_inline
+def _vyield(row: _V, deviator: _V) -> Float64:
+    var offset = deviator + row * -1.0
+    var size = row[_SIZE]
+    return 1.5 * _vdot(offset, offset) - size * size
+
+
+@always_inline
+def _with_center(row: _V, center: _V) -> _V:
+    return _CENTER_LANES.select(center, row)
+
+
+@always_inline
+def _tensor(deviator: _V, mean: Float64) -> SoilTensor:
+    # As SoilTensor(deviator, mean). Adding -0.0 leaves the shear lanes bitwise unchanged.
+    var stress = _vdeviator(deviator)
+    var vector = stress + _V(mean, mean, mean, -0.0, -0.0, -0.0, -0.0, -0.0)
+    return SoilTensor(deviator=_store(stress), mean=mean, vector=_store(vector))
+
+
+def _row(surface: _Surface) -> _V:
+    var row = _load(surface.center)
+    row[_SIZE] = surface.size
+    row[_MODULUS] = surface.modulus
+    return row
+
+
 struct PressureIndependMultiYieldState(Copyable, Movable):
     var shear: Float64
     var bulk: Float64
@@ -175,9 +255,10 @@ struct PressureIndependMultiYieldState(Copyable, Movable):
     var _plastic_initialized: Bool
     var _active_c: Int
     var _active_t: Int
-    var _surfaces_c: List[_Surface]
-    var _surfaces_t: List[_Surface]
-    # The two banks agree above this index. Surface zero is a sentinel.
+    var _surface_count: Int
+    # Committed surface rows [0, count), then trial rows [count, 2 count). Row 0 is a sentinel.
+    var _rows: List[_V]
+    # The two banks agree above this index.
     var _last_changed_surface: Int
 
     def __init__(out self, material: PressureIndependMultiYieldDef):
@@ -192,9 +273,19 @@ struct PressureIndependMultiYieldState(Copyable, Movable):
         self._plastic_initialized = False
         self._active_c = 0
         self._active_t = 0
-        self._surfaces_c = material.surfaces.copy()
-        self._surfaces_t = self._surfaces_c.copy()
+        self._surface_count = len(material.surfaces)
+        self._rows = List[_V](capacity=2 * self._surface_count)
+        for _ in range(2):
+            for i in range(self._surface_count):
+                self._rows.append(_row(material.surfaces[i]))
         self._last_changed_surface = 0
+
+    def _set_committed_surfaces(mut self, surfaces: List[_Surface]):
+        if len(surfaces) != self._surface_count:
+            abort("PressureIndependMultiYield: surface count changed")
+        for i in range(self._surface_count):
+            self._rows[i] = _row(surfaces[i])
+        self._last_changed_surface = self._surface_count - 1
 
     def update_clay_parameter(
         mut self, mut material: PressureIndependMultiYieldDef, name: String, value: Float64
@@ -216,13 +307,12 @@ struct PressureIndependMultiYieldState(Copyable, Movable):
             material.friction_angle,
             material.reference_pressure,
             material.pressure_exponent,
-            len(self._surfaces_c) - 1,
+            self._surface_count - 1,
             [],
             True,
         )
         material.residual_pressure = updated.residual_pressure
-        self._surfaces_c = updated.surfaces.copy()
-        self._last_changed_surface = len(self._surfaces_c) - 1
+        self._set_committed_surfaces(updated.surfaces)
 
     def update_strength(
         mut self, mut material: PressureIndependMultiYieldDef, friction: Bool, value: Float64
@@ -233,9 +323,8 @@ struct PressureIndependMultiYieldState(Copyable, Movable):
             material.cohesion = value
         # A strength update always regenerates the automatic committed surfaces,
         # including for materials constructed with a user reduction curve.
-        material._build_automatic_surfaces(len(self._surfaces_c) - 1, self.shear)
-        self._surfaces_c = material.surfaces.copy()
-        self._last_changed_surface = len(self._surfaces_c) - 1
+        material._build_automatic_surfaces(self._surface_count - 1, self.shear)
+        self._set_committed_surfaces(material.surfaces)
         self._scale_surfaces(material)
         self._recenter_committed_surfaces()
 
@@ -248,40 +337,42 @@ struct PressureIndependMultiYieldState(Copyable, Movable):
             )
             self.shear *= scale
             self.bulk *= scale
-            for surface in range(1, len(self._surfaces_c)):
-                self._surfaces_c[surface].size *= height
-                self._surfaces_c[surface].modulus *= scale
+            for surface in range(1, self._surface_count):
+                self._rows[surface][_SIZE] *= height
+                self._rows[surface][_MODULUS] *= scale
 
     def _recenter_committed_surfaces(mut self):
-        var stress = self.stress_c.deviator
-        var equivalent_stress = _equivalent(stress)
-        for i in range(1, min(self._active_c + 1, len(self._surfaces_c) - 1)):
-            self._surfaces_c[i].center = _scaled(
-                stress, 1.0 - self._surfaces_c[i].size / equivalent_stress
-            )
+        var stress = _load(self.stress_c.deviator)
+        var equivalent_stress = _vequivalent(stress)
+        for i in range(1, min(self._active_c + 1, self._surface_count - 1)):
+            var row = self._rows[i]
+            self._rows[i] = _with_center(row, stress * (1.0 - row[_SIZE] / equivalent_stress))
 
     def _initialize_plasticity(mut self, material: PressureIndependMultiYieldDef):
         self._plastic_initialized = True
-        var stress = self.stress_c.deviator
-        var failure = len(self._surfaces_c) - 1
+        var stress = _load(self.stress_c.deviator)
+        var failure = self._surface_count - 1
         self._last_changed_surface = failure
         if material.friction_angle > 0.0 and self.stress_c.mean > 0.0:
-            self.stress_c = SoilTensor(stress, 0.0)
+            self.stress_c = SoilTensor(self.stress_c.deviator, 0.0)
         self._scale_surfaces(material)
-        var equivalent_stress = _equivalent(stress)
+        var equivalent_stress = _vequivalent(stress)
         if equivalent_stress != 0.0:
             while self._active_c < failure:
-                if self._surfaces_c[self._active_c + 1].yield_value(stress) <= 0.0:
+                if _vyield(self._rows[self._active_c + 1], stress) <= 0.0:
                     break
                 self._active_c += 1
             if self._active_c == failure:
-                var size = self._surfaces_c[failure].size
-                var yield_value = self._surfaces_c[failure].yield_value(stress)
+                var size = self._rows[failure][_SIZE]
+                var yield_value = _vyield(self._rows[failure], stress)
                 if abs(yield_value) > _LOW:
-                    var scaled_stress = _scaled(stress, size / sqrt(yield_value + size * size))
-                    self.stress_c = SoilTensor(scaled_stress, self.stress_c.mean)
+                    var scaled_stress = stress * (size / sqrt(yield_value + size * size))
+                    self.stress_c = SoilTensor(_store(scaled_stress), self.stress_c.mean)
             self._recenter_committed_surfaces()
 
+    # Inlined so the strain reaches the kernel in a register. A 6-double argument goes through
+    # the stack, and the kernel's wider reloads of it stall on store forwarding.
+    @always_inline
     def set_trial_strain(
         mut self,
         material: PressureIndependMultiYieldDef,
@@ -289,68 +380,76 @@ struct PressureIndependMultiYieldState(Copyable, Movable):
         engineering_strain: SoilVector,
     ):
         self.strain_t = engineering_strain
+        self._set_trial_strain(material, stage, _load(engineering_strain))
+
+    def _set_trial_strain(
+        mut self, material: PressureIndependMultiYieldDef, stage: Int, engineering_strain: _V
+    ):
         var plastic_stage = material.clay or stage == 1
         if plastic_stage and not self._plastic_initialized:
             self._initialize_plasticity(material)
-        var strain_increment = _add_scaled(engineering_strain, self.strain_c, -1.0)
-        for i in range(3, 6):
-            strain_increment[i] *= 0.5
-        var strain_rate = SoilTensor(strain_increment)
         if not plastic_stage:
+            var elastic_increment = _add_scaled(_store(engineering_strain), self.strain_c, -1.0)
+            for i in range(3, 6):
+                elastic_increment[i] *= 0.5
             self.stress_t = self.stress_c.elastic_stress_increment(
-                strain_rate, self.shear, self.bulk, 1.0
+                SoilTensor(elastic_increment), self.shear, self.bulk, 1.0
             )
             return
+        var strain_increment = engineering_strain + _load(self.strain_c) * -1.0
+        strain_increment = strain_increment * _V(1.0, 1.0, 1.0, 0.5, 0.5, 0.5, 1.0, 1.0)
+        var rate_mean = (strain_increment[0] + strain_increment[1] + strain_increment[2]) / 3.0
+        var shear_increment = _vdeviator(strain_increment)
         if material.clay:
             self.clay_tangent = clay_predictor_tangent(self.shear)
-        var pressure = self.stress_c.mean + self.bulk * (3.0 * strain_rate.mean)
-        var stress = self.stress_c.deviator
-        var shear_increment = strain_rate.deviator
+        var pressure = self.stress_c.mean + self.bulk * (3.0 * rate_mean)
+        var stress = _load(self.stress_c.deviator)
         var elastic = 2.0 * self.shear
+        var count = self._surface_count
         for i in range(1, self._last_changed_surface + 1):
-            self._surfaces_t[i] = self._surfaces_c[i]
+            self._rows[count + i] = self._rows[i]
         self._last_changed_surface = 0
         self._active_t = self._active_c
-        var prediction = _deviator(_add_scaled(stress, shear_increment, elastic))
+        var prediction = _vdeviator(stress + shear_increment * elastic)
         if self._active_t > 0:
-            var active = self._surfaces_t[self._active_t]
-            var normal = _add_scaled(stress, active.center, -1.0)
-            normal = _scaled(normal, 1.0 / sqrt(_dot(normal, normal)))
-            if _dot(_add_scaled(prediction, stress, -1.0), normal) < 0.0:
+            var active = self._rows[count + self._active_t]
+            var normal = stress + active * -1.0
+            normal = normal * (1.0 / sqrt(_vdot(normal, normal)))
+            if _vdot(prediction + stress * -1.0, normal) < 0.0:
                 self._last_changed_surface = self._active_t - 1
+                var active_offset = active + stress * -1.0
                 for i in range(1, self._active_t):
-                    self._surfaces_t[i].center = _add_scaled(
-                        stress,
-                        _add_scaled(active.center, stress, -1.0),
-                        self._surfaces_t[i].size / active.size,
+                    var row = self._rows[count + i]
+                    self._rows[count + i] = _with_center(
+                        row, stress + active_offset * (row[_SIZE] / active[_SIZE])
                     )
                 self._active_t = 0
-        if not material.clay and _dot(strain_increment, strain_increment) == 0.0:
-            self.stress_t = SoilTensor(prediction, pressure)
+        if not material.clay and _vdot(strain_increment, strain_increment) == 0.0:
+            self.stress_t = _tensor(prediction, pressure)
             return
-        var failure = len(self._surfaces_t) - 1
+        var failure = count - 1
         var modulus = elastic
         if self._active_t > 0:
-            var plastic = self._surfaces_t[self._active_t].modulus
+            var plastic = self._rows[count + self._active_t][_MODULUS]
             modulus = elastic * plastic / (elastic + plastic)
-        var surface_spacing = self._surfaces_t[failure].size / Float64(failure)
-        var stress_increment = _deviator(_scaled(shear_increment, modulus))
+        var surface_spacing = self._rows[count + failure][_SIZE] / Float64(failure)
+        var stress_increment = _vdeviator(shear_increment * modulus)
         var crossings = (
             3.0
             * sqrt(1.0 / 3.0)
-            * sqrt(_dot(stress_increment, stress_increment))
+            * sqrt(_vdot(stress_increment, stress_increment))
             / sqrt(2.0)
             / surface_spacing
         )
         # Clay explicitly overwrites the computed subdivision count in OpenSees.
         var subdivisions = 1 if material.clay else min(failure, Int(crossings) + 1)
-        var increment = _deviator(_scaled(strain_increment, 1.0 / Float64(subdivisions)))
+        var increment = _vdeviator(strain_increment * (1.0 / Float64(subdivisions)))
         for _ in range(subdivisions):
             if material.clay:
                 self.clay_tangent = clay_predictor_tangent(self.shear)
-            stress = _deviator(_add_scaled(stress, increment, elastic))
+            stress = _vdeviator(stress + increment * elastic)
             if self._active_t == 0:
-                if self._surfaces_t[1].yield_value(stress) <= 0.0:
+                if _vyield(self._rows[count + 1], stress) <= 0.0:
                     continue
                 self._active_t = 1
             stress = self._correct_stress(stress, failure, material.clay)
@@ -358,92 +457,87 @@ struct PressureIndependMultiYieldState(Copyable, Movable):
                 self._translate_surface(stress)
         if material.clay:
             clay_total_tangent(self.clay_tangent, self.bulk)
-        self.stress_t = SoilTensor(stress, pressure)
+        self.stress_t = _tensor(stress, pressure)
 
-    def _correct_stress(mut self, prediction: SoilVector, failure: Int, clay: Bool) -> SoilVector:
+    def _correct_stress(mut self, prediction: _V, failure: Int, clay: Bool) -> _V:
         var stress = prediction
         var crossed = False
         var elastic = 2.0 * self.shear
+        var count = self._surface_count
         while True:
-            var surface = self._surfaces_t[self._active_t]
-            var offset = _add_scaled(stress, surface.center, -1.0)
-            var contact = _deviator(
-                _add_scaled(surface.center, offset, surface.size / _equivalent(offset))
-            )
-            var contact_offset = _add_scaled(contact, surface.center, -1.0)
-            var normal = contact_offset
-            normal = _scaled(normal, 1.0 / sqrt(_dot(normal, normal)))
-            var difference = _add_scaled(stress, contact, -1.0)
-            var loading = _dot(normal, difference) / (elastic + surface.modulus)
+            var surface = self._rows[count + self._active_t]
+            var size = surface[_SIZE]
+            var surface_modulus = surface[_MODULUS]
+            var offset = stress + surface * -1.0
+            var contact = _vdeviator(surface + offset * (size / _vequivalent(offset)))
+            var contact_offset = contact + surface * -1.0
+            var normal = contact_offset * (1.0 / sqrt(_vdot(contact_offset, contact_offset)))
+            var difference = stress + contact * -1.0
+            var loading = _vdot(normal, difference) / (elastic + surface_modulus)
             var crossing_factor = 1.0
             if crossed:
-                var previous_modulus = self._surfaces_t[self._active_t - 1].modulus
-                crossing_factor = (previous_modulus - surface.modulus) / previous_modulus
+                var previous_modulus = self._rows[count + self._active_t - 1][_MODULUS]
+                crossing_factor = (previous_modulus - surface_modulus) / previous_modulus
                 loading *= crossing_factor
             if clay:
                 clay_correction_tangent(
                     self.clay_tangent,
-                    offset,
-                    contact_offset,
-                    difference,
-                    normal,
-                    surface.size,
+                    _store(offset),
+                    _store(contact_offset),
+                    _store(difference),
+                    _store(normal),
+                    size,
                     elastic,
-                    surface.modulus,
+                    surface_modulus,
                     crossing_factor,
                     loading,
                 )
-            stress = _deviator(_add_scaled(stress, normal, -elastic * loading))
+            stress = _vdeviator(stress + normal * (-elastic * loading))
 
-            var yield_value = surface.yield_value(stress)
+            var yield_value = _vyield(surface, stress)
             if self._active_t == failure:
                 if abs(yield_value) > _LOW:
-                    stress = _deviator(
-                        _scaled(
-                            stress, surface.size / sqrt(yield_value + surface.size * surface.size)
-                        )
-                    )
+                    stress = _vdeviator(stress * (size / sqrt(yield_value + size * size)))
                 break
             while yield_value < 0.0:
-                var magnitude = sqrt(surface.size * surface.size + yield_value)
-                var correction = max(1.0e-13, (surface.size - magnitude) / magnitude)
-                stress = _deviator(
-                    _add_scaled(stress, _add_scaled(stress, surface.center, -1.0), correction)
-                )
-                yield_value = surface.yield_value(stress)
-            if self._surfaces_t[self._active_t + 1].yield_value(stress) <= 0.0:
+                var magnitude = sqrt(size * size + yield_value)
+                var correction = max(1.0e-13, (size - magnitude) / magnitude)
+                stress = _vdeviator(stress + (stress + surface * -1.0) * correction)
+                yield_value = _vyield(surface, stress)
+            if _vyield(self._rows[count + self._active_t + 1], stress) <= 0.0:
                 break
             self._active_t += 1
             crossed = True
         return stress
 
-    def _translate_surface(mut self, stress: SoilVector):
-        var surface = self._surfaces_t[self._active_t]
-        var outer = self._surfaces_t[self._active_t + 1]
-        var offset = _add_scaled(stress, surface.center, -1.0)
-        var centers = _add_scaled(surface.center, outer.center, -1.0)
-        var offset_sq = _dot(offset, offset)
+    def _translate_surface(mut self, stress: _V):
+        var count = self._surface_count
+        var surface = self._rows[count + self._active_t]
+        var outer = self._rows[count + self._active_t + 1]
+        var size = surface[_SIZE]
+        var outer_size = outer[_SIZE]
+        var offset = stress + surface * -1.0
+        var centers = surface + outer * -1.0
+        var offset_sq = _vdot(offset, offset)
         var projection = _positive_root(
             offset_sq,
-            2.0 * _dot(offset, centers),
-            _dot(centers, centers) - (2.0 / 3.0) * outer.size * outer.size,
+            2.0 * _vdot(offset, centers),
+            _vdot(centers, centers) - (2.0 / 3.0) * outer_size * outer_size,
         )
         if projection < 1.0 - _LOW:
             abort("PressureIndependMultiYield: outer surface projection < 1")
         if abs(projection - 1.0) < _LOW:
             projection = 1.0
-        var ratio = surface.size / outer.size
-        var projected = _scaled(_add_scaled(surface.center, offset, projection), 1.0 - ratio)
-        var direction = _deviator(
-            _add_scaled(projected, _add_scaled(surface.center, outer.center, -ratio), -1.0)
-        )
-        var a = _dot(direction, direction)
+        var ratio = size / outer_size
+        var projected = (surface + offset * projection) * (1.0 - ratio)
+        var direction = _vdeviator(projected + (surface + outer * -ratio) * -1.0)
+        var a = _vdot(direction, direction)
         if sqrt(a) < _LOW:
             return
-        var b = -2.0 * _dot(offset, direction)
+        var b = -2.0 * _vdot(offset, direction)
         if abs(b) < _LOW:
             b = 0.0
-        var c = offset_sq - (2.0 / 3.0) * surface.size * surface.size
+        var c = offset_sq - (2.0 / 3.0) * size * size
         if abs(c) < _LOW or abs(c) / offset_sq < _LOW:
             return
         if self.clay and abs(c) < 1.0e-12:
@@ -452,21 +546,21 @@ struct PressureIndependMultiYieldState(Copyable, Movable):
             return
         if b > 0.0 or c < 0.0:
             abort("PressureIndependMultiYield: invalid active surface motion")
-        self._surfaces_t[self._active_t].center = _add_scaled(
-            surface.center, direction, _positive_root(a, b, c)
+        self._rows[count + self._active_t] = _with_center(
+            surface, surface + direction * _positive_root(a, b, c)
         )
         self._last_changed_surface = max(self._last_changed_surface, self._active_t)
 
     def initial_tangent(self) -> SoilTangent:
         var tangent = SoilTangent(fill=0.0)
-        for i in range(6):
-            for j in range(6):
+        comptime for i in range(6):
+            comptime for j in range(6):
                 var value = 0.0
-                if i == j:
+                comptime if i == j:
                     value += self.shear
-                    if i < 3:
+                    comptime if i < 3:
                         value += self.shear
-                if i < 3 and j < 3:
+                comptime if i < 3 and j < 3:
                     value += self.bulk - 2.0 * self.shear / 3.0
                 tangent[6 * i + j] = value
         return tangent
@@ -478,18 +572,14 @@ struct PressureIndependMultiYieldState(Copyable, Movable):
             self._initialize_plasticity(material)
         var tangent = self.initial_tangent()
         if stage == 1 and self._active_t > 0:
-            var surface = self._surfaces_t[self._active_t]
-            var offset = _add_scaled(self.stress_t.deviator, surface.center, -1.0)
+            var surface = self._rows[self._surface_count + self._active_t]
+            var size = surface[_SIZE]
+            var offset = _load(self.stress_t.deviator) + surface * -1.0
             var coeff = (
-                6.0
-                * self.shear
-                * self.shear
-                / (2.0 * self.shear + surface.modulus)
-                / surface.size
-                / surface.size
+                6.0 * self.shear * self.shear / (2.0 * self.shear + surface[_MODULUS]) / size / size
             )
-            for i in range(6):
-                for j in range(6):
+            comptime for i in range(6):
+                comptime for j in range(6):
                     tangent[6 * i + j] -= coeff * offset[i] * offset[j]
         return tangent
 
@@ -498,13 +588,12 @@ struct PressureIndependMultiYieldState(Copyable, Movable):
         self.strain_c = self.strain_t
         if self.clay or stage == 1:
             self._active_c = self._active_t
+            var count = self._surface_count
             for i in range(1, self._last_changed_surface + 1):
-                self._surfaces_c[i] = self._surfaces_t[i]
+                self._rows[i] = self._rows[count + i]
             self._last_changed_surface = 0
 
     def committed_stress_ratio(self, stage: Int) -> Float64:
         if stage != 1 and not self.clay:
             return 0.0
-        return (
-            _equivalent(self.stress_c.deviator) / self._surfaces_c[len(self._surfaces_c) - 1].size
-        )
+        return _equivalent(self.stress_c.deviator) / self._rows[self._surface_count - 1][_SIZE]
