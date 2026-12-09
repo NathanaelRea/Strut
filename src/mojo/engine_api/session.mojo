@@ -8,6 +8,8 @@ from solver.run_case.main import run_typed_case
 from solver.run_case.session import (
     ParkedDriverRef,
     answer_parked_query,
+    parked_node_scalar,
+    parked_node_vector,
     parked_query_supported,
     SessionCallbacks,
     SessionCommand,
@@ -28,6 +30,10 @@ comptime _finished = Int32(3)
 
 struct _SessionWorker(Movable):
     var signal: Int32
+    # 1 while the worker waits in a driver and `parked` points at its committed
+    # state. Only the worker writes either field: it sets `parked` before it
+    # stores 1 (release) and stores 0 before it clears `parked`, and the caller
+    # reads `parked` only after it loads 1 (acquire).
     var idle: Int32
     var parked: Optional[ParkedDriverRef]
     var command: Optional[SessionCommand]
@@ -88,19 +94,21 @@ struct _SessionWorker(Movable):
 
 def _receive(context: SessionContext) raises -> SessionCommand:
     var state = context.unsafe_bitcast[_SessionWorker]()
-    # Publish the parked driver state before the caller can see this thread idle.
-    _State.store[ordering=Ordering.RELEASE](Pointer(to=state[].idle), 1)
     var current = state[].value()
     while current != _command_ready:
         state[].wait_once(current)
         current = state[].value()
-    _State.store[ordering=Ordering.RELEASE](Pointer(to=state[].idle), 0)
     return state[].command.take()
 
 
 def _park(context: SessionContext, parked: Optional[ParkedDriverRef]):
     var state = context.unsafe_bitcast[_SessionWorker]()
-    state[].parked = parked
+    if parked:
+        state[].parked = parked
+        _State.store[ordering=Ordering.RELEASE](Pointer(to=state[].idle), 1)
+    else:
+        _State.store[ordering=Ordering.RELEASE](Pointer(to=state[].idle), 0)
+        state[].parked = None
 
 
 def _send(context: SessionContext, var response: SessionResponse) raises:
@@ -222,16 +230,21 @@ struct CaseSession(Movable):
         var response = self.request(command^)
         return response.values.copy()
 
+    def _parked(self) -> Optional[ParkedDriverRef]:
+        # The driver state the worker has parked, if it is waiting in a driver.
+        # The worker keeps it until this thread sends its next command.
+        if not self._worker:
+            return None
+        var state = self._worker.unsafe_value()
+        if _State.load[ordering=Ordering.ACQUIRE](Pointer(to=state[].idle)) != 1:
+            return None
+        return state[].parked
+
     def query(mut self, var query: SessionQuery) raises -> SessionResponse:
-        if self._worker and parked_query_supported(query.operation):
-            var state = self._worker.unsafe_value()
-            # The worker parks its driver state only while it waits for a
-            # command, and it reads no command until this thread sends one.
-            if (
-                _State.load[ordering=Ordering.ACQUIRE](Pointer(to=state[].idle)) == 1
-                and state[].parked
-            ):
-                var answer = answer_parked_query(state[].parked.unsafe_value(), query)
+        if parked_query_supported(query.operation):
+            var parked = self._parked()
+            if parked:
+                var answer = answer_parked_query(parked.unsafe_value(), query)
                 if answer:
                     var response = answer.take()
                     if response.error != "":
@@ -243,6 +256,25 @@ struct CaseSession(Movable):
 
     def node_state(mut self, tag: Int) raises -> SessionResponse:
         return self.query(SessionQuery("node", tag, "", False, 1))
+
+    def try_parked_node_value(self, tag: Int, field: Int, dof: Int, mut value: Float64) -> Bool:
+        # `node_state(tag)` component `dof` of `field` (0 displacement, 1
+        # velocity, 2 acceleration), read from a parked driver without building
+        # the response. False when no driver is parked or the query needs the
+        # full path.
+        var parked = self._parked()
+        if not parked:
+            return False
+        return parked_node_scalar(parked.unsafe_value(), tag, field, dof, value)
+
+    def try_parked_node_values(
+        self, tag: Int, field: Int, count: Int, mut values: List[Float64]
+    ) -> Bool:
+        # The first `count` components of one `node_state(tag)` field, as above.
+        var parked = self._parked()
+        if not parked:
+            return False
+        return parked_node_vector(parked.unsafe_value(), tag, field, count, values)
 
     def node_eigenvector(mut self, tag: Int, mode: Int) raises -> List[Float64]:
         var response = self.query(SessionQuery("nodeEigenvector", tag, "", False, mode))
