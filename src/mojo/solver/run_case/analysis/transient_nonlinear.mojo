@@ -25,6 +25,7 @@ from solver.run_case.analysis.wall3d_rayleigh import (
 )
 from solver.run_case.nonlinear_acceleration import (
     apply_tangent_weights,
+    lagrange_multiplier_slots,
     is_accelerated_newton,
     is_weighted_newton,
     NewtonTangent,
@@ -1328,6 +1329,14 @@ def run_transient_nonlinear(
     var retry_attempt_count = len(attempts)
     var express_tangent_formed: List[Bool] = []
     express_tangent_formed.resize(retry_attempt_count, False)
+    var modified_tangent_formed: List[Bool] = []
+    modified_tangent_formed.resize(retry_attempt_count, False)
+    var primary_factor_once = (
+        attempts[0].algorithm_tag == AnalysisAlgorithmTag.ModifiedNewton
+        and attempts[0].acceleration.factor_once
+    )
+    if primary_factor_once:
+        modified_tangent_formed[0] = session.modified_newton_tangent_formed
     var primary_algorithm_tag = attempts[0].algorithm_tag
     var primary_algorithm_mode = attempts[0].algorithm_mode
     var primary_test_mode = attempts[0].test_mode
@@ -1580,7 +1589,11 @@ def run_transient_nonlinear(
     var secant_mass: List[Float64] = []
     for i in range(retry_attempt_count):
         if (
-            attempts[i].algorithm_tag == AnalysisAlgorithmTag.BFGSSecant
+            attempts[i].algorithm_tag
+            in [
+                AnalysisAlgorithmTag.BFGSSecant,
+                AnalysisAlgorithmTag.ModifiedNewtonSecant,
+            ]
             or attempts[i].acceleration.increment == NewtonTangent.NoTangent
         ):
             var nodal_mass: List[Float64] = []
@@ -1900,6 +1913,14 @@ def run_transient_nonlinear(
         or not standard_newmark
         or has_weighted_newton
     ) and rayleigh_beta_k != 0.0
+    # OpenSees forms each element's Rayleigh force from its current stiffness,
+    # also while ModifiedNewton keeps solving with an older tangent.
+    var modified_newton_current_damp = False
+    if rayleigh_beta_k != 0.0:
+        for i in range(retry_attempt_count):
+            if attempts[i].algorithm_tag == AnalysisAlgorithmTag.ModifiedNewton:
+                modified_newton_current_damp = True
+                break
     var need_acceleration_initial = matrix_only and (
         analysis.integrator_theta != 0.0 or rayleigh_beta_k_init != 0.0
     )
@@ -1908,7 +1929,14 @@ def run_transient_nonlinear(
             need_acceleration_initial = True
             break
     var acceleration_initial: List[Float64] = []
+    # The transient tangent arrays exclude penalty stiffness, which
+    # effective_value() adds unweighted. Lagrange terms sit in the tangent.
     var no_tangent_constraints: List[Float64] = []
+    var multiplier_slots: List[Bool] = []
+    if has_weighted_newton:
+        multiplier_slots = lagrange_multiplier_slots(
+            model.assembly.lagrange_groups, free_index, mats.pattern
+        )
     var need_initial_tangent = rayleigh_beta_k_init != 0.0 or is_kr_alpha
     for i in range(retry_attempt_count):
         if attempts[i].algorithm_mode == NonlinearAlgorithmMode.ModifiedNewtonInitial:
@@ -1926,6 +1954,9 @@ def run_transient_nonlinear(
         backend.profile_uses_ldlt = has_coupled_elements or has_soil_materials
         initialize_symbolic_from_pattern(backend, mats.pattern, domain.assembly.sparse_stage_cache)
 
+    if primary_factor_once and modified_tangent_formed[0]:
+        session.restore_modified_newton_backend(backend)
+
     var F_int: List[Float64] = []
     F_int.resize(total_dofs, 0.0)
     mats.alpha_m = rayleigh_alpha_m
@@ -1933,9 +1964,10 @@ def run_transient_nonlinear(
     mats.beta_k_init = rayleigh_beta_k_init
     mats.beta_k_comm = rayleigh_beta_k_comm
     mats.use_k_damp = need_current_damp_tangent
-    mats.use_current_k_damp = (
+    var use_current_k_damp = (
         has_coupled_elements or not standard_newmark or has_weighted_newton
     ) and need_current_damp_tangent
+    mats.use_current_k_damp = use_current_k_damp
     mats.use_k_init_damp = need_initial_damp_tangent
     mats.use_k_comm_damp = need_comm_damp_tangent
     mats.has_c_zero_length = has_linear_material_damping
@@ -1948,6 +1980,7 @@ def run_transient_nonlinear(
         zero_values(mats.k_link_rayleigh, mats.nnz())
     if need_current_damp_tangent:
         zero_values(mats.k_damp, mats.nnz())
+    if need_current_damp_tangent or modified_newton_current_damp:
         zero_values(mats.k_current_damp, mats.nnz())
     if need_initial_tangent:
         zero_values(mats.k_init, mats.nnz())
@@ -2557,14 +2590,28 @@ def run_transient_nonlinear(
             var reuse_express_tangent = (
                 express and acceleration_options.factor_once and express_tangent_formed[attempt]
             )
+            var modified_factor_once = (
+                attempt_algorithm_tag == AnalysisAlgorithmTag.ModifiedNewton
+                and acceleration_options.factor_once
+            )
+            var reuse_modified_tangent = modified_factor_once and modified_tangent_formed[attempt]
+            mats.use_current_k_damp = use_current_k_damp or (
+                modified_newton_current_damp
+                and attempt_algorithm_tag == AnalysisAlgorithmTag.ModifiedNewton
+            )
             var secant_history = SecantHistory()
-            var tangent_initialized = False
+            var tangent_initialized = reuse_modified_tangent
             # Set when the previous iteration's updated residual already assembled
             # the tangent and internal force at the current trial state.
             var assembled_at_trial = False
-            var use_mass_tangent = attempt_algorithm_tag == AnalysisAlgorithmTag.BFGSSecant
-            var k_eff_initialized = reuse_express_tangent
-            var k_eff_factored = reuse_express_tangent
+            var use_mass_tangent = attempt_algorithm_tag in [
+                AnalysisAlgorithmTag.BFGSSecant,
+                AnalysisAlgorithmTag.ModifiedNewtonSecant,
+            ]
+            var k_eff_initialized = reuse_express_tangent or reuse_modified_tangent
+            var k_eff_factored = reuse_express_tangent or (
+                reuse_modified_tangent and backend.factorized
+            )
             var broyden_history = BroydenHistory()
             krylov_history.reset()
             if not standard_newmark:
@@ -2747,7 +2794,7 @@ def run_transient_nonlinear(
                             mats.k_link_all,
                             mats.k_link_rayleigh,
                         )
-                elif need_current_damp_tangent:
+                elif need_current_damp_tangent or modified_newton_current_damp:
                     copy_values(mats.k_current_damp, mats.assembler.values)
                 if rayleigh_beta_k != 0.0 and len(mats.assembler.support_values) > 0:
                     mats.support_k_current = mats.assembler.support_values.copy()
@@ -2770,6 +2817,7 @@ def run_transient_nonlinear(
                                 mats.k_tangent,
                                 acceleration_initial,
                                 no_tangent_constraints,
+                                multiplier_slots,
                                 weights[0],
                                 weights[1],
                             )
@@ -2782,10 +2830,21 @@ def run_transient_nonlinear(
                 elif attempt_algorithm_mode == NonlinearAlgorithmMode.ModifiedNewton:
                     if not tangent_initialized:
                         copy_values(mats.k_tangent, mats.assembler.values)
+                        if attempt_algorithm_tag == AnalysisAlgorithmTag.ModifiedNewtonHall:
+                            apply_tangent_weights(
+                                mats.k_tangent,
+                                acceleration_initial,
+                                no_tangent_constraints,
+                                multiplier_slots,
+                                acceleration_options.initial_weight,
+                                acceleration_options.current_weight,
+                            )
                         if need_current_damp_tangent:
                             copy_values(mats.k_damp, mats.k_current_damp)
                         tangent_initialized = True
                         k_eff_factored = False
+                        if modified_factor_once:
+                            modified_tangent_formed[attempt] = True
                 else:
                     if not tangent_initialized:
                         if not need_initial_tangent:
@@ -3037,6 +3096,8 @@ def run_transient_nonlinear(
                         if not iter_closed:
                             profile.close(PROFILE_FRAME_NONLINEAR_ITER)
                         converged = test_result > 0
+                        if modified_factor_once and not converged:
+                            modified_tangent_formed[attempt] = False
                         break
 
                 session.note_algorithm_tangent(need_tangent_matrix)
@@ -3046,7 +3107,8 @@ def run_transient_nonlinear(
                     need_tangent_matrix
                     or not k_eff_initialized
                     or (
-                        not bfgs
+                        not modified_factor_once
+                        and not bfgs
                         and not accelerated
                         and not express
                         and (has_zero_length_dampers or len(mats.asd_initial_tangents) > 0)
@@ -3106,7 +3168,7 @@ def run_transient_nonlinear(
                                     value += mats.penalty.stiffness[slot]
                                 mats.k_effective[slot] = value
                             load_pattern_values(backend, mats.pattern, mats.k_effective)
-                        else:
+                        elif not reuse_modified_tangent:
                             mats.load_effective(
                                 backend, tangent_a, tangent_v, has_zero_length_dampers, tangent_u
                             )
@@ -3494,6 +3556,8 @@ def run_transient_nonlinear(
                         if not iter_closed:
                             profile.close(PROFILE_FRAME_NONLINEAR_ITER)
                         converged = result > 0
+                        if modified_factor_once and not converged:
+                            modified_tangent_formed[attempt] = False
                         break
                 if not iter_closed:
                     profile.close(PROFILE_FRAME_NONLINEAR_ITER)
@@ -3959,8 +4023,12 @@ def run_transient_nonlinear(
             integration.v_previous.copy(),
         )
     domain.set_asd_t3_damping_step(t, 0.0, time_series, time_series_values, time_series_times)
-    save_sparse_stage(domain.assembly.sparse_stage_cache, backend, mats.pattern)
-    clear(backend)
+    if primary_factor_once:
+        session.modified_newton_tangent_formed = modified_tangent_formed[0]
+        session.modified_newton_backend = backend^
+    else:
+        save_sparse_stage(domain.assembly.sparse_stage_cache, backend, mats.pattern)
+        clear(backend)
     sampler.output.finish(transient_output_files, transient_output_buffers)
     _write_run_progress_throttled(
         progress_path,

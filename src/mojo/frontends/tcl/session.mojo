@@ -756,6 +756,8 @@ def _builder_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
                     AnalysisAlgorithmTag.Newton,
                     AnalysisAlgorithmTag.ModifiedNewton,
                     AnalysisAlgorithmTag.ModifiedNewtonInitial,
+                    AnalysisAlgorithmTag.ModifiedNewtonHall,
+                    AnalysisAlgorithmTag.ModifiedNewtonSecant,
                     AnalysisAlgorithmTag.KrylovNewton,
                     AnalysisAlgorithmTag.NewtonLineSearch,
                     AnalysisAlgorithmTag.BFGS,

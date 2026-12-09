@@ -61,6 +61,8 @@ def records_each_algorithm_update(algorithm: Int) -> Bool:
         AnalysisAlgorithmTag.Newton,
         AnalysisAlgorithmTag.ModifiedNewton,
         AnalysisAlgorithmTag.ModifiedNewtonInitial,
+        AnalysisAlgorithmTag.ModifiedNewtonHall,
+        AnalysisAlgorithmTag.ModifiedNewtonSecant,
         AnalysisAlgorithmTag.KrylovNewton,
         AnalysisAlgorithmTag.NewtonLineSearch,
     ]

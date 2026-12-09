@@ -187,6 +187,15 @@ _SYSTEM_NAME_ALIASES = {
 }
 
 
+def _analysis_kind(stage_type):
+    """Return the OpenSees analysis object a staged analysis type runs in."""
+    if stage_type in {"static_linear", "static_nonlinear"}:
+        return "Static"
+    if stage_type in {"transient_linear", "transient_nonlinear"}:
+        return "Transient"
+    return None
+
+
 def _constraints_line(analysis, handler):
     if handler == "Penalty":
         return f"constraints Penalty {analysis['penalty_sp']} {analysis['penalty_mp']}"
@@ -729,6 +738,21 @@ def _algorithm_cmd(algorithm_name, cfg):
         raise ValueError("algorithm_options must be an object")
     if algorithm_name == "ModifiedNewtonInitial":
         return "ModifiedNewton -initial"
+    if algorithm_name == "ModifiedNewton":
+        tangent = algorithm_options.get("tangent", "current")
+        if tangent == "hall":
+            initial = float(algorithm_options.get("initialFactor", 0.1))
+            current = float(algorithm_options.get("currentFactor", 0.9))
+            return f"ModifiedNewton -hall {initial} {current}"
+        if tangent in {"initial", "secant"}:
+            return f"ModifiedNewton -{tangent}"
+        if tangent != "current":
+            raise ValueError(f"unsupported ModifiedNewton tangent: {tangent}")
+        return (
+            "ModifiedNewton -factoronce"
+            if algorithm_options.get("factorOnce", False)
+            else "ModifiedNewton"
+        )
     if algorithm_name == "Broyden":
         count = int(cfg.get("broyden_count", algorithm_options.get("max_iters", 10)))
         return f"Broyden -count {count}"
@@ -4920,6 +4944,9 @@ def emit_case(json_path, output_path, writer=TclWriter, *, compute_only=False):
             next_parameter_tag = 1
             material_stages = {}
             creep_enabled = False
+            live_analysis_kind = None
+            emitted_constraints_line = None
+            emitted_numberer_line = None
             for stage_idx, stage in enumerate(stages):
                 for update in stage.get("material_stages", []):
                     f.write(
@@ -5222,17 +5249,50 @@ def emit_case(json_path, output_path, writer=TclWriter, *, compute_only=False):
                     analysis.get("system", "BandGeneral"),
                     analysis.get("system_options", []),
                 )
+                stage_constraints_line = _constraints_line(
+                    stage_analysis, stage_constraints
+                )
+                stage_numberer_line = f"numberer {stage_numberer}"
                 if bool(stage.get("initialize", False)):
                     f.write("initialize\n")
-                if not preserve_newmark:
+                resume_modified_newton = stage_idx > 0 and stage.get(
+                    "resume_modified_newton", False
+                )
+                # A retained algorithm keeps the analysis object only while the
+                # analysis kind stays the same. A new kind needs a new analysis.
+                stage_analysis_kind = _analysis_kind(stage_type)
+                create_analysis = (
+                    not resume_modified_newton
+                    or stage_analysis_kind != live_analysis_kind
+                )
+                if stage_analysis_kind is not None:
+                    live_analysis_kind = stage_analysis_kind
+                if resume_modified_newton:
+                    reset_system = stage.get("reset_modified_newton_system", False)
+                    # Tcl keeps a new handler and numberer for the next analysis
+                    # object, so the factored tangent survives them. OpenSeesPy
+                    # gives a numberer to the current analysis, which resizes its
+                    # SOE, so a Python script changes them only with a new system.
+                    if reset_system or not f.numberer_resizes_analysis:
+                        if stage_constraints_line != emitted_constraints_line:
+                            f.write(stage_constraints_line + "\n")
+                            emitted_constraints_line = stage_constraints_line
+                        if stage_numberer_line != emitted_numberer_line:
+                            f.write(stage_numberer_line + "\n")
+                            emitted_numberer_line = stage_numberer_line
+                    if reset_system:
+                        f.write(stage_system_line + "\n")
+                elif not preserve_newmark:
                     if stage_idx and not (
                         stage.get("resume_load_control")
                         or stage.get("resume_static_path")
                     ):
                         f.reset_stage_analysis()
-                    f.write(_constraints_line(stage_analysis, stage_constraints) + "\n")
-                    f.write(f"numberer {stage_numberer}\n")
+                    f.write(stage_constraints_line + "\n")
+                    f.write(stage_numberer_line + "\n")
                     f.write(stage_system_line + "\n")
+                    emitted_constraints_line = stage_constraints_line
+                    emitted_numberer_line = stage_numberer_line
 
                 stage_steps = int(stage_analysis.get("steps", 1))
                 next_creep_enabled = bool(stage_analysis.get("creep_enabled", False))
@@ -5296,7 +5356,8 @@ def emit_case(json_path, output_path, writer=TclWriter, *, compute_only=False):
                         )
                         + "\n"
                     )
-                    f.write(f"algorithm {primary_attempt['algorithm_cmd']}\n")
+                    if not resume_modified_newton:
+                        f.write(f"algorithm {primary_attempt['algorithm_cmd']}\n")
                     integrator = stage_analysis.get(
                         "integrator", {"type": "LoadControl"}
                     )
@@ -5311,7 +5372,8 @@ def emit_case(json_path, output_path, writer=TclWriter, *, compute_only=False):
                                 )
                                 + "\n"
                             )
-                        f.write("analysis Static\n")
+                        if create_analysis:
+                            f.write("analysis Static\n")
                         if len(solver_chain) > 1:
                             stage_static_nl_post = partial(
                                 _emit_retry_loop,
@@ -5325,15 +5387,18 @@ def emit_case(json_path, output_path, writer=TclWriter, *, compute_only=False):
                         f.write(
                             f"integrator EQPath {integrator['arc_length']} {integrator['method']}\n"
                         )
-                        f.write("analysis Static\n")
+                        if create_analysis:
+                            f.write("analysis Static\n")
                     elif integrator_type == "MinUnbalDispNorm":
                         f.write(_min_unbal_disp_norm_integrator_line(integrator) + "\n")
-                        f.write("analysis Static\n")
+                        if create_analysis:
+                            f.write("analysis Static\n")
                     elif integrator_type in {"ArcLength", "ArcLength1"}:
                         arc = integrator["arc_length"]
                         alpha = integrator.get("alpha", 1.0)
                         f.write(f"integrator {integrator_type} {arc} {alpha}\n")
-                        f.write("analysis Static\n")
+                        if create_analysis:
+                            f.write("analysis Static\n")
                     elif integrator_type == "HSConstraint":
                         arc = integrator["arc_length"]
                         psi_u = integrator.get("psi_u", 1.0)
@@ -5342,7 +5407,8 @@ def emit_case(json_path, output_path, writer=TclWriter, *, compute_only=False):
                         f.write(
                             f"integrator HSConstraint {arc} {psi_u} {psi_f} {u_ref}\n"
                         )
-                        f.write("analysis Static\n")
+                        if create_analysis:
+                            f.write("analysis Static\n")
                     elif integrator_type == "DisplacementControl":
                         node = integrator.get("node")
                         dof = integrator.get("dof")
@@ -5355,7 +5421,8 @@ def emit_case(json_path, output_path, writer=TclWriter, *, compute_only=False):
                                 integrator, "DisplacementControl"
                             )
                         )
-                        f.write("analysis Static\n")
+                        if create_analysis:
+                            f.write("analysis Static\n")
                         dc_integrator_line = _displacement_control_integrator_line(
                             integrator,
                             node,
@@ -5450,9 +5517,11 @@ def emit_case(json_path, output_path, writer=TclWriter, *, compute_only=False):
                         )
                         + "\n"
                     )
-                    f.write(f"algorithm {primary_attempt['algorithm_cmd']}\n")
+                    if not resume_modified_newton:
+                        f.write(f"algorithm {primary_attempt['algorithm_cmd']}\n")
                     f.write(integrator_command + "\n")
-                    f.write("analysis Transient\n")
+                    if create_analysis:
+                        f.write("analysis Transient\n")
                     if deferred_support_motions:
                         f.write(f"eigen {_format_list(support_motion_eigen)}\n")
                         _emit_support_motions(

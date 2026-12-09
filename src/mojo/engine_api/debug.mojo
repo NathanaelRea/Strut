@@ -4532,6 +4532,10 @@ def _dump_StageInput(mut out: String, value: StageInput):
     out += String(value.has_resume_static_path, "\n")
     out += "resume_static_path\n"
     out += String(value.resume_static_path, "\n")
+    out += "resume_modified_newton\n"
+    out += String(value.resume_modified_newton, "\n")
+    out += "reset_modified_newton_system\n"
+    out += String(value.reset_modified_newton_system, "\n")
     out += "refresh_static_reference\n"
     out += String(value.refresh_static_reference, "\n")
     out += "material_stages\n"

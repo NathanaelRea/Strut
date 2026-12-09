@@ -29,7 +29,11 @@ struct ResolvedSolverAttempt(Movable):
 def _algorithm_mode(algorithm_tag: Int, algorithm: String, label: String) -> Int:
     if algorithm_tag == AnalysisAlgorithmTag.Newton or algorithm == "Linear":
         return NonlinearAlgorithmMode.Newton
-    if algorithm_tag == AnalysisAlgorithmTag.ModifiedNewton:
+    if algorithm_tag in [
+        AnalysisAlgorithmTag.ModifiedNewton,
+        AnalysisAlgorithmTag.ModifiedNewtonHall,
+        AnalysisAlgorithmTag.ModifiedNewtonSecant,
+    ]:
         return NonlinearAlgorithmMode.ModifiedNewton
     if (
         algorithm_tag == AnalysisAlgorithmTag.ModifiedNewtonInitial
@@ -178,6 +182,16 @@ def resolve_solver_chain(
         _append_attempt(attempts, pool[analysis.solver_chain_offset + i], label + " solver_chain")
     if len(attempts) == 0:
         _append_attempt(attempts, _primary_input(analysis), label + " primary")
+    # OpenSees surfaces the failure of these explicit ModifiedNewton options
+    # to the caller. Any recovery algorithm must come from the input chain.
+    if attempts[0].algorithm_tag in [
+        AnalysisAlgorithmTag.ModifiedNewtonSecant,
+        AnalysisAlgorithmTag.ModifiedNewtonHall,
+    ] or (
+        attempts[0].algorithm_tag == AnalysisAlgorithmTag.ModifiedNewton
+        and attempts[0].acceleration.factor_once
+    ):
+        return attempts^
     if transient:
         _transient_fallback(attempts, analysis)
     else:

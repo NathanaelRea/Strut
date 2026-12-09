@@ -36,6 +36,9 @@ struct AnalysisState:
     var pending_contact_friction: Optional[Bool]
     var pending_initialize: Bool
     var previous_initialize: Bool
+    var modified_newton_has_run: Bool
+    var modified_newton_system_changed: Bool
+    var modified_newton_system_resized: Bool
     var removed_nodes: List[Int]
     var removed_elements: List[Int]
     var pending_removed_nodes: List[Int]
@@ -102,6 +105,9 @@ struct AnalysisState:
         self.pending_contact_friction = None
         self.pending_initialize = False
         self.previous_initialize = False
+        self.modified_newton_has_run = False
+        self.modified_newton_system_changed = False
+        self.modified_newton_system_resized = False
         self.removed_nodes = []
         self.removed_elements = []
         self.pending_removed_nodes = []

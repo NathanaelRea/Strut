@@ -1023,6 +1023,10 @@ def run_case_input(
                             transient_state.trbdf3 = None
                         if command.reset_algorithm_stats:
                             step_result.reset_algorithm_stats()
+                            step_result.modified_newton_tangent_formed = False
+                            step_result.modified_newton_backend = None
+                        elif command.reset_system:
+                            step_result.modified_newton_backend = None
                         if not command.resume_integrator:
                             step_result.reset_static_integrator()
                         elif command.refresh_static_reference:
@@ -1059,6 +1063,11 @@ def run_case_input(
                 step_result.begin(command.observation_tags, stage.analysis.steps)
             else:
                 stage = stages[stage_idx + 1]
+                if not stage.resume_modified_newton:
+                    step_result.modified_newton_tangent_formed = False
+                    step_result.modified_newton_backend = None
+                elif stage.reset_modified_newton_system:
+                    step_result.modified_newton_backend = None
             if stage.analysis.type_tag in [
                 AnalysisTypeTag.TransientLinear,
                 AnalysisTypeTag.TransientNonlinear,
@@ -1078,6 +1087,7 @@ def run_case_input(
                 ref callback = recorder_stage.unsafe_value()
                 callback.activate(callback.context, stage_idx)
             if len(stage.removed_nodes) != 0 or len(stage.removed_elements) != 0:
+                step_result.modified_newton_backend = None
                 if (
                     len(shell_cache.quads) + len(shell_cache.contacts) + len(frame2d_elem_indices)
                     != len(typed_elements)
