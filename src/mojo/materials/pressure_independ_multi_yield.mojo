@@ -365,6 +365,9 @@ struct PressureIndependMultiYieldState(Copyable, Movable):
                     self.stress_c = SoilTensor(_store(scaled_stress), self.stress_c.mean)
             self._recenter_committed_surfaces()
 
+    # Inlined so the strain reaches the kernel in a register. A 6-double argument goes through
+    # the stack, and the kernel's wider reloads of it stall on store forwarding.
+    @always_inline
     def set_trial_strain(
         mut self,
         material: PressureIndependMultiYieldDef,
@@ -372,18 +375,23 @@ struct PressureIndependMultiYieldState(Copyable, Movable):
         engineering_strain: SoilVector,
     ):
         self.strain_t = engineering_strain
+        self._set_trial_strain(material, stage, _load(engineering_strain))
+
+    def _set_trial_strain(
+        mut self, material: PressureIndependMultiYieldDef, stage: Int, engineering_strain: _V
+    ):
         var plastic_stage = material.clay or stage == 1
         if plastic_stage and not self._plastic_initialized:
             self._initialize_plasticity(material)
         if not plastic_stage:
-            var elastic_increment = _add_scaled(engineering_strain, self.strain_c, -1.0)
+            var elastic_increment = _add_scaled(_store(engineering_strain), self.strain_c, -1.0)
             for i in range(3, 6):
                 elastic_increment[i] *= 0.5
             self.stress_t = self.stress_c.elastic_stress_increment(
                 SoilTensor(elastic_increment), self.shear, self.bulk, 1.0
             )
             return
-        var strain_increment = _load(engineering_strain) + _load(self.strain_c) * -1.0
+        var strain_increment = engineering_strain + _load(self.strain_c) * -1.0
         strain_increment = strain_increment * _V(1.0, 1.0, 1.0, 0.5, 0.5, 0.5, 1.0, 1.0)
         var rate_mean = (strain_increment[0] + strain_increment[1] + strain_increment[2]) / 3.0
         var shear_increment = _vdeviator(strain_increment)
