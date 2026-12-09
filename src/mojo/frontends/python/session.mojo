@@ -29,7 +29,8 @@ from engine_api.builder.patterns import freeze_element_load_queries, add_series,
 from frontends.opensees.args import expect, optional_integer, require
 from frontends.opensees.commands.domain_queries import external_nodes
 from frontends.opensees.commands.parameters import handle as parameters
-from frontends.opensees.host import CommandHost
+from frontends.opensees.command_table import CommandId, command_spec
+from frontends.opensees.host import CommandHost, DefaultHost
 from frontends.opensees.reply import Reply
 from frontends.opensees.session import OpenSeesSession
 from frontends.opensees.value_args import CommandValue, ValueArgs
@@ -219,6 +220,23 @@ struct PythonSession(Movable):
         return reply^
 
     def dispatch(mut self, command: String, args: ValueArgs) raises -> Reply:
+        var spec = command_spec(command)
+        self.session.prepare_command(spec)
+        # Queries that analysis loops repeat. None of the Python-only handling
+        # below applies to them.
+        var id = spec.id
+        if (
+            id == CommandId.NodeDisp
+            or id == CommandId.NodeVel
+            or id == CommandId.NodeAccel
+            or id == CommandId.NodeReaction
+            or id == CommandId.TestIter
+            or id == CommandId.TestNorm
+            or id == CommandId.NumIter
+        ):
+            return self.session.dispatch_command(spec, command, args, PythonHost())
+        if id == CommandId.GetTime:
+            return self.session.dispatch_command(spec, command, args, DefaultHost())
         if command == "parameter":
             for i in range(2, args.count()):
                 if args.token(i) == "randomVariable":
@@ -406,8 +424,6 @@ struct PythonSession(Movable):
             return Reply()
         if command in ["getStrain", "getStress", "getTangent", "getDampTangent"]:
             return Reply(self.session.commands.uniaxial_tester.response(command))
-        if command == "getTime":
-            return self.session.dispatch(command, args)
         if command == "analyze":
             self.prepare_solver_output()
             var reply = self.session.dispatch(command, args)
@@ -545,7 +561,7 @@ struct PythonSession(Movable):
                         return Reply(Float64(0.0))
                     return Reply(List[Float64](length=count, fill=0.0))
             return Reply()
-        return self.session.dispatch(command, args, PythonHost())
+        return self.session.dispatch_command(spec, command, args, PythonHost())
 
     def configure_analysis(mut self, args: ValueArgs) raises -> Reply:
         var reply = self.session.dispatch("analysis", args)

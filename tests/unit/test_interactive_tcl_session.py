@@ -1,4 +1,5 @@
 import shutil
+import struct
 import subprocess
 from pathlib import Path
 
@@ -620,3 +621,67 @@ def test_rc_frame_pushover_positional_tcl_reaches_the_reference_step(tmp_path):
     )
     actual = (out / "node32.out").read_text().splitlines()
     assert len(actual) == len(expected) == 151
+
+
+_LOADED_TRUSS = """model basic -ndm 2 -ndf 2
+node 1 0 0
+node 2 1 0
+fix 1 1 1
+fix 2 0 1
+uniaxialMaterial Elastic 1 100
+element truss 1 1 2 1 1
+pattern Plain 1 Linear {load 2 10 0}
+constraints Plain
+numberer Plain
+system BandGeneral
+test NormDispIncr 1e-12 10
+algorithm Newton
+integrator LoadControl 0.25
+analysis Static
+analyze 2
+PROBE
+READER
+"""
+
+
+@pytest.mark.parametrize(
+    "reader", ["print -node 2", "database File db/model\nsave 1"], ids=["print", "save"]
+)
+def test_commands_after_analyze_see_the_applied_loads(tmp_path, reader):
+    # A live analyze leaves the builder's applied loads to the first command
+    # that reads them. getLoadFactor applies them before the reader in the
+    # probed run, so both runs must print and save the same loads.
+    def run(probe, directory):
+        (directory / "db").mkdir(parents=True)
+        script = directory / "case.tcl"
+        script.write_text(
+            _LOADED_TRUSS.replace("PROBE", probe).replace("READER", reader)
+        )
+        result = subprocess.run(
+            [
+                find_solver(ROOT),
+                "--interactive-tcl",
+                script,
+                "--replay-mode",
+                "live",
+                "--output",
+                directory / "output",
+            ],
+            cwd=directory,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        saved = {
+            path.name: path.read_bytes()
+            for path in sorted((directory / "db").iterdir())
+        }
+        return result.stdout + result.stderr, saved
+
+    direct = run("", tmp_path / "direct")
+    assert direct == run("getLoadFactor 1", tmp_path / "probed")
+    # Two LoadControl steps of 0.25 apply 0.5 x 10 to node 2.
+    if reader.startswith("print"):
+        assert "unbalanced Load: 5 0" in direct[0]
+    else:
+        assert struct.pack("<d", 5.0) in b"".join(direct[1].values())

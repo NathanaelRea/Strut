@@ -1,6 +1,7 @@
 from std.testing import TestSuite, assert_equal, assert_true
 
 from opensees_builder_helpers import ModelCommands
+from opensees_command_cases import main as run_command_tests
 from opensees_topology_cases import main as run_topology_tests
 from opensees_configuration_cases import main as run_configuration_tests
 from opensees_material_cases import main as run_materials_tests
@@ -116,3 +117,4 @@ def main() raises:
     run_configuration_tests()
     run_materials_tests()
     run_elements_tests()
+    run_command_tests()
