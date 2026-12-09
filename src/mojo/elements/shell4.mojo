@@ -1,12 +1,13 @@
 from std.collections import Array, List
 from std.math import atan2, cos, sin, sqrt
-from materials import UniMaterialDef, UniMaterialState
+from materials import UniMaterialDef
 from materials.concrete_s import ConcreteSState
 from sections.shell_layered import ShellNDLayerState
 from std.os import abort
 from std.sys import simd_width_of
 
 from elements.utils import _cross, _dot, _normalize, _zero_matrix
+from sections.shell_rebar_bank import ShellRebarStates
 from sections import LayeredShellSectionDef, layered_shell_set_trial_from_offset
 
 
@@ -425,7 +426,7 @@ def shell4_layered_stiffness_and_residual[
 ](
     sec_def: LayeredShellSectionDef,
     uniaxial_defs: Pointer[UniMaterialDef, _],
-    states: MutPointer[UniMaterialState, _],
+    states: ShellRebarStates,
     concrete_states: MutPointer[ConcreteSState, _],
     j2_states: MutPointer[ShellNDLayerState, _],
     geometry: Pointer[Float64, _],

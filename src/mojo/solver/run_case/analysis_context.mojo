@@ -3,18 +3,26 @@ from solver.run_case.commit_limit_curves import commit_limit_surfaces
 from std.collections import List
 from std.os import abort
 
-from materials import UniMaterialState, uniaxial_commit, uniaxial_commit_all, uniaxial_revert_trial
+from materials import (
+    UniMaterialState,
+    uniaxial_commit,
+    uniaxial_commit_all,
+    uniaxial_revert_is_identity,
+    uniaxial_revert_restores_step,
+    uniaxial_revert_trial,
+)
 from sections import (
     fiber_section2d_commit_runtime_all,
     fiber_section2d_revert_trial_runtime_all,
     fiber_section3d_commit_runtime_all,
     fiber_section3d_revert_trial_runtime_all,
 )
+from sections.shell_rebar_bank import ShellRebarStepBase
 from solver.run_case.helpers import (
     _copy_nonlinear_vector,
-    _copy_uniaxial_states,
     _sync_force_beam_column2d_committed_basic_states,
 )
+from solver.huge_pages import reserve_huge
 from solver.simd_contiguous import copy_float64_contiguous
 
 from solver.assembly.context import (
@@ -115,16 +123,91 @@ struct AnalysisModel(Movable):
         self.recorders = []
 
 
+struct UniaxialStepBase(Movable):
+    """The uniaxial states as they were at the start of a step.
+
+    Restoring used to copy every state back. Most states can be restored by
+    reverting them instead (`uniaxial_revert_restores_step`), as long as their
+    trial fields equal their committed fields when the step starts. Only the
+    other states are copied: materials whose revert keeps trial fields, wrappers,
+    element-owned histories, actuator channels, and any state whose trial
+    fields have moved since its last commit.
+    """
+
+    # Whether each state can be restored by reverting, decided on the first save.
+    var revert_restores: List[Bool]
+    # The states copied at the last save, in increasing state order.
+    var ids: List[Int]
+    var states: List[UniMaterialState]
+    var count: Int
+
+    def __init__(out self):
+        self.revert_restores = []
+        self.ids = []
+        self.states = []
+        self.count = 0
+
+    def _classify(mut self, states: List[UniMaterialState], actuator_ids: List[Int]):
+        self.revert_restores.resize(len(states), False)
+        for i in range(len(states)):
+            self.revert_restores[i] = uniaxial_revert_restores_step(states[i])
+        # The actuator channel writes the control strain outside the material.
+        for state_id in actuator_ids:
+            if 0 <= state_id < len(states):
+                self.revert_restores[state_id] = False
+        # Models of wrapped or history-keeping materials still copy most states.
+        var copied = 0
+        for restores in self.revert_restores:
+            if not restores:
+                copied += 1
+        reserve_huge(self.states, copied)
+        self.ids.reserve(copied)
+
+    def save(mut self, states: List[UniMaterialState], actuator_ids: List[Int]):
+        if len(self.revert_restores) != len(states):
+            self._classify(states, actuator_ids)
+            self.ids.clear()
+            self.states.clear()
+        var count = 0
+        for i in range(len(states)):
+            if self.revert_restores[i] and uniaxial_revert_is_identity(states[i]):
+                continue
+            if count < len(self.ids):
+                if self.ids[count] == i:
+                    self.states[count].copy_from(states[i])
+                else:
+                    self.ids[count] = i
+                    self.states[count] = states[i].copy()
+            else:
+                self.ids.append(i)
+                self.states.append(states[i].copy())
+            count += 1
+        self.count = count
+
+    def restore(self, mut states: List[UniMaterialState]):
+        if len(self.revert_restores) != len(states):
+            abort("uniaxial step base restored without a matching save")
+        var next = 0
+        for i in range(len(states)):
+            if next < self.count and self.ids[next] == i:
+                states[i].copy_from(self.states[next])
+                next += 1
+            else:
+                uniaxial_revert_trial(states[i])
+
+
 # Reusable buffers owned by the current analysis stage.
 struct AnalysisStepBase(Movable):
     var u: List[Float64]
     var force_basic_q: List[Float64]
-    var uniaxial_states: List[UniMaterialState]
+    var uniaxial: UniaxialStepBase
+    var rebars: ShellRebarStepBase
 
     def __init__(out self):
         self.u = []
         self.force_basic_q = []
-        self.uniaxial_states = []
+        self.uniaxial = UniaxialStepBase()
+        self.rebars = ShellRebarStepBase()
 
 
 @always_inline
@@ -180,7 +263,11 @@ struct AnalysisDomain(Movable):
     @always_inline
     def save_element_step_base(self, mut base: AnalysisStepBase):
         _copy_nonlinear_vector(base.force_basic_q, self.assembly.force_basic_q)
-        _copy_uniaxial_states(base.uniaxial_states, self.assembly.uniaxial_states)
+        var actuator_ids: List[Int] = []
+        for i in range(len(self.assembly.actuators)):
+            actuator_ids.append(self.assembly.actuators[i].state_index)
+        base.uniaxial.save(self.assembly.uniaxial_states, actuator_ids)
+        self.assembly.shell_cache.shell.rebars.save_step(base.rebars)
 
     @always_inline
     def restore_step_base(mut self, base: AnalysisStepBase):
@@ -197,7 +284,8 @@ struct AnalysisDomain(Movable):
     @always_inline
     def restore_element_step_base(mut self, base: AnalysisStepBase):
         _copy_nonlinear_vector(self.assembly.force_basic_q, base.force_basic_q)
-        _copy_uniaxial_states(self.assembly.uniaxial_states, base.uniaxial_states)
+        base.uniaxial.restore(self.assembly.uniaxial_states)
+        self.assembly.shell_cache.shell.rebars.restore_step(base.rebars)
 
     # Transient prediction already keeps a reduced displacement vector, even without retries.
     @always_inline
@@ -223,6 +311,7 @@ struct AnalysisDomain(Movable):
             self.revert_to_committed(active_ids)
         else:
             _uniaxial_revert_trial_active_states(self.assembly.uniaxial_states, active_ids)
+            self.assembly.shell_cache.shell.rebars.revert()
             fiber_section2d_revert_trial_runtime_all(self.assembly.fiber_section_defs)
             comptime if displacement_control:
                 self.frame3d_scratch.revert_corotational()
@@ -231,6 +320,7 @@ struct AnalysisDomain(Movable):
     @always_inline
     def revert_to_committed(mut self, active_ids: List[Int]):
         _uniaxial_revert_trial_active_states(self.assembly.uniaxial_states, active_ids)
+        self.assembly.shell_cache.shell.rebars.revert()
         self.revert_element_trials()
 
     @always_inline
@@ -294,6 +384,7 @@ struct AnalysisDomain(Movable):
             model, self.assembly.uniaxial_states, self.assembly.frequency_damping, time, dt
         )
         uniaxial_commit_all(self.assembly.uniaxial_states)
+        self.assembly.shell_cache.shell.rebars.commit()
         self.assembly.shell_cache.commit()
         self._commit_fibers()
 
@@ -330,6 +421,7 @@ struct AnalysisDomain(Movable):
     @always_inline
     def _commit_materials_and_contacts(mut self, active_ids: List[Int]) raises:
         _uniaxial_commit_active_states(self.assembly.uniaxial_states, active_ids)
+        self.assembly.shell_cache.shell.rebars.commit()
         for i in range(len(self.assembly.clients)):
             self.assembly.clients[i].command(5)
         self.assembly.shell_cache.commit_zero_length_contacts(self.u)

@@ -7,9 +7,9 @@ the same trial strains, forces one copy down the generic path, and compares
 every field of the two after each commit and revert.
 """
 
-from std.memory import bitcast
 from std.testing import TestSuite, assert_equal, assert_true
 
+from field_compare import collect_field_differences
 from materials import (
     UniMaterialDef,
     UniMaterialState,
@@ -27,46 +27,11 @@ from materials.uniaxial.core import UniPointKind
 from tag_types import UniMaterialTypeTag
 
 
-def _collect_differences[T: AnyType](a: T, b: T, prefix: String, mut differences: List[String]):
-    """Append the name of every field that differs between `a` and `b`.
-
-    Floats compare bit for bit, so -0.0 differs from 0.0. Lists compare by
-    length and optionals by presence: the plain materials leave all of them
-    empty. Other structs are compared field by field.
-    """
-    comptime names = reflect[T].field_names()
-    comptime types = reflect[T].field_types()
-    comptime for index in range(reflect[T].field_count()):
-        comptime FieldType = types[index]
-        var name = prefix + String(materialize[names[index]]())
-        ref x = reflect[T].field_ref[index](a)
-        ref y = reflect[T].field_ref[index](b)
-        comptime if reflect[FieldType].name() == reflect[Float64].name():
-            if bitcast[DType.uint64](rebind[Float64](x)) != bitcast[DType.uint64](
-                rebind[Float64](y)
-            ):
-                differences.append(name)
-        elif reflect[FieldType].name() == reflect[Int].name():
-            if rebind[Int](x) != rebind[Int](y):
-                differences.append(name)
-        elif reflect[FieldType].name() == reflect[Bool].name():
-            if rebind[Bool](x) != rebind[Bool](y):
-                differences.append(name)
-        elif conforms_to(FieldType, Sized):
-            if len(x) != len(y):
-                differences.append(name)
-        elif conforms_to(FieldType, Boolable):
-            if Bool(x) != Bool(y):
-                differences.append(name)
-        else:
-            _collect_differences(x, y, name + ".", differences)
-
-
 def _assert_same_state(
     dispatched: UniMaterialState, generic: UniMaterialState, label: String
 ) raises:
     var differences = List[String]()
-    _collect_differences(dispatched, generic, "", differences)
+    collect_field_differences(dispatched, generic, "", differences)
     var unexpected = List[String]()
     for name in differences:
         # The generic copy is pinned to the generic path; nothing else may differ.
@@ -226,7 +191,7 @@ def test_comparison_sees_every_field() raises:
     b.retain_trial_tangent = True
     b.hysteretic_t.energy = -0.0
     var differences = List[String]()
-    _collect_differences(a, b, "", differences)
+    collect_field_differences(a, b, "", differences)
     assert_equal(len(differences), 4)
     assert_equal(differences[0], "s2_kon_t")
     assert_equal(differences[1], "component")

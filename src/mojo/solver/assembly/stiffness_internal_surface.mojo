@@ -24,6 +24,7 @@ from materials import UniMaterialDef, UniMaterialState
 from materials.concrete_s import ConcreteSState
 from sections.shell_layered import ShellNDLayerState
 from sections import LayeredShellSectionDef
+from sections.shell_rebar_bank import ShellRebarStates
 from solver.parallel import unsafe_untrack
 from solver.assembly.shell_cache import ShellAssemblyCache, ShellAssemblyEntry
 from solver.assembly.surface_cache import SurfaceAssemblyCache
@@ -46,7 +47,7 @@ from std.time import perf_counter_ns
 struct _ShellComputeData(ImplicitlyCopyable):
     var section_defs: Pointer[LayeredShellSectionDef, ImmUntrackedOrigin]
     var definitions: Pointer[UniMaterialDef, ImmUntrackedOrigin]
-    var states: Pointer[UniMaterialState, MutUntrackedOrigin]
+    var states: ShellRebarStates
     var concrete_states: Pointer[ConcreteSState, MutUntrackedOrigin]
     var dt: Float64
     var j2_states: Pointer[ShellNDLayerState, MutUntrackedOrigin]
@@ -220,7 +221,7 @@ def record_shell_resisting_force(
     var data = _ShellComputeData(
         unsafe_untrack(section_defs.unsafe_ptr()),
         unsafe_untrack(definitions.unsafe_ptr()),
-        unsafe_untrack(states.unsafe_ptr()),
+        cache.rebars.states(states),
         unsafe_untrack(cache.concrete_states.unsafe_ptr()),
         cache.material_dt,
         unsafe_untrack(cache.j2_states.unsafe_ptr()),
@@ -401,7 +402,7 @@ def _assemble_shell_soa[
     var data = _ShellComputeData(
         unsafe_untrack(section_defs.unsafe_ptr()),
         unsafe_untrack(definitions.unsafe_ptr()),
-        unsafe_untrack(states.unsafe_ptr()),
+        cache.rebars.states(states),
         unsafe_untrack(cache.concrete_states.unsafe_ptr()),
         cache.material_dt,
         unsafe_untrack(cache.j2_states.unsafe_ptr()),
@@ -1027,7 +1028,7 @@ def _assemble_surface_element(
         var data = _ShellComputeData(
             unsafe_untrack(layered_shell_section_defs.unsafe_ptr()),
             unsafe_untrack(uniaxial_defs.unsafe_ptr()),
-            unsafe_untrack(uniaxial_states.unsafe_ptr()),
+            shell_cache.shell.rebars.states(uniaxial_states),
             unsafe_untrack(shell_cache.shell.concrete_states.unsafe_ptr()),
             shell_cache.shell.material_dt,
             unsafe_untrack(shell_cache.shell.j2_states.unsafe_ptr()),

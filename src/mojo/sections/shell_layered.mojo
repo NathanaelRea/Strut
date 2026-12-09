@@ -14,6 +14,13 @@ from materials import (
     uniaxial_set_trial_strain,
 )
 from materials.uniaxial.ops import elastic_thermal_set_trial
+from sections.shell_rebar_bank import (
+    ShellRebarBank,
+    ShellRebarKind,
+    ShellRebarPoint,
+    ShellRebarStates,
+    shell_rebar_kind,
+)
 from materials.uniaxial.steel01_thermal import steel01_thermal_properties, steel01_thermal_set_trial
 from tag_types import UniMaterialTypeTag
 from materials.elastic_orthotropic import orthotropic_plate_tangent, OrthotropicProperties
@@ -848,21 +855,34 @@ def layered_shell_runtime_alloc_instances(
     mut uniaxial_states: List[UniMaterialState],
     mut uniaxial_state_defs: List[Int],
     mut section_uniaxial_offsets: List[Int],
+    mut rebars: ShellRebarBank,
 ) -> Bool:
+    """Allocate every rebar point; `section_uniaxial_offsets` index `rebars`."""
     if len(instance_counts) != len(defs):
         abort("LayeredShellSection instance count mapping mismatch")
 
     section_uniaxial_offsets.resize(len(defs), 0)
-    var total_rebar_states = 0
-    for s in range(len(defs)):
-        total_rebar_states += instance_counts[s] * len(defs[s].rebars)
-    reserve_huge(uniaxial_states, len(uniaxial_states) + total_rebar_states)
-    reserve_huge(uniaxial_state_defs, len(uniaxial_state_defs) + total_rebar_states)
     var used_nonelastic = False
+
+    # Reserve up front: the lists would otherwise double past the model size.
+    var point_count = 0
+    var generic_count = 0
+    for s in range(len(defs)):
+        for layer in defs[s].rebars:
+            point_count += instance_counts[s]
+            if (
+                0 <= layer.definition < len(uniaxial_defs)
+                and shell_rebar_kind(uniaxial_defs[layer.definition], layer.thermal)
+                == ShellRebarKind.Generic
+            ):
+                generic_count += instance_counts[s]
+    reserve_huge(rebars.points, len(rebars.points) + point_count)
+    reserve_huge(uniaxial_states, len(uniaxial_states) + generic_count)
+    reserve_huge(uniaxial_state_defs, len(uniaxial_state_defs) + generic_count)
 
     for s in range(len(defs)):
         ref sec_def = defs[s]
-        section_uniaxial_offsets[s] = len(uniaxial_states)
+        section_uniaxial_offsets[s] = len(rebars.points)
         for slot in range(len(sec_def.rebars)):
             var def_index = sec_def.rebars[slot].definition
             if def_index < 0 or def_index >= len(uniaxial_defs):
@@ -872,14 +892,29 @@ def layered_shell_runtime_alloc_instances(
             if len(sec_def.concretes) > 0 or len(sec_def.j2_layers) > 0:
                 used_nonelastic = True
 
+        var kinds: List[Int] = []
+        var initial: List[ShellRebarPoint] = []
+        for slot in range(len(sec_def.rebars)):
+            ref layer = sec_def.rebars[slot]
+            ref mat_def = uniaxial_defs[layer.definition]
+            var kind = shell_rebar_kind(mat_def, layer.thermal)
+            kinds.append(kind)
+            initial.append(
+                ShellRebarPoint(kind, UniMaterialState(mat_def)) if kind
+                != ShellRebarKind.Generic else ShellRebarPoint(-1)
+            )
+            if instance_counts[s] > 0 and not uni_mat_is_elastic(mat_def):
+                used_nonelastic = True
         for _ in range(instance_counts[s]):
             for slot in range(len(sec_def.rebars)):
+                if kinds[slot] != ShellRebarKind.Generic:
+                    rebars.points.append(initial[slot])
+                    rebars.compact_count += 1
+                    continue
                 var def_index = sec_def.rebars[slot].definition
-                var mat_def = uniaxial_defs[def_index]
-                uniaxial_states.append(UniMaterialState(mat_def))
+                rebars.points.append(ShellRebarPoint(len(uniaxial_states)))
+                uniaxial_states.append(UniMaterialState(uniaxial_defs[def_index]))
                 uniaxial_state_defs.append(def_index)
-                if not uni_mat_is_elastic(mat_def):
-                    used_nonelastic = True
     return used_nonelastic
 
 
@@ -986,7 +1021,7 @@ def layered_shell_set_trial_from_offset[
 ](
     sec_def: LayeredShellSectionDef,
     definitions: Pointer[UniMaterialDef, _],
-    states: MutPointer[UniMaterialState, _],
+    states: ShellRebarStates,
     concrete_states: MutPointer[ConcreteSState, _],
     j2_states: MutPointer[ShellNDLayerState, _],
     strain: Pointer[Float64, _],
@@ -1040,7 +1075,9 @@ def layered_shell_set_trial_from_offset[
         var material_stress: J2Vector
         if layer.thermal_rebar_slot >= 0:
             ref rebar = sec_def.rebars.unsafe_ptr()[unsafe_offset=layer.thermal_rebar_slot]
-            ref rebar_state = states[unsafe_offset=layer.thermal_rebar_slot]
+            ref rebar_state = states.generic[
+                unsafe_offset=states.generic_index(layer.thermal_rebar_slot)
+            ]
             ref definition = definitions[unsafe_offset=rebar.definition]
             ref thermal = state.thermal.value()
             if (not thermal_force_correction or update_thermal_trial) and not thermal_recording:
@@ -1261,18 +1298,17 @@ def layered_shell_set_trial_from_offset[
         ref layer = sec_def.rebars.unsafe_ptr()[unsafe_offset=slot]
         if layer.thermal:
             continue
-        ref state = states[unsafe_offset=slot]
         ref definition = definitions[unsafe_offset=layer.definition]
         var axis = layer.axis
         if axis >= 0:
             var moment = axis + 3
             var axial_strain = strain[unsafe_offset=axis] - layer.z * strain[unsafe_offset=moment]
-            uniaxial_set_trial_strain(definition, state, axial_strain)
-            stress[unsafe_offset=axis] += state.sig_t * layer.weight
-            stress[unsafe_offset=moment] += state.sig_t * layer.moment_weight
+            var response = states.set_trial(definition, slot, axial_strain)
+            stress[unsafe_offset=axis] += response[0] * layer.weight
+            stress[unsafe_offset=moment] += response[0] * layer.moment_weight
 
             comptime if tangent:
-                var axial_tangent = state.tangent_t
+                var axial_tangent = response[1]
                 d[unsafe_offset=axis * 8 + axis] += axial_tangent * layer.weight
                 d[unsafe_offset=axis * 8 + moment] -= axial_tangent * layer.moment_weight
                 d[unsafe_offset=moment * 8 + axis] += axial_tangent * layer.moment_weight
@@ -1283,9 +1319,9 @@ def layered_shell_set_trial_from_offset[
                 + (strain[unsafe_offset=1] - layer.z * strain[unsafe_offset=4]) * layer.direction[1]
                 + (strain[unsafe_offset=2] - layer.z * strain[unsafe_offset=5]) * layer.direction[2]
             )
-            uniaxial_set_trial_strain(definition, state, axial_strain)
+            var response = states.set_trial(definition, slot, axial_strain)
             var resultant = Pointer(to=layer.resultant[0]).unsafe_load[width=8]()
-            stress.unsafe_store(0, stress.unsafe_load[width=8]() + state.sig_t * resultant)
+            stress.unsafe_store(0, stress.unsafe_load[width=8]() + response[0] * resultant)
 
             comptime if tangent:
                 var contribution = Pointer(to=layer.tangent[0])
@@ -1293,5 +1329,5 @@ def layered_shell_set_trial_from_offset[
                 comptime for i in range(6):
                     var row = d.unsafe_load[width=8](i * 8)
                     d.unsafe_store(
-                        i * 8, row + state.tangent_t * contribution.unsafe_load[width=8](i * 8)
+                        i * 8, row + response[1] * contribution.unsafe_load[width=8](i * 8)
                     )

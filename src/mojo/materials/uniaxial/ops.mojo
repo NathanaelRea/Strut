@@ -2551,17 +2551,20 @@ def _same_bits(a: Float64, b: Float64) -> Bool:
 
 
 def uniaxial_revert_restores_step(state: UniMaterialState) -> Bool:
-    """Whether `uniaxial_revert_trial` resets every field that `state`'s trial update writes.
+    """Whether `uniaxial_revert_trial` can stand in for a step-base copy of `state`.
 
     True for a plain Elastic, Steel01, Steel02, Concrete01 or Concrete02 state
     with no wrapper or element-owned history: their trial update writes only
-    trial fields that revert resets. The OpenSees `revertToLastCommit` of
-    Steel01, Steel02, Concrete01 and Concrete02 resets the same history.
-    ElasticMaterial keeps its trial strain there, but Strut's Elastic revert
-    already resets it. Materials that keep a trial field on revert, such as the
-    trial tangent of Hysteretic and ElasticPP, and every wrapper or
-    element-owned history return False. `_classify_point` dispatches commit and
-    revert on the material tag only for states that pass.
+    trial fields that revert resets. The step base must hold a state whose
+    trial fields equal its committed fields, which `uniaxial_revert_is_identity`
+    checks when the base is saved. Then reverting returns these materials to the
+    saved state. The OpenSees `revertToLastCommit` of Steel01, Steel02,
+    Concrete01 and Concrete02 resets the same history. ElasticMaterial keeps its
+    trial strain there, but Strut's Elastic revert already resets it, and the
+    step base held the committed value. Materials that keep a trial field on
+    revert, such as the trial tangent of Hysteretic and ElasticPP, and every
+    wrapper or element-owned history, keep the copy. `_classify_point` also
+    dispatches commit and revert on the material tag only for states that pass.
     """
     if state.trial_only or state.retain_trial_tangent or state.retain_trial_response:
         return False
@@ -2595,6 +2598,44 @@ def uniaxial_revert_restores_step(state: UniMaterialState) -> Bool:
         and len(state.wall_history.concrete) == 0
         and len(state.wall_history.steel) == 0
         and not state.has_py_tz_qz
+    )
+
+
+def uniaxial_revert_is_identity(state: UniMaterialState) -> Bool:
+    """Whether reverting leaves `state` bit for bit unchanged.
+
+    Only meaningful for states that `uniaxial_revert_restores_step` accepts.
+    """
+    return (
+        _same_bits(state.eps_t, state.eps_c)
+        and _same_bits(state.sig_t, state.sig_c)
+        and _same_bits(state.tangent_t, state.tangent_c)
+        and _same_bits(state.eps_p_t, state.eps_p_c)
+        and _same_bits(state.alpha_t, state.alpha_c)
+        and _same_bits(state.min_strain_t, state.min_strain_c)
+        and _same_bits(state.end_strain_t, state.end_strain_c)
+        and _same_bits(state.unload_slope_t, state.unload_slope_c)
+        and _same_bits(state.s2_epsmin_t, state.s2_epsmin_c)
+        and _same_bits(state.s2_epsmax_t, state.s2_epsmax_c)
+        and _same_bits(state.s2_epspl_t, state.s2_epspl_c)
+        and _same_bits(state.s2_epss0_t, state.s2_epss0_c)
+        and _same_bits(state.s2_sigs0_t, state.s2_sigs0_c)
+        and _same_bits(state.s2_epsr_t, state.s2_epsr_c)
+        and _same_bits(state.s2_sigr_t, state.s2_sigr_c)
+        and state.s2_kon_t == state.s2_kon_c
+        and _same_bits(state.c2_ecmin_t, state.c2_ecmin_c)
+        and _same_bits(state.c2_dept_t, state.c2_dept_c)
+        and _same_bits(state.vd_vel_t, state.vd_vel_c)
+        and _same_bits(state.vd_pugr_t, state.vd_pugr_c)
+        and _same_bits(state.vd_nugr_t, state.vd_nugr_c)
+        and _same_bits(state.damping_tangent, 0.0)
+        and state.coulomb_flips == 0
+        and _same_bits(state.hysteretic_t.strain_max, state.hysteretic_c.strain_max)
+        and _same_bits(state.hysteretic_t.strain_min, state.hysteretic_c.strain_min)
+        and _same_bits(state.hysteretic_t.unload_positive, state.hysteretic_c.unload_positive)
+        and _same_bits(state.hysteretic_t.unload_negative, state.hysteretic_c.unload_negative)
+        and _same_bits(state.hysteretic_t.energy, state.hysteretic_c.energy)
+        and state.hysteretic_t.direction == state.hysteretic_c.direction
     )
 
 

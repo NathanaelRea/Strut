@@ -70,6 +70,7 @@ def prepare_auto_constraints(
             record_events=False,
         )
         uniaxial_revert_trial_all(domain.assembly.uniaxial_states)
+        domain.assembly.shell_cache.shell.rebars.revert()
         fiber_section2d_revert_trial_runtime_all(domain.assembly.fiber_section_defs)
         fiber_section3d_revert_trial_runtime_all(domain.assembly.fiber_section3d_defs)
         domain.assembly.shell_cache.revert_trial()

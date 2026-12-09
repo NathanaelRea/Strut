@@ -7,6 +7,7 @@ from strut import main as run_solver
 from test_case_input_native import main as run_case_input
 from test_case_session import main as run_case_session
 from test_opensees_builder import main as run_builder
+from test_shell_rebar_bank import main as run_rebar_bank
 from test_tcl_reply_format import main as run_tcl_reply_format
 from test_uniaxial_catalogue import main as run_catalogue
 from test_uniaxial_commit_dispatch import main as run_commit_dispatch
@@ -31,5 +32,7 @@ def main() raises:
         run_tcl_reply_format()
     elif suite == "uniaxial_commit_dispatch":
         run_commit_dispatch()
+    elif suite == "shell_rebar_bank":
+        run_rebar_bank()
     else:
         raise Error("unknown Mojo suite or incorrect number of arguments")
