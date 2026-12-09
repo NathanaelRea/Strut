@@ -1991,6 +1991,7 @@ def run_transient_nonlinear(
         # first equation. The coupled pressure mass and permeability are negative.
         backend.profile_uses_ldlt = has_coupled_elements or has_soil_materials
         initialize_symbolic_from_pattern(backend, mats.pattern, domain.assembly.sparse_stage_cache)
+        backend.band_general_expect_pivot = session.band_general_expect_pivot
 
     if primary_factor_once and modified_tangent_formed[0]:
         session.restore_modified_newton_backend(backend)
@@ -4175,6 +4176,7 @@ def run_transient_nonlinear(
         )
     domain.set_asd_t3_damping_step(t, 0.0, time_series, time_series_values, time_series_times)
     collect_linear_solver_stats(backend, runtime_metrics)
+    session.band_general_expect_pivot = backend.band_general_expect_pivot
     if primary_factor_once:
         session.modified_newton_tangent_formed = modified_tangent_formed[0]
         session.modified_newton_backend = backend^
