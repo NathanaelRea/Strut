@@ -6,6 +6,7 @@ from std.os import abort
 from elements.link import link_orientation_matrix
 from sections.bidirectional import BidirectionalHistory, bidirectional_trial
 from sections.asd_coupled_hinge import HingeState, HingeDefinition
+from sections.hinge_expression import HingeExpressionEvaluator
 from sections.iso2spring import Iso2springDefinition, Iso2springState, iso2spring_trial
 from sections.elliptical import EllipticalDefinition, EllipticalHistory, elliptical_trial
 from sections.nd_fiber import NDSectionResponse, SectionVector, SectionMatrix
@@ -173,7 +174,7 @@ struct CoupledSectionElement(Movable):
                 stiffness.append(entry)
         return CoupledSectionElementResponse(force^, stiffness^)
 
-    def commit(mut self):
+    def commit(mut self, mut expressions: HingeExpressionEvaluator):
         self.committed = self.trial
         self.bidi_committed = self.bidi_trial
         self.iso_state.commit()
@@ -182,7 +183,7 @@ struct CoupledSectionElement(Movable):
         if self.orbison:
             self.orbison_state.value().commit(self.orbison.value())
         if self.hinge_state:
-            self.hinge_state.value().commit_response(self.hinge.value(), self.response)
+            self.hinge_state.value().commit_response(self.hinge.value(), self.response, expressions)
 
     def record(self, want_deformation: Bool) -> List[Float64]:
         if want_deformation and (self.hinge or self.soil_footing):
@@ -201,10 +202,13 @@ struct CoupledSectionElement(Movable):
 struct CoupledSectionCache(Movable):
     var index_by_element: List[Int]
     var elements: List[CoupledSectionElement]
+    # Evaluates the ASDCoupledHinge3D expressions of every hinge in this domain.
+    var hinge_expressions: HingeExpressionEvaluator
 
     def __init__(out self):
         self.index_by_element = []
         self.elements = []
+        self.hinge_expressions = HingeExpressionEvaluator()
 
     def prepare(mut self, elements: List[ElementInput], sections: List[SectionInput]):
         self.index_by_element.resize(len(elements), -1)
@@ -229,8 +233,9 @@ struct CoupledSectionCache(Movable):
         )
 
     def commit(mut self):
+        # Serial: every hinge expression runs on this thread, as the evaluator requires.
         for i in range(len(self.elements)):
-            self.elements[i].commit()
+            self.elements[i].commit(self.hinge_expressions)
 
     def record(self, index: Int, want_deformation: Bool) -> List[Float64]:
         if not self.contains(index):

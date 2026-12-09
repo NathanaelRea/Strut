@@ -7,6 +7,7 @@ from dense_linalg import invert_section_matrix
 from elements.shell4 import elastic_membrane_plate_tangent
 from sections.bidirectional import BidirectionalHistory, bidirectional_trial
 from sections.asd_coupled_hinge import HingeState
+from sections.hinge_expression import HingeExpressionEvaluator
 from sections.elliptical import EllipticalHistory, elliptical_trial
 from sections.nd_fiber import SectionMatrix, SectionVector
 from solver.run_case.input_types import SectionInput, CaseInput
@@ -41,6 +42,7 @@ struct SectionTester:
     var stress: SectionVector
     var tangent: SectionMatrix
     var hinge: Optional[HingeState]
+    var hinge_expressions: HingeExpressionEvaluator
     var orbison: Optional[OrbisonSectionPoint]
     var soil_footing: Optional[SoilFootingPoint]
     var fiber: Optional[NDFiberSection]
@@ -57,6 +59,7 @@ struct SectionTester:
         self.stress = SectionVector(fill=0.0)
         self.tangent = SectionMatrix(fill=0.0)
         self.hinge = None
+        self.hinge_expressions = HingeExpressionEvaluator()
         self.orbison = None
         self.soil_footing = None
         self.fiber = None
@@ -177,7 +180,7 @@ struct SectionTester:
             ref definition = self.section.hinge.value()
             var response = self.hinge.value().evaluate(definition, self.strain)
             if self.count == self.commit_interval:
-                self.hinge.value().commit_response(definition, response)
+                self.hinge.value().commit_response(definition, response, self.hinge_expressions)
                 self.count = 1
             else:
                 self.count += 1
