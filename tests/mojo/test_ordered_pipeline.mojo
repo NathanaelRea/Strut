@@ -224,5 +224,33 @@ def test_parallel_work_counts_scatter_time() raises:
     assert_true(times.overlapped_ns > 0 and times.overlapped_ns <= times.scatter_ns)
 
 
+def test_parallel_work_serial_tail_counts_no_overlap() raises:
+    # Five elements in batches of four: the second batch holds one element, so
+    # one worker computes it after the first batch's scatter and nothing overlaps.
+    var work = ParallelElementWork(4, _MATRIX_SIZE, _FORCE_SIZE, 2, 1)
+    work.plan = _uneven_plan(5, 4)
+    work.finish_plan()
+    assert_true(work.pipelined)
+    var scratch_errors = 0
+    var next_element = 0
+    var mismatches = 0
+    var values = _Values(unsafe_untrack(Pointer(to=scratch_errors)))
+    var collector = _Collector(
+        unsafe_untrack(Pointer(to=work.matrices)),
+        unsafe_untrack(Pointer(to=work.forces)),
+        unsafe_untrack(Pointer(to=next_element)),
+        unsafe_untrack(Pointer(to=mismatches)),
+    )
+    var times = work.compute_and_scatter[_Values, _compute_values, _Collector, _add_values](
+        values, collector, 5, True
+    )
+    # Using every counter after the sweep keeps it alive until the join.
+    assert_equal(next_element, 5)
+    assert_equal(mismatches, 0)
+    assert_equal(scratch_errors, 0)
+    assert_true(times.scatter_ns > 0)
+    assert_equal(times.overlapped_ns, 0)
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()

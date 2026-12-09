@@ -183,9 +183,12 @@ def ordered_element_pipeline[
 
         strut_parallelize_overlapped(run, workers, scatter_batch)
         if timed:
-            var overlapped = Int(stamps[1] - stamps[0])
-            times.scatter_ns += overlapped
-            times.overlapped_ns += overlapped
+            var batch_scatter = Int(stamps[1] - stamps[0])
+            times.scatter_ns += batch_scatter
+            # With one worker, strut_parallelize_overlapped scatters before the
+            # batch's compute starts, so nothing overlaps the scatter.
+            if workers > 1:
+                times.overlapped_ns += batch_scatter
         start = next_start
         half = 1 - half
     return times
