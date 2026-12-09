@@ -9,6 +9,12 @@ from std.runtime._asyncrt import TaskGroup
 
 
 @inline(.always)
+__async def _run_task[F: def(Int) -> None, origin: ImmOrigin](index: Int, func: Pointer[F, origin]):
+    """Run one chunk on a worker. The task frame stores both arguments by value."""
+    func[](index)
+
+
+@inline(.always)
 def strut_parallelize[F: def(Int) -> None](func: F, count: Int):
     if count <= 0:
         return
@@ -16,14 +22,16 @@ def strut_parallelize[F: def(Int) -> None](func: F, count: Int):
         func(0)
         return
 
-    @inline(.always)
-    __async def task(index: Int) {imm}:
-        func(index)
-
+    # Workers must only reach storage that lives until the join. `func` is the
+    # caller's closure, alive until this call returns, so each task gets a
+    # pointer to it. Do not start tasks from a local closure that captures
+    # `func`: the task frames would point at that closure's captures, a local
+    # of this function whose lifetime ends after the loop below. The compiler
+    # could then reuse that stack slot in `func(0)` while workers still read it.
     var workers = parallelism_level()
     var group = TaskGroup()
     for i in range(1, count):
-        group._create_task(task(i), (i - 1) % workers)
+        group._create_task(_run_task(i, Pointer(to=func)), (i - 1) % workers)
     func(0)
     group.wait()
 
