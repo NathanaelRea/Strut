@@ -148,12 +148,12 @@ struct LinearSolverStats(Copyable, Movable):
         self.factor_ns = 0
         self.solve_ns = 0
 
-    def note_banded_elimination(mut self, n: Int, half_bandwidth: Int, elapsed_ns: Int):
-        """Record one combined band LU factor and solve (solver.banded)."""
-        self.system_tag = AnalysisSystemTag.BandGeneral
-        self.kernel = LinearKernel.BandLU
-        self.equations = n
-        self.factor_nnz = n * (2 * half_bandwidth + 1)
+    def set_structure(mut self, system_tag: Int, kernel: Int, equations: Int, factor_nnz: Int):
+        """Describe a successful factorization; clear the sparse LDLT fields."""
+        self.system_tag = system_tag
+        self.kernel = kernel
+        self.equations = equations
+        self.factor_nnz = factor_nnz
         self.factor_flops = 0
         self.supernodes = 0
         self.largest_supernode = 0
@@ -161,6 +161,20 @@ struct LinearSolverStats(Copyable, Movable):
         self.etree_height = 0
         self.etree_leaves = 0
         self.etree_roots = 0
+
+    def note_banded_elimination(mut self, n: Int, half_bandwidth: Int, elapsed_ns: Int):
+        """Record one combined band LU factor and solve (solver.banded)."""
+        self.set_structure(
+            AnalysisSystemTag.BandGeneral, LinearKernel.BandLU, n, n * (2 * half_bandwidth + 1)
+        )
+        self.factorizations += 1
+        self.solves += 1
+        self.factor_ns += elapsed_ns
+
+    def note_diagonal_solve(mut self, system_tag: Int, n: Int, elapsed_ns: Int):
+        """Record one inline diagonal inversion and solve that bypassed the
+        backend. The fused loop's time counts as factor time."""
+        self.set_structure(system_tag, LinearKernel.Diagonal, n, n)
         self.factorizations += 1
         self.solves += 1
         self.factor_ns += elapsed_ns
@@ -169,17 +183,34 @@ struct LinearSolverStats(Copyable, Movable):
         """Add other's counters, adopt its structure if it factored, and
         zero other's counters so a later take does not count them twice."""
         if other.kernel != LinearKernel.Unknown:
-            self.system_tag = other.system_tag
-            self.kernel = other.kernel
-            self.equations = other.equations
-            self.factor_nnz = other.factor_nnz
-            self.factor_flops = other.factor_flops
-            self.supernodes = other.supernodes
-            self.largest_supernode = other.largest_supernode
-            self.largest_front = other.largest_front
-            self.etree_height = other.etree_height
-            self.etree_leaves = other.etree_leaves
-            self.etree_roots = other.etree_roots
+            self._adopt_structure(other)
+        self._take_counters(other)
+
+    def take_auxiliary_from(mut self, mut other: LinearSolverStats):
+        """Add the counters of a helper solve outside the analysis system.
+
+        The structure fields describe the analysis system, so other's
+        structure is adopted only when nothing has factored yet; a later
+        `take_from` of the analysis backend replaces it.
+        """
+        if self.kernel == LinearKernel.Unknown and other.kernel != LinearKernel.Unknown:
+            self._adopt_structure(other)
+        self._take_counters(other)
+
+    def _adopt_structure(mut self, other: LinearSolverStats):
+        self.system_tag = other.system_tag
+        self.kernel = other.kernel
+        self.equations = other.equations
+        self.factor_nnz = other.factor_nnz
+        self.factor_flops = other.factor_flops
+        self.supernodes = other.supernodes
+        self.largest_supernode = other.largest_supernode
+        self.largest_front = other.largest_front
+        self.etree_height = other.etree_height
+        self.etree_leaves = other.etree_leaves
+        self.etree_roots = other.etree_roots
+
+    def _take_counters(mut self, mut other: LinearSolverStats):
         self.symbolic_analyses += other.symbolic_analyses
         self.factorizations += other.factorizations
         self.solves += other.solves

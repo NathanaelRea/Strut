@@ -341,7 +341,10 @@ def material_phases(
             if row.delta != 0:
                 picked.append(row)
             continue
-        if row.delta_pct is None or abs(row.delta_pct) < min_pct:
+        # Growth from zero has no percentage; the absolute floors still apply.
+        if row.delta_pct is not None and abs(row.delta_pct) < min_pct:
+            continue
+        if row.delta_pct is None and row.base != 0:
             continue
         if abs(row.delta) < min_us:
             continue
@@ -407,9 +410,11 @@ def material_usage(diff: dict[str, dict] | None) -> dict[str, dict]:
     picked = {}
     for key, (min_pct, min_abs) in USAGE_THRESHOLDS.items():
         row = diff.get(key)
-        if row is None or row["delta_pct"] is None:
+        if row is None:
             continue
-        if abs(row["delta_pct"]) >= min_pct and abs(row["delta"]) >= min_abs:
+        # Growth from zero has no percentage; the absolute floor still applies.
+        relative = row["delta_pct"] is None or abs(row["delta_pct"]) >= min_pct
+        if relative and abs(row["delta"]) >= min_abs:
             picked[key] = row
     return picked
 
@@ -425,6 +430,13 @@ USAGE_LABELS = {
     "wall_s": "wall (s)",
     "cpu_utilization": "CPU/wall",
 }
+
+
+def fmt_usage_change(row: dict) -> str:
+    """A usage delta as a percentage, or "new" when the baseline was zero."""
+    if row["delta_pct"] is None:
+        return "new"
+    return f"{row['delta_pct']:+.1f}%"
 
 
 def fmt_usage(key: str, value: float) -> str:

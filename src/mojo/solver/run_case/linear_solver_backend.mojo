@@ -3822,15 +3822,7 @@ def _note_factor_structure(mut backend: LinearSolverBackend):
     ref stats = backend.stats
     var n = backend.free_count
     var tag = backend.system_tag
-    stats.system_tag = tag
-    stats.equations = n
-    stats.factor_flops = 0
-    stats.supernodes = 0
-    stats.largest_supernode = 0
-    stats.largest_front = 0
-    stats.etree_height = 0
-    stats.etree_leaves = 0
-    stats.etree_roots = 0
+    stats.set_structure(tag, LinearKernel.Unknown, n, 0)
     if backend.sparse_ldlt_active:
         ref ldlt = backend.sparse_ldlt
         stats.kernel = LinearKernel.SparseLDLTGPU if ldlt.uses_gpu() else LinearKernel.SparseLDLT

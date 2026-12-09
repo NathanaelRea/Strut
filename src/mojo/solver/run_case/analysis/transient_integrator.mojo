@@ -579,7 +579,11 @@ struct KRAlphaOperators(Movable):
         dense_analysis.system_tag = AnalysisSystemTag.FullGeneral
         dense_analysis.gpu_requested = False
         initialize_structure(dense, dense_analysis, n)
-        factorize(dense, lhs, metrics)
+        try:
+            factorize(dense, lhs, metrics)
+        except error:
+            metrics.linear.take_auxiliary_from(dense.stats)
+            raise error
         var rhs = zeros.copy()
         var solution = zeros.copy()
         for j in range(n):
@@ -592,6 +596,7 @@ struct KRAlphaOperators(Movable):
             solve(dense, rhs, solution)
             for i in range(n):
                 self.alpha_3[i][j] = solution[i]
+        metrics.linear.take_auxiliary_from(dense.stats)
         for i in range(n):
             for j in range(n):
                 var product = 0.0

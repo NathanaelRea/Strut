@@ -160,6 +160,20 @@ def test_material_phases_needs_relative_absolute_and_share():
     ]
 
 
+def test_material_phases_reports_growth_from_zero():
+    base = bench_metrics.aggregate_phases(
+        [{"total_case_us": 1_000_000, "output_write_us": 0, "noise_us": 0}]
+    )
+    cand = bench_metrics.aggregate_phases(
+        [{"total_case_us": 1_050_000, "output_write_us": 50_000, "noise_us": 500}]
+    )
+    picked = bench_metrics.material_phases(
+        bench_metrics.diff_phases(base, cand), 1_000_000, min_pct=3.0
+    )
+    # New work clears the absolute floors without a percentage; a 0.5 ms blip does not.
+    assert sorted(row.key for row in picked) == ["output_write_us", "total_case_us"]
+
+
 def test_label_changes_only_on_shared_differing_labels():
     base = bench_metrics.aggregate_phases([{"solver": "SparseSYM", "old": "x"}])
     cand = bench_metrics.aggregate_phases([{"solver": "UmfPack", "new": "y"}])
@@ -194,3 +208,16 @@ def test_usage_medians_deltas_and_material_filter():
     assert sorted(bench_metrics.material_usage(diff)) == ["peak_rss_mib"]
     assert bench_metrics.diff_usage(base, None) is None
     assert bench_metrics.aggregate_usage([]) is None
+
+
+def test_material_usage_reports_growth_from_zero():
+    base = bench_metrics.aggregate_usage([_usage(100, 10_000)])
+    many = dict(_usage(100, 10_000), major_page_faults=2_000)
+    few = dict(_usage(100, 10_000), major_page_faults=20)
+    diff = bench_metrics.diff_usage(base, bench_metrics.aggregate_usage([many]))
+    assert diff["major_page_faults"]["delta_pct"] is None
+    assert sorted(bench_metrics.material_usage(diff)) == ["major_page_faults"]
+    assert bench_metrics.fmt_usage_change(diff["major_page_faults"]) == "new"
+    # Under the absolute floor, growth from zero stays quiet.
+    diff = bench_metrics.diff_usage(base, bench_metrics.aggregate_usage([few]))
+    assert bench_metrics.material_usage(diff) == {}

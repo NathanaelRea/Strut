@@ -774,7 +774,7 @@ def _fmt_change(row: bench_metrics.PhaseDelta) -> str:
     if row.kind == "count":
         text = f"{row.delta:+,.0f}"
         return f"{text} ({row.delta_pct:+.1f}%)" if row.delta_pct is not None else text
-    return f"{row.delta_pct:+.1f}%" if row.delta_pct is not None else "-"
+    return f"{row.delta_pct:+.1f}%" if row.delta_pct is not None else "new"
 
 
 def _change_rows(result: Result, min_pct: float) -> list[str]:
@@ -797,7 +797,7 @@ def _change_rows(result: Result, min_pct: float) -> list[str]:
     for key, row in usage.items():
         rows.append(
             f"| {bench_metrics.USAGE_LABELS[key]} | {bench_metrics.fmt_usage(key, row['baseline'])} "
-            f"| {bench_metrics.fmt_usage(key, row['candidate'])} | {row['delta_pct']:+.1f}% |"
+            f"| {bench_metrics.fmt_usage(key, row['candidate'])} | {bench_metrics.fmt_usage_change(row)} |"
         )
     return rows
 

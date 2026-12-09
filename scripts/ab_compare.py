@@ -184,7 +184,7 @@ def _print_phase_report(name: str, report: dict, full: bool) -> None:
     print(f"  {name}")
     for row in rows:
         change = (
-            f"{row.delta_pct:+7.1f}%" if row.delta_pct is not None else f"{'-':>8s}"
+            f"{row.delta_pct:+7.1f}%" if row.delta_pct is not None else f"{'new':>8s}"
         )
         print(
             f"    {bench_metrics.phase_label(row):58s} {bench_metrics.fmt_phase(row.kind, row.base):>12s} "
@@ -193,7 +193,11 @@ def _print_phase_report(name: str, report: dict, full: bool) -> None:
     for key, (base, cand) in labels.items():
         print(f"    {key:58s} {base:>12s} {cand:>12s}  changed")
     for key, row in usage.items():
-        change = f"{row['delta_pct']:+7.1f}%" if row["delta_pct"] is not None else ""
+        change = (
+            f"{row['delta_pct']:+7.1f}%"
+            if row["delta_pct"] is not None
+            else f"{'new':>8s}"
+        )
         print(
             f"    {bench_metrics.USAGE_LABELS[key]:58s} {bench_metrics.fmt_usage(key, row['baseline']):>12s} "
             f"{bench_metrics.fmt_usage(key, row['candidate']):>12s} {change}"

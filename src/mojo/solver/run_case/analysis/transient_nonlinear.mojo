@@ -70,6 +70,7 @@ from sections import (
     LayeredShellSectionDef,
 )
 from std.sys import simd_width_of
+from std.time import perf_counter_ns
 
 from solver.assembly.frame3d_scratch import (
     Frame3dAssemblyScratch,
@@ -125,6 +126,7 @@ from solver.reorder import (
 )
 from solver.profile import (
     AnalysisProfile,
+    LINEAR_TIMING_MIN_EQUATIONS,
     PROFILE_FRAME_ASSEMBLE_STIFFNESS,
     PROFILE_FRAME_CONSTRAINTS,
     PROFILE_FRAME_FACTORIZE,
@@ -3211,6 +3213,8 @@ def run_transient_nonlinear(
                     and not express
                 )
                 if uses_explicit_diagonal:
+                    var diagonal_timed = free_count >= LINEAR_TIMING_MIN_EQUATIONS
+                    var diagonal_start = Int(perf_counter_ns()) if diagonal_timed else 0
                     var singular = False
                     for i in range(free_count):
                         var diagonal = kr_alpha.mass[i][i] if is_kr_alpha else mats.effective_value(
@@ -3226,6 +3230,10 @@ def run_transient_nonlinear(
                         du_f[i] = (1.0 / diagonal) * R_f[i]
                     if singular:
                         break
+                    var diagonal_ns = (
+                        Int(perf_counter_ns()) - diagonal_start if diagonal_timed else 0
+                    )
+                    backend.stats.note_diagonal_solve(analysis.system_tag, free_count, diagonal_ns)
                 elif direct_newton_solve:
                     profile.open_together(PROFILE_FRAME_SOLVE_NONLINEAR, PROFILE_FRAME_FACTORIZE)
                     if not is_kr_alpha:
