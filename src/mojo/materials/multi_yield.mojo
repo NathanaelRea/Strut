@@ -113,6 +113,12 @@ struct SoilTensor(ImplicitlyCopyable, Movable):
         self.mean = _mean(vector)
         self._vector = vector
 
+    def __init__(out self, *, deviator: SoilVector, mean: Float64, vector: SoilVector):
+        """Assemble a tensor from parts that the caller already computed."""
+        self.deviator = deviator
+        self.mean = mean
+        self._vector = vector
+
     def vector(self) -> SoilVector:
         return self._vector
 
