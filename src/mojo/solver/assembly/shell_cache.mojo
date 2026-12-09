@@ -50,6 +50,7 @@ from tag_types import ElementLoadTypeTag
 from std.os import abort
 from materials import UniMaterialDef, UniMaterialState
 from sections import LayeredShellSectionDef, layered_shell_set_trial_from_offset
+from solver.huge_pages import reserve_huge, resize_huge
 from solver.assembly.stiffness_internal_shared import _elem_dof
 from solver.assembly.parallel_elements import ParallelElementWork
 from solver.run_case.input_types import ElementInput, ElementLoadInput, NodeInput, SectionInput
@@ -328,6 +329,7 @@ struct ShellAssemblyCache(Movable):
         var layered_count = 0
         var elastic_count = 0
         var concrete_state_count = 0
+        var j2_state_count = 0
         var extra_geometry = 0
         var extra_matrix = 0
         var max_dofs = SHELL4_DOFS
@@ -338,9 +340,9 @@ struct ShellAssemblyCache(Movable):
                 max_dofs = SHELL9_DOFS
                 if sections[elements[e].section].type == "LayeredShellSection":
                     extra_geometry += SHELL9_GEOMETRY_SIZE
-                    concrete_state_count += SHELL9_POINTS * len(
-                        layered_sections[section_index[elements[e].section]].concretes
-                    )
+                    ref defn = layered_sections[section_index[elements[e].section]]
+                    concrete_state_count += SHELL9_POINTS * len(defn.concretes)
+                    j2_state_count += SHELL9_POINTS * len(defn.j2_layers)
                 else:
                     extra_matrix += SHELL9_DOFS * SHELL9_DOFS
                 continue
@@ -349,9 +351,9 @@ struct ShellAssemblyCache(Movable):
                 and sections[elements[e].section].type == "LayeredShellSection"
             ):
                 var point_count = 3 if elements[e].type == "ASDShellT3" else 4
-                concrete_state_count += point_count * len(
-                    layered_sections[section_index[elements[e].section]].concretes
-                )
+                ref defn = layered_sections[section_index[elements[e].section]]
+                concrete_state_count += point_count * len(defn.concretes)
+                j2_state_count += point_count * len(defn.j2_layers)
             if elements[e].type not in [
                 "ShellNLDKGQ",
                 "ShellNLDKGT",
@@ -367,9 +369,12 @@ struct ShellAssemblyCache(Movable):
                 else:
                     elastic_count += 1
         # One allocation: growing per element reallocates and copies every state each time.
-        self.concrete_states.reserve(len(self.concrete_states) + concrete_state_count)
-        self.layered_geometry.resize(layered_count * SHELL4_GEOMETRY_SIZE + extra_geometry, 0.0)
-        self.elastic_matrices.resize(elastic_count * SHELL4_MATRIX_SIZE + extra_matrix, 0.0)
+        reserve_huge(self.concrete_states, len(self.concrete_states) + concrete_state_count)
+        reserve_huge(self.j2_states, len(self.j2_states) + j2_state_count)
+        resize_huge(
+            self.layered_geometry, layered_count * SHELL4_GEOMETRY_SIZE + extra_geometry, 0.0
+        )
+        resize_huge(self.elastic_matrices, elastic_count * SHELL4_MATRIX_SIZE + extra_matrix, 0.0)
         var matrix_size = max_dofs * max_dofs
         self.work = ParallelElementWork(
             min(_BATCH_SIZE * SHELL4_MATRIX_SIZE // matrix_size, len(shell_indices)),

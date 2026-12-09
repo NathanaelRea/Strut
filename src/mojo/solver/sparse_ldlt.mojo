@@ -22,6 +22,7 @@ the caller thread. Large supernodal factors reuse native workers and scratch
 space created in analyze. Each instance supports one call at a time.
 """
 
+from solver.huge_pages import copy_huge, make_huge_list, resize_huge
 from solver.parallel import strut_parallelize, unsafe_untrack
 from std.collections import Array, List
 from std.math import fma, isfinite, sqrt
@@ -56,15 +57,11 @@ struct SparseFactorMode:
 
 
 def _ints(n: Int, value: Int = 0) -> List[Int]:
-    var result: List[Int] = []
-    result.resize(n, value)
-    return result^
+    return make_huge_list(n, value)
 
 
 def _floats(n: Int) -> List[Float64]:
-    var result: List[Float64] = []
-    result.resize(n, 0.0)
-    return result^
+    return make_huge_list(n, 0.0)
 
 
 # Labels are 32-bit. Offsets use the compact representation when their
@@ -79,9 +76,9 @@ struct _Offsets(Movable):
         self.wide = []
         self.compact = limit <= 4_294_967_295
         if self.compact:
-            self.narrow.resize(count, UInt32(0))
+            resize_huge(self.narrow, count, UInt32(0))
         else:
-            self.wide.resize(count, 0)
+            resize_huge(self.wide, count, 0)
 
     @always_inline
     def __getitem__(self, p: Int) -> Int:
@@ -99,8 +96,8 @@ struct _Offsets(Movable):
     def copy(self) -> Self:
         var result = Self()
         result.compact = self.compact
-        result.narrow = self.narrow.copy()
-        result.wide = self.wide.copy()
+        result.narrow = copy_huge(self.narrow)
+        result.wide = copy_huge(self.wide)
         return result^
 
 
@@ -110,7 +107,7 @@ struct _Graph(Movable):
 
     def __init__(out self, n: Int, nnz: Int):
         self.ptr = _ints(n + 1)
-        self.rows = List[Int32](length=nnz, fill=Int32(0))
+        self.rows = make_huge_list(nnz, Int32(0))
 
     def allocate_columns(mut self, mut counts: List[Int]):
         for j in range(len(counts)):
@@ -2960,7 +2957,7 @@ struct SparseLDLT(Movable):
         for j in range(n):
             self._inverse[self._order[j]] = j
         self._input_ptr = col_ptr.copy()
-        self._scale_row.resize(len(row_idx), Int32(0))
+        resize_huge(self._scale_row, len(row_idx), Int32(0))
         for p in range(len(row_idx)):
             self._scale_row[p] = Int32(self._inverse[row_idx[p]])
         self._parent = symbolic.parent.copy()
@@ -2988,7 +2985,7 @@ struct SparseLDLT(Movable):
             self._schedule_panels()
             if not self.gpu_requested:
                 self._pool.start(self._active_threads)
-        self._factor.resize(self._col_start[n], 0.0)
+        resize_huge(self._factor, self._col_start[n], 0.0)
 
         comptime if gpu_build_enabled():
             if self.gpu_requested:
@@ -3083,7 +3080,7 @@ struct SparseLDLT(Movable):
         self._col_start[n] = pos
         self._panel_start.append(n)
         self._panel_row_ptr.append(row_count)
-        self._panel_rows = List[Int32](length=row_count, fill=Int32(0))
+        self._panel_rows = make_huge_list(row_count, Int32(0))
 
         # Row-wise symbolic reach on the contracted etree. Visit only the
         # external row list, once per supernode regardless of its width.
@@ -3291,7 +3288,7 @@ struct SparseLDLT(Movable):
                 first = split
         for s in range(count):
             self._updates_ptr[s + 1] += self._updates_ptr[s]
-        self._updates.resize(self._updates_ptr[count], PanelUpdate(0, 0, 0))
+        resize_huge(self._updates, self._updates_ptr[count], PanelUpdate(0, 0, 0))
         var cursor = self._updates_ptr.copy()
         for s in range(count - 1, -1, -1):
             var first = row_ptr[unsafe_offset=s]
@@ -3307,10 +3304,12 @@ struct SparseLDLT(Movable):
                 self._updates[cursor[target]] = PanelUpdate(s, first, split)
                 cursor[target] += 1
                 first = split
-        self._indices.resize(
-            self._active_threads * (len(self._order) + 2 * self._max_front), Int32(0)
+        resize_huge(
+            self._indices,
+            self._active_threads * (len(self._order) + 2 * self._max_front),
+            Int32(0),
         )
-        self._pack.resize(self._active_threads * _PACK_WORK, 0.0)
+        resize_huge(self._pack, self._active_threads * _PACK_WORK, 0.0)
         self._panel_post = []
         self._dag_panel = []
         self._dag_post_begin = []

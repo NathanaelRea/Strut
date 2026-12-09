@@ -182,6 +182,8 @@ struct AnalysisAlgorithmTag:
     comptime ExpressNewton = 13
     comptime NewtonHallM = 14
     comptime MillerNewton = 15
+    comptime ModifiedNewtonHall = 16
+    comptime ModifiedNewtonSecant = 17
 
 
 struct NonlinearTestTypeTag:

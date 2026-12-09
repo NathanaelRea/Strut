@@ -1,3 +1,4 @@
+from solver.huge_pages import reserve_huge
 from solver.run_case.recorder_sink import RecorderSink
 from solver.run_case.analysis.variable_time_step import VariableTimeStep
 from solver.frequency_damping import DampingFilter
@@ -2219,6 +2220,8 @@ struct StageInput(ImplicitlyCopyable, Movable):
     var resume_load_control: Bool
     var has_resume_static_path: Bool
     var resume_static_path: Bool
+    var resume_modified_newton: Bool
+    var reset_modified_newton_system: Bool
     var refresh_static_reference: Bool
     var material_stages: List[MaterialStageInput]
     var bounding_cam_clay_stage: Optional[Int]
@@ -2265,6 +2268,8 @@ struct StageInput(ImplicitlyCopyable, Movable):
         self.resume_load_control = False
         self.has_resume_static_path = False
         self.resume_static_path = False
+        self.resume_modified_newton = False
+        self.reset_modified_newton_system = False
         self.refresh_static_reference = False
         self.material_stages = []
         self.bounding_cam_clay_stage = None
@@ -2306,6 +2311,8 @@ struct StageInput(ImplicitlyCopyable, Movable):
         self.resume_load_control = copy.resume_load_control
         self.has_resume_static_path = copy.has_resume_static_path
         self.resume_static_path = copy.resume_static_path
+        self.resume_modified_newton = copy.resume_modified_newton
+        self.reset_modified_newton_system = copy.reset_modified_newton_system
         self.refresh_static_reference = copy.refresh_static_reference
         self.material_stages = copy.material_stages.copy()
         self.bounding_cam_clay_stage = copy.bounding_cam_clay_stage
@@ -4491,6 +4498,17 @@ def _json_get_array_item(
 
 
 def _algorithm_options_tag(doc: JsonDocument, tag: Int, options_index: Int) raises -> Int:
+    if tag == AnalysisAlgorithmTag.ModifiedNewton:
+        var tangent = _json_get_string(doc, options_index, "tangent", "current")
+        if tangent == "hall":
+            return AnalysisAlgorithmTag.ModifiedNewtonHall
+        if tangent == "secant":
+            return AnalysisAlgorithmTag.ModifiedNewtonSecant
+        if tangent == "initial":
+            return AnalysisAlgorithmTag.ModifiedNewtonInitial
+        if tangent != "current":
+            abort("unsupported ModifiedNewton tangent: " + tangent)
+        return tag
     if tag != AnalysisAlgorithmTag.BFGS:
         return tag
     var tangent = _json_get_string(doc, options_index, "tangent", "current")
@@ -4515,6 +4533,13 @@ def _acceleration_tangent(value: String) raises -> Int:
 
 def _acceleration_options(doc: JsonDocument, tag: Int, index: Int) raises -> AccelerationOptions:
     var options = AccelerationOptions()
+    if tag == AnalysisAlgorithmTag.ModifiedNewton:
+        options.factor_once = _json_get_bool(doc, index, "factorOnce", False)
+        return options
+    if tag == AnalysisAlgorithmTag.ModifiedNewtonHall:
+        options.initial_weight = _json_get_float(doc, index, "initialFactor", 0.1)
+        options.current_weight = _json_get_float(doc, index, "currentFactor", 0.9)
+        return options
     if tag == AnalysisAlgorithmTag.ExpressNewton:
         options.fixed_iterations = max(0, _json_get_int(doc, index, "nIter", 2))
         options.factor_once = _json_get_bool(doc, index, "factorOnce", False)
@@ -5231,8 +5256,10 @@ def parse_analysis_input_from_native(
                 attempt.line_search = _line_search_options(
                     doc, attempt_index, attempt_algorithm_options_index
                 )
-            if is_accelerated_newton(attempt.algorithm_tag) or is_weighted_newton(
-                attempt.algorithm_tag
+            if (
+                attempt.algorithm_tag == AnalysisAlgorithmTag.ModifiedNewton
+                or is_accelerated_newton(attempt.algorithm_tag)
+                or is_weighted_newton(attempt.algorithm_tag)
             ):
                 attempt.acceleration = _acceleration_options(
                     doc, attempt.algorithm_tag, attempt_algorithm_options_index
@@ -5280,8 +5307,10 @@ def parse_analysis_input_from_native(
         primary_attempt.line_search = _line_search_options(
             doc, analysis_index, primary_algorithm_options_index
         )
-    if is_accelerated_newton(primary_attempt.algorithm_tag) or is_weighted_newton(
-        primary_attempt.algorithm_tag
+    if (
+        primary_attempt.algorithm_tag == AnalysisAlgorithmTag.ModifiedNewton
+        or is_accelerated_newton(primary_attempt.algorithm_tag)
+        or is_weighted_newton(primary_attempt.algorithm_tag)
     ):
         primary_attempt.acceleration = _acceleration_options(
             doc, primary_attempt.algorithm_tag, primary_algorithm_options_index
@@ -5541,6 +5570,10 @@ def parse_stage_input_from_native(
     stage.resume_load_control = _json_get_bool(doc, stage_index, "resume_load_control", False)
     stage.has_resume_static_path = _json_has_key(doc, stage_index, "resume_static_path")
     stage.resume_static_path = _json_get_bool(doc, stage_index, "resume_static_path", False)
+    stage.resume_modified_newton = _json_get_bool(doc, stage_index, "resume_modified_newton", False)
+    stage.reset_modified_newton_system = _json_get_bool(
+        doc, stage_index, "reset_modified_newton_system", False
+    )
     stage.refresh_static_reference = _json_get_bool(
         doc, stage_index, "refresh_static_reference", False
     )
@@ -7478,7 +7511,9 @@ def _parse_case_elements(mut case_input: CaseInput, doc: JsonDocument, root: Int
             friction_models.append(_parse_friction_model(doc, model))
 
     var elements_raw = _json_require_key(doc, root, "elements")
-    for i in range(_json_expect_array_len(doc, elements_raw, "elements")):
+    var elem_count = _json_expect_array_len(doc, elements_raw, "elements")
+    reserve_huge(case_input.elements, elem_count)
+    for i in range(elem_count):
         var elem = doc.array_item(elements_raw, i)
         var parsed = ElementInput()
         parsed.id = _json_get_int(doc, elem, "id", 0)

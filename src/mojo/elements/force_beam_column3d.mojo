@@ -16,6 +16,7 @@ from elements.mixed_beam_column_geometry import mixed_elastic_geometric_response
 from elements.mixed_beam_column_elastic import mixed_elastic_bending
 from elements.fiber_beam_shear_3d import FiberBeamShear3D
 from elements.force_beam_column_cbdi import CbdiSettings, cbdi_elastic_basic_state
+from solver.huge_pages import reserve_huge
 from std.collections import List
 from std.math import sqrt
 from std.os import abort
@@ -810,6 +811,8 @@ def _ensure_force_beam_column3d_cache_slot(mut scratch: ForceBeamColumn3dScratch
             scratch.cached_inv_length.reserve(capacity)
             scratch.section_load_offsets.reserve(capacity)
             scratch.section_load_counts.reserve(capacity)
+            reserve_huge(scratch.rotation_cache, capacity)
+            reserve_huge(scratch.fixed_end_cache, capacity)
         scratch.geometry_valid.resize(needed, False)
         scratch.load_valid.resize(needed, False)
         scratch.load_has_nonzero.resize(needed, False)

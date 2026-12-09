@@ -53,6 +53,22 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut:** starts the count at zero and reports the measured count once the algorithm runs.
 - **Tests:** `test_analysis_counters_tcl` compares the counters of completed steps and uses KrylovNewton to verify the deterministic pre-solve count after replacing an algorithm.
 
+## ModifiedNewton reads only the first option and can keep a latch for a replaced system
+
+- **Source** `analysis/algorithm/equiSolnAlgo/ModifiedNewton.cpp:52–84, 127–145, 190–196`, `tcl/commands.cpp:2453–2491, 3680–3815, 3872–3882`, `interpreter/OpenSeesCommands.cpp:406–447, 582–592, 834–844, 1882–1883`, `analysis/analysis/StaticAnalysis.cpp:464, 510`, `system_of_eqn/linearSOE/profileSPD/ProfileSPDLinSOE.cpp:241–245`, and `system_of_eqn/linearSOE/umfGEN/UmfpackGenLinSOE.cpp:95`.
+- **Effect** The pinned Tcl and Python builds recognize `-factoronce` and `-FactorOnce` as the first option. They silently ignore `-factorOnce`. A first `-initial`, `-secant`, or `-hall` selects that tangent policy and leaves factor-once disabled. A first factor-once flag selects the current tangent regardless of later options. Hall takes explicit coefficients only when exactly two arguments follow it.
+- **Effect** Once tangent assembly succeeds, the algorithm skips it on subsequent steps and calls to `analyze`. A failed convergence test clears the latch. Replacing the algorithm creates a fresh latch. Replacing only the linear system leaves the latch set, so the next solve can see an empty matrix and fail, as with `ProfileSPD`.
+- **Effect** A new analysis object resizes the SOE before its first step, and so does an OpenSeesPy `numberer`. The resize zeroes the matrix of every SOE except UmfPack, which keeps its values, and the latch stays set. Tcl creates a new analysis object only when the analysis type changes. OpenSeesPy replaces it on every `analysis` call. A Tcl `numberer` or `constraints` command only stores the object for the next analysis, and OpenSeesPy refuses a new handler once an analysis exists, so neither touches the factored tangent.
+- **Strut** Applies the same option order and latch lifetime. It reuses the active SOE when available and drops it when the system is replaced or a resize would zero it. DisplacementControl's predictor can replace the active tangent before the algorithm decides whether to assemble.
+- **Tests** `strut_parity_analysis_modified_newton_factoronce`, `strut_parity_analysis_modified_newton_initial_first`, `strut_parity_analysis_modified_newton_hall_first`, `strut_parity_analysis_modified_newton_hall_last`, `strut_parity_analysis_modified_newton_factoronce_numberer`, `strut_parity_analysis_modified_newton_factoronce_static_transient`, `strut_parity_analysis_modified_newton_factoronce_static_transient_umfpack`, and `test_modified_newton_factor_once.py`.
+
+## Static ModifiedNewton secant can read an earlier element tangent
+
+- **Source** `analysis/integrator/StaticIntegrator.cpp:66–84` and `analysis/fe_ele/FE_Element.cpp:118–138`. The static integrator has no branch for `CURRENT_SECANT`. Each FE element's tangent scratch is shared with other elements of the same local size.
+- **Effect** A fresh load-control analysis can have a zero secant tangent. After another algorithm has formed a tangent, `-secant` can read that earlier scratch. A trailing `-factoronce` has no effect in either situation.
+- **Strut** Reproduces the fresh zero tangent and uses the predictor's tangent scratch during displacement control. Load control does not carry FE scratch across algorithm replacements. On the spring in `strut_parity_analysis_modified_newton_factoronce`, replacing the algorithm with `ModifiedNewton -secant -factoronce` after three steps advances OpenSees to load factor 32. Strut reports failure at the last committed load factor of 24.
+- **Tests** `test_python_secant_first_does_not_enable_factor_once` covers the fresh load-control case.
+
 ## System-vector inspection can exit before equation numbering
 
 - **Source:** `system_of_eqn/linearSOE/bandGEN/BandGenLinSOE.cpp:474–493`.

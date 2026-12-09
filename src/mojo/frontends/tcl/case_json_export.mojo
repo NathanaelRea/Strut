@@ -5,10 +5,11 @@ from solver.run_case.input_types import (
     MaterialInput,
     NodalLoadInput,
     PatternInput,
+    SolverAttemptInput,
     StageInput,
 )
 from solver.time_series import TimeSeriesInput, waveform_tag
-from tag_types import NumbererTag, TimeSeriesTypeTag
+from tag_types import AnalysisAlgorithmTag, NumbererTag, TimeSeriesTypeTag
 from .recorder_metadata import json_string, json_ids, geometry_nodes, recorder_json, RecorderSource
 
 
@@ -195,9 +196,12 @@ def analysis_json(stage: StageInput) raises -> String:
         )
     else:
         raise Error("JSON export does not support integrator " + analysis.integrator_type)
-    if analysis.algorithm == "NewtonLineSearch" and analysis.solver_chain_count > 0:
+    if analysis.solver_chain_count > 0:
         ref first = stage.analysis_solver_chain_pool[analysis.solver_chain_offset]
-        out += String(',"algorithm_options":{"alpha":', first.line_search.tol, "}")
+        if analysis.algorithm == "NewtonLineSearch":
+            out += String(',"algorithm_options":{"alpha":', first.line_search.tol, "}")
+        else:
+            out += emit_modified_newton_options(first)
     if analysis.solver_chain_count > 1:
         out += ',"solver_chain":['
         for i in range(analysis.solver_chain_count):
@@ -219,9 +223,30 @@ def analysis_json(stage: StageInput) raises -> String:
                 out += String(',"algorithm_options":{"alpha":', attempt.line_search.tol, "}")
             elif attempt.algorithm == "Broyden" and attempt.broyden_count > 0:
                 out += String(',"algorithm_options":{"count":', attempt.broyden_count, "}")
+            else:
+                out += emit_modified_newton_options(attempt)
             out += "}"
         out += "]"
     return out + "}"
+
+
+def emit_modified_newton_options(attempt: SolverAttemptInput) -> String:
+    if (
+        attempt.algorithm_tag == AnalysisAlgorithmTag.ModifiedNewton
+        and attempt.acceleration.factor_once
+    ):
+        return ',"algorithm_options":{"factorOnce":true}'
+    if attempt.algorithm_tag == AnalysisAlgorithmTag.ModifiedNewtonSecant:
+        return ',"algorithm_options":{"tangent":"secant"}'
+    if attempt.algorithm_tag == AnalysisAlgorithmTag.ModifiedNewtonHall:
+        return String(
+            ',"algorithm_options":{"tangent":"hall","initialFactor":',
+            attempt.acceleration.initial_weight,
+            ',"currentFactor":',
+            attempt.acceleration.current_weight,
+            "}",
+        )
+    return ""
 
 
 def stages_json(input: CaseInput) raises -> String:
@@ -241,6 +266,10 @@ def stages_json(input: CaseInput) raises -> String:
                 "JSON export does not support stage element loads, updates, or topology changes"
             )
         out += '{"analysis":' + analysis_json(stage) + ',"pattern":' + pattern_json(stage.pattern)
+        if stage.resume_modified_newton:
+            out += ',"resume_modified_newton":true'
+        if stage.reset_modified_newton_system:
+            out += ',"reset_modified_newton_system":true'
         if len(stage.loads):
             out += ',"loads":' + emit_loads(stage.loads)
         if len(stage.additional_plain_patterns):

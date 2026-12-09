@@ -109,6 +109,7 @@ struct OpenSeesSession:
     var query_algorithm_fresh: Bool
     var query_algorithm_configured: Bool
     var query_system_fresh: Bool
+    var system_changed: Bool
     var query_numbered: Bool
     var open_constraints: String
     var equivalent_plain_constraints: Bool
@@ -182,6 +183,7 @@ struct OpenSeesSession:
         self.query_algorithm_fresh = True
         self.query_algorithm_configured = False
         self.query_system_fresh = True
+        self.system_changed = True
         self.query_numbered = False
         self.open_constraints = ""
         self.equivalent_plain_constraints = False
@@ -410,10 +412,14 @@ struct OpenSeesSession:
                     )
                 if not primary_changed:
                     _ = node_states.pop(node)
+        # The builder also resets a factor-once system that a new analysis
+        # object or an OpenSeesPy numberer resizes.
+        var reset_system = self.system_changed or stage.reset_modified_newton_system
         var response = self.solver.analyze(
             stage^,
             node_states=node_states^,
             reset_algorithm_stats=self.query_algorithm_fresh,
+            reset_system=reset_system,
             resume_integrator=(path or (transient and tag == IntegratorTypeTag.TRBDF3))
             and not self.integrator_changed,
             refresh_static_reference=self.pattern_changed,
@@ -422,6 +428,7 @@ struct OpenSeesSession:
         if response.reactions:
             self.reactions = response.reactions.take()
         self.query_algorithm_fresh = False
+        self.system_changed = False
         self.last_steps = response.steps
         self.advance_time(
             response.time.or_else(self.time), response.steps, None if variable_step else reported_dt
@@ -734,6 +741,7 @@ struct OpenSeesSession:
         self.query_algorithm_fresh = True
         self.query_algorithm_configured = False
         self.query_system_fresh = True
+        self.system_changed = True
         self.query_numbered = False
         self.open_constraints = ""
         self.equivalent_plain_constraints = False
@@ -2319,6 +2327,8 @@ struct OpenSeesSession:
             self.query_algorithm_configured = command == "algorithm"
         if command == "system" or command == "wipeAnalysis":
             self.query_system_fresh = True
+        if command in ["system", "wipeAnalysis"]:
+            self.system_changed = True
         if command == "wipeAnalysis":
             self.query_numbered = False
         if changes_settings(command):

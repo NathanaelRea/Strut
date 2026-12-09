@@ -7,6 +7,7 @@ from materials.uniaxial.concrete04 import Concrete04Flat
 from materials.uniaxial.hysteretic import HystereticHistory
 from materials.uniaxial.steel4 import Steel4Parameters, Steel4Parents, Steel4Step
 from materials.uniaxial.steel_mpf import SteelMPFHistory, SteelMPFPoint
+from solver.huge_pages import reserve_huge, resize_huge
 from solver.parallel import unsafe_untrack
 from solver.simd_contiguous import FLOAT64_SIMD_WIDTH
 from tag_types import UniMaterialTypeTag
@@ -322,11 +323,11 @@ struct _Steel4FlatGroup(ImplicitlyCopyable, Movable):
 
     def reserve(mut self, count: Int):
         if self.parameters.memory_enabled:
-            self.parents.reserve(count)
+            reserve_huge(self.parents, count)
 
     def allocate(mut self, count: Int):
         if self.parameters.memory_enabled:
-            self.parents.resize(count, Steel4Parents())
+            resize_huge(self.parents, count, Steel4Parents())
 
     def initialize(self, committed: _Record, count: Int):
         var initial = self.parameters.initial_step()
@@ -509,8 +510,8 @@ struct FlatFiberHistory(ImplicitlyCopyable, Movable, Sized):
     def reserve(mut self, instances: Int, defer_history: Bool):
         if len(self._committed) == 0:
             self._select_layout(defer_history)
-        self._committed.reserve(instances * self._committed_stride)
-        self._trial.reserve(instances * self._trial_stride)
+        reserve_huge(self._committed, instances * self._committed_stride)
+        reserve_huge(self._trial, instances * self._trial_stride)
         for j in range(len(self._groups)):
             ref group = self._groups[j]
             if group.steel4:
@@ -519,8 +520,8 @@ struct FlatFiberHistory(ImplicitlyCopyable, Movable, Sized):
     def allocate(mut self, first: Int, count: Int):
         if self._committed_stride == 0:
             return
-        self._committed.resize((first + count) * self._committed_stride, 0.0)
-        self._trial.resize((first + count) * self._trial_stride, 0.0)
+        resize_huge(self._committed, (first + count) * self._committed_stride, 0.0)
+        resize_huge(self._trial, (first + count) * self._trial_stride, 0.0)
         for j in range(len(self._groups)):
             ref group = self._groups[j]
             if group.steel4:

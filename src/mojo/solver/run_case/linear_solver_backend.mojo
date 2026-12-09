@@ -1,3 +1,4 @@
+from solver.huge_pages import copy_huge, reserve_huge, resize_huge
 from solver.simd_contiguous import FLOAT64_REDUCTION_WIDTH
 from std.algorithm import vectorize
 from std.collections import List
@@ -74,13 +75,13 @@ struct _SparseLU(Copyable, Movable):
         var triangle = n * (n - 1) // 2
         var capacity = min(triangle, min(1 << 20, max(65536, 8 * nnz)))
         self.lower_start.resize(n + 1, 0)
-        self.lower_row.resize(capacity, 0)
-        self.lower_value.resize(capacity, 0.0)
+        resize_huge(self.lower_row, capacity, 0)
+        resize_huge(self.lower_value, capacity, 0.0)
         self.upper_head.resize(n, -1)
         self.upper_tail.resize(n, -1)
-        self.upper_next.resize(capacity, -1)
-        self.upper_col.resize(capacity, 0)
-        self.upper_value.resize(capacity, 0.0)
+        resize_huge(self.upper_next, capacity, -1)
+        resize_huge(self.upper_col, capacity, 0)
+        resize_huge(self.upper_value, capacity, 0.0)
         self.diagonal.resize(n, 0.0)
         self.position.resize(n, 0)
         self.row_at.resize(n, 0)
@@ -514,7 +515,7 @@ def _dense_flat_index(n: Int, row: Int, col: Int) -> Int:
 def _ensure_dense_flat_storage(mut values: List[Float64], n: Int):
     var size = n * n
     if len(values) != size:
-        values.resize(size, 0.0)
+        resize_huge(values, size, 0.0)
 
 
 def _zero_dense_flat_storage(mut values: List[Float64], n: Int):
@@ -751,14 +752,14 @@ def _ensure_banded_general_storage(mut backend: LinearSolverBackend, n: Int, hal
     var width = half_bw * 2 + 1
     var size = n * width
     if len(backend.band_general_values) != size:
-        backend.band_general_values.resize(size, 0.0)
+        resize_huge(backend.band_general_values, size, 0.0)
     if len(backend.band_general_original) != size:
-        backend.band_general_original.resize(size, 0.0)
+        resize_huge(backend.band_general_original, size, 0.0)
     var pivot_size = n * (3 * half_bw + 1)
     if len(backend.band_lu_values) != pivot_size:
-        backend.band_lu_values.resize(pivot_size, 0.0)
+        resize_huge(backend.band_lu_values, pivot_size, 0.0)
     if len(backend.band_lu_lower) != n * half_bw:
-        backend.band_lu_lower.resize(n * half_bw, 0.0)
+        resize_huge(backend.band_lu_lower, n * half_bw, 0.0)
     if len(backend.band_lu_pivots) != n:
         backend.band_lu_pivots.resize(n, 0)
 
@@ -767,7 +768,7 @@ def _ensure_banded_spd_storage(mut backend: LinearSolverBackend, n: Int, half_bw
     var width = half_bw + 1
     var size = n * width
     if len(backend.band_spd_values) != size:
-        backend.band_spd_values.resize(size, 0.0)
+        resize_huge(backend.band_spd_values, size, 0.0)
 
 
 def _band_general_slot(half_bw: Int, row: Int, col: Int) -> Int:
@@ -3036,6 +3037,10 @@ def _analyze_sparse_ldlt(mut backend: LinearSolverBackend) -> Bool:
     backend.sparse_ldlt_rows.clear()
     backend.sparse_ldlt_source.clear()
     backend.sparse_ldlt_mirror.clear()
+    var lower_cap = (nnz + n) // 2
+    reserve_huge(backend.sparse_ldlt_rows, lower_cap)
+    reserve_huge(backend.sparse_ldlt_source, lower_cap)
+    reserve_huge(backend.sparse_ldlt_mirror, lower_cap)
     backend.sparse_ldlt_col_start[0] = 0
     for col in range(n):
         var found_diagonal = False
@@ -3063,7 +3068,7 @@ def _analyze_sparse_ldlt(mut backend: LinearSolverBackend) -> Bool:
         if not found_diagonal:
             return False
         backend.sparse_ldlt_col_start[col + 1] = len(backend.sparse_ldlt_rows)
-    backend.sparse_ldlt_values.resize(len(backend.sparse_ldlt_rows), 0.0)
+    resize_huge(backend.sparse_ldlt_values, len(backend.sparse_ldlt_rows), 0.0)
     var dump_path = getenv("STRUT_DUMP_SPARSE_PATTERN")
     if dump_path != "":
         _dump_lower_csc_pattern(
@@ -3438,7 +3443,7 @@ struct _SparseStageCache(Movable):
         swap(self.transpose, backend.pattern_transpose)
         swap(self.col_start, backend.sparse_col_start)
         swap(self.rows, backend.sparse_row_indices)
-        backend.sparse_values.resize(len(backend.sparse_row_indices), 0.0)
+        resize_huge(backend.sparse_values, len(backend.sparse_row_indices), 0.0)
         backend.sparse_col_permutation.clear()
         _ensure_vector_storage(backend.sparse_rhs_work, pattern.n)
         _ensure_vector_storage(backend.sparse_solution_work, pattern.n)
@@ -3527,7 +3532,7 @@ def initialize_symbolic_from_pattern(
         backend.pattern_slot_map.clear()
         backend.pattern_transpose.clear()
         return
-    backend.pattern_slot_map.resize(nnz, -1)
+    resize_huge(backend.pattern_slot_map, nnz, -1)
     if (
         _pattern_system_is_symmetric(tag)
         or tag == AnalysisSystemTag.SuperLU
@@ -3579,7 +3584,7 @@ def initialize_symbolic_from_pattern(
                 first = c
             backend.profile_first_row[c] = first
             backend.profile_col_start[c + 1] = backend.profile_col_start[c] + (c - first + 1)
-        backend.profile_values.resize(backend.profile_col_start[n], 0.0)
+        resize_huge(backend.profile_values, backend.profile_col_start[n], 0.0)
         backend.profile_symbolic_ready = True
         for i in range(n):
             for s in range(pattern.row_start[i], pattern.row_start[i + 1]):
@@ -3602,7 +3607,7 @@ def initialize_symbolic_from_pattern(
                 backend.sparse_col_start[j + 1] = backend.sparse_col_start[j] + (
                     pattern.row_start[j + 1] - pattern.diag_slot[j]
                 )
-            backend.sparse_row_indices.resize(backend.sparse_col_start[n], 0)
+            resize_huge(backend.sparse_row_indices, backend.sparse_col_start[n], 0)
             var write = 0
             for j in range(n):
                 for s in range(pattern.diag_slot[j], pattern.row_start[j + 1]):
@@ -3618,11 +3623,11 @@ def initialize_symbolic_from_pattern(
         else:
             # Structural symmetry: CSC column j has the rows of CSR row j.
             backend.sparse_col_start = pattern.row_start.copy()
-            backend.sparse_row_indices = pattern.col_index.copy()
+            backend.sparse_row_indices = copy_huge(pattern.col_index)
             for s in range(nnz):
                 backend.pattern_slot_map[s] = backend.pattern_transpose[s]
         backend.sparse_col_permutation.clear()
-        backend.sparse_values.resize(len(backend.sparse_row_indices), 0.0)
+        resize_huge(backend.sparse_values, len(backend.sparse_row_indices), 0.0)
         _ensure_vector_storage(backend.sparse_rhs_work, n)
         _ensure_vector_storage(backend.sparse_solution_work, n)
         backend.sparse_symbolic_ready = True

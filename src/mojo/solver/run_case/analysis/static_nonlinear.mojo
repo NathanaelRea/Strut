@@ -18,6 +18,7 @@ from solver.assembly.shell_mass import add_shell_mass_sparse
 from solver.sparse_pattern import build_reduced_mass_values
 from solver.run_case.nonlinear_acceleration import (
     apply_tangent_weights,
+    lagrange_multiplier_slots,
     is_accelerated_newton,
     is_weighted_newton,
     NewtonTangent,
@@ -377,6 +378,14 @@ def run_static_nonlinear_load_control(
     var retry_attempt_count = len(attempts)
     var express_tangent_formed: List[Bool] = []
     express_tangent_formed.resize(retry_attempt_count, False)
+    var modified_tangent_formed: List[Bool] = []
+    modified_tangent_formed.resize(retry_attempt_count, False)
+    var primary_factor_once = (
+        attempts[0].algorithm_tag == AnalysisAlgorithmTag.ModifiedNewton
+        and attempts[0].acceleration.factor_once
+    )
+    if primary_factor_once:
+        modified_tangent_formed[0] = session.modified_newton_tangent_formed
     var primary_algorithm_tag = attempts[0].algorithm_tag
     var primary_algorithm_mode = attempts[0].algorithm_mode
     var primary_test_mode = attempts[0].test_mode
@@ -465,9 +474,20 @@ def run_static_nonlinear_load_control(
     if integrator_tag == IntegratorTypeTag.Unknown:
         integrator_tag = IntegratorTypeTag.LoadControl
     var harmonic = analysis.integrator_type == "HarmonicSteadyState"
+    # The copying band solver discards its factors after every solve.
+    var needs_persistent_tangent = False
+    for i in range(retry_attempt_count):
+        ref attempt = attempts[i]
+        if attempt.algorithm_tag == AnalysisAlgorithmTag.ModifiedNewtonSecant or (
+            attempt.algorithm_tag == AnalysisAlgorithmTag.ModifiedNewton
+            and attempt.acceleration.factor_once
+        ):
+            needs_persistent_tangent = True
+            break
     # Multiplier rows can require row swaps even when the system is nonsingular.
     var use_banded_loadcontrol = (
-        not session.enabled
+        not needs_persistent_tangent
+        and not session.enabled
         and not harmonic
         and analysis.system_tag == AnalysisSystemTag.BandGeneral
         and len(model.assembly.lagrange_groups) == 0
@@ -592,6 +612,11 @@ def run_static_nonlinear_load_control(
             var frequency = (2.0 * 3.14159265358979323846) / analysis.integrator_theta
             for slot in range(len(harmonic_mass)):
                 harmonic_mass[slot] *= -frequency * frequency
+    var multiplier_slots: List[Bool] = []
+    if chain_has_weighted_newton:
+        multiplier_slots = lagrange_multiplier_slots(
+            model.assembly.lagrange_groups, free_index, sparse_pattern
+        )
     var elem_free_pool_native: List[Int] = []
     if native_direct_backend_available:
         elem_free_pool_native = build_elem_free_pool(elem_dof_pool, free_index)
@@ -607,6 +632,8 @@ def run_static_nonlinear_load_control(
             initialize_symbolic_from_element_dof_map(
                 backend, elem_dof_offsets, elem_dof_pool, free_index
             )
+        if primary_factor_once and modified_tangent_formed[0]:
+            session.restore_modified_newton_backend(backend)
         lu_rhs.resize(free_count, 0.0)
         u_f.resize(free_count, 0.0)
     var K_ff_banded: List[List[Float64]] = []
@@ -814,6 +841,16 @@ def run_static_nonlinear_load_control(
                 abort(
                     "Newton acceleration -increment noTangent needs a static displacement predictor"
                 )
+            var modified_factor_once = (
+                attempt_algorithm_tag == AnalysisAlgorithmTag.ModifiedNewton
+                and acceleration_options.factor_once
+            )
+            var reuse_modified_tangent = (
+                modified_factor_once and modified_tangent_formed[attempt]
+            ) or attempt_algorithm_tag == AnalysisAlgorithmTag.ModifiedNewtonSecant
+            if reuse_modified_tangent:
+                tangent_initialized = True
+                tangent_factored = backend.factorized
             var secant_history = SecantHistory()
             var checks_residual = (
                 not linear
@@ -1030,6 +1067,7 @@ def run_static_nonlinear_load_control(
                                     K_ff_values,
                                     K_init_values,
                                     penalty.stiffness,
+                                    multiplier_slots,
                                     weights[0],
                                     weights[1],
                                 )
@@ -1047,8 +1085,19 @@ def run_static_nonlinear_load_control(
                                 F_f[i] = F_step[row_i] - F_int[row_i]
                             if not use_native_direct_solve:
                                 copy_values(K_ff_values, sparse_assembler.values)
+                            if attempt_algorithm_tag == AnalysisAlgorithmTag.ModifiedNewtonHall:
+                                apply_tangent_weights(
+                                    K_ff_values,
+                                    K_init_values,
+                                    penalty.stiffness,
+                                    multiplier_slots,
+                                    acceleration_options.initial_weight,
+                                    acceleration_options.current_weight,
+                                )
                             tangent_initialized = True
                             tangent_factored = False
+                            if modified_factor_once:
+                                modified_tangent_formed[attempt] = True
                         else:
                             for i in range(free_count):
                                 F_f[i] = F_step[free[i]] - F_int[free[i]]
@@ -1083,6 +1132,8 @@ def run_static_nonlinear_load_control(
                     )
                     converged = test_result > 0
                     if test_result != -1:
+                        if modified_factor_once and not converged:
+                            modified_tangent_formed[attempt] = False
                         profile.close(PROFILE_FRAME_NONLINEAR_ITER)
                         step_converged_iters = max(1, iter_idx)
                         break
@@ -1113,7 +1164,13 @@ def run_static_nonlinear_load_control(
                         for slot in range(len(harmonic_mass)):
                             K_ff_values[slot] += harmonic_mass[slot]
                     var force_refactor = direct_newton_solve or not tangent_factored
-                    if analysis.system_tag == AnalysisSystemTag.Diagonal:
+                    if reuse_modified_tangent:
+                        # The backend holds the reused tangent. A resumed call
+                        # has not assembled K_ff_values, and UmfPack refactors
+                        # before every solve, as OpenSees does.
+                        if not refactor_loaded_if_needed(backend, False, runtime_metrics):
+                            break
+                    elif analysis.system_tag == AnalysisSystemTag.Diagonal:
                         if force_refactor or refresh_tangent:
                             if not use_native_direct_solve:
                                 load_pattern_values(backend, sparse_pattern, K_ff_values)
@@ -1398,6 +1455,8 @@ def run_static_nonlinear_load_control(
                     if result != -1:
                         step_converged_iters = iter_idx + 1
                         converged = result > 0
+                        if modified_factor_once and not converged:
+                            modified_tangent_formed[attempt] = False
                         break
             if converged:
                 break
@@ -1503,8 +1562,12 @@ def run_static_nonlinear_load_control(
                 sampler.output.envelope_abs,
             )
             step_limit += more_steps
-    save_sparse_stage(domain.assembly.sparse_stage_cache, backend, sparse_pattern)
-    clear(backend)
+    if primary_factor_once:
+        session.modified_newton_tangent_formed = modified_tangent_formed[0]
+        session.modified_newton_backend = backend^
+    else:
+        save_sparse_stage(domain.assembly.sparse_stage_cache, backend, sparse_pattern)
+        clear(backend)
     sampler.output.finish(static_output_files, static_output_buffers)
     _write_run_progress_throttled(
         progress_path,
@@ -1630,6 +1693,14 @@ def run_static_nonlinear_displacement_control(
     var retry_attempt_count = len(attempts)
     var express_tangent_formed: List[Bool] = []
     express_tangent_formed.resize(retry_attempt_count, False)
+    var modified_tangent_formed: List[Bool] = []
+    modified_tangent_formed.resize(retry_attempt_count, False)
+    var primary_factor_once = (
+        attempts[0].algorithm_tag == AnalysisAlgorithmTag.ModifiedNewton
+        and attempts[0].acceleration.factor_once
+    )
+    if primary_factor_once:
+        modified_tangent_formed[0] = session.modified_newton_tangent_formed
     var primary_algorithm_tag = attempts[0].algorithm_tag
     var primary_algorithm_mode = attempts[0].algorithm_mode
     var primary_test_mode = attempts[0].test_mode
@@ -1720,7 +1791,11 @@ def run_static_nonlinear_displacement_control(
     var chain_uses_tangent_scratch = False
     for i in range(retry_attempt_count):
         if (
-            attempts[i].algorithm_tag == AnalysisAlgorithmTag.BFGSSecant
+            attempts[i].algorithm_tag
+            in [
+                AnalysisAlgorithmTag.BFGSSecant,
+                AnalysisAlgorithmTag.ModifiedNewtonSecant,
+            ]
             or attempts[i].acceleration.increment == NewtonTangent.NoTangent
         ):
             chain_uses_tangent_scratch = True
@@ -1787,6 +1862,11 @@ def run_static_nonlinear_displacement_control(
             for e in range(len(typed_elements)):
                 elem_ids.append(typed_elements[e].id)
             sparse_assembler.prepare_tangent_scratch(elem_dof_offsets, elem_ids)
+    var multiplier_slots: List[Bool] = []
+    if chain_has_weighted_newton:
+        multiplier_slots = lagrange_multiplier_slots(
+            model.assembly.lagrange_groups, free_index_native, sparse_pattern
+        )
     var elem_free_pool_native: List[Int] = []
     if native_direct_backend_available:
         elem_free_pool_native = build_elem_free_pool(elem_dof_pool, free_index_native)
@@ -2209,6 +2289,15 @@ def run_static_nonlinear_displacement_control(
                         and acceleration_options.factor_once
                         and express_tangent_formed[attempt]
                     )
+                    var modified_factor_once = (
+                        attempt_algorithm_tag == AnalysisAlgorithmTag.ModifiedNewton
+                        and acceleration_options.factor_once
+                    )
+                    # DisplacementControl's predictor replaces the SOE tangent
+                    # before ModifiedNewton decides whether to form its own.
+                    var reuse_modified_tangent = (
+                        modified_factor_once and modified_tangent_formed[attempt]
+                    )
                     var secant_history = SecantHistory()
                     # OpenSees DisplacementControl takes a predictor with the
                     # current tangent in newStep(), before the solution algorithm
@@ -2219,8 +2308,13 @@ def run_static_nonlinear_displacement_control(
                     var broyden = attempt_algorithm_tag == AnalysisAlgorithmTag.Broyden
                     var bfgs = is_bfgs(attempt_algorithm_tag)
                     var bfgs_secant = attempt_algorithm_tag == AnalysisAlgorithmTag.BFGSSecant
+                    var modified_secant = (
+                        attempt_algorithm_tag == AnalysisAlgorithmTag.ModifiedNewtonSecant
+                    )
                     var uses_tangent_scratch = (
-                        bfgs_secant or acceleration_options.increment == NewtonTangent.NoTangent
+                        bfgs_secant
+                        or modified_secant
+                        or acceleration_options.increment == NewtonTangent.NoTangent
                     )
                     var bfgs_count = bfgs_update_count(attempt_broyden_count) if bfgs else 0
                     if bfgs:
@@ -2420,7 +2514,9 @@ def run_static_nonlinear_displacement_control(
                                 failure_status = -2
                             break
                         if (
-                            bfgs_secant and not is_predictor and refresh_tangent
+                            (bfgs_secant or modified_secant)
+                            and not is_predictor
+                            and refresh_tangent
                         ) or acceleration_tangent == NewtonTangent.NoTangent:
                             sparse_assembler.assemble_tangent_scratch(
                                 elem_dof_offsets, elem_free_pool_sparse
@@ -2448,6 +2544,7 @@ def run_static_nonlinear_displacement_control(
                                         K_ff_values,
                                         K_init_values,
                                         penalty.stiffness,
+                                        multiplier_slots,
                                         weights[0],
                                         weights[1],
                                     )
@@ -2473,8 +2570,19 @@ def run_static_nonlinear_displacement_control(
                                     )
                                 if not use_native_direct_solve:
                                     copy_values(K_ff_values, sparse_assembler.values)
+                                if attempt_algorithm_tag == AnalysisAlgorithmTag.ModifiedNewtonHall:
+                                    apply_tangent_weights(
+                                        K_ff_values,
+                                        K_init_values,
+                                        penalty.stiffness,
+                                        multiplier_slots,
+                                        acceleration_options.initial_weight,
+                                        acceleration_options.current_weight,
+                                    )
                                 tangent_initialized = True
                                 tangent_factored = False
+                                if modified_factor_once:
+                                    modified_tangent_formed[attempt] = True
                             else:
                                 for i in range(free_count):
                                     R_f[i] = (
@@ -2528,6 +2636,8 @@ def run_static_nonlinear_displacement_control(
                                 profile.close(PROFILE_FRAME_NONLINEAR_ITER)
                                 converged_iters = iter_idx - 1
                                 converged = test_result > 0
+                                if modified_factor_once and not converged:
+                                    modified_tangent_formed[attempt] = False
                                 break
 
                         if not is_predictor:
@@ -3051,11 +3161,11 @@ def run_static_nonlinear_displacement_control(
                             krylov_history.push(krylov_base_sol_aug, sol_aug, free_count + 1)
                         profile.close(PROFILE_FRAME_NONLINEAR_ITER)
                         if is_predictor:
-                            tangent_initialized = False
+                            tangent_initialized = reuse_modified_tangent
                             if express and max_updates == 0:
                                 converged = True
                                 break
-                            tangent_factored = reuse_express_tangent
+                            tangent_factored = reuse_express_tangent or reuse_modified_tangent
                             continue
                         session.record_soe_solution(sol_aug, free_count)
                         session.note_algorithm_update()
@@ -3133,6 +3243,8 @@ def run_static_nonlinear_displacement_control(
                             if result != -1:
                                 converged_iters = iter_idx
                                 converged = result > 0
+                                if modified_factor_once and not converged:
+                                    modified_tangent_formed[attempt] = False
                                 break
                     if converged:
                         step_accepted_attempt = attempt
@@ -3352,7 +3464,11 @@ def run_static_nonlinear_displacement_control(
     elif adaptive_du:
         session.displacement_increment = current_du_step
         session.displacement_iterations = du_last_iters
-    save_sparse_stage(domain.assembly.sparse_stage_cache, backend, sparse_pattern)
-    if session.enabled:
-        clear(backend)
+    if primary_factor_once:
+        session.modified_newton_tangent_formed = modified_tangent_formed[0]
+        session.modified_newton_backend = backend^
+    else:
+        save_sparse_stage(domain.assembly.sparse_stage_cache, backend, sparse_pattern)
+        if session.enabled:
+            clear(backend)
     return load_scale_derivative * load_factor

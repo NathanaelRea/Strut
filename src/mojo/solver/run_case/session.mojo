@@ -39,6 +39,7 @@ from solver.run_case.recorder.beam_matrices import (
     uniform_elastic_beam_matrix,
 )
 from tag_types import AnalysisAlgorithmTag, ConstraintHandlerTag
+from solver.run_case.linear_solver_backend import LinearSolverBackend
 from materials.uniaxial.hysteretic_sm import hysteretic_sm_response_name
 from elements.tfp_kernel import tfp_response
 from elements.fp_ptv_state import fp_ptv_response
@@ -160,6 +161,7 @@ struct SessionCommand(Movable):
     var resume_integrator: Bool
     var refresh_static_reference: Bool
     var reset_algorithm_stats: Bool
+    var reset_system: Bool
 
     @inline(.never)
     def __deinit__(deinit self):
@@ -183,6 +185,7 @@ struct SessionCommand(Movable):
         self.resume_integrator = False
         self.refresh_static_reference = False
         self.reset_algorithm_stats = False
+        self.reset_system = False
 
 
 struct SessionModes(Movable):
@@ -330,6 +333,7 @@ struct SessionProtocol(Movable):
                     command.reset_algorithm_stats = _json_get_bool(
                         doc, root, "reset_algorithm_stats", False
                     )
+                    command.reset_system = _json_get_bool(doc, root, "reset_system", False)
                     command.resume_integrator = _json_get_bool(
                         doc, root, "resume_integrator", False
                     )
@@ -379,6 +383,9 @@ struct SessionProgress(Movable):
     var algorithm_tag: Int
     var algorithm_iterations: Int
     var algorithm_factorizations: Int
+    # ModifiedNewton keeps this latch even if OpenSees replaces the SOE.
+    var modified_newton_tangent_formed: Bool
+    var modified_newton_backend: Optional[LinearSolverBackend]
     var algorithm_accelerated: Bool
     var algorithm_counts_iterations: Bool
     var transient_soe: Optional[SessionBorrow[TransientSparseMatrices]]
@@ -433,6 +440,8 @@ struct SessionProgress(Movable):
         self.algorithm_tag = AnalysisAlgorithmTag.Unknown
         self.algorithm_iterations = 0
         self.algorithm_factorizations = 0
+        self.modified_newton_tangent_formed = False
+        self.modified_newton_backend = None
         self.algorithm_accelerated = False
         self.algorithm_counts_iterations = False
         self.transient_soe = None
@@ -488,6 +497,15 @@ struct SessionProgress(Movable):
             self.equation_count = count
             self.equation_constraints = constraints
 
+    def restore_modified_newton_backend(mut self, mut backend: LinearSolverBackend):
+        if self.modified_newton_backend:
+            var previous = self.modified_newton_backend.take()
+            if (
+                previous.system_tag == backend.system_tag
+                and previous.free_count == backend.free_count
+            ):
+                swap(backend, previous)
+
     def reset_algorithm_stats(mut self):
         self.algorithm_tag = AnalysisAlgorithmTag.Unknown
         self.algorithm_iterations = 0
@@ -512,6 +530,8 @@ struct SessionProgress(Movable):
                 AnalysisAlgorithmTag.NewtonHallM,
                 AnalysisAlgorithmTag.ModifiedNewton,
                 AnalysisAlgorithmTag.ModifiedNewtonInitial,
+                AnalysisAlgorithmTag.ModifiedNewtonHall,
+                AnalysisAlgorithmTag.ModifiedNewtonSecant,
             ]
         if not self.algorithm_accelerated:
             self.algorithm_iterations = 0

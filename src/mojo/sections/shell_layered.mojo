@@ -3,6 +3,7 @@ from sections.plate_fiber import elastic_plate_fiber_base
 from sections.thermal_profile2d import ThermalProfile2d
 from materials.thermal_j2 import thermal_j2_plate_trial, thermal_j2_properties
 from materials.thermal_isotropic import ThermalIsotropicDefinition, thermoelastic_elongation
+from solver.huge_pages import reserve_huge
 from std.collections import Array, List
 from elements.utils import _zero_matrix
 from std.math import cos, sin, sqrt
@@ -852,6 +853,11 @@ def layered_shell_runtime_alloc_instances(
         abort("LayeredShellSection instance count mapping mismatch")
 
     section_uniaxial_offsets.resize(len(defs), 0)
+    var total_rebar_states = 0
+    for s in range(len(defs)):
+        total_rebar_states += instance_counts[s] * len(defs[s].rebars)
+    reserve_huge(uniaxial_states, len(uniaxial_states) + total_rebar_states)
+    reserve_huge(uniaxial_state_defs, len(uniaxial_state_defs) + total_rebar_states)
     var used_nonelastic = False
 
     for s in range(len(defs)):

@@ -266,6 +266,22 @@ def analyze(
         self.analysis_state.load_control_has_run = True
     if stage.has_resume_static_path:
         self.analysis_state.static_path_has_run = True
+    if (
+        stage.analysis.algorithm_tag == AnalysisAlgorithmTag.ModifiedNewton
+        and self.analysis_state.algorithm.acceleration.factor_once
+    ):
+        stage.resume_modified_newton = self.analysis_state.modified_newton_has_run
+        # A resized SOE zeroes its matrix, except UmfPack, which keeps its values.
+        var resized = (
+            self.analysis_state.modified_newton_system_resized
+            and stage.analysis.system_tag != AnalysisSystemTag.UmfPack
+        )
+        stage.reset_modified_newton_system = stage.resume_modified_newton and (
+            self.analysis_state.modified_newton_system_changed or resized
+        )
+        self.analysis_state.modified_newton_has_run = True
+        self.analysis_state.modified_newton_system_changed = False
+        self.analysis_state.modified_newton_system_resized = False
     append_analysis_stage(self, stage^)
     self.analysis_state.pending_samples.clear()
     self.analysis_state.permeability_updates.clear()
@@ -324,6 +340,14 @@ def can_merge_analysis_stage(
 ) -> Bool:
     if (
         not same_loads
+        or stage.reset_modified_newton_system
+        or (
+            stage.analysis.algorithm_tag == AnalysisAlgorithmTag.ModifiedNewton
+            and stage.analysis_solver_chain_pool[
+                stage.analysis.solver_chain_offset
+            ].acceleration.factor_once
+            and not stage.resume_modified_newton
+        )
         or previous.analysis.variable_time_step
         or stage.analysis.variable_time_step
         or len(stage.removed_nodes) > 0
@@ -543,6 +567,7 @@ def set_system(mut self: CaseBuilder, kind: String, var options: List[String]) r
         _ = Int(options[i + 1])
         i += 2
     self.analysis_state.has_system = True
+    self.analysis_state.modified_newton_system_changed = True
     self.analysis_state.system = kind
     self.analysis_state.system_options = options^
 
