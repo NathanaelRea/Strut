@@ -2823,6 +2823,9 @@ struct SparseLDLT(Movable):
     var _active_panels: List[_ActivePanel]
     var _max_panel: Int
     var _max_front: Int
+    var _tree_height: Int
+    var _tree_leaves: Int
+    var _tree_roots: Int
     var _flops: Int
     var _nnz: Int
     var _negative: Int
@@ -2882,6 +2885,9 @@ struct SparseLDLT(Movable):
         self._active_panels = []
         self._max_panel = 0
         self._max_front = 0
+        self._tree_height = 0
+        self._tree_leaves = 0
+        self._tree_roots = 0
         self._flops = 0
         self._nnz = 0
         self._negative = 0
@@ -2921,6 +2927,38 @@ struct SparseLDLT(Movable):
     def largest_front(self) -> Int:
         """Maximum panel height including the external rows."""
         return self._max_front
+
+    def panel_tree_height(self) -> Int:
+        """Levels in the supernodal elimination tree (1 for a single panel)."""
+        return self._tree_height
+
+    def panel_tree_leaves(self) -> Int:
+        """Panels with no child in the supernodal elimination tree."""
+        return self._tree_leaves
+
+    def panel_tree_roots(self) -> Int:
+        """Panels with no parent: one per independent block of the matrix."""
+        return self._tree_roots
+
+    def _measure_panel_tree(mut self):
+        var count = self.supernode_count()
+        var heights = List[Int](length=count, fill=1)
+        var leaves = count
+        var height = 0
+        var roots = 0
+        for panel in range(count):
+            var begin = self._panel_row_ptr[panel]
+            var end = self._panel_row_ptr[panel + 1]
+            height = max(height, heights[panel])
+            if begin == end:
+                roots += 1
+            else:
+                var parent = self._panel_of[Int(self._panel_rows[begin])]
+                leaves -= Int(heights[parent] == 1)
+                heights[parent] = max(heights[parent], heights[panel] + 1)
+        self._tree_height = height
+        self._tree_leaves = leaves
+        self._tree_roots = roots
 
     def analyze(
         mut self,
@@ -3012,6 +3050,7 @@ struct SparseLDLT(Movable):
                     self._matrix_input.narrow,
                     self._scatter.narrow,
                 )
+        self._measure_panel_tree()
         self._analyzed = True
         self._trace.pattern(n, col_ptr, row_idx)
 

@@ -39,6 +39,93 @@ struct ElementTypeTag:
     comptime LysmerTriangle = 35
     comptime ASDAbsorbingBoundary = 36
     comptime PML = 34
+    # One past the largest tag; arrays indexed by element type use this size.
+    # tests/unit/test_analysis_profile.py keeps it and the names below in sync.
+    comptime Count = 50
+
+
+def element_type_tag_name(tag: Int) -> StaticString:
+    """OpenSees name for an element type tag, or the family name when one tag
+    covers several OpenSees elements. Returns "" for Unknown or unused tags."""
+    if tag == ElementTypeTag.ElasticBeamColumn2d:
+        return "elasticBeamColumn2d"
+    if tag == ElementTypeTag.ForceBeamColumn2d:
+        return "forceBeamColumn2d"
+    if tag == ElementTypeTag.DispBeamColumn2d:
+        return "dispBeamColumn2d"
+    if tag == ElementTypeTag.ElasticBeamColumn3d:
+        return "elasticBeamColumn3d"
+    if tag == ElementTypeTag.Truss:
+        return "truss"
+    if tag == ElementTypeTag.ZeroLength:
+        return "zeroLength"
+    if tag == ElementTypeTag.FourNodeQuad:
+        return "fourNodeQuad"
+    if tag == ElementTypeTag.Shell:
+        return "shell"
+    if tag == ElementTypeTag.ZeroLengthSection:
+        return "zeroLengthSection"
+    if tag == ElementTypeTag.ForceBeamColumn3d:
+        return "forceBeamColumn3d"
+    if tag == ElementTypeTag.DispBeamColumn3d:
+        return "dispBeamColumn3d"
+    if tag == ElementTypeTag.TwoNodeLink:
+        return "twoNodeLink"
+    if tag == ElementTypeTag.Tri31:
+        return "tri31"
+    if tag == ElementTypeTag.Continuum:
+        return "continuum"
+    if tag == ElementTypeTag.MVLEM:
+        return "MVLEM"
+    if tag == ElementTypeTag.QuadUP:
+        return "quadUP"
+    if tag == ElementTypeTag.SSPBrickUP:
+        return "SSPbrickUP"
+    if tag == ElementTypeTag.SFIMVLEM:
+        return "SFI_MVLEM"
+    if tag == ElementTypeTag.CatenaryCable:
+        return "CatenaryCable"
+    if tag == ElementTypeTag.BeamContact2D:
+        return "BeamContact2D"
+    if tag == ElementTypeTag.Bearing:
+        return "bearing"
+    if tag == ElementTypeTag.MVLEM3D:
+        return "MVLEM_3D"
+    if tag == ElementTypeTag.SFIMVLEM3D:
+        return "SFI_MVLEM_3D"
+    if tag == ElementTypeTag.PML:
+        return "PML"
+    if tag == ElementTypeTag.LysmerTriangle:
+        return "LysmerTriangle"
+    if tag == ElementTypeTag.ASDAbsorbingBoundary:
+        return "ASDAbsorbingBoundary"
+    if tag == ElementTypeTag.ZeroLengthContact2D:
+        return "zeroLengthContact2D"
+    if tag == ElementTypeTag.ZeroLengthContact3D:
+        return "zeroLengthContact3D"
+    if tag == ElementTypeTag.ZeroLengthContactNTS2D:
+        return "zeroLengthContactNTS2D"
+    if tag == ElementTypeTag.ZeroLengthContactASDimplex:
+        return "zeroLengthContactASDimplex"
+    if tag == ElementTypeTag.ZeroLengthInterface2D:
+        return "zeroLengthInterface2D"
+    if tag == ElementTypeTag.PileToe3D:
+        return "PileToe3D"
+    if tag == ElementTypeTag.ASDEmbeddedNode:
+        return "ASDEmbeddedNodeElement"
+    if tag == ElementTypeTag.SimpleContact2D:
+        return "SimpleContact2D"
+    if tag == ElementTypeTag.SimpleContact3D:
+        return "SimpleContact3D"
+    if tag == ElementTypeTag.Acoustic:
+        return "acoustic"
+    if tag == ElementTypeTag.BeamContact3D:
+        return "BeamContact3D"
+    if tag == ElementTypeTag.QuadBeamEmbedContact:
+        return "QuadBeamEmbedContact"
+    if tag == ElementTypeTag.GenericCopy:
+        return "genericCopy"
+    return ""
 
 
 struct ElementLoadTypeTag:

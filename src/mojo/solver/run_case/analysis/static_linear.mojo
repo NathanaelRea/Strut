@@ -19,7 +19,7 @@ from solver.assembly import (
     assemble_global_stiffness_and_internal_soa,
     assemble_internal_forces_typed_soa,
 )
-from solver.banded import banded_gaussian_elimination, estimate_bandwidth_typed
+from solver.banded import estimate_bandwidth_typed, timed_banded_gaussian_elimination
 from solver.profile import (
     AnalysisProfile,
     PROFILE_FRAME_ASSEMBLE_STIFFNESS,
@@ -29,6 +29,7 @@ from solver.profile import (
 )
 from solver.run_case.input_types import AnalysisInput
 from solver.run_case.linear_solver_backend import (
+    collect_linear_solver_stats,
     LinearSolverBackend,
     clear,
     factorize_loaded,
@@ -222,16 +223,18 @@ def run_static_linear(
     if use_bandgeneral_banded and use_typed_banded:
         if runtime_metrics.enabled:
             runtime_metrics.tangent_factorizations += 1
-        u_f = banded_gaussian_elimination(K_ff_banded, bw, F_f)
+        u_f = timed_banded_gaussian_elimination(K_ff_banded, bw, F_f, runtime_metrics.linear)
     elif use_native_backend_solver:
         factorize_loaded(backend, runtime_metrics)
         solve(backend, F_f, u_f)
+        collect_linear_solver_stats(backend, runtime_metrics)
         clear(backend)
     else:
         initialize_structure(backend, analysis, free_count)
         initialize_symbolic_from_element_free_map(backend, elem_free_offsets, elem_free_pool)
         factorize_from_full_matrix(backend, K, free, runtime_metrics)
         solve(backend, F_f, u_f)
+        collect_linear_solver_stats(backend, runtime_metrics)
         clear(backend)
     profile.close(PROFILE_FRAME_SOLVE_LINEAR)
     for i in range(free_count):

@@ -47,6 +47,7 @@ from solver.assembly.frame3d_scratch import (
     invalidate_frame3d_assembly_load_cache,
 )
 from solver.run_case.linear_solver_backend import (
+    collect_linear_solver_stats,
     LinearSolverBackend,
     clear,
     initialize_symbolic_from_element_dof_map,
@@ -78,7 +79,11 @@ from solver.assembly import (
     assemble_internal_forces_typed_soa,
 )
 from solver.analysis_failure import analysis_failure
-from solver.banded import banded_gaussian_elimination, banded_matrix, estimate_bandwidth_typed
+from solver.banded import (
+    banded_matrix,
+    estimate_bandwidth_typed,
+    timed_banded_gaussian_elimination,
+)
 from solver.dof import node_dof_index, require_dof_in_range
 from solver.profile import (
     AnalysisProfile,
@@ -1187,7 +1192,9 @@ def run_static_nonlinear_load_control(
                             K_ff_banded_step[i][j] = K_ff_banded[i][j]
                     if runtime_metrics.enabled:
                         runtime_metrics.tangent_factorizations += 1
-                    u_f = banded_gaussian_elimination(K_ff_banded_step, bw_nl, banded_rhs)
+                    u_f = timed_banded_gaussian_elimination(
+                        K_ff_banded_step, bw_nl, banded_rhs, runtime_metrics.linear
+                    )
                 else:
                     var direct_newton_solve = (
                         attempt_algorithm_mode == NonlinearAlgorithmMode.Newton
@@ -1254,8 +1261,11 @@ def run_static_nonlinear_load_control(
                                     K_ff_banded_step[i][j] = K_ff_banded[i][j]
                             if runtime_metrics.enabled:
                                 runtime_metrics.tangent_factorizations += 1
-                            broyden_history.secant = banded_gaussian_elimination(
-                                K_ff_banded_step, bw_nl, banded_rhs
+                            broyden_history.secant = timed_banded_gaussian_elimination(
+                                K_ff_banded_step,
+                                bw_nl,
+                                banded_rhs,
+                                runtime_metrics.linear,
                             )
                         else:
                             for i in range(free_count):
@@ -1279,8 +1289,11 @@ def run_static_nonlinear_load_control(
                                     K_ff_banded_step[i][j] = K_ff_banded[i][j]
                             if runtime_metrics.enabled:
                                 runtime_metrics.tangent_factorizations += 1
-                            bfgs_aux = banded_gaussian_elimination(
-                                K_ff_banded_step, bw_nl, banded_rhs
+                            bfgs_aux = timed_banded_gaussian_elimination(
+                                K_ff_banded_step,
+                                bw_nl,
+                                banded_rhs,
+                                runtime_metrics.linear,
                             )
                         else:
                             solve(backend, bfgs_history.residual_difference, bfgs_aux)
@@ -1600,6 +1613,7 @@ def run_static_nonlinear_load_control(
                 sampler.output.envelope_abs,
             )
             step_limit += more_steps
+    collect_linear_solver_stats(backend, runtime_metrics)
     if primary_factor_once:
         session.modified_newton_tangent_formed = modified_tangent_formed[0]
         session.modified_newton_backend = backend^
@@ -2062,6 +2076,7 @@ def run_static_nonlinear_displacement_control(
         and len(loads.pattern_elements) == 0
         and not has_fiber_beam_column2d
     ):
+        collect_linear_solver_stats(backend, runtime_metrics)
         return load_factor
     var R_f: List[Float64] = []
     R_f.resize(free_count, 0.0)
@@ -3545,6 +3560,7 @@ def run_static_nonlinear_displacement_control(
     elif adaptive_du:
         session.displacement_increment = current_du_step
         session.displacement_iterations = du_last_iters
+    collect_linear_solver_stats(backend, runtime_metrics)
     if primary_factor_once:
         session.modified_newton_tangent_formed = modified_tangent_formed[0]
         session.modified_newton_backend = backend^

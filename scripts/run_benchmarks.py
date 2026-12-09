@@ -22,6 +22,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import bench_metrics
 import direct_tcl_support
 from run_strut_case import _normalize_time_series_paths
 from solver_runner import lower_one_dimensional_case, solver_environment
@@ -406,21 +407,14 @@ def run(
     verbose=False,
     capture_on_error: bool = False,
     cwd: Path | None = None,
-) -> None:
+) -> dict | None:
+    """Run `cmd`; with `capture_on_error`, return the child's rusage summary."""
     if verbose:
         print("+", " ".join(cmd))
     if not capture_on_error:
         subprocess.check_call(cmd, env=env, cwd=cwd)
-        return
-    proc = subprocess.run(
-        cmd,
-        env=env,
-        cwd=cwd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        errors="replace",
-    )
+        return None
+    proc = bench_metrics.run_child(cmd, env=env, cwd=cwd)
     if proc.returncode != 0:
         raise subprocess.CalledProcessError(
             proc.returncode,
@@ -428,6 +422,7 @@ def run(
             output=proc.stdout,
             stderr=proc.stderr,
         )
+    return proc.usage
 
 
 def log(msg: str) -> None:
@@ -2275,6 +2270,7 @@ def _run_benchmark_pass(
 
     times = []
     analysis = []
+    usages = []
     for index in range(warmup + repeat):
         ensure_clean_dir(target)
         trial_cmd = cmd
@@ -2290,7 +2286,9 @@ def _run_benchmark_pass(
         if profile_path is not None and index == warmup + repeat - 1:
             trial_cmd = [*trial_cmd, "--profile", str(profile_path)]
         start = time.perf_counter()
-        run(trial_cmd, env=env, verbose=verbose, capture_on_error=True, cwd=target)
+        usage = run(
+            trial_cmd, env=env, verbose=verbose, capture_on_error=True, cwd=target
+        )
         wall_time = time.perf_counter() - start
 
         error_file = target / "case_error.txt"
@@ -2319,6 +2317,8 @@ def _run_benchmark_pass(
             times.append(wall_time)
             if analysis_us is not None:
                 analysis.append(analysis_us)
+            if usage:
+                usages.append(usage)
 
     return {
         "times_s": times,
@@ -2328,6 +2328,9 @@ def _run_benchmark_pass(
         "analysis_us": median(analysis) if analysis else None,
         "analysis_min_us": min(analysis) if analysis else None,
         "repeats": repeat,
+        # Medians over the timed runs: peak RSS, page faults, context switches,
+        # CPU times and CPU/wall. See bench_metrics for what rusage covers.
+        "resource_usage": bench_metrics.aggregate_usage(usages),
     }
 
 

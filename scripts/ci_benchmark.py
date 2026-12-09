@@ -51,6 +51,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import ab_compare
+import bench_metrics
 
 # Staged Tcl bundles must sit inside the repo, so the suite lives there.
 DEFAULT_SUITE_DIR = REPO_ROOT / ".tmp" / "ci_benchmark" / "suite"
@@ -474,11 +475,29 @@ def _entry(
 class Side:
     times_us: list[int] = field(default_factory=list)
     instructions: list[int] = field(default_factory=list)
+    # One `phase_times_us.json` and one rusage per timed run.
+    phases: list[dict] = field(default_factory=list)
+    usage: list[dict] = field(default_factory=list)
     error: str = ""
 
     @property
     def median_us(self) -> float | None:
         return statistics.median(self.times_us) if self.times_us else None
+
+    def clear(self) -> None:
+        self.times_us.clear()
+        self.instructions.clear()
+        self.phases.clear()
+        self.usage.clear()
+
+
+@dataclass
+class Run:
+    elapsed_us: int | None = None
+    error: str = ""
+    instructions: int | None = None
+    phases: dict | None = None
+    usage: dict | None = None
 
 
 @dataclass
@@ -520,6 +539,44 @@ class Result:
             self.ci is not None
             and not (self.ci[0] <= 1 <= self.ci[1])
             and abs(self.delta_pct) >= minimum
+        )
+
+    @property
+    def both_ran(self) -> bool:
+        return self.status in ("OK", "DIFF")
+
+    def phase_summaries(
+        self,
+    ) -> tuple[bench_metrics.PhaseSummary, bench_metrics.PhaseSummary]:
+        return (
+            bench_metrics.aggregate_phases(self.base.phases),
+            bench_metrics.aggregate_phases(self.cand.phases),
+        )
+
+    def phase_changes(self, min_pct: float) -> tuple[list, dict]:
+        """Material phase and count changes, and changed labels.
+
+        Times count only on timed cases: an output-only case runs once per
+        binary, too few runs to tell a phase change from noise. A count is
+        deterministic, so its change counts on every case.
+        """
+        if not self.both_ran:
+            return [], {}
+        base, cand = self.phase_summaries()
+        rows = bench_metrics.diff_phases(base, cand)
+        if self.ratio is None:
+            rows = [row for row in rows if row.kind == "count"]
+        picked = bench_metrics.material_phases(
+            rows, bench_metrics.phase_total_us(base), min_pct
+        )
+        return picked, bench_metrics.label_changes(base, cand)
+
+    def usage_diff(self) -> dict | None:
+        if not self.both_ran:
+            return None
+        return bench_metrics.diff_usage(
+            bench_metrics.aggregate_usage(self.base.usage),
+            bench_metrics.aggregate_usage(self.cand.usage),
         )
 
 
@@ -586,7 +643,7 @@ def _probe_perf() -> str:
 
 def _run_once(
     binary: Path, entry: dict, out_dir: Path, timeout: float, perf: bool
-) -> tuple[int | None, str, int | None]:
+) -> Run:
     if out_dir.exists():
         shutil.rmtree(out_dir)
     env = dict(os.environ, STRUT_THREADS=str(entry["threads"]))
@@ -598,18 +655,12 @@ def _run_once(
         counter.unlink(missing_ok=True)
         env["LC_ALL"] = "C"
         command = [*_perf_command(), "-o", str(counter), "--", *command]
-    try:
-        proc = subprocess.run(
-            command,
-            check=False,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            timeout=timeout,
-            env=env,
-        )
-    except subprocess.TimeoutExpired:
-        return None, f"timeout after {timeout:.0f}s", None
+    # The rusage covers perf too when it wraps the solver; see bench_metrics.
+    proc = bench_metrics.run_child(
+        command, timeout=timeout, env=env, stderr=subprocess.STDOUT
+    )
+    if proc.timed_out:
+        return Run(error=f"timeout after {timeout:.0f}s")
     instructions = (
         _instruction_count(counter.read_text()) if perf and counter.exists() else None
     )
@@ -618,11 +669,16 @@ def _run_once(
             return _run_once(binary, entry, out_dir, timeout, False)
         lines = [line for line in proc.stdout.splitlines() if "ABORT" in line]
         lines = lines or proc.stdout.strip().splitlines()[-1:]
-        return None, (lines[0] if lines else f"exit {proc.returncode}")[:160], None
+        return Run(error=(lines[0] if lines else f"exit {proc.returncode}")[:160])
     timing = out_dir / "analysis_time_us.txt"
     if not timing.exists():
-        return None, "solver wrote no analysis_time_us.txt", None
-    return int(timing.read_text().strip()), "", instructions
+        return Run(error="solver wrote no analysis_time_us.txt")
+    return Run(
+        elapsed_us=int(timing.read_text().strip()),
+        instructions=instructions,
+        phases=bench_metrics.load_phase_times(out_dir),
+        usage=proc.usage,
+    )
 
 
 def _measure(
@@ -642,22 +698,23 @@ def _measure(
     )
     result.ci = None
     for _, side, _ in sides:
-        side.times_us.clear()
-        side.instructions.clear()
+        side.clear()
     for index in range(warmup + repeat):
         order = sides if index % 2 == 0 else sides[::-1]
         for binary, side, out_dir in order:
             if side.error:
                 continue
-            elapsed, error, instructions = _run_once(
-                binary, result.entry, out_dir, timeout, perf
-            )
-            if error:
-                side.error = error
+            run = _run_once(binary, result.entry, out_dir, timeout, perf)
+            if run.error:
+                side.error = run.error
             elif index >= warmup:
-                side.times_us.append(elapsed)
-                if instructions is not None:
-                    side.instructions.append(instructions)
+                side.times_us.append(run.elapsed_us)
+                if run.instructions is not None:
+                    side.instructions.append(run.instructions)
+                if run.phases is not None:
+                    side.phases.append(run.phases)
+                if run.usage is not None:
+                    side.usage.append(run.usage)
 
 
 def _classify(result: Result, work: Path, rtol: float, atol: float) -> None:
@@ -705,6 +762,79 @@ def _fmt_ms(value_us: float | None) -> str:
 
 def _fmt_ci(ci: tuple[float, float] | None) -> str:
     return f"[{_pct(ci[0]):+.1f}, {_pct(ci[1]):+.1f}]%" if ci else "-"
+
+
+# Rows per case in the change details, so one noisy case cannot bury the rest.
+MAX_CHANGE_ROWS = 12
+
+
+def _fmt_change(row: bench_metrics.PhaseDelta) -> str:
+    if row.base is None or row.cand is None:
+        return "-"
+    if row.kind == "count":
+        text = f"{row.delta:+,.0f}"
+        return f"{text} ({row.delta_pct:+.1f}%)" if row.delta_pct is not None else text
+    return f"{row.delta_pct:+.1f}%" if row.delta_pct is not None else "-"
+
+
+def _change_rows(result: Result, min_pct: float) -> list[str]:
+    phases, labels = result.phase_changes(min_pct)
+    # Counts first: a changed count usually explains the time changes below it.
+    phases.sort(key=lambda row: (row.kind != "count", -abs(row.delta or 0)))
+    rows = [
+        f"| {bench_metrics.phase_label(row)} | {bench_metrics.fmt_phase(row.kind, row.base)} "
+        f"| {bench_metrics.fmt_phase(row.kind, row.cand)} | {_fmt_change(row)} |"
+        for row in phases[:MAX_CHANGE_ROWS]
+    ]
+    if len(phases) > MAX_CHANGE_ROWS:
+        rows.append(f"| {len(phases) - MAX_CHANGE_ROWS} more in the JSON | | | |")
+    for key, (base, cand) in labels.items():
+        rows.append(f"| {key} | {base} | {cand} | changed |")
+    # Resource figures are only as steady as the timed runs behind them.
+    usage = bench_metrics.material_usage(result.usage_diff())
+    if result.ratio is None:
+        usage = {}
+    for key, row in usage.items():
+        rows.append(
+            f"| {bench_metrics.USAGE_LABELS[key]} | {bench_metrics.fmt_usage(key, row['baseline'])} "
+            f"| {bench_metrics.fmt_usage(key, row['candidate'])} | {row['delta_pct']:+.1f}% |"
+        )
+    return rows
+
+
+def _change_details(results: list[Result], min_pct: float) -> list[str]:
+    """One collapsed section with each case's material phase, count and resource changes."""
+    blocks = []
+    cases = 0
+    for r in results:
+        rows = _change_rows(r, min_pct)
+        if rows:
+            cases += 1
+            blocks += [
+                "",
+                f"`{r.entry['name']}`",
+                "",
+                "| phase | base | candidate | Δ |",
+                "|---|--:|--:|--:|",
+                *rows,
+            ]
+    if not blocks:
+        return []
+    return [
+        "",
+        f"<details><summary>Phase, count and resource changes ({cases} case{'' if cases == 1 else 's'})</summary>",
+        *blocks,
+        "",
+        (
+            f"<sub>Medians from the solver's `phase_times_us.json`. Times are listed on timed cases when they move by at least {min_pct:g}%, "
+            f"{bench_metrics.PHASE_MIN_US / 1000:g} ms and {bench_metrics.PHASE_MIN_SHARE:.0%} of the case total; counts whenever they change. "
+            '"(varies)" marks a count that differed between runs of one binary. '
+            "Resource rows are rusage medians, listed when they change materially; under perf they include perf's "
+            "small overhead, and peak RSS reads no lower than perf's own, about 50 MiB.</sub>"
+        ),
+        "",
+        "</details>",
+    ]
 
 
 def _cpu_fingerprint() -> str:
@@ -790,7 +920,9 @@ def _markdown(
     lines += table(significant) if significant else ["No significant cases."]
     lines += ["", "<details><summary>All timed cases</summary>", ""]
     lines += table(timed)
-    lines += ["", "</details>", ""]
+    lines += ["", "</details>"]
+    lines += _change_details(results, args.min_effect_pct)
+    lines.append("")
 
     same = sum(1 for r in checked if r.status == "OK")
     lines.append(
@@ -939,6 +1071,7 @@ def cmd_compare(args: argparse.Namespace) -> int:
                 "candidate_instructions": r.cand.instructions,
                 "instructions_ratio": r.instructions_ratio,
                 "max_rel_diff": r.max_rel_diff,
+                **_json_phases(r, args.min_effect_pct),
             }
             for r in results
         ]
@@ -955,6 +1088,31 @@ def cmd_compare(args: argparse.Namespace) -> int:
     if args.no_regression_gate and any(r.cand.error for r in results):
         return 1
     return 1 if any(r.regressed or r.status in failing for r in results) else 0
+
+
+def _json_phases(result: Result, min_pct: float) -> dict:
+    base, cand = result.phase_summaries()
+    material, labels = result.phase_changes(min_pct)
+    base_usage = bench_metrics.aggregate_usage(result.base.usage)
+    cand_usage = bench_metrics.aggregate_usage(result.cand.usage)
+    usage_diff = result.usage_diff()
+    return {
+        "phases": {
+            "baseline": base.to_json(),
+            "candidate": cand.to_json(),
+            # Every key is in the medians; the rows a reader should look at are here.
+            "material": [row.to_json() for row in material],
+            "label_changes": labels,
+        },
+        "resource_usage": {
+            "baseline_runs": result.base.usage,
+            "candidate_runs": result.cand.usage,
+            "baseline": base_usage,
+            "candidate": cand_usage,
+            "diff": usage_diff,
+            "material": sorted(bench_metrics.material_usage(usage_diff)),
+        },
+    }
 
 
 def cmd_cpu_fingerprint(_args: argparse.Namespace) -> int:

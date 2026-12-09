@@ -3,7 +3,7 @@ from std.pathlib import Path
 from strut_io import make_output_dir
 from std.sys import is_defined
 from std.time import perf_counter_ns
-from tag_types import ElementTypeTag
+from tag_types import AnalysisSystemTag, ElementTypeTag, element_type_tag_name
 
 comptime PROFILE_BUILD = is_defined["STRUT_PROFILE"]()
 
@@ -35,7 +35,163 @@ comptime PROFILE_FRAME_ASSEMBLE_FIBER_INTERNAL_FORCE: Int = 24
 comptime PROFILE_FRAME_UNIAXIAL_TRIAL_UPDATE: Int = 25
 comptime PROFILE_FRAME_UNIAXIAL_COPY_RESET: Int = 26
 
-comptime PROFILE_ELEMENT_TYPE_CAPACITY: Int = 16
+comptime PROFILE_ELEMENT_TYPE_CAPACITY: Int = ElementTypeTag.Count
+
+
+# Linear solves and factorizations of smaller systems are counted but not
+# timed: two clock reads would cost a sizable fraction of the work itself.
+comptime LINEAR_TIMING_MIN_EQUATIONS: Int = 16
+
+
+struct LinearKernel:
+    """Factorization routine a linear solver backend last used."""
+
+    comptime Unknown = 0
+    comptime Diagonal = 1
+    comptime BandLU = 2
+    comptime BandLUPivoted = 3
+    comptime BandSPD = 4
+    comptime ProfileSPD = 5
+    comptime DenseLU = 6
+    comptime SparseLDLT = 7
+    comptime SparseLDLTGPU = 8
+    comptime SparseLU = 9
+    comptime SparseSymmetricElimination = 10
+
+
+def linear_kernel_name(kernel: Int) -> StaticString:
+    if kernel == LinearKernel.Diagonal:
+        return "diagonal"
+    if kernel == LinearKernel.BandLU:
+        return "band_lu"
+    if kernel == LinearKernel.BandLUPivoted:
+        return "band_lu_pivoted"
+    if kernel == LinearKernel.BandSPD:
+        return "band_spd"
+    if kernel == LinearKernel.ProfileSPD:
+        return "profile_spd"
+    if kernel == LinearKernel.DenseLU:
+        return "dense_lu"
+    if kernel == LinearKernel.SparseLDLT:
+        return "sparse_ldlt"
+    if kernel == LinearKernel.SparseLDLTGPU:
+        return "sparse_ldlt_gpu"
+    if kernel == LinearKernel.SparseLU:
+        return "sparse_lu"
+    if kernel == LinearKernel.SparseSymmetricElimination:
+        return "sparse_symmetric_elimination"
+    return ""
+
+
+def linear_system_name(system_tag: Int) -> StaticString:
+    if system_tag == AnalysisSystemTag.BandGeneral:
+        return "BandGeneral"
+    if system_tag == AnalysisSystemTag.BandSPD:
+        return "BandSPD"
+    if system_tag == AnalysisSystemTag.ProfileSPD:
+        return "ProfileSPD"
+    if system_tag == AnalysisSystemTag.SuperLU:
+        return "SuperLU"
+    if system_tag == AnalysisSystemTag.UmfPack:
+        return "UmfPack"
+    if system_tag == AnalysisSystemTag.FullGeneral:
+        return "FullGeneral"
+    if system_tag == AnalysisSystemTag.SparseSYM:
+        return "SparseSYM"
+    if system_tag == AnalysisSystemTag.Diagonal:
+        return "Diagonal"
+    return ""
+
+
+struct LinearSolverStats(Copyable, Movable):
+    """Linear solver structure and cumulative timings.
+
+    The structure fields describe the last successful factorization. The
+    sparse LDLT fields (flops, supernodes, fronts, tree shape) stay 0 on the
+    other kernels. Counters and timers accumulate.
+    """
+
+    var system_tag: Int
+    var kernel: Int
+    var equations: Int
+    var factor_nnz: Int
+    var factor_flops: Int
+    var supernodes: Int
+    var largest_supernode: Int
+    var largest_front: Int
+    var etree_height: Int
+    var etree_leaves: Int
+    var etree_roots: Int
+    var symbolic_analyses: Int
+    var factorizations: Int
+    var solves: Int
+    var symbolic_ns: Int
+    var factor_ns: Int
+    var solve_ns: Int
+
+    def __init__(out self):
+        self.system_tag = 0
+        self.kernel = LinearKernel.Unknown
+        self.equations = 0
+        self.factor_nnz = 0
+        self.factor_flops = 0
+        self.supernodes = 0
+        self.largest_supernode = 0
+        self.largest_front = 0
+        self.etree_height = 0
+        self.etree_leaves = 0
+        self.etree_roots = 0
+        self.symbolic_analyses = 0
+        self.factorizations = 0
+        self.solves = 0
+        self.symbolic_ns = 0
+        self.factor_ns = 0
+        self.solve_ns = 0
+
+    def note_banded_elimination(mut self, n: Int, half_bandwidth: Int, elapsed_ns: Int):
+        """Record one combined band LU factor and solve (solver.banded)."""
+        self.system_tag = AnalysisSystemTag.BandGeneral
+        self.kernel = LinearKernel.BandLU
+        self.equations = n
+        self.factor_nnz = n * (2 * half_bandwidth + 1)
+        self.factor_flops = 0
+        self.supernodes = 0
+        self.largest_supernode = 0
+        self.largest_front = 0
+        self.etree_height = 0
+        self.etree_leaves = 0
+        self.etree_roots = 0
+        self.factorizations += 1
+        self.solves += 1
+        self.factor_ns += elapsed_ns
+
+    def take_from(mut self, mut other: LinearSolverStats):
+        """Add other's counters, adopt its structure if it factored, and
+        zero other's counters so a later take does not count them twice."""
+        if other.kernel != LinearKernel.Unknown:
+            self.system_tag = other.system_tag
+            self.kernel = other.kernel
+            self.equations = other.equations
+            self.factor_nnz = other.factor_nnz
+            self.factor_flops = other.factor_flops
+            self.supernodes = other.supernodes
+            self.largest_supernode = other.largest_supernode
+            self.largest_front = other.largest_front
+            self.etree_height = other.etree_height
+            self.etree_leaves = other.etree_leaves
+            self.etree_roots = other.etree_roots
+        self.symbolic_analyses += other.symbolic_analyses
+        self.factorizations += other.factorizations
+        self.solves += other.solves
+        self.symbolic_ns += other.symbolic_ns
+        self.factor_ns += other.factor_ns
+        self.solve_ns += other.solve_ns
+        other.symbolic_analyses = 0
+        other.factorizations = 0
+        other.solves = 0
+        other.symbolic_ns = 0
+        other.factor_ns = 0
+        other.solve_ns = 0
 
 
 struct RuntimeProfileMetrics(Movable):
@@ -60,6 +216,7 @@ struct RuntimeProfileMetrics(Movable):
     var shell_scatter_ns: Int
     var element_type_call_counts: Array[Int, PROFILE_ELEMENT_TYPE_CAPACITY]
     var element_type_total_ns: Array[Int, PROFILE_ELEMENT_TYPE_CAPACITY]
+    var linear: LinearSolverStats
 
     def __init__(out self):
         self.enabled = False
@@ -82,6 +239,7 @@ struct RuntimeProfileMetrics(Movable):
         self.shell_scatter_ns = 0
         self.element_type_call_counts = Array[Int, PROFILE_ELEMENT_TYPE_CAPACITY](fill=0)
         self.element_type_total_ns = Array[Int, PROFILE_ELEMENT_TYPE_CAPACITY](fill=0)
+        self.linear = LinearSolverStats()
 
 
 struct AnalysisProfile(Movable):
@@ -212,48 +370,23 @@ struct AnalysisProfile(Movable):
 def _profile_metrics_note_element_timing(
     mut metrics: RuntimeProfileMetrics, element_type: Int, elapsed_ns: Int
 ):
-    if not metrics.enabled:
+    _profile_metrics_note_element_batch(metrics, element_type, 1, elapsed_ns)
+
+
+@always_inline
+def _profile_metrics_note_element_batch(
+    mut metrics: RuntimeProfileMetrics, element_type: Int, count: Int, elapsed_ns: Int
+):
+    if not metrics.enabled or count <= 0:
         return
     if element_type < 0 or element_type >= PROFILE_ELEMENT_TYPE_CAPACITY:
         return
-    metrics.element_type_call_counts[element_type] += 1
+    metrics.element_type_call_counts[element_type] += count
     metrics.element_type_total_ns[element_type] += elapsed_ns
 
 
 def _profile_metrics_element_type_name(element_type: Int) -> String:
-    if element_type == ElementTypeTag.ElasticBeamColumn2d:
-        return "elasticBeamColumn2d"
-    if element_type == ElementTypeTag.ForceBeamColumn2d:
-        return "forceBeamColumn2d"
-    if element_type == ElementTypeTag.DispBeamColumn2d:
-        return "dispBeamColumn2d"
-    if element_type == ElementTypeTag.ElasticBeamColumn3d:
-        return "elasticBeamColumn3d"
-    if element_type == ElementTypeTag.Truss:
-        return "truss"
-    if element_type == ElementTypeTag.ZeroLength:
-        return "zeroLength"
-    if element_type == ElementTypeTag.FourNodeQuad:
-        return "fourNodeQuad"
-    if element_type == ElementTypeTag.QuadUP:
-        return "quadUP"
-    if element_type == ElementTypeTag.SSPBrickUP:
-        return "SSPbrickUP"
-    if element_type == ElementTypeTag.Continuum:
-        return "continuum"
-    if element_type == ElementTypeTag.Tri31:
-        return "tri31"
-    if element_type == ElementTypeTag.Shell:
-        return "shell"
-    if element_type == ElementTypeTag.ZeroLengthSection:
-        return "zeroLengthSection"
-    if element_type == ElementTypeTag.ForceBeamColumn3d:
-        return "forceBeamColumn3d"
-    if element_type == ElementTypeTag.DispBeamColumn3d:
-        return "dispBeamColumn3d"
-    if element_type == ElementTypeTag.TwoNodeLink:
-        return "twoNodeLink"
-    return ""
+    return String(element_type_tag_name(element_type))
 
 
 def _profile_enabled(profile_path: String) -> Bool:

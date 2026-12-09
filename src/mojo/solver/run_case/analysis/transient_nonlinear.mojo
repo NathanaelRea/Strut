@@ -78,6 +78,7 @@ from solver.assembly.frame3d_scratch import (
 )
 from solver.assembly.surface_cache import SurfaceAssemblyCache
 from solver.run_case.linear_solver_backend import (
+    collect_linear_solver_stats,
     LinearSolverBackend,
     clear,
     try_factorize_loaded,
@@ -4165,6 +4166,7 @@ def run_transient_nonlinear(
             integration.v_previous.copy(),
         )
     domain.set_asd_t3_damping_step(t, 0.0, time_series, time_series_values, time_series_times)
+    collect_linear_solver_stats(backend, runtime_metrics)
     if primary_factor_once:
         session.modified_newton_tangent_formed = modified_tangent_formed[0]
         session.modified_newton_backend = backend^

@@ -1,9 +1,16 @@
 #!/usr/bin/env python3
 import argparse
 import json
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Tuple
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+import bench_metrics
 
 
 @dataclass(frozen=True)
@@ -162,6 +169,46 @@ def compare_summaries(
     return rows, warnings
 
 
+def resource_lines(
+    baseline_summary: dict, candidate_summary: dict, engine: str
+) -> list[str]:
+    """Per-case resource use where both summaries recorded it.
+
+    Peak RSS and CPU/wall always show; page faults and context switches show
+    when they change materially. Informational only: never a failure.
+    """
+
+    def usage_by_case(summary: dict) -> dict[str, dict]:
+        out = {}
+        for case in summary.get("cases", []):
+            stats = case.get(engine) if isinstance(case, dict) else None
+            usage = stats.get("resource_usage") if isinstance(stats, dict) else None
+            if isinstance(usage, dict) and isinstance(case.get("name"), str):
+                out[case["name"]] = usage
+        return out
+
+    baseline = usage_by_case(baseline_summary)
+    candidate = usage_by_case(candidate_summary)
+    lines = []
+    for name in sorted(set(baseline) & set(candidate)):
+        diff = bench_metrics.diff_usage(baseline[name], candidate[name])
+        if not diff:
+            continue
+        keys = [key for key in ("peak_rss_mib", "cpu_utilization") if key in diff]
+        keys += [key for key in bench_metrics.material_usage(diff) if key not in keys]
+        parts = []
+        for key in keys:
+            row = diff[key]
+            pct = f" ({row['delta_pct']:+.1f}%)" if row["delta_pct"] is not None else ""
+            parts.append(
+                f"{bench_metrics.USAGE_LABELS[key]}="
+                f"{bench_metrics.fmt_usage(key, row['baseline'])}->"
+                f"{bench_metrics.fmt_usage(key, row['candidate'])}{pct}"
+            )
+        lines.append(f"{name}: " + " ".join(parts))
+    return lines
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Compare benchmark summary.json files and fail on regressions."
@@ -253,6 +300,12 @@ def main() -> int:
                 delta_pct=row.delta_pct,
             )
         )
+
+    resources = resource_lines(baseline_summary, candidate_summary, args.engine)
+    if resources:
+        print("Resource use (median per run; informational)")
+        for line in resources:
+            print(line)
 
     for warning in comparison_warnings:
         print(f"warning: {warning}")

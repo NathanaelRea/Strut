@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -42,3 +43,16 @@ def test_analysis_profile_events(tmp_path):
     assert profile["endValue"] >= times[-1] == times[-2]
     disabled = json.loads((tmp_path / "disabled.json").read_text())
     assert disabled["profiles"][0]["events"] == []
+
+
+def test_element_type_names_cover_every_tag():
+    root = Path(__file__).resolve().parents[2]
+    source = (root / "src/mojo/tag_types.mojo").read_text()
+    block = source.split("struct ElementTypeTag:", 1)[1].split("\n\n", 1)[0]
+    tags = dict(re.findall(r"comptime (\w+) = (\d+)", block))
+    count = int(tags.pop("Count"))
+    names = source.split("def element_type_tag_name(", 1)[1].split("\n\n\n", 1)[0]
+    named = set(re.findall(r"tag == ElementTypeTag\.(\w+):", names))
+    values = {name: int(value) for name, value in tags.items()}
+    assert count == max(values.values()) + 1
+    assert named == set(values) - {"Unknown"}

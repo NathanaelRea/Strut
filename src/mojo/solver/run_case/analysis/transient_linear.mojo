@@ -26,6 +26,7 @@ from solver.assembly.frame3d_scratch import (
     invalidate_frame3d_assembly_load_cache,
 )
 from solver.run_case.linear_solver_backend import (
+    collect_linear_solver_stats,
     LinearSolverBackend,
     clear,
     initialize_symbolic_from_pattern,
@@ -954,6 +955,7 @@ def run_transient_linear[
                 sampler.output.envelope_abs,
             )
             step_limit += more_steps
+    collect_linear_solver_stats(backend, runtime_metrics)
     save_sparse_stage(domain.assembly.sparse_stage_cache, backend, mats.pattern)
     clear(backend)
     sampler.output.finish(transient_output_files, transient_output_buffers)

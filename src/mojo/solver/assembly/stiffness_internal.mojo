@@ -661,7 +661,7 @@ def assemble_global_stiffness_and_internal_soa(
         if runtime_metrics.enabled:
             _profile_metrics_note_element_timing(
                 runtime_metrics,
-                ElementTypeTag.TwoNodeLink,
+                elements[e].type_tag,
                 Int(perf_counter_ns()) - t_elem_start,
             )
 
@@ -1651,7 +1651,7 @@ def assemble_global_stiffness_and_internal_native_soa[
         if runtime_metrics.enabled:
             _profile_metrics_note_element_timing(
                 runtime_metrics,
-                ElementTypeTag.TwoNodeLink,
+                elements[e].type_tag,
                 Int(perf_counter_ns()) - t_elem_start,
             )
 

@@ -30,6 +30,7 @@ DEFAULT_TIMEOUT_SECONDS = 600.0
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import bench_metrics
 import run_case
 
 
@@ -394,10 +395,7 @@ def _peak_rss_mb() -> float | None:
     max_rss = getattr(usage, "ru_maxrss", 0)
     if not max_rss:
         return None
-    # Linux reports kilobytes, macOS reports bytes.
-    if sys.platform == "darwin":
-        return max_rss / (1024.0 * 1024.0)
-    return max_rss / 1024.0
+    return bench_metrics.maxrss_to_mib(max_rss)
 
 
 def _sample_process_group_rss_mb(pgid: int) -> float | None:

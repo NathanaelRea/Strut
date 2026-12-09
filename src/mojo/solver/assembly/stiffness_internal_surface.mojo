@@ -35,6 +35,7 @@ from solver.assembly.stiffness_internal_shared import (
 )
 from solver.profile import (
     AnalysisProfile,
+    _profile_metrics_note_element_batch,
     _profile_metrics_note_element_timing,
 )
 from solver.run_case.input_types import ElementInput, MaterialInput, NodeInput
@@ -472,8 +473,9 @@ def _assemble_shell_soa[
             var end = Int(perf_counter_ns())
             runtime_metrics.shell_compute_ns += scatter_start - compute_start
             runtime_metrics.shell_scatter_ns += end - scatter_start
-            runtime_metrics.element_type_call_counts[ElementTypeTag.Shell] += count
-            runtime_metrics.element_type_total_ns[ElementTypeTag.Shell] += end - compute_start
+            _profile_metrics_note_element_batch(
+                runtime_metrics, ElementTypeTag.Shell, count, end - compute_start
+            )
 
 
 def _triangle_stiffness(
@@ -773,7 +775,17 @@ def _assemble_surface_native_soa_indices[
         initial,
     )
 
+    var continuum_start = 0
+    if profile.metrics.enabled:
+        continuum_start = Int(perf_counter_ns())
     shell_cache.continuum.assemble_native[S](elem_free_offsets, elem_free_pool, u, backend, F_int)
+    if profile.metrics.enabled:
+        _profile_metrics_note_element_batch(
+            profile.metrics,
+            ElementTypeTag.Continuum,
+            len(shell_cache.continuum.entries),
+            Int(perf_counter_ns()) - continuum_start,
+        )
     _assemble_shell_soa[S, False](
         assembly_model,
         assembly_state,
@@ -814,7 +826,17 @@ def _assemble_surface_soa_indices(
         F_int,
     )
 
+    var continuum_start = 0
+    if profile.metrics.enabled:
+        continuum_start = Int(perf_counter_ns())
     shell_cache.continuum.assemble_dense(u, K, F_int)
+    if profile.metrics.enabled:
+        _profile_metrics_note_element_batch(
+            profile.metrics,
+            ElementTypeTag.Continuum,
+            len(shell_cache.continuum.entries),
+            Int(perf_counter_ns()) - continuum_start,
+        )
     _assemble_shell_soa[NullMatrixSink, True](
         assembly_model,
         assembly_state,
