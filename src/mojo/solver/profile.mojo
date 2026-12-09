@@ -253,6 +253,7 @@ struct RuntimeProfileMetrics(Movable):
     var transient_line_search_sweeps: Int
     var transient_accepted_sweeps: Int
     var transient_update_tangent_discarded: Int
+    var shell_scatter_overlapped_ns: Int
     var element_type_call_counts: Array[Int, PROFILE_ELEMENT_TYPE_CAPACITY]
     var element_type_total_ns: Array[Int, PROFILE_ELEMENT_TYPE_CAPACITY]
     var linear: LinearSolverStats
@@ -282,6 +283,7 @@ struct RuntimeProfileMetrics(Movable):
         self.transient_line_search_sweeps = 0
         self.transient_accepted_sweeps = 0
         self.transient_update_tangent_discarded = 0
+        self.shell_scatter_overlapped_ns = 0
         self.element_type_call_counts = Array[Int, PROFILE_ELEMENT_TYPE_CAPACITY](fill=0)
         self.element_type_total_ns = Array[Int, PROFILE_ELEMENT_TYPE_CAPACITY](fill=0)
         self.linear = LinearSolverStats()

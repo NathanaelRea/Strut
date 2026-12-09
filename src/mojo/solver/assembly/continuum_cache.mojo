@@ -92,7 +92,7 @@ from solver.run_case.input_types import (
     SectionInput,
     ShellLayerInput,
 )
-from solver.sparse_pattern import ElementMatrixSink, SparseAssembler
+from solver.sparse_pattern import ElementMatrixSink, NullMatrixSink, SparseAssembler
 from std.os import abort
 
 
@@ -566,6 +566,45 @@ def _compute_continuum(
     var values = local.unsafe_ptr()
     for a in range(entry.element.dofs):
         force[unsafe_offset=a] = values[unsafe_offset=a]
+
+
+@fieldwise_init
+struct _ContinuumScatterContext[S: ElementMatrixSink](ImplicitlyCopyable):
+    var entries: Pointer[List[ContinuumAssemblyEntry], ImmUntrackedOrigin]
+    var forces: Pointer[List[Float64], ImmUntrackedOrigin]
+    var force_out: Pointer[List[Float64], MutUntrackedOrigin]
+    var dense_sink: Pointer[List[List[Float64]], MutUntrackedOrigin]
+    var matrix_sink: Pointer[Self.S, MutUntrackedOrigin]
+    var free_offsets: Pointer[List[Int], ImmUntrackedOrigin]
+    var free_pool: Pointer[List[Int], ImmUntrackedOrigin]
+    var tangent: Bool
+
+
+def _scatter_continuum[
+    S: ElementMatrixSink, dense: Bool
+](ctx: _ContinuumScatterContext[S], i: Int, _matrix_offset: Int, force_offset: Int):
+    """Add entry i's force, then its stiffness, which the entry holds itself."""
+    ref entry = ctx.entries[][i]
+    ref force = ctx.force_out[]
+    var local_force = ctx.forces[].unsafe_ptr().unsafe_offset(force_offset)
+    var dofs = entry.element.dofs
+    for a in range(dofs):
+        force[entry.dofs[a]] += local_force[unsafe_offset=a]
+
+    comptime if dense:
+        ref K = ctx.dense_sink[]
+        for a in range(dofs):
+            for b in range(dofs):
+                K[entry.dofs[a]][entry.dofs[b]] += entry.element.stiffness[a * dofs + b]
+    else:
+        if ctx.tangent:
+            ctx.matrix_sink[].add_element_matrix_flat(
+                entry.index,
+                ctx.free_pool[],
+                ctx.free_offsets[][entry.index],
+                dofs,
+                entry.element.stiffness,
+            )
 
 
 struct ContinuumAssemblyCache(Movable):
@@ -1390,6 +1429,7 @@ struct ContinuumAssemblyCache(Movable):
             if len(self.entries[i].composite_points) > 0 or solid.is_nonlinear():
                 work += 6 * len(solid.strains) * matrix_entries
             self.work.plan.append(work)
+        self.work.finish_plan()
 
     def asd_update_failed(self) -> Bool:
         for i in self.asd_controlled:
@@ -1640,24 +1680,24 @@ struct ContinuumAssemblyCache(Movable):
             tangent,
             self.material_dt,
         )
-        for start in range(0, length, self.work.capacity):
-            var count = min(length - start, self.work.capacity)
-            self.work.compute[_ContinuumComputeContext, _compute_continuum](ctx, start, count)
-            for i in range(count):
-                ref entry = self.entries[start + i]
-                var local_force = self.work.forces.unsafe_ptr().unsafe_offset(
-                    i * self.work.force_size
-                )
-                for a in range(entry.element.dofs):
-                    force[entry.dofs[a]] += local_force[unsafe_offset=a]
-                if tangent:
-                    sink.add_element_matrix_flat(
-                        entry.index,
-                        free_pool,
-                        free_offsets[entry.index],
-                        entry.element.dofs,
-                        entry.element.stiffness,
-                    )
+        var unused_dense: List[List[Float64]] = []
+        var scatter = _ContinuumScatterContext[S](
+            unsafe_untrack(Pointer(to=self.entries)),
+            unsafe_untrack(Pointer(to=self.work.forces)),
+            unsafe_untrack(Pointer(to=force)),
+            unsafe_untrack(Pointer(to=unused_dense)),
+            unsafe_untrack(Pointer(to=sink)),
+            unsafe_untrack(Pointer(to=free_offsets)),
+            unsafe_untrack(Pointer(to=free_pool)),
+            tangent,
+        )
+        _ = self.work.compute_and_scatter[
+            _ContinuumComputeContext,
+            _compute_continuum,
+            _ContinuumScatterContext[S],
+            _scatter_continuum[S, False],
+        ](ctx, scatter, length)
+        _ = unused_dense^
 
     def assemble_dense_element(
         mut self,
@@ -1687,20 +1727,26 @@ struct ContinuumAssemblyCache(Movable):
             True,
             self.material_dt,
         )
-        for start in range(0, length, self.work.capacity):
-            var count = min(length - start, self.work.capacity)
-            self.work.compute[_ContinuumComputeContext, _compute_continuum](ctx, start, count)
-            for i in range(count):
-                ref entry = self.entries[start + i]
-                var dofs = entry.element.dofs
-                var local_force = self.work.forces.unsafe_ptr().unsafe_offset(
-                    i * self.work.force_size
-                )
-                for a in range(dofs):
-                    force[entry.dofs[a]] += local_force[unsafe_offset=a]
-                for a in range(dofs):
-                    for b in range(dofs):
-                        K[entry.dofs[a]][entry.dofs[b]] += entry.element.stiffness[a * dofs + b]
+        var unused_sink = NullMatrixSink()
+        var unused_free: List[Int] = []
+        var scatter = _ContinuumScatterContext[NullMatrixSink](
+            unsafe_untrack(Pointer(to=self.entries)),
+            unsafe_untrack(Pointer(to=self.work.forces)),
+            unsafe_untrack(Pointer(to=force)),
+            unsafe_untrack(Pointer(to=K)),
+            unsafe_untrack(Pointer(to=unused_sink)),
+            unsafe_untrack(Pointer(to=unused_free)),
+            unsafe_untrack(Pointer(to=unused_free)),
+            True,
+        )
+        _ = self.work.compute_and_scatter[
+            _ContinuumComputeContext,
+            _compute_continuum,
+            _ContinuumScatterContext[NullMatrixSink],
+            _scatter_continuum[NullMatrixSink, True],
+        ](ctx, scatter, length)
+        _ = unused_sink^
+        _ = unused_free^
 
     def add_nonrayleigh_stiffness(
         self,

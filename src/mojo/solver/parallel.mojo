@@ -37,6 +37,33 @@ def strut_parallelize[F: def(Int) -> None](func: F, count: Int):
 
 
 @inline(.always)
+def strut_parallelize_overlapped[
+    F: def(Int) -> None, G: def() -> None
+](func: F, count: Int, caller_first: G):
+    """Run func(0..count-1) like strut_parallelize, with caller_first() on this thread first.
+
+    The workers start on func(1..count-1), then this thread runs caller_first()
+    and only then func(0). Chunk 0 therefore starts late, so func should share
+    its work dynamically, for example by claiming chunks from an atomic counter.
+    """
+    if count <= 1:
+        caller_first()
+        if count == 1:
+            func(0)
+        return
+
+    # Same rule as strut_parallelize: each task gets a pointer to `func`, the
+    # caller's closure, which lives until this call returns after group.wait().
+    var workers = parallelism_level()
+    var group = TaskGroup()
+    for i in range(1, count):
+        group._create_task(_run_task(i, Pointer(to=func)), (i - 1) % workers)
+    caller_first()
+    func(0)
+    group.wait()
+
+
+@inline(.always)
 def unsafe_untrack[
     mut: Bool, origin: Origin[mut=mut], T: AnyType, //
 ](ptr: Pointer[T, origin]) -> Pointer[T, UntrackedOrigin[mut=mut]]:

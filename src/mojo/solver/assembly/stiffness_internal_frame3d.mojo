@@ -27,7 +27,7 @@ from solver.assembly.frame3d_scratch import (
     FRAME3D_MATRIX_SIZE,
     Frame3dAssemblyScratch,
 )
-from solver.assembly.parallel_elements import element_work_boundary
+from solver.assembly.parallel_elements import element_work_boundary, ordered_element_pipeline
 from solver.assembly.stiffness_internal_shared import (
     _beam_integration_name_from_tag,
     _geom_transf_name_from_tag,
@@ -389,35 +389,48 @@ struct _Frame3dComputeContext(ImplicitlyCopyable):
     var fiber_section3d_index_by_id: Pointer[List[Int], ImmUntrackedOrigin]
 
 
-def _frame3d_compute_batch[
-    use_cached_tangent: Bool = False
-](
-    ctx: _Frame3dComputeContext,
-    mut scratch: Frame3dAssemblyScratch,
-    start: Int,
-    count: Int,
-    workers: Int,
-    tangent: Bool = True,
-):
-    """Evaluate elements [start, start + count) into scratch.matrices/forces.
+@fieldwise_init
+struct _Frame3dKernel[use_cached_tangent: Bool](ImplicitlyCopyable):
+    """Evaluates one element with a worker's scratch into a result slot.
 
-    Without `tangent`, only the forces are copied out.
-
-    Large batches use contiguous ranges. Small batches assign elements as
-    workers finish. Each worker uses its own scratch, and each element owns
-    its fiber instances, basic-force slots, and output buffers.
+    Each worker uses its own scratch, and each element owns its fiber
+    instances, basic-force slots and result slot. Worker scratch caches
+    geometry and fixed-end forces by element index. Those values do not
+    depend on the worker, and every load change invalidates them on every
+    worker together (`invalidate_frame3d_assembly_load_cache`), so any worker
+    may evaluate any element.
     """
-    var worker_scratch = scratch.workers.unsafe_ptr()
-    var worker_u = scratch.worker_u.unsafe_ptr()
-    var worker_k = scratch.worker_k.unsafe_ptr()
-    var worker_f = scratch.worker_f.unsafe_ptr()
-    var matrices = scratch.matrices.unsafe_ptr()
-    var forces = scratch.forces.unsafe_ptr()
-    var cumulative = scratch.plan.cumulative.unsafe_ptr()
 
-    def evaluate(index: Int, worker: Int) {imm}:
-        var local_idx = index - start
-        _frame3d_element_tangent_and_force[use_cached_tangent](
+    var ctx: _Frame3dComputeContext
+    var worker_scratch: Pointer[ForceBeamColumn3dScratch, MutUntrackedOrigin]
+    var worker_u: Pointer[List[Float64], MutUntrackedOrigin]
+    var worker_k: Pointer[List[List[Float64]], MutUntrackedOrigin]
+    var worker_f: Pointer[List[Float64], MutUntrackedOrigin]
+    var matrices: Pointer[Float64, MutUntrackedOrigin]
+    var forces: Pointer[Float64, MutUntrackedOrigin]
+    var tangent: Bool
+
+    @staticmethod
+    def borrow(
+        ctx: _Frame3dComputeContext, mut scratch: Frame3dAssemblyScratch, tangent: Bool
+    ) -> Self:
+        """The caller keeps `scratch` and its buffer sizes fixed while the kernel runs."""
+        return Self(
+            ctx,
+            unsafe_untrack(scratch.workers.unsafe_ptr()),
+            unsafe_untrack(scratch.worker_u.unsafe_ptr()),
+            unsafe_untrack(scratch.worker_k.unsafe_ptr()),
+            unsafe_untrack(scratch.worker_f.unsafe_ptr()),
+            unsafe_untrack(scratch.matrices.unsafe_ptr()),
+            unsafe_untrack(scratch.forces.unsafe_ptr()),
+            tangent,
+        )
+
+    @always_inline
+    def evaluate(self, index: Int, worker: Int, slot: Int):
+        """Evaluate element `index` into `slot`; without `tangent`, only its force."""
+        ref ctx = self.ctx
+        _frame3d_element_tangent_and_force[Self.use_cached_tangent](
             ctx.indices[unsafe_offset=index],
             ctx.elements[],
             ctx.node_x[],
@@ -449,22 +462,46 @@ def _frame3d_compute_batch[
             ctx.fiber_section3d_defs[],
             ctx.fiber_section3d_cells[],
             ctx.fiber_section3d_index_by_id[],
-            worker_scratch[unsafe_offset=worker],
-            worker_u[unsafe_offset=worker],
-            worker_k[unsafe_offset=worker],
-            worker_f[unsafe_offset=worker],
+            self.worker_scratch[unsafe_offset=worker],
+            self.worker_u[unsafe_offset=worker],
+            self.worker_k[unsafe_offset=worker],
+            self.worker_f[unsafe_offset=worker],
         )
-        if tangent:
-            var matrix = matrices.unsafe_offset(local_idx * FRAME3D_MATRIX_SIZE)
+        if self.tangent:
+            var matrix = self.matrices.unsafe_offset(slot * FRAME3D_MATRIX_SIZE)
             for row in range(FRAME3D_DOFS):
-                var source = worker_k[unsafe_offset=worker][row].unsafe_ptr()
+                var source = self.worker_k[unsafe_offset=worker][row].unsafe_ptr()
                 var destination = matrix.unsafe_offset(row * FRAME3D_DOFS)
                 for col in range(FRAME3D_DOFS):
                     destination[unsafe_offset=col] = source[unsafe_offset=col]
-        var force = forces.unsafe_offset(local_idx * FRAME3D_DOFS)
-        var force_source = worker_f[unsafe_offset=worker].unsafe_ptr()
+        var force = self.forces.unsafe_offset(slot * FRAME3D_DOFS)
+        var force_source = self.worker_f[unsafe_offset=worker].unsafe_ptr()
         for a in range(FRAME3D_DOFS):
             force[unsafe_offset=a] = force_source[unsafe_offset=a]
+
+
+def _frame3d_compute_batch[
+    use_cached_tangent: Bool = False
+](
+    ctx: _Frame3dComputeContext,
+    mut scratch: Frame3dAssemblyScratch,
+    start: Int,
+    count: Int,
+    workers: Int,
+    tangent: Bool = True,
+):
+    """Evaluate elements [start, start + count) into scratch.matrices/forces.
+
+    Without `tangent`, only the forces are copied out.
+
+    Large batches use contiguous ranges. Small batches assign elements as
+    workers finish.
+    """
+    var kernel = _Frame3dKernel[use_cached_tangent].borrow(ctx, scratch, tangent)
+    var cumulative = scratch.plan.cumulative.unsafe_ptr()
+
+    def evaluate(index: Int, worker: Int) {imm}:
+        kernel.evaluate(index, worker, index - start)
 
     def run(worker: Int) {imm}:
         var first = element_work_boundary(cumulative, start, count, worker, workers)
@@ -492,6 +529,106 @@ def _frame3d_compute_batch[
         strut_parallelize(run_small_batch, workers)
     else:
         strut_parallelize(run, workers)
+
+
+@always_inline
+def _frame3d_scatter_batch[
+    S: ElementMatrixSink
+](
+    frame3d_elem_indices: List[Int],
+    elem_dof_offsets: List[Int],
+    elem_dof_pool: List[Int],
+    elem_free_offsets: List[Int],
+    elem_free_pool: List[Int],
+    matrices: List[Float64],
+    forces: List[Float64],
+    start: Int,
+    count: Int,
+    first_slot: Int,
+    tangent: Bool,
+    mut backend: S,
+    mut F_int: List[Float64],
+):
+    """Add elements [start, start + count) from slots first_slot onward, in element order.
+
+    Run on the sweep's own thread, so sums match the serial loop.
+    """
+    for local_idx in range(count):
+        var e = frame3d_elem_indices[start + local_idx]
+        var slot = first_slot + local_idx
+        if tangent:
+            backend.add_element_matrix_flat(
+                e,
+                elem_free_pool,
+                elem_free_offsets[e],
+                FRAME3D_DOFS,
+                matrices,
+                slot * FRAME3D_MATRIX_SIZE,
+            )
+        var dof_offset = elem_dof_offsets[e]
+        var force_offset = slot * FRAME3D_DOFS
+        for a in range(FRAME3D_DOFS):
+            F_int[elem_dof_pool[dof_offset + a]] += forces[force_offset + a]
+
+
+def _assemble_frame3d_pipelined[
+    S: ElementMatrixSink, use_cached_tangent: Bool
+](
+    ctx: _Frame3dComputeContext,
+    mut scratch: Frame3dAssemblyScratch,
+    frame3d_elem_indices: List[Int],
+    elem_dof_offsets: List[Int],
+    elem_dof_pool: List[Int],
+    elem_free_offsets: List[Int],
+    elem_free_pool: List[Int],
+    tangent: Bool,
+    mut backend: S,
+    mut F_int: List[Float64],
+):
+    """Assemble a sweep of several batches through `ordered_element_pipeline`.
+
+    The pool computes batch k + 1 while this thread scatters batch k, so the
+    result buffers must hold two batches.
+    """
+    if (
+        len(scratch.forces) < 2 * FRAME3D_BATCH * FRAME3D_DOFS
+        or len(scratch.matrices) < 2 * FRAME3D_BATCH * FRAME3D_MATRIX_SIZE
+    ):
+        abort("frame3d pipeline needs result room for two batches")
+    var kernel = _Frame3dKernel[use_cached_tangent].borrow(ctx, scratch, tangent)
+    var indices = unsafe_untrack(Pointer(to=frame3d_elem_indices))
+    var dof_offsets = unsafe_untrack(Pointer(to=elem_dof_offsets))
+    var dof_pool = unsafe_untrack(Pointer(to=elem_dof_pool))
+    var free_offsets = unsafe_untrack(Pointer(to=elem_free_offsets))
+    var free_pool = unsafe_untrack(Pointer(to=elem_free_pool))
+    var matrices = unsafe_untrack(Pointer(to=scratch.matrices))
+    var forces = unsafe_untrack(Pointer(to=scratch.forces))
+    var sink = unsafe_untrack(Pointer(to=backend))
+    var f_int = unsafe_untrack(Pointer(to=F_int))
+
+    def evaluate(index: Int, worker: Int, slot: Int) {imm}:
+        kernel.evaluate(index, worker, slot)
+
+    def scatter(start: Int, count: Int, first_slot: Int) {imm}:
+        _frame3d_scatter_batch(
+            indices[],
+            dof_offsets[],
+            dof_pool[],
+            free_offsets[],
+            free_pool[],
+            matrices[],
+            forces[],
+            start,
+            count,
+            first_slot,
+            tangent,
+            sink[],
+            f_int[],
+        )
+
+    _ = ordered_element_pipeline(
+        scratch.plan, len(frame3d_elem_indices), FRAME3D_BATCH, evaluate, scatter
+    )
 
 
 def _assemble_frame3d_native_soa_indices[
@@ -565,7 +702,12 @@ def _assemble_frame3d_native_soa_indices[
 
     var tangent = backend.accepts_element_matrices()
     if workers > 1:
-        scratch.ensure_workers(workers, min(FRAME3D_BATCH, element_count))
+        # A sweep of several batches scatters each one while the next computes,
+        # so it keeps results for two batches.
+        var pipelined = element_count > FRAME3D_BATCH
+        scratch.ensure_workers(
+            workers, 2 * FRAME3D_BATCH if pipelined else min(FRAME3D_BATCH, element_count)
+        )
         var ctx = _Frame3dComputeContext(
             unsafe_untrack(frame3d_elem_indices.unsafe_ptr()),
             unsafe_untrack(Pointer(to=elements)),
@@ -599,42 +741,50 @@ def _assemble_frame3d_native_soa_indices[
             unsafe_untrack(Pointer(to=fiber_section3d_cells)),
             unsafe_untrack(Pointer(to=fiber_section3d_index_by_id)),
         )
-        for start in range(0, element_count, FRAME3D_BATCH):
-            var count = min(element_count - start, FRAME3D_BATCH)
-            var batch_workers = scratch.plan.worker_count(start, count)
-            var t_batch_start = 0
-            if runtime_metrics.enabled:
-                t_batch_start = Int(perf_counter_ns())
-            _frame3d_compute_batch[use_cached_tangent](
-                ctx, force_beam_column3d_scratch, start, count, batch_workers, tangent
+        var t_sweep_start = 0
+        if runtime_metrics.enabled:
+            t_sweep_start = Int(perf_counter_ns())
+        if pipelined:
+            _assemble_frame3d_pipelined[S, use_cached_tangent](
+                ctx,
+                force_beam_column3d_scratch,
+                frame3d_elem_indices,
+                elem_dof_offsets,
+                elem_dof_pool,
+                elem_free_offsets,
+                elem_free_pool,
+                tangent,
+                backend,
+                F_int,
             )
-            # Scatter on this thread in element order, so sums match the serial loop.
-            for local_idx in range(count):
-                var e = frame3d_elem_indices[start + local_idx]
-                if tangent:
-                    backend.add_element_matrix_flat(
-                        e,
-                        elem_free_pool,
-                        elem_free_offsets[e],
-                        FRAME3D_DOFS,
-                        force_beam_column3d_scratch.matrices,
-                        local_idx * FRAME3D_MATRIX_SIZE,
-                    )
-                var dof_offset = elem_dof_offsets[e]
-                var force_offset = local_idx * FRAME3D_DOFS
-                for a in range(FRAME3D_DOFS):
-                    F_int[elem_dof_pool[dof_offset + a]] += force_beam_column3d_scratch.forces[
-                        force_offset + a
-                    ]
-            if runtime_metrics.enabled:
-                # Wall time of the batch split evenly; per-element time is not observable here.
-                var per_element_ns = (Int(perf_counter_ns()) - t_batch_start) // count
-                for local_idx in range(count):
-                    _profile_metrics_note_element_timing(
-                        runtime_metrics,
-                        elem_type_tags[frame3d_elem_indices[start + local_idx]],
-                        per_element_ns,
-                    )
+        else:
+            _frame3d_compute_batch[use_cached_tangent](
+                ctx, force_beam_column3d_scratch, 0, element_count, workers, tangent
+            )
+            _frame3d_scatter_batch(
+                frame3d_elem_indices,
+                elem_dof_offsets,
+                elem_dof_pool,
+                elem_free_offsets,
+                elem_free_pool,
+                force_beam_column3d_scratch.matrices,
+                force_beam_column3d_scratch.forces,
+                0,
+                element_count,
+                0,
+                tangent,
+                backend,
+                F_int,
+            )
+        if runtime_metrics.enabled:
+            # Wall time of the sweep split evenly; per-element time is not observable here.
+            var per_element_ns = (Int(perf_counter_ns()) - t_sweep_start) // element_count
+            for idx in range(element_count):
+                _profile_metrics_note_element_timing(
+                    runtime_metrics,
+                    elem_type_tags[frame3d_elem_indices[idx]],
+                    per_element_ns,
+                )
         return
 
     var u_elem12: List[Float64] = []
