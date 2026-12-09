@@ -1,0 +1,15 @@
+{
+  "name": "strut_parity_analysis_transient_modified_newton_energy_penalty",
+  "entry_tcl": "tests/fixtures/strut_parity/analysis_nonlinear_transient_benchmark.tcl",
+  "tcl_source_version": "3.8.0",
+  "tcl_prelude": [
+    "set algoCmd {algorithm ModifiedNewton}",
+    "set testCmd {test EnergyIncr 1.0e-16 400 0}",
+    "set rayleighCmd {rayleigh 0.3 0.0 0.0 0.0}",
+    "set constraintsCmd {constraints Penalty 1.0e10 1.0e10}",
+    "set systemCmd {system ProfileSPD}"
+  ],
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true
+}
