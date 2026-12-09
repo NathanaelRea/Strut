@@ -64,14 +64,14 @@ struct QuadPoint(ImplicitlyCopyable, Movable):
         return strain
 
     def add_force(self, stress: SoilVector, bx: Float64, by: Float64, mut force: QuadVector):
-        for i in range(4):
+        comptime for i in range(4):
             force[2 * i] += self.weight * (self.dx[i] * stress[0] + self.dy[i] * stress[3])
             force[2 * i + 1] += self.weight * (self.dy[i] * stress[1] + self.dx[i] * stress[3])
             force[2 * i] -= self.weight * (self.shape[i] * bx)
             force[2 * i + 1] -= self.weight * (self.shape[i] * by)
 
     def add_stiffness(self, tangent: PlaneMatrix, mut matrix: QuadMatrix):
-        for j in range(4):
+        comptime for j in range(4):
             var x = self.dx[j]
             var y = self.dy[j]
             var d00 = self.weight * (tangent[0] * x + tangent[2] * y)
@@ -80,10 +80,10 @@ struct QuadPoint(ImplicitlyCopyable, Movable):
             var d01 = self.weight * (tangent[1] * y + tangent[2] * x)
             var d11 = self.weight * (tangent[4] * y + tangent[5] * x)
             var d21 = self.weight * (tangent[7] * y + tangent[8] * x)
-            for i in range(4):
+            comptime for i in range(4):
                 var a = self.dx[i]
                 var b = self.dy[i]
-                var index = 16 * i + 2 * j
+                comptime index = 16 * i + 2 * j
                 matrix[index] += a * d00 + b * d20
                 matrix[index + 1] += a * d01 + b * d21
                 matrix[index + 8] += b * d10 + a * d20
