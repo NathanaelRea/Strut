@@ -179,7 +179,7 @@ def test_cli_rejects_invalid_input_cache(tmp_path):
     assert result.stderr == "invalid native input cache magic\n"
 
 
-def test_automatic_query_unwinds_catch_and_replays_output(tmp_path):
+def test_positional_tcl_source_reads_committed_displacement(tmp_path):
     script = tmp_path / "query.tcl"
     (tmp_path / "trace.out").write_text("original\n")
     existing_directory = tmp_path / "existing"
@@ -230,24 +230,20 @@ source query_body.tcl
     assert existing_directory.is_dir()
 
 
-def test_automatic_keeps_staged_recorder_files(tmp_path):
-    # The live session rejects the prescribed-displacement analysis in this case.
+def test_positional_tcl_reports_unsupported_live_recorder(tmp_path):
     script = "elem_beam_contact_2dp.tcl"
     shutil.copy(ROOT / "tests/fixtures/strut_parity" / script, tmp_path)
     staged = run_cli("--input-tcl", script, "--output", "staged", cwd=tmp_path)
-    automatic = run_cli(script, "--output", "automatic", cwd=tmp_path)
-    assert staged.returncode == automatic.returncode == 0, (
-        staged.stderr,
-        automatic.stderr,
+    assert staged.returncode == 0, staged.stderr
+    assert list((tmp_path / "staged").glob("*.out"))
+    positional = run_cli(script, "--output", "positional", cwd=tmp_path)
+    assert positional.returncode == 1
+    assert "native Tcl error: recorder: unsupported interactive recorder force" in (
+        positional.stderr
     )
-    expected = {p.name: p.read_bytes() for p in (tmp_path / "staged").glob("*.out")}
-    assert expected
-    assert {
-        p.name: p.read_bytes() for p in (tmp_path / "automatic").glob("*.out")
-    } == expected
 
 
-def test_automatic_prints_output_before_script_error(tmp_path):
+def test_positional_tcl_prints_output_before_script_error(tmp_path):
     (tmp_path / "error.tcl").write_text('puts "before error"\nerror "script failed"\n')
     result = run_cli("error.tcl", cwd=tmp_path)
     assert result.returncode == 1
@@ -255,7 +251,7 @@ def test_automatic_prints_output_before_script_error(tmp_path):
     assert "script failed" in result.stderr
 
 
-def test_automatic_replays_failed_analyze_in_tcl(tmp_path):
+def test_positional_tcl_retries_failed_analyze_in_tcl(tmp_path):
     (tmp_path / "retry.tcl").write_text(
         """
 model basic -ndm 1 -ndf 1

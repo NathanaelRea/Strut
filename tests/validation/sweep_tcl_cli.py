@@ -13,7 +13,7 @@ def run(binary, mode, script, root):
     output = root / "output" / mode / script.stem
     logs = root / "logs" / mode / script.stem
     logs.mkdir(parents=True)
-    flags = {"staged": ["--input-tcl"], "live": ["--interactive-tcl"], "automatic": []}
+    flags = {"staged": ["--input-tcl"], "live": ["--interactive-tcl"], "positional": []}
     try:
         result = subprocess.run(
             [binary, *flags[mode], script.name, "--output", output],
@@ -22,7 +22,7 @@ def run(binary, mode, script, root):
             timeout=60,
         )
     except subprocess.TimeoutExpired:
-        return 124, {}, False
+        return 124, {}
     (logs / "stdout").write_bytes(result.stdout)
     (logs / "stderr").write_bytes(result.stderr)
     files = {
@@ -32,7 +32,7 @@ def run(binary, mode, script, root):
         and p.name
         not in ("analysis_time_us.txt", "phase_times_us.json", "run_progress.json")
     }
-    return result.returncode, files, (output / "run_progress.json").is_file()
+    return result.returncode, files
 
 
 def main():
@@ -45,36 +45,34 @@ def main():
     fixtures = Path(__file__).resolve().parents[1] / "fixtures/strut_parity"
     scripts = sorted(fixtures.glob("*.tcl"))
     work = args.work.resolve()
-    for mode in ("staged", "automatic", "live"):
+    for mode in ("staged", "positional", "live"):
         shutil.copytree(fixtures, work / mode)
     counts = Counter()
     for script in scripts:
         if args.names and script.stem not in args.names:
             continue
-        staged, automatic, live = (
+        staged, positional, live = (
             run(args.binary.resolve(), mode, script, work)
-            for mode in ("staged", "automatic", "live")
+            for mode in ("staged", "positional", "live")
         )
         counts["scripts"] += 1
         counts[f"staged={staged[0] == 0} live={live[0] == 0}"] += 1
-        counts["automatic success"] += automatic[0] == 0
-        if staged[0] == 0 and automatic[0] != 0:
-            counts["regressions"] += 1
-            print(script.stem, "staged success, automatic failure", flush=True)
-        if staged[0] != 0 and live[0] == 0:
-            counts["live-only recovered"] += automatic[0] == 0
-            print(script.stem, "live-only case", automatic[0], flush=True)
-        if staged[0] == automatic[0] == 0 and automatic[2]:
-            counts["staged outputs compared"] += 1
-            if staged[1] != automatic[1]:
-                counts["staged output differences"] += 1
-                print(script.stem, "staged output difference", flush=True)
+        counts["positional success"] += positional[0] == 0
+        if positional[0] != live[0]:
+            counts["live exit code differences"] += 1
+            print(
+                script.stem,
+                f"positional exit {positional[0]}, live exit {live[0]}",
+                flush=True,
+            )
+        elif live[0] == 0 and positional[1] != live[1]:
+            counts["live output differences"] += 1
+            print(script.stem, "positional and live output difference", flush=True)
     for label, count in sorted(counts.items()):
         print(label, count)
     return int(
-        counts["regressions"] != 0
-        or counts["staged output differences"] != 0
-        or counts["live-only recovered"] != counts["staged=False live=True"]
+        counts["live exit code differences"] != 0
+        or counts["live output differences"] != 0
     )
 
 

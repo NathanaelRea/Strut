@@ -396,7 +396,9 @@ analyze 6
         ("Transient", "BandGeneral", True),
     ],
 )
-def test_positional_tcl_replays_singular_analysis(tmp_path, analysis, system, damped):
+def test_positional_tcl_returns_singular_analysis_status(
+    tmp_path, analysis, system, damped
+):
     integrator = "LoadControl 1" if analysis == "Static" else "Newmark 0.5 0.25"
     analyze_args = "1" if analysis == "Static" else "1 0.1"
     damping = "damping SecStif 1 0.001\n" if damped else ""
@@ -426,7 +428,7 @@ puts stdout continued
     )
     solver = find_solver(ROOT)
     # OpenSees 3.8.0 returns -3 to Tcl, then executes the next command.
-    for mode, flags in (("live", ["--interactive-tcl"]), ("automatic", [])):
+    for mode, flags in (("live", ["--interactive-tcl"]), ("positional", [])):
         run = subprocess.run(
             [solver, *flags, script, "--output", tmp_path / mode],
             capture_output=True,
@@ -436,7 +438,7 @@ puts stdout continued
         assert run.stdout.splitlines() == ["analyze=-3", "continued"]
 
 
-def test_positional_tcl_falls_back_to_plain_staging_without_duplicate_effects(tmp_path):
+def test_positional_tcl_runs_record_and_writes_once(tmp_path):
     from scripts.command_coverage import opensees_binary
 
     try:

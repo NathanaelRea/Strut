@@ -57,7 +57,7 @@ def _run(directory, script, *, reference=False, flags=(), options=()):
     return result
 
 
-def test_replay_rolls_back_directories_created_by_open(tmp_path):
+def test_positional_tcl_creates_directories_for_open(tmp_path):
     result = _run(
         tmp_path,
         """\
@@ -82,7 +82,7 @@ close $channel
         ((), (), "r.out"),
         (("--interactive-tcl",), ("--replay-mode", "live"), "__strut_domains/1/r.out"),
     ],
-    ids=["staged", "interactive", "automatic", "live-replay"],
+    ids=["staged", "interactive", "positional", "live-replay"],
 )
 def test_recorder_file_can_be_reused_after_removal(
     tmp_path, family, flags, options, output_path
@@ -141,7 +141,9 @@ def test_staged_parity_compares_timed_two_node_reaction_envelopes(tmp_path, resp
 
 
 @pytest.mark.parametrize("previous", [None, b"previous run\n"])
-def test_failed_staged_solve_rolls_back_recorder_files(tmp_path, previous):
+def test_positional_tcl_skips_success_recorders_after_failed_analysis(
+    tmp_path, previous
+):
     script = (
         """\
 if {[file exists active.out]} {

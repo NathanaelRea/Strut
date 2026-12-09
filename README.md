@@ -26,7 +26,7 @@ uv tool install strut-fea
 strut Example_1.tcl
 ```
 
-Recorder output goes to `Example_1/`. Use `--output` to choose another directory. Positional Tcl scripts start in staged mode and restart live when they need analysis results during execution or use a command that requires live mode. Use `--interactive-tcl` to start live or `--input-tcl` to run staged only.
+Recorder output goes to `Example_1/`. Use `--output` to choose another directory. Positional Tcl scripts and `--interactive-tcl` run live, so analysis results are available as the script runs. Use `--input-tcl` for staged evaluation.
 
 Run JSON cases with `strut model.json` and binary input caches with `strut model.bin`. Both default to a `model/` output directory next to the input file.
 

@@ -1497,8 +1497,15 @@ selection reaches the built element.
 
 - **Source** `SRC/analysis/handler/TransformationConstraintHandler.cpp` enumerates domain and load-pattern SP constraints together. `SRC/analysis/dof_grp/TransformationDOF_Group.cpp`, in `addSP_Constraint`, stores one SP pointer per DOF. `SRC/domain/constraints/ImposedMotionSP.cpp`, in `applyConstraint`, writes nodal velocity and acceleration and leaves displacement application to the handler.
 - **Effect** Ex7's multiple-support script fixes its support DOFs, initializes the transient analysis with `eigen`, and adds imposed motions to those DOFs afterward. The pinned Tcl run keeps the support displacement zero at the first transient step. Adding the motion before initializing the handler yields a nonzero prescribed support displacement instead.
-- **Strut** retains the pre-motion eigen command in the staged data and emits it before the support pattern in generated Tcl. The solver retains the original fixed-displacement treatment for this case.
+- **Strut** retains the pre-motion eigen command in the staged data and emits it before the support pattern in generated Tcl. Live Tcl tracks the same initialization after switching from penalty gravity to Transformation. The solver retains the original fixed-displacement treatment for this case.
 - **Cases** `opensees_example_ex7_frame3d_analyze_dynamic_eq_multiplesupport`. The original and generated Tcl histories pass the harness's parser check with the initialization order preserved.
+
+## Uniform excitation can leave Newmark's initial velocity unchanged
+
+- **Source** `SRC/domain/pattern/UniformExcitation.cpp`, `setDomain`, sets the committed nodal velocity. `SRC/domain/domain/Domain.cpp`, `addLoadPattern`, leaves the domain stamp unchanged for a pattern without SP constraints. `SRC/analysis/analysis/DirectIntegrationAnalysis.cpp`, `eigen` and `domainChanged`, initializes Newmark's stored velocity before the pattern is added.
+- **Effect** After the transient eigen solve, `nodeVel` can report the pattern's `-vel0`, but the first Newmark step uses the velocity stored before the pattern. With either the specified `-vel0` or zero, OpenSees 3.8.0 Tcl produces the same first-step displacement in Ex8.
+- **Strut** Batch Tcl and the live 3D diaphragm transition carry the pre-pattern initial velocity into the transient solve.
+- **Parity** `opensees_example_ex8_genericframe3d_analyze_dynamic_sine_uniform`.
 
 ## ForceBeamColumn2d section forces can jump under roundoff-sized perturbations
 
@@ -3746,8 +3753,15 @@ deformation would need the tangent at assignment time.
 
 - **Source** `SRC/recorder/NodeRecorder.cpp`, `NodeRecorder::initialize`.
 - **Effect** The recorder skips missing node tags and still emits timestamps when the selection contains no valid nodes and the script requests `-time` or `-load`.
-- **Strut** The staged recorder skips the empty selection and produces no file. Positional Tcl recovers the same staged output when live pattern removal is unavailable.
+- **Strut** The staged recorder skips the empty selection and produces no file.
 - **Parity** `OpenSeesSource/EXAMPLES/ExampleScripts/coupledZeroLength.tcl` requests node 4 in a domain containing only nodes 1 and 2.
+
+## Changing Tcl constraint handlers affects the next analysis object
+
+- **Source** `SRC/tcl/commands.cpp`, `specifyConstraintHandler` and `specifyAnalysis`.
+- **Effect** OpenSees 3.8.0 Tcl accepts a replacement handler after analysis creation. The existing analysis keeps its original handler, even if the script repeats `analysis Static`. Switching from `analysis Static` to `analysis Transient` creates an analysis with the new handler and warns if the script skipped `wipeAnalysis`.
+- **Strut** On 3D rigid-diaphragm models with penalty gravity, live Tcl keeps the gravity handler until the script creates a different analysis. The new analysis can use the prepared Transformation layout and the committed gravity state.
+- **Parity** `opensees_example_ex8_genericframe3d_analyze_dynamic_sine_uniform` replaces the gravity handler before creating the transient analysis and querying its eigenvalues.
 
 ## Tcl query display precision varies by command
 

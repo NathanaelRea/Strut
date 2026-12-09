@@ -2221,8 +2221,10 @@ def _prepare_benchmark_case(
             replay_mode = data.get("replay_tcl")
             if replay_mode or case.interactive_tcl:
                 entry.update(interactive_tcl=strut_entry, replay_tcl=replay_mode)
+                entry["strut_tcl_mode"] = "live"
             else:
                 entry["input_tcl"] = strut_entry
+                entry["strut_tcl_mode"] = "batch"
         if not reference:
             return entry
         runtime = stage("opensees")

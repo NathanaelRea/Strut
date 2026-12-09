@@ -11,13 +11,8 @@ from tag_types import AnalysisAlgorithmTag, IntegratorTypeTag
 from frontends.opensees.commands.stochastic_process import definition_commands
 from frontends.opensees.commands.log_file import configure_log, write_diagnostic
 from .files import (
-    TclFileJournal,
-    FILE_JOURNAL,
+    FILE_PATH_HELPERS,
     LOG_PUTS,
-    enable_file_journal,
-    finish_tcl_journal,
-    read_file_journal,
-    save_tcl_file,
 )
 from std.ffi import external_call
 from std.memory.alloc import unsafe_alloc
@@ -174,7 +169,6 @@ struct _TclSessionScript:
     var metadata: List[String]
     var model_metadata: ModelMetadata
     var registrations: List[Raw]
-    var journal_files: Bool
 
     def __init__(
         out self,
@@ -183,7 +177,6 @@ struct _TclSessionScript:
         replay_mode: String,
         compute_only: Bool,
         var scratch: String,
-        journal_files: Bool,
     ):
         self.output = output^
         self.scratch = scratch^
@@ -196,7 +189,6 @@ struct _TclSessionScript:
         self.metadata = []
         self.model_metadata = ModelMetadata()
         self.registrations = []
-        self.journal_files = journal_files
         self.session = OpenSeesSession(
             source^, self.scratch + "/1", replay_mode != "", compute_only, scoped_patterns=True
         )
@@ -266,8 +258,6 @@ struct _TclSessionScript:
                 if self.modal_recorders[i].name == name and not self.modal_recorders[i].active:
                     _ = self.modal_recorders.pop(i)
             var path = self.modal_recorder_path(name)
-            if self.journal_files:
-                save_tcl_file(interp, path, create_parent=not self.session.live)
             if not self.session.live:
                 make_output_dir(dirname(path))
             Path(path).write_text("")
@@ -341,7 +331,7 @@ struct _TclSessionScript:
                     for row in physical:
                         output.write(prefix + row + "\n")
 
-    def track_recorder(mut self, interp: Raw, args: TclArgs, start: Int) raises:
+    def track_recorder(mut self, args: TclArgs, start: Int) raises:
         if self.session.compute_only or start == len(self.session.builder.input.recorders):
             return
         var source = RecorderSource(args)
@@ -454,14 +444,10 @@ struct _TclSessionScript:
                     require(False, "interactive recorder " + args.token(args.count() - 1))
         if group.name.startswith("/"):
             group.sink_path = group.name
-            if self.journal_files:
-                save_tcl_file(interp, group.sink_path)
         elif not self.session.live or not group.include_time:
             group.sink_path = (
                 self.output + "/" + self.recorder_relative(group.name, self.session.live)
             )
-            if self.journal_files:
-                save_tcl_file(interp, group.sink_path, create_parent=True)
         else:
             # The script reads the time column. The replay artifact omits it.
             group.sink_path = self.session.output + "/__streams/" + String(group.tag)
@@ -562,13 +548,9 @@ struct _TclSessionScript:
             relative = "__strut_domains/" + String(self.domain) + "/" + relative
         return relative^
 
-    def publish_recorder(
-        self, interp: Raw, name: String, text: String, domain_output: Bool
-    ) raises -> String:
+    def publish_recorder(self, name: String, text: String, domain_output: Bool) raises -> String:
         var relative = self.recorder_relative(name, domain_output)
         var destination = self.output + "/" + relative
-        if self.journal_files:
-            save_tcl_file(interp, destination, create_parent=True)
         make_output_dir(dirname(destination))
         Path(destination).write_text(text)
         return relative^
@@ -583,8 +565,6 @@ struct _TclSessionScript:
             var relative = self.recorder_relative(group.name, self.session.live)
             var destination = self.output + "/" + relative
             if destination != group.sink_path:
-                if self.journal_files:
-                    save_tcl_file(interp, destination, create_parent=True)
                 make_output_dir(dirname(destination))
                 if group.category == "recorder_time":
                     copy_recorder_rows(group.sink_path, destination, False)
@@ -602,7 +582,7 @@ struct _TclSessionScript:
         if self.session.live:
             for i in range(len(self.modal_recorders)):
                 ref recorder = self.modal_recorders[i]
-                var relative = self.publish_recorder(interp, recorder.name, recorder.text, True)
+                var relative = self.publish_recorder(recorder.name, recorder.text, True)
                 self.metadata.append(
                     json_string(relative)
                     + ': {"category": "modal_eigen", "include_time": '
@@ -741,8 +721,6 @@ def _builder_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
             result(interp, "")
             return 0
         if command == "logFile":
-            if state[].journal_files and args.count() > 1:
-                save_tcl_file(interp, args.word(1))
             if not configure_log(args):
                 return 1
             return eval(interp, LOG_PUTS)
@@ -879,7 +857,7 @@ def _builder_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
             if algorithm_recorder:
                 for i in range(recorder_start, len(state[].session.builder.input.recorders)):
                     state[].session.builder.input.recorders[i].algorithm_iteration = True
-            state[].track_recorder(interp, args, recorder_start)
+            state[].track_recorder(args, recorder_start)
         if command in ["getNodeLoadData", "getEleLoadData"]:
             render_load_data(interp, reply)
         elif command == "nodeBounds" and len(state[].session.builder.nodes) == 0:
@@ -1105,7 +1083,6 @@ def run_tcl_session_script(
     output_path: String,
     replay_mode: String,
     compute_only: Bool = False,
-    journal_files: Bool = False,
 ) raises -> Int:
     var temp_dir = getenv("TMPDIR")
     if temp_dir == "":
@@ -1117,9 +1094,7 @@ def run_tcl_session_script(
         raise Error("could not create a temporary Tcl session directory")
     var scratch = tcl_string(created)
     try:
-        return _run_tcl_session_script(
-            input_path, output_path, replay_mode, compute_only, scratch, journal_files
-        )
+        return _run_tcl_session_script(input_path, output_path, replay_mode, compute_only, scratch)
     finally:
         var remove_file: def(Raw, Raw, Int32, Raw) thin -> Int32 = _remove_session_file
         # FTW_DEPTH removes children first. FTW_PHYS prevents following symlinks.
@@ -1133,7 +1108,6 @@ def _run_tcl_session_script(
     replay_mode: String,
     compute_only: Bool,
     scratch: String,
-    journal_files: Bool,
 ) raises -> Int:
     var script = realpath(input_path)
     var state = _TclSessionScript(
@@ -1142,7 +1116,6 @@ def _run_tcl_session_script(
         replay_mode.copy(),
         compute_only,
         scratch.copy(),
-        journal_files,
     )
     var interp = create_interpreter()
     var context = Raw(unsafe_from_address=Int(Pointer(to=state)))
@@ -1241,7 +1214,7 @@ def _run_tcl_session_script(
                 if {$subcommand eq "mkdir"} {
                     foreach name $args {
                         set target [::strut_session_file normalize [strut_session_file_path $name]]
-                        ::strut_io::mkdir $target
+                        ::strut_session_file mkdir $target
                     }
                     return {}
                 }
@@ -1272,10 +1245,7 @@ def _run_tcl_session_script(
                     }
                 } elseif {$mode in {w a a+}} {
                     set resolved [::strut_session_file normalize [strut_session_write_path $path]]
-                    ::strut_io::mkdir [::strut_session_file dirname $resolved]
-                    if {[info exists ::strut_journal_files]} {
-                        ::strut_io::save_for_replay $resolved
-                    }
+                    ::strut_session_file mkdir [::strut_session_file dirname $resolved]
                 } else {
                     return [strut_unsupported_session "open mode $mode"]
                 }
@@ -1325,10 +1295,8 @@ def _run_tcl_session_script(
                 uplevel 1 [list ::strut_session_source -encoding utf-8 $resolved]
             }
         """
-        if eval(interp, setup + FILE_JOURNAL) != 0:
+        if eval(interp, setup + FILE_PATH_HELPERS) != 0:
             raise Error(result_string(interp))
-        if journal_files:
-            expect(enable_file_journal(interp) == 0, result_string(interp))
         _register(
             interp,
             context,
@@ -1622,7 +1590,6 @@ def _run_tcl_session_script(
         if state.exit_code:
             # TCL_CANCEL_UNWIND still prevents evaluation on the script interpreter.
             # Recorder formatting needs Tcl's format command after the solver has stopped.
-            state.journal_files = False
             var formatting_interp = create_interpreter()
             try:
                 state.finish_domain(formatting_interp)
@@ -1633,9 +1600,6 @@ def _run_tcl_session_script(
         state.finish_output()
         return state.exit_code.or_else(0)
     finally:
-        var journal = read_file_journal(interp) if journal_files else TclFileJournal()
         external_call["Tcl_DeleteInterp", NoneType](interp)
         for registration in state.registrations:
             _release_command(registration)
-        if journal_files:
-            finish_tcl_journal(journal, state.unsupported != "")

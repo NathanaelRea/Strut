@@ -27,11 +27,6 @@ _PR_REPRESENTATIVES = {
     "opensees_example_ex8_genericframe3d_analyze_dynamic_sine_multiplesupport": (
         "opensees_example_ex7_frame3d_analyze_dynamic_sine_multiplesupport"
     ),
-    # Both use displacement control after gravity on rigid-diaphragm RC fiber
-    # frames with response comparison; Ex7 takes fewer pushover steps.
-    "opensees_example_ex8_genericframe3d_analyze_static_push": (
-        "opensees_example_ex7_frame3d_analyze_static_push"
-    ),
     # Gallery copies of the same source examples, or duplicate manifests.
     "gallery_corotational02_05_test05_force_linear02": (
         "gallery_corotational02_05_test05_force_linear"
@@ -213,7 +208,7 @@ def _case_params():
 
 
 @pytest.mark.parametrize("case_path", _case_params())
-def test_parity_case(case_path: Path):
+def test_parity_case(case_path: Path, tmp_path: Path):
     if not case_path.exists():
         pytest.fail(f"missing parity case: {case_path}")
 
@@ -226,6 +221,50 @@ def test_parity_case(case_path: Path):
         )
     except subprocess.CalledProcessError as exc:
         pytest.fail(f"parity failed for {case_path.name} (exit {exc.returncode})")
+
+    case_name = case_path.parent.name
+    if (
+        case_path.name == "direct_tcl_case.json"
+        and case_name.startswith(("opensees_example_ex7_", "opensees_example_ex8_"))
+        and "_analyze_" in case_name
+    ):
+        manifest = _load_case_data(case_path)
+        if not (manifest.get("replay_tcl") or manifest.get("interactive_tcl")):
+            _check_live_frame_example(case_path, tmp_path)
+
+
+def _check_live_frame_example(case_path: Path, work: Path):
+    from scripts.ab_compare import _resolved_input
+    from scripts.compare_case import _compare_output_dirs
+    from scripts.run_case import (
+        _merge_direct_tcl_manifest_metadata,
+        _normalize_reference_outputs,
+    )
+    from scripts.solver_runner import find_solver
+
+    # Reuse the batch comparison's typed recorder metadata and normalized
+    # reference histories, including its grouping of related response columns.
+    case_dir = case_path.parent
+    data = _merge_direct_tcl_manifest_metadata(
+        _load_case_data(case_dir / "generated/recorders.json"), case_path
+    )
+    _, (_, entry) = _resolved_input(case_path, work)
+    solver = find_solver(_repo_root())
+    modes = [("live", ["--interactive-tcl"])]
+    if (
+        case_dir.name
+        == "opensees_example_ex8_genericframe3d_analyze_dynamic_sine_uniform"
+    ):
+        modes.append(("positional", []))
+    for mode, flags in modes:
+        output = work / mode
+        output.mkdir()
+        subprocess.run(
+            [solver, *flags, entry, "--output", output], cwd=output, check=True
+        )
+        _normalize_reference_outputs(data, output, native=True)
+        failures = _compare_output_dirs(data, case_dir / "reference", output)
+        assert not failures, "\n".join([f"{case_dir.name} ({mode})", *failures])
 
 
 @pytest.mark.requires_pinned_fixtures(
