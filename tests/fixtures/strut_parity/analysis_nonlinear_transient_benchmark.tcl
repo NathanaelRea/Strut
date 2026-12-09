@@ -4,8 +4,10 @@
 # OpenSees leaves out of stiffness-proportional Rayleigh damping.
 # Expects tcl_prelude to define algoCmd, testCmd and rayleighCmd. constraintsCmd
 # (Transformation, Penalty or Lagrange), systemCmd, pushAlgoCmd (the algorithm
-# of the final static push: algoCmd by default, none when empty) and
-# recordModes are optional. Defaults are provided for standalone runs.
+# of the final static push: algoCmd by default, none when empty), recordModes
+# and supportMotion (also drive the base node through a MultipleSupport
+# pattern, so damping acts through the support velocity) are optional.
+# Defaults are provided for standalone runs.
 # Initial-stiffness damping (betaKinit) is left out: Strut differs from
 # OpenSees by about 0.2% with it on this model, even with `-doRayleigh 1`.
 wipe
@@ -96,6 +98,18 @@ eval $testCmd
 eval $algoCmd
 integrator Newmark 0.5 0.25
 analysis Transient
+# The base spring then links a moving support to the column. As in the
+# OpenSees multiple-support examples, eigen runs before the support pattern.
+# The motion ends inside the first call: on the first step of each call, Strut
+# still damps the excluded spring through the support columns.
+if {[info exists supportMotion] && $supportMotion} {
+    eigen 1
+    timeSeries Trig 4 0.1 0.5 0.4 -factor 0.4
+    pattern MultipleSupport 4 {
+        groundMotion 1 Plain -disp 4
+        imposedSupportMotion 1 1 1
+    }
+}
 # Split calls, with a time step change in between and a return to the first.
 foreach {steps dt} {
     30 0.02

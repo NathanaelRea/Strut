@@ -1973,6 +1973,14 @@ def run_transient_nonlinear(
         rayleigh_beta_k_init != 0.0 or need_initial_tangent
     )
     var need_comm_damp_tangent = need_link_rayleigh_filter and rayleigh_beta_k_comm != 0.0
+    # The iteration's link filter feeds the current-stiffness term. It also
+    # takes the excluded links out of the support columns of imposed motions.
+    # The committed-stiffness term copies those columns at commit when no
+    # sweep assembles the accepted state again, as when NormUnbalance accepts.
+    var need_iteration_link_filter = need_link_rayleigh_filter and (
+        need_current_damp_tangent
+        or (need_comm_damp_tangent and not use_penalty and len(mats.supports.dofs) > 0)
+    )
     var backend = LinearSolverBackend()
     # ModifiedNewton -initial forms the same K_eff at every step while dt and
     # the damping stay fixed. Keep its factors instead of factoring it again.
@@ -2856,9 +2864,10 @@ def run_transient_nonlinear(
                     profile.close(PROFILE_FRAME_CONSTRAINTS)
                 reaction_internal_current = True
                 # Only the current-stiffness Rayleigh term reads the filtered
-                # link matrices here. The main assembly has already set every
-                # link at this displacement.
-                if need_link_rayleigh_filter and need_current_damp_tangent:
+                # link matrices here. The filtered support columns also reach
+                # the committed-stiffness term at commit. The main assembly has
+                # already set every link at this displacement.
+                if need_iteration_link_filter:
                     _assemble_link_filter_pair(
                         model.assembly,
                         domain.assembly,
@@ -2867,12 +2876,13 @@ def run_transient_nonlinear(
                         elem_free_pool,
                         F_link_scratch,
                     )
-                    link_filtered_values(
-                        mats.k_current_damp,
-                        mats.assembler.values,
-                        mats.k_link_all,
-                        mats.k_link_rayleigh,
-                    )
+                    if need_current_damp_tangent:
+                        link_filtered_values(
+                            mats.k_current_damp,
+                            mats.assembler.values,
+                            mats.k_link_all,
+                            mats.k_link_rayleigh,
+                        )
                 elif need_current_damp_tangent or modified_newton_current_damp:
                     copy_values(mats.k_current_damp, mats.assembler.values)
                 if rayleigh_beta_k != 0.0 and len(mats.assembler.support_values) > 0:
@@ -3882,6 +3892,9 @@ def run_transient_nonlinear(
                         mats.element_rayleigh_support_committed,
                     )
                 copy_values(mats.k_comm, mats.assembler.values)
+                # The support columns of the last assembly. The iteration's link
+                # filter has already filtered them unless a later assembly
+                # replaced them. The commit-time filter below comes too late.
                 mats.support_k_comm = mats.assembler.support_values.copy()
                 mats.ssp_quad_up_rayleigh.capture_committed(
                     mats.assembler, shell_cache, elem_dof_offsets, elem_free_pool
