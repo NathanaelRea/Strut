@@ -23,7 +23,10 @@ for attempt in 1 2 3; do
     exit 0
   fi
   cat "$row" >> history.jsonl
-  git add history.jsonl
+  # Publish the dashboard from main with each row; Pages serves this branch.
+  cp "$source_worktree/benchmark/dashboard/index.html" index.html
+  touch .nojekyll
+  git add history.jsonl index.html .nojekyll
   git commit -m "Record benchmark for ${MAIN_SHA:0:12}"
   if git -C "$source_worktree" push origin "$(git rev-parse HEAD):refs/heads/bench-data"; then exit 0; fi
   if [[ "$attempt" == 3 ]]; then break; fi

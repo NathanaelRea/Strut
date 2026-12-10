@@ -849,6 +849,19 @@ def _cpu_fingerprint() -> str:
     return hashlib.sha256(flags).hexdigest()[:16]
 
 
+def _cpu_simd() -> str:
+    try:
+        line = next(
+            line
+            for line in Path("/proc/cpuinfo").read_text().splitlines()
+            if line.startswith("flags")
+        )
+    except (OSError, StopIteration):
+        return "other"
+    flags = set(line.split(":", 1)[-1].split())
+    return "avx512" if "avx512f" in flags else "avx2" if "avx2" in flags else "other"
+
+
 def _cpu_model() -> str:
     try:
         for line in Path("/proc/cpuinfo").read_text().splitlines():
@@ -1078,6 +1091,7 @@ def cmd_compare(args: argparse.Namespace) -> int:
         payload = {
             "cpu_model": _cpu_model(),
             "cpu_fingerprint": _cpu_fingerprint(),
+            "cpu_simd": _cpu_simd(),
             "geomean": _geomean(results),
             "hardware_counters_unavailable_reason": perf_reason or None,
             "cases": cases,
