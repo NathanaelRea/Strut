@@ -33,7 +33,7 @@ from solver.parallel import (
     unsafe_untrack,
 )
 from std.collections import Array, List
-from std.math import fma, isfinite, sqrt
+from std.math import fma, iota, isfinite, sqrt
 from std.memory import unsafe_memset_zero
 from std.memory.alloc import unsafe_alloc
 from std.atomic import Atomic, Ordering
@@ -44,7 +44,7 @@ from solver.linear_trace import LinearTrace
 from solver.panel_update import PanelUpdate
 from solver.simd_contiguous import FLOAT64_REDUCTION_WIDTH, FLOAT64_SIMD_WIDTH
 from std.sys import CompilationTarget, num_performance_cores
-from std.sys.intrinsics import llvm_intrinsic
+from std.sys.intrinsics import llvm_intrinsic, masked_load, masked_store
 from std.ffi import external_call
 from std.time import perf_counter_ns
 from strut_gpu import GpuLdlt, gpu_build_enabled, require_gpu_backend
@@ -1410,51 +1410,68 @@ def _dot_tail2_block[
 
 
 @always_inline
-def _update_runs[
-    rank: Int
-](
+def _lane_mask(count: Int) -> SIMD[DType.bool, FLOAT64_SIMD_WIDTH]:
+    # The lanes below `count`.
+    comptime Lane = SIMD[DType.int64, FLOAT64_SIMD_WIDTH]
+    return iota[DType.int64, FLOAT64_SIMD_WIDTH]().lt(Lane(count))
+
+
+# The scalar update path applies up to this many source columns per pass
+# over a target run, keeping the run's vectors in registers between them.
+comptime _RUN_CHUNK = 8
+
+
+@always_inline
+def _update_runs(
     dst: Pointer[Float64, MutUntrackedOrigin],
-    a: Pointer[Float64, MutUntrackedOrigin],
-    b: Pointer[Float64, MutUntrackedOrigin],
-    c: Pointer[Float64, MutUntrackedOrigin],
-    d: Pointer[Float64, MutUntrackedOrigin],
+    factor: Pointer[Float64, MutUntrackedOrigin],
+    sources: Pointer[Int, MutUntrackedOrigin],
+    weights: Pointer[Float64, MutUntrackedOrigin],
+    rank: Int,
     mapped: Pointer[Int32, MutUntrackedOrigin],
     runs: Pointer[Int32, MutUntrackedOrigin],
     first: Int,
     count: Int,
-    alpha: Float64,
-    beta: Float64,
-    gamma: Float64,
-    delta: Float64,
 ):
-    var i = first
-    while i < count:
-        var end = Int(runs[unsafe_offset=i])
-        if end - i < FLOAT64_SIMD_WIDTH:
-            # Scatter short segments without setting up a vector loop.
-            for k in range(i, end):
-                var j = Int(mapped[unsafe_offset=k])
-                var value = fma(a[unsafe_offset=k], alpha, dst[unsafe_offset=j])
-
-                comptime if rank == 4:
-                    value = fma(b[unsafe_offset=k], beta, value)
-                    value = fma(c[unsafe_offset=k], gamma, value)
-                    value = fma(d[unsafe_offset=k], delta, value)
-                dst[unsafe_offset=j] = value
-        else:
-            _update_columns[rank](
-                dst.unsafe_offset(Int(mapped[unsafe_offset=i])),
-                a.unsafe_offset(i),
-                b.unsafe_offset(i),
-                c.unsafe_offset(i),
-                d.unsafe_offset(i),
-                end - i,
-                alpha,
-                beta,
-                gamma,
-                delta,
-            )
-        i = end
+    # Add weights[k] times source column k, whose row i is at
+    # factor[sources[k] + i], to rows first..count-1 of one target column,
+    # whose row i is at dst[mapped[i]]. runs[i] ends the contiguous run of
+    # target rows that holds row i. Every entry gets one FMA per source
+    # column in ascending order, as a pass per column gives it; storing
+    # between chunks of columns is exact. Short runs use masked lanes.
+    comptime lanes = FLOAT64_SIMD_WIDTH
+    comptime Vec = SIMD[DType.float64, lanes]
+    for chunk in range(0, rank, _RUN_CHUNK):
+        var chunk_end = min(rank, chunk + _RUN_CHUNK)
+        var i = first
+        while i < count:
+            var end = Int(runs[unsafe_offset=i])
+            var target = dst.unsafe_offset(Int(mapped[unsafe_offset=i]))
+            var length = end - i
+            var q = 0
+            while q + lanes <= length:
+                var value = target.unsafe_load[width=lanes, alignment=1](q)
+                for k in range(chunk, chunk_end):
+                    var source = factor.unsafe_offset(sources[unsafe_offset=k] + i + q)
+                    value = fma(
+                        source.unsafe_load[width=lanes, alignment=1](0),
+                        Vec(weights[unsafe_offset=k]),
+                        value,
+                    )
+                target.unsafe_store[width=lanes, alignment=1](q, value)
+                q += lanes
+            if q < length:
+                var mask = _lane_mask(length - q)
+                var value = masked_load[lanes](target.unsafe_offset(q), mask, Vec(0))
+                for k in range(chunk, chunk_end):
+                    var source = factor.unsafe_offset(sources[unsafe_offset=k] + i + q)
+                    value = fma(
+                        masked_load[lanes](source, mask, Vec(0)),
+                        Vec(weights[unsafe_offset=k]),
+                        value,
+                    )
+                masked_store[lanes](value, target.unsafe_offset(q), mask)
+            i = end
 
 
 # Each microtile keeps all of its output in SIMD registers across the rank
@@ -1469,7 +1486,34 @@ comptime _PACK_LEFT = (_CACHE_ROWS // _TILE_ROWS) * (_TILE_ROWS * _MAX_PANEL_COL
 comptime _PACK_RIGHT = ((_MAX_PANEL_COLS + _TILE_COLS - 1) // _TILE_COLS) * (
     _TILE_COLS * _MAX_PANEL_COLS + 8
 )
-comptime _PACK_WORK = _PACK_LEFT + _PACK_RIGHT + _TILE_ROWS * _WIDE_TILE_COLS
+comptime _PACK_WORK = _PACK_LEFT + _PACK_RIGHT
+comptime _TileVec = SIMD[DType.float64, FLOAT64_SIMD_WIDTH]
+comptime _LaneMask = SIMD[DType.bool, FLOAT64_SIMD_WIDTH]
+
+
+@always_inline
+def _tile_products[
+    tile_cols: Int
+](
+    lhs: Pointer[Float64, MutUntrackedOrigin],
+    rhs: Pointer[Float64, MutUntrackedOrigin],
+    rank: Int,
+    mut top: Array[_TileVec, tile_cols],
+    mut bottom: Array[_TileVec, tile_cols],
+):
+    # Add the packed products of each source column in ascending order to a
+    # tile held in registers: one FMA per entry and source column.
+    comptime lanes = FLOAT64_SIMD_WIDTH
+    for k in range(rank):
+        var a = lhs.unsafe_offset(k * _TILE_ROWS)
+        var b = rhs.unsafe_offset(k * tile_cols)
+        var lo = a.unsafe_load[width=lanes, alignment=1](0)
+        var hi = a.unsafe_load[width=lanes, alignment=1](lanes)
+
+        comptime for j in range(tile_cols):
+            var weight = _TileVec(b[unsafe_offset=j])
+            top[j] = fma(lo, weight, top[j])
+            bottom[j] = fma(hi, weight, bottom[j])
 
 
 def _gemm_tile[
@@ -1483,9 +1527,8 @@ def _gemm_tile[
     row_offsets: Pointer[Int32, MutUntrackedOrigin],
 ):
     comptime lanes = FLOAT64_SIMD_WIDTH
-    comptime Vec = SIMD[DType.float64, lanes]
-    var top = Array[Vec, tile_cols](fill=Vec(0))
-    var bottom = Array[Vec, tile_cols](fill=Vec(0))
+    var top = Array[_TileVec, tile_cols](fill=_TileVec(0))
+    var bottom = Array[_TileVec, tile_cols](fill=_TileVec(0))
     var gather_lo = SIMD[DType.int32, lanes](0)
     var gather_hi = SIMD[DType.int32, lanes](0)
 
@@ -1502,16 +1545,7 @@ def _gemm_tile[
         else:
             top[j] = ptr.unsafe_load[width=lanes, alignment=1](0)
             bottom[j] = ptr.unsafe_load[width=lanes, alignment=1](lanes)
-    for k in range(rank):
-        var a = lhs.unsafe_offset(k * _TILE_ROWS)
-        var b = rhs.unsafe_offset(k * tile_cols)
-        var lo = a.unsafe_load[width=lanes, alignment=1](0)
-        var hi = a.unsafe_load[width=lanes, alignment=1](lanes)
-
-        comptime for j in range(tile_cols):
-            var weight = Vec(b[unsafe_offset=j])
-            top[j] = fma(lo, weight, top[j])
-            bottom[j] = fma(hi, weight, bottom[j])
+    _tile_products[tile_cols](lhs, rhs, rank, top, bottom)
 
     comptime for j in range(tile_cols):
         var ptr = dst.unsafe_offset(offsets[unsafe_offset=j])
@@ -1522,6 +1556,148 @@ def _gemm_tile[
         else:
             ptr.unsafe_store[width=lanes, alignment=1](0, top[j])
             ptr.unsafe_store[width=lanes, alignment=1](lanes, bottom[j])
+
+
+def _gemm_tile_masked[
+    indirect: Bool, tile_cols: Int
+](
+    lhs: Pointer[Float64, MutUntrackedOrigin],
+    rhs: Pointer[Float64, MutUntrackedOrigin],
+    dst: Pointer[Float64, MutUntrackedOrigin],
+    offsets: Pointer[Int, _],
+    rank: Int,
+    row_offsets: Pointer[Int32, MutUntrackedOrigin],
+    cols: Int,
+    rows: Int,
+    diag: Int,
+):
+    # An edge tile: only columns j < cols, and in column j only rows
+    # diag + j <= i < rows, exist. Other lanes are neither loaded nor stored,
+    # so each stored entry gets a full tile's FMAs in order. An indirect tile
+    # reads all row offsets; the run lengths follow the row map in memory.
+    comptime lanes = FLOAT64_SIMD_WIDTH
+    comptime Lane = SIMD[DType.int64, lanes]
+    var lane = iota[DType.int64, lanes]()
+    var top = Array[_TileVec, tile_cols](fill=_TileVec(0))
+    var bottom = Array[_TileVec, tile_cols](fill=_TileVec(0))
+    var gather_lo = SIMD[DType.int32, lanes](0)
+    var gather_hi = SIMD[DType.int32, lanes](0)
+
+    comptime if indirect:
+        gather_lo = row_offsets.unsafe_load[width=lanes, alignment=1](0)
+        gather_hi = row_offsets.unsafe_load[width=lanes, alignment=1](lanes)
+
+    comptime for j in range(tile_cols):
+        if j < cols:
+            var ptr = dst.unsafe_offset(offsets[unsafe_offset=j])
+            var low = Lane(diag + j)
+            var mask_top = lane.ge(low) & lane.lt(Lane(rows))
+            var mask_bottom = (lane + Lane(lanes)).ge(low) & (lane + Lane(lanes)).lt(Lane(rows))
+
+            comptime if indirect:
+                top[j] = ptr.unsafe_gather[alignment=8](gather_lo, mask_top)
+                bottom[j] = ptr.unsafe_gather[alignment=8](gather_hi, mask_bottom)
+            else:
+                top[j] = masked_load[lanes](ptr, mask_top, _TileVec(0))
+                bottom[j] = masked_load[lanes](ptr.unsafe_offset(lanes), mask_bottom, _TileVec(0))
+    _tile_products[tile_cols](lhs, rhs, rank, top, bottom)
+
+    comptime for j in range(tile_cols):
+        if j < cols:
+            var ptr = dst.unsafe_offset(offsets[unsafe_offset=j])
+            var low = Lane(diag + j)
+            var mask_top = lane.ge(low) & lane.lt(Lane(rows))
+            var mask_bottom = (lane + Lane(lanes)).ge(low) & (lane + Lane(lanes)).lt(Lane(rows))
+
+            comptime if indirect:
+                ptr.unsafe_scatter[alignment=8](gather_lo, top[j], mask_top)
+                ptr.unsafe_scatter[alignment=8](gather_hi, bottom[j], mask_bottom)
+            else:
+                masked_store[lanes](top[j], ptr, mask_top)
+                masked_store[lanes](bottom[j], ptr.unsafe_offset(lanes), mask_bottom)
+
+
+@always_inline
+def _half_runs(
+    row_offsets: Pointer[Int32, MutUntrackedOrigin],
+) -> Tuple[SIMD[DType.int32, 4], _LaneMask, _LaneMask, _LaneMask]:
+    # Split half a tile, the FLOAT64_SIMD_WIDTH rows whose targets are
+    # row_offsets[i], into at most three runs of contiguous target rows.
+    # Lane i of run m targets row bases[m] + i. bases[3] is 0 when the half
+    # has four or more runs.
+    comptime lanes = FLOAT64_SIMD_WIDTH
+    comptime Lane = SIMD[DType.int32, lanes]
+    var bases = row_offsets.unsafe_load[width=lanes, alignment=1](0) - iota[DType.int32, lanes]()
+    var first = bases[0]
+    var last = bases[lanes - 1]
+    var head = bases.eq(Lane(first))
+    var tail = bases.eq(Lane(last)) & ~head
+    var rest = ~(head | tail)
+    var middle = first
+    var inner = rest
+    var whole = Int32(1)
+    if rest.reduce_or():
+        middle = rest.select(bases, Lane(Int32.MAX)).reduce_min()
+        inner = bases.eq(Lane(middle))
+        if not (head | inner | tail).reduce_and():
+            whole = 0
+    return (SIMD[DType.int32, 4](first, middle, last, whole), head, inner, tail)
+
+
+def _gemm_tile_runs[
+    tile_cols: Int
+](
+    lhs: Pointer[Float64, MutUntrackedOrigin],
+    rhs: Pointer[Float64, MutUntrackedOrigin],
+    dst: Pointer[Float64, MutUntrackedOrigin],
+    offsets: Pointer[Int, _],
+    rank: Int,
+    row_offsets: Pointer[Int32, MutUntrackedOrigin],
+) -> Bool:
+    # A full tile whose target rows are not contiguous, loaded and stored as
+    # up to three masked runs per half instead of a gather and a scatter.
+    # Runs of 6-DOF nodes fit. Returns False, touching nothing, when a half
+    # has four or more runs.
+    comptime lanes = FLOAT64_SIMD_WIDTH
+    var lo = _half_runs(row_offsets)
+    var hi = _half_runs(row_offsets.unsafe_offset(lanes))
+    if lo[0][3] == 0 or hi[0][3] == 0:
+        return False
+    var lo_base = lo[0]
+    var hi_base = hi[0]
+    var lo_inner = lo[2].reduce_or()
+    var lo_tail = lo[3].reduce_or()
+    var hi_inner = hi[2].reduce_or()
+    var hi_tail = hi[3].reduce_or()
+    var top = Array[_TileVec, tile_cols](fill=_TileVec(0))
+    var bottom = Array[_TileVec, tile_cols](fill=_TileVec(0))
+    comptime for j in range(tile_cols):
+        var ptr = dst.unsafe_offset(offsets[unsafe_offset=j])
+        top[j] = masked_load[lanes](ptr.unsafe_offset(Int(lo_base[0])), lo[1], _TileVec(0))
+        if lo_inner:
+            top[j] = masked_load[lanes](ptr.unsafe_offset(Int(lo_base[1])), lo[2], top[j])
+        if lo_tail:
+            top[j] = masked_load[lanes](ptr.unsafe_offset(Int(lo_base[2])), lo[3], top[j])
+        bottom[j] = masked_load[lanes](ptr.unsafe_offset(Int(hi_base[0])), hi[1], _TileVec(0))
+        if hi_inner:
+            bottom[j] = masked_load[lanes](ptr.unsafe_offset(Int(hi_base[1])), hi[2], bottom[j])
+        if hi_tail:
+            bottom[j] = masked_load[lanes](ptr.unsafe_offset(Int(hi_base[2])), hi[3], bottom[j])
+    _tile_products[tile_cols](lhs, rhs, rank, top, bottom)
+
+    comptime for j in range(tile_cols):
+        var ptr = dst.unsafe_offset(offsets[unsafe_offset=j])
+        masked_store[lanes](top[j], ptr.unsafe_offset(Int(lo_base[0])), lo[1])
+        if lo_inner:
+            masked_store[lanes](top[j], ptr.unsafe_offset(Int(lo_base[1])), lo[2])
+        if lo_tail:
+            masked_store[lanes](top[j], ptr.unsafe_offset(Int(lo_base[2])), lo[3])
+        masked_store[lanes](bottom[j], ptr.unsafe_offset(Int(hi_base[0])), hi[1])
+        if hi_inner:
+            masked_store[lanes](bottom[j], ptr.unsafe_offset(Int(hi_base[1])), hi[2])
+        if hi_tail:
+            masked_store[lanes](bottom[j], ptr.unsafe_offset(Int(hi_base[2])), hi[3])
+    return True
 
 
 @always_inline
@@ -1563,11 +1739,13 @@ def _blocked_update_layout[
 ):
     # Apply C -= A D Bᵀ, including only the lower triangle. For a sparse
     # update, source rows and target columns use the same index sequence.
-    # Contiguous portions of the target can be updated in place.
+    # Every tile updates the target in place. A full tile moves contiguous
+    # target rows as vectors, up to three runs per half with masks, and
+    # other rows by gather and scatter. An edge tile masks the lanes it
+    # does not own.
     comptime lanes = FLOAT64_SIMD_WIDTH
     var rank = end_pivot - first_pivot
     var b_pack = scratch.unsafe_offset(_PACK_LEFT)
-    var stage = b_pack.unsafe_offset(_PACK_RIGHT)
     var slots = Array[Int, _MAX_PANEL_COLS](fill=0)
     var offsets = Array[Int, tile_cols](fill=0)
     var off = Pointer(to=offsets[0])
@@ -1665,28 +1843,38 @@ def _blocked_update_layout[
                     else:
                         for j in range(tile_cols):
                             off[unsafe_offset=j] = col_base[j] + target_row
-                        _gemm_tile[True, tile_cols](
-                            packed_a, packed_b, factor, off, rank, mapped.unsafe_offset(r)
-                        )
+                        var row_offsets = mapped.unsafe_offset(r)
+                        if not _gemm_tile_runs[tile_cols](
+                            packed_a, packed_b, factor, off, rank, row_offsets
+                        ):
+                            _gemm_tile[True, tile_cols](
+                                packed_a, packed_b, factor, off, rank, row_offsets
+                            )
                 else:
-                    unsafe_memset_zero(stage, _TILE_ROWS * tile_cols)
-                    for j in range(tile_cols):
-                        off[unsafe_offset=j] = j * _TILE_ROWS
-                    for j in range(cols):
-                        var real = factor.unsafe_offset(col_base[j])
-                        var temp = stage.unsafe_offset(off[unsafe_offset=j])
-                        for i in range(max(0, p + j - r), rows):
-                            temp[unsafe_offset=i] = real[
-                                unsafe_offset=_target_row[sparse](mapped, target_row, r + i)
-                            ]
-                    _gemm_tile[False, tile_cols](packed_a, packed_b, stage, off, rank, mapped)
-                    for j in range(cols):
-                        var real = factor.unsafe_offset(col_base[j])
-                        var temp = stage.unsafe_offset(off[unsafe_offset=j])
-                        for i in range(max(0, p + j - r), rows):
-                            real[
-                                unsafe_offset=_target_row[sparse](mapped, target_row, r + i)
-                            ] = temp[unsafe_offset=i]
+                    # An edge tile. It stores only rows low..rows-1, so it can
+                    # move them in place when they are contiguous.
+                    var low = max(0, p - r)
+                    var head = _target_row[sparse](mapped, target_row, r + low)
+                    if last - head == rows - 1 - low:
+                        for j in range(cols):
+                            off[unsafe_offset=j] = col_base[j] + head - low
+                        _gemm_tile_masked[False, tile_cols](
+                            packed_a, packed_b, factor, off, rank, mapped, cols, rows, p - r
+                        )
+                    else:
+                        for j in range(cols):
+                            off[unsafe_offset=j] = col_base[j] + target_row
+                        _gemm_tile_masked[True, tile_cols](
+                            packed_a,
+                            packed_b,
+                            factor,
+                            off,
+                            rank,
+                            mapped.unsafe_offset(r),
+                            cols,
+                            rows,
+                            p - r,
+                        )
 
 
 def _blocked_update[
@@ -1910,7 +2098,111 @@ def _dispatch(
                 _mailbox_wait(state, _JOINING)
 
 
+# A full pivot block solves this many vectors of rows at once. Two strips
+# hide each other's FMA latency but need 32 vector registers.
+comptime _SOLVE_STRIPS = 2 if FLOAT64_SIMD_WIDTH >= 8 else 1
+
+
+@always_inline
+def _solve_strips[
+    strips: Int, masked: Bool
+](
+    columns: Pointer[Int, _],
+    weights: Pointer[Float64, _],
+    factor: Pointer[Float64, MutUntrackedOrigin],
+    row: Int,
+    count: Int,
+):
+    # Solve `strips` vectors of rows, from `row` on, of a full pivot block in
+    # registers. Each entry gets the column loop's operations in the same
+    # order: an FMA for each earlier column of the block, in column order,
+    # then the scaling by its reciprocal pivot. A masked strip holds the
+    # last count < FLOAT64_SIMD_WIDTH rows.
+    comptime lanes = FLOAT64_SIMD_WIDTH
+    var mask = _lane_mask(count)
+    var c = Array[_TileVec, strips * _PIVOT_BLOCK](fill=_TileVec(0))
+    comptime for j in range(_PIVOT_BLOCK):
+        var ptr = factor.unsafe_offset(columns[unsafe_offset=j] + row)
+
+        comptime for s in range(strips):
+            comptime if masked:
+                c[s * _PIVOT_BLOCK + j] = masked_load[lanes](
+                    ptr.unsafe_offset(s * lanes), mask, _TileVec(0)
+                )
+            else:
+                c[s * _PIVOT_BLOCK + j] = ptr.unsafe_load[width=lanes, alignment=1](s * lanes)
+    comptime for j in range(_PIVOT_BLOCK):
+        var scale = _TileVec(weights[unsafe_offset=j * _PIVOT_BLOCK + j])
+
+        comptime for s in range(strips):
+            c[s * _PIVOT_BLOCK + j] = c[s * _PIVOT_BLOCK + j] * scale
+
+        comptime for k in range(j + 1, _PIVOT_BLOCK):
+            var weight = _TileVec(weights[unsafe_offset=j * _PIVOT_BLOCK + k])
+
+            comptime for s in range(strips):
+                c[s * _PIVOT_BLOCK + k] = fma(
+                    c[s * _PIVOT_BLOCK + j], weight, c[s * _PIVOT_BLOCK + k]
+                )
+        var ptr = factor.unsafe_offset(columns[unsafe_offset=j] + row)
+
+        comptime for s in range(strips):
+            comptime if masked:
+                masked_store[lanes](c[s * _PIVOT_BLOCK + j], ptr.unsafe_offset(s * lanes), mask)
+            else:
+                ptr.unsafe_store[width=lanes, alignment=1](s * lanes, c[s * _PIVOT_BLOCK + j])
+
+
 def _solve_panel_rows(
+    factor: Pointer[Float64, MutUntrackedOrigin],
+    col_start: Pointer[Int, MutUntrackedOrigin],
+    first: Int,
+    stop: Int,
+    row_begin: Int,
+    row_end: Int,
+):
+    # Solve rows row_begin..row_end-1 of pivot columns first..stop-1 with
+    # their factored diagonal block. A full block keeps strips of rows in
+    # registers; a narrower one runs the column loop.
+    if stop - first == _PIVOT_BLOCK:
+        _solve_block_strips(factor, col_start, first, row_begin, row_end)
+    else:
+        _solve_columns(factor, col_start, first, stop, row_begin, row_end)
+
+
+def _solve_block_strips(
+    factor: Pointer[Float64, MutUntrackedOrigin],
+    col_start: Pointer[Int, MutUntrackedOrigin],
+    first: Int,
+    row_begin: Int,
+    row_end: Int,
+):
+    # weights[j][j] is 1/pivot_j and weights[j][k] the factor that scales
+    # column j into column k, both as _solve_columns computes them.
+    comptime lanes = FLOAT64_SIMD_WIDTH
+    var weights = Array[Float64, _PIVOT_BLOCK * _PIVOT_BLOCK](fill=0.0)
+    var columns = Array[Int, _PIVOT_BLOCK](fill=0)
+    for j in range(_PIVOT_BLOCK):
+        var diag = col_start[unsafe_offset=first + j]
+        var pivot = factor[unsafe_offset=diag]
+        columns[j] = diag - (first + j)
+        weights[j * _PIVOT_BLOCK + j] = 1.0 / pivot
+        for k in range(j + 1, _PIVOT_BLOCK):
+            weights[j * _PIVOT_BLOCK + k] = -pivot * factor[unsafe_offset=diag + k - j]
+    var column_ptr = Pointer(to=columns[0])
+    var weight_ptr = Pointer(to=weights[0])
+    var row = row_begin
+    while row + _SOLVE_STRIPS * lanes <= row_end:
+        _solve_strips[_SOLVE_STRIPS, False](column_ptr, weight_ptr, factor, row, lanes)
+        row += _SOLVE_STRIPS * lanes
+    while row + lanes <= row_end:
+        _solve_strips[1, False](column_ptr, weight_ptr, factor, row, lanes)
+        row += lanes
+    if row < row_end:
+        _solve_strips[1, True](column_ptr, weight_ptr, factor, row, row_end - row)
+
+
+def _solve_columns(
     factor: Pointer[Float64, MutUntrackedOrigin],
     col_start: Pointer[Int, MutUntrackedOrigin],
     first: Int,
@@ -2308,6 +2600,12 @@ struct _NumericPanels(ImplicitlyCopyable):
                 run_end = Int32(p + 1)
             mapped[unsafe_offset=p] = row
             runs[unsafe_offset=p] = run_end
+        # The packing scratch is free on this path. Source column start + k
+        # has its row p at factor[sources[k] + p].
+        var sources = scratch.unsafe_bitcast[Int]()
+        var weights = scratch.unsafe_offset(_MAX_PANEL_COLS)
+        for k in range(rank):
+            sources[unsafe_offset=k] = col_start[unsafe_offset=start + k] + external - (start + k)
         for p in range(overlap):
             var j = Int(rows[unsafe_offset=first + p])
             var dst = (
@@ -2315,66 +2613,14 @@ struct _NumericPanels(ImplicitlyCopyable):
                 .unsafe_offset(target_start)
                 .unsafe_offset(-(j))
             )
-            var k = start
-            while k + 4 <= end:
-                var a = (
-                    factor.unsafe_offset(col_start[unsafe_offset=k])
-                    .unsafe_offset(external)
-                    .unsafe_offset(-(k))
+            for k in range(rank):
+                weights[unsafe_offset=k] = (
+                    -factor[unsafe_offset=col_start[unsafe_offset=start + k]]
+                    * factor[unsafe_offset=sources[unsafe_offset=k] + p]
                 )
-                var b = (
-                    factor.unsafe_offset(col_start[unsafe_offset=k + 1])
-                    .unsafe_offset(external)
-                    .unsafe_offset(-((k + 1)))
-                )
-                var c = (
-                    factor.unsafe_offset(col_start[unsafe_offset=k + 2])
-                    .unsafe_offset(external)
-                    .unsafe_offset(-((k + 2)))
-                )
-                var d = (
-                    factor.unsafe_offset(col_start[unsafe_offset=k + 3])
-                    .unsafe_offset(external)
-                    .unsafe_offset(-((k + 3)))
-                )
-                _update_runs[4](
-                    dst,
-                    a,
-                    b,
-                    c,
-                    d,
-                    mapped,
-                    runs,
-                    max(p, row_begin),
-                    row_end,
-                    -factor[unsafe_offset=col_start[unsafe_offset=k]] * a[unsafe_offset=p],
-                    -factor[unsafe_offset=col_start[unsafe_offset=k + 1]] * b[unsafe_offset=p],
-                    -factor[unsafe_offset=col_start[unsafe_offset=k + 2]] * c[unsafe_offset=p],
-                    -factor[unsafe_offset=col_start[unsafe_offset=k + 3]] * d[unsafe_offset=p],
-                )
-                k += 4
-            while k < end:
-                var a = (
-                    factor.unsafe_offset(col_start[unsafe_offset=k])
-                    .unsafe_offset(external)
-                    .unsafe_offset(-(k))
-                )
-                _update_runs[1](
-                    dst,
-                    a,
-                    a,
-                    a,
-                    a,
-                    mapped,
-                    runs,
-                    max(p, row_begin),
-                    row_end,
-                    -factor[unsafe_offset=col_start[unsafe_offset=k]] * a[unsafe_offset=p],
-                    0.0,
-                    0.0,
-                    0.0,
-                )
-                k += 1
+            _update_runs(
+                dst, factor, sources, weights, rank, mapped, runs, max(p, row_begin), row_end
+            )
 
 
 comptime _PHASE_NONE = Int32(0)
