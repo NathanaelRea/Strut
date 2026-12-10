@@ -60,6 +60,7 @@ from materials.concrete_s import (
     PlaneStressVector,
     concrete_s_set_trial_strain,
 )
+from std.memory import bitcast
 from std.os import abort
 from solver.eigen import jacobi_symmetric_eigen
 from solver.run_case.input_types import MaterialInput, SectionInput, ShellLayerInput
@@ -315,6 +316,12 @@ struct LayeredShellSectionDef(Defaultable, ImplicitlyCopyable, Movable):
     var thermal_plate_thickness: Float64
     # ShellMITC4 drilling modulus, fixed from the initial membrane tangent.
     var drill_stiffness: Float64
+    # Set at model build when the section has only elastic, ConcreteS and
+    # non-thermal rebar layers: the shell kernels then update all Gauss points
+    # of an element at once with `layered_shell_set_trial_batch`.
+    var batch: Bool
+    # Every ConcreteS layer has bit-identical material constants.
+    var uniform_concrete: Bool
 
     def __init__(out self):
         self.rho_area = 0.0
@@ -327,6 +334,8 @@ struct LayeredShellSectionDef(Defaultable, ImplicitlyCopyable, Movable):
         self.thermal_shell = False
         self.thermal_plate_thickness = 0.0
         self.drill_stiffness = 0.0
+        self.batch = False
+        self.uniform_concrete = False
 
     def __init__(out self, *, copy: Self):
         self.rho_area = copy.rho_area
@@ -339,6 +348,8 @@ struct LayeredShellSectionDef(Defaultable, ImplicitlyCopyable, Movable):
         self.thermal_shell = copy.thermal_shell
         self.thermal_plate_thickness = copy.thermal_plate_thickness
         self.drill_stiffness = copy.drill_stiffness
+        self.batch = copy.batch
+        self.uniform_concrete = copy.uniform_concrete
 
 
 def _add_elastic_plate(
@@ -848,6 +859,50 @@ def _initial_drill_stiffness(
     return min(eigenvalues[0], min(eigenvalues[1], eigenvalues[2]))
 
 
+@always_inline
+def _same_bits(a: Float64, b: Float64) -> Bool:
+    return bitcast[DType.uint64](a) == bitcast[DType.uint64](b)
+
+
+def _same_concrete(a: ConcreteSDef, b: ConcreteSDef) -> Bool:
+    if not (
+        _same_bits(a.E, b.E)
+        and _same_bits(a.fc, b.fc)
+        and _same_bits(a.ft, b.ft)
+        and _same_bits(a.Ep, b.Ep)
+        and _same_bits(a.inverse_modulus, b.inverse_modulus)
+        and _same_bits(a.beta, b.beta)
+    ):
+        return False
+    for k in range(9):
+        if not _same_bits(a.initial_tangent[k], b.initial_tangent[k]):
+            return False
+    return True
+
+
+def _set_batch_mode(mut sec_def: LayeredShellSectionDef):
+    """Let the shell kernels update this section's layers for all Gauss points at once.
+
+    `layered_shell_set_trial_batch` evaluates elastic, ConcreteS and rebar
+    layers. ND layers and thermal sections keep the per-point path.
+    """
+    sec_def.batch = False
+    sec_def.uniform_concrete = False
+    if sec_def.thermal_shell or len(sec_def.j2_layers) > 0:
+        return
+    if len(sec_def.concretes) == 0 and len(sec_def.rebars) == 0:
+        return
+    for layer in sec_def.rebars:
+        if layer.thermal:
+            return
+    var uniform = True
+    for layer in sec_def.concretes:
+        if not _same_concrete(layer.definition, sec_def.concretes[0].definition):
+            uniform = False
+    sec_def.batch = True
+    sec_def.uniform_concrete = uniform
+
+
 def layered_shell_runtime_alloc_instances(
     mut defs: List[LayeredShellSectionDef],
     instance_counts: List[Int],
@@ -883,6 +938,7 @@ def layered_shell_runtime_alloc_instances(
     for s in range(len(defs)):
         ref sec_def = defs[s]
         section_uniaxial_offsets[s] = len(rebars.points)
+        _set_batch_mode(sec_def)
         for slot in range(len(sec_def.rebars)):
             var def_index = sec_def.rebars[slot].definition
             if def_index < 0 or def_index >= len(uniaxial_defs):

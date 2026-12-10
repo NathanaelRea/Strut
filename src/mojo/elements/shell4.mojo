@@ -9,14 +9,16 @@ from std.sys import simd_width_of
 from elements.utils import _cross, _dot, _normalize, _zero_matrix
 from sections.shell_rebar_bank import ShellRebarStates
 from sections import LayeredShellSectionDef, layered_shell_set_trial_from_offset
+from sections.shell_layered_batch import layered_shell_set_trial_batch
 
 
 comptime SHELL4_DOFS = 24
 comptime SHELL4_MATRIX_SIZE = SHELL4_DOFS * SHELL4_DOFS
 comptime SHELL4_POINT_SIZE = 8 * SHELL4_DOFS + SHELL4_DOFS + 1
 comptime SHELL4_GEOMETRY_SIZE = 4 * SHELL4_POINT_SIZE
-# Section scratch only. The assembler owns the displacement and output buffers.
-comptime SHELL4_SCRATCH_SIZE = 8 + 8 + 64
+# Section scratch only: strain, stress and tangent of the four Gauss points.
+# The assembler owns the displacement and output buffers.
+comptime SHELL4_SCRATCH_SIZE = 4 * (8 + 8 + 64)
 comptime _WIDTH = min(8, simd_width_of[DType.float64]())
 
 
@@ -442,21 +444,22 @@ def shell4_layered_stiffness_and_residual[
     dt: Float64 = 0.0,
     update_thermal_trial: Bool = False,
 ):
-    # Strain, stress and tangent occupy disjoint slices of the workspace.
-    var strain = scratch.unsafe_origin_cast[MutUntrackedOrigin]()
-    var stress = strain.unsafe_offset(8)
-    var d = strain.unsafe_offset(16)
+    # Strains, stresses and tangents of the four points occupy disjoint slices
+    # of the workspace. Each point's section update reads only its own strain
+    # and states, so updating every point before the sums gives the same bits
+    # as alternating them.
+    var strains = scratch.unsafe_origin_cast[MutUntrackedOrigin]()
+    var stresses = strains.unsafe_offset(32)
+    var tangents = strains.unsafe_offset(64)
 
     comptime if tangent:
         _clear_matrix(matrix)
     for col in range(0, 24, _WIDTH):
         force.unsafe_store(col, SIMD[DType.float64, _WIDTH](0.0))
 
-    var ktt = sec_def.drill_stiffness
     for gp in range(4):
         var point = geometry.unsafe_offset(gp * SHELL4_POINT_SIZE)
-        var drill = point.unsafe_offset(192)
-        var dvol = point[unsafe_offset=216]
+        var strain = strains.unsafe_offset(gp * 8)
         for row in range(8):
             strain[unsafe_offset=row] = shell4_dot_row(point.unsafe_offset(row * 24), u)
 
@@ -478,18 +481,33 @@ def shell4_layered_stiffness_and_residual[
         comptime if incremental:
             for row in range(8):
                 trial_strain[unsafe_offset=gp * 8 + row] = strain[unsafe_offset=row]
-        layered_shell_set_trial_from_offset[tangent](
-            sec_def,
-            uniaxial_defs,
-            states.unsafe_offset(gp * len(sec_def.rebars)),
-            concrete_states.unsafe_offset(gp * len(sec_def.concretes)),
-            j2_states.unsafe_offset(gp * len(sec_def.j2_layers)),
-            strain,
-            stress,
-            d,
-            dt,
-            update_thermal_trial=update_thermal_trial,
+
+    if sec_def.batch:
+        layered_shell_set_trial_batch[tangent, 4](
+            sec_def, uniaxial_defs, states, concrete_states, strains, stresses, tangents
         )
+    else:
+        for gp in range(4):
+            layered_shell_set_trial_from_offset[tangent](
+                sec_def,
+                uniaxial_defs,
+                states.unsafe_offset(gp * len(sec_def.rebars)),
+                concrete_states.unsafe_offset(gp * len(sec_def.concretes)),
+                j2_states.unsafe_offset(gp * len(sec_def.j2_layers)),
+                strains.unsafe_offset(gp * 8),
+                stresses.unsafe_offset(gp * 8),
+                tangents.unsafe_offset(gp * 64),
+                dt,
+                update_thermal_trial=update_thermal_trial,
+            )
+
+    var ktt = sec_def.drill_stiffness
+    for gp in range(4):
+        var point = geometry.unsafe_offset(gp * SHELL4_POINT_SIZE)
+        var drill = point.unsafe_offset(192)
+        var dvol = point[unsafe_offset=216]
+        var stress = stresses.unsafe_offset(gp * 8)
+        var d = tangents.unsafe_offset(gp * 64)
         var tau_drill = ktt * shell4_dot_row(drill, u) * dvol
         for col in range(0, 24, _WIDTH):
             var value = SIMD[DType.float64, _WIDTH](0.0)

@@ -9,6 +9,7 @@ from test_case_session import main as run_case_session
 from test_hinge_expression import main as run_hinge_expression
 from test_opensees_builder import main as run_builder
 from test_retry_probe import main as run_retry_probe
+from test_shell_layered_batch import main as run_shell_layered_batch
 from test_shell_rebar_bank import main as run_rebar_bank
 from test_tcl_reply_format import main as run_tcl_reply_format
 from test_uniaxial_catalogue import main as run_catalogue
@@ -36,6 +37,8 @@ def main() raises:
         run_commit_dispatch()
     elif suite == "shell_rebar_bank":
         run_rebar_bank()
+    elif suite == "shell_layered_batch":
+        run_shell_layered_batch()
     elif suite == "hinge_expression":
         run_hinge_expression()
     elif suite == "retry_probe":

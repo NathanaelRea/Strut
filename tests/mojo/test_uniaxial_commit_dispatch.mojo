@@ -224,4 +224,15 @@ def test_trial_only_state_is_not_classified() raises:
 
 
 def main() raises:
-    TestSuite.discover_tests[__functions_in_module()]().run()
+    # Registered by name: imported into the CI test binary, this module's
+    # `__functions_in_module()` lists no tests.
+    var suite = TestSuite()
+    suite.test[test_elastic_matches_generic_path]()
+    suite.test[test_steel01_matches_generic_path]()
+    suite.test[test_steel02_matches_generic_path]()
+    suite.test[test_concrete01_matches_generic_path]()
+    suite.test[test_concrete02_matches_generic_path]()
+    suite.test[test_comparison_sees_every_field]()
+    suite.test[test_mismatched_unused_history_stays_generic]()
+    suite.test[test_trial_only_state_is_not_classified]()
+    suite^.run()

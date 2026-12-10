@@ -9,6 +9,7 @@ from materials import UniMaterialDef
 from materials.concrete_s import ConcreteSState
 from sections.shell_rebar_bank import ShellRebarStates
 from sections import LayeredShellSectionDef, layered_shell_set_trial_from_offset
+from sections.shell_layered_batch import layered_shell_set_trial_batch
 
 
 comptime SHELL9_DOFS = 54
@@ -150,28 +151,48 @@ def shell9_response[
     comptime if not elastic:
         for i in range(SHELL9_DOFS):
             force[unsafe_offset=i] = 0.0
+    # Every point's section update comes before the sums: each update reads
+    # only its own strain and states, so the order gives the same bits.
+    var strains = Array[Float64, 8 * SHELL9_POINTS](fill=0.0)
+    var stresses = Array[Float64, 8 * SHELL9_POINTS](fill=0.0)
+    var tangents = Array[Float64, 64 * SHELL9_POINTS](fill=0.0)
+    comptime if elastic:
+        for gp in range(SHELL9_POINTS):
+            for i in range(64):
+                tangents[64 * gp + i] = sec.elastic_tangent[i]
+    else:
+        for gp in range(SHELL9_POINTS):
+            var point = geometry.unsafe_offset(gp * SHELL9_POINT_SIZE)
+            for r in range(8):
+                strains[8 * gp + r] = _shell9_dot(point.unsafe_offset(r * SHELL9_DOFS), u)
+        if sec.batch:
+            layered_shell_set_trial_batch[tangent, SHELL9_POINTS](
+                sec,
+                definitions,
+                states,
+                concrete,
+                Pointer(to=strains[0]),
+                Pointer(to=stresses[0]),
+                Pointer(to=tangents[0]),
+            )
+        else:
+            for gp in range(SHELL9_POINTS):
+                layered_shell_set_trial_from_offset[tangent](
+                    sec,
+                    definitions,
+                    states.unsafe_offset(gp * len(sec.rebars)),
+                    concrete.unsafe_offset(gp * len(sec.concretes)),
+                    j2_states.unsafe_offset(gp * len(sec.j2_layers)),
+                    Pointer(to=strains[8 * gp]),
+                    Pointer(to=stresses[8 * gp]),
+                    Pointer(to=tangents[64 * gp]),
+                )
     for gp in range(SHELL9_POINTS):
         var point = geometry.unsafe_offset(gp * SHELL9_POINT_SIZE)
         var drill = point.unsafe_offset(8 * SHELL9_DOFS)
         var volume = point[unsafe_offset=SHELL9_POINT_SIZE - 1]
-        var strain = Array[Float64, 8](fill=0.0)
-        var stress = Array[Float64, 8](fill=0.0)
-        var d = Array[Float64, 64](fill=0.0)
-        comptime if elastic:
-            d = sec.elastic_tangent.copy()
-        else:
-            for r in range(8):
-                strain[r] = _shell9_dot(point.unsafe_offset(r * SHELL9_DOFS), u)
-            layered_shell_set_trial_from_offset[tangent](
-                sec,
-                definitions,
-                states.unsafe_offset(gp * len(sec.rebars)),
-                concrete.unsafe_offset(gp * len(sec.concretes)),
-                j2_states.unsafe_offset(gp * len(sec.j2_layers)),
-                Pointer(to=strain[0]),
-                Pointer(to=stress[0]),
-                Pointer(to=d[0]),
-            )
+        var stress = Pointer(to=stresses[8 * gp])
+        var d = Pointer(to=tangents[64 * gp])
         var tau = 0.0
         comptime if not elastic:
             tau = sec.drill_stiffness * _shell9_dot(drill, u)
@@ -182,10 +203,10 @@ def shell9_response[
                 var sign = -1.0 if 3 <= r and r < 6 else 1.0
                 var b = sign * point[unsafe_offset=r * SHELL9_DOFS + i]
                 comptime if not elastic:
-                    residual += b * stress[r]
+                    residual += b * stress[unsafe_offset=r]
                 comptime if tangent:
                     for c in range(8):
-                        left[c] += b * d[8 * r + c]
+                        left[c] += b * d[unsafe_offset=8 * r + c]
             comptime if not elastic:
                 force[unsafe_offset=i] += residual * volume
             comptime if tangent:
