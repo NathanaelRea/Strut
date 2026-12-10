@@ -139,6 +139,14 @@ def handle[
     elif command == "constraints":
         expect(n >= 2, "constraints expects a handler")
         var kind = args.word(1)
+        var retain_handler = s.analysis_state.tcl_static_analysis
+        var current_kind = s.input.analysis.constraints
+        var current_tag = s.input.analysis.constraints_tag
+        var current_auto = s.input.analysis.auto_constraints
+        var current_lagrange_sp = s.input.analysis.lagrange_sp
+        var current_lagrange_mp = s.input.analysis.lagrange_mp
+        var current_penalty_sp = s.analysis_state.penalty_sp
+        var current_penalty_mp = s.analysis_state.penalty_mp
         if kind == "Penalty":
             expect(n >= 4, "constraints Penalty expects SP and MP coefficients")
             require(n == 4, "constraints Penalty trailing options")
@@ -168,8 +176,10 @@ def handle[
                     expect(not auto and i < n, "invalid Auto penalty options")
                     options.user_penalty = args.number(i)
                     i += 1
-            if s.input.analysis.constraints_tag == ConstraintHandlerTag.Auto and (
-                s.analysis_state.static_analysis or s.analysis_state.transient_analysis
+            if (
+                not retain_handler
+                and s.input.analysis.constraints_tag == ConstraintHandlerTag.Auto
+                and (s.analysis_state.static_analysis or s.analysis_state.transient_analysis)
             ):
                 return Reply()
             s.input.analysis.auto_constraints = options
@@ -178,8 +188,10 @@ def handle[
             var sp = args.number(2) if n == 4 or (n == 3 and host.python_semantics()) else 1.0
             var mp = args.number(3) if n == 4 else 1.0
             expect(isfinite(sp) and isfinite(mp), "Lagrange coefficients must be finite")
-            if s.input.analysis.constraints_tag == ConstraintHandlerTag.Lagrange and (
-                s.analysis_state.static_analysis or s.analysis_state.transient_analysis
+            if (
+                not retain_handler
+                and s.input.analysis.constraints_tag == ConstraintHandlerTag.Lagrange
+                and (s.analysis_state.static_analysis or s.analysis_state.transient_analysis)
             ):
                 return Reply()
             s.input.analysis.lagrange_sp = sp
@@ -189,9 +201,34 @@ def handle[
                 kind == "Transformation" or (n == 2 and kind == "Plain"),
                 "constraints " + kind,
             )
+        var kind_tag = constraint_handler_tag(kind)
+        if retain_handler:
+            # Tcl replaces its builder's handler, but StaticAnalysis retains
+            # the original handler until the analysis object is replaced.
+            var sp = (
+                s.analysis_state.penalty_sp if kind == "Penalty" else s.input.analysis.lagrange_sp
+            )
+            var mp = (
+                s.analysis_state.penalty_mp if kind == "Penalty" else s.input.analysis.lagrange_mp
+            )
+            s.analysis_state.pending_tcl_handler = (
+                kind,
+                kind_tag,
+                sp,
+                mp,
+                s.input.analysis.auto_constraints,
+            )
+            s.input.analysis.constraints = current_kind
+            s.input.analysis.constraints_tag = current_tag
+            s.input.analysis.auto_constraints = current_auto
+            s.input.analysis.lagrange_sp = current_lagrange_sp
+            s.input.analysis.lagrange_mp = current_lagrange_mp
+            s.analysis_state.penalty_sp = current_penalty_sp
+            s.analysis_state.penalty_mp = current_penalty_mp
+            return Reply()
         s.analysis_state.has_constraints = True
         s.input.analysis.constraints = kind
-        s.input.analysis.constraints_tag = constraint_handler_tag(kind)
+        s.input.analysis.constraints_tag = kind_tag
     elif command == "algorithm":
         if n >= 2 and args.token(1) == "MillerNewton":
             expect(s.analysis_state.has_test, "MillerNewton requires a convergence test")
@@ -210,6 +247,22 @@ def handle[
             n == 2 or (variable and n == 3 and args.token(2) == "-noWarnings"), "analysis options"
         )
         require(variable or kind in ["Static", "Transient"], "analysis " + kind)
+        if s.analysis_state.tcl_static_analysis:
+            if kind == "Static":
+                return Reply()
+            if s.analysis_state.pending_tcl_handler:
+                var (handler, tag, sp, mp, options) = s.analysis_state.pending_tcl_handler.value()
+                s.analysis_state.has_constraints = True
+                s.input.analysis.constraints = handler
+                s.input.analysis.constraints_tag = tag
+                s.input.analysis.auto_constraints = options
+                if tag == ConstraintHandlerTag.Penalty:
+                    s.analysis_state.penalty_sp = sp
+                    s.analysis_state.penalty_mp = mp
+                elif tag == ConstraintHandlerTag.Lagrange:
+                    s.input.analysis.lagrange_sp = sp
+                    s.input.analysis.lagrange_mp = mp
+                s.analysis_state.pending_tcl_handler = None
         if kind == "Transient" and s.analysis_state.variable_transient_analysis:
             return Reply()
         # A new analysis object resizes the SOE before its first step. Tcl keeps
@@ -222,6 +275,7 @@ def handle[
             s.analysis_state.modified_newton_system_resized = True
         s.analysis_state.preserve_newmark_on_initial_state_reset = False
         s.analysis_state.static_analysis = kind == "Static"
+        s.analysis_state.tcl_static_analysis = kind == "Static" and not host.python_semantics()
         s.analysis_state.transient_analysis = kind == "Transient" or variable
         s.analysis_state.variable_transient_analysis = variable
         s.analysis_state.eigen_initialized_transient = False

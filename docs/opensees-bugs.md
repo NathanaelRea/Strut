@@ -25,6 +25,13 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut** Uses separate multiply and add operations for band elimination and displacement corrections across models. Live Tcl matches the Haswell reference through the last committed step. Forced staged Tcl commits one additional step before nonconvergence, recording 34 or 67 steps and ending at a base moment of 1000.
 - **Tests** The `elastic-pp` force-based cases in `test_aggregator_cantilever` pin Haswell. The six staged comparisons verify the common recorder prefix and mark the measured extra step as an expected failure.
 
+## Displacement-based 2D beam columns leave aggregated shear inactive
+
+- **Source** `element/dispBeamColumn/DispBeamColumn2d.cpp:665–674` assigns section strains for P and Mz and sets the remaining strains to zero.
+- **Effect** A Vy addition receives zero strain even when the beam carries transverse force. Its force and deformation still appear in the section recorders after the base responses.
+- **Strut** Uses the same kinematics and response order.
+- **Tests** `strut_parity_elem_disp_beam_column2d_fiber_aggregator_cycle` cycles the cantilever and compares the inactive shear slot alongside the fiber responses.
+
 ## A nested SectionAggregator can lose a base response
 
 - **Source** `material/section/SectionAggregator.cpp:212–217, 270–274, 539–546`. The inner and outer matrices from `getSectionFlexibility` share storage and can have different strides.
@@ -3541,6 +3548,13 @@ using the established coefficients until `wipeAnalysis`. Strut retains
 those coefficients while the analysis is active and rebuilds the
 multiplier tangent when a replacement analysis selects new coefficients.
 The applied-SP and analysis-lifetime regressions check this behavior.
+
+## Repeated Tcl Static analysis retains the original constraint handler
+
+- **Source** `tcl/commands.cpp:2461–2468,3746–3806` replaces the configured handler on `constraints` and returns early from a repeated `analysis Static`. `analysis/handler/PlainHandler.cpp:89–99,125–139` warns on a nonhomogeneous SP and assigns its DOF equation ID −1.
+- **Effect** When the original handler is Plain, an SP introduced after gravity holds the last committed displacement throughout cyclic LoadControl. The prescribed series does not drive the displacement.
+- **Strut** Retains the active Tcl static handler and excludes those SP equations from the LoadControl increments.
+- **Tests** `gallery_framecycling_column_cycles` compares the resulting displacement and reaction histories.
 
 ## Tcl generalized explicit HHT can retain the default after rejecting an option
 

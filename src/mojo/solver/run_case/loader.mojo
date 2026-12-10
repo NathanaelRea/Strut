@@ -639,7 +639,7 @@ def _coerce_aggregator_section3d_for_beam_column(
     sections: List[SectionInput],
     uniaxial_defs: List[UniMaterialDef],
     uniaxial_def_by_id: List[Int],
-) -> SectionInput:
+) raises -> SectionInput:
     if sec.type != "AggregatorSection3d":
         return sec
     if (
@@ -649,10 +649,10 @@ def _coerce_aggregator_section3d_for_beam_column(
         or sec.moment_y_material >= 0
         or sec.torsion_material >= 0
     ):
-        abort("3D beam section aggregator requires Vy or Vz and an elastic base")
+        raise Error("3D beam section Aggregator requires Vy or Vz and an elastic base")
     var base = sections[sec.base_section]
     if base.type != "ElasticSection3d":
-        abort("3D beam section aggregator requires an elastic 3D base")
+        raise Error("3D beam section Aggregator requires an elastic 3D base")
     base.id = sec.id
     base.base_section = sec.base_section
     base.shear_rigidity_y = _elastic_aggregated_shear_rigidity(
@@ -6547,6 +6547,13 @@ def load_case_state_from_input(
     var sp_analysis = analysis_input
     var sp_pattern = input.pattern
     for stage in input.stages:
+        if (
+            analysis_type_tag == AnalysisTypeTag.Staged
+            and stage.analysis.constraints_tag == ConstraintHandlerTag.Plain
+        ):
+            # Plain patterned SPs are removed from the equation set at the
+            # stage boundary, where their committed displacements are known.
+            continue
         if len(input.stages) == 1:
             sp_analysis = stage.analysis
             if stage.pattern.has_pattern:
@@ -6556,10 +6563,15 @@ def load_case_state_from_input(
             ConstraintHandlerTag.Lagrange,
         ]:
             abort("sp constraints require a single static LoadControl analysis")
-    if len(sp_pattern.sp_constraints) > 0 and sp_analysis.constraints_tag not in [
-        ConstraintHandlerTag.Penalty,
-        ConstraintHandlerTag.Lagrange,
-    ]:
+    if (
+        len(sp_pattern.sp_constraints) > 0
+        and sp_analysis.constraints_tag
+        not in [ConstraintHandlerTag.Penalty, ConstraintHandlerTag.Lagrange]
+        and not (
+            analysis_type_tag == AnalysisTypeTag.Staged
+            and sp_analysis.constraints_tag == ConstraintHandlerTag.Plain
+        )
+    ):
         if (
             sp_analysis.type_tag != AnalysisTypeTag.StaticNonlinear
             or (

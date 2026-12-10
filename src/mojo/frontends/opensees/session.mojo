@@ -340,6 +340,10 @@ struct OpenSeesSession:
         if self.frozen_loads and not current_pattern.has_pattern:
             self.builder.patterns_state.removed_pattern = True
         var path_has_run = self.builder.analysis_state.static_path_has_run
+        var configured_lagrange = (
+            self.builder.analysis_state.tcl_static_analysis
+            and self.builder.input.analysis.constraints_tag == ConstraintHandlerTag.Lagrange
+        )
         build_analysis(self.builder, steps, dt, variable_step=variable_step)
         if not self.opened:
             finish_static_analysis(self.builder)
@@ -359,6 +363,11 @@ struct OpenSeesSession:
             return -2
         require(
             len(stage.pattern.sp_constraints) == 0
+            or (
+                self.builder.analysis_state.tcl_static_analysis
+                and tag == IntegratorTypeTag.LoadControl
+                and stage.analysis.constraints_tag == ConstraintHandlerTag.Plain
+            )
             or stage.analysis.constraints_tag
             in [ConstraintHandlerTag.Lagrange, ConstraintHandlerTag.Auto],
             "session prescribed displacements",
@@ -387,6 +396,14 @@ struct OpenSeesSession:
             ):
                 self.builder.input.stages.append(stage)
             self.open_domain(current_pattern, current_loads^, current_element_loads^)
+            if (
+                configured_lagrange
+                and stage.analysis.constraints_tag == ConstraintHandlerTag.Penalty
+            ):
+                # Lower each diaphragm stage from the retained Tcl handler.
+                # The solver's Penalty layout does not configure a Tcl Penalty handler.
+                self.builder.input.analysis.constraints = "Lagrange"
+                self.builder.input.analysis.constraints_tag = ConstraintHandlerTag.Lagrange
             self.changed_process_series.clear()
         else:
             if not self.pattern_changed:
@@ -1878,6 +1895,7 @@ struct OpenSeesSession:
                 changes_settings(command)
                 and (
                     command != "constraints"
+                    or self.builder.analysis_state.tcl_static_analysis
                     or (args.count() >= 2 and self.can_use_open_constraints(args.word(1)))
                 )
             )

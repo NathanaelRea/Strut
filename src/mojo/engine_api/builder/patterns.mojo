@@ -1,6 +1,6 @@
 from solver.run_case.load_state import append_scaled_element_loads
 from solver.time_series import TimeSeriesInput, eval_time_series_input, find_time_series_input
-from tag_types import PatternTypeTag, TimeSeriesTypeTag
+from tag_types import ConstraintHandlerTag, PatternTypeTag, TimeSeriesTypeTag
 from engine_api.builder.patterns_state import PatternLoadQueries, ThermalLoadQuery
 from engine_api.case_builder import CaseBuilder, require_builder
 from engine_api.builder.patterns_state import PlainDefinition, SeriesDefinition
@@ -295,7 +295,12 @@ def stage_plain_patterns(self: CaseBuilder, mut stage: StageInput) raises:
     stage.element_loads = self.input.element_loads.copy()
     for index in range(len(self.patterns_state.earlier_plain)):
         ref plain = self.patterns_state.earlier_plain[index]
-        require_builder(len(plain.pattern.sp_constraints) == 0)
+        if len(plain.pattern.sp_constraints) > 0:
+            require_builder(
+                self.analysis_state.tcl_static_analysis
+                and stage.analysis.constraints_tag == ConstraintHandlerTag.Plain
+            )
+            stage.pattern.sp_constraints.extend(plain.pattern.sp_constraints.copy())
         var series = self.patterns_state.series[plain.pattern.time_series].input
         if series.type_tag == TimeSeriesTypeTag.Constant:
             var factor = series.factor * series.pattern_scale

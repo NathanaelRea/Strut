@@ -555,6 +555,7 @@ def run_case_input(
         )
     elif analysis_type_tag == AnalysisTypeTag.Staged:
         var stage_sp_constraints = root_sp_constraints.copy()
+        var had_plain_sp = False
         var active_auto_options = state.analysis.auto_constraints
         var stage_rayleigh_alpha_m = rayleigh_alpha_m
         var stage_rayleigh_beta_k = rayleigh_beta_k
@@ -1526,6 +1527,26 @@ def run_case_input(
             loads.replace_pattern(
                 stage, stage_idx <= 0, collapse_stage_loads, shell_cache.has_coupled_elements()
             )
+
+            var has_plain_sp = (
+                len(stage_sp_constraints) > 0
+                and stage_analysis.constraints_tag == ConstraintHandlerTag.Plain
+            )
+            if has_plain_sp:
+                if (
+                    stage_type_tag != AnalysisTypeTag.StaticNonlinear
+                    or stage_analysis.integrator_tag
+                    not in [IntegratorTypeTag.Unknown, IntegratorTypeTag.LoadControl]
+                ):
+                    abort("Plain pattern SP constraints require static LoadControl")
+                # PlainHandler excludes the SP equation from the increment
+                # solve, leaving its committed displacement at domain change.
+                reduced_quad_domain.apply_sp_constraints(
+                    stage_sp_constraints, id_to_index, free, constrained, ndf
+                )
+            elif had_plain_sp:
+                reduced_quad_domain.apply_sp_constraints([], id_to_index, free, constrained, ndf)
+            had_plain_sp = has_plain_sp
 
             if stage.rayleigh.has_rayleigh:
                 stage_rayleigh = stage.rayleigh

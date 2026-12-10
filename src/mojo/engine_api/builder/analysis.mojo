@@ -459,6 +459,8 @@ def wipe_analysis(mut self: CaseBuilder):
     state.static_integrator = False
     state.linear_algorithm = False
     state.static_analysis = False
+    state.tcl_static_analysis = False
+    state.pending_tcl_handler = None
     state.has_test = False
     state.test_type = defaults.test_type
     state.test_options = defaults.test_options
