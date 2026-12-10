@@ -36,8 +36,18 @@ pattern slots, so a factorization can read `values[slot[p]]` directly.
 """
 
 from solver.huge_pages import reserve_huge_growth, resize_huge
+from solver.parallel import (
+    bulk_begin,
+    bulk_workers,
+    parallel_memcpy,
+    parallel_memset_zero,
+    strut_parallelize,
+    unsafe_untrack,
+)
+from solver.threads import solver_thread_count
 from std.collections import List
 from std.os import abort
+from std.sys import simd_width_of
 
 
 trait ElementMatrixSink:
@@ -303,7 +313,7 @@ struct SparseAssembler(ElementMatrixSink, Movable):
     def __init__(out self, var scatter: ElementScatterMap, nnz: Int):
         self.scatter = scatter^
         self.values = []
-        resize_huge(self.values, nnz, 0.0)
+        zero_values(self.values, nnz)
         self.constrained_column_offset = -1
         self.support_columns = []
         self.support_values = []
@@ -402,8 +412,7 @@ struct SparseAssembler(ElementMatrixSink, Movable):
         self.copy_offsets = offsets.copy() if len(pairs) != 0 else List[Int]()
 
     def zero_matrix(mut self):
-        for i in range(len(self.values)):
-            self.values[i] = 0.0
+        zero_values(self.values, len(self.values))
         if self.capture_element_rayleigh:
             for i in range(len(self.element_rayleigh_tangents)):
                 ref target = self.element_rayleigh_tangents[i]
@@ -819,27 +828,34 @@ def build_sparse_assembler(
     pattern.row_start[0] = 0
     pattern.col_index.clear()
     pattern.diag_slot.resize(free_count, 0)
-    var marker: List[Int] = []
-    marker.resize(free_count, -1)
-    var row_cols: List[Int] = []
-    for r in range(free_count):
-        row_cols.clear()
-        row_cols.append(r)
-        marker[r] = r
-        for k in range(inc_start[r], inc_start[r + 1]):
-            var g = inc_group[k]
-            for m in range(group_start[g], group_start[g + 1]):
-                var c = group_member[m]
-                if marker[c] != r:
-                    marker[c] = r
-                    row_cols.append(c)
-        sort(row_cols)
-        reserve_huge_growth(pattern.col_index, len(pattern.col_index) + len(row_cols))
-        for k in range(len(row_cols)):
-            if row_cols[k] == r:
-                pattern.diag_slot[r] = len(pattern.col_index)
-            pattern.col_index.append(row_cols[k])
-        pattern.row_start[r + 1] = len(pattern.col_index)
+    # Rows and element slots do not depend on each other, so large models
+    # build them on blocks of rows and elements in parallel.
+    var threads = solver_thread_count() if free_count >= 4096 or elem_count >= 1024 else 1
+    var row_workers = min(threads, free_count // 1024) if free_count >= 4096 else 1
+    if row_workers > 1:
+        _fill_rows_parallel(pattern, inc_start, inc_group, group_start, group_member, row_workers)
+    else:
+        var marker: List[Int] = []
+        marker.resize(free_count, -1)
+        var row_cols: List[Int] = []
+        for r in range(free_count):
+            row_cols.clear()
+            row_cols.append(r)
+            marker[r] = r
+            for k in range(inc_start[r], inc_start[r + 1]):
+                var g = inc_group[k]
+                for m in range(group_start[g], group_start[g + 1]):
+                    var c = group_member[m]
+                    if marker[c] != r:
+                        marker[c] = r
+                        row_cols.append(c)
+            sort(row_cols)
+            reserve_huge_growth(pattern.col_index, len(pattern.col_index) + len(row_cols))
+            for k in range(len(row_cols)):
+                if row_cols[k] == r:
+                    pattern.diag_slot[r] = len(pattern.col_index)
+                pattern.col_index.append(row_cols[k])
+            pattern.row_start[r + 1] = len(pattern.col_index)
 
     # Element slot blocks.
     resize_huge(scatter.elem_slot_start, elem_count + 1, 0)
@@ -852,22 +868,137 @@ def build_sparse_assembler(
         )
         slot_total += count * count
     scatter.elem_slot_start[elem_count] = slot_total
-    resize_huge(scatter.slots, slot_total, Int32(-1))
-    for e in range(elem_count):
-        var t0 = scatter.dof_term_start[elem_dof_offsets[e]]
-        var t1 = scatter.dof_term_start[elem_dof_offsets[e + 1]]
-        var count = t1 - t0
-        var base = scatter.elem_slot_start[e]
-        for p in range(count):
-            var row = scatter.term_free[t0 + p]
-            for q in range(count):
-                var col = scatter.term_free[t0 + q]
-                scatter.slots[base + p * count + q] = Int32(pattern.require_slot(row, col))
+    var slot_workers = 1
+    if elem_count >= 1024 and slot_total >= 65_536:
+        slot_workers = min(threads, elem_count // 256)
+    if slot_workers > 1:
+        _fill_slots_parallel(scatter, pattern, elem_dof_offsets, slot_total, slot_workers)
+    else:
+        resize_huge(scatter.slots, slot_total, Int32(-1))
+        for e in range(elem_count):
+            var t0 = scatter.dof_term_start[elem_dof_offsets[e]]
+            var t1 = scatter.dof_term_start[elem_dof_offsets[e + 1]]
+            var count = t1 - t0
+            var base = scatter.elem_slot_start[e]
+            for p in range(count):
+                var row = scatter.term_free[t0 + p]
+                for q in range(count):
+                    var col = scatter.term_free[t0 + q]
+                    scatter.slots[base + p * count + q] = Int32(pattern.require_slot(row, col))
 
     var assembler = SparseAssembler(scatter^, pattern.value_count())
     if lump_columns:
         assembler.constrained_column_offset = pattern.nnz()
     return assembler^
+
+
+def _fill_rows_parallel(
+    mut pattern: SparsePattern,
+    inc_start: List[Int],
+    inc_group: List[Int],
+    group_start: List[Int],
+    group_member: List[Int],
+    workers: Int,
+):
+    """Fill the CSR rows of `pattern` on blocks of rows, in two passes: count
+    each row's columns, then write them in place and sort them. A row gets the
+    sorted union of its groups' members, as in the serial pass, with no copy
+    of the columns on the side."""
+    var n = pattern.n
+    var row_start = unsafe_untrack(pattern.row_start.unsafe_ptr())
+    var incidence = unsafe_untrack(inc_start.unsafe_ptr())
+    var groups = unsafe_untrack(inc_group.unsafe_ptr())
+    var group_begin = unsafe_untrack(group_start.unsafe_ptr())
+    var members = unsafe_untrack(group_member.unsafe_ptr())
+
+    # A column is marked with the last row of the block that reached it.
+    def count_rows(worker: Int) {imm}:
+        var marker = List[Int32](length=n, fill=Int32(-1))
+        var mark = marker.unsafe_ptr()
+        for r in range(bulk_begin(n, worker, workers), bulk_begin(n, worker + 1, workers)):
+            var tag = Int32(r)
+            mark[unsafe_offset=r] = tag
+            var count = 1
+            for k in range(incidence[unsafe_offset=r], incidence[unsafe_offset=r + 1]):
+                var g = groups[unsafe_offset=k]
+                for m in range(group_begin[unsafe_offset=g], group_begin[unsafe_offset=g + 1]):
+                    var c = members[unsafe_offset=m]
+                    if mark[unsafe_offset=c] != tag:
+                        mark[unsafe_offset=c] = tag
+                        count += 1
+            row_start[unsafe_offset=r + 1] = count
+
+    strut_parallelize(count_rows, workers)
+    for r in range(n):
+        pattern.row_start[r + 1] += pattern.row_start[r]
+    var total = pattern.row_start[n]
+    reserve_huge_growth(pattern.col_index, total)
+    pattern.col_index.resize(unsafe_uninit_length=total)
+    var columns = unsafe_untrack(pattern.col_index.unsafe_ptr())
+    var diag_slot = unsafe_untrack(pattern.diag_slot.unsafe_ptr())
+
+    def write_rows(worker: Int) {imm}:
+        var marker = List[Int32](length=n, fill=Int32(-1))
+        var mark = marker.unsafe_ptr()
+        for r in range(bulk_begin(n, worker, workers), bulk_begin(n, worker + 1, workers)):
+            var tag = Int32(r)
+            mark[unsafe_offset=r] = tag
+            var begin = row_start[unsafe_offset=r]
+            var end = begin
+            columns[unsafe_offset=end] = r
+            end += 1
+            for k in range(incidence[unsafe_offset=r], incidence[unsafe_offset=r + 1]):
+                var g = groups[unsafe_offset=k]
+                for m in range(group_begin[unsafe_offset=g], group_begin[unsafe_offset=g + 1]):
+                    var c = members[unsafe_offset=m]
+                    if mark[unsafe_offset=c] != tag:
+                        mark[unsafe_offset=c] = tag
+                        columns[unsafe_offset=end] = c
+                        end += 1
+            sort(Span(unsafe_ptr=columns.unsafe_offset(begin), length=end - begin))
+            var slot = begin
+            while columns[unsafe_offset=slot] != r:
+                slot += 1
+            diag_slot[unsafe_offset=r] = slot
+
+    strut_parallelize(write_rows, workers)
+
+
+def _fill_slots_parallel(
+    mut scatter: ElementScatterMap,
+    pattern: SparsePattern,
+    elem_dof_offsets: List[Int],
+    slot_total: Int,
+    workers: Int,
+):
+    """Find every element term pair's pattern slot, on blocks of elements."""
+    var elem_count = len(elem_dof_offsets) - 1
+    reserve_huge_growth(scatter.slots, slot_total)
+    scatter.slots.resize(unsafe_uninit_length=slot_total)
+    var slots = unsafe_untrack(scatter.slots.unsafe_ptr())
+    var missing = List[Bool](length=workers, fill=False)
+    var missing_out = unsafe_untrack(missing.unsafe_ptr())
+
+    def fill(worker: Int) {imm}:
+        for e in range(
+            bulk_begin(elem_count, worker, workers), bulk_begin(elem_count, worker + 1, workers)
+        ):
+            var t0 = scatter.dof_term_start[elem_dof_offsets[e]]
+            var count = scatter.dof_term_start[elem_dof_offsets[e + 1]] - t0
+            var base = scatter.elem_slot_start[e]
+            for p in range(count):
+                var row = scatter.term_free[t0 + p]
+                for q in range(count):
+                    var slot = pattern.find_slot(row, scatter.term_free[t0 + q])
+                    if slot < 0:
+                        missing_out[unsafe_offset=worker] = True
+                        return
+                    slots[unsafe_offset=base + p * count + q] = Int32(slot)
+
+    strut_parallelize(fill, workers)
+    for worker in range(workers):
+        if missing[worker]:
+            abort("sparse pattern missing structural entry")
 
 
 def build_reduced_mass_values(
@@ -926,18 +1057,22 @@ def sparse_matvec(
         y[i] = sum
 
 
+def _resize_uninit(mut values: List[Float64], length: Int):
+    """Resize for a caller that then writes every element."""
+    if len(values) != length:
+        reserve_huge_growth(values, length)
+        values.resize(unsafe_uninit_length=length)
+
+
 def copy_values(mut dst: List[Float64], src: List[Float64]):
-    if len(dst) != len(src):
-        resize_huge(dst, len(src), 0.0)
-    for i in range(len(src)):
-        dst[i] = src[i]
+    var count = len(src)
+    _resize_uninit(dst, count)
+    parallel_memcpy(unsafe_untrack(dst.unsafe_ptr()), unsafe_untrack(src.unsafe_ptr()), count)
 
 
 def zero_values(mut values: List[Float64], nnz: Int):
-    if len(values) != nnz:
-        resize_huge(values, nnz, 0.0)
-    for i in range(nnz):
-        values[i] = 0.0
+    _resize_uninit(values, nnz)
+    parallel_memset_zero(unsafe_untrack(values.unsafe_ptr()), nnz)
 
 
 def link_filtered_values(
@@ -947,10 +1082,32 @@ def link_filtered_values(
     link_rayleigh: List[Float64],
 ):
     """dst = K - K_link_all + K_link_rayleigh (slot-wise)."""
-    if len(dst) != len(k_values):
-        resize_huge(dst, len(k_values), 0.0)
-    for s in range(len(k_values)):
-        dst[s] = k_values[s] - link_all[s] + link_rayleigh[s]
+    var count = len(k_values)
+    if len(link_all) < count or len(link_rayleigh) < count:
+        abort("link-filtered values need a value for every slot")
+    _resize_uninit(dst, count)
+    comptime width = simd_width_of[DType.float64]()
+    var out = unsafe_untrack(dst.unsafe_ptr())
+    var k = unsafe_untrack(k_values.unsafe_ptr())
+    var removed = unsafe_untrack(link_all.unsafe_ptr())
+    var added = unsafe_untrack(link_rayleigh.unsafe_ptr())
+    var workers = bulk_workers(count)
+
+    # Each slot is (K - K_link_all) + K_link_rayleigh, at any SIMD width.
+    def filter_block(worker: Int) {imm}:
+        var s = bulk_begin(count, worker, workers, width)
+        var end = bulk_begin(count, worker + 1, workers, width)
+        while s + width <= end:
+            var value = k.unsafe_load[width=width](s) - removed.unsafe_load[width=width](s)
+            out.unsafe_store(s, value + added.unsafe_load[width=width](s))
+            s += width
+        while s < end:
+            out[unsafe_offset=s] = (k[unsafe_offset=s] - removed[unsafe_offset=s]) + added[
+                unsafe_offset=s
+            ]
+            s += 1
+
+    strut_parallelize(filter_block, workers)
 
 
 def build_elem_free_pool(elem_dof_pool: List[Int], free_index: List[Int]) -> List[Int]:

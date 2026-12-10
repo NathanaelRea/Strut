@@ -1,5 +1,6 @@
 """Deterministic weighted multilevel vertex separators for sparse LDLT."""
 
+from solver.parallel import strut_parallelize, unsafe_untrack
 from std.collections import Dict
 
 
@@ -441,6 +442,90 @@ def _multilevel(graph: _Graph, total: Int) -> List[Int]:
     return side^
 
 
+struct _Split(Movable):
+    """How `_partition` splits a subgraph: both sides as contracted graphs with
+    their vertices, then the separator vertices. No sides means the subgraph
+    stays one region."""
+
+    var sides: List[_Graph]
+    var vertices: List[List[Int]]
+    var separator: List[Int]
+
+    def __init__(out self):
+        self.sides = []
+        self.vertices = []
+        self.separator = []
+
+
+def _split(graph: _Graph, vertices: List[Int]) -> _Split:
+    var result = _Split()
+    var n = len(vertices)
+    if n < 128:
+        return result^
+    var total = 0
+    for i in range(n):
+        total += graph.weight[i]
+    var side = _multilevel(graph, total)
+    var cost = 0
+    for i in range(n):
+        if side[i] == 2:
+            cost += graph.weight[i]
+    side = _layer_cut(graph, total, side, cost, 4)
+    var size = _ints(3)
+    for i in range(n):
+        size[side[i]] += 1
+    if min(size[0], size[1]) <= 0:
+        return result^
+    for part in range(2):
+        var labels = _ints(n, -1)
+        var interior = List[Int](capacity=size[part])
+        for i in range(n):
+            if side[i] == part:
+                labels[i] = len(interior)
+                interior.append(vertices[i])
+        result.sides.append(
+            _contract(graph.ptr, graph.rows, graph.weight, graph.edges, labels, len(interior))
+        )
+        result.vertices.append(interior^)
+    result.separator = List[Int](capacity=size[2])
+    for i in range(n):
+        if side[i] == 2:
+            result.separator.append(vertices[i])
+    return result^
+
+
+def _leaf_region(
+    vertices: List[Int], mut regions: List[Int], mut parents: List[Int], mut starts: List[Int]
+) -> Int:
+    var region = len(parents)
+    for i in range(len(vertices)):
+        regions[vertices[i]] = region
+    parents.append(-1)
+    starts.append(region)
+    return region
+
+
+def _separator_region(
+    separator: List[Int],
+    child0: Int,
+    child1: Int,
+    start: Int,
+    mut regions: List[Int],
+    mut parents: List[Int],
+    mut starts: List[Int],
+) -> Int:
+    """Close a split whose two subtrees end in regions `child0` and `child1`.
+    The subtrees occupy regions `start` up to here."""
+    var region = len(parents)
+    parents[child0] = region
+    parents[child1] = region
+    for i in range(len(separator)):
+        regions[separator[i]] = region
+    parents.append(-1)
+    starts.append(start)
+    return region
+
+
 def _partition(
     graph: _Graph,
     vertices: List[Int],
@@ -448,51 +533,150 @@ def _partition(
     mut parents: List[Int],
     mut starts: List[Int],
 ):
-    var n = len(vertices)
+    # Regions are numbered in postorder; `starts` holds each subtree's first.
     var start = len(parents)
-    if n >= 128:
-        var total = 0
+    var split = _split(graph, vertices)
+    if len(split.sides) == 0:
+        _ = _leaf_region(vertices, regions, parents, starts)
+        return
+    _partition(split.sides[0], split.vertices[0], regions, parents, starts)
+    var child0 = len(parents) - 1
+    _partition(split.sides[1], split.vertices[1], regions, parents, starts)
+    var child1 = len(parents) - 1
+    _ = _separator_region(split.separator, child0, child1, start, regions, parents, starts)
+
+
+struct _Subtree(Movable):
+    """`_partition` of one subgraph with its own region numbers from 0.
+    `regions[i]` is the region of the subgraph's vertex `i`."""
+
+    var regions: List[Int]
+    var parents: List[Int]
+    var starts: List[Int]
+
+    def __init__(out self):
+        self.regions = []
+        self.parents = []
+        self.starts = []
+
+    def __init__(out self, graph: _Graph):
+        var n = len(graph.weight)
+        self.regions = _ints(n)
+        self.parents = []
+        self.starts = []
+        var local = _ints(n)
         for i in range(n):
-            total += graph.weight[i]
-        var side = _multilevel(graph, total)
-        var cost = 0
-        for i in range(n):
-            if side[i] == 2:
-                cost += graph.weight[i]
-        side = _layer_cut(graph, total, side, cost, 4)
-        var size = _ints(3)
-        for i in range(n):
-            size[side[i]] += 1
-        if min(size[0], size[1]) > 0:
-            var children = List[Int](capacity=2)
-            for part in range(2):
-                var labels = _ints(n, -1)
-                var interior = List[Int](capacity=size[part])
-                for i in range(n):
-                    if side[i] == part:
-                        labels[i] = len(interior)
-                        interior.append(vertices[i])
-                var child = _contract(
-                    graph.ptr, graph.rows, graph.weight, graph.edges, labels, len(interior)
+            local[i] = i
+        _partition(graph, local, self.regions, self.parents, self.starts)
+
+
+def _append_subtree(
+    subtree: _Subtree,
+    vertices: List[Int],
+    mut regions: List[Int],
+    mut parents: List[Int],
+    mut starts: List[Int],
+) -> Int:
+    """Append `subtree` where `_partition` would have numbered it, and return
+    its last region. `_partition` labels nothing outside the subgraph, so
+    shifting its numbers reproduces the regions of the whole."""
+    var base = len(parents)
+    for i in range(len(subtree.parents)):
+        var parent = subtree.parents[i]
+        parents.append(parent + base if parent >= 0 else -1)
+        starts.append(subtree.starts[i] + base)
+    for i in range(len(vertices)):
+        regions[vertices[i]] = subtree.regions[i] + base
+    return len(parents) - 1
+
+
+def _partition_parallel(
+    graph: _Graph,
+    vertices: List[Int],
+    mut regions: List[Int],
+    mut parents: List[Int],
+    mut starts: List[Int],
+    threads: Int,
+    first_worker: Int,
+):
+    """`_partition` with the same result. With 2 or 3 threads the subtrees of
+    the top split run side by side. With 4 or more, the two halves split side
+    by side, then all four quarters."""
+    if threads < 2 or len(vertices) < 256:
+        _partition(graph, vertices, regions, parents, starts)
+        return
+    var start = len(parents)
+    var top = _split(graph, vertices)
+    if len(top.sides) == 0:
+        _ = _leaf_region(vertices, regions, parents, starts)
+        return
+    var halves = List[_Split](capacity=2)
+    if threads >= 4:
+        halves.append(_Split())
+        halves.append(_Split())
+        var halves_out = unsafe_untrack(halves.unsafe_ptr())
+
+        def split_half(half: Int) {imm}:
+            halves_out[unsafe_offset=half] = _split(top.sides[half], top.vertices[half])
+
+        strut_parallelize(split_half, 2, first_worker)
+    # Subgraph 2 * half + side is a side of a split half. A half that was not
+    # split again is the whole subgraph 2 * half.
+    var graphs = List[Pointer[_Graph, MutUntrackedOrigin]](capacity=4)
+    var jobs = List[Int](capacity=4)
+    for half in range(2):
+        if len(halves) == 0:
+            graphs.append(unsafe_untrack(Pointer(to=top.sides[half])))
+            jobs.append(2 * half)
+        elif len(halves[half].sides) != 0:
+            for side in range(2):
+                graphs.append(unsafe_untrack(Pointer(to=halves[half].sides[side])))
+                jobs.append(2 * half + side)
+    var subtrees = List[_Subtree](capacity=4)
+    for _ in range(4):
+        subtrees.append(_Subtree())
+    var subtrees_out = unsafe_untrack(subtrees.unsafe_ptr())
+    var job_graphs = unsafe_untrack(graphs.unsafe_ptr())
+    var job_ids = unsafe_untrack(jobs.unsafe_ptr())
+
+    def partition_job(job: Int) {imm}:
+        subtrees_out[unsafe_offset=job_ids[unsafe_offset=job]] = _Subtree(
+            job_graphs[unsafe_offset=job][]
+        )
+
+    strut_parallelize(partition_job, len(jobs), first_worker)
+    _ = len(graphs) + len(jobs)
+
+    # Number the regions in the postorder `_partition` uses.
+    var children = List[Int](capacity=2)
+    for half in range(2):
+        if len(halves) == 0:
+            children.append(
+                _append_subtree(subtrees[2 * half], top.vertices[half], regions, parents, starts)
+            )
+        elif len(halves[half].sides) == 0:
+            children.append(_leaf_region(top.vertices[half], regions, parents, starts))
+        else:
+            var half_start = len(parents)
+            var first = _append_subtree(
+                subtrees[2 * half], halves[half].vertices[0], regions, parents, starts
+            )
+            var second = _append_subtree(
+                subtrees[2 * half + 1], halves[half].vertices[1], regions, parents, starts
+            )
+            children.append(
+                _separator_region(
+                    halves[half].separator, first, second, half_start, regions, parents, starts
                 )
-                _partition(child, interior, regions, parents, starts)
-                children.append(len(parents) - 1)
-            var region = len(parents)
-            for child in children:
-                parents[child] = region
-            for i in range(n):
-                if side[i] == 2:
-                    regions[vertices[i]] = region
-            parents.append(-1)
-            starts.append(start)
-            return
-    for i in range(n):
-        regions[vertices[i]] = start
-    parents.append(-1)
-    starts.append(start)
+            )
+    _ = _separator_region(top.separator, children[0], children[1], start, regions, parents, starts)
 
 
-def nested_dissection_regions(ptr: List[Int], rows: List[Int32]) -> Tuple[List[Int], List[Int]]:
+def nested_dissection_regions(
+    ptr: List[Int], rows: List[Int32], threads: Int = 1, first_worker: Int = 0
+) -> Tuple[List[Int], List[Int]]:
+    """Order vertices by region. `threads` and `first_worker` only set how the
+    partition runs; see `_partition_parallel`."""
     var n = len(ptr) - 1
     # Keep high-degree hubs out of matching and breadth-first walks.
     var limit = max(64, 8 * (len(rows) // max(1, n)))
@@ -505,7 +689,7 @@ def nested_dissection_regions(ptr: List[Int], rows: List[Int32]) -> Tuple[List[I
     var groups = _ints(count)
     var parents = List[Int]()
     var starts = List[Int]()
-    _partition(graph, vertices, groups, parents, starts)
+    _partition_parallel(graph, vertices, groups, parents, starts, threads, first_worker)
     var top = len(parents)
     var offsets = _ints(top + 1)
     var regions = _ints(n, top)
