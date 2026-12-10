@@ -1,17 +1,25 @@
+from std.atomic import Atomic, Ordering
 from std.math import inf, nan
 from std.tempfile import TemporaryDirectory
 from std.testing import assert_equal, assert_raises, assert_true, TestSuite
+from std.time import perf_counter_ns, sleep
 
+from solver.parallel import unsafe_untrack
 from solver.sparse_ldlt import (
+    _ActivePanel,
     _adjacency,
     _AMD_CANDIDATE,
     _auto_candidate,
     _auto_plan,
     _AutoCandidates,
+    _await_progress,
     _compute_auto_candidates,
+    _dispatch,
     _HUB_AMD_CANDIDATE,
     _MULTILEVEL_CANDIDATE,
+    _publish_progress,
     _SymbolicOrder,
+    _WorkerPool,
     estimate_sparse_ldlt_ordering,
     SparseFactorMode,
     SparseLDLT,
@@ -448,6 +456,243 @@ def test_threaded_failure_in_leaf_split_front_and_root() raises:
             var x = rhs.copy()
             solver.solve(rhs, x)
             _same_bits(x, expected)
+
+
+def _row_block_plan(solver: SparseLDLT) -> List[Int]:
+    """Fronts with row-block cuts, the most diagonal parts and external row
+    blocks in one of them, and the row-block tasks a factorization runs."""
+    var fronts = 0
+    var parts = 0
+    var external = 0
+    var tasks = 0
+    for s in range(solver.supernode_count()):
+        var first = solver._block_ptr[s]
+        var cuts = solver._block_ptr[s + 1] - first
+        if cuts == 0:
+            continue
+        var width = solver._panel_start[s + 1] - solver._panel_start[s]
+        var diagonal = 0
+        while Int(solver._block_cuts[first + diagonal + 1]) <= width:
+            diagonal += 1
+        fronts += 1
+        parts = max(parts, diagonal)
+        external = max(external, cuts - 1 - diagonal)
+        tasks += cuts - 1
+    return [fronts, parts, external, tasks]
+
+
+def test_row_block_fronts_match_serial_bytes() raises:
+    # Large multi-lane fronts run as row-block tasks. Diagonal parts apply
+    # their rows' updates, the last one factors the diagonal block, and the
+    # external row blocks follow one pivot block behind. The cuts change
+    # with the thread count, but every entry gets the operations of one
+    # thread in the same order, so the factor, the negative pivots and the
+    # solution must not change by a bit. The backward solve runs over the
+    # DAG here too. 16 threads exceed the cores of most hosts, where row
+    # blocks also wait for descheduled diagonal workers.
+    var matrix = make_lattice(12, 12, 8, 6, True)
+    for j in range(0, matrix.n, 7):
+        matrix.values[matrix.col_ptr[j]] *= -1.0
+    var rhs = make_rhs(matrix.n)
+    var serial = SparseLDLT(1)
+    serial.analyze(matrix.n, matrix.col_ptr, matrix.rows)
+    assert_true(serial.factorize(matrix.values))
+    assert_true(serial.negative_pivots() > 0)
+    assert_equal(serial._row_block_tasks, 0)
+    var expected = rhs.copy()
+    serial.solve(rhs, expected)
+    for threads in [2, 4, 8, 16]:
+        var solver = SparseLDLT(threads)
+        solver.analyze(matrix.n, matrix.col_ptr, matrix.rows)
+        var plan = _row_block_plan(solver)
+        assert_true(plan[0] > 0)
+        assert_true(plan[1] >= 2)
+        assert_true(plan[2] >= 2)
+        assert_true(solver._parallel_backward)
+        for _ in range(2):
+            assert_true(solver.factorize(matrix.values))
+            assert_equal(solver._row_block_tasks, plan[3])
+            assert_equal(solver.negative_pivots(), serial.negative_pivots())
+            assert_equal(_first_bit_difference(solver._factor, serial._factor), -1)
+            var x = rhs.copy()
+            solver.solve(rhs, x)
+            assert_equal(_first_bit_difference(x, expected), -1)
+
+
+def test_row_block_pivot_failure_in_diagonal_block() raises:
+    # A zero pivot in a row-block front's diagonal block fails while its
+    # external row blocks wait for pivot blocks. It fails in the first pivot
+    # block, before any progress, and in the third, after the external
+    # blocks used two. Every block of the front must finish, factorize must
+    # report the failure, and the next factorization must match the serial
+    # bytes.
+    var matrix = make_lattice(12, 12, 8, 6, True)
+    for j in range(0, matrix.n, 7):
+        matrix.values[matrix.col_ptr[j]] *= -1.0
+    var n = matrix.n
+    var rhs = make_rhs(n)
+    var serial = SparseLDLT(1)
+    serial.analyze(n, matrix.col_ptr, matrix.rows)
+    assert_true(serial.factorize(matrix.values))
+    var expected = rhs.copy()
+    serial.solve(rhs, expected)
+    for threads in [2, 8, 16]:
+        var solver = SparseLDLT(threads)
+        solver.analyze(n, matrix.col_ptr, matrix.rows)
+        var front = -1
+        for s in range(solver.supernode_count()):
+            if solver._block_ptr[s + 1] == solver._block_ptr[s]:
+                continue
+            var width = solver._panel_start[s + 1] - solver._panel_start[s]
+            if front < 0 or width > solver._panel_start[front + 1] - solver._panel_start[front]:
+                front = s
+        assert_true(front >= 0)
+        var start = solver._panel_start[front]
+        var tasks = solver._block_ptr[front + 1] - solver._block_ptr[front] - 1
+        assert_true(solver._panel_start[front + 1] - start > 2 * 16 + 5)
+        for position in [start, start + 2 * 16 + 5]:
+            var column = solver._order[position]
+            var broken = matrix.values.copy()
+            for j in range(n):
+                for p in range(matrix.col_ptr[j], matrix.col_ptr[j + 1]):
+                    if j == column or matrix.rows[p] == column:
+                        broken[p] = 0.0
+            assert_true(not solver.factorize(broken))
+            assert_true(solver._row_block_tasks >= tasks)
+            assert_true(solver.factorize(matrix.values))
+            assert_equal(solver.negative_pivots(), serial.negative_pivots())
+            assert_equal(_first_bit_difference(solver._factor, serial._factor), -1)
+            var x = rhs.copy()
+            solver.solve(rhs, x)
+            assert_equal(_first_bit_difference(x, expected), -1)
+
+
+struct _ProgressProbe:
+    var slot: Pointer[_ActivePanel, MutUntrackedOrigin]
+    var lanes: Int
+    var steps: Int
+    var fail_at: Int
+    var parked: Int
+    var acknowledged: Int32
+    var early: Int32
+    var finals: Pointer[Int32, MutUntrackedOrigin]
+
+    def __init__(
+        out self,
+        slot: Pointer[_ActivePanel, MutUntrackedOrigin],
+        lanes: Int,
+        steps: Int,
+        fail_at: Int,
+        finals: Pointer[Int32, MutUntrackedOrigin],
+    ):
+        self.slot = slot
+        self.lanes = lanes
+        self.steps = steps
+        self.fail_at = fail_at
+        self.parked = 0
+        self.acknowledged = 0
+        self.early = 0
+        self.finals = finals
+
+
+def _wait_for(counter: Pointer[Int32, MutUntrackedOrigin], target: Int32):
+    # Poll for at most two seconds.
+    var begin = Int(perf_counter_ns())
+    while (
+        Atomic[Int32].load[ordering=Ordering.SEQUENTIAL](counter) < target
+        and Int(perf_counter_ns()) - begin < 2_000_000_000
+    ):
+        sleep(0.00005)
+
+
+def _progress_task(context: Pointer[UInt8, MutUntrackedOrigin], lane: Int):
+    var probe = context.unsafe_bitcast[_ProgressProbe]()
+    var slot = probe[].slot
+    var waiters = Pointer(to=slot[].progress_waiters)
+    var acknowledged = Pointer(to=probe[].acknowledged)
+    if lane == 0:
+        # The diagonal worker. Once every row block has taken the previous
+        # pivot block, wait until one of them has spun past its budget and
+        # parked for the next, then publish it.
+        for step in range(1, probe[].steps + 1):
+            _wait_for(acknowledged, Int32((step - 1) * (probe[].lanes - 1)))
+            _wait_for(waiters, Int32(1))
+            if Atomic[Int32].load[ordering=Ordering.SEQUENTIAL](waiters) > 0:
+                probe[].parked += 1
+            if step == probe[].fail_at:
+                _publish_progress(slot, Int32(-1))
+                return
+            _publish_progress(slot, Int32(step))
+        return
+    # A row block waiting for each pivot block in turn.
+    var last = Int32(0)
+    for needed in range(1, probe[].steps + 1):
+        last = _await_progress(slot, Int32(needed))
+        if last >= 0 and last < Int32(needed):
+            _ = Atomic[Int32].fetch_add(Pointer(to=probe[].early), Int32(1))
+        if last < 0:
+            break
+        _ = Atomic[Int32].fetch_add(acknowledged, Int32(1))
+    probe[].finals[unsafe_offset=lane] = last
+
+
+def test_row_block_waits_park_and_wake() raises:
+    # Row blocks spin briefly for the next pivot block, then park on a
+    # futex. Here the diagonal worker publishes each pivot block only while
+    # a row block is parked for it, so every publish must wake the parked
+    # blocks, and a failed pivot (-1) must release all of them. A lost
+    # wake-up hangs this test.
+    for threads in [2, 4, 8]:
+        var pool = _WorkerPool()
+        pool.start(threads)
+        for fail_at in [0, 3]:
+            var panel = _ActivePanel()
+            var finals = List[Int32](length=threads, fill=Int32(99))
+            var probe = _ProgressProbe(
+                unsafe_untrack(Pointer(to=panel)),
+                threads,
+                5,
+                fail_at,
+                unsafe_untrack(finals.unsafe_ptr()),
+            )
+            _dispatch(
+                pool.slots, threads, _progress_task, Pointer(to=probe).unsafe_bitcast[UInt8]()
+            )
+            assert_equal(probe.parked, fail_at if fail_at > 0 else 5)
+            assert_equal(probe.early, 0)
+            assert_equal(panel.progress_waiters, 0)
+            assert_equal(panel.progress, Int32(-1) if fail_at > 0 else Int32(5))
+            for lane in range(1, threads):
+                assert_equal(finals[lane], Int32(-1) if fail_at > 0 else Int32(5))
+
+
+def test_backward_solve_plan_and_chain_bytes() raises:
+    # The backward solve wakes the workers only for large trees of coarse
+    # DAG nodes. A tall column of small floors reads over a million factor
+    # entries spread over about two thousand nodes, so the plan keeps it
+    # serial. Forced onto the workers anyway, each worker follows one child
+    # down the chain and hands out its siblings; the solution must not
+    # change by a bit.
+    var matrix = make_lattice(3, 3, 400, 6, True)
+    var n = matrix.n
+    var rhs = make_rhs(n)
+    var serial = SparseLDLT(1)
+    serial.analyze(n, matrix.col_ptr, matrix.rows)
+    assert_true(serial.factorize(matrix.values))
+    var expected = rhs.copy()
+    serial.solve(rhs, expected)
+    for threads in [2, 8]:
+        var solver = SparseLDLT(threads)
+        solver.analyze(n, matrix.col_ptr, matrix.rows)
+        assert_true(len(solver._dag_panel) > 1_000)
+        assert_true(solver._col_start[n] >= 1_000_000)
+        assert_true(not solver._parallel_backward)
+        assert_true(solver.factorize(matrix.values))
+        for forced in [False, True]:
+            solver._parallel_backward = forced
+            var x = rhs.copy()
+            solver.solve(rhs, x)
+            assert_equal(_first_bit_difference(x, expected), -1)
 
 
 def test_invalid_pattern_reports_error() raises:

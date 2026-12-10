@@ -19,7 +19,9 @@ the maximum magnitude in the corresponding original matrix row.
 
 SparseLDLT(0) uses the physical performance-core count. SparseLDLT(1) uses
 the caller thread. Large supernodal factors reuse native workers and scratch
-space created in analyze. Each instance supports one call at a time.
+space created in analyze, and so does the backward solve of a large factor.
+Results do not depend on the thread count. Each instance supports one call
+at a time.
 """
 
 from solver.huge_pages import copy_huge, make_huge_list, reserve_huge_growth, resize_huge
@@ -42,6 +44,7 @@ from solver.linear_trace import LinearTrace
 from solver.panel_update import PanelUpdate
 from solver.simd_contiguous import FLOAT64_REDUCTION_WIDTH, FLOAT64_SIMD_WIDTH
 from std.sys import CompilationTarget, num_performance_cores
+from std.sys.intrinsics import llvm_intrinsic
 from std.ffi import external_call
 from std.time import perf_counter_ns
 from strut_gpu import GpuLdlt, gpu_build_enabled, require_gpu_backend
@@ -2107,6 +2110,8 @@ struct _NumericPanels(ImplicitlyCopyable):
     var work: Pointer[Int, MutUntrackedOrigin]
     var cuts: Pointer[Int32, MutUntrackedOrigin]
     var lane_stride: Int
+    var block_ptr: Pointer[Int, MutUntrackedOrigin]
+    var block_cuts: Pointer[Int32, MutUntrackedOrigin]
     var factor: Pointer[Float64, MutUntrackedOrigin]
     var scale: Pointer[Float64, MutUntrackedOrigin]
     var values: Pointer[Float64, ImmUntrackedOrigin]
@@ -2142,6 +2147,28 @@ struct _NumericPanels(ImplicitlyCopyable):
                     self.matrix_input[unsafe_offset=p]
                 ) if self.compact_input else self.wide_matrix_input[unsafe_offset=p]
                 factor[unsafe_offset=dst] = self.values[unsafe_offset=src]
+
+    def _init_panel_rows(self, col_begin: Int, col_end: Int, lo: Int, hi: Int):
+        # Zero and scatter local rows lo..hi of the panel's columns. Every
+        # entry ends with the value _init_panel_columns would give it.
+        var factor = self.factor
+        var col_start = self.col_start
+        for j in range(col_begin, col_end):
+            var diagonal = j - col_begin
+            var base = col_start[unsafe_offset=j] - diagonal
+            var first = max(lo, diagonal)
+            if first < hi:
+                unsafe_memset_zero(factor.unsafe_offset(base + first), hi - first)
+            for p in range(self.matrix_ptr[unsafe_offset=j], self.matrix_ptr[unsafe_offset=j + 1]):
+                var dst = Int(
+                    self.scatter[unsafe_offset=p]
+                ) if self.compact_scatter else self.wide_scatter[unsafe_offset=p]
+                var row = dst - base
+                if row >= lo and row < hi:
+                    var src = Int(
+                        self.matrix_input[unsafe_offset=p]
+                    ) if self.compact_input else self.wide_matrix_input[unsafe_offset=p]
+                    factor[unsafe_offset=dst] = self.values[unsafe_offset=src]
 
     def build_local(self, panel: Int, local: Pointer[Int32, MutUntrackedOrigin]):
         # Map each global row of the panel's front to its local row.
@@ -2353,15 +2380,31 @@ struct _NumericPanels(ImplicitlyCopyable):
 comptime _PHASE_NONE = Int32(0)
 comptime _PHASE_INIT = Int32(1)
 comptime _PHASE_UPDATES = Int32(2)
-comptime _PHASE_SOLVE = Int32(3)
-comptime _PHASE_TRAIL = Int32(4)
+comptime _PHASE_TRAIL = Int32(3)
+comptime _PHASE_BLOCKS = Int32(4)
 
 # Steps of a multi-lane panel in _dag_advance_slot.
 comptime _STAGE_INIT = 0
 comptime _STAGE_UPDATES = 1
 comptime _STAGE_PIVOTS = 2
-comptime _STAGE_TRAILING = 3
-comptime _STAGE_TRAILED = 4
+comptime _STAGE_TRAILED = 3
+comptime _STAGE_BLOCKS_DONE = 4
+
+# Row-block fronts need this many external rows. Each external row block
+# keeps at least this many rows and, when a front has several, about
+# _BLOCK_MIN_WORK of update and solve work.
+comptime _BLOCK_MIN_ROWS = 16
+comptime _BLOCK_MIN_WORK = 400_000
+# A row block waiting for the next pivot block spins this long before it
+# parks on a futex, so a descheduled diagonal worker does not burn the
+# time slices of every waiting block when threads outnumber cores.
+comptime _PROGRESS_SPIN_NS = 50_000
+# The backward solve wakes the workers only when it reads at least this many
+# factor entries, this many per DAG node on average, and no path from a root
+# holds three quarters of them. Below that, waking and handing out nodes
+# costs more than the serial pass.
+comptime _PARALLEL_SOLVE_ENTRIES = 1_000_000
+comptime _PARALLEL_SOLVE_NODE_ENTRIES = 8_192
 
 
 struct _ActivePanel(ImplicitlyCopyable, Movable):
@@ -2390,9 +2433,13 @@ struct _ActivePanel(ImplicitlyCopyable, Movable):
     var priority: Int
     var negatives: Int
     var local: Pointer[Int32, MutUntrackedOrigin]
-    var pad0: Int
-    var pad1: Int
-    var pad2: Int
+    # Row-block phase: pivot blocks of the diagonal block finished (-1 after
+    # a failed pivot), row blocks parked on `progress`, diagonal parts still
+    # applying updates, and the diagonal block's encoded pivot result.
+    var progress: Int32
+    var progress_waiters: Int32
+    var diagonal_pending: Int32
+    var block_result: Int
     var pad3: Int
 
     def __init__(out self):
@@ -2413,9 +2460,10 @@ struct _ActivePanel(ImplicitlyCopyable, Movable):
         self.priority = 0
         self.negatives = 0
         self.local = Pointer[Int32, MutUntrackedOrigin].unsafe_dangling()
-        self.pad0 = 0
-        self.pad1 = 0
-        self.pad2 = 0
+        self.progress = 0
+        self.progress_waiters = 0
+        self.diagonal_pending = 0
+        self.block_result = 0
         self.pad3 = 0
 
 
@@ -2440,6 +2488,7 @@ struct _DagState:
     var negatives: Int32
     var epoch: Int32
     var waiters: Int32
+    var row_blocks: Int32
     var pad: Array[Int, 8]
 
     def __init__(
@@ -2480,17 +2529,17 @@ struct _DagState:
         self.negatives = 0
         self.epoch = 0
         self.waiters = 0
+        self.row_blocks = 0
         self.pad = Array[Int, 8](fill=0)
 
 
 @always_inline
-def _dag_lock(dag: Pointer[_DagState, MutUntrackedOrigin]):
-    var lock_ptr = Pointer(to=dag[].lock)
+def _spin_lock(lock_ptr: Pointer[Int32, MutUntrackedOrigin]):
     while True:
         var expected = Int32(0)
         if Atomic[Int32].compare_exchange(lock_ptr, expected, Int32(1)):
             return
-        # The holder only pushes or pops the heap, but it can be preempted
+        # Holders only push or pop a few entries, but they can be preempted
         # when threads outnumber cores. Yield after a short spin so waiters
         # do not burn a time slice that the holder needs.
         var spins = 0
@@ -2502,8 +2551,18 @@ def _dag_lock(dag: Pointer[_DagState, MutUntrackedOrigin]):
 
 
 @always_inline
+def _spin_unlock(lock_ptr: Pointer[Int32, MutUntrackedOrigin]):
+    Atomic[Int32].store[ordering=Ordering.RELEASE](lock_ptr, Int32(0))
+
+
+@always_inline
+def _dag_lock(dag: Pointer[_DagState, MutUntrackedOrigin]):
+    _spin_lock(Pointer(to=dag[].lock))
+
+
+@always_inline
 def _dag_unlock(dag: Pointer[_DagState, MutUntrackedOrigin]):
-    Atomic[Int32].store[ordering=Ordering.RELEASE](Pointer(to=dag[].lock), Int32(0))
+    _spin_unlock(Pointer(to=dag[].lock))
 
 
 @always_inline
@@ -2621,6 +2680,133 @@ def _dag_finish_slot(
     _dag_complete_node(dag, node)
 
 
+@always_inline
+def _spin_pause():
+    comptime if CompilationTarget.is_x86():
+        llvm_intrinsic["llvm.x86.sse2.pause", NoneType]()
+
+
+def _publish_progress(slot: Pointer[_ActivePanel, MutUntrackedOrigin], value: Int32):
+    # The store and the waiter count pair with the parking side of
+    # _await_progress: either this load sees a parked row block, or that
+    # block sees this value before it sleeps.
+    var progress = Pointer(to=slot[].progress)
+    Atomic[Int32].store[ordering=Ordering.SEQUENTIAL](progress, value)
+    if Atomic[Int32].load[ordering=Ordering.SEQUENTIAL](Pointer(to=slot[].progress_waiters)) > 0:
+        _mailbox_wake_all(progress)
+
+
+def _await_progress(slot: Pointer[_ActivePanel, MutUntrackedOrigin], needed: Int32) -> Int32:
+    # Wait until the diagonal block has finished `needed` pivot blocks or
+    # failed, and return its progress. Spin briefly, since the next pivot
+    # block usually lands within microseconds, then park on a futex.
+    var progress = Pointer(to=slot[].progress)
+    var seen = Atomic[Int32].load[ordering=Ordering.ACQUIRE](progress)
+    if seen < 0 or seen >= needed:
+        return seen
+    var deadline = Int(perf_counter_ns()) + _PROGRESS_SPIN_NS
+    var spins = 0
+    while True:
+        _spin_pause()
+        seen = Atomic[Int32].load[ordering=Ordering.ACQUIRE](progress)
+        if seen < 0 or seen >= needed:
+            return seen
+        spins += 1
+        if spins % 64 == 0 and Int(perf_counter_ns()) >= deadline:
+            break
+    var waiters = Pointer(to=slot[].progress_waiters)
+    while True:
+        _ = Atomic[Int32].fetch_add[ordering=Ordering.SEQUENTIAL](waiters, Int32(1))
+        seen = Atomic[Int32].load[ordering=Ordering.SEQUENTIAL](progress)
+        if seen >= 0 and seen < needed:
+            # Returns at once if progress has moved past `seen`.
+            _mailbox_wait(progress, seen)
+        _ = Atomic[Int32].fetch_add[ordering=Ordering.SEQUENTIAL](waiters, Int32(-1))
+        seen = Atomic[Int32].load[ordering=Ordering.ACQUIRE](progress)
+        if seen < 0 or seen >= needed:
+            return seen
+
+
+def _dag_run_block(
+    dag: Pointer[_DagState, MutUntrackedOrigin],
+    slot: Pointer[_ActivePanel, MutUntrackedOrigin],
+    block: Int,
+    lane: Int,
+):
+    # One row block of a front: initialize its rows and apply every incoming
+    # update to them in the panel's fixed order. The first blocks split the
+    # diagonal block's rows. The last of them to finish factors the diagonal
+    # block and publishes each finished pivot block. The other blocks then
+    # solve their rows and apply the trailing updates one pivot block
+    # behind. Every entry gets the operations of factor_panel in the same
+    # order, so the factor does not depend on the cuts or on which worker
+    # runs a block.
+    _ = Atomic[Int32].fetch_add[ordering=Ordering.RELAXED](Pointer(to=dag[].row_blocks), Int32(1))
+    var view = dag[].view
+    var factor = view.factor
+    var col_start = view.col_start
+    var panel = slot[].panel
+    var start = slot[].start
+    var end = slot[].end
+    var cuts = view.block_cuts.unsafe_offset(view.block_ptr[unsafe_offset=panel])
+    var lo = Int(cuts[unsafe_offset=block])
+    var hi = Int(cuts[unsafe_offset=block + 1])
+    var scratch = view.pack.unsafe_offset(lane * _PACK_WORK)
+    view._init_panel_rows(start, end, lo, hi)
+    if view.updates_ptr[unsafe_offset=panel] < view.updates_ptr[unsafe_offset=panel + 1]:
+        view.apply_updates(panel, start, lo, hi, slot[].local, lane)
+    if hi <= end - start:
+        var pending = Atomic[Int32].fetch_add[ordering=Ordering.ACQUIRE_RELEASE](
+            Pointer(to=slot[].diagonal_pending), Int32(-1)
+        )
+        if pending != 1:
+            return
+        # The steps of _factor_blocked_panel over the diagonal rows only.
+        var negative = 0
+        var done = Int32(0)
+        for first in range(start, end, _PIVOT_BLOCK):
+            var stop = min(end, first + _PIVOT_BLOCK)
+            var result = _factor_dense_columns(factor, col_start, view.scale, first, stop, stop)
+            if result < 0:
+                slot[].block_result = result - negative
+                _publish_progress(slot, Int32(-1))
+                return
+            negative += result
+            _solve_panel_rows(factor, col_start, first, stop, stop, end)
+            done += 1
+            _publish_progress(slot, done)
+            if stop < end:
+                _trailing_update(factor, col_start, first, stop, 0, end - stop, end - stop, scratch)
+        slot[].block_result = negative
+        return
+    # An external row block. Pivot block k's solve reads its finished
+    # diagonal entries, and its trailing update also reads the diagonal rows
+    # below it, which the diagonal worker solves before it publishes k.
+    var needed = Int32(0)
+    for first in range(start, end, _PIVOT_BLOCK):
+        var stop = min(end, first + _PIVOT_BLOCK)
+        needed += 1
+        if _await_progress(slot, needed) < 0:
+            return
+        _solve_panel_rows(factor, col_start, first, stop, start + lo, start + hi)
+        if stop < end:
+            _blocked_update[False](
+                factor,
+                col_start,
+                first,
+                stop,
+                stop,
+                stop,
+                col_start.unsafe_bitcast[Int32](),
+                col_start.unsafe_bitcast[Int32](),
+                0,
+                end - stop,
+                start + lo - stop,
+                start + hi - stop,
+                scratch,
+            )
+
+
 def _dag_advance_slot(
     dag: Pointer[_DagState, MutUntrackedOrigin],
     slot_idx: Int,
@@ -2629,7 +2815,8 @@ def _dag_advance_slot(
 ):
     # Run a multi-lane panel's serial steps on this worker until the next
     # step splits into chunks, then publish it for the other workers. The
-    # steps and kernels are those of factor_panel, in the same order.
+    # steps and kernels are those of factor_panel, in the same order. A
+    # front with row-block cuts runs all its steps as one row-block phase.
     var slot = dag[].active.unsafe_offset(slot_idx)
     if Atomic[Int32].load[ordering=Ordering.ACQUIRE](Pointer(to=dag[].failed)) != 0:
         Atomic[Int32].store[ordering=Ordering.RELEASE](Pointer(to=slot[].occupied), Int32(0))
@@ -2655,6 +2842,19 @@ def _dag_advance_slot(
             )
             if has_updates:
                 view.build_local(panel, slot[].local)
+            var blocks = (
+                view.block_ptr[unsafe_offset=panel + 1] - view.block_ptr[unsafe_offset=panel] - 1
+            )
+            if blocks > 0:
+                var cuts = view.block_cuts.unsafe_offset(view.block_ptr[unsafe_offset=panel])
+                var parts = 0
+                while Int(cuts[unsafe_offset=parts + 1]) <= end - start:
+                    parts += 1
+                slot[].progress = 0
+                slot[].diagonal_pending = Int32(parts)
+                slot[].block_result = 0
+                _dag_publish_phase(dag, slot, _PHASE_BLOCKS, blocks)
+                return
             var chunks = _init_chunks(
                 threads, end - start, col_start[unsafe_offset=end] - col_start[unsafe_offset=start]
             )
@@ -2692,15 +2892,10 @@ def _dag_advance_slot(
                 return
             slot[].negatives += result
             slot[].stop = stop
-            var chunks = _solve_chunks(threads, row_end - stop, stop - first)
-            if chunks > 1:
-                _dag_publish_phase(dag, slot, _PHASE_SOLVE, chunks)
-                return
+            # A multi-lane front with _BLOCK_MIN_ROWS or more external rows
+            # runs as row blocks, so this solve has fewer rows than a panel
+            # has columns. Splitting it would not pay; it stays here.
             _solve_panel_rows(factor, col_start, first, stop, stop, row_end)
-            stage = _STAGE_TRAILING
-        elif stage == _STAGE_TRAILING:
-            var first = slot[].first
-            var stop = slot[].stop
             if stop < end:
                 var chunks = _trailing_chunks(threads, row_end - stop, stop - first, end - stop)
                 if chunks > 1:
@@ -2710,11 +2905,14 @@ def _dag_advance_slot(
                     factor, col_start, first, stop, 0, end - stop, row_end - stop, scratch
                 )
             slot[].first = stop
-            stage = _STAGE_PIVOTS
-        else:
+        elif stage == _STAGE_TRAILED:
             # A published trailing update finished.
             slot[].first = slot[].stop
             stage = _STAGE_PIVOTS
+        else:
+            # Every row block finished.
+            _dag_finish_slot(dag, slot, slot[].block_result)
+            return
 
 
 def _dag_try_claim_chunk(
@@ -2751,16 +2949,8 @@ def _dag_try_claim_chunk(
                     slot[].local,
                     lane,
                 )
-            elif phase == _PHASE_SOLVE:
-                var rows = start + height - slot[].stop
-                _solve_panel_rows(
-                    view.factor,
-                    view.col_start,
-                    slot[].first,
-                    slot[].stop,
-                    slot[].stop + rows * chunk // chunks,
-                    slot[].stop + rows * (chunk + 1) // chunks,
-                )
+            elif phase == _PHASE_BLOCKS:
+                _dag_run_block(dag, slot, chunk, lane)
             elif phase == _PHASE_TRAIL:
                 var trailing = end - slot[].stop
                 _trailing_update(
@@ -2780,10 +2970,10 @@ def _dag_try_claim_chunk(
                 var next_stage = _STAGE_UPDATES
                 if phase == _PHASE_UPDATES:
                     next_stage = _STAGE_PIVOTS
-                elif phase == _PHASE_SOLVE:
-                    next_stage = _STAGE_TRAILING
                 elif phase == _PHASE_TRAIL:
                     next_stage = _STAGE_TRAILED
+                elif phase == _PHASE_BLOCKS:
+                    next_stage = _STAGE_BLOCKS_DONE
                 _dag_advance_slot(dag, slot_idx, next_stage, lane)
             return True
         t = Atomic[Int64].load[ordering=Ordering.ACQUIRE](ticket_ptr)
@@ -2945,6 +3135,239 @@ def _dag_worker(context: Pointer[UInt8, MutUntrackedOrigin], lane: Int):
         )
 
 
+def _backward_panel(
+    factor: Pointer[Float64, MutUntrackedOrigin],
+    col_start: Pointer[Int, _],
+    panels: Pointer[Int, _],
+    row_ptr: Pointer[Int, _],
+    rows: Pointer[Int32, MutUntrackedOrigin],
+    y: Pointer[Float64, MutUntrackedOrigin],
+    scratch: Pointer[Float64, MutUntrackedOrigin],
+    s: Int,
+):
+    # Backward substitution for one panel. It reads its own entries of y
+    # and those of its external rows, which belong to ancestor panels, and
+    # writes only its own entries.
+    var start = panels[unsafe_offset=s]
+    var end = panels[unsafe_offset=s + 1]
+    var start_row = row_ptr[unsafe_offset=s]
+    var count = row_ptr[unsafe_offset=s + 1] - start_row
+    var index = rows.unsafe_offset(start_row)
+    var direct = (
+        count >= 16
+        and Int(index[unsafe_offset=count - 1]) - Int(index[unsafe_offset=0]) == count - 1
+    )
+    var buffered = not direct and count >= 24 and end - start >= 4
+    if direct or buffered:
+        var tail = y.unsafe_offset(Int(index[unsafe_offset=0])) if direct else scratch
+        if buffered:
+            for i in range(count):
+                tail[unsafe_offset=i] = y[unsafe_offset=Int(index[unsafe_offset=i])]
+        var j = end - 1
+        while j - 3 >= start:
+            var dots = _dot_tail4(
+                factor.unsafe_offset(col_start[unsafe_offset=j] - j + end),
+                factor.unsafe_offset(col_start[unsafe_offset=j - 1] - (j - 1) + end),
+                factor.unsafe_offset(col_start[unsafe_offset=j - 2] - (j - 2) + end),
+                factor.unsafe_offset(col_start[unsafe_offset=j - 3] - (j - 3) + end),
+                tail,
+                count,
+            )
+
+            comptime for step in range(4):
+                var col = j - step
+                var pivot_rhs = (
+                    y[unsafe_offset=col] / factor[unsafe_offset=col_start[unsafe_offset=col]]
+                )
+                var base = col_start[unsafe_offset=col] - col
+                for i in range(col + 1, end):
+                    pivot_rhs -= factor[unsafe_offset=base + i] * y[unsafe_offset=i]
+                y[unsafe_offset=col] = pivot_rhs - dots[step]
+            j -= 4
+        while j >= start:
+            var pivot_rhs = y[unsafe_offset=j] / factor[unsafe_offset=col_start[unsafe_offset=j]]
+            var base = col_start[unsafe_offset=j] - j
+            for i in range(j + 1, end):
+                pivot_rhs -= factor[unsafe_offset=base + i] * y[unsafe_offset=i]
+            var external = factor.unsafe_offset(base).unsafe_offset(end)
+            y[unsafe_offset=j] = pivot_rhs - _dot_tail(external, tail, count)
+            j -= 1
+    else:
+        for j in range(end - 1, start - 1, -1):
+            var pivot_rhs = y[unsafe_offset=j] / factor[unsafe_offset=col_start[unsafe_offset=j]]
+            var base = col_start[unsafe_offset=j] - j
+            for i in range(j + 1, end):
+                pivot_rhs -= factor[unsafe_offset=base + i] * y[unsafe_offset=i]
+            var external = factor.unsafe_offset(base).unsafe_offset(end)
+            for i in range(count):
+                pivot_rhs -= (
+                    external[unsafe_offset=i] * y[unsafe_offset=Int(index[unsafe_offset=i])]
+                )
+            y[unsafe_offset=j] = pivot_rhs
+
+
+struct _SolveState:
+    # Backward substitution over the factorization DAG, top down. A node
+    # starts after its parent finished, so every ancestor entry of y that
+    # it reads is final, and it writes only the entries of its own panels.
+    # Each panel's arithmetic is that of the serial pass.
+    var factor: Pointer[Float64, MutUntrackedOrigin]
+    var col_start: Pointer[Int, MutUntrackedOrigin]
+    var panels: Pointer[Int, MutUntrackedOrigin]
+    var row_ptr: Pointer[Int, MutUntrackedOrigin]
+    var rows: Pointer[Int32, MutUntrackedOrigin]
+    var y: Pointer[Float64, MutUntrackedOrigin]
+    var scratch: Pointer[Float64, MutUntrackedOrigin]
+    var scratch_stride: Int
+    var post: Pointer[Int, MutUntrackedOrigin]
+    var dag_panel: Pointer[Int, MutUntrackedOrigin]
+    var dag_post_begin: Pointer[Int, MutUntrackedOrigin]
+    var dag_post_end: Pointer[Int, MutUntrackedOrigin]
+    var child_ptr: Pointer[Int, MutUntrackedOrigin]
+    var children: Pointer[Int32, MutUntrackedOrigin]
+    var stack: Pointer[Int32, MutUntrackedOrigin]
+    var stack_size: Int
+    var lock: Int32
+    var remaining: Int32
+    var epoch: Int32
+    var waiters: Int32
+    var pad: Array[Int, 8]
+
+    def __init__(
+        out self,
+        factor: Pointer[Float64, MutUntrackedOrigin],
+        col_start: Pointer[Int, MutUntrackedOrigin],
+        panels: Pointer[Int, MutUntrackedOrigin],
+        row_ptr: Pointer[Int, MutUntrackedOrigin],
+        rows: Pointer[Int32, MutUntrackedOrigin],
+        y: Pointer[Float64, MutUntrackedOrigin],
+        scratch: Pointer[Float64, MutUntrackedOrigin],
+        scratch_stride: Int,
+        post: Pointer[Int, MutUntrackedOrigin],
+        dag_panel: Pointer[Int, MutUntrackedOrigin],
+        dag_post_begin: Pointer[Int, MutUntrackedOrigin],
+        dag_post_end: Pointer[Int, MutUntrackedOrigin],
+        child_ptr: Pointer[Int, MutUntrackedOrigin],
+        children: Pointer[Int32, MutUntrackedOrigin],
+        stack: Pointer[Int32, MutUntrackedOrigin],
+        num_nodes: Int,
+    ):
+        self.factor = factor
+        self.col_start = col_start
+        self.panels = panels
+        self.row_ptr = row_ptr
+        self.rows = rows
+        self.y = y
+        self.scratch = scratch
+        self.scratch_stride = scratch_stride
+        self.post = post
+        self.dag_panel = dag_panel
+        self.dag_post_begin = dag_post_begin
+        self.dag_post_end = dag_post_end
+        self.child_ptr = child_ptr
+        self.children = children
+        self.stack = stack
+        self.stack_size = 0
+        self.lock = 0
+        self.remaining = Int32(num_nodes)
+        self.epoch = 0
+        self.waiters = 0
+        self.pad = Array[Int, 8](fill=0)
+
+
+def _solve_worker(context: Pointer[UInt8, MutUntrackedOrigin], lane: Int):
+    var state = context.unsafe_bitcast[_SolveState]()
+    var scratch = state[].scratch.unsafe_offset(lane * state[].scratch_stride)
+    var remaining = Pointer(to=state[].remaining)
+    var epoch = Pointer(to=state[].epoch)
+    var lock = Pointer(to=state[].lock)
+    while True:
+        if Atomic[Int32].load[ordering=Ordering.ACQUIRE](remaining) <= 0:
+            return
+        var seen = Atomic[Int32].load[ordering=Ordering.ACQUIRE](epoch)
+        var node = -1
+        _spin_lock(lock)
+        if state[].stack_size > 0:
+            state[].stack_size -= 1
+            node = Int(state[].stack[unsafe_offset=state[].stack_size])
+        _spin_unlock(lock)
+        if node < 0:
+            # Brief spin for a sibling to finish before parking on the futex.
+            var woke = False
+            for _ in range(64):
+                if (
+                    Atomic[Int32].load[ordering=Ordering.ACQUIRE](epoch) != seen
+                    or Atomic[Int32].load[ordering=Ordering.ACQUIRE](remaining) <= 0
+                ):
+                    woke = True
+                    break
+            if woke:
+                continue
+            _ = Atomic[Int32].fetch_add[ordering=Ordering.SEQUENTIAL](
+                Pointer(to=state[].waiters), Int32(1)
+            )
+            if (
+                Atomic[Int32].load[ordering=Ordering.SEQUENTIAL](epoch) == seen
+                and Atomic[Int32].load[ordering=Ordering.ACQUIRE](remaining) > 0
+            ):
+                _mailbox_wait(epoch, seen)
+            _ = Atomic[Int32].fetch_add[ordering=Ordering.SEQUENTIAL](
+                Pointer(to=state[].waiters), Int32(-1)
+            )
+            continue
+        # Follow one child down on this worker and publish its siblings, so a
+        # chain of nodes never passes through the stack or wakes anyone.
+        while node >= 0:
+            var begin = state[].dag_post_begin[unsafe_offset=node]
+            if begin >= 0:
+                # A leaf subtree: parents come before children in reverse postorder.
+                for k in range(state[].dag_post_end[unsafe_offset=node] - 1, begin - 1, -1):
+                    _backward_panel(
+                        state[].factor,
+                        state[].col_start,
+                        state[].panels,
+                        state[].row_ptr,
+                        state[].rows,
+                        state[].y,
+                        scratch,
+                        state[].post[unsafe_offset=k],
+                    )
+            else:
+                _backward_panel(
+                    state[].factor,
+                    state[].col_start,
+                    state[].panels,
+                    state[].row_ptr,
+                    state[].rows,
+                    state[].y,
+                    scratch,
+                    state[].dag_panel[unsafe_offset=node],
+                )
+            var first = state[].child_ptr[unsafe_offset=node]
+            var last = state[].child_ptr[unsafe_offset=node + 1]
+            node = -1
+            if first < last:
+                node = Int(state[].children[unsafe_offset=first])
+            if first + 1 < last:
+                _spin_lock(lock)
+                for c in range(first + 1, last):
+                    state[].stack[unsafe_offset=state[].stack_size] = state[].children[
+                        unsafe_offset=c
+                    ]
+                    state[].stack_size += 1
+                _spin_unlock(lock)
+            var left = Atomic[Int32].fetch_add[ordering=Ordering.ACQUIRE_RELEASE](
+                remaining, Int32(-1)
+            )
+            if first + 1 < last or left == 1:
+                _ = Atomic[Int32].fetch_add[ordering=Ordering.SEQUENTIAL](epoch, Int32(1))
+                if (
+                    Atomic[Int32].load[ordering=Ordering.SEQUENTIAL](Pointer(to=state[].waiters))
+                    > 0
+                ):
+                    _mailbox_wake_all(epoch)
+
+
 struct SparseLDLT(Movable):
     var _order: List[Int]
     var _parent: List[Int]
@@ -2977,6 +3400,9 @@ struct SparseLDLT(Movable):
     var _updates: List[PanelUpdate]
     var _panel_work: List[Int]
     var _row_cuts: List[Int32]
+    var _block_ptr: List[Int]
+    var _block_cuts: List[Int32]
+    var _row_block_tasks: Int
     var _panel_post: List[Int]
     var _dag_panel: List[Int]
     var _dag_post_begin: List[Int]
@@ -2987,6 +3413,10 @@ struct SparseLDLT(Movable):
     var _dag_lanes: List[Int]
     var _dag_priority: List[Int]
     var _dag_heap: List[Int32]
+    var _dag_child_ptr: List[Int]
+    var _dag_children: List[Int32]
+    var _solve_stack: List[Int32]
+    var _parallel_backward: Bool
     var _slot_local: List[Int32]
     var _active_panels: List[_ActivePanel]
     var _max_panel: Int
@@ -3039,6 +3469,9 @@ struct SparseLDLT(Movable):
         self._updates = []
         self._panel_work = []
         self._row_cuts = []
+        self._block_ptr = []
+        self._block_cuts = []
+        self._row_block_tasks = 0
         self._panel_post = []
         self._dag_panel = []
         self._dag_post_begin = []
@@ -3049,6 +3482,10 @@ struct SparseLDLT(Movable):
         self._dag_lanes = []
         self._dag_priority = []
         self._dag_heap = []
+        self._dag_child_ptr = []
+        self._dag_children = []
+        self._solve_stack = []
+        self._parallel_backward = False
         self._slot_local = []
         self._active_panels = []
         self._max_panel = 0
@@ -3552,6 +3989,12 @@ struct SparseLDLT(Movable):
         self._dag_lanes = []
         self._dag_priority = []
         self._dag_heap = []
+        self._dag_child_ptr = []
+        self._dag_children = []
+        self._solve_stack = []
+        self._parallel_backward = False
+        self._block_ptr = _ints(count + 1)
+        self._block_cuts = []
         self._slot_local = []
         self._active_panels = []
         if self._active_threads == 1:
@@ -3655,6 +4098,150 @@ struct SparseLDLT(Movable):
         self._slot_local.resize(self._active_threads * len(self._order), Int32(0))
         self._active_panels.resize(self._active_threads, _ActivePanel())
         self._build_row_cuts()
+        self._build_block_cuts()
+        self._plan_backward_solve()
+
+    def _build_block_cuts(mut self):
+        # Cut each multi-lane blocked front with external rows into diagonal
+        # parts and external row blocks of similar work: the incoming update
+        # entries of each row, plus each external row's share of the front's
+        # own solve and trailing updates. Fronts of fewer than
+        # _BLOCK_MIN_ROWS external rows keep the phases of _dag_advance_slot.
+        var count = self.supernode_count()
+        var lanes = _ints(count)
+        for u in range(len(self._dag_panel)):
+            if self._dag_post_begin[u] < 0 and self._dag_lanes[u] > 1:
+                lanes[self._dag_panel[u]] = self._dag_lanes[u]
+        var local_array = List[Int32](length=len(self._order), fill=Int32(0))
+        var local = local_array.unsafe_ptr()
+        var row_work = _ints(self._max_front)
+        var rows = unsafe_untrack(self._panel_rows.unsafe_ptr())
+        var row_ptr = self._panel_row_ptr.unsafe_ptr()
+        var panels = self._panel_start.unsafe_ptr()
+        var updates = self._updates.unsafe_ptr()
+        for s in range(count):
+            var start = panels[unsafe_offset=s]
+            var end = panels[unsafe_offset=s + 1]
+            var width = end - start
+            var height = width + row_ptr[unsafe_offset=s + 1] - row_ptr[unsafe_offset=s]
+            if (
+                lanes[s] > 1
+                and _uses_blocked_panel(width, height)
+                and height - width >= _BLOCK_MIN_ROWS
+            ):
+                for j in range(start, end):
+                    local[unsafe_offset=j] = Int32(j - start)
+                for p in range(row_ptr[unsafe_offset=s], row_ptr[unsafe_offset=s + 1]):
+                    local[unsafe_offset=Int(rows[unsafe_offset=p])] = Int32(
+                        width + p - row_ptr[unsafe_offset=s]
+                    )
+                for r in range(height):
+                    row_work[r] = 0 if r < width else width * width // 2
+                for i in range(self._updates_ptr[s], self._updates_ptr[s + 1]):
+                    var update = updates[unsafe_offset=i]
+                    var rank = (
+                        panels[unsafe_offset=update.source + 1]
+                        - panels[unsafe_offset=update.source]
+                    )
+                    var overlap = update.split - update.first
+                    for q in range(update.first, row_ptr[unsafe_offset=update.source + 1]):
+                        var r = Int(local[unsafe_offset=Int(rows[unsafe_offset=q])])
+                        row_work[r] += rank * min(q - update.first + 1, overlap)
+                var total = 0
+                for r in range(width, height):
+                    total += row_work[r]
+                # As many external blocks as the front has lanes, while each
+                # keeps enough rows and update work to be worth a task.
+                var blocks = max(
+                    1,
+                    min(
+                        lanes[s],
+                        min(total // _BLOCK_MIN_WORK, (height - width) // _BLOCK_MIN_ROWS),
+                    ),
+                )
+                # Every external block waits for the diagonal block, so split
+                # its rows into parts of about one block's update work each.
+                var diagonal_work = 0
+                for r in range(width):
+                    diagonal_work += row_work[r]
+                var share = max(1, total // blocks)
+                var parts = max(
+                    1, min((diagonal_work + share - 1) // share, width // _BLOCK_MIN_ROWS)
+                )
+                self._block_cuts.append(Int32(0))
+                var diagonal_acc = 0
+                var diagonal_made = 1
+                for r in range(width - 1):
+                    diagonal_acc += row_work[r]
+                    if (
+                        diagonal_made < parts
+                        and diagonal_acc * parts >= diagonal_work * diagonal_made
+                    ):
+                        self._block_cuts.append(Int32(r + 1))
+                        diagonal_made += 1
+                self._block_cuts.append(Int32(width))
+                var acc = 0
+                var made = 1
+                for r in range(width, height - 1):
+                    acc += row_work[r]
+                    if made < blocks and acc * blocks >= total * made:
+                        self._block_cuts.append(Int32(r + 1))
+                        made += 1
+                self._block_cuts.append(Int32(height))
+            self._block_ptr[s + 1] = len(self._block_cuts)
+
+    def _plan_backward_solve(mut self):
+        # Children lists for the top-down backward solve, and whether it pays
+        # to wake the workers for it at all.
+        var num_dag = len(self._dag_panel)
+        self._dag_child_ptr = _ints(num_dag + 1)
+        self._dag_children = List[Int32](length=num_dag, fill=Int32(0))
+        self._solve_stack = List[Int32](length=num_dag, fill=Int32(0))
+        for u in range(num_dag):
+            if self._dag_parent[u] >= 0:
+                self._dag_child_ptr[self._dag_parent[u] + 1] += 1
+        for u in range(num_dag):
+            self._dag_child_ptr[u + 1] += self._dag_child_ptr[u]
+        var cursor = self._dag_child_ptr.copy()
+        for u in range(num_dag):
+            var p = self._dag_parent[u]
+            if p >= 0:
+                self._dag_children[cursor[p]] = Int32(u)
+                cursor[p] += 1
+        # Entries each node reads, and the most on any path from a root.
+        # Parents follow their children in DAG order.
+        var col_start = self._col_start.unsafe_ptr()
+        var panels = self._panel_start.unsafe_ptr()
+        var path = _ints(num_dag)
+        var total = 0
+        var critical = 0
+        for u in range(num_dag - 1, -1, -1):
+            var entries = 0
+            var begin = self._dag_post_begin[u]
+            if begin >= 0:
+                for k in range(begin, self._dag_post_end[u]):
+                    var s = self._panel_post[k]
+                    entries += (
+                        col_start[unsafe_offset=panels[unsafe_offset=s + 1]]
+                        - col_start[unsafe_offset=panels[unsafe_offset=s]]
+                    )
+            else:
+                var s = self._dag_panel[u]
+                entries = (
+                    col_start[unsafe_offset=panels[unsafe_offset=s + 1]]
+                    - col_start[unsafe_offset=panels[unsafe_offset=s]]
+                )
+            var p = self._dag_parent[u]
+            path[u] = entries + (0 if p < 0 else path[p])
+            total += entries
+            critical = max(critical, path[u])
+        self._parallel_backward = (
+            total >= _PARALLEL_SOLVE_ENTRIES
+            and total >= num_dag * _PARALLEL_SOLVE_NODE_ENTRIES
+            and critical * 4 <= total * 3
+        )
+        # One gather buffer per worker lane.
+        self._solve_tail.resize(self._active_threads * self._max_front, 0.0)
 
     def _build_row_cuts(mut self):
         # A row split by height can give one lane most of the work when
@@ -3753,6 +4340,8 @@ struct SparseLDLT(Movable):
             unsafe_untrack(self._panel_work.unsafe_ptr()),
             unsafe_untrack(self._row_cuts.unsafe_ptr()),
             self._active_threads + 1,
+            unsafe_untrack(self._block_ptr.unsafe_ptr()),
+            unsafe_untrack(self._block_cuts.unsafe_ptr()),
             unsafe_untrack(self._factor.unsafe_ptr()),
             unsafe_untrack(self._scale.unsafe_ptr()),
             unsafe_untrack(values.unsafe_ptr()),
@@ -3761,6 +4350,7 @@ struct SparseLDLT(Movable):
             len(self._order),
             self._max_front,
         )
+        self._row_block_tasks = 0
         if self._active_threads == 1:
             for s in range(self.supernode_count()):
                 var result = view.factor_panel(s, 0)
@@ -3805,6 +4395,7 @@ struct SparseLDLT(Movable):
             Pointer(to=dag).unsafe_bitcast[UInt8](),
         )
         self._negative = Int(dag.negatives)
+        self._row_block_tasks = Int(dag.row_blocks)
         return dag.failed == 0
 
     @always_inline
@@ -3903,70 +4494,45 @@ struct SparseLDLT(Movable):
                             external[unsafe_offset=i] * pivot_rhs
                         )
 
-        for s in range(self.supernode_count() - 1, -1, -1):
-            var start = panels[unsafe_offset=s]
-            var end = panels[unsafe_offset=s + 1]
-            var start_row = row_ptr[unsafe_offset=s]
-            var count = row_ptr[unsafe_offset=s + 1] - start_row
-            var index = rows.unsafe_offset(start_row)
-            var direct = (
-                count >= 16
-                and Int(index[unsafe_offset=count - 1]) - Int(index[unsafe_offset=0]) == count - 1
-            )
-            var buffered = not direct and count >= 24 and end - start >= 4
-            if direct or buffered:
-                var tail = y.unsafe_offset(Int(index[unsafe_offset=0])) if direct else scratch
-                if buffered:
-                    for i in range(count):
-                        tail[unsafe_offset=i] = y[unsafe_offset=Int(index[unsafe_offset=i])]
-                var j = end - 1
-                while j - 3 >= start:
-                    var dots = _dot_tail4(
-                        factor.unsafe_offset(col_start[unsafe_offset=j] - j + end),
-                        factor.unsafe_offset(col_start[unsafe_offset=j - 1] - (j - 1) + end),
-                        factor.unsafe_offset(col_start[unsafe_offset=j - 2] - (j - 2) + end),
-                        factor.unsafe_offset(col_start[unsafe_offset=j - 3] - (j - 3) + end),
-                        tail,
-                        count,
-                    )
-
-                    comptime for step in range(4):
-                        var col = j - step
-                        var pivot_rhs = (
-                            y[unsafe_offset=col]
-                            / factor[unsafe_offset=col_start[unsafe_offset=col]]
-                        )
-                        var base = col_start[unsafe_offset=col] - col
-                        for i in range(col + 1, end):
-                            pivot_rhs -= factor[unsafe_offset=base + i] * y[unsafe_offset=i]
-                        y[unsafe_offset=col] = pivot_rhs - dots[step]
-                    j -= 4
-                while j >= start:
-                    var pivot_rhs = (
-                        y[unsafe_offset=j] / factor[unsafe_offset=col_start[unsafe_offset=j]]
-                    )
-                    var base = col_start[unsafe_offset=j] - j
-                    for i in range(j + 1, end):
-                        pivot_rhs -= factor[unsafe_offset=base + i] * y[unsafe_offset=i]
-                    var external = factor.unsafe_offset(base).unsafe_offset(end)
-                    y[unsafe_offset=j] = pivot_rhs - _dot_tail(external, tail, count)
-                    j -= 1
-            else:
-                for j in range(end - 1, start - 1, -1):
-                    var pivot_rhs = (
-                        y[unsafe_offset=j] / factor[unsafe_offset=col_start[unsafe_offset=j]]
-                    )
-                    var base = col_start[unsafe_offset=j] - j
-                    for i in range(j + 1, end):
-                        pivot_rhs -= factor[unsafe_offset=base + i] * y[unsafe_offset=i]
-                    var external = factor.unsafe_offset(base).unsafe_offset(end)
-                    for i in range(count):
-                        pivot_rhs -= (
-                            external[unsafe_offset=i] * y[unsafe_offset=Int(index[unsafe_offset=i])]
-                        )
-                    y[unsafe_offset=j] = pivot_rhs
+        if self._parallel_backward:
+            self._backward_parallel(y)
+        else:
+            for s in range(self.supernode_count() - 1, -1, -1):
+                _backward_panel(factor, col_start, panels, row_ptr, rows, y, scratch, s)
         for i in range(n):
             output[unsafe_offset=order[unsafe_offset=i]] = y[unsafe_offset=i]
+
+    def _backward_parallel(mut self, y: Pointer[Float64, MutUntrackedOrigin]):
+        # After the serial forward pass, workers take DAG nodes top down.
+        var num_dag = len(self._dag_panel)
+        var state = _SolveState(
+            unsafe_untrack(self._factor.unsafe_ptr()),
+            unsafe_untrack(self._col_start.unsafe_ptr()),
+            unsafe_untrack(self._panel_start.unsafe_ptr()),
+            unsafe_untrack(self._panel_row_ptr.unsafe_ptr()),
+            unsafe_untrack(self._panel_rows.unsafe_ptr()),
+            y,
+            unsafe_untrack(self._solve_tail.unsafe_ptr()),
+            self._max_front,
+            unsafe_untrack(self._panel_post.unsafe_ptr()),
+            unsafe_untrack(self._dag_panel.unsafe_ptr()),
+            unsafe_untrack(self._dag_post_begin.unsafe_ptr()),
+            unsafe_untrack(self._dag_post_end.unsafe_ptr()),
+            unsafe_untrack(self._dag_child_ptr.unsafe_ptr()),
+            unsafe_untrack(self._dag_children.unsafe_ptr()),
+            unsafe_untrack(self._solve_stack.unsafe_ptr()),
+            num_dag,
+        )
+        for u in range(num_dag):
+            if self._dag_parent[u] < 0:
+                state.stack[unsafe_offset=state.stack_size] = Int32(u)
+                state.stack_size += 1
+        _dispatch(
+            self._pool.slots,
+            self._active_threads,
+            _solve_worker,
+            Pointer(to=state).unsafe_bitcast[UInt8](),
+        )
 
     def solve_block(
         mut self,
