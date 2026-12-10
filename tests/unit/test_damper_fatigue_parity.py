@@ -6,6 +6,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+pytestmark = pytest.mark.self_compiling_mojo
+
 
 ROOT = Path(__file__).resolve().parents[2]
 

@@ -3,6 +3,10 @@ from pathlib import Path
 
 from scripts.mojo_target import mojo_build_args, mojo_target_args
 
+import pytest
+
+pytestmark = pytest.mark.self_compiling_mojo
+
 
 def test_fiber_trial_cache_tracks_instance_and_history():
     root = Path(__file__).resolve().parents[2]

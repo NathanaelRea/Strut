@@ -77,16 +77,9 @@ jobs:
           path: build/strut
           key: mojo-build-${{ runner.os }}-${{ steps.cpu.outputs.features }}-${{ hashFiles('uv.lock') }}-${{ hashFiles('src/mojo/**/*.mojo') }}
 
-      - name: Build anchor solver
+      - name: Build anchor and main solvers
         if: steps.history.outputs.recorded != 'true'
-        working-directory: .bench-anchor
-        run: |
-          uv sync --locked --managed-python
-          uv run python scripts/build_mojo_solver.py
-
-      - name: Build main solver
-        if: steps.history.outputs.recorded != 'true'
-        run: uv run python scripts/build_mojo_solver.py
+        run: .github/scripts/benchmark/build_pair.sh .bench-anchor main
 
       - name: Prepare benchmark suite
         if: steps.history.outputs.recorded != 'true'

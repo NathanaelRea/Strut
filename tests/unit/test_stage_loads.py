@@ -4,6 +4,10 @@ from pathlib import Path
 
 from scripts.mojo_target import mojo_include_args
 
+import pytest
+
+pytestmark = pytest.mark.self_compiling_mojo
+
 
 def test_stage_loads_evaluate_and_freeze():
     root = Path(__file__).resolve().parents[2]

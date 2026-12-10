@@ -25,6 +25,7 @@ def read_rows(command: list, expected_rows: int) -> np.ndarray:
     return np.asarray(rows)
 
 
+@pytest.mark.self_compiling_mojo
 def test_ent_and_weighted_parallel_material_paths(tmp_path: Path):
     opensees = opensees_executable()
     if not opensees.is_file():

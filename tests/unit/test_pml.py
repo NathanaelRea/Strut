@@ -3,6 +3,10 @@ from pathlib import Path
 
 from scripts.mojo_target import mojo_include_args
 
+import pytest
+
+pytestmark = pytest.mark.self_compiling_mojo
+
 ROOT = Path(__file__).resolve().parents[2]
 
 

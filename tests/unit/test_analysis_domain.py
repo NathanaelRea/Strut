@@ -2,6 +2,10 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
+
+pytestmark = pytest.mark.self_compiling_mojo
+
 
 def test_analysis_domain_trial_state():
     root = Path(__file__).resolve().parents[2]

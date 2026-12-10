@@ -33,18 +33,21 @@
 `scripts/build_mojo_solver.py` skips the build when `build/strut/<name>.src-sha256` matches. The fingerprint covers the Mojo sources, the build flags, the Mojo compiler version and the two build scripts.
 
 - **Shared across worktrees:** each CPU build (the CLI, `--python` and `--with-tests`) is also published to `~/.cache/strut/builds/<fingerprint>/`. Another checkout with identical source links it in and prints `Build cache hit (shared)`. Set `STRUT_BUILD_CACHE` to move the cache, or `STRUT_BUILD_CACHE=0` to turn it off. The newest 20 entries are kept (`STRUT_BUILD_CACHE_MAX_ENTRIES`). `--gpu` builds stay in the worktree, since their self-check depends on the device.
-- **Compiler threads:** builds pass `--num-threads 2`, which cuts peak memory by a few GiB at about the same wall time. Override with `STRUT_MOJO_BUILD_THREADS` (`0` uses every core).
+- **Compiler threads:** local builds default to `--num-threads 2`, which cuts peak memory by a few GiB at about the same wall time. Override with `STRUT_MOJO_BUILD_THREADS`. The CI build jobs set it to `0` to use every runner core.
 
 ## Pull request tests
 
-CI builds the CLI and the Python extension in parallel and passes both binaries
-to the test job. The CI CLI also runs the Mojo suites that use the full solver.
-`uv run run_tests.py` builds and uses the same test CLI by default. To reproduce
-a unit partition, build with `uv run python scripts/build_mojo_solver.py --with-tests`
-and `uv run python scripts/build_mojo_solver.py --python`. Point both
-`STRUT_MOJO_BIN` and `STRUT_MOJO_TEST_BIN` at the absolute path to
-`build/strut/strut_tests`, then run `uv run python .github/unit_tests.py` with
-`cli`, `python`, `core` or `materials`.
+CI builds the test CLI and Python extension in parallel. Three shards run
+standalone Mojo unit tests alongside those builds. Once the builds finish,
+the remaining unit and JSON tests and two OpenSees parity shards run in
+parallel. The unit job uses the test CLI for Mojo suites that share the full
+solver. `uv run run_tests.py` builds the solver and runs the full enabled suite
+locally.
+
+To reproduce the standalone Mojo selection with solver builds disabled, run
+`STRUT_FORBID_SOLVER_BUILD=1 uv run pytest -q -n 4 --dist=loadfile -m self_compiling_mojo tests/unit`
+from a checkout without prebuilt solver binaries. Set `STRUT_TEST_SHARD=1/3`
+to run just the first shard.
 
 Every PR runs all unit and JSON checks. PR parity covers every enabled case
 except reviewed upstream variants with an enabled representative in

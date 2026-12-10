@@ -121,6 +121,7 @@ def hinge_engines(tmp_path_factory):
     return opensees, driver
 
 
+@pytest.mark.self_compiling_mojo
 @pytest.mark.parametrize("material", HINGE_PATHS)
 @pytest.mark.parametrize("commit_interval", [1, 2])
 def test_hinge_stress_and_tangent_match_opensees(

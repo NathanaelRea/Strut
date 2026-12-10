@@ -5,6 +5,10 @@ from pathlib import Path
 
 from scripts.mojo_target import mojo_build_args, mojo_include_args, mojo_target_args
 
+import pytest
+
+pytestmark = pytest.mark.self_compiling_mojo
+
 _ASYMMETRY = re.compile(
     r"SparseSYM matrix is not symmetric: entry \((\d+), (\d+)\)[^\n]*"
 )

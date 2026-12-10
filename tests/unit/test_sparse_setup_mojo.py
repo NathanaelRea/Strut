@@ -7,6 +7,10 @@ from scripts.mojo_target import (
     mojo_target_args,
 )
 
+import pytest
+
+pytestmark = pytest.mark.self_compiling_mojo
+
 
 def test_sparse_setup_mojo_suite():
     # Bounds-checked, with the solver's floating-point mode: the parallel
