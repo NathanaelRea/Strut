@@ -29,6 +29,7 @@ from sections.shell_rebar_bank import (
     shell_rebar_states,
 )
 from sections import LayeredShellSectionDef, layered_shell_set_trial_from_offset
+from sections.shell_layered_batch import layered_shell_set_trial_batch
 from std.os import abort
 
 
@@ -372,25 +373,61 @@ struct ASDShellT3State(Movable):
         var local_matrix = Array[Float64, SHELL4_MATRIX_SIZE](fill=0.0)
         var update_scale = sqrt(self.thickness_sq / (self.thickness_sq + 0.1 * self.mesh_size_sq))
         var shear_scale = update_scale
-        for gp in range(len(self.points)):
+        # Every point's section update comes before the per-point sums: each
+        # update reads only its own strain and states, so the order gives the
+        # same bits.
+        var point_count = len(self.points)
+        var strains = Array[Float64, 8 * 3](fill=0.0)
+        var stresses = Array[Float64, 8 * 3](fill=0.0)
+        var tangents = Array[Float64, 64 * 3](fill=0.0)
+        for gp in range(point_count):
+            ref geometry = self.points[gp]
+            for row in range(8):
+                strains[8 * gp + row] = shell4_dot_row(Pointer(to=geometry[row * SHELL4_DOFS]), up)
+            strains[8 * gp + 6] *= update_scale
+            strains[8 * gp + 7] *= update_scale
+        if section.batch and point_count == 3:
+            layered_shell_set_trial_batch[True, 3](
+                section,
+                definitions,
+                states,
+                concrete,
+                Pointer(to=strains[0]),
+                Pointer(to=stresses[0]),
+                Pointer(to=tangents[0]),
+            )
+        elif section.batch and point_count == 1:
+            layered_shell_set_trial_batch[True, 1](
+                section,
+                definitions,
+                states,
+                concrete,
+                Pointer(to=strains[0]),
+                Pointer(to=stresses[0]),
+                Pointer(to=tangents[0]),
+            )
+        else:
+            for gp in range(point_count):
+                layered_shell_set_trial_from_offset[True](
+                    section,
+                    definitions,
+                    states.unsafe_offset(gp * len(section.rebars)),
+                    concrete.unsafe_offset(gp * len(section.concretes)),
+                    j2_states.unsafe_offset(gp * len(section.j2_layers)),
+                    Pointer(to=strains[8 * gp]),
+                    Pointer(to=stresses[8 * gp]),
+                    Pointer(to=tangents[64 * gp]),
+                )
+        for gp in range(point_count):
             var b = self.points[gp].copy()
             var strain = _Section(fill=0.0)
             var stress = _Section(fill=0.0)
             var d = _Tangent(fill=0.0)
             for row in range(8):
-                strain[row] = shell4_dot_row(Pointer(to=b[row * SHELL4_DOFS]), up)
-            strain[6] *= update_scale
-            strain[7] *= update_scale
-            layered_shell_set_trial_from_offset[True](
-                section,
-                definitions,
-                states.unsafe_offset(gp * len(section.rebars)),
-                concrete.unsafe_offset(gp * len(section.concretes)),
-                j2_states.unsafe_offset(gp * len(section.j2_layers)),
-                Pointer(to=strain[0]),
-                Pointer(to=stress[0]),
-                Pointer(to=d[0]),
-            )
+                strain[row] = strains[8 * gp + row]
+                stress[row] = stresses[8 * gp + row]
+            for i in range(64):
+                d[i] = tangents[64 * gp + i]
             self.section_strains[gp] = strain.copy()
             self.section_stresses[gp] = stress.copy()
             if gp == 0:
