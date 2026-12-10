@@ -1,0 +1,9 @@
+{
+  "name": "strut_parity_elem_disp_beam_column2d_fiber_aggregator_cycle",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/disp_beam_column2d_fiber_aggregator_cycle.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "notes": "Cyclic displacement control yields the fiber base while the added Steel01 Vy recorder slot stays zero, as required by the OpenSees displacement-based formulation."
+}

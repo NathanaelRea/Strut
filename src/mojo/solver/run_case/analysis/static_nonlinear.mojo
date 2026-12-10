@@ -309,6 +309,7 @@ def run_static_nonlinear_load_control(
     previous_step_size: Float64 = 0.0,
     previous_iterations: Int = -1,
     committed_rayleigh: Bool = False,
+    hold_pattern_sp: Bool = False,
 ) raises -> Tuple[Float64, Float64, Int]:
     ref time_series = model.time_series
     ref time_series_values = model.time_series_values
@@ -461,7 +462,11 @@ def run_static_nonlinear_load_control(
     )[]
     ref free_index = penalty_free_index if use_penalty or parallel_numbering else base_free_index
     var free_count = len(free)
-    session.number_equations(free_index, free_count, analysis.constraints_tag)
+    session.number_equations(
+        free_index,
+        free_count,
+        ConstraintHandlerTag.Plain if hold_pattern_sp else analysis.constraints_tag,
+    )
     if session.enabled and domain.assembly.lagrange_zero_row:
         session.fail(0, analysis.start_time)
         return (analysis.start_time, previous_step_size, previous_iterations)
@@ -785,7 +790,7 @@ def run_static_nonlinear_load_control(
                 mpc_row_offsets,
                 mpc_dof_pool,
                 mpc_coeff_pool,
-                len(prescribed_dofs) > 0,
+                hold_pattern_sp or len(prescribed_dofs) > 0,
             )
             if use_joint_constraint:
                 joint_step.restore(joint_arms, u)
@@ -1319,7 +1324,7 @@ def run_static_nonlinear_load_control(
                         mpc_row_offsets,
                         mpc_dof_pool,
                         mpc_coeff_pool,
-                        len(prescribed_dofs) > 0,
+                        hold_pattern_sp or len(prescribed_dofs) > 0,
                     )
                     if use_joint_constraint:
                         joint_step.restore(joint_arms, u)
@@ -1386,7 +1391,7 @@ def run_static_nonlinear_load_control(
                                 mpc_row_offsets,
                                 mpc_dof_pool,
                                 mpc_coeff_pool,
-                                len(prescribed_dofs) > 0,
+                                hold_pattern_sp or len(prescribed_dofs) > 0,
                             )
                             if use_joint_constraint:
                                 joint_step.restore(joint_arms, u)

@@ -2,6 +2,7 @@ from materials.uniaxial.core import UniMaterialDef
 from .nd_materials_state import NDMaterialStageState
 from solver.run_case.input_types import (
     AnalysisInput,
+    AutoConstraintOptions,
     RayleighInput,
     MaterialStageInput,
     PermeabilityUpdate,
@@ -76,6 +77,8 @@ struct AnalysisState:
     var static_integrator: Bool
     var linear_algorithm: Bool
     var static_analysis: Bool
+    var tcl_static_analysis: Bool
+    var pending_tcl_handler: Optional[Tuple[String, Int, Float64, Float64, AutoConstraintOptions]]
     var has_test: Bool
     var test_type: String
     var test_options: ConvergenceTestOptions
@@ -147,6 +150,8 @@ struct AnalysisState:
         self.static_integrator = False
         self.linear_algorithm = False
         self.static_analysis = False
+        self.tcl_static_analysis = False
+        self.pending_tcl_handler = None
         self.has_test = False
         self.test_type = "NormUnbalance"
         self.test_options = ConvergenceTestOptions(2, 0)

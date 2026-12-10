@@ -1,0 +1,9 @@
+{
+  "name": "strut_parity_elem_force_beam_column2d_fiber_aggregator_cycle",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/force_beam_column2d_fiber_aggregator_cycle.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "notes": "Cyclic displacement control drives the added Steel01 Vy response past yield in both directions."
+}

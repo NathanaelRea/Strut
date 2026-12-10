@@ -113,9 +113,9 @@ def _copy_nonlinear_vector(mut destination: List[Float64], source: List[Float64]
         destination[i] = source[i]
 
 
-def _aggregator_section2d_expected_state_count(sec: SectionInput) -> Int:
+def _aggregator_section2d_expected_state_count(sec: SectionInput) raises -> Int:
     if sec.base_section >= 0:
-        abort("AggregatorSection2d with -section is not yet supported")
+        raise Error("zeroLengthSection does not support a wrapped 2D Aggregator base section")
     var count = 0
     if sec.axial_material >= 0:
         count += 1
@@ -130,9 +130,9 @@ def _aggregator_section2d_expected_state_count(sec: SectionInput) -> Int:
     return count
 
 
-def _aggregator_section3d_expected_state_count(sec: SectionInput) -> Int:
+def _aggregator_section3d_expected_state_count(sec: SectionInput) raises -> Int:
     if sec.base_section >= 0:
-        abort("AggregatorSection3d with -section is not yet supported")
+        raise Error("zeroLengthSection does not support a wrapped 3D Aggregator base section")
     var count = 0
     if sec.axial_material >= 0:
         count += 1

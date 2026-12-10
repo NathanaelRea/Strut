@@ -23,7 +23,11 @@ from tag_types import (
     PatternTypeTag,
 )
 from engine_api.case_builder import CaseBuilder, require_builder
-from engine_api.builder.patterns import finish_series, stage_plain_patterns
+from engine_api.builder.patterns import (
+    finish_series,
+    freeze_plain_pattern_sps,
+    stage_plain_patterns,
+)
 from tag_types import TimeSeriesTypeTag
 from solver.run_case.input_types import PatternInput
 
@@ -137,6 +141,7 @@ def analyze(
             )
     stage.analysis.constraints = self.input.analysis.constraints
     stage.analysis.constraints_tag = self.input.analysis.constraints_tag
+    stage.analysis.tcl_static_plain_handler = self.input.analysis.tcl_static_plain_handler
     stage.analysis.auto_constraints = self.input.analysis.auto_constraints
     stage.analysis.lagrange_sp = self.input.analysis.lagrange_sp
     stage.analysis.lagrange_mp = self.input.analysis.lagrange_mp
@@ -459,6 +464,9 @@ def wipe_analysis(mut self: CaseBuilder):
     state.static_integrator = False
     state.linear_algorithm = False
     state.static_analysis = False
+    state.tcl_static_analysis = False
+    self.input.analysis.tcl_static_plain_handler = False
+    state.pending_tcl_handler = None
     state.has_test = False
     state.test_type = defaults.test_type
     state.test_options = defaults.test_options
@@ -508,6 +516,7 @@ def load_const(mut self: CaseBuilder, time: Float64) raises:
         if index >= 0:
             self.input.stages[index].has_load_const = True
             self.input.stages[index].load_const_time = time
+        freeze_plain_pattern_sps(self)
         if self.input.pattern.type_tag == PatternTypeTag.Plain:
             self.input.pattern = PatternInput()
             self.input.loads.clear()

@@ -83,6 +83,7 @@ struct PatternsState:
     var next_nodal_load_tag: Int
     var removed_pattern: Bool
     var earlier_plain: List[PlainDefinition]
+    var frozen_plain_sps: Dict[Int, List[NodalLoadInput]]
 
     def __init__(out self):
         self.series = {}
@@ -104,6 +105,7 @@ struct PatternsState:
         self.next_nodal_load_tag = 0
         self.removed_pattern = False
         self.earlier_plain = []
+        self.frozen_plain_sps = {}
 
 
 @fieldwise_init

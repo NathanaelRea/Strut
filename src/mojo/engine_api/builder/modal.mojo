@@ -41,6 +41,9 @@ def solve_eigen(
     mut self: CaseBuilder, modes: Int, standard: Bool, largest: Bool
 ) raises -> List[Float64]:
     var use_engine = standard or (self.dimension == 3 and self.dofs == 6)
+    if self.input.analysis.tcl_static_plain_handler and len(self.input.stages) > 0:
+        ref prior = self.input.stages[len(self.input.stages) - 1]
+        use_engine = use_engine or len(prior.pattern.sp_constraints) > 0
     for element in self.input.elements:
         use_engine = (
             use_engine
@@ -136,7 +139,9 @@ def engine_modes(
     snapshot.input.equation_constraints = self.input.equation_constraints.copy()
     snapshot.input.dampings = self.input.dampings.copy()
     snapshot.input.stages = self.input.stages.copy()
-    snapshot.input.stages.append(modal_stage(modes, standard, largest))
+    var modal = modal_stage(modes, standard, largest)
+    modal.analysis.tcl_static_plain_handler = self.input.analysis.tcl_static_plain_handler
+    snapshot.input.stages.append(modal^)
     finish_static_analysis(snapshot)
     var input = finish(snapshot, True)
     precheck_typed_case(input, False)

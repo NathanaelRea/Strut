@@ -285,17 +285,38 @@ def finish_series(mut self: CaseBuilder) raises:
             require_builder(damping.factor_ts_index >= 0)
 
 
+def freeze_plain_pattern_sps(mut self: CaseBuilder):
+    if not self.input.analysis.tcl_static_plain_handler:
+        return
+    if len(self.input.pattern.sp_constraints) > 0:
+        self.patterns_state.frozen_plain_sps[
+            self.patterns_state.active_plain_tag
+        ] = self.input.pattern.sp_constraints.copy()
+    for index in range(len(self.patterns_state.earlier_plain)):
+        ref plain = self.patterns_state.earlier_plain[index]
+        if len(plain.pattern.sp_constraints) > 0:
+            self.patterns_state.frozen_plain_sps[plain.tag] = plain.pattern.sp_constraints.copy()
+
+
 def stage_plain_patterns(self: CaseBuilder, mut stage: StageInput) raises:
     stage.pattern = self.input.pattern
     if self.patterns_state.removed_pattern and not stage.pattern.has_pattern:
         stage.pattern.has_pattern = True
         stage.pattern.type = "None"
         stage.pattern.type_tag = PatternTypeTag.`None`
+    if len(self.patterns_state.frozen_plain_sps) > 0:
+        if not stage.analysis.tcl_static_plain_handler:
+            raise Error("frozen Plain pattern SP constraints require Tcl Static with Plain")
+        for tag in self.patterns_state.frozen_plain_sps.keys():
+            stage.pattern.sp_constraints.extend(self.patterns_state.frozen_plain_sps[tag].copy())
     stage.loads = self.input.loads.copy()
     stage.element_loads = self.input.element_loads.copy()
     for index in range(len(self.patterns_state.earlier_plain)):
         ref plain = self.patterns_state.earlier_plain[index]
-        require_builder(len(plain.pattern.sp_constraints) == 0)
+        if len(plain.pattern.sp_constraints) > 0:
+            if not stage.analysis.tcl_static_plain_handler:
+                raise Error("SP constraints in multiple patterns require Tcl Static with Plain")
+            stage.pattern.sp_constraints.extend(plain.pattern.sp_constraints.copy())
         var series = self.patterns_state.series[plain.pattern.time_series].input
         if series.type_tag == TimeSeriesTypeTag.Constant:
             var factor = series.factor * series.pattern_scale
@@ -396,6 +417,8 @@ def remove_plain_pattern(mut self: CaseBuilder, tag: Int) raises:
     if self.input.pattern.type_tag == PatternTypeTag.UniformExcitation:
         raise Error("unsupported remove loadPattern on UniformExcitation")
     self.patterns_state.removed_pattern = True
+    if tag in self.patterns_state.frozen_plain_sps:
+        _ = self.patterns_state.frozen_plain_sps.pop(tag)
     if tag in self.patterns_state.load_queries:
         _ = self.patterns_state.load_queries.pop(tag)
     for i in range(len(self.patterns_state.pattern_tags)):

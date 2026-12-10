@@ -1,4 +1,5 @@
-from std.collections import List
+from solver.run_case.input_types import NodalLoadInput
+from std.collections import List, Set
 from std.os import abort
 
 
@@ -40,7 +41,7 @@ struct QuadStageDomain(Movable):
         base_free: List[Int],
         base_constrained: List[Bool],
         ndf: Int,
-    ):
+    ) raises:
         var node_count = len(base_constrained) // ndf
         self.removed_nodes.resize(node_count, False)
         self.removed_elements.resize(len(elem_node_offsets) - 1, False)
@@ -56,16 +57,41 @@ struct QuadStageDomain(Movable):
         self.elements = self._surviving_elements(active_elements, elem_node_offsets, elem_node_pool)
         self.beams = self._surviving_elements(active_beams, elem_node_offsets, elem_node_pool)
 
+        self.apply_sp_constraints([], node_indices, base_free, base_constrained, ndf)
+
+    def apply_sp_constraints(
+        mut self,
+        constraints: List[NodalLoadInput],
+        node_indices: List[Int],
+        base_free: List[Int],
+        base_constrained: List[Bool],
+        ndf: Int,
+    ) raises:
         self.free.clear()
         self.free_index = []
         self.free_index.resize(len(base_constrained), -1)
         self.constrained = base_constrained.copy()
-        for i in range(node_count):
-            if self.removed_nodes[i]:
+        for node in range(len(self.removed_nodes)):
+            if self.removed_nodes[node]:
                 for dof in range(ndf):
-                    self.constrained[i * ndf + dof] = True
+                    self.constrained[node * ndf + dof] = True
+        var sp_dofs = Set[Int]()
+        for sp in constraints:
+            if (
+                sp.node < 0
+                or sp.node >= len(node_indices)
+                or node_indices[sp.node] < 0
+                or sp.dof < 1
+                or sp.dof > ndf
+            ):
+                raise Error("invalid staged Plain SP constraint")
+            var dof = node_indices[sp.node] * ndf + sp.dof - 1
+            self.constrained[dof] = True
+            sp_dofs.add(dof)
         for dof in base_free:
-            if not self.removed_nodes[dof // ndf]:
+            if dof not in sp_dofs and (
+                len(self.removed_nodes) == 0 or not self.removed_nodes[dof // ndf]
+            ):
                 self.free_index[dof] = len(self.free)
                 self.free.append(dof)
 
