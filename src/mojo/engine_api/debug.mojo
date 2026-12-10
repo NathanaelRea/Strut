@@ -3996,6 +3996,8 @@ def _dump_AnalysisInput(mut out: String, value: AnalysisInput):
     out += String(value.constraints.byte_length(), ":", value.constraints, "\n")
     out += "constraints_tag\n"
     out += String(value.constraints_tag, "\n")
+    out += "tcl_static_plain_handler\n"
+    out += String(value.tcl_static_plain_handler, "\n")
     out += "penalty_sp\n"
     out += String(bitcast[DType.uint64](value.penalty_sp), "\n")
     out += "penalty_mp\n"
@@ -5080,6 +5082,8 @@ def _equal_AnalysisInput(left: AnalysisInput, right: AnalysisInput) -> Bool:
     if left.constraints != right.constraints:
         return False
     if left.constraints_tag != right.constraints_tag:
+        return False
+    if left.tcl_static_plain_handler != right.tcl_static_plain_handler:
         return False
     if left.penalty_sp != right.penalty_sp:
         return False

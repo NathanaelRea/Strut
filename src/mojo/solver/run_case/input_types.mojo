@@ -1713,6 +1713,7 @@ struct AnalysisInput(ImplicitlyCopyable, Movable):
     var type_tag: Int
     var constraints: String
     var constraints_tag: Int
+    var tcl_static_plain_handler: Bool
     var penalty_sp: Float64
     var penalty_mp: Float64
     var auto_constraints: AutoConstraintOptions
@@ -1802,6 +1803,7 @@ struct AnalysisInput(ImplicitlyCopyable, Movable):
         self.type_tag = AnalysisTypeTag.StaticLinear
         self.constraints = "Plain"
         self.constraints_tag = ConstraintHandlerTag.Plain
+        self.tcl_static_plain_handler = False
         self.penalty_sp = 0.0
         self.penalty_mp = 0.0
         self.auto_constraints = AutoConstraintOptions(None, 3.0, False)

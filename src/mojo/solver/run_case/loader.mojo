@@ -6547,9 +6547,9 @@ def load_case_state_from_input(
     var sp_analysis = analysis_input
     var sp_pattern = input.pattern
     for stage in input.stages:
-        if (
-            analysis_type_tag == AnalysisTypeTag.Staged
-            and stage.analysis.constraints_tag == ConstraintHandlerTag.Plain
+        if analysis_type_tag == AnalysisTypeTag.Staged and (
+            stage.analysis.tcl_static_plain_handler
+            or stage.analysis.constraints_tag == ConstraintHandlerTag.Plain
         ):
             # Plain patterned SPs are removed from the equation set at the
             # stage boundary, where their committed displacements are known.
@@ -6569,7 +6569,10 @@ def load_case_state_from_input(
         not in [ConstraintHandlerTag.Penalty, ConstraintHandlerTag.Lagrange]
         and not (
             analysis_type_tag == AnalysisTypeTag.Staged
-            and sp_analysis.constraints_tag == ConstraintHandlerTag.Plain
+            and (
+                sp_analysis.tcl_static_plain_handler
+                or sp_analysis.constraints_tag == ConstraintHandlerTag.Plain
+            )
         )
     ):
         if (

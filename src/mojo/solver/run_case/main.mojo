@@ -967,7 +967,8 @@ def run_case_input(
                 if op == "loadConst":
                     step_result.path_reference.clear()
                     loads.fold(committed_pattern_scale, replay_time)
-                    stage_sp_constraints.clear()
+                    if not had_plain_sp:
+                        stage_sp_constraints.clear()
                     frozen_nodal = loads.constant_nodal.copy()
                     frozen_elements = loads.constant_elements.copy()
                     committed_pattern_scale = 0.0
@@ -1528,22 +1529,36 @@ def run_case_input(
                 stage, stage_idx <= 0, collapse_stage_loads, shell_cache.has_coupled_elements()
             )
 
-            var has_plain_sp = (
-                len(stage_sp_constraints) > 0
-                and stage_analysis.constraints_tag == ConstraintHandlerTag.Plain
+            var has_plain_sp = len(stage_sp_constraints) > 0 and (
+                stage_analysis.tcl_static_plain_handler
+                or stage_analysis.constraints_tag == ConstraintHandlerTag.Plain
             )
             if has_plain_sp:
-                if (
+                if stage_type_tag != AnalysisTypeTag.ModalEigen and (
                     stage_type_tag != AnalysisTypeTag.StaticNonlinear
                     or stage_analysis.integrator_tag
                     not in [IntegratorTypeTag.Unknown, IntegratorTypeTag.LoadControl]
                 ):
-                    abort("Plain pattern SP constraints require static LoadControl")
+                    raise Error("Plain pattern SP constraints require static LoadControl")
                 # PlainHandler excludes the SP equation from the increment
                 # solve, leaving its committed displacement at domain change.
                 reduced_quad_domain.apply_sp_constraints(
                     stage_sp_constraints, id_to_index, free, constrained, ndf
                 )
+                if has_transformation_mpc:
+                    for sp in stage_sp_constraints:
+                        var dof = state.model.assembly.node_response_dof(
+                            id_to_index[sp.node], sp.dof
+                        )
+                        if mpc_slave_dof[dof]:
+                            raise Error("Plain pattern SP on an MP constrained DOF is unsupported")
+                        for slave in range(len(mpc_slave_dof)):
+                            if mpc_slave_dof[slave]:
+                                for j in range(mpc_row_offsets[slave], mpc_row_offsets[slave + 1]):
+                                    if mpc_dof_pool[j] == dof:
+                                        raise Error(
+                                            "Plain pattern SP on an MP retained DOF is unsupported"
+                                        )
             elif had_plain_sp:
                 reduced_quad_domain.apply_sp_constraints([], id_to_index, free, constrained, ndf)
             had_plain_sp = has_plain_sp
@@ -1672,6 +1687,7 @@ def run_case_input(
                         load_control_step,
                         load_control_iterations,
                         committed_rayleigh=stage_rayleigh_beta_k_comm != 0.0,
+                        hold_pattern_sp=has_plain_sp,
                     )
                     load_control_time = completed[0]
                     load_control_step = completed[1]
@@ -1812,7 +1828,16 @@ def run_case_input(
                     )
                 )
             elif stage_type_tag == AnalysisTypeTag.ModalEigen:
-                step_result.number_equations(free_index, len(free), stage_analysis.constraints_tag)
+                if has_plain_sp:
+                    step_result.number_equations(
+                        reduced_quad_domain.free_index,
+                        len(reduced_quad_domain.free),
+                        ConstraintHandlerTag.Plain,
+                    )
+                else:
+                    step_result.number_equations(
+                        free_index, len(free), stage_analysis.constraints_tag
+                    )
                 if stage_analysis.num_modes < 1:
                     abort("modal_eigen requires num_modes >= 1")
                 var active_element_loads = loads.elements_at(replay_time, committed_pattern_scale)
@@ -1830,6 +1855,16 @@ def run_case_input(
                     finite_modes=replay != "" or session or stage_idx > 0 or Bool(modal_query),
                     standard=stage_analysis.standard_eigen,
                     largest=stage_analysis.largest_eigen,
+                    stage_free=Optional(
+                        Pointer(to=reduced_quad_domain.free)
+                        .as_imm()
+                        .unsafe_origin_cast[ImmUntrackedOrigin]()
+                    ) if has_plain_sp else None,
+                    stage_constrained=Optional(
+                        Pointer(to=reduced_quad_domain.constrained)
+                        .as_imm()
+                        .unsafe_origin_cast[ImmUntrackedOrigin]()
+                    ) if has_plain_sp else None,
                     session_result=Optional(
                         Pointer(to=step_result.modes).unsafe_origin_cast[MutUntrackedOrigin]()
                     ) if step_result.callbacks else None,
@@ -1883,7 +1918,8 @@ def run_case_input(
                 continue
             if stage.has_load_const:
                 loads.fold(stage_final_pattern_scale, replay_time)
-                stage_sp_constraints.clear()
+                if not has_plain_sp:
+                    stage_sp_constraints.clear()
                 swap(frozen_nodal, loads.constant_nodal)
                 swap(frozen_elements, loads.constant_elements)
                 committed_pattern_scale = 0.0

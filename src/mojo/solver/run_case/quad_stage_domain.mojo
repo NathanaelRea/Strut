@@ -41,7 +41,7 @@ struct QuadStageDomain(Movable):
         base_free: List[Int],
         base_constrained: List[Bool],
         ndf: Int,
-    ):
+    ) raises:
         var node_count = len(base_constrained) // ndf
         self.removed_nodes.resize(node_count, False)
         self.removed_elements.resize(len(elem_node_offsets) - 1, False)
@@ -66,7 +66,7 @@ struct QuadStageDomain(Movable):
         base_free: List[Int],
         base_constrained: List[Bool],
         ndf: Int,
-    ):
+    ) raises:
         self.free.clear()
         self.free_index = []
         self.free_index.resize(len(base_constrained), -1)
@@ -84,7 +84,7 @@ struct QuadStageDomain(Movable):
                 or sp.dof < 1
                 or sp.dof > ndf
             ):
-                abort("invalid staged Plain SP constraint")
+                raise Error("invalid staged Plain SP constraint")
             var dof = node_indices[sp.node] * ndf + sp.dof - 1
             self.constrained[dof] = True
             sp_dofs.add(dof)

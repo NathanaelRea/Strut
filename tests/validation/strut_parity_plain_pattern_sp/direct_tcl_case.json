@@ -1,0 +1,10 @@
+{
+  "name": "strut_parity_plain_pattern_sp",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/plain_pattern_sp.tcl",
+  "enabled": true,
+  "interactive_tcl": true,
+  "compare_files": ["node_disp.out"],
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {}
+}

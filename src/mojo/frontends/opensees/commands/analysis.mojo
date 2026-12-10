@@ -276,6 +276,10 @@ def handle[
         s.analysis_state.preserve_newmark_on_initial_state_reset = False
         s.analysis_state.static_analysis = kind == "Static"
         s.analysis_state.tcl_static_analysis = kind == "Static" and not host.python_semantics()
+        s.input.analysis.tcl_static_plain_handler = (
+            s.analysis_state.tcl_static_analysis
+            and s.input.analysis.constraints_tag == ConstraintHandlerTag.Plain
+        )
         s.analysis_state.transient_analysis = kind == "Transient" or variable
         s.analysis_state.variable_transient_analysis = variable
         s.analysis_state.eigen_initialized_transient = False

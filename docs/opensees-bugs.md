@@ -3553,8 +3553,15 @@ The applied-SP and analysis-lifetime regressions check this behavior.
 
 - **Source** `tcl/commands.cpp:2461–2468,3746–3806` replaces the configured handler on `constraints` and returns early from a repeated `analysis Static`. `analysis/handler/PlainHandler.cpp:89–99,125–139` warns on a nonhomogeneous SP and assigns its DOF equation ID −1.
 - **Effect** When the original handler is Plain, an SP introduced after gravity holds the last committed displacement throughout cyclic LoadControl. The prescribed series does not drive the displacement.
-- **Strut** Retains the active Tcl static handler and excludes those SP equations from the LoadControl increments.
-- **Tests** `gallery_framecycling_column_cycles` compares the resulting displacement and reaction histories.
+- **Strut** Retains the active Tcl static handler and excludes those SP equations from the LoadControl increments even if a disjoint `equalDOF` uses the Transformation layout. A patterned Plain SP sharing a DOF with an MP constraint raises a specific error.
+- **Tests** `gallery_framecycling_column_cycles` compares the resulting displacement and reaction histories. `strut_parity_plain_pattern_sp` introduces SPs alongside a disjoint `equalDOF`.
+
+## Freezing a Tcl load pattern keeps its SP constraints
+
+- **Source** `domain/domain/Domain.cpp` in `setLoadConstant` and `removeLoadPattern`, `domain/pattern/LoadPattern.cpp` in `setLoadConstant`, and `tcl/commands.cpp` and `analysis/analysis/StaticAnalysis.cpp` in the eigen dispatch and solve.
+- **Effect** `loadConst` freezes the pattern's factor and keeps its SPs. Removing the pattern triggers renumbering and releases its SP DOFs. With an existing static analysis, `eigen` uses that analysis's handler and omits the Plain SP DOFs from stiffness and mass assembly, even for nonhomogeneous SPs.
+- **Strut** Keeps frozen Plain SPs by pattern tag and uses the reduced equation set for modal queries. Removal of a frozen pattern carrying nodal or elemental loads remains unsupported.
+- **Tests** `strut_parity_plain_pattern_sp` checks the reduced eigenvalue and system size, displacement under a new load with a frozen SP, and displacement after removing its pattern. `strut_parity_plain_pattern_sp_staged` checks the same constraint lifetime and eigenvalue in staged Tcl evaluation.
 
 ## Tcl generalized explicit HHT can retain the default after rejecting an option
 

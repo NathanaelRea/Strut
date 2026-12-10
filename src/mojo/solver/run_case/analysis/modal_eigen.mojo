@@ -92,6 +92,7 @@ def _assemble_sparse_modal_matrices(
     model: AnalysisModel,
     mut domain: AnalysisDomain,
     active_element_loads: ActiveElementLoadState,
+    free: List[Int],
     floor_mass: Bool,
     mut pattern: SparsePattern,
     mut stiffness: List[Float64],
@@ -106,11 +107,11 @@ def _assemble_sparse_modal_matrices(
     ref elem_dof_pool = model.assembly.elem_dof_pool
     ref shell_cache = domain.assembly.shell_cache
     var total_dofs = model.total_dofs
-    var free_count = len(model.free)
+    var free_count = len(free)
     var free_index: List[Int] = []
     free_index.resize(total_dofs, -1)
     for i in range(free_count):
-        free_index[model.free[i]] = i
+        free_index[free[i]] = i
     var elem_free_pool = build_elem_free_pool(elem_dof_pool, free_index)
     var no_secondary_mass: List[Float64] = []
     var assembler = build_sparse_assembler(
@@ -189,6 +190,7 @@ def _sparse_modes(
     mut domain: AnalysisDomain,
     active_element_loads: ActiveElementLoadState,
     num_modes: Int,
+    free: List[Int],
     floor_mass: Bool,
 ) raises -> SparseEigenModes:
     """Solve from sparsely assembled matrices.
@@ -199,7 +201,7 @@ def _sparse_modes(
     var stiffness: List[Float64] = []
     var mass: List[Float64] = []
     _assemble_sparse_modal_matrices(
-        model, domain, active_element_loads, floor_mass, pattern, stiffness, mass
+        model, domain, active_element_loads, free, floor_mass, pattern, stiffness, mass
     )
     var transpose = build_transpose_slots(pattern)
     for s in range(len(stiffness)):
@@ -433,6 +435,8 @@ def run_modal_eigen(
     standard: Bool = False,
     largest: Bool = False,
     session_result: Optional[Pointer[SessionModes, MutUntrackedOrigin]] = None,
+    stage_free: Optional[Pointer[List[Int], ImmUntrackedOrigin]] = None,
+    stage_constrained: Optional[Pointer[List[Bool], ImmUntrackedOrigin]] = None,
 ) raises -> List[Float64]:
     ref id_to_index = model.assembly.id_to_index
     var ndf = model.assembly.ndf
@@ -441,8 +445,16 @@ def run_modal_eigen(
     ref u = domain.u
     ref shell_cache = domain.assembly.shell_cache
     ref M_total = model.M_total
-    ref constrained = model.constrained
-    ref free = model.free
+    ref constrained = (
+        stage_constrained.value() if stage_constrained else (
+            Pointer(to=model.constrained).unsafe_origin_cast[ImmUntrackedOrigin]()
+        )
+    )[]
+    ref free = (
+        stage_free.value() if stage_free else Pointer(to=model.free).unsafe_origin_cast[
+            ImmUntrackedOrigin
+        ]()
+    )[]
     var has_transformation_mpc = model.has_transformation_mpc
     ref mpc_slave_dof = model.mpc_slave_dof
     ref mpc_row_offsets = model.mpc_row_offsets
@@ -468,7 +480,7 @@ def run_modal_eigen(
         and _sparse_assembly_matches_dense(model.assembly.elem_type_tags)
     ):
         sparse_modes = _sparse_modes(
-            model, domain, active_element_loads, modal_num_modes, not reciprocal_eigenvalues
+            model, domain, active_element_loads, modal_num_modes, free, not reciprocal_eigenvalues
         )
         use_sparse = sparse_modes.usable()
         if use_sparse and reciprocal_eigenvalues and sparse_modes.count < modal_num_modes:
