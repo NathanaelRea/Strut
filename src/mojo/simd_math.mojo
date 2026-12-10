@@ -132,6 +132,39 @@ def simd_pow_nonneg[
 
 
 @always_inline
+def pow_below_half_ulp_of_one[
+    width: Int
+](x: SIMD[DType.float64, width], y: SIMD[DType.float64, width]) -> SIMD[DType.bool, width]:
+    """Lanes where `1.0 + x**y` is exactly 1 for any faithful pow, without computing it.
+
+    For x = m * 2**E with m in [1, 2), log2(x) <= E + min(1, (m - 1) / ln 2), and
+    zero or subnormal x is below 2**-1022. When that bound times y > 0 is at most
+    -55, the true power is below 2**-55. `simd_pow_nonneg` (relative error near
+    |y * ln x| ulps) and glibc `pow` (under one ulp) then return less than 2**-53,
+    half an ulp of one, so `1.0 + x**y` rounds to 1 and `(1.0)**(1/y)` is 1 too.
+    `x` must be non-negative (or -0.0); NaN and infinite lanes are never selected.
+
+    The threshold -55 leaves two bits (a factor of 4) of margin below the
+    2**-53 rounding boundary. Any `pow_nonneg` change must keep the power within
+    a factor of 4 of the true value, which a few ulps of error does easily. Keep
+    it that way, or this predicate must move with it.
+    """
+    comptime F = SIMD[DType.float64, width]
+    comptime I = SIMD[DType.int64, width]
+    var bits = bitcast[DType.int64, width](x)
+    var biased = (bits >> I(52)) & I(0x7FF)
+    var mantissa = bitcast[DType.float64, width](
+        (bits & I(0x000FFFFFFFFFFFFF)) | I(0x3FF0000000000000)
+    )
+    var mantissa_log2 = (mantissa - F(1.0)) * F(_INV_LN2)
+    var log2_bound = (biased - I(1023)).cast[DType.float64]() + mantissa_log2.gt(F(1.0)).select(
+        F(1.0), mantissa_log2
+    )
+    log2_bound = biased.eq(I(0)).select(F(-1022.0), log2_bound)
+    return y.gt(F(0.0)) & biased.ne(I(0x7FF)) & (log2_bound * y).le(F(-55.0))
+
+
+@always_inline
 def pow_nonneg(x: Float64, y: Float64) -> Float64:
     """Scalar `simd_pow_nonneg`, so scalar and SIMD material paths agree bit for bit."""
     return simd_pow_nonneg[1](SIMD[DType.float64, 1](x), SIMD[DType.float64, 1](y))[0]

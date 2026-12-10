@@ -1,9 +1,18 @@
 """Tests for simd_math against libm reference values (generated with Python math)."""
 
+from std.ffi import external_call
 from std.math import isinf
+from std.memory import bitcast
+from std.random import random_float64, seed
 from std.testing import assert_equal, assert_true, TestSuite
 
-from simd_math import pow_nonneg, simd_exp, simd_log, simd_pow_nonneg
+from simd_math import (
+    pow_below_half_ulp_of_one,
+    pow_nonneg,
+    simd_exp,
+    simd_log,
+    simd_pow_nonneg,
+)
 
 
 def _relative_error(got: Float64, expected: Float64) -> Float64:
@@ -803,6 +812,119 @@ def test_exp_saturates_outside_the_float64_range() raises:
     assert_equal(got[1], 0.0)
     assert_true(isinf(got[2]) and got[2] > 0.0)
     assert_equal(got[3], 0.0)
+
+
+def _shortcut_hit(x: Float64, y: Float64) -> Bool:
+    return pow_below_half_ulp_of_one[1](SIMD[DType.float64, 1](x), SIMD[DType.float64, 1](y))[0]
+
+
+def _step_ulp(x: Float64, direction: Int) -> Float64:
+    # Positive x only: the boundary walk never leaves the positive range.
+    var bits = bitcast[DType.uint64, 1](SIMD[DType.float64, 1](x))[0]
+    var stepped = bits + UInt64(1) if direction > 0 else bits - UInt64(1)
+    return bitcast[DType.float64, 1](SIMD[DType.uint64, 1](stepped))[0]
+
+
+def _check_shortcut_pair(x: Float64, y: Float64) raises -> Bool:
+    """If the predicate skips `1 + x**y` and `(1 + x**y)**(1/y)`, the full computation
+    must return exactly 1 for both, under the strut pow and glibc pow alike.
+    Returns whether the predicate fired, so callers can prove the sweep was not vacuous."""
+    if not _shortcut_hit(x, y):
+        return False
+    var power = pow_nonneg(x, y)
+    var power_glibc = external_call["pow", Float64](x, y)
+    var dum1 = 1.0 + power
+    var dum1_glibc = 1.0 + power_glibc
+    assert_equal(dum1, 1.0)
+    assert_equal(dum1_glibc, 1.0)
+    assert_equal(pow_nonneg(dum1, 1.0 / y), 1.0)
+    assert_equal(external_call["pow", Float64](dum1_glibc, 1.0 / y), 1.0)
+    return True
+
+
+def test_pow_below_half_ulp_predicate_lanes() raises:
+    # 2**-55 / 18 is the boundary for the default Menegotto-Pinto R0 = 18.
+    var x = SIMD[DType.float64, 8](0.0, 0.5, 1e-20, -0.0, 0.0, 1e-20, 0.4, 2.0)
+    var y = SIMD[DType.float64, 8](18.0, 18.0, 18.0, 18.0, -1.0, 0.0, 18.0, 18.0)
+    var got = pow_below_half_ulp_of_one[8](x, y)
+    assert_true(got[0])
+    assert_true(not got[1])
+    assert_true(got[2])
+    assert_true(got[3])
+    assert_true(not got[4])
+    assert_true(not got[5])
+    assert_true(not got[6])
+    assert_true(not got[7])
+    # NaN and infinite bases or exponents are never selected, nor a base of one.
+    var inf = Float64.MAX_FINITE * Float64.MAX_FINITE
+    var nan = inf - inf
+    var odd_got = pow_below_half_ulp_of_one[4](
+        SIMD[DType.float64, 4](nan, inf, 0.5, 1.0),
+        SIMD[DType.float64, 4](18.0, 18.0, nan, 18.0),
+    )
+    assert_true(not odd_got[0])
+    assert_true(not odd_got[1])
+    assert_true(not odd_got[2])
+    assert_true(not odd_got[3])
+    # The SIMD predicate must agree lane by lane with the scalar one.
+    for lane in range(8):
+        assert_true(got[lane] == _shortcut_hit(x[lane], y[lane]))
+
+
+def test_pow_shortcut_is_bit_exact_over_menegotto_exponents() raises:
+    # Menegotto-Pinto's R = R0 * (1 - cR1 xi / (cR2 + xi)) lies in (0, R0]; sweep R over
+    # 0.5 .. 30 (the default R0 is 18). For each R: the predicate boundary walked 64 ulps
+    # either side, and a dense sweep of x = 2**e over the whole float64 magnitude range.
+    var boundary_hits = 0
+    var sweep_hits = 0
+    for k in range(60):
+        var y = 0.5 * Float64(k + 1)
+        var x = 2.0 ** (-55.0 / y)
+        for _ in range(64):
+            x = _step_ulp(x, 1)
+        for _ in range(129):
+            if _check_shortcut_pair(x, y):
+                boundary_hits += 1
+            x = _step_ulp(x, -1)
+        for i in range(2165):
+            var e = -1080.0 + 0.5 * Float64(i)
+            if _check_shortcut_pair(2.0**e, y):
+                sweep_hits += 1
+    # Subnormal and smallest-normal bases, and the largest finite base.
+    for k in range(60):
+        var y = 0.5 * Float64(k + 1)
+        if _check_shortcut_pair(5e-324, y):
+            sweep_hits += 1
+        if _check_shortcut_pair(2.2250738585072014e-308, y):
+            sweep_hits += 1
+    # The predicate uses an upper bound on log2(x), so it fires a little below 2**(-55/R)
+    # only for some mantissas: the walk may fire rarely, the exponent sweep fires a lot.
+    assert_true(boundary_hits > 0)
+    assert_true(sweep_hits > 10_000)
+
+
+def test_pow_shortcut_is_bit_exact_on_random_inputs() raises:
+    # Random magnitudes and exponents over the whole range the material can see.
+    seed(14)
+    var hits = 0
+    for _ in range(150_000):
+        var x = 2.0 ** random_float64(-1080.0, 2.0)
+        var y = 10.0 ** random_float64(-3.0, 3.0)
+        if _check_shortcut_pair(x, y):
+            hits += 1
+    for _ in range(150_000):
+        var y = random_float64(0.5, 30.0)
+        var x = 2.0 ** (-55.0 / y + random_float64(-0.05, 0.05))
+        if _check_shortcut_pair(x, y):
+            hits += 1
+    assert_true(hits > 10_000)
+
+
+def test_pow_shortcut_does_not_skip_powers_that_change_the_result() raises:
+    # Just above the boundary the power is 2**-52 and 1 + power is not 1: no skip.
+    assert_true(not _shortcut_hit(2.0 ** (-52.0 / 18.0), 18.0))
+    assert_true(not _shortcut_hit(0.5, 18.0))
+    assert_true(1.0 + pow_nonneg(2.0 ** (-52.0 / 18.0), 18.0) != 1.0)
 
 
 def main() raises:
