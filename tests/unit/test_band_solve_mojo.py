@@ -1,7 +1,7 @@
 import subprocess
 from pathlib import Path
 
-from scripts.mojo_target import mojo_include_args, mojo_target_args
+from scripts.mojo_target import mojo_build_args, mojo_include_args, mojo_target_args
 
 
 def test_band_solve_mojo_suite():
@@ -13,6 +13,9 @@ def test_band_solve_mojo_suite():
             "mojo",
             "run",
             *mojo_target_args(),
+            # The suite compares kernels bit for bit, under the solver's own
+            # floating-point flags (no multiply-add contraction).
+            *mojo_build_args(),
             *mojo_include_args(),
             str(repo_root / "tests" / "mojo" / "test_band_solve.mojo"),
         ],

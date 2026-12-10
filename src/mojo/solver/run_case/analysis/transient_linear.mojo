@@ -646,6 +646,7 @@ def run_transient_linear[
     var backend = LinearSolverBackend()
     initialize_structure(backend, analysis, free_count)
     initialize_symbolic_from_pattern(backend, mats.pattern, domain.assembly.sparse_stage_cache)
+    backend.band_general_expect_pivot = session.band_general_expect_pivot
     if has_zero_length_dampers:
         zero_values(mats.k_zero_length_damp, mats.nnz())
     var F_zero_length_damp_committed_f: List[Float64] = []
@@ -956,6 +957,7 @@ def run_transient_linear[
             )
             step_limit += more_steps
     collect_linear_solver_stats(backend, runtime_metrics)
+    session.band_general_expect_pivot = backend.band_general_expect_pivot
     save_sparse_stage(domain.assembly.sparse_stage_cache, backend, mats.pattern)
     clear(backend)
     sampler.output.finish(transient_output_files, transient_output_buffers)

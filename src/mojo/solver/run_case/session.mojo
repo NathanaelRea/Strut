@@ -512,6 +512,10 @@ struct SessionProgress(Movable):
     # ModifiedNewton keeps this latch even if OpenSees replaces the SOE.
     var modified_newton_tangent_formed: Bool
     var modified_newton_backend: Optional[LinearSolverBackend]
+    # Each analyze builds a new backend. Its BandGeneral elimination starts
+    # pivoted when the last one exchanged rows, as within one analyze. Either
+    # start gives the same factors (`_try_factorize_band_general_pivoted`).
+    var band_general_expect_pivot: Bool
     var algorithm_accelerated: Bool
     var algorithm_counts_iterations: Bool
     var transient_soe: Optional[SessionBorrow[TransientSparseMatrices]]
@@ -568,6 +572,7 @@ struct SessionProgress(Movable):
         self.algorithm_factorizations = 0
         self.modified_newton_tangent_formed = False
         self.modified_newton_backend = None
+        self.band_general_expect_pivot = False
         self.algorithm_accelerated = False
         self.algorithm_counts_iterations = False
         self.transient_soe = None

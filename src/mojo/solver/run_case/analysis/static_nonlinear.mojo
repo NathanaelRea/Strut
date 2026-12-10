@@ -640,6 +640,7 @@ def run_static_nonlinear_load_control(
             initialize_symbolic_from_element_dof_map(
                 backend, elem_dof_offsets, elem_dof_pool, free_index
             )
+        backend.band_general_expect_pivot = session.band_general_expect_pivot
         if primary_factor_once and modified_tangent_formed[0]:
             session.restore_modified_newton_backend(backend)
         lu_rhs.resize(free_count, 0.0)
@@ -1614,6 +1615,7 @@ def run_static_nonlinear_load_control(
             )
             step_limit += more_steps
     collect_linear_solver_stats(backend, runtime_metrics)
+    session.band_general_expect_pivot = backend.band_general_expect_pivot
     if primary_factor_once:
         session.modified_newton_tangent_formed = modified_tangent_formed[0]
         session.modified_newton_backend = backend^
@@ -1933,6 +1935,7 @@ def run_static_nonlinear_displacement_control(
         initialize_symbolic_from_element_dof_map(
             backend, elem_dof_offsets, elem_dof_pool, free_index_native
         )
+    backend.band_general_expect_pivot = session.band_general_expect_pivot
 
     var hs_active = analysis.integrator_tag == IntegratorTypeTag.HSConstraint
     var arc_active = is_arc_length_integrator(analysis.integrator_tag)
@@ -3561,6 +3564,7 @@ def run_static_nonlinear_displacement_control(
         session.displacement_increment = current_du_step
         session.displacement_iterations = du_last_iters
     collect_linear_solver_stats(backend, runtime_metrics)
+    session.band_general_expect_pivot = backend.band_general_expect_pivot
     if primary_factor_once:
         session.modified_newton_tangent_formed = modified_tangent_formed[0]
         session.modified_newton_backend = backend^
