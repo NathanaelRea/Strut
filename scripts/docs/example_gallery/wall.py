@@ -63,14 +63,14 @@ def stage(directory: Path) -> Path:
 
 
 def collect(engine: str, work: Path) -> dict[str, np.ndarray]:
+    # Strut writes the script's recorder files under its output directory.
+    out = work if engine == "reference" else work / "out"
+    disp = np.loadtxt(out / "MVLEM_RW2/MVLEM_Dtop.out", usecols=1)
+    shear = -np.loadtxt(out / "MVLEM_RW2/MVLEM_Fgl.out", usecols=1)
     if engine == "reference":
-        disp = np.loadtxt(work / "MVLEM_RW2/MVLEM_Dtop.out", usecols=1)
-        shear = -np.loadtxt(work / "MVLEM_RW2/MVLEM_Fgl.out", usecols=1)
         complete = "DONE Cyclic analysis" in (work / "run.log").read_text()
     else:
-        disp = np.loadtxt(work / "out/MVLEM_Dtop_node17.out")
-        shear = -np.loadtxt(work / "out/MVLEM_Fgl_ele1.out", usecols=0)
-        complete = engines.strut_completed(work / "out")
+        complete = engines.strut_completed(out)
     if not complete or disp.shape != (70258,) or shear.shape != disp.shape:
         raise ValueError(f"{engine} did not finish the full RW2 protocol")
     return {"drift_pct": disp * 100 / HEIGHT_IN, "base_shear_kip": shear}
