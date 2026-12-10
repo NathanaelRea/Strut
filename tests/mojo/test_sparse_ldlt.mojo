@@ -1,10 +1,11 @@
 from std.atomic import Atomic, Ordering
-from std.math import inf, nan
+from std.math import fma, inf, nan
 from std.tempfile import TemporaryDirectory
 from std.testing import assert_equal, assert_raises, assert_true, TestSuite
 from std.time import perf_counter_ns, sleep
 
 from solver.parallel import unsafe_untrack
+from solver.simd_contiguous import FLOAT64_SIMD_WIDTH
 from solver.sparse_ldlt import (
     _ActivePanel,
     _adjacency,
@@ -13,12 +14,19 @@ from solver.sparse_ldlt import (
     _auto_plan,
     _AutoCandidates,
     _await_progress,
+    _blocked_update,
     _compute_auto_candidates,
     _dispatch,
     _HUB_AMD_CANDIDATE,
     _MULTILEVEL_CANDIDATE,
+    _PACK_WORK,
+    _PIVOT_BLOCK,
     _publish_progress,
+    _solve_columns,
+    _solve_panel_rows,
     _SymbolicOrder,
+    _TILE_ROWS,
+    _update_runs,
     _WorkerPool,
     estimate_sparse_ldlt_ordering,
     SparseFactorMode,
@@ -725,6 +733,391 @@ def test_reanalysis_drops_the_parallel_plans() raises:
     assert_equal(len(solver._dag_panel), 0)
     assert_equal(len(solver._block_cuts), 0)
     assert_equal(solver._row_block_tasks, 0)
+
+
+def _test_values(count: Int, seed: UInt64) -> List[Float64]:
+    # Deterministic values in [-1, 1).
+    var state = seed
+    var values = List[Float64](length=count, fill=0.0)
+    for i in range(count):
+        state = state * 6364136223846793005 + 1442695040888963407
+        values[i] = Float64(Int(state >> 11)) / Float64(1 << 52) - 1.0
+    return values^
+
+
+def _input_value(matrix: SparseBenchMatrix, row: Int, column: Int) -> Float64:
+    # The input entry at (row, column) of the symmetric matrix, or 0.
+    var c = min(row, column)
+    var r = max(row, column)
+    var lo = matrix.col_ptr[c]
+    var hi = matrix.col_ptr[c + 1]
+    while lo < hi:
+        var mid = (lo + hi) // 2
+        if matrix.rows[mid] < r:
+            lo = mid + 1
+        else:
+            hi = mid
+    if lo < matrix.col_ptr[c + 1] and matrix.rows[lo] == r:
+        return matrix.values[lo]
+    return 0.0
+
+
+def _reference_factor(solver: SparseLDLT, matrix: SparseBenchMatrix) -> List[Float64]:
+    """A scalar LDLᵀ over the solver's own panels. Each stored entry gets its
+    input value, then one fma(L_ik, -d_k * L_jk, ·) per source column k: the
+    incoming panels in the solver's update order with each panel's columns
+    ascending, then the panel's own earlier columns ascending. Last comes
+    L_ij = (·) * (1 / d_j). Every factor kernel promises exactly this."""
+    var col_start = solver._col_start.copy()
+    var rows = solver._panel_rows.copy()
+    var factor = List[Float64](length=col_start[matrix.n], fill=0.0)
+    var local = List[Int](length=matrix.n, fill=-1)
+    for s in range(solver.supernode_count()):
+        var start = solver._panel_start[s]
+        var width = solver._panel_start[s + 1] - start
+        var row_begin = solver._panel_row_ptr[s]
+        var height = width + solver._panel_row_ptr[s + 1] - row_begin
+        var global_row = List[Int](length=height, fill=0)
+        for l in range(height):
+            global_row[l] = start + l if l < width else Int(rows[row_begin + l - width])
+            local[global_row[l]] = l
+        for t in range(width):
+            var at = col_start[start + t] - t
+            var column = solver._order[start + t]
+            for l in range(t, height):
+                factor[at + l] = _input_value(matrix, solver._order[global_row[l]], column)
+        for u in range(solver._updates_ptr[s], solver._updates_ptr[s + 1]):
+            var update = solver._updates[u]
+            var source_end = solver._panel_start[update.source + 1]
+            var limit = solver._panel_row_ptr[update.source + 1] - update.first
+            var external = source_end + update.first - solver._panel_row_ptr[update.source]
+            for p in range(update.split - update.first):
+                var t = Int(rows[update.first + p]) - start
+                var at = col_start[start + t] - t
+                for q in range(p, limit):
+                    var l = local[Int(rows[update.first + q])]
+                    var value = factor[at + l]
+                    for k in range(solver._panel_start[update.source], source_end):
+                        var slot = col_start[k] + external - k
+                        value = fma(
+                            factor[slot + q], -factor[col_start[k]] * factor[slot + p], value
+                        )
+                    factor[at + l] = value
+        for t in range(width):
+            var at = col_start[start + t] - t
+            for l in range(t, height):
+                var value = factor[at + l]
+                for k in range(t):
+                    var source = col_start[start + k] - k
+                    value = fma(factor[source + l], -factor[source + k] * factor[source + t], value)
+                factor[at + l] = value
+            var scale = 1.0 / factor[at + t]
+            for l in range(t + 1, height):
+                factor[at + l] = factor[at + l] * scale
+    return factor^
+
+
+def _check_reference(matrix: SparseBenchMatrix, row_blocks: Bool) raises:
+    var reference = List[Float64]()
+    for threads in [1, 8]:
+        var solver = SparseLDLT(threads)
+        solver.analyze(matrix.n, matrix.col_ptr, matrix.rows)
+        assert_true(solver.factorize(matrix.values))
+        assert_true(solver.negative_pivots() > 0)
+        if threads == 1:
+            reference = _reference_factor(solver, matrix)
+        else:
+            assert_equal(solver._row_block_tasks > 0, row_blocks)
+        var stored = List[Float64](length=len(reference), fill=0.0)
+        for i in range(len(reference)):
+            stored[i] = solver._factor[i]
+        assert_equal(_first_bit_difference(stored, reference), -1)
+
+
+def test_factor_matches_scalar_reference() raises:
+    # The factor kernels keep every operation of a scalar LDLᵀ and its order:
+    # register-tiled, masked, run and gather tiles, fused scalar updates,
+    # register strips and the column loop all give its bits. A dense band
+    # runs one blocked panel with a partial last pivot block. The lattice
+    # has 6-DOF runs, hub rows from its diaphragms, and fronts that split
+    # into row blocks at 8 threads.
+    var band = make_banded(181, 180)
+    for j in range(0, band.n, 4):
+        band.values[band.col_ptr[j]] *= -1.0
+    _check_reference(band, row_blocks=False)
+    var lattice = make_lattice(12, 12, 8, 6, True)
+    for j in range(0, lattice.n, 7):
+        lattice.values[lattice.col_ptr[j]] *= -1.0
+    _check_reference(lattice, row_blocks=True)
+
+
+def test_register_solve_matches_column_loop() raises:
+    # A full pivot block solves its rows in registers: two vectors at a time
+    # where 32 registers hold them, then one, then a masked tail. Every row
+    # range must give the column loop's bits and leave other entries alone.
+    comptime lanes = FLOAT64_SIMD_WIDTH
+    var first = 5
+    var width = _PIVOT_BLOCK
+    var height = width + 9 * lanes + 5
+    var col_start = List[Int](length=first + width + 1, fill=0)
+    for j in range(width):
+        # Entry (r, c) lives at (c - first) * height + r - first.
+        col_start[first + j] = j * height + j
+    var values = _test_values(width * height, 11)
+    for j in range(width):
+        var diagonal = col_start[first + j]
+        values[diagonal] = (1.5 + values[diagonal]) * (1.0 if j % 3 else -1.0)
+    # Rows below the block: none, one, a vector less one, a vector, two
+    # vectors, two strips with a vector and a tail, all, and an inner range.
+    var below = first + width
+    var rows = height - width
+    var offsets: List[Int] = [0, 0, 2, 1, 0, 3, 0, 7]
+    var counts: List[Int] = [0, 1, lanes - 1, lanes, 2 * lanes, 3 * lanes + 5, rows, rows - 9]
+    var cols = unsafe_untrack(col_start.unsafe_ptr())
+    for t in range(len(counts)):
+        var begin = below + offsets[t]
+        var stop = begin + counts[t]
+        var registers = values.copy()
+        var columns = values.copy()
+        _solve_panel_rows(
+            unsafe_untrack(registers.unsafe_ptr()), cols, first, first + width, begin, stop
+        )
+        _solve_columns(
+            unsafe_untrack(columns.unsafe_ptr()), cols, first, first + width, begin, stop
+        )
+        assert_equal(_first_bit_difference(registers, columns), -1)
+        assert_equal(_first_bit_difference(registers, values) >= 0, stop > begin)
+    # The kernels reach it only through an untracked pointer.
+    _ = len(col_start)
+
+
+def _update_reference[
+    sparse: Bool
+](
+    mut factor: List[Float64],
+    col_start: List[Int],
+    first_pivot: Int,
+    end_pivot: Int,
+    source_row: Int,
+    target_row: Int,
+    target_cols: List[Int32],
+    mapped: List[Int32],
+    first_col: Int,
+    end_col: Int,
+    first_row: Int,
+    end_row: Int,
+):
+    # _blocked_update one entry at a time: an FMA per source column in
+    # ascending order, with the product the packed path forms.
+    for p in range(first_col, end_col):
+        var column = Int(target_cols[p]) if sparse else target_row + p
+        var base = col_start[column] - column + target_row
+        for i in range(max(p, first_row), end_row):
+            var at = base + (Int(mapped[i]) if sparse else i)
+            var value = factor[at]
+            for j in range(first_pivot, end_pivot):
+                var source = col_start[j] + source_row - j
+                value = fma(factor[source + i], -factor[col_start[j]] * factor[source + p], value)
+            factor[at] = value
+
+
+def _tile_row_map(rows: Int, overlap: Int) -> List[Int32]:
+    # Strictly increasing target rows. The first `overlap` source rows land
+    # on target columns, contiguous and then with gaps. The rest run in
+    # stretches that make whole tiles contiguous, runs of five rows, single
+    # rows, and runs of two or three. Extra entries keep the reads of a last
+    # partial tile inside the list.
+    var mapped = List[Int32](capacity=rows + 2 * _TILE_ROWS)
+    var row = 0
+    for i in range(rows + 2 * _TILE_ROWS):
+        mapped.append(Int32(row))
+        var gap = 0
+        if i < overlap - 1:
+            gap = Int(i >= overlap // 2 and i % 3 == 2)
+        elif i == overlap - 1:
+            gap = 2
+        else:
+            var e = i - overlap
+            if e >= 3 * _TILE_ROWS and e < 7 * _TILE_ROWS:
+                gap = Int(e % 5 == 4)
+            elif e >= 7 * _TILE_ROWS and e < 9 * _TILE_ROWS:
+                gap = 1
+            elif e >= 9 * _TILE_ROWS and e < 11 * _TILE_ROWS:
+                gap = Int(e % 7 == 1 or e % 7 == 3)
+        row += 1 + gap
+    return mapped^
+
+
+def test_tile_paths_match_scalar_update() raises:
+    # Blocked updates send each tile down one path: in-place vectors for
+    # contiguous rows, up to three masked runs per half, a gather and
+    # scatter for more runs, and masked edge tiles at the diagonal, at the
+    # last rows and at the last columns, moved in place or gathered. Narrow
+    # and wide tiles, whole updates and a worker's slice of rows must all
+    # give the bits of one FMA per source column in ascending order.
+    var scratch = List[Float64](length=_PACK_WORK, fill=0.0)
+    var work = unsafe_untrack(scratch.unsafe_ptr())
+    var shapes: List[Int] = [10, 23, 30, 35]
+    for shape in range(2):
+        var rank = shapes[2 * shape]
+        var overlap = shapes[2 * shape + 1]
+        var count = overlap + 11 * _TILE_ROWS + 13
+        var mapped = _tile_row_map(count, overlap)
+        var columns = Int(mapped[overlap - 1]) + 2
+        var height = Int(mapped[count - 1]) + 4
+        var target_cols = List[Int32](length=overlap, fill=0)
+        for p in range(overlap):
+            target_cols[p] = Int32(rank) + mapped[p]
+        # Source column k holds its diagonal and then `count` rows; target
+        # column t holds local rows 0..height-1 from (rank + t, rank + t).
+        var col_start = List[Int](length=rank + columns + 1, fill=0)
+        var target_start = rank * (count + rank)
+        for k in range(rank):
+            col_start[k] = k * (count + rank)
+        for t in range(columns):
+            col_start[rank + t] = target_start + t * height + t
+        var values = _test_values(target_start + columns * height, UInt64(17 + shape))
+        var slices: List[Int] = [0, count, 5, count - 3, overlap + 7, overlap + 8 + 6 * _TILE_ROWS]
+        for s in range(len(slices) // 2):
+            var first_row = slices[2 * s]
+            var end_row = slices[2 * s + 1]
+            var tiled = values.copy()
+            var expected = values.copy()
+            _blocked_update[True](
+                unsafe_untrack(tiled.unsafe_ptr()),
+                unsafe_untrack(col_start.unsafe_ptr()),
+                0,
+                rank,
+                rank,
+                rank,
+                unsafe_untrack(target_cols.unsafe_ptr()),
+                unsafe_untrack(mapped.unsafe_ptr()),
+                0,
+                overlap,
+                first_row,
+                end_row,
+                work,
+            )
+            _update_reference[True](
+                expected,
+                col_start,
+                0,
+                rank,
+                rank,
+                rank,
+                target_cols,
+                mapped,
+                0,
+                overlap,
+                first_row,
+                end_row,
+            )
+            assert_equal(_first_bit_difference(tiled, expected), -1)
+            assert_true(_first_bit_difference(tiled, values) >= 0)
+
+    # Dense in-panel updates: the trailing update of a pivot block, a chunk
+    # of its columns, and an external row block's rows. Ranks 16 and 24
+    # pick narrow and wide tiles.
+    var unused = List[Int32](length=1, fill=0)
+    var pivots: List[Int] = [16, 32, 8, 32]
+    for shape in range(2):
+        var first = pivots[2 * shape]
+        var stop = pivots[2 * shape + 1]
+        var width = stop + 47
+        var height = width + 150
+        var col_start = List[Int](length=width + 1, fill=0)
+        for c in range(width):
+            col_start[c] = c * height + c
+        var values = _test_values(width * height, UInt64(29 + shape))
+        var parts: List[Int] = [0, 47, 0, 197, 9, 31, 0, 197, 0, 47, 50, 150]
+        for s in range(len(parts) // 4):
+            var tiled = values.copy()
+            var expected = values.copy()
+            _blocked_update[False](
+                unsafe_untrack(tiled.unsafe_ptr()),
+                unsafe_untrack(col_start.unsafe_ptr()),
+                first,
+                stop,
+                stop,
+                stop,
+                unsafe_untrack(unused.unsafe_ptr()),
+                unsafe_untrack(unused.unsafe_ptr()),
+                parts[4 * s],
+                parts[4 * s + 1],
+                parts[4 * s + 2],
+                parts[4 * s + 3],
+                work,
+            )
+            _update_reference[False](
+                expected,
+                col_start,
+                first,
+                stop,
+                stop,
+                stop,
+                unused,
+                unused,
+                parts[4 * s],
+                parts[4 * s + 1],
+                parts[4 * s + 2],
+                parts[4 * s + 3],
+            )
+            assert_equal(_first_bit_difference(tiled, expected), -1)
+            assert_true(_first_bit_difference(tiled, values) >= 0)
+    # The kernels reach it only through an untracked pointer.
+    _ = len(scratch)
+
+
+def test_fused_runs_match_column_passes() raises:
+    # The scalar update path applies up to eight source columns per pass
+    # over each run of target rows and masks runs shorter than a vector.
+    # Ranks around the chunk size, runs of one row to several vectors, and
+    # a first row inside a run must give one pass per column's bits.
+    var lengths: List[Int] = [1, 2, 3, 7, 8, 9, 15, 16, 17, 30, 4, 1]
+    var mapped = List[Int32]()
+    var runs = List[Int32]()
+    var row = 3
+    for length in lengths:
+        var run_end = len(mapped) + length
+        for q in range(length):
+            mapped.append(Int32(row + q))
+            runs.append(Int32(run_end))
+        row += length + 2
+    var count = len(mapped)
+    for rank in [1, 4, 7, 8, 9, 16, 19]:
+        var stride = count + 3
+        var sources = List[Int](length=rank, fill=0)
+        for k in range(rank):
+            sources[k] = k * stride + 1
+        var factor = _test_values(rank * stride, UInt64(rank))
+        var weights = _test_values(rank, UInt64(100 + rank))
+        for first in [0, 4, 20]:
+            var target = _test_values(row + 5, UInt64(200 + rank + first))
+            var expected = target.copy()
+            for i in range(first, count):
+                var at = Int(mapped[i])
+                var value = expected[at]
+                for k in range(rank):
+                    value = fma(factor[sources[k] + i], weights[k], value)
+                expected[at] = value
+            _update_runs(
+                unsafe_untrack(target.unsafe_ptr()),
+                unsafe_untrack(factor.unsafe_ptr()),
+                unsafe_untrack(sources.unsafe_ptr()),
+                unsafe_untrack(weights.unsafe_ptr()),
+                rank,
+                unsafe_untrack(mapped.unsafe_ptr()),
+                unsafe_untrack(runs.unsafe_ptr()),
+                first,
+                count,
+            )
+            assert_equal(_first_bit_difference(target, expected), -1)
+        # The kernel reaches these only through untracked pointers.
+        _ = len(factor)
+        _ = len(sources)
+        _ = len(weights)
+    _ = len(mapped)
+    _ = len(runs)
 
 
 def test_invalid_pattern_reports_error() raises:
