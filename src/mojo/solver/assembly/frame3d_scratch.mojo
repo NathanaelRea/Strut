@@ -23,7 +23,9 @@ from solver.assembly.frame2d_scratch import Frame2dAssemblyScratch
 
 comptime FRAME3D_DOFS: Int = 12
 comptime FRAME3D_MATRIX_SIZE: Int = 144
-# Elements computed per parallel sweep; bounds the result buffers to about 2.5 MB.
+# Elements computed per parallel batch; bounds the result buffers to about
+# 2.5 MB per batch. A sweep of several batches keeps two, so it can scatter one
+# while the next computes.
 comptime FRAME3D_BATCH: Int = 2048
 # A fiber trial is the unit of work. Elastic elements contribute a small fixed
 # equivalent for their geometry and global response.
@@ -59,7 +61,8 @@ struct Frame3dAssemblyScratch(Movable):
         self.plan = ElementWorkPlan(FRAME3D_MINIMUM_WORK)
         self.has_corotational = False
 
-    def ensure_workers(mut self, count: Int, batch_capacity: Int):
+    def ensure_workers(mut self, count: Int, slots: Int):
+        """Scratch for `count` workers and result room for `slots` elements."""
         while len(self.workers) < count:
             var worker = ForceBeamColumn3dScratch()
             worker.reuse_trial_state = self.main.reuse_trial_state
@@ -76,9 +79,9 @@ struct Frame3dAssemblyScratch(Movable):
             var f: List[Float64] = []
             f.resize(FRAME3D_DOFS, 0.0)
             self.worker_f.append(f^)
-        if len(self.forces) < batch_capacity * FRAME3D_DOFS:
-            self.matrices.resize(batch_capacity * FRAME3D_MATRIX_SIZE, 0.0)
-            self.forces.resize(batch_capacity * FRAME3D_DOFS, 0.0)
+        if len(self.forces) < slots * FRAME3D_DOFS:
+            self.matrices.resize(slots * FRAME3D_MATRIX_SIZE, 0.0)
+            self.forces.resize(slots * FRAME3D_DOFS, 0.0)
 
     def set_reuse_trial_state(mut self, reuse: Bool):
         self.main.reuse_trial_state = reuse

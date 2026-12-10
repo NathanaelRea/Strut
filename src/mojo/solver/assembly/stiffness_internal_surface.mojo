@@ -26,6 +26,7 @@ from sections.shell_layered import ShellNDLayerState
 from sections import LayeredShellSectionDef
 from sections.shell_rebar_bank import ShellRebarStates
 from solver.parallel import unsafe_untrack
+from solver.assembly.parallel_elements import PipelineTimes
 from solver.assembly.shell_cache import ShellAssemblyCache, ShellAssemblyEntry
 from solver.assembly.surface_cache import SurfaceAssemblyCache
 from solver.assembly.stiffness_internal_shared import (
@@ -422,60 +423,61 @@ def _assemble_shell_soa[
     )
     var tangent = dense or backend.accepts_element_matrices()
     var compute = _ShellComputeContext(maps, data, unsafe_untrack(u.unsafe_ptr()))
-
-    for start in range(0, length, cache.work.capacity):
-        var count = min(length - start, cache.work.capacity)
-        var compute_start = 0
-        if runtime_metrics.enabled:
-            compute_start = Int(perf_counter_ns())
-        if cache.has_alternative_shells:
-            if tangent:
-                cache.work.compute[_ShellComputeContext, _compute_shell[True, False]](
-                    compute, start, count
-                )
-            else:
-                cache.work.compute[_ShellComputeContext, _compute_shell[False, False]](
-                    compute, start, count
-                )
-        elif tangent:
-            cache.work.compute[_ShellComputeContext, _compute_shell[True, True]](
-                compute, start, count
-            )
+    # The result buffers keep their size from model build, so these stay valid.
+    var scatter = _ShellScatterContext[S](
+        maps,
+        tangent,
+        unsafe_untrack(Pointer(to=cache.work.matrices)),
+        unsafe_untrack(Pointer(to=cache.elastic_matrices)),
+        unsafe_untrack(cache.work.forces.unsafe_ptr()),
+        unsafe_untrack(F_int.unsafe_ptr()),
+        unsafe_untrack(Pointer(to=K)),
+        unsafe_untrack(Pointer(to=backend)),
+        unsafe_untrack(elem_free_offsets.unsafe_ptr()),
+        unsafe_untrack(Pointer(to=elem_free_pool)),
+    )
+    var timed = runtime_metrics.enabled
+    var sweep_start = 0
+    if timed:
+        sweep_start = Int(perf_counter_ns())
+    var times: PipelineTimes
+    if cache.has_alternative_shells:
+        if tangent:
+            times = cache.work.compute_and_scatter[
+                _ShellComputeContext,
+                _compute_shell[True, False],
+                _ShellScatterContext[S],
+                _scatter_shell[S, dense, False],
+            ](compute, scatter, length, timed)
         else:
-            cache.work.compute[_ShellComputeContext, _compute_shell[False, True]](
-                compute, start, count
-            )
-
-        var scatter_start = 0
-        if runtime_metrics.enabled:
-            scatter_start = Int(perf_counter_ns())
-        var scatter = _ShellScatterContext[S](
-            maps,
-            tangent,
-            unsafe_untrack(Pointer(to=cache.work.matrices)),
-            unsafe_untrack(Pointer(to=cache.elastic_matrices)),
-            unsafe_untrack(cache.work.forces.unsafe_ptr()),
-            unsafe_untrack(F_int.unsafe_ptr()),
-            unsafe_untrack(Pointer(to=K)),
-            unsafe_untrack(Pointer(to=backend)),
-            unsafe_untrack(elem_free_offsets.unsafe_ptr()),
-            unsafe_untrack(Pointer(to=elem_free_pool)),
-        )
-        if cache.has_alternative_shells:
-            cache.work.scatter[_ShellScatterContext[S], _scatter_shell[S, dense, False]](
-                scatter, start, count
-            )
-        else:
-            cache.work.scatter[_ShellScatterContext[S], _scatter_shell[S, dense, True]](
-                scatter, start, count
-            )
-        if runtime_metrics.enabled:
-            var end = Int(perf_counter_ns())
-            runtime_metrics.shell_compute_ns += scatter_start - compute_start
-            runtime_metrics.shell_scatter_ns += end - scatter_start
-            _profile_metrics_note_element_batch(
-                runtime_metrics, ElementTypeTag.Shell, count, end - compute_start
-            )
+            times = cache.work.compute_and_scatter[
+                _ShellComputeContext,
+                _compute_shell[False, False],
+                _ShellScatterContext[S],
+                _scatter_shell[S, dense, False],
+            ](compute, scatter, length, timed)
+    elif tangent:
+        times = cache.work.compute_and_scatter[
+            _ShellComputeContext,
+            _compute_shell[True, True],
+            _ShellScatterContext[S],
+            _scatter_shell[S, dense, True],
+        ](compute, scatter, length, timed)
+    else:
+        times = cache.work.compute_and_scatter[
+            _ShellComputeContext,
+            _compute_shell[False, True],
+            _ShellScatterContext[S],
+            _scatter_shell[S, dense, True],
+        ](compute, scatter, length, timed)
+    if timed:
+        # Compute is the rest of the sweep: computing, and waiting for workers.
+        # A pipelined sweep overlaps most of its scatter with that compute.
+        var elapsed = Int(perf_counter_ns()) - sweep_start
+        runtime_metrics.shell_compute_ns += elapsed - times.scatter_ns
+        runtime_metrics.shell_scatter_ns += times.scatter_ns
+        runtime_metrics.shell_scatter_overlapped_ns += times.overlapped_ns
+        _profile_metrics_note_element_batch(runtime_metrics, ElementTypeTag.Shell, length, elapsed)
 
 
 def _triangle_stiffness(
@@ -653,6 +655,53 @@ def _compute_surface_element(
             matrix[unsafe_offset=i] = local[unsafe_offset=i]
 
 
+@fieldwise_init
+struct _QuadScatterContext[S: ElementMatrixSink](ImplicitlyCopyable):
+    var indices: Pointer[List[Int], ImmUntrackedOrigin]
+    var elements: Pointer[List[ElementInput], ImmUntrackedOrigin]
+    var dof_offsets: Pointer[List[Int], ImmUntrackedOrigin]
+    var dof_pool: Pointer[List[Int], ImmUntrackedOrigin]
+    var matrices: Pointer[List[Float64], ImmUntrackedOrigin]
+    var forces: Pointer[List[Float64], ImmUntrackedOrigin]
+    var force_out: Pointer[List[Float64], MutUntrackedOrigin]
+    var dense_sink: Pointer[List[List[Float64]], MutUntrackedOrigin]
+    var matrix_sink: Pointer[Self.S, MutUntrackedOrigin]
+    var free_offsets: Pointer[List[Int], ImmUntrackedOrigin]
+    var free_pool: Pointer[List[Int], ImmUntrackedOrigin]
+    var tangent: Bool
+
+
+def _scatter_quad[
+    S: ElementMatrixSink, dense: Bool
+](ctx: _QuadScatterContext[S], idx: Int, matrix_offset: Int, force_offset: Int):
+    var e = ctx.indices[][idx]
+    var dof_count = ctx.elements[][e].dof_count
+    var dof_offset = ctx.dof_offsets[][e]
+    ref dof_pool = ctx.dof_pool[]
+    var force = ctx.forces[].unsafe_ptr().unsafe_offset(force_offset)
+
+    comptime if dense:
+        ref K = ctx.dense_sink[]
+        var matrix = ctx.matrices[].unsafe_ptr().unsafe_offset(matrix_offset)
+        for a in range(dof_count):
+            var row = dof_pool[dof_offset + a]
+            for b in range(dof_count):
+                K[row][dof_pool[dof_offset + b]] += matrix[unsafe_offset=a * dof_count + b]
+    else:
+        if ctx.tangent:
+            ctx.matrix_sink[].add_element_matrix_flat(
+                e,
+                ctx.free_pool[],
+                ctx.free_offsets[][e],
+                dof_count,
+                ctx.matrices[],
+                matrix_offset,
+            )
+    ref F_int = ctx.force_out[]
+    for a in range(dof_count):
+        F_int[dof_pool[dof_offset + a]] += force[unsafe_offset=a]
+
+
 def _assemble_quad_family[
     S: ElementMatrixSink, dense: Bool
 ](
@@ -702,46 +751,38 @@ def _assemble_quad_family[
         initial,
     )
     ref work = cache.quad_work
-    var batch_size = work.capacity
+    var scatter = _QuadScatterContext[S](
+        unsafe_untrack(Pointer(to=indices)),
+        unsafe_untrack(Pointer(to=elements)),
+        unsafe_untrack(Pointer(to=elem_dof_offsets)),
+        unsafe_untrack(Pointer(to=elem_dof_pool)),
+        unsafe_untrack(Pointer(to=work.matrices)),
+        unsafe_untrack(Pointer(to=work.forces)),
+        unsafe_untrack(Pointer(to=F_int)),
+        unsafe_untrack(Pointer(to=K)),
+        unsafe_untrack(Pointer(to=backend)),
+        unsafe_untrack(Pointer(to=elem_free_offsets)),
+        unsafe_untrack(Pointer(to=elem_free_pool)),
+        tangent,
+    )
     if runtime_metrics.enabled:
-        batch_size = 1
-    for start in range(0, length, batch_size):
-        var count = min(batch_size, length - start)
-        var element_start = 0
-        if runtime_metrics.enabled:
-            element_start = Int(perf_counter_ns())
-        work.compute[_SurfaceComputeContext, _compute_surface_element](ctx, start, count)
-        for i in range(count):
-            var e = indices[start + i]
-            var dof_count = elements[e].dof_count
-            var dof_offset = elem_dof_offsets[e]
-            var force = work.forces.unsafe_ptr().unsafe_offset(i * work.force_size)
-            var matrix_offset = i * work.matrix_size
-
-            comptime if dense:
-                var matrix = work.matrices.unsafe_ptr().unsafe_offset(matrix_offset)
-                for a in range(dof_count):
-                    var row = elem_dof_pool[dof_offset + a]
-                    for b in range(dof_count):
-                        K[row][elem_dof_pool[dof_offset + b]] += matrix[
-                            unsafe_offset=a * dof_count + b
-                        ]
-            else:
-                if tangent:
-                    backend.add_element_matrix_flat(
-                        e,
-                        elem_free_pool,
-                        elem_free_offsets[e],
-                        dof_count,
-                        work.matrices,
-                        matrix_offset,
-                    )
-            for a in range(dof_count):
-                F_int[elem_dof_pool[dof_offset + a]] += force[unsafe_offset=a]
-            if runtime_metrics.enabled:
-                _profile_metrics_note_element_timing(
-                    runtime_metrics, elements[e].type_tag, Int(perf_counter_ns()) - element_start
-                )
+        # One element per batch, so the profile times each element on its own.
+        for start in range(length):
+            var element_start = Int(perf_counter_ns())
+            work.compute[_SurfaceComputeContext, _compute_surface_element](ctx, start, 1)
+            work.scatter[_QuadScatterContext[S], _scatter_quad[S, dense]](scatter, start, 1)
+            _profile_metrics_note_element_timing(
+                runtime_metrics,
+                elements[indices[start]].type_tag,
+                Int(perf_counter_ns()) - element_start,
+            )
+        return
+    _ = work.compute_and_scatter[
+        _SurfaceComputeContext,
+        _compute_surface_element,
+        _QuadScatterContext[S],
+        _scatter_quad[S, dense],
+    ](ctx, scatter, length)
 
 
 def _assemble_surface_native_soa_indices[

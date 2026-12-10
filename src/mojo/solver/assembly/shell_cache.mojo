@@ -58,7 +58,9 @@ from solver.run_case.input_types import ElementInput, ElementLoadInput, NodeInpu
 from tag_types import GeomTransfTag
 
 
-# Bound result storage to about 2.5 MB, even for very large models.
+# Bound result storage to about 2.5 MB per batch, even for very large models.
+# A sweep of several batches keeps two, so it can scatter one while the next
+# computes.
 comptime _BATCH_SIZE = 512
 # The estimate charges for each Gauss point and its nonlinear layers, plus
 # the force and tangent work. Cached elastic shells only apply a matrix.
@@ -687,7 +689,7 @@ struct ShellAssemblyCache(Movable):
                 if elem.dof_count != SHELL4_DOFS:
                     compact_shell_matrix(matrix, elem.dof_count)
                 elastic_offset += SHELL4_MATRIX_SIZE
-        self.work.prepare_scratch()
+        self.work.finish_plan()
 
     def record_fiber(
         self,

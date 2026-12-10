@@ -2092,6 +2092,12 @@ def run_case_input(
         ]
         for i in range(len(sweep_names)):
             phase_json += '  "' + sweep_names[i] + '": ' + String(sweep_counts[i]) + ",\n"
+        # The part of shell_scatter_us that ran while workers computed the next batch.
+        phase_json += (
+            '  "shell_scatter_overlapped_us": '
+            + String(runtime_metrics.shell_scatter_overlapped_ns // 1000)
+            + ",\n"
+        )
     phase_json += '  "element_type_timing_us": {\n'
     var need_elem_comma = False
     for element_type in range(len(runtime_metrics.element_type_total_ns)):

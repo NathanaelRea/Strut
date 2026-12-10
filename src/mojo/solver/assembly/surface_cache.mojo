@@ -1016,7 +1016,8 @@ struct SurfaceAssemblyCache(Movable):
         var max_dofs = 0
         for e in indices:
             max_dofs = max(max_dofs, elements[e].dof_count)
-        # Bound a batch of u-p matrices to about 2 MB.
+        # Bound a batch of u-p matrices to about 2 MB. A sweep of several
+        # batches keeps two, so it can scatter one while the next computes.
         var matrix_size = max_dofs * max_dofs
         var capacity = min(256, 262144 // matrix_size, len(indices))
         self.quad_work = ParallelElementWork(capacity, matrix_size, max_dofs, 0, 512)
@@ -1048,6 +1049,7 @@ struct SurfaceAssemblyCache(Movable):
                 self.sand_points_present = self.sand_points_present or Bool(brick.manzari)
                 work += 256 * (len(brick.pdmy) + Int(Bool(brick.manzari)))
             self.quad_work.plan.append(work)
+        self.quad_work.finish_plan()
 
     def apply_up_self_weight(
         mut self,
