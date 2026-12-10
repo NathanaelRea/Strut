@@ -29,6 +29,8 @@ def record(args: argparse.Namespace) -> None:
         "cases": cases,
         "geomean": comparison["geomean"],
     }
+    if "cpu_simd" in comparison:
+        row["cpu_simd"] = comparison["cpu_simd"]
     print(json.dumps(row, separators=(",", ":")))
 
 
