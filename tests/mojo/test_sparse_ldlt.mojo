@@ -695,6 +695,38 @@ def test_backward_solve_plan_and_chain_bytes() raises:
             assert_equal(_first_bit_difference(x, expected), -1)
 
 
+def test_reanalysis_drops_the_parallel_plans() raises:
+    # A threaded supernodal analysis plans row blocks and a DAG backward
+    # solve. A simplicial analysis of a smaller matrix on the same instance
+    # builds no DAG, so neither plan may outlive the old pattern: a solve
+    # that followed the old DAG would read panels the new factor lacks.
+    var large = make_lattice(12, 12, 8, 6, True)
+    var small = make_lattice(7, 6, 5)
+    var rhs = make_rhs(small.n)
+    var fresh = SparseLDLT(8)
+    fresh.analyze(small.n, small.col_ptr, small.rows, mode=SparseFactorMode.Simplicial)
+    assert_true(fresh.factorize(small.values))
+    var expected = rhs.copy()
+    fresh.solve(rhs, expected)
+    var solver = SparseLDLT(8)
+    solver.analyze(large.n, large.col_ptr, large.rows)
+    # Also forced, so the plan is there whatever the size rules decide.
+    solver._parallel_backward = True
+    assert_true(solver.factorize(large.values))
+    assert_true(solver._row_block_tasks > 0)
+    var large_x = make_rhs(large.n)
+    solver.solve(make_rhs(large.n), large_x)
+    solver.analyze(small.n, small.col_ptr, small.rows, mode=SparseFactorMode.Simplicial)
+    assert_true(solver.factorize(small.values))
+    var x = rhs.copy()
+    solver.solve(rhs, x)
+    assert_equal(_first_bit_difference(x, expected), -1)
+    assert_true(not solver._parallel_backward)
+    assert_equal(len(solver._dag_panel), 0)
+    assert_equal(len(solver._block_cuts), 0)
+    assert_equal(solver._row_block_tasks, 0)
+
+
 def test_invalid_pattern_reports_error() raises:
     var solver = SparseLDLT()
     with assert_raises(contains="column pointers"):

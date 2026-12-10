@@ -3599,6 +3599,7 @@ struct SparseLDLT(Movable):
         self._analyzed = False
         self._negative = 0
         self._mode = mode
+        self._clear_parallel_plans()
         var graph = _adjacency(n, col_ptr, row_idx)
         var symbolic = _choose_symbolic(
             graph, len(row_idx), ordering, requested_order, dense_multiplier, self._threads
@@ -3920,6 +3921,31 @@ struct SparseLDLT(Movable):
             factor[unsafe_offset=col_start[unsafe_offset=k]] = pivot
         return True
 
+    def _clear_parallel_plans(mut self):
+        # Drop the DAG, row-block and backward-solve plans of the previous
+        # analysis. Only a threaded supernodal analysis builds new ones, and
+        # neither factorize nor solve may follow a plan for another pattern.
+        self._panel_post = []
+        self._dag_panel = []
+        self._dag_post_begin = []
+        self._dag_post_end = []
+        self._dag_parent = []
+        self._dag_deps_init = []
+        self._dag_deps = []
+        self._dag_lanes = []
+        self._dag_priority = []
+        self._dag_heap = []
+        self._dag_child_ptr = []
+        self._dag_children = []
+        self._solve_stack = []
+        self._parallel_backward = False
+        self._row_cuts = []
+        self._block_ptr = []
+        self._block_cuts = []
+        self._row_block_tasks = 0
+        self._slot_local = []
+        self._active_panels = []
+
     def _schedule_panels(mut self):
         # An update contributes to exactly the ancestor panels containing
         # its source's external rows. Store their inputs in CSC-like order.
@@ -3979,24 +4005,6 @@ struct SparseLDLT(Movable):
             Int32(0),
         )
         resize_huge(self._pack, self._active_threads * _PACK_WORK, 0.0)
-        self._panel_post = []
-        self._dag_panel = []
-        self._dag_post_begin = []
-        self._dag_post_end = []
-        self._dag_parent = []
-        self._dag_deps_init = []
-        self._dag_deps = []
-        self._dag_lanes = []
-        self._dag_priority = []
-        self._dag_heap = []
-        self._dag_child_ptr = []
-        self._dag_children = []
-        self._solve_stack = []
-        self._parallel_backward = False
-        self._block_ptr = _ints(count + 1)
-        self._block_cuts = []
-        self._slot_local = []
-        self._active_panels = []
         if self._active_threads == 1:
             return
 
@@ -4108,6 +4116,8 @@ struct SparseLDLT(Movable):
         # own solve and trailing updates. Fronts of fewer than
         # _BLOCK_MIN_ROWS external rows keep the phases of _dag_advance_slot.
         var count = self.supernode_count()
+        self._block_ptr = _ints(count + 1)
+        self._block_cuts = []
         var lanes = _ints(count)
         for u in range(len(self._dag_panel)):
             if self._dag_post_begin[u] < 0 and self._dag_lanes[u] > 1:
