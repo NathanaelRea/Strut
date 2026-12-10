@@ -3,6 +3,10 @@ from pathlib import Path
 
 from scripts.mojo_target import mojo_include_args, mojo_target_args
 
+import pytest
+
+pytestmark = pytest.mark.self_compiling_mojo
+
 
 def test_json_cache_mojo_suite():
     repo_root = Path(__file__).resolve().parents[2]

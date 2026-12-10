@@ -10,6 +10,22 @@ import pytest
 _SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "setup_reference_data.py"
 _INSTALL_COMMAND = "uv run scripts/setup_reference_data.py install --fixtures-only"
 
+# pytest imports test modules before it can apply -m. These suites import
+# strut._native during collection and run in the post-build unit job.
+if os.getenv("STRUT_FORBID_SOLVER_BUILD") == "1":
+    collect_ignore = [
+        "unit/test_line_mesh.py",
+        "unit/test_openseespy.py",
+        "unit/test_python_element_factories.py",
+        "unit/test_python_iga.py",
+        "unit/test_python_ndtest.py",
+        "unit/test_python_print_model.py",
+        "unit/test_python_wall_sections.py",
+        "unit/test_python_warping_beams.py",
+        "unit/test_quad_mesh.py",
+        "unit/test_single_rank.py",
+    ]
+
 
 @functools.cache
 def _setup_reference_data():
@@ -62,10 +78,46 @@ def pytest_sessionstart(session: pytest.Session) -> None:
 def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line(
         "markers",
+        "self_compiling_mojo: builds a standalone Mojo program without CI solver artifacts",
+    )
+    config.addinivalue_line(
+        "markers",
         "requires_pinned_fixtures(*paths): skip unless the pinned downloads under "
         "tests/fixtures/opensees/<path> (all of them if no path is given) are "
         f"installed; install them with `{_INSTALL_COMMAND}`",
     )
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]):
+    # Let pytest apply -m and -k before assigning the selected tests to shards.
+    yield
+    shard = os.getenv("STRUT_TEST_SHARD")
+    if shard is None:
+        return
+    try:
+        index, count = map(int, shard.split("/"))
+        if not 1 <= index <= count:
+            raise ValueError
+    except ValueError:
+        raise pytest.UsageError(
+            "STRUT_TEST_SHARD must be a 1-based index/count"
+        ) from None
+
+    # Standalone Mojo tests share compilation fixtures within a file. Parity
+    # cases are independent, so split their parametrizations across shards.
+    keys = [
+        item.nodeid.split("::", 1)[0]
+        if item.get_closest_marker("self_compiling_mojo")
+        else item.nodeid
+        for item in items
+    ]
+    shard_keys = set(sorted(set(keys))[index - 1 :: count])
+    selected, deselected = [], []
+    for item, key in zip(items, keys, strict=True):
+        (selected if key in shard_keys else deselected).append(item)
+    items[:] = selected
+    config.hook.pytest_deselected(items=deselected)
 
 
 def pytest_runtest_setup(item: pytest.Item) -> None:

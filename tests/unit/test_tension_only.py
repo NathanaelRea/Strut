@@ -10,6 +10,7 @@ from scripts.solver_runner import find_solver
 ROOT = Path(__file__).resolve().parents[2]
 
 
+@pytest.mark.self_compiling_mojo
 def test_tension_only_nonlinear_material_history():
     subprocess.run(
         [

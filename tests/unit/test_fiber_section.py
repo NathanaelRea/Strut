@@ -6,6 +6,10 @@ import sys
 import tempfile
 from pathlib import Path
 
+import pytest
+
+pytestmark = pytest.mark.self_compiling_mojo
+
 
 repo_root = Path(__file__).resolve().parents[2]
 

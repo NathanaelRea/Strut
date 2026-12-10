@@ -543,6 +543,8 @@ def main() -> int:
         "--with-tests", action="store_true", help="build the CI solver with Mojo suites"
     )
     args = parser.parse_args()
+    if os.getenv("STRUT_FORBID_SOLVER_BUILD") == "1":
+        parser.error("this test job cannot build the Strut CLI or Python extension")
     repo_root = Path(__file__).resolve().parents[1]
     return _build_mojo(
         repo_root,

@@ -4,7 +4,10 @@ import re
 import subprocess
 from pathlib import Path
 
+import pytest
 
+
+@pytest.mark.self_compiling_mojo
 def test_analysis_profile_events(tmp_path):
     root = Path(__file__).resolve().parents[2]
     subprocess.run(

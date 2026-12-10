@@ -3,6 +3,10 @@ from pathlib import Path
 
 from scripts.mojo_target import mojo_include_args, mojo_target_args
 
+import pytest
+
+pytestmark = pytest.mark.self_compiling_mojo
+
 
 def test_parallel_tasks_outlive_caller_chunk():
     # Always bounds-checked: the old crash only showed when index checks gave

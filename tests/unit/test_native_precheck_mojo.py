@@ -5,6 +5,8 @@ import pytest
 
 from scripts.mojo_target import mojo_build_args, mojo_include_args, mojo_target_args
 
+pytestmark = pytest.mark.self_compiling_mojo
+
 
 @pytest.fixture(scope="module")
 def precheck_driver(tmp_path_factory):
