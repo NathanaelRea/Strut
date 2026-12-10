@@ -14,8 +14,8 @@ FREE_DOFS = 162_624
 # from docs/benchmark-opensees-examples.md (`megatall_model1_40steps`).
 PUBLISHED_SECONDS = {
     "OpenSees": 1765.7,
-    "Strut, 1 thread": 40.9,
-    "Strut, 8 threads": 19.6,
+    "Strut, 1 thread": 27.7,
+    "Strut, 8 threads": 10.7,
 }
 
 

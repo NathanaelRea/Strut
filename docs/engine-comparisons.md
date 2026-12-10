@@ -27,11 +27,11 @@ The frame is one 30 ft bay, two stories tall. A leaning column carries gravity l
 
 | Demand | OpenSees | Strut | Largest difference in the history |
 | --- | ---: | ---: | ---: |
-| Peak first-story drift | 1.39536% | 1.39536% | 1.12 × 10⁻¹² % |
-| Peak second-story drift | 1.36688% | 1.36688% | 1.39 × 10⁻¹² % |
-| Peak roof displacement | 4.46148 in | 4.46148 in | 3.37 × 10⁻¹² in |
-| Peak base shear | 338.990 kip | 338.990 kip | 5.48 × 10⁻¹⁰ kip |
-| Peak hinge moment | 930.181 kip·ft | 930.181 kip·ft | 1.55 × 10⁻⁹ kip·ft |
+| Peak first-story drift | 1.39536% | 1.39536% | 1.76 × 10⁻¹² % |
+| Peak second-story drift | 1.36688% | 1.36688% | 2.18 × 10⁻¹² % |
+| Peak roof displacement | 4.46148 in | 4.46148 in | 5.60 × 10⁻¹² in |
+| Peak base shear | 338.990 kip | 338.990 kip | 6.87 × 10⁻¹⁰ kip |
+| Peak hinge moment | 930.181 kip·ft | 930.181 kip·ft | 2.07 × 10⁻⁹ kip·ft |
 
 First-story drift peaks at 9.042 s. At the end of the record the first story keeps 0.513% residual drift and the roof is displaced 1.518 in. The lower-beam hinge reaches its yield plateau in both directions.
 
@@ -136,27 +136,27 @@ The end rotation reaches 4π. At M and at 2M the free end returns to the clamped
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/examples/megatall-dark.png">
-  <img alt="Wireframe of the 606 m mega-tall building model and a bar chart of 40-step wall times with recorders: OpenSees 1765.7 s, Strut 40.9 s on one thread and 19.6 s on eight threads." src="images/examples/megatall.png">
+  <img alt="Wireframe of the 606 m mega-tall building model and a bar chart of 40-step wall times with recorders: OpenSees 1765.7 s, Strut 27.7 s on one thread and 10.7 s on eight threads." src="images/examples/megatall.png">
 </picture>
 
 Source: Model 1 of the [OpenSees mega-tall building benchmark](https://opensees.berkeley.edu/wiki/index.php/Mega-Tall_Building_Benchmark_Models). Strut rebuilds it locally with the [mega-tall model generator](../scripts/megatall_recon/README.md). The model has 27,220 nodes, 50,350 elements and 162,624 free DOFs.
 
-The [40-step benchmark](benchmark-opensees-examples.md#megatall_model1_40steps) covers 10 gravity steps and 30 earthquake steps. Median wall times over three runs with recorders enabled were 1765.7 s for OpenSees, 40.9 s for Strut on one thread and 19.6 s on eight threads. The agreement check is in [Do the large models match OpenSees?](../benchmark/README.md#do-the-large-models-match-opensees). In a 30-step run at a tight tolerance, the worst story-displacement, drift and reaction difference is 4 × 10⁻⁶ of the peak.
+The [40-step benchmark](benchmark-opensees-examples.md#megatall_model1_40steps) covers 10 gravity steps and 30 earthquake steps. Median wall times over three runs with recorders enabled were 1765.7 s for OpenSees, 27.7 s for Strut on one thread and 10.7 s on eight threads. The agreement check is in [Do the large models match OpenSees?](../benchmark/README.md#do-the-large-models-match-opensees). In a 30-step run at a tight tolerance, the worst story-displacement, drift and reaction difference is 4 × 10⁻⁶ of the peak.
 
 ## Runtime
 
-Each time is the median of three runs after one warmup, with the range in brackets. The clock covers process launch, Tcl interpretation, analysis and recorder output. Each engine uses one CPU thread. Fixture preparation, compilation and plotting are not timed. The runs used OpenSees 3.8.0 and Strut at `02498094` on a Ryzen 7 9800X3D under Linux.
+Each time is the median of three runs after one warmup, with the range in brackets. The clock covers process launch, Tcl interpretation, analysis and recorder output. Each engine uses one CPU thread. Fixture preparation, compilation and plotting are not timed. The runs used OpenSees 3.8.0 and Strut at `d5fd4466` on a Ryzen 7 9800X3D under Linux.
 
 | Model | OpenSees (s) | Strut (s) |
 | --- | ---: | ---: |
-| Steel frame, full record | 2.450 [2.449–2.455] | 1.038 [1.033–1.040] |
-| Pile, full load ramp | 0.300 [0.299–0.301] | 0.158 [0.158–0.159] |
-| RW2 wall, full cyclic protocol | 15.089 [14.353–18.350] | 19.873 [19.793–19.900] |
-| 3D RC frame, 400 steps | 44.546 [43.852–46.690] | 7.043 [6.862–7.103] |
-| Consolidation, 800 steps | 0.652 [0.652–0.657] | 0.276 [0.275–0.277] |
-| Shell strip, 40 steps | 0.147 [0.147–0.147] | 0.061 [0.061–0.061] |
+| Steel frame, full record | 2.412 [2.407–2.414] | 0.920 [0.920–0.926] |
+| Pile, full load ramp | 0.301 [0.300–0.304] | 0.158 [0.157–0.159] |
+| RW2 wall, full cyclic protocol | 14.299 [14.245–14.335] | 19.714 [19.566–19.824] |
+| 3D RC frame, 400 steps | 42.816 [42.732–42.920] | 5.365 [5.359–5.415] |
+| Consolidation, 800 steps | 0.636 [0.634–0.640] | 0.197 [0.195–0.199] |
+| Shell strip, 40 steps | 0.144 [0.143–0.144] | 0.059 [0.059–0.061] |
 
-Strut was faster on five models. OpenSees was faster on the RW2 wall, by 4.8 s. The frame, pile and consolidation keep their fixture recorders and were timed with the wall-time mode of `run_benchmarks.py`. The wall, 3D frame and shell record only the responses plotted here and were timed by their runners. Other jobs were running on the workstation during the measurements.
+Strut was faster on five models. OpenSees was faster on the RW2 wall, by 5.4 s. The frame, pile and consolidation keep their fixture recorders and were timed with the wall-time mode of `run_benchmarks.py`. The wall, 3D frame and shell record only the responses plotted here and were timed by their runners.
 
 ## Reproduce
 

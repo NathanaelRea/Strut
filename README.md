@@ -1,23 +1,23 @@
 # 🔥 Strut 🔥
 
-**Nonlinear structural analysis, 50x faster than OpenSees.**
+**Nonlinear structural analysis, 100x faster than OpenSees.**
 
-Strut is a finite element engine for static, transient and modal analysis of frames, walls, shells and soil, written in [Mojo](https://www.modular.com/mojo). It runs OpenSees Tcl scripts unchanged and is a drop-in replacement for OpenSeesPy. For a 162,624-DOF tall building, 10 gravity steps and the first 0.6 s of shaking take about 17 minutes in OpenSees and 20 seconds in Strut on eight threads.
+Strut is a finite element engine for static, transient and modal analysis of frames, walls, shells and soil, written in [Mojo](https://www.modular.com/mojo). It runs OpenSees Tcl scripts unchanged and is a drop-in replacement for OpenSeesPy. For a 162,624-DOF tall building, 10 gravity steps and the first 0.6 s of shaking take about 17 minutes in OpenSees and 11 seconds in Strut on eight threads.
 
 <!-- Regenerate after editing the table below: uv run scripts/docs/plot_readme_benchmark.py -->
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-benchmark-dark.svg">
-  <img alt="Mega-tall building, 162,624 DOFs, wall time with recorders for 40 steps: OpenSees 1047.8 s, Strut on 1 thread 40.9 s (25.6x faster), Strut on 8 threads 19.6 s (53.5x faster)" src="docs/images/readme-benchmark-light.svg">
+  <img alt="Mega-tall building, 162,624 DOFs, wall time with recorders for 40 steps: OpenSees 1047.8 s, Strut on 1 thread 27.7 s (37.8x faster), Strut on 8 threads 10.7 s (98.0x faster)" src="docs/images/readme-benchmark-light.svg">
 </picture>
 
 | Model | opensees | strut (1 thread) | strut-8 (8 threads) |
 | --- | ---: | ---: | ---: |
-| Mega-tall building, 162,624 DOFs | 1047.8 s | 40.9 s (**25.6x**) | 19.6 s (**53.5x**) |
-| 3D fiber frame, force-based, 1,728 DOFs | 5.53 s | 0.815 s (**6.8x**) | 0.287 s (**19.3x**) |
-| 3D fiber frame, displacement-based with P-Delta, 1,728 DOFs | 5.73 s | 0.761 s (**7.5x**) | 0.306 s (**18.7x**) |
-| 23 OpenSees example and validation scripts taking at least 1 s, total | 92.0 s | 33.3 s (**2.8x**) | 24.8 s (**3.7x**) |
+| Mega-tall building, 162,624 DOFs | 1047.8 s | 27.7 s (**37.8x**) | 10.7 s (**98.0x**) |
+| 3D fiber frame, force-based, 1,728 DOFs | 5.53 s | 0.686 s (**8.1x**) | 0.243 s (**22.7x**) |
+| 3D fiber frame, displacement-based with P-Delta, 1,728 DOFs | 5.73 s | 0.649 s (**8.8x**) | 0.281 s (**20.4x**) |
+| 23 OpenSees example and validation scripts taking at least 1 s, total | 92.0 s | 20.8 s (**4.4x**) | 16.0 s (**5.7x**) |
 
-Times are medians of three wall-time runs with recorders enabled. For the mega-tall, OpenSees uses `system UmfPack`, which is 1.7x faster than the model's own `SparseSYM` (1765.7 s), with the same iterations and convergence ([details](./docs/performance-log.md#2026-12-06--opensees-with-umfpack-as-a-stronger-mega-tall-baseline)). [Benchmark runner](./benchmark/README.md#runner) · [Full benchmark report](./docs/benchmark-opensees-examples.md)
+Times are medians of three wall-time runs with recorders enabled. Strut was re-run at `d5fd4466`; the OpenSees times are from the 2026-12-06 run. For the mega-tall, OpenSees uses `system UmfPack`, which is 1.7x faster than the model's own `SparseSYM` (1765.7 s), with the same iterations and convergence ([details](./docs/performance-log.md#2026-12-06--opensees-with-umfpack-as-a-stronger-mega-tall-baseline)). [Benchmark runner](./benchmark/README.md#runner) · [Full benchmark report](./docs/benchmark-opensees-examples.md) · [Benchmark history on `main`](https://nathanaelrea.github.io/Strut/)
 
 ## Quick start
 

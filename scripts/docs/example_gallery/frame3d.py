@@ -90,9 +90,7 @@ def collect(engine: str, work: Path) -> dict[str, np.ndarray]:
         raise ValueError("Strut did not complete the frame")
 
     def series(stem: str, tag: int) -> np.ndarray:
-        # Strut appends the node tag to each single-node recorder file.
-        name = f"{stem}_node{tag}" + (f"_node{tag}" if engine == "strut" else "")
-        values = np.loadtxt(out / f"{name}.out", ndmin=1)
+        values = np.loadtxt(out / f"{stem}_node{tag}.out", ndmin=1)
         # Ten gravity steps precede the transient record.
         if values.shape != (10 + STEPS,):
             raise ValueError(f"{engine} {stem} node {tag}: shape {values.shape}")

@@ -41,15 +41,11 @@ def stage(work: Path) -> Path:
 
 
 def collect(engine: str, work: Path) -> dict[str, np.ndarray]:
-    if engine == "reference":
-        disp = np.loadtxt(work / "shell.out", ndmin=2).reshape(-1, len(NODES), 4)
-    else:
-        if not engines.strut_completed(work / "out"):
-            raise ValueError("Strut did not complete the shell")
-        disp = np.stack(
-            [np.loadtxt(work / f"out/shell_node{tag}.out", ndmin=2) for tag in NODES],
-            axis=1,
-        )
+    # Strut writes the script's recorder files under its output directory.
+    out = work if engine == "reference" else work / "out"
+    if engine == "strut" and not engines.strut_completed(out):
+        raise ValueError("Strut did not complete the shell")
+    disp = np.loadtxt(out / "shell.out", ndmin=2).reshape(-1, len(NODES), 4)
     if disp.shape != (STEPS, len(NODES), 4):
         raise ValueError(f"{engine} shell recorder shape {disp.shape}")
     return {

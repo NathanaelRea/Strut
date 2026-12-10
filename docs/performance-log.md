@@ -1054,6 +1054,23 @@ Twenty-five prototypes tested the ideas in [the speed-up research](./research/st
 | 2026-12-08 | Keep tiny models on one thread, with a 64k-work serial floor. | Under 16 busy loops, Ex8 EQ went from 4.20 s to 0.95 s. Ex7 EQ and the soil column did not improve: they stay 5–6x slower at 8t than at 1t under load. | open: find the blocking region, then calibrate the floor per call site |
 | 2026-12-08 | `strut_parallelize` gives each task a pointer to the caller's closure, instead of starting it from a local closure whose captures the compiler could reuse before the join. A lifetime fix that S04's bounds-checked run exposed, not a speed-up. | The bounds-checked mega-tall with S04 at 8t completes instead of exiting 139. Release outputs byte-identical on all 950 cases at 1t and 8t. Mega-tall 1.004x at 1t and 0.997x at 8t, `rc_force` 1.000x at 1t and 8t (`abtime`, quiet, paired; no change). | kept |
 
+### 2026-12-09 · Published benchmark refresh at `d5fd4466`
+
+Strut re-run on the published cases after the 2026-12-08 and 2026-12-09 changes above, on the Ryzen 7 9800X3D, Mojo 1.2.0, assertions off. Wall time with recorders, median of 3 runs at 1 and 8 threads, through `run_benchmarks.py --engine strut --strut-single-thread`. OpenSees was not re-run, so the published OpenSees times are those of 2026-12-06. Results are in [benchmark-opensees-examples.md](./benchmark-opensees-examples.md).
+
+| Case | 2026-12-06 1t | Now 1t | 2026-12-06 8t | Now 8t |
+| --- | ---: | ---: | ---: | ---: |
+| Mega-tall, 40 steps | 40.9 s | 27.7 s | 19.6 s | 10.7 s |
+| `rc_frame3d_force_5x5x8` | 0.815 s | 0.686 s | 0.287 s | 0.243 s |
+| `rc_frame3d_disp_pdelta_5x5x8` | 0.761 s | 0.649 s | 0.306 s | 0.281 s |
+| 23 validation cases over 1 s, total | 33.3 s | 20.8 s | 24.8 s | 16.0 s |
+| `opensees_source_dynamic_shell` | 2.32 s | 0.964 s | 2.34 s | 0.965 s |
+| `ex8_genericframe3d_analyze_static_push` | 2.89 s | 1.49 s | 1.68 s | 0.779 s |
+| `total_stress_single` (soil column) | 3.27 s | 1.69 s | 1.39 s | 1.08 s |
+| `gallery_validation_basic_test_sdof` | 6.00 s | 3.69 s | 6.04 s | 3.70 s |
+
+The two SDOF cases are still the only published cases where Strut takes longer than OpenSees (3.08 s), now by about 0.6 s instead of 2.9 s.
+
 ## OpenSeesPy end-to-end baseline
 
 Measured 2026-11-30 on a Ryzen 7 9800X3D with one worker per engine,
