@@ -481,4 +481,12 @@ def test_batch_eligibility() raises:
 
 
 def main() raises:
-    TestSuite.discover_tests[__functions_in_module()]().run()
+    # Registered by name: imported into the CI test binary, this module's
+    # `__functions_in_module()` lists no tests.
+    var suite = TestSuite()
+    suite.test[test_mitc4_concrete_and_steel02]()
+    suite.test[test_mixed_rebar_kinds_at_every_point_count]()
+    suite.test[test_layers_beyond_one_chunk]()
+    suite.test[test_single_material_family_sections]()
+    suite.test[test_batch_eligibility]()
+    suite^.run()

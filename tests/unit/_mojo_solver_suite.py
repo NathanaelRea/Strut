@@ -9,7 +9,10 @@ from scripts.mojo_target import mojo_build_args, mojo_include_args, mojo_target_
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def run_solver_suite(suite: str, *args: Path) -> None:
+def run_solver_suite(
+    suite: str, *args: Path, expected_tests: int | None = None
+) -> None:
+    """Run `suite`; with `expected_tests`, also check that many Mojo tests ran and passed."""
     binary = os.getenv("STRUT_MOJO_TEST_BIN")
     env = None
     if binary:
@@ -27,4 +30,19 @@ def run_solver_suite(suite: str, *args: Path) -> None:
             *mojo_include_args(),
             str(ROOT / "tests" / "mojo" / f"test_{suite}.mojo"),
         ]
-    subprocess.run([*command, *args], cwd=ROOT, env=env, check=True)
+    if expected_tests is None:
+        subprocess.run([*command, *args], cwd=ROOT, env=env, check=True)
+        return
+    proc = subprocess.run(
+        [*command, *args],
+        cwd=ROOT,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stdout
+    # A TestSuite that finds no tests still exits 0, so count them.
+    summary = f"{expected_tests} tests run: {expected_tests} passed"
+    assert summary in proc.stdout, proc.stdout
