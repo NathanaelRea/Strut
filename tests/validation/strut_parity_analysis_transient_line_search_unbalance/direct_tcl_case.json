@@ -1,0 +1,15 @@
+{
+  "name": "strut_parity_analysis_transient_line_search_unbalance",
+  "entry_tcl": "tests/fixtures/strut_parity/analysis_nonlinear_transient_benchmark.tcl",
+  "tcl_source_version": "3.8.0",
+  "tcl_prelude": [
+    "set algoCmd {algorithm NewtonLineSearch -type InitialInterpolated -tol 0.01}",
+    "set testCmd {test NormUnbalance 1.0e-6 50 0}",
+    "set rayleighCmd {rayleigh 0.0 0.0 0.0 0.002}",
+    "set supportMotion 1",
+    "set pushAlgoCmd {}"
+  ],
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true
+}

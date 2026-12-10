@@ -2074,6 +2074,24 @@ def run_case_input(
         phase_json += (
             '  "shell_scatter_us": ' + String(runtime_metrics.shell_scatter_ns // 1000) + ",\n"
         )
+        var sweep_names: List[String] = [
+            "transient_iteration_sweeps",
+            "transient_update_force_sweeps",
+            "transient_update_tangent_sweeps",
+            "transient_line_search_sweeps",
+            "transient_accepted_sweeps",
+            "transient_update_tangent_discarded",
+        ]
+        var sweep_counts: List[Int] = [
+            runtime_metrics.transient_iteration_sweeps,
+            runtime_metrics.transient_update_force_sweeps,
+            runtime_metrics.transient_update_tangent_sweeps,
+            runtime_metrics.transient_line_search_sweeps,
+            runtime_metrics.transient_accepted_sweeps,
+            runtime_metrics.transient_update_tangent_discarded,
+        ]
+        for i in range(len(sweep_names)):
+            phase_json += '  "' + sweep_names[i] + '": ' + String(sweep_counts[i]) + ",\n"
     phase_json += '  "element_type_timing_us": {\n'
     var need_elem_comma = False
     for element_type in range(len(runtime_metrics.element_type_total_ns)):
