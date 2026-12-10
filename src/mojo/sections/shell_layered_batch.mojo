@@ -20,7 +20,9 @@ that are discarded. That holds only while these functions give the same bits in
 a SIMD lane as at width 1: `std.math` `atan2`, `exp` and `sqrt`, and
 `simd_math.simd_pow_nonneg` (`pow_nonneg` is its width-1 case). The scalar
 ConcreteS update compiles `cos` and `sin` into one glibc `sincos` call, so the
-lanes call `sincos` once per lane. `tests/mojo/test_shell_layered_batch.mojo`
+lanes call `sincos` once per lane. Steel02 skips its first power under the same
+exact rule as the scalar response (`pow_below_half_ulp_of_one`), and only when
+it holds in every used lane. `tests/mojo/test_shell_layered_batch.mojo`
 compares both paths bit for bit on random strain histories. Rerun it after a
 Mojo upgrade, and keep `concrete_s.mojo`, `steel02_trial_response` and the
 rebar bank's `_steel02_trial` and `_elastic_trial` in step with this file.
@@ -36,7 +38,7 @@ from materials import UniMaterialDef
 from materials.concrete_s import ConcreteSState
 from sections.shell_layered import LayeredShellSectionDef, ShellConcreteLayer
 from sections.shell_rebar_bank import ShellRebarKind, ShellRebarPoint, ShellRebarStates
-from simd_math import simd_pow_nonneg
+from simd_math import pow_below_half_ulp_of_one, simd_pow_nonneg
 
 
 comptime _W = 8
@@ -469,6 +471,7 @@ def _steel02_trial(
     a3: _F,
     a4: _F,
     sigini: _F,
+    keep: _M,
     mut history: Array[_F, 7],
     mut kon: _I,
     mut eps: _F,
@@ -478,7 +481,7 @@ def _steel02_trial(
     """`steel02_trial_response` (no fuse, `pow_nonneg`, yield at Fy) in eight lanes.
 
     `history` enters as the committed (epsmin, epsmax, epspl, epss0, sigs0,
-    epsr, sigr) and leaves as the trial history.
+    epsr, sigr) and leaves as the trial history. Only lanes in `keep` are used.
     """
     var Esh = b * E0
     var epsy = Fy / E0
@@ -541,11 +544,16 @@ def _steel02_trial(
     var xi = _abs_keep_sign((epspl - epss0) / epsy)
     var R = R0 * (1.0 - (cR1 * xi) / (cR2 + xi))
     var epsrat = (eps - epsr) / (epss0 - epsr)
-    var dum1 = 1.0 + simd_pow_nonneg[_W](_abs_keep_sign(epsrat), R)
+    var abs_epsrat = _abs_keep_sign(epsrat)
+    # As in the scalar response: a power below half an ulp of one leaves
+    # 1 + |epsrat|**R at exactly 1. Skip it when that holds in every used lane.
+    var dum1 = _F(1.0)
+    if not all(pow_below_half_ulp_of_one[_W](abs_epsrat, R) | still | ~keep):
+        dum1 = 1.0 + simd_pow_nonneg[_W](abs_epsrat, R)
     var inverse_R = 1.0 / R
     # pow_nonneg(1, y) is exactly 1 for finite y, so skipping it is exact.
     var dum2 = _F(1.0)
-    if not all(dum1.eq(1.0) & abs(inverse_R).le(Float64.MAX_FINITE)):
+    if not all((dum1.eq(1.0) & abs(inverse_R).le(Float64.MAX_FINITE)) | still | ~keep):
         dum2 = simd_pow_nonneg[_W](dum1, inverse_R)
     var stress = b * epsrat + (1.0 - b) * epsrat / dum2
     stress = stress * (sigs0 - sigr) + sigr
@@ -683,6 +691,7 @@ def _evaluate_rebar(
                 p[8],
                 p[9],
                 p[10],
+                steel_update,
                 history,
                 kon,
                 eps,
