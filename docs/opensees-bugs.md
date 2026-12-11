@@ -3913,3 +3913,7 @@ manual example 7 and Madsen example 5.9 exercise multiple limit states.
 - **Strut** Clears the domain when trailing words are present.
 - **Cases** `opensees_source_regression_my0a` and
   `opensees_source_regression_my0b` end with `wipe  #flush output stream`.
+
+## A radial return can leave an Attalla section outside its yield surface
+
+In `SRC/material/yieldSurface/yieldSurfaceBC/YieldSurface_BC2D.cpp:869–874`, `setToSurface` applies the interpolation fraction to the original force increment. The interpolation routine can compute that fraction from a different starting point when the Attalla axial cap triggers a radial return. The resulting force can lie outside the surface. When the next trial also lies outside, `SRC/material/section/yieldSurface/YieldSurfaceSection2d.cpp:133–146` warns and continues using the previous active force and gradient. Strut retains those trial values and applies the interpolation fraction to the original increment. The Attalla2D combined-reversal test exercises this path with a commit every third strain.

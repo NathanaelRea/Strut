@@ -130,6 +130,9 @@ def _location(drift: Float64) -> Int:
 
 
 def _intersect(surface: OrbisonSurface, var inside: _Point, outside: _Point) -> _Point:
+    # OpenSees customizes the interpolation endpoints by value. The caller then
+    # applies the resulting fraction to its original force increment.
+    var origin = inside
     if abs(outside[1]) > surface.y_extent(outside[1]) or surface.cap_region(outside[0], outside[1]):
         inside = _Point(0.0)
     var low = 0.0
@@ -137,16 +140,16 @@ def _intersect(surface: OrbisonSurface, var inside: _Point, outside: _Point) -> 
     var f_low = _drift(surface, inside)
     var f_high = _drift(surface, outside)
     if f_low > 0.0:
-        return inside
+        return origin
     if f_high < 0.0:
-        return outside if abs(f_high) < 1.0e-7 else inside
+        return outside if abs(f_high) < 1.0e-7 else origin
     var step = outside - inside
     for _ in range(1000):
         var t = high - f_high * (low - high) / (f_low - f_high)
         var point = inside + t * step
         var drift = _drift(surface, point)
         if abs(drift) <= 1.0e-7:
-            return point
+            return origin + t * (outside - origin)
         if drift < 0.0:
             low = t
             f_low = drift
@@ -214,6 +217,8 @@ struct OrbisonSectionPoint(ImplicitlyCopyable):
     var committed_force: _Point
     var committed_local: _Point
     var committed_location: Int
+    var last_active: _Point
+    var last_gradient: _Point
     var committed_gradient: _Point
     var committed_scale: _Point
     var dimensional_scale: _Point
@@ -236,6 +241,8 @@ struct OrbisonSectionPoint(ImplicitlyCopyable):
         self.committed_force = _Point(0.0)
         self.committed_local = _Point(0.0)
         self.committed_location = -1
+        self.last_active = _Point(0.0)
+        self.last_gradient = _Point(0.0)
         self.committed_gradient = _Point(0.0)
         self.committed_scale = definition.surface.evolution.scale
         self.dimensional_scale = _Point(1.0)
@@ -328,6 +335,12 @@ struct OrbisonSectionPoint(ImplicitlyCopyable):
                 active = _intersect(surface, self.committed_local, point)
                 gradient = _gradient(surface, active, surface.capacity * self.dimensional_scale)
             var on_surface = _section_force(active, surface.capacity, self.scale, self.shift)
+            if self.committed_location > 0:
+                on_surface = self.last_active
+                gradient = self.last_gradient
+                active = _local(on_surface, surface.capacity, self.scale, self.shift)
+            self.last_active = on_surface
+            self.last_gradient = gradient
             var h = self._hardening(surface.evolution) if not self.frozen else _Point(0.0)
             var numerator = gradient * (self.force - on_surface)
             var terms = (elastic + _Point(h[1], h[0])) * gradient * gradient
