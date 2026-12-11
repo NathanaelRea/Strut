@@ -544,7 +544,8 @@ def handle[
         require(rec.type_tag != RecorderTypeTag.Unknown, family + " recorder response " + response)
         if rec.type_tag == RecorderTypeTag.NodeReaction:
             rec.delta_t = delta
-        if response == "accel":
+        var kinematic = response in ["disp", "vel", "accel"]
+        if kinematic:
             rec.time_series_tag = series
             expect(
                 len(dof_series) == 0 or len(dof_series) == len(dofs),
@@ -556,7 +557,7 @@ def handle[
                 for dof in dofs:
                     require(dof <= 3, "Joint2D center recorder DOF above three")
             if family == "EnvelopeNode" or node in s.nodes or joint_center:
-                if response == "accel" and len(dof_series):
+                if kinematic and len(dof_series):
                     for j in range(len(dofs)):
                         rec.time_series_tag = dof_series[j] if dof_series[j] != 0 else -1
                         add_node_recorder(s, rec, node, [dofs[j]])

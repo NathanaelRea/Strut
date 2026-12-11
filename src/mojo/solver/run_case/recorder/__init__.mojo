@@ -266,13 +266,8 @@ struct RecorderSampler[mode: Int](Movable):
                 rec.type_tag == RecorderTypeTag.NodeDisplacement
                 or rec.type_tag == RecorderTypeTag.EnvelopeNodeDisplacement
                 or rec.type_tag == RecorderTypeTag.EnvelopeNodeAcceleration
-                or (
-                    (Self.transient or Self.mode == RecorderMode.LoadControl)
-                    and (
-                        rec.type_tag == RecorderTypeTag.NodeVelocity
-                        or rec.type_tag == RecorderTypeTag.NodeAcceleration
-                    )
-                )
+                or rec.type_tag == RecorderTypeTag.NodeVelocity
+                or rec.type_tag == RecorderTypeTag.NodeAcceleration
             ):
                 var envelope = (
                     rec.type_tag == RecorderTypeTag.EnvelopeNodeDisplacement
@@ -283,47 +278,27 @@ struct RecorderSampler[mode: Int](Movable):
                     or rec.type_tag == RecorderTypeTag.EnvelopeNodeAcceleration
                 )
                 var series_term = 0.0
-                comptime if Self.mode == RecorderMode.LoadControl:
-                    if rec.time_series_tag >= 0:
+                if rec.time_series_tag >= 0:
+                    comptime if Self.indexed:
+                        series_term = eval_time_series_input(
+                            time_series[self.output.recorder_node_time_series_index[r]],
+                            t,
+                            time_series_values,
+                            time_series_times,
+                        )
+                    else:
                         series_term = _recorder_series(model, rec, t)
                 for nidx in range(rec.node_count):
                     var dof_index_base = self.output.node_dof_index_base(model, rec, r, nidx)
                     self.node_values.resize(rec.dof_count, 0.0)
                     for j in range(rec.dof_count):
                         var dof_index = self.output.node_dof(model, rec, dof_index_base, j)
-                        var value: Float64
-                        comptime if Self.mode == RecorderMode.LoadControl:
-                            value = series_term
-                            if (
-                                rec.type_tag == RecorderTypeTag.NodeDisplacement
-                                or rec.type_tag == RecorderTypeTag.EnvelopeNodeDisplacement
-                            ):
-                                value += displacement[dof_index]
-                        elif Self.transient:
-                            value = displacement[dof_index]
-                            if rec.type_tag == RecorderTypeTag.NodeVelocity:
-                                value = v[dof_index]
-                            if acceleration:
-                                value = a[dof_index]
-                                if rec.time_series_tag >= 0:
-                                    comptime if Self.indexed:
-                                        value += eval_time_series_input(
-                                            time_series[
-                                                self.output.recorder_node_time_series_index[r]
-                                            ],
-                                            t,
-                                            time_series_values,
-                                            time_series_times,
-                                        )
-                                    else:
-                                        value += _recorder_series(model, rec, t)
-                        else:
-                            value = displacement[dof_index]
-                            if acceleration:
-                                value = 0.0
-                                comptime if Self.mode == RecorderMode.StaticFinal:
-                                    if rec.time_series_tag >= 0:
-                                        value += _recorder_series(model, rec, 0.0)
+                        var value = displacement[dof_index]
+                        if rec.type_tag == RecorderTypeTag.NodeVelocity:
+                            value = v[dof_index] if dof_index < len(v) else 0.0
+                        elif acceleration:
+                            value = a[dof_index] if dof_index < len(a) else 0.0
+                        value += series_term
                         if rec.type_tag == RecorderTypeTag.NodeVelocity or acceleration:
                             value = assembly.remote_node_kinematics(dof_index, acceleration, value)
                         self.node_values[j] = value

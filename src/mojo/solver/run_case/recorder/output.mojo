@@ -150,10 +150,7 @@ struct RecorderOutput[indexed: Bool, overwrite: Bool](Movable):
             ):
                 self.recorder_node_dof_index_offsets[r] = len(self.recorder_node_dof_indices)
                 self.recorder_node_file_index_offsets[r] = len(self.recorder_node_file_indices)
-                if (
-                    rec.type_tag == RecorderTypeTag.NodeAcceleration
-                    or rec.type_tag == RecorderTypeTag.EnvelopeNodeAcceleration
-                ) and rec.time_series_tag >= 0:
+                if rec.time_series_tag >= 0:
                     var ts_index = find_time_series_input(model.time_series, rec.time_series_tag)
                     if ts_index < 0:
                         abort("recorder time series not found")

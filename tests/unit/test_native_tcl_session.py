@@ -260,3 +260,23 @@ def test_native_interactive_cleans_its_working_directory(driver, tmp_path):
     )
     assert not list(scratch.iterdir())
     assert not (output / ".strut-session").exists()
+
+
+def test_displacement_control_adds_series_to_nodal_kinematics(driver, tmp_path):
+    script = TRUSS.replace(
+        "recorder Node -file disp.out -time -node 2 -dof 1 disp",
+        """timeSeries Linear 7 -factor 2
+foreach response {disp vel accel} {
+    recorder Node -file $response.out -time -timeSeries 7 -node 2 -dof 1 $response
+}""",
+    ).replace("LoadControl 0.25", "DisplacementControl 2 1 0.2")
+    source = tmp_path / "case.tcl"
+    source.write_text(script + "analyze 3\nwipe\n")
+    subprocess.run([driver, source], cwd=tmp_path, check=True)
+    for response, expected in (
+        ("disp", [2.2, 4.4, 6.6]),
+        ("vel", [2.0, 4.0, 6.0]),
+        ("accel", [2.0, 4.0, 6.0]),
+    ):
+        rows = (tmp_path / f"{response}.out").read_text().splitlines()
+        assert [float(row.split()[1]) for row in rows] == pytest.approx(expected)

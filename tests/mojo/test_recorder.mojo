@@ -117,8 +117,9 @@ def check_static_modes() raises:
     sample(displacement, model, domain, 0.75, files, rows)
     displacement.output.finish(files, rows)
     assert_equal(len(files), 2)
-    assert_equal(rows[0], "-3.0\n1.0\n")
-    assert_equal(rows[1], "0.0\n0.0\n0.0\n")
+    # OpenSees samples each recorder's time series at the committed load factor.
+    assert_equal(rows[0], "-2.5\n2.5\n")
+    assert_equal(rows[1], "0.5\n1.5\n1.5\n")
 
 
 def check_transient_stage() raises:
