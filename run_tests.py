@@ -63,6 +63,50 @@ def _append_benchmark_case_args(cmd: List[str], cases: list[str] | None) -> List
     return cmd
 
 
+def _source_examples_requested(repo_root: Path, args: argparse.Namespace) -> bool:
+    if args.benchmark_suite == "opensees_source" or INTERACTIVE_CASE_SENTINEL in (
+        args.cases or ()
+    ):
+        return True
+    if not args.case and not args.cases:
+        return False
+
+    # Resolve explicit names, manifest paths and benchmark patterns the same way
+    # the benchmark runner does. Manifests are present before fixtures install.
+    from scripts.run_benchmarks import (
+        _case_metadata_path,
+        _load_case_metadata,
+        expand_case_patterns,
+        resolve_case_from_path,
+    )
+
+    validation_root = repo_root / "tests" / "validation"
+    source_root = (
+        repo_root / "tests/fixtures/opensees/upstream/OpenSeesSource/EXAMPLES"
+    ).resolve()
+    for group in [*args.case, *(args.cases or ())]:
+        for selection in group.split(","):
+            if not (selection := selection.strip()):
+                continue
+            path = Path(selection)
+            if path.resolve().is_relative_to(source_root):
+                return True
+            explicit = resolve_case_from_path(path)
+            cases = (
+                [explicit]
+                if explicit
+                else expand_case_patterns(validation_root, [selection])
+            )
+            if any(
+                _load_case_metadata(_case_metadata_path(case)).get(
+                    "source_example_opt_in"
+                )
+                for case in cases
+            ):
+                return True
+    return False
+
+
 def build_argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Build the solver, run tests, and optionally run benchmark gates."
@@ -183,10 +227,11 @@ def main() -> int:
     if not args.skip_setup:
         # Pinned test inputs and the OpenSees reference binary. Both live in a
         # shared per-user cache and are instant no-ops once installed.
+        install_source_examples = _source_examples_requested(repo_root, args)
         for script in ("setup_reference_data.py", "setup_opensees.py"):
             fixture_setup = script == "setup_reference_data.py"
             setup_env = env
-            if fixture_setup and args.benchmark_suite == "opensees_source":
+            if fixture_setup and install_source_examples:
                 setup_env = {**env, "STRUT_RUN_SOURCE_EXAMPLES": "1"}
             run(
                 ["uv", "run", "python", str(repo_root / "scripts" / script), "install"]
