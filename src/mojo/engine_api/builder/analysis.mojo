@@ -103,19 +103,19 @@ def analyze(
             self.analysis_state.static_analysis
             and not dt
             and self.analysis_state.static_integrator
-            and self.input.pattern.type_tag == PatternTypeTag.Plain
+            and (
+                self.input.pattern.type_tag == PatternTypeTag.Plain
+                or (
+                    integrator_tag == IntegratorTypeTag.DisplacementControl
+                    and self.input.pattern.type_tag == PatternTypeTag.UniformExcitation
+                )
+            )
         )
         stage.analysis.type = "static_nonlinear"
         stage.analysis.type_tag = AnalysisTypeTag.StaticNonlinear
         if integrator_tag == IntegratorTypeTag.LoadControl:
             stage.resume_load_control = self.analysis_state.load_control_has_run
         else:
-            for i in range(len(self.patterns_state.earlier_plain)):
-                ref prior = self.patterns_state.earlier_plain[i]
-                require_builder(
-                    self.patterns_state.series[prior.pattern.time_series].input.type_tag
-                    == TimeSeriesTypeTag.Constant
-                )
             require_builder(
                 self.input.analysis.constraints_tag != ConstraintHandlerTag.Penalty
                 or integrator_tag == IntegratorTypeTag.DisplacementControl
@@ -267,6 +267,11 @@ def analyze(
     stage.removed_nodes = self.analysis_state.pending_removed_nodes.copy()
     stage.removed_elements = self.analysis_state.pending_removed_elements.copy()
     stage_plain_patterns(self, stage)
+    if (
+        not self.analysis_state.transient_analysis
+        and integrator_tag != IntegratorTypeTag.LoadControl
+    ):
+        require_builder(len(stage.additional_plain_patterns) == 0)
     if integrator_tag == IntegratorTypeTag.LoadControl:
         self.analysis_state.load_control_has_run = True
     if stage.has_resume_static_path:

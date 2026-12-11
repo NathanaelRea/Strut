@@ -4,9 +4,10 @@
   "entry_tcl": "tests/fixtures/opensees/upstream/OpenSeesSource/EXAMPLES/Reliability/portalframe.tcl",
   "tcl_source_version": "3.7.1",
   "source_url": "https://github.com/OpenSees/OpenSees/blob/6e55293513192aa05c7e1205e66a5a1a1ed088c4/EXAMPLES/Reliability/portalframe.tcl",
-  "enabled": false,
+  "enabled": true,
   "parity_mode": "step",
   "replay_tcl": "live",
-  "disabled_reason": "Strut reports eleLoad: unsupported eleLoad type beamUniform. Pinned OpenSees also reports a failed limit-state gradient.",
-  "expected_parity_error": "eleLoad: unsupported eleLoad type beamUniform"
+  "compare_text_reports": [
+    "portalframe.out"
+  ]
 }

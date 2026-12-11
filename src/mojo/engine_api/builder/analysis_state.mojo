@@ -22,6 +22,8 @@ struct AnalysisState:
     var material_stages: List[MaterialStageInput]
     var nd_material_stages: NDMaterialStageState
     var parameter_values: Dict[Int, Float64]
+    var node_parameters: Dict[Int, Tuple[Int, Int, String]]
+    var load_parameters: Dict[Int, Tuple[Int, Int, String]]
     var solid_parameters: Dict[Int, List[Tuple[Int, String]]]
     var permeability_parameters: Dict[Int, Tuple[Int, String]]
     var permeability_updates: List[PermeabilityUpdate]
@@ -93,6 +95,8 @@ struct AnalysisState:
         self.material_stages = []
         self.nd_material_stages = NDMaterialStageState()
         self.parameter_values = {}
+        self.node_parameters = {}
+        self.load_parameters = {}
         self.solid_parameters = {}
         self.permeability_parameters = {}
         self.permeability_updates = []

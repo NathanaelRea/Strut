@@ -246,7 +246,9 @@ def _concrete02_tens_envlp_precomputed_simd[
     sig = softening_mask.select(softening_sig, sig)
     tangent = softening_mask.select(-ets, tangent)
 
-    var zero_mask = strain.gt(epsu)
+    # Match the scalar branch when ft and Ets are both zero. The computed
+    # cutoff is NaN and the strain <= epsu test selects the residual tangent.
+    var zero_mask = softening_mask & ~strain.le(epsu)
     sig = zero_mask.select(SIMD[DType.float64, width](0.0), sig)
     tangent = zero_mask.select(SIMD[DType.float64, width](1.0e-10), tangent)
     return (sig, tangent)

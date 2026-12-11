@@ -100,7 +100,6 @@ def handle[
         if s.dimension > 0:
             return Reply(s.dimension if command == "getNDM" else s.dofs)
     elif command == "wipe":
-        expect(n == 1 or (n == 2 and args.word(1).lower() == "all"), "expected wipe ?all?")
         if s.analysis_state.steps == 0:
             var next_mp_tag = s.next_mp_tag
             var detached = s.mp_detached

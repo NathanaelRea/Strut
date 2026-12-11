@@ -6,14 +6,14 @@ Tools for comparing native Linux OpenSees, OpenSeesMP, and Strut runtime perform
 
 The inventory covers all 373 files in the pinned upstream tree. Each driver maps to its registered cases, and each helper or data file has a description. Tcl manifests identify known failures and any instrumentation or adaptations. The fixture installer extracts the upstream snapshot into `tests/fixtures/opensees/upstream/OpenSeesSource/EXAMPLES/`. Parity tests and benchmarks stage their inputs from fixtures into writable run directories. [Case inventory](../tests/fixtures/opensees/source_examples.json)
 
-Set `STRUT_RUN_SOURCE_EXAMPLES=1` to install the snapshot and include the new workloads in parity collection. The benchmark suites select the source workloads explicitly.
+The default fixture installation and parity suite include the upstream snapshot. Set `STRUT_RUN_SOURCE_EXAMPLES=0` to omit the additional workloads. The benchmark suites select the source workloads explicitly.
 
 ```sh
-STRUT_RUN_SOURCE_EXAMPLES=1 uv run scripts/setup_reference_data.py install --fixtures-only
+uv run scripts/setup_reference_data.py install --fixtures-only
 uv run scripts/setup_opensees.py install
 uv run python scripts/build_mojo_solver.py
 uv run python scripts/build_mojo_solver.py --python
-STRUT_RUN_SOURCE_EXAMPLES=1 uv run pytest -q tests/validation/test_parity_cases.py tests/validation/test_openseespy_parity.py -k opensees_source
+uv run pytest -q tests/validation/test_parity_cases.py tests/validation/test_openseespy_parity.py -k opensees_source
 uv run scripts/run_benchmarks.py --benchmark-suite opensees_source --engine both --warmup 1 --repeat 3
 uv run scripts/run_python_benchmarks.py --benchmark-suite opensees_source --engine both --warmup 1 --repeat 3
 ```
@@ -48,20 +48,31 @@ through the oracle.
 
 The two upstream sparse solver benchmark programs use a small CPU mesh and a built-in solver from each program’s comparison. GPU and custom solver branches require separate coverage.
 
-The parallel truss needs a two-rank Hydra launch compatible with the
-wheel's embedded MPICH 4.3.2. The locked Tcl Open MPI launcher rejects
-the wheel's PMI1 client. Supply the compatible launcher to run the reference test or benchmark.
+Run the two-rank parity test with the locked MPICH build used in CI.
 
 ```sh
-STRUT_OPENSEESPY_MPI_LAUNCHER=/path/to/mpiexec uv run pytest -q tests/validation/test_openseespy_parity.py -k source_python_mpi
-uv run scripts/run_python_benchmarks.py --engine openseespy --case source_example_mpi_paralleltruss_explicit --mpi-launcher /path/to/mpiexec --warmup 0 --repeat 1
+uv run --group mpi-test --extra mpi bash .github/scripts/test_mpi_parity.sh
 ```
 
-Both ranks must complete the published analysis and return the expected
-node 4 displacement. Strut reports one rank per process under Hydra, so
-this benchmark uses the reference wheel. Supply the same `--mpi-launcher` to
-`--engine openseespy --benchmark-suite opensees_source` to include the MPI
-case in a full reference run.
+A custom launcher must support Hydra and the OpenSeesPy wheel's embedded MPICH
+4.3.2. Install the `mpi` extra for Strut and make the matching MPICH shared
+library visible to the system loader. The examples below use an MPICH
+installation at `/path/to/mpich`.
+
+```sh
+export LD_LIBRARY_PATH="/path/to/mpich/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+STRUT_OPENSEESPY_MPI_LAUNCHER=/path/to/mpich/bin/mpiexec uv run --extra mpi pytest -q tests/validation/test_openseespy_parity.py -k source_python_mpi
+uv run --extra mpi scripts/run_python_benchmarks.py --case source_example_mpi_paralleltruss_explicit --mpi-launcher /path/to/mpich/bin/mpiexec --warmup 0 --repeat 1
+```
+
+The harness checks all 31 analysis calls and the final node 4 displacement on
+each rank. Strut exchanges the rank-local truss definitions, sums contributions
+to shared nodal mass and load, and runs the assembled CPU model on each rank.
+This path supports fixed truss models with Plain load patterns, ParallelPlain
+numbering, and the MPIDiagonal explicit transient analysis used by the driver.
+Its timings include assembly and replicated solving. Supply the same
+`--mpi-launcher` to `--benchmark-suite opensees_source` to include the MPI case
+in a suite run.
 
 The passing handwritten, Tcl-port and documentation cases run alongside the
 generated workloads. The documentation inventory records the upstream examples

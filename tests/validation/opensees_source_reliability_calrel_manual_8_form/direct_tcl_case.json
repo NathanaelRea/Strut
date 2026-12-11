@@ -4,12 +4,9 @@
   "entry_tcl": "tests/fixtures/opensees/upstream/OpenSeesSource/EXAMPLES/Reliability/CalRel_manual_8.tcl",
   "tcl_source_version": "3.7.1",
   "source_url": "https://github.com/OpenSees/OpenSees/blob/6e55293513192aa05c7e1205e66a5a1a1ed088c4/EXAMPLES/Reliability/CalRel_manual_8.tcl",
-  "enabled": false,
+  "enabled": true,
   "parity_mode": "step",
   "replay_tcl": "live",
-  "disabled_reason": "The original first-order reliability analysis evaluates nine limit-state functions using correlated Type II largest-value variables. Strut's Nataf transformation rejects that correlation pair.",
-  "reference_runnable": true,
-  "expected_parity_error": "unsupported Nataf correlation pair type2LargestValue/type2LargestValue",
   "tcl_prelude": [
     "file mkdir CalRel_manual_8_output",
     "set strutEntry [file join [file dirname [info script]] CalRel_manual_8.tcl]",
@@ -22,5 +19,21 @@
     "puts -nonewline $strutOutput [string range $strutText 0 [expr {$strutFormEnd - 1}]]",
     "close $strutOutput"
   ],
-  "notes": "Runs the original FORM phase and stops immediately before the later SORM, importance sampling and system reliability analyses."
+  "notes": "Runs the original FORM phase and stops immediately before the later SORM, importance sampling and system reliability analyses.",
+  "tcl_postlude": [
+    "set strutForm [open form-values.out w]",
+    "foreach lsf [lsort -integer [getLSFTags]] {",
+    "    puts $strutForm [list $lsf $betaFORM($lsf) $pfFORM($lsf)]",
+    "    foreach rv [lsort -integer [getRVTags]] {",
+    "        puts $strutForm [list $rv $alphaFORM($lsf,$rv) $designPointXFORM($lsf,$rv)]",
+    "    }",
+    "}",
+    "close $strutForm"
+  ],
+  "compare_files": [
+    "form-values.out"
+  ],
+  "compare_text_reports": [
+    "ConvergenceCheckLog.txt"
+  ]
 }

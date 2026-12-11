@@ -20,6 +20,15 @@ def truss_material_parameter(definition: UniMaterialDef, name: String) -> Option
             return definition.p0
         if name == "b":
             return definition.p2
+    elif definition.mat_type == UniMaterialTypeTag.Hardening:
+        if name == "E":
+            return definition.p0
+        if name in ["sigmaY", "fy", "Fy"]:
+            return definition.p1
+        if name in ["Hiso", "H_iso"]:
+            return definition.p2
+        if name in ["Hkin", "H_kin"]:
+            return definition.p3
     return None
 
 
@@ -49,6 +58,18 @@ def update_truss_material(mut definition: UniMaterialDef, name: String, value: F
             return False
         # Updated Steel01 uses the committed stress and strain as its elastic predictor.
         definition.p11 = 1.0
+        return True
+    if definition.mat_type == UniMaterialTypeTag.Hardening:
+        if name == "E":
+            definition.p0 = value
+        elif name in ["sigmaY", "fy", "Fy"]:
+            definition.p1 = value
+        elif name in ["Hiso", "H_iso"]:
+            definition.p2 = value
+        elif name in ["Hkin", "H_kin"]:
+            definition.p3 = value
+        else:
+            return False
         return True
     return False
 
@@ -124,6 +145,6 @@ def apply_truss_material_update(
         state.tangent_t = tangent
         state.tangent_c = committed
         state.damping_tangent = definition.p1
-    else:
+    elif definition.mat_type == UniMaterialTypeTag.Steel01:
         # Steel01::updateParameter assigns Ttangent and leaves the stresses alone.
         state.tangent_t = definition.p1

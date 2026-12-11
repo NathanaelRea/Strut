@@ -100,6 +100,7 @@ jobs:
     env:
       STRUT_MOJO_BIN: ${{ github.workspace }}/build/strut/strut_tests
       STRUT_MOJO_TEST_BIN: ${{ github.workspace }}/build/strut/strut_tests
+      OPENBLAS_CORETYPE: Haswell
     strategy:
       fail-fast: false
       matrix:
@@ -126,16 +127,20 @@ jobs:
           name: strut-python
           path: src/python/strut
       - run: chmod +x "$STRUT_MOJO_BIN"
-      # `numberer AMD` loads SuiteSparse AMD at runtime.
-      - name: Install SuiteSparse AMD
-        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libamd3
+      - name: Install runtime numerical libraries
+        run: .github/scripts/install_runtime_numerics.sh
       - name: Unit and JSON tests
         if: matrix.kind == 'unit'
         run: uv run pytest -q -n 4 --dist=loadfile -m "not self_compiling_mojo" tests/unit tests/validation/test_json_cases.py --durations=15
+      - name: OpenSees two-rank Python parity
+        if: matrix.kind == 'parity' && matrix.shard == '1/2'
+        run: uv run --group mpi-test --extra mpi bash .github/scripts/test_mpi_parity.sh
       - name: OpenSees parity
         if: matrix.kind == 'parity'
         env:
           STRUT_TEST_SHARD: ${{ matrix.shard }}
           STRUT_REFRESH_REFERENCE: "1"
           STRUT_PARITY_PROFILE: ${{ github.event_name == 'pull_request' && 'pr' || 'full' }}
-        run: uv run pytest -q -n 4 tests/validation/test_parity_cases.py --durations=15
+        run: >-
+          uv run pytest -q -n 4 tests/validation/test_parity_cases.py
+          tests/validation/test_openseespy_parity.py::test_opensees_source_python_examples --durations=15

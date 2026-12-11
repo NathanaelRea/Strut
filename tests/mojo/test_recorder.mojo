@@ -81,9 +81,12 @@ def sample[
 
 def check_static_modes() raises:
     var model = make_model()
+    var missing = node_recorder(RecorderTypeTag.NodeDisplacement, "raw")
+    missing.time_series_tag = 99
     model.recorders = [
         node_recorder(RecorderTypeTag.NodeDisplacement, "disp"),
         node_recorder(RecorderTypeTag.EnvelopeNodeAcceleration, "peak"),
+        missing,
     ]
     var domain = AnalysisDomain()
     domain.u = [1.0, 0.0, 5.0, 0.0]
@@ -99,11 +102,13 @@ def check_static_modes() raises:
     # Deadlines use the committed time and tolerate a small roundoff error.
     sample(load, model, domain, 0.749999, files, rows)
     load.output.finish(files, rows)
-    assert_equal(len(files), 2)
+    assert_equal(len(files), 3)
     assert_equal(files[0], "disp_node5.out")
     assert_equal(rows[0], "5.5\n-1.500002\n")
-    assert_equal(files[1], "peak_node5.out")
-    assert_equal(rows[1], "0.5\n1.499998\n1.499998\n")
+    assert_equal(files[1], "raw_node5.out")
+    assert_equal(rows[1], "5.0\n-3.0\n")
+    assert_equal(files[2], "peak_node5.out")
+    assert_equal(rows[2], "0.5\n1.499998\n1.499998\n")
 
     files.clear()
     rows.clear()
@@ -116,9 +121,11 @@ def check_static_modes() raises:
     sample(displacement, model, domain, 0.5, files, rows)
     sample(displacement, model, domain, 0.75, files, rows)
     displacement.output.finish(files, rows)
-    assert_equal(len(files), 2)
-    assert_equal(rows[0], "-3.0\n1.0\n")
-    assert_equal(rows[1], "0.0\n0.0\n0.0\n")
+    assert_equal(len(files), 3)
+    # OpenSees samples each recorder's time series at the committed load factor.
+    assert_equal(rows[0], "-2.5\n2.5\n")
+    assert_equal(rows[1], "-3.0\n1.0\n")
+    assert_equal(rows[2], "0.5\n1.5\n1.5\n")
 
 
 def check_transient_stage() raises:
@@ -135,7 +142,9 @@ def check_transient_stage() raises:
     drift.drift_dof = 1
     drift.perp_dirn = 1
     drift.delta_t = 0.5
-    model.recorders = [acceleration, inactive, drift]
+    var missing = node_recorder(RecorderTypeTag.NodeAcceleration, "raw")
+    missing.time_series_tag = 99
+    model.recorders = [acceleration, inactive, drift, missing]
 
     var domain = AnalysisDomain()
     domain.u = [1.0, 0.0, 5.0, 0.0]
@@ -156,13 +165,15 @@ def check_transient_stage() raises:
     domain.u[2] = -1.0
     sample(recorder, model, domain, 0.75, files, rows)
     recorder.output.finish(files, rows)
-    assert_equal(len(files), 3)
+    assert_equal(len(files), 4)
     assert_equal(files[0], "accel_node5.out")
     assert_equal(rows[0], "10.5\n11.5\n")
     assert_equal(files[1], "inactive_node5.out")
     assert_equal(rows[1], "")
     assert_equal(files[2], "drift_i2_j5.out")
     assert_equal(rows[2], "2.0\n-1.0\n")
+    assert_equal(files[3], "raw_node5.out")
+    assert_equal(rows[3], "10.0\n10.0\n")
     assert_equal(domain.transient_state.next_sample_times[0], 1.25)
     assert_equal(domain.transient_state.next_sample_times[1], 0.0)
     assert_equal(domain.transient_state.next_sample_times[2], 1.25)

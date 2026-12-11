@@ -68,6 +68,13 @@ def test_dump_covers_case_input_type_graph():
     )
 
 
+def test_dump_resolves_private_alias_in_declaring_module():
+    from generate_case_input_dump import render
+
+    surface = render().split("def _dump_OrbisonSurface", 1)[1].split("\n\n", 1)[0]
+    assert 'out += "capacity\\n"\n    out += String(2, "\\n")' in surface
+
+
 @pytest.mark.parametrize(
     ("script", "error"),
     [

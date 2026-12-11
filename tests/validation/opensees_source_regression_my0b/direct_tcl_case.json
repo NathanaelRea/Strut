@@ -3,12 +3,14 @@
   "source_example_opt_in": true,
   "entry_tcl": "tests/fixtures/opensees/upstream/OpenSeesSource/EXAMPLES/ExamplesForTesting/MY0b.ops",
   "source_url": "https://github.com/OpenSees/OpenSees/blob/6e55293513192aa05c7e1205e66a5a1a1ed088c4/EXAMPLES/ExamplesForTesting/MY0b.ops",
-  "enabled": false,
+  "enabled": true,
   "parity_mode": "step",
   "replay_tcl": "live",
   "tcl_source_version": "3.0.2",
-  "status": "todo",
-  "reference_runnable": true,
-  "disabled_reason": "Strut cannot add equalDOF constraints to the active analysis session in the undrained soil example.",
-  "expected_parity_error": "equalDOF: unsupported equalDOF after the session opened"
+  "parity_signed_infinity_recorders": [
+    "__strut_domains/1/press1",
+    "__strut_domains/1/press2",
+    "__strut_domains/1/press3",
+    "__strut_domains/1/press4"
+  ]
 }

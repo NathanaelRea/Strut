@@ -114,6 +114,7 @@ struct TransientSparseMatrices(Movable):
     var frozen_damping: List[Float64]
     # Scratch. `factorize_effective` may swap it with the backend's copy of
     # the last factored matrix, so it is formed again before every use.
+    var source_ordered_elements: List[Int]
     var k_effective: List[Float64]
     # M a from the last `newmark_residual`, for integrators that reweight it.
     var inertia_force: List[Float64]
@@ -186,6 +187,7 @@ struct TransientSparseMatrices(Movable):
         self.k_link_all = []
         self.k_link_rayleigh = []
         self.frozen_damping = []
+        self.source_ordered_elements = []
         self.k_effective = []
         self.inertia_force = []
         self.alpha_m = 0.0

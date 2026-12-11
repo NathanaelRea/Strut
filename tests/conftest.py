@@ -103,7 +103,7 @@ def pytest_configure(config: pytest.Config) -> None:
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]):
     # Let pytest apply -m and -k before assigning the selected tests to shards.
     yield
-    if os.getenv("STRUT_RUN_SOURCE_EXAMPLES") != "1":
+    if os.getenv("STRUT_RUN_SOURCE_EXAMPLES", "1") != "1":
         source_examples = [
             item for item in items if item.get_closest_marker("source_example")
         ]

@@ -2,13 +2,37 @@
 namespace eval ::strut_replay {
     variable domain 0
     variable recorderFiles {}
+    variable rockingElements {}
+    proc noteModel {command code result op} {
+        if {$code == 0 && [info commands ::element] ne "" &&
+            {leave ::strut_replay::noteElement} ni [trace info execution ::element]} {
+            trace add execution ::element leave ::strut_replay::noteElement
+        }
+    }
+    proc noteElement {command code result op} {
+        variable rockingElements
+        if {$code == 0 && [lindex $command 1] eq "RockingBC"} {
+            dict set rockingElements [lindex $command 2] 1
+        }
+    }
     proc noteRecorder {command code result op} {
         variable recorderFiles
+        variable rockingElements
         if {$code != 0} {return}
         set idx [lsearch -exact $command -file]
         if {$idx >= 0} {
             set name [lindex $command [expr {$idx + 1}]]
             dict set recorderFiles $name 1
+        }
+        set selection [lsearch -exact $command -ele]
+        if {$selection >= 0 && [lindex $command 1] eq "Element" &&
+            [dict exists $rockingElements [lindex $command [expr {$selection + 1}]]]} {
+            set response [lindex $command end]
+            if {$response ni {force forces globalForce globalForces localForce localForces basicForce basicForces localDisplacements sL slip forceratioN forceratioT forceratioNmax forceratioTmax Dtmax}} {
+                foreach component {Yup Up Ys S} {
+                    dict set recorderFiles "${response}_${component}.txt" 1
+                }
+            }
         }
     }
     proc snapshot {} {
@@ -42,7 +66,11 @@ namespace eval ::strut_replay {
         set recorderFiles {}
     }
     proc afterWipe {command code result op} {
-        if {$code == 0} {snapshot}
+        variable rockingElements
+        if {$code == 0} {
+            snapshot
+            set rockingElements {}
+        }
     }
     proc finish {} {
         remove recorders
@@ -58,6 +86,9 @@ namespace eval ::strut_replay {
         puts $stream [join $result " "]
         close $stream
     }
+}
+if {[info commands model] ne ""} {
+    trace add execution model leave ::strut_replay::noteModel
 }
 trace add execution recorder leave ::strut_replay::noteRecorder
 trace add execution wipe leave ::strut_replay::afterWipe

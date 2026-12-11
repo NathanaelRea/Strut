@@ -12,11 +12,41 @@ from solver.run_case.input_types import (
     StageInput,
 )
 from solver.run_case.load_state import PlainPatternLoads, StageLoads
-from solver.time_series import TimeSeriesInput
+from solver.time_series import TimeSeriesInput, eval_time_series_input, path_times_increasing
 from tag_types import ElementLoadTypeTag, ElementTypeTag, PatternTypeTag, TimeSeriesTypeTag
 
 
+def test_explicit_path_lookup() raises:
+    var times: List[Float64] = [99.0, 0.0, 0.25, 0.75, 1.0]
+    var values: List[Float64] = [88.0, 77.0, -2.0, 4.0, -8.0, 10.0]
+    var series = TimeSeriesInput()
+    series.type_tag = TimeSeriesTypeTag.Path
+    series.factor = 2.0
+    series.time_offset = 1
+    series.time_count = 4
+    series.values_offset = 2
+    series.values_count = 4
+    series.sorted_path_times = path_times_increasing(times, series.time_offset, 4)
+    assert_equal(series.sorted_path_times, True)
+    var queries: List[Float64] = [0.75, 0.125, 1.0, 0.25, 0.0, 0.5, -1.0, 1.25]
+    var expected: List[Float64] = [-16.0, 2.0, 20.0, 8.0, -4.0, -4.0, 0.0, 0.0]
+    for i in range(len(queries)):
+        assert_equal(eval_time_series_input(series, queries[i], values, times), expected[i])
+    series.use_last = True
+    assert_equal(eval_time_series_input(series, 1.25, values, times), 20.0)
+
+    # A malformed later interval is only examined when the sequential scan reaches it.
+    for bad_time in [0.25, 0.125]:
+        times[3] = bad_time
+        series.sorted_path_times = path_times_increasing(times, series.time_offset, 4)
+        assert_equal(series.sorted_path_times, False)
+        assert_equal(eval_time_series_input(series, 0.25, values, times), 8.0)
+        assert_equal(eval_time_series_input(series, 0.125, values, times), 2.0)
+        assert_equal(eval_time_series_input(series, 1.0, values, times), 20.0)
+
+
 def main() raises:
+    test_explicit_path_lookup()
     var model = AnalysisModel()
     model.total_dofs = 2
     model.assembly.ndm = 2

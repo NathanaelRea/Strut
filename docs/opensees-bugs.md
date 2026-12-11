@@ -577,6 +577,24 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut** Runs both CycLiqCPSP trials for transformed elements and reuses the resulting stress and tangent during assembly. Initial load-control application and displacement-control reference formation use only the handler's update.
 - **Tests** `strut_parity_geo_cyc_liq_cpsp_quadup` exercises the two updates under coupled axial force and shear displacement control.
 
+## Linear static steps can commit new quad strains with stale soil stresses
+
+- **Source** `SRC/analysis/algorithm/equiSolnAlgo/Linear.cpp:92–142`,
+  `SRC/element/fourNodeQuad/FourNodeQuad.cpp:525–545,576–613`,
+  `SRC/material/nD/soil/PressureDependMultiYield.cpp:736–752,831–847`,
+  and `SRC/material/nD/soil/FluidSolidPorousMaterial.cpp:341–350`.
+- **Effect** Linear forms unbalance before the nodal update. FourNodeQuad
+  sets the new trial strain during the update, and PressureDependMultiYield
+  commits the last evaluated stress. In the MY0 consolidation steps this
+  commits zero stress despite nonzero displacement. MY0b then starts its
+  porous pressure history with zero initial stress and records negative
+  infinity in the pressure ratio column.
+- **Strut** Preserves the pre-update soil stress while committing the new
+  strain for the elastic-stage PressureDependMultiYield quad under Linear.
+- **Cases** `opensees_source_regression_my0a` and
+  `opensees_source_regression_my0b` apply Linear consolidation before adding
+  Penalty multipoint constraints and running the loading phase.
+
 ## FluidSolidPorous shares its atmospheric pressure across wrapper tags
 
 - **Source** `material/nD/soil/FluidSolidPorousMaterial.cpp:28`, `:116`, and `:284–288`.
@@ -952,6 +970,19 @@ When parity work turns up OpenSees behavior that looks wrong, match it in Strut 
 - **Effect** A strain within machine epsilon of the committed strain resets compression and tension history and updates strain. Stress and tangent can still come from an earlier trial.
 - **Strut** The scalar and banked kernels preserve the prior response on that branch. The compact MinMax path retains the underlying Concrete02 response while the wrapper reports failure.
 - **Cases** `strut_parity_uniaxial_concrete02_tension`, the Concrete02 fiber-history tests, and the MinMax(Concrete02) fiber triage frames cover the affected paths.
+
+## Concrete02 accepts zero tensile strength and zero softening modulus
+
+- **Source** `SRC/material/uniaxial/Concrete02.cpp:422–453`.
+- **Effect** With `ft = Ets = 0` the computed tensile cutoff is NaN. The
+  comparison with that cutoff falls through to zero stress and a residual
+  tangent of `1.0e-10` for positive tensile strain. At zero strain it retains
+  the initial elastic tangent.
+- **Strut** Accepts the zero parameter pair and uses the same comparison order
+  in scalar and vectorized fiber evaluations.
+- **Case** The published `ExampleScripts/Test-BoucWenInfill.tcl` uses this
+  parameter pair for both concrete materials. The fiber trial tests check the
+  two tensile envelope branches.
 
 ## MinMax can keep a rejected trial's failure response after revert
 
@@ -2609,6 +2640,13 @@ The single-tag form in `SRC/tcl/commands.cpp::getEleClassTags` and `SRC/interpre
 - **Strut** Uses the incremental load vector and solves the displacement constraint directly.
 - **Tests** `strut_parity_material_ductile_fracture` uses a reference load of 1000 at the control DOF. The fixture keeps both fracture events and all 272 prescribed steps.
 
+## DisplacementControl can use a near-zero UniformExcitation reference
+
+- **Source** `analysis/integrator/DisplacementControl.cpp:227–253,514–538`, `domain/pattern/EarthquakePattern.cpp:73–104`, and `domain/pattern/TrigSeries.cpp:156–171`.
+- **Effect** The sine series in the upstream HystereticPoly example gives a tiny floating-point acceleration at the integrator's initial reference time of 1. The solve accepts that nonzero direction and advances pseudo-time outside the excitation interval. Pinned Tcl reaches approximately `5.89e15` after 100 steps.
+- **Strut** Evaluates the excitation at the same domain time plus one when forming the reference and evaluates the actual excitation at each trial time.
+- **Tests** `opensees_source_hysteretic_poly` compares all 500 recorded displacement, reaction, stress, strain, and tangent samples.
+
 ## ASDPlasticMaterial3D Forward Euler aliases the plastic flow direction during correction
 
 - **Source** `SRC/material/nD/ASDPlasticMaterial3D/ASDPlasticMaterial3D.h:1327–1339` and the static return buffers in `PlasticFlowDirections/DruckerPrager_PF.h:50–87` and `PlasticFlowDirections/VonMises_PF.h:50–69`.
@@ -3811,12 +3849,12 @@ deformation would need the tangent at assignment time.
   node keeps its initial displacement of 0.0333333333 instead of reaching
   0.05 and 0.1 in the next two stages. SparseGeneral, FullGeneral and
   BandGeneral pass all stages.
-- **Strut** Rejects element removal from the live analysis, so it does not
-  reach the sparse resize in this example.
+- **Strut** Live one-dimensional truss analyses retain the committed response
+  when the original UmfPack structural columns contain rows outside the
+  resized system. The other solvers rebuild the reduced equations and solve.
 - **Cases** The upstream `verification/SolverDomainChange.tcl` and
-  `verification/SolverDomainChange.py` exercise both domain changes.
-  The Python case `source_solverdomainchange` checks the wheel's failure
-  report and Strut's element-removal diagnostic.
+  `verification/SolverDomainChange.py` compare the analysis status and loaded
+  node displacement at every stage.
 
 ## The TripleFrictionPendulumX example has an unstable full run
 
@@ -3857,3 +3895,61 @@ The native builder therefore drops the six supports and two loads in
 interprets the published support rows as fixed DOFs and assigns the load
 rows to pattern 1. Strut and OpenSeesPy compare all six nodal displacement
 vectors and all six member force vectors for this interpretation.
+
+## The Tcl eigen command returns success when ARPACK rejects a standard problem
+
+In OpenSees 3.8.0, `SRC/system_of_eqn/eigenSOE/ArpackSolver.cpp` rejects a standard eigenproblem. `SRC/tcl/commands.cpp` publishes eigenvalues only when the solver succeeds and returns `TCL_OK` after either result. Both `eigen standard 1` and `eigen -standard 1` therefore yield an empty Tcl result with the default solver. An explicit `-symmBandLapack` returns the eigenvalue for the same elastic truss. Strut mirrors this behavior in its interactive Tcl frontend. The upstream 2D and 3D BeamsAndSections sweeps continue to their displacement checks after this query.
+
+## Reliability analyses return success after an undefined implicit gradient
+
+- **Source** `SRC/reliability/analysis/gradient/ImplicitGradient.cpp:90–110` fails when a requested limit-state gradient expression is absent. `SRC/reliability/analysis/designPoint/SearchWithStepSizeAndStepDirection.cpp:274–282` exits the search before recording a completed iteration. `SRC/reliability/analysis/analysis/FORMAnalysis.cpp:157–182` still writes the analysis report.
+- **Effect** The published portal-frame model completes its initial structural analysis. FORM then reports no convergence, zero completed evaluations, and a reliability index of zero. FOSM similarly leaves an empty output file when it cannot compute the implicit gradients.
+- **Strut** Both reliability frontends use the initial point and preserve the reported failure for undefined gradient expressions.
+- **Cases** `opensees_source_reliability_portalframe`, `source_reliability_portalframe`, `opensees_source_reliability_industrialframe`, `opensees_source_reliability_steelframe_bundled_helper`, and the Tcl FOSM phase of `opensees_source_reliability_truss2`.
+
+The search constructor initializes the evaluation count and leaves `Glast` uninitialized. The early return at lines 276–281 skips its assignment at line 316, and `FORMAnalysis.cpp:179,251` still reads and prints it. Pinned Python portal-frame reports included `0` and `1.2095e-312`, which decode to IEEE-754 binary64 values `0x0000000000000000` and `0x00000038ff8bdf7f` when the printed strings are parsed. The Python oracle compares every other report field and ignores this one only when both reports show nonconvergence with zero completed steps and evaluations.
+
+## Importance sampling uses only the last product for response correlations
+
+In `SRC/reliability/analysis/analysis/ImportanceSamplingAnalysis.cpp:420–429`,
+each sample overwrites the cross product between two limit-state responses.
+The covariance calculation combines this last product with the sums over all
+samples and can report a correlation outside the interval from −1 to 1. Strut
+uses the same product in its response-statistics report. The upstream CalRel
+manual example 7 and Madsen example 5.9 exercise multiple limit states.
+
+## Tcl wipe ignores trailing words
+
+- **Source** `SRC/tcl/commands.cpp:1425–1487`, `wipeModel`.
+- **Effect** A `#` following `wipe` without a command separator becomes an
+  argument, and OpenSees still clears the domain.
+- **Strut** Clears the domain when trailing words are present.
+- **Cases** `opensees_source_regression_my0a` and
+  `opensees_source_regression_my0b` end with `wipe  #flush output stream`.
+
+## A radial return can leave an Attalla section outside its yield surface
+
+In `SRC/material/yieldSurface/yieldSurfaceBC/YieldSurface_BC2D.cpp:869–874`, `setToSurface` applies the interpolation fraction to the original force increment. The interpolation routine can compute that fraction from a different starting point when the Attalla axial cap triggers a radial return. The resulting force can lie outside the surface. When the next trial also lies outside, `SRC/material/section/yieldSurface/YieldSurfaceSection2d.cpp:133–146` warns and continues using the previous active force and gradient. Strut retains those trial values and applies the interpolation fraction to the original increment. The Attalla2D combined-reversal test exercises this path with a commit every third strain.
+
+## Force-based planar beams continue after a singular flexibility solve
+
+- **Source** `SRC/element/forceBeamColumn/ForceBeamColumn2d.cpp:1527–1542` continues its compatibility iteration after `f.Solve(I, kvTrial)` fails. `SRC/matrix/Matrix.cpp:516–554` copies the right-hand side into the output before calling LAPACK. `SRC/material/section/SectionForceDeformation.cpp:576–597` also returns the inversion output for a singular section tangent.
+- **Effect** An entirely plastic fiber section contributes zero flexibility. A singular element flexibility solve leaves identity in the trial stiffness. The industrial frame's design-point predictor completes despite singular solves. Its first Newton correction then fails.
+- **Strut** Retains zero flexibility for an entirely plastic fiber section and uses the identity when the ordinary planar fiber beam compatibility solve encounters singular element flexibility.
+- **Case** `opensees_source_reliability_industrialframe`.
+
+## RockingBC keeps its element clock when Tcl resets domain time
+
+- **Source** `SRC/element/RockingBC/RockingBC.cpp:551–552,738–741,1051–1065` stores the element time at commit and computes elapsed time from that value during an update.
+- **Effect** The published Free example resets domain time after pushover. Its first transient step has negative elapsed element time and uses zero stiffness damping. Later transient steps use the elapsed time from the preceding commit. A backward time jump after a transient commit returns an update error.
+- **Strut** Computes contact damping from the element's committed time and preserves the first-transient-step behavior.
+- **Tests** `opensees_source_rocking_bc` compares the transition from pushover to free vibration, including the first transient force row.
+
+## RockingBC pushover forces depend on the OpenBLAS kernel at the yield boundary
+
+- **Source** `SRC/element/RockingBC/RockingBC.cpp:3646–3669` chooses the edge derivative by comparing the computed width with the yield threshold. `SRC/analysis/handler/TransformationConstraintHandler.cpp:460–477` updates the element while applying constraints, before the displacement-control predictor uses its tangent.
+- **Effect** In the published free-rocking example, moving the accepted edge width by one representable value at yield changed the normal-force derivative from 0.27020 to 0.01394 while changing the force integral by less than 3.1e-20. The resulting Newton corrections affect recorded static forces. Two runs apiece on the Haswell and Cooperlake OpenBLAS kernels were byte-identical within each pair. Between kernels, 18 reaction entries and 49 entries in each of the two force files exceeded the existing tolerances, with a maximum absolute difference of 6.33e-4.
+- **Strut** The Linux parity harness selects Haswell for the pinned reference. It checks the force histories against that reference at the same tolerances as before. The harness also runs Strut against the pinned reference's OpenBLAS build because system OpenBLAS 0.3.32 and 0.3.34 can produce different decisions at the same yield boundary. CI installs Ubuntu's baseline `amd64` `libumfpack6` because the `amd64v3` build, loaded by Strut for these solves, moves the same decision.
+- **Case** `opensees_source_rocking_bc` covers gravity, pushover and the first 0.02 seconds of free vibration.
+- **Full-duration comparison** The original 9.24-second free-vibration driver completed with success code zero in Strut and in OpenSees 3.8.0. Against the Haswell reference, all seven histories passed through the first impact. The first force tolerance miss occurred at 2.15256 s. The adaptive time grids matched for 401,527 dynamic rows and diverged at 3.43229 s, near the third impact. The largest force difference on the shared grid was 5.406. Strut produced 53 fewer dynamic rows and one fewer value in each final distribution file.
+- **Kernel control** Repeating the full run with only the OpenSees BLAS kernel changed from Haswell to Cooperlake produced 70 additional dynamic rows. Its time grid first diverged from Haswell at the same impact. At the last common physical time, linear interpolation gave a maximum absolute center-displacement component difference of 4.73e-7 for Strut versus Haswell, and 2.79e-6 between the two reference runs. The registered test keeps the existing step and force tolerances.

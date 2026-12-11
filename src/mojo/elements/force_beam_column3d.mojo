@@ -1822,6 +1822,7 @@ def force_beam_column3d_global_tangent_and_internal(
     mixed_geom_nonlinear: Bool = False,
     bending_y: Optional[Tuple[Float64, Float64, Float64]] = None,
     bending_z: Optional[Tuple[Float64, Float64, Float64]] = None,
+    section_load_quadrature: Bool = False,
 ):
     _ensure_force_beam_column3d_geometry_cache(
         elem_index, x1, y1, z1, x2, y2, z2, has_vecxz, vecxz_x, vecxz_y, vecxz_z, scratch
@@ -1967,7 +1968,10 @@ def force_beam_column3d_global_tangent_and_internal(
     if bending_z:
         var f = bending_z.value()
         k_z = (f[0] * flex_z, f[2] * flex_z, f[1] * flex_z, fe1, fe2)
-    if elastic_force or shear_y != 0.0 or shear_z != 0.0:
+    var integrate_loads = (
+        section_load_quadrature and has_elem_loads and not mixed_elastic and not cbdi.enabled()
+    )
+    if elastic_force or integrate_loads or shear_y != 0.0 or shear_z != 0.0:
         beam_integration_cache_ensure(scratch.integration_cache, integration, num_int_pts)
         var load_z = StaticTuple[Float64, 3](fill=0.0)
         var load_y = StaticTuple[Float64, 3](fill=0.0)
@@ -1993,9 +1997,9 @@ def force_beam_column3d_global_tangent_and_internal(
                 load_y[0] += weight * (xi - 1.0) * L * load[1]
                 load_y[1] += weight * xi * L * load[1]
                 load_y[2] += weight * load[4]
-        if elastic_force or shear_y != 0.0:
+        if elastic_force or integrate_loads or shear_y != 0.0:
             k_z = _elastic_bending_with_shear(L, E * Iz, shear_y, scratch.integration_cache, load_z)
-        if elastic_force or shear_z != 0.0:
+        if elastic_force or integrate_loads or shear_z != 0.0:
             k_y = _elastic_bending_with_shear(L, E * Iy, shear_z, scratch.integration_cache, load_y)
 
     var q_basic_0 = axial_k * v_basic_0 + fe0
@@ -3070,10 +3074,48 @@ def _force_beam_column3d_fiber_with_section[
             current_length = corotational.value().length
         var previous_axial_force = state.force[0]
         if not read_only_response and (
-            not initialized or not scratch.reuse_trial_state or displacement != state.basic
+            not initialized
+            or not scratch.reuse_trial_state
+            or sec_def.spatial_hinge
+            or displacement != state.basic
         ):
             if sec_def.elastic_force_points:
-                elastic_force_update_basic(displacement, state)
+                var compatible = displacement.copy()
+                if sec_def.spatial_hinge and has_elem_loads:
+                    for point in range(num_int_pts):
+                        var xi = scratch.integration_cache.xis[point]
+                        var wL = L * scratch.integration_cache.weights[point]
+                        ref properties = sec_def.mixed_points[point]
+                        ref flexibility = state.sections[point].flexibility
+                        var load = beam3d_section_load_response(
+                            element_loads,
+                            elem_load_offsets,
+                            elem_load_pool,
+                            elem_index,
+                            load_scale,
+                            xi * L,
+                            L,
+                        )
+                        var strains = StaticTuple[Float64, 3](fill=0.0)
+                        for i in range(3):
+                            strains[i] = wL * (
+                                flexibility[i][0] * load[0]
+                                + flexibility[i][1] * load[2]
+                                + flexibility[i][2] * load[1]
+                            )
+                        var shear_y = 0.0 if properties.shear_y == 0.0 else (
+                            wL * inv_L * load[3] / properties.shear_y
+                        )
+                        var shear_z = 0.0 if properties.shear_z == 0.0 else (
+                            wL * inv_L * load[4] / properties.shear_z
+                        )
+                        compatible[0] -= strains[0]
+                        compatible[1] -= (xi - 1.0) * strains[1] + shear_y
+                        compatible[2] -= xi * strains[1] + shear_y
+                        compatible[3] -= (xi - 1.0) * strains[2] + shear_z
+                        compatible[4] -= xi * strains[2] + shear_z
+                elastic_force_update_basic(compatible, state)
+                state.basic = displacement.copy()
             else:
                 state.predict(displacement)
             var linearization = MixedBeamLinearization(5)

@@ -251,7 +251,7 @@ def disp_beam_column2d_global_tangent_and_internal(
                 f_global_out,
             )
             return
-    if integrated_shear or geometric or sec_def.nd_section:
+    if integrated_shear or geometric or sec_def.nd_section or geom_transf == "Corotational":
         var displacement = force_beam_column2d_basic_displacement(
             L, u_local, geom_transf == "Corotational"
         )
@@ -263,10 +263,22 @@ def disp_beam_column2d_global_tangent_and_internal(
             0.0,
             0.0,
         ]
-        var result = planar_integrated_fiber_basic(
-            sec_def, uniaxial_states, elem_state_offset, L, xis, weights, basic, initial, geometric
-        ) if integrated_shear or geometric else nd_disp_beam_response(
-            sec_def.nd_section.value(), elem_state_offset, L, xis, weights, basic
+        var result = (
+            planar_integrated_fiber_basic(
+                sec_def,
+                uniaxial_states,
+                elem_state_offset,
+                L,
+                xis,
+                weights,
+                basic,
+                initial,
+                geometric,
+            ) if integrated_shear
+            or geometric
+            or not sec_def.nd_section else nd_disp_beam_response(
+                sec_def.nd_section.value(), elem_state_offset, L, xis, weights, basic
+            )
         )
         var fixed_end = beam2d_basic_fixed_end_and_reactions(
             element_loads,

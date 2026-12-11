@@ -7,15 +7,38 @@ from solver.time_series import TimeSeriesInput, eval_time_series_input, find_tim
 from std.os import abort
 
 
+@fieldwise_init
+struct PenaltyEqualDof(Movable):
+    var retained_node: Int
+    var constrained_node: Int
+    var dofs: List[Int]
+    var retained_displacement: List[Float64]
+    var constrained_displacement: List[Float64]
+
+
 struct PenaltyMPRows(Movable):
     var offsets: List[Int]
     var dofs: List[Int]
     var coefficients: List[Float64]
+    var initial_displacements: List[Float64]
 
     def __init__(out self):
         self.offsets = [0]
         self.dofs = []
         self.coefficients = []
+        self.initial_displacements = []
+
+    def append_equality(
+        mut self, retained: Int, constrained: Int, retained_u: Float64, constrained_u: Float64
+    ):
+        self.initial_displacements.resize(len(self.dofs), 0.0)
+        self.dofs.append(retained)
+        self.coefficients.append(-1.0)
+        self.initial_displacements.append(retained_u)
+        self.dofs.append(constrained)
+        self.coefficients.append(1.0)
+        self.initial_displacements.append(constrained_u)
+        self.offsets.append(len(self.dofs))
 
     def append_pattern(self, mut offsets: List[Int], mut pool: List[Int]):
         var first = len(pool)
@@ -41,6 +64,7 @@ struct PenaltyConstraints(Movable):
     var mp_equations: List[Int]
     var mp_offsets: List[Int]
     var mp_coefficients: List[Float64]
+    var mp_initial_displacements: List[Float64]
     var stiffness: List[Float64]
     var sp_values: List[Float64]
     var sp_target: List[Float64]
@@ -55,6 +79,7 @@ struct PenaltyConstraints(Movable):
         self.mp_equations = []
         self.mp_offsets = []
         self.mp_coefficients = []
+        self.mp_initial_displacements = []
         self.stiffness = []
         self.sp_values = []
         self.sp_target = []
@@ -88,6 +113,8 @@ struct PenaltyConstraints(Movable):
             self.stiffness[pattern.diag_slot[eq]] += alpha_sp
         self.mp_offsets = mp_rows.offsets.copy()
         self.mp_coefficients = mp_rows.coefficients.copy()
+        self.mp_initial_displacements = mp_rows.initial_displacements.copy()
+        self.mp_initial_displacements.resize(len(mp_rows.dofs), 0.0)
         for dof in mp_rows.dofs:
             self.mp_equations.append(free_index[dof])
         # Add the outer product of each constraint row to form alpha C^T C.
@@ -164,7 +191,7 @@ struct PenaltyConstraints(Movable):
             for i in range(first, last):
                 var eq = self.mp_equations[i]
                 var dof = free[eq] if len(free) > 0 else eq
-                gap += self.mp_coefficients[i] * u[dof]
+                gap += self.mp_coefficients[i] * (u[dof] - self.mp_initial_displacements[i])
             var force = self.alpha_mp * gap
             for i in range(first, last):
                 residual[self.mp_equations[i]] -= self.mp_coefficients[i] * force

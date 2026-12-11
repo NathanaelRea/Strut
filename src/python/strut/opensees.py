@@ -7,6 +7,7 @@ import sys as _sys
 from ._commands import COMMANDS as _COMMANDS
 from ._commands import SUPPORTED as _SUPPORTED
 from ._cpu import check_cpu as _check_cpu
+from ._parallel import connect as _connect
 
 _check_cpu()
 
@@ -26,6 +27,8 @@ finally:
     if _use_current_python:
         _os.environ.pop("MOJO_PYTHON", None)
 del _use_current_python
+
+_parallel = _connect(_call)
 
 
 OpenSeesParameter = {}
@@ -116,20 +119,32 @@ def _command(name):
     elif name in ("getPID", "getNP"):
 
         def command(*args):
+            if _parallel is not None:
+                return _parallel.rank if name == "getPID" else _parallel.size
             return 0 if name == "getPID" else 1
     elif name == "logFile":
         command = _configure_log
     elif name == "Bcast":
-        command = _broadcast
+
+        def command(*args):
+            if _parallel is not None:
+                raise _error("Bcast is unavailable for MPI truss models")
+            return _broadcast(*args)
     elif name in ("send", "recv"):
 
         def command(*args):
+            if _parallel is not None:
+                raise _error(f"{name} is unavailable for MPI truss models")
             return _peer_command(name, args)
     elif name in ("build", "barrier", "partition"):
 
         def command(*args):
+            if _parallel is not None:
+                if name == "barrier":
+                    _parallel.comm.Barrier()
+                elif name == "partition":
+                    raise _error("partition is unavailable for MPI truss models")
             # OPS_buildModel and single-process barrier and partition have no domain effects.
-            return None
     elif name == "setNumThreads":
 
         def command(*args):
@@ -161,7 +176,7 @@ def _command(name):
                     "WARNING setPrecision precision? - error reading precision value supplied"
                 )
     elif name in _SUPPORTED:
-        call = _call
+        call = _call if _parallel is None else _parallel.dispatch
 
         def command(*args):
             try:

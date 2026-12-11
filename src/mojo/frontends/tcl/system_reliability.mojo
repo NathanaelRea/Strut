@@ -33,7 +33,7 @@ def _sheppard_sample(first: Float64, second: Float64, angle: Float64) -> Float64
         return 0.0
     var sine = sin(angle)
     return exp(
-        -0.5 * (first * first + second * second - 2.0 * first * second * cos(angle)) / (sine * sine)
+        (-0.5 / sine / sine) * (first * first + second * second - 2.0 * first * second * cos(angle))
     )
 
 
@@ -46,8 +46,9 @@ def _sheppard(first: Float64, second: Float64, correlation: Float64) -> Float64:
         even += _sheppard_sample(first, second, begin + step * Float64(2 * j))
     for j in range(800):
         odd += _sheppard_sample(first, second, begin + step * Float64(2 * j + 1))
-    var ends = _sheppard_sample(first, second, begin) + _sheppard_sample(first, second, PI)
-    return step / 3.0 * (ends + 2.0 * even + 4.0 * odd) / (2.0 * PI)
+    var first_end = _sheppard_sample(first, second, begin)
+    var last_end = _sheppard_sample(first, second, PI)
+    return step / 3.0 * (first_end + 2.0 * even + 4.0 * odd + last_end) / 2.0 / PI
 
 
 def _bivariate(first: Float64, second: Float64, correlation: Float64) -> Float64:
@@ -67,7 +68,11 @@ def _bivariate(first: Float64, second: Float64, correlation: Float64) -> Float64
         value = 1.0 - _normal_cdf(-first) - _sheppard(-first, second, -rho)
     else:
         value = 1.0 - _normal_cdf(-second) - _sheppard(first, -second, -rho)
-    return min(1.0, max(0.0, value))
+    if value > 1.0:
+        return 1.0
+    if value < 0.0:
+        return 0.0
+    return value
 
 
 def _conditional_marginals(

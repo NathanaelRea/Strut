@@ -89,6 +89,7 @@ from solver.run_case.input_types import (
     FiberInput,
     MaterialInput,
     NodeInput,
+    RayleighInput,
     SectionInput,
     ShellLayerInput,
 )
@@ -477,6 +478,7 @@ struct ContinuumAssemblyEntry(Copyable, Movable):
     var iga_trial: List[Float64]
     var multiplier_dofs: Int
     var preserve_material_trial: Bool
+    var integrate_elastic_brick_force: Bool
 
     def __init__(
         out self,
@@ -493,6 +495,7 @@ struct ContinuumAssemblyEntry(Copyable, Movable):
         self.iga_trial = []
         self.multiplier_dofs = 0
         self.preserve_material_trial = False
+        self.integrate_elastic_brick_force = False
 
     def evaluate(mut self, u: List[Float64], tangent: Bool, dt: Float64) -> List[Float64]:
         if self.iga_shell:
@@ -505,6 +508,8 @@ struct ContinuumAssemblyEntry(Copyable, Movable):
         if len(self.composite_points) == 0:
             if self.multiplier_dofs > 0:
                 return self.lagrange_force(u)
+            if self.integrate_elastic_brick_force:
+                return self.element.elastic_brick_resisting_force(u)
             return self.element.evaluate(u, tangent, dt)
         var force = self.element.begin_composite_trial(u)
         if tangent:
@@ -609,6 +614,7 @@ def _scatter_continuum[
 
 struct ContinuumAssemblyCache(Movable):
     var material_dt: Float64
+    var rocking_entries: List[Int]
     var nonlinear: List[Int]
     var beam_gt_entries: List[Int]
     var asd_controlled: List[Int]
@@ -624,6 +630,7 @@ struct ContinuumAssemblyCache(Movable):
 
     def __init__(out self):
         self.material_dt = 0.0
+        self.rocking_entries = []
         self.nonlinear = []
         self.beam_gt_entries = []
         self.asd_controlled = []
@@ -736,6 +743,8 @@ struct ContinuumAssemblyCache(Movable):
             return entry.element.joint2d.value().record(
                 response, component, material_response, entry.gather(u)
             )
+        if response == "simplifiedJ2":
+            return entry.element.record_simplified_j2(material_response, component)
         if response == "capPlasticity":
             if not entry.element.cap_plasticity or not 0 <= component < len(
                 entry.element.cap_plasticity_points
@@ -1237,6 +1246,7 @@ struct ContinuumAssemblyCache(Movable):
                 )
                 rocking.write_initial_tangent(solid.stiffness)
                 solid.rocking_bc = rocking^
+                self.rocking_entries.append(len(self.entries))
                 self.index_by_element[i] = len(self.entries)
                 self.nonlinear.append(len(self.entries))
                 max_dofs = max(max_dofs, 6)
@@ -1418,6 +1428,9 @@ struct ContinuumAssemblyCache(Movable):
             max_dofs = max(max_dofs, solid.dofs)
             var entry = ContinuumAssemblyEntry(i, dofs^, solid^, composite_points^)
             entry.preserve_material_trial = len(elem.interface_material_points) > 0
+            entry.integrate_elastic_brick_force = (
+                elem.type == "stdBrick" and not entry.element.is_nonlinear()
+            )
             self.entries.append(entry^)
 
         self.work = ParallelElementWork(min(512, len(indices)), 0, max_dofs, 0, 4096)
@@ -1431,7 +1444,62 @@ struct ContinuumAssemblyCache(Movable):
             self.work.plan.append(work)
         self.work.finish_plan()
 
+    def use_committed_rocking_tangent(mut self, reuse: Bool):
+        for i in self.rocking_entries:
+            self.entries[i].element.rocking_bc.value().use_committed_tangent = reuse
+
+    def reuse_committed_rocking_at_driver_start(mut self, u: List[Float64]):
+        for i in self.rocking_entries:
+            ref entry = self.entries[i]
+            ref rocking = entry.element.rocking_bc.value()
+            if (
+                rocking.transient_commits > 0
+                and rocking.trial_time == rocking.committed_time
+                and len(entry.dofs) == len(rocking.committed_global_displacement)
+            ):
+                var matches = True
+                for j in range(len(entry.dofs)):
+                    matches = (
+                        matches and u[entry.dofs[j]] == rocking.committed_global_displacement[j]
+                    )
+                rocking.use_committed_tangent = matches
+
+    def set_rocking_time(mut self, time: Float64):
+        for i in self.rocking_entries:
+            self.entries[i].element.rocking_bc.value().trial_time = time
+
+    def set_rocking_dynamic(mut self, dynamic: Bool):
+        for i in self.rocking_entries:
+            self.entries[i].element.rocking_bc.value().dynamic = dynamic
+
+    def set_rocking_trial_motion(mut self, velocity: List[Float64], acceleration: List[Float64]):
+        for i in self.rocking_entries:
+            ref entry = self.entries[i]
+            var velocity_norm_squared = 0.0
+            var acceleration_norm_squared = 0.0
+            for dof in entry.dofs:
+                velocity_norm_squared += velocity[dof] * velocity[dof]
+                acceleration_norm_squared += acceleration[dof] * acceleration[dof]
+            entry.element.rocking_bc.value().dynamic = (
+                velocity_norm_squared != 0.0 or acceleration_norm_squared != 0.0
+            )
+
+    def set_rocking_damping(
+        mut self, beta: Float64, rayleigh: RayleighInput, elements: List[ElementInput]
+    ):
+        for i in self.rocking_entries:
+            ref entry = self.entries[i]
+            ref rocking = entry.element.rocking_bc.value()
+            rocking.stiffness_damping = beta
+            for override in rayleigh.element_factors:
+                if override.tag == elements[entry.index].id:
+                    rocking.stiffness_damping = override.factors[1]
+                    break
+
     def asd_update_failed(self) -> Bool:
+        for i in self.rocking_entries:
+            if self.entries[i].element.rocking_bc.value().failed:
+                return True
         for i in self.asd_controlled:
             if self.entries[i].element.asd_update_failed():
                 return True
@@ -1758,7 +1826,8 @@ struct ContinuumAssemblyCache(Movable):
         for i in range(len(self.entries)):
             ref entry = self.entries[i]
             if (
-                elements[entry.index].type == "zeroLengthND"
+                entry.element.rocking_bc
+                or elements[entry.index].type == "zeroLengthND"
                 or elements[entry.index].type == "beamColumnJoint"
                 or elements[entry.index].type == "Joint2D"
                 or elements[entry.index].type == "LagrangeConstraint"
@@ -1844,6 +1913,8 @@ struct ContinuumAssemblyCache(Movable):
             return entry.element.trial_force.copy()
         if entry.multiplier_dofs > 0:
             return entry.lagrange_force(entry.gather(u))
+        if entry.integrate_elastic_brick_force:
+            return entry.element.elastic_brick_resisting_force(entry.gather(u))
         return entry.element.resisting_force(entry.gather(u))
 
     def add_modal_mass(

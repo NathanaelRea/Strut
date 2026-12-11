@@ -1,11 +1,12 @@
 from solver.run_case.load_state import append_scaled_element_loads
 from solver.time_series import TimeSeriesInput, eval_time_series_input, find_time_series_input
-from tag_types import PatternTypeTag, TimeSeriesTypeTag
+from tag_types import AnalysisTypeTag, IntegratorTypeTag, PatternTypeTag, TimeSeriesTypeTag
 from engine_api.builder.patterns_state import PatternLoadQueries, ThermalLoadQuery
 from engine_api.case_builder import CaseBuilder, require_builder
 from engine_api.builder.patterns_state import PlainDefinition, SeriesDefinition
 from solver.run_case.input_types import (
     ElementLoadInput,
+    NodalLoadInput,
     PatternInput,
     PlainPatternInput,
     PrescribedPressureInput,
@@ -138,6 +139,7 @@ def add_plain_pattern(
 
 def track_element_load(mut rows: PatternLoadQueries, class_tag: Int, payload: ElementLoadInput):
     rows.element_loads.append((payload.element, class_tag))
+    rows.element_data_offsets.append(len(rows.element_data))
     # OpenSees reports each load's getData vector, including its local axis order.
     if class_tag == 3:
         rows.element_data.extend([payload.wy, payload.wx])
@@ -300,6 +302,27 @@ def freeze_plain_pattern_sps(mut self: CaseBuilder):
 
 def stage_plain_patterns(self: CaseBuilder, mut stage: StageInput) raises:
     stage.pattern = self.input.pattern
+    stage.loads = self.input.loads.copy()
+    stage.element_loads = self.input.element_loads.copy()
+    var reference_index = -1
+    if (
+        stage.analysis.type_tag == AnalysisTypeTag.StaticNonlinear
+        and stage.analysis.integrator_tag != IntegratorTypeTag.LoadControl
+        and stage.pattern.has_pattern
+        and stage.pattern.type_tag == PatternTypeTag.Plain
+        and self.patterns_state.series[stage.pattern.time_series].input.type_tag
+        == TimeSeriesTypeTag.Constant
+    ):
+        for i in range(len(self.patterns_state.earlier_plain)):
+            ref candidate = self.patterns_state.earlier_plain[i]
+            if self.patterns_state.series[candidate.pattern.time_series].input.type_tag == (
+                TimeSeriesTypeTag.Linear
+            ):
+                stage.pattern = candidate.pattern
+                stage.loads = candidate.loads.copy()
+                stage.element_loads = candidate.element_loads.copy()
+                reference_index = i
+                break
     if self.patterns_state.removed_pattern and not stage.pattern.has_pattern:
         stage.pattern.has_pattern = True
         stage.pattern.type = "None"
@@ -309,45 +332,54 @@ def stage_plain_patterns(self: CaseBuilder, mut stage: StageInput) raises:
             raise Error("frozen Plain pattern SP constraints require Tcl Static with Plain")
         for tag in self.patterns_state.frozen_plain_sps.keys():
             stage.pattern.sp_constraints.extend(self.patterns_state.frozen_plain_sps[tag].copy())
-    stage.loads = self.input.loads.copy()
-    stage.element_loads = self.input.element_loads.copy()
+    if reference_index >= 0:
+        _add_supplemental_plain(
+            self, stage, self.input.pattern, self.input.loads, self.input.element_loads
+        )
     for index in range(len(self.patterns_state.earlier_plain)):
-        ref plain = self.patterns_state.earlier_plain[index]
-        if len(plain.pattern.sp_constraints) > 0:
-            if not stage.analysis.tcl_static_plain_handler:
-                raise Error("SP constraints in multiple patterns require Tcl Static with Plain")
-            stage.pattern.sp_constraints.extend(plain.pattern.sp_constraints.copy())
-        var series = self.patterns_state.series[plain.pattern.time_series].input
-        if series.type_tag == TimeSeriesTypeTag.Constant:
-            var factor = series.factor * series.pattern_scale
-            for entry in plain.loads:
+        if index != reference_index:
+            ref plain = self.patterns_state.earlier_plain[index]
+            _add_supplemental_plain(self, stage, plain.pattern, plain.loads, plain.element_loads)
+
+
+def _add_supplemental_plain(
+    self: CaseBuilder,
+    mut stage: StageInput,
+    pattern: PatternInput,
+    nodal: List[NodalLoadInput],
+    elements: List[ElementLoadInput],
+) raises:
+    if len(pattern.sp_constraints) > 0:
+        if not stage.analysis.tcl_static_plain_handler:
+            raise Error("SP constraints in multiple patterns require Tcl Static with Plain")
+        stage.pattern.sp_constraints.extend(pattern.sp_constraints.copy())
+    var series = self.patterns_state.series[pattern.time_series].input
+    if series.type_tag == TimeSeriesTypeTag.Constant:
+        var factor = series.factor * series.pattern_scale
+        for entry in nodal:
+            var load = entry
+            load.value = factor * load.value
+            stage.constant_loads.append(load)
+        if series.pattern_scale == 1.0:
+            for entry in elements:
                 var load = entry
-                load.value = factor * load.value
-                stage.constant_loads.append(load)
-            if series.pattern_scale == 1.0:
-                for entry in plain.element_loads:
-                    var load = entry
-                    load.wy *= factor
-                    load.wz *= factor
-                    load.wx *= factor
-                    for i in range(load.thermal.count):
-                        load.thermal.temperatures[i] *= factor
-                    stage.constant_element_loads.append(load)
-            else:
-                append_scaled_element_loads(
-                    stage.constant_element_loads, plain.element_loads, factor
-                )
-        elif plain.pattern.time_series == stage.pattern.time_series:
-            for load in plain.loads:
-                stage.loads.append(load)
-            for load in plain.element_loads:
-                stage.element_loads.append(load)
+                load.wy *= factor
+                load.wz *= factor
+                load.wx *= factor
+                for i in range(load.thermal.count):
+                    load.thermal.temperatures[i] *= factor
+                stage.constant_element_loads.append(load)
         else:
-            stage.additional_plain_patterns.append(
-                PlainPatternInput(
-                    plain.pattern.time_series, plain.loads.copy(), plain.element_loads.copy()
-                )
-            )
+            append_scaled_element_loads(stage.constant_element_loads, elements, factor)
+    elif pattern.time_series == stage.pattern.time_series:
+        for load in nodal:
+            stage.loads.append(load)
+        for load in elements:
+            stage.element_loads.append(load)
+    else:
+        stage.additional_plain_patterns.append(
+            PlainPatternInput(pattern.time_series, nodal.copy(), elements.copy())
+        )
 
 
 def add_uniform_excitation(

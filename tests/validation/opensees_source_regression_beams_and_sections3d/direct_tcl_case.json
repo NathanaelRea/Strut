@@ -3,12 +3,12 @@
   "source_example_opt_in": true,
   "entry_tcl": "tests/fixtures/opensees/upstream/OpenSeesSource/EXAMPLES/ExamplesForTesting/Test.BeamsAndSections3D.ops",
   "source_url": "https://github.com/OpenSees/OpenSees/blob/6e55293513192aa05c7e1205e66a5a1a1ed088c4/EXAMPLES/ExamplesForTesting/Test.BeamsAndSections3D.ops",
-  "enabled": false,
+  "enabled": true,
   "parity_mode": "step",
+  "parity_empty_query_rows": {
+    "__strut_query_eigen.out": 12
+  },
   "replay_tcl": "live",
   "tcl_source_version": "3.0.2",
-  "status": "todo",
-  "reference_runnable": true,
-  "disabled_reason": "Strut does not accept the standard eigenproblem option used by the upstream beam and section sweep.",
-  "expected_parity_error": "eigen: unsupported eigen option standard"
+  "reference_runnable": true
 }

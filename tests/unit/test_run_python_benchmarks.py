@@ -83,21 +83,32 @@ def test_opensees_source_python_benchmark_suite(tmp_path):
         ],
         capture_output=True,
         text=True,
-        timeout=60,
+        timeout=180,
     )
     assert result.returncode == 0, result.stdout + result.stderr
     summary = json.loads((tmp_path / "summary.json").read_text())
     assert summary["metadata"]["benchmark_suite"] == "opensees_source"
     assert {case["name"] for case in summary["cases"]} == {
         "source_bending_quad9n",
+        "source_bending_tri6n",
+        "source_benchmark_python_sparse",
+        "source_benchmark_python_sparse_eigen",
         "source_example1_1",
         "source_example2_1",
         "source_example3_1",
         "source_example3_2",
+        "source_example3_3",
         "source_example4_1",
+        "source_example5_1",
+        "source_example6_1",
+        "source_example7_1",
+        "source_example8_1",
         "source_example_variable_analysis",
         "source_planeframe_quick_input",
         "source_reliability_bar",
+        "source_reliability_portalframe",
+        "source_reliability_truss2",
+        "source_solverdomainchange",
         "source_triplefrictionpendulumx",
     }
     assert all(case["parity"] == "pass" for case in summary["cases"])

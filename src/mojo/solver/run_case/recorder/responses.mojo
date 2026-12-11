@@ -78,7 +78,7 @@ from sections.fiber3d import (
 from elements.tpb1d import tpb1d_response
 from elements.force_beam_column2d import (
     elastic_beam_column2d_global_tangent_and_internal,
-    force_beam_column2d_has_pdelta_load,
+    force_beam_column2d_has_element_load,
 )
 from elements.force_beam_column3d import (
     _force_beam_column3d_basic_state,
@@ -727,6 +727,7 @@ def _beam_column3d_element_force_global(
                 sec.elastic_force,
                 sec.mixed_elastic,
                 sec.mixed_geom_nonlinear,
+                section_load_quadrature=True,
                 bending_y=sec.bending_y,
                 bending_z=sec.bending_z,
             )
@@ -890,7 +891,7 @@ def _beam_column3d_element_force_global(
                 )
                 var vy = (q[1] + q[2]) / length
                 var vz = (q[3] + q[4]) / length
-                if sec.elastic_force:
+                if sec.elastic_force and not sec.spatial_hinge:
                     return [-q[0], vy, -vz, -q[5], q[3], q[1], q[0], -vy, vz, q[5], q[4], q[2]]
                 return [
                     -q[0] + fixed[5],
@@ -972,6 +973,7 @@ def _evaluate_uniaxial_for_recorder(
         UniMaterialTypeTag.ASDSteel1D,
         UniMaterialTypeTag.GMGCyclicReinforcedConcrete,
         UniMaterialTypeTag.OOHysteretic,
+        UniMaterialTypeTag.HystereticPoly,
         UniMaterialTypeTag.SLModel,
         UniMaterialTypeTag.Masonry,
         UniMaterialTypeTag.DowelType,
@@ -1007,6 +1009,7 @@ def _evaluate_uniaxial_for_recorder(
                 UniMaterialTypeTag.ASDSteel1D,
                 UniMaterialTypeTag.GMGCyclicReinforcedConcrete,
                 UniMaterialTypeTag.OOHysteretic,
+                UniMaterialTypeTag.HystereticPoly,
                 UniMaterialTypeTag.SLModel,
                 UniMaterialTypeTag.Masonry,
                 UniMaterialTypeTag.DowelType,
@@ -1929,9 +1932,7 @@ def force_beam_column2d_uses_elastic_matrix(
         or section.shear_rigidity_y != 0.0
         or section.hinge_radau.is_defined()
         or elem.geom_tag == GeomTransfTag.Corotational
-        or force_beam_column2d_has_pdelta_load(
-            elem_index, elem.type_tag, elem.geom_tag, load_offsets
-        )
+        or force_beam_column2d_has_element_load(elem_index, elem.type_tag, load_offsets)
     )
 
 
@@ -3149,7 +3150,18 @@ def _beam_column3d_section_response(
                         L,
                     )
                     var shear_y = (q1 + q2) / L + load[3]
-                    var shear_z = (q3 + q4) / L - load[4]
+                    var shear_z = (q3 + q4) / L + (load[4] if sec.spatial_hinge else -load[4])
+                    if sec.spatial_hinge:
+                        response.append(torsion_value)
+                        if point.shear_y > 0.0:
+                            response.append(
+                                shear_y / point.shear_y if want_deformation else shear_y
+                            )
+                        if point.shear_z > 0.0:
+                            response.append(
+                                shear_z / point.shear_z if want_deformation else shear_z
+                            )
+                        return response^
                     return [
                         response[0],
                         response[1],
@@ -3279,6 +3291,10 @@ def _beam_column3d_section_response(
         or has_shear
         or elem.cbdi.enabled()
         or curvature_interpolation
+        or (
+            0 <= elem_index < len(elem_load_offsets) - 1
+            and elem_load_offsets[elem_index] < elem_load_offsets[elem_index + 1]
+        )
     ):
         var scratch = ForceBeamColumn3dScratch()
         var stiffness: List[List[Float64]] = []
@@ -3318,6 +3334,7 @@ def _beam_column3d_section_response(
             sec.elastic_force,
             sec.mixed_elastic,
             sec.mixed_geom_nonlinear,
+            section_load_quadrature=True,
         )
         var q = scratch.mixed_section_force if sec.mixed_elastic else scratch.elastic_basic_force
         var sp = beam3d_section_load_response(
@@ -5738,12 +5755,18 @@ def _element_local_force_for_recorder(
             elem_load_pool,
             1.0,
             frame3d.main,
-            local_elastic_force=sections_by_id[elem.section].elastic_force
+            local_elastic_force=(
+                sections_by_id[elem.section].elastic_force
+                and not sections_by_id[elem.section].spatial_hinge
+            )
             or sections_by_id[elem.section].mixed_elastic
             or sections_by_id[elem.section].mixed_fiber,
         )
         if (
-            sections_by_id[elem.section].elastic_force
+            (
+                sections_by_id[elem.section].elastic_force
+                and not sections_by_id[elem.section].spatial_hinge
+            )
             or sections_by_id[elem.section].mixed_elastic
             or sections_by_id[elem.section].mixed_fiber
         ):

@@ -45,6 +45,26 @@ def test_nested_cycle_is_a_python_error():
     assert ops.timeSeries("Path", 1, "-dt", 0.1, "-values", [0.0, 1.0]) is None
 
 
+def test_block2d_with_nine_geometry_points_limits_quad_elements():
+    ops.nDMaterial("ElasticIsotropic", 1, 100, 0.25)
+    points = [
+        (1, 0, 0),
+        (2, 2, 0),
+        (3, 2, 2),
+        (4, 0, 2),
+        (5, 1, 0),
+        (6, 2, 1),
+        (7, 1, 2),
+        (8, 0, 1),
+        (9, 1, 1),
+    ]
+    coords = [value for point in points for value in point]
+    ops.block2D(2, 2, 1, 1, "quad", 1.0, "PlaneStrain", 1, *coords)
+    assert ops.getNodeTags() == list(range(1, 10))
+    assert ops.getEleTags() == [1]
+    assert ops.eleNodes(1) == [1, 2, 5, 4]
+
+
 def test_node_and_element_query_types():
     assert ops.getNodeTags() == []
     assert ops.getEleTags() == []

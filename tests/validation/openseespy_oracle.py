@@ -4,6 +4,7 @@ import argparse
 import importlib
 import json
 import os
+import re
 import runpy
 import shutil
 import subprocess
@@ -107,8 +108,8 @@ class RecordingOps(ModuleType):
 
     def __getattr__(self, name):
         target = getattr(self.module, name)
-        # Exception classes are module attributes used in except clauses.
-        if not callable(target) or isinstance(target, type):
+        # Internal backend callbacks and exception classes aren't command calls.
+        if name.startswith("_") or not callable(target) or isinstance(target, type):
             return target
 
         @wraps(target)
@@ -161,6 +162,10 @@ def worker(script, backend, trace, example, timed):
 
         sys.modules["opensees"] = sys.modules["openseespy.opensees"] = ops
         openseespy.opensees = ops
+        if backend == STRUT_BACKEND:
+            # Reliability evaluators import the backend by its qualified name.
+            sys.modules[backend] = ops
+            sys.modules["strut"].opensees = ops
         configure_example(script)
     else:
         sys.path.insert(0, str(script.parent))
@@ -261,6 +266,12 @@ def capture(
     )
     from openseespy_examples import examples, stage_example
 
+    if case == SOURCE_MPI_CASE and mpi_launcher is None:
+        raise ValueError(f"{case} requires a two-rank MPI launcher")
+    if mpi_launcher is not None and (
+        case != SOURCE_MPI_CASE or backend not in {REFERENCE_BACKEND, STRUT_BACKEND}
+    ):
+        raise ValueError("MPI capture is available only for the source MPI case")
     workdir = workspace / "work"
     source = source_examples().get(case)
     example = examples().get(case)
@@ -283,10 +294,6 @@ def capture(
     traces = [trace]
     launcher = []
     if mpi_launcher is not None:
-        if case != SOURCE_MPI_CASE or backend != REFERENCE_BACKEND:
-            raise ValueError(
-                "MPI capture is available only for the source MPI case on the pinned wheel"
-            )
         mode = "mpi-example"
         traces = [workspace / f"rank-{rank}" / trace.name for rank in range(2)]
         for rank_trace in traces:
@@ -539,6 +546,35 @@ def compare_modal_report(reference_path, actual_path):
     return None
 
 
+def compare_convergence_log(reference, actual):
+    from compare_case import _isclose
+
+    number = r"([+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)"
+    pattern = re.compile(
+        rf"check1=\(\s*{number}\), check2=\(\s*{number}\), dist=\s*{number}"
+    )
+    ref_lines = reference.read_text().splitlines()
+    got_lines = actual.read_text().splitlines()
+    if len(ref_lines) != len(got_lines):
+        return "convergence check count differs"
+    for index, (expected, got) in enumerate(
+        zip(ref_lines, got_lines, strict=True),
+        start=1,
+    ):
+        expected_values = pattern.fullmatch(expected)
+        actual_values = pattern.fullmatch(got)
+        if not expected_values or not actual_values:
+            return f"invalid convergence check on row {index}"
+        if not all(
+            _isclose(float(a), float(b))
+            for a, b in zip(
+                actual_values.groups(), expected_values.groups(), strict=True
+            )
+        ):
+            return f"row {index} differs: expected {expected!r}, got {got!r}"
+    return None
+
+
 def compare(expected, actual):
     from compare_case import (
         ABS_TOL,
@@ -602,6 +638,11 @@ def compare(expected, actual):
         and "return" in call
         and "-file" in call["args"]
     }
+    form_reports = {
+        Path(call["args"][0]).as_posix()
+        for call in expected.calls
+        if call["name"] == "runFORMAnalysis" and "return" in call
+    }
     for name in sorted(expected.files.keys() & actual.files.keys()):
         defaults = DEFAULT_RECORDER_TOLERANCES.get(kinds.get(name), {})
         ref_file, got_file = expected.files[name], actual.files[name]
@@ -611,6 +652,18 @@ def compare(expected, actual):
             continue
         if name in modal_reports:
             if mismatch := compare_modal_report(ref_file, got_file):
+                failures.append(f"{name}: {mismatch}")
+            continue
+        if name in form_reports:
+            from compare_case import undefined_form_endpoint
+
+            ref_report = undefined_form_endpoint(ref_file)
+            got_report = undefined_form_endpoint(got_file)
+            if ref_report is None or got_report is None or ref_report != got_report:
+                failures.append(f"{name}: FORM report differs")
+            continue
+        if name == "ConvergenceCheckLog.txt":
+            if mismatch := compare_convergence_log(ref_file, got_file):
                 failures.append(f"{name}: {mismatch}")
             continue
         _compare_output_file(
@@ -639,6 +692,7 @@ def main():
     parser.add_argument("case", choices=[*cases(), *examples(), *source_examples()])
     parser.add_argument("--backend", default=STRUT_BACKEND)
     parser.add_argument("--compare", action="store_true")
+    parser.add_argument("--mpi-launcher", type=Path)
     parser.add_argument(
         "--output", type=Path, help="Save the trace and recorder files here."
     )
@@ -650,12 +704,25 @@ def main():
         actual = root / "actual"
         actual.mkdir()
         heavy = args.case in EXAMPLE_HEAVY
-        result = capture(args.case, args.backend, actual, timeout=180 if heavy else 60)
+        mpi_launcher = args.mpi_launcher.resolve() if args.mpi_launcher else None
+        result = capture(
+            args.case,
+            args.backend,
+            actual,
+            timeout=180 if heavy else 60,
+            mpi_launcher=mpi_launcher,
+        )
         if args.compare and (heavy or args.case in source_examples()):
             require_reference_backend()
             baseline = root / "reference"
             baseline.mkdir()
-            expected = capture(args.case, REFERENCE_BACKEND, baseline, timeout=180)
+            expected = capture(
+                args.case,
+                REFERENCE_BACKEND,
+                baseline,
+                timeout=180,
+                mpi_launcher=mpi_launcher,
+            )
         elif args.compare:
             expected = reference(args.case)
         if args.output:

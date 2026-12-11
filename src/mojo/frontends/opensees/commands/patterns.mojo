@@ -55,7 +55,7 @@ def handle[
         var series: Int
         if reference:
             series = reference.value()
-            expect(_explicit_series(s, series), "unknown Plain time series " + String(series))
+            expect(has_explicit_series(s, series), "unknown Plain time series " + String(series))
         else:
             series = next_series_tag(s) if tag == 0 or tag in s.patterns_state.series else tag
             inline_series(s, host, args, 3, series)
@@ -94,6 +94,10 @@ def handle[
                     _ = s.stochastic.parameters.pop(tag)
                 if tag in s.analysis_state.parameter_values:
                     _ = s.analysis_state.parameter_values.pop(tag)
+                if tag in s.analysis_state.node_parameters:
+                    _ = s.analysis_state.node_parameters.pop(tag)
+                if tag in s.analysis_state.load_parameters:
+                    _ = s.analysis_state.load_parameters.pop(tag)
                 if tag in s.analysis_state.solid_parameters:
                     _ = s.analysis_state.solid_parameters.pop(tag)
                 if tag in s.analysis_state.permeability_parameters:
@@ -123,7 +127,7 @@ def _uniform_excitation[
             ) if host.python_semantics() else _series_reference(s, host, args, i + 1)
             require(last_series in s.patterns_state.series, "unknown UniformExcitation series")
             if host.python_semantics():
-                expect(_explicit_series(s, last_series), "unknown UniformExcitation series")
+                expect(has_explicit_series(s, last_series), "unknown UniformExcitation series")
             if option in ["-accel", "-acceleration"]:
                 motion.acceleration_series = last_series
             elif option in ["-vel", "-velocity"]:
@@ -155,7 +159,7 @@ def _uniform_excitation[
     add_uniform_excitation(s, tag, direction, accel, velocity, motion.factor)
 
 
-def _explicit_series(s: CaseBuilder, tag: Int) raises -> Bool:
+def has_explicit_series(s: CaseBuilder, tag: Int) raises -> Bool:
     return tag in s.patterns_state.series and not s.patterns_state.series[tag].generated
 
 
@@ -169,7 +173,7 @@ def _series_reference[
         var tag = next_series_tag(s)
         inline_series(s, host, args, index, tag)
         return tag
-    require(_explicit_series(s, reference), "unknown UniformExcitation series")
+    require(has_explicit_series(s, reference), "unknown UniformExcitation series")
     return reference
 
 

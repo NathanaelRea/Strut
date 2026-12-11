@@ -96,6 +96,102 @@ def driver():
     return find_solver(ROOT)
 
 
+def test_displacement_control_applies_small_live_increment(driver, tmp_path):
+    source = tmp_path / "case.tcl"
+    source.write_text(
+        TRUSS.replace("LoadControl 0.25", "DisplacementControl 2 1 0.05")
+        + """\
+if {[analyze 1] != 0} {error "first increment failed"}
+set previous [nodeDisp 2 1]
+integrator DisplacementControl 2 1 1e-16
+if {[analyze 1] != 0} {error "small increment failed"}
+if {[nodeDisp 2 1] <= $previous} {error "small increment was skipped"}
+"""
+    )
+    result = subprocess.run(
+        [driver, source], cwd=tmp_path, capture_output=True, text=True
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_rocking_secant_displacement_control_load_factor(driver, tmp_path):
+    source = tmp_path / "secant.tcl"
+    source.write_text("""model basic -ndm 2 -ndf 3
+set height [expr {1.0/tan(0.2)}]
+set gravity [expr {2.5*9.81*$height}]
+set E [expr {$gravity/5e-6}]
+node 1 0 0
+node 2 0 [expr {0.5*$height}]
+node 3 0 $height
+fix 1 1 1 1
+element RockingBC 1 2 1 15 $E 0 [expr {-$gravity/0.005}] 1 1 0 -convlim 1e-15 -useshear 0 -blevery 1 -useUelNM 1 -usecomstiff 0
+geomTransf Corotational 1
+element elasticBeamColumn 2 2 3 1 $E [expr {1./12.}] 1
+pattern Plain 1 Linear {load 2 0 [expr {-$gravity}] 0}
+constraints Transformation
+numberer RCM
+system UmfPack
+test EnergyIncr 1e-10 100
+algorithm Newton
+integrator LoadControl 0.1
+analysis Static
+if {[analyze 10] != 0} {error "gravity failed"}
+loadConst -time 0
+pattern Plain 2 Linear {load 2 1 0 0}
+algorithm SecantNewton
+integrator DisplacementControl 2 3 -0.0005
+if {[analyze 3] != 0} {error "pushover failed"}
+puts "RESULT [getTime] [nodeDisp 2 3]"
+""")
+    result = subprocess.run(
+        [driver, "--interactive-tcl", source, "--output", tmp_path],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    row = next(
+        line for line in result.stdout.splitlines() if line.startswith("RESULT ")
+    )
+    load_factor, rotation = map(float, row.split()[1:])
+    # Pinned Tcl prints the load factor to six decimal places.
+    assert load_factor == pytest.approx(24.135008, abs=1e-6, rel=0)
+    assert rotation == pytest.approx(-0.0015)
+
+
+def test_rocking_bc_writes_distribution_sidecars(driver, tmp_path):
+    source = tmp_path / "case.tcl"
+    source.write_text("""wipe
+model basic -ndm 2 -ndf 3
+node 1 0 0
+node 2 0 1.3
+fix 1 1 1 1
+element RockingBC 1 2 1 9 500000 0 -4000 0.7 1 0
+recorder Element -file dummy.out -time -ele 1 contact
+record
+wipe
+""")
+    output = tmp_path / "out"
+    result = subprocess.run(
+        [driver, source, "--output", output],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    coordinates = [-0.35, -0.2625, -0.175, -0.0875, 0, 0.0875, 0.175, 0.2625, 0.35]
+    for field, expected in [
+        ("Ys", coordinates),
+        ("Yup", coordinates),
+        ("S", [0] * 9),
+        ("Up", [0] * 9),
+    ]:
+        (path,) = output.rglob(f"contact_{field}.txt")
+        assert [float(token) for token in path.read_text().split()] == expected
+    (dummy,) = output.rglob("dummy.out")
+    assert [float(token) for token in dummy.read_text().split()] == [0, 0]
+
+
 @pytest.mark.parametrize(
     ("mass_flag", "solver_option", "expected"),
     [
@@ -242,3 +338,61 @@ def test_native_interactive_cleans_its_working_directory(driver, tmp_path):
     )
     assert not list(scratch.iterdir())
     assert not (output / ".strut-session").exists()
+
+
+def test_displacement_control_adds_series_to_nodal_kinematics(driver, tmp_path):
+    script = TRUSS.replace(
+        "recorder Node -file disp.out -time -node 2 -dof 1 disp",
+        """timeSeries Linear 7 -factor 2
+foreach response {disp vel accel} {
+    recorder Node -file $response.out -time -timeSeries 7 -node 2 -dof 1 $response
+}""",
+    ).replace("LoadControl 0.25", "DisplacementControl 2 1 0.2")
+    source = tmp_path / "case.tcl"
+    source.write_text(script + "analyze 3\nwipe\n")
+    subprocess.run([driver, source, "--output", tmp_path], cwd=tmp_path, check=True)
+    for response, expected in (
+        ("disp", [2.2, 4.4, 6.6]),
+        ("vel", [2.0, 4.0, 6.0]),
+        ("accel", [2.0, 4.0, 6.0]),
+    ):
+        rows = (tmp_path / f"{response}.out").read_text().splitlines()
+        assert [float(row.split()[1]) for row in rows] == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("mode", ["--interactive-tcl", "--input-tcl"])
+@pytest.mark.parametrize("series_tag", [87, 2])
+def test_undefined_recorder_time_series_is_bound_at_registration(
+    driver, tmp_path, mode, series_tag
+):
+    script = TRUSS.replace(
+        "recorder Node -file disp.out -time -node 2 -dof 1 disp",
+        f"""pattern Plain 2 1 -fact 2 {{}}
+recorder Node -file missing.out -time -timeSeries {series_tag} -node 2 -dof 1 disp
+timeSeries Linear {series_tag} -factor 2
+recorder Node -file available.out -time -timeSeries {series_tag} -node 2 -dof 1 disp
+timeSeries Linear 0 -factor 1000
+recorder Node -file sentinel.out -time -timeSeries 0 -node 2 -dof 1 disp""",
+    )
+    source = tmp_path / "case.tcl"
+    source.write_text(script + "analyze 3\n")
+    result = subprocess.run(
+        [driver, mode, source, "--output", tmp_path],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert (
+        result.stderr.count(
+            f"TimeSeries *getTimeSeries(int tag) - none found with tag: {series_tag}"
+        )
+        == 1
+    )
+    for name, expected in (
+        ("missing", [0.05, 0.1, 0.15]),
+        ("available", [0.55, 1.1, 1.65]),
+        ("sentinel", [0.05, 0.1, 0.15]),
+    ):
+        rows = (tmp_path / f"{name}.out").read_text().splitlines()
+        assert [float(row.split()[1]) for row in rows] == pytest.approx(expected)

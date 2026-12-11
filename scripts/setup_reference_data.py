@@ -104,7 +104,7 @@ def load_manifest() -> dict:
 
 
 def selected_trees(manifest: dict) -> list[dict]:
-    include_source = os.getenv("STRUT_RUN_SOURCE_EXAMPLES") == "1"
+    include_source = os.getenv("STRUT_RUN_SOURCE_EXAMPLES", "1") == "1"
     return [
         entry
         for entry in manifest["trees"]

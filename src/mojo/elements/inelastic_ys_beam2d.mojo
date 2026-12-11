@@ -151,7 +151,8 @@ struct InelasticYSBeam2d(Copyable, Movable):
 
     def _project(self, var f: BeamVector, end: Int, mode: Int) -> BeamVector:
         var point = self._point(f, end)
-        var drift = _drift(point)
+        var surface = self.props.end_i if end == 0 else self.props.end_j
+        var drift = _drift(surface, point)
         var location = _location(drift)
         if location == 0:
             return f
@@ -163,13 +164,16 @@ struct InelasticYSBeam2d(Copyable, Movable):
             if drift < 0.0:
                 point[0] += 1.0 if point[0] >= 0.0 else -1.0
         ref state = self.end_points[end // 3]
-        var projected = (_intersect(inside, point) * state.scale + state.shift) * self._axes(end)
+        var projected = (
+            _intersect(surface, inside, point) * state.scale + state.shift
+        ) * self._axes(end)
         f[end + 2] = projected[0]
         f[end] = projected[1]
         return f
 
     def _location_at(self, force: BeamVector, end: Int) -> Int:
-        return _location(_drift(self._point(force, end)))
+        var surface = self.props.end_i if end == 0 else self.props.end_j
+        return _location(_drift(surface, self._point(force, end)))
 
     def _balance(self, var force: BeamVector, yield_i: Bool, yield_j: Bool) -> BeamVector:
         var axial = (abs(force[0]) + abs(force[3])) / 2.0
@@ -187,7 +191,7 @@ struct InelasticYSBeam2d(Copyable, Movable):
         var point = self._point(f, end)
         var surface = self.props.end_i if end == 0 else self.props.end_j
         ref state = self.end_points[end // 3]
-        var direction = _gradient(point, surface.capacity * state.dimensional_scale)
+        var direction = _gradient(surface, point, surface.capacity * state.dimensional_scale)
         var g = BeamVector(0.0)
         g[end] = -direction[0] if end == 0 else direction[0]
         g[end + 2] = -direction[1] if end == 0 else direction[1]
@@ -207,8 +211,8 @@ struct InelasticYSBeam2d(Copyable, Movable):
         mut self, end: Int, force: BeamVector, direction: BeamVector, multiplier: Float64
     ):
         var point = self._point(force, end)
-        if _location(_drift(point)) == 0:
-            var surface = self.props.end_i if end == 0 else self.props.end_j
+        var surface = self.props.end_i if end == 0 else self.props.end_j
+        if _location(_drift(surface, point)) == 0:
             var sign = -1.0 if end == 0 else 1.0
             self.end_points[end // 3]._evolve(
                 surface,

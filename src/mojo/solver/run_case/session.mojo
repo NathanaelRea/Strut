@@ -90,6 +90,7 @@ from solver.run_case.input_types import (
     _json_get_string,
 )
 from solver.run_case.analysis_context import AnalysisModel
+from solver.run_case.analysis.penalty import PenaltyEqualDof
 from solver.run_case.analysis.transient_sparse import TransientSparseMatrices
 from solver.run_case.analysis.modal_output import modal_factor_data
 from solver.run_case.load_state import StageLoads
@@ -146,7 +147,7 @@ struct RecorderSeed(Copyable, Movable):
 
 struct SessionCommand(Movable):
     var query: SessionQuery
-    var truss_material_updates: List[ElementParameterUpdate]
+    var truss_parameter_updates: List[ElementParameterUpdate]
     var nodal_mass: List[Float64]
     var node_states: Dict[Int, List[Float64]]
     var pipe_updates: Dict[Int, PipeElementData]
@@ -162,6 +163,7 @@ struct SessionCommand(Movable):
     var refresh_static_reference: Bool
     var reset_algorithm_stats: Bool
     var reset_system: Bool
+    var penalty_equal_dof: Optional[PenaltyEqualDof]
 
     @inline(.never)
     def __deinit__(deinit self):
@@ -170,7 +172,7 @@ struct SessionCommand(Movable):
 
     def __init__(out self, var operation: String):
         self.query = SessionQuery(operation^, -1, "", False, 1)
-        self.truss_material_updates = []
+        self.truss_parameter_updates = []
         self.nodal_mass = []
         self.node_states = {}
         self.pipe_updates = {}
@@ -186,6 +188,7 @@ struct SessionCommand(Movable):
         self.refresh_static_reference = False
         self.reset_algorithm_stats = False
         self.reset_system = False
+        self.penalty_equal_dof = None
 
 
 struct SessionModes(Movable):
@@ -1947,7 +1950,7 @@ struct SessionProgress(Movable):
                         uniaxial_states[id],
                     )
                 )
-            if elem.type == "fourNodeQuad" and kind in [
+            if elem.type in ["fourNodeQuad", "tri6n"] and kind in [
                 "quad stress",
                 "quad strain",
                 "quad stressAtNodes",
@@ -1960,6 +1963,7 @@ struct SessionProgress(Movable):
                         model.assembly.elem_dof_offsets[elem_index],
                         model.assembly.elem_dof_pool,
                         u,
+                        elem.type == "tri6n",
                     )
                 )
             if elem.type == "SSPquadUP" and kind == "ssp_quad_up_field":

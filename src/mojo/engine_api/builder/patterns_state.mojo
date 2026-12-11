@@ -1,5 +1,6 @@
 from solver.run_case.input_types import SupportMotionInput
-from solver.time_series import TimeSeriesInput, eval_time_series_input
+from solver.time_series import TimeSeriesInput, eval_time_series_input, path_times_increasing
+from tag_types import TimeSeriesTypeTag
 from sections.thermal_profile2d import ThermalProfile2d, ThermalShellHistory
 from solver.run_case.input_types import ElementLoadInput, NodalLoadInput, PatternInput
 
@@ -20,16 +21,19 @@ struct SeriesDefinition(Movable):
         self.generated = generated
         self.input = input
         self.values = values^
+        if self.input.type_tag == TimeSeriesTypeTag.Path and not self.input.has_dt and times:
+            ref samples = times.value()
+            self.input.sorted_path_times = path_times_increasing(samples, 0, len(samples))
         self.times = times^
 
     def factor_at(self, time: Float64) raises -> Float64:
         var input = self.input
         input.values_count = len(self.values)
-        var times: List[Float64] = []
         if self.times:
-            times = self.times.value().copy()
-            input.time_count = len(times)
-        return eval_time_series_input(input, time, self.values, times)
+            ref samples = self.times.value()
+            input.time_count = len(samples)
+            return eval_time_series_input(input, time, self.values, samples)
+        return eval_time_series_input(input, time, self.values, [])
 
 
 @fieldwise_init
@@ -45,6 +49,7 @@ struct PatternLoadQueries(Copyable, Movable):
     var nodal_load_tags: List[Int]
     var node_data: List[Float64]
     var element_loads: List[Tuple[Int, Int]]  # (element tag, OpenSees load class tag)
+    var element_data_offsets: List[Int]
     var element_data: List[Float64]
     var thermal_loads: List[ThermalLoadQuery]
     var time_series: Int
@@ -56,6 +61,7 @@ struct PatternLoadQueries(Copyable, Movable):
         self.nodal_load_tags = []
         self.node_data = []
         self.element_loads = []
+        self.element_data_offsets = []
         self.element_data = []
         self.thermal_loads = []
         self.time_series = time_series

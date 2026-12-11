@@ -2,21 +2,13 @@ from frontends.opensees.args import expect
 from frontends.opensees.commands.random_variables import (
     ReliabilityTransformation,
     RandomVariable,
+    add_reliability_tag,
+    reliability_tag_order,
     exp,
 )
 from frontends.opensees.commands.fosm import _format
 from frontends.opensees.commands.log_file import write_diagnostic
 from .arguments import Raw, TclArgs, eval, result, result_string
-
-
-def _add_tag(mut slots: List[Optional[Int]], tag: Int):
-    if 0 <= tag < len(slots) and not slots[tag]:
-        slots[tag] = tag
-        return
-    for i in range(len(slots)):
-        if not slots[i]:
-            slots[i] = tag
-            return
 
 
 struct Cutsets:
@@ -51,9 +43,9 @@ struct Cutsets:
                 var grown = List[Optional[Int]](length=2 * len(self.slots), fill=None)
                 for slot in self.slots:
                     if slot:
-                        _add_tag(grown, slot.value())
+                        add_reliability_tag(grown, slot.value())
                 self.slots = grown^
-            _add_tag(self.slots, tag)
+            add_reliability_tag(self.slots, tag)
             self.components[tag] = entries^
             self.insertion_order.append(tag)
         elif command == "getCutsetTags":
@@ -169,17 +161,6 @@ def _print_rv(tag: Int, rv: RandomVariable) raises -> String:
     return row^
 
 
-def _ordered_slots(tags: List[Optional[Int]]) -> List[Optional[Int]]:
-    var size = 256
-    while size < len(tags):
-        size *= 2
-    var slots = List[Optional[Int]](length=size, fill=None)
-    for tag in tags:
-        if tag:
-            _add_tag(slots, tag.value())
-    return slots^
-
-
 def print_reliability(
     variables: Dict[Int, RandomVariable], transformation: ReliabilityTransformation, verbose: Bool
 ) raises:
@@ -187,13 +168,11 @@ def print_reliability(
         "Current Reliability Domain Information\n", len(variables), " random variables\n"
     )
     if verbose:
-        var tags = List[Optional[Int]](length=len(variables), fill=None)
+        var tags = List[Int](length=len(variables), fill=0)
         for tag in variables.keys():
             tags[variables[tag].index] = tag
-        for slot in _ordered_slots(tags):
-            if slot:
-                var tag = slot.value()
-                text += _print_rv(tag, variables[tag])
+        for tag in reliability_tag_order(tags):
+            text += _print_rv(tag, variables[tag])
     text += String(len(transformation.correlations), " correlation coefficients\n")
     if verbose:
         for i in range(len(transformation.correlations)):
@@ -211,17 +190,15 @@ def print_reliability(
             )
     text += String(len(transformation.limit_states), " limit state functions\n")
     if verbose:
-        var tags = List[Optional[Int]](length=len(transformation.limit_states), fill=None)
+        var tags = List[Int](length=len(transformation.limit_states), fill=0)
         for tag in transformation.limit_states.keys():
             tags[transformation.limit_states[tag].index] = tag
-        for slot in _ordered_slots(tags):
-            if slot:
-                var tag = slot.value()
-                text += String(
-                    "Limit State Function #",
-                    tag,
-                    "\nExpression: ",
-                    transformation.limit_states[tag].expression,
-                    "\n\n",
-                )
+        for tag in reliability_tag_order(tags):
+            text += String(
+                "Limit State Function #",
+                tag,
+                "\nExpression: ",
+                transformation.limit_states[tag].expression,
+                "\n\n",
+            )
     write_diagnostic(text)

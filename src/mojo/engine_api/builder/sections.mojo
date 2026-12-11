@@ -22,6 +22,8 @@ def add_generated_elastic_section(
             and existing.J == section.J
             and existing.Iy == section.Iy
             and existing.Iz == section.Iz
+            and existing.shear_rigidity_y == section.shear_rigidity_y
+            and existing.shear_rigidity_z == section.shear_rigidity_z
         ):
             return existing.id
         section_id = max(existing.id, section_id)
@@ -44,6 +46,8 @@ def add_integrated_beam_section(
     mixed: Bool,
     nonlinear: Bool,
     quadrature: BeamPointQuadrature,
+    spatial_hinge: Bool = False,
+    uniform_force: Bool = False,
 ) raises -> Int:
     require_builder(1 <= len(points) <= 20)
     var first = SectionInput()
@@ -58,6 +62,7 @@ def add_integrated_beam_section(
             require_builder(
                 section.type == "ElasticSection" + String(builder.dimension) + "d"
                 or section.type == "FiberSection" + String(builder.dimension) + "d"
+                or (spatial_hinge and section.type == "AggregatorSection3d")
             )
             require_builder(
                 not mixed or (section.shear_rigidity_y == 0.0 and section.shear_rigidity_z == 0.0)
@@ -72,12 +77,23 @@ def add_integrated_beam_section(
     var fiber_type = "FiberSection" + String(builder.dimension) + "d"
     var result = SectionInput()
     var fibers = FiberSectionState()
-    if quadrature.count or not uniform or (not mixed and first.type == fiber_type):
+    if uniform_force:
+        require_builder(uniform and first.type == fiber_type and len(points) == quadrature.count)
+    if not uniform_force and (
+        quadrature.count or not uniform or (not mixed and first.type == fiber_type)
+    ):
         result.type = fiber_type
         result.mixed_fiber = mixed
         if builder.dimension == 3:
-            result.G = first.G
-            result.J = first.J
+            if spatial_hinge:
+                for section in builder.input.sections:
+                    if section.id == points[1]:
+                        result.G = section.G
+                        result.J = section.J
+                        break
+            else:
+                result.G = first.G
+                result.J = first.J
         result.mixed_point_count = len(points)
         result.mixed_quadrature = quadrature
         for i in range(len(points)):
@@ -86,7 +102,9 @@ def add_integrated_beam_section(
         result = first
         result.mixed_fiber = mixed and first.type == fiber_type
         result.mixed_elastic = mixed and not result.mixed_fiber
-        if result.mixed_fiber:
+        if uniform_force:
+            result.mixed_quadrature = quadrature
+        if result.mixed_fiber or uniform_force:
             for i in range(
                 first.fiber_patch_offset, first.fiber_patch_offset + first.fiber_patch_count
             ):
@@ -99,7 +117,8 @@ def add_integrated_beam_section(
                 fibers.fibers.append(builder.input.fibers[i])
     result.id = next_id
     result.mixed_geom_nonlinear = nonlinear
-    result.elastic_force = not mixed
+    result.elastic_force = not mixed and not uniform_force
+    result.spatial_hinge = spatial_hinge
     add_section(builder, result^, fibers)
     return next_id
 

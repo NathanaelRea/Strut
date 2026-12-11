@@ -93,3 +93,37 @@ def test_python_stochastic_selectors_control_samples(tmp_path, start):
     actual, actual_report = sample(strut, tmp_path / "strut.txt")
     np.testing.assert_allclose(actual, expected, rtol=1e-10, atol=1e-10)
     assert actual_report == report
+
+
+def test_response_statistics_samples_from_mean(tmp_path):
+    import openseespy.opensees as pinned
+    import strut.opensees as strut
+
+    def sample(ops, report):
+        ops.wipeReliability()
+        ops.wipe()
+        try:
+            ops.model("basic", "-ndm", 2, "-ndf", 2)
+            ops.randomVariable(1, "normal", "-mean", 10, "-stdv", 2, "-startPoint", 20)
+            ops.parameter(1, "randomVariable", 1)
+            ops.performanceFunction(1, "par[1]")
+            ops.functionEvaluator("Python")
+            ops.probabilityTransformation("AllIndependent")
+            ops.randomNumberGenerator("CStdLib")
+            ops.runImportanceSamplingAnalysis(
+                str(report),
+                "-type",
+                "responseStatistics",
+                "-maxNum",
+                4,
+                "-targetCOV",
+                1e-12,
+            )
+            return report.read_text()
+        finally:
+            ops.wipeReliability()
+            ops.wipe()
+
+    expected = sample(pinned, tmp_path / "pinned.txt")
+    assert "Estimated mean:" in expected
+    assert sample(strut, tmp_path / "strut.txt") == expected

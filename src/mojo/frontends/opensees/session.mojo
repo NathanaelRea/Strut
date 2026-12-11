@@ -1,4 +1,6 @@
+from engine_api.builder.wide_flange_parameters import refresh_inline_hinge_integrations
 from solver.run_case.analysis.variable_time_step import VariableTimeStep
+from solver.run_case.analysis.penalty import PenaltyEqualDof
 from .commands.stochastic_process import define_process, definition_commands
 from engine_api.builder.patterns_state import SeriesDefinition
 from engine_api.builder.analysis_state import AnalysisState
@@ -11,7 +13,7 @@ from .commands.file_database_model import (
 from .commands.analysis import empty_analysis_response, read_analyze_time
 from .commands.mass import read_mass
 from engine_api.builder.mass import add_mass
-from engine_api.builder.modal import solve_eigen
+from engine_api.builder.modal import rocking_arpack_configured, solve_eigen
 from std.collections import Set
 from std.math import isfinite, sqrt
 from std.pathlib import Path
@@ -35,6 +37,7 @@ from solver.run_case.input_types import (
     numberer_tag,
     CaseInput,
     ElementLoadInput,
+    ElementParameterUpdate,
     NodalLoadInput,
     StageInput,
     PatternInput,
@@ -55,7 +58,7 @@ from tag_types import AnalysisTypeTag, ConstraintHandlerTag, IntegratorTypeTag, 
 from .args import CommandArgs, expect, optional_integer, require
 from .commands.parameters import handle as parameters, update_truss_materials
 from .commands.patterns import handle as patterns
-from .commands.session_elements import prepare_truss_section, add_uniform_elastic_hinge_beam
+from .commands.session_elements import prepare_truss_section
 from .commands.queries import (
     node_response,
     element_response,
@@ -102,7 +105,6 @@ struct OpenSeesSession:
     var recorder_tag: Int
     var iga_patches: Dict[Int, IGAPatch]
     var object_classes: Dict[Tuple[String, Int], String]
-    var uniform_hinge_elements: Set[Int]
     var solver: CaseSession
     var source: CaseSourceInfo
     var output: String
@@ -182,7 +184,6 @@ struct OpenSeesSession:
         self.recorder_tag = 0
         self.iga_patches = {}
         self.object_classes = {}
-        self.uniform_hinge_elements = Set[Int]()
         self.solver = CaseSession()
         self.source = source^
         self.output = output^
@@ -304,6 +305,10 @@ struct OpenSeesSession:
             or (not transient and not dt and (tag == IntegratorTypeTag.LoadControl or path)),
             "session integrator " + integrator.integrator_type,
         )
+        require(
+            not self.opened or not self.builder.elements_state.wide_flange_pending,
+            "reset before reanalyzing a changed wide-flange profile",
+        )
         self.last_steps = 0
         if (self.live and steps == 0) or (variable_step and Float64(steps) * dt.value() <= 0.0):
             return 0
@@ -364,7 +369,13 @@ struct OpenSeesSession:
             return -2
         require(
             len(stage.pattern.sp_constraints) == 0
-            or (stage.analysis.tcl_static_plain_handler and tag == IntegratorTypeTag.LoadControl)
+            or (
+                tag == IntegratorTypeTag.LoadControl
+                and (
+                    stage.analysis.tcl_static_plain_handler
+                    or stage.analysis.constraints_tag == ConstraintHandlerTag.Penalty
+                )
+            )
             or stage.analysis.constraints_tag
             in [ConstraintHandlerTag.Lagrange, ConstraintHandlerTag.Auto],
             "session prescribed displacements",
@@ -414,24 +425,7 @@ struct OpenSeesSession:
                 stage.additional_plain_patterns.clear()
                 stage.loads.clear()
                 stage.element_loads.clear()
-            if (
-                len(self.builder.patterns_state.tags) != len(self.known_series)
-                or len(self.changed_process_series) > 0
-            ):
-                finish_series(self.builder)
-                for series in self.builder.input.time_series:
-                    if (
-                        series.tag not in self.known_series
-                        or series.tag in self.changed_process_series
-                        or series.replaces_tag
-                    ):
-                        stage.time_series.append(series)
-                        self.known_series.add(series.tag)
-                        self.builder.patterns_state.series[series.tag].input.replaces_tag = False
-                swap(stage.time_series_values, self.builder.input.time_series_values)
-                swap(stage.time_series_times, self.builder.input.time_series_times)
-                self.builder.input.time_series.clear()
-                self.changed_process_series.clear()
+            self.sync_time_series(stage)
             if self.recorder_changed and not self.compute_only:
                 recorder_input = recorder_snapshot(self.builder.input)
         self.builder.analysis_state.steps = 0
@@ -488,7 +482,16 @@ struct OpenSeesSession:
             node_states=node_states^,
             reset_algorithm_stats=self.query_algorithm_fresh,
             reset_system=reset_system,
-            resume_integrator=(path or (transient and tag == IntegratorTypeTag.TRBDF3))
+            resume_integrator=(
+                path
+                or (
+                    transient
+                    and (
+                        tag == IntegratorTypeTag.TRBDF3
+                        or (tag == IntegratorTypeTag.ExplicitDifference and not self.system_changed)
+                    )
+                )
+            )
             and not self.integrator_changed,
             refresh_static_reference=self.pattern_changed,
             recorders=recorder_input^,
@@ -591,6 +594,11 @@ struct OpenSeesSession:
             return node.values[field * node.node_dofs + dof - 1]
         return 0.0
 
+    def penalty_constraint_displacement(mut self, tag: Int, dof: Int) raises -> Float64:
+        if tag in self.trial_node_edits:
+            return self.trial_node_edits[tag][dof - 1]
+        return self.node_state_component(tag, self.builder.nodes[tag].ndf, 0, dof)
+
     def response_element_type(self, tag: Int) raises -> String:
         var kind = self.elements[tag]
         if kind in ["truss", "corotTruss"]:
@@ -603,6 +611,47 @@ struct OpenSeesSession:
                     return kind + "2"
                 break
         return kind^
+
+    def update_element_domain(
+        mut self, node_tag: Optional[Int] = None, axis: Int = 0, value: Float64 = 0.0
+    ) raises:
+        if self.opened:
+            require(
+                self.builder.analysis_state.static_analysis
+                and self.builder.analysis_state.integrator
+                and (
+                    self.builder.analysis_state.integrator.value().integrator_tag
+                    == IntegratorTypeTag.LoadControl
+                )
+                and not len(self.builder.input.mp_constraints)
+                and not len(self.builder.input.equation_constraints),
+                "live updateElementDomain requires static LoadControl without MPCs",
+            )
+            for element in self.builder.input.elements:
+                require(
+                    element.type in ["truss", "corotTruss"]
+                    and not element.truss_aux
+                    and not element.actuator
+                    and element.rho == 0.0,
+                    "live updateElementDomain requires massless truss or corotTruss elements",
+                )
+            var update = SessionCommand("updateElementDomain")
+            update.node_states = self.committed_node_edits.copy()
+            for tag in self.builder.stale_element_coordinates.keys():
+                if tag in self.builder.analysis_state.removed_nodes:
+                    continue
+                ref node = self.builder.nodes[tag]
+                update.node_coordinates[tag] = SIMD[DType.float64, 4](node.x, node.y, node.z, 0.0)
+            if node_tag:
+                ref node = self.builder.nodes[node_tag.value()]
+                var coords = SIMD[DType.float64, 4](node.x, node.y, node.z, 0.0)
+                coords[axis - 1] = value
+                update.node_coordinates[node_tag.value()] = coords
+            _ = self.solver.request(update^)
+            self.settings_changed = True
+        for i in range(len(self.builder.input.elements)):
+            self.refresh_truss_reference(i)
+        self.builder.stale_element_coordinates.clear()
 
     def refresh_truss_reference(mut self, index: Int) raises:
         ref element = self.builder.input.elements[index]
@@ -654,6 +703,7 @@ struct OpenSeesSession:
         var current_loads: List[NodalLoadInput],
         var current_element_loads: List[ElementLoadInput],
     ) raises:
+        refresh_inline_hinge_integrations(self.builder)
         var analysis_settings = self.builder.input.analysis
         for element in self.builder.input.elements:
             var kind = element.type
@@ -673,6 +723,10 @@ struct OpenSeesSession:
         self.builder.input.elements = input.elements.copy()
         self.builder.input.materials = input.materials.copy()
         self.builder.input.sections = input.sections.copy()
+        if len(self.builder.elements_state.local_wide_flange_elements) > 0:
+            self.builder.input.fiber_patches = input.fiber_patches.copy()
+            self.builder.input.fiber_layers = input.fiber_layers.copy()
+            self.builder.input.fibers = input.fibers.copy()
         self.builder.input.analysis = analysis_settings
         self.builder.input.pattern = current_pattern^
         self.builder.input.loads = current_loads^
@@ -761,7 +815,17 @@ struct OpenSeesSession:
             self.flush_load_queries()
 
     def reset(mut self) raises:
-        if self.opened:
+        var rebuild_wide_flange = (
+            self.opened and len(self.builder.elements_state.local_wide_flange_elements) > 0
+        )
+        if rebuild_wide_flange:
+            require(not self.frozen_loads, "reset of wide-flange beam domain with frozen loads")
+            self.solver.wipe()
+            self.opened = False
+            self.known_series.clear()
+            self.builder.analysis_state.load_control_has_run = False
+            self.integrator_changed = True
+        elif self.opened:
             self.solver.reset()
         # Applying at time zero replaces whatever `analyze` deferred.
         self.load_queries_dirty = False
@@ -778,6 +842,10 @@ struct OpenSeesSession:
         self.trial_node_edits.clear()
         self.node_displacement_deltas.clear()
         self.sensitivities_ready = False
+        if rebuild_wide_flange:
+            # The next analysis prepares load patterns and their time-series
+            # pools before opening the reset model.
+            self.pattern_changed = True
 
     def set_time(mut self, time: Float64) raises:
         self.reported_transient_time = None
@@ -810,7 +878,6 @@ struct OpenSeesSession:
         self.restored_database = False
         self.recovered_builder_dimensions = False
         self.solver.wipe()
-        self.uniform_hinge_elements.clear()
         self.iga_patches.clear()
         self.object_classes.clear()
         self.elements.clear()
@@ -850,7 +917,7 @@ struct OpenSeesSession:
         self.settings_changed = True
         self.time = 0.0
 
-    def eigen[A: CommandArgs](mut self, args: A) raises -> Reply:
+    def eigen[A: CommandArgs](mut self, args: A, python: Bool) raises -> Reply:
         var n = args.count()
         expect(n >= 2, "eigen expects a mode count")
         var standard = False
@@ -858,6 +925,18 @@ struct OpenSeesSession:
         var sorts_ascending = False
         for i in range(1, n - 1):
             var option = args.word(i).lower()
+            if option in [
+                "standard",
+                "generalized",
+                "frequency",
+                "fullgenlapack",
+                "fullgenlapackeigen",
+                "symmbandlapack",
+                "symmbandlapackeigen",
+                "genbandarpack",
+                "genbandarpackeigen",
+            ]:
+                option = "-" + option
             require(
                 option
                 in [
@@ -871,6 +950,7 @@ struct OpenSeesSession:
                     "-symmbandlapack",
                     "-symmbandlapackeigen",
                     "-genbandarpack",
+                    "-genbandarpackeigen",
                     "-umfpack",
                     "-superlu",
                     "-profilespd",
@@ -880,6 +960,8 @@ struct OpenSeesSession:
             if option in ["-standard", "-frequency", "-generalized"]:
                 standard = option == "-standard"
             largest = largest or option == "-findlargest"
+            if option in ["-genbandarpack", "-genbandarpackeigen"]:
+                sorts_ascending = False
             sorts_ascending = sorts_ascending or option in [
                 "-fullgenlapack",
                 "-fullgenlapackeigen",
@@ -888,14 +970,19 @@ struct OpenSeesSession:
             ]
         var count = args.integer(n - 1)
         expect(count > 0, "eigen requires a positive mode count")
+        if standard and not sorts_ascending and not python:
+            # ArpackSolver rejects a standard problem; Tcl returns an empty successful result.
+            return Reply()
         var eigenvalues: List[Float64]
         if not self.opened:
             eigenvalues = solve_eigen(
-                self.builder, count, standard, largest and not sorts_ascending
+                self.builder, count, standard, largest and not sorts_ascending, not sorts_ascending
             )
             self.modes_ready = False
         else:
-            eigenvalues = self.solve_session_modes(count, standard, largest and not sorts_ascending)
+            eigenvalues = self.solve_session_modes(
+                count, standard, largest and not sorts_ascending, not sorts_ascending
+            )
             self.builder.analysis_state.eigen_modes = len(eigenvalues)
             self.builder.analysis_state.eigen_standard = standard
             self.builder.analysis_state.eigen_largest = largest and not sorts_ascending
@@ -910,7 +997,7 @@ struct OpenSeesSession:
         return Reply(eigenvalues^)
 
     def solve_session_modes(
-        mut self, count: Int, standard: Bool, largest: Bool
+        mut self, count: Int, standard: Bool, largest: Bool, arpack: Bool = True
     ) raises -> List[Float64]:
         var stage = StageInput()
         stage.analysis.type = "modal_eigen"
@@ -919,6 +1006,7 @@ struct OpenSeesSession:
         stage.analysis.num_modes = count
         stage.analysis.standard_eigen = standard
         stage.analysis.largest_eigen = largest
+        stage.analysis.rocking_arpack = rocking_arpack_configured(self.builder, arpack)
         stage.analysis.tcl_static_plain_handler = (
             self.builder.input.analysis.tcl_static_plain_handler
         )
@@ -1156,9 +1244,36 @@ struct OpenSeesSession:
         self.can_repeat = False
         return Reply(clear=True)
 
+    def sync_time_series(mut self, mut stage: StageInput) raises:
+        if (
+            len(self.builder.patterns_state.tags) == len(self.known_series)
+            and len(self.changed_process_series) == 0
+        ):
+            return
+        finish_series(self.builder)
+        for series in self.builder.input.time_series:
+            if (
+                series.tag not in self.known_series
+                or series.tag in self.changed_process_series
+                or series.replaces_tag
+            ):
+                stage.time_series.append(series)
+                self.known_series.add(series.tag)
+                self.builder.patterns_state.series[series.tag].input.replaces_tag = False
+        swap(stage.time_series_values, self.builder.input.time_series_values)
+        swap(stage.time_series_times, self.builder.input.time_series_times)
+        self.builder.input.time_series.clear()
+        self.changed_process_series.clear()
+
     def refresh_recorders(mut self) raises:
         if self.recorder_changed and not self.compute_only:
-            self.solver.replace_recorders(recorder_snapshot(self.builder.input))
+            var snapshot = recorder_snapshot(self.builder.input)
+            var series = StageInput()
+            self.sync_time_series(series)
+            swap(snapshot.time_series, series.time_series)
+            swap(snapshot.time_series_values, series.time_series_values)
+            swap(snapshot.time_series_times, series.time_series_times)
+            self.solver.replace_recorders(snapshot^)
             self.recorder_changed = False
 
     def ensure_mode_shapes(mut self) raises:
@@ -1296,7 +1411,14 @@ struct OpenSeesSession:
             )
             require(
                 self.builder.analysis_state.integrator
-                and self.builder.analysis_state.integrator.value().integrator_type == "LoadControl",
+                and (
+                    self.builder.analysis_state.integrator.value().integrator_type == "LoadControl"
+                    or (
+                        not host.python_semantics()
+                        and args.token(1) == "-computeByCommand"
+                        and self.builder.analysis_state.static_analysis
+                    )
+                ),
                 "solid sensitivity analysis requires LoadControl",
             )
             var mode = args.word(1)
@@ -1395,7 +1517,7 @@ struct OpenSeesSession:
         elif id == CommandId.ResponseSpectrumAnalysis:
             return self.response_spectrum(args)
         elif id == CommandId.Eigen:
-            return self.eigen(args)
+            return self.eigen(args, host.python_semantics())
         elif id == CommandId.SetParameter:
             var name = args.word(n - 1)
             var truss = len(self.builder.input.elements) > 0
@@ -1661,15 +1783,12 @@ struct OpenSeesSession:
                 for node in external_nodes(self.builder, tag):
                     values.append(Float64(node))
                 return Reply(values^)
-            if (
-                id == CommandId.EleResponse
-                and not self.opened
-                and n >= 3
-                and self.has_quad_field_response(tag, args.word(2))
-            ):
-                return element_response(
-                    self.solver, command, n, args, self.builder.dimension, "fourNodeQuad", False
-                )
+            if id == CommandId.EleResponse and not self.opened and n >= 3:
+                var field_element = self.field_response_element(tag, args.word(2))
+                if field_element != "":
+                    return element_response(
+                        self.solver, command, n, args, self.builder.dimension, field_element, False
+                    )
             if (
                 id == CommandId.EleResponse
                 and not self.opened
@@ -1692,40 +1811,7 @@ struct OpenSeesSession:
         elif id == CommandId.DomainChange:
             self.settings_changed = True
         elif id == CommandId.UpdateElementDomain:
-            if self.opened:
-                require(
-                    self.builder.analysis_state.static_analysis
-                    and self.builder.analysis_state.integrator
-                    and (
-                        self.builder.analysis_state.integrator.value().integrator_tag
-                        == IntegratorTypeTag.LoadControl
-                    )
-                    and not len(self.builder.input.mp_constraints)
-                    and not len(self.builder.input.equation_constraints),
-                    "live updateElementDomain requires static LoadControl without MPCs",
-                )
-                for element in self.builder.input.elements:
-                    require(
-                        element.type in ["truss", "corotTruss"]
-                        and not element.truss_aux
-                        and not element.actuator
-                        and element.rho == 0.0,
-                        "live updateElementDomain requires massless truss or corotTruss elements",
-                    )
-                var update = SessionCommand("updateElementDomain")
-                update.node_states = self.committed_node_edits.copy()
-                for tag in self.builder.stale_element_coordinates.keys():
-                    if tag in self.builder.analysis_state.removed_nodes:
-                        continue
-                    ref node = self.builder.nodes[tag]
-                    update.node_coordinates[tag] = SIMD[DType.float64, 4](
-                        node.x, node.y, node.z, 0.0
-                    )
-                _ = self.solver.request(update^)
-                self.settings_changed = True
-            for i in range(len(self.builder.input.elements)):
-                self.refresh_truss_reference(i)
-            self.builder.stale_element_coordinates.clear()
+            self.update_element_domain()
         elif id == CommandId.GetTime:
             require(n == 1, "getTime argument count")
             return Reply(self.reported_transient_time.or_else(self.time))
@@ -1808,7 +1894,32 @@ struct OpenSeesSession:
             elif kind == "parameter":
                 return patterns(self.builder, self.commands, command, args, host)
             elif kind in ["node", "element", "ele"]:
-                require(not self.opened, "remove " + kind + " requires a new domain after analyze")
+                if self.opened:
+                    ref state = self.builder.analysis_state
+                    var supported = (
+                        self.builder.dimension == 1
+                        and self.builder.dofs == 1
+                        and state.static_analysis
+                        and state.linear_algorithm
+                        and self.open_constraints in ["Plain", "Transformation"]
+                        and state.integrator
+                        and state.integrator.value().integrator_tag == IntegratorTypeTag.LoadControl
+                        and len(self.builder.input.mp_constraints) == 0
+                    )
+                    for element in self.builder.input.elements:
+                        supported = supported and element.type == "truss" and not element.truss_aux
+                    require(supported, "remove " + kind + " requires a new domain after analyze")
+                    require(n == 3, "remove " + kind + " expects a tag")
+                    var tag = args.integer(2)
+                    if kind == "node":
+                        for element in self.builder.input.elements:
+                            require(
+                                element.id in state.removed_elements
+                                or (element.node_1 != tag and element.node_2 != tag),
+                                "remove all attached elements before removing a node",
+                            )
+                    self.settings_changed = True
+                    self.reactions.clear()
                 return patterns(self.builder, self.commands, command, args, host)
             elif kind == "loadPattern":
                 require(n == 3, "remove loadPattern expects a tag")
@@ -1931,6 +2042,11 @@ struct OpenSeesSession:
                 "convertTextToBinary",
                 "printGID",
             ]
+            or (
+                command == "equalDOF"
+                and self.open_constraints == "Penalty"
+                and self.builder.input.analysis.constraints == "Penalty"
+            )
             or (
                 self.commands.in_pattern
                 and (
@@ -2249,18 +2365,19 @@ struct OpenSeesSession:
             break
         return Reply(List[Float64]())
 
-    def has_quad_field_response(self, tag: Int, response: String) raises -> Bool:
+    def field_response_element(self, tag: Int, response: String) raises -> String:
         if (
             quad_field_response(response) == ""
             or tag in self.builder.analysis_state.removed_elements
         ):
-            return False
+            return ""
         if self.opened:
-            return tag in self.elements and self.elements[tag] in ["fourNodeQuad", "quad"]
+            var kind = self.elements.get(tag, "")
+            return kind if kind in ["fourNodeQuad", "quad", "tri6n"] else ""
         for element in self.builder.input.elements:
-            if element.id == tag:
-                return element.type in ["fourNodeQuad", "quad"]
-        return False
+            if element.id == tag and element.type in ["fourNodeQuad", "quad", "tri6n"]:
+                return element.type
+        return ""
 
     def dispatch[A: CommandArgs](mut self, command: String, args: A) raises -> Reply:
         return self.dispatch(command, args, DefaultHost())
@@ -2312,11 +2429,22 @@ struct OpenSeesSession:
         if command == "updateMaterials" and self.opened:
             var updates = update_truss_materials(self.builder, args, host.python_semantics(), True)
             if len(updates):
-                var request = SessionCommand("updateTrussMaterials")
-                request.truss_material_updates = updates^
+                var request = SessionCommand("updateTrussParameters")
+                request.truss_parameter_updates = updates^
                 _ = self.solver.request(request^)
                 self.settings_changed = True
             return Reply()
+        if command == "updateParameter" and args.count() == 3:
+            var parameter = args.integer(1)
+            if parameter in self.builder.analysis_state.node_parameters:
+                var (node, dof, kind) = self.builder.analysis_state.node_parameters[parameter]
+                var value = args.number(2)
+                if (
+                    kind == "coord"
+                    and self.opened
+                    and (value != self.builder.analysis_state.parameter_values[parameter])
+                ):
+                    self.update_element_domain(node, dof, value)
         if command in ["database", "save", "restore"]:
             return self.database_command(command, args, host.python_semantics())
 
@@ -2342,10 +2470,6 @@ struct OpenSeesSession:
         if spec.session():
             return self.dispatch_session_command(spec, command, args, host)
         if command == "wipe":
-            expect(
-                args.count() == 1 or (args.count() == 2 and args.word(1).lower() == "all"),
-                "expected wipe ?all?",
-            )
             self.close_domain()
             self.recorder_tag = 0
         self.check_builder_command(command, args)
@@ -2371,21 +2495,34 @@ struct OpenSeesSession:
             self.recovered_builder_dimensions = False
         if command == "element" and args.count() >= 2:
             var kind = args.word(1)
-            if kind == "beamWithHinges" and self.builder.dimension == 3:
-                var tag = add_uniform_elastic_hinge_beam(self.builder, args.count(), args)
-                self.uniform_hinge_elements.add(tag)
-                return Reply()
             if args.count() == 6 and kind.lower() in ["truss", "corottruss"]:
                 prepare_truss_section(self.builder, args.integer(5))
-        if len(self.uniform_hinge_elements) > 0:
-            if command == "eleLoad":
-                require(False, "eleLoad with a lowered 3D beamWithHinges")
-            if command == "recorder" and args.count() > 3 and args.word(1) == "Element":
-                for i in range(2, args.count()):
-                    require(
-                        args.token(i) != "section",
-                        "section recorder with a lowered 3D beamWithHinges",
-                    )
+        if command == "equalDOF" and self.opened:
+            require(
+                self.open_constraints == "Penalty"
+                and self.builder.input.analysis.constraints == "Penalty",
+                "equalDOF after the session opened",
+            )
+            var reply = dispatch_builder(self.builder, self.commands, command, args, host)
+            var retained = args.integer(1)
+            var constrained = args.integer(2)
+            var dofs: List[Int] = []
+            var retained_displacement: List[Float64] = []
+            var constrained_displacement: List[Float64] = []
+            for i in range(3, min(args.count(), 9)):
+                var dof = args.integer(i)
+                dofs.append(dof)
+                retained_displacement.append(self.penalty_constraint_displacement(retained, dof))
+                constrained_displacement.append(
+                    self.penalty_constraint_displacement(constrained, dof)
+                )
+            var update = SessionCommand("addPenaltyEqualDof")
+            update.penalty_equal_dof = PenaltyEqualDof(
+                retained, constrained, dofs^, retained_displacement^, constrained_displacement^
+            )
+            _ = self.solver.request(update^)
+            self.settings_changed = True
+            return reply^
         var settings_before = self.solver_settings_signature(command)
         var static_before = self.builder.analysis_state.static_analysis
         var transient_before = self.builder.analysis_state.transient_analysis
@@ -2441,6 +2578,23 @@ struct OpenSeesSession:
             self.refresh_truss_reference(len(self.builder.input.elements) - 1)
         if command in ["parameter", "updateParameter"] and args.count() >= 2:
             var parameter = args.integer(1)
+            if command == "updateParameter" and self.opened:
+                var request = SessionCommand("updateTrussParameters")
+                for element, property in self.builder.analysis_state.solid_parameters.get(
+                    parameter, []
+                ):
+                    if property == "trussArea" and element in self.elements:
+                        request.truss_parameter_updates.append(
+                            ElementParameterUpdate(element, property, args.number(2))
+                        )
+                if request.truss_parameter_updates:
+                    _ = self.solver.request(request^)
+                    self.settings_changed = True
+            if (
+                command == "updateParameter"
+                and parameter in self.builder.analysis_state.load_parameters
+            ):
+                self.pattern_changed = True
             if parameter in self.builder.stochastic.parameters:
                 var (pattern_tag, _) = self.builder.stochastic.parameters[parameter]
                 self.changed_process_series.add(
@@ -2467,6 +2621,13 @@ struct OpenSeesSession:
             if command == "integrator" or command == "wipeAnalysis":
                 self.integrator_changed = True
                 self.failed_increment = None
+            elif (
+                command in ["numberer", "analysis", "constraints"]
+                and self.builder.analysis_state.integrator
+                and self.builder.analysis_state.integrator.value().integrator_tag
+                == IntegratorTypeTag.ExplicitDifference
+            ):
+                self.integrator_changed = True
         elif command == "recorder":
             self.recorder_changed = True
             self.settings_changed = True

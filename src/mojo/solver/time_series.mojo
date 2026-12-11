@@ -35,6 +35,7 @@ struct TimeSeriesInput(ImplicitlyCopyable, Movable):
     var values_count: Int
     var time_offset: Int
     var time_count: Int
+    var sorted_path_times: Bool
     var t_start: Float64
     var t_finish: Float64
     var period: Float64
@@ -61,6 +62,7 @@ struct TimeSeriesInput(ImplicitlyCopyable, Movable):
         self.values_count = 0
         self.time_offset = 0
         self.time_count = 0
+        self.sorted_path_times = False
         self.t_start = 0.0
         self.t_finish = 0.0
         self.period = 0.0
@@ -93,6 +95,13 @@ def find_time_series_input(ts_list: List[TimeSeriesInput], tag: Int) -> Int:
         if ts_list[i].tag == tag:
             return i
     return -1
+
+
+def path_times_increasing(times: List[Float64], offset: Int, count: Int) -> Bool:
+    for i in range(offset + 1, offset + count):
+        if not times[i - 1] < times[i]:
+            return False
+    return True
 
 
 def _path_time_input(ts: TimeSeriesInput, idx: Int, path_time: List[Float64]) raises -> Float64:
@@ -159,7 +168,18 @@ def _eval_unscaled_time_series(
             return 0.0
         if t == time_last:
             return ts.factor * path_values[ts.values_offset + last_idx]
-        for i in range(last_idx):
+        var first = 0
+        var end = last_idx
+        if ts.sorted_path_times:
+            # Restrict the original evaluation to the enclosing interval.
+            # Unvalidated paths keep their original lazy validation behavior.
+            while end - first > 1:
+                var middle = first + (end - first) // 2
+                if t > _path_time_input(ts, middle, path_time):
+                    first = middle
+                else:
+                    end = middle
+        for i in range(first, end):
             var t1 = _path_time_input(ts, i, path_time)
             var t2 = _path_time_input(ts, i + 1, path_time)
             if t2 <= t1:

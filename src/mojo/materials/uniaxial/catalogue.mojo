@@ -1279,8 +1279,8 @@ def lower_concrete[
     comptime if validate:
         if rat == 1.0:
             abort("Concrete02 rat must not be 1")
-        if ets <= 0.0:
-            abort("Concrete02 Ets must be > 0")
+        if ets < 0.0 or (ets == 0.0 and ft != 0.0):
+            abort("Concrete02 Ets must be > 0 when ft is nonzero")
     return UniMaterialDef(
         UniMaterialTypeTag.Concrete02, fpc, epsc0, fpcu, epscu, rat, ft, ets, 0.0, 0.0, 0.0, 0.0
     )

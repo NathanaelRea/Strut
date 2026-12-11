@@ -4,10 +4,12 @@
   "entry_tcl": "tests/fixtures/opensees/upstream/OpenSeesSource/EXAMPLES/Reliability/truss.tcl",
   "tcl_source_version": "3.7.1",
   "source_url": "https://github.com/OpenSees/OpenSees/blob/6e55293513192aa05c7e1205e66a5a1a1ed088c4/EXAMPLES/Reliability/truss.tcl",
-  "enabled": false,
+  "enabled": true,
   "parity_mode": "step",
   "replay_tcl": "live",
-  "disabled_reason": "Strut reports parameter: unsupported random-variable parameter object binding. OpenSees reports missing FOSM gradients, then runs importance sampling.",
-  "reference_runnable": true,
-  "expected_parity_error": "parameter: unsupported random-variable parameter object binding"
+  "compare_text_reports": [
+    "truss_FORM.out",
+    "truss_SIM1.out",
+    "truss_SIM2.out"
+  ]
 }

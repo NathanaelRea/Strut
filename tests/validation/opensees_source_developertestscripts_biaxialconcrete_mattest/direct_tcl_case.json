@@ -4,12 +4,10 @@
   "entry_tcl": "tests/fixtures/opensees/upstream/OpenSeesSource/EXAMPLES/DeveloperTestScripts/BiaxialConcrete_matTest.tcl",
   "tcl_source_version": "3.7.1",
   "source_url": "https://github.com/OpenSees/OpenSees/blob/6e55293513192aa05c7e1205e66a5a1a1ed088c4/EXAMPLES/DeveloperTestScripts/BiaxialConcrete_matTest.tcl",
-  "enabled": false,
+  "enabled": true,
   "parity_mode": "step",
   "replay_tcl": "live",
-  "disabled_reason": "Pinned OpenSees passes the cyclic force checks. Strut rejects the builder state on the first displacement-control analyze in the mixed Truss2 and truss model.",
   "reference_runnable": true,
-  "expected_parity_error": "analyze: unsupported builder state",
   "tcl_postlude": [
     "getTime",
     "nodeDisp 2 1",

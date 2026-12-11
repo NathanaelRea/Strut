@@ -12,33 +12,16 @@ SOURCE_ROOT = FIXTURES / SOURCE_FIXTURE
 INVENTORY = FIXTURES / "source_examples.json"
 
 
-# A test checks each diagnostic so a new failure does not inherit an old xfail.
-SOURCE_STRUT_FAILURES = {
-    "source_example3_3": "recorder: expected a string argument",
-    "source_example5_1": "pattern missing for multiple time_series",
-    "source_example6_1": "block2D: unsupported quad material or load form",
-    "source_example7_1": "block2D: unsupported block2D shell section form",
-    "source_example8_1": "block3D: unsupported stdBrick body force form",
-    "source_bending_tri6n": "IndexError: list index out of range",
-    "source_reliability_portalframe": "eleLoad: unsupported eleLoad type beamUniform",
-    "source_reliability_truss2": "parameter: uniaxial J2 parameter requires a truss",
-    "source_benchmark_python_sparse": "block3D: unsupported stdBrick body force form",
-    "source_benchmark_python_sparse_eigen": "block3D: unsupported stdBrick body force form",
-    "source_solverdomainchange": "remove: unsupported remove element requires a new domain after analyze",
-}
 SOURCE_MPI_CASE = "source_example_mpi_paralleltruss_explicit"
 MPI_LAUNCHER_ENV = "STRUT_OPENSEESPY_MPI_LAUNCHER"
 FULL_BEARING_CASE = "source_triplefrictionpendulumx_transient"
 SOURCE_UNBENCHMARKABLE = {
-    SOURCE_MPI_CASE: "The script requires two MPI ranks and Strut exposes one.",
     FULL_BEARING_CASE: "The full published transient is an opt-in diagnostic because the pinned wheel can crash or hang.",
-    "source_reliability_portalframe": "The pinned wheel's FORM analysis does not converge.",
-    "source_solverdomainchange": "The pinned wheel fails the repeated UmfPack resize assertions.",
 }
 
 
 def check_mpi_rank(rank, calls):
-    """Check that a wheel rank solved the published two-rank truss model."""
+    """Check that a rank solved the published two-rank truss model."""
     by_name = {call["name"]: call for call in calls}
     if (
         by_name.get("getPID", {}).get("return") != rank

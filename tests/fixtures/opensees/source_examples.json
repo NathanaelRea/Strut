@@ -366,7 +366,10 @@
   "TclPlaneTruss/example2.tcl": ["opensees_source_tclplanetruss_example2"],
   "TclPlaneTruss/myCommands.cpp": "Native TclPlaneTruss model builder and command implementations.",
   "TeraGridExamples/Example1.tcl": ["opensees_source_teragridexamples_example1"],
-  "TeraGridExamples/Example2.tcl": ["opensees_source_teragridexamples_example2"],
+  "TeraGridExamples/Example2.tcl": [
+    "opensees_source_teragridexamples_example2",
+    "opensees_source_teragridexamples_example2_garigliano_we"
+  ],
   "TeraGridExamples/Example3.tcl": [
     "opensees_source_teragridexamples_example3",
     "opensees_source_teragridexamples_example3_garigliano_we"

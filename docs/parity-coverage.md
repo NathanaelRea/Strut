@@ -986,7 +986,7 @@ its separate NGA-West2 service, which requires registration and login.
 
 The standalone audit cannot execute live solver queries. A live or multi-domain manifest marked Replay incomplete can still run successfully through the harness. The fixture links point to their manifests so the prelude, replay mode, default-suite status and provenance are visible.
 
-The 3D beamWithHinges case compares both end sections. Strut normalizes this uniform elastic member to three Lobatto points, so the four interior HingeRadau points are unavailable to its recorders. The tri31 cases are elastic. The pinned Tcl circular patch command requires two explicit angles, so angle omission is Strut-only. The circular layer case compares both the default full circle and a partial arc.
+The 3D `beamWithHinges` case compares both end sections and an interior HingeRadau section. The tri31 cases are elastic. The pinned Tcl circular patch command requires two explicit angles, so angle omission is Strut-only. The circular layer case compares both the default full circle and a partial arc.
 
 ## Prescribed paths
 

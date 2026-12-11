@@ -1,3 +1,4 @@
+from solver.rocking_numeric import RockingUMFPACK
 from solver.huge_pages import copy_huge, reserve_huge, resize_huge
 from solver.simd_contiguous import FLOAT64_REDUCTION_WIDTH
 from std.algorithm import vectorize
@@ -460,6 +461,8 @@ struct LinearSolverBackend(ElementMatrixSink, Movable):
     var superlu_np_row: Int
     var superlu_np_col: Int
     var superlu_perm_spec: Int
+    var use_rocking_umfpack: Bool
+    var rocking_umfpack: RockingUMFPACK
     var umfpack_factor_once: Bool
     var umfpack_print_time: Bool
     var umfpack_lvalue_fact: Int
@@ -556,6 +559,8 @@ struct LinearSolverBackend(ElementMatrixSink, Movable):
         self.superlu_np_row = -1
         self.superlu_np_col = -1
         self.superlu_perm_spec = -1
+        self.use_rocking_umfpack = False
+        self.rocking_umfpack = RockingUMFPACK()
         self.umfpack_factor_once = False
         self.umfpack_print_time = False
         self.umfpack_lvalue_fact = -1
@@ -3826,7 +3831,18 @@ def _factorize_loaded_unmeasured(
         ):
             return False
     elif backend.system_tag == AnalysisSystemTag.UmfPack:
-        if not _try_factorize_sparse_ldlt(backend) and not _factorize_sparse_unsymmetric_loaded(
+        if backend.use_rocking_umfpack:
+            try:
+                if not backend.rocking_umfpack.factorize(
+                    backend.free_count,
+                    backend.sparse_col_start,
+                    backend.sparse_row_indices,
+                    backend.sparse_values,
+                ):
+                    return False
+            except:
+                return False
+        elif not _try_factorize_sparse_ldlt(backend) and not _factorize_sparse_unsymmetric_loaded(
             backend
         ):
             return False
@@ -4016,6 +4032,19 @@ def _solve(mut backend: LinearSolverBackend, rhs: List[Float64], mut solution_ou
         solution_out.resize(len(rhs), 0.0)
         for i in range(len(rhs)):
             solution_out[i] = rhs[i]
+        return
+
+    if (
+        backend.use_rocking_umfpack
+        and not backend.gpu_required
+        and backend.system_tag == AnalysisSystemTag.UmfPack
+    ):
+        _ensure_vector_storage(solution_out, backend.free_count)
+        try:
+            if not backend.rocking_umfpack.solve(rhs, solution_out):
+                abort("RockingBC UMFPACK solve failed")
+        except error:
+            abort(String(error))
         return
 
     if backend.system_tag == AnalysisSystemTag.Diagonal:

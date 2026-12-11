@@ -11,7 +11,6 @@ from opensees_source_python import (
     SOURCE_MPI_CASE,
     SOURCE_FIXTURE,
     SOURCE_ROOT,
-    SOURCE_STRUT_FAILURES,
     SOURCE_UNBENCHMARKABLE,
     source_examples,
 )
@@ -207,22 +206,7 @@ def test_opensees_source_python_inventory():
         for case in entry
     ]
     assert len(names) == len(set(names))
-    assert (
-        SOURCE_STRUT_FAILURES.keys() | SOURCE_UNBENCHMARKABLE.keys()
-    ) <= source_examples().keys()
-
-
-def source_example_params():
-    for case in sorted(source_examples().keys() - {FULL_BEARING_CASE}):
-        reason = SOURCE_STRUT_FAILURES.get(case)
-        if case == SOURCE_MPI_CASE:
-            reason = SOURCE_UNBENCHMARKABLE[case]
-        marks = (
-            pytest.mark.xfail(strict=True, raises=ExpectedExampleFailure, reason=reason)
-            if reason
-            else ()
-        )
-        yield pytest.param(case, marks=marks)
+    assert SOURCE_UNBENCHMARKABLE.keys() <= source_examples().keys()
 
 
 @pytest.fixture(scope="session")
@@ -233,19 +217,15 @@ def source_reference_backend():
 
 @pytest.mark.source_example
 @pytest.mark.requires_pinned_fixtures(SOURCE_FIXTURE)
-@pytest.mark.parametrize("case", list(source_example_params()))
+@pytest.mark.parametrize(
+    "case", sorted(source_examples().keys() - {FULL_BEARING_CASE, SOURCE_MPI_CASE})
+)
 def test_opensees_source_python_examples(
     case, source_reference_backend, strut_backend, tmp_path
 ):
     baseline = tmp_path / "reference"
     baseline.mkdir()
     expected = capture(case, source_reference_backend, baseline, env=CPU_ENV)
-    if case == SOURCE_MPI_CASE:
-        if any(
-            call["name"] == "getNP" and call.get("return") == 1
-            for call in expected.calls
-        ):
-            raise ExpectedExampleFailure(SOURCE_UNBENCHMARKABLE[case])
     if case == "source_solverdomainchange":
         # The release accepts the example but fails at UmfPack's domain resizing.
         # Keep the prescribed assertions for every other upstream solver.
@@ -258,13 +238,7 @@ def test_opensees_source_python_examples(
         )
     actual_path = tmp_path / "actual"
     actual_path.mkdir()
-    try:
-        actual = capture(case, strut_backend, actual_path, env=CPU_ENV)
-    except RuntimeError as exc:
-        if case in SOURCE_STRUT_FAILURES and SOURCE_STRUT_FAILURES[case] in str(exc):
-            if case != "source_bending_tri6n" or "stressAtNodes_ele1[0]" in str(exc):
-                raise ExpectedExampleFailure(str(exc)) from exc
-        raise
+    actual = capture(case, strut_backend, actual_path, env=CPU_ENV)
     failures = compare(expected, actual)
     assert not failures, "\n".join([*failures, actual.stdout, actual.stderr])
 
@@ -272,12 +246,17 @@ def test_opensees_source_python_examples(
 if launcher := os.getenv(MPI_LAUNCHER_ENV):
 
     @pytest.mark.requires_pinned_fixtures(SOURCE_FIXTURE)
-    def test_opensees_source_python_mpi(source_reference_backend, tmp_path):
-        # capture verifies both ranks joined, solved each step and returned node 4's response.
-        capture(
-            SOURCE_MPI_CASE,
-            source_reference_backend,
-            tmp_path,
-            env=CPU_ENV,
-            mpi_launcher=launcher,
+    def test_opensees_source_python_mpi(
+        source_reference_backend, strut_backend, tmp_path
+    ):
+        baseline = tmp_path / "reference"
+        baseline.mkdir()
+        actual_path = tmp_path / "actual"
+        actual_path.mkdir()
+        options = {"env": CPU_ENV, "mpi_launcher": launcher}
+        expected = capture(
+            SOURCE_MPI_CASE, source_reference_backend, baseline, **options
         )
+        actual = capture(SOURCE_MPI_CASE, strut_backend, actual_path, **options)
+        failures = compare(expected, actual)
+        assert not failures, "\n".join([*failures, actual.stdout, actual.stderr])

@@ -6,14 +6,18 @@
   "tcl_source_version": "3.7.1",
   "parity_mode": "step",
   "replay_tcl": "live",
-  "enabled": false,
-  "disabled_reason": "Redirects the upstream home-directory source path to the bundled helper. OpenSees builds the frame and reaches FORM, where a random-variable gradient is undefined. Strut rejects the node-coordinate random-variable parameter binding before analysis.",
-  "expected_parity_error": "parameter: unsupported random-variable parameter object binding",
+  "enabled": true,
   "tcl_prelude": [
     "rename source strut_original_source",
     "proc source {args} {",
     "    if {$args eq {~/utility/DiscretizeMember.tcl}} {set args [list DiscretizeMember.tcl]}",
     "    uplevel 1 [list strut_original_source {*}$args]",
     "}"
-  ]
+  ],
+  "compare_text_reports": [
+    "steelFrame.out"
+  ],
+  "parity_empty_query_rows": {
+    "ConvergenceCheckLog.txt": 0
+  }
 }

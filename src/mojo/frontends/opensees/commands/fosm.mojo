@@ -1,8 +1,13 @@
 from std.ffi import external_call
-from std.math import sqrt
+from std.math import sqrt, exp
 from std.pathlib import Path
 from frontends.opensees.args import CommandArgs, expect
-from .random_variables import ReliabilityTransformation, RandomVariable, _normal_quantile
+from .random_variables import (
+    ReliabilityTransformation,
+    RandomVariable,
+    _normal_quantile,
+    reliability_tag_order,
+)
 
 
 trait FosmHost:
@@ -25,7 +30,8 @@ trait FosmHost:
 
 
 def _format(value: Float64, var format: String, width: Int) -> String:
-    var buffer = Array[Byte, 80](uninitialized=True)
+    # A fixed-format Float64 can have 309 digits before the decimal point.
+    var buffer = Array[Byte, 384](uninitialized=True)
     var size = external_call["strfromd", Int32](
         buffer.unsafe_ptr(), UInt(len(buffer)), format.as_c_string_span().ptr(), value
     )
@@ -59,13 +65,13 @@ def run_fosm[
     variables: Dict[Int, RandomVariable],
     bindings: Dict[Int, Int],
     transformation: ReliabilityTransformation,
+    implicit_gradient: Bool = False,
 ) raises -> String:
     var rv_tags = List[Int](length=len(variables), fill=0)
     for tag in variables.keys():
         expect(tag in bindings, "FOSM requires a parameter for random variable " + String(tag))
         rv_tags[variables[tag].index] = tag
-    var report_tags = rv_tags.copy()
-    sort(report_tags)
+    var report_tags = reliability_tag_order(rv_tags)
     var lsf_tags = _limit_state_tags(transformation)
     var means: List[Float64] = []
     var deviations: List[Float64] = []
@@ -108,20 +114,28 @@ def run_fosm[
     for i in range(len(lsf_tags)):
         var lsf = lsf_tags[i]
         expression = transformation.limit_states[lsf].expression
+        ref expressions = transformation.limit_states[lsf].gradients
         var gradient: List[Float64] = []
         var norm_squared = 0.0
         for j in range(len(rv_tags)):
-            var parameter = bindings[rv_tags[j]]
-            var step = 0.001 * deviations[j]
-            expect(step > 0.0, "zero random variable perturbation")
-            host.set_parameter(parameter, means[j] + step)
-            var value: Float64
-            try:
-                host.run_evaluator()
-                value = host.evaluate(expression)
-            finally:
-                host.set_parameter(parameter, means[j])
-            var derivative = (value - estimates[i]) / step
+            var derivative: Float64
+            if implicit_gradient:
+                if rv_tags[j] not in expressions:
+                    Path(filename).write_text("")
+                    return expression^
+                derivative = host.evaluate(expressions[rv_tags[j]])
+            else:
+                var parameter = bindings[rv_tags[j]]
+                var step = 0.001 * deviations[j]
+                expect(step > 0.0, "zero random variable perturbation")
+                host.set_parameter(parameter, means[j] + step)
+                var value: Float64
+                try:
+                    host.run_evaluator()
+                    value = host.evaluate(expression)
+                finally:
+                    host.set_parameter(parameter, means[j])
+                derivative = (value - estimates[i]) / step
             gradient.append(derivative)
             var scaled = derivative * deviations[j]
             norm_squared += scaled * scaled
@@ -200,7 +214,8 @@ def save_importance_samples[
     transformation: ReliabilityTransformation,
 ) raises -> String:
     expect(args.count() >= 2, "importance sampling requires an output file")
-    var analysis_type = String()
+    var analysis_type = String("failureProbability")
+    var target_cov = 0.05
     var max_samples = 1000
     var i = 2
     while i + 1 < args.count():
@@ -214,13 +229,14 @@ def save_importance_samples[
         elif option == "-print":
             expect(args.integer(i + 1) == 0, "saveGvalues supports -print 0")
         elif option == "-targetCOV":
-            _ = args.number(i + 1)
+            target_cov = args.number(i + 1)
         else:
             raise Error("unknown importance sampling option " + option)
         i += 2
     expect(
-        i == args.count() and analysis_type == "saveGvalues",
-        "supported sampling type is saveGvalues",
+        i == args.count()
+        and analysis_type in ["saveGvalues", "failureProbability", "responseStatistics"],
+        "unsupported importance sampling type",
     )
 
     var count = len(variables)
@@ -231,8 +247,9 @@ def save_importance_samples[
         ref rv = variables[tag]
         expect(tag in bindings, "sampling requires a parameter for random variable " + String(tag))
         rv_tags[rv.index] = tag
-        center[rv.index] = rv.to_standard_normal(rv.start_value)
-        host.set_parameter(bindings[tag], rv.start_value)
+        var start = rv.mean() if analysis_type == "responseStatistics" else rv.start_value
+        center[rv.index] = rv.to_standard_normal(start)
+        host.set_parameter(bindings[tag], start)
     if correlated:
         expect(
             len(transformation.cholesky) == count, "changed probability transformation dimension"
@@ -248,7 +265,16 @@ def save_importance_samples[
     var point = List[Float64](length=count, fill=0.0)
     # ImportanceSamplingAnalysis initializes the first sample with seed 1.
     external_call["srand", NoneType](UInt32(1))
-    for _ in range(max(2, max_samples)):
+    var samples = 0
+    var mean = List[Float64](length=len(lsf_tags), fill=0.0)
+    var total = mean.copy()
+    var squares = mean.copy()
+    var cov = mean.copy()
+    var stdv = mean.copy()
+    var current = mean.copy()
+    var estimates = analysis_type != "saveGvalues"
+    for sample in range(1, max(2, max_samples) + 1):
+        samples = sample
         for j in range(count):
             var probability = Float64(external_call["rand", Int32]()) / 2147483647.0
             if probability == 0.0:
@@ -271,10 +297,124 @@ def save_importance_samples[
             host.run_evaluator()
         except:
             converged = False
-        for tag in lsf_tags:
-            expression = transformation.limit_states[tag].expression
+        var weight = 1.0
+        if analysis_type == "failureProbability":
+            var log_weight = 0.0
+            for j in range(count):
+                log_weight += center[j] * (0.5 * center[j] - point[j])
+            weight = exp(log_weight)
+        var highest_cov = 0.0
+        for i in range(len(lsf_tags)):
+            expression = transformation.limit_states[lsf_tags[i]].expression
             var value = host.evaluate(expression) if converged else -1.0
-            report += _format(value, "%.6e", 0) + "  "
-        report += "\n"
+            if not estimates:
+                report += _format(value, "%.6e", 0) + "  "
+                continue
+            var q = (
+                weight if value < 0.0 else 0.0
+            ) if analysis_type == "failureProbability" else value
+            current[i] = q
+            total[i] += q
+            squares[i] += q * q
+            if total[i] > 0.0:
+                mean[i] = total[i] / Float64(sample)
+                var ss = squares[i] - mean[i] * total[i]
+                cov[i] = sqrt(max(0.0, ss)) / Float64(sample) / mean[i]
+                if sample == 1:
+                    stdv[i] = 1.0
+                elif ss > 0.0:
+                    stdv[i] = sqrt(ss / Float64(sample - 1))
+            highest_cov = max(highest_cov, cov[i])
+        if not estimates:
+            report += "\n"
+        elif sample >= 2 and highest_cov > 0.0 and highest_cov <= target_cov:
+            break
+
+    if estimates:
+        var border = String(
+            "#######################################################################\n"
+        )
+        var blank = String(
+            "#                                                                     #\n"
+        )
+        for i in range(len(lsf_tags)):
+            report += (
+                border
+                + "#  SAMPLING ANALYSIS RESULTS, LIMIT-STATE FUNCTION NUMBER   "
+                + _pad(String(lsf_tags[i]), 4)
+                + "      #\n"
+                + blank
+            )
+            if mean[i] == 0.0:
+                report += (
+                    "#  Failure did not occur, or zero response!                           #\n"
+                )
+            elif analysis_type == "failureProbability":
+                report += (
+                    "#  Reliability index beta: ............................ "
+                    + _format(-_normal_quantile(mean[i]), "%.5g", 12)
+                    + "  #\n"
+                )
+                report += (
+                    "#  Estimated probability of failure pf_sim: ........... "
+                    + _format(mean[i], "%.5g", 12)
+                    + "  #\n"
+                )
+                report += (
+                    "#  Number of simulations: ............................. "
+                    + _pad(String(samples), 12)
+                    + "  #\n"
+                )
+                report += (
+                    "#  Coefficient of variation (of pf): .................. "
+                    + _format(cov[i], "%.5g", 12)
+                    + "  #\n"
+                )
+            else:
+                report += (
+                    "#  Estimated mean: .................................... "
+                    + _format(mean[i], "%.5g", 12)
+                    + "  #\n"
+                )
+                report += (
+                    "#  Estimated standard deviation: ...................... "
+                    + _format(stdv[i], "%.5g", 12)
+                    + "  #\n"
+                )
+            report += blank + border + "\n\n"
+        if analysis_type == "responseStatistics":
+            report += (
+                border
+                + "#  RESPONSE CORRELATION COEFFICIENTS                                  #\n"
+                + blank
+            )
+            if len(lsf_tags) == 1:
+                report += (
+                    "#  Only one limit-state function!                                     #\n"
+                )
+            else:
+                report += (
+                    "#   gFun   gFun     Correlation                                       #\n"
+                )
+                for i in range(len(lsf_tags)):
+                    for j in range(i + 1, len(lsf_tags)):
+                        var denom = (squares[i] - total[i] * total[i] / Float64(samples)) * (
+                            squares[j] - total[j] * total[j] / Float64(samples)
+                        )
+                        # The upstream cross sum stores only the final product.
+                        var corr = (
+                            current[i] * current[j] - total[i] * total[j] / Float64(samples)
+                        ) / sqrt(denom) if denom > 0 else 0.0
+                        report += (
+                            "#    "
+                            + _pad(String(lsf_tags[i]), 3)
+                            + "    "
+                            + _pad(String(lsf_tags[j]), 3)
+                            + "     "
+                            + ("-" if corr < 0.0 else " ")
+                            + _format(abs(corr), "%.7f", 11)
+                            + "                                      #\n"
+                        )
+            report += blank + border + "\n\n"
     Path(args.word(1)).write_text(report)
     return expression^
