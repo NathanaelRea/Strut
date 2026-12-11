@@ -40,7 +40,7 @@ def append_final_modal_stage(mut self: CaseBuilder):
 def solve_eigen(
     mut self: CaseBuilder, modes: Int, standard: Bool, largest: Bool
 ) raises -> List[Float64]:
-    var use_engine = standard or (self.dimension == 3 and self.dofs == 6)
+    var use_engine = standard or self.dimension == 3
     if self.input.analysis.tcl_static_plain_handler and len(self.input.stages) > 0:
         ref prior = self.input.stages[len(self.input.stages) - 1]
         use_engine = use_engine or len(prior.pattern.sp_constraints) > 0

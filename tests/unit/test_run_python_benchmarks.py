@@ -90,6 +90,7 @@ def test_opensees_source_python_benchmark_suite(tmp_path):
     assert summary["metadata"]["benchmark_suite"] == "opensees_source"
     assert {case["name"] for case in summary["cases"]} == {
         "source_benchmark_python_sparse",
+        "source_benchmark_python_sparse_eigen",
         "source_bending_quad9n",
         "source_bending_tri6n",
         "source_example1_1",
