@@ -4,14 +4,12 @@
   "entry_tcl": "tests/fixtures/opensees/upstream/OpenSeesSource/EXAMPLES/SmallMP/Example.tcl",
   "tcl_source_version": "3.7.1",
   "source_url": "https://github.com/OpenSees/OpenSees/blob/6e55293513192aa05c7e1205e66a5a1a1ed088c4/EXAMPLES/SmallMP/Example.tcl",
-  "enabled": false,
+  "enabled": true,
   "parity_mode": "step",
   "replay_tcl": "live",
   "tcl_prelude": [
     "cd [file dirname [info script]]"
   ],
-  "status": "benchmark",
   "reference_runnable": true,
-  "expected_parity_error": "GM/KAU086-N.out mismatch",
-  "disabled_reason": "Both engines completed all 59 ground motions. The KAU086-N displacement exceeds the step tolerance at recorder row 18535 by about 2.4e-9 in displacement. The El Centro case covers the same model in routine parity runs."
+  "notes": "Runs all 59 published ground motions with the original model, load scaling, and full displacement histories."
 }

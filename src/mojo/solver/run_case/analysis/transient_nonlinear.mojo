@@ -1467,7 +1467,11 @@ def run_transient_nonlinear(
             break
 
     var has_bearings_using_trial_velocity = False
+    var has_force_beam_column2d = False
     for element in typed_elements:
+        has_force_beam_column2d = (
+            has_force_beam_column2d or element.type_tag == ElementTypeTag.ForceBeamColumn2d
+        )
         if element.friction.kind != 0 or len(element.rubber_bearing) != 0:
             has_bearings_using_trial_velocity = True
         if len(element.n4_biaxial) != 0 and element.has_viscous_material:
@@ -1491,8 +1495,16 @@ def run_transient_nonlinear(
         or len(matrix_link_pdelta) != 0
         or len(domain.assembly.clients) > 0
     )
-    var incremental_newmark = not standard_newmark or (
-        one_correction or needs_trial_velocity or has_soil_materials or (ndm == 3 and ndf == 6)
+    # With small corrections, subtracting absolute displacements loses
+    # precision in the inertia residual. Follow Newmark::update and
+    # accumulate each correction in velocity and acceleration.
+    var incremental_newmark = (
+        not standard_newmark
+        or one_correction
+        or needs_trial_velocity
+        or has_soil_materials
+        or has_force_beam_column2d
+        or (ndm == 3 and ndf == 6)
     )
     var parallel_numbering = uses_single_rank_graph_numberer(analysis.numberer_tag)
     var use_opensees_numbering = parallel_numbering or (
