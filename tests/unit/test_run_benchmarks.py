@@ -1684,6 +1684,96 @@ def test_wall_time_strut_rejects_replay_without_recorders(monkeypatch, tmp_path)
         )
 
 
+def test_wall_time_strut_accepts_declared_files_in_fresh_replay_bundles(
+    monkeypatch, tmp_path
+):
+    target = tmp_path / "out"
+    source = tmp_path / "staged"
+    source.mkdir()
+    entry = source / "driver.tcl"
+    entry.write_text("puts initial\n")
+
+    def run(cmd, *, cwd, **kwargs):
+        assert cwd == target
+        trial = Path(cmd[2])
+        assert trial == target / "bundle" / entry.name
+        assert trial.read_text() == "puts initial\n"
+        assert not (trial.parent / "values.out").exists()
+        trial.write_text("# script edited the mirror\n")
+        (trial.parent / "values.out").write_text("42\n")
+        (target / "report.out").write_text("expected report\n")
+        (target / ".direct_tcl_recorders.json").write_text("{}")
+
+    monkeypatch.setattr(run_benchmarks, "run", run)
+    result = run_benchmarks._run_benchmark_pass(
+        entry={
+            "interactive_tcl": str(entry),
+            "replay_tcl": "live",
+            "strut_tcl_bundle": str(source),
+            "replay_files": ["values.out", "report.out"],
+        },
+        engine="strut",
+        target=target,
+        launch=[str(tmp_path / "strut")],
+        env={},
+        verbose=False,
+        repeat=2,
+        warmup=1,
+    )
+    assert result["repeats"] == 2
+    assert (target / "values.out").read_text() == "42\n"
+    assert entry.read_text() == "puts initial\n"
+
+
+@pytest.mark.parametrize(
+    ("index", "options", "files", "error"),
+    [
+        ({}, {}, {"unrelated.out": "1\n"}, "recorder output is missing"),
+        (
+            {},
+            {"replay_files": ["expected.out"]},
+            {"unrelated.out": "1\n"},
+            "declared output is missing: expected.out",
+        ),
+        (
+            {"missing.out": {}},
+            {"replay_files": ["expected.out"]},
+            {"expected.out": ""},
+            "recorder output is missing",
+        ),
+        (
+            {},
+            {"replay_empty_query_rows": {"query.out": 2}},
+            {"query.out": "\n"},
+            "expected 2 blank rows: query.out",
+        ),
+        (
+            {},
+            {"replay_empty_query_rows": {"query.out": 2}},
+            {"query.out": "1\n\n"},
+            "expected 2 blank rows: query.out",
+        ),
+    ],
+)
+def test_replay_checks_every_required_output(tmp_path, index, options, files, error):
+    (tmp_path / ".direct_tcl_recorders.json").write_text(json.dumps(index))
+    for path, contents in files.items():
+        (tmp_path / path).write_text(contents)
+    with pytest.raises(ValueError, match=error):
+        run_benchmarks._check_replay_outputs(options, tmp_path, tmp_path)
+
+
+def test_replay_accepts_declared_empty_query_files(tmp_path):
+    (tmp_path / ".direct_tcl_recorders.json").write_text("{}")
+    (tmp_path / "empty.out").write_text("")
+    (tmp_path / "blank-rows.out").write_text("\n\n")
+    run_benchmarks._check_replay_outputs(
+        {"replay_empty_query_rows": {"empty.out": 0, "blank-rows.out": 2}},
+        tmp_path,
+        tmp_path,
+    )
+
+
 def test_wall_time_opensees_requires_completion_marker(monkeypatch, tmp_path):
     target = tmp_path / "out"
 

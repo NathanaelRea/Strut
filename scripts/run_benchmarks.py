@@ -2223,6 +2223,21 @@ def _prepare_benchmark_case(
             if replay_mode or case.interactive_tcl:
                 entry.update(interactive_tcl=strut_entry, replay_tcl=replay_mode)
                 entry["strut_tcl_mode"] = "live"
+                if replay_mode:
+                    entry["strut_tcl_bundle"] = str(
+                        results_root / "tcl" / "strut" / case.name
+                    )
+                    entry["replay_files"] = list(
+                        dict.fromkeys(
+                            [
+                                *data.get("compare_files", []),
+                                *data.get("compare_text_reports", []),
+                            ]
+                        )
+                    )
+                    entry["replay_empty_query_rows"] = data.get(
+                        "parity_empty_query_rows", {}
+                    )
             else:
                 entry["input_tcl"] = strut_entry
                 entry["strut_tcl_mode"] = "batch"
@@ -2251,6 +2266,37 @@ def _strut_command(binary: str, entry: dict, target: Path) -> list[str]:
     return [binary, "--input", entry.get("strut_input", entry["json"]), *output_args]
 
 
+def _check_replay_outputs(entry: dict, target: Path, script_dir: Path) -> None:
+    recorder_index = target / ".direct_tcl_recorders.json"
+    if not recorder_index.is_file():
+        raise ValueError("Strut did not write its replay recorder index.")
+    outputs = json.loads(recorder_index.read_text())
+    if not isinstance(outputs, dict):
+        raise ValueError("Strut replay recorder index is not an output map.")
+    empty_queries = entry.get("replay_empty_query_rows", {})
+    declared = entry.get("replay_files", ())
+    if not (outputs or declared or empty_queries) or any(
+        not (target / name).is_file() for name in outputs
+    ):
+        raise ValueError("Strut replay recorder output is missing.")
+    for name in declared:
+        destination = target / name
+        if destination.is_file():
+            continue
+        source = script_dir / name
+        if not source.is_file():
+            raise ValueError(f"Strut replay declared output is missing: {name}")
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, destination)
+    for name, expected in empty_queries.items():
+        output = target / name
+        if not output.is_file():
+            raise ValueError(f"Strut replay declared query output is missing: {name}")
+        rows = output.read_text().splitlines()
+        if len(rows) != expected or any(row.strip() for row in rows):
+            raise ValueError(f"Strut replay expected {expected} blank rows: {name}")
+
+
 def _run_benchmark_pass(
     *,
     entry: dict,
@@ -2265,7 +2311,7 @@ def _run_benchmark_pass(
     compute_only: bool = False,
 ) -> dict:
     reference = engine in {"opensees", "openseesmp"}
-    bundle = entry.get("tcl_bundle") if reference else None
+    bundle = entry.get("tcl_bundle" if reference else "strut_tcl_bundle")
     if reference:
         cmd = [*launch, entry["tcl"]]
     else:
@@ -2279,15 +2325,26 @@ def _run_benchmark_pass(
     for index in range(warmup + repeat):
         ensure_clean_dir(target)
         trial_cmd = cmd
+        script_dir = Path(entry.get("interactive_tcl", ".")).parent
         if bundle:
             # Tcl can read relative inputs and write beside them. Give each
             # sample a fresh bundle inside its output directory before timing.
             trial_bundle = target / "bundle"
             shutil.copytree(bundle, trial_bundle, symlinks=True)
-            script = trial_bundle / Path(entry["tcl"]).relative_to(bundle)
+            script = trial_bundle / Path(
+                entry["tcl" if reference else "interactive_tcl"]
+            ).relative_to(bundle)
+            script_dir = script.parent
             for name in ("Data", "data"):
                 (script.parent / name).mkdir(exist_ok=True)
-            trial_cmd = [*launch, str(script)]
+            if reference:
+                trial_cmd = [*launch, str(script)]
+            else:
+                trial_cmd = _strut_command(
+                    launch[0], {**entry, "interactive_tcl": str(script)}, target
+                )
+                if compute_only:
+                    trial_cmd.append("--compute-only")
         if profile_path is not None and index == warmup + repeat - 1:
             trial_cmd = [*trial_cmd, "--profile", str(profile_path)]
         start = time.perf_counter()
@@ -2305,12 +2362,7 @@ def _run_benchmark_pass(
                 f"{ENGINE_LABELS[engine]} did not reach the Tcl wrapper's completion marker."
             )
         if not compute_only and not reference and entry.get("replay_tcl"):
-            recorder_index = target / ".direct_tcl_recorders.json"
-            if not recorder_index.is_file():
-                raise ValueError("Strut did not write its replay recorder index.")
-            outputs = json.loads(recorder_index.read_text())
-            if not outputs or any(not (target / name).is_file() for name in outputs):
-                raise ValueError("Strut replay recorder output is missing.")
+            _check_replay_outputs(entry, target, script_dir)
         analysis_us = (
             _read_analysis_us(timing_file) if compute_only or index >= warmup else None
         )
