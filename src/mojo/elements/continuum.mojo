@@ -1576,6 +1576,33 @@ struct ContinuumElement(Copyable, Movable):
         self.trial_force = force.copy()
         return force^
 
+    def elastic_brick_resisting_force(self, u: List[Float64]) -> List[Float64]:
+        var result = self.body_force.copy()
+        for i in range(self.dofs):
+            result[i] = -result[i]
+        for p in range(len(self.strains)):
+            ref b = self.strains[p]
+            var strain = J2Vector(fill=0.0)
+            for node in range(0, self.dofs, 3):
+                for component in range(6):
+                    var row = component * self.dofs + node
+                    strain[component] += (
+                        b[row] * (u[node] - u[0])
+                        + b[row + 1] * (u[node + 1] - u[1])
+                        + b[row + 2] * (u[node + 2] - u[2])
+                    )
+            var stress = J2Vector(fill=0.0)
+            for i in range(6):
+                for j in range(6):
+                    stress[i] += self.tangent[6 * i + j] * strain[j]
+                stress[i] *= self.weights[p]
+            for dof in range(self.dofs):
+                var contribution = 0.0
+                for component in range(6):
+                    contribution += b[component * self.dofs + dof] * stress[component]
+                result[dof] += contribution
+        return result^
+
     def resisting_force(self, u: List[Float64]) -> List[Float64]:
         if self.interaction:
             return self.interaction.value().force.copy()

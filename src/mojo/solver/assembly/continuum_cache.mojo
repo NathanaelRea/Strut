@@ -477,6 +477,7 @@ struct ContinuumAssemblyEntry(Copyable, Movable):
     var iga_trial: List[Float64]
     var multiplier_dofs: Int
     var preserve_material_trial: Bool
+    var integrate_elastic_brick_force: Bool
 
     def __init__(
         out self,
@@ -493,6 +494,7 @@ struct ContinuumAssemblyEntry(Copyable, Movable):
         self.iga_trial = []
         self.multiplier_dofs = 0
         self.preserve_material_trial = False
+        self.integrate_elastic_brick_force = False
 
     def evaluate(mut self, u: List[Float64], tangent: Bool, dt: Float64) -> List[Float64]:
         if self.iga_shell:
@@ -505,6 +507,8 @@ struct ContinuumAssemblyEntry(Copyable, Movable):
         if len(self.composite_points) == 0:
             if self.multiplier_dofs > 0:
                 return self.lagrange_force(u)
+            if self.integrate_elastic_brick_force:
+                return self.element.elastic_brick_resisting_force(u)
             return self.element.evaluate(u, tangent, dt)
         var force = self.element.begin_composite_trial(u)
         if tangent:
@@ -1420,6 +1424,9 @@ struct ContinuumAssemblyCache(Movable):
             max_dofs = max(max_dofs, solid.dofs)
             var entry = ContinuumAssemblyEntry(i, dofs^, solid^, composite_points^)
             entry.preserve_material_trial = len(elem.interface_material_points) > 0
+            entry.integrate_elastic_brick_force = (
+                elem.type == "stdBrick" and not entry.element.is_nonlinear()
+            )
             self.entries.append(entry^)
 
         self.work = ParallelElementWork(min(512, len(indices)), 0, max_dofs, 0, 4096)
@@ -1846,6 +1853,8 @@ struct ContinuumAssemblyCache(Movable):
             return entry.element.trial_force.copy()
         if entry.multiplier_dofs > 0:
             return entry.lagrange_force(entry.gather(u))
+        if entry.integrate_elastic_brick_force:
+            return entry.element.elastic_brick_resisting_force(entry.gather(u))
         return entry.element.resisting_force(entry.gather(u))
 
     def add_modal_mass(

@@ -363,7 +363,13 @@ struct OpenSeesSession:
             return -2
         require(
             len(stage.pattern.sp_constraints) == 0
-            or (stage.analysis.tcl_static_plain_handler and tag == IntegratorTypeTag.LoadControl)
+            or (
+                tag == IntegratorTypeTag.LoadControl
+                and (
+                    stage.analysis.tcl_static_plain_handler
+                    or stage.analysis.constraints_tag == ConstraintHandlerTag.Penalty
+                )
+            )
             or stage.analysis.constraints_tag
             in [ConstraintHandlerTag.Lagrange, ConstraintHandlerTag.Auto],
             "session prescribed displacements",
