@@ -368,6 +368,8 @@ def _dump_SectionInput(mut out: String, value: SectionInput):
     out += String(value.mixed_elastic, "\n")
     out += "elastic_force\n"
     out += String(value.elastic_force, "\n")
+    out += "spatial_hinge\n"
+    out += String(value.spatial_hinge, "\n")
     out += "integrated_shear\n"
     out += String(value.integrated_shear, "\n")
     out += "integrated_nonlinear\n"
@@ -610,17 +612,23 @@ def _dump_OrbisonSection(mut out: String, value: OrbisonSection):
 
 def _dump_OrbisonSurface(mut out: String, value: OrbisonSurface):
     out += "capacity\n"
-    out += String(4, "\n")
-    for i4 in range(4):
+    out += String(2, "\n")
+    for i4 in range(2):
         out += String(bitcast[DType.uint64](value.capacity[i4]), "\n")
     out += "evolution\n"
     _dump_OrbisonEvolution(out, value.evolution)
+    out += "kind\n"
+    out += String(value.kind, "\n")
+    out += "coefficients\n"
+    out += String(8, "\n")
+    for i4 in range(8):
+        out += String(bitcast[DType.uint64](value.coefficients[i4]), "\n")
 
 
 def _dump_OrbisonEvolution(mut out: String, value: OrbisonEvolution):
     out += "scale\n"
-    out += String(4, "\n")
-    for i4 in range(4):
+    out += String(2, "\n")
+    for i4 in range(2):
         out += String(bitcast[DType.uint64](value.scale[i4]), "\n")
     out += "minimum\n"
     out += String(bitcast[DType.uint64](value.minimum), "\n")
