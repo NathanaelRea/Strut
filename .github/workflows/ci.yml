@@ -128,9 +128,7 @@ jobs:
           path: src/python/strut
       - run: chmod +x "$STRUT_MOJO_BIN"
       - name: Install runtime numerical libraries
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends libamd3 libumfpack6 libopenblas0-pthread libarpack2t64
+        run: .github/scripts/install_runtime_numerics.sh
       - name: Unit and JSON tests
         if: matrix.kind == 'unit'
         run: uv run pytest -q -n 4 --dist=loadfile -m "not self_compiling_mojo" tests/unit tests/validation/test_json_cases.py --durations=15

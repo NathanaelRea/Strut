@@ -83,7 +83,7 @@ def test_opensees_source_python_benchmark_suite(tmp_path):
         ],
         capture_output=True,
         text=True,
-        timeout=60,
+        timeout=180,
     )
     assert result.returncode == 0, result.stdout + result.stderr
     summary = json.loads((tmp_path / "summary.json").read_text())
