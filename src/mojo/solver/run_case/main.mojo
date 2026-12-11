@@ -904,6 +904,12 @@ def run_case_input(
                                 or element.type_tag == ElementTypeTag.ZeroLength
                                 or element.type_tag == ElementTypeTag.ElasticBeamColumn2d
                                 or element.type_tag == ElementTypeTag.ElasticBeamColumn3d
+                                or (
+                                    element.type_tag == ElementTypeTag.ForceBeamColumn2d
+                                    and element.section >= 0
+                                    and typed_sections_by_id[element.section].type
+                                    == "ElasticSection2d"
+                                )
                             )
                             and not element.actuator
                         )
