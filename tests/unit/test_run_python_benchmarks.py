@@ -106,6 +106,7 @@ def test_opensees_source_python_benchmark_suite(tmp_path):
         "source_example_variable_analysis",
         "source_planeframe_quick_input",
         "source_reliability_bar",
+        "source_reliability_portalframe",
         "source_reliability_truss2",
         "source_solverdomainchange",
         "source_triplefrictionpendulumx",

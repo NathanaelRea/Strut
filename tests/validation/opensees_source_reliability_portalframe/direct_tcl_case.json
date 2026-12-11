@@ -7,7 +7,6 @@
   "enabled": true,
   "parity_mode": "step",
   "replay_tcl": "live",
-  "benchmark_skip": "Pinned OpenSees reports no FORM convergence because the implicit gradient is undefined.",
   "compare_text_reports": [
     "portalframe.out"
   ]

@@ -17,7 +17,6 @@ MPI_LAUNCHER_ENV = "STRUT_OPENSEESPY_MPI_LAUNCHER"
 FULL_BEARING_CASE = "source_triplefrictionpendulumx_transient"
 SOURCE_UNBENCHMARKABLE = {
     FULL_BEARING_CASE: "The full published transient is an opt-in diagnostic because the pinned wheel can crash or hang.",
-    "source_reliability_portalframe": "The pinned wheel's FORM analysis does not converge.",
 }
 
 
