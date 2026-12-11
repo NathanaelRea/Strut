@@ -3944,3 +3944,10 @@ In `SRC/material/yieldSurface/yieldSurfaceBC/YieldSurface_BC2D.cpp:869–874`, `
 - **Effect** The published Free example resets domain time after pushover. Its first transient step has negative elapsed element time and uses zero stiffness damping. Later transient steps use the elapsed time from the preceding commit. A backward time jump after a transient commit returns an update error.
 - **Strut** Computes contact damping from the element's committed time and preserves the first-transient-step behavior.
 - **Tests** `opensees_source_rocking_bc` compares the transition from pushover to free vibration, including the first transient force row.
+
+## RockingBC pushover forces depend on the OpenBLAS kernel at the yield boundary
+
+- **Source** `SRC/element/RockingBC/RockingBC.cpp:3646–3669` chooses the edge derivative by comparing the computed width with the yield threshold. `SRC/analysis/handler/TransformationConstraintHandler.cpp:460–477` updates the element while applying constraints, before the displacement-control predictor uses its tangent.
+- **Effect** In the published free-rocking example, moving the accepted edge width by one representable value at yield changed the normal-force derivative from 0.27020 to 0.01394 while changing the force integral by less than 3.1e-20. The resulting Newton corrections affect recorded static forces. Two runs apiece on the Haswell and Cooperlake OpenBLAS kernels were byte-identical within each pair. Between kernels, 18 reaction entries and 49 entries in each of the two force files exceeded the existing tolerances, with a maximum absolute difference of 6.33e-4.
+- **Strut** The Linux parity harness selects Haswell for the pinned reference. It checks the force histories against that reference at the same tolerances as before.
+- **Case** `opensees_source_rocking_bc` covers gravity, pushover and the first 0.02 seconds of free vibration.
