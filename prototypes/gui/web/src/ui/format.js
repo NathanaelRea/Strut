@@ -63,8 +63,9 @@ export function formatUnit(quantity, units = {}) {
   const {force, length, time, mass} = units;
   const f = force || "force", l = length || "length", t = time || "time";
   const product = force && length ? "·" : " × ";
+  const stress = force === "kip" && length === "in" ? "ksi" : force === "N" && length === "m" ? "Pa" : f + "/" + l + "²";
   return ({force: f, length: l, time: t, mass: mass || "mass",
-    moment: f + product + l, stress: f + "/" + l + "²", forcePerLength: f + "/" + l,
+    moment: f + product + l, stress, forcePerLength: f + "/" + l,
     curvature: "1/" + l, rotation: "rad", acceleration: l + "/" + t + "²",
     velocity: l + "/" + t, strain: "1"})[quantity] ?? "";
 }

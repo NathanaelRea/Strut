@@ -797,8 +797,8 @@ export function createApp(api, { scheduler, storage, frameCacheBytes = 512 * 102
     },
     /** Refresh the catalog in scripts.data. */
     loadScripts: () => load("scripts", () => state.scripts, (scripts) => set({ scripts }), () => api.listScripts(), () => true, { force: true }),
-    /** Open an existing entry or register a path, then read and inspect it. */
-    async openScript(path) {
+    /** Read and inspect an entry. Skip inspection when opening it alongside a saved run. */
+    async openScript(path, { inspectModel = true } = {}) {
       const request = ++openAttempt;
       if (openGuard && !await openGuard(path)) return;
       if (request < openRequest) return;
@@ -825,7 +825,7 @@ export function createApp(api, { scheduler, storage, frameCacheBytes = 512 * 102
       stopBackgroundWatch = null;
       const recents = [path, ...state.recents.filter((p) => p !== path)].slice(0, 20);
       set({ script, recents, capture: { ...captureResources(resource), last: state.capture.last }, source: resource("loading"), edit: cleanEdit(), run: cleanRun(),
-        model: { ...cleanModel(), status: "loading" }, selection: cleanSelection(),
+        model: { ...cleanModel(), status: inspectModel ? "loading" : "idle" }, selection: cleanSelection(),
         organization: { ...state.organization, hidden: new Set(), hiddenBeforeGroups: new Set(), isolated: null },
         view: { ...state.view, ...newVisibility() }, playback: { ...state.playback, mode: "follow-live" },
         modes: cleanModes(), outputs: cleanOutputs(), plots: { series: [], data: new Map() } });
@@ -837,8 +837,7 @@ export function createApp(api, { scheduler, storage, frameCacheBytes = 512 * 102
           const edit = state.edit.dirty ? { ...state.edit, dirty: state.edit.text !== source.text } : { ...state.edit, text: source.text };
           set({ source: resource("ready", source), edit });
         }, (error) => { if (epoch === openEpoch) set({ source: resource("error", null, error) }); }),
-        inspect(path),
-        app.requestPlan(),
+        ...(inspectModel ? [inspect(path), app.requestPlan()] : []),
       ]);
     },
     /** Change the Tcl edit buffer and recalculate its dirty flag. */

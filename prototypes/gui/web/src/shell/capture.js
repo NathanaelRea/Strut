@@ -261,7 +261,8 @@ export function buildCaptureSheet(app, launch, getThreads) {
       previous && ui.h("div", null, "Last run wall time · " + ui.formatDuration(previous.wallMs) +
         " · " + ui.formatInt(previous.steps ?? previous.frames) + " steps · " +
         (previous.threads == null ? "thread count unavailable" : previous.threads + (previous.threads === 1 ? " thread" : " threads"))),
-      location && ui.h("div", null, "Saved runs stored in " + location));
+      location && ui.h("div", {title: location}, "Saved runs stored in " +
+        (state.meta?.savedRunsDisplay ?? location.replace(/^\/(?:home|Users)\/[^/]+(?=\/|$)/, "~"))));
     const refused = data.quantities.find(q => q.refusal);
     ui.clear(
         issue,

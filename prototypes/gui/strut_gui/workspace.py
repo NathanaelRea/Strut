@@ -2009,6 +2009,17 @@ def transfer_run(source, target):
                 raise
 
 
+def _display_path(path):
+    """A path for display: relative to the working directory, else with ~ for home."""
+    path = Path(path)
+    for base, prefix in ((Path.cwd(), ""), (Path.home(), "~/")):
+        try:
+            return prefix + str(path.resolve().relative_to(base.resolve()))
+        except ValueError:
+            continue
+    return str(path)
+
+
 class Workspace:
     def __init__(
         self, engine: Engine, roots, output_reader, catalog_adapters, saved_runs=None
@@ -2082,6 +2093,7 @@ class Workspace:
                 "savedRunsDirectory": str(self.saved_runs),
             },
             "savedRunsDirectory": str(self.saved_runs),
+            "savedRunsDisplay": _display_path(self.saved_runs),
             **(self.engine.metadata() if hasattr(self.engine, "metadata") else {}),
             "roots": [str(root) for root in self.roots],
             "threads": {"default": self.max_threads, "max": self.max_threads},

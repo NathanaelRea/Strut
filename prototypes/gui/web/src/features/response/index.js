@@ -440,8 +440,9 @@ function mount(el, app) {
             "Quantity pair", options, p.fiber ? "fiber" : index,
             v => choose(v === "fiber" ? firstFiber.i : v)));
         if (k) {
-          section =
-              element.section != null && firstFiber ? (await app.loadSection(element.section))?.data : null;
+          const props = firstFiber ? (await app.loadElement(tag))?.data?.props : null;
+          const sectionTag = props?.sections?.[k - 1] ?? element.section;
+          section = sectionTag != null && firstFiber ? (await app.loadSection(sectionTag))?.data : null;
           if (token !== serial) return;
           fiberMap(k);
         }

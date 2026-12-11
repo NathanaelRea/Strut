@@ -482,7 +482,7 @@ function mount(root, shared) {
   function paintChrome(s) {
     const script = s.script, src = s.source;
     nameEl.textContent = script?.name ?? "No script";
-    pathEl.replaceChildren(ui.h("bdi", null, script ? script.path.slice(0, Math.max(0, script.path.length - script.name.length)) : ""));
+    pathEl.replaceChildren(ui.h("bdi", null, script?.group ? script.group + "/" : ""));
     pathEl.title = script?.path ?? "";
     dirtyTag.el.hidden = !s.edit.dirty;
     roTag.el.hidden = !large || src.status !== "ready";

@@ -46,3 +46,6 @@ ignore/
 # OpenSeesPy recorder references are regenerated on demand; git keeps out-sha256.json
 tests/fixtures/openseespy/references/**/*.out
 tests/fixtures/openseespy/references/**/.regenerate.lock
+
+# GUI screenshots: regenerate with uv run scripts/docs/gui_shots/capture.py
+docs/images/gui/*.png
