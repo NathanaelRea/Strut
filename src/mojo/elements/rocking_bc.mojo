@@ -1,6 +1,7 @@
+from solver.rocking_numeric import has_rocking_lapack, solve_condensed_lapack
+from dense_linalg import lu_factorize_into, lu_solve_into
 from std.math import abs, sqrt
 from std.os import abort
-from dense_linalg import lu_factorize_into, lu_solve_into
 from elements.rocking_bc_influence import I_calc, J_calc
 from elements.rocking_bc_distribution import (
     OPEN,
@@ -11,6 +12,36 @@ from elements.rocking_bc_distribution import (
     RockingDistributionTrial,
     redistribute_rocking_interval,
 )
+
+
+def _solve_dgesv(matrix: List[List[Float64]], right: List[Float64]) -> List[Float64]:
+    var work = right.copy()
+    for i in range(len(work)):
+        work[i] = -work[i]
+    _solve_dgesv_many(matrix, work, 1)
+    return work^
+
+
+def _solve_dgesv_many(matrix: List[List[Float64]], mut right: List[Float64], cols: Int32):
+    if has_rocking_lapack():
+        try:
+            solve_condensed_lapack(matrix, cols, right)
+            return
+        except:
+            pass
+    var fact = matrix.copy()
+    var pivots: List[Int] = []
+    var work: List[Float64] = []
+    var result: List[Float64] = []
+    var n = len(fact)
+    var rhs = List[Float64](length=n, fill=0.0)
+    lu_factorize_into(fact, pivots)
+    for j in range(Int(cols)):
+        for i in range(n):
+            rhs[i] = right[j * n + i]
+        lu_solve_into(fact, pivots, rhs, work, result)
+        for i in range(n):
+            right[j * n + i] = result[i]
 
 
 @fieldwise_init
@@ -38,7 +69,8 @@ struct RockingBCParameters(Copyable, Movable):
 struct RockingTrial(Copyable, Movable):
     var residual: List[Float64]
     var basic_force: List[Float64]
-    var damping_force: List[Float64]
+    var raw_force: List[Float64]
+    var raw_damping_force: List[Float64]
     var local_force: List[Float64]
     var slip: Float64
     var contact: List[RockingDistributionTrial]
@@ -48,6 +80,7 @@ struct RockingTrial(Copyable, Movable):
     var slip_normal_gradient: Float64
     var slip_moment_gradient: Float64
     var slip_local_gradient: List[Float64]
+    var sliding_mode: Int
 
 
 @fieldwise_init
@@ -103,10 +136,48 @@ def _rocking_normalized_stress(
     stress: Float64, yield_strain: Float64, du: Float64, limit: Float64, slope: RockingSlope
 ) -> RockingDifferential:
     if stress >= limit:
-        return RockingDifferential(stress - limit + limit * du, slope)
+        return RockingDifferential(limit * du + (stress - limit), slope)
     if stress >= yield_strain:
         return RockingDifferential(stress * du, slope * du)
     return RockingDifferential(du * yield_strain + (stress - yield_strain), slope)
+
+
+def crosses_limit(a: Float64, b: Float64, first: Float64, second: Float64) -> Bool:
+    return (a < first and b > second) or (a > first and b < second)
+
+
+def stress_crossing(
+    a: RockingStressPoint, b: RockingStressPoint, cap: Float64, opening: Bool
+) -> RockingStressPoint:
+    var interval = b.coordinate.value - a.coordinate.value
+    var difference = b.stress.value - a.stress.value
+    var denom = difference
+    var head = a.stress.value - cap
+    if opening:
+        denom = b.stress.value - b.limit.value - a.stress.value + a.limit.value
+        head = a.stress.value - a.limit.value
+    var coordinate = a.coordinate.value - interval * head / denom
+    var tail = b.stress.slope - a.stress.slope
+    var slope = (
+        -interval * a.stress.slope / denom
+        + (interval * head / (denom * denom))
+        * tail if opening else -interval
+        * a.stress.slope
+        / denom
+        + (interval * head / denom / denom) * tail
+    )
+    var fraction = (coordinate - a.coordinate.value) / interval
+    var offset = a.offset + fraction * (b.offset - a.offset)
+    var limit_difference = b.limit.value - a.limit.value
+    var limit = RockingDifferential(
+        a.limit.value + fraction * limit_difference,
+        slope / interval * limit_difference,
+    )
+    var stress = RockingDifferential(
+        a.stress.value - head / denom * difference,
+        a.stress.slope + slope / interval * difference + fraction * tail,
+    ) if opening else RockingDifferential(cap, RockingSlope(0.0))
+    return RockingStressPoint(RockingDifferential(coordinate, slope), offset, stress, limit)
 
 
 def _rocking_interval(
@@ -129,7 +200,9 @@ def _rocking_interval(
     var right_limit = stresses[last_stress].value * damp_fraction
     var a = _rocking_normalized_stress(left, yield_strain, du, left_limit, RockingSlope(1.0, 0.0))
     var b = _rocking_normalized_stress(right, yield_strain, du, right_limit, RockingSlope(0.0, 1.0))
-    var stress_gradient = (b - a).scale(1.0 / width)
+    var stress_gradient = RockingDifferential(
+        (b.value - a.value) / width, b.slope / width - a.slope / width
+    )
     var offset_gradient = (offsets[last_offset].value - offsets[0].value) / width
     var points: List[RockingStressPoint] = []
     var previous = RockingStressPoint(
@@ -161,44 +234,27 @@ def _rocking_interval(
             + RockingDifferential(offset_line - offset, RockingSlope(0.0))
         )
         var stress_limit = RockingDifferential(limit * damp_fraction * du, RockingSlope(0.0))
-        var cap_stress = RockingDifferential(cap, RockingSlope(0.0))
-        var open_before = previous.stress - previous.limit
-        var open_after = stress - stress_limit
-        var yield_before = previous.stress - cap_stress
-        var yield_after = stress - cap_stress
-        var open_crossing = RockingDifferential(1.0, RockingSlope(0.0))
-        var yield_crossing = open_crossing
-        if (open_before.value < 0.0 < open_after.value) or (
-            open_after.value < 0.0 < open_before.value
-        ):
-            open_crossing = open_before / (open_before - open_after)
-        if (yield_before.value < 0.0 < yield_after.value) or (
-            yield_after.value < 0.0 < yield_before.value
-        ):
-            yield_crossing = yield_before / (yield_before - yield_after)
-        var open_first = open_crossing.value <= yield_crossing.value
-        for side in [open_first, not open_first]:
-            var fraction = open_crossing if side else yield_crossing
-            if fraction.value < 1.0:
-                var crossing = previous.coordinate + fraction.scale(
-                    coordinate - previous.coordinate.value
-                )
-                if (
-                    crossing.value > points[len(points) - 1].coordinate.value
-                    and crossing.value < coordinate
-                ):
-                    var crossing_limit = previous.limit + fraction * (stress_limit - previous.limit)
-                    points.append(
-                        RockingStressPoint(
-                            crossing,
-                            previous.offset + fraction.value * (offset - previous.offset),
-                            crossing_limit if side else cap_stress,
-                            crossing_limit,
-                        )
-                    )
-        previous = RockingStressPoint(
+        var next = RockingStressPoint(
             RockingDifferential(coordinate, RockingSlope(0.0)), offset, stress, stress_limit
         )
+        var has_open = crosses_limit(
+            previous.stress.value, stress.value, previous.limit.value, stress_limit.value
+        )
+        var has_yield = crosses_limit(previous.stress.value, stress.value, cap, cap)
+        if has_open and has_yield:
+            var open_at = stress_crossing(previous, next, cap, True)
+            var yield_at = stress_crossing(previous, next, cap, False)
+            if open_at.coordinate.value <= yield_at.coordinate.value:
+                points.append(open_at)
+                points.append(yield_at)
+            else:
+                points.append(yield_at)
+                points.append(open_at)
+        elif has_open:
+            points.append(stress_crossing(previous, next, cap, True))
+        elif has_yield:
+            points.append(stress_crossing(previous, next, cap, False))
+        previous = next
         points.append(previous)
     var categories: List[Int] = []
     for j in range(1, len(points)):
@@ -212,29 +268,65 @@ def _rocking_interval(
     var normal = RockingDifferential(0.0, RockingSlope(0.0))
     var moment = RockingDifferential(0.0, RockingSlope(0.0))
     var previous_position = points[0].coordinate
-    var previous_stress = points[0].elastic_stress(cap).scale(1.0 / du)
+    var previous_stress = RockingDifferential(0.0, RockingSlope(0.0))
     for j in range(len(points)):
         if 0 < j < len(points) - 1 and categories[j - 1] == YIELD and categories[j] == YIELD:
             continue
         ref point = points[j]
-        var stress = point.elastic_stress(cap).scale(1.0 / du)
+        var clipped = point.elastic_stress(cap)
+        var stress = RockingDifferential(
+            yield_strain, RockingSlope(0.0)
+        ) if point.stress.value <= point.limit.value and point.stress.value <= cap else RockingDifferential(
+            clipped.value / du, clipped.slope / du
+        )
         var position = point.coordinate
         next.stresses.append(RockingSample(position.value, stress.value))
         next.offsets.append(
-            RockingSample(position.value, point.offset + min(0.0, point.stress.value - cap))
+            RockingSample(
+                position.value,
+                (
+                    point.offset + point.stress.value - cap if point.stress.value
+                    <= point.limit.value
+                    and point.stress.value <= cap else point.offset
+                ),
+            )
         )
         opening.append(max(0.0, point.stress.value - point.limit.value))
         if j < len(categories):
             segments.append(categories[j])
-        var interval = position - previous_position
-        normal = normal + (interval * (previous_stress + stress)).scale(0.5)
-        moment = moment + (
-            interval
-            * (
-                previous_stress * (previous_position.scale(2.0) + position)
-                + stress * (previous_position + position.scale(2.0))
+        if j != 0:
+            var y1 = previous_position.value
+            var y2 = position.value
+            var s1 = previous_stress.value
+            var s2 = stress.value
+            normal.value += (y2 - y1) * (s1 + s2) / 2.0
+            moment.value += (y2 - y1) * (2.0 * s1 * y1 + s1 * y2 + s2 * y1 + 2.0 * s2 * y2) / 6.0
+            normal.slope += (
+                (-s1 / 2.0 - s2 / 2.0) * previous_position.slope
+                + (s1 / 2.0 + s2 / 2.0) * position.slope
+                + (y2 / 2.0 - y1 / 2.0) * previous_stress.slope
+                + (y2 / 2.0 - y1 / 2.0) * stress.slope
             )
-        ).scale(1.0 / 6.0)
+            moment.slope += (
+                (
+                    -(s1 * y1) / 3.0
+                    - (s1 * y2) / 6.0
+                    - (s2 * y1) / 6.0
+                    - (s2 * y2) / 3.0
+                    - ((2.0 * s1 + s2) * (y1 - y2)) / 6.0
+                )
+                * previous_position.slope
+                + (
+                    (s1 * y1) / 3.0
+                    + (s1 * y2) / 6.0
+                    + (s2 * y1) / 6.0
+                    + (s2 * y2) / 3.0
+                    - ((s1 + 2.0 * s2) * (y1 - y2)) / 6.0
+                )
+                * position.slope
+                + (-((y1 - y2) * (2.0 * y1 + y2)) / 6.0) * previous_stress.slope
+                + (-((y1 - y2) * (y1 + 2.0 * y2)) / 6.0) * stress.slope
+            )
         previous_position = position
         previous_stress = stress
     return RockingInterval(
@@ -321,7 +413,10 @@ struct RockingBC(Copyable, Movable):
         self.normal_influence = _rocking_rows(points, points - 1)
         self.moment_influence = _rocking_rows(points, points - 1)
         for i in range(points):
-            self.positions[i] = -1.0 + 2.0 * Float64(i) / Float64(points - 1)
+            if i < (points + 1) // 2:
+                self.positions[i] = -1.0 + 2.0 * Float64(i) / Float64(points - 1)
+            else:
+                self.positions[i] = 1.0 - 2.0 * Float64(points - i - 1) / Float64(points - 1)
         for i in range(points):
             var y = self.positions[i]
             var base = I_calc(y, -1.0)
@@ -335,23 +430,30 @@ struct RockingBC(Copyable, Movable):
                 var right_j = J_calc(y, right)
                 var left_u = left_i - base
                 var right_u = right_i - base
-                var integral = right * right_i - right_j - left * left_i + left_j - step * base
+                var integral = (right * right_i - right_j) - (left * left_i - left_j) - step * base
                 self.normal_influence[i][j] = (
-                    6.0 * (left + right) * integral / (step * step * step)
-                    - 2.0 * (2.0 * right + left) * left_u / (step * step)
-                    - 2.0 * (right + 2.0 * left) * right_u / (step * step)
+                    6.0 * (right + left) / step / step / step * integral
+                    - 2.0 * (2.0 * right + left) / step / step * left_u
+                    - 2.0 * (right + 2.0 * left) / step / step * right_u
                 )
-                self.moment_influence[i][j] = -12.0 * integral / (step * step * step) + 6.0 * (
-                    left_u + right_u
-                ) / (step * step)
+                self.moment_influence[i][
+                    j
+                ] = -12.0 / step / step / step * integral + 6.0 / step / step * (left_u + right_u)
                 left_i = right_i
                 left_j = right_j
-        var aspect = self.length / self.half_depth
         var shear_flexibility = 1.2 * (1.0 + parameters.poisson)
-        self.k1 = 1.0 / (-aspect * aspect / 2.0 - shear_flexibility)
-        self.k2 = -0.75 * aspect * self.k1
-        self.f12 = aspect * aspect / 4.0 - shear_flexibility
-        self.frr = 0.75 * aspect - self.f12 * self.k2
+        var fr11 = 0.75 * self.length / self.half_depth
+        var fr12 = (
+            self.length * self.length / 4.0 / self.half_depth / self.half_depth - shear_flexibility
+        )
+        var fr21 = -0.75 * self.length / self.half_depth
+        var fr22 = (
+            -self.length * self.length / 2.0 / self.half_depth / self.half_depth - shear_flexibility
+        )
+        self.k1 = 1.0 / fr22
+        self.k2 = fr21 / fr22
+        self.f12 = fr12 / fr22
+        self.frr = fr11 - fr12 * fr21 / fr22
         self.committed_width = List[Float64](length=points, fill=0.0)
         self.trial_width = self.committed_width.copy()
         self.width_tangent = _rocking_rows(points, 6)
@@ -375,6 +477,7 @@ struct RockingBC(Copyable, Movable):
             List[Float64](length=points, fill=0.0),
             List[Float64](length=3, fill=0.0),
             List[Float64](length=3, fill=0.0),
+            List[Float64](length=3, fill=0.0),
             List[Float64](length=6, fill=0.0),
             0.0,
             [],
@@ -384,6 +487,7 @@ struct RockingBC(Copyable, Movable):
             0.0,
             0.0,
             [],
+            0,
         )
         self.committed = self.trial.copy()
 
@@ -413,7 +517,11 @@ struct RockingBC(Copyable, Movable):
                 )
 
     def trial_state(
-        self, widths: List[Float64], local: List[Float64], damping: Float64
+        self,
+        widths: List[Float64],
+        local: List[Float64],
+        damping: Float64,
+        fixed_sliding_mode: Int = -1,
     ) -> RockingTrial:
         var damp_fraction = 1.0 if damping < 0.0 else damping / (1.0 + damping)
         var segments = self.parameters.points - 1
@@ -453,22 +561,23 @@ struct RockingBC(Copyable, Movable):
         var slip = self.committed.slip
         var friction = self.parameters.friction
         var scale = self.half_depth * self.parameters.width * self.parameters.young
-        var old_shear = -(self.committed.basic_force[1] + self.committed.basic_force[2]) / (
-            scale * self.length
-        )
-        var total_normal = normal + (
-            damping * (normal - self.committed.basic_force[0] / scale) if damping
-            >= 0.0 else self.committed.damping_force[0] / scale
-        )
+        var old_shear = self.committed.raw_force[2]
+        var total_normal = (1.0 + damping) * normal - damping * self.committed.raw_force[
+            0
+        ] if damping >= 0.0 else normal + self.committed.raw_damping_force[0]
         var slip_slope_n = 0.0
         var slip_slope_m = 0.0
         var slip_local_gradient = List[Float64](length=6, fill=0.0)
-        if friction != 0.0 or not closed:
+        var sliding_mode = 0
+        if friction != 0.0 or not closed or fixed_sliding_mode > 0:
             var damp_scale = max(0.0, damping) + 1.0
             var normal_scale = 0.0 if total_normal > 0.0 else damp_scale
             total_normal = min(0.0, total_normal)
             var friction_lower = (local[5] + friction) / (1.0 - friction * local[5])
             var friction_upper = (local[5] - friction) / (1.0 + friction * local[5])
+            if friction == 0.0:
+                friction_lower = 0.0
+                friction_upper = 0.0
             var lower = total_normal * friction_lower
             var upper = total_normal * friction_upper
             var pa = self.k1 * (local[2] - rotation) - self.k2 * moment
@@ -477,14 +586,15 @@ struct RockingBC(Copyable, Movable):
                 pa = (1.0 + damping) * pa - damping * old_shear
                 mb *= 1.0 + damping
             else:
-                pa -= (self.committed.damping_force[1] + self.committed.damping_force[2]) / (
-                    scale * self.length
-                )
+                pa -= self.committed.raw_damping_force[2]
             pa += rotation * total_normal
             var pb = total_normal - mb
             var force = pa + pb * slip
-            if pb != 0.0 and (force < lower or force > upper):
-                var limit = friction_lower if force < lower else friction_upper
+            if pb != 0.0 and (friction != 0.0 or not closed):
+                sliding_mode = 1 if force < lower else (2 if force > upper else 0)
+            var active_mode = sliding_mode if fixed_sliding_mode < 0 else fixed_sliding_mode
+            if pb != 0.0 and active_mode > 0:
+                var limit = friction_lower if active_mode == 1 else friction_upper
                 slip = (total_normal * limit - pa) / pb
                 slip_slope_n = (limit - rotation - slip) * normal_scale / pb
                 slip_slope_m = damp_scale * self.k2 / pb
@@ -492,22 +602,29 @@ struct RockingBC(Copyable, Movable):
                 slip_local_gradient[1] = -rotation_slope
                 slip_local_gradient[2] = -damp_scale * self.k1 / pb
                 slip_local_gradient[4] = rotation_slope
-                var friction_denominator = (1.0 - friction * local[5]) if force < lower else (
+                var friction_denominator = (1.0 - friction * local[5]) if active_mode == 1 else (
                     1.0 + friction * local[5]
                 )
                 slip_local_gradient[5] = (
                     total_normal
                     * (1.0 + friction * friction)
                     / (friction_denominator * friction_denominator * pb)
-                )
+                ) if friction != 0.0 else 0.0
+        var shifted_4 = local[4] + slip * self.length
+        var shifted_3 = local[3] - slip * self.length * local[5]
+        var rotation_delta = (shifted_4 - local[1]) / self.length
+        var shear = self.k1 * (local[2] - rotation - slip) - self.k2 * moment
         rotation += slip
-        var shear = self.k1 * (local[2] - rotation) - self.k2 * moment
-        var extension = (
-            local[3]
-            - local[0]
-            - slip * self.length * local[5]
-            + self.length * rotation * rotation / 2.0
-        )
+        var half_rotation = 0.5 * (shifted_4 - local[1]) / self.length
+        var extension = -local[0] - half_rotation * local[1] + shifted_3 + half_rotation * shifted_4
+        var inverse_length = 1.0 / self.length
+        var target_rotation = inverse_length * local[1] - inverse_length * shifted_4 + local[5]
+        var other_rotation = inverse_length * local[1] + local[2] - inverse_length * shifted_4
+        var inverse_depth = 1.0 / self.half_depth
+        var axial_rotation = self.length / 2.0
+        var torsion = self.f12
+        var axial_rotation_residual = axial_rotation * normal
+        var bend_rotation_residual = self.frr * moment + torsion * other_rotation
         var residual = List[Float64](length=segments + 1, fill=0.0)
         var residual_tangent = _rocking_rows(segments + 1, segments + 1)
         for i in range(segments + 1):
@@ -517,62 +634,82 @@ struct RockingBC(Copyable, Movable):
             ref stress = history.stresses[0 if i < segments else len(history.stresses) - 1]
             ref offset = history.offsets[0 if i < segments else len(history.offsets) - 1]
             var opening_limit = stress.value * damp_fraction
-            var opening = max(0.0, widths[i] - opening_limit)
-            var slip_slope = (
-                y * (1.0 - self.f12 * self.k1)
-                - self.length * (rotation - local[5]) / self.half_depth
+            var opening = (
+                widths[i] - opening_limit if widths[i]
+                > opening_limit else widths[i] - yield_strain if widths[i]
+                <= yield_strain else 0.0
             )
-            var axial_slope = self.length / (2.0 * self.half_depth) + slip_slope * slip_slope_n
-            var bending_slope = y * self.frr + slip_slope * slip_slope_m
+            var uel_n = 0.0
+            var uel_m = 0.0
+            for j in range(segments):
+                uel_n += self.normal_influence[i][j] * axial[j]
+                uel_m += self.moment_influence[i][j] * bending[j]
+            var urf = inverse_depth * axial_rotation_residual + y * bend_rotation_residual
+            var target = inverse_depth * extension + y * target_rotation
+            residual[i] = uel_n + uel_m + opening + offset.value + urf - target
             ref row = residual_tangent[i]
             for j in range(segments + 1):
-                row[j] = axial_slope * normal_gradient[j] + bending_slope * moment_gradient[j]
-            if widths[i] > opening_limit or widths[i] <= yield_strain:
-                row[i] += 1.0
-            residual[i] = (
-                offset.value
-                + min(0.0, widths[i] - yield_strain)
-                + opening
-                + self.length * normal / (2.0 * self.half_depth)
-                + y * (self.frr * moment + self.f12 * self.k1 * (local[2] - rotation))
-                - extension / self.half_depth
-                - y * (local[5] - rotation)
-            )
-            for j in range(segments):
-                residual[i] += self.normal_influence[i][j] * axial[j]
-                residual[i] += self.moment_influence[i][j] * bending[j]
-                var axial_coefficient = self.normal_influence[i][j]
-                var moment_coefficient = self.moment_influence[i][j]
-                row[j] += (
-                    axial_coefficient * axial_slopes[j][0]
-                    + moment_coefficient * moment_slopes[j][0]
+                var d_uel_n = 0.0
+                var d_uel_m = 0.0
+                if j != 0:
+                    d_uel_n += self.normal_influence[i][j - 1] * axial_slopes[j - 1][1]
+                    d_uel_m += self.moment_influence[i][j - 1] * moment_slopes[j - 1][1]
+                if j < segments:
+                    d_uel_n += self.normal_influence[i][j] * axial_slopes[j][0]
+                    d_uel_m += self.moment_influence[i][j] * moment_slopes[j][0]
+                var d_slip = slip_slope_n * normal_gradient[j] + slip_slope_m * moment_gradient[j]
+                var d_ues3 = -d_slip * self.length * local[5]
+                var d_ues4 = d_slip * self.length
+                var d_un0 = d_ues3 + rotation_delta * d_ues4
+                var d_un1 = -inverse_length * d_ues4
+                var d_un2 = -inverse_length * d_ues4
+                var d_urf = inverse_depth * (axial_rotation * normal_gradient[j]) + y * (
+                    self.frr * moment_gradient[j] + torsion * d_un2
                 )
-                row[j + 1] += (
-                    axial_coefficient * axial_slopes[j][1]
-                    + moment_coefficient * moment_slopes[j][1]
+                var d_target = inverse_depth * d_un0 + y * d_un1
+                var d_opening = (
+                    1.0 if j == i
+                    and (widths[i] > opening_limit or widths[i] <= yield_strain) else 0.0
                 )
-        var basic: List[Float64] = [scale * normal, scale * self.half_depth * moment, 0.0]
-        basic[2] = -basic[1] - scale * self.length * shear
-        var damping_force = self.committed.damping_force.copy()
+                row[j] = d_uel_n + d_uel_m + d_opening + d_urf - d_target
+        var basic: List[Float64] = [
+            scale * normal,
+            (self.half_depth * self.parameters.width * self.half_depth * self.parameters.young)
+            * moment,
+            (-self.half_depth * self.parameters.width * self.half_depth * self.parameters.young)
+            * moment
+            + (-self.half_depth * self.parameters.width * self.length * self.parameters.young)
+            * shear,
+        ]
+        var raw: List[Float64] = [normal, moment, shear]
+        var raw_damping = self.committed.raw_damping_force.copy()
         if damping >= 0.0:
             for i in range(3):
-                damping_force[i] = damping * (basic[i] - self.committed.basic_force[i])
-        var n = basic[0] + damping_force[0]
-        var m1 = basic[1] + damping_force[1]
-        var m2 = basic[2] + damping_force[2]
-        var v = -rotation * n + (m1 + m2) / self.length
+                raw_damping[i] = damping * (raw[i] - self.committed.raw_force[i])
+        var n = scale * (normal + raw_damping[0])
+        var moment_scale = (
+            self.half_depth * self.parameters.width * self.half_depth * self.parameters.young
+        )
+        var shear_scale = (
+            -self.half_depth * self.parameters.width * self.length * self.parameters.young
+        )
+        var m1 = moment_scale * (moment + raw_damping[1])
+        var m2 = -moment_scale * (moment + raw_damping[1]) + shear_scale * (shear + raw_damping[2])
+        var v = -rotation_delta * n + inverse_length * m1 + inverse_length * m2
+        var v2 = rotation_delta * n - inverse_length * m1 - inverse_length * m2
         var force: List[Float64] = [
             -n,
             v,
             m2,
             n,
-            -v,
-            m1 - slip * self.length * (n - v * local[5]),
+            v2,
+            (m1 - n * slip * self.length) - v2 * slip * self.length * local[5],
         ]
         return RockingTrial(
             residual^,
             basic^,
-            damping_force^,
+            raw^,
+            raw_damping^,
             force^,
             slip,
             contact^,
@@ -582,17 +719,20 @@ struct RockingBC(Copyable, Movable):
             slip_slope_n,
             slip_slope_m,
             slip_local_gradient^,
+            sliding_mode,
         )
 
     def solve(
-        self, local: List[Float64], initial: List[Float64], damping: Float64, analytic: Bool
+        self,
+        local: List[Float64],
+        initial: List[Float64],
+        damping: Float64,
+        analytic: Bool,
+        fixed_sliding_mode: Int = -1,
     ) -> Tuple[List[Float64], RockingTrial, Bool]:
         var points = self.parameters.points
         var widths = initial.copy()
-        var current = self.trial_state(widths, local, damping)
-        var pivots = List[Int](length=points, fill=0)
-        var step = List[Float64](length=points, fill=0.0)
-        var work: List[Float64] = []
+        var current = self.trial_state(widths, local, damping, fixed_sliding_mode)
         var plus = widths.copy()
         var relaxation = self.parameters.relaxation
         var tolerance = self.parameters.tolerance
@@ -602,7 +742,7 @@ struct RockingBC(Copyable, Movable):
             var norm = 0.0
             for value in current.residual:
                 norm += value * value
-            if norm < tolerance * tolerance:
+            if sqrt(norm) < tolerance:
                 return (widths^, current^, True)
             tries += 1
             if Float64(tries) >= Float64(self.parameters.iterations) / (
@@ -616,7 +756,7 @@ struct RockingBC(Copyable, Movable):
                         widths[i] = 0.0
                 else:
                     widths = initial.copy()
-                current = self.trial_state(widths, local, damping)
+                current = self.trial_state(widths, local, damping, fixed_sliding_mode)
                 relaxation = self.parameters.relaxation * 0.5 if retries <= 2 else relaxation * 0.5
                 tolerance = (
                     self.parameters.tolerance if retries <= 2 else tolerance
@@ -629,21 +769,25 @@ struct RockingBC(Copyable, Movable):
                 for j in range(points):
                     var perturbation = 1.0e-10 * max(1.0, abs(widths[j]))
                     plus[j] = widths[j] + perturbation
-                    var positive = self.trial_state(plus, local, damping)
+                    var positive = self.trial_state(plus, local, damping, fixed_sliding_mode)
                     plus[j] = widths[j] - perturbation
-                    var negative = self.trial_state(plus, local, damping)
+                    var negative = self.trial_state(plus, local, damping, fixed_sliding_mode)
                     plus[j] = widths[j]
                     for i in range(points):
                         tangent[i][j] = (positive.residual[i] - negative.residual[i]) / (
                             2.0 * perturbation
                         )
-            lu_factorize_into(tangent, pivots)
-            lu_solve_into(tangent, pivots, current.residual, work, step)
+            var step = _solve_dgesv(tangent, current.residual)
+            if analytic:
+                for i in range(points):
+                    widths[i] += relaxation * step[i]
+                current = self.trial_state(widths, local, damping, fixed_sliding_mode)
+                continue
             var factor = relaxation
             for _ in range(24):
                 for i in range(points):
-                    plus[i] = widths[i] - factor * step[i]
-                var candidate = self.trial_state(plus, local, damping)
+                    plus[i] = widths[i] + factor * step[i]
+                var candidate = self.trial_state(plus, local, damping, fixed_sliding_mode)
                 var new_norm = 0.0
                 for value in candidate.residual:
                     new_norm += value * value
@@ -696,7 +840,18 @@ struct RockingBC(Copyable, Movable):
                     displacement[j] - self.global_displacement[j]
                 )
             predicted[i] += self.parameters.relaxation * increment
-        var solved = self.solve(local, predicted, damping, True)
+        # OpenSees holds one sliding mode fixed during the width solve. At
+        # lift-off, switching modes inside Newton can prevent either root from
+        # converging. Retry the other modes from the same contact predictor.
+        var fixed_mode = self.committed.sliding_mode if self.dynamic else -1
+        var solved = self.solve(local, predicted, damping, True, fixed_mode)
+        if fixed_mode >= 0 and (not solved[2] or solved[1].sliding_mode != fixed_mode):
+            for mode in range(3):
+                if mode == fixed_mode:
+                    continue
+                solved = self.solve(local, predicted, damping, True, mode)
+                if solved[2] and solved[1].sliding_mode == mode:
+                    break
         if not solved[2]:
             solved = self.solve(local, self.committed_width, damping, False)
         self.trial_width = solved[0].copy()
@@ -732,18 +887,9 @@ struct RockingBC(Copyable, Movable):
                     or self.tangent_ratio > self.parameters.tangent_limit
                 )
             )
-        var virgin = True
-        for value in local:
-            virgin = virgin and value == 0.0
-        for width in self.committed_width:
-            virgin = virgin and width == 0.0
         if not self.failed:
             var local_stiffness = self.trial_stiffness.copy()
-            self.write_tangent(local, damping, local_stiffness, not virgin)
-            if virgin:
-                # At the undeformed origin the contact tangent uses the closed
-                # branch for the first compression predictor.
-                self.write_initial_tangent(local_stiffness)
+            self.write_tangent(local, damping, local_stiffness, True)
             if tangent:
                 stiffness = local_stiffness.copy()
             self.trial_stiffness = local_stiffness^
@@ -760,15 +906,84 @@ struct RockingBC(Copyable, Movable):
         # the local compatibility equations before forming the global forces.
         var points = self.parameters.points
         var matrix = self.trial.residual_tangent.copy()
-        var pivots = List[Int](length=points, fill=0)
-        lu_factorize_into(matrix, pivots)
-        var work: List[Float64] = []
-        var rhs = List[Float64](length=points, fill=0.0)
-        var width_slope = List[Float64](length=points, fill=0.0)
-        var scale = self.half_depth * self.parameters.width * self.parameters.young
-        var damping_scale = 1.0 + max(0.0, damping)
-        var rotation = (local[4] - local[1]) / self.length + self.trial.slip
-        var force_derivative = List[Float64](length=6, fill=0.0)
+
+        var local_width_rhs = List[Float64](length=6 * points, fill=0.0)
+        var shifted4 = local[4] + self.trial.slip * self.length
+        var real_rotation = (shifted4 - local[1]) / self.length
+        var inv_length = 1.0 / self.length
+        var inv_depth = 1.0 / self.half_depth
+        var torsion = self.f12
+        for col in range(6):
+            var dsp = self.trial.slip_local_gradient[col]
+            var d3 = Float64(col == 3) - dsp * self.length * local[5]
+            if col == 5:
+                d3 -= self.trial.slip * self.length
+            var d4 = Float64(col == 4) + dsp * self.length
+            var un0 = (
+                -Float64(col == 0) - real_rotation * Float64(col == 1) + d3 + real_rotation * d4
+            )
+            var un1 = inv_length * Float64(col == 1) - inv_length * d4 + Float64(col == 5)
+            var un2 = inv_length * Float64(col == 1) + Float64(col == 2) - inv_length * d4
+            for i in range(points):
+                var y = self.positions[i]
+                local_width_rhs[col * points + i] = -(
+                    y * (torsion * un2) - (inv_depth * un0 + y * un1)
+                )
+        _solve_dgesv_many(matrix, local_width_rhs, 6)
+        var shear_scale = (
+            -self.half_depth * self.parameters.width * self.length * self.parameters.young
+        )
+        var normal_scale = self.half_depth * self.parameters.width * self.parameters.young
+        var moment_scale = (
+            self.half_depth * self.parameters.width * self.half_depth * self.parameters.young
+        )
+        var damping_scale = max(0.0, damping)
+        var n = self.trial.local_force[3]
+        var vv = self.trial.local_force[4]
+        var slip = self.trial.slip
+        var r = (shifted4 - local[1]) / self.length
+        var iv = 1.0 / self.length
+        var local_k = List[Float64](length=36, fill=0.0)
+        for j in range(points + 6):
+            var dn_raw = self.trial.normal_gradient[j] if j < points else 0.0
+            var dm_raw = self.trial.moment_gradient[j] if j < points else 0.0
+            var col = j - points
+            var ds = (
+                self.trial.slip_normal_gradient * dn_raw
+                + self.trial.slip_moment_gradient * dm_raw if j
+                < points else self.trial.slip_local_gradient[col]
+            )
+            var d1 = Float64(col == 1)
+            var d2 = Float64(col == 2)
+            var d4 = Float64(col == 4) + ds * self.length
+            var d5 = Float64(col == 5)
+            var dq_raw = self.k1 * (-ds) - self.k2 * dm_raw if j < points else self.k1 * (
+                d2 - (iv * Float64(col == 4) - iv * d1) - ds
+            )
+            var dn = normal_scale * (dn_raw + damping_scale * dn_raw)
+            var dm = moment_scale * (dm_raw + damping_scale * dm_raw)
+            var dq = -moment_scale * (dm_raw + damping_scale * dm_raw) + shear_scale * (
+                dq_raw + damping_scale * dq_raw
+            )
+            var dv1 = -r * dn + iv * dm + iv * dq - (d4 - d1) / self.length * n
+            var dv2 = r * dn - iv * dm - iv * dq + (d4 - d1) / self.length * n
+            var dm2 = dm - (dn * slip * self.length + n * ds * self.length)
+            if j < points:
+                dm2 -= dv2 * slip * self.length * local[5] + vv * ds * self.length * local[5]
+            else:
+                dm2 -= (
+                    dv2 * slip * self.length * local[5]
+                    + vv * ds * self.length * local[5]
+                    + vv * slip * self.length * d5
+                )
+            var df: List[Float64] = [-dn, dv1, dq, dn, dv2, dm2]
+            if j < points:
+                for c in range(6):
+                    for i in range(6):
+                        local_k[i * 6 + c] += df[i] * local_width_rhs[c * points + j]
+            else:
+                for i in range(6):
+                    local_k[i * 6 + col] = df[i] + local_k[i * 6 + col]
         for column in range(6):
             var direction = List[Float64](length=6, fill=0.0)
             var local_start = column - column % 3
@@ -780,53 +995,17 @@ struct RockingBC(Copyable, Movable):
                 direction[local_start + 1] = self.cosine
             else:
                 direction[column] = 1.0
-            var ds = 0.0
-            for j in range(6):
-                ds += self.trial.slip_local_gradient[j] * direction[j]
-            var dr = (direction[4] - direction[1]) / self.length + ds
-            var extension = (
-                direction[3]
-                - direction[0]
-                - self.length * (ds * local[5] + self.trial.slip * direction[5])
-                + self.length * rotation * dr
-            )
             for j in range(points):
-                var y = self.positions[j]
-                rhs[j] = extension / self.half_depth + y * (
-                    direction[5] - dr - self.f12 * self.k1 * (direction[2] - dr)
-                )
-            lu_solve_into(matrix, pivots, rhs, work, width_slope)
-            for j in range(points):
-                self.width_tangent[j][column] = width_slope[j]
+                self.width_tangent[j][column] = 0.0
+                for i in range(6):
+                    self.width_tangent[j][column] += local_width_rhs[i * points + j] * direction[i]
             if not assemble:
                 continue
-            var d_normal = 0.0
-            var d_moment = 0.0
-            for j in range(points):
-                d_normal += self.trial.normal_gradient[j] * width_slope[j]
-                d_moment += self.trial.moment_gradient[j] * width_slope[j]
-            var slip_correction = (
-                self.trial.slip_normal_gradient * d_normal
-                + self.trial.slip_moment_gradient * d_moment
-            )
-            ds += slip_correction
-            dr += slip_correction
-            var d_shear = self.k1 * (direction[2] - dr) - self.k2 * d_moment
-            var dn = scale * damping_scale * d_normal
-            var dm1 = scale * damping_scale * self.half_depth * d_moment
-            var dm2 = -dm1 - scale * damping_scale * self.length * d_shear
-            var n = self.trial.local_force[3]
-            var v = self.trial.local_force[1]
-            var dv = -dr * n - rotation * dn + (dm1 + dm2) / self.length
-            force_derivative[0] = -dn
-            force_derivative[1] = dv
-            force_derivative[2] = dm2
-            force_derivative[3] = dn
-            force_derivative[4] = -dv
-            force_derivative[5] = dm1 - self.length * (
-                ds * (n - v * local[5]) + self.trial.slip * (dn - dv * local[5] - v * direction[5])
-            )
-            var global_force = self.to_global(force_derivative)
+            var local_column = List[Float64](length=6, fill=0.0)
+            for j in range(6):
+                for i in range(6):
+                    local_column[i] += local_k[i * 6 + j] * direction[j]
+            var global_force = self.to_global(local_column)
             for row in range(6):
                 stiffness[row * 6 + column] = global_force[row]
 

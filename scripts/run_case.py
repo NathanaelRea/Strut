@@ -735,6 +735,8 @@ def _run_case(cleanup: ExitStack) -> None:
 
     verbose = os.getenv("STRUT_VERBOSE") == "1"
     env = os.environ.copy()
+    # Use the same BLAS kernel as the pinned reference launcher.
+    env.setdefault("OPENBLAS_CORETYPE", "Haswell")
     case_data = None
     is_interactive_tcl = bool(replay_mode or manifest_data.get("interactive_tcl"))
     if is_tcl:

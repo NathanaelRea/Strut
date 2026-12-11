@@ -1,3 +1,4 @@
+from tag_types import NumbererTag
 from solver.run_case.recorder import RecorderMode, RecorderSampler, records_each_algorithm_update
 from solver.assembly.context import (
     ActiveElementLoadState,
@@ -8,6 +9,7 @@ from solver.assembly.context import (
 from solver.run_case.analysis_context import AnalysisDomain, AnalysisModel, AnalysisStepBase
 from tag_types import ConstraintHandlerTag
 from solver.reorder import uses_single_rank_graph_numberer, single_rank_equations
+from solver.rocking_numeric import has_rocking_umfpack
 from solver.run_case.joint2d_transform import (
     Joint2DStep,
     project_joint2d_arms,
@@ -229,12 +231,35 @@ def _solve_displacement_control_augmented_from_factorized_backend(
     mut solution_aug: List[Float64],
     mut rhs_solve: List[Float64],
     mut load_solve: List[Float64],
+    exact_update: Bool = False,
+    predictor: Bool = False,
 ) -> Bool:
     var free_count = len(rhs_free)
     if len(load_column_free) != free_count:
         abort("DisplacementControl load column size mismatch")
     if len(control_row) == 0 and (control_free < 0 or control_free >= free_count):
         abort("DisplacementControl control free index out of range")
+    if exact_update and len(control_row) == 0:
+        var reference = load_column_free.copy()
+        for i in range(free_count):
+            reference[i] = -reference[i]
+        if not predictor:
+            solve(backend, rhs_free, rhs_solve)
+        solve(backend, reference, load_solve)
+        var denominator = load_solve[control_free]
+        if denominator == 0.0:
+            return False
+        var delta_lambda: Float64
+        if predictor:
+            delta_lambda = disp_constraint_rhs / denominator
+            for i in range(free_count):
+                solution_aug[i] = load_solve[i] * delta_lambda
+        else:
+            delta_lambda = -rhs_solve[control_free] / denominator
+            for i in range(free_count):
+                solution_aug[i] = rhs_solve[i] + delta_lambda * load_solve[i]
+        solution_aug[free_count] = delta_lambda
+        return True
     solve(backend, rhs_free, rhs_solve)
     solve(backend, load_column_free, load_solve)
     return _apply_displacement_control(
@@ -244,6 +269,7 @@ def _solve_displacement_control_augmented_from_factorized_backend(
         control_row,
         disp_constraint_rhs,
         solution_aug,
+        exact_update,
     )
 
 
@@ -254,6 +280,7 @@ def _apply_displacement_control(
     control_row: List[Float64],
     disp_constraint_rhs: Float64,
     mut solution_aug: List[Float64],
+    exact_update: Bool = False,
 ) -> Bool:
     var free_count = len(rhs_solve)
     var control_rhs: Float64
@@ -274,7 +301,7 @@ def _apply_displacement_control(
     # The bordered equation prescribes this entry exactly. Avoid
     # cancellation when the two solved vectors have large components here.
     # A slaved control DOF (control_row) has no single free entry to pin.
-    if len(control_row) == 0:
+    if len(control_row) == 0 and not exact_update:
         solution_aug[control_free] = disp_constraint_rhs
     solution_aug[free_count] = delta_lambda
     return True
@@ -526,7 +553,12 @@ def run_static_nonlinear_load_control(
     var penalty = PenaltyConstraints()
     var penalty_free: List[Int] = []
     var penalty_free_index: List[Int] = []
-    var parallel_numbering = uses_single_rank_graph_numberer(analysis.numberer_tag)
+    var rocking = len(shell_cache.continuum.rocking_entries) != 0
+    var numberer = (
+        NumbererTag.ParallelRCM if rocking
+        and analysis.numberer_tag == NumbererTag.RCM else analysis.numberer_tag
+    )
+    var parallel_numbering = uses_single_rank_graph_numberer(numberer)
     if use_penalty:
         if analysis.penalty_sp <= 0.0 or analysis.penalty_mp <= 0.0:
             abort("Penalty coefficients must be positive")
@@ -546,7 +578,7 @@ def run_static_nonlinear_load_control(
         if use_penalty:
             extra = penalty_mp_rows.reordering_edges()
         var parallel = single_rank_equations(
-            analysis.numberer_tag,
+            numberer,
             typed_nodes,
             typed_elements,
             ndf,
@@ -621,6 +653,7 @@ def run_static_nonlinear_load_control(
             runtime_metrics.active_nnz = 0
             runtime_metrics.active_profile_size = 0
     var backend = LinearSolverBackend()
+    backend.use_rocking_umfpack = rocking and has_rocking_umfpack()
     # Thermal shells count the sweeps that form a tangent, so they keep it.
     var tangent_sweeps_counted = model.assembly.state_counts_tangent_sweeps()
     var native_direct_backend_available = (
@@ -1912,13 +1945,18 @@ def run_static_nonlinear_displacement_control(
         for node in range(node_count):
             for dof in range(1, typed_nodes[node].ndf + 1):
                 penalty_free.append(node_dof_index(node, dof, ndf))
-    var parallel_numbering = uses_single_rank_graph_numberer(analysis.numberer_tag)
+    var rocking = len(shell_cache.continuum.rocking_entries) != 0
+    var numberer = (
+        NumbererTag.ParallelRCM if rocking
+        and analysis.numberer_tag == NumbererTag.RCM else analysis.numberer_tag
+    )
+    var parallel_numbering = uses_single_rank_graph_numberer(numberer)
     if parallel_numbering:
         var extra: List[Int] = []
         if use_penalty:
             extra = penalty_mp_rows.reordering_edges()
         var parallel = single_rank_equations(
-            analysis.numberer_tag,
+            numberer,
             typed_nodes,
             typed_elements,
             ndf,
@@ -1944,6 +1982,7 @@ def run_static_nonlinear_displacement_control(
     F_int.resize(total_dofs, 0.0)
 
     var backend = LinearSolverBackend()
+    backend.use_rocking_umfpack = rocking and has_rocking_umfpack()
     # Thermal shells count the sweeps that form a tangent, so they keep it.
     var tangent_sweeps_counted = model.assembly.state_counts_tangent_sweeps()
     var native_direct_backend_available = (
@@ -2415,6 +2454,7 @@ def run_static_nonlinear_displacement_control(
         var pending_live_increment = (
             session.enabled and not path_active and not has_explicit_targets
         )
+        var prescribed_increment = rocking and not path_active and not has_explicit_targets
         while True:
             var remaining = hs.length if hs_active else target - u[control_idx]
             # Each live increment takes a predictor before checking whether
@@ -2432,7 +2472,9 @@ def run_static_nonlinear_displacement_control(
             if retry_attempt_count > 1 or max_cutbacks > 0 or session.enabled:
                 domain.save_element_step_base(step_base)
             var lambda_base = load_factor
-            var attempt_du = remaining
+            # The first predictor uses the integrator increment directly.
+            var attempt_du = current_du_step if prescribed_increment else remaining
+            prescribed_increment = False
             var attempt_ok = False
 
             for cutback_idx in range(max_cutbacks + 1):
@@ -2622,7 +2664,9 @@ def run_static_nonlinear_displacement_control(
                             # calling updateDomain. Retain the ASD stress and tangent
                             # evaluated at the preceding accepted time increment.
                             shell_cache.reuse_asd_1d_response = not path_active
-                            shell_cache.continuum.use_committed_rocking_tangent(True)
+                            shell_cache.continuum.use_committed_rocking_tangent(
+                                not establish_reference
+                            )
                             shell_cache.set_cyclic_soil_trial_mode(
                                 not establish_reference, establish_reference
                             )
@@ -2895,7 +2939,11 @@ def run_static_nonlinear_displacement_control(
                         for i in range(free_count):
                             rhs_aug[i] = R_f[i]
                         rhs_aug[free_count] = (
-                            0.0 if path_active else attempt_target - u[control_idx]
+                            0.0 if path_active
+                            or (
+                                rocking and not is_predictor
+                            ) else attempt_du if rocking else attempt_target
+                            - u[control_idx]
                         )
 
                         profile.open(PROFILE_FRAME_SOLVE_NONLINEAR)
@@ -3138,6 +3186,8 @@ def run_static_nonlinear_displacement_control(
                                         sol_aug,
                                         aug_rhs_solve,
                                         aug_load_solve,
+                                        rocking,
+                                        is_predictor,
                                     )
                                 )
                         profile.close(PROFILE_FRAME_SOLVE_NONLINEAR)
@@ -3209,7 +3259,7 @@ def run_static_nonlinear_displacement_control(
                                 ):
                                     break
 
-                        if not path_active and len(control_row) == 0:
+                        if not rocking and not path_active and len(control_row) == 0:
                             # A slaved control DOF is met through control_row
                             # in the augmented solve instead.
                             sol_aug[control_free] = rhs_aug[free_count]
@@ -3223,7 +3273,7 @@ def run_static_nonlinear_displacement_control(
                             var du = sol_aug[i] * update_eta
                             var value = u[idx] + du
                             u[idx] = value
-                        if not path_active:
+                        if not path_active and not rocking:
                             u[control_idx] = attempt_target
                         load_factor += sol_aug[free_count] * update_eta
                         if adaptive_du and not path_active:

@@ -392,7 +392,7 @@ def handle[
                 "symmbandlapackeigen",
             ]:
                 lapack = True
-        var values = solve_eigen(s, modes, standard, largest and not lapack)
+        var values = solve_eigen(s, modes, standard, largest and not lapack, not lapack)
         return Reply(values^)
     elif command in ["modalDamping", "modalDampingQ"]:
         expect(n >= 2, command + " expects damping ratios")

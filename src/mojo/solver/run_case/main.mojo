@@ -1961,6 +1961,7 @@ def run_case_input(
                     finite_modes=replay != "" or session or stage_idx > 0 or Bool(modal_query),
                     standard=stage_analysis.standard_eigen,
                     largest=stage_analysis.largest_eigen,
+                    rocking_arpack=stage_analysis.rocking_arpack,
                     stage_free=Optional(
                         Pointer(to=reduced_quad_domain.free)
                         .as_imm()

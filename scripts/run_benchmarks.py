@@ -2627,6 +2627,7 @@ def main() -> None:
         ensure_clean_dir(results_root / sub)
 
     env = os.environ.copy()
+    env.setdefault("OPENBLAS_CORETYPE", "Haswell")
     opensees_env = {**env, **OPENSEES_THREAD_ENV}
     verbose = env.get("STRUT_VERBOSE") == "1"
 
@@ -2717,6 +2718,7 @@ def main() -> None:
     if strut_solver is not None:
         strut_launch = [str(strut_solver.resolve())]
         strut_env = solver_environment()
+        strut_env["OPENBLAS_CORETYPE"] = env["OPENBLAS_CORETYPE"]
         launches.append(("strut", strut_launch, strut_env))
         if args.strut_single_thread:
             launches.append(

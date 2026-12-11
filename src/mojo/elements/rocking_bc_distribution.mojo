@@ -37,8 +37,10 @@ def _moment(left: RockingSample, right: RockingSample) -> Float64:
     return (
         (right.coordinate - left.coordinate)
         * (
-            left.value * (2.0 * left.coordinate + right.coordinate)
-            + right.value * (left.coordinate + 2.0 * right.coordinate)
+            2.0 * left.value * left.coordinate
+            + left.value * right.coordinate
+            + right.value * left.coordinate
+            + 2.0 * right.value * right.coordinate
         )
         / 6.0
     )
@@ -70,7 +72,8 @@ def _bilinear_fit(points: List[RockingSample], first: Int, last: Int) -> List[Ro
     ):
         return []
     var y = position - left.coordinate - right.coordinate
-    var value = left.interpolate(right, y) + 2.0 * normal / span
+    var slope = (right.value - left.value) / span
+    var value = left.value + (y - left.coordinate) * slope + 2.0 * normal / span
     return [left.copy(), RockingSample(y, value), right.copy()]
 
 

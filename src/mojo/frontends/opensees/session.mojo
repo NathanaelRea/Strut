@@ -13,7 +13,7 @@ from .commands.file_database_model import (
 from .commands.analysis import empty_analysis_response, read_analyze_time
 from .commands.mass import read_mass
 from engine_api.builder.mass import add_mass
-from engine_api.builder.modal import solve_eigen
+from engine_api.builder.modal import rocking_arpack_configured, solve_eigen
 from std.collections import Set
 from std.math import isfinite, sqrt
 from std.pathlib import Path
@@ -976,11 +976,13 @@ struct OpenSeesSession:
         var eigenvalues: List[Float64]
         if not self.opened:
             eigenvalues = solve_eigen(
-                self.builder, count, standard, largest and not sorts_ascending
+                self.builder, count, standard, largest and not sorts_ascending, not sorts_ascending
             )
             self.modes_ready = False
         else:
-            eigenvalues = self.solve_session_modes(count, standard, largest and not sorts_ascending)
+            eigenvalues = self.solve_session_modes(
+                count, standard, largest and not sorts_ascending, not sorts_ascending
+            )
             self.builder.analysis_state.eigen_modes = len(eigenvalues)
             self.builder.analysis_state.eigen_standard = standard
             self.builder.analysis_state.eigen_largest = largest and not sorts_ascending
@@ -995,7 +997,7 @@ struct OpenSeesSession:
         return Reply(eigenvalues^)
 
     def solve_session_modes(
-        mut self, count: Int, standard: Bool, largest: Bool
+        mut self, count: Int, standard: Bool, largest: Bool, arpack: Bool = True
     ) raises -> List[Float64]:
         var stage = StageInput()
         stage.analysis.type = "modal_eigen"
@@ -1004,6 +1006,7 @@ struct OpenSeesSession:
         stage.analysis.num_modes = count
         stage.analysis.standard_eigen = standard
         stage.analysis.largest_eigen = largest
+        stage.analysis.rocking_arpack = rocking_arpack_configured(self.builder, arpack)
         stage.analysis.tcl_static_plain_handler = (
             self.builder.input.analysis.tcl_static_plain_handler
         )

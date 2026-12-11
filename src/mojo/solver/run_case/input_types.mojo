@@ -1731,6 +1731,7 @@ struct AnalysisInput(ImplicitlyCopyable, Movable):
     var num_modes: Int
     var standard_eigen: Bool
     var largest_eigen: Bool
+    var rocking_arpack: Bool
     var force_beam_mode: String
     var force_beam_mode_tag: Int
     var system: String
@@ -1822,6 +1823,7 @@ struct AnalysisInput(ImplicitlyCopyable, Movable):
         self.num_modes = 0
         self.standard_eigen = False
         self.largest_eigen = False
+        self.rocking_arpack = False
         self.force_beam_mode = "auto"
         self.force_beam_mode_tag = ForceBeamModeTag.Auto
         self.system = "BandGeneral"
