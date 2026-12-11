@@ -1,6 +1,7 @@
 import json
 import subprocess
 import sys
+from contextlib import ExitStack
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,25 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
 import run_case
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux dynamic linker only")
+def test_strut_parity_env_prepends_reference_openblas(tmp_path, monkeypatch):
+    binary = tmp_path / "prefix" / "bin" / "OpenSees"
+    monkeypatch.setenv("OPENSEES_BIN", str(binary))
+    openblas = binary.parent.parent / "lib" / "libopenblas.so.0"
+    openblas.parent.mkdir(parents=True)
+    openblas.touch()
+    env = {"LD_LIBRARY_PATH": "/system-libs"}
+    with ExitStack() as cleanup:
+        strut_env = run_case._strut_parity_env(REPO_ROOT, tmp_path, env, cleanup)
+        shim_path, tail = strut_env["LD_LIBRARY_PATH"].split(":")
+        shim = Path(shim_path)
+        assert tail == env["LD_LIBRARY_PATH"] == "/system-libs"
+        assert {link.name: link.readlink() for link in shim.iterdir()} == dict.fromkeys(
+            ("libopenblas.so.0", "libblas.so.3", "liblapack.so.3"), openblas
+        )
+    assert not shim.exists()
 
 
 def test_ex2b_stages_a_three_dof_pushover_load(tmp_path):
