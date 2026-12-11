@@ -386,6 +386,7 @@ struct RockingBC(Copyable, Movable):
     var max_tangent_ratio: Float64
     var previous_step: Float64
     var first_trial: Bool
+    var restored_commit: Bool
 
     def __init__(out self, parameters: RockingBCParameters, dx: Float64, dy: Float64):
         self.parameters = parameters.copy()
@@ -402,6 +403,7 @@ struct RockingBC(Copyable, Movable):
         self.max_tangent_ratio = 0.0
         self.previous_step = 0.0
         self.first_trial = True
+        self.restored_commit = False
         self.length = sqrt(dx * dx + dy * dy)
         if self.length <= 0.0:
             abort("RockingBC requires distinct node coordinates")
@@ -814,10 +816,22 @@ struct RockingBC(Copyable, Movable):
         tangent: Bool,
         mut stiffness: List[Float64],
     ) -> List[Float64]:
-        if self.use_committed_tangent and len(self.committed_stiffness):
+        # OpenSees skips the element update when the domain restores the committed
+        # displacement after a failure. Probing that restored state must not change
+        # the width predictor used when the step is retried.
+        var reuse_committed = self.use_committed_tangent
+        if self.dynamic and self.restored_commit and self.trial_time == self.committed_time:
+            var matches_commit = len(displacement) == len(self.committed_global_displacement)
+            for i in range(len(displacement)):
+                matches_commit = (
+                    matches_commit and displacement[i] == self.committed_global_displacement[i]
+                )
+            reuse_committed = reuse_committed or matches_commit
+        if reuse_committed and len(self.committed_stiffness):
             if tangent:
                 stiffness = self.committed_stiffness.copy()
             return self.to_global(self.committed.local_force)
+        self.restored_commit = False
         var local = displacement.copy()
         for node in range(0, 6, 3):
             local[node] = self.cosine * displacement[node] + self.sine * displacement[node + 1]
@@ -1031,6 +1045,7 @@ struct RockingBC(Copyable, Movable):
         else:
             self.static_force = abs(self.trial.local_force[3])
         self.first_trial = True
+        self.restored_commit = False
 
     def revert(mut self):
         self.trial_width = self.committed_width.copy()
@@ -1043,6 +1058,7 @@ struct RockingBC(Copyable, Movable):
         self.trial_time = self.committed_time
         self.failed = False
         self.first_trial = True
+        self.restored_commit = True
 
     def record(self, response: String) -> List[Float64]:
         if response == "force":
