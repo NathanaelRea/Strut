@@ -45,6 +45,7 @@ struct PatternLoadQueries(Copyable, Movable):
     var nodal_load_tags: List[Int]
     var node_data: List[Float64]
     var element_loads: List[Tuple[Int, Int]]  # (element tag, OpenSees load class tag)
+    var element_data_offsets: List[Int]
     var element_data: List[Float64]
     var thermal_loads: List[ThermalLoadQuery]
     var time_series: Int
@@ -56,6 +57,7 @@ struct PatternLoadQueries(Copyable, Movable):
         self.nodal_load_tags = []
         self.node_data = []
         self.element_loads = []
+        self.element_data_offsets = []
         self.element_data = []
         self.thermal_loads = []
         self.time_series = time_series

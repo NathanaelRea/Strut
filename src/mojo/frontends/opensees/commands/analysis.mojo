@@ -283,16 +283,25 @@ def handle[
         s.analysis_state.transient_analysis = kind == "Transient" or variable
         s.analysis_state.variable_transient_analysis = variable
         s.analysis_state.eigen_initialized_transient = False
-        if variable:
+        if variable or kind == "Static":
             if s.analysis_state.algorithm.algorithm == "":
                 s.analysis_state.algorithm.algorithm = "Newton"
                 s.analysis_state.algorithm.algorithm_tag = AnalysisAlgorithmTag.Newton
-            if not s.analysis_state.integrator or s.analysis_state.static_integrator:
+            var static = kind == "Static"
+            if not s.analysis_state.integrator or static != s.analysis_state.static_integrator:
                 var integrator = AnalysisInput()
-                integrator.integrator_type = "Newmark"
-                integrator.integrator_tag = IntegratorTypeTag.Newmark
+                if static:
+                    integrator.integrator_type = "LoadControl"
+                    integrator.integrator_tag = IntegratorTypeTag.LoadControl
+                    integrator.integrator_step = 1.0
+                    integrator.integrator_min_step = 1.0
+                    integrator.integrator_max_step = 1.0
+                    integrator.has_integrator_step = True
+                else:
+                    integrator.integrator_type = "Newmark"
+                    integrator.integrator_tag = IntegratorTypeTag.Newmark
                 s.analysis_state.integrator = integrator
-                s.analysis_state.static_integrator = False
+                s.analysis_state.static_integrator = static
             if s.analysis_state.numberer == "":
                 s.analysis_state.numberer = "RCM"
             if not s.analysis_state.has_system:

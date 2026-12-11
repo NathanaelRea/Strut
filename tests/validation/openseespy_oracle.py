@@ -161,6 +161,10 @@ def worker(script, backend, trace, example, timed):
 
         sys.modules["opensees"] = sys.modules["openseespy.opensees"] = ops
         openseespy.opensees = ops
+        if backend == STRUT_BACKEND:
+            # Reliability evaluators import the backend by its qualified name.
+            sys.modules[backend] = ops
+            sys.modules["strut"].opensees = ops
         configure_example(script)
     else:
         sys.path.insert(0, str(script.parent))
@@ -541,6 +545,26 @@ def compare_modal_report(reference_path, actual_path):
     return None
 
 
+def undefined_form_endpoint(path):
+    lines = path.read_text().splitlines(keepends=True)
+    if sum(line.startswith("#  FORM ANALYSIS RESULTS") for line in lines) != 1:
+        return None
+    if not any(line.startswith("#  No convergence!") for line in lines):
+        return None
+    for label in ("Number of steps:", "Number of g-function evaluations:"):
+        counts = [line.split()[-2] for line in lines if line.startswith(f"#  {label}")]
+        if counts != ["0"]:
+            return None
+    reports = []
+    for line in lines:
+        if line.startswith("#  Limit-state function value at end point:"):
+            # No completed search iteration initialized this field.
+            reports.append("#  Limit-state function value at end point: <undefined>\n")
+        else:
+            reports.append(line)
+    return reports
+
+
 def compare(expected, actual):
     from compare_case import (
         ABS_TOL,
@@ -604,6 +628,11 @@ def compare(expected, actual):
         and "return" in call
         and "-file" in call["args"]
     }
+    form_reports = {
+        Path(call["args"][0]).as_posix()
+        for call in expected.calls
+        if call["name"] == "runFORMAnalysis" and "return" in call
+    }
     for name in sorted(expected.files.keys() & actual.files.keys()):
         defaults = DEFAULT_RECORDER_TOLERANCES.get(kinds.get(name), {})
         ref_file, got_file = expected.files[name], actual.files[name]
@@ -614,6 +643,12 @@ def compare(expected, actual):
         if name in modal_reports:
             if mismatch := compare_modal_report(ref_file, got_file):
                 failures.append(f"{name}: {mismatch}")
+            continue
+        if name in form_reports:
+            ref_report = undefined_form_endpoint(ref_file)
+            got_report = undefined_form_endpoint(got_file)
+            if ref_report is None or got_report is None or ref_report != got_report:
+                failures.append(f"{name}: FORM report differs")
             continue
         _compare_output_file(
             ref_file,

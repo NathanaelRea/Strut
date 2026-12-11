@@ -103,23 +103,27 @@ def define_sensitivity_beam_parameter(
     name: String,
     section_tag: Optional[Int] = None,
 ) -> Bool:
-    for entry in self.input.elements:
+    for i in range(len(self.input.elements)):
+        ref entry = self.input.elements[i]
         if entry.id != element:
             continue
+        var elastic_force_beam = entry.type == "forceBeamColumn2d" and not section_tag
         if entry.sensitivity_beam_section < 0 and (
-            entry.type != "dispBeamColumn2d" or entry.axial_equilibrium or section_tag
+            not elastic_force_beam
+            and (entry.type != "dispBeamColumn2d" or entry.axial_equilibrium or section_tag)
         ):
             continue
         if name == "rho" and not section_tag:
+            var rho = entry.rho
             add_solid_parameter_target(self, tag, element, "beam.rho")
-            self.analysis_state.parameter_values[tag] = entry.rho
+            self.analysis_state.parameter_values[tag] = rho
             return True
         # A nonmatching section tag registers a parameter without any components.
         if section_tag and section_tag.value() != entry.sensitivity_beam_section:
             if tag not in self.analysis_state.parameter_values:
                 self.analysis_state.parameter_values[tag] = 0.0
             return True
-        if entry.type == "dispBeamColumn2d":
+        if entry.type == "dispBeamColumn2d" or elastic_force_beam:
             if name not in ["E", "A", "I"]:
                 return False
         elif name not in ["E", "A", "Iz", "Iy", "G", "J"]:
@@ -129,6 +133,11 @@ def define_sensitivity_beam_parameter(
                 "ElasticSection2d",
                 "ElasticSection3d",
             ]:
+                if elastic_force_beam:
+                    for stored_tag in entry.beam_section_tags:
+                        if stored_tag != section.id:
+                            return False
+                    entry.sensitivity_beam_section = section.id
                 add_solid_parameter_target(self, tag, element, "beam." + name)
                 self.analysis_state.parameter_values[tag] = beam_sensitivity_section_value(
                     section, name

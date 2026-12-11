@@ -94,6 +94,10 @@ def handle[
                     _ = s.stochastic.parameters.pop(tag)
                 if tag in s.analysis_state.parameter_values:
                     _ = s.analysis_state.parameter_values.pop(tag)
+                if tag in s.analysis_state.node_parameters:
+                    _ = s.analysis_state.node_parameters.pop(tag)
+                if tag in s.analysis_state.load_parameters:
+                    _ = s.analysis_state.load_parameters.pop(tag)
                 if tag in s.analysis_state.solid_parameters:
                     _ = s.analysis_state.solid_parameters.pop(tag)
                 if tag in s.analysis_state.permeability_parameters:

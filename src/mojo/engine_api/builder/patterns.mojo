@@ -139,6 +139,7 @@ def add_plain_pattern(
 
 def track_element_load(mut rows: PatternLoadQueries, class_tag: Int, payload: ElementLoadInput):
     rows.element_loads.append((payload.element, class_tag))
+    rows.element_data_offsets.append(len(rows.element_data))
     # OpenSees reports each load's getData vector, including its local axis order.
     if class_tag == 3:
         rows.element_data.extend([payload.wy, payload.wx])

@@ -2331,6 +2331,16 @@ struct OpenSeesSession:
                 _ = self.solver.request(request^)
                 self.settings_changed = True
             return Reply()
+        if command == "updateParameter" and args.count() == 3:
+            var parameter = args.integer(1)
+            if parameter in self.builder.analysis_state.node_parameters:
+                var (_, _, kind) = self.builder.analysis_state.node_parameters[parameter]
+                require(
+                    kind != "coord"
+                    or not self.opened
+                    or args.number(2) == self.builder.analysis_state.parameter_values[parameter],
+                    "changing a coordinate parameter after analysis",
+                )
         if command in ["database", "save", "restore"]:
             return self.database_command(command, args, host.python_semantics())
 
@@ -2442,6 +2452,11 @@ struct OpenSeesSession:
             self.refresh_truss_reference(len(self.builder.input.elements) - 1)
         if command in ["parameter", "updateParameter"] and args.count() >= 2:
             var parameter = args.integer(1)
+            if (
+                command == "updateParameter"
+                and parameter in self.builder.analysis_state.load_parameters
+            ):
+                self.pattern_changed = True
             if parameter in self.builder.stochastic.parameters:
                 var (pattern_tag, _) = self.builder.stochastic.parameters[parameter]
                 self.changed_process_series.add(
