@@ -1,7 +1,7 @@
 from std.math import sqrt
 from std.pathlib import Path
 from frontends.opensees.args import expect
-from frontends.opensees.commands.form import FormResult, _dot, _unit_pdf, _factor_row
+from frontends.opensees.commands.form import FormResult, _dot, _transform_tangent, _factor_row
 from frontends.opensees.commands.log_file import write_diagnostic
 from frontends.opensees.commands.random_variables import RandomVariable, ReliabilityTransformation
 from solver.eigen import jacobi_symmetric_eigen
@@ -134,6 +134,8 @@ def fit_curvatures(
             len(result.x) == n and result.tag in transformation.limit_states,
             "rerun FORM before fitting curvatures",
         )
+        for i in range(n):
+            host.set_parameter(parameters[i], result.x[i])
         var hessian = _hessian(
             host, transformation.limit_states[result.tag].expression, parameters, steps
         )
@@ -142,9 +144,7 @@ def fit_curvatures(
         for k in range(n):
             ref rv = variables[tags[k]]
             z[k] = _factor_row(factor, result.u, k)
-            var tangent = rv.stdv() if rv.kind == "normal" else _unit_pdf(z[k]) / rv.evaluate(
-                "getPDF", result.x[k]
-            )
+            var tangent = _transform_tangent(rv, result.x[k], rv.to_standard_normal(result.x[k]))
             for i in range(k + 1):
                 var coefficient = factor[k][i] if len(factor) else Float64(i == k)
                 jacobian[k][i] = tangent * coefficient
@@ -176,11 +176,16 @@ def fit_curvatures(
         var basis = List[List[Float64]](length=n, fill=List[Float64](length=n, fill=0.0))
         basis[n - 1] = result.alpha.copy()
         for i in range(n - 2, -1, -1):
-            basis[i][i] = 1.0
+            var projections = List[Float64](length=n, fill=0.0)
             for j in range(i + 1, n):
-                var projection = basis[j][i] / _dot(basis[j], basis[j])
-                for k in range(n):
-                    basis[i][k] -= projection * basis[j][k]
+                projections[j] = basis[j][i] / _dot(basis[j], basis[j])
+            # Match the summation order for the coordinate rows, which can be
+            # nearly dependent when the last variable has zero sensitivity.
+            for k in range(n):
+                var sum = 0.0
+                for j in range(i + 1, n):
+                    sum += projections[j] * basis[j][k]
+                basis[i][k] = Float64(i == k) - sum
         for i in range(n):
             var norm = sqrt(_dot(basis[i], basis[i]))
             for j in range(n):

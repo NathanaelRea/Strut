@@ -606,6 +606,47 @@ struct OpenSeesSession:
                 break
         return kind^
 
+    def update_element_domain(
+        mut self, node_tag: Optional[Int] = None, axis: Int = 0, value: Float64 = 0.0
+    ) raises:
+        if self.opened:
+            require(
+                self.builder.analysis_state.static_analysis
+                and self.builder.analysis_state.integrator
+                and (
+                    self.builder.analysis_state.integrator.value().integrator_tag
+                    == IntegratorTypeTag.LoadControl
+                )
+                and not len(self.builder.input.mp_constraints)
+                and not len(self.builder.input.equation_constraints),
+                "live updateElementDomain requires static LoadControl without MPCs",
+            )
+            for element in self.builder.input.elements:
+                require(
+                    element.type in ["truss", "corotTruss"]
+                    and not element.truss_aux
+                    and not element.actuator
+                    and element.rho == 0.0,
+                    "live updateElementDomain requires massless truss or corotTruss elements",
+                )
+            var update = SessionCommand("updateElementDomain")
+            update.node_states = self.committed_node_edits.copy()
+            for tag in self.builder.stale_element_coordinates.keys():
+                if tag in self.builder.analysis_state.removed_nodes:
+                    continue
+                ref node = self.builder.nodes[tag]
+                update.node_coordinates[tag] = SIMD[DType.float64, 4](node.x, node.y, node.z, 0.0)
+            if node_tag:
+                ref node = self.builder.nodes[node_tag.value()]
+                var coords = SIMD[DType.float64, 4](node.x, node.y, node.z, 0.0)
+                coords[axis - 1] = value
+                update.node_coordinates[node_tag.value()] = coords
+            _ = self.solver.request(update^)
+            self.settings_changed = True
+        for i in range(len(self.builder.input.elements)):
+            self.refresh_truss_reference(i)
+        self.builder.stale_element_coordinates.clear()
+
     def refresh_truss_reference(mut self, index: Int) raises:
         ref element = self.builder.input.elements[index]
         if (
@@ -1735,40 +1776,7 @@ struct OpenSeesSession:
         elif id == CommandId.DomainChange:
             self.settings_changed = True
         elif id == CommandId.UpdateElementDomain:
-            if self.opened:
-                require(
-                    self.builder.analysis_state.static_analysis
-                    and self.builder.analysis_state.integrator
-                    and (
-                        self.builder.analysis_state.integrator.value().integrator_tag
-                        == IntegratorTypeTag.LoadControl
-                    )
-                    and not len(self.builder.input.mp_constraints)
-                    and not len(self.builder.input.equation_constraints),
-                    "live updateElementDomain requires static LoadControl without MPCs",
-                )
-                for element in self.builder.input.elements:
-                    require(
-                        element.type in ["truss", "corotTruss"]
-                        and not element.truss_aux
-                        and not element.actuator
-                        and element.rho == 0.0,
-                        "live updateElementDomain requires massless truss or corotTruss elements",
-                    )
-                var update = SessionCommand("updateElementDomain")
-                update.node_states = self.committed_node_edits.copy()
-                for tag in self.builder.stale_element_coordinates.keys():
-                    if tag in self.builder.analysis_state.removed_nodes:
-                        continue
-                    ref node = self.builder.nodes[tag]
-                    update.node_coordinates[tag] = SIMD[DType.float64, 4](
-                        node.x, node.y, node.z, 0.0
-                    )
-                _ = self.solver.request(update^)
-                self.settings_changed = True
-            for i in range(len(self.builder.input.elements)):
-                self.refresh_truss_reference(i)
-            self.builder.stale_element_coordinates.clear()
+            self.update_element_domain()
         elif id == CommandId.GetTime:
             require(n == 1, "getTime argument count")
             return Reply(self.reported_transient_time.or_else(self.time))
@@ -2394,13 +2402,14 @@ struct OpenSeesSession:
         if command == "updateParameter" and args.count() == 3:
             var parameter = args.integer(1)
             if parameter in self.builder.analysis_state.node_parameters:
-                var (_, _, kind) = self.builder.analysis_state.node_parameters[parameter]
-                require(
-                    kind != "coord"
-                    or not self.opened
-                    or args.number(2) == self.builder.analysis_state.parameter_values[parameter],
-                    "changing a coordinate parameter after analysis",
-                )
+                var (node, dof, kind) = self.builder.analysis_state.node_parameters[parameter]
+                var value = args.number(2)
+                if (
+                    kind == "coord"
+                    and self.opened
+                    and (value != self.builder.analysis_state.parameter_values[parameter])
+                ):
+                    self.update_element_domain(node, dof, value)
         if command in ["database", "save", "restore"]:
             return self.database_command(command, args, host.python_semantics())
 

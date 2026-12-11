@@ -1,4 +1,6 @@
 from std.ffi import external_call
+from std.math import isfinite
+from frontends.opensees.commands.log_file import write_diagnostic
 from frontends.opensees.commands.fosm import FosmHost
 from frontends.opensees.session import OpenSeesSession
 from .arguments import Raw, eval, result_string
@@ -81,6 +83,21 @@ struct TclFosmHost(FosmHost):
         self.session = session
 
     def set_parameter(mut self, tag: Int, value: Float64) raises:
+        if self.session and not isfinite(value):
+            ref builder = self.session.value()[].builder
+            ref state = builder.analysis_state
+            if (
+                tag in state.parameter_values
+                and tag not in state.node_parameters
+                and tag not in state.load_parameters
+                and tag not in state.solid_parameters
+                and tag not in state.permeability_parameters
+                and tag not in builder.stochastic.parameters
+            ):
+                # RVParameter::update(double) stores the sampled value directly.
+                # Tcl's public updateParameter rejects NaN during argument parsing.
+                state.parameter_values[tag] = value
+                return
         _set_parameter(self.interp, tag, value)
 
     def run_evaluator(mut self) raises:
@@ -90,7 +107,17 @@ struct TclFosmHost(FosmHost):
         _run_evaluator(self.interp, self.script, False, self.session)
 
     def evaluate(mut self, expression: String) raises -> Float64:
-        return eval_lsf(self.interp, expression)
+        try:
+            return eval_lsf(self.interp, expression)
+        except error:
+            write_diagnostic(
+                'TclEvaluator::evaluateExpression -- expression "'
+                + expression
+                + '" caused error:\n'
+                + String(error)
+                + "\n"
+            )
+            return -1.0
 
     def set_response(
         mut self, name: String, lsf: Int, variable: Optional[Int], value: Float64

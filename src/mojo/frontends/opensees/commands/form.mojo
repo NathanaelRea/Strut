@@ -376,6 +376,18 @@ def _unit_pdf(value: Float64) -> Float64:
     return exp(-0.5 * value * value) / sqrt(2.0 * PI)
 
 
+def _transform_tangent(rv: RandomVariable, x: Float64, z: Float64) raises -> Float64:
+    var gradient: Float64
+    if rv.kind == "normal":
+        gradient = rv.b
+    elif rv.kind == "lognormal":
+        gradient = x * rv.b
+    else:
+        gradient = _unit_pdf(z) / rv.evaluate("getPDF", x)
+    # Both release transformation classes invert Jzx to obtain Jxu.
+    return 1.0 / (1.0 / gradient)
+
+
 def _column(value: Float64, format: String, width: Int) -> String:
     return ("-" if value < 0.0 else " ") + _format(abs(value), format, width)
 
@@ -501,20 +513,17 @@ def run_form[
                         host.set_parameter(parameter, x[j])
                     evaluations += 1
                     gradient[j] = (perturbed - end) / step
-                if rv.kind == "normal":
-                    tangent[j] = rv.stdv()
-                else:
-                    tangent[j] = _unit_pdf(z[j]) / rv.evaluate("getPDF", x[j])
-                alpha[j] = -gradient[j] * tangent[j]
+                tangent[j] = _transform_tangent(rv, x[j], rv.to_standard_normal(x[j]))
+                alpha[j] = gradient[j] * tangent[j]
             if len(factor):
                 for j in range(count):
                     var derivative = 0.0
                     for k in range(j, count):
-                        derivative += factor[k][j] * alpha[k]
+                        derivative += (factor[k][j] * tangent[k]) * gradient[k]
                     alpha[j] = derivative
             gradient_norm = sqrt(_dot(alpha, alpha))
             expect(gradient_norm > 0.0, "zero FORM gradient")
-            var inverse = 1.0 / gradient_norm
+            var inverse = -1.0 / gradient_norm
             for j in range(count):
                 alpha[j] *= inverse
             var beta = _dot(alpha, u)

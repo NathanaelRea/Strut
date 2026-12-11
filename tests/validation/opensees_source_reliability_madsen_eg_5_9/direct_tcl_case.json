@@ -1,15 +1,12 @@
 {
   "name": "opensees_source_reliability_madsen_eg_5_9",
-  "source_example_opt_in": true,
   "entry_tcl": "tests/fixtures/opensees/upstream/OpenSeesSource/EXAMPLES/Reliability/Madsen_eg_5_9.tcl",
   "tcl_source_version": "3.7.1",
   "source_url": "https://github.com/OpenSees/OpenSees/blob/6e55293513192aa05c7e1205e66a5a1a1ed088c4/EXAMPLES/Reliability/Madsen_eg_5_9.tcl",
-  "enabled": false,
+  "enabled": true,
   "parity_mode": "step",
   "replay_tcl": "live",
-  "disabled_reason": "The full-precision FORM response and sampling reports match. The second-order reliability report still differs from OpenSees.",
   "reference_runnable": true,
-  "expected_parity_error": "text report Madsen_eg_5_9_output/SORMresults.out differs from OpenSees",
   "tcl_prelude": [
     "file mkdir Madsen_eg_5_9_output"
   ],
