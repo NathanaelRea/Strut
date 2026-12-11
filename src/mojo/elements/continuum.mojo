@@ -1611,6 +1611,23 @@ struct ContinuumElement(Copyable, Movable):
             values.resize(3, 0.0)
         return values^
 
+    def record_simplified_j2(self, response: String, point: Int) -> List[Float64]:
+        if not self.j2 or not self.j2.value().kinematic or not 0 <= point < len(self.strains):
+            return []
+        if response in ["strain33", "Strain33"]:
+            if not self.j2_plane_stress:
+                return []
+            return [self.j2_trials[point].strain[2] if point < len(self.j2_trials) else 0.0]
+        if self.j2_plane_stress:
+            return []
+        var plastic = self.j2_trials[point].history.plastic.copy() if point < len(
+            self.j2_trials
+        ) else (self.j2_committed[point].plastic.copy())
+        var values: List[Float64] = []
+        for i in range(6):
+            values.append(plastic[i])
+        return values^
+
     def record_point_material(
         mut self, response: String, component: Int, u: List[Float64]
     ) -> List[Float64]:

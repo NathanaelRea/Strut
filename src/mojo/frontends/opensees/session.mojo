@@ -55,7 +55,7 @@ from tag_types import AnalysisTypeTag, ConstraintHandlerTag, IntegratorTypeTag, 
 from .args import CommandArgs, expect, optional_integer, require
 from .commands.parameters import handle as parameters, update_truss_materials
 from .commands.patterns import handle as patterns
-from .commands.session_elements import prepare_truss_section, add_uniform_elastic_hinge_beam
+from .commands.session_elements import prepare_truss_section
 from .commands.queries import (
     node_response,
     element_response,
@@ -102,7 +102,6 @@ struct OpenSeesSession:
     var recorder_tag: Int
     var iga_patches: Dict[Int, IGAPatch]
     var object_classes: Dict[Tuple[String, Int], String]
-    var uniform_hinge_elements: Set[Int]
     var solver: CaseSession
     var source: CaseSourceInfo
     var output: String
@@ -182,7 +181,6 @@ struct OpenSeesSession:
         self.recorder_tag = 0
         self.iga_patches = {}
         self.object_classes = {}
-        self.uniform_hinge_elements = Set[Int]()
         self.solver = CaseSession()
         self.source = source^
         self.output = output^
@@ -819,7 +817,6 @@ struct OpenSeesSession:
         self.restored_database = False
         self.recovered_builder_dimensions = False
         self.solver.wipe()
-        self.uniform_hinge_elements.clear()
         self.iga_patches.clear()
         self.object_classes.clear()
         self.elements.clear()
@@ -2378,21 +2375,8 @@ struct OpenSeesSession:
             self.recovered_builder_dimensions = False
         if command == "element" and args.count() >= 2:
             var kind = args.word(1)
-            if kind == "beamWithHinges" and self.builder.dimension == 3:
-                var tag = add_uniform_elastic_hinge_beam(self.builder, args.count(), args)
-                self.uniform_hinge_elements.add(tag)
-                return Reply()
             if args.count() == 6 and kind.lower() in ["truss", "corottruss"]:
                 prepare_truss_section(self.builder, args.integer(5))
-        if len(self.uniform_hinge_elements) > 0:
-            if command == "eleLoad":
-                require(False, "eleLoad with a lowered 3D beamWithHinges")
-            if command == "recorder" and args.count() > 3 and args.word(1) == "Element":
-                for i in range(2, args.count()):
-                    require(
-                        args.token(i) != "section",
-                        "section recorder with a lowered 3D beamWithHinges",
-                    )
         var settings_before = self.solver_settings_signature(command)
         var static_before = self.builder.analysis_state.static_analysis
         var transient_before = self.builder.analysis_state.transient_analysis

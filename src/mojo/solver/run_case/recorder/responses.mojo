@@ -890,7 +890,7 @@ def _beam_column3d_element_force_global(
                 )
                 var vy = (q[1] + q[2]) / length
                 var vz = (q[3] + q[4]) / length
-                if sec.elastic_force:
+                if sec.elastic_force and not sec.spatial_hinge:
                     return [-q[0], vy, -vz, -q[5], q[3], q[1], q[0], -vy, vz, q[5], q[4], q[2]]
                 return [
                     -q[0] + fixed[5],
@@ -3147,7 +3147,18 @@ def _beam_column3d_section_response(
                         L,
                     )
                     var shear_y = (q1 + q2) / L + load[3]
-                    var shear_z = (q3 + q4) / L - load[4]
+                    var shear_z = (q3 + q4) / L + (load[4] if sec.spatial_hinge else -load[4])
+                    if sec.spatial_hinge:
+                        response.append(torsion_value)
+                        if point.shear_y > 0.0:
+                            response.append(
+                                shear_y / point.shear_y if want_deformation else shear_y
+                            )
+                        if point.shear_z > 0.0:
+                            response.append(
+                                shear_z / point.shear_z if want_deformation else shear_z
+                            )
+                        return response^
                     return [
                         response[0],
                         response[1],
@@ -5736,12 +5747,18 @@ def _element_local_force_for_recorder(
             elem_load_pool,
             1.0,
             frame3d.main,
-            local_elastic_force=sections_by_id[elem.section].elastic_force
+            local_elastic_force=(
+                sections_by_id[elem.section].elastic_force
+                and not sections_by_id[elem.section].spatial_hinge
+            )
             or sections_by_id[elem.section].mixed_elastic
             or sections_by_id[elem.section].mixed_fiber,
         )
         if (
-            sections_by_id[elem.section].elastic_force
+            (
+                sections_by_id[elem.section].elastic_force
+                and not sections_by_id[elem.section].spatial_hinge
+            )
             or sections_by_id[elem.section].mixed_elastic
             or sections_by_id[elem.section].mixed_fiber
         ):

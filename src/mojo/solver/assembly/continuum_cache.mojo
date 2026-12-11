@@ -736,6 +736,8 @@ struct ContinuumAssemblyCache(Movable):
             return entry.element.joint2d.value().record(
                 response, component, material_response, entry.gather(u)
             )
+        if response == "simplifiedJ2":
+            return entry.element.record_simplified_j2(material_response, component)
         if response == "capPlasticity":
             if not entry.element.cap_plasticity or not 0 <= component < len(
                 entry.element.cap_plasticity_points

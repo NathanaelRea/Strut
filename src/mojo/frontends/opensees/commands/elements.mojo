@@ -20,7 +20,12 @@ from elements.py_macro2d import PyMacroParameters
 from std.utils import StaticTuple
 from .contact_elements import contact_element, pile_toe
 from .beam_integration import define_hinge_integration, define_user_hinge, define_moment_integration
-from engine_api.builder.beam_integration import RegularizedHinge, element_quadrature
+from engine_api.builder.beam_integration import (
+    HingeIntegration,
+    RegularizedHinge,
+    element_quadrature,
+    hinge_quadrature,
+)
 from engine_api.builder.nodes import add_node
 from .joint2d import damage_model, joint2d
 from elements.mvlem import MVLEMFiber
@@ -3314,64 +3319,72 @@ def hinge_beam[A: CommandArgs](mut s: CaseBuilder, n: Int, args: A) raises:
     append_element(s, element^)
 
 
-def spatial_hinge_beam[A: CommandArgs](mut s: CaseBuilder, n: Int, args: A) raises:
-    require(s.dofs == 6 and n >= 16, "3D beamWithHinges argument form")
-    var first = args.integer(5)
-    var last = args.integer(7)
-    require(
-        args.number(6) >= 0.0 and args.number(8) >= 0.0,
-        "3D beamWithHinges hinge lengths",
+def spatial_hinge_beam[A: CommandArgs](mut builder: CaseBuilder, count: Int, words: A) raises:
+    expect(
+        builder.dofs == 6 and count >= 16,
+        "3D beamWithHinges requires end sections, hinge lengths and interior properties",
     )
-    var e = args.number(9)
-    var a = args.number(10)
-    var iz = args.number(11)
-    var iy = args.number(12)
-    var g = args.number(13)
-    var j = args.number(14)
-    var found = 0
-    for section in s.input.sections:
-        if section.id == first or section.id == last:
-            require(
-                section.type == "ElasticSection3d"
-                and section.E == e
-                and section.G == g
-                and section.A == a
-                and section.Iy == iy
-                and section.Iz == iz
-                and section.J == j
-                and section.shear_rigidity_y == 0.0
-                and section.shear_rigidity_z == 0.0,
-                "3D beamWithHinges requires identical elastic interior and end sections",
-            )
-            found += 1
-    expect(found == (1 if first == last else 2), "3D beamWithHinges section not found")
+    var first = words.integer(5)
+    var last = words.integer(7)
+    var length_i = words.number(6)
+    var length_j = words.number(8)
+    require(length_i >= 0.0 and length_j >= 0.0, "negative hinge length")
+    for tag in [first, last]:
+        var supported = False
+        for section in builder.input.sections:
+            if section.id == tag:
+                supported = section.type in ["ElasticSection3d", "AggregatorSection3d"]
+                break
+        require(supported, "3D beamWithHinges requires elastic end sections")
+    var interior = SectionInput()
+    interior.type = "ElasticSection3d"
+    interior.E = words.number(9)
+    interior.A = words.number(10)
+    interior.Iz = words.number(11)
+    interior.Iy = words.number(12)
+    interior.G = words.number(13)
+    interior.J = words.number(14)
+    var transform = words.integer(15)
+    require(
+        transform in builder.transforms and builder.transforms[transform].kind == "Linear",
+        "3D beamWithHinges requires Linear geomTransf",
+    )
     var element = ElementInput()
-    var tag = args.integer(2)
-    element.id = tag
+    element.id = words.integer(2)
     element.type = "forceBeamColumn3d"
     element.do_rayleigh = True
-    element.section = first
-    element.integration = "Lobatto"
-    element.num_int_pts = 3
-    set_element_nodes(s, element, integers(args, 3, 5))
-    apply_beam_transform(s, element, args.integer(15))
-    require(element.geom_transf == "Linear", "3D beamWithHinges transformation")
+    element.integration = "Custom"
+    element.num_int_pts = 6
+    set_element_nodes(builder, element, [words.integer(3), words.integer(4)])
+    apply_beam_transform(builder, element, transform)
     var i = 16
-    while i < n:
-        var option = args.word(i)
+    while i < count:
+        var option = words.word(i)
         if option == "-mass":
-            require(i + 1 < n, "3D beamWithHinges mass option")
-            element.rho = args.number(i + 1)
+            expect(i + 1 < count, "beamWithHinges -mass requires density")
+            element.rho = words.number(i + 1)
             i += 2
         elif option == "-iter":
-            require(i + 2 < n, "3D beamWithHinges iteration option")
-            _ = args.integer(i + 1)
-            _ = args.number(i + 2)
+            expect(i + 2 < count, "beamWithHinges -iter expects iteration count and tolerance")
+            _ = words.integer(i + 1)
+            _ = words.number(i + 2)
             i += 3
         else:
             require(False, "3D beamWithHinges option " + option)
-    append_element(s, element^)
-    s.elements_state.uniform_elastic_hinges_3d.add(tag)
+    var quadrature = hinge_quadrature(
+        builder, element, HingeIntegration("HingeRadau", length_i, length_j)
+    )
+    var middle = add_generated_elastic_section(builder, interior^)
+    element.beam_section_tags = [first, 0, 0, 0, 0, last]
+    element.section = add_integrated_beam_section(
+        builder,
+        [first, middle, middle, middle, middle, last],
+        False,
+        False,
+        quadrature,
+        spatial_hinge=True,
+    )
+    append_element(builder, element^)
 
 
 def block[A: CommandArgs](mut s: CaseBuilder, n: Int, args: A, spatial: Bool, python: Bool) raises:

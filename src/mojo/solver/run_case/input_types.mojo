@@ -440,6 +440,7 @@ struct SectionInput(ImplicitlyCopyable, Movable):
     var mixed_quadrature: BeamPointQuadrature
     var mixed_elastic: Bool
     var elastic_force: Bool
+    var spatial_hinge: Bool
     var integrated_shear: Bool
     var integrated_nonlinear: Bool
     var timoshenko: Bool
@@ -527,6 +528,7 @@ struct SectionInput(ImplicitlyCopyable, Movable):
         self.mixed_quadrature = BeamPointQuadrature()
         self.mixed_elastic = False
         self.elastic_force = False
+        self.spatial_hinge = False
         self.integrated_shear = False
         self.integrated_nonlinear = False
         self.timoshenko = False
@@ -599,6 +601,7 @@ struct SectionInput(ImplicitlyCopyable, Movable):
         self.mixed_quadrature = BeamPointQuadrature()
         self.mixed_elastic = False
         self.elastic_force = False
+        self.spatial_hinge = False
         self.integrated_shear = False
         self.integrated_nonlinear = False
         self.timoshenko = False

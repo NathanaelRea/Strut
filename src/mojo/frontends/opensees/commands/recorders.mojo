@@ -314,6 +314,14 @@ def continuum_response[
     elif response in ["state", "pressure"]:
         rec.type_tag = RecorderTypeTag.QuadState
     elif (
+        n - i == 3
+        and kind in ["material", "integrPoint"]
+        and response in ["strain33", "Strain33", "plasticStrainDev", "plasticStrainDevs"]
+    ):
+        rec.type_tag = RecorderTypeTag.ContinuumResponse
+        rec.continuum_response = "simplifiedJ2"
+        rec.continuum_material_response = response
+    elif (
         cap_plasticity
         and n - i == 3
         and kind in ["material", "integrPoint"]
@@ -1804,12 +1812,7 @@ def handle[
         if filter_zero_length_nd_springs and not zero_length_nd_has_spring[j]:
             continue
         var id = selected[j]
-        var solver_section = section
-        if section and id in s.elements_state.uniform_elastic_hinges_3d:
-            var point = section.value()
-            require(point in [1, 6], "3D beamWithHinges interior section recorder")
-            solver_section = 1 if point == 1 else 3
-        add_element_recorder(s, rec, id, dofs, solver_section)
+        add_element_recorder(s, rec, id, dofs, section)
         recorded += 1
     if recorded == 0 and not python and family == "Element" and response == "section":
         rec.delta_t = delta

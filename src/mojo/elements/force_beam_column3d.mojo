@@ -3070,10 +3070,44 @@ def _force_beam_column3d_fiber_with_section[
             current_length = corotational.value().length
         var previous_axial_force = state.force[0]
         if not read_only_response and (
-            not initialized or not scratch.reuse_trial_state or displacement != state.basic
+            not initialized
+            or not scratch.reuse_trial_state
+            or sec_def.spatial_hinge
+            or displacement != state.basic
         ):
             if sec_def.elastic_force_points:
-                elastic_force_update_basic(displacement, state)
+                var compatible = displacement.copy()
+                if sec_def.spatial_hinge and has_elem_loads:
+                    for point in range(num_int_pts):
+                        var xi = scratch.integration_cache.xis[point]
+                        var wL = L * scratch.integration_cache.weights[point]
+                        ref properties = sec_def.mixed_points[point]
+                        ref flexibility = state.sections[point].flexibility
+                        var load = beam3d_section_load_response(
+                            element_loads,
+                            elem_load_offsets,
+                            elem_load_pool,
+                            elem_index,
+                            load_scale,
+                            xi * L,
+                            L,
+                        )
+                        var axial = wL * flexibility[0][0] * load[0]
+                        var z = wL * flexibility[1][1] * load[2]
+                        var y = wL * flexibility[2][2] * load[1]
+                        var shear_y = 0.0 if properties.shear_y == 0.0 else (
+                            wL * inv_L * load[3] / properties.shear_y
+                        )
+                        var shear_z = 0.0 if properties.shear_z == 0.0 else (
+                            wL * inv_L * load[4] / properties.shear_z
+                        )
+                        compatible[0] -= axial
+                        compatible[1] -= (xi - 1.0) * z + shear_y
+                        compatible[2] -= xi * z + shear_y
+                        compatible[3] -= (xi - 1.0) * y + shear_z
+                        compatible[4] -= xi * y + shear_z
+                elastic_force_update_basic(compatible, state)
+                state.basic = displacement.copy()
             else:
                 state.predict(displacement)
             var linearization = MixedBeamLinearization(5)

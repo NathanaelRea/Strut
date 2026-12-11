@@ -92,11 +92,6 @@ def handle[
             i += 1
         require(i + 1 < n and i > 2, "eleLoad element selection or -type form")
         var tags = integers(args, 2, i)
-        for tag in tags:
-            require(
-                tag not in s.elements_state.uniform_elastic_hinges_3d,
-                "3D beamWithHinges element load",
-            )
         var form = args.word(i + 1)
         if form != "-beamUniform":
             for element in s.input.elements:

@@ -2328,6 +2328,17 @@ def load_case_state_from_input(
             if point_id < 0:
                 abort("mixedBeamColumn integration section not found")
             var source = typed_sections_by_id[point_id]
+            if sec.spatial_hinge and source.type == "AggregatorSection3d":
+                _require_elastic_beam_aggregator(
+                    source,
+                    typed_sections_by_id,
+                    uniaxial_defs,
+                    uniaxial_def_by_id,
+                    "beamWithHinges",
+                )
+                source = _coerce_aggregator_section3d_for_beam_column(
+                    source, typed_sections_by_id, uniaxial_defs, uniaxial_def_by_id
+                )
             if source.mixed_point_count > 0:
                 abort("mixedBeamColumn integration section must reference a base section")
             var point = MixedPointSection(order, source.G * source.J, state_offset)
@@ -2374,6 +2385,7 @@ def load_case_state_from_input(
             points.append(point^)
         if is_3d:
             var definition = FiberSection3dDef()
+            definition.spatial_hinge = sec.spatial_hinge
             definition.mixed = sec.mixed_fiber
             definition.elastic_force_points = sec.elastic_force
             definition.mixed_geom_nonlinear = sec.mixed_geom_nonlinear
@@ -6071,7 +6083,10 @@ def load_case_state_from_input(
                 or mass_elem.type_tag == ElementTypeTag.ForceBeamColumn3d
             )
             and (
-                typed_sections_by_id[mass_elem.section].elastic_force
+                (
+                    typed_sections_by_id[mass_elem.section].elastic_force
+                    and not typed_sections_by_id[mass_elem.section].spatial_hinge
+                )
                 or typed_sections_by_id[mass_elem.section].mixed_elastic
                 or typed_sections_by_id[mass_elem.section].mixed_fiber
             )

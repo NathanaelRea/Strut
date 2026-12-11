@@ -1,13 +1,10 @@
 {
   "name": "opensees_source_developertestscripts_simplifiedj2",
-  "source_example_opt_in": true,
   "entry_tcl": "tests/fixtures/opensees/upstream/OpenSeesSource/EXAMPLES/DeveloperTestScripts/SimplifiedJ2.tcl",
   "tcl_source_version": "3.7.1",
   "source_url": "https://github.com/OpenSees/OpenSees/blob/6e55293513192aa05c7e1205e66a5a1a1ed088c4/EXAMPLES/DeveloperTestScripts/SimplifiedJ2.tcl",
-  "enabled": false,
+  "enabled": true,
   "parity_mode": "step",
   "replay_tcl": "live",
-  "disabled_reason": "Strut lacks the plasticStrainDev material recorder response. Pinned OpenSees writes it along with stress and strain.",
-  "reference_runnable": true,
-  "expected_parity_error": "recorder: unsupported solid recorder response plasticStrainDev"
+  "reference_runnable": true
 }

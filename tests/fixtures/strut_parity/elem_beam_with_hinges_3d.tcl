@@ -12,6 +12,8 @@ recorder Node -precision 16 -file disp.out -time -node 2 -dof 1 2 3 4 5 6 disp
 recorder Element -precision 16 -file force.out -time -ele 1 force
 recorder Element -precision 16 -file section_force.out -time -ele 1 section 1 force
 recorder Element -precision 16 -file section_deformation.out -time -ele 1 section 1 deformation
+recorder Element -precision 16 -file interior_force.out -time -ele 1 section 3 force
+recorder Element -precision 16 -file interior_deformation.out -time -ele 1 section 3 deformation
 recorder Element -precision 16 -file end_force.out -time -ele 1 section 6 force
 recorder Element -precision 16 -file end_deformation.out -time -ele 1 section 6 deformation
 
