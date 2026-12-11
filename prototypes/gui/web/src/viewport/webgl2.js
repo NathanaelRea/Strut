@@ -1560,6 +1560,17 @@ export function createWebgl2Renderer(canvas, callbacks = {}) {
     palette() {
       return { sequential: theme.seq.map(css), diverging: theme.div.map(css) };
     },
+    setCamera({ position, target = camera.target, zoom = camera.zoom, zoomFactor = 1 }) {
+      stopAnim();
+      resizeFit = null;
+      if (position) {
+        const [x, y, z] = position.map((v, i) => v - target[i]);
+        camera.az = Math.atan2(x, -y);
+        camera.el = Math.atan2(z, Math.hypot(x, y));
+      }
+      Object.assign(camera, { target: [...target], zoom: zoom * zoomFactor });
+      changed();
+    },
     camera() {
       return { ...cam.copy(camera), width: W, height: H, dpr };
     },

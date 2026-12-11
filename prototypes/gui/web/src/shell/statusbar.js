@@ -33,9 +33,10 @@ export function buildStatusBar(app, { mock, openUnits }) {
       const name = e.version.startsWith(e.name) ? e.version : `${e.name} ${e.version}`;
       const t = s.meta.threads;
       const py=s.meta.engines?.[".py"];
-      const python=py ? py.available ? "Python · "+(s.meta.pythonInterpreter ?? py.binary ?? py.name) : "No Python with Strut" : "";
+      const python = py ? py.available ? "Python · " + (py.version ?? py.name) : "No Python with Strut" : "";
+      const interpreter = s.meta.pythonInterpreter ?? py?.binary;
       bar.set("engine", { text: [py ? "Tcl · "+name : name,python].filter(Boolean).join("   |   "), tone: undefined, icon: "terminal",
-        title: [`Engine: ${name}`, python, py?.available && py.name+" · "+py.version, t && t.max+" threads", e.binary && `Binary: ${e.binary}`, s.meta.roots?.length && `Catalog roots: ${s.meta.roots.join(", ")}`].filter(Boolean).join("\n") });
+        title: [`Engine: ${name}`, python, interpreter && "Interpreter: " + interpreter, t && t.max+" threads", e.binary && `Binary: ${e.binary}`, s.meta.roots?.length && `Catalog roots: ${s.meta.roots.join(", ")}`].filter(Boolean).join("\n") });
     } else if (s.metaError) {
       bar.set("engine", { text: "No backend", tone: "failed", icon: "error",
         title: `${s.metaError}\nStart it with: uv run prototypes/gui/serve.py` });

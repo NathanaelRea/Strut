@@ -680,7 +680,9 @@ Existing `analyze-start` and `analyze` events define stages.
 ### Run retention
 
 Unpinned runs and recorder files live in the session cache. Pinned runs are
-saved in the directory exposed by `/api/meta.savedRunsDirectory`.
+saved in the directory exposed by `/api/meta.savedRunsDirectory`
+(`savedRunsDisplay` is the same path shortened for display: relative to the
+server's working directory when inside it, else with `~` for the home directory).
 `/api/meta.retention` exposes the budget. It defaults to
 the smaller of 20 GiB and one tenth of free space at startup. Set
 `STRUT_GUI_RETENTION_BYTES` to override it. `GET /api/runs` keeps its

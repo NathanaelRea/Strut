@@ -309,8 +309,9 @@ function mount(root, app) {
     if (state === "ready") {
       for (const [key, value] of Object.entries(detail.props ?? {})) {
         const name = propertyName(s, key, value);
-        const v = Array.isArray(value) ? value.join("  ") : value != null && typeof value === "object" ? JSON.stringify(value) : value;
-        prow.push({ label: key, shortLabel: /^transformation$/i.test(key) ? "Transf." : key, value: name ?? v, kind: name ? undefined : typeof v === "number" ? "number" : undefined, copy: String(v) });
+        const raw = Array.isArray(value) ? value.join("  ") : value != null && typeof value === "object" ? JSON.stringify(value) : value;
+        const v = key === "integration" && typeof value?.type === "string" ? value.type : raw;
+        prow.push({ label: key, shortLabel: /^transformation$/i.test(key) ? "Transf." : key, value: name ?? v, kind: name ? undefined : typeof v === "number" ? "number" : undefined, copy: String(raw), title: v !== raw ? raw : undefined });
       }
       if (!prow.length) prow.push({ label: "Fields", value: "none reported" });
     } else if (state === "loading") prow.push({ label: "Section", ...na("loading…", null), text: "loading" },

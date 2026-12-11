@@ -68,6 +68,7 @@ import { createWebgl2Renderer } from "./webgl2.js";
  * @property {(p: Pick) => object|null} describe  coordinates, fixity, element type and nodes (phase 2)
  * @property {() => HTMLCanvasElement} exportCanvas  the current view with overlays at canvas resolution (phase 2)
  * @property {() => {sequential: string[], diverging: string[]}} palette  ramp colours (phase 2)
+ * @property {(o: {position?: number[], target?: number[], zoom?: number, zoomFactor?: number}) => void} [setCamera] set a static WebGL camera pose
  * @property {() => object} camera  camera state, for tests (phase 2)
  * @property {() => void} refreshTheme  re-read colours from CSS custom properties
  * @property {() => void} destroy

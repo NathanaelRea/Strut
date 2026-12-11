@@ -324,7 +324,7 @@ export function profiles(app, host, controls, refresh, hasForces) {
           "Force profile unavailable with this engine" :
           forceProfile?.error || p?.error || (p?.data ? "Line · current step" : "Reading profile…"),
       p?.data?.rows.some(row => row.error) && "Some level cuts unavailable · see Details",
-      envelopeError || progress, !motion && "Input motion unavailable for this run"
+      envelopeError || progress, !motion && s.run.calls.some(call => call.kind === "transient") && "Input motion unavailable for this run"
     ].filter(Boolean).join("   ·   ");
   }
   function exportCSV(envelope = false) {
