@@ -278,15 +278,14 @@ struct RecorderSampler[mode: Int](Movable):
                     or rec.type_tag == RecorderTypeTag.EnvelopeNodeAcceleration
                 )
                 var series_term = 0.0
-                if rec.time_series_tag >= 0:
-                    comptime if Self.indexed:
+                comptime if Self.indexed:
+                    var series_index = self.output.recorder_node_time_series_index[r]
+                    if series_index >= 0:
                         series_term = eval_time_series_input(
-                            time_series[self.output.recorder_node_time_series_index[r]],
-                            t,
-                            time_series_values,
-                            time_series_times,
+                            time_series[series_index], t, time_series_values, time_series_times
                         )
-                    else:
+                else:
+                    if rec.time_series_tag != -1:
                         series_term = _recorder_series(model, rec, t)
                 for nidx in range(rec.node_count):
                     var dof_index_base = self.output.node_dof_index_base(model, rec, r, nidx)
@@ -1147,7 +1146,7 @@ struct TransientRecorderPlan(Movable):
 def _recorder_series(model: AnalysisModel, rec: RecorderInput, time: Float64) raises -> Float64:
     var index = find_time_series_input(model.time_series, rec.time_series_tag)
     if index < 0:
-        abort("recorder time series not found")
+        return 0.0
     return eval_time_series_input(
         model.time_series[index], time, model.time_series_values, model.time_series_times
     )

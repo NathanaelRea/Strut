@@ -313,3 +313,39 @@ foreach response {disp vel accel} {
     ):
         rows = (tmp_path / f"{response}.out").read_text().splitlines()
         assert [float(row.split()[1]) for row in rows] == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("mode", ["--interactive-tcl", "--input-tcl"])
+def test_undefined_recorder_time_series_is_bound_at_registration(
+    driver, tmp_path, mode
+):
+    script = TRUSS.replace(
+        "recorder Node -file disp.out -time -node 2 -dof 1 disp",
+        """recorder Node -file missing.out -time -timeSeries 87 -node 2 -dof 1 disp
+timeSeries Linear 87 -factor 2
+recorder Node -file available.out -time -timeSeries 87 -node 2 -dof 1 disp
+timeSeries Linear 0 -factor 1000
+recorder Node -file sentinel.out -time -timeSeries 0 -node 2 -dof 1 disp""",
+    )
+    source = tmp_path / "case.tcl"
+    source.write_text(script + "analyze 3\n")
+    result = subprocess.run(
+        [driver, mode, source, "--output", tmp_path],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert (
+        result.stderr.count(
+            "TimeSeries *getTimeSeries(int tag) - none found with tag: 87"
+        )
+        == 1
+    )
+    for name, expected in (
+        ("missing", [0.05, 0.1, 0.15]),
+        ("available", [0.55, 1.1, 1.65]),
+        ("sentinel", [0.05, 0.1, 0.15]),
+    ):
+        rows = (tmp_path / f"{name}.out").read_text().splitlines()
+        assert [float(row.split()[1]) for row in rows] == pytest.approx(expected)

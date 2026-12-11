@@ -335,22 +335,18 @@ struct _TclSessionScript:
         if self.session.compute_only or start == len(self.session.builder.input.recorders):
             return
         var source = RecorderSource(args)
-        var series = -1
-        for i in range(2, args.count() - 1):
-            if args.token(i) == "-timeSeries":
-                series = args.integer_token(i + 1)
         var stop = len(self.session.builder.input.recorders)
         for i in range(start, stop):
             var recorder = self.session.builder.input.recorders[i]
             if recorder.continuum_response.startswith("rockingDistribution "):
                 stop = i
                 break
-        self.attach_recorder_group(args, source, start, stop, series, 17)
+        self.attach_recorder_group(args, source, start, stop, 17)
         for i in range(stop, len(self.session.builder.input.recorders)):
             var sidecar = source
             sidecar.path = self.session.builder.input.recorders[i].output
             sidecar.include_time = False
-            self.attach_recorder_group(args, sidecar, i, i + 1, -1, 6)
+            self.attach_recorder_group(args, sidecar, i, i + 1, 6)
 
     def attach_recorder_group(
         mut self,
@@ -358,7 +354,6 @@ struct _TclSessionScript:
         source: RecorderSource,
         start: Int,
         stop: Int,
-        series: Int,
         precision: Int,
     ) raises:
         check_recorder_path(source.path)
@@ -374,8 +369,6 @@ struct _TclSessionScript:
         group.close_on_write = source.close_on_write
         for i in range(start, stop):
             ref rec = self.session.builder.input.recorders[i]
-            if self.session.live and series >= 0:
-                rec.time_series_tag = series
             var stem = "__tcl_recorder_" + String(self.next_recorder_output)
             self.next_recorder_output += 1
             rec.output = stem

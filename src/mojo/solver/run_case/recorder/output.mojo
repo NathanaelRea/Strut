@@ -150,11 +150,10 @@ struct RecorderOutput[indexed: Bool, overwrite: Bool](Movable):
             ):
                 self.recorder_node_dof_index_offsets[r] = len(self.recorder_node_dof_indices)
                 self.recorder_node_file_index_offsets[r] = len(self.recorder_node_file_indices)
-                if rec.time_series_tag >= 0:
-                    var ts_index = find_time_series_input(model.time_series, rec.time_series_tag)
-                    if ts_index < 0:
-                        abort("recorder time series not found")
-                    self.recorder_node_time_series_index[r] = ts_index
+                if rec.time_series_tag != -1:
+                    self.recorder_node_time_series_index[r] = find_time_series_input(
+                        model.time_series, rec.time_series_tag
+                    )
                 for nidx in range(rec.node_count):
                     var node_id = recorder_nodes_pool[rec.node_offset + nidx]
                     if node_id >= len(id_to_index) or id_to_index[node_id] < 0:

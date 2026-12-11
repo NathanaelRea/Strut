@@ -1,3 +1,4 @@
+from .log_file import write_diagnostic
 from .element_responses import (
     planar_beam_response,
     beam_geometry_response,
@@ -81,6 +82,18 @@ def collect_ids[A: CommandArgs](args: A, var i: Int, n: Int) -> List[Int]:
             break
         i += 1
     return ids^
+
+
+def _recorder_series_tag(s: CaseBuilder, tag: Int) raises -> Int:
+    if tag == 0 or tag == -1:
+        return -1
+    if tag in s.patterns_state.series:
+        return tag
+    write_diagnostic(
+        String("TimeSeries *getTimeSeries(int tag) - none found with tag: ", tag, "\n")
+    )
+    # The reference stores a null series when registration cannot find the tag.
+    return -1
 
 
 def output_stem(path: String) -> String:
@@ -544,6 +557,11 @@ def handle[
         require(rec.type_tag != RecorderTypeTag.Unknown, family + " recorder response " + response)
         if rec.type_tag == RecorderTypeTag.NodeReaction:
             rec.delta_t = delta
+        if len(dof_series):
+            for j in range(len(dof_series)):
+                dof_series[j] = _recorder_series_tag(s, dof_series[j])
+        else:
+            series = _recorder_series_tag(s, series)
         var kinematic = response in ["disp", "vel", "accel"]
         if kinematic:
             rec.time_series_tag = series
@@ -559,7 +577,7 @@ def handle[
             if family == "EnvelopeNode" or node in s.nodes or joint_center:
                 if kinematic and len(dof_series):
                     for j in range(len(dofs)):
-                        rec.time_series_tag = dof_series[j] if dof_series[j] != 0 else -1
+                        rec.time_series_tag = dof_series[j]
                         add_node_recorder(s, rec, node, [dofs[j]])
                 else:
                     add_node_recorder(s, rec, node, dofs)
