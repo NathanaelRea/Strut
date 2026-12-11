@@ -3892,7 +3892,7 @@ In OpenSees 3.8.0, `SRC/system_of_eqn/eigenSOE/ArpackSolver.cpp` rejects a stand
 - **Source** `SRC/reliability/analysis/gradient/ImplicitGradient.cpp:90–110` fails when a requested limit-state gradient expression is absent. `SRC/reliability/analysis/designPoint/SearchWithStepSizeAndStepDirection.cpp:274–282` exits the search before recording a completed iteration. `SRC/reliability/analysis/analysis/FORMAnalysis.cpp:157–182` still writes the analysis report.
 - **Effect** The published portal-frame model completes its initial structural analysis. FORM then reports no convergence, zero completed evaluations, and a reliability index of zero. FOSM similarly leaves an empty output file when it cannot compute the implicit gradients.
 - **Strut** Both reliability frontends use the initial point and preserve the reported failure for undefined gradient expressions.
-- **Cases** `opensees_source_reliability_portalframe`, `source_reliability_portalframe`, and the Tcl FOSM phase of `opensees_source_reliability_truss2`.
+- **Cases** `opensees_source_reliability_portalframe`, `source_reliability_portalframe`, `opensees_source_reliability_industrialframe`, `opensees_source_reliability_steelframe_bundled_helper`, and the Tcl FOSM phase of `opensees_source_reliability_truss2`.
 
 The search constructor initializes the evaluation count and leaves `Glast` uninitialized. The early return at lines 276–281 skips its assignment at line 316, and `FORMAnalysis.cpp:179,251` still reads and prints it. Pinned Python portal-frame reports included `0` and `1.2095e-312`, which decode to IEEE-754 binary64 values `0x0000000000000000` and `0x00000038ff8bdf7f` when the printed strings are parsed. The Python oracle compares every other report field and ignores this one only when both reports show nonconvergence with zero completed steps and evaluations.
 
@@ -3917,3 +3917,10 @@ manual example 7 and Madsen example 5.9 exercise multiple limit states.
 ## A radial return can leave an Attalla section outside its yield surface
 
 In `SRC/material/yieldSurface/yieldSurfaceBC/YieldSurface_BC2D.cpp:869–874`, `setToSurface` applies the interpolation fraction to the original force increment. The interpolation routine can compute that fraction from a different starting point when the Attalla axial cap triggers a radial return. The resulting force can lie outside the surface. When the next trial also lies outside, `SRC/material/section/yieldSurface/YieldSurfaceSection2d.cpp:133–146` warns and continues using the previous active force and gradient. Strut retains those trial values and applies the interpolation fraction to the original increment. The Attalla2D combined-reversal test exercises this path with a commit every third strain.
+
+## Force-based planar beams continue after a singular flexibility solve
+
+- **Source** `SRC/element/forceBeamColumn/ForceBeamColumn2d.cpp:1527–1542` continues its compatibility iteration after `f.Solve(I, kvTrial)` fails. `SRC/matrix/Matrix.cpp:516–554` copies the right-hand side into the output before calling LAPACK. `SRC/material/section/SectionForceDeformation.cpp:576–597` also returns the inversion output for a singular section tangent.
+- **Effect** An entirely plastic fiber section contributes zero flexibility. A singular element flexibility solve leaves identity in the trial stiffness. The industrial frame's design-point predictor completes despite singular solves. Its first Newton correction then fails.
+- **Strut** Retains zero flexibility for an entirely plastic fiber section and uses the identity when the ordinary planar fiber beam compatibility solve encounters singular element flexibility.
+- **Case** `opensees_source_reliability_industrialframe`.

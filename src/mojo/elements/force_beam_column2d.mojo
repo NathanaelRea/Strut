@@ -301,6 +301,7 @@ def _evaluate_force_beam_column2d_section_batch(
         scratch.section_batch_results,
         scratch.section_batch_profile,
         thermal,
+        allow_zero_tangent=not sec_def.yield_section,
     )
 
 
@@ -1285,19 +1286,21 @@ def _force_beam_column2d_try_increment(
         if runtime_metrics.enabled:
             t_solve3_start = Int(perf_counter_ns())
         var k_inv = _invert_3x3_values(f00, f01, f02, f10, f11, f12, f20, f21, f22)
-        if not k_inv[0]:
+        if not k_inv[0] and (hinges.is_defined() or sec_def.yield_section):
             return (False, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
         if runtime_metrics.enabled:
             runtime_metrics.local_3x3_solve_ns += Int(perf_counter_ns()) - t_solve3_start
-        k00 = k_inv[1]
+        # Matrix::Solve copies the identity into kvTrial before DGESV.
+        # A singular factorization leaves the right-hand side in place.
+        k00 = k_inv[1] if k_inv[0] else 1.0
         k01 = k_inv[2]
         k02 = k_inv[3]
         k10 = k_inv[4]
-        k11 = k_inv[5]
+        k11 = k_inv[5] if k_inv[0] else 1.0
         k12 = k_inv[6]
         k20 = k_inv[7]
         k21 = k_inv[8]
-        k22 = k_inv[9]
+        k22 = k_inv[9] if k_inv[0] else 1.0
 
         var residual_0 = target_v0 - vr0
         var residual_1 = target_v1 - vr1

@@ -2998,6 +2998,7 @@ def fiber_section2d_batch_eval_same_def(
     mut results: List[FiberSection2dBatchResult],
     mut profile: FiberSection2dBatchProfile,
     thermal: ThermalProfile2d = ThermalProfile2d(),
+    allow_zero_tangent: Bool = False,
 ) -> Bool:
     var batch_size = len(points)
     if batch_size <= 0:
@@ -3027,8 +3028,14 @@ def fiber_section2d_batch_eval_same_def(
         )
         var det = resp.k11 * resp.k22 - resp.k12 * resp.k12
         if abs(det) <= 1.0e-40:
-            results[i] = FiberSection2dBatchResult(resp, False, 0.0, 0.0, 0.0)
-            return False
+            # Inverting an entirely plastic section leaves its zero matrix.
+            var zero_tangent = (
+                allow_zero_tangent and resp.k11 == 0.0 and resp.k12 == 0.0 and resp.k22 == 0.0
+            )
+            results[i] = FiberSection2dBatchResult(resp, zero_tangent, 0.0, 0.0, 0.0)
+            if not zero_tangent:
+                return False
+            continue
         var inv_det = 1.0 / det
         results[i] = FiberSection2dBatchResult(
             resp,
