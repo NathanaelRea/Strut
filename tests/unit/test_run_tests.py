@@ -2,6 +2,8 @@ import importlib.util
 import sys
 from pathlib import Path
 
+import pytest
+
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RUN_TESTS_PATH = REPO_ROOT / "run_tests.py"
@@ -86,3 +88,43 @@ def test_main_forwards_explicit_benchmark_case(monkeypatch):
         "--output-root",
         str(REPO_ROOT / "benchmark" / "results"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("selection", "installs_source"),
+    [
+        ([], False),
+        (["--case", "elastic_beam_cantilever"], False),
+        (["--case", "opensees_source_regression_truss1"], True),
+        (
+            [
+                "--case",
+                "tests/validation/opensees_source_regression_truss1/direct_tcl_case.json",
+            ],
+            True,
+        ),
+        (["--cases", "elastic_beam_cantilever,*regression_truss?"], True),
+        (["--cases"], True),
+        (["--benchmark-suite", "opensees_source"], True),
+    ],
+)
+def test_main_installs_source_fixtures_for_explicit_selection(
+    monkeypatch, selection, installs_source
+):
+    calls = []
+    monkeypatch.chdir(REPO_ROOT)
+    monkeypatch.setenv("STRUT_RUN_SOURCE_EXAMPLES", "0")
+    monkeypatch.setattr(
+        run_tests, "run", lambda cmd, env=None, verbose=False: calls.append((cmd, env))
+    )
+    monkeypatch.setattr(sys, "argv", ["run_tests.py", "--skip-build", *selection])
+
+    assert run_tests.main() == 0
+
+    fixture_env = next(env for cmd, env in calls if "setup_reference_data.py" in cmd[3])
+    assert fixture_env["STRUT_RUN_SOURCE_EXAMPLES"] == str(int(installs_source))
+    assert all(
+        env["STRUT_RUN_SOURCE_EXAMPLES"] == "0"
+        for cmd, env in calls
+        if "setup_reference_data.py" not in cmd[3]
+    )
