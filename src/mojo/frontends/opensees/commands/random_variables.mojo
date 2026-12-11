@@ -90,7 +90,7 @@ def _fit_shape(mean: Float64, stdv: Float64, largest: Bool) -> Float64:
 
 
 def _normal_cdf(x: Float64) -> Float64:
-    return 0.5 * (1 + external_call["erf", Float64](x / sqrt(2.0)))
+    return 0.5 * (1 + external_call["erf", Float64](x * (1.0 / sqrt(2.0))))
 
 
 def _empty_normal_pdf_scale() -> Optional[Float64]:
@@ -111,6 +111,9 @@ def normal_pdf(deviation: Float64, standardized: Float64) raises -> Float64:
 
 
 def _normal_quantile(probability: Float64) -> Float64:
+    if probability != probability:
+        # RandomVariable::inverseErrorFunction returns zero on NaN.
+        return 0.0
     var p = probability
     if p <= 0.0:
         p = 4.440892098500626e-16
@@ -904,7 +907,7 @@ def _nataf_correlation(
             - 0.200 * (a + b)
             - 0.001 * correlation * correlation
             + 0.337 * (a * a + b * b)
-            + 0.007 * correlation * (a + b)
+            + 0.007 * (correlation * a + correlation * b)
             - 0.007 * a * b
         )
     if first.kind == "type2LargestValue" and second.kind == "type2LargestValue":

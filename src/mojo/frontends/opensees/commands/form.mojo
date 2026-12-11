@@ -373,7 +373,7 @@ def _polak_direction(
 
 
 def _unit_pdf(value: Float64) -> Float64:
-    return exp(-0.5 * value * value) / sqrt(2.0 * PI)
+    return (1.0 / sqrt(2.0 * PI)) * exp(-0.5 * (value * value))
 
 
 def _transform_tangent(rv: RandomVariable, x: Float64, z: Float64) raises -> Float64:
