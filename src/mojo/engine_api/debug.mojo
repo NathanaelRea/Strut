@@ -4058,6 +4058,8 @@ def _dump_AnalysisInput(mut out: String, value: AnalysisInput):
     out += String(value.standard_eigen, "\n")
     out += "largest_eigen\n"
     out += String(value.largest_eigen, "\n")
+    out += "rocking_arpack\n"
+    out += String(value.rocking_arpack, "\n")
     out += "force_beam_mode\n"
     out += String(value.force_beam_mode.byte_length(), ":", value.force_beam_mode, "\n")
     out += "force_beam_mode_tag\n"
@@ -4503,6 +4505,8 @@ def _dump_TimeSeriesInput(mut out: String, value: TimeSeriesInput):
     out += String(value.time_offset, "\n")
     out += "time_count\n"
     out += String(value.time_count, "\n")
+    out += "sorted_path_times\n"
+    out += String(value.sorted_path_times, "\n")
     out += "t_start\n"
     out += String(bitcast[DType.uint64](value.t_start), "\n")
     out += "t_finish\n"
@@ -5142,6 +5146,8 @@ def _equal_AnalysisInput(left: AnalysisInput, right: AnalysisInput) -> Bool:
     if left.standard_eigen != right.standard_eigen:
         return False
     if left.largest_eigen != right.largest_eigen:
+        return False
+    if left.rocking_arpack != right.rocking_arpack:
         return False
     if left.force_beam_mode != right.force_beam_mode:
         return False

@@ -43,6 +43,7 @@ def test_native_decode_loads_inline_path_time_series_case() raises:
     assert_equal(len(native_case.time_series_times), 3)
     assert_equal(native_case.time_series[0].values_count, 3)
     assert_equal(native_case.time_series[0].time_count, 3)
+    assert_equal(native_case.time_series[0].sorted_path_times, True)
     assert_equal(native_case.time_series_values[1], 1.0)
     assert_equal(native_case.time_series_times[2], 1.0)
     assert_equal(native_case.analysis.type, "static_linear")

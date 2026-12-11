@@ -302,7 +302,12 @@ from materials.thermal_j2 import thermal_j2_elastic_definition
 from materials.thermal_isotropic import ThermalIsotropicDefinition, thermoelastic_softening
 from materials.uniaxial.multilinear import StressStrainPoint
 from strut_io import CaseSourceInfo, read_text_native
-from solver.time_series import TimeSeriesInput, find_time_series_input, waveform_tag
+from solver.time_series import (
+    TimeSeriesInput,
+    find_time_series_input,
+    path_times_increasing,
+    waveform_tag,
+)
 from materials.uniaxial.sand_cpt import qb_sand_cpt_points, tz_sand_cpt_points
 from tag_types import (
     AnalysisAlgorithmTag,
@@ -4854,6 +4859,9 @@ def _append_time_series_entry_native(
                         "time_series time",
                     )
                 )
+            parsed_entry.sorted_path_times = not parsed_entry.has_dt and path_times_increasing(
+                time_pool, parsed_entry.time_offset, parsed_entry.time_count
+            )
         parsed.append(parsed_entry)
         return
     parsed_entry.type_tag = waveform_tag(typ)
