@@ -10,6 +10,7 @@ from typing import Sequence
 
 
 _FIXTURES_ROOT = Path(__file__).resolve().parents[1] / "tests" / "fixtures"
+UPSTREAM_EXAMPLES_PATH = Path("upstream/OpenSeesSource/EXAMPLES")
 CASE_MIRROR_PATH = Path("generated") / "_direct_tcl_context"
 
 # These cases write recorder files beside their entry Tcl. Their shared archive
@@ -283,7 +284,7 @@ def _patch_direct_tcl_compatibility(
                 r"\1if {[catch {system Mumps}]} {system SparseGeneral}",
                 text,
             )
-        if original_tcl.name == "example1.tcl":
+        if original_tcl.name in {"example1.tcl", "Test.example1.ops"}:
             # FEAP is optional in OpenSees. The fixture defines material 1
             # with the same modulus as all three FEAP elements.
             text = re.sub(
@@ -420,12 +421,38 @@ def _patch_direct_tcl_compatibility(
         "EXAMPLES",
     )
     if is_source_example or original_tcl.parts[-3:] == _RC_FRAME_EARTHQUAKE_PATH:
+        if original_tcl.parent.name == "ExamplesForTesting":
+            # The regression scripts use the positional recorder forms from
+            # early OpenSees. The pinned parser expects explicit file and tag options.
+            text = re.sub(
+                r"^([ \t]*recorder Node) ([^\s-]\S*) (disp|vel|accel) ([^;\n]+)",
+                lambda match: (
+                    f"{match[1]} -file {match[2]} "
+                    f"{match[4].strip().replace('-load', '-time').replace('-nodes', '-node')} "
+                    f"{match[3]}"
+                ),
+                text,
+                flags=re.MULTILINE,
+            )
+            text = re.sub(
+                r"^([ \t]*recorder Element) ((?:\d+[ \t]+)+)((?:-time )?-file )",
+                r"\1 -ele \2\3",
+                text,
+                flags=re.MULTILINE,
+            )
+            text = re.sub(
+                r"^([ \t]*)(integrator Newmark[ \t]+\S+[ \t]+\S+)[ \t]+"
+                r"(0\.0 0\.0 0\.0 [\d.]+)[ \t]*$",
+                r"\1rayleigh \3\n\1\2",
+                text,
+                flags=re.MULTILINE,
+            )
         # The pinned reference executable is headless. Full precision keeps
         # discretization and solver comparisons independent of output rounding.
         text = re.sub(
             r"^([ \t]*)(?=(?:recorder (?:plot|display)|(?:prp|vup|vpn|vrp|"
             r"viewWindow|plane|projection|fill|port|display)\b|"
-            r"source (?:RCFrameDisplay|RigidFrame3Ddisplay)\.tcl))",
+            r"source (?:RCFrameDisplay|RigidFrame3Ddisplay)\.(?:tcl|ops)))",
             r"\1# ",
             text,
             flags=re.M,
@@ -506,12 +533,35 @@ def _patch_direct_tcl_compatibility(
             # The recorder supplies the observable used by parity. The
             # original multi-domain summary opens its own append-only file.
             text = text.split("\nset tol 5.0", 1)[0] + "\n"
-        if original_tcl.name == "Example4.1.tcl":
+        if original_tcl.name in {"Example4.1.tcl", "Test.Example4.1.ops"}:
             text = text.replace("[getPID]", "0")
-        if original_tcl.name == "Test.Example3.1.ops":
+        if original_tcl.name == "RockingBC.tcl":
+            # Keep the gravity and pushover phases intact. Cap the free
+            # vibration history when the case requests a shorter replay.
             text = text.replace(
-                "recorder Node -precision 16 nodeGravity.out disp -time -node 3 4 -dof 1 2 3",
-                "recorder Node -precision 16 -file nodeGravity.out -time -node 3 4 -dof 1 2 3 disp",
+                "set TmaxAnalysis [expr $THousnerratio*$Thousner]",
+                "set TmaxAnalysis [expr $THousnerratio*$Thousner]\n"
+                "    if {[info exists strut_rocking_end_time]} {\n"
+                "        set TmaxAnalysis [expr {min($TmaxAnalysis, $strut_rocking_end_time)}]\n"
+                "    }",
+            )
+        if original_tcl.name == "TripleFrictionPendulumX.tcl":
+            # The gravity case starts at a positive domain time, as in the
+            # element parity fixture, and stops before the transient stage.
+            text = text.replace(
+                "\nelement TripleFrictionPendulumX ",
+                "\nif {[info exists strut_triple_pendulum_start_time]} {\n"
+                "    setTime $strut_triple_pendulum_start_time\n"
+                "}\nelement TripleFrictionPendulumX ",
+            )
+            text = text.replace(
+                "\nanalyze 10\n",
+                "\nif {[info exists strut_triple_pendulum_start_time]} {\n"
+                "    recorder Node -precision 16 -file gravity_disp.out -time -node 2 -dof 1 2 3 4 5 6 disp\n"
+                "    recorder Element -precision 16 -file gravity_force.out -time -ele 1 force\n"
+                '    if {[analyze 10] != 0} {error "bearing gravity analysis failed"}\n'
+                "    return\n"
+                "}\nanalyze 10\n",
             )
         if original_tcl.name == "MomentCurvature.tcl":
             text = text.replace(
@@ -524,7 +574,12 @@ def _patch_direct_tcl_compatibility(
             text = text.replace(
                 "\tanalyze 1\n", "\tanalyze 1\n\tloadConst -time 0.0\n", 1
             )
-        if original_tcl.name in {"example2.tcl", "example3.tcl"}:
+        if original_tcl.name in {
+            "example2.tcl",
+            "example3.tcl",
+            "Test.example2.ops",
+            "Test.example3.ops",
+        }:
             # The legacy test omits max iterations. Use the same default as StaticAnalysis.
             text = re.sub(
                 r"^(test NormUnbalance 1\.0e-6)[ \t]*$",
@@ -582,7 +637,12 @@ def _patch_direct_tcl_compatibility(
         if original_tcl.name == "coupledZeroLength.tcl":
             # The archived recorder names nonexistent node 4, but the script prints node 2.
             text = text.replace("-nodes 4 -dof 1 2 disp", "-nodes 2 -dof 1 2 disp")
-        if original_tcl.name in {"RCFrame1.tcl", "RCFrame2.tcl"}:
+        if original_tcl.name in {
+            "RCFrame1.tcl",
+            "RCFrame2.tcl",
+            "Test.RCFrame1.ops",
+            "Test.RCFrame2.ops",
+        }:
             # The legacy per-node -const flag was removed. These patterns
             # contain only constant loads, so use a constant time series.
             text = text.replace("pattern Plain 1 Linear", "pattern Plain 1 Constant")
@@ -1137,8 +1197,16 @@ def prepare_direct_tcl_entry(
         return ignored
 
     mirrored_script_dir = mirrored_parent / script_dir.name
-    is_fixture_bundle = script_parent == _FIXTURES_ROOT.resolve()
-    if is_fixture_bundle:
+    source_examples_roots = {
+        (_FIXTURES_ROOT / "opensees" / path).resolve()
+        for path in (Path("OpenSeesSource/EXAMPLES"), UPSTREAM_EXAMPLES_PATH)
+    }
+    # Each upstream EXAMPLES subdirectory is a separate bundle. Mirroring all
+    # siblings would copy the 59 SmallMP records for every unrelated case.
+    if (
+        script_parent == _FIXTURES_ROOT.resolve()
+        or script_parent in source_examples_roots
+    ):
         shutil.copytree(
             script_dir, mirrored_script_dir, dirs_exist_ok=True, ignore=_ignore
         )
@@ -1163,6 +1231,14 @@ def prepare_direct_tcl_entry(
                     if source_path not in resolved_sources:
                         shared_asset_inputs.append(source_path.resolve())
         compat_alias_inputs = []
+        if script_parent in source_examples_roots:
+            compat_alias_inputs = _ensure_direct_tcl_compat_aliases(
+                mirrored_parent, mirrored_script_dir
+            )
+            # Tcl resolves input paths at runtime, including globbed motions.
+            shared_asset_inputs.extend(
+                sorted(p for p in script_dir.rglob("*") if p.is_file())
+            )
     else:
         shutil.copytree(
             script_parent, mirrored_parent, dirs_exist_ok=True, ignore=_ignore
@@ -1198,6 +1274,8 @@ def prepare_direct_tcl_entry(
         "Example2.1.tcl",
     ):
         patch_sources.append(script_dir / "MomentCurvature.tcl")
+    if entry_path.parts[-2:] == ("ExamplesForTesting", "Test.Example2.1.ops"):
+        patch_sources.append(script_dir / "MomentCurvature.ops")
     if script_dir.name == "MVLEM_RW2" and entry_path.name == "dispControl.tcl":
         patch_sources.extend(
             script_dir / name
@@ -1253,6 +1331,10 @@ def prepare_direct_tcl_entry(
     prelude_lines, postlude_lines, manifest_hash_inputs = _apply_manifest_runtime_setup(
         mirrored_script_dir, mirror_root, manifest_path
     )
+    if "source sample_displacements.tcl" in prelude_lines:
+        helper = _FIXTURES_ROOT / "opensees/sample_displacements.tcl"
+        shutil.copy2(helper, mirrored_script_dir / helper.name)
+        manifest_hash_inputs.append(helper)
     dialect_hash_inputs = []
     if tcl_source_version is not None:
         from direct_tcl_dialects import upgrade_mirrored_tcl

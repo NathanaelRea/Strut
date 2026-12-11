@@ -3797,3 +3797,63 @@ deformation would need the tangent at assignment time.
 - **Effect:** Replacing the pathname leaves later rows in the original open file. Truncating that file leaves the stream's offset in place, so the next write can leave a zero-filled gap.
 - **Strut:** uses the same open-file semantics for text recorders. Each analysis flushes the open stream, and the solver does not retain past rows for reconstruction. With `-closeOnWrite`, DataFileStream closes after every row and reopens the pathname in append mode, so Strut does the same and the next row goes to the replaced or truncated file. Envelope and XML recorders keep one handle.
 - **Tests:** `test_recorder_keeps_open_file_after_path_replacement` covers both replacement and truncation between analysis calls. `test_close_on_write_reopens_path_after_replacement` checks the `-closeOnWrite` case against Strut and OpenSeesPy.
+
+## UmfPack retains the previous sparse structure after a domain change
+
+- **Source** `SRC/system_of_eqn/linearSOE/umfGEN/UmfpackGenLinSOE.cpp:74–128`
+  reserves capacity in `Ap` and `Ai` without clearing their previous entries
+  before appending the resized system's sparsity pattern.
+  `SRC/system_of_eqn/linearSOE/umfGEN/UmfpackGenLinSolver.cpp:109–136` passes
+  those arrays to UMFPACK's symbolic analysis.
+- **Effect** Pinned Tcl and OpenSeesPy 3.8.0 both complete the initial
+  three-truss solve. After each removal that shrinks the system, UMFPACK
+  returns `-8` from symbolic analysis, `analyze` returns `-1`, and the loaded
+  node keeps its initial displacement of 0.0333333333 instead of reaching
+  0.05 and 0.1 in the next two stages. SparseGeneral, FullGeneral and
+  BandGeneral pass all stages.
+- **Strut** Rejects element removal from the live analysis, so it does not
+  reach the sparse resize in this example.
+- **Cases** The upstream `verification/SolverDomainChange.tcl` and
+  `verification/SolverDomainChange.py` exercise both domain changes.
+  The Python case `source_solverdomainchange` checks the wheel's failure
+  report and Strut's element-removal diagnostic.
+
+## The TripleFrictionPendulumX example has an unstable full run
+
+- **Source** The published driver follows its gravity analysis with a sinusoidal transient stage at `EXAMPLES/ExampleScripts/TripleFrictionPendulumX.tcl:121–191`.
+- **Effect** The full run can fail during transient analysis or process teardown. Its exit status is unstable across pinned-reference runs.
+- **Strut** The validation harness uses the published gravity model and ten load steps. Both engines start with domain time 0.01, as in the existing element parity fixture, and compare stepwise displacements and bearing forces before the transient stage.
+- **Cases** `opensees_source_triple_friction_pendulum_x` and `opensees_source_triple_friction_pendulum_x_gravity`.
+
+## The pinned MPI builds fail on the published Mumps examples
+
+- **Source** The examples enter the Mumps solve at
+  `EXAMPLES/LargeSP/Example.tcl:72–78`,
+  `EXAMPLES/ParallelModelMP/exampleMP.tcl:80–83`,
+  `EXAMPLES/ParallelModelMP/exampleSP.tcl:74–76`, and
+  `EXAMPLES/SmallSP/Example.tcl:42–45`. The MPI builds register the
+  parallel solver at `SRC/tcl/commands.cpp:3568–3576`. The LargeSP stack
+  trace reaches METIS through the MUMPS ordering call and reports
+  `Unknown CType: -1`.
+- **Effect** Pinned OpenSeesMP and OpenSeesSP 3.8.0 abort during ordering
+  for LargeSP and segfault during the first solve for SmallSP and
+  `exampleSP.tcl` at one and two MPI ranks. For `exampleMP.tcl`, MP
+  segfaults at both rank counts and SP reports too few elements to
+  partition at two ranks after segfaulting at one rank. The pinned
+  serial binary rejects the Mumps system before these solves.
+- **Strut** The unchanged example drivers are catalogued without a reference
+  baseline.
+- **Cases** `opensees_source_largesp_example`,
+  `opensees_source_parallelmodelmp_examplemp`,
+  `opensees_source_parallelmodelmp_examplesp`, and
+  `opensees_source_smallsp_example`.
+
+## The PlaneFrame C++ example assigns supports and loads to a missing pattern
+
+`SRC/modelbuilder/PlaneFrame.cpp:153–172,207–215` creates load pattern 1
+and passes pattern 0 when adding the support constraints and nodal loads.
+The native builder therefore drops the six supports and two loads in
+`EXAMPLES/PlaneFrame/quick.in`. The `source_planeframe_quick_input` case
+interprets the published support rows as fixed DOFs and assigns the load
+rows to pattern 1. Strut and OpenSeesPy compare all six nodal displacement
+vectors and all six member force vectors for this interpretation.

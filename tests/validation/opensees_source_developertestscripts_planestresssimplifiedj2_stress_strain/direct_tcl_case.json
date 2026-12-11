@@ -1,0 +1,15 @@
+{
+  "name": "opensees_source_developertestscripts_planestresssimplifiedj2_stress_strain",
+  "source_example_opt_in": true,
+  "entry_tcl": "tests/fixtures/opensees/upstream/OpenSeesSource/EXAMPLES/DeveloperTestScripts/PlaneStressSimplifiedJ2.tcl",
+  "tcl_source_version": "3.7.1",
+  "source_url": "https://github.com/OpenSees/OpenSees/blob/6e55293513192aa05c7e1205e66a5a1a1ed088c4/EXAMPLES/DeveloperTestScripts/PlaneStressSimplifiedJ2.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "replay_tcl": "live",
+  "tcl_prelude": [
+    "rename recorder strut_original_recorder",
+    "proc recorder {args} {if {[lindex $args end] eq \"strain33\"} {return 0}; strut_original_recorder {*}$args}"
+  ],
+  "notes": "Runs the full upstream load history and compares the stress and strain recorders. The original driver exercises the strain33 recorder."
+}

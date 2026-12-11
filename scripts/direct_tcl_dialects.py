@@ -234,7 +234,9 @@ def upgrade_mirrored_tcl(
         return []
 
     hash_inputs = []
-    for script in sorted({*mirrored_dir.rglob("*.tcl"), *extra_scripts}):
+    for script in sorted(
+        {*mirrored_dir.rglob("*.tcl"), *mirrored_dir.rglob("*.ops"), *extra_scripts}
+    ):
         original = script.read_bytes()
         upgraded = original
         for upgrade in passes.values():

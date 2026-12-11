@@ -1,0 +1,12 @@
+{
+  "name": "opensees_source_teragridexamples_example2",
+  "source_example_opt_in": true,
+  "entry_tcl": "tests/fixtures/opensees/upstream/OpenSeesSource/EXAMPLES/TeraGridExamples/Example2.tcl",
+  "source_url": "https://github.com/OpenSees/OpenSees/blob/6e55293513192aa05c7e1205e66a5a1a1ed088c4/EXAMPLES/TeraGridExamples/Example2.tcl",
+  "tcl_source_version": "3.7.1",
+  "parity_mode": "step",
+  "replay_tcl": "live",
+  "enabled": false,
+  "disabled_reason": "The batch driver requires an external gMotion variable and retrieves its waveform through the legacy PeerDatabase service.",
+  "expected_reference_error": "can't read \"gMotion\": no such variable"
+}

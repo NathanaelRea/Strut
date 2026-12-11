@@ -13,6 +13,15 @@ ROOT = Path(__file__).resolve().parents[2]
     "case",
     [
         "elastic_truss",
+        pytest.param(
+            "source_example1_1",
+            marks=[
+                pytest.mark.source_example,
+                pytest.mark.requires_pinned_fixtures(
+                    "upstream/OpenSeesSource/EXAMPLES"
+                ),
+            ],
+        ),
         str(
             ROOT
             / "tests/validation/elastic_beam_cantilever/elastic_beam_cantilever.json"
@@ -53,3 +62,43 @@ def test_python_benchmark_checks_both_engines(tmp_path, case):
         assert 0 < float(row["import_median_s"]) < float(row["startup_median_s"])
         assert float(row["startup_median_s"]) < float(row["median_s"])
         assert row["min_s"] == row["median_s"] == row["max_s"]
+
+
+@pytest.mark.source_example
+@pytest.mark.requires_pinned_fixtures("upstream/OpenSeesSource/EXAMPLES")
+def test_opensees_source_python_benchmark_suite(tmp_path):
+    pytest.importorskip("strut.opensees")
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "scripts" / "run_python_benchmarks.py"),
+            "--benchmark-suite",
+            "opensees_source",
+            "--warmup",
+            "0",
+            "--repeat",
+            "1",
+            "--output-root",
+            str(tmp_path),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    summary = json.loads((tmp_path / "summary.json").read_text())
+    assert summary["metadata"]["benchmark_suite"] == "opensees_source"
+    assert {case["name"] for case in summary["cases"]} == {
+        "source_bending_quad9n",
+        "source_example1_1",
+        "source_example2_1",
+        "source_example3_1",
+        "source_example3_2",
+        "source_example4_1",
+        "source_example_variable_analysis",
+        "source_planeframe_quick_input",
+        "source_reliability_bar",
+        "source_triplefrictionpendulumx",
+    }
+    assert all(case["parity"] == "pass" for case in summary["cases"])
+    assert not summary["failures"]

@@ -3,6 +3,7 @@
 import argparse
 import importlib
 import json
+import os
 import runpy
 import shutil
 import subprocess
@@ -99,6 +100,8 @@ class RecordingOps(ModuleType):
             [name for name in dir(module) if not name.startswith("_")],
         )
         self.calls: list[dict[str, Any]] = []
+        if hasattr(module, "OpenSeesParameter"):
+            self.OpenSeesParameter = module.OpenSeesParameter
         self.timed = timed
         self.call_times: dict[str, int] = {}
 
@@ -142,6 +145,12 @@ def write_trace(path, calls):
 
 
 def worker(script, backend, trace, example, timed):
+    if example == "mpi-example":
+        rank = int(os.environ["PMI_RANK"])
+        rank_dir = Path(f"rank-{rank}")
+        rank_dir.mkdir()
+        os.chdir(rank_dir)
+        trace = trace.parent / rank_dir / trace.name
     import_start = perf_counter_ns()
     module = importlib.import_module(backend)
     import_end = perf_counter_ns()
@@ -242,15 +251,25 @@ def capture(
     env=None,
     timeout=60,
     timed=False,
+    mpi_launcher=None,
 ):
+    from opensees_source_python import (
+        SOURCE_MPI_CASE,
+        check_mpi_rank,
+        source_examples,
+        stage_source_example,
+    )
     from openseespy_examples import examples, stage_example
 
     workdir = workspace / "work"
+    source = source_examples().get(case)
     example = examples().get(case)
     if script is None:
         script = FIXTURES / f"{case}.py"
     inputs = FIXTURES / "data" / case
-    if example:
+    if source:
+        script = stage_source_example(source, workdir, case)
+    elif example:
         script = stage_example(example, workdir)
     elif inputs.is_dir():
         shutil.copytree(inputs, workdir)
@@ -260,19 +279,34 @@ def capture(
         path: path.stat().st_mtime_ns for path in workdir.rglob("*") if path.is_file()
     }
     trace = workspace / "calls.json"
+    mode = "example" if example or source else ""
+    traces = [trace]
+    launcher = []
+    if mpi_launcher is not None:
+        if case != SOURCE_MPI_CASE or backend != REFERENCE_BACKEND:
+            raise ValueError(
+                "MPI capture is available only for the source MPI case on the pinned wheel"
+            )
+        mode = "mpi-example"
+        traces = [workspace / f"rank-{rank}" / trace.name for rank in range(2)]
+        for rank_trace in traces:
+            rank_trace.parent.mkdir()
+        launcher = [str(mpi_launcher), "-n", "2"]
+    command = [
+        *launcher,
+        sys.executable,
+        str(Path(__file__).resolve()),
+        "--worker",
+        str(script),
+        backend,
+        str(trace),
+        mode,
+        "timed" if timed else "",
+        *script_args,
+    ]
     start = perf_counter_ns()
     result = subprocess.run(
-        [
-            sys.executable,
-            str(Path(__file__).resolve()),
-            "--worker",
-            str(script),
-            backend,
-            str(trace),
-            "example" if example else "",
-            "timed" if timed else "",
-            *script_args,
-        ],
+        command,
         cwd=workdir,
         check=False,
         capture_output=True,
@@ -281,17 +315,32 @@ def capture(
         timeout=timeout,
     )
     end = perf_counter_ns()
-    if result.returncode or not trace.is_file():
+    if result.returncode or any(not output.is_file() for output in traces):
         raise RuntimeError(
             f"{case} under {backend} exited with status {result.returncode}\n"
             f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
         )
-    calls = json.loads(trace.read_text())
+    calls = []
+    for rank, output in enumerate(traces):
+        rank_calls = json.loads(output.read_text())
+        if mpi_launcher is not None:
+            check_mpi_rank(rank, rank_calls)
+        calls.extend(rank_calls)
     files = {
         path.relative_to(workdir).as_posix(): path
         for path in sorted(workdir.rglob("*"))
         if path.is_file() and path.stat().st_mtime_ns != existing.get(path)
     }
+    if source:
+        convergence_log = files.get("ConvergenceCheckLog.txt")
+        if convergence_log is not None and convergence_log.stat().st_size == 0:
+            del files["ConvergenceCheckLog.txt"]
+        # The model JSON dumps describe input already verified by the call trace.
+        # The comparison below checks analysis responses and recorder histories.
+        for call in calls:
+            args = call["args"]
+            if call["name"] == "printModel" and "-JSON" in args and "-file" in args:
+                files.pop(args[args.index("-file") + 1], None)
     missing = recorder_types(calls).keys() - files.keys()
     if missing:
         raise RuntimeError(
@@ -300,13 +349,21 @@ def capture(
         )
     timing = None
     if timed:
-        import_start, import_end, trace_ns, call_ns = json.loads(
-            trace.with_name("timing.json").read_text()
-        )
+        worker_timings = [
+            json.loads(output.with_name("timing.json").read_text()) for output in traces
+        ]
+        call_ns = {}
+        for _, _, _, rank_call_ns in worker_timings:
+            for command_name, elapsed in rank_call_ns.items():
+                call_ns[command_name] = max(call_ns.get(command_name, 0), elapsed)
         timing = Timing(
-            (end - start - trace_ns) / 1e9,
-            (import_end - start) / 1e9,
-            (import_end - import_start) / 1e9,
+            (end - start - max(trace_ns for _, _, trace_ns, _ in worker_timings)) / 1e9,
+            (max(import_end for _, import_end, _, _ in worker_timings) - start) / 1e9,
+            max(
+                import_end - import_start
+                for import_start, import_end, _, _ in worker_timings
+            )
+            / 1e9,
             {name: elapsed / 1e9 for name, elapsed in call_ns.items()},
         )
     return Capture(calls, files, result.stdout, result.stderr, timing)
@@ -572,13 +629,14 @@ def main():
     if sys.argv[1:2] == ["--worker"]:
         _, _, script, backend, trace, example, timed, *script_args = sys.argv
         sys.argv[:] = [script, *script_args]
-        worker(Path(script), backend, Path(trace), bool(example), bool(timed))
+        worker(Path(script), backend, Path(trace), example, bool(timed))
         return 0
 
     parser = argparse.ArgumentParser(description=__doc__)
+    from opensees_source_python import source_examples
     from openseespy_examples import EXAMPLE_HEAVY, EXAMPLE_SKIP, examples
 
-    parser.add_argument("case", choices=[*cases(), *examples()])
+    parser.add_argument("case", choices=[*cases(), *examples(), *source_examples()])
     parser.add_argument("--backend", default=STRUT_BACKEND)
     parser.add_argument("--compare", action="store_true")
     parser.add_argument(
@@ -593,7 +651,7 @@ def main():
         actual.mkdir()
         heavy = args.case in EXAMPLE_HEAVY
         result = capture(args.case, args.backend, actual, timeout=180 if heavy else 60)
-        if args.compare and heavy:
+        if args.compare and (heavy or args.case in source_examples()):
             require_reference_backend()
             baseline = root / "reference"
             baseline.mkdir()

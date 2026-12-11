@@ -184,10 +184,14 @@ def main() -> int:
         # Pinned test inputs and the OpenSees reference binary. Both live in a
         # shared per-user cache and are instant no-ops once installed.
         for script in ("setup_reference_data.py", "setup_opensees.py"):
+            fixture_setup = script == "setup_reference_data.py"
+            setup_env = env
+            if fixture_setup and args.benchmark_suite == "opensees_source":
+                setup_env = {**env, "STRUT_RUN_SOURCE_EXAMPLES": "1"}
             run(
                 ["uv", "run", "python", str(repo_root / "scripts" / script), "install"]
-                + (["--fixtures-only"] if script == "setup_reference_data.py" else []),
-                env=env,
+                + (["--fixtures-only"] if fixture_setup else []),
+                env=setup_env,
                 verbose=args.verbose,
             )
 

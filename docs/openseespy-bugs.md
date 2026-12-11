@@ -429,3 +429,24 @@ column in a recorder with `-time`.
 - **Effect** In the isolated `zeroLengthImpact3D` inventory case, OpenSeesPy 3.8.0 has returned a normal component of `-23.604394703182194` for `force` and `-23.760183713877264` for `forces`. The pinned Tcl executable returns the latter for both. The cause of the wheel's inconsistent result was not isolated.
 - **Strut** Both frontends use the same committed response for the two names, matching the pinned Tcl result.
 - **Case** `scripts/check_element_responses.py --tcl-session --element zeroLengthImpact3D`.
+
+## The Python TripleFrictionPendulumX example can crash during transient analysis
+
+The pinned wheel can terminate or hang in the original
+`EXAMPLES/ExamplePython/TripleFrictionPendulumX.py`. One parity-runner
+trace failed in `analyze(1, dt)` at line 185 after differentiating the
+imposed displacement history. The trace identified the transient
+analysis call without isolating the failing C++ operation.
+`SRC/element/frictionBearing/TripleFrictionPendulumX.cpp:1706–1735` also
+contains the initial history read described in the Tcl bearing notes.
+
+Strut initializes its bearing history explicitly. Its Python frontend
+rejects the full example's transient builder state. The default
+`source_triplefrictionpendulumx` case starts at time 0.01 before
+constructing the bearing and compares the nodal displacement and element
+force after ten gravity steps. The unchanged full script remains available
+for opt-in reference diagnostics.
+
+```sh
+uv run tests/validation/openseespy_oracle.py source_triplefrictionpendulumx_transient --backend openseespy.opensees
+```

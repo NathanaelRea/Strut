@@ -1,0 +1,19 @@
+{
+  "name": "opensees_source_reliability_steelframe_bundled_helper",
+  "source_example_opt_in": true,
+  "entry_tcl": "tests/fixtures/opensees/upstream/OpenSeesSource/EXAMPLES/Reliability/steelFrame.tcl",
+  "source_url": "https://github.com/OpenSees/OpenSees/blob/6e55293513192aa05c7e1205e66a5a1a1ed088c4/EXAMPLES/Reliability/steelFrame.tcl",
+  "tcl_source_version": "3.7.1",
+  "parity_mode": "step",
+  "replay_tcl": "live",
+  "enabled": false,
+  "disabled_reason": "Redirects the upstream home-directory source path to the bundled helper. OpenSees builds the frame and reaches FORM, where a random-variable gradient is undefined. Strut rejects the node-coordinate random-variable parameter binding before analysis.",
+  "expected_parity_error": "parameter: unsupported random-variable parameter object binding",
+  "tcl_prelude": [
+    "rename source strut_original_source",
+    "proc source {args} {",
+    "    if {$args eq {~/utility/DiscretizeMember.tcl}} {set args [list DiscretizeMember.tcl]}",
+    "    uplevel 1 [list strut_original_source {*}$args]",
+    "}"
+  ]
+}

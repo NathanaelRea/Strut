@@ -2,6 +2,24 @@
 
 Tools for comparing native Linux OpenSees, OpenSeesMP, and Strut runtime performance.
 
+## Upstream OpenSees examples
+
+The inventory covers all 373 files in the pinned upstream tree. Each driver maps to its registered cases, and each helper or data file has a description. Tcl manifests identify known failures and any instrumentation or adaptations. The fixture installer extracts the upstream snapshot into `tests/fixtures/opensees/upstream/OpenSeesSource/EXAMPLES/`. Parity tests and benchmarks stage their inputs from fixtures into writable run directories. [Case inventory](../tests/fixtures/opensees/source_examples.json)
+
+Set `STRUT_RUN_SOURCE_EXAMPLES=1` to install the snapshot and include the new workloads in parity collection. The benchmark suites select the source workloads explicitly.
+
+```sh
+STRUT_RUN_SOURCE_EXAMPLES=1 uv run scripts/setup_reference_data.py install --fixtures-only
+uv run scripts/setup_opensees.py install
+uv run python scripts/build_mojo_solver.py
+uv run python scripts/build_mojo_solver.py --python
+STRUT_RUN_SOURCE_EXAMPLES=1 uv run pytest -q tests/validation/test_parity_cases.py tests/validation/test_openseespy_parity.py -k opensees_source
+uv run scripts/run_benchmarks.py --benchmark-suite opensees_source --engine both --warmup 1 --repeat 3
+uv run scripts/run_python_benchmarks.py --benchmark-suite opensees_source --engine both --warmup 1 --repeat 3
+```
+
+Choose `--engine opensees` for Tcl or `--engine openseespy` for Python to include validated reference-only workloads. A strict expected failure checks the recorded diagnostic. An unexpected pass flags the case for promotion to paired benchmarks. The full 59-motion SmallMP parity check is opt-in. Its El Centro variant runs routinely. The RockingBC reference timing covers gravity, pushover and 0.02 seconds of free vibration. The paired TripleFrictionPendulumX case covers the ten gravity steps. ShadowTruss timings cover the numerical model with local elements.
+
 ## Python OpenSeesPy drop-in
 
 ```sh
@@ -27,6 +45,23 @@ status in `summary.json`, and machine and thread settings in `metadata.json`.
 Use `--case` to repeat selected cases. Use `--threads default` for Strut's
 default worker count and `--engine openseespy` for reference-only timings
 through the oracle.
+
+The two upstream sparse solver benchmark programs use a small CPU mesh and a built-in solver from each program’s comparison. GPU and custom solver branches require separate coverage.
+
+The parallel truss needs a two-rank Hydra launch compatible with the
+wheel's embedded MPICH 4.3.2. The locked Tcl Open MPI launcher rejects
+the wheel's PMI1 client. Supply the compatible launcher to run the reference test or benchmark.
+
+```sh
+STRUT_OPENSEESPY_MPI_LAUNCHER=/path/to/mpiexec uv run pytest -q tests/validation/test_openseespy_parity.py -k source_python_mpi
+uv run scripts/run_python_benchmarks.py --engine openseespy --case source_example_mpi_paralleltruss_explicit --mpi-launcher /path/to/mpiexec --warmup 0 --repeat 1
+```
+
+Both ranks must complete the published analysis and return the expected
+node 4 displacement. Strut reports one rank per process under Hydra, so
+this benchmark uses the reference wheel. Supply the same `--mpi-launcher` to
+`--engine openseespy --benchmark-suite opensees_source` to include the MPI
+case in a full reference run.
 
 The passing handwritten, Tcl-port and documentation cases run alongside the
 generated workloads. The documentation inventory records the upstream examples

@@ -22,6 +22,12 @@ from validate_json_to_py import compare_generated
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests" / "validation"))
+from opensees_source_python import (
+    SOURCE_MPI_CASE,
+    SOURCE_STRUT_FAILURES,
+    SOURCE_UNBENCHMARKABLE,
+    source_examples,
+)
 from openseespy_examples import DOCS_ROOT, EXAMPLE_XFAIL, default_examples
 from openseespy_oracle import (
     CORPUS_BLOCKERS,
@@ -55,8 +61,10 @@ SUMMARY_COLUMNS = (
 )
 
 
-def run_case(case, warmup, repeat, env, engines, *, source=None, timeout=60):
-    options = {"env": env, "timeout": timeout}
+def run_case(
+    case, warmup, repeat, env, engines, *, source=None, timeout=60, mpi_launcher=None
+):
+    options = {"env": env, "timeout": timeout, "mpi_launcher": mpi_launcher}
     capture_name = f"json:{case}" if source else case
     if not source and case in MODELS:
         options["script"] = Path(__file__).with_name("python_benchmark_models.py")
@@ -68,7 +76,7 @@ def run_case(case, warmup, repeat, env, engines, *, source=None, timeout=60):
             data = json.loads(source.read_text())
             options["script"] = root / "model.py"
             emit_case(source, options["script"], PythonWriter)
-        if source or case in MODELS:
+        if source or case in MODELS or case in source_examples():
             baseline = root / "reference"
             baseline.mkdir()
             expected = capture(capture_name, REFERENCE_BACKEND, baseline, **options)
@@ -180,10 +188,20 @@ def main():
     parser.add_argument(
         "--case",
         action="append",
-        help="Select a corpus case or solver JSON path. Repeatable.",
+        help="Select a corpus case, source example (source_*), or solver JSON path. Repeatable.",
     )
     parser.add_argument(
         "--timeout", type=float, default=60, help="Seconds per engine and trial."
+    )
+    parser.add_argument(
+        "--benchmark-suite",
+        choices=("opensees_source",),
+        help="Run the eligible Python programs from the OpenSees EXAMPLES tree.",
+    )
+    parser.add_argument(
+        "--mpi-launcher",
+        type=Path,
+        help="Use this MPICH-compatible mpiexec for the explicit two-rank reference case.",
     )
     parser.add_argument("--repeat", type=int, default=3)
     parser.add_argument("--warmup", type=int, default=1)
@@ -195,22 +213,48 @@ def main():
     args = parser.parse_args()
     if args.repeat < 1 or args.warmup < 0:
         parser.error("--repeat must be positive and --warmup nonnegative")
-    if (not args.case or any(case.startswith("doc_") for case in args.case)) and (
-        not DOCS_ROOT.is_dir()
-    ):
+    if args.benchmark_suite and args.case:
+        parser.error("--benchmark-suite cannot be combined with --case")
+    if args.mpi_launcher and args.engine != "openseespy":
+        parser.error("--mpi-launcher requires --engine openseespy")
+    if args.mpi_launcher and args.case and SOURCE_MPI_CASE not in args.case:
+        parser.error(f"--mpi-launcher applies to {SOURCE_MPI_CASE}")
+    needs_docs = not args.benchmark_suite and (
+        not args.case or any(case.startswith("doc_") for case in args.case)
+    )
+    if needs_docs and not DOCS_ROOT.is_dir():
         parser.error(
             "install the pinned documentation fixtures with scripts/setup_reference_data.py"
         )
-    available = [
-        *(
-            case
-            for case in cases()
-            if args.engine == "openseespy"
-            or case not in (CORPUS_XFAIL.keys() | CORPUS_BLOCKERS.keys())
-        ),
-        *(case for case in default_examples() if case not in EXAMPLE_XFAIL),
-        *MODELS,
+    source_cases = [
+        case
+        for case in source_examples()
+        if (
+            case not in SOURCE_UNBENCHMARKABLE
+            or (case == SOURCE_MPI_CASE and args.mpi_launcher)
+        )
+        and (args.engine == "openseespy" or case not in SOURCE_STRUT_FAILURES)
     ]
+    if args.benchmark_suite:
+        available = source_cases
+    else:
+        if args.case or os.getenv("STRUT_RUN_SOURCE_EXAMPLES") == "1":
+            selected_source_cases = source_cases
+        elif args.mpi_launcher:
+            selected_source_cases = [SOURCE_MPI_CASE]
+        else:
+            selected_source_cases = []
+        available = [
+            *(
+                case
+                for case in cases()
+                if args.engine == "openseespy"
+                or case not in (CORPUS_XFAIL.keys() | CORPUS_BLOCKERS.keys())
+            ),
+            *(case for case in default_examples() if case not in EXAMPLE_XFAIL),
+            *selected_source_cases,
+            *MODELS,
+        ]
     selected = args.case or available
     sources = {
         case: Path(case).resolve()
@@ -218,9 +262,12 @@ def main():
         if Path(case).suffix == ".json" and Path(case).is_file()
     }
     if unknown := set(selected) - set(available) - sources.keys():
-        parser.error(
-            f"unknown or excluded parity case(s): {', '.join(sorted(unknown))}"
+        reasons = SOURCE_STRUT_FAILURES | SOURCE_UNBENCHMARKABLE
+        details = "; ".join(
+            f"{case}: {reasons[case]}" if case in reasons else case
+            for case in sorted(unknown)
         )
+        parser.error(f"unknown or excluded parity case(s): {details}")
     require_reference_backend()
     thread_env = THREAD_ENV.copy()
     if args.threads == "default":
@@ -240,6 +287,8 @@ def main():
         "thread_env": thread_env,
         "blas_coretype": env.get("OPENBLAS_CORETYPE"),
         "strut_threads": args.threads,
+        "benchmark_suite": args.benchmark_suite,
+        "mpi_launcher": str(args.mpi_launcher.resolve()) if args.mpi_launcher else None,
         "repeat": args.repeat,
         "warmup": args.warmup,
     }
@@ -262,6 +311,11 @@ def main():
                 engines,
                 source=source,
                 timeout=args.timeout,
+                mpi_launcher=(
+                    args.mpi_launcher.resolve()
+                    if args.mpi_launcher and case == SOURCE_MPI_CASE
+                    else None
+                ),
             )
         except (
             RuntimeError,

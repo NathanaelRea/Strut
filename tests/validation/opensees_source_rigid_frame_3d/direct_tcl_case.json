@@ -1,5 +1,6 @@
 {
   "name": "opensees_source_rigid_frame_3d",
+  "source_example_opt_in": true,
   "entry_tcl": "tests/fixtures/opensees/OpenSeesSource/EXAMPLES/ExampleScripts/RigidFrame3D.tcl",
   "tcl_source_version": "3.7.1",
   "source_url": "https://github.com/OpenSees/OpenSees/blob/v3.7.1/EXAMPLES/ExampleScripts/RigidFrame3D.tcl",
@@ -8,5 +9,6 @@
   "parity_tolerance": {},
   "parity_tolerance_by_category": {},
   "parity_tolerance_by_recorder": {},
-  "parity_mode": "step"
+  "parity_mode": "step",
+  "expected_reference_error": "wrong # args: should be \"RCsection"
 }
