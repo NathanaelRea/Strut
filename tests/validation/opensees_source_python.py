@@ -14,7 +14,6 @@ INVENTORY = FIXTURES / "source_examples.json"
 
 # A test checks each diagnostic so a new failure does not inherit an old xfail.
 SOURCE_STRUT_FAILURES = {
-    "source_example3_3": "recorder: expected a string argument",
     "source_reliability_portalframe": "eleLoad: unsupported eleLoad type beamUniform",
     "source_reliability_truss2": "parameter: uniaxial J2 parameter requires a truss",
     "source_benchmark_python_sparse_eigen": "eigen: unsupported eigen option fullgenlapack",

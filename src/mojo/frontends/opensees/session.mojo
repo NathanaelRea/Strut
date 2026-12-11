@@ -412,24 +412,7 @@ struct OpenSeesSession:
                 stage.additional_plain_patterns.clear()
                 stage.loads.clear()
                 stage.element_loads.clear()
-            if (
-                len(self.builder.patterns_state.tags) != len(self.known_series)
-                or len(self.changed_process_series) > 0
-            ):
-                finish_series(self.builder)
-                for series in self.builder.input.time_series:
-                    if (
-                        series.tag not in self.known_series
-                        or series.tag in self.changed_process_series
-                        or series.replaces_tag
-                    ):
-                        stage.time_series.append(series)
-                        self.known_series.add(series.tag)
-                        self.builder.patterns_state.series[series.tag].input.replaces_tag = False
-                swap(stage.time_series_values, self.builder.input.time_series_values)
-                swap(stage.time_series_times, self.builder.input.time_series_times)
-                self.builder.input.time_series.clear()
-                self.changed_process_series.clear()
+            self.sync_time_series(stage)
             if self.recorder_changed and not self.compute_only:
                 recorder_input = recorder_snapshot(self.builder.input)
         self.builder.analysis_state.steps = 0
@@ -1162,9 +1145,36 @@ struct OpenSeesSession:
         self.can_repeat = False
         return Reply(clear=True)
 
+    def sync_time_series(mut self, mut stage: StageInput) raises:
+        if (
+            len(self.builder.patterns_state.tags) == len(self.known_series)
+            and len(self.changed_process_series) == 0
+        ):
+            return
+        finish_series(self.builder)
+        for series in self.builder.input.time_series:
+            if (
+                series.tag not in self.known_series
+                or series.tag in self.changed_process_series
+                or series.replaces_tag
+            ):
+                stage.time_series.append(series)
+                self.known_series.add(series.tag)
+                self.builder.patterns_state.series[series.tag].input.replaces_tag = False
+        swap(stage.time_series_values, self.builder.input.time_series_values)
+        swap(stage.time_series_times, self.builder.input.time_series_times)
+        self.builder.input.time_series.clear()
+        self.changed_process_series.clear()
+
     def refresh_recorders(mut self) raises:
         if self.recorder_changed and not self.compute_only:
-            self.solver.replace_recorders(recorder_snapshot(self.builder.input))
+            var snapshot = recorder_snapshot(self.builder.input)
+            var series = StageInput()
+            self.sync_time_series(series)
+            swap(snapshot.time_series, series.time_series)
+            swap(snapshot.time_series_values, series.time_series_values)
+            swap(snapshot.time_series_times, series.time_series_times)
+            self.solver.replace_recorders(snapshot^)
             self.recorder_changed = False
 
     def ensure_mode_shapes(mut self) raises:

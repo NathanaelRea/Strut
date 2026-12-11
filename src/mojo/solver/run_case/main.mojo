@@ -198,21 +198,23 @@ def _zero_nodal_force_vector(total_dofs: Int) -> List[Float64]:
     return F_stage^
 
 
-def _append_stage_time_series(
-    stage: StageInput,
+def _append_time_series(
+    series: List[TimeSeriesInput],
+    values: List[Float64],
+    times: List[Float64],
     mut time_series: List[TimeSeriesInput],
     mut time_series_values: List[Float64],
     mut time_series_times: List[Float64],
 ) raises:
     var values_offset = len(time_series_values)
     var time_offset = len(time_series_times)
-    for i in range(len(stage.time_series_values)):
-        time_series_values.append(stage.time_series_values[i])
-    for i in range(len(stage.time_series_times)):
-        time_series_times.append(stage.time_series_times[i])
+    for value in values:
+        time_series_values.append(value)
+    for time in times:
+        time_series_times.append(time)
 
-    for i in range(len(stage.time_series)):
-        var ts = stage.time_series[i]
+    for entry in series:
+        var ts = entry
         var existing = find_time_series_input(time_series, ts.tag)
         ts.values_offset += values_offset
         ts.time_offset += time_offset
@@ -977,6 +979,15 @@ def run_case_input(
                     continue
                 if command.recorders and (command.stage or op == "replaceRecorders"):
                     var recorder_input = command.recorders.take()
+                    if len(recorder_input.time_series) > 0:
+                        _append_time_series(
+                            recorder_input.time_series,
+                            recorder_input.time_series_values,
+                            recorder_input.time_series_times,
+                            time_series,
+                            time_series_values,
+                            time_series_times,
+                        )
                     remap_fiber_recorder_materials(
                         recorder_input.recorders, state.recorder_material_by_id
                     )
@@ -1500,8 +1511,10 @@ def run_case_input(
                     )
 
             if len(stage.time_series) > 0:
-                _append_stage_time_series(
-                    stage,
+                _append_time_series(
+                    stage.time_series,
+                    stage.time_series_values,
+                    stage.time_series_times,
                     time_series,
                     time_series_values,
                     time_series_times,

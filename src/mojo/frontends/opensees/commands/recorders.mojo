@@ -399,6 +399,7 @@ def handle[
     var xml_output = False
     var delta = 0.0
     var series = -1
+    var dof_series: List[Int] = []
     var perp: Optional[Int] = None
     var nodes: List[Int] = []
     var elements: List[Int] = []
@@ -480,6 +481,11 @@ def handle[
             elif flag == "-dT":
                 delta = args.number(i)
             elif flag == "-timeSeries":
+                if python and family == "Node":
+                    dof_series = collect_ids(args, i, n)
+                    expect(len(dof_series) > 0, "-timeSeries expects series tags")
+                    i += len(dof_series)
+                    continue
                 series = args.integer_token(i)
             else:
                 perp = args.integer_token(i)
@@ -540,13 +546,22 @@ def handle[
             rec.delta_t = delta
         if response == "accel":
             rec.time_series_tag = series
+            expect(
+                len(dof_series) == 0 or len(dof_series) == len(dofs),
+                "Node recorder requires one time series tag per requested DOF",
+            )
         for node in nodes:
             var joint_center = has_joint_center(s, node)
             if joint_center:
                 for dof in dofs:
                     require(dof <= 3, "Joint2D center recorder DOF above three")
             if family == "EnvelopeNode" or node in s.nodes or joint_center:
-                add_node_recorder(s, rec, node, dofs)
+                if response == "accel" and len(dof_series):
+                    for j in range(len(dofs)):
+                        rec.time_series_tag = dof_series[j] if dof_series[j] != 0 else -1
+                        add_node_recorder(s, rec, node, [dofs[j]])
+                else:
+                    add_node_recorder(s, rec, node, dofs)
         return Reply()
 
     require(family in ["Element", "EnvelopeElement"], "recorder type " + family)

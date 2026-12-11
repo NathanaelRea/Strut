@@ -96,6 +96,7 @@ def test_opensees_source_python_benchmark_suite(tmp_path):
         "source_example2_1",
         "source_example3_1",
         "source_example3_2",
+        "source_example3_3",
         "source_example4_1",
         "source_example5_1",
         "source_example6_1",
