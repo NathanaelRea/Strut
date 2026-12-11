@@ -977,8 +977,14 @@ def run_case_input(
                     transient_state.hht = None
                     step_result.acknowledge()
                     continue
-                if op == "updateTrussMaterials":
-                    for update in command.truss_material_updates:
+                if op == "updateTrussParameters":
+                    for update in command.truss_parameter_updates:
+                        if update.parameter == "trussArea":
+                            var index = elem_id_to_index[update.element]
+                            typed_elements[index].area = update.value
+                            state.model.assembly.elem_area[index] = update.value
+                            supports_linear_transient_fast_path = False
+                            continue
                         apply_truss_material_update(
                             state.model.assembly,
                             state.domain.assembly,

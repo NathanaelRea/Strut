@@ -147,7 +147,7 @@ struct RecorderSeed(Copyable, Movable):
 
 struct SessionCommand(Movable):
     var query: SessionQuery
-    var truss_material_updates: List[ElementParameterUpdate]
+    var truss_parameter_updates: List[ElementParameterUpdate]
     var nodal_mass: List[Float64]
     var node_states: Dict[Int, List[Float64]]
     var pipe_updates: Dict[Int, PipeElementData]
@@ -172,7 +172,7 @@ struct SessionCommand(Movable):
 
     def __init__(out self, var operation: String):
         self.query = SessionQuery(operation^, -1, "", False, 1)
-        self.truss_material_updates = []
+        self.truss_parameter_updates = []
         self.nodal_mass = []
         self.node_states = {}
         self.pipe_updates = {}

@@ -37,6 +37,7 @@ from solver.run_case.input_types import (
     numberer_tag,
     CaseInput,
     ElementLoadInput,
+    ElementParameterUpdate,
     NodalLoadInput,
     StageInput,
     PatternInput,
@@ -2425,8 +2426,8 @@ struct OpenSeesSession:
         if command == "updateMaterials" and self.opened:
             var updates = update_truss_materials(self.builder, args, host.python_semantics(), True)
             if len(updates):
-                var request = SessionCommand("updateTrussMaterials")
-                request.truss_material_updates = updates^
+                var request = SessionCommand("updateTrussParameters")
+                request.truss_parameter_updates = updates^
                 _ = self.solver.request(request^)
                 self.settings_changed = True
             return Reply()
@@ -2574,6 +2575,18 @@ struct OpenSeesSession:
             self.refresh_truss_reference(len(self.builder.input.elements) - 1)
         if command in ["parameter", "updateParameter"] and args.count() >= 2:
             var parameter = args.integer(1)
+            if command == "updateParameter" and self.opened:
+                var request = SessionCommand("updateTrussParameters")
+                for element, property in self.builder.analysis_state.solid_parameters.get(
+                    parameter, []
+                ):
+                    if property == "trussArea" and element in self.elements:
+                        request.truss_parameter_updates.append(
+                            ElementParameterUpdate(element, property, args.number(2))
+                        )
+                if request.truss_parameter_updates:
+                    _ = self.solver.request(request^)
+                    self.settings_changed = True
             if (
                 command == "updateParameter"
                 and parameter in self.builder.analysis_state.load_parameters
