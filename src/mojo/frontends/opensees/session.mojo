@@ -1670,15 +1670,12 @@ struct OpenSeesSession:
                 for node in external_nodes(self.builder, tag):
                     values.append(Float64(node))
                 return Reply(values^)
-            if (
-                id == CommandId.EleResponse
-                and not self.opened
-                and n >= 3
-                and self.has_quad_field_response(tag, args.word(2))
-            ):
-                return element_response(
-                    self.solver, command, n, args, self.builder.dimension, "fourNodeQuad", False
-                )
+            if id == CommandId.EleResponse and not self.opened and n >= 3:
+                var field_element = self.field_response_element(tag, args.word(2))
+                if field_element != "":
+                    return element_response(
+                        self.solver, command, n, args, self.builder.dimension, field_element, False
+                    )
             if (
                 id == CommandId.EleResponse
                 and not self.opened
@@ -2258,18 +2255,19 @@ struct OpenSeesSession:
             break
         return Reply(List[Float64]())
 
-    def has_quad_field_response(self, tag: Int, response: String) raises -> Bool:
+    def field_response_element(self, tag: Int, response: String) raises -> String:
         if (
             quad_field_response(response) == ""
             or tag in self.builder.analysis_state.removed_elements
         ):
-            return False
+            return ""
         if self.opened:
-            return tag in self.elements and self.elements[tag] in ["fourNodeQuad", "quad"]
+            var kind = self.elements.get(tag, "")
+            return kind if kind in ["fourNodeQuad", "quad", "tri6n"] else ""
         for element in self.builder.input.elements:
-            if element.id == tag:
-                return element.type in ["fourNodeQuad", "quad"]
-        return False
+            if element.id == tag and element.type in ["fourNodeQuad", "quad", "tri6n"]:
+                return element.type
+        return ""
 
     def dispatch[A: CommandArgs](mut self, command: String, args: A) raises -> Reply:
         return self.dispatch(command, args, DefaultHost())

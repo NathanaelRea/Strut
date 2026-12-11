@@ -15,15 +15,9 @@ INVENTORY = FIXTURES / "source_examples.json"
 # A test checks each diagnostic so a new failure does not inherit an old xfail.
 SOURCE_STRUT_FAILURES = {
     "source_example3_3": "recorder: expected a string argument",
-    "source_example5_1": "pattern missing for multiple time_series",
-    "source_example6_1": "block2D: unsupported quad material or load form",
-    "source_example7_1": "block2D: unsupported block2D shell section form",
-    "source_example8_1": "block3D: unsupported stdBrick body force form",
-    "source_bending_tri6n": "IndexError: list index out of range",
     "source_reliability_portalframe": "eleLoad: unsupported eleLoad type beamUniform",
     "source_reliability_truss2": "parameter: uniaxial J2 parameter requires a truss",
-    "source_benchmark_python_sparse": "block3D: unsupported stdBrick body force form",
-    "source_benchmark_python_sparse_eigen": "block3D: unsupported stdBrick body force form",
+    "source_benchmark_python_sparse_eigen": "eigen: unsupported eigen option fullgenlapack",
     "source_solverdomainchange": "remove: unsupported remove element requires a new domain after analyze",
 }
 SOURCE_MPI_CASE = "source_example_mpi_paralleltruss_explicit"

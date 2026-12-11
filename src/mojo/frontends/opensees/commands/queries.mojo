@@ -282,12 +282,15 @@ def element_response[
             "localDampingForces",
         ]:
             return Reply(session.element_response(tag, "zeroLength basic damping"))
-    if command == "eleResponse" and element_type in ["fourNodeQuad", "quad"]:
+    if command == "eleResponse" and element_type in ["fourNodeQuad", "quad", "tri6n"]:
         var field = quad_field_response(kind)
         if field != "":
             if live:
                 return Reply(session.element_response(tag, "quad " + field))
-            return Reply(List[Float64](length=12, fill=0.0))
+            var count = 12
+            if element_type == "tri6n":
+                count = 18 if field == "stressAtNodes" else 9
+            return Reply(List[Float64](length=count, fill=0.0))
     if command == "eleResponse":
         var dynamic_response = beam_dynamic_response(element_type, kind)
         if dynamic_response:

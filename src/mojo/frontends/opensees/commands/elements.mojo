@@ -111,7 +111,7 @@ def handle[
         define_beam_integration(s, n, args, python)
         return Reply()
     if command in ["block2D", "block3D"]:
-        block(s, n, args, command == "block3D")
+        block(s, n, args, command == "block3D", python)
         return Reply()
     if command == "element":
         expect(n >= 2, "element expects a type")
@@ -3374,7 +3374,7 @@ def spatial_hinge_beam[A: CommandArgs](mut s: CaseBuilder, n: Int, args: A) rais
     s.elements_state.uniform_elastic_hinges_3d.add(tag)
 
 
-def block[A: CommandArgs](mut s: CaseBuilder, n: Int, args: A, spatial: Bool) raises:
+def block[A: CommandArgs](mut s: CaseBuilder, n: Int, args: A, spatial: Bool, python: Bool) raises:
     var command = "block3D" if spatial else "block2D"
     var base = 4 if spatial else 3
     expect(n >= base + 5, command + " expects subdivisions, tags, element and coordinates")
@@ -3391,6 +3391,8 @@ def block[A: CommandArgs](mut s: CaseBuilder, n: Int, args: A, spatial: Bool) ra
     var end = n - 1
     var count: Int
     if spatial:
+        if python and kind == "SSPBrick":
+            kind = "SSPbrick"
         require(s.dimension == 3 and s.dofs == 3, command + " requires a 3D solid model")
         require(
             kind in ["stdBrick", "bbarBrick", "SSPbrick"],
@@ -3412,12 +3414,18 @@ def block[A: CommandArgs](mut s: CaseBuilder, n: Int, args: A, spatial: Bool) ra
             kind = "bbarQuad"
         elif kind in ["shell", "Shell", "shellMITC4", "ShellMITC4"]:
             kind = "shell"
+        elif python and kind == "SSPQuad":
+            kind = "SSPquad"
+        elif python and kind in ["shellDKGQ", "shellNLDKGQ"]:
+            kind = "S" + String(kind[byte=1:])
         require(
             kind
             in [
                 "quad",
                 "stdQuad",
                 "shell",
+                "ShellDKGQ",
+                "ShellNLDKGQ",
                 "bbarQuad",
                 "enhancedQuad",
                 "SSPquad",
@@ -3428,20 +3436,47 @@ def block[A: CommandArgs](mut s: CaseBuilder, n: Int, args: A, spatial: Bool) ra
             command + " element type " + kind,
         )
         count = 8 if kind == "quad8n" else 9 if kind == "quad9n" else 4
-        if end - start >= 2 and args.token(end - 2) == "-numEleNodes":
+        if not python and end - start >= 2 and args.token(end - 2) == "-numEleNodes":
             var requested = args.integer(end - 1)
             require(requested in [4, count], command + " incompatible -numEleNodes")
             end -= 2
     expect(end > start, command + " missing element properties")
     var options = args.copy()
-    if end - start == 1:
+    var coordinate_start = 0
+    if python:
+        var property_count = 1
+        if not spatial:
+            require(
+                kind
+                in [
+                    "quad",
+                    "stdQuad",
+                    "enhancedQuad",
+                    "SSPquad",
+                    "bbarQuad",
+                    "shell",
+                    "ShellDKGQ",
+                    "ShellNLDKGQ",
+                ],
+                command + " element type " + kind,
+            )
+            if kind in ["quad", "stdQuad", "enhancedQuad", "SSPquad"]:
+                property_count = 3
+            elif kind == "bbarQuad":
+                property_count = 2
+        end = start + property_count
+        coordinate_start = end
+        if not spatial and args.token(end) == "-numEleNodes":
+            require(args.integer(end + 1) == 4, command + " incompatible -numEleNodes")
+            coordinate_start += 2
+    elif end - start == 1:
         var unpacked = args.list_or_scalar(start)
         options = unpacked^
         start = 0
         end = options.count()
     var element = ElementInput()
     element.type = "fourNodeQuad" if kind in ["quad", "stdQuad"] else kind
-    if kind == "shell":
+    if kind in ["shell", "ShellDKGQ", "ShellNLDKGQ"]:
         require(
             s.dimension == 3 and s.dofs == 6 and end - start == 1, command + " shell section form"
         )
@@ -3454,18 +3489,32 @@ def block[A: CommandArgs](mut s: CaseBuilder, n: Int, args: A, spatial: Bool) ra
                 command + " model dimension or DOFs",
             )
         solid_properties(element, end, options, kind, start)
-    var coordinates = args.list(n - 1)
     var row = s.dimension + 1
-    expect(coordinates.count() % row == 0, command + " incomplete coordinate row")
+    var coordinates = args.copy() if python else args.list(n - 1)
+    var coordinate_count = coordinates.count() - coordinate_start
+    if python:
+        var corners = 8 if spatial else 4
+        expect(coordinate_count >= corners * row, command + " missing corner coordinates")
+    else:
+        expect(coordinate_count % row == 0, command + " incomplete coordinate row")
+    var max_points = 27 if spatial else 9
     var points: Dict[Int, List[Float64]] = {}
     var order: List[Int] = []
-    for i in range(0, coordinates.count(), row):
+    var point_count = coordinate_count // row
+    if python:
+        point_count = min(point_count, max_points)
+    for index in range(point_count):
+        var i = coordinate_start + index * row
         var point = coordinates.integer(i) - 1
-        expect(0 <= point < (27 if spatial else 9), command + " invalid geometry node tag")
+        expect(0 <= point < max_points, command + " invalid geometry node tag")
         if point not in points:
             order.append(point)
         points[point] = doubles(coordinates, i + 1, i + row)
-    add_block(s, element, points^, order, (nx, ny, nz), first_node, first_element, count)
+    # OPS_doBlock2D halves the element loop when nine geometry rows were read.
+    var element_divisor = 2 if python and not spatial and point_count == 9 else 1
+    add_block(
+        s, element, points^, order, (nx, ny, nz), first_node, first_element, count, element_divisor
+    )
 
 
 def brick_up[A: CommandArgs](mut s: CaseBuilder, n: Int, args: A, kind: String) raises:

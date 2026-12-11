@@ -1947,7 +1947,7 @@ struct SessionProgress(Movable):
                         uniaxial_states[id],
                     )
                 )
-            if elem.type == "fourNodeQuad" and kind in [
+            if elem.type in ["fourNodeQuad", "tri6n"] and kind in [
                 "quad stress",
                 "quad strain",
                 "quad stressAtNodes",
@@ -1960,6 +1960,7 @@ struct SessionProgress(Movable):
                         model.assembly.elem_dof_offsets[elem_index],
                         model.assembly.elem_dof_pool,
                         u,
+                        elem.type == "tri6n",
                     )
                 )
             if elem.type == "SSPquadUP" and kind == "ssp_quad_up_field":

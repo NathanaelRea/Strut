@@ -1556,14 +1556,45 @@ struct SurfaceAssemblyCache(Movable):
         dof_offset: Int,
         elem_dof_pool: List[Int],
         u: List[Float64],
+        triangle: Bool = False,
     ) -> List[Float64]:
-        var field: List[Float64] = List[Float64](capacity=12)
-        for p in range(4):
+        var points = 3 if triangle else 4
+        var field: List[Float64] = List[Float64](capacity=3 * points)
+        for p in range(points):
             var values = self.record_quad(element, p, stress, 3, dof_offset, elem_dof_pool, u)
             for j in range(3):
                 field.append(values[j])
         if not extrapolate:
             return field^
+
+        if triangle:
+            # SixNodeTri::getResponse extrapolates from its three material points.
+            var rows: List[Float64] = [
+                5.0 / 3.0,
+                -1.0 / 3.0,
+                -1.0 / 3.0,
+                -1.0 / 3.0,
+                5.0 / 3.0,
+                -1.0 / 3.0,
+                -1.0 / 3.0,
+                -1.0 / 3.0,
+                5.0 / 3.0,
+                2.0 / 3.0,
+                2.0 / 3.0,
+                -1.0 / 3.0,
+                -1.0 / 3.0,
+                2.0 / 3.0,
+                2.0 / 3.0,
+                2.0 / 3.0,
+                -1.0 / 3.0,
+                2.0 / 3.0,
+            ]
+            var nodal = List[Float64](length=18, fill=0.0)
+            for i in range(6):
+                for j in range(3):
+                    for p in range(3):
+                        nodal[3 * i + j] += rows[3 * i + p] * field[3 * p + j]
+            return nodal^
 
         # FourNodeQuad uses the same counterclockwise order for Gauss points
         # and nodes. Each row of its extrapolation matrix rotates the first.

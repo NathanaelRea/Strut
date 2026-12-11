@@ -270,6 +270,7 @@ def add_block(
     first_node: Int,
     first_element: Int,
     count: Int,
+    planar_element_divisor: Int = 1,
 ) raises:
     require_builder(self.analysis_state.steps == 0)
     var spatial = divisions[2] > 0
@@ -331,8 +332,8 @@ def add_block(
     var legacy = spatial and prototype.type.startswith("Brick")
     var tag = first_element
     for k in range(0, max(1, nz), step):
-        for j in range(0, ny, step):
-            for i in range(0, nx, step):
+        for j in range(0, ny // planar_element_divisor, step):
+            for i in range(0, nx // planar_element_divisor, step):
                 var element = prototype.copy()
                 element.id = tag
                 var nodes: List[Int] = []

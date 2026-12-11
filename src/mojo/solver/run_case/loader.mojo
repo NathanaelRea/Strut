@@ -7152,7 +7152,11 @@ def load_case_state_from_input(
             abort("unsupported pattern type: " + pattern_type)
     if len(time_series) > 0 or pattern_input.has_pattern:
         if not pattern_input.has_pattern:
-            if analysis_type_tag == AnalysisTypeTag.Staged and (
+            if recording_only:
+                # The pre-analysis record snapshot retains series for recorder
+                # offsets. Sampling does not apply a load pattern.
+                pass
+            elif analysis_type_tag == AnalysisTypeTag.Staged and (
                 shell_cache.has_coupled_elements() or has_stage_support_motions
             ):
                 # Stage patterns and support motions resolve their own series.

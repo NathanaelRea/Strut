@@ -254,8 +254,7 @@ def test_opensees_source_python_examples(
         actual = capture(case, strut_backend, actual_path, env=CPU_ENV)
     except RuntimeError as exc:
         if case in SOURCE_STRUT_FAILURES and SOURCE_STRUT_FAILURES[case] in str(exc):
-            if case != "source_bending_tri6n" or "stressAtNodes_ele1[0]" in str(exc):
-                raise ExpectedExampleFailure(str(exc)) from exc
+            raise ExpectedExampleFailure(str(exc)) from exc
         raise
     failures = compare(expected, actual)
     assert not failures, "\n".join([*failures, actual.stdout, actual.stderr])
