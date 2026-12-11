@@ -259,6 +259,9 @@ def _solve_displacement_control_augmented_from_factorized_backend(
             for i in range(free_count):
                 solution_aug[i] = rhs_solve[i] + delta_lambda * load_solve[i]
         solution_aug[free_count] = delta_lambda
+        # Accelerated corrections reuse the solved negative load column.
+        for i in range(free_count):
+            load_solve[i] = -load_solve[i]
         return True
     solve(backend, rhs_free, rhs_solve)
     solve(backend, load_column_free, load_solve)

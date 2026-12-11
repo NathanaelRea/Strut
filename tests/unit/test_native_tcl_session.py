@@ -114,6 +114,51 @@ if {[nodeDisp 2 1] <= $previous} {error "small increment was skipped"}
     assert result.returncode == 0, result.stderr
 
 
+def test_rocking_secant_displacement_control_load_factor(driver, tmp_path):
+    source = tmp_path / "secant.tcl"
+    source.write_text("""model basic -ndm 2 -ndf 3
+set height [expr {1.0/tan(0.2)}]
+set gravity [expr {2.5*9.81*$height}]
+set E [expr {$gravity/5e-6}]
+node 1 0 0
+node 2 0 [expr {0.5*$height}]
+node 3 0 $height
+fix 1 1 1 1
+element RockingBC 1 2 1 15 $E 0 [expr {-$gravity/0.005}] 1 1 0 -convlim 1e-15 -useshear 0 -blevery 1 -useUelNM 1 -usecomstiff 0
+geomTransf Corotational 1
+element elasticBeamColumn 2 2 3 1 $E [expr {1./12.}] 1
+pattern Plain 1 Linear {load 2 0 [expr {-$gravity}] 0}
+constraints Transformation
+numberer RCM
+system UmfPack
+test EnergyIncr 1e-10 100
+algorithm Newton
+integrator LoadControl 0.1
+analysis Static
+if {[analyze 10] != 0} {error "gravity failed"}
+loadConst -time 0
+pattern Plain 2 Linear {load 2 1 0 0}
+algorithm SecantNewton
+integrator DisplacementControl 2 3 -0.0005
+if {[analyze 3] != 0} {error "pushover failed"}
+puts "RESULT [getTime] [nodeDisp 2 3]"
+""")
+    result = subprocess.run(
+        [driver, "--interactive-tcl", source, "--output", tmp_path],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    row = next(
+        line for line in result.stdout.splitlines() if line.startswith("RESULT ")
+    )
+    load_factor, rotation = map(float, row.split()[1:])
+    # Pinned Tcl prints the load factor to six decimal places.
+    assert load_factor == pytest.approx(24.135008, abs=1e-6, rel=0)
+    assert rotation == pytest.approx(-0.0015)
+
+
 def test_rocking_bc_writes_distribution_sidecars(driver, tmp_path):
     source = tmp_path / "case.tcl"
     source.write_text("""wipe

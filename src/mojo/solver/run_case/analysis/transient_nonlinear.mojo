@@ -1761,6 +1761,7 @@ def run_transient_nonlinear(
     if (
         len(shell_cache.continuum.rocking_entries) > 0
         and standard_newmark
+        and not analysis.diagonal_lumped()
         and not use_penalty
         and not has_transformation_mpc
         and not has_modal_damping
