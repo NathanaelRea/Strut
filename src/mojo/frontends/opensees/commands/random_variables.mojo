@@ -486,6 +486,38 @@ struct RandomVariable(Copyable, Movable):
             return -standardized if self.negative else standardized
         return _normal_quantile(self.evaluate("getCDF", value))
 
+    def cdf_moment_derivative(self, x: Float64, wrt_std: Bool) raises -> Float64:
+        var mu = self.mean()
+        var sigma = self.stdv()
+        var pdf = self.evaluate("getPDF", x)
+        if self.kind in ["normal", "shiftedExponential", "gumbel", "uniform"]:
+            return -pdf * ((x - mu) / sigma if wrt_std else 1.0)
+        if self.kind == "lognormal":
+            var denom = mu * mu + sigma * sigma
+            var dlambda = (
+                -sigma / denom if wrt_std else (mu * mu + 2 * sigma * sigma) / (mu * denom)
+            )
+            var dzeta = (
+                sigma / (denom * self.b) if wrt_std else -sigma * sigma / (mu * denom * self.b)
+            )
+            return -x * pdf * (dlambda + (log(x) - self.a) * dzeta / self.b)
+        if self.kind == "weibull":
+            var h = (sigma if wrt_std else mu) / 1000
+            var new_mu = mu if wrt_std else mu + h
+            var new_sigma = sigma + h if wrt_std else sigma
+            var shape = _fit_shape(new_mu, new_sigma, False)
+            var scale = new_mu / _gamma(1 + 1.0 / shape)
+            return (
+                x
+                * pdf
+                * ((self.a - scale) / self.a + log(x / self.a) * (shape - self.b) / self.b)
+                / h
+            )
+        if self.kind == "type2LargestValue":
+            # The release inherits the default zero parameter sensitivities for this distribution.
+            return 0.0
+        raise Error("unsupported FORM sensitivity for " + self.kind)
+
     def from_standard_normal(self, u: Float64, nataf: Bool = False) raises -> Float64:
         if self.kind == "normal":
             return u * self.b + self.a
@@ -746,35 +778,51 @@ struct ReliabilityTransformation(Movable):
         for i in range(2, args.count() - 1):
             if args.token(i) == "-print":
                 _ = args.integer(i + 1)
+        self.count = len(variables)
+        self.cholesky = self.factor(variables) if kind == "Nataf" else []
+
+    def factor(
+        self,
+        variables: Dict[Int, RandomVariable],
+        perturbed_tag: Optional[Int] = None,
+        mean_delta: Float64 = 0.0,
+        std_delta: Float64 = 0.0,
+    ) raises -> List[List[Float64]]:
         var count = len(variables)
         var factor: List[List[Float64]] = []
-        if kind == "Nataf":
-            for i in range(count):
-                var row = List[Float64](length=count, fill=0.0)
-                row[i] = 1.0
-                factor.append(row^)
-            for entry in self.correlations:
-                expect(
-                    entry.first in variables and entry.second in variables,
-                    "unknown correlated random variable",
-                )
-                ref first = variables[entry.first]
-                ref second = variables[entry.second]
-                var rho = _nataf_correlation(first, second, entry.coefficient)
-                factor[first.index][second.index] = rho
-                factor[second.index][first.index] = rho
-            for i in range(count):
-                for j in range(i + 1):
-                    var value = factor[i][j]
-                    for k in range(j):
-                        value -= factor[i][k] * factor[j][k]
-                    if i == j:
-                        expect(value > 0.0, "Nataf correlation matrix must be positive definite")
-                        factor[i][j] = sqrt(value)
-                    else:
-                        factor[i][j] = value / factor[j][j]
-        self.count = count
-        self.cholesky = factor^
+        for i in range(count):
+            var row = List[Float64](length=count, fill=0.0)
+            row[i] = 1.0
+            factor.append(row^)
+        for entry in self.correlations:
+            expect(
+                entry.first in variables and entry.second in variables,
+                "unknown correlated random variable",
+            )
+            ref first = variables[entry.first]
+            ref second = variables[entry.second]
+            var cv1 = first.stdv() / first.mean()
+            var cv2 = second.stdv() / second.mean()
+            if perturbed_tag and entry.first == perturbed_tag.value():
+                cv1 = (first.stdv() + std_delta) / (first.mean() + mean_delta)
+            if perturbed_tag and entry.second == perturbed_tag.value():
+                cv2 = (second.stdv() + std_delta) / (second.mean() + mean_delta)
+            var rho = _nataf_correlation(first, second, entry.coefficient, cv1, cv2)
+            if abs(rho) > 1.0:
+                rho = -0.999999999 if rho < 0.0 else 0.999999999
+            factor[first.index][second.index] = rho
+            factor[second.index][first.index] = rho
+        for i in range(count):
+            for j in range(i + 1):
+                var value = factor[i][j]
+                for k in range(j):
+                    value -= factor[i][k] * factor[j][k]
+                if i == j:
+                    expect(value > 0.0, "Nataf correlation matrix must be positive definite")
+                    factor[i][j] = sqrt(value)
+                else:
+                    factor[i][j] = value / factor[j][j]
+        return factor^
 
     def apply[
         A: CommandArgs
@@ -823,31 +871,72 @@ struct ReliabilityTransformation(Movable):
 
 
 def _nataf_correlation(
-    first: RandomVariable, second: RandomVariable, correlation: Float64
+    first: RandomVariable, second: RandomVariable, correlation: Float64, cv1: Float64, cv2: Float64
 ) raises -> Float64:
     if correlation == 0.0:
         return 0.0
     if first.kind == "lognormal" and second.kind == "lognormal":
-        var cv1 = first.stdv() / first.mean()
-        var cv2 = second.stdv() / second.mean()
         return log(1.0 + correlation * cv1 * cv2) / (
             sqrt(log(1.0 + cv1 * cv1)) * sqrt(log(1.0 + cv2 * cv2))
         )
     if first.kind == "normal":
-        return _nataf_normal_pair(second, correlation)
+        return _nataf_normal_pair(second, correlation, cv2)
     if second.kind == "normal":
-        return _nataf_normal_pair(first, correlation)
+        return _nataf_normal_pair(first, correlation, cv1)
+    if first.kind == "uniform" and second.kind == "uniform":
+        return correlation * (1.047 - 0.047 * correlation * correlation)
+    if (first.kind == "lognormal" and second.kind == "uniform") or (
+        first.kind == "uniform" and second.kind == "lognormal"
+    ):
+        var cv = cv1 if first.kind == "lognormal" else cv2
+        return correlation * (
+            1.019 + 0.014 * cv + 0.010 * correlation * correlation + 0.249 * cv * cv
+        )
+    if first.kind in ["type3SmallestValue", "weibull"] and second.kind in [
+        "type3SmallestValue",
+        "weibull",
+    ]:
+        var a = cv1
+        var b = cv2
+        return correlation * (
+            1.063
+            - 0.004 * correlation
+            - 0.200 * (a + b)
+            - 0.001 * correlation * correlation
+            + 0.337 * (a * a + b * b)
+            + 0.007 * correlation * (a + b)
+            - 0.007 * a * b
+        )
+    if first.kind == "type2LargestValue" and second.kind == "type2LargestValue":
+        var a = cv1
+        var b = cv2
+        var squares = a * a + b * b
+        var cubes = a * a * a + b * b * b
+        var total = a + b
+        var product = a * b
+        return correlation * (
+            1.086
+            + 0.054 * correlation
+            + 0.104 * total
+            - 0.055 * correlation * correlation
+            + 0.662 * squares
+            - 0.570 * correlation * total
+            + 0.203 * product
+            - 0.020 * correlation**3
+            - 0.218 * cubes
+            - 0.371 * correlation * squares
+            + 0.257 * correlation * correlation * total
+            + 0.141 * product * total
+        )
     raise Error("unsupported Nataf correlation pair " + first.kind + "/" + second.kind)
 
 
-def _nataf_normal_pair(rv: RandomVariable, correlation: Float64) raises -> Float64:
+def _nataf_normal_pair(rv: RandomVariable, correlation: Float64, cv: Float64) raises -> Float64:
     if rv.kind == "normal":
         return correlation
     if rv.kind == "lognormal":
-        var cv = rv.stdv() / rv.mean()
         return correlation * cv / sqrt(log(1.0 + cv * cv))
     if rv.kind == "gamma":
-        var cv = rv.stdv() / rv.mean()
         return correlation * (1.001 - 0.007 * cv + 0.118 * cv * cv)
     if rv.kind in ["exponential", "shiftedExponential"]:
         return 1.107 * correlation
@@ -872,9 +961,7 @@ def _nataf_normal_pair(rv: RandomVariable, correlation: Float64) raises -> Float
     if rv.kind in ["type1LargestValue", "gumbel"]:
         return 1.031 * correlation
     if rv.kind == "type2LargestValue":
-        var cv = rv.stdv() / rv.mean()
         return correlation * (1.030 + 0.238 * cv + 0.364 * cv * cv)
     if rv.kind in ["type3SmallestValue", "weibull"]:
-        var cv = rv.stdv() / rv.mean()
         return correlation * (1.031 - 0.195 * cv + 0.328 * cv * cv)
     raise Error("unsupported Nataf correlation pair normal/" + rv.kind)

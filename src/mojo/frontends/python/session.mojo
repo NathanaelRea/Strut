@@ -306,25 +306,31 @@ struct PythonSession(Movable):
             self.evaluator_script = args.word(index) if index < args.count() else ""
             self.evaluator_configured = True
             self.finite_difference = False
+            self.form.implicit_gradient = False
             self.active_expression = ""
             return Reply()
         if command == "gradientEvaluator":
             expect(
                 self.evaluator_configured, "configure functionEvaluator before gradientEvaluator"
             )
-            expect(
-                args.token(1) == "FiniteDifference", "expected FiniteDifference gradient evaluator"
-            )
+            var kind = args.token(1)
+            expect(kind in ["FiniteDifference", "Implicit"], "unknown gradient evaluator")
+            self.form.implicit_gradient = kind == "Implicit"
+            self.finite_difference = not self.form.implicit_gradient
             var i = 2
             while i < args.count():
                 if args.token(i) == "-pert" and i + 1 < args.count():
                     i += 1
                     _ = args.number(i)
                 i += 1
-            self.finite_difference = True
             return Reply()
         if command in form_selectors():
-            self.form.configure(command, args, self.evaluator_configured, self.finite_difference)
+            self.form.configure(
+                command,
+                args,
+                self.evaluator_configured,
+                self.finite_difference or self.form.implicit_gradient,
+            )
             return Reply()
         if command == "runSORMAnalysis":
             var host = PythonFosmHost(
@@ -336,7 +342,10 @@ struct PythonSession(Movable):
             expect(self.evaluator_configured, "configure the function evaluator first")
             if command == "runFOSMAnalysis":
                 expect(args.count() >= 2, "runFOSMAnalysis expects an output file")
-                expect(self.finite_difference, "FOSM requires FiniteDifference")
+                expect(
+                    self.finite_difference or self.form.implicit_gradient,
+                    "FOSM requires a gradient evaluator",
+                )
             var bindings = Dict[Int, Int]()
             for binding in self.random_parameters:
                 bindings[binding[1]] = binding[0]
@@ -354,7 +363,12 @@ struct PythonSession(Movable):
                 )
             elif command == "runFOSMAnalysis":
                 self.active_expression = run_fosm(
-                    host, args.word(1), variables, bindings, transformation
+                    host,
+                    args.word(1),
+                    variables,
+                    bindings,
+                    transformation,
+                    self.form.implicit_gradient,
                 )
             else:
                 self.active_expression = save_importance_samples(

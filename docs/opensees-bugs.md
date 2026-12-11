@@ -3857,3 +3857,19 @@ The native builder therefore drops the six supports and two loads in
 interprets the published support rows as fixed DOFs and assigns the load
 rows to pattern 1. Strut and OpenSeesPy compare all six nodal displacement
 vectors and all six member force vectors for this interpretation.
+
+## Reliability analyses return success after an undefined implicit gradient
+
+- **Source** `SRC/reliability/analysis/gradient/ImplicitGradient.cpp:90–110` fails when a requested limit-state gradient expression is absent. `SRC/reliability/analysis/designPoint/SearchWithStepSizeAndStepDirection.cpp:274–282` exits the search before recording a completed iteration. `SRC/reliability/analysis/analysis/FORMAnalysis.cpp:157–182` still writes the analysis report.
+- **Effect** The published portal-frame model completes its initial structural analysis. FORM then reports no convergence, zero completed evaluations, and a reliability index of zero. FOSM similarly leaves an empty output file when it cannot compute the implicit gradients.
+- **Strut** Both reliability frontends use the initial point and preserve the reported failure for undefined gradient expressions.
+- **Cases** `opensees_source_reliability_portalframe`, `source_reliability_portalframe`, and the Tcl FOSM phase of `opensees_source_reliability_truss2`.
+
+## Importance sampling uses only the last product for response correlations
+
+In `SRC/reliability/analysis/analysis/ImportanceSamplingAnalysis.cpp:420–429`,
+each sample overwrites the cross product between two limit-state responses.
+The covariance calculation combines this last product with the sums over all
+samples and can report a correlation outside the interval from −1 to 1. Strut
+uses the same product in its response-statistics report. The upstream CalRel
+manual example 7 and Madsen example 5.9 exercise multiple limit states.

@@ -7,7 +7,29 @@
   "enabled": false,
   "parity_mode": "step",
   "replay_tcl": "live",
-  "disabled_reason": "Strut reports FORM supports independent variables.",
+  "disabled_reason": "The full-precision FORM response and sampling reports match. The second-order reliability report still differs from OpenSees.",
   "reference_runnable": true,
-  "expected_parity_error": "FORM supports independent variables"
+  "expected_parity_error": "text report Madsen_eg_5_9_output/SORMresults.out differs from OpenSees",
+  "tcl_prelude": [
+    "file mkdir Madsen_eg_5_9_output"
+  ],
+  "tcl_postlude": [
+    "set strutForm [open form-values.out w]",
+    "foreach lsf [lsort -integer [getLSFTags]] {",
+    "    puts $strutForm [list $lsf $betaFORM($lsf) $pfFORM($lsf)]",
+    "    foreach rv [lsort -integer [getRVTags]] {",
+    "        puts $strutForm [list $rv $alphaFORM($lsf,$rv) $designPointXFORM($lsf,$rv)]",
+    "    }",
+    "}",
+    "close $strutForm"
+  ],
+  "compare_files": [
+    "form-values.out"
+  ],
+  "compare_text_reports": [
+    "Madsen_eg_5_9_output/FOSMresults.out",
+    "Madsen_eg_5_9_output/SIM1results.out",
+    "Madsen_eg_5_9_output/SIM2results.out",
+    "Madsen_eg_5_9_output/SORMresults.out"
+  ]
 }

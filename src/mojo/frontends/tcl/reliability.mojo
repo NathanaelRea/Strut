@@ -175,6 +175,7 @@ def rv_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> Int32:
             state[].evaluator_configured = True
             state[].evaluator_script = args.word(3) if args.count() == 4 else ""
             state[].finite_difference = False
+            state[].form.implicit_gradient = False
             state[].active_expression = ""
             result(interp, "")
             return 0
@@ -182,10 +183,9 @@ def rv_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> Int32:
             expect(
                 state[].evaluator_configured, "configure functionEvaluator before gradientEvaluator"
             )
-            expect(
-                args.count() >= 2 and args.token(1) == "FiniteDifference",
-                "expected FiniteDifference gradient evaluator",
-            )
+            expect(args.count() >= 2, "gradientEvaluator requires a type")
+            var kind = args.token(1)
+            expect(kind in ["FiniteDifference", "Implicit"], "unknown gradient evaluator")
             var i = 2
             while i < args.count():
                 var option = args.word(i)
@@ -195,7 +195,8 @@ def rv_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> Int32:
                     expect(i < args.count(), "-pert expects a number")
                     _ = args.number(i)
                 i += 1
-            state[].finite_difference = True
+            state[].form.implicit_gradient = kind == "Implicit"
+            state[].finite_difference = not state[].form.implicit_gradient
             result(interp, "")
             return 0
         if command == "hessianEvaluator":
@@ -250,7 +251,10 @@ def rv_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> Int32:
             return 0
         if command in form_selectors():
             state[].form.configure(
-                command, args, state[].evaluator_configured, state[].finite_difference
+                command,
+                args,
+                state[].evaluator_configured,
+                state[].finite_difference or state[].form.implicit_gradient,
             )
             result(interp, "")
             return 0
@@ -273,7 +277,10 @@ def rv_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> Int32:
             expect(state[].evaluator_configured, "configure the function evaluator first")
             if command == "runFOSMAnalysis":
                 expect(args.count() == 2, "runFOSMAnalysis expects an output file")
-                expect(state[].finite_difference, "FOSM requires FiniteDifference")
+                expect(
+                    state[].finite_difference or state[].form.implicit_gradient,
+                    "FOSM requires a gradient evaluator",
+                )
             # Evaluation runs Tcl scripts that may mutate the live interpreter and
             # its OpenSees session. Use a stable snapshot of the analysis inputs.
             var variables = state[].variables.copy()
@@ -287,7 +294,14 @@ def rv_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> Int32:
             if command == "runFORMAnalysis":
                 expression = run_form(host, args, variables, bindings, transformation, state[].form)
             elif command == "runFOSMAnalysis":
-                expression = run_fosm(host, args.word(1), variables, bindings, transformation)
+                expression = run_fosm(
+                    host,
+                    args.word(1),
+                    variables,
+                    bindings,
+                    transformation,
+                    state[].form.implicit_gradient,
+                )
             else:
                 expression = save_importance_samples(
                     host, args, variables, bindings, transformation

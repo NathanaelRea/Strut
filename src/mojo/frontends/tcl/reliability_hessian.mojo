@@ -1,7 +1,7 @@
 from std.math import sqrt
 from std.pathlib import Path
 from frontends.opensees.args import expect
-from frontends.opensees.commands.form import FormResult, _dot, _unit_pdf
+from frontends.opensees.commands.form import FormResult, _dot, _unit_pdf, _factor_row
 from frontends.opensees.commands.log_file import write_diagnostic
 from frontends.opensees.commands.random_variables import RandomVariable, ReliabilityTransformation
 from solver.eigen import jacobi_symmetric_eigen
@@ -117,10 +117,8 @@ def fit_curvatures(
     results: List[FormResult],
 ) raises -> Dict[Int, List[Float64]]:
     var n = len(variables)
-    expect(
-        n >= 2 and len(transformation.cholesky) == 0,
-        "curvature fitting requires at least two independent variables",
-    )
+    expect(n >= 2, "curvature fitting requires at least two variables")
+    ref factor = transformation.cholesky
     var tags = List[Int](length=n, fill=0)
     for tag in variables.keys():
         tags[variables[tag].index] = tag
@@ -139,24 +137,40 @@ def fit_curvatures(
         var hessian = _hessian(
             host, transformation.limit_states[result.tag].expression, parameters, steps
         )
-        var tangent: List[Float64] = []
-        for i in range(n):
-            ref variable = variables[tags[i]]
-            tangent.append(
-                variable.stdv() if variable.kind
-                == "normal" else _unit_pdf(result.u[i]) / variable.evaluate("getPDF", result.x[i])
+        var jacobian = List[List[Float64]](length=n, fill=List[Float64](length=n, fill=0.0))
+        var z = result.u.copy()
+        for k in range(n):
+            ref rv = variables[tags[k]]
+            z[k] = _factor_row(factor, result.u, k)
+            var tangent = rv.stdv() if rv.kind == "normal" else _unit_pdf(z[k]) / rv.evaluate(
+                "getPDF", result.x[k]
             )
+            for i in range(k + 1):
+                var coefficient = factor[k][i] if len(factor) else Float64(i == k)
+                jacobian[k][i] = tangent * coefficient
+        var hess_x = hessian.copy()
+        var delta = 1.0 / 2000.0
         for i in range(n):
-            for j in range(n):
-                hessian[i][j] *= tangent[i] * tangent[j]
-            ref rv = variables[tags[i]]
-            var delta = 1.0 / 2000.0
-            var offset = result.u[i] + delta
-            var first = rv.from_standard_normal(offset)
-            var second = rv.from_standard_normal(offset + delta)
-            hessian[i][i] += (
-                (result.x[i] - first - first + second) * result.gradient[i] / delta / delta
-            )
+            for j in range(i + 1):
+                var value = 0.0
+                for k in range(n):
+                    for m in range(n):
+                        value += jacobian[k][i] * hess_x[k][m] * jacobian[m][j]
+                    if k < i:
+                        continue
+                    var di = delta * (factor[k][i] if len(factor) else Float64(k == i))
+                    var dj = delta * (factor[k][j] if len(factor) else Float64(k == j))
+                    if di == 0.0 or dj == 0.0:
+                        continue
+                    ref rv = variables[tags[k]]
+                    var first = rv.from_standard_normal(z[k] + di, nataf=len(factor) != 0)
+                    var second = rv.from_standard_normal(z[k] + dj, nataf=len(factor) != 0)
+                    var both = rv.from_standard_normal(z[k] + di + dj, nataf=len(factor) != 0)
+                    value += (
+                        (result.x[k] - first - second + both) * result.gradient[k] / delta / delta
+                    )
+                hessian[i][j] = value
+                hessian[j][i] = value
 
         # The reference builds the orthonormal basis by rows, then uses its columns.
         var basis = List[List[Float64]](length=n, fill=List[Float64](length=n, fill=0.0))

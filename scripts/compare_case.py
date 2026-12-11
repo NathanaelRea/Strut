@@ -422,6 +422,8 @@ def _load_direct_tcl_case_data(
         missing = reference_files - outputs.keys()
         if missing:
             raise SystemExit(f"Missing Strut Tcl outputs: {', '.join(sorted(missing))}")
+        for path in manifest.get("compare_files", []):
+            outputs.setdefault(path, {})
         if not outputs:
             raise SystemExit(
                 "direct Tcl replay produced no recorders or solver queries"
@@ -583,6 +585,13 @@ def _compare_output_dirs(
     )
 
     failures = []
+    for report in data.get("compare_text_reports", []):
+        reference = ref_dir / report
+        native = strut_dir / report
+        if not reference.is_file() or not native.is_file():
+            failures.append(f"missing text report {report}")
+        elif reference.read_text().split() != native.read_text().split():
+            failures.append(f"text report {report} differs from OpenSees")
     compared_outputs = 0
     response_outputs = 0
     mode = parity_mode if compare_history else "final"
