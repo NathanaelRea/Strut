@@ -108,8 +108,8 @@ class RecordingOps(ModuleType):
 
     def __getattr__(self, name):
         target = getattr(self.module, name)
-        # Exception classes are module attributes used in except clauses.
-        if not callable(target) or isinstance(target, type):
+        # Internal backend callbacks and exception classes aren't command calls.
+        if name.startswith("_") or not callable(target) or isinstance(target, type):
             return target
 
         @wraps(target)
