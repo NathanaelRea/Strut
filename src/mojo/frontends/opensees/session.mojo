@@ -845,7 +845,7 @@ struct OpenSeesSession:
         self.settings_changed = True
         self.time = 0.0
 
-    def eigen[A: CommandArgs](mut self, args: A) raises -> Reply:
+    def eigen[A: CommandArgs](mut self, args: A, python: Bool) raises -> Reply:
         var n = args.count()
         expect(n >= 2, "eigen expects a mode count")
         var standard = False
@@ -853,6 +853,18 @@ struct OpenSeesSession:
         var sorts_ascending = False
         for i in range(1, n - 1):
             var option = args.word(i).lower()
+            if option in [
+                "standard",
+                "generalized",
+                "frequency",
+                "fullgenlapack",
+                "fullgenlapackeigen",
+                "symmbandlapack",
+                "symmbandlapackeigen",
+                "genbandarpack",
+                "genbandarpackeigen",
+            ]:
+                option = "-" + option
             require(
                 option
                 in [
@@ -866,6 +878,7 @@ struct OpenSeesSession:
                     "-symmbandlapack",
                     "-symmbandlapackeigen",
                     "-genbandarpack",
+                    "-genbandarpackeigen",
                     "-umfpack",
                     "-superlu",
                     "-profilespd",
@@ -875,6 +888,8 @@ struct OpenSeesSession:
             if option in ["-standard", "-frequency", "-generalized"]:
                 standard = option == "-standard"
             largest = largest or option == "-findlargest"
+            if option in ["-genbandarpack", "-genbandarpackeigen"]:
+                sorts_ascending = False
             sorts_ascending = sorts_ascending or option in [
                 "-fullgenlapack",
                 "-fullgenlapackeigen",
@@ -883,6 +898,9 @@ struct OpenSeesSession:
             ]
         var count = args.integer(n - 1)
         expect(count > 0, "eigen requires a positive mode count")
+        if standard and not sorts_ascending and not python:
+            # ArpackSolver rejects a standard problem; Tcl returns an empty successful result.
+            return Reply()
         var eigenvalues: List[Float64]
         if not self.opened:
             eigenvalues = solve_eigen(
@@ -1417,7 +1435,7 @@ struct OpenSeesSession:
         elif id == CommandId.ResponseSpectrumAnalysis:
             return self.response_spectrum(args)
         elif id == CommandId.Eigen:
-            return self.eigen(args)
+            return self.eigen(args, host.python_semantics())
         elif id == CommandId.SetParameter:
             var name = args.word(n - 1)
             var truss = len(self.builder.input.elements) > 0

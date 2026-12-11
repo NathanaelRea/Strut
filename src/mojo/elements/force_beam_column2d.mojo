@@ -262,6 +262,18 @@ def _evaluate_force_beam_column2d_section_batch(
             if ip == 0 or ip == 5:
                 var material = hinges.material_indices(ip)
                 var offset = elem_state_offset + (0 if ip == 0 else 2)
+                var yield_index = sec_def.hinge_yield_indices.get(offset, -1)
+                if yield_index >= 0:
+                    var response = sec_def.yield_points[yield_index].evaluate(
+                        point.eps0, point.kappa
+                    )
+                    var valid, f00, f01, f11 = _fiber_section2d_response_flexibility(response)
+                    if not valid:
+                        return False
+                    scratch.section_batch_results.append(
+                        FiberSection2dBatchResult(response, True, f00, f01, f11)
+                    )
+                    continue
                 ref axial = uniaxial_states[elem_state_ids[offset]]
                 ref flexural = uniaxial_states[elem_state_ids[offset + 1]]
                 uniaxial_set_trial_strain(uniaxial_defs[material[0]], axial, point.eps0)
@@ -363,7 +375,7 @@ def _fiber_section2d_response_flexibility(
 
 
 def _fiber_section2d_all_materials_elastic(sec_def: FiberSection2dDef) -> Bool:
-    return sec_def.nonlinear_count == 0
+    return not sec_def.yield_section and sec_def.nonlinear_count == 0
 
 
 def _restore_force_beam_column2d_predictor_state(

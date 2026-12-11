@@ -7,6 +7,7 @@ from elements.tfp_state import TFPHistory
 from elements.fp_ptv_state import FPPTVHistory
 from materials.uniaxial.continuum import continuum_j2_tangent
 from materials.j2_plasticity import J2History, J2Vector, j2_trial
+from sections.fiber2d import BeamYieldPoint
 from sections.fiber2d import AxialEquilibriumPoint
 from elements.tpb1d import tpb1d_material
 from sections.interaction import InteractionSection
@@ -593,6 +594,9 @@ def _hinge_end_materials(
     if end.type == "ElasticSection2d":
         ea = end.E * end.A
         ei = end.E * end.I
+    elif end.orbison:
+        ea = end.orbison.value().ea
+        ei = end.orbison.value().ei
     elif end.type == "FiberSection2d":
         ref definition = fiber_defs[fiber_index[section]]
         if definition.elastic_count != definition.fiber_count or not definition.initial_flex_valid:
@@ -2225,6 +2229,16 @@ def load_case_state_from_input(
                 uniaxial_def_by_id,
                 material_index_by_raw_id,
             )
+        elif sec.orbison:
+            var definition = FiberSection2dDef()
+            definition.yield_section = sec.orbison
+            definition.fiber_count = 1
+            definition.initial_flex_valid = True
+            definition.initial_f00 = 1.0 / sec.orbison.value().ea
+            definition.initial_f11 = 1.0 / sec.orbison.value().ei
+            fiber_section_index_by_id[sid] = len(fiber_section_defs)
+            fiber_section_defs.append(definition^)
+            typed_sections_by_id[sid].type = "FiberSection2d"
         elif sec.nd_fiber:
             var nd_section = nd_fiber_from_input(
                 sec,
@@ -5418,6 +5432,19 @@ def load_case_state_from_input(
             if has_material_hinges:
                 var hinge = sec.hinge_radau
                 elem_uniaxial_counts[e] = 4
+                ref hinge_layout = fiber_section_defs[fiber_section_index_by_id[sec_id]]
+                for end in range(2):
+                    var end_id = hinge.section_i if end == 0 else hinge.section_j
+                    ref end_section = typed_sections_by_id[end_id]
+                    if end_section.orbison:
+                        hinge_layout.hinge_yield_indices[elem_uniaxial_offsets[e] + end * 2] = len(
+                            hinge_layout.yield_points
+                        )
+                        hinge_layout.yield_points.append(
+                            BeamYieldPoint(end_section.orbison.value())
+                        )
+                        used_nonelastic_uniaxial = True
+                        force_beam_has_nonelastic = True
                 for def_index in [hinge.axial_i, hinge.flexural_i, hinge.axial_j, hinge.flexural_j]:
                     var material = uniaxial_defs[def_index]
                     elem_uniaxial_state_ids.append(len(uniaxial_states))
@@ -5452,7 +5479,9 @@ def load_case_state_from_input(
                 elem_uniaxial_counts[e] = state_count
                 for _ in range(state_count):
                     elem_uniaxial_state_ids.append(-1)
-                if sec_def.nd_section and sec_def.nd_section.value().nonlinear:
+                if sec_def.yield_section or (
+                    sec_def.nd_section and sec_def.nd_section.value().nonlinear
+                ):
                     used_nonelastic_uniaxial = True
                     force_beam_has_nonelastic = True
                 for i in range(sec_def.nonlinear_count):
@@ -5493,7 +5522,9 @@ def load_case_state_from_input(
                 elem_uniaxial_counts[e] = state_count
                 for _ in range(state_count):
                     elem_uniaxial_state_ids.append(-1)
-                if sec_def.nd_section and sec_def.nd_section.value().nonlinear:
+                if sec_def.yield_section or (
+                    sec_def.nd_section and sec_def.nd_section.value().nonlinear
+                ):
                     used_nonelastic_uniaxial = True
                     force_beam_has_nonelastic = True
                 for i in range(sec_def.nonlinear_count):

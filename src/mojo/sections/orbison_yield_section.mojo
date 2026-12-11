@@ -24,6 +24,25 @@ struct OrbisonEvolution(ImplicitlyCopyable):
 struct OrbisonSurface(ImplicitlyCopyable):
     var capacity: _Point
     var evolution: OrbisonEvolution
+    var kind: Int
+    var coefficients: SIMD[DType.float64, 8]
+
+    def y_extent(self, y: Float64) -> Float64:
+        if self.kind == 1:
+            return 0.98
+        if self.kind == 2:
+            return (self.coefficients[0] if y >= 0.0 else self.coefficients[1]) - 0.005
+        return 1.0
+
+    def cap_region(self, x: Float64, y: Float64) -> Bool:
+        if self.kind == 1:
+            return abs(y) >= 0.95 and abs(x) < abs(y) * 0.054029 / 0.95
+        if self.kind == 2:
+            var upper = self.y_extent(y) - 0.005
+            var axial = self.coefficients[0] if y >= 0.0 else self.coefficients[1]
+            var exponent = 1.6 if y >= 0.0 else 1.9
+            return abs(y) > upper and abs(x) < abs(y) * (1.0 - (upper / axial) ** exponent) / upper
+        return False
 
 
 @fieldwise_init
@@ -45,20 +64,36 @@ def _norm(point: _Point) -> Float64:
     return sqrt(point[0] * point[0] + point[1] * point[1])
 
 
-def _surface_drift(point: _Point) -> Float64:
+def _surface_drift(surface: OrbisonSurface, point: _Point) -> Float64:
+    var x = point[0]
+    var y = point[1]
+    if surface.kind == 1:
+        if surface.cap_region(x, y):
+            return 10.277 * x * x + abs(y) + 0.02 - 1.0
+        ref c = surface.coefficients
+        return (
+            ((c[0] * y * y + c[2]) * y * y + c[4]) * y * y
+            + ((c[1] * x * x + c[3]) * x * x + c[5]) * x * x
+            - 1.0
+        )
+    if surface.kind == 2:
+        if surface.cap_region(x, y):
+            return 5.0 * x * x + abs(y) + 0.005 - 1.0
+        var axial = surface.coefficients[0] if y >= 0.0 else surface.coefficients[1]
+        return abs(x) + (abs(y) / axial) ** (1.6 if y >= 0.0 else 1.9) - 1.0
     var x2 = point[0] * point[0]
     var y2 = point[1] * point[1]
     return 1.15 * y2 - 0.15 * y2 * y2 * y2 + x2 + 3.67 * y2 * x2 - 1.0
 
 
-def _radial_segment_root(inner: _Point, step: _Point) -> Float64:
+def _radial_segment_root(surface: OrbisonSurface, inner: _Point, step: _Point) -> Float64:
     var low = 0.0
     var high = 1.0
-    var f_low = _surface_drift(inner)
-    var f_high = _surface_drift(inner + step)
+    var f_low = _surface_drift(surface, inner)
+    var f_high = _surface_drift(surface, inner + step)
     for _ in range(1000):
         var result = high - f_high * (low - high) / (f_low - f_high)
-        var drift = _surface_drift(inner + result * step)
+        var drift = _surface_drift(surface, inner + result * step)
         if abs(drift) <= 1.0e-7:
             return result
         if drift < 0.0:
@@ -70,22 +105,22 @@ def _radial_segment_root(inner: _Point, step: _Point) -> Float64:
     return 1.0
 
 
-def _drift(point: _Point) -> Float64:
+def _drift(surface: OrbisonSurface, point: _Point) -> Float64:
     # The inner polygon is the diamond with extent 1 - offset = .99.
     # Beyond it, OpenSees checks for the first radial intersection.
-    var extent = abs(point[0]) + abs(point[1])
-    if extent < 0.99:
-        return _surface_drift(point)
+    var extent = abs(point[0]) / 0.99 + abs(point[1]) / (surface.y_extent(point[1]) - 0.01)
+    if extent < 1.0:
+        return _surface_drift(surface, point)
     var radius = _norm(point)
     var step = (0.022 / radius) * point
-    var inner = (0.99 / extent) * point
+    var inner = point / extent
     for _ in range(101):
         if radius < _norm(inner):
-            return _surface_drift(point)
-        if _surface_drift(inner + step) > 0.0:
-            return radius - _norm(inner + _radial_segment_root(inner, step) * step)
+            return _surface_drift(surface, point)
+        if _surface_drift(surface, inner + step) > 0.0:
+            return radius - _norm(inner + _radial_segment_root(surface, inner, step) * step)
         inner += step
-    return _surface_drift(point)
+    return _surface_drift(surface, point)
 
 
 def _location(drift: Float64) -> Int:
@@ -94,13 +129,13 @@ def _location(drift: Float64) -> Int:
     return 1 if drift > 1.0e-5 else 0
 
 
-def _intersect(var inside: _Point, outside: _Point) -> _Point:
-    if abs(outside[1]) > 1.0:
+def _intersect(surface: OrbisonSurface, var inside: _Point, outside: _Point) -> _Point:
+    if abs(outside[1]) > surface.y_extent(outside[1]) or surface.cap_region(outside[0], outside[1]):
         inside = _Point(0.0)
     var low = 0.0
     var high = 1.0
-    var f_low = _drift(inside)
-    var f_high = _drift(outside)
+    var f_low = _drift(surface, inside)
+    var f_high = _drift(surface, outside)
     if f_low > 0.0:
         return inside
     if f_high < 0.0:
@@ -109,7 +144,7 @@ def _intersect(var inside: _Point, outside: _Point) -> _Point:
     for _ in range(1000):
         var t = high - f_high * (low - high) / (f_low - f_high)
         var point = inside + t * step
-        var drift = _drift(point)
+        var drift = _drift(surface, point)
         if abs(drift) <= 1.0e-7:
             return point
         if drift < 0.0:
@@ -121,9 +156,26 @@ def _intersect(var inside: _Point, outside: _Point) -> _Point:
     return outside
 
 
-def _gradient(point: _Point, capacity: _Point) -> _Point:
+def _gradient(surface: OrbisonSurface, point: _Point, capacity: _Point) -> _Point:
     var x = point[0]
     var y = point[1]
+    if surface.kind == 1:
+        if abs(y) > 0.95:
+            return _Point(-1.0 if y > 0.0 else 1.0, 2 * 10.277 * x / capacity[0])
+        ref c = surface.coefficients
+        return _Point(
+            -(6 * c[0] * y**5 + 4 * c[2] * y**3 + 2 * c[4] * y) / capacity[1],
+            (6 * c[1] * x**5 + 4 * c[3] * x**3 + 2 * c[5] * x) / capacity[0],
+        )
+    if surface.kind == 2:
+        if abs(y) > surface.y_extent(y) - 0.005:
+            return _Point(-1.0 if y > 0.0 else 1.0, 2 * 10.277 * x / capacity[0])
+        var exponent = 1.6 if y >= 0.0 else 1.9
+        var axial = surface.capacity[1] * (
+            surface.coefficients[0] if y >= 0.0 else surface.coefficients[1]
+        )
+        var gy = exponent * (abs(y) * capacity[1]) ** (exponent - 1.0) / (axial**exponent)
+        return _Point(-gy if y >= 0.0 else gy, (1.0 if x >= 0.0 else -1.0) / surface.capacity[0])
     var y2 = y * y
     return _Point(
         -(2.3 * y - 0.9 * y2 * y2 * y + 7.34 * x * x * y) / capacity[1],
@@ -187,7 +239,9 @@ struct OrbisonSectionPoint(ImplicitlyCopyable):
         self.committed_gradient = _Point(0.0)
         self.committed_scale = definition.surface.evolution.scale
         self.dimensional_scale = _Point(1.0)
-        self.committed_shift = _Point(0.0)
+        self.committed_shift = _Point(
+            0.0, definition.surface.coefficients[2] if definition.surface.kind == 2 else 0.0
+        )
         self.committed_plastic = _Plastic(0.0)
         self.strain = _Point(0.0)
         self.force = _Point(0.0)
@@ -224,7 +278,7 @@ struct OrbisonSectionPoint(ImplicitlyCopyable):
         var hardening = self._hardening(evolution)
         var growth = increment * hardening / surface.capacity
         var next = point + growth / self.scale
-        var expanding = _drift(next) >= 0.0
+        var expanding = _drift(surface, next) >= 0.0
         if not expanding and ((point[0] < 0.0) != (next[0] < 0.0)):
             self.frozen = True
             return
@@ -239,13 +293,15 @@ struct OrbisonSectionPoint(ImplicitlyCopyable):
                 if not deformable:
                     return
                 delta[i] = 0.0
-        var drift = _drift(point)
+        var drift = _drift(surface, point)
         var radius = _norm(point)
         if radius > 0.0 and drift != 0.0:
             var ratio = min(1.0, 5.0 * abs(drift) / radius)
             var inner = (1.0 - ratio) * point
             var outer = (1.0 + ratio) * point
-            var translated = _intersect(inner, point) if drift > 0.0 else _intersect(point, outer)
+            var translated = _intersect(surface, inner, point) if drift > 0.0 else _intersect(
+                surface, point, outer
+            )
             self.shift += (point - translated) * self.scale
         self.scale += delta
 
@@ -262,15 +318,15 @@ struct OrbisonSectionPoint(ImplicitlyCopyable):
         var tangent = definition.initial_tangent()
         tangent[7] = elastic[1]
         var point = _local(self.force, surface.capacity, self.scale, self.shift)
-        if _location(_drift(point)) > 0:
+        if _location(_drift(surface, point)) > 0:
             var active = self.committed_local
             var gradient = self.committed_gradient
             var use_reduced = definition.reduced_tangent
             if self.committed_location < 0:
                 self.split = True
                 use_reduced = False
-                active = _intersect(self.committed_local, point)
-                gradient = _gradient(active, surface.capacity * self.dimensional_scale)
+                active = _intersect(surface, self.committed_local, point)
+                gradient = _gradient(surface, active, surface.capacity * self.dimensional_scale)
             var on_surface = _section_force(active, surface.capacity, self.scale, self.shift)
             var h = self._hardening(surface.evolution) if not self.frozen else _Point(0.0)
             var numerator = gradient * (self.force - on_surface)
@@ -297,12 +353,12 @@ struct OrbisonSectionPoint(ImplicitlyCopyable):
                     tangent[6] * increment[0] + tangent[7] * increment[1],
                 )
             point = _local(self.force, surface.capacity, self.scale, self.shift)
-            var drift = _drift(point)
+            var drift = _drift(surface, point)
             if _location(drift) != 0:
                 var inside = _Point(0.0, point[1])
                 if drift < 0.0:
                     point[0] += -1.0 if point[0] < 0.0 else 1.0
-                var projected = _intersect(inside, point)
+                var projected = _intersect(surface, inside, point)
                 self.force = _section_force(projected, surface.capacity, self.scale, self.shift)
         var response = NDSectionResponse()
         response.force[0] = self.force[0]
@@ -325,9 +381,9 @@ struct OrbisonSectionPoint(ImplicitlyCopyable):
         self.committed_plastic = self.plastic
         ref capacity = surface.capacity
         self.committed_local = _local(force, capacity, self.scale, self.shift)
-        self.committed_location = _location(_drift(self.committed_local))
+        self.committed_location = _location(_drift(surface, self.committed_local))
         self.committed_gradient = _gradient(
-            self.committed_local, capacity * self.scale
+            surface, self.committed_local, capacity * self.scale
         ) if self.committed_location == 0 else _Point(0.0)
         self.split = False
         self.frozen = False

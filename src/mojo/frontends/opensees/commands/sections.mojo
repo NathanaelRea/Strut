@@ -469,16 +469,36 @@ def define_yield_surface[
         else:
             require(False, "ysEvolutionModel type " + kind)
     else:
-        require(kind == "Orbison2D", "yieldSurface_BC type " + kind)
-        expect(n == 6, "Orbison2D expects moment capacity, axial capacity and evolution tag")
+        require(kind in ["Orbison2D", "Attalla2D", "ElTawil2D"], "yieldSurface_BC type " + kind)
+        var eltawil = kind == "ElTawil2D"
+        expect(
+            n == (8 if eltawil else 6) or (kind == "Attalla2D" and n == 12),
+            kind + " argument count",
+        )
         expect(tag not in context.yield_surfaces, "duplicate yieldSurface_BC")
         var x = args.number(3)
-        var y = args.number(4)
-        expect(x > 0.0 and y > 0.0, "Orbison2D capacities must be positive")
-        var evolution = args.integer(5)
+        var y = args.number(5 if eltawil else 4)
+        expect(x > 0.0 and y > 0.0, kind + " capacities must be positive")
+        var evolution = args.integer(7 if eltawil else 5)
         expect(evolution in context.yield_evolution, "unknown yield surface evolution")
+        var coefficients = SIMD[DType.float64, 8](0.0)
+        if eltawil:
+            var balance = args.number(4)
+            var tension = args.number(6)
+            expect(tension < balance and balance < y, "invalid ElTawil2D axial capacities")
+            coefficients[0] = (y - balance) / y
+            coefficients[1] = (balance - tension) / y
+            coefficients[2] = balance / y
+        elif kind == "Attalla2D":
+            coefficients = SIMD[DType.float64, 8](0.19, 0.54, -1.40, -1.64, 2.21, 2.10, 0.0, 0.0)
+            if n == 12:
+                for i in range(6):
+                    coefficients[i] = args.number(6 + i)
         context.yield_surfaces[tag] = OrbisonSurface(
-            SIMD[DType.float64, 2](x, y), context.yield_evolution[evolution]
+            SIMD[DType.float64, 2](x, y),
+            context.yield_evolution[evolution],
+            2 if eltawil else Int(kind == "Attalla2D"),
+            coefficients,
         )
     return Reply()
 

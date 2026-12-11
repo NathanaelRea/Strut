@@ -12,7 +12,8 @@ from sections.fiber_flat_history import (
     fiber_flat_history_enabled,
 )
 from sections.interaction import InteractionSection, InteractionStrip, InteractionFiber
-from sections.nd_fiber import NDFiberSection
+from sections.nd_fiber import NDFiberSection, SectionVector
+from sections.orbison_yield_section import OrbisonSection, OrbisonSectionPoint
 from elements.beam_integration import BeamPointQuadrature
 from elements.mixed_beam_section import MixedPointSection
 from sections.patch_cells import (
@@ -121,9 +122,36 @@ struct IndexedFiberCell(Defaultable, ImplicitlyCopyable, Movable):
         self.index = index
 
 
+struct BeamYieldPoint(ImplicitlyCopyable):
+    var definition: OrbisonSection
+    var trial: OrbisonSectionPoint
+    var committed: OrbisonSectionPoint
+
+    def __init__(out self, definition: OrbisonSection):
+        self.definition = definition
+        self.trial = OrbisonSectionPoint(definition)
+        self.committed = self.trial
+
+    def evaluate(mut self, axial: Float64, bending: Float64) -> FiberSection2dResponse:
+        var deformation = SectionVector(fill=0.0)
+        deformation[0] = axial
+        deformation[1] = bending
+        var value = self.trial.evaluate(self.definition, deformation)
+        return FiberSection2dResponse(
+            value.force[0], value.force[1], value.tangent[0], value.tangent[1], value.tangent[7]
+        )
+
+    def commit(mut self):
+        self.trial.commit(self.definition)
+        self.committed = self.trial
+
+
 struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
     var elastic_force_points: Bool
     var mixed: Bool
+    var yield_section: Optional[OrbisonSection]
+    var hinge_yield_indices: Dict[Int, Int]
+    var yield_points: List[BeamYieldPoint]
     var mixed_points: List[MixedPointSection]
     var mixed_quadrature: BeamPointQuadrature
     var mixed_geom_nonlinear: Bool
@@ -278,6 +306,9 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.mixed_geom_nonlinear = False
         self.fiber_offset = 0
         self.fiber_count = 0
+        self.yield_section = None
+        self.hinge_yield_indices = {}
+        self.yield_points = []
         self.nd_section = None
         self.recorder_sites = None
         self.y_bar = 0.0
@@ -427,6 +458,9 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.mixed_geom_nonlinear = False
         self.fiber_offset = fiber_offset
         self.fiber_count = fiber_count
+        self.yield_section = None
+        self.hinge_yield_indices = {}
+        self.yield_points = []
         self.nd_section = None
         self.recorder_sites = None
         self.y_bar = y_bar
@@ -576,6 +610,9 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.mixed_geom_nonlinear = copy.mixed_geom_nonlinear
         self.fiber_offset = copy.fiber_offset
         self.fiber_count = copy.fiber_count
+        self.yield_section = copy.yield_section
+        self.hinge_yield_indices = copy.hinge_yield_indices.copy()
+        self.yield_points = copy.yield_points.copy()
         self.nd_section = copy.nd_section
         self.recorder_sites = copy.recorder_sites
         self.y_bar = copy.y_bar
@@ -1138,6 +1175,12 @@ def _fiber_section2d_runtime_init_concrete02_slot(
 def fiber_section2d_runtime_alloc_instances(
     mut sec_def: FiberSection2dDef, instance_count: Int
 ) -> Int:
+    if sec_def.yield_section:
+        var offset = sec_def.runtime_state_count
+        for _ in range(instance_count):
+            sec_def.yield_points.append(BeamYieldPoint(sec_def.yield_section.value()))
+        sec_def.runtime_state_count += instance_count
+        return offset
     if sec_def.nd_section:
         return sec_def.nd_section.value().allocate(instance_count)
     if instance_count <= 0:
@@ -4579,6 +4622,10 @@ def fiber_section2d_trial_resultants(
     kappa: Float64,
     committed: Bool = False,
 ) -> List[Float64]:
+    if sec_def.yield_section:
+        ref point = sec_def.yield_points[section_state_offset]
+        var force = point.committed.force if committed else point.trial.force
+        return [force[0], force[1]]
     var local_offset = _fiber_section2d_runtime_local_offset(
         sec_def, section_state_offset, sec_def.fiber_count
     )
@@ -4633,6 +4680,8 @@ def fiber_section2d_set_trial_from_offset(
     thermal: ThermalProfile2d = ThermalProfile2d(),
     cooling_predictor: Bool = False,
 ) -> FiberSection2dResponse:
+    if sec_def.yield_section:
+        return sec_def.yield_points[section_state_offset].evaluate(eps0, kappa)
     var local_offset = _fiber_section2d_runtime_local_offset(
         sec_def, section_state_offset, section_state_count
     )
@@ -4895,6 +4944,10 @@ def fiber_section2d_revert_trial_all(
 def fiber_section2d_commit_runtime_all(mut defs: List[FiberSection2dDef]):
     for s in range(len(defs)):
         ref sec_def = defs[s]
+        if len(sec_def.yield_points):
+            for key in range(len(sec_def.yield_points)):
+                sec_def.yield_points[key].commit()
+            continue
         if sec_def.nd_section:
             sec_def.nd_section.value().commit()
             continue
@@ -4973,6 +5026,10 @@ def _fiber_section2d_commit_instances[allow_energy: Bool](mut sec_def: FiberSect
 def fiber_section2d_revert_trial_runtime_all(mut defs: List[FiberSection2dDef]):
     for s in range(len(defs)):
         ref sec_def = defs[s]
+        if len(sec_def.yield_points):
+            for key in range(len(sec_def.yield_points)):
+                sec_def.yield_points[key].trial = sec_def.yield_points[key].committed
+            continue
         if sec_def.nd_section:
             sec_def.nd_section.value().revert()
             continue

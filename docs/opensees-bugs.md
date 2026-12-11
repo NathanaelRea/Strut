@@ -3883,6 +3883,10 @@ interprets the published support rows as fixed DOFs and assigns the load
 rows to pattern 1. Strut and OpenSeesPy compare all six nodal displacement
 vectors and all six member force vectors for this interpretation.
 
+## The Tcl eigen command returns success when ARPACK rejects a standard problem
+
+In OpenSees 3.8.0, `SRC/system_of_eqn/eigenSOE/ArpackSolver.cpp` rejects a standard eigenproblem. `SRC/tcl/commands.cpp` publishes eigenvalues only when the solver succeeds and returns `TCL_OK` after either result. Both `eigen standard 1` and `eigen -standard 1` therefore yield an empty Tcl result with the default solver. An explicit `-symmBandLapack` returns the eigenvalue for the same elastic truss. Strut mirrors this behavior in its interactive Tcl frontend. The upstream 2D and 3D BeamsAndSections sweeps continue to their displacement checks after this query.
+
 ## Reliability analyses return success after an undefined implicit gradient
 
 - **Source** `SRC/reliability/analysis/gradient/ImplicitGradient.cpp:90–110` fails when a requested limit-state gradient expression is absent. `SRC/reliability/analysis/designPoint/SearchWithStepSizeAndStepDirection.cpp:274–282` exits the search before recording a completed iteration. `SRC/reliability/analysis/analysis/FORMAnalysis.cpp:157–182` still writes the analysis report.

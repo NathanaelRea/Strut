@@ -303,7 +303,8 @@ def test_session_isolates_domains(tmp_path):
     fix 1 1
     uniaxialMaterial Elastic 1 $stiffness
     element zeroLength 1 1 2 -mat 1 -dir 1
-    if {abs([eigen -standard 1] - $stiffness) > 1e-12} {error "wrong domain eigenvalue"}
+    if {[eigen standard 1] ne {}} {error "expected empty ARPACK standard result"}
+    if {abs([eigen -symmBandLapack -standard 1] - $stiffness) > 1e-12} {error "wrong domain eigenvalue"}
     pattern Plain 1 Linear {load 2 1}
     recorder Node -file disp.out -node 2 -dof 1 disp
     constraints Plain
