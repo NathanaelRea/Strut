@@ -1,0 +1,406 @@
+/* ProgressBar, Badge, Tag, Banner, EmptyState, Skeleton, Toast. */
+
+/* ------------------------------------------------------------ Progress */
+
+.ui-progress {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  min-width: 0;
+}
+.ui-progress-text {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-4);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-tight);
+  white-space: nowrap;
+}
+.ui-progress-label {
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ui-progress-detail {
+  color: var(--fg-2);
+}
+.ui-progress-bar {
+  position: relative;
+  height: 4px;
+  border-radius: 1px;
+  background: var(--track);
+  overflow: hidden;
+}
+.ui-progress--sm .ui-progress-bar {
+  height: 2px;
+}
+.ui-progress-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  background: var(--st-running);
+  transition: width var(--t-med) linear;
+}
+.ui-progress.is-completed .ui-progress-fill {
+  background: var(--st-completed);
+}
+.ui-progress.is-failed .ui-progress-fill {
+  background: var(--st-failed);
+}
+.ui-progress.is-cancelled .ui-progress-fill {
+  background: var(--st-cancelled);
+}
+.ui-progress.is-indeterminate .ui-progress-fill {
+  width: 30%;
+  transition: none;
+  animation: ui-indet 1.2s var(--ease) infinite;
+}
+@keyframes ui-indet {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(340%);
+  }
+}
+
+/* ------------------------------------------------------------ Badge, Tag */
+
+.ui-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: var(--r-1);
+  background: var(--panel-3);
+  color: var(--fg-2);
+  font-size: var(--fs-2xs);
+  font-weight: var(--fw-semibold);
+  line-height: 1;
+}
+.ui-badge--tab {
+  background: var(--active);
+}
+.ui-badge--accent,
+.ui-badge--running {
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+.ui-badge--failed {
+  background: var(--danger);
+  color: #fff;
+}
+.ui-badge--warning {
+  background: var(--warn-soft);
+  color: var(--st-warning);
+}
+.ui-badge--completed {
+  background: var(--ok-soft);
+  color: var(--st-completed);
+}
+.ui-badge--cancelled {
+  background: var(--cancel-soft);
+  color: var(--st-cancelled);
+}
+
+.ui-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: var(--r-1);
+  background: var(--info-soft);
+  color: var(--fg-2);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-medium);
+  line-height: 1;
+  white-space: nowrap;
+}
+.ui-tag .ui-dot {
+  width: 6px;
+  height: 6px;
+}
+.ui-tag--running {
+  background: var(--accent-soft);
+  color: var(--st-running);
+}
+.ui-tag--completed {
+  background: var(--ok-soft);
+  color: var(--st-completed);
+}
+.ui-tag--failed {
+  background: var(--danger-soft);
+  color: var(--st-failed);
+}
+.ui-tag--cancelled {
+  background: var(--cancel-soft);
+  color: var(--st-cancelled);
+}
+.ui-tag--warning {
+  background: var(--warn-soft);
+  color: var(--st-warning);
+}
+.ui-tag--neutral {
+  background: var(--panel-3);
+  color: var(--fg-2);
+  font-weight: var(--fw-regular);
+}
+
+/* ------------------------------------------------------------ Banner */
+
+.ui-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--sp-3);
+  padding: var(--sp-3) var(--sp-3) var(--sp-3) var(--sp-4);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--muted);
+  border-radius: var(--r-1);
+  background: var(--panel);
+  color: var(--fg);
+}
+.ui-banner-icon {
+  display: inline-flex;
+  padding-top: 1px;
+}
+.ui-banner--failed {
+  border-left-color: var(--st-failed);
+  background: var(--danger-soft);
+}
+.ui-banner--failed .ui-banner-icon {
+  color: var(--st-failed);
+}
+.ui-banner--warning {
+  border-left-color: var(--st-warning);
+  background: var(--warn-soft);
+}
+.ui-banner--warning .ui-banner-icon {
+  color: var(--st-warning);
+}
+.ui-banner--info {
+  border-left-color: var(--accent);
+}
+.ui-banner--info .ui-banner-icon {
+  color: var(--accent-text);
+}
+.ui-banner--completed {
+  border-left-color: var(--st-completed);
+}
+.ui-banner--completed .ui-banner-icon {
+  color: var(--st-completed);
+}
+.ui-banner--cancelled {
+  border-left-color: var(--st-cancelled);
+  background: var(--cancel-soft);
+}
+.ui-banner--cancelled .ui-banner-icon {
+  color: var(--st-cancelled);
+}
+.ui-banner-main {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+.ui-banner-title {
+  font-weight: var(--fw-semibold);
+}
+.ui-banner-msg {
+  color: var(--fg-2);
+  margin-top: 2px;
+}
+.ui-banner-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin: var(--sp-1) 0 0 -4px;
+  padding: 0 4px 0 0;
+  height: 20px;
+  border: 0;
+  border-radius: var(--r-1);
+  background: none;
+  color: var(--fg-2);
+  font-size: var(--fs-xs);
+  cursor: default;
+}
+.ui-banner-toggle:hover {
+  color: var(--fg);
+  background: var(--hover);
+}
+.ui-banner-details {
+  position: relative;
+  margin-top: var(--sp-1);
+}
+.ui-banner-details pre {
+  margin: 0;
+  max-height: 220px;
+  overflow: auto;
+  padding: var(--sp-3) 32px var(--sp-3) var(--sp-3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-1);
+  background: var(--field);
+  color: var(--fg);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 16px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+}
+.ui-banner-details .ui-iconbtn {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+}
+.ui-banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: var(--sp-1);
+  flex: 0 1 auto;
+  margin-left: auto;
+}
+/* In a narrow dock the actions wrap under the message instead of squeezing it. */
+.ui-banner-actions .ui-btn {
+  flex: none;
+}
+
+/* ------------------------------------------------------------ EmptyState */
+
+.ui-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-1);
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: var(--sp-7) var(--sp-5);
+  text-align: center;
+  color: var(--muted);
+}
+.ui-empty.is-compact {
+  flex: none;
+  padding: var(--sp-5) var(--sp-4);
+}
+.ui-empty-icon {
+  display: inline-flex;
+  margin-bottom: var(--sp-2);
+  color: var(--muted);
+}
+.ui-empty-icon .ui-icon * {
+  stroke-width: 0.75;
+}
+.ui-empty--failed .ui-empty-icon {
+  color: var(--st-failed);
+}
+.ui-empty-title {
+  color: var(--fg);
+  font-size: var(--fs-md);
+  font-weight: var(--fw-semibold);
+}
+.ui-empty-help {
+  max-width: 320px;
+  color: var(--fg-2);
+  font-size: var(--fs-sm);
+}
+.ui-empty-action {
+  margin-top: var(--sp-3);
+}
+
+/* ------------------------------------------------------------ Skeleton */
+
+.ui-skeleton-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+  height: var(--sk-row, 24px);
+  padding: 0 var(--sp-3);
+}
+.ui-skeleton-bar {
+  height: 8px;
+  border-radius: var(--r-1);
+  background: var(--panel-3);
+  animation: ui-pulse 1.4s ease-in-out infinite;
+}
+.ui-skeleton-bar:nth-child(2) {
+  margin-left: auto;
+}
+
+/* ------------------------------------------------------------ Toast */
+
+.ui-toasts {
+  position: absolute;
+  right: var(--sp-4);
+  bottom: calc(var(--statusbar-h) + var(--sp-4));
+  z-index: var(--z-toast);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--sp-3);
+  width: 360px;
+  max-width: calc(100vw - 24px);
+  pointer-events: none;
+}
+.ui-toast {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-3);
+  width: 100%;
+  padding: var(--sp-3) var(--sp-2) var(--sp-3) var(--sp-4);
+  border-radius: var(--r-3);
+  background: var(--overlay);
+  box-shadow: var(--shadow-pop);
+  pointer-events: auto;
+  animation: ui-toast-in var(--t-med) var(--ease);
+}
+.ui-toast.is-leaving {
+  opacity: 0;
+  transition: opacity 120ms linear;
+}
+@keyframes ui-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+.ui-toast-icon {
+  display: inline-flex;
+  padding-top: 2px;
+  color: var(--fg-2);
+}
+.ui-toast--completed .ui-toast-icon {
+  color: var(--st-completed);
+}
+.ui-toast--failed .ui-toast-icon {
+  color: var(--st-failed);
+}
+.ui-toast--warning .ui-toast-icon {
+  color: var(--st-warning);
+}
+.ui-toast--cancelled .ui-toast-icon {
+  color: var(--st-cancelled);
+}
+.ui-toast--running .ui-toast-icon,
+.ui-toast--info .ui-toast-icon {
+  color: var(--accent-text);
+}
+.ui-toast-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding-top: 1px;
+}
+.ui-toast-title {
+  font-weight: var(--fw-semibold);
+}
+.ui-toast-msg {
+  color: var(--fg-2);
+  margin-top: 2px;
+}

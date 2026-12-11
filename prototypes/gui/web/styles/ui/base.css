@@ -1,0 +1,157 @@
+/* Base: typography defaults, focus, scrollbars, the popover layer. Element rules use
+   :where() so app and feature styles override them without specificity fights. */
+
+:where(*, *::before, *::after) {
+  box-sizing: border-box;
+}
+
+:where(html) {
+  font-family: var(--font);
+  font-size: var(--fs-sm);
+  line-height: var(--lh);
+  color: var(--fg);
+  background: var(--bg);
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-size-adjust: 100%;
+}
+
+:where(body) {
+  margin: 0;
+}
+
+:where(button, input, select, textarea) {
+  font: inherit;
+  color: inherit;
+  letter-spacing: inherit;
+}
+
+:where(button) {
+  margin: 0;
+}
+
+:where([hidden]) {
+  display: none !important;
+}
+
+:where(*) {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar) transparent;
+}
+
+::selection {
+  background: var(--sel-bg-hover);
+  color: inherit;
+}
+
+/* Focus: a 2 px accent ring for keyboard focus only. Rows draw their own inset ring. */
+:where(:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+:where(:focus:not(:focus-visible)) {
+  outline: none;
+}
+
+.ui-icon {
+  display: block;
+  flex: none;
+  overflow: visible;
+}
+
+mark {
+  background: none;
+  color: var(--accent-text);
+  font-weight: var(--fw-semibold);
+}
+
+.ui-mono {
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+.ui-num {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.ui-muted {
+  color: var(--muted);
+}
+
+/* Popover layer: menus, tooltips, toasts. Children position themselves. */
+.ui-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: var(--z-popover);
+}
+.ui-layer > * {
+  pointer-events: auto;
+}
+
+html.ui-dragging,
+html.ui-dragging * {
+  user-select: none !important;
+}
+
+/* Status dot: the mark beside every status word. */
+.ui-dot {
+  display: inline-block;
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+.ui-dot--running {
+  background: var(--st-running);
+  box-shadow: 0 0 0 0 var(--st-running);
+  animation: ui-pulse 1.6s var(--ease) infinite;
+}
+.ui-dot--completed {
+  background: var(--st-completed);
+}
+.ui-dot--failed {
+  background: var(--st-failed);
+}
+.ui-dot--cancelled {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--st-cancelled);
+}
+.ui-dot--warning {
+  background: var(--st-warning);
+  border-radius: 1px;
+  transform: rotate(45deg) scale(0.9);
+}
+.ui-dot--info,
+.ui-dot--neutral {
+  background: var(--st-info);
+}
+.ui-dot--pending {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--muted);
+}
+
+@keyframes ui-pulse {
+  0% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes ui-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-dot--running {
+    animation: none;
+  }
+}

@@ -1,0 +1,440 @@
+/* SplitPane, Dock, Toolbar, StatusBar, PanelHeader. Panels butt against each other
+   along 1 px lines; there are no gutters and no cards. */
+
+/* ------------------------------------------------------------ SplitPane */
+
+.ui-split {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.ui-split--h {
+  flex-direction: row;
+}
+.ui-split--v {
+  flex-direction: column;
+}
+.ui-split-pane {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.ui-split-pane > * {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+}
+.ui-split-handle {
+  position: relative;
+  z-index: 5;
+  flex: 0 0 1px;
+  background: var(--line);
+  outline: none;
+}
+.ui-split-handle::before {
+  content: "";
+  position: absolute;
+  inset: 0 calc(var(--splitter) / -2);
+  cursor: col-resize;
+}
+.ui-split-handle::after {
+  content: "";
+  position: absolute;
+  inset: 0 -1px;
+  background: var(--focus);
+  opacity: 0;
+  transition: opacity var(--t-fast) linear 0s;
+  pointer-events: none;
+}
+.ui-split--v > .ui-split-handle::before {
+  inset: calc(var(--splitter) / -2) 0;
+  cursor: row-resize;
+}
+.ui-split--v > .ui-split-handle::after {
+  inset: -1px 0;
+}
+.ui-split-handle:hover::after {
+  opacity: 1;
+  transition-delay: 0.2s;
+}
+.ui-split.is-dragging > .ui-split-handle::after,
+.ui-split-handle:focus-visible::after {
+  opacity: 1;
+  transition-delay: 0s;
+}
+.ui-split.is-collapsed > .ui-split-handle::before {
+  cursor: default;
+}
+
+.ui-split-rail {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  width: 100%;
+  height: 100%;
+  padding: var(--sp-2) 0;
+  border: 0;
+  background: var(--panel-2);
+  color: var(--fg-2);
+  font-size: var(--fs-xs);
+  cursor: default;
+}
+.ui-split-rail:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+.ui-split-rail--v {
+  flex-direction: column;
+}
+.ui-split-rail--v .ui-split-rail-title {
+  writing-mode: vertical-rl;
+}
+.ui-split-pane:last-child > .ui-split-rail--v .ui-split-rail-title {
+  writing-mode: vertical-rl;
+}
+.ui-split-rail--h {
+  flex-direction: row;
+  padding: 0 var(--sp-3);
+}
+.ui-split-rail:focus-visible {
+  outline-offset: -2px;
+}
+
+/* ------------------------------------------------------------ Dock */
+
+.ui-dock {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  background: var(--panel);
+}
+.ui-dock-head {
+  display: flex;
+  align-items: stretch;
+  flex: none;
+  height: var(--header-h);
+  background: var(--panel-2);
+  border-bottom: 1px solid var(--line);
+}
+.ui-dock-tabs {
+  display: flex;
+  align-items: stretch;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+.ui-dock-tabs::-webkit-scrollbar {
+  display: none;
+}
+.ui-dock-tab {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex: none;
+  padding: 0 var(--sp-4);
+  color: var(--fg-2);
+  font-size: var(--fs-sm);
+  white-space: nowrap;
+  cursor: default;
+  user-select: none;
+  border-right: 1px solid var(--line);
+}
+.ui-dock-tab .ui-icon {
+  color: var(--muted);
+  margin-left: -2px;
+}
+.ui-dock-tab:hover {
+  color: var(--fg);
+  background: var(--hover);
+}
+.ui-dock-tab.is-active {
+  color: var(--fg);
+  background: var(--panel);
+  margin-bottom: -1px;
+}
+.ui-dock-tab.is-active::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 2px;
+  background: var(--line-strong);
+}
+.ui-dock:focus-within .ui-dock-tab.is-active::after {
+  background: var(--accent);
+}
+.ui-dock-tab:focus-visible {
+  outline-offset: -2px;
+}
+.ui-dock-tab.is-closable {
+  padding-right: var(--sp-1);
+}
+.ui-dock-tab-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: var(--r-1);
+  color: var(--muted);
+  visibility: hidden;
+}
+.ui-dock-tab:hover .ui-dock-tab-close,
+.ui-dock-tab.is-active .ui-dock-tab-close {
+  visibility: visible;
+}
+.ui-dock-tab-close:hover {
+  background: var(--active);
+  color: var(--fg);
+}
+.ui-dock-tab-close .ui-icon {
+  width: 12px;
+  height: 12px;
+}
+.ui-dock-tab-close .ui-icon path {
+  stroke-width: 1.4;
+}
+.ui-dock-overflow {
+  align-self: center;
+  margin: 0 2px;
+}
+.ui-dock-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  margin-left: auto;
+  padding: 0 var(--sp-1);
+}
+.ui-dock-body {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.ui-dock-panel {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+  outline: none;
+}
+.ui-dock-panel > * {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+/* ------------------------------------------------------------ Toolbar */
+
+.ui-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  height: 32px;
+  padding: 0 var(--sp-1);
+  background: var(--panel-2);
+  border-bottom: 1px solid var(--line);
+  min-width: 0;
+  overflow: hidden;
+}
+.ui-toolbar > * {
+  flex: none;
+}
+.ui-toolbar--lg {
+  height: 40px;
+  padding: 0 var(--sp-2);
+  gap: var(--sp-1);
+}
+.ui-toolbar--flat {
+  background: transparent;
+  border-bottom: 0;
+}
+.ui-toolbar-sep {
+  flex: none;
+  width: 1px;
+  height: 16px;
+  margin: 0 var(--sp-2);
+  background: var(--line-strong);
+}
+.ui-toolbar > .ui-toolbar-spacer {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.ui-toolbar-label {
+  padding: 0 var(--sp-1);
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+/* ------------------------------------------------------------ StatusBar */
+
+.ui-statusbar {
+  display: flex;
+  align-items: stretch;
+  justify-content: space-between;
+  flex: none;
+  height: var(--statusbar-h);
+  padding: 0 var(--sp-1);
+  background: var(--panel-2);
+  border-top: 1px solid var(--line);
+  color: var(--fg-2);
+  font-size: var(--fs-xs);
+  line-height: 1;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.ui-status-group {
+  display: flex;
+  align-items: stretch;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+.ui-status-group--right {
+  flex: 0 0 auto;
+  max-width: 60%;
+}
+.ui-status-item {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.ui-status-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 var(--sp-3);
+  border: 0;
+  background: none;
+  font-size: inherit;
+  color: inherit;
+  white-space: nowrap;
+}
+.ui-status-item .ui-icon {
+  width: 14px;
+  height: 14px;
+}
+.ui-status-item.is-clickable:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+.ui-status-item.is-clickable:focus-visible {
+  outline-offset: -2px;
+}
+.ui-status-item.is-mono {
+  font-variant-numeric: tabular-nums;
+}
+.ui-status-item.is-running .ui-icon {
+  color: var(--st-running);
+}
+.ui-status-item.is-completed .ui-icon {
+  color: var(--st-completed);
+}
+.ui-status-item.is-failed {
+  color: var(--st-failed);
+}
+.ui-status-item.is-failed .ui-icon {
+  color: var(--st-failed);
+}
+.ui-status-item.is-cancelled .ui-icon {
+  color: var(--st-cancelled);
+}
+.ui-status-item.is-warning .ui-icon {
+  color: var(--st-warning);
+}
+.ui-status-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ------------------------------------------------------------ PanelHeader */
+
+.ui-phead {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex: none;
+  min-width: 0;
+}
+.ui-phead--panel {
+  height: var(--header-h);
+  padding: 0 var(--sp-1) 0 var(--sp-4);
+  background: var(--panel-2);
+  border-bottom: 1px solid var(--line);
+}
+.ui-phead--section {
+  height: var(--row);
+  padding: 0 var(--sp-1) 0 var(--sp-3);
+}
+.ui-phead-title {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+  flex: 1 1 auto;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: left;
+  color: var(--fg);
+}
+.ui-phead--panel .ui-phead-title {
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-semibold);
+}
+.ui-phead--section .ui-phead-title {
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-semibold);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.ui-phead-title .ui-icon {
+  color: var(--muted);
+}
+.ui-phead.is-collapsible .ui-phead-title {
+  margin-left: -6px;
+}
+.ui-phead-caret {
+  color: var(--muted);
+}
+.ui-phead-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ui-phead-meta {
+  color: var(--muted);
+  font-weight: var(--fw-regular);
+  font-size: var(--fs-xs);
+  letter-spacing: 0;
+  text-transform: none;
+  white-space: nowrap;
+}
+.ui-phead-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+.ui-phead-title:focus-visible {
+  outline-offset: -2px;
+}
+
+.ui-toolbar-overflow { position: fixed; pointer-events: auto; inset: auto; margin: 0; padding: 6px; max-width: min(360px, 95vw); border: 1px solid var(--line); border-radius: 5px; background: var(--panel); color: var(--fg); }
+.ui-toolbar-overflow:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.ui-long-text { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }

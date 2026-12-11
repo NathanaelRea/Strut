@@ -1,0 +1,510 @@
+/* Virtual list, Tree, DataGrid, PropertyGrid. Rows are 24 px. Hover is neutral, the
+   selection is accent-tinted while the list has focus and neutral grey when it does not,
+   and the keyboard cursor draws an inset ring only during keyboard use. */
+
+.ui-vlist {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  outline: none;
+}
+.ui-vlist-sizer {
+  position: relative;
+  width: 100%;
+}
+.ui-vlist-row {
+  display: flex;
+  align-items: center;
+}
+
+/* ------------------------------------------------------------ Tree */
+
+.ui-tree {
+  background: var(--panel);
+  user-select: none;
+}
+.ui-tree-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  height: var(--row);
+  padding-right: var(--sp-1);
+  white-space: nowrap;
+  color: var(--fg);
+  cursor: default;
+}
+.ui-tree-row:hover {
+  background: var(--hover);
+}
+.ui-tree-row.is-selected {
+  background: var(--sel-bg-inactive);
+}
+.ui-tree:focus .ui-tree-row.is-selected {
+  background: var(--sel-bg);
+  color: var(--sel-fg);
+}
+.ui-tree:focus .ui-tree-row.is-selected:hover {
+  background: var(--sel-bg-hover);
+}
+.ui-tree:focus-visible .ui-tree-row.is-cursor {
+  outline: 1px solid var(--focus);
+  outline-offset: -1px;
+}
+.ui-tree-twisty {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 100%;
+  flex: none;
+  color: var(--muted);
+}
+.ui-tree-twisty:hover {
+  color: var(--fg);
+}
+.ui-tree-icon {
+  color: var(--fg-2);
+}
+.ui-tree-label {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ui-tree-detail {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-left: var(--sp-1);
+  color: var(--muted);
+  font-size: var(--fs-xs);
+}
+.ui-tree-count {
+  margin-left: auto;
+  min-width: 24px;
+  text-align: right;
+  padding: 0 var(--sp-1) 0 var(--sp-2);
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  flex: none;
+}
+.ui-tree-actions {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  flex: none;
+}
+.ui-tree-actions {
+  margin-left: auto;
+}
+.ui-tree-actions + .ui-tree-count {
+  margin-left: 0;
+}
+.ui-tree-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--r-1);
+  color: var(--muted);
+  visibility: hidden;
+}
+.ui-tree-row:hover .ui-tree-action,
+.ui-tree-row.is-selected .ui-tree-action,
+.ui-tree-action.is-always {
+  visibility: visible;
+}
+/* Hidden actions give their width back to the label. */
+.ui-tree-row:not(:hover):not(.is-selected) .ui-tree-action:not(.is-always) {
+  display: none;
+}
+.ui-tree-action:hover {
+  background: var(--active);
+  color: var(--fg);
+}
+.ui-tree-action.is-pressed {
+  color: var(--accent-text);
+}
+.ui-tree-row.is-muted .ui-tree-label,
+.ui-tree-row.is-muted .ui-tree-icon {
+  color: var(--fg-disabled);
+}
+.ui-tree-row.is-failed .ui-tree-icon,
+.ui-tree-row.is-failed .ui-tree-detail {
+  color: var(--st-failed);
+}
+.ui-tree-row.is-warning .ui-tree-icon {
+  color: var(--st-warning);
+}
+
+/* ------------------------------------------------------------ DataGrid */
+
+.ui-grid {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+  background: var(--panel);
+  outline: none;
+}
+.ui-grid-head {
+  flex: none;
+  height: var(--row);
+  overflow: hidden;
+  background: var(--panel-2);
+  border-bottom: 1px solid var(--line-strong);
+}
+.ui-grid-hrow {
+  display: flex;
+  height: 100%;
+  min-width: var(--grid-w);
+  will-change: transform;
+}
+.ui-grid-hcell {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  flex: none;
+  min-width: 0;
+  padding: 0 var(--sp-3);
+  border-right: 1px solid var(--line);
+  color: var(--fg-2);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-semibold);
+  white-space: nowrap;
+  user-select: none;
+  cursor: default;
+}
+.ui-grid-hcell.is-right {
+  justify-content: flex-end;
+}
+.ui-grid-hcell.is-center {
+  justify-content: center;
+}
+.ui-grid-hcell.is-sortable:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+.ui-grid-hcell.is-sorted {
+  color: var(--fg);
+}
+.ui-grid-htext {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ui-grid-hunit {
+  color: var(--muted);
+  font-weight: var(--fw-regular);
+}
+.ui-grid-sorticon {
+  width: 12px;
+  height: 12px;
+  color: var(--accent-text);
+}
+.ui-grid-hcell.is-right .ui-grid-sorticon {
+  order: -1;
+}
+.ui-grid-resize {
+  position: absolute;
+  top: 0;
+  right: -4px;
+  bottom: 0;
+  width: 7px;
+  z-index: 1;
+  cursor: col-resize;
+}
+.ui-grid-resize:hover {
+  background: linear-gradient(var(--focus), var(--focus)) center / 1px 100% no-repeat;
+}
+.ui-grid-hfill {
+  flex: 1 1 auto;
+}
+.ui-grid-body {
+  background: var(--panel);
+}
+.ui-grid-row {
+  display: flex;
+  align-items: stretch;
+  border-bottom: 1px solid var(--row-line);
+  color: var(--fg);
+  cursor: default;
+  user-select: none;
+}
+.ui-grid-row:hover {
+  background: var(--hover);
+}
+.ui-grid-row.is-selected {
+  background: var(--sel-bg-inactive);
+}
+.ui-grid:focus-within .ui-grid-row.is-selected {
+  background: var(--sel-bg);
+  color: var(--sel-fg);
+}
+.ui-grid:focus-within .ui-grid-row.is-selected:hover {
+  background: var(--sel-bg-hover);
+}
+.ui-grid:focus-visible .ui-grid-row.is-cursor {
+  outline: 1px solid var(--focus);
+  outline-offset: -1px;
+}
+.ui-grid-cell {
+  flex: none;
+  min-width: 0;
+  padding: 0 var(--sp-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: calc(var(--row) - 1px);
+}
+.ui-grid-cell.is-right {
+  text-align: right;
+}
+.ui-grid-cell.is-center {
+  text-align: center;
+}
+.ui-grid-cell.is-mono {
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+.ui-grid-row.is-failed {
+  color: var(--st-failed);
+}
+/* Per-cell tones (column.tone): status words and signed values keep their colour on selection. */
+.ui-grid-cell.is-failed { color: var(--st-failed); }
+.ui-grid-cell.is-warning { color: var(--st-warning); }
+.ui-grid-cell.is-completed { color: var(--st-completed); }
+.ui-grid-cell.is-running { color: var(--st-running); }
+.ui-grid-cell.is-cancelled { color: var(--st-cancelled); }
+.ui-grid-cell.is-muted { color: var(--muted); }
+.ui-grid-cell.is-accent { color: var(--accent-text); }
+.ui-grid-cell.is-strong { font-weight: var(--fw-semibold); }
+.ui-grid-row.is-muted {
+  color: var(--muted);
+}
+.ui-grid-empty {
+  position: absolute;
+  inset: var(--row) 0 0;
+  display: flex;
+}
+.ui-grid-measure {
+  position: absolute;
+  visibility: hidden;
+  white-space: nowrap;
+  font-size: var(--fs-sm);
+}
+
+/* ------------------------------------------------------------ PropertyGrid */
+
+.ui-props {
+  container-type: inline-size;
+  font-size: var(--fs-sm);
+  padding-bottom: var(--sp-2);
+}
+.ui-props-group + .ui-props-group {
+  border-top: 1px solid var(--line);
+}
+.ui-props-section {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  width: 100%;
+  height: var(--row);
+  padding: 0 var(--sp-3) 0 var(--sp-1);
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-semibold);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  text-align: left;
+  cursor: default;
+}
+.ui-props-section:hover {
+  color: var(--fg);
+}
+.ui-props-section:focus-visible {
+  outline-offset: -2px;
+}
+.ui-props-section-title {
+  flex: 1 1 auto;
+}
+.ui-props-section-meta {
+  font-weight: var(--fw-regular);
+  letter-spacing: 0;
+  text-transform: none;
+}
+.ui-props-caret {
+  color: var(--muted);
+}
+.ui-props-body {
+  padding-bottom: var(--sp-1);
+}
+.ui-props-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  min-height: var(--row);
+  padding: 0 var(--sp-2) 0 var(--sp-5);
+}
+.ui-props-label {
+  flex: 0 0 var(--props-label, 42%);
+  flex-wrap: wrap;
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-1);
+  padding-right: var(--sp-3);
+  color: var(--fg-2);
+  min-width: min-content;
+  white-space: normal;
+}
+.ui-props-value {
+  flex: 1 1 0;
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  min-width: 0;
+  min-height: 22px;
+  padding: 0 var(--sp-2);
+  border-radius: var(--r-1);
+  color: var(--fg);
+  white-space: nowrap;
+}
+.ui-props-value:has(.ui-props-text), .ui-props-value:has(button) { min-width: min-content; }
+.ui-props-value.is-num {
+  justify-content: flex-end;
+}
+.ui-props-value.is-vector {
+  display: grid;
+  column-gap: var(--sp-2);
+}
+.ui-props-value.is-vector > span {
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ui-props-value.is-mono {
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+.ui-props-text {
+  white-space: normal;
+}
+.ui-props-unit {
+  flex: none;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+}
+.ui-props-value.is-na {
+  color: var(--muted);
+}
+.ui-props-value.is-copy {
+  cursor: copy;
+}
+.ui-props-value.is-copy:hover {
+  background: var(--hover);
+}
+.ui-props-value.is-copy:focus-visible {
+  outline-offset: -1px;
+  outline-width: 1px;
+}
+.ui-props-value.is-copied {
+  background: var(--accent-soft);
+}
+.ui-props-value.is-copied::before {
+  content: "Copied";
+  position: absolute;
+  left: var(--sp-2);
+  color: var(--accent-text);
+  font-size: var(--fs-xs);
+}
+.ui-props-value.is-edit {
+  padding: 0;
+}
+.ui-props-value.is-failed {
+  color: var(--st-failed);
+}
+.ui-props-value.is-warning {
+  color: var(--st-warning);
+}
+.ui-props-colhead .ui-props-value {
+  min-height: 18px;
+  height: 18px;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+}
+.ui-props-colhead {
+  min-height: 18px;
+}
+
+/* ------------------------------------------------------------ Model-linked lists
+   Trees and grids whose rows stand for nodes and elements (linked: true) mark the shared
+   selection and the shared hover with the viewport's own colours, as a 2 px stripe on the
+   leading edge. The row tint stays the kit's, so focus and keyboard use read the same everywhere. */
+.ui-linked .ui-tree-row.is-selected,
+.ui-linked .ui-grid-row.is-selected {
+  box-shadow: inset 2px 0 0 var(--vp-select);
+}
+.ui-tree-row.is-hover,
+.ui-grid-row.is-hover {
+  background: var(--hover);
+  box-shadow: inset 2px 0 0 var(--vp-hover);
+}
+.ui-linked .ui-tree-row.is-selected.is-hover,
+.ui-linked .ui-grid-row.is-selected.is-hover {
+  box-shadow: inset 2px 0 0 var(--vp-hover);
+}
+
+.ui-props-row.is-action {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.ui-props-row.is-action:hover { background: var(--hover); }
+.ui-props-row.is-action:focus-visible { outline-offset: -2px; }
+.ui-props-action-value {
+  display: grid;
+  flex: 1 1 0;
+  padding: var(--sp-1) var(--sp-2);
+  color: var(--accent-text);
+  font-variant-numeric: tabular-nums;
+}
+.ui-props-action-value small {
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+
+.ui-props-axis { display: none; }
+@container (max-width: 300px) {
+  .ui-props-colhead { display: none; }
+  .ui-props-row:has(> .is-vector):not(.ui-props-colhead) {
+    padding-block: var(--sp-1);
+  }
+  .ui-props-row:has(> .is-vector) > .ui-props-label {
+    flex-basis: 100%;
+  }
+  .ui-props-value.is-vector {
+    flex-basis: 100%;
+    padding-inline: 0;
+  }
+  .ui-props-axis {
+    display: block;
+    color: var(--muted);
+    font-size: var(--fs-xs);
+  }
+}
+
+.ui-grid-head.has-captions { height: calc(var(--row) + 1.2em); }
+.ui-grid-caption { display:block; overflow:hidden; text-overflow:ellipsis; font:inherit; font-weight:normal; }
