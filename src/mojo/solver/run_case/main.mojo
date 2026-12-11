@@ -1341,6 +1341,12 @@ def run_case_input(
                 else:
                     abort("permeability update requires a coupled soil element")
             for update in stage.quad_up_parameter_updates:
+                if update.parameter == "trussArea":
+                    var index = elem_id_to_index[update.element]
+                    typed_elements[index].area = update.value
+                    state.model.assembly.elem_area[index] = update.value
+                    supports_linear_transient_fast_path = False
+                    continue
                 if update.parameter.startswith("trussMaterial."):
                     supports_linear_transient_fast_path = False
                     var material_update = update

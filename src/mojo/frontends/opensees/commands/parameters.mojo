@@ -13,6 +13,7 @@ from solver.run_case.truss_material_update import truss_material_parameter, upda
 from .nd_materials import handle_soil_parameter
 from engine_api.case_builder import CaseBuilder
 from engine_api.builder.parameters import (
+    add_solid_parameter_target,
     define_permeability_parameter,
     define_sensitivity_solid_parameter,
     define_sensitivity_beam_parameter,
@@ -25,6 +26,46 @@ from engine_api.builder.parameters import (
     update_element_parameter_target,
 )
 from ..args import CommandArgs, element_response_index, expect, require
+
+
+def define_truss_parameter(mut s: CaseBuilder, tag: Int, id: Int, name: String) raises -> Bool:
+    for element in s.input.elements:
+        if element.id != id or element.type != "truss":
+            continue
+        if name == "A":
+            add_solid_parameter_target(s, tag, id, "trussArea")
+            s.analysis_state.parameter_values[tag] = element.area
+            return True
+        if element.section >= 0:
+            return False
+        var definition = element.truss_material_override.value().copy() if element.truss_material_override else material_for_testing(
+            s.input.materials, element.material
+        )
+        var value = truss_material_parameter(definition, name)
+        if value:
+            add_solid_parameter_target(s, tag, id, "trussMaterial." + name)
+            s.analysis_state.parameter_values[tag] = value.value()
+            return True
+        return False
+    return False
+
+
+def update_truss_parameter(mut s: CaseBuilder, id: Int, property: String, value: Float64) raises:
+    require(isfinite(value), "nonfinite truss parameter")
+    for i in range(len(s.input.elements)):
+        ref element = s.input.elements[i]
+        if element.id != id:
+            continue
+        if property == "trussArea":
+            element.area = value
+        else:
+            var definition = element.truss_material_override.value().copy() if element.truss_material_override else material_for_testing(
+                s.input.materials, element.material
+            )
+            _ = update_truss_material(definition, String(property[byte=14:]), value)
+            element.truss_material_override = definition
+        break
+    update_element_parameter_target(s, id, property, value)
 
 
 def _nodal_load_offset(s: CaseBuilder, pattern: Int, target: Int, dof: Int) raises -> Int:
@@ -169,6 +210,12 @@ def handle[
             )
             bind_process_parameter(s, tag, args)
             return Reply(tag)
+        if (
+            n >= 5
+            and args.word(2) == "element"
+            and define_truss_parameter(s, tag, args.integer(3), args.token(4))
+        ):
+            return Reply(tag)
         require(n in [5, 6, 7] and args.word(2) == "element", "parameter argument form")
         if n == 7:
             require(args.word(4) == "section", "parameter section argument form")
@@ -188,6 +235,8 @@ def handle[
         var tagged_material = n == 6 and args.word(4) in ["material", "-material"]
         require(n == 5 or tagged_material, "parameter argument form")
         var name = args.word(n - 1)
+        if define_truss_parameter(s, tag, args.integer(3), name):
+            return Reply(tag)
         if define_sensitivity_solid_parameter(s, tag, args.integer(3), name, tagged_material):
             return Reply(tag)
         if uniaxial_j2_parameter(name):
@@ -225,6 +274,8 @@ def handle[
         require(n in [5, 6, 7] and args.word(2) == "element", "addToParameter argument form")
         var tag = args.integer(1)
         require(tag in s.analysis_state.parameter_values, "unknown parameter tag")
+        if define_truss_parameter(s, tag, args.integer(3), args.token(4)):
+            return Reply(tag)
         if n == 7:
             require(args.word(4) == "section", "addToParameter section argument form")
             require(
@@ -270,7 +321,9 @@ def handle[
         elif tag in s.analysis_state.solid_parameters:
             var targets = s.analysis_state.solid_parameters[tag].copy()
             for element, property in targets:
-                if property.startswith("beam."):
+                if property == "trussArea" or property.startswith("trussMaterial."):
+                    update_truss_parameter(s, element, property, value)
+                elif property.startswith("beam."):
                     update_element_parameter_target(
                         s, element, "sensitivityBeam." + String(property[byte=5:]), value
                     )

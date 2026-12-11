@@ -93,7 +93,7 @@ def handle[
         require(i + 1 < n and i > 2, "eleLoad element selection or -type form")
         var tags = integers(args, 2, i)
         var form = args.word(i + 1)
-        if host.python_semantics() and form == "beamUniform":
+        if form == "beamUniform":
             form = "-beamUniform"
         if form != "-beamUniform":
             for element in s.input.elements:

@@ -24,7 +24,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests" / "validation"))
 from opensees_source_python import (
     SOURCE_MPI_CASE,
-    SOURCE_STRUT_FAILURES,
     SOURCE_UNBENCHMARKABLE,
     source_examples,
 )
@@ -229,7 +228,6 @@ def main():
         for case in source_examples()
         if case not in SOURCE_UNBENCHMARKABLE
         and (case != SOURCE_MPI_CASE or args.mpi_launcher)
-        and (args.engine == "openseespy" or case not in SOURCE_STRUT_FAILURES)
     ]
     if args.benchmark_suite:
         available = source_cases
@@ -258,11 +256,9 @@ def main():
         if Path(case).suffix == ".json" and Path(case).is_file()
     }
     if unknown := set(selected) - set(available) - sources.keys():
-        reasons = (
-            SOURCE_STRUT_FAILURES
-            | SOURCE_UNBENCHMARKABLE
-            | {SOURCE_MPI_CASE: "The published script requires --mpi-launcher."}
-        )
+        reasons = SOURCE_UNBENCHMARKABLE | {
+            SOURCE_MPI_CASE: "The published script requires --mpi-launcher."
+        }
         details = "; ".join(
             f"{case}: {reasons[case]}" if case in reasons else case
             for case in sorted(unknown)

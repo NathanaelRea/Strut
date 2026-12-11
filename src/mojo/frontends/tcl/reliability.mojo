@@ -21,9 +21,11 @@ from .reply import render_reply, value_list
 from .reliability_groups import Cutsets, correlate_tcl_group, print_reliability
 from .system_reliability import run_system_analysis
 from frontends.opensees.reply import Reply
+from frontends.opensees.session import OpenSeesSession
 
 
 struct TclReliability:
+    var session: Optional[Pointer[OpenSeesSession, MutUntrackedOrigin]]
     var variables: Dict[Int, RandomVariable]
     var transform: ReliabilityTransformation
     var enabled: Bool
@@ -39,6 +41,7 @@ struct TclReliability:
     var cutsets: Cutsets
 
     def __init__(out self):
+        self.session = None
         self.variables = {}
         self.transform = ReliabilityTransformation()
         self.enabled = False
@@ -243,7 +246,7 @@ def rv_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> Int32:
             transformation.count = state[].transform.count
             transformation.cholesky = state[].transform.cholesky.copy()
             transformation.limit_states = state[].transform.limit_states.copy()
-            var host = TclFosmHost(interp, state[].evaluator_script)
+            var host = TclFosmHost(interp, state[].evaluator_script, state[].session)
             state[].active_expression = run_outcrossing(
                 host, args, variables, bindings, transformation, state[].form
             )
@@ -259,7 +262,7 @@ def rv_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> Int32:
             result(interp, "")
             return 0
         if command == "runSORMAnalysis":
-            var host = TclFosmHost(interp, state[].evaluator_script)
+            var host = TclFosmHost(interp, state[].evaluator_script, state[].session)
             if state[].curvature_fitting:
                 var variables = state[].variables.copy()
                 var bindings = state[].random_parameters.copy()
@@ -289,7 +292,7 @@ def rv_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> Int32:
             transformation.correlations = state[].transform.correlations.copy()
             transformation.cholesky = state[].transform.cholesky.copy()
             transformation.limit_states = state[].transform.limit_states.copy()
-            var host = TclFosmHost(interp, state[].evaluator_script)
+            var host = TclFosmHost(interp, state[].evaluator_script, state[].session)
             var expression: String
             if command == "runFORMAnalysis":
                 expression = run_form(host, args, variables, bindings, transformation, state[].form)

@@ -764,17 +764,26 @@ def _builder_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
             return 0
         if command == "parameter" and args.count() >= 3 and args.token(2) == "randomVariable":
             expect(state[].reliability.enabled, "random-variable parameter requires reliability")
-            require(args.count() == 4, "random-variable parameter object binding")
+            expect(args.count() >= 4, "random-variable parameter requires a variable tag")
             var parameter = args.integer(1)
             var variable = args.integer(3)
             expect(variable in state[].reliability.variables, "unknown random variable")
-            var binding = (
-                "parameter "
-                + String(parameter)
-                + " "
-                + String(state[].reliability.variables[variable].value)
-            )
-            var status = eval(interp, binding)
+            var status: Int32
+            if args.count() == 4:
+                status = eval(
+                    interp,
+                    "parameter "
+                    + String(parameter)
+                    + " "
+                    + String(state[].reliability.variables[variable].value),
+                )
+            else:
+                var binding: List[Raw] = [words[unsafe_offset=0], words[unsafe_offset=1]]
+                for i in range(4, args.count()):
+                    binding.append(words[unsafe_offset=i])
+                status = external_call["Tcl_EvalObjv", Int32](
+                    interp, len(binding), binding.unsafe_ptr(), Int32(0)
+                )
             if status == 0:
                 state[].reliability.random_parameters[variable] = parameter
             return status
@@ -923,6 +932,11 @@ def _session_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
             var enabled = id == CommandId.Reliability
             state[].reliability.update(interp, enabled)
             state[].session.reliability_enabled = enabled
+            state[].reliability.session = None
+            if enabled:
+                state[].reliability.session = Pointer(to=state[].session).unsafe_origin_cast[
+                    MutUntrackedOrigin
+                ]()
             for command_name in definition_commands():
                 if enabled:
                     _register(interp, registration[].state, _builder_callback, [command_name])

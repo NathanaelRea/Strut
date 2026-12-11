@@ -204,6 +204,11 @@ struct FormSettings:
                 else:
                     raise Error("invalid convergence option " + option)
             self.check_configured = True
+            try:
+                Path("ConvergenceCheckLog.txt").write_text("")
+            except:
+                # The release can still run if its diagnostic stream cannot be opened.
+                pass
         elif command == "findDesignPoint":
             expect(kind == "StepSearch", "unsupported design point algorithm")
             expect(
@@ -375,6 +380,30 @@ def _column(value: Float64, format: String, width: Int) -> String:
     return ("-" if value < 0.0 else " ") + _format(abs(value), format, width)
 
 
+def _convergence_column(value: Float64, format: String, width: Int) -> String:
+    var text = _format(value, format, 0)
+    for _ in range(text.byte_length(), width):
+        text = " " + text
+    return text^
+
+
+def _log_convergence(value: Float64, direction: Float64, distance: Float64):
+    var row = (
+        "check1=("
+        + _convergence_column(value, "%.3e", 11)
+        + "), check2=("
+        + _convergence_column(direction, "%.3e", 10)
+        + "), dist="
+        + _convergence_column(distance, "%.14f", 16)
+        + "\n"
+    )
+    try:
+        with open("ConvergenceCheckLog.txt", "a") as stream:
+            stream.write(row)
+    except:
+        pass
+
+
 def run_form[
     H: FosmHost, A: CommandArgs
 ](
@@ -489,15 +518,18 @@ def run_form[
             for j in range(count):
                 alpha[j] *= inverse
             var beta = _dot(alpha, u)
-            var normalizer = max(1.0, sqrt(_dot(u, u)))
+            var distance = sqrt(_dot(u, u))
+            var normalizer = max(1.0, distance)
             var transverse = 0.0
             for j in range(count):
                 var component = (u[j] - beta * alpha[j]) / normalizer
                 transverse += component * component
             var scale = settings.scale if settings.scale != 0.0 else start
             var error = abs(end / scale) if scale != 0 else abs(end)
+            var direction_error = sqrt(transverse)
+            _log_convergence(error, direction_error, distance)
             converged = (
-                error < settings.tolerance_g and sqrt(transverse) < settings.tolerance_direction
+                error < settings.tolerance_g and direction_error < settings.tolerance_direction
             )
             if converged or i == settings.limit - 1:
                 break

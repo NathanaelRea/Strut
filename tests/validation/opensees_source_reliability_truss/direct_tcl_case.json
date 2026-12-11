@@ -7,7 +7,7 @@
   "enabled": false,
   "parity_mode": "step",
   "replay_tcl": "live",
-  "disabled_reason": "Strut reports parameter: unsupported random-variable parameter object binding. OpenSees reports missing FOSM gradients, then runs importance sampling.",
+  "disabled_reason": "Strut rejects resetting the previously analyzed force-beam domain. OpenSees reports missing FOSM gradients, then runs importance sampling.",
   "reference_runnable": true,
-  "expected_parity_error": "parameter: unsupported random-variable parameter object binding"
+  "expected_parity_error": "reset: unsupported reset for this element domain"
 }

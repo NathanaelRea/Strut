@@ -457,3 +457,10 @@ for opt-in reference diagnostics.
 ```sh
 uv run tests/validation/openseespy_oracle.py source_triplefrictionpendulumx_transient --backend openseespy.opensees
 ```
+
+## The Python reliability evaluator retains stale nodal response parameters
+
+- **Source** `SRC/reliability/domain/functionEvaluator/PythonEvaluator.cpp::runAnalysis` refreshes the Python parameter dictionary after analysis. Its loop that would first update implicit response parameters is commented out. `TclEvaluator.cpp::runAnalysis` runs that loop.
+- **Effect** The published Python portal-frame evaluation uses the initial zero displacement in its limit-state parameter after analysis. It reports a starting limit-state value of 0.15. Tcl refreshes the displacement and reports 0.053118.
+- **Strut** Python retains the stored parameter value when it refreshes the evaluator namespace. Tcl samples the new displacement.
+- **Case** `source_reliability_portalframe`.

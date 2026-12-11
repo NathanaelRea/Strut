@@ -4,6 +4,7 @@ import argparse
 import importlib
 import json
 import os
+import re
 import runpy
 import shutil
 import subprocess
@@ -565,6 +566,35 @@ def undefined_form_endpoint(path):
     return reports
 
 
+def compare_convergence_log(reference, actual):
+    from compare_case import _isclose
+
+    number = r"([+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)"
+    pattern = re.compile(
+        rf"check1=\(\s*{number}\), check2=\(\s*{number}\), dist=\s*{number}"
+    )
+    ref_lines = reference.read_text().splitlines()
+    got_lines = actual.read_text().splitlines()
+    if len(ref_lines) != len(got_lines):
+        return "convergence check count differs"
+    for index, (expected, got) in enumerate(
+        zip(ref_lines, got_lines, strict=True),
+        start=1,
+    ):
+        expected_values = pattern.fullmatch(expected)
+        actual_values = pattern.fullmatch(got)
+        if not expected_values or not actual_values:
+            return f"invalid convergence check on row {index}"
+        if not all(
+            _isclose(float(a), float(b))
+            for a, b in zip(
+                actual_values.groups(), expected_values.groups(), strict=True
+            )
+        ):
+            return f"row {index} differs: expected {expected!r}, got {got!r}"
+    return None
+
+
 def compare(expected, actual):
     from compare_case import (
         ABS_TOL,
@@ -649,6 +679,10 @@ def compare(expected, actual):
             got_report = undefined_form_endpoint(got_file)
             if ref_report is None or got_report is None or ref_report != got_report:
                 failures.append(f"{name}: FORM report differs")
+            continue
+        if name == "ConvergenceCheckLog.txt":
+            if mismatch := compare_convergence_log(ref_file, got_file):
+                failures.append(f"{name}: {mismatch}")
             continue
         _compare_output_file(
             ref_file,

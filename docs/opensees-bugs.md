@@ -3894,6 +3894,8 @@ In OpenSees 3.8.0, `SRC/system_of_eqn/eigenSOE/ArpackSolver.cpp` rejects a stand
 - **Strut** Both reliability frontends use the initial point and preserve the reported failure for undefined gradient expressions.
 - **Cases** `opensees_source_reliability_portalframe`, `source_reliability_portalframe`, and the Tcl FOSM phase of `opensees_source_reliability_truss2`.
 
+The search constructor initializes the evaluation count and leaves `Glast` uninitialized. The early return at lines 276–281 skips its assignment at line 316, and `FORMAnalysis.cpp:179,251` still reads and prints it. Pinned Python portal-frame reports included `0` and `1.2095e-312`, which decode to IEEE-754 binary64 values `0x0000000000000000` and `0x00000038ff8bdf7f` when the printed strings are parsed. The Python oracle compares every other report field and ignores this one only when both reports show nonconvergence with zero completed steps and evaluations.
+
 ## Importance sampling uses only the last product for response correlations
 
 In `SRC/reliability/analysis/analysis/ImportanceSamplingAnalysis.cpp:420–429`,

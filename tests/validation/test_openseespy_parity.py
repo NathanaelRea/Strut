@@ -11,7 +11,6 @@ from opensees_source_python import (
     SOURCE_MPI_CASE,
     SOURCE_FIXTURE,
     SOURCE_ROOT,
-    SOURCE_STRUT_FAILURES,
     SOURCE_UNBENCHMARKABLE,
     source_examples,
 )
@@ -207,20 +206,7 @@ def test_opensees_source_python_inventory():
         for case in entry
     ]
     assert len(names) == len(set(names))
-    assert (
-        SOURCE_STRUT_FAILURES.keys() | SOURCE_UNBENCHMARKABLE.keys()
-    ) <= source_examples().keys()
-
-
-def source_example_params():
-    for case in sorted(source_examples().keys() - {FULL_BEARING_CASE, SOURCE_MPI_CASE}):
-        reason = SOURCE_STRUT_FAILURES.get(case)
-        marks = (
-            pytest.mark.xfail(strict=True, raises=ExpectedExampleFailure, reason=reason)
-            if reason
-            else ()
-        )
-        yield pytest.param(case, marks=marks)
+    assert SOURCE_UNBENCHMARKABLE.keys() <= source_examples().keys()
 
 
 @pytest.fixture(scope="session")
@@ -231,7 +217,9 @@ def source_reference_backend():
 
 @pytest.mark.source_example
 @pytest.mark.requires_pinned_fixtures(SOURCE_FIXTURE)
-@pytest.mark.parametrize("case", list(source_example_params()))
+@pytest.mark.parametrize(
+    "case", sorted(source_examples().keys() - {FULL_BEARING_CASE, SOURCE_MPI_CASE})
+)
 def test_opensees_source_python_examples(
     case, source_reference_backend, strut_backend, tmp_path
 ):
@@ -250,12 +238,7 @@ def test_opensees_source_python_examples(
         )
     actual_path = tmp_path / "actual"
     actual_path.mkdir()
-    try:
-        actual = capture(case, strut_backend, actual_path, env=CPU_ENV)
-    except RuntimeError as exc:
-        if case in SOURCE_STRUT_FAILURES and SOURCE_STRUT_FAILURES[case] in str(exc):
-            raise ExpectedExampleFailure(str(exc)) from exc
-        raise
+    actual = capture(case, strut_backend, actual_path, env=CPU_ENV)
     failures = compare(expected, actual)
     assert not failures, "\n".join([*failures, actual.stdout, actual.stderr])
 

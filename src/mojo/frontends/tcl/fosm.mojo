@@ -1,5 +1,6 @@
 from std.ffi import external_call
 from frontends.opensees.commands.fosm import FosmHost
+from frontends.opensees.session import OpenSeesSession
 from .arguments import Raw, eval, result_string
 
 
@@ -41,28 +42,52 @@ def _set_namespace(interp: Raw) raises:
             raise Error(result_string(interp))
 
 
-def _run_evaluator(interp: Raw, script: String, refresh_namespace: Bool = True) raises:
+def _run_evaluator(
+    interp: Raw,
+    script: String,
+    refresh_namespace: Bool,
+    session: Optional[Pointer[OpenSeesSession, MutUntrackedOrigin]],
+) raises:
     if refresh_namespace:
         _set_namespace(interp)
     _ = _tcl_eval(interp, "reset")
     if script != "":
         _ = _tcl_eval(interp, script)
+        if session:
+            var owner = session.value()
+            var parameters = owner[].builder.analysis_state.node_parameters.copy()
+            for tag in parameters.keys():
+                var (node, dof, kind) = parameters[tag]
+                if kind == "disp" and node in owner[].builder.nodes:
+                    var width = owner[].builder.nodes[node].ndf
+                    var value = owner[].node_state_component(node, width, 0, dof)
+                    owner[].builder.analysis_state.parameter_values[tag] = value
         _set_namespace(interp)
 
 
-@fieldwise_init
 struct TclFosmHost(FosmHost):
     var interp: Raw
     var script: String
+    var session: Optional[Pointer[OpenSeesSession, MutUntrackedOrigin]]
+
+    def __init__(
+        out self,
+        interp: Raw,
+        var script: String,
+        session: Optional[Pointer[OpenSeesSession, MutUntrackedOrigin]] = None,
+    ):
+        self.interp = interp
+        self.script = script^
+        self.session = session
 
     def set_parameter(mut self, tag: Int, value: Float64) raises:
         _set_parameter(self.interp, tag, value)
 
     def run_evaluator(mut self) raises:
-        _run_evaluator(self.interp, self.script)
+        _run_evaluator(self.interp, self.script, True, self.session)
 
     def run_evaluator_preserving_namespace(mut self) raises:
-        _run_evaluator(self.interp, self.script, False)
+        _run_evaluator(self.interp, self.script, False, self.session)
 
     def evaluate(mut self, expression: String) raises -> Float64:
         return eval_lsf(self.interp, expression)
