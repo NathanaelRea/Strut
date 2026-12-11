@@ -6,8 +6,8 @@
   "enabled": false,
   "status": "todo",
   "reference_runnable": true,
-  "disabled_reason": "The Free example uses optional RockingBC convergence and timestep controls that Strut does not accept.",
-  "expected_parity_error": "element: unsupported RockingBC option is unavailable",
+  "disabled_reason": "Both engines complete the gravity, pushover, and free-vibration histories. Strict comparison still finds differences in recorded forces and force ratios.",
+  "expected_parity_error": "__strut_domains/2/Free\\Nforces.txt mismatch at step 19",
   "parity_mode": "step",
   "replay_tcl": "live",
   "tcl_prelude": [

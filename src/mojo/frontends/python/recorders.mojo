@@ -11,6 +11,7 @@ from tag_types import RecorderTypeTag
 
 struct FileRecorder(Movable):
     var sink: Optional[Pointer[RecorderSink, MutUntrackedOrigin]]
+    var distribution_sinks: List[Pointer[RecorderSink, MutUntrackedOrigin]]
     var tag: Int
     var path: String
     var precision: Int
@@ -22,6 +23,7 @@ struct FileRecorder(Movable):
 
     def __init__(out self, args: ValueArgs, dimension: Int) raises:
         self.sink = None
+        self.distribution_sinks = []
         self.tag = -1
         self.path = ""
         self.precision = 6
@@ -69,6 +71,16 @@ struct FileRecorder(Movable):
         var skipped: List[Int] = []
         for i in range(first, len(input.recorders)):
             ref recorder = input.recorders[i]
+            if recorder.continuum_response.startswith("rockingDistribution "):
+                var path = recorder.output if recorder.output.startswith("/") else (
+                    String(Path(realpath(".")) / recorder.output)
+                )
+                var stream = RecorderSink(path, 6, False, False)
+                var sink = unsafe_alloc[RecorderSink](1)
+                sink.unsafe_write(stream^)
+                self.distribution_sinks.append(sink)
+                recorder.sink = sink
+                continue
             var stem = "recorder_" + String(tag) + "_" + String(i - first)
             recorder.output = stem
             if recorder.type_tag == RecorderTypeTag.SessionTime:
@@ -135,16 +147,26 @@ struct FileRecorder(Movable):
             else:
                 _ = input.recorders.pop(skipped[i])
         for i in range(first, len(input.recorders)):
+            if input.recorders[i].sink:
+                continue
             input.recorders[i].sink = sink
             input.recorders[i].sink_stride = 2 if self.lower_force else 1
 
     def __deinit__(deinit self):
+        for sink in self.distribution_sinks:
+            sink.unsafe_deinit_pointee()
+            sink.unsafe_free()
         if self.sink:
             var sink = self.sink.value()
             sink.unsafe_deinit_pointee()
             sink.unsafe_free()
 
     def flush(mut self, finalize: Bool = False) raises:
+        for sink in self.distribution_sinks:
+            if finalize:
+                sink[].close()
+            else:
+                sink[].flush()
         if self.sink:
             if finalize:
                 self.sink.value()[].close()

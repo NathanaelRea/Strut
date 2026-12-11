@@ -1214,6 +1214,8 @@ struct ContinuumElement(Copyable, Movable):
             self.ggmax_points[p].commit()
 
     def revert_trial(mut self):
+        if self.rocking_bc:
+            self.rocking_bc.value().revert()
         if self.beam_gt:
             self.beam_gt.value().revert_trial()
         if self.pfem:

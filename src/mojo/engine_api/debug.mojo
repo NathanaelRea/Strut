@@ -3497,6 +3497,20 @@ def _dump_RockingBCParameters(mut out: String, value: RockingBCParameters):
     out += String(value.iterations, "\n")
     out += "bilinear_period\n"
     out += String(value.bilinear_period, "\n")
+    out += "relaxation\n"
+    out += String(bitcast[DType.uint64](value.relaxation), "\n")
+    out += "min_relaxation\n"
+    out += String(bitcast[DType.uint64](value.min_relaxation), "\n")
+    out += "tolerance_multiplier\n"
+    out += String(bitcast[DType.uint64](value.tolerance_multiplier), "\n")
+    out += "normal_limit\n"
+    out += String(bitcast[DType.uint64](value.normal_limit), "\n")
+    out += "tangent_limit\n"
+    out += String(bitcast[DType.uint64](value.tangent_limit), "\n")
+    out += "minimum_step\n"
+    out += String(bitcast[DType.uint64](value.minimum_step), "\n")
+    out += "limit_errors\n"
+    out += String(value.limit_errors, "\n")
 
 
 def _dump_BeamGTParameters(mut out: String, value: BeamGTParameters):

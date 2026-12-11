@@ -385,8 +385,15 @@ def element_response[
             return Reply(session.element_response(tag, "rock localForce"))
         if kind in ["sL", "slip"]:
             return Reply(session.element_response(tag, "rock sL"))
-        if kind == "localDisplacements":
-            return Reply(session.element_response(tag, "rock localDisplacements"))
+        if kind in [
+            "localDisplacements",
+            "forceratioN",
+            "forceratioT",
+            "forceratioNmax",
+            "forceratioTmax",
+            "Dtmax",
+        ]:
+            return Reply(session.element_response(tag, "rock " + kind))
     if command == "eleResponse" and element_type == "BeamGT":
         if kind == "material" and n >= 5:
             return Reply(session.element_response(tag, "beamGT material " + args.word(4)))

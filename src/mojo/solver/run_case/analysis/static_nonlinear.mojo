@@ -440,6 +440,7 @@ def run_static_nonlinear_load_control(
     ref fiber_section3d_index_by_id = model.assembly.fiber_section3d_index_by_id
     ref layered_shell_section_defs = model.assembly.layered_shell_section_defs
     ref shell_cache = domain.assembly.shell_cache
+    shell_cache.continuum.set_rocking_dynamic(False)
     var total_dofs = model.total_dofs
     ref prescribed_dofs = model.prescribed_dofs
     ref prescribed_values = model.prescribed_values
@@ -1804,6 +1805,7 @@ def run_static_nonlinear_displacement_control(
     ref fiber_section3d_index_by_id = model.assembly.fiber_section3d_index_by_id
     ref layered_shell_section_defs = model.assembly.layered_shell_section_defs
     ref shell_cache = domain.assembly.shell_cache
+    shell_cache.continuum.set_rocking_dynamic(False)
     var total_dofs = model.total_dofs
     ref constrained = model.constrained
     ref penalty_mp_rows = model.penalty_mp_rows
@@ -2620,6 +2622,7 @@ def run_static_nonlinear_displacement_control(
                             # calling updateDomain. Retain the ASD stress and tangent
                             # evaluated at the preceding accepted time increment.
                             shell_cache.reuse_asd_1d_response = not path_active
+                            shell_cache.continuum.use_committed_rocking_tangent(True)
                             shell_cache.set_cyclic_soil_trial_mode(
                                 not establish_reference, establish_reference
                             )
@@ -2731,6 +2734,7 @@ def run_static_nonlinear_displacement_control(
                                 )
                         if is_predictor:
                             shell_cache.reuse_asd_1d_response = False
+                            shell_cache.continuum.use_committed_rocking_tangent(False)
                             shell_cache.set_cyclic_soil_trial_mode(False, False)
                         profile.close(PROFILE_FRAME_ASSEMBLE_STIFFNESS)
 

@@ -3937,3 +3937,10 @@ In `SRC/material/yieldSurface/yieldSurfaceBC/YieldSurface_BC2D.cpp:869–874`, `
 - **Effect** An entirely plastic fiber section contributes zero flexibility. A singular element flexibility solve leaves identity in the trial stiffness. The industrial frame's design-point predictor completes despite singular solves. Its first Newton correction then fails.
 - **Strut** Retains zero flexibility for an entirely plastic fiber section and uses the identity when the ordinary planar fiber beam compatibility solve encounters singular element flexibility.
 - **Case** `opensees_source_reliability_industrialframe`.
+
+## RockingBC keeps its element clock when Tcl resets domain time
+
+- **Source** `SRC/element/RockingBC/RockingBC.cpp:551–552,738–741,1051–1065` stores the element time at commit and computes elapsed time from that value during an update.
+- **Effect** The published Free example resets domain time after pushover. Its first transient step has negative elapsed element time and uses zero stiffness damping. Later transient steps use the elapsed time from the preceding commit. A backward time jump after a transient commit returns an update error.
+- **Strut** Computes contact damping from the element's committed time and preserves the first-transient-step behavior.
+- **Tests** `opensees_source_rocking_bc` compares the transition from pushover to free vibration, including the first transient force row.

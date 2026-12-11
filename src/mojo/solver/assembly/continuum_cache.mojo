@@ -89,6 +89,7 @@ from solver.run_case.input_types import (
     FiberInput,
     MaterialInput,
     NodeInput,
+    RayleighInput,
     SectionInput,
     ShellLayerInput,
 )
@@ -613,6 +614,7 @@ def _scatter_continuum[
 
 struct ContinuumAssemblyCache(Movable):
     var material_dt: Float64
+    var rocking_entries: List[Int]
     var nonlinear: List[Int]
     var beam_gt_entries: List[Int]
     var asd_controlled: List[Int]
@@ -628,6 +630,7 @@ struct ContinuumAssemblyCache(Movable):
 
     def __init__(out self):
         self.material_dt = 0.0
+        self.rocking_entries = []
         self.nonlinear = []
         self.beam_gt_entries = []
         self.asd_controlled = []
@@ -1243,6 +1246,7 @@ struct ContinuumAssemblyCache(Movable):
                 )
                 rocking.write_initial_tangent(solid.stiffness)
                 solid.rocking_bc = rocking^
+                self.rocking_entries.append(len(self.entries))
                 self.index_by_element[i] = len(self.entries)
                 self.nonlinear.append(len(self.entries))
                 max_dofs = max(max_dofs, 6)
@@ -1440,7 +1444,35 @@ struct ContinuumAssemblyCache(Movable):
             self.work.plan.append(work)
         self.work.finish_plan()
 
+    def use_committed_rocking_tangent(mut self, reuse: Bool):
+        for i in self.rocking_entries:
+            self.entries[i].element.rocking_bc.value().use_committed_tangent = reuse
+
+    def set_rocking_time(mut self, time: Float64):
+        for i in self.rocking_entries:
+            self.entries[i].element.rocking_bc.value().trial_time = time
+
+    def set_rocking_dynamic(mut self, dynamic: Bool):
+        for i in self.rocking_entries:
+            self.entries[i].element.rocking_bc.value().dynamic = dynamic
+
+    def set_rocking_damping(
+        mut self, beta: Float64, rayleigh: RayleighInput, elements: List[ElementInput]
+    ):
+        for i in self.rocking_entries:
+            ref entry = self.entries[i]
+            ref rocking = entry.element.rocking_bc.value()
+            rocking.dynamic = True
+            rocking.stiffness_damping = beta
+            for override in rayleigh.element_factors:
+                if override.tag == elements[entry.index].id:
+                    rocking.stiffness_damping = override.factors[1]
+                    break
+
     def asd_update_failed(self) -> Bool:
+        for i in self.rocking_entries:
+            if self.entries[i].element.rocking_bc.value().failed:
+                return True
         for i in self.asd_controlled:
             if self.entries[i].element.asd_update_failed():
                 return True
@@ -1767,7 +1799,8 @@ struct ContinuumAssemblyCache(Movable):
         for i in range(len(self.entries)):
             ref entry = self.entries[i]
             if (
-                elements[entry.index].type == "zeroLengthND"
+                entry.element.rocking_bc
+                or elements[entry.index].type == "zeroLengthND"
                 or elements[entry.index].type == "beamColumnJoint"
                 or elements[entry.index].type == "Joint2D"
                 or elements[entry.index].type == "LagrangeConstraint"

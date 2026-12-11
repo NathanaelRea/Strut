@@ -224,6 +224,7 @@ def _has_nonparticipating_link_for_rayleigh(elements: List[ElementInput]) -> Boo
             return True
         if elem.type in [
             "zeroLengthND",
+            "RockingBC",
             "beamColumnJoint",
             "Joint2D",
             "LagrangeConstraint",
@@ -914,6 +915,8 @@ def _prepare_element_rayleigh(
             abort("Rayleigh damping element not found")
         var element = ids[override.tag]
         ref elem = elements[element]
+        if elem.type == "RockingBC":
+            continue
         if (
             elem.type_tag == ElementTypeTag.Truss or elem.type_tag == ElementTypeTag.ZeroLength
         ) and not elem.do_rayleigh:
@@ -1375,6 +1378,7 @@ def run_transient_nonlinear(
     ref fiber_section3d_index_by_id = model.assembly.fiber_section3d_index_by_id
     ref layered_shell_section_defs = model.assembly.layered_shell_section_defs
     ref shell_cache = domain.assembly.shell_cache
+    shell_cache.continuum.set_rocking_damping(rayleigh_beta_k, rayleigh, typed_elements)
     var base_has_transformation_mpc = model.has_transformation_mpc
     ref mpc_slave_dof = model.mpc_slave_dof
     ref mpc_row_offsets = model.mpc_row_offsets
@@ -1504,6 +1508,7 @@ def run_transient_nonlinear(
         or needs_trial_velocity
         or has_soil_materials
         or has_force_beam_column2d
+        or len(shell_cache.continuum.rocking_entries) > 0
         or (ndm == 3 and ndf == 6)
     )
     var parallel_numbering = uses_single_rank_graph_numberer(analysis.numberer_tag)

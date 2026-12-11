@@ -1350,9 +1350,26 @@ def handle[
                 rec.continuum_response = "localForce"
             elif response in ["sL", "slip"]:
                 rec.continuum_response = "sL"
-            elif response == "localDisplacements":
+            elif response in [
+                "localDisplacements",
+                "forceratioN",
+                "forceratioT",
+                "forceratioNmax",
+                "forceratioTmax",
+                "Dtmax",
+            ]:
                 rec.continuum_response = response
             else:
+                require(len(selected) == 1, "RockingBC distribution recorder requires one element")
+                var time_record = rec
+                time_record.type_tag = RecorderTypeTag.ContinuumResponse
+                time_record.continuum_response = "rockingDistributionResult"
+                add_element_recorder(s, time_record, selected[0], [], None)
+                rec.type_tag = RecorderTypeTag.ContinuumResponse
+                for field in ["Yup", "Up", "Ys", "S"]:
+                    rec.output = response + "_" + field + ".txt"
+                    rec.continuum_response = "rockingDistribution " + field
+                    add_element_recorder(s, rec, selected[0], [], None)
                 return Reply()
             rec.type_tag = RecorderTypeTag.ContinuumResponse
         elif all_beam_gt and len(selected) > 0:

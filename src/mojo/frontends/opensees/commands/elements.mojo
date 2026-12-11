@@ -495,6 +495,13 @@ def handle[
             var tolerance = 1.0e-14
             var iterations = 100
             var bilinear_period = 1
+            var relaxation = 1.0
+            var min_relaxation = 0.4
+            var tolerance_multiplier = 1.0
+            var normal_limit = 0.1
+            var tangent_limit = 10.0
+            var minimum_step = 1.0e-8
+            var limit_errors = False
             for i in range(12, n, 2):
                 require(i + 1 < n, "RockingBC option requires a value")
                 var option = args.word(i)
@@ -508,6 +515,20 @@ def handle[
                     require(args.integer(i + 1) == 1, "RockingBC alternate normal flexibility mode")
                 elif option == "-blevery":
                     bilinear_period = args.integer(i + 1)
+                elif option == "-af":
+                    relaxation = args.number(i + 1)
+                elif option == "-aflim":
+                    min_relaxation = args.number(i + 1)
+                elif option == "-convlimmult":
+                    tolerance_multiplier = args.number(i + 1)
+                elif option == "-NlimN":
+                    normal_limit = args.number(i + 1)
+                elif option == "-NlimT":
+                    tangent_limit = args.number(i + 1)
+                elif option == "-Dtlim":
+                    minimum_step = args.number(i + 1)
+                elif option == "-errorifNexceeds":
+                    limit_errors = args.integer(i + 1) != 0
                 else:
                     require(False, "RockingBC option is unavailable")
             element.rocking_bc = RockingBCParameters(
@@ -521,6 +542,13 @@ def handle[
                 tolerance,
                 iterations,
                 bilinear_period,
+                relaxation,
+                min(min_relaxation, relaxation),
+                tolerance_multiplier,
+                normal_limit,
+                tangent_limit,
+                minimum_step,
+                limit_errors,
             )
             append_element(s, element^)
             return Reply()

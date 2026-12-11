@@ -7822,6 +7822,13 @@ def _parse_case_elements(mut case_input: CaseInput, doc: JsonDocument, root: Int
                 _json_get_float(doc, elem, "convlim", 1.0e-14),
                 _json_get_int(doc, elem, "maxtries", 100),
                 _json_get_int(doc, elem, "blevery", 1),
+                _json_get_float(doc, elem, "af", 1.0),
+                _json_get_float(doc, elem, "aflim", 0.4),
+                _json_get_float(doc, elem, "convlimmult", 1.0),
+                _json_get_float(doc, elem, "NlimN", 0.1),
+                _json_get_float(doc, elem, "NlimT", 10.0),
+                _json_get_float(doc, elem, "Dtlim", 1.0e-8),
+                _json_get_int(doc, elem, "errorifNexceeds", 0) != 0,
             )
         if parsed.type == "BeamGT":
             parsed.beam_gt = BeamGTParameters(

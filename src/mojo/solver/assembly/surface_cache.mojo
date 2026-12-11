@@ -1516,6 +1516,7 @@ struct SurfaceAssemblyCache(Movable):
         var increment = time - self.material_committed_time
         self.shell.material_dt = increment
         self.continuum.material_dt = increment
+        self.continuum.set_rocking_time(time)
 
     def capture_initial_state(mut self):
         for i in range(len(self.up_quads)):

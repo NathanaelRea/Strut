@@ -75,6 +75,17 @@ struct StagedRecorderFiles(Movable):
             ref source = sources[tag]
             if source.path == "":
                 continue
+            ref recorder = input.recorders[i]
+            if recorder.continuum_response.startswith("rockingDistribution "):
+                var path = String(output_file_path(Path(output), recorder.output))
+                var stream = RecorderSink(path, 6, False, False, defer_open=True)
+                var sink = unsafe_alloc[RecorderSink](1)
+                sink.unsafe_write(stream^)
+                self.sinks.append(
+                    _StagedRecorderFile(sink, recorder.start_stage, recorder.end_stage)
+                )
+                recorder.sink = sink
+                continue
             if not self.sinks[tag]:
                 var path = String(output_file_path(Path(output), source.path))
                 var stream = RecorderSink(
@@ -88,7 +99,6 @@ struct StagedRecorderFiles(Movable):
                 )
                 var sink = unsafe_alloc[RecorderSink](1)
                 sink.unsafe_write(stream^)
-                ref recorder = input.recorders[i]
                 self.sinks[tag] = _StagedRecorderFile(
                     sink, recorder.start_stage, recorder.end_stage
                 )

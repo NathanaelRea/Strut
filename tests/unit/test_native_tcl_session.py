@@ -114,6 +114,39 @@ if {[nodeDisp 2 1] <= $previous} {error "small increment was skipped"}
     assert result.returncode == 0, result.stderr
 
 
+def test_rocking_bc_writes_distribution_sidecars(driver, tmp_path):
+    source = tmp_path / "case.tcl"
+    source.write_text("""wipe
+model basic -ndm 2 -ndf 3
+node 1 0 0
+node 2 0 1.3
+fix 1 1 1 1
+element RockingBC 1 2 1 9 500000 0 -4000 0.7 1 0
+recorder Element -file dummy.out -time -ele 1 contact
+record
+wipe
+""")
+    output = tmp_path / "out"
+    result = subprocess.run(
+        [driver, source, "--output", output],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    coordinates = [-0.35, -0.2625, -0.175, -0.0875, 0, 0.0875, 0.175, 0.2625, 0.35]
+    for field, expected in [
+        ("Ys", coordinates),
+        ("Yup", coordinates),
+        ("S", [0] * 9),
+        ("Up", [0] * 9),
+    ]:
+        (path,) = output.rglob(f"contact_{field}.txt")
+        assert [float(token) for token in path.read_text().split()] == expected
+    (dummy,) = output.rglob("dummy.out")
+    assert [float(token) for token in dummy.read_text().split()] == [0, 0]
+
+
 @pytest.mark.parametrize(
     ("mass_flag", "solver_option", "expected"),
     [
