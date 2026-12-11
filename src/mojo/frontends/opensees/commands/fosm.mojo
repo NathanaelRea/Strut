@@ -247,8 +247,9 @@ def save_importance_samples[
         ref rv = variables[tag]
         expect(tag in bindings, "sampling requires a parameter for random variable " + String(tag))
         rv_tags[rv.index] = tag
-        center[rv.index] = rv.to_standard_normal(rv.start_value)
-        host.set_parameter(bindings[tag], rv.start_value)
+        var start = rv.mean() if analysis_type == "responseStatistics" else rv.start_value
+        center[rv.index] = rv.to_standard_normal(start)
+        host.set_parameter(bindings[tag], start)
     if correlated:
         expect(
             len(transformation.cholesky) == count, "changed probability transformation dimension"

@@ -86,9 +86,11 @@ class ParallelTruss:
                 if name in {"uniaxialMaterial", "element", "timeSeries"}
                 else args[0]
             )
+            if name == "node":
+                args = self._node_without_mass(tag, args)
             self.definitions[name][tag] = args
         elif name == "mass":
-            self.masses[args[0]] = args[1:]
+            self.masses[args[0]] = tuple(self.call("nodeMass", args[:1]))
         elif name == "pattern":
             self.current_pattern = args[1]
             self.patterns[self.current_pattern] = (args, [])
@@ -97,6 +99,19 @@ class ParallelTruss:
         else:
             self.settings[name] = args
         return result
+
+    def _node_without_mass(self, tag, args):
+        # The native command has already validated options and numeric values.
+        kept = []
+        inline_mass = False
+        for arg in args:
+            if isinstance(arg, str):
+                inline_mass = arg.strip() in {"-mass", "-Mass"}
+            if not inline_mass:
+                kept.append(arg)
+        if len(kept) != len(args):
+            self.masses[tag] = tuple(self.call("nodeMass", (tag,)))
+        return tuple(kept)
 
     def analyze(self, args):
         local = None
@@ -165,10 +180,10 @@ class ParallelTruss:
         self.call("wipe", ())
         self.call("model", model)
         for name, tagged in definitions.items():
-            for args in tagged.values():
+            for tag, args in tagged.items():
+                if name == "node" and tag in masses:
+                    args = (*args, "-mass", *masses[tag])
                 self.call(name, args)
-        for node, mass in masses.items():
-            self.call("mass", (node, *mass))
         for args, loads in patterns.values():
             self.call("pattern", args)
             for load in loads:

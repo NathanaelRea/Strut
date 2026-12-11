@@ -75,6 +75,11 @@ def test_upstream_examples_inventory_and_benchmark_suite():
     assert "opensees_source_native_example1_truss" not in default_cases
     for case in suite:
         data = json.loads(case.metadata_path.read_text())
+        if data.get("entry_tcl", "").startswith(
+            "tests/fixtures/opensees/upstream/OpenSeesSource/EXAMPLES/"
+        ):
+            assert data.get("source_example_opt_in"), case.name
+            assert case.name not in default_cases
         if not data.get("enabled", True):
             assert data.get("disabled_reason"), case.name
         assert not (
