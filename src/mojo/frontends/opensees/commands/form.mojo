@@ -5,6 +5,7 @@ from .fosm import FosmHost, _format, _pad, _limit_state_tags
 from .random_variables import (
     RandomVariable,
     ReliabilityTransformation,
+    reliability_tag_order,
     _normal_cdf,
     normal_pdf,
     _normal_quantile,
@@ -447,8 +448,7 @@ def run_form[
     for tag in variables.keys():
         expect(tag in bindings, "FORM requires a parameter for each random variable")
         tags[variables[tag].index] = tag
-    var report_tags = tags.copy()
-    sort(report_tags)
+    var report_tags = reliability_tag_order(tags)
     var border = String("#######################################################################")
     var blank = String("#                                                                     #")
     var report = String()
@@ -624,14 +624,18 @@ def run_form[
                 "#  No convergence!                                                    #\n"
                 "#  Results shown for last iteration of analysis                       #\n"
             )
+        # The reference leaves the stream in fixed mode after each parameter table.
+        # Setting scientific as well prints the later failure probabilities in hexadecimal.
+        var later = len(settings.results) > 1
+        var scalar_format = String("%.5f" if later else "%.5g")
         report += (
             "#  Limit-state function value at start point: ......... "
-            + _format(start, "%.5g", 12)
+            + _format(start, scalar_format, 12)
             + "  #\n"
         )
         report += (
             "#  Limit-state function value at end point: ........... "
-            + _format(end, "%.5g", 12)
+            + _format(end, scalar_format, 12)
             + "  #\n"
         )
         report += (
@@ -646,12 +650,12 @@ def run_form[
         )
         report += (
             "#  Reliability index beta: ............................ "
-            + _format(beta, "%.5g", 12)
+            + _format(beta, scalar_format, 12)
             + "  #\n"
         )
         report += (
             "#  FO approx. probability of failure, pf1: ............ "
-            + _format(probability, "%.5e", 12)
+            + _format(probability, "%a" if later else "%.5e", 12)
             + "  #\n"
         )
         report += (

@@ -687,15 +687,42 @@ def rv_commands() -> List[String]:
     ]
 
 
+def add_reliability_tag(mut slots: List[Optional[Int]], tag: Int):
+    if 0 <= tag < len(slots) and not slots[tag]:
+        slots[tag] = tag
+        return
+    for i in range(len(slots)):
+        if not slots[i]:
+            slots[i] = tag
+            return
+
+
+def reliability_tag_order(tags: List[Int]) -> List[Int]:
+    # The release reinserts objects in slot order when its 256-slot array fills.
+    var slots = List[Optional[Int]](length=256, fill=None)
+    for i in range(len(tags)):
+        if i == len(slots):
+            var grown = List[Optional[Int]](length=2 * i, fill=None)
+            for tag in slots:
+                if tag:
+                    add_reliability_tag(grown, tag.value())
+            slots = grown^
+        add_reliability_tag(slots, tags[i])
+    var ordered: List[Int] = []
+    for tag in slots:
+        if tag:
+            ordered.append(tag.value())
+    return ordered^
+
+
 def random_variable_command[
     A: CommandArgs
 ](mut variables: Dict[Int, RandomVariable], command: String, args: A) raises -> Reply:
     if command == "getRVTags":
-        var tags = List[Int]()
+        var tags = List[Int](length=len(variables), fill=0)
         for tag in variables.keys():
-            tags.append(tag)
-        sort(tags)
-        return Reply(tags^)
+            tags[variables[tag].index] = tag
+        return Reply(reliability_tag_order(tags))
     var tag = args.integer(1)
     if command == "randomVariable":
         expect(tag not in variables, "duplicate random variable")
@@ -824,7 +851,8 @@ struct ReliabilityTransformation(Movable):
                     expect(value > 0.0, "Nataf correlation matrix must be positive definite")
                     factor[i][j] = sqrt(value)
                 else:
-                    factor[i][j] = value / factor[j][j]
+                    # DPOTRF scales each off-diagonal column by the reciprocal pivot.
+                    factor[i][j] = value * (1.0 / factor[j][j])
         return factor^
 
     def apply[

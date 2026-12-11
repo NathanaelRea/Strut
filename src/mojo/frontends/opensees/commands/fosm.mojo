@@ -2,7 +2,12 @@ from std.ffi import external_call
 from std.math import sqrt, exp
 from std.pathlib import Path
 from frontends.opensees.args import CommandArgs, expect
-from .random_variables import ReliabilityTransformation, RandomVariable, _normal_quantile
+from .random_variables import (
+    ReliabilityTransformation,
+    RandomVariable,
+    _normal_quantile,
+    reliability_tag_order,
+)
 
 
 trait FosmHost:
@@ -25,7 +30,8 @@ trait FosmHost:
 
 
 def _format(value: Float64, var format: String, width: Int) -> String:
-    var buffer = Array[Byte, 80](uninitialized=True)
+    # A fixed-format Float64 can have 309 digits before the decimal point.
+    var buffer = Array[Byte, 384](uninitialized=True)
     var size = external_call["strfromd", Int32](
         buffer.unsafe_ptr(), UInt(len(buffer)), format.as_c_string_span().ptr(), value
     )
@@ -65,8 +71,7 @@ def run_fosm[
     for tag in variables.keys():
         expect(tag in bindings, "FOSM requires a parameter for random variable " + String(tag))
         rv_tags[variables[tag].index] = tag
-    var report_tags = rv_tags.copy()
-    sort(report_tags)
+    var report_tags = reliability_tag_order(rv_tags)
     var lsf_tags = _limit_state_tags(transformation)
     var means: List[Float64] = []
     var deviations: List[Float64] = []
