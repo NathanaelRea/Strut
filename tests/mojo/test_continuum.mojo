@@ -1,3 +1,11 @@
+from elements.rocking_bc_distribution import (
+    ELASTIC,
+    OPEN,
+    RockingDistribution,
+    RockingDistributionTrial,
+    RockingSample,
+    redistribute_rocking_interval,
+)
 from std.math import sqrt
 from materials.drucker_prager import (
     DruckerPragerDefinition,
@@ -117,6 +125,7 @@ def test_continuum(kind: String) raises:
 
 
 def main() raises:
+    test_rocking_open_interval_preserves_committed_toe_offset()
     test_quad4_plane_response()
     test_drucker_prager_history()
     test_sspbrick_warped_mass()
@@ -259,3 +268,39 @@ def test_pdmy02_stationary_stage_entry() raises:
     assert_equal(state._active_t, 0)
     assert_almost_equal(tangent[0], 9569.398272598639, atol=1.0e-9)
     assert_almost_equal(tangent[21], 2392.3495681496597, atol=1.0e-9)
+
+
+def test_rocking_open_interval_preserves_committed_toe_offset() raises:
+    # Toe distribution measured from pinned OpenSees 3.8.0 immediately before
+    # the first differing commit. The final stress sample supplies the span.
+    var stresses: List[RockingSample] = [
+        RockingSample(-1.0, -7.086209167190326e-10),
+        RockingSample(-0.9999208600536257, -2.676399164609687e-07),
+        RockingSample(-0.9998979095835284, -5.181686065012691e-06),
+        RockingSample(-0.9998951337899221, -5.7760258681809056e-06),
+        RockingSample(-0.9998949061417771, -5.856294852557891e-06),
+        RockingSample(-0.8571428571428572, -0.0),
+    ]
+    var offsets: List[RockingSample] = [
+        RockingSample(-1.0, -0.0009776465438435381),
+        RockingSample(-0.9999208600536257, -0.0009697399379782833),
+        RockingSample(-0.9998979095835284, -0.0009674470337018124),
+        RockingSample(-0.9998951337899221, -0.0009671697138035888),
+        RockingSample(-0.9998949061417771, -0.0009671469702708084),
+        RockingSample(-0.8571428571428572, 0.0),
+    ]
+    var opening: List[Float64] = [
+        1.440691939073417e-06,
+        1.6741799373606128e-07,
+        1.8105989463591803e-08,
+        4.743527664309475e-11,
+        8.867376166568457e-19,
+        0.0,
+    ]
+    var categories: List[Int] = [OPEN, OPEN, OPEN, OPEN, ELASTIC]
+    var trial = RockingDistributionTrial(
+        RockingDistribution(stresses^, offsets^), opening^, categories^
+    )
+    var fitted = redistribute_rocking_interval(trial, -0.001)
+    assert_equal(fitted.offsets[1].coordinate, -0.9998978887885553)
+    assert_equal(fitted.offsets[1].value, -0.0009674449561459867)

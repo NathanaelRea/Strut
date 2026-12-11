@@ -189,9 +189,9 @@ def redistribute_rocking_interval(
                 if len(fitted_width) == 3:
                     var knot = fitted_width[1].copy()
                     var offset = offsets[first].interpolate(offsets[stop], knot.coordinate)
-                    offset += (
-                        fitted_width[0].interpolate(fitted_width[2], knot.coordinate) - knot.value
-                    )
+                    offset = (
+                        offset + fitted_width[0].interpolate(fitted_width[2], knot.coordinate)
+                    ) - knot.value
                     if yield_strain <= fitted[1].value / scale <= 0.0 and offset <= 0.0:
                         fitted_offsets.append(RockingSample(knot.coordinate, offset))
                     else:
