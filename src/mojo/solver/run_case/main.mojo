@@ -1027,6 +1027,7 @@ def run_case_input(
                             )
                     if op == "analyze":
                         if not command.resume_integrator:
+                            transient_state.explicit_half_velocity.clear()
                             transient_state.trbdf3 = None
                         if command.reset_algorithm_stats:
                             step_result.reset_algorithm_stats()
@@ -1173,6 +1174,8 @@ def run_case_input(
                             if reduced_quad_domain.removed_elements[elem_id_to_index[element]]:
                                 abort("remove the recorder before removing its element")
                     stage_recorders.append(recorder)
+            if stage.analysis.integrator_tag != IntegratorTypeTag.ExplicitDifference:
+                transient_state.explicit_half_velocity.clear()
             if stage.analysis.integrator_tag != IntegratorTypeTag.TRBDF3:
                 transient_state.trbdf3 = None
             transient_state.stage = stage_idx

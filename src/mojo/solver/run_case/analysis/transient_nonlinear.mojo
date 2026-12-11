@@ -1851,6 +1851,7 @@ def run_transient_nonlinear(
     var a2 = 0.0 if matrix_only else 1.0 / (beta * dt)
     var a3 = 1.0 / (2.0 * beta) - 1.0
     var integration = TransientIntegrator(analysis, free_count)
+    var explicit_difference = integration.tag == IntegratorTypeTag.ExplicitDifference
     if integration.tag == IntegratorTypeTag.TRBDF3 and transient_state.trbdf3:
         var history = transient_state.trbdf3.take()
         if history.dt == dt and len(history.u_previous) == free_count:
@@ -1858,6 +1859,9 @@ def run_transient_nonlinear(
             swap(integration.u_previous, history.u_previous)
             swap(integration.u_older, history.u_older)
             swap(integration.v_previous, history.v_previous)
+    if explicit_difference and len(transient_state.explicit_half_velocity) == free_count:
+        integration.same_dt_steps = 1
+        swap(integration.v_previous, transient_state.explicit_half_velocity)
     if integration.single_update and not one_correction:
         abort(analysis.integrator_type + " requires algorithm Linear")
     var uses_explicit_diagonal = (
@@ -3841,7 +3845,8 @@ def run_transient_nonlinear(
 
         if converged:
             if not standard_newmark:
-                integration.commit(u_n, v_n, a_n, u_f, v_trial, a_trial)
+                if not explicit_difference:
+                    integration.commit(u_n, v_n, a_n, u_f, v_trial, a_trial)
                 reaction_internal_current = False
             if incremental_newmark:
                 copy_float64_contiguous(v_f, v_trial, free_count)
@@ -4004,6 +4009,8 @@ def run_transient_nonlinear(
                 + ")"
             )
 
+        if explicit_difference:
+            integration.commit(u_n, v_n, a_n, u_f, v_trial, a_trial)
         if accepted_sweep.needed:
             reaction_internal_current = True
             if need_comm_tangent:
@@ -4275,6 +4282,8 @@ def run_transient_nonlinear(
             integration.u_older.copy(),
             integration.v_previous.copy(),
         )
+    if explicit_difference and integration.same_dt_steps > 0:
+        swap(transient_state.explicit_half_velocity, integration.v_previous)
     domain.set_asd_t3_damping_step(t, 0.0, time_series, time_series_values, time_series_times)
     collect_linear_solver_stats(backend, runtime_metrics)
     session.band_general_expect_pivot = backend.band_general_expect_pivot

@@ -213,10 +213,8 @@ def test_opensees_source_python_inventory():
 
 
 def source_example_params():
-    for case in sorted(source_examples().keys() - {FULL_BEARING_CASE}):
+    for case in sorted(source_examples().keys() - {FULL_BEARING_CASE, SOURCE_MPI_CASE}):
         reason = SOURCE_STRUT_FAILURES.get(case)
-        if case == SOURCE_MPI_CASE:
-            reason = SOURCE_UNBENCHMARKABLE[case]
         marks = (
             pytest.mark.xfail(strict=True, raises=ExpectedExampleFailure, reason=reason)
             if reason
@@ -240,12 +238,6 @@ def test_opensees_source_python_examples(
     baseline = tmp_path / "reference"
     baseline.mkdir()
     expected = capture(case, source_reference_backend, baseline, env=CPU_ENV)
-    if case == SOURCE_MPI_CASE:
-        if any(
-            call["name"] == "getNP" and call.get("return") == 1
-            for call in expected.calls
-        ):
-            raise ExpectedExampleFailure(SOURCE_UNBENCHMARKABLE[case])
     if case == "source_solverdomainchange":
         # The release accepts the example but fails at UmfPack's domain resizing.
         # Keep the prescribed assertions for every other upstream solver.
@@ -272,12 +264,17 @@ def test_opensees_source_python_examples(
 if launcher := os.getenv(MPI_LAUNCHER_ENV):
 
     @pytest.mark.requires_pinned_fixtures(SOURCE_FIXTURE)
-    def test_opensees_source_python_mpi(source_reference_backend, tmp_path):
-        # capture verifies both ranks joined, solved each step and returned node 4's response.
-        capture(
-            SOURCE_MPI_CASE,
-            source_reference_backend,
-            tmp_path,
-            env=CPU_ENV,
-            mpi_launcher=launcher,
+    def test_opensees_source_python_mpi(
+        source_reference_backend, strut_backend, tmp_path
+    ):
+        baseline = tmp_path / "reference"
+        baseline.mkdir()
+        actual_path = tmp_path / "actual"
+        actual_path.mkdir()
+        options = {"env": CPU_ENV, "mpi_launcher": launcher}
+        expected = capture(
+            SOURCE_MPI_CASE, source_reference_backend, baseline, **options
         )
+        actual = capture(SOURCE_MPI_CASE, strut_backend, actual_path, **options)
+        failures = compare(expected, actual)
+        assert not failures, "\n".join([*failures, actual.stdout, actual.stderr])

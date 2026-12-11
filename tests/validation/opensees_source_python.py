@@ -30,7 +30,6 @@ SOURCE_MPI_CASE = "source_example_mpi_paralleltruss_explicit"
 MPI_LAUNCHER_ENV = "STRUT_OPENSEESPY_MPI_LAUNCHER"
 FULL_BEARING_CASE = "source_triplefrictionpendulumx_transient"
 SOURCE_UNBENCHMARKABLE = {
-    SOURCE_MPI_CASE: "The script requires two MPI ranks and Strut exposes one.",
     FULL_BEARING_CASE: "The full published transient is an opt-in diagnostic because the pinned wheel can crash or hang.",
     "source_reliability_portalframe": "The pinned wheel's FORM analysis does not converge.",
     "source_solverdomainchange": "The pinned wheel fails the repeated UmfPack resize assertions.",
@@ -38,7 +37,7 @@ SOURCE_UNBENCHMARKABLE = {
 
 
 def check_mpi_rank(rank, calls):
-    """Check that a wheel rank solved the published two-rank truss model."""
+    """Check that a rank solved the published two-rank truss model."""
     by_name = {call["name"]: call for call in calls}
     if (
         by_name.get("getPID", {}).get("return") != rank

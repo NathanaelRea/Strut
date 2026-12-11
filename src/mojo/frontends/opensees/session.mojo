@@ -488,7 +488,16 @@ struct OpenSeesSession:
             node_states=node_states^,
             reset_algorithm_stats=self.query_algorithm_fresh,
             reset_system=reset_system,
-            resume_integrator=(path or (transient and tag == IntegratorTypeTag.TRBDF3))
+            resume_integrator=(
+                path
+                or (
+                    transient
+                    and (
+                        tag == IntegratorTypeTag.TRBDF3
+                        or (tag == IntegratorTypeTag.ExplicitDifference and not self.system_changed)
+                    )
+                )
+            )
             and not self.integrator_changed,
             refresh_static_reference=self.pattern_changed,
             recorders=recorder_input^,
@@ -2467,6 +2476,13 @@ struct OpenSeesSession:
             if command == "integrator" or command == "wipeAnalysis":
                 self.integrator_changed = True
                 self.failed_increment = None
+            elif (
+                command in ["numberer", "analysis", "constraints"]
+                and self.builder.analysis_state.integrator
+                and self.builder.analysis_state.integrator.value().integrator_tag
+                == IntegratorTypeTag.ExplicitDifference
+            ):
+                self.integrator_changed = True
         elif command == "recorder":
             self.recorder_changed = True
             self.settings_changed = True

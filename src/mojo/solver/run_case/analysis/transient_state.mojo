@@ -20,6 +20,7 @@ struct HHTEndpointHistory(Copyable, Movable):
 
 
 struct TransientState(Movable):
+    var explicit_half_velocity: List[Float64]
     var trbdf3: Optional[TRBDF3History]
     var hht: Optional[HHTEndpointHistory]
     var velocity: List[Float64]
@@ -28,6 +29,7 @@ struct TransientState(Movable):
     var stage: Int
 
     def __init__(out self, dofs: Int, recorders: Int):
+        self.explicit_half_velocity = []
         self.trbdf3 = None
         self.hht = None
         self.velocity = []

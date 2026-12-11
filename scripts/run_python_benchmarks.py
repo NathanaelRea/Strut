@@ -201,7 +201,7 @@ def main():
     parser.add_argument(
         "--mpi-launcher",
         type=Path,
-        help="Use this MPICH-compatible mpiexec for the explicit two-rank reference case.",
+        help="Use this MPICH-compatible mpiexec for the explicit two-rank case.",
     )
     parser.add_argument("--repeat", type=int, default=3)
     parser.add_argument("--warmup", type=int, default=1)
@@ -215,8 +215,6 @@ def main():
         parser.error("--repeat must be positive and --warmup nonnegative")
     if args.benchmark_suite and args.case:
         parser.error("--benchmark-suite cannot be combined with --case")
-    if args.mpi_launcher and args.engine != "openseespy":
-        parser.error("--mpi-launcher requires --engine openseespy")
     if args.mpi_launcher and args.case and SOURCE_MPI_CASE not in args.case:
         parser.error(f"--mpi-launcher applies to {SOURCE_MPI_CASE}")
     needs_docs = not args.benchmark_suite and (
@@ -229,16 +227,14 @@ def main():
     source_cases = [
         case
         for case in source_examples()
-        if (
-            case not in SOURCE_UNBENCHMARKABLE
-            or (case == SOURCE_MPI_CASE and args.mpi_launcher)
-        )
+        if case not in SOURCE_UNBENCHMARKABLE
+        and (case != SOURCE_MPI_CASE or args.mpi_launcher)
         and (args.engine == "openseespy" or case not in SOURCE_STRUT_FAILURES)
     ]
     if args.benchmark_suite:
         available = source_cases
     else:
-        if args.case or os.getenv("STRUT_RUN_SOURCE_EXAMPLES") == "1":
+        if args.case or os.getenv("STRUT_RUN_SOURCE_EXAMPLES", "1") == "1":
             selected_source_cases = source_cases
         elif args.mpi_launcher:
             selected_source_cases = [SOURCE_MPI_CASE]
@@ -262,7 +258,11 @@ def main():
         if Path(case).suffix == ".json" and Path(case).is_file()
     }
     if unknown := set(selected) - set(available) - sources.keys():
-        reasons = SOURCE_STRUT_FAILURES | SOURCE_UNBENCHMARKABLE
+        reasons = (
+            SOURCE_STRUT_FAILURES
+            | SOURCE_UNBENCHMARKABLE
+            | {SOURCE_MPI_CASE: "The published script requires --mpi-launcher."}
+        )
         details = "; ".join(
             f"{case}: {reasons[case]}" if case in reasons else case
             for case in sorted(unknown)

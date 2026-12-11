@@ -261,6 +261,12 @@ def capture(
     )
     from openseespy_examples import examples, stage_example
 
+    if case == SOURCE_MPI_CASE and mpi_launcher is None:
+        raise ValueError(f"{case} requires a two-rank MPI launcher")
+    if mpi_launcher is not None and (
+        case != SOURCE_MPI_CASE or backend not in {REFERENCE_BACKEND, STRUT_BACKEND}
+    ):
+        raise ValueError("MPI capture is available only for the source MPI case")
     workdir = workspace / "work"
     source = source_examples().get(case)
     example = examples().get(case)
@@ -283,10 +289,6 @@ def capture(
     traces = [trace]
     launcher = []
     if mpi_launcher is not None:
-        if case != SOURCE_MPI_CASE or backend != REFERENCE_BACKEND:
-            raise ValueError(
-                "MPI capture is available only for the source MPI case on the pinned wheel"
-            )
         mode = "mpi-example"
         traces = [workspace / f"rank-{rank}" / trace.name for rank in range(2)]
         for rank_trace in traces:
@@ -639,6 +641,7 @@ def main():
     parser.add_argument("case", choices=[*cases(), *examples(), *source_examples()])
     parser.add_argument("--backend", default=STRUT_BACKEND)
     parser.add_argument("--compare", action="store_true")
+    parser.add_argument("--mpi-launcher", type=Path)
     parser.add_argument(
         "--output", type=Path, help="Save the trace and recorder files here."
     )
@@ -650,12 +653,25 @@ def main():
         actual = root / "actual"
         actual.mkdir()
         heavy = args.case in EXAMPLE_HEAVY
-        result = capture(args.case, args.backend, actual, timeout=180 if heavy else 60)
+        mpi_launcher = args.mpi_launcher.resolve() if args.mpi_launcher else None
+        result = capture(
+            args.case,
+            args.backend,
+            actual,
+            timeout=180 if heavy else 60,
+            mpi_launcher=mpi_launcher,
+        )
         if args.compare and (heavy or args.case in source_examples()):
             require_reference_backend()
             baseline = root / "reference"
             baseline.mkdir()
-            expected = capture(args.case, REFERENCE_BACKEND, baseline, timeout=180)
+            expected = capture(
+                args.case,
+                REFERENCE_BACKEND,
+                baseline,
+                timeout=180,
+                mpi_launcher=mpi_launcher,
+            )
         elif args.compare:
             expected = reference(args.case)
         if args.output:
