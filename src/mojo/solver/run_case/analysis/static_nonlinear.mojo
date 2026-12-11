@@ -278,8 +278,20 @@ def _static_displacement_control_residual(
     )
     if has_transformation_mpc:
         F_int = _collapse_vector_by_mpc(F_int, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool)
-    for i in range(free_count):
-        residual_aug[i] = F_const_free[i] + load_scale * F_pattern_free[i] - F_int[free[i]]
+    if loads.has_uniform_excitation():
+        var active: List[Float64] = []
+        loads.static_excitation_at(
+            domain_time,
+            has_transformation_mpc,
+            mpc_coeff_pool,
+            active,
+            assembly_state.shell_cache.frame_masses,
+        )
+        for i in range(free_count):
+            residual_aug[i] = active[free[i]] - F_int[free[i]]
+    else:
+        for i in range(free_count):
+            residual_aug[i] = F_const_free[i] + load_scale * F_pattern_free[i] - F_int[free[i]]
     residual_aug[free_count] = attempt_target - u[control_idx]
 
 
@@ -2076,6 +2088,8 @@ def run_static_nonlinear_displacement_control(
             current_du_step = session.displacement_increment.value()
             du_last_iters = session.displacement_iterations
 
+    var uniform_excitation = loads.has_uniform_excitation()
+    var excitation_load: List[Float64] = []
     var load_factor = analysis.start_time
     var path_previous_increment = session.path_increment
     var has_pattern_reference_load = False
@@ -2093,6 +2107,7 @@ def run_static_nonlinear_displacement_control(
         abort(integrator_name + " reference load is zero")
     if (
         not has_pattern_reference_load
+        and not uniform_excitation
         and len(loads.pattern_elements) == 0
         and not has_fiber_beam_column2d
     ):
@@ -2115,6 +2130,7 @@ def run_static_nonlinear_displacement_control(
         not path_active
         and (
             session.enabled
+            or uniform_excitation
             or use_domain_reference
             or signed_bounds
             or initial_predictor
@@ -2640,6 +2656,16 @@ def run_static_nonlinear_displacement_control(
                         if use_penalty and refresh_tangent:
                             for slot in range(len(penalty.stiffness)):
                                 sparse_assembler.values[slot] += penalty.stiffness[slot]
+                        if uniform_excitation:
+                            loads.static_excitation_at(
+                                load_factor,
+                                has_transformation_mpc,
+                                mpc_coeff_pool,
+                                excitation_load,
+                                shell_cache.frame_masses,
+                            )
+                            for i in range(free_count):
+                                F_const_free[i] = excitation_load[free[i]]
                         var load_ext_scale = load_scale
                         if iteration_algorithm_mode == NonlinearAlgorithmMode.Newton:
                             if refresh_tangent:
@@ -2933,12 +2959,25 @@ def run_static_nonlinear_displacement_control(
                                     var unit_load_scale = load_scale_derivative * (
                                         load_factor + 1.0
                                     )
-                                    for i in range(free_count):
-                                        aug_load_column_free[i] = (
-                                            F_const_free[i]
-                                            + unit_load_scale * F_pattern_free[i]
-                                            - F_int[free[i]]
+                                    if uniform_excitation:
+                                        loads.static_excitation_at(
+                                            load_factor + 1.0,
+                                            has_transformation_mpc,
+                                            mpc_coeff_pool,
+                                            excitation_load,
+                                            shell_cache.frame_masses,
                                         )
+                                        for i in range(free_count):
+                                            aug_load_column_free[i] = (
+                                                excitation_load[free[i]] - F_int[free[i]]
+                                            )
+                                    else:
+                                        for i in range(free_count):
+                                            aug_load_column_free[i] = (
+                                                F_const_free[i]
+                                                + unit_load_scale * F_pattern_free[i]
+                                                - F_int[free[i]]
+                                            )
                                     if use_penalty:
                                         penalty.update_targets(
                                             load_factor + 1.0,
@@ -3484,7 +3523,16 @@ def run_static_nonlinear_displacement_control(
 
         var final_load_scale = load_scale_derivative * load_factor
         if has_reaction_recorder:
-            loads.reference_nodal[False](final_load_scale, F_step)
+            if uniform_excitation:
+                loads.static_excitation_at(
+                    load_factor,
+                    has_transformation_mpc,
+                    mpc_coeff_pool,
+                    F_step,
+                    shell_cache.frame_masses,
+                )
+            else:
+                loads.reference_nodal[False](final_load_scale, F_step)
         if has_pattern_element_loads:
             active_element_load_state = loads.reference_elements(final_load_scale)
         profile.open(PROFILE_FRAME_UNIAXIAL_COPY_RESET)

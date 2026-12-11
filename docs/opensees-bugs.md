@@ -2627,6 +2627,13 @@ The single-tag form in `SRC/tcl/commands.cpp::getEleClassTags` and `SRC/interpre
 - **Strut** Uses the incremental load vector and solves the displacement constraint directly.
 - **Tests** `strut_parity_material_ductile_fracture` uses a reference load of 1000 at the control DOF. The fixture keeps both fracture events and all 272 prescribed steps.
 
+## DisplacementControl can use a near-zero UniformExcitation reference
+
+- **Source** `analysis/integrator/DisplacementControl.cpp:227–253,514–538`, `domain/pattern/EarthquakePattern.cpp:73–104`, and `domain/pattern/TrigSeries.cpp:156–171`.
+- **Effect** The sine series in the upstream HystereticPoly example gives a tiny floating-point acceleration at the integrator's initial reference time of 1. The solve accepts that nonzero direction and advances pseudo-time outside the excitation interval. Pinned Tcl reaches approximately `5.89e15` after 100 steps.
+- **Strut** Evaluates the excitation at the same domain time plus one when forming the reference and evaluates the actual excitation at each trial time.
+- **Tests** `opensees_source_hysteretic_poly` compares all 500 recorded displacement, reaction, stress, strain, and tangent samples.
+
 ## ASDPlasticMaterial3D Forward Euler aliases the plastic flow direction during correction
 
 - **Source** `SRC/material/nD/ASDPlasticMaterial3D/ASDPlasticMaterial3D.h:1327–1339` and the static return buffers in `PlasticFlowDirections/DruckerPrager_PF.h:50–87` and `PlasticFlowDirections/VonMises_PF.h:50–69`.

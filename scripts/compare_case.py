@@ -191,11 +191,20 @@ def _compare_output_file(
     response_scale_floor=0,
     allow_empty=False,
     allow_infinity=False,
+    expected_empty_rows=None,
 ):
     for path, engine in ((ref_file, "reference"), (strut_file, "strut")):
         if not path.is_file():
             failures.append(f"missing {engine} output: {path}")
             return None
+    if expected_empty_rows is not None:
+        for path in (ref_file, strut_file):
+            rows = path.read_text().splitlines()
+            if len(rows) != expected_empty_rows or any(row.strip() for row in rows):
+                failures.append(
+                    f"{label}: expected {expected_empty_rows} blank rows in {path}"
+                )
+        return None
     if allow_empty and ref_file.stat().st_size == strut_file.stat().st_size == 0:
         return None
 
@@ -454,6 +463,8 @@ def _load_direct_tcl_case_data(
         if missing:
             raise SystemExit(f"Missing Strut Tcl outputs: {', '.join(sorted(missing))}")
         for path in manifest.get("compare_files", []):
+            outputs.setdefault(path, {})
+        for path in manifest.get("parity_empty_query_rows", {}):
             outputs.setdefault(path, {})
         if not outputs:
             raise SystemExit(
@@ -743,6 +754,9 @@ def _compare_output_dirs(
                 allow_infinity=(
                     rec.get("replay")
                     and filename in data.get("parity_signed_infinity_recorders", ())
+                ),
+                expected_empty_rows=data.get("parity_empty_query_rows", {}).get(
+                    filename
                 ),
                 **file_options,
                 **options,

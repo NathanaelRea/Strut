@@ -727,6 +727,7 @@ def _beam_column3d_element_force_global(
                 sec.elastic_force,
                 sec.mixed_elastic,
                 sec.mixed_geom_nonlinear,
+                section_load_quadrature=True,
                 bending_y=sec.bending_y,
                 bending_z=sec.bending_z,
             )
@@ -972,6 +973,7 @@ def _evaluate_uniaxial_for_recorder(
         UniMaterialTypeTag.ASDSteel1D,
         UniMaterialTypeTag.GMGCyclicReinforcedConcrete,
         UniMaterialTypeTag.OOHysteretic,
+        UniMaterialTypeTag.HystereticPoly,
         UniMaterialTypeTag.SLModel,
         UniMaterialTypeTag.Masonry,
         UniMaterialTypeTag.DowelType,
@@ -1007,6 +1009,7 @@ def _evaluate_uniaxial_for_recorder(
                 UniMaterialTypeTag.ASDSteel1D,
                 UniMaterialTypeTag.GMGCyclicReinforcedConcrete,
                 UniMaterialTypeTag.OOHysteretic,
+                UniMaterialTypeTag.HystereticPoly,
                 UniMaterialTypeTag.SLModel,
                 UniMaterialTypeTag.Masonry,
                 UniMaterialTypeTag.DowelType,
@@ -3288,6 +3291,10 @@ def _beam_column3d_section_response(
         or has_shear
         or elem.cbdi.enabled()
         or curvature_interpolation
+        or (
+            0 <= elem_index < len(elem_load_offsets) - 1
+            and elem_load_offsets[elem_index] < elem_load_offsets[elem_index + 1]
+        )
     ):
         var scratch = ForceBeamColumn3dScratch()
         var stiffness: List[List[Float64]] = []
@@ -3327,6 +3334,7 @@ def _beam_column3d_section_response(
             sec.elastic_force,
             sec.mixed_elastic,
             sec.mixed_geom_nonlinear,
+            section_load_quadrature=True,
         )
         var q = scratch.mixed_section_force if sec.mixed_elastic else scratch.elastic_basic_force
         var sp = beam3d_section_load_response(

@@ -3333,7 +3333,11 @@ def spatial_hinge_beam[A: CommandArgs](mut builder: CaseBuilder, count: Int, wor
         var supported = False
         for section in builder.input.sections:
             if section.id == tag:
-                supported = section.type in ["ElasticSection3d", "AggregatorSection3d"]
+                supported = section.type in [
+                    "ElasticSection3d",
+                    "AggregatorSection3d",
+                    "FiberSection3d",
+                ]
                 break
         require(supported, "3D beamWithHinges requires elastic end sections")
     var interior = SectionInput()

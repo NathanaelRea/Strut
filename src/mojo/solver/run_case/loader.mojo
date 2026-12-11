@@ -2338,10 +2338,15 @@ def load_case_state_from_input(
                 )
                 source = _coerce_aggregator_section3d_for_beam_column(
                     source, typed_sections_by_id, uniaxial_defs, uniaxial_def_by_id
+                ) if source.base_section >= 0 else elastic_aggregator_3d(
+                    source, uniaxial_defs, uniaxial_def_by_id
                 )
             if source.mixed_point_count > 0:
                 abort("mixedBeamColumn integration section must reference a base section")
-            var point = MixedPointSection(order, source.G * source.J, state_offset)
+            var modulus = source.beam_shear_modulus(
+                ElementTypeTag.ForceBeamColumn3d
+            ) if sec.spatial_hinge else source.G
+            var point = MixedPointSection(order, modulus * source.J, state_offset)
             if sec.elastic_force:
                 point.shear_y = source.shear_rigidity_y
                 point.shear_z = source.shear_rigidity_z
@@ -2354,6 +2359,13 @@ def load_case_state_from_input(
                     point.initial_tangent[2][2] = source.E * source.Iy
             elif is_3d and source.type == "FiberSection3d":
                 ref definition = fiber_section3d_defs[fiber_section3d_index_by_id[point_id]]
+                if sec.spatial_hinge:
+                    if definition.nd_section:
+                        raise Error("3D beamWithHinges requires uniaxial fiber end sections")
+                    if definition.added_shear_flexibility_y != 0.0:
+                        point.shear_y = 1.0 / definition.added_shear_flexibility_y
+                    if definition.added_shear_flexibility_z != 0.0:
+                        point.shear_z = 1.0 / definition.added_shear_flexibility_z
                 for f in range(definition.fiber_count):
                     var fiber = fiber_section3d_cells[definition.fiber_offset + f]
                     var material = uniaxial_defs[fiber.def_index]
@@ -2383,6 +2395,8 @@ def load_case_state_from_input(
                 abort("mixedBeamColumn integration section dimensions must match the element")
             state_offset += len(point.fibers)
             points.append(point^)
+        if sec.spatial_hinge and has_nonelastic:
+            raise Error("3D beamWithHinges requires elastic fiber end sections")
         if is_3d:
             var definition = FiberSection3dDef()
             definition.spatial_hinge = sec.spatial_hinge

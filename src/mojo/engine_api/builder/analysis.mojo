@@ -103,7 +103,13 @@ def analyze(
             self.analysis_state.static_analysis
             and not dt
             and self.analysis_state.static_integrator
-            and self.input.pattern.type_tag == PatternTypeTag.Plain
+            and (
+                self.input.pattern.type_tag == PatternTypeTag.Plain
+                or (
+                    integrator_tag == IntegratorTypeTag.DisplacementControl
+                    and self.input.pattern.type_tag == PatternTypeTag.UniformExcitation
+                )
+            )
         )
         stage.analysis.type = "static_nonlinear"
         stage.analysis.type_tag = AnalysisTypeTag.StaticNonlinear
