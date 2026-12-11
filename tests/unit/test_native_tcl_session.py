@@ -316,14 +316,16 @@ foreach response {disp vel accel} {
 
 
 @pytest.mark.parametrize("mode", ["--interactive-tcl", "--input-tcl"])
+@pytest.mark.parametrize("series_tag", [87, 2])
 def test_undefined_recorder_time_series_is_bound_at_registration(
-    driver, tmp_path, mode
+    driver, tmp_path, mode, series_tag
 ):
     script = TRUSS.replace(
         "recorder Node -file disp.out -time -node 2 -dof 1 disp",
-        """recorder Node -file missing.out -time -timeSeries 87 -node 2 -dof 1 disp
-timeSeries Linear 87 -factor 2
-recorder Node -file available.out -time -timeSeries 87 -node 2 -dof 1 disp
+        f"""pattern Plain 2 1 -fact 2 {{}}
+recorder Node -file missing.out -time -timeSeries {series_tag} -node 2 -dof 1 disp
+timeSeries Linear {series_tag} -factor 2
+recorder Node -file available.out -time -timeSeries {series_tag} -node 2 -dof 1 disp
 timeSeries Linear 0 -factor 1000
 recorder Node -file sentinel.out -time -timeSeries 0 -node 2 -dof 1 disp""",
     )
@@ -338,7 +340,7 @@ recorder Node -file sentinel.out -time -timeSeries 0 -node 2 -dof 1 disp""",
     )
     assert (
         result.stderr.count(
-            "TimeSeries *getTimeSeries(int tag) - none found with tag: 87"
+            f"TimeSeries *getTimeSeries(int tag) - none found with tag: {series_tag}"
         )
         == 1
     )

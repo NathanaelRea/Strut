@@ -1,3 +1,4 @@
+from .patterns import has_explicit_series
 from .log_file import write_diagnostic
 from .element_responses import (
     planar_beam_response,
@@ -87,7 +88,7 @@ def collect_ids[A: CommandArgs](args: A, var i: Int, n: Int) -> List[Int]:
 def _recorder_series_tag(s: CaseBuilder, tag: Int) raises -> Int:
     if tag == 0 or tag == -1:
         return -1
-    if tag in s.patterns_state.series:
+    if has_explicit_series(s, tag):
         return tag
     write_diagnostic(
         String("TimeSeries *getTimeSeries(int tag) - none found with tag: ", tag, "\n")

@@ -1,6 +1,4 @@
 import pytest
-from strut._native import call
-from strut._parallel import ParallelTruss
 
 
 class TwoPartitions:
@@ -18,6 +16,9 @@ class TwoPartitions:
 def test_parallel_shared_node_mass_uses_each_ranks_last_assignment(
     override, other_mass, expected
 ):
+    from strut._native import call
+    from strut._parallel import ParallelTruss
+
     comm = TwoPartitions()
     first = ParallelTruss(comm, call)
     second = ParallelTruss(comm, call)
