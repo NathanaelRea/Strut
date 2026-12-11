@@ -392,6 +392,7 @@ def _transient_residual(
     frame2d_elem_indices: List[Int],
     quad_elem_indices: List[Int],
     u: List[Float64],
+    nodal_acceleration: List[Float64],
     u_f: List[Float64],
     u_n: List[Float64],
     v_n: List[Float64],
@@ -455,6 +456,7 @@ def _transient_residual(
     if len(assembly_state.clients) or len(shell_cache.continuum.rocking_entries):
         assembly_state.client_accel.resize(len(u), 0.0)
         if len(shell_cache.continuum.rocking_entries):
+            copy_float64_contiguous(assembly_state.client_accel, nodal_acceleration, len(u))
             mats.supports.apply(v_full, assembly_state.client_accel)
         _scatter_free_vector_to_full(free, a_trial, assembly_state.client_accel)
         if has_transformation_mpc:
@@ -3007,6 +3009,7 @@ def run_transient_nonlinear(
                 if len(domain.assembly.clients) or has_rocking:
                     domain.assembly.client_accel.resize(len(u), 0.0)
                     if has_rocking:
+                        copy_float64_contiguous(domain.assembly.client_accel, a, len(u))
                         mats.supports.apply(v, domain.assembly.client_accel)
                     _scatter_free_vector_to_full(free, a_trial, domain.assembly.client_accel)
                     if has_transformation_mpc:
@@ -3783,6 +3786,7 @@ def run_transient_nonlinear(
                         frame2d_elem_indices,
                         quad_elem_indices,
                         u,
+                        a,
                         u_f,
                         u_n,
                         v_n,
@@ -3881,6 +3885,7 @@ def run_transient_nonlinear(
                             frame2d_elem_indices,
                             quad_elem_indices,
                             u,
+                            a,
                             u_f,
                             u_n,
                             v_n,

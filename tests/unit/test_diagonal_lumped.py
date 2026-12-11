@@ -152,7 +152,7 @@ def test_rocking_newmark_diagonal_preserves_constrained_rows(options):
     assert rocking_model(opensees, *options) == pytest.approx(expected, abs=1e-12)
 
 
-def rocking_from_rest(ops, system, options, initial_velocity):
+def rocking_trial_motion(ops, system, options, initial_motion):
     ops.wipe()
     try:
         ops.model("basic", "-ndm", 2, "-ndf", 3)
@@ -162,8 +162,10 @@ def rocking_from_rest(ops, system, options, initial_velocity):
         ops.mass(2, 1, 2, 1)
         ops.element("RockingBC", 1, 2, 1, 9, 500000, 0, -4000, 0.7, 1, 0)
         ops.rayleigh(0, 0.1, 0, 0)
-        if initial_velocity:
-            ops.setNodeVel(2, 1, initial_velocity, "-commit")
+        if initial_motion == "free_velocity":
+            ops.setNodeVel(2, 1, 0.001, "-commit")
+        elif initial_motion == "fixed_acceleration":
+            ops.setNodeAccel(1, 1, 0.001, "-commit")
         ops.timeSeries("Constant", 1)
         ops.pattern("Plain", 1, 1)
         ops.load(2, 1, -100, 2)
@@ -183,13 +185,15 @@ def rocking_from_rest(ops, system, options, initial_velocity):
 @pytest.mark.parametrize(
     "system,options", [("FullGeneral", []), ("Diagonal", []), ("Diagonal", ["-lumped"])]
 )
-@pytest.mark.parametrize("velocity", [0, 0.001])
-def test_rocking_contact_damping_uses_trial_motion(system, options, velocity):
+@pytest.mark.parametrize(
+    "initial_motion", ["rest", "free_velocity", "fixed_acceleration"]
+)
+def test_rocking_contact_damping_uses_trial_motion(system, options, initial_motion):
     from strut import opensees
 
     expected = run_pinned_solve(
-        __file__, "rocking_from_rest", system, options, velocity
+        __file__, "rocking_trial_motion", system, options, initial_motion
     )
-    assert rocking_from_rest(opensees, system, options, velocity) == pytest.approx(
-        expected, abs=1e-12
-    )
+    assert rocking_trial_motion(
+        opensees, system, options, initial_motion
+    ) == pytest.approx(expected, abs=1e-12)
