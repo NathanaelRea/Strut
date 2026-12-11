@@ -96,6 +96,24 @@ def driver():
     return find_solver(ROOT)
 
 
+def test_displacement_control_applies_small_live_increment(driver, tmp_path):
+    source = tmp_path / "case.tcl"
+    source.write_text(
+        TRUSS.replace("LoadControl 0.25", "DisplacementControl 2 1 0.05")
+        + """\
+if {[analyze 1] != 0} {error "first increment failed"}
+set previous [nodeDisp 2 1]
+integrator DisplacementControl 2 1 1e-16
+if {[analyze 1] != 0} {error "small increment failed"}
+if {[nodeDisp 2 1] <= $previous} {error "small increment was skipped"}
+"""
+    )
+    result = subprocess.run(
+        [driver, source], cwd=tmp_path, capture_output=True, text=True
+    )
+    assert result.returncode == 0, result.stderr
+
+
 @pytest.mark.parametrize(
     ("mass_flag", "solver_option", "expected"),
     [

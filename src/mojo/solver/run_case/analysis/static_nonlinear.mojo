@@ -2314,13 +2314,21 @@ def run_static_nonlinear_displacement_control(
         var failure_status = -3
         # Even a zero increment takes a predictor and equilibrium corrections.
         var zero_increment = not path_active and not has_explicit_targets and current_du_step == 0.0
+        var pending_live_increment = (
+            session.enabled and not path_active and not has_explicit_targets
+        )
         while True:
             var remaining = hs.length if hs_active else target - u[control_idx]
-            # `min_du` is the cutback floor, not the target-reached tolerance.
-            # Using it here skips exact-size displacement steps whenever
-            # `remaining == min_du`, which is common for fixed-increment pushover.
-            if not project_line_search and abs(remaining) <= target_tol and not zero_increment:
+            # Each live increment takes a predictor before checking whether
+            # a successful cutback reached the target.
+            if (
+                not project_line_search
+                and abs(remaining) <= target_tol
+                and not zero_increment
+                and not pending_live_increment
+            ):
                 break
+            pending_live_increment = False
 
             domain.save_step_displacement(step_base)
             if retry_attempt_count > 1 or max_cutbacks > 0 or session.enabled:
