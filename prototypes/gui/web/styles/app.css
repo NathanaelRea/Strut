@@ -1,0 +1,11 @@
+/* Page base. The kit (styles/ui) sets type, colour and focus; the shell (styles/shell.css) lays out
+   the window. One screen, no page scroll. */
+html,
+body,
+#app {
+  height: 100%;
+}
+body {
+  overflow: hidden;
+  background: var(--bg);
+}

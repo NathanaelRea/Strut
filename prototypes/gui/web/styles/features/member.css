@@ -1,0 +1,17 @@
+.member-detail{display:flex;flex-direction:column;height:100%;min-height:0;overflow:hidden}
+.member-detail .member-tools,.member-detail .member-ends,.member-detail .member-caption,.member-detail .member-note{padding:var(--sp-1) var(--sp-3);font-size:var(--fs-xs)}
+.member-detail .member-tools{display:flex;align-items:center;gap:var(--sp-1);border-bottom:1px solid var(--line);flex-wrap:wrap}
+.member-detail .member-spacer{flex:1}
+.member-detail .member-body{display:grid;grid-template-columns:minmax(0,1fr) minmax(215px,34%);flex:1;min-height:0}
+.member-detail .member-left,.member-detail .member-aside,.member-detail .member-plots{display:flex;flex-direction:column;min-width:0;min-height:0}
+.member-detail .member-plots{flex:1;overflow:auto}
+.member-detail .member-plots>.ui-chart{flex:1 0 130px;min-height:130px}
+.member-detail .member-aside{border-left:1px solid var(--line)}
+.member-detail .member-aside>.ui-grid{flex:1;min-height:44px}
+.member-detail .member-extrema{display:flex;overflow:auto;flex-wrap:wrap;max-height:42%;align-content:flex-start}
+.member-detail .member-caption,.member-detail .member-note{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border-top:1px solid var(--line);font-variant-numeric:tabular-nums}
+.member-detail .member-note{color:var(--muted)}
+.member-detail .member-plots .ui-chart-plot{min-height:0}
+.member-detail .member-nodes{display:flex;justify-content:space-between;padding:0 var(--sp-4) 0 68px;font-size:var(--fs-2xs);color:var(--muted)}
+.member-detail .member-note {display:flex;align-items:center;justify-content:space-between;gap:var(--sp-2);padding-block:0}
+.member-detail .member-note span {overflow:hidden;text-overflow:ellipsis}

@@ -1,0 +1,344 @@
+/* Editor: toolbar, notices, find bar, then gutter + code view. The code view stacks a band layer
+   (current line, error lines), a find-match layer, the highlighted text and a transparent textarea.
+   All of them share --ed-font and --ed-lh so they stay aligned at any zoom. */
+.panel-editor.ed {
+  --ed-lh: 18px;
+  --ed-font: 12px / var(--ed-lh) var(--mono);
+  --ed-pad-y: 4px;
+  --ed-pad-x: 10px;
+  background: var(--panel);
+  overflow: hidden;
+}
+
+/* ---- Toolbar */
+.ed .ed-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex: none;
+  height: var(--header-h);
+  padding: 0 var(--sp-2) 0 var(--sp-3);
+  border-bottom: 1px solid var(--line);
+  background: var(--panel-2);
+  min-width: 0;
+  overflow: hidden;
+}
+.ed .ed-file {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.ed .ed-file svg {
+  flex: none;
+  color: var(--muted);
+}
+.ed .ed-name {
+  font-weight: var(--fw-medium);
+  flex: none;
+}
+.ed .ed-path {
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  direction: rtl;
+  text-align: left;
+  min-width: 0;
+}
+.ed .ed-bar > .ui-tag[hidden],
+.ed .ed-bar > [hidden] {
+  display: none;
+}
+.ed .ed-spacer {
+  flex: 1;
+}
+.ed .ed-sep {
+  width: 1px;
+  height: 16px;
+  background: var(--line);
+  flex: none;
+}
+.ed .ed-pos {
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  margin-right: var(--sp-2);
+}
+
+/* ---- Notices */
+.ed .ed-strip {
+  flex: none;
+  border-bottom: 1px solid var(--line);
+}
+.ed .ed-strip[hidden] {
+  display: none;
+}
+.ed .ed-note {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-height: 24px;
+  padding: 0 var(--sp-2) 0 var(--sp-3);
+  font-size: var(--fs-xs);
+  background: var(--info-soft);
+}
+.ed .ed-note + .ed-note {
+  border-top: 1px solid var(--line);
+}
+.ed .ed-note > svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+.ed .ed-note.is-error {
+  background: var(--danger-soft);
+}
+.ed .ed-note.is-error > svg {
+  color: var(--st-failed);
+}
+.ed .ed-note.is-warning {
+  background: var(--warn-soft);
+}
+.ed .ed-note.is-warning > svg {
+  color: var(--st-warning);
+}
+.ed .ed-note-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ed .ed-note-muted {
+  color: var(--muted);
+}
+
+/* ---- Find and go-to bars */
+.ed .ed-find {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex: none;
+  height: var(--header-h);
+  padding: 0 var(--sp-2) 0 var(--sp-3);
+  border-bottom: 1px solid var(--line);
+  background: var(--panel-2);
+}
+.ed .ed-find[hidden] {
+  display: none;
+}
+.ed .ed-hint {
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+
+/* ---- States */
+.ed .ed-empty {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: auto;
+}
+.ed .ed-empty.is-loading {
+  align-items: stretch;
+  justify-content: stretch;
+  padding: var(--sp-2) var(--sp-3);
+}
+.ed .ed-empty.is-loading > * {
+  flex: 1;
+}
+.ed .ed-empty[hidden],
+.ed .ed-body[hidden] {
+  display: none;
+}
+
+/* ---- Code */
+.ed .ed-body {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  font: var(--ed-font);
+  font-variant-ligatures: none;
+  font-kerning: none;
+  letter-spacing: 0;
+  tab-size: 4;
+}
+.ed .ed-gutter {
+  flex: none;
+  position: relative;
+  overflow: hidden;
+  width: calc(var(--ed-digits, 3) * 1ch + 30px);
+  background: var(--panel-2);
+  border-right: 1px solid var(--line);
+  color: var(--muted);
+  user-select: none;
+  cursor: default;
+}
+.ed .ed-gutter-inner {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  will-change: transform;
+}
+.ed .ed-ln {
+  position: relative;
+  height: var(--ed-lh);
+  padding-right: var(--sp-3);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.75;
+}
+.ed .ed-ln.is-current {
+  color: var(--fg);
+  opacity: 1;
+}
+.ed .ed-ln.is-error {
+  color: var(--st-failed);
+  font-weight: var(--fw-semibold);
+  opacity: 1;
+  cursor: help;
+}
+.ed .ed-dot {
+  position: absolute;
+  left: 6px;
+  top: 5px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--st-failed);
+}
+.ed .ed-view {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--panel);
+}
+.ed .ed-layer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: max-content;
+  min-width: 100%;
+  white-space: pre;
+  pointer-events: none;
+}
+.ed .ed-line {
+  height: var(--ed-lh);
+  white-space: pre;
+}
+.ed .ed-bands {
+  right: 0;
+  width: auto;
+}
+.ed .ed-band {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: var(--ed-lh);
+}
+.ed .ed-band.is-current {
+  background: var(--hover);
+}
+.ed .ed-band.is-error {
+  background: color-mix(in srgb, var(--danger-soft) 70%, transparent);
+  box-shadow: inset 2px 0 0 var(--st-failed);
+}
+.ed .ed-marks {
+  color: transparent;
+}
+.ed .ed-marks mark {
+  color: transparent;
+  background: color-mix(in srgb, var(--st-warning) 30%, transparent);
+  border-radius: 2px;
+}
+.ed .ed-marks mark.is-current {
+  background: color-mix(in srgb, var(--st-warning) 60%, transparent);
+  box-shadow: 0 0 0 1px var(--st-warning);
+}
+.ed .ed-text {
+  color: var(--fg);
+}
+.ed .ed-input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: var(--ed-pad-y) var(--ed-pad-x);
+  border: 0;
+  border-radius: 0;
+  outline: none;
+  resize: none;
+  background: transparent;
+  color: transparent;
+  caret-color: var(--fg);
+  font: inherit;
+  font-variant-ligatures: none;
+  font-kerning: none;
+  letter-spacing: 0;
+  tab-size: 4;
+  white-space: pre;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.ed .ed-input::selection {
+  background: color-mix(in srgb, var(--accent) 28%, transparent);
+  color: transparent;
+}
+.ed .ed-input:read-only {
+  caret-color: transparent;
+}
+.ed .ed-probe {
+  position: absolute;
+  visibility: hidden;
+  white-space: pre;
+  top: 0;
+  left: 0;
+}
+.ed .ed-body.is-flash .ed-band.is-error {
+  animation: ed-flash 900ms var(--ease) 1;
+}
+@keyframes ed-flash {
+  0%, 40% { background: color-mix(in srgb, var(--st-failed) 35%, transparent); }
+}
+
+/* Syntax */
+.ed .t-c { color: var(--syn-comment); }
+.ed .t-s { color: var(--syn-string); }
+.ed .t-v { color: var(--syn-var); }
+.ed .t-n { color: var(--syn-num); }
+.ed .t-k { color: var(--syn-cmd); }
+.ed .t-b { color: var(--syn-builtin); }
+.ed .t-f { color: var(--syn-flag); }
+.ed .t-p { color: var(--syn-punct); }
+.ed .t-e { color: var(--syn-var); }
+.ed .ed-lens {
+  margin-left: 3ch;
+  color: var(--st-failed);
+  font-style: italic;
+  opacity: 0.9;
+}
+.ed .ed-lens::before {
+  content: "<- ";
+}
+.ed .ed-ln.is-guess .ed-dot {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--st-failed);
+}
+.ed .ed-lens.is-guess::before {
+  content: "<- ? ";
+}
+
+.ed .ed-files { display:flex;flex-flow:column;flex:0 1 180px;min-width:100px;border-right:1px solid var(--line);background:var(--panel);font:var(--fs-sm) var(--sans); }
+.ed .ed-files[hidden] {display:none;}
+.ed .ed-files > strong {padding:var(--sp-2);color:var(--fg-2);}
+.ed .ed-files .ui-tree {flex:1;min-height:0;}

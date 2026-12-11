@@ -1,0 +1,130 @@
+/* Transport: control row (32 px) + axis (14 px) + track (22 px) + 4 px = 72 px. */
+
+.feature-panel.tr {
+  flex: none;
+  height: 72px;
+  border-top: 1px solid var(--line);
+  background: var(--panel-2);
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.tr .tr-bar {
+  padding: 0 var(--sp-2) 0 var(--sp-1);
+}
+.tr .tr-group {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+}
+.tr .tr-group + .tr-group,
+.tr .tr-bar > .ui-select + .tr-group {
+  margin-left: var(--sp-1);
+}
+.tr .tr-group > .ui-iconbtn {
+  margin-left: 0;
+}
+
+/* Readouts: fixed-width values in tabular figures so nothing shifts during playback. */
+.tr .tr-readout {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--sp-1);
+  padding: 0 var(--sp-2) 0 var(--sp-1);
+  font-size: var(--fs-sm);
+  line-height: var(--ctl);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.tr .tr-readout--time {
+  padding-left: 0;
+}
+.tr .tr-key,
+.tr .tr-unit {
+  color: var(--muted);
+}
+.tr .tr-val {
+  display: inline-block;
+  font-weight: var(--fw-semibold);
+  text-align: right;
+}
+.tr .tr-unit:empty {
+  display: none;
+}
+.tr .tr-readout.is-disabled {
+  color: var(--fg-disabled);
+}
+.tr .tr-readout.is-disabled .tr-key,
+.tr .tr-readout.is-disabled .tr-unit {
+  color: var(--fg-disabled);
+}
+.tr .tr-buffering {
+  display: inline-flex;
+  align-self: center;
+  width: 12px;
+  margin-left: var(--sp-1);
+  visibility: hidden;
+}
+.tr .tr-readout.is-buffering .tr-buffering {
+  visibility: visible;
+}
+.tr .tr-bar > .ui-switch {
+  margin: 0 var(--sp-2) 0 var(--sp-3);
+}
+.tr .tr-bar > .ui-btn[hidden] {
+  display: none;
+}
+
+/* Timeline: the kit draws everything; this feature supplies per-segment ticks, because each
+   analyze call has its own time origin. */
+.tr .tr-timeline {
+  position: relative;
+  height: 36px;
+}
+/* No run yet, starting, or nothing to play: one line in the timeline's place. */
+.tr .tr-empty {
+  position: absolute;
+  inset: 0 var(--sp-3) 4px;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--r-1);
+  margin-top: 14px;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+}
+.tr .tr-empty > span {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.tr .tr-timeline.is-empty .tr-empty {
+  display: flex;
+}
+.tr .tr-timeline.is-empty .ui-timeline {
+  visibility: hidden;
+}
+.tr .tr-empty.is-failed {
+  color: var(--st-failed);
+}
+
+/* A mode shape is on screen: the run timeline is not what the viewport shows. */
+.tr.is-mode .tr-timeline,
+.tr.is-mode .tr-readout {
+  display: none;
+}
+
+/* Narrow centre column: drop words, keep numbers. */
+.tr.is-narrow .tr-readout--frame > .tr-key {
+  display: none;
+}
+.tr.is-narrow .tr-bar > .ui-switch {
+  margin: 0 var(--sp-1);
+}
+.tr.is-tight .tr-bar > .tr-edge {
+  display: none;
+}
+.tr.is-narrow.is-mode .tr-readout--frame {
+  display: none;
+}

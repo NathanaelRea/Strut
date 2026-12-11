@@ -1,0 +1,456 @@
+/* Strut GUI design tokens. Generated layout, hand-tuned values.
+   The canvases read --vp-*, --ramp-*, --axis-*, --plot-* and --is-dark with
+   getComputedStyle, so those stay plain hex or rgba (no color-mix, no light-dark).
+   Themes: prefers-color-scheme, overridden by data-theme="light" | "dark" on <html>.
+   data-theme also works on any subtree, so a page can show both themes side by side.
+   The two dark blocks below must stay identical. */
+:root {
+  /* Type. System stacks only: no network fonts. */
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", "Liberation Mono", monospace;
+  --fs-2xs: 10px;   /* axis ticks, rail labels */
+  --fs-xs: 11px;    /* status bar, section labels, column headers, secondary text */
+  --fs-sm: 12px;    /* default UI text: rows, controls, tabs */
+  --fs-md: 13px;    /* panel titles, field text, dialog body */
+  --fs-lg: 15px;    /* dialog and empty-state titles */
+  --fs-xl: 18px;    /* hero numbers only */
+  --lh-tight: 16px;
+  --lh: 18px;
+  --fw-regular: 400;
+  --fw-medium: 500;
+  --fw-semibold: 600;
+
+  /* Spacing: 4 px grid, with 2 and 6 for hairline-level adjustments. */
+  --sp-0: 2px;
+  --sp-1: 4px;
+  --sp-2: 6px;
+  --sp-3: 8px;
+  --sp-4: 12px;
+  --sp-5: 16px;
+  --sp-6: 24px;
+  --sp-7: 32px;
+
+  /* Sizes. Every control on one row shares --ctl; rows in trees, grids and menus share --row. */
+  --ctl-sm: 20px;
+  --ctl: 24px;
+  --ctl-lg: 28px;
+  --row: 24px;
+  --row-dense: 22px;
+  --header-h: 28px;   /* panel header and dock tab strip */
+  --toolbar-h: 36px;
+  --statusbar-h: 22px;
+  --rail: 28px;       /* collapsed split pane */
+  --splitter: 5px;    /* splitter hit area; the visible line is 1 px */
+  --icon: 16px;
+
+  /* Radii: square-ish, never pills. */
+  --r-1: 2px;
+  --r-2: 3px;
+  --r-3: 4px;
+
+  /* Motion: short, and only for state feedback. */
+  --t-fast: 80ms;
+  --t-med: 140ms;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+
+  --z-popover: 1000;
+  --z-dialog: 1100;
+  --z-toast: 1200;
+  --z-tooltip: 1300;
+}
+
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+  --is-dark: 0;
+
+  /* Surfaces, back to front. */
+  --bg: #e4e7eb;          /* window gutters behind panels */
+  --panel: #ffffff;       /* panel content */
+  --panel-2: #f5f6f8;     /* panel headers, toolbars, status bar */
+  --panel-3: #eceef1;     /* rails, inactive tab strip, table headers */
+  --field: #ffffff;       /* inputs */
+  --overlay: #ffffff;     /* menus, popovers, dialogs */
+  --scrim: rgba(20, 24, 30, 0.32);
+
+  /* Lines. */
+  --line: #dde0e5;
+  --line-strong: #c3c8cf;
+  --line-field: #b9bfc7;  /* input borders */
+  --row-line: #eef0f2;    /* faint rules between grid rows */
+
+  /* Buttons. */
+  --btn-bg: #ffffff;
+  --btn-border: #c3c8cf;
+  --btn-hover: #f2f4f6;
+  --btn-active: #e4e7eb;
+  --track: #e4e7eb;       /* slider, progress and switch tracks */
+  --scrollbar: #c3c8cf;
+  --seg-track: #e8eaee;
+  --seg-on: #ffffff;
+  --tip-bg: #23282e;
+  --tip-fg: #f1f3f5;
+
+  /* Text. */
+  --fg: #1b1f24;
+  --fg-2: #444c56;
+  --muted: #687280;
+  --fg-disabled: #a3aab3;
+
+  /* Interaction. Hover is neutral; selection is the accent; inactive selection is neutral. */
+  --hover: #eef0f3;
+  --active: #e2e5e9;
+  --sel-bg: #d6e4fa;
+  --sel-bg-hover: #cadcf7;
+  --sel-bg-inactive: #e6e8ec;
+  --sel-fg: #0f2f66;
+
+  /* Accent: one blue, used for primary action, focus, selection and running. */
+  --accent: #2563d0;
+  --accent-hover: #1f56b8;
+  --accent-fg: #ffffff;   /* text on --accent */
+  --accent-soft: #e5eefc;
+  --accent-text: #1d58bf;
+  --focus: #2563d0;
+
+  /* Status. Each ships with an icon and a word, never colour alone. */
+  --ok: #1d7f45;
+  --warn: #9a6200;
+  --danger: #c8322a;
+  --danger-hover: #ad2a23;
+  --st-running: #2563d0;
+  --st-completed: #1d7f45;
+  --st-failed: #c8322a;
+  --st-cancelled: #6b6f86;
+  --st-warning: #9a6200;
+  --st-info: #4e5966;
+  --ok-soft: #e3f2e8;
+  --warn-soft: #fbf0db;
+  --danger-soft: #fbe6e4;
+  --cancel-soft: #ebecf1;
+  --info-soft: #eceff2;
+
+  /* Shadows: only floating layers get one, and it is a hairline plus a soft drop. */
+  --shadow-pop: 0 0 0 1px rgba(20, 24, 30, 0.10), 0 6px 18px rgba(20, 24, 30, 0.14);
+
+  /* Viewport (read by the renderers). */
+  --vp-bg: #f7f8fa;
+  --vp-model: #39434e;
+  --vp-undeformed: rgba(40, 50, 60, 0.18);
+  --vp-face: #cdd5de;
+  --vp-face-edge: #9ba7b4;
+  --vp-node: #39434e;
+  --vp-marker: #b0561a;
+  --vp-support: #1d7f45;
+  --vp-select: #d6177e;
+  --vp-hover: #e7860a;
+  --vp-text: #39434e;
+  --axis-x: #d0392b;
+  --axis-y: #2b9a4a;
+  --axis-z: #2563d0;
+
+  /* Displacement contour, low blue to high red in both themes. */
+  --ramp-0: #5299d2;
+  --ramp-1: #289da9;
+  --ramp-2: #369150;
+  --ramp-3: #9c5a06;
+  --ramp-4: #ca483a;
+
+  /* Categorical series, fixed order. Validated for colour-vision deficiency on --panel
+     (worst adjacent CVD dE 9.1, normal-vision dE 19.6). Slots 3, 4 and 5 sit under
+     3:1 on white, so charts always carry a legend and a value readout. */
+  --plot-1: #2a78d6;
+  --plot-2: #eb6834;
+  --plot-3: #1baf7a;
+  --plot-4: #eda100;
+  --plot-5: #e87ba4;
+  --plot-6: #008300;
+  --plot-7: #6250d6;
+  --plot-8: #e34948;
+  --plot-bg: #ffffff;
+  --plot-grid: #eceef1;
+  --plot-grid-strong: #d6dae0;
+  --plot-axis: #a9b0b9;
+  --plot-text: #5d6672;
+  --plot-cursor: #1b1f24;
+  --plot-hover: #8a929c;
+  --plot-zoom: rgba(37, 99, 208, 0.12);
+  /* Diverging ramp for signed result components: negative, zero, positive. */
+  --div-neg: #2a78d6;
+  --div-mid: #8e949b;
+  --div-pos: #e34948;
+  /* Tcl syntax in the script editor. */
+  --syn-comment: var(--muted);
+  --syn-string: var(--ok);
+  --syn-var: var(--plot-2);
+  --syn-num: var(--plot-7);
+  --syn-cmd: var(--accent-text);
+  --syn-builtin: var(--plot-5);
+  --syn-flag: var(--fg-2);
+  --syn-punct: var(--muted);
+  /* Readouts that float over the viewport (legend, chips). */
+  --overlay-bg: color-mix(in srgb, var(--vp-bg) 88%, transparent);
+  --overlay-line: var(--line);
+  --overlay-fg: var(--vp-text);
+  --playhead: #1b1f24;
+  --buffered: #c6ccd4;
+  --live: #c8322a;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --is-dark: 1;
+
+    --bg: #0d0f12;
+    --panel: #16191d;
+    --panel-2: #1b1f24;
+    --panel-3: #20242a;
+    --field: #111417;
+    --overlay: #20242a;
+    --scrim: rgba(0, 0, 0, 0.5);
+
+    --line: #292e35;
+    --line-strong: #373d46;
+    --line-field: #3a414a;
+    --row-line: #1e2227;
+
+    --btn-bg: #23282e;
+    --btn-border: #363c45;
+    --btn-hover: #2a3037;
+    --btn-active: #323942;
+    --track: #2e343c;
+    --scrollbar: #3b424b;
+    --seg-track: #111417;
+    --seg-on: #30363f;
+    --tip-bg: #363d46;
+    --tip-fg: #eef1f4;
+
+    --fg: #d9dde2;
+    --fg-2: #adb4bd;
+    --muted: #858d98;
+    --fg-disabled: #565d67;
+
+    --hover: #23282e;
+    --active: #2b3138;
+    --sel-bg: #1d3557;
+    --sel-bg-hover: #224068;
+    --sel-bg-inactive: #2a2f36;
+    --sel-fg: #e6eefc;
+
+    --accent: #4b8cf5;
+    --accent-hover: #6a9ff7;
+    --accent-fg: #ffffff;
+    --accent-soft: #1a2a42;
+    --accent-text: #78a9f8;
+    --focus: #5f9bfa;
+
+    --ok: #4cbf7a;
+    --warn: #e3a73b;
+    --danger: #f06a5e;
+    --danger-hover: #f38479;
+    --st-running: #5f9bfa;
+    --st-completed: #4cbf7a;
+    --st-failed: #f06a5e;
+    --st-cancelled: #9a9fb5;
+    --st-warning: #e3a73b;
+    --st-info: #a3abb5;
+    --ok-soft: #172a1e;
+    --warn-soft: #2c2414;
+    --danger-soft: #2f1b1c;
+    --cancel-soft: #262833;
+    --info-soft: #23272d;
+
+    --shadow-pop: 0 0 0 1px rgba(0, 0, 0, 0.6), 0 8px 24px rgba(0, 0, 0, 0.45);
+
+    --vp-bg: #101316;
+    --vp-model: #c3ccd6;
+    --vp-undeformed: rgba(200, 210, 220, 0.16);
+    --vp-face: #7a8694;
+    --vp-face-edge: #66717e;
+    --vp-node: #c3ccd6;
+    --vp-marker: #f08a3c;
+    --vp-support: #4cbf7a;
+    --vp-select: #ff4fb0;
+    --vp-hover: #ffb340;
+    --vp-text: #aeb7c1;
+    --axis-x: #f0675b;
+    --axis-y: #4fcf7f;
+    --axis-z: #5f9bfa;
+
+    /* Low to high, OKLCH lightness rises monotonically (0.52 to 0.90) so the peak is
+       the brightest mark on the dark viewport. Same cold-to-warm order as light. */
+    --ramp-0: #5199d3;
+    --ramp-1: #30bcca;
+    --ramp-2: #58c176;
+    --ramp-3: #f8ad4e;
+    --ramp-4: #eb695b;
+
+    /* Same eight hues, stepped for the dark surface; all at least 3:1 on --panel
+       (worst adjacent CVD dE 8.4, normal-vision dE 19.3). */
+    --plot-1: #3987e5;
+    --plot-2: #d95926;
+    --plot-3: #199e70;
+    --plot-4: #c98500;
+    --plot-5: #d55181;
+    --plot-6: #0ca30c;
+    --plot-7: #9085e9;
+    --plot-8: #e66767;
+    --plot-bg: #16191d;
+    --plot-grid: #20252b;
+    --plot-grid-strong: #2e343c;
+    --plot-axis: #4a525c;
+    --plot-text: #8d95a0;
+    --plot-cursor: #e8ebef;
+    --plot-hover: #6d7682;
+    --plot-zoom: rgba(95, 155, 250, 0.16);
+    /* Diverging ramp for signed result components: negative, zero, positive. */
+    --div-neg: #3987e5;
+    --div-mid: #727980;
+    --div-pos: #e66767;
+    /* Tcl syntax in the script editor. */
+    --syn-comment: var(--muted);
+    --syn-string: var(--ok);
+    --syn-var: var(--plot-2);
+    --syn-num: var(--plot-7);
+    --syn-cmd: var(--accent-text);
+    --syn-builtin: var(--plot-5);
+    --syn-flag: var(--fg-2);
+    --syn-punct: var(--muted);
+    /* Readouts that float over the viewport (legend, chips). */
+    --overlay-bg: color-mix(in srgb, var(--vp-bg) 88%, transparent);
+    --overlay-line: var(--line);
+    --overlay-fg: var(--vp-text);
+    --playhead: #e8ebef;
+    --buffered: #3a414a;
+    --live: #f06a5e;
+  }
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --is-dark: 1;
+
+  --bg: #0d0f12;
+  --panel: #16191d;
+  --panel-2: #1b1f24;
+  --panel-3: #20242a;
+  --field: #111417;
+  --overlay: #20242a;
+  --scrim: rgba(0, 0, 0, 0.5);
+
+  --line: #292e35;
+  --line-strong: #373d46;
+  --line-field: #3a414a;
+  --row-line: #1e2227;
+
+  --btn-bg: #23282e;
+  --btn-border: #363c45;
+  --btn-hover: #2a3037;
+  --btn-active: #323942;
+  --track: #2e343c;
+  --scrollbar: #3b424b;
+  --seg-track: #111417;
+  --seg-on: #30363f;
+  --tip-bg: #363d46;
+  --tip-fg: #eef1f4;
+
+  --fg: #d9dde2;
+  --fg-2: #adb4bd;
+  --muted: #858d98;
+  --fg-disabled: #565d67;
+
+  --hover: #23282e;
+  --active: #2b3138;
+  --sel-bg: #1d3557;
+  --sel-bg-hover: #224068;
+  --sel-bg-inactive: #2a2f36;
+  --sel-fg: #e6eefc;
+
+  --accent: #4b8cf5;
+  --accent-hover: #6a9ff7;
+  --accent-fg: #ffffff;
+  --accent-soft: #1a2a42;
+  --accent-text: #78a9f8;
+  --focus: #5f9bfa;
+
+  --ok: #4cbf7a;
+  --warn: #e3a73b;
+  --danger: #f06a5e;
+  --danger-hover: #f38479;
+  --st-running: #5f9bfa;
+  --st-completed: #4cbf7a;
+  --st-failed: #f06a5e;
+  --st-cancelled: #9a9fb5;
+  --st-warning: #e3a73b;
+  --st-info: #a3abb5;
+  --ok-soft: #172a1e;
+  --warn-soft: #2c2414;
+  --danger-soft: #2f1b1c;
+  --cancel-soft: #262833;
+  --info-soft: #23272d;
+
+  --shadow-pop: 0 0 0 1px rgba(0, 0, 0, 0.6), 0 8px 24px rgba(0, 0, 0, 0.45);
+
+  --vp-bg: #101316;
+  --vp-model: #c3ccd6;
+  --vp-undeformed: rgba(200, 210, 220, 0.16);
+  --vp-face: #7a8694;
+  --vp-face-edge: #66717e;
+  --vp-node: #c3ccd6;
+  --vp-marker: #f08a3c;
+  --vp-support: #4cbf7a;
+  --vp-select: #ff4fb0;
+  --vp-hover: #ffb340;
+  --vp-text: #aeb7c1;
+  --axis-x: #f0675b;
+  --axis-y: #4fcf7f;
+  --axis-z: #5f9bfa;
+
+  /* Low to high, OKLCH lightness rises monotonically (0.52 to 0.90) so the peak is
+     the brightest mark on the dark viewport. Same cold-to-warm order as light. */
+  --ramp-0: #5199d3;
+  --ramp-1: #30bcca;
+  --ramp-2: #58c176;
+  --ramp-3: #f8ad4e;
+  --ramp-4: #eb695b;
+
+  /* Same eight hues, stepped for the dark surface; all at least 3:1 on --panel
+     (worst adjacent CVD dE 8.4, normal-vision dE 19.3). */
+  --plot-1: #3987e5;
+  --plot-2: #d95926;
+  --plot-3: #199e70;
+  --plot-4: #c98500;
+  --plot-5: #d55181;
+  --plot-6: #0ca30c;
+  --plot-7: #9085e9;
+  --plot-8: #e66767;
+  --plot-bg: #16191d;
+  --plot-grid: #20252b;
+  --plot-grid-strong: #2e343c;
+  --plot-axis: #4a525c;
+  --plot-text: #8d95a0;
+  --plot-cursor: #e8ebef;
+  --plot-hover: #6d7682;
+  --plot-zoom: rgba(95, 155, 250, 0.16);
+  /* Diverging ramp for signed result components: negative, zero, positive. */
+  --div-neg: #3987e5;
+  --div-mid: #727980;
+  --div-pos: #e66767;
+  /* Tcl syntax in the script editor. */
+  --syn-comment: var(--muted);
+  --syn-string: var(--ok);
+  --syn-var: var(--plot-2);
+  --syn-num: var(--plot-7);
+  --syn-cmd: var(--accent-text);
+  --syn-builtin: var(--plot-5);
+  --syn-flag: var(--fg-2);
+  --syn-punct: var(--muted);
+  /* Readouts that float over the viewport (legend, chips). */
+  --overlay-bg: color-mix(in srgb, var(--vp-bg) 88%, transparent);
+  --overlay-line: var(--line);
+  --overlay-fg: var(--vp-text);
+  --playhead: #e8ebef;
+  --buffered: #3a414a;
+  --live: #f06a5e;
+}

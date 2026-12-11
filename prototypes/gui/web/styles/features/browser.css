@@ -1,0 +1,137 @@
+/* Model browser: vital signs, find by tag, visibility strip, model tree, property details. */
+.browser {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--panel);
+}
+.browser > [hidden] {
+  display: none !important;
+}
+.browser .browser-vitals {
+  flex: none;
+  border-bottom: 1px solid var(--line);
+}
+.browser .browser-vitals .ui-props {
+  padding-bottom: var(--sp-1);
+}
+.browser .browser-find {
+  flex: none;
+  padding: var(--sp-2) var(--sp-2) var(--sp-1);
+}
+.browser .browser-find-hint {
+  min-height: 0;
+  padding: var(--sp-0) var(--sp-1) 0;
+  color: var(--fg-2);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-tight);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.browser .browser-find-hint:empty {
+  display: none;
+}
+.browser .browser-find-hint.is-error {
+  color: var(--st-failed);
+}
+.browser .browser-vis {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-height: var(--row);
+  margin: 0 var(--sp-2) var(--sp-1);
+  padding: 0 0 0 var(--sp-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r-2);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: var(--fs-xs);
+}
+.browser .browser-vis-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.browser .browser-tree {
+  display: flex;
+  flex: 1 1 0;
+  min-height: 0;
+  border-top: 1px solid var(--line);
+}
+.browser .browser-tree > .ui-tree {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.browser .browser-details {
+  flex: 0 1 auto;
+  max-height: 40%;
+  overflow: auto;
+  border-top: 1px solid var(--line);
+}
+.browser .browser-details-head {
+  display: flex;
+  align-items: center;
+  height: var(--header-h);
+  padding: 0 var(--sp-1) 0 var(--sp-3);
+  background: var(--panel-2);
+  border-bottom: 1px solid var(--line);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+}
+.browser .browser-details-title {
+  flex: 1 1 auto;
+}
+.browser .browser-state {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--sp-2);
+}
+.browser .browser-loading {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  height: var(--row);
+  padding: 0 var(--sp-1);
+  color: var(--fg-2);
+  font-size: var(--fs-sm);
+}
+.browser .browser-vital {
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: var(--sp-1);
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.browser .browser-vital > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.browser .browser-vital.is-copy {
+  cursor: copy;
+}
+.browser .browser-vital-unit {
+  color: var(--muted);
+  font-size: var(--fs-xs);
+}
+
+.browser-checks { flex: none; max-height: 22%; overflow: auto; padding: var(--sp-2); border-bottom: 1px solid var(--line); }
+.browser-check { display: flex; align-items: start; gap: var(--sp-2); margin-top: var(--sp-1); }
+.browser-check span { flex: 1; overflow-wrap: anywhere; }
+.browser .browser-find-hint { white-space: normal; }
+
+.browser-check[data-level="error"] { color: var(--st-failed); }
+.browser-check[data-level="warn"] { color: var(--st-warning); }
+
+.browser .browser-swatch { display:inline-block; width:9px; height:9px; margin-right:var(--sp-2); border-radius:2px; }
+
+.browser .ui-props-value:has(.browser-vital) { min-width: max-content; }

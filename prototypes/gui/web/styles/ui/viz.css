@@ -1,0 +1,279 @@
+/* Timeline and chart chrome. The data colours come from --plot-* and --ramp-*. */
+
+/* ------------------------------------------------------------ Timeline */
+
+.ui-timeline {
+  position: relative;
+  padding: 0 var(--sp-3);
+  user-select: none;
+  touch-action: none;
+}
+.ui-tl-inner {
+  position: relative;
+  padding-top: 14px;
+}
+.ui-tl-axis {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 14px;
+}
+.ui-tl-tick {
+  position: absolute;
+  bottom: 0;
+  width: 1px;
+  height: 3px;
+  background: var(--plot-axis);
+}
+.ui-tl-ticklabel {
+  position: absolute;
+  bottom: 3px;
+  left: 0;
+  transform: translateX(-50%);
+  color: var(--plot-text);
+  font-size: var(--fs-2xs);
+  line-height: 11px;
+  white-space: nowrap;
+}
+.ui-tl-tick.is-major {
+  bottom: -1px;
+  height: 14px;
+  background: var(--line-strong);
+}
+.ui-tl-tick.is-major > .ui-tl-ticklabel {
+  bottom: 4px;
+  left: 3px;
+  transform: none;
+}
+.ui-tl-ticklabel.is-start {
+  transform: none;
+}
+.ui-tl-ticklabel.is-end {
+  transform: translateX(-100%);
+}
+.ui-tl-ticklabel {
+  font-variant-numeric: tabular-nums;
+}
+.ui-timeline.is-axisless .ui-tl-inner {
+  padding-top: 0;
+}
+.ui-timeline.is-axisless .ui-tl-axis {
+  display: none;
+}
+.ui-tl-track {
+  position: relative;
+  height: 22px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-1);
+  background: var(--field);
+  overflow: hidden;
+  outline: none;
+}
+.ui-timeline:has(.ui-tl-track:focus-visible) .ui-tl-track {
+  border-color: var(--focus);
+  box-shadow: 0 0 0 1px var(--focus);
+}
+.ui-tl-segments,
+.ui-tl-buffered,
+.ui-tl-markers {
+  position: absolute;
+  inset: 0;
+}
+.ui-tl-buffered {
+  top: auto;
+  height: 3px;
+}
+.ui-tl-buf {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: var(--buffered);
+}
+.ui-tl-seg {
+  position: absolute;
+  top: 0;
+  bottom: 3px;
+  display: flex;
+  align-items: center;
+  padding: 0 var(--sp-2);
+  border-left: 1px solid var(--line-strong);
+  background: var(--panel-3);
+  color: var(--fg-2);
+  font-size: var(--fs-2xs);
+  overflow: hidden;
+}
+.ui-tl-seg:first-child {
+  border-left: 0;
+}
+.ui-tl-seg-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ui-tl-seg.is-running {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.ui-tl-seg.is-failed {
+  background: var(--danger-soft);
+  color: var(--st-failed);
+  box-shadow: inset 0 -2px 0 var(--st-failed);
+}
+.ui-tl-seg.is-cancelled {
+  background: var(--cancel-soft);
+  color: var(--st-cancelled);
+}
+.ui-tl-mark {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--fg-2);
+}
+.ui-tl-mark.is-failed {
+  background: var(--st-failed);
+}
+.ui-tl-mark.is-warning {
+  background: var(--st-warning);
+}
+.ui-tl-live {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--live);
+  animation: ui-pulse 1.2s ease-in-out infinite;
+}
+.ui-tl-playhead {
+  position: absolute;
+  top: 10px;
+  bottom: 0;
+  width: 1px;
+  margin-left: -0.5px;
+  background: var(--playhead);
+  pointer-events: none;
+  will-change: left;
+}
+.ui-tl-playhead-cap {
+  position: absolute;
+  top: -2px;
+  left: -4.5px;
+  width: 10px;
+  height: 7px;
+  background: var(--playhead);
+  clip-path: polygon(0 0, 100% 0, 100% 45%, 50% 100%, 0 45%);
+}
+.ui-tl-hover {
+  position: absolute;
+  top: 14px;
+  bottom: 0;
+  width: 1px;
+  background: var(--plot-hover);
+  opacity: 0;
+  pointer-events: none;
+}
+.ui-tl-readout {
+  position: absolute;
+  top: -20px;
+  padding: 1px 5px;
+  border-radius: var(--r-1);
+  background: var(--tip-bg);
+  color: var(--tip-fg);
+  font-size: var(--fs-xs);
+  line-height: 15px;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+}
+.ui-timeline.is-hovering .ui-tl-hover,
+.ui-timeline.is-hovering .ui-tl-readout {
+  opacity: 1;
+}
+.ui-timeline.is-scrubbing .ui-tl-hover {
+  opacity: 0;
+}
+
+/* ------------------------------------------------------------ Chart */
+
+.ui-chart {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  height: 100%;
+  background: var(--plot-bg);
+}
+.ui-chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--sp-1);
+  flex: none;
+  padding: var(--sp-1) var(--sp-2) 0;
+  font-size: var(--fs-xs);
+}
+.ui-chart-litem {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  height: 20px;
+  padding: 0 var(--sp-2);
+  border: 0;
+  border-radius: var(--r-1);
+  background: none;
+  color: var(--fg-2);
+  font-size: inherit;
+  white-space: nowrap;
+  cursor: default;
+}
+.ui-chart-litem:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+.ui-chart-litem.is-off {
+  color: var(--fg-disabled);
+}
+.ui-chart-litem.is-off .ui-chart-swatch {
+  opacity: 0.25;
+}
+.ui-chart-swatch {
+  width: 12px;
+  height: 2px;
+  border-radius: 1px;
+  flex: none;
+}
+.ui-chart-lval {
+  min-width: 8.5ch;
+  color: var(--fg);
+  text-align: right;
+}
+.ui-chart-lval:empty {
+  display: none;
+}
+.ui-chart-lx {
+  margin-left: auto;
+  padding: 0 var(--sp-2);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.ui-chart-plot {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 80px;
+  outline: none;
+  cursor: crosshair;
+  touch-action: none;
+}
+.ui-chart-plot:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--focus);
+}
+.ui-chart-plot canvas {
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+.ui-chart-over {
+  pointer-events: none;
+}
