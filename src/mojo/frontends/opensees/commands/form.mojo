@@ -663,11 +663,18 @@ def run_form[
         )
         var gamma = alpha.copy()
         if len(factor) and not missing_gradient:
-            # Solve L^T gamma = alpha. The diagonal Jacobian factors cancel for increasing marginals.
-            for j in range(count - 1, -1, -1):
-                for k in range(j + 1, count):
-                    gamma[j] -= factor[k][j] * gamma[k]
-                gamma[j] /= factor[j][j]
+            # OpenSees evaluates the two Jacobians at the forward and inverse
+            # transforms. Some marginal distributions lose precision on the round trip.
+            for j in range(count):
+                var column = List[Float64](length=count, fill=0.0)
+                var forward_z = _factor_row(factor, u, j)
+                column[j] = 1.0 / _transform_tangent(variables[tags[j]], x[j], forward_z)
+                column = _solve_lower(factor, column^)
+                var squared_norm = 0.0
+                for k in range(j + 1):
+                    var entry = factor[j][k] * tangent[j]
+                    squared_norm += entry * entry
+                gamma[j] = sqrt(squared_norm) * _dot(column, alpha)
             var length = sqrt(_dot(gamma, gamma))
             for j in range(count):
                 gamma[j] /= length

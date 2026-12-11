@@ -14,7 +14,7 @@
     "foreach lsf [lsort -integer [getLSFTags]] {",
     "    puts $strutForm [list $lsf $betaFORM($lsf) $pfFORM($lsf)]",
     "    foreach rv [lsort -integer [getRVTags]] {",
-    "        puts $strutForm [list $rv $alphaFORM($lsf,$rv) $designPointXFORM($lsf,$rv)]",
+    "        puts $strutForm [list $rv $alphaFORM($lsf,$rv) $gammaFORM($lsf,$rv) $designPointUFORM($lsf,$rv) $designPointXFORM($lsf,$rv)]",
     "    }",
     "}",
     "close $strutForm"
@@ -26,6 +26,20 @@
     "CalRel_manual_7_output/7_SAMPLEa.out",
     "CalRel_manual_7_output/7_SAMPLEb.out",
     "CalRel_manual_7_output/7_SORM_cf.out",
-    "CalRel_manual_7_output/7_SORM_pc.out"
+    "CalRel_manual_7_output/7_SORM_pc.out",
+    "CalRel_manual_7_output/7_PARALLEL_pcm.out",
+    "CalRel_manual_7_output/7_PARALLEL_ipcm.out",
+    "CalRel_manual_7_output/7_CUTSET1_pcm.out",
+    "CalRel_manual_7_output/7_CUTSET1_ipcm.out",
+    "CalRel_manual_7_output/7_CUTSET2_pcm.out",
+    "CalRel_manual_7_output/7_CUTSET2_ipcm.out",
+    "CalRel_manual_7_output/7_CUTSET3_pcm.out",
+    "CalRel_manual_7_output/7_CUTSET3_ipcm.out",
+    "CalRel_manual_7_output/7_CUTSET4_pcm.out",
+    "CalRel_manual_7_output/7_CUTSET4_ipcm.out",
+    "CalRel_manual_7_output/7_CUTSET5_pcm.out",
+    "CalRel_manual_7_output/7_CUTSET5_ipcm.out",
+    "CalRel_manual_7_output/7_CUTSET6_pcm.out",
+    "CalRel_manual_7_output/7_CUTSET6_ipcm.out"
   ]
 }
