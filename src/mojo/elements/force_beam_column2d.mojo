@@ -31,7 +31,7 @@ from elements.nd_beam_column import (
     planar_integrated_elastic_basic,
 )
 from sections.nd_fiber import NDSectionResponse, SectionVector
-from tag_types import ElementTypeTag, GeomTransfTag
+from tag_types import ElementTypeTag
 from elements.hinge_radau2d import HingeRadau2d
 from elements.force_beam_column_cbdi import cbdi_elastic_basic_state, cbdi_elastic_2d_update
 from elements.utils import (
@@ -2358,13 +2358,12 @@ def nd_beam2d_basic_to_global(
     )
 
 
-def force_beam_column2d_has_pdelta_load(
-    element: Int, type_tag: Int, geom_tag: Int, load_offsets: List[Int]
+def force_beam_column2d_has_element_load(
+    element: Int, type_tag: Int, load_offsets: List[Int]
 ) -> Bool:
-    # PDelta uses the loaded basic axial force, before the transform adds end reactions.
+    # Force-based elements integrate the particular section forces at their quadrature points.
     return (
         type_tag == ElementTypeTag.ForceBeamColumn2d
-        and geom_tag == GeomTransfTag.PDelta
         and 0 <= element < len(load_offsets) - 1
         and load_offsets[element] < load_offsets[element + 1]
     )

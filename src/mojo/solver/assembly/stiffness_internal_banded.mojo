@@ -6,7 +6,7 @@ from solver.assembly.context import (
 from elements.elastic_timoshenko import elastic_timoshenko_2d
 from elements.force_beam_column2d import (
     elastic_beam_column2d_global_tangent_and_internal,
-    force_beam_column2d_has_pdelta_load,
+    force_beam_column2d_has_element_load,
 )
 from std.collections import List
 from std.os import abort
@@ -231,9 +231,7 @@ def assemble_global_stiffness_banded_frame2d_typed(
                     or sec.integrated_nonlinear
                     or sec.hinge_radau.is_defined()
                     or elem.geom_tag == GeomTransfTag.Corotational
-                    or force_beam_column2d_has_pdelta_load(
-                        e, elem_type, elem.geom_tag, elem_load_offsets
-                    )
+                    or force_beam_column2d_has_element_load(e, elem_type, elem_load_offsets)
                 ):
                     var state_offset = max(0, force_basic_offsets[e])
                     _ = elastic_beam_column2d_global_tangent_and_internal(
@@ -635,7 +633,7 @@ def assemble_global_stiffness_banded_frame2d_soa(
                 or sec.integrated_nonlinear
                 or sec.hinge_radau.is_defined()
                 or geom_tag == GeomTransfTag.Corotational
-                or force_beam_column2d_has_pdelta_load(e, elem_type, geom_tag, elem_load_offsets)
+                or force_beam_column2d_has_element_load(e, elem_type, elem_load_offsets)
             ):
                 var state_offset = max(0, force_basic_offsets[e])
                 _ = elastic_beam_column2d_global_tangent_and_internal(

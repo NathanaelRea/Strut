@@ -78,7 +78,7 @@ from sections.fiber3d import (
 from elements.tpb1d import tpb1d_response
 from elements.force_beam_column2d import (
     elastic_beam_column2d_global_tangent_and_internal,
-    force_beam_column2d_has_pdelta_load,
+    force_beam_column2d_has_element_load,
 )
 from elements.force_beam_column3d import (
     _force_beam_column3d_basic_state,
@@ -1929,9 +1929,7 @@ def force_beam_column2d_uses_elastic_matrix(
         or section.shear_rigidity_y != 0.0
         or section.hinge_radau.is_defined()
         or elem.geom_tag == GeomTransfTag.Corotational
-        or force_beam_column2d_has_pdelta_load(
-            elem_index, elem.type_tag, elem.geom_tag, load_offsets
-        )
+        or force_beam_column2d_has_element_load(elem_index, elem.type_tag, load_offsets)
     )
 
 
