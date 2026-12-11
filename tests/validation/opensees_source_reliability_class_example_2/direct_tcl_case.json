@@ -23,6 +23,8 @@
     "form-values.out"
   ],
   "compare_text_reports": [
+    "Class_example_2_output/FORMresults1.out",
+    "Class_example_2_output/FORMresults2.out",
     "Class_example_2_output/FOSMresults1.out",
     "Class_example_2_output/FOSMresults2.out",
     "Class_example_2_output/SIM1results.out",

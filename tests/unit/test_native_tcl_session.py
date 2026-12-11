@@ -272,7 +272,7 @@ foreach response {disp vel accel} {
     ).replace("LoadControl 0.25", "DisplacementControl 2 1 0.2")
     source = tmp_path / "case.tcl"
     source.write_text(script + "analyze 3\nwipe\n")
-    subprocess.run([driver, source], cwd=tmp_path, check=True)
+    subprocess.run([driver, source, "--output", tmp_path], cwd=tmp_path, check=True)
     for response, expected in (
         ("disp", [2.2, 4.4, 6.6]),
         ("vel", [2.0, 4.0, 6.0]),
