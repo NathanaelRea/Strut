@@ -1,0 +1,11 @@
+{
+  "name": "opensees_source_reliability_steelframe",
+  "source_example_opt_in": true,
+  "entry_tcl": "tests/fixtures/opensees/upstream/OpenSeesSource/EXAMPLES/Reliability/steelFrame.tcl",
+  "source_url": "https://github.com/OpenSees/OpenSees/blob/6e55293513192aa05c7e1205e66a5a1a1ed088c4/EXAMPLES/Reliability/steelFrame.tcl",
+  "tcl_source_version": "3.7.1",
+  "parity_mode": "step",
+  "replay_tcl": "live",
+  "enabled": false,
+  "disabled_reason": "The driver sources ~/utility/DiscretizeMember.tcl. The pinned source includes the helper alongside the script, outside that hard-coded path."
+}

@@ -1,0 +1,12 @@
+{
+  "name": "opensees_source_damage2p",
+  "source_example_opt_in": true,
+  "entry_tcl": "tests/fixtures/opensees/upstream/OpenSeesSource/EXAMPLES/ExampleScripts/TestDamage2p.tcl",
+  "source_url": "https://github.com/OpenSees/OpenSees/blob/6e55293513192aa05c7e1205e66a5a1a1ed088c4/EXAMPLES/ExampleScripts/TestDamage2p.tcl",
+  "enabled": false,
+  "status": "todo",
+  "replay_tcl": "live",
+  "parity_mode": "step",
+  "disabled_reason": "Damage2p is available only in builds configured with _HAVE_Damage2p. The pinned binary rejects it.",
+  "expected_reference_error": "Damage2p source code not available in this version"
+}

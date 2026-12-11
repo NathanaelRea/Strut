@@ -1,0 +1,13 @@
+{
+  "name": "opensees_source_developertestscripts_zerolengthimpact3d_test",
+  "source_example_opt_in": true,
+  "entry_tcl": "tests/fixtures/opensees/upstream/OpenSeesSource/EXAMPLES/DeveloperTestScripts/ZeroLengthImpact3D_test.tcl",
+  "tcl_source_version": "3.7.1",
+  "source_url": "https://github.com/OpenSees/OpenSees/blob/6e55293513192aa05c7e1205e66a5a1a1ed088c4/EXAMPLES/DeveloperTestScripts/ZeroLengthImpact3D_test.tcl",
+  "enabled": false,
+  "parity_mode": "step",
+  "replay_tcl": "live",
+  "disabled_reason": "Pinned OpenSees runs the impact model. The Strut live session rejects the prescribed displacement in its path-driven transient analysis.",
+  "reference_runnable": true,
+  "expected_parity_error": "analyze: unsupported session prescribed displacements"
+}

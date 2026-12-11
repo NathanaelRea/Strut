@@ -1,0 +1,27 @@
+{
+  "name": "opensees_source_regression_py_tz_simple_1_gen",
+  "source_example_opt_in": true,
+  "entry_tcl": "tests/fixtures/opensees/upstream/OpenSeesSource/EXAMPLES/ExamplesForTesting/PyTzSimple1GenForTesting.ops",
+  "source_url": "https://github.com/OpenSees/OpenSees/blob/6e55293513192aa05c7e1205e66a5a1a1ed088c4/EXAMPLES/ExamplesForTesting/PyTzSimple1GenForTesting.ops",
+  "enabled": true,
+  "interactive_tcl": true,
+  "parity_mode": "step",
+  "compare_files": [
+    "strut_PyMaterials.tcl.out",
+    "strut_PyPattern.tcl.out",
+    "strut_TzMaterials.tcl.out"
+  ],
+  "tcl_postlude": [
+    "foreach file {PyMaterials.tcl PyPattern.tcl TzMaterials.tcl} {",
+    "    set report [open strut_${file}.out w]",
+    "    set generated [open [file join [pwd] $file] r]",
+    "    while {[gets $generated row] >= 0} {",
+    "        if {[regexp {^(uniaxialMaterial [^ ]+|sp|load)[ \\t]+(.+)$} [string trim $row] _ command values]} {",
+    "            puts $report $values",
+    "        }",
+    "    }",
+    "    close $generated",
+    "    close $report",
+    "}"
+  ]
+}

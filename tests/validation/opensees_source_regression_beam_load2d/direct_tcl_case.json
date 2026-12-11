@@ -1,0 +1,18 @@
+{
+  "name": "opensees_source_regression_beam_load2d",
+  "source_example_opt_in": true,
+  "entry_tcl": "tests/fixtures/opensees/upstream/OpenSeesSource/EXAMPLES/ExamplesForTesting/Test.BeamLoad2D.ops",
+  "source_url": "https://github.com/OpenSees/OpenSees/blob/6e55293513192aa05c7e1205e66a5a1a1ed088c4/EXAMPLES/ExamplesForTesting/Test.BeamLoad2D.ops",
+  "enabled": false,
+  "parity_mode": "step",
+  "replay_tcl": "live",
+  "tcl_source_version": "3.0.2",
+  "status": "todo",
+  "reference_runnable": true,
+  "disabled_reason": "The pinned reference completes all four beam formulations. Strut disagrees in the queried rotation for the nonlinear beam case.",
+  "expected_parity_error": "__strut_query_nodeDisp.out mismatch",
+  "tcl_prelude": [
+    "set ::strut_sample_nodes {1 2}",
+    "source sample_displacements.tcl"
+  ]
+}

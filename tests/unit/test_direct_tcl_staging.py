@@ -24,14 +24,23 @@ def test_ex2b_stages_a_three_dof_pushover_load(tmp_path):
     assert entry.read_text() == original
 
 
+@pytest.mark.parametrize(
+    "bundle_parent",
+    [
+        ".",
+        "opensees/OpenSeesSource/EXAMPLES",
+        "opensees/upstream/OpenSeesSource/EXAMPLES",
+    ],
+)
 def test_direct_fixture_bundle_stages_only_its_scripts_and_explicit_inputs(
     tmp_path: Path,
     monkeypatch,
+    bundle_parent: str,
 ):
     fixtures = tmp_path / "tests" / "fixtures"
     monkeypatch.setattr(run_case.direct_tcl_support, "_FIXTURES_ROOT", fixtures)
-    bundle = fixtures / "future_bundle"
-    sibling = fixtures / "shared"
+    bundle = fixtures / bundle_parent / "future_bundle"
+    sibling = bundle.parent / "shared"
     bundle.mkdir(parents=True)
     sibling.mkdir()
     entry = bundle / "entry.tcl"
@@ -43,7 +52,7 @@ def test_direct_fixture_bundle_stages_only_its_scripts_and_explicit_inputs(
     data = sibling / "shared.dat"
     data.write_text("shared input\n")
     (sibling / "unrelated.dat").write_text("unrelated fixture\n")
-    (fixtures / "unrelated.txt").write_text("unrelated fixture\n")
+    (bundle.parent / "unrelated.txt").write_text("unrelated fixture\n")
     manifest = tmp_path / "direct_tcl_case.json"
     manifest.write_text(
         json.dumps(
@@ -71,6 +80,8 @@ def test_direct_fixture_bundle_stages_only_its_scripts_and_explicit_inputs(
     ]
     assert peer in hash_inputs
     assert data in hash_inputs
+    if bundle_parent != ".":
+        assert bundle / "local.dat" in hash_inputs
     assert mirror / "shared" / "peer.tcl" in hash_inputs
 
 

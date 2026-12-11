@@ -125,6 +125,12 @@
         "https://opensees.berkeley.edu/wiki/images/c/c3/Example2.zip"
       ]
     },
+    "c70c628953f0508752cb58b05d27eb29530fc02d3478a883d17b08a77fdf5d23": {
+      "kind": "zip",
+      "urls": [
+        "https://codeload.github.com/OpenSees/OpenSees/zip/e091a6a224f7fbd3c87e281305a0671636f4c335"
+      ]
+    },
     "ccd1952912c095d755a56232468c9ffe575cce3659b9a2b79e7cdeab5011ace6": {
       "kind": "zip",
       "urls": [
@@ -700,6 +706,75 @@
     {
       "path": "OpenSeesPyDoc",
       "source": "d5f05d59f675dc7fe5d6969975e77059c4c64ba5de90760c4f27d267bb8b9f04"
+    },
+    {
+      "path": "upstream/OpenSeesSource/EXAMPLES",
+      "source_example_opt_in": true,
+      "source": "c70c628953f0508752cb58b05d27eb29530fc02d3478a883d17b08a77fdf5d23",
+      "prefix": "OpenSees-e091a6a224f7fbd3c87e281305a0671636f4c335/EXAMPLES",
+      "include": [
+        "DatastarExamples/Example1.tcl",
+        "DeveloperTestScripts/cyclicDisp.dat",
+        "DeveloperTestScripts/cyclicForce.dat",
+        "DeveloperTestScripts/*.tcl",
+        "DeveloperTestScripts/example_cyclic_disp.txt",
+        "DeveloperTestScripts/example_cyclic_time.txt",
+        "EQPath/DLSD.tcl",
+        "ExamplePython/ARL360.g3",
+        "ExamplePython/*.py",
+        "ExampleScripts/elCentro.AT2",
+        "ExampleScripts/ARL360.at2",
+        "ExampleScripts/27NodeCorrected.ops",
+        "ExampleScripts/PureShearTest_27NodeElement.ops",
+        "ExampleScripts/*.tcl",
+        "ExampleScripts/*.txt",
+        "ExampleScripts/Cube_tcl/nodes.dat",
+        "ExampleScripts/Cube_tcl/CreateMaterialModels.tcl",
+        "ExampleScripts/Cube_tcl/InputNodes.tcl",
+        "ExampleScripts/Cube_tcl/Parameters.tcl",
+        "ExampleScripts/Cube_tcl/TriSimu_Sand.tcl",
+        "ExampleScripts/Cube_tcl/Units.tcl",
+        "ExampleScripts/SPtcl/nodes.dat",
+        "ExampleScripts/SPtcl/CreateMaterialModels.tcl",
+        "ExampleScripts/SPtcl/InputNodes.tcl",
+        "ExampleScripts/SPtcl/Parameters.tcl",
+        "ExampleScripts/SPtcl/Spile_Sand.tcl",
+        "ExampleScripts/SPtcl/Units.tcl",
+        "ExamplesForTesting/ARL360.at2",
+        "ExamplesForTesting/*.ops",
+        "ExamplesForTesting/Nodes.tcl",
+        "ExamplesForTesting/PileElements.tcl",
+        "ExamplesForTesting/PySimple1.tcl",
+        "ExamplesForTesting/TzSimple1.tcl",
+        "ExamplesForTesting/*.txt",
+        "LargeSP/Example.tcl",
+        "ParallelModelMP/*.tcl",
+        "PlaneFrame/quick.in",
+        "Reliability/*.py",
+        "Reliability/*.tcl",
+        "ShadowTruss/run.tcl",
+        "SmallMP/*.tcl",
+        "SmallMP/GM/*.AT2",
+        "SmallSP/*.tcl",
+        "SmallSP/tabasFN.txt",
+        "SolverBenchmark/*.py",
+        "TclPlaneTruss/example1.tcl",
+        "TclPlaneTruss/example2.tcl",
+        "TeraGridExamples/*.tcl",
+        "TeraGridExamples/peerRecords.txt",
+        "kepler/Example1.tcl",
+        "verification/elCentro.at2",
+        "verification/SolverDomainChange.py",
+        "verification/verify.py",
+        "verification/*.tcl"
+      ],
+      "exclude": [
+        "ExampleScripts/genPlaneFrame.tcl",
+        "ExampleScripts/record01.txt",
+        "ExamplesForTesting/Test.genPlaneFrame.ops",
+        "ExamplesForTesting/rrsmv1_1.txt",
+        "verification/runVerificationSuite.tcl"
+      ]
     }
   ],
   "git": [

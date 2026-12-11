@@ -1,0 +1,13 @@
+{
+  "name": "opensees_source_regression_rigid_frame3d",
+  "source_example_opt_in": true,
+  "entry_tcl": "tests/fixtures/opensees/upstream/OpenSeesSource/EXAMPLES/ExamplesForTesting/Test.RigidFrame3D.ops",
+  "source_url": "https://github.com/OpenSees/OpenSees/blob/6e55293513192aa05c7e1205e66a5a1a1ed088c4/EXAMPLES/ExamplesForTesting/Test.RigidFrame3D.ops",
+  "enabled": false,
+  "status": "todo",
+  "replay_tcl": "live",
+  "parity_mode": "step",
+  "disabled_reason": "Pinned OpenSees rejects the legacy nodal load -const form after the 3D Fiber syntax upgrade.",
+  "expected_reference_error": "expected floating-point number but got \"-const\"",
+  "tcl_source_version": "3.0.2"
+}

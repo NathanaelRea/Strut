@@ -5,7 +5,8 @@ Inputs for the direct-Tcl parity cases in `tests/validation/*/direct_tcl_case.js
 ## What is committed
 
 - `OpenSeesExamplesBasic/`, `OpenSeesExamplesAdvanced/`: example Tcl scripts from the OpenSees wiki's Basic and Advanced example manuals.
-- `OpenSeesSource/EXAMPLES/verification/`, `OpenSeesSource/EXAMPLES/ExampleScripts/`, and `OpenSeesSource/EXAMPLES/ExamplesForTesting/` preserve the corresponding paths in the [OpenSees `v3.7.1` EXAMPLES tree](https://github.com/OpenSees/OpenSees/tree/v3.7.1/EXAMPLES). Each entry script's direct-Tcl manifest links to its upstream file. Recorder instrumentation and headless compatibility edits are applied to run-time copies.
+- `OpenSeesSource/EXAMPLES/` contains the existing OpenSees 3.7.1 source-example fixtures.
+- `sample_displacements.tcl` traces the regressions that lack displacement recorders. The harness copies it into those cases' temporary run directories.
 - `STAIRlabGallery/` contains Tcl entry scripts and their helpers from the [STAIRlab OpenSees gallery](https://gallery.stairlab.io/), pinned at [`fd3958f`](https://github.com/peer-open-source/opensees-gallery/tree/fd3958fde8a3d0a350321b3fbdd3f415ee16e2a2). The [BSD 3-Clause license](STAIRlabGallery/LICENSE) accompanies the fixtures. The case manifests link to the original files and include model citations when available.
 - `reference-data.lock.json`: the manifest of everything that is not committed.
 
@@ -17,6 +18,7 @@ Gallery copies of wiki models are omitted. The Chopra two-storey frames, SteelBu
 
 These are listed in `reference-data.lock.json` and in the fixture `.gitignore`:
 
+- Set `STRUT_RUN_SOURCE_EXAMPLES=1` when running the fixture installer to extract the OpenSees `EXAMPLES` snapshot into `upstream/OpenSeesSource/EXAMPLES/` from the archive of [commit e091a6a](https://github.com/OpenSees/OpenSees/tree/e091a6a224f7fbd3c87e281305a0671636f4c335/EXAMPLES). The [source inventory](source_examples.json) maps each upstream path to case names or a description of its role. The new Tcl manifests and Python source-example tests use this snapshot and run against the pinned OpenSees 3.8.0 engines. The harness stages a writable copy of each example before running it.
 - **Ground motions** (`*.AT2`, `*.acc`, `A10000.tcl`, ...). These are PEER and other earthquake records, which have their own terms of use. Each file is pinned by its own sha256 and by the sha256 of its source file or archive. OpenSees wiki sources are fetched from a commit-pinned mirror on the `reference-data` branch, with the original URLs as fallbacks.
 - The gallery's `elCentro.at2` is installed into both `content/validation/Basic` and `content/en/examples/NewmarkFamily` from commit-pinned raw URLs and verified by SHA-256.
 The direct-Tcl parity cases read these files. Unit tests do not: they copy the example Tcl into a temporary directory and write synthetic motions from `scripts/synthetic_ground_motion.py` next to it. Never write synthetic files over the real ones here.

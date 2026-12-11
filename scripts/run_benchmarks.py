@@ -92,6 +92,7 @@ class RuntimeFailure:
 
 
 BENCHMARK_SUITES: Dict[str, List[str]] = {
+    "opensees_source": ["opensees_source_*"],
     "root_cause_v1": [
         "opensees_example_ex5_frame2d_eq_uniform_rc_fiber",
         "opensees_example_ex2c_canti2d_inelastic_fiber",
@@ -1125,11 +1126,11 @@ def _analysis_is_transient(analysis: dict) -> bool:
     return False
 
 
-def _load_case_flags(path: Path) -> Tuple[bool, bool]:
+def _load_case_flags(path: Path, *, reference_only: bool = False) -> Tuple[bool, bool]:
     data = _load_case_metadata(path)
     enabled = bool(data.get("enabled", True))
     disabled = not enabled
-    runnable = enabled
+    runnable = enabled or (reference_only and data.get("reference_runnable") is True)
     return disabled, runnable
 
 
@@ -1156,12 +1157,16 @@ def load_case_enabled(path: Path) -> bool:
 def filter_cases_by_enabled(
     case_specs: List[CaseSpec],
     include_disabled: bool,
+    *,
+    reference_only: bool = False,
 ) -> Tuple[List[CaseSpec], int, int]:
     filtered = []
     disabled_selected = 0
     skipped_disabled = 0
     for case in case_specs:
-        disabled, runnable = _load_case_flags(_case_metadata_path(case))
+        disabled, runnable = _load_case_flags(
+            _case_metadata_path(case), reference_only=reference_only
+        )
         if disabled:
             disabled_selected += 1
         if include_disabled or runnable:
@@ -1233,19 +1238,19 @@ def expand_case_patterns(
 
 
 def discover_default_cases(
-    validation_root: Path, *, include_opt_in: bool = False
+    validation_root: Path,
+    *,
+    include_opt_in: bool = False,
+    include_source: bool = False,
 ) -> list[CaseSpec]:
     cases = discover_all_cases(validation_root)
-    if include_opt_in:
-        return cases
-
     selected = []
     for case in cases:
-        manifest = case.json_path or case.metadata_path
-        reason = (
-            _load_case_metadata(manifest).get("benchmark_opt_in") if manifest else None
-        )
-        if isinstance(reason, str) and reason.strip():
+        metadata = _load_case_metadata(_case_metadata_path(case))
+        if metadata.get("source_example_opt_in") and not include_source:
+            continue
+        reason = metadata.get("benchmark_opt_in")
+        if not include_opt_in and isinstance(reason, str) and reason.strip():
             log(f"Skipping {case.name}: {reason} (use --include-opt-in or --cases)")
         else:
             selected.append(case)
@@ -2487,7 +2492,9 @@ def main() -> None:
                     case_specs.extend(expand_case_patterns(validation_root, [part]))
     else:
         case_specs = discover_default_cases(
-            validation_root, include_opt_in=args.include_opt_in
+            validation_root,
+            include_opt_in=args.include_opt_in,
+            include_source=os.getenv("STRUT_RUN_SOURCE_EXAMPLES") == "1",
         )
 
     if generated_cases:
@@ -2521,7 +2528,11 @@ def main() -> None:
         args.cases is None and os.getenv("STRUT_RUN_ALL_CASES") == "1"
     )
     case_specs, disabled_selected_count, skipped_disabled_count = (
-        filter_cases_by_enabled(case_specs, include_disabled=include_disabled_effective)
+        filter_cases_by_enabled(
+            case_specs,
+            include_disabled=include_disabled_effective,
+            reference_only=args.engine == "opensees",
+        )
     )
 
     if not case_specs:

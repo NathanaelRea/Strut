@@ -1,0 +1,12 @@
+{
+  "name": "opensees_source_pure_shear_test_27_node_element",
+  "source_example_opt_in": true,
+  "entry_tcl": "tests/fixtures/opensees/upstream/OpenSeesSource/EXAMPLES/ExampleScripts/PureShearTest_27NodeElement.ops",
+  "source_url": "https://github.com/OpenSees/OpenSees/blob/6e55293513192aa05c7e1205e66a5a1a1ed088c4/EXAMPLES/ExampleScripts/PureShearTest_27NodeElement.ops",
+  "enabled": false,
+  "status": "todo",
+  "replay_tcl": "live",
+  "parity_mode": "step",
+  "disabled_reason": "Pinned OpenSees Tcl rejects legacy Brick27N.",
+  "expected_reference_error": "element of type Brick27N not known"
+}

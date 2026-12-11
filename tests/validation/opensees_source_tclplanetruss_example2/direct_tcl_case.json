@@ -1,0 +1,12 @@
+{
+  "name": "opensees_source_tclplanetruss_example2",
+  "source_example_opt_in": true,
+  "entry_tcl": "tests/fixtures/opensees/upstream/OpenSeesSource/EXAMPLES/TclPlaneTruss/example2.tcl",
+  "source_url": "https://github.com/OpenSees/OpenSees/blob/6e55293513192aa05c7e1205e66a5a1a1ed088c4/EXAMPLES/TclPlaneTruss/example2.tcl",
+  "tcl_source_version": "3.7.1",
+  "parity_mode": "step",
+  "replay_tcl": "live",
+  "enabled": false,
+  "disabled_reason": "Requires the Tcl2dTruss model builder from the separate TclPlaneTruss C++ executable. Pinned OpenSees does not register that builder.",
+  "expected_reference_error": "model builder type Tcl2dTruss not supported"
+}
