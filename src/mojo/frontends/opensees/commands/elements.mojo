@@ -1612,6 +1612,32 @@ def integrated_beam[
         options = 7
     elif asymmetric and python:
         raise Error(kind + " requires an OpenSeesPy beamIntegration tag")
+    elif (
+        not python
+        and s.dimension == 2
+        and kind == "forceBeamColumn"
+        and specification.count() == 6
+        and specification.token(0) == "HingeRadauTwo"
+    ):
+        var section = specification.integer(1)
+        require(
+            section == specification.integer(3) and section == specification.integer(5),
+            "HingeRadauTwo requires uniform sections",
+        )
+        transform = args.integer(5)
+        var hinge = HingeIntegration(
+            "HingeRadauTwo", specification.number(2), specification.number(4)
+        )
+        quadrature = hinge_quadrature(s, element, hinge)
+        s.elements_state.inline_hinge_integrations[element.id] = hinge^
+        element.integration = "Custom"
+        element.num_int_pts = quadrature.count
+        sections.resize(quadrature.count, section)
+        s.elements_state.uniform_beam_sections[element.id] = section
+        element.section = add_integrated_beam_section(
+            s, sections, False, False, quadrature, uniform_force=True
+        )
+        options = 7
     elif specification.count() == 3:
         transform = args.integer(5)
         element.integration = specification.word(0)

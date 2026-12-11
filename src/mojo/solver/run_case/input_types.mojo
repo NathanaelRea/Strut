@@ -211,6 +211,7 @@ from sections.section_integration_2d import (
     IntegratedFiber,
     reinforced_concrete_fibers,
     wide_flange_fibers,
+    WideFlangeDefinition,
 )
 from sections.thermal_profile2d import ThermalProfile2d, ThermalShellHistory
 
@@ -420,6 +421,7 @@ struct NodeInput(ImplicitlyCopyable, Movable):
 
 
 struct SectionInput(ImplicitlyCopyable, Movable):
+    var wide_flange: Optional[WideFlangeDefinition]
     var id: Int
     var type: String
     var E: Float64
@@ -508,6 +510,7 @@ struct SectionInput(ImplicitlyCopyable, Movable):
         return None
 
     def __init__(out self):
+        self.wide_flange = None
         self.id = -1
         self.type = ""
         self.E = 0.0
@@ -581,6 +584,7 @@ struct SectionInput(ImplicitlyCopyable, Movable):
         self.cbdi = CbdiSettings(0, 0.0)
 
     def __init__(out self, id: Int, type: String):
+        self.wide_flange = None
         self.id = id
         self.type = type
         self.beam_temperature_alpha = 0.0

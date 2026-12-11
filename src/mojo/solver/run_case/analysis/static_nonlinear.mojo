@@ -40,6 +40,9 @@ from elements import (
     invalidate_force_beam_column2d_load_cache,
 )
 from std.os import abort, getenv
+from std.math import hypot
+from elements.beam_loads import beam2d_basic_fixed_end_and_reactions
+from elements.utils import _beam2d_transform_force_local_to_global_in_place
 
 from solver.assembly.frame3d_scratch import (
     Frame3dAssemblyScratch,
@@ -99,6 +102,7 @@ from solver.profile import (
 from solver.simd_contiguous import dot_float64_contiguous, sum_sq_float64_contiguous
 from solver.run_case.input_types import (
     AnalysisInput,
+    ElementLoadInput,
     is_arc_length_integrator,
     RecorderInput,
     SolverAttemptInput,
@@ -107,6 +111,7 @@ from tag_types import (
     AnalysisAlgorithmTag,
     AnalysisSystemTag,
     ElementTypeTag,
+    GeomTransfTag,
     IntegratorTypeTag,
     NonlinearAlgorithmMode,
     NonlinearTestTypeTag,
@@ -122,7 +127,7 @@ from solver.run_case.helpers import (
     _has_recorder_type,
     _write_run_progress_throttled,
 )
-from solver.run_case.load_state import StageLoads
+from solver.run_case.load_state import StageLoads, build_active_element_load_state
 from solver.run_case.nonlinear_bfgs import BFGSHistory, bfgs_update_count, is_bfgs
 from solver.run_case.nonlinear_broyden import BroydenHistory, default_broyden_count
 from solver.run_case.nonlinear_solver_chain import resolve_solver_chain
@@ -130,6 +135,88 @@ from solver.run_case.nonlinear_krylov import (
     default_krylov_max_dim,
     KrylovHistory,
 )
+
+
+def _planar_beam_reference_reactions(
+    assembly: AssemblyModel,
+    loads: StageLoads[_],
+    beam_indices: List[Int],
+    load_increment: Float64,
+    u: List[Float64],
+) raises -> List[Float64]:
+    # DomainChanged applies the new element loads before requesting the
+    # resisting force. The force-based section resultants are still cached.
+    var no_constant_loads: List[ElementLoadInput] = []
+    var increment = build_active_element_load_state(
+        no_constant_loads,
+        loads.pattern_elements,
+        load_increment,
+        assembly.typed_elements,
+        assembly.elem_id_to_index,
+        assembly.ndm,
+        assembly.ndf,
+    )
+    var reactions: List[Float64] = []
+    reactions.resize(len(u), 0.0)
+    var force: List[Float64] = []
+    force.resize(6, 0.0)
+    for e in beam_indices:
+        ref offsets = increment.elem_load_offsets
+        if offsets[e] == offsets[e + 1]:
+            continue
+        var kind = assembly.elem_type_tags[e]
+        if kind not in [ElementTypeTag.ForceBeamColumn2d, ElementTypeTag.DispBeamColumn2d]:
+            continue
+        var n = assembly.elem_node_offsets[e]
+        var i = assembly.elem_node_pool[n]
+        var j = assembly.elem_node_pool[n + 1]
+        var dx = assembly.node_x[j] - assembly.node_x[i]
+        var dy = assembly.node_y[j] - assembly.node_y[i]
+        var length = hypot(dx, dy)
+        var c = dx / length
+        var s = dy / length
+        var (axial, moment_i, moment_j, px, py_i, py_j) = beam2d_basic_fixed_end_and_reactions(
+            increment.element_loads,
+            offsets,
+            increment.elem_load_pool,
+            e,
+            1.0,
+            length,
+        )
+        var start = assembly.elem_dof_offsets[e]
+        force[0] = px
+        force[1] = py_i
+        force[2] = 0.0
+        force[3] = 0.0
+        force[4] = py_j
+        force[5] = 0.0
+        if kind == ElementTypeTag.DispBeamColumn2d:
+            var geom = assembly.elem_geom_tags[e]
+            var dux = u[assembly.elem_dof_pool[start + 3]] - u[assembly.elem_dof_pool[start]]
+            var duy = u[assembly.elem_dof_pool[start + 4]] - u[assembly.elem_dof_pool[start + 1]]
+            var along = c * dux + s * duy
+            var across = -s * dux + c * duy
+            var end_x = -axial
+            var end_y = (moment_i + moment_j) / length
+            if geom == GeomTransfTag.Corotational:
+                var deformed_length = hypot(length + along, across)
+                var cos_alpha = (length + along) / deformed_length
+                var sin_alpha = across / deformed_length
+                var shear = (moment_i + moment_j) / deformed_length
+                end_x = -axial * cos_alpha - shear * sin_alpha
+                end_y = -axial * sin_alpha + shear * cos_alpha
+            elif geom == GeomTransfTag.PDelta:
+                end_y -= axial * across / length
+            force[0] += end_x
+            force[1] += end_y
+            force[2] = moment_i
+            force[3] -= end_x
+            force[4] -= end_y
+            force[5] = moment_j
+        _beam2d_transform_force_local_to_global_in_place(force, c, s)
+        for dof in range(6):
+            reactions[assembly.elem_dof_pool[start + dof]] += force[dof]
+    return reactions^
 
 
 def _solve_displacement_control_augmented_from_factorized_backend(
@@ -2124,6 +2211,15 @@ def run_static_nonlinear_displacement_control(
     sol_aug.resize(aug_size, 0.0)
     var aug_load_column_free: List[Float64] = []
     aug_load_column_free.resize(free_count, 0.0)
+    var has_planar_beam_reference = False
+    for load in loads.pattern_elements:
+        var element = model.assembly.elem_id_to_index[load.element]
+        if model.assembly.elem_type_tags[element] in [
+            ElementTypeTag.ForceBeamColumn2d,
+            ElementTypeTag.DispBeamColumn2d,
+        ]:
+            has_planar_beam_reference = True
+            break
     # Live Tcl supplies the committed domain time. Independent batch stages
     # may restart pseudo-time while carrying the prior displacement state.
     var establish_reference = (
@@ -2136,7 +2232,7 @@ def run_static_nonlinear_displacement_control(
             or initial_predictor
             or getenv("STRUT_TCL_REPLAY") != ""
         )
-        and len(loads.pattern_elements) == 0
+        and (len(loads.pattern_elements) == 0 or has_planar_beam_reference)
         and len(session.displacement_reference) != free_count
     )
     if not path_active and len(session.displacement_reference) == free_count:
@@ -2986,6 +3082,24 @@ def run_static_nonlinear_displacement_control(
                                                 + unit_load_scale * F_pattern_free[i]
                                                 - F_int[free[i]]
                                             )
+                                    if has_planar_beam_reference:
+                                        var reference_reactions = _planar_beam_reference_reactions(
+                                            model.assembly,
+                                            loads,
+                                            frame2d_elem_indices,
+                                            load_scale_derivative,
+                                            u,
+                                        )
+                                        if has_transformation_mpc:
+                                            _collapse_vector_by_mpc_reusing(
+                                                reference_reactions,
+                                                mpc_row_offsets,
+                                                mpc_dof_pool,
+                                                mpc_coeff_pool,
+                                                mpc_force_work,
+                                            )
+                                        for i in range(free_count):
+                                            aug_load_column_free[i] -= reference_reactions[free[i]]
                                     if use_penalty:
                                         penalty.update_targets(
                                             load_factor + 1.0,

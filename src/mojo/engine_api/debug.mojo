@@ -92,6 +92,7 @@ from sections.orbison_yield_section import (
     OrbisonSurface,
     PlasticStiffnessPoint,
 )
+from sections.section_integration_2d import WideFlangeDefinition
 from sections.soil_footing import SoilFootingDefinition
 from sections.thermal_profile2d import ThermalProfile2d, ThermalShellHistory
 from solver.frequency_damping import DampingFilter
@@ -318,6 +319,10 @@ def _dump_NodeInput(mut out: String, value: NodeInput):
 
 
 def _dump_SectionInput(mut out: String, value: SectionInput):
+    out += "wide_flange\n"
+    out += String(Bool(value.wide_flange), "\n")
+    if value.wide_flange:
+        _dump_WideFlangeDefinition(out, value.wide_flange.value())
     out += "id\n"
     out += String(value.id, "\n")
     out += "type\n"
@@ -496,6 +501,19 @@ def _dump_SectionInput(mut out: String, value: SectionInput):
     _dump_HingeRadau2d(out, value.hinge_radau)
     out += "cbdi\n"
     _dump_CbdiSettings(out, value.cbdi)
+
+
+def _dump_WideFlangeDefinition(mut out: String, value: WideFlangeDefinition):
+    out += "material\n"
+    out += String(value.material, "\n")
+    out += "dimensions\n"
+    out += String(4, "\n")
+    for i4 in range(4):
+        out += String(bitcast[DType.uint64](value.dimensions[i4]), "\n")
+    out += "counts\n"
+    out += String(4, "\n")
+    for i4 in range(4):
+        out += String(value.counts[i4], "\n")
 
 
 def _dump_BeamPointQuadrature(mut out: String, value: BeamPointQuadrature):

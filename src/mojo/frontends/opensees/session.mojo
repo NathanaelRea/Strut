@@ -1,3 +1,4 @@
+from engine_api.builder.wide_flange_parameters import refresh_inline_hinge_integrations
 from solver.run_case.analysis.variable_time_step import VariableTimeStep
 from solver.run_case.analysis.penalty import PenaltyEqualDof
 from .commands.stochastic_process import define_process, definition_commands
@@ -302,6 +303,10 @@ struct OpenSeesSession:
             (transient and Bool(dt) and not self.builder.analysis_state.static_integrator)
             or (not transient and not dt and (tag == IntegratorTypeTag.LoadControl or path)),
             "session integrator " + integrator.integrator_type,
+        )
+        require(
+            not self.opened or not self.builder.elements_state.wide_flange_pending,
+            "reset before reanalyzing a changed wide-flange profile",
         )
         self.last_steps = 0
         if (self.live and steps == 0) or (variable_step and Float64(steps) * dt.value() <= 0.0):
@@ -697,6 +702,7 @@ struct OpenSeesSession:
         var current_loads: List[NodalLoadInput],
         var current_element_loads: List[ElementLoadInput],
     ) raises:
+        refresh_inline_hinge_integrations(self.builder)
         var analysis_settings = self.builder.input.analysis
         for element in self.builder.input.elements:
             var kind = element.type
@@ -716,6 +722,10 @@ struct OpenSeesSession:
         self.builder.input.elements = input.elements.copy()
         self.builder.input.materials = input.materials.copy()
         self.builder.input.sections = input.sections.copy()
+        if len(self.builder.elements_state.local_wide_flange_elements) > 0:
+            self.builder.input.fiber_patches = input.fiber_patches.copy()
+            self.builder.input.fiber_layers = input.fiber_layers.copy()
+            self.builder.input.fibers = input.fibers.copy()
         self.builder.input.analysis = analysis_settings
         self.builder.input.pattern = current_pattern^
         self.builder.input.loads = current_loads^
@@ -804,7 +814,17 @@ struct OpenSeesSession:
             self.flush_load_queries()
 
     def reset(mut self) raises:
-        if self.opened:
+        var rebuild_wide_flange = (
+            self.opened and len(self.builder.elements_state.local_wide_flange_elements) > 0
+        )
+        if rebuild_wide_flange:
+            require(not self.frozen_loads, "reset of wide-flange beam domain with frozen loads")
+            self.solver.wipe()
+            self.opened = False
+            self.known_series.clear()
+            self.builder.analysis_state.load_control_has_run = False
+            self.integrator_changed = True
+        elif self.opened:
             self.solver.reset()
         # Applying at time zero replaces whatever `analyze` deferred.
         self.load_queries_dirty = False
@@ -821,6 +841,10 @@ struct OpenSeesSession:
         self.trial_node_edits.clear()
         self.node_displacement_deltas.clear()
         self.sensitivities_ready = False
+        if rebuild_wide_flange:
+            # The next analysis prepares load patterns and their time-series
+            # pools before opening the reset model.
+            self.pattern_changed = True
 
     def set_time(mut self, time: Float64) raises:
         self.reported_transient_time = None
@@ -1383,7 +1407,14 @@ struct OpenSeesSession:
             )
             require(
                 self.builder.analysis_state.integrator
-                and self.builder.analysis_state.integrator.value().integrator_type == "LoadControl",
+                and (
+                    self.builder.analysis_state.integrator.value().integrator_type == "LoadControl"
+                    or (
+                        not host.python_semantics()
+                        and args.token(1) == "-computeByCommand"
+                        and self.builder.analysis_state.static_analysis
+                    )
+                ),
                 "solid sensitivity analysis requires LoadControl",
             )
             var mode = args.word(1)

@@ -323,6 +323,8 @@ def handle[
             for element, property in targets:
                 if property == "trussArea" or property.startswith("trussMaterial."):
                     update_truss_parameter(s, element, property, value)
+                elif property.startswith("wideFlange."):
+                    update_element_parameter_target(s, element, property, value)
                 elif property.startswith("beam."):
                     update_element_parameter_target(
                         s, element, "sensitivityBeam." + String(property[byte=5:]), value

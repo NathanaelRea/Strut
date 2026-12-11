@@ -31,7 +31,7 @@ from sections.iso2spring import Iso2springDefinition
 from sections.section_integration_2d import (
     IntegratedFiber,
     reinforced_concrete_fibers,
-    wide_flange_fibers,
+    WideFlangeDefinition,
 )
 from solver.run_case.input_types import (
     SectionInput,
@@ -158,21 +158,13 @@ def wide_flange[
         ),
         "wide flange section geometry or counts",
     )
-    add_integrated_fibers(
-        builder,
-        section^,
-        wide_flange_fibers(
-            args.integer(3),
-            dimensions[0],
-            dimensions[1],
-            dimensions[2],
-            dimensions[3],
-            nfdw,
-            nftf,
-            nfbf,
-            nftw,
-        ),
+    var profile = WideFlangeDefinition(
+        args.integer(3),
+        SIMD[DType.float64, 4](dimensions[0], dimensions[1], dimensions[2], dimensions[3]),
+        SIMD[DType.int, 4](nfdw, nftf, nfbf, nftw),
     )
+    section.wide_flange = profile
+    add_integrated_fibers(builder, section^, profile.fibers())
 
 
 def reinforced_concrete[

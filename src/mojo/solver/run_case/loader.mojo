@@ -2275,6 +2275,7 @@ def load_case_state_from_input(
             )
             fiber_section_index_by_id[sid] = len(fiber_section_defs) - 1
             ref fiber = fiber_section_defs[fiber_section_index_by_id[sid]]
+            fiber.mixed_quadrature = sec.mixed_quadrature
             fiber.mixed = sec.mixed_fiber
             fiber.mixed_geom_nonlinear = sec.mixed_geom_nonlinear
         elif sec_type == "FiberSection3d":
@@ -2870,10 +2871,8 @@ def load_case_state_from_input(
                 not elem.axial_equilibrium
                 and elem.type != "dispBeamColumnNL2d"
                 and elem.geom_tag == GeomTransfTag.Corotational
-                and (
-                    (sec.type != "ElasticSection2d" or sec.shear_rigidity_y == 0.0)
-                    and not sec.nd_fiber
-                )
+                and sec.type == "ElasticSection2d"
+                and sec.shear_rigidity_y == 0.0
             ):
                 abort("Corotational dispBeamColumn2d requires an elastic shear section")
             if elem.type in ["timoshenkoBeamColumn2d", "dispBeamColumnNL2d"]:

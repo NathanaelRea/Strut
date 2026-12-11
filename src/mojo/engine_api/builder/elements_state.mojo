@@ -16,6 +16,9 @@ struct ElementsState:
     var beam_integrations: Dict[Int, Tuple[String, List[Int], BeamPointQuadrature]]
     var regularized_hinges: Dict[Int, RegularizedHinge]
     var hinge_integrations: Dict[Int, HingeIntegration]
+    var inline_hinge_integrations: Dict[Int, HingeIntegration]
+    var local_wide_flange_elements: Set[Int]
+    var wide_flange_pending: Bool
 
     def __init__(out self):
         self.pressure_nodes = {}
@@ -27,4 +30,7 @@ struct ElementsState:
         self.uniform_beam_sections = {}
         self.beam_integrations = {}
         self.hinge_integrations = {}
+        self.inline_hinge_integrations = {}
+        self.local_wide_flange_elements = Set[Int]()
+        self.wide_flange_pending = False
         self.regularized_hinges = {}

@@ -1,3 +1,7 @@
+from engine_api.builder.wide_flange_parameters import (
+    bind_wide_flange_parameter,
+    update_wide_flange_parameter,
+)
 from std.os import abort
 from solver.run_case.analysis.beam_sensitivity import beam_sensitivity_section_value
 from .materials import add_material
@@ -102,7 +106,13 @@ def define_sensitivity_beam_parameter(
     element: Int,
     name: String,
     section_tag: Optional[Int] = None,
-) -> Bool:
+) raises -> Bool:
+    if not section_tag:
+        var flange = bind_wide_flange_parameter(self, element, name)
+        if flange:
+            add_solid_parameter_target(self, tag, element, "wideFlange." + name)
+            self.analysis_state.parameter_values[tag] = flange.value()
+            return True
     for i in range(len(self.input.elements)):
         ref entry = self.input.elements[i]
         if entry.id != element:
@@ -256,6 +266,9 @@ def update_element_parameter(mut self: CaseBuilder, tag: Int, value: Float64) ra
 def update_element_parameter_target(
     mut self: CaseBuilder, element: Int, axis: String, value: Float64
 ) raises:
+    if axis.startswith("wideFlange."):
+        update_wide_flange_parameter(self, element, String(axis[byte=11:]), value)
+        return
     if axis in ["kr", "kappa", "xi"]:
         self.analysis_state.rocking_updates.append(ElementParameterUpdate(element, axis, value))
         return
