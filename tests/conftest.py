@@ -62,8 +62,14 @@ def missing_pinned_fixtures(prefixes: tuple[str, ...] = ()) -> tuple[str, ...]:
             status = setup.file_status(entry)
             if status:
                 problems.append(f"tests/fixtures/opensees/{entry['path']}: {status}")
-    trees = manifest["trees"] if prefixes else setup.selected_trees(manifest)
-    for entry in trees:
+    selected_paths = {tree["path"] for tree in setup.selected_trees(manifest)}
+    for entry in manifest["trees"]:
+        # Broad bundle markers can cover siblings of the opt-in examples.
+        # Require an optional tree only when the marker points into that tree.
+        if entry["path"] not in selected_paths and not any(
+            PurePosixPath(prefix).is_relative_to(entry["path"]) for prefix in prefixes
+        ):
+            continue
         if _overlaps(entry["path"], prefixes):
             status = setup.tree_status(entry)
             if status:
