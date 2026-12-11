@@ -488,6 +488,7 @@ def _load_direct_tcl_case_data(
     if manifest.get("interactive_tcl"):
         data = {
             "analysis": {"type": "static_linear"},
+            "compare_text_reports": manifest.get("compare_text_reports", []),
             "recorders": [
                 {"type": "raw_table", "file": str(path)}
                 for path in manifest["compare_files"]

@@ -27,6 +27,7 @@
     "Class_example_1_output/1_SAMPLEa.out",
     "Class_example_1_output/1_SAMPLEb.out",
     "Class_example_1_output/1_SORM_cf.out",
-    "Class_example_1_output/1_SORM_pc.out"
+    "Class_example_1_output/1_SORM_pc.out",
+    "ConvergenceCheckLog.txt"
   ]
 }

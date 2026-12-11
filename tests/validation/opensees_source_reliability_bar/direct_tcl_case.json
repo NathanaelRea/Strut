@@ -22,5 +22,8 @@
     "}",
     "close $numeric",
     "close $report"
+  ],
+  "compare_text_reports": [
+    "barFOSM.out"
   ]
 }

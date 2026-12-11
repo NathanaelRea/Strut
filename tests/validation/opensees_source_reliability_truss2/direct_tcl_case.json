@@ -6,5 +6,10 @@
   "source_url": "https://github.com/OpenSees/OpenSees/blob/6e55293513192aa05c7e1205e66a5a1a1ed088c4/EXAMPLES/Reliability/truss2.tcl",
   "enabled": true,
   "parity_mode": "step",
-  "replay_tcl": "live"
+  "replay_tcl": "live",
+  "compare_text_reports": [
+    "truss_FORM.out",
+    "truss_SIM1.out",
+    "truss_SIM2.out"
+  ]
 }

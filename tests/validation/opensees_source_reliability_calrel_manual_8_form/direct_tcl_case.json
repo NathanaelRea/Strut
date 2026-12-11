@@ -32,5 +32,8 @@
   ],
   "compare_files": [
     "form-values.out"
+  ],
+  "compare_text_reports": [
+    "ConvergenceCheckLog.txt"
   ]
 }

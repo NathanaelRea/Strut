@@ -27,6 +27,7 @@
     "CalRel_manual_2_output/2_SAMPLEa.out",
     "CalRel_manual_2_output/2_SAMPLEb.out",
     "CalRel_manual_2_output/2_SORM_cf.out",
-    "CalRel_manual_2_output/2_SORM_pc.out"
+    "CalRel_manual_2_output/2_SORM_pc.out",
+    "ConvergenceCheckLog.txt"
   ]
 }
