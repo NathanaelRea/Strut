@@ -554,6 +554,26 @@ def _load_direct_tcl_case_data(
     return data
 
 
+def undefined_form_endpoint(path):
+    lines = path.read_text().splitlines(keepends=True)
+    if sum(line.startswith("#  FORM ANALYSIS RESULTS") for line in lines) != 1:
+        return None
+    if not any(line.startswith("#  No convergence!") for line in lines):
+        return None
+    for label in ("Number of steps:", "Number of g-function evaluations:"):
+        counts = [line.split()[-2] for line in lines if line.startswith(f"#  {label}")]
+        if counts != ["0"]:
+            return None
+    reports = []
+    for line in lines:
+        if line.startswith("#  Limit-state function value at end point:"):
+            # No completed search iteration initialized this field.
+            reports.append("#  Limit-state function value at end point: <undefined>\n")
+        else:
+            reports.append(line)
+    return reports
+
+
 def _compare_output_dirs(
     data: dict,
     ref_dir: Path,
@@ -633,7 +653,10 @@ def _compare_output_dirs(
         if not reference.is_file() or not native.is_file():
             failures.append(f"missing text report {report}")
         elif reference.read_text().split() != native.read_text().split():
-            failures.append(f"text report {report} differs from OpenSees")
+            ref_report = undefined_form_endpoint(reference)
+            if ref_report is None or ref_report != undefined_form_endpoint(native):
+                failures.append(f"text report {report} differs from OpenSees")
+
     compared_outputs = 0
     response_outputs = 0
     mode = parity_mode if compare_history else "final"

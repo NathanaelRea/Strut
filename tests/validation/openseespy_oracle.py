@@ -546,26 +546,6 @@ def compare_modal_report(reference_path, actual_path):
     return None
 
 
-def undefined_form_endpoint(path):
-    lines = path.read_text().splitlines(keepends=True)
-    if sum(line.startswith("#  FORM ANALYSIS RESULTS") for line in lines) != 1:
-        return None
-    if not any(line.startswith("#  No convergence!") for line in lines):
-        return None
-    for label in ("Number of steps:", "Number of g-function evaluations:"):
-        counts = [line.split()[-2] for line in lines if line.startswith(f"#  {label}")]
-        if counts != ["0"]:
-            return None
-    reports = []
-    for line in lines:
-        if line.startswith("#  Limit-state function value at end point:"):
-            # No completed search iteration initialized this field.
-            reports.append("#  Limit-state function value at end point: <undefined>\n")
-        else:
-            reports.append(line)
-    return reports
-
-
 def compare_convergence_log(reference, actual):
     from compare_case import _isclose
 
@@ -675,6 +655,8 @@ def compare(expected, actual):
                 failures.append(f"{name}: {mismatch}")
             continue
         if name in form_reports:
+            from compare_case import undefined_form_endpoint
+
             ref_report = undefined_form_endpoint(ref_file)
             got_report = undefined_form_endpoint(got_file)
             if ref_report is None or got_report is None or ref_report != got_report:
