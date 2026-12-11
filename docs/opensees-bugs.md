@@ -971,6 +971,19 @@ When parity work turns up OpenSees behavior that looks wrong, match it in Strut 
 - **Strut** The scalar and banked kernels preserve the prior response on that branch. The compact MinMax path retains the underlying Concrete02 response while the wrapper reports failure.
 - **Cases** `strut_parity_uniaxial_concrete02_tension`, the Concrete02 fiber-history tests, and the MinMax(Concrete02) fiber triage frames cover the affected paths.
 
+## Concrete02 accepts zero tensile strength and zero softening modulus
+
+- **Source** `SRC/material/uniaxial/Concrete02.cpp:422–453`.
+- **Effect** With `ft = Ets = 0` the computed tensile cutoff is NaN. The
+  comparison with that cutoff falls through to zero stress and a residual
+  tangent of `1.0e-10` for positive tensile strain. At zero strain it retains
+  the initial elastic tangent.
+- **Strut** Accepts the zero parameter pair and uses the same comparison order
+  in scalar and vectorized fiber evaluations.
+- **Case** The published `ExampleScripts/Test-BoucWenInfill.tcl` uses this
+  parameter pair for both concrete materials. The fiber trial tests check the
+  two tensile envelope branches.
+
 ## MinMax can keep a rejected trial's failure response after revert
 
 - **Source** `material/uniaxial/MinMaxMaterial.cpp:140–151,172–234`.
