@@ -150,3 +150,46 @@ def test_rocking_newmark_diagonal_preserves_constrained_rows(options):
 
     expected = run_pinned_solve(__file__, "rocking_model", *options)
     assert rocking_model(opensees, *options) == pytest.approx(expected, abs=1e-12)
+
+
+def rocking_from_rest(ops, system, options, initial_velocity):
+    ops.wipe()
+    try:
+        ops.model("basic", "-ndm", 2, "-ndf", 3)
+        ops.node(1, 0, 0)
+        ops.node(2, 0, 1.3)
+        ops.fix(1, 1, 1, 1)
+        ops.mass(2, 1, 2, 1)
+        ops.element("RockingBC", 1, 2, 1, 9, 500000, 0, -4000, 0.7, 1, 0)
+        ops.rayleigh(0, 0.1, 0, 0)
+        if initial_velocity:
+            ops.setNodeVel(2, 1, initial_velocity, "-commit")
+        ops.timeSeries("Constant", 1)
+        ops.pattern("Plain", 1, 1)
+        ops.load(2, 1, -100, 2)
+        ops.constraints("Plain")
+        ops.numberer("Plain")
+        ops.system(system, *options)
+        ops.test("NormDispIncr", 1e4, 10)
+        ops.algorithm("Newton")
+        ops.integrator("Newmark", 0.5, 0.25)
+        ops.analysis("Transient")
+        assert ops.analyze(1, 0.001) == 0
+        return ops.nodeDisp(2)
+    finally:
+        ops.wipe()
+
+
+@pytest.mark.parametrize(
+    "system,options", [("FullGeneral", []), ("Diagonal", []), ("Diagonal", ["-lumped"])]
+)
+@pytest.mark.parametrize("velocity", [0, 0.001])
+def test_rocking_contact_damping_uses_trial_motion(system, options, velocity):
+    from strut import opensees
+
+    expected = run_pinned_solve(
+        __file__, "rocking_from_rest", system, options, velocity
+    )
+    assert rocking_from_rest(opensees, system, options, velocity) == pytest.approx(
+        expected, abs=1e-12
+    )

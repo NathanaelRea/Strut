@@ -1448,6 +1448,22 @@ struct ContinuumAssemblyCache(Movable):
         for i in self.rocking_entries:
             self.entries[i].element.rocking_bc.value().use_committed_tangent = reuse
 
+    def reuse_committed_rocking_at_driver_start(mut self, u: List[Float64]):
+        for i in self.rocking_entries:
+            ref entry = self.entries[i]
+            ref rocking = entry.element.rocking_bc.value()
+            if (
+                rocking.transient_commits > 0
+                and rocking.trial_time == rocking.committed_time
+                and len(entry.dofs) == len(rocking.committed_global_displacement)
+            ):
+                var matches = True
+                for j in range(len(entry.dofs)):
+                    matches = (
+                        matches and u[entry.dofs[j]] == rocking.committed_global_displacement[j]
+                    )
+                rocking.use_committed_tangent = matches
+
     def set_rocking_time(mut self, time: Float64):
         for i in self.rocking_entries:
             self.entries[i].element.rocking_bc.value().trial_time = time
@@ -1456,13 +1472,24 @@ struct ContinuumAssemblyCache(Movable):
         for i in self.rocking_entries:
             self.entries[i].element.rocking_bc.value().dynamic = dynamic
 
+    def set_rocking_trial_motion(mut self, velocity: List[Float64], acceleration: List[Float64]):
+        for i in self.rocking_entries:
+            ref entry = self.entries[i]
+            var velocity_norm_squared = 0.0
+            var acceleration_norm_squared = 0.0
+            for dof in entry.dofs:
+                velocity_norm_squared += velocity[dof] * velocity[dof]
+                acceleration_norm_squared += acceleration[dof] * acceleration[dof]
+            entry.element.rocking_bc.value().dynamic = (
+                velocity_norm_squared != 0.0 or acceleration_norm_squared != 0.0
+            )
+
     def set_rocking_damping(
         mut self, beta: Float64, rayleigh: RayleighInput, elements: List[ElementInput]
     ):
         for i in self.rocking_entries:
             ref entry = self.entries[i]
             ref rocking = entry.element.rocking_bc.value()
-            rocking.dynamic = True
             rocking.stiffness_damping = beta
             for override in rayleigh.element_factors:
                 if override.tag == elements[entry.index].id:

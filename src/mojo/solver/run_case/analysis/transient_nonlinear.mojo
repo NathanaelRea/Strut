@@ -452,8 +452,10 @@ def _transient_residual(
     ref mpc_dof_pool = model.mpc_dof_pool
     if not use_incremental_newmark:
         _build_trial_state_newmark_simd(u_f, u_n, v_n, a_n, a0, a2, a3, gamma, dt, a_trial, v_trial)
-    if len(assembly_state.clients):
+    if len(assembly_state.clients) or len(shell_cache.continuum.rocking_entries):
         assembly_state.client_accel.resize(len(u), 0.0)
+        if len(shell_cache.continuum.rocking_entries):
+            mats.supports.apply(v_full, assembly_state.client_accel)
         _scatter_free_vector_to_full(free, a_trial, assembly_state.client_accel)
         if has_transformation_mpc:
             _enforce_mpc_values(
@@ -476,6 +478,7 @@ def _transient_residual(
             mpc_coeff_pool,
             len(mats.supports.dofs) > 0,
         )
+    shell_cache.continuum.set_rocking_trial_motion(v_full, assembly_state.client_accel)
     var capture = mats.has_trial_element_rayleigh
     if assemble_tangent and force_only and not capture:
         var force_only_sink = NullMatrixSink()
@@ -1593,8 +1596,10 @@ def run_transient_nonlinear(
     if len(matrix_link_pdelta) != 0:
         link_rate_force.resize(total_dofs, 0.0)
         link_rate_acceleration.resize(total_dofs, 0.0)
+    var has_rocking = len(shell_cache.continuum.rocking_entries) > 0
     var needs_trial_velocity = (
-        has_rate_material
+        has_rocking
+        or has_rate_material
         or has_bearings_using_trial_velocity
         or len(matrix_link_pdelta) != 0
         or len(domain.assembly.clients) > 0
@@ -1608,7 +1613,6 @@ def run_transient_nonlinear(
         or needs_trial_velocity
         or has_soil_materials
         or has_force_beam_column2d
-        or len(shell_cache.continuum.rocking_entries) > 0
         or (ndm == 3 and ndf == 6)
     )
     var parallel_numbering = uses_single_rank_graph_numberer(analysis.numberer_tag)
@@ -2271,12 +2275,20 @@ def run_transient_nonlinear(
         zero_values(acceleration_initial, mats.nnz())
     # Form the true initial tangent for Newton algorithms on staged models.
     # Form the current tangent last for committed stiffness and damping setup.
+    shell_cache.continuum.set_rocking_trial_motion(
+        transient_state.velocity, transient_state.acceleration
+    )
     var need_true_initial = need_acceleration_initial or element_rayleigh[1]
     for tangent_pass in range(1 + Int(need_true_initial)):
         var initial_tangent = need_true_initial and tangent_pass == 0
         mats.assembler.capture_element_rayleigh = element_rayleigh[1] if initial_tangent else (
             element_rayleigh[0] or element_rayleigh[2]
         )
+        # A changed Tcl analyze timestep restarts this driver. OpenSees continues
+        # from the existing committed element state until Newmark advances time.
+        var read_committed_rocking = session.enabled and standard_newmark and not initial_tangent
+        if read_committed_rocking:
+            shell_cache.continuum.reuse_committed_rocking_at_driver_start(u)
         assemble_global_stiffness_and_internal_native_soa(
             model.assembly,
             domain.assembly,
@@ -2297,6 +2309,8 @@ def run_transient_nonlinear(
             initial_element_tangent=initial_tangent,
             domain_time=analysis.start_time,
         )
+        if read_committed_rocking:
+            shell_cache.continuum.use_committed_rocking_tangent(False)
         mats.assembler.capture_element_rayleigh = False
         if initial_tangent:
             _add_element_rayleigh_tangents(
@@ -2990,8 +3004,10 @@ def run_transient_nonlinear(
                             v_trial[eq] = mats.supports.velocity[i]
                         if mats.supports.accelerations[i] >= 0:
                             a_trial[eq] = mats.supports.acceleration[i]
-                if len(domain.assembly.clients):
+                if len(domain.assembly.clients) or has_rocking:
                     domain.assembly.client_accel.resize(len(u), 0.0)
+                    if has_rocking:
+                        mats.supports.apply(v, domain.assembly.client_accel)
                     _scatter_free_vector_to_full(free, a_trial, domain.assembly.client_accel)
                     if has_transformation_mpc:
                         _enforce_mpc_values(
@@ -3015,6 +3031,7 @@ def run_transient_nonlinear(
                             mpc_coeff_pool,
                             len(mats.supports.dofs) > 0,
                         )
+                shell_cache.continuum.set_rocking_trial_motion(v, domain.assembly.client_accel)
                 var krylov_max_dim = attempt_krylov_max_dim
                 if krylov_max_dim > free_count:
                     krylov_max_dim = free_count
@@ -4071,6 +4088,7 @@ def run_transient_nonlinear(
                 )
                 profile.close(PROFILE_FRAME_CONSTRAINTS)
 
+            shell_cache.continuum.set_rocking_trial_motion(v, a)
             if len(domain.assembly.clients):
                 domain.assembly.client_accel = a.copy()
             if need_comm_tangent and len(shell_cache.shell.nonlinear) > 0:
