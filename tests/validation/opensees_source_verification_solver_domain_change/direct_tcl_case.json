@@ -5,5 +5,8 @@
   "source_url": "https://github.com/OpenSees/OpenSees/blob/e091a6a224f7fbd3c87e281305a0671636f4c335/EXAMPLES/verification/SolverDomainChange.tcl",
   "enabled": true,
   "parity_mode": "step",
-  "replay_tcl": "live"
+  "replay_tcl": "live",
+  "compare_text_reports": [
+    "results.out"
+  ]
 }

@@ -815,7 +815,10 @@ def _run_case(cleanup: ExitStack) -> None:
     if is_tcl and is_interactive_tcl:
         # Tcl channels write beside the script. Keep declared comparison files
         # together with the solver's recorders before removing the script mirror.
-        for name in manifest_data.get("compare_files", []):
+        for name in (
+            *manifest_data.get("compare_files", []),
+            *manifest_data.get("compare_text_reports", []),
+        ):
             source = runtime_entry_tcl.parent / name
             destination = case_root / "strut" / name
             if not destination.exists() and source.is_file():
