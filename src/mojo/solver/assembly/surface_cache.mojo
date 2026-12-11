@@ -114,6 +114,7 @@ struct QuadAssemblyEntry(Copyable, Movable):
     var material: Int
     var soil_definition: Int
     var pressure_dependent_definition: Int
+    var preserve_linear_soil_stress: Bool
     var stage: Int
     var soil_points: SoilMaterialPoints
     var porous: FluidSolidPorousPoints
@@ -159,6 +160,7 @@ struct QuadAssemblyEntry(Copyable, Movable):
         )
         self.soil_definition = material.pimy_index
         self.pressure_dependent_definition = material.pdmy_index
+        self.preserve_linear_soil_stress = False
         self.stage = 1 if material.manzari else 0
         self.pm4sand = []
         self.manzari = []
@@ -285,7 +287,12 @@ struct QuadAssemblyEntry(Copyable, Movable):
             elif self.pressure_dependent_definition >= 0:
                 ref definition = pressure_dependent_definitions[self.pressure_dependent_definition]
                 ref state = self.pressure_dependent_soil[i]
+                var assembled_stress = state.stress_t
                 state.set_trial_strain(definition, self.stage, strain)
+                if self.preserve_linear_soil_stress:
+                    # FourNodeQuad::update sets the new strain, and Linear
+                    # commits without asking the material for a new stress.
+                    state.stress_t = assembled_stress
                 stress = state.stress_t.vector()
                 if form_tangent:
                     tangent = quad4_plane_tangent(state.tangent(definition, self.stage, 2))

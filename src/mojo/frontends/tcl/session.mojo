@@ -756,10 +756,6 @@ def _builder_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
             return 0
         var previous_mode = state[].session.commands.tester_mode()
         if command == "wipe":
-            expect(
-                count == 1 or (count == 2 and word(words, 1).lower() == "all"),
-                "expected wipe ?all?",
-            )
             state[].finish_domain(interp)
             state[].next_recorder_output = 0
         if command in ["patch", "layer", "fiber", "Hfiber"]:

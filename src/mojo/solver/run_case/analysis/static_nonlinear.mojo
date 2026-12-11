@@ -811,6 +811,7 @@ def run_static_nonlinear_load_control(
         if retry_attempt_count > 1 or session.enabled:
             domain.save_step_base(step_base)
         var converged = False
+        var converged_with_linear = False
         var attempt_algorithm_tag = primary_algorithm_tag
         var attempt_algorithm_mode = primary_algorithm_mode
         var attempt_line_search = primary_line_search
@@ -1486,6 +1487,7 @@ def run_static_nonlinear_load_control(
                 profile.close(PROFILE_FRAME_NONLINEAR_ITER)
                 if linear:
                     converged = True
+                    converged_with_linear = True
                     step_converged_iters = completed_updates
                     break
                 elif express:
@@ -1522,6 +1524,13 @@ def run_static_nonlinear_load_control(
         var evaluations = 2 if record_updated_shell_reactions else 1
         for evaluation in range(evaluations if converged else 0):
             if len(F_int_reaction) == 0 or evaluation > 0:
+                var linear_quad = converged_with_linear and evaluation == 0
+                if linear_quad:
+                    for i in range(len(shell_cache.quads)):
+                        ref quad = shell_cache.quads[i]
+                        quad.preserve_linear_soil_stress = (
+                            quad.pressure_dependent_definition >= 0 and quad.stage == 0
+                        )
                 F_int_reaction = assemble_internal_forces_typed_soa(
                     model.assembly,
                     domain.assembly,
@@ -1536,6 +1545,9 @@ def run_static_nonlinear_load_control(
                     domain_time=load_control_time,
                     update_bearing=evaluation == 0,
                 )
+                if linear_quad:
+                    for i in range(len(shell_cache.quads)):
+                        shell_cache.quads[i].preserve_linear_soil_stress = False
             if evaluation > 0:
                 break
             if bearing_update_failed(

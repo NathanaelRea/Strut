@@ -105,6 +105,7 @@ def test_opensees_source_python_benchmark_suite(tmp_path):
         "source_example_variable_analysis",
         "source_planeframe_quick_input",
         "source_reliability_bar",
+        "source_solverdomainchange",
         "source_triplefrictionpendulumx",
     }
     assert all(case["parity"] == "pass" for case in summary["cases"])

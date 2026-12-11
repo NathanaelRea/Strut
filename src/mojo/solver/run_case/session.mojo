@@ -90,6 +90,7 @@ from solver.run_case.input_types import (
     _json_get_string,
 )
 from solver.run_case.analysis_context import AnalysisModel
+from solver.run_case.analysis.penalty import PenaltyEqualDof
 from solver.run_case.analysis.transient_sparse import TransientSparseMatrices
 from solver.run_case.analysis.modal_output import modal_factor_data
 from solver.run_case.load_state import StageLoads
@@ -162,6 +163,7 @@ struct SessionCommand(Movable):
     var refresh_static_reference: Bool
     var reset_algorithm_stats: Bool
     var reset_system: Bool
+    var penalty_equal_dof: Optional[PenaltyEqualDof]
 
     @inline(.never)
     def __deinit__(deinit self):
@@ -186,6 +188,7 @@ struct SessionCommand(Movable):
         self.refresh_static_reference = False
         self.reset_algorithm_stats = False
         self.reset_system = False
+        self.penalty_equal_dof = None
 
 
 struct SessionModes(Movable):

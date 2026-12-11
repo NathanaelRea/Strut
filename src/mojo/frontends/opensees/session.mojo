@@ -1,4 +1,5 @@
 from solver.run_case.analysis.variable_time_step import VariableTimeStep
+from solver.run_case.analysis.penalty import PenaltyEqualDof
 from .commands.stochastic_process import define_process, definition_commands
 from engine_api.builder.patterns_state import SeriesDefinition
 from engine_api.builder.analysis_state import AnalysisState
@@ -580,6 +581,11 @@ struct OpenSeesSession:
             var node = self.solver.node_state(tag)
             return node.values[field * node.node_dofs + dof - 1]
         return 0.0
+
+    def penalty_constraint_displacement(mut self, tag: Int, dof: Int) raises -> Float64:
+        if tag in self.trial_node_edits:
+            return self.trial_node_edits[tag][dof - 1]
+        return self.node_state_component(tag, self.builder.nodes[tag].ndf, 0, dof)
 
     def response_element_type(self, tag: Int) raises -> String:
         var kind = self.elements[tag]
@@ -1821,7 +1827,32 @@ struct OpenSeesSession:
             elif kind == "parameter":
                 return patterns(self.builder, self.commands, command, args, host)
             elif kind in ["node", "element", "ele"]:
-                require(not self.opened, "remove " + kind + " requires a new domain after analyze")
+                if self.opened:
+                    ref state = self.builder.analysis_state
+                    var supported = (
+                        self.builder.dimension == 1
+                        and self.builder.dofs == 1
+                        and state.static_analysis
+                        and state.linear_algorithm
+                        and self.open_constraints in ["Plain", "Transformation"]
+                        and state.integrator
+                        and state.integrator.value().integrator_tag == IntegratorTypeTag.LoadControl
+                        and len(self.builder.input.mp_constraints) == 0
+                    )
+                    for element in self.builder.input.elements:
+                        supported = supported and element.type == "truss" and not element.truss_aux
+                    require(supported, "remove " + kind + " requires a new domain after analyze")
+                    require(n == 3, "remove " + kind + " expects a tag")
+                    var tag = args.integer(2)
+                    if kind == "node":
+                        for element in self.builder.input.elements:
+                            require(
+                                element.id in state.removed_elements
+                                or (element.node_1 != tag and element.node_2 != tag),
+                                "remove all attached elements before removing a node",
+                            )
+                    self.settings_changed = True
+                    self.reactions.clear()
                 return patterns(self.builder, self.commands, command, args, host)
             elif kind == "loadPattern":
                 require(n == 3, "remove loadPattern expects a tag")
@@ -1944,6 +1975,11 @@ struct OpenSeesSession:
                 "convertTextToBinary",
                 "printGID",
             ]
+            or (
+                command == "equalDOF"
+                and self.open_constraints == "Penalty"
+                and self.builder.input.analysis.constraints == "Penalty"
+            )
             or (
                 self.commands.in_pattern
                 and (
@@ -2366,10 +2402,6 @@ struct OpenSeesSession:
         if spec.session():
             return self.dispatch_session_command(spec, command, args, host)
         if command == "wipe":
-            expect(
-                args.count() == 1 or (args.count() == 2 and args.word(1).lower() == "all"),
-                "expected wipe ?all?",
-            )
             self.close_domain()
             self.recorder_tag = 0
         self.check_builder_command(command, args)
@@ -2397,6 +2429,32 @@ struct OpenSeesSession:
             var kind = args.word(1)
             if args.count() == 6 and kind.lower() in ["truss", "corottruss"]:
                 prepare_truss_section(self.builder, args.integer(5))
+        if command == "equalDOF" and self.opened:
+            require(
+                self.open_constraints == "Penalty"
+                and self.builder.input.analysis.constraints == "Penalty",
+                "equalDOF after the session opened",
+            )
+            var reply = dispatch_builder(self.builder, self.commands, command, args, host)
+            var retained = args.integer(1)
+            var constrained = args.integer(2)
+            var dofs: List[Int] = []
+            var retained_displacement: List[Float64] = []
+            var constrained_displacement: List[Float64] = []
+            for i in range(3, min(args.count(), 9)):
+                var dof = args.integer(i)
+                dofs.append(dof)
+                retained_displacement.append(self.penalty_constraint_displacement(retained, dof))
+                constrained_displacement.append(
+                    self.penalty_constraint_displacement(constrained, dof)
+                )
+            var update = SessionCommand("addPenaltyEqualDof")
+            update.penalty_equal_dof = PenaltyEqualDof(
+                retained, constrained, dofs^, retained_displacement^, constrained_displacement^
+            )
+            _ = self.solver.request(update^)
+            self.settings_changed = True
+            return reply^
         var settings_before = self.solver_settings_signature(command)
         var static_before = self.builder.analysis_state.static_analysis
         var transient_before = self.builder.analysis_state.transient_analysis

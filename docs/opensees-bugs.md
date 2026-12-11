@@ -577,6 +577,24 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut** Runs both CycLiqCPSP trials for transformed elements and reuses the resulting stress and tangent during assembly. Initial load-control application and displacement-control reference formation use only the handler's update.
 - **Tests** `strut_parity_geo_cyc_liq_cpsp_quadup` exercises the two updates under coupled axial force and shear displacement control.
 
+## Linear static steps can commit new quad strains with stale soil stresses
+
+- **Source** `SRC/analysis/algorithm/equiSolnAlgo/Linear.cpp:92–142`,
+  `SRC/element/fourNodeQuad/FourNodeQuad.cpp:525–545,576–613`,
+  `SRC/material/nD/soil/PressureDependMultiYield.cpp:736–752,831–847`,
+  and `SRC/material/nD/soil/FluidSolidPorousMaterial.cpp:341–350`.
+- **Effect** Linear forms unbalance before the nodal update. FourNodeQuad
+  sets the new trial strain during the update, and PressureDependMultiYield
+  commits the last evaluated stress. In the MY0 consolidation steps this
+  commits zero stress despite nonzero displacement. MY0b then starts its
+  porous pressure history with zero initial stress and records negative
+  infinity in the pressure ratio column.
+- **Strut** Preserves the pre-update soil stress while committing the new
+  strain for the elastic-stage PressureDependMultiYield quad under Linear.
+- **Cases** `opensees_source_regression_my0a` and
+  `opensees_source_regression_my0b` apply Linear consolidation before adding
+  Penalty multipoint constraints and running the loading phase.
+
 ## FluidSolidPorous shares its atmospheric pressure across wrapper tags
 
 - **Source** `material/nD/soil/FluidSolidPorousMaterial.cpp:28`, `:116`, and `:284–288`.
@@ -3811,12 +3829,12 @@ deformation would need the tangent at assignment time.
   node keeps its initial displacement of 0.0333333333 instead of reaching
   0.05 and 0.1 in the next two stages. SparseGeneral, FullGeneral and
   BandGeneral pass all stages.
-- **Strut** Rejects element removal from the live analysis, so it does not
-  reach the sparse resize in this example.
+- **Strut** Live one-dimensional truss analyses retain the committed response
+  when the original UmfPack structural columns contain rows outside the
+  resized system. The other solvers rebuild the reduced equations and solve.
 - **Cases** The upstream `verification/SolverDomainChange.tcl` and
-  `verification/SolverDomainChange.py` exercise both domain changes.
-  The Python case `source_solverdomainchange` checks the wheel's failure
-  report and Strut's element-removal diagnostic.
+  `verification/SolverDomainChange.py` compare the analysis status and loaded
+  node displacement at every stage.
 
 ## The TripleFrictionPendulumX example has an unstable full run
 
@@ -3873,3 +3891,12 @@ The covariance calculation combines this last product with the sums over all
 samples and can report a correlation outside the interval from −1 to 1. Strut
 uses the same product in its response-statistics report. The upstream CalRel
 manual example 7 and Madsen example 5.9 exercise multiple limit states.
+
+## Tcl wipe ignores trailing words
+
+- **Source** `SRC/tcl/commands.cpp:1425–1487`, `wipeModel`.
+- **Effect** A `#` following `wipe` without a command separator becomes an
+  argument, and OpenSees still clears the domain.
+- **Strut** Clears the domain when trailing words are present.
+- **Cases** `opensees_source_regression_my0a` and
+  `opensees_source_regression_my0b` end with `wipe  #flush output stream`.

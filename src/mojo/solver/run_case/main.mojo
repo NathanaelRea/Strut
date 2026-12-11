@@ -7,7 +7,7 @@ from materials import uniaxial_commit_all
 from solver.run_case.recorder import RecorderMode, RecorderSampler
 from solver.run_case.recorder import RecorderTarget, recorder_filename, sample_explicit_displacement
 from solver.run_case.recorder.node_reaction import dynamic_reaction_error
-from solver.assembly.context import ActiveElementLoadState
+from solver.assembly.context import ActiveElementLoadState, SparseStageStorage
 from elements import ForceBeamColumn2dScratch
 from elements.asd_absorbing_boundary import BoundaryVector
 from solver.assembly.frame3d_scratch import Frame3dAssemblyScratch
@@ -74,7 +74,7 @@ from solver.run_case.loader import (
     remap_fiber_recorder_materials,
 )
 from solver.run_case.precheck import precheck_case_input_native
-from solver.run_case.quad_stage_domain import QuadStageDomain
+from solver.run_case.quad_stage_domain import QuadStageDomain, last_structural_row
 from solver.run_case.recorder_sink import RecorderStageCallback
 from solver.run_case.session import (
     SessionProtocol,
@@ -266,6 +266,7 @@ def run_case_input(
     profile.start(safe_case_load_us)
 
     var root_sp_constraints = input.pattern.sp_constraints.copy()
+    var embedded_1d = input.model.embedded_1d
     var state = load_case_state_from_input(input^, progress_path, step_result.recording_only)
     if state.analysis.constraints_tag == ConstraintHandlerTag.Auto:
         prepare_auto_constraints(state.model, state.domain, state.analysis.auto_constraints)
@@ -574,6 +575,8 @@ def run_case_input(
             quad_elem_indices, frame2d_elem_indices, free, free_index, constrained
         )
         var has_removed_entities = False
+        var truss_only = len(state.model.assembly.truss_elem_indices) == len(typed_elements)
+        var umfpack_last_rows: List[Int] = []
 
         var load_control_time = 0.0
         var load_control_step = 0.0
@@ -593,6 +596,7 @@ def run_case_input(
         var session_stage = StageInput()
         while session or stage_idx + 1 < len(stages):
             var stage: StageInput
+            var replaced_system = False
             if session:
                 var command = step_result.read(replay_time)
                 var op = command.query.operation
@@ -603,6 +607,23 @@ def run_case_input(
                         ref element = state.model.assembly.typed_elements[i]
                         if element.id in command.pipe_updates:
                             element.pipe = command.pipe_updates[element.id].copy()
+                    step_result.acknowledge()
+                    continue
+                if op == "addPenaltyEqualDof":
+                    var equality = command.penalty_equal_dof.take()
+                    var retained = id_to_index[equality.retained_node]
+                    var constrained_node = id_to_index[equality.constrained_node]
+                    for i in range(len(equality.dofs)):
+                        var dof = equality.dofs[i]
+                        state.model.penalty_mp_rows.append_equality(
+                            node_dof_index(retained, dof, ndf),
+                            node_dof_index(constrained_node, dof, ndf),
+                            equality.retained_displacement[i],
+                            equality.constrained_displacement[i],
+                        )
+                    state.domain.assembly.sparse_stage_cache = SparseStageStorage()
+                    step_result.modified_newton_backend = None
+                    step_result.modified_newton_tangent_formed = False
                     step_result.acknowledge()
                     continue
                 if op == "updateElementDomain":
@@ -1021,6 +1042,7 @@ def run_case_input(
                         step_result.acknowledge(error="missing stage")
                         continue
                     stage = command.stage.take()
+                    replaced_system = command.reset_system
                     for i in range(len(stage.material_stages)):
                         ref update = stage.material_stages[i]
                         update.material = _remap_compact_index_or_abort(
@@ -1066,6 +1088,8 @@ def run_case_input(
                         session_stage.permeability_updates.clear()
                         session_stage.quad_up_parameter_updates.clear()
                         session_stage.soil_parameter_updates.clear()
+                        session_stage.removed_nodes.clear()
+                        session_stage.removed_elements.clear()
                 for tag in command.node_states.keys():
                     if tag < 0 or tag >= len(id_to_index) or id_to_index[tag] < 0:
                         abort("node state update references an unknown node")
@@ -1108,11 +1132,16 @@ def run_case_input(
             if len(stage.removed_nodes) != 0 or len(stage.removed_elements) != 0:
                 step_result.modified_newton_backend = None
                 if (
-                    len(shell_cache.quads) + len(shell_cache.contacts) + len(frame2d_elem_indices)
+                    not truss_only
+                    and len(shell_cache.quads)
+                    + len(shell_cache.contacts)
+                    + len(frame2d_elem_indices)
                     != len(typed_elements)
-                    or has_transformation_mpc
-                ):
-                    abort("staged removals require a planar quad/beam/contact domain without MPCs")
+                ) or has_transformation_mpc:
+                    abort(
+                        "staged removals require a truss or planar quad/beam/contact domain without"
+                        " MPCs"
+                    )
                 reduced_quad_domain.apply_removals(
                     stage.removed_nodes,
                     stage.removed_elements,
@@ -1126,6 +1155,11 @@ def run_case_input(
                     constrained,
                     ndf,
                 )
+                if truss_only:
+                    var trusses = reduced_quad_domain.surviving_elements(
+                        state.model.assembly.truss_elem_indices, elem_node_offsets, elem_node_pool
+                    )
+                    swap(state.model.assembly.truss_elem_indices, trusses)
                 for i in range(len(shell_cache.contacts)):
                     ref contact = shell_cache.contacts[i]
                     contact.removed = reduced_quad_domain.removed_elements[contact.element]
@@ -1677,6 +1711,44 @@ def run_case_input(
                     var penalty_sp = _build_penalty_sp(
                         state.penalty_sp_dofs, stage_sp_constraints, id_to_index, typed_nodes, ndf
                     )
+                    if replaced_system or stage_analysis.system_tag != AnalysisSystemTag.UmfPack:
+                        umfpack_last_rows.clear()
+                    # UmfPack appends resized CSC columns without clearing the old
+                    # ones. SuiteSparse rejects a retained row outside the new size.
+                    if (
+                        session
+                        and truss_only
+                        and (embedded_1d or (ndm == 1 and ndf == 1))
+                        and stage_analysis.system_tag == AnalysisSystemTag.UmfPack
+                    ):
+                        var size = len(reduced_quad_domain.free)
+                        if len(umfpack_last_rows) == 0:
+                            umfpack_last_rows = last_structural_row(
+                                state.model.assembly.truss_elem_indices,
+                                elem_dof_offsets,
+                                elem_dof_pool,
+                                reduced_quad_domain.free_index,
+                                size,
+                            )
+                        elif size < len(umfpack_last_rows):
+                            var invalid_row = False
+                            for column in range(size):
+                                invalid_row = invalid_row or umfpack_last_rows[column] >= size
+                            if invalid_row:
+                                step_result.begin_command(stage_analysis.steps, 0, False)
+                                step_result.number_equations(
+                                    reduced_quad_domain.free_index,
+                                    size,
+                                    stage_analysis.constraints_tag,
+                                )
+                                step_result.fail(0, replay_time, status=-1)
+                                step_result.reply_result(
+                                    replay_time,
+                                    u,
+                                    transient_state.velocity,
+                                    transient_state.acceleration,
+                                )
+                                continue
                     var completed = run_static_nonlinear_load_control(
                         state.model,
                         state.domain,

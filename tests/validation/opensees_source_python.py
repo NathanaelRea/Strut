@@ -16,7 +16,6 @@ INVENTORY = FIXTURES / "source_examples.json"
 SOURCE_STRUT_FAILURES = {
     "source_reliability_truss2": "parameter: uniaxial J2 parameter requires a truss",
     "source_benchmark_python_sparse_eigen": "eigen: unsupported eigen option fullgenlapack",
-    "source_solverdomainchange": "remove: unsupported remove element requires a new domain after analyze",
 }
 SOURCE_MPI_CASE = "source_example_mpi_paralleltruss_explicit"
 MPI_LAUNCHER_ENV = "STRUT_OPENSEESPY_MPI_LAUNCHER"
@@ -24,7 +23,6 @@ FULL_BEARING_CASE = "source_triplefrictionpendulumx_transient"
 SOURCE_UNBENCHMARKABLE = {
     FULL_BEARING_CASE: "The full published transient is an opt-in diagnostic because the pinned wheel can crash or hang.",
     "source_reliability_portalframe": "The pinned wheel's FORM analysis does not converge.",
-    "source_solverdomainchange": "The pinned wheel fails the repeated UmfPack resize assertions.",
 }
 
 
