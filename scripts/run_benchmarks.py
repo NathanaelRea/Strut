@@ -2494,7 +2494,7 @@ def main() -> None:
         case_specs = discover_default_cases(
             validation_root,
             include_opt_in=args.include_opt_in,
-            include_source=os.getenv("STRUT_RUN_SOURCE_EXAMPLES") == "1",
+            include_source=os.getenv("STRUT_RUN_SOURCE_EXAMPLES", "1") == "1",
         )
 
     if generated_cases:

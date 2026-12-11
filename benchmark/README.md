@@ -6,14 +6,14 @@ Tools for comparing native Linux OpenSees, OpenSeesMP, and Strut runtime perform
 
 The inventory covers all 373 files in the pinned upstream tree. Each driver maps to its registered cases, and each helper or data file has a description. Tcl manifests identify known failures and any instrumentation or adaptations. The fixture installer extracts the upstream snapshot into `tests/fixtures/opensees/upstream/OpenSeesSource/EXAMPLES/`. Parity tests and benchmarks stage their inputs from fixtures into writable run directories. [Case inventory](../tests/fixtures/opensees/source_examples.json)
 
-Set `STRUT_RUN_SOURCE_EXAMPLES=1` to install the snapshot and include the new workloads in parity collection. The benchmark suites select the source workloads explicitly.
+The default fixture installation and parity suite include the upstream snapshot. Set `STRUT_RUN_SOURCE_EXAMPLES=0` to omit the additional workloads. The benchmark suites select the source workloads explicitly.
 
 ```sh
-STRUT_RUN_SOURCE_EXAMPLES=1 uv run scripts/setup_reference_data.py install --fixtures-only
+uv run scripts/setup_reference_data.py install --fixtures-only
 uv run scripts/setup_opensees.py install
 uv run python scripts/build_mojo_solver.py
 uv run python scripts/build_mojo_solver.py --python
-STRUT_RUN_SOURCE_EXAMPLES=1 uv run pytest -q tests/validation/test_parity_cases.py tests/validation/test_openseespy_parity.py -k opensees_source
+uv run pytest -q tests/validation/test_parity_cases.py tests/validation/test_openseespy_parity.py -k opensees_source
 uv run scripts/run_benchmarks.py --benchmark-suite opensees_source --engine both --warmup 1 --repeat 3
 uv run scripts/run_python_benchmarks.py --benchmark-suite opensees_source --engine both --warmup 1 --repeat 3
 ```

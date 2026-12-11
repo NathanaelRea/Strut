@@ -141,4 +141,6 @@ jobs:
           STRUT_TEST_SHARD: ${{ matrix.shard }}
           STRUT_REFRESH_REFERENCE: "1"
           STRUT_PARITY_PROFILE: ${{ github.event_name == 'pull_request' && 'pr' || 'full' }}
-        run: uv run pytest -q -n 4 tests/validation/test_parity_cases.py --durations=15
+        run: >-
+          uv run pytest -q -n 4 tests/validation/test_parity_cases.py
+          tests/validation/test_openseespy_parity.py::test_opensees_source_python_examples --durations=15

@@ -116,7 +116,7 @@ def _resolve_named_case_path(name: str):
 def _enabled_case_paths():
     paths = []
     include_disabled = os.getenv("STRUT_RUN_ALL_CASES") == "1"
-    include_source = os.getenv("STRUT_RUN_SOURCE_EXAMPLES") == "1"
+    include_source = os.getenv("STRUT_RUN_SOURCE_EXAMPLES", "1") == "1"
     for path in _case_paths():
         data = _load_case_data(path)
         if include_disabled:
