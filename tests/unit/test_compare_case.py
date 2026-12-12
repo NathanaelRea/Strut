@@ -44,7 +44,7 @@ def test_missing_or_empty_output(outputs, side, content):
     "case",
     [
         {},
-        {"parity_history": True},
+        {"parity_history": False},
         {"parity_mode": "max_abs"},
         {"comparison": "envelope"},
     ],
@@ -176,12 +176,20 @@ def test_zero_reference_uses_absolute_tolerance(outputs):
     assert outputs("0\n", "1.1e-9\n")
 
 
+def test_static_history_checks_intermediate_steps_by_default(outputs):
+    errors = outputs("1\n2\n3\n", "1\n4\n3\n")
+    assert "mismatch at step 2" in errors[0]
+
+
 def test_coverage_distinguishes_zero_final_step_from_zero_history(tmp_path):
     reference, strut = tmp_path / "reference", tmp_path / "strut"
     for directory in (reference, strut):
         directory.mkdir()
         (directory / "node_disp_node1.out").write_text("1 2\n0 0\n")
-    data = {"recorders": [{"type": "node_displacement", "nodes": [1]}]}
+    data = {
+        "parity_history": False,
+        "recorders": [{"type": "node_displacement", "nodes": [1]}],
+    }
     coverage = []
     assert (
         compare_case._compare_output_dirs(data, reference, strut, coverage=coverage)
@@ -366,8 +374,22 @@ def test_response_checks_running_envelope_and_near_zero_columns(outputs):
         strict_until_step=1,
         parity_mode_reason="Roundoff changes the threshold crossing.",
     )
-    assert len(failures) == 1
+    assert len(failures) == 2
     assert "running maximum column 1" in failures[0]
+    assert "pointwise column 1 at step 2" in failures[1]
+
+
+def test_response_checks_interior_rows_between_reversals(outputs):
+    # Same extrema, reversal rows and residual. Only the unloading slope differs.
+    failures = outputs(
+        "0\n4\n3\n2\n0\n",
+        "0\n4\n2.5\n2\n0\n",
+        parity_mode="response",
+        strict_until_step=1,
+        parity_mode_reason="Roundoff changes unloading.",
+    )
+    assert len(failures) == 1
+    assert "pointwise column 1 at step 3" in failures[0]
 
 
 @pytest.mark.parametrize(("torque", "passes"), [(0.05, True), (0.2, False)])

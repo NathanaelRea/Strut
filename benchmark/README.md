@@ -511,9 +511,9 @@ uv run scripts/plot_markdown_benchmarks.py --results benchmark/results-validatio
 A direct Tcl manifest can set `benchmark_skip` to a reason string. The runner
 then leaves the case out and logs the reason. Use it when the two engines do
 different work on the same script, so a pair of times would not be a
-comparison. The two unconfined Ex9c sections are marked: OpenSees stops
-converging at step 24 of 100 and the script then fails on an undefined
-variable, while Strut completes the history.
+comparison. The two unconfined Ex9c sections are timed through the
+moment-curvature retry sequence. Both engines record 24 rows before
+the script exits the analysis after a convergence failure.
 
 ### Large models
 

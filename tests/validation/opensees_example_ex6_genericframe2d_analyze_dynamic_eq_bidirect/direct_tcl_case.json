@@ -7,5 +7,5 @@
     "Ex6.genericFrame2D.build.InelasticFiberRCSection.tcl",
     "Ex6.genericFrame2D.analyze.Dynamic.EQ.bidirect.tcl"
   ],
-  "disabled_reason": "Recorder step counts differ. OpenSees records 1,011 rows and Strut records 1,010 for node displacements at nodes 44, 11, 12, 13, and 14. The same row count difference appears in the reaction, drift, element, and section recorders."
+  "disabled_reason": "Both engines record 1,010 rows with the pinned Haswell reference. The first reported displacement mismatch is node 44, DOF 1 at step 75 (OpenSees -3.419857e-04, Strut -3.419872e-04, absolute error 1.430e-09)."
 }

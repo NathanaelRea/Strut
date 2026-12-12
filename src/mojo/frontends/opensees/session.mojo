@@ -117,6 +117,7 @@ struct OpenSeesSession:
     var query_numbered: Bool
     var open_constraints: String
     var equivalent_plain_constraints: Bool
+    var open_promoted_plain: Bool
     var open_penalty_overlay: Bool
     var pending_transformation: Bool
     var modal_count: Int
@@ -196,6 +197,7 @@ struct OpenSeesSession:
         self.query_numbered = False
         self.open_constraints = ""
         self.equivalent_plain_constraints = False
+        self.open_promoted_plain = False
         self.open_penalty_overlay = False
         self.pending_transformation = False
         self.modal_count = 0
@@ -350,6 +352,9 @@ struct OpenSeesSession:
             self.builder.analysis_state.tcl_static_analysis
             and self.builder.input.analysis.constraints_tag == ConstraintHandlerTag.Lagrange
         )
+        var configured_plain = (
+            self.builder.input.analysis.constraints_tag == ConstraintHandlerTag.Plain
+        )
         build_analysis(self.builder, steps, dt, variable_step=variable_step)
         if not self.opened:
             finish_static_analysis(self.builder)
@@ -409,7 +414,9 @@ struct OpenSeesSession:
                 or self.open_penalty_overlay
             ):
                 self.builder.input.stages.append(stage)
-            self.open_domain(current_pattern, current_loads^, current_element_loads^)
+            self.open_domain(
+                current_pattern, current_loads^, current_element_loads^, configured_plain
+            )
             if (
                 configured_lagrange
                 and stage.analysis.constraints_tag == ConstraintHandlerTag.Penalty
@@ -702,6 +709,7 @@ struct OpenSeesSession:
         var current_pattern: PatternInput,
         var current_loads: List[NodalLoadInput],
         var current_element_loads: List[ElementLoadInput],
+        configured_plain: Bool,
     ) raises:
         refresh_inline_hinge_integrations(self.builder)
         var analysis_settings = self.builder.input.analysis
@@ -739,6 +747,7 @@ struct OpenSeesSession:
         self.builder.input.recorder_sections_pool = recorders.recorder_sections_pool.copy()
         self.builder.input.mp_constraints = input.mp_constraints.copy()
         self.open_constraints = input.analysis.constraints
+        self.open_promoted_plain = configured_plain and self.open_constraints == "Transformation"
         self.equivalent_plain_constraints = (
             len(input.mp_constraints) == 0
             and len(input.equation_constraints) == 0
@@ -778,7 +787,9 @@ struct OpenSeesSession:
         return True
 
     def can_use_equivalent_constraints(self, requested: String) -> Bool:
-        return (
+        # Plain identity constraints can already be stored in the reduced
+        # Transformation layout when Plain is set again after wipeAnalysis.
+        return (self.open_promoted_plain and requested == "Plain") or (
             self.equivalent_plain_constraints
             and requested in ["Plain", "Transformation"]
             and self.open_constraints in ["Plain", "Transformation"]
@@ -902,6 +913,7 @@ struct OpenSeesSession:
         self.query_numbered = False
         self.open_constraints = ""
         self.equivalent_plain_constraints = False
+        self.open_promoted_plain = False
         self.open_penalty_overlay = False
         self.pending_transformation = False
         self.can_repeat = False
@@ -1283,12 +1295,17 @@ struct OpenSeesSession:
             if not self.builder.analysis_state.has_constraints:
                 self.builder.input.analysis.constraints = "Transformation"
                 self.builder.input.analysis.constraints_tag = ConstraintHandlerTag.Transformation
+            var configured_plain = (
+                self.builder.input.analysis.constraints_tag == ConstraintHandlerTag.Plain
+            )
             promote_plain_constraints(self.builder)
             finish_series(self.builder)
             var current_pattern = self.builder.input.pattern
             var current_loads = self.builder.input.loads.copy()
             var current_element_loads = self.builder.input.element_loads.copy()
-            self.open_domain(current_pattern, current_loads^, current_element_loads^)
+            self.open_domain(
+                current_pattern, current_loads^, current_element_loads^, configured_plain
+            )
             self.changed_process_series.clear()
             self.pattern_changed = True
         _ = self.solve_session_modes(
@@ -1829,6 +1846,9 @@ struct OpenSeesSession:
             )
             if self.builder.analysis_state.static_analysis:
                 if not self.opened:
+                    var configured_plain = (
+                        self.builder.input.analysis.constraints_tag == ConstraintHandlerTag.Plain
+                    )
                     promote_plain_constraints(self.builder)
                     finish_series(self.builder)
                     self.builder.input.analysis.numberer_tag = numberer_tag(
@@ -1837,7 +1857,7 @@ struct OpenSeesSession:
                     var pattern = self.builder.input.pattern
                     var loads = self.builder.input.loads.copy()
                     var element_loads = self.builder.input.element_loads.copy()
-                    self.open_domain(pattern, loads^, element_loads^)
+                    self.open_domain(pattern, loads^, element_loads^, configured_plain)
                     self.pattern_changed = True
                 _ = self.solver.query(
                     SessionQuery(

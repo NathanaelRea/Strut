@@ -255,6 +255,8 @@ struct ASDCorotational(Copyable, Movable):
     var committed_q: Array[_Quaternion, 4]
     var trial_r: ASDPoints
     var committed_r: ASDPoints
+    var rayleigh_frozen_tangent: List[Float64]
+    var rayleigh_trial_tangent: List[Float64]
 
     def __init__(out self, points: ASDPoints, node_count: Int = 4):
         self.points = points.copy()
@@ -265,6 +267,8 @@ struct ASDCorotational(Copyable, Movable):
         self.committed_q = self.trial_q.copy()
         self.trial_r = ASDPoints(fill=ASDPoint(0.0))
         self.committed_r = self.trial_r.copy()
+        self.rayleigh_frozen_tangent = []
+        self.rayleigh_trial_tangent = []
 
     def __init__(out self, *, copy: Self):
         self.points = copy.points.copy()
@@ -274,6 +278,8 @@ struct ASDCorotational(Copyable, Movable):
         self.committed_q = copy.committed_q.copy()
         self.trial_r = copy.trial_r.copy()
         self.committed_r = copy.committed_r.copy()
+        self.rayleigh_frozen_tangent = copy.rayleigh_frozen_tangent.copy()
+        self.rayleigh_trial_tangent = copy.rayleigh_trial_tangent.copy()
 
     def commit(mut self):
         self.committed_q = self.trial_q.copy()

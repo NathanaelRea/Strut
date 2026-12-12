@@ -59,14 +59,12 @@ unless its output matches the recorded digest.
 The comparison checks call order, argument and result types, integer and string
 values, exception identity and text, and floating-point values. It uses the Tcl
 parity tolerances and numeric recorder table comparison. Direct eigenvector
-queries compare the returned components as captured. Stdout and stderr are
+queries compare each component with one shared sign per mode and eigensolve.
+ARPACK, fullGenLapack, and the Strut eigensolver can choose either sign for
+the same mode shape. Stdout and stderr are
 available as failure diagnostics. The default `run_tests.py` builds the
 extension and runs this suite from the committed references. Direct pytest
 runs skip Strut comparisons if the extension is unavailable.
-
-`modal_frame_3d` is a strict expected failure. ARPACK, fullGenLapack, and the
-Strut eigensolver choose different signs for several mode shapes. The
-comparison still checks the signed components in the committed reference.
 
 Reference setup also fetches the pinned OpenSeesPyDoc examples. The worker
 runs the published Python files in a temporary workspace with their sibling
@@ -325,7 +323,7 @@ Minimum required fields (v1.0):
   - In staged cases, `start_stage` optionally sets the zero-based index at
     which a recorder starts collecting output.
 - `parity_mode`: `"step"` (default), `"max_abs"`, or `"response"` (optional; top-level)
-  - `step`: compare each transient step and the final static step. Set `parity_history` to `true` to compare each static step.
+  - `step`: compare every static and transient step. Set `parity_history` to `false` for a final-step-only static comparison.
   - `max_abs`: compare component-wise peak absolute response across the full history.
 - `benchmark_size`: `"small" | "medium" | "large"` (optional; top-level benchmark/plot override)
 - `benchmark_skip`: reason string (optional; direct Tcl manifests). The benchmark runner leaves the case out and logs the reason. The parity suite still runs it.
@@ -599,7 +597,8 @@ their usual strict comparisons.
 
 For each response column, the harness checks running minima and maxima from
 the start of the run, the absolute peak, the final value, and the values at
-reference reversal rows after the prefix. Each difference is scaled by the
+reference reversal rows after the prefix. It also checks every individual
+sample after the prefix, including those between reversals. Each difference is scaled by the
 full reference history's peak for its group of like components. Response parity
 uses the strict comparator's groups, such as beam forces and moments or nodal
 translations and rotations. Compatible section-force recorders on the same
@@ -621,7 +620,7 @@ Record all paired channels at the same steps. Energy is the signed
 trapezoidal sum of force times displacement increment, starting from the
 last prefix row when a prefix exists. The difference is scaled by the
 sum of absolute reference work increments. The default normalized limit
-is 0.001. An explicit `response_tolerance` requires a
+is 0.001. Ex7 and Ex8 use 0.0001 after the ten strict gravity steps. An explicit `response_tolerance` requires a
 `parity_tolerance_reason` and applies only to the response metrics.
 Set `STRUT_VERBOSE=1` to see the maximum normalized response error.
 
@@ -928,7 +927,7 @@ Node displacement outputs are written as space-separated values with one row per
 0.0000000000000000e+00 -1.6666666666666667e-05 -2.5000000000000000e-05
 ```
 
-For OpenSees, the Tcl recorder writes a space-separated vector per line. The comparator reads the last line for static cases and all lines for transient cases.
+For OpenSees, the Tcl recorder writes a space-separated vector per line. The comparator reads every row by default for both static and transient cases.
 
 Element force outputs are written as space-separated values with one row per analysis step.
 For `elasticBeamColumn2d`, `forceBeamColumn2d`, and `dispBeamColumn2d`, the vector contains 6 global end forces (3 at node 1, 3 at node 2) in the OpenSees "force" recorder ordering.
@@ -976,8 +975,8 @@ The fixture manifest can override `atol` or `rtol` for the case with
 a recorder type with `parity_tolerance_by_recorder`, in that order of
 precedence. Put a `parity_tolerance_reason` string next to any override that
 relaxes a default. Include the measured error, the affected response, and
-the cause. For time-only OpenSees recorder files, the manifest can name the
-affected paths in `parity_skip_raw_paths`.
+the cause. Time-only OpenSees recorder files use `recorder_time` to check
+every timestamp and require exactly one column.
 
 Set `"comparison": "envelope"` in a direct-Tcl manifest when the reference
 response is sensitive to equation numbering. For each recorded component, the
@@ -995,7 +994,8 @@ displacement is checked in its original units and sign.
 ## Notes
 
 - For static analyses with time series, Strut uses normalized pseudoTime `t = (step + 1) / steps` (static_linear uses `t = 1.0`).
-- Validation parity tests run only cases with `"enabled": true` by default (`STRUT_RUN_ALL_CASES=1` includes disabled cases). `STRUT_FORCE_CASE=1` forces a disabled case in `scripts/run_case.py`.
+- Default validation runs enabled numerical cases and checks the specific diagnostic for direct Tcl inputs with `expected_reference_error`. Those reference checks are strict expected failures. A new reference success fails the test and prompts a parity review. Benchmark-only inputs stay out of the default selection.
+- Select an individual case with `uv run run_tests.py --case NAME`. `STRUT_RUN_ALL_CASES=1` includes disabled cases. `STRUT_FORCE_CASE=1` forces a disabled case in `scripts/run_case.py`.
 - Recorder entries may set `"parity": false` to generate outputs but exclude that recorder from parity checks.
 - Benchmarks run all `"enabled": true` validation cases by default; `--include-disabled` adds disabled cases too.
 - OpenSees reference outputs are cached by the hash of the input bundle and reference runner in `tests/validation/<case>/reference/.ref_hash`. Set `STRUT_REFRESH_REFERENCE=1` to regenerate.

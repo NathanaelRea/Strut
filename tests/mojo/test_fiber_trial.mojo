@@ -1,3 +1,10 @@
+from elements.force_beam_column2d import (
+    ForceBeamColumn2dScratch,
+    force_beam_column2d_fiber_state_count,
+    force_beam_column2d_global_tangent_and_internal,
+)
+from solver.profile import RuntimeProfileMetrics
+from solver.run_case.input_types import ElementLoadInput
 from materials import (
     UniMaterialDef,
     UniMaterialState,
@@ -142,6 +149,7 @@ def main() raises:
     _test_compact_minmax_failure_and_revert(concrete)
     _test_compact_fallback_kinds()
     _test_compact_section_caching()
+    _test_force_beam_compatibility_retry()
 
 
 def _check_compact_trial(point: FiberPointResponse, generic: UniMaterialState) raises:
@@ -646,3 +654,96 @@ def _test_concrete02_without_tension() raises:
     assert_equal(envelope[1][0], 4000.0)
     assert_equal(envelope[0][1], 0.0)
     assert_equal(envelope[1][1], 1.0e-10)
+
+
+def _test_force_beam_compatibility_retry() raises:
+    var epp = lower_elastic_pp(100.0, 0.01, -0.01, 0.0)
+    var second = lower_elastic_pp(100.0, 200.0, -200.0, 0.0)
+    var materials: List[UniMaterialDef] = [epp, second]
+    var fibers: List[FiberCell] = [FiberCell(-1.0, 0.0, 1.0, 0), FiberCell(1.0, 0.0, 1.0, 1)]
+    var loads: List[ElementLoadInput] = []
+    var indices: List[Int] = []
+    var states: List[UniMaterialState] = []
+    var reference_basic: List[Float64] = []
+    var reference_force: List[Float64] = []
+    var reference_tangent: List[List[Float64]] = []
+    comptime num_points = 3
+    var count = force_beam_column2d_fiber_state_count(num_points)
+
+    for inject_failure in [False, True]:
+        var section = _build_fiber_section2d_def(0, len(fibers), 0.0, fibers, materials)
+        var offset = fiber_section2d_runtime_alloc_instances(section, num_points)
+        var basic: List[Float64] = []
+        basic.resize(count, 0.0)
+        var scratch = ForceBeamColumn2dScratch()
+        var metrics = RuntimeProfileMetrics()
+        metrics.enabled = True
+        var tangent: List[List[Float64]] = []
+        var force: List[Float64] = []
+        var accepted: List[Float64] = []
+
+        for extension in [0.0025, 100.0 if inject_failure else 0.0025, -0.0025]:
+            var displacement: List[Float64] = [0.0, 0.0, 0.0, extension, 0.0, 0.0]
+            force_beam_column2d_global_tangent_and_internal(
+                0,
+                0.0,
+                0.0,
+                1.0,
+                0.0,
+                displacement,
+                loads,
+                indices,
+                indices,
+                0.0,
+                section,
+                fibers,
+                materials,
+                states,
+                indices,
+                offset,
+                num_points * len(fibers),
+                "Linear",
+                "Lobatto",
+                num_points,
+                basic,
+                0,
+                count,
+                metrics,
+                scratch,
+                tangent,
+                force,
+            )
+
+            if extension == 100.0:
+                # Once the first fiber yields, the remaining fiber cannot supply
+                # independent axial and bending stiffness. Even after four
+                # cutbacks the failure occurs in the first integration point.
+                assert_true(scratch.compatibility_failed)
+                assert_true(metrics.subdivision_fallback_iterations >= 4)
+                for i in range(count):
+                    assert_true(fiber_same_bits(basic[i], accepted[i]))
+                for point in range(num_points):
+                    var eps0 = basic[3 + point]
+                    var kappa = basic[3 + num_points + point]
+                    assert_true(
+                        section.trial_response[point].matches(SIMD[DType.float64, 2](eps0, kappa))
+                    )
+            else:
+                assert_false(scratch.compatibility_failed)
+                if extension > 0.0:
+                    accepted = basic.copy()
+            # The caller clears this status before using the scratch again.
+            scratch.compatibility_failed = False
+
+        assert_true(abs(force[3] + 0.5) < 1.0e-12)
+        if inject_failure:
+            for i in range(count):
+                assert_true(fiber_same_bits(basic[i], reference_basic[i]))
+            for i in range(6):
+                assert_true(fiber_same_bits(force[i], reference_force[i]))
+                for j in range(6):
+                    assert_true(fiber_same_bits(tangent[i][j], reference_tangent[i][j]))
+        else:
+            reference_basic = basic^
+            reference_force = force^
+            reference_tangent = tangent^

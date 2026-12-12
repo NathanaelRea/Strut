@@ -366,8 +366,12 @@ def _compare_output_file(
                 if response_metrics is not None:
                     response_metrics.append((ref_file.name, metric, worst))
                 if worst > response_tolerance:
+                    location = ""
+                    if metric == "pointwise":
+                        step = strict_until_step + error.argmax() // error.shape[-1] + 1
+                        location = f" at step {step}"
                     failures.append(
-                        f"{label} {metric} column {column}: "
+                        f"{label} {metric} column {column}{location}: "
                         f"normalized error {worst:.6g} > {response_tolerance:.6g}"
                     )
             values = count * ref_width
@@ -644,7 +648,7 @@ def _compare_output_dirs(
     analysis = data.get("analysis", {})
     is_transient = _analysis_is_transient(analysis)
     compare_history = (
-        is_transient or parity_mode != "step" or data.get("parity_history", False)
+        is_transient or parity_mode != "step" or data.get("parity_history", True)
     )
 
     failures = []

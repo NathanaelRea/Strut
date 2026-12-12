@@ -37,16 +37,7 @@ RESPONSE_METADATA = "tcl-response.json"
 OUTPUT_DIGESTS = "out-sha256.json"
 REFERENCE_BACKEND = "openseespy.opensees"
 STRUT_BACKEND = "strut.opensees"
-CORPUS_XFAIL = {
-    "modal_frame_3d": (
-        "Strut's eigensolver chooses a different sign for several 3D frame modes "
-        "than OpenSees ARPACK and fullGenLapack. The oracle compares signed components."
-    ),
-    "modal_portal_arpack": (
-        "OpenSees ARPACK orientation depends on its starting residual. "
-        "The fresh-process portal reference has opposite signs in modes 1 and 4."
-    ),
-}
+CORPUS_XFAIL = {}
 CORPUS_BLOCKERS = {}
 
 
@@ -592,6 +583,7 @@ def compare(expected, actual):
         "eigen": "modal_eigen",
         "nodeEigenvector": "modal_eigen",
     }
+    mode_signs = {}
     for index, (ref, got) in enumerate(zip(expected.calls, actual.calls), start=1):
         label = f"call {index} ({ref['name']})"
         tolerances = DEFAULT_RECORDER_TOLERANCES.get(
@@ -613,9 +605,34 @@ def compare(expected, actual):
                 matcher = (
                     within_tolerance if key in ("args", "kwargs", "return") else exact
                 )
+                if key == "return" and ref["name"] == "nodeEigenvector":
+                    mode = ref["args"][1]
+                    signs = mode_signs.get(mode, (1, -1))
+                    mismatches = [
+                        compare_value(
+                            ref[key],
+                            got[key],
+                            lambda value, target: matcher(sign * value, target),
+                            f"{label}.{key}",
+                        )
+                        for sign in signs
+                    ]
+                    compatible = tuple(
+                        sign
+                        for sign, mismatch in zip(signs, mismatches)
+                        if not mismatch
+                    )
+                    if not compatible:
+                        return [
+                            f"{mismatches[0]} (incompatible eigenvector sign for mode {mode})"
+                        ]
+                    mode_signs[mode] = compatible
+                    continue
                 mismatch = compare_value(ref[key], got[key], matcher, f"{label}.{key}")
                 if mismatch:
                     return [mismatch]
+        if ref["name"] in ("eigen", "wipe") and "return" in ref:
+            mode_signs.clear()
     if len(expected.calls) != len(actual.calls):
         return [f"call count: expected {len(expected.calls)}, got {len(actual.calls)}"]
 

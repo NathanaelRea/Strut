@@ -1607,7 +1607,13 @@ def fiber_uniaxial_thermal_trial(
     elif len(state.thermal_steel):
         thermal_steel_set_trial(mat, state, strain, temperature)
     elif mat.mat_type == UniMaterialTypeTag.Steel01Thermal:
-        steel01_thermal_set_trial(mat, state, strain, temperature)
+        steel01_thermal_set_trial(
+            mat,
+            state,
+            strain,
+            temperature,
+            cooling_predictor=cooling_predictor and thermal.count > 0,
+        )
     else:
         uniaxial_set_trial_strain[combined_response=True](mat, state, strain)
 

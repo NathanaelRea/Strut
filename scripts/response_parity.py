@@ -61,6 +61,8 @@ def response_errors(
             reference[rows, column], actual[rows, column], scale[column]
         )
     errors["backbone"] = backbone[tail]
+    # An interior sample can move without changing extrema, reversals or work.
+    errors["pointwise"] = normalized_error(reference[tail], actual[tail], scale)
     return errors
 
 

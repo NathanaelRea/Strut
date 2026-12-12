@@ -2362,7 +2362,7 @@ def run_static_nonlinear_displacement_control(
     var bfgs_history = BFGSHistory()
     var bfgs_aux: List[Float64] = []
     var broyden_history = BroydenHistory()
-    var krylov_base_sol_aug: List[Float64] = []
+    var krylov_base_direction: List[Float64] = []
     var step_limit = continuation_steps
     var step = 0
     while step < step_limit:
@@ -2581,8 +2581,9 @@ def run_static_nonlinear_displacement_control(
                             runtime_metrics.global_nonlinear_iterations += 1
                         profile.open(PROFILE_FRAME_NONLINEAR_ITER)
                         var krylov_max_dim = attempt_krylov_max_dim
-                        if krylov_max_dim > free_count + 1:
-                            krylov_max_dim = free_count + 1
+                        var krylov_size = free_count + Int(path_active)
+                        if krylov_max_dim > krylov_size:
+                            krylov_max_dim = krylov_size
                         var accelerated = is_accelerated_newton(iteration_algorithm_tag)
                         var acceleration_tangent = secant_history.tangent(
                             iteration_algorithm_tag, acceleration_options, iter_idx - 1
@@ -3212,8 +3213,26 @@ def run_static_nonlinear_displacement_control(
                             ):
                                 break
                         if iteration_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton:
-                            _copy_nonlinear_vector(krylov_base_sol_aug, sol_aug, free_count + 1)
-                            _ = krylov_history.accelerate(sol_aug, free_count + 1)
+                            if path_active:
+                                _copy_nonlinear_vector(krylov_base_direction, sol_aug, krylov_size)
+                                _ = krylov_history.accelerate(sol_aug, krylov_size)
+                            else:
+                                # KrylovNewton accelerates the SOE solution before
+                                # DisplacementControl::update projects the increment.
+                                _copy_nonlinear_vector(
+                                    krylov_base_direction, aug_rhs_solve, krylov_size
+                                )
+                                krylov_history.accelerate_qr(aug_rhs_solve)
+                                if not _apply_displacement_control(
+                                    aug_rhs_solve,
+                                    aug_load_solve,
+                                    control_free,
+                                    control_row,
+                                    rhs_aug[free_count],
+                                    sol_aug,
+                                    rocking,
+                                ):
+                                    break
                         if iteration_algorithm_tag == AnalysisAlgorithmTag.Broyden:
                             if refresh_tangent:
                                 broyden_history.begin_cycle()
@@ -3492,7 +3511,12 @@ def run_static_nonlinear_displacement_control(
                         if min_unbal_active and not is_predictor:
                             min_unbal_state.updates += 1
                         if iteration_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton:
-                            krylov_history.push(krylov_base_sol_aug, sol_aug, free_count + 1)
+                            if path_active:
+                                krylov_history.push(krylov_base_direction, sol_aug, krylov_size)
+                            else:
+                                krylov_history.push(
+                                    krylov_base_direction, aug_rhs_solve, krylov_size
+                                )
                         profile.close(PROFILE_FRAME_NONLINEAR_ITER)
                         if is_predictor:
                             tangent_initialized = reuse_modified_tangent

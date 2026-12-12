@@ -2,10 +2,9 @@
   "name": "opensees_example_ex6_genericframe2d_analyze_dynamic_eq_multiplesupport",
   "entry_tcl": "tests/fixtures/opensees/OpenSeesExamplesAdvanced/opensees_example_6_generic_2d_frame_n_story_n_bay_reinforced_concrete_section_steel_w_section/Ex6.genericFrame2D.analyze.Dynamic.EQ.multipleSupport.tcl",
   "tcl_source_version": "3.7.1",
-  "enabled": false,
+  "enabled": true,
   "source_files": [
     "Ex6.genericFrame2D.build.InelasticFiberRCSection.tcl",
     "Ex6.genericFrame2D.analyze.Dynamic.EQ.multipleSupport.tcl"
-  ],
-  "disabled_reason": "Full-precision node 11 mismatch at step 418, DOF 1. OpenSees -7.887858e-03, Strut -7.887847e-03, absolute error 1.128e-08, relative error 1.430e-06."
+  ]
 }

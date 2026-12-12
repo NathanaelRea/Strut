@@ -200,10 +200,6 @@ EXAMPLE_HEAVY = {
 
 # Keep the diagnostic specific so a different error breaks the test.
 EXAMPLE_XFAIL = {
-    "doc_beamthermal": (
-        "call 58 (nodeDisp).return:",
-        "First heated displacement differs, 0.0005634 versus 0.000560568844.",
-    ),
     "doc_cantileversensitivity2d_v1": (
         "unsupported addToParameter element property",
         "The cantilever attaches material sensitivities to Hardening fiber copies in forceBeamColumn.",
@@ -225,8 +221,8 @@ EXAMPLE_XFAIL = {
         "PVD recorder, PFEM analysis, mesh, and remesh are unsupported.",
     ),
     "doc_example3b": (
-        "call 47 (analyze).return: expected 0, got -3",
-        "The KrylovNewton retry after the first pushover failure also fails in Strut.",
+        "Data-3-inelastic/FCol.out mismatch at step 36",
+        "The KrylovNewton retry succeeds, but column forces diverge at step 36 and displacement and base reactions at step 51.",
     ),
     "doc_example_name_spaced_nonlinear_sdof": (
         "call 61179 (nodeVel).return:",
@@ -245,8 +241,8 @@ EXAMPLE_XFAIL = {
         "BgPVD recorder, PFEM analysis, mesh, and remesh are unsupported.",
     ),
     "doc_pile": (
-        "call 1047 (nodeReaction).return[4]",
-        "A near-zero node reaction differs by 2.04e-9, outside the existing tolerance.",
+        "call 1049 (nodeReaction).return[4]",
+        "A near-zero node reaction differs by 1.64e-9, outside the existing tolerance.",
     ),
     "doc_pm4sand_cyc_cal": (
         "sp after the session opened",
@@ -255,10 +251,6 @@ EXAMPLE_XFAIL = {
     "doc_rcshearwall": (
         "unsupported nDMaterial PlaneStressUserMaterial",
         "The PlaneStressUserMaterial factory is unsupported.",
-    ),
-    "doc_steelframe2d": (
-        "unsupported constraints after the session opened",
-        "The pushover switches constraint handlers after the gravity solve.",
     ),
     "doc_steelframesensitivity2d_v1": (
         "unsupported addToParameter element property",

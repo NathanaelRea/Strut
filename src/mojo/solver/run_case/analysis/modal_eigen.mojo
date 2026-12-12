@@ -149,6 +149,8 @@ def _assemble_sparse_modal_matrices(
     var force_beam_column3d_scratch = Frame3dAssemblyScratch()
     reset_force_beam_column2d_scratch(force_beam_column2d_scratch)
     reset_frame3d_assembly_scratch(force_beam_column3d_scratch)
+    # ForceBeamColumn2d::getTangentStiff reads the stored basic tangent.
+    force_beam_column2d_scratch.reuse_trial_state = True
     var assembly_scratch = AssemblyScratch()
     var profile = AnalysisProfile()
     var internal_force: List[Float64] = []
@@ -516,7 +518,7 @@ def run_modal_eigen(
     else:
         if use_reference_arpack:
             shell_cache.continuum.use_committed_rocking_tangent(True)
-        var K = assemble_global_stiffness_typed(
+        var K = assemble_global_stiffness_typed[use_cached_frame2d_tangent=True](
             model.assembly,
             domain.assembly,
             u,

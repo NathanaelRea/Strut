@@ -110,6 +110,35 @@ def test_modal_report_uses_one_sign_per_mode(tmp_path, factors, mass, matches):
     assert (errors == []) == matches
 
 
+@pytest.mark.parametrize("second_component", [-2.0, 2.0, -3.0, -2])
+def test_node_eigenvector_uses_one_sign_per_mode_and_solve(second_component):
+    solve = {"name": "eigen", "args": [2], "return": [1.0, 2.0]}
+
+    def query(node, mode, value, *dof):
+        return {"name": "nodeEigenvector", "args": [node, mode, *dof], "return": value}
+
+    def trace(first_component, second_component):
+        return Capture(
+            [
+                solve,
+                query(1, 1, [0.0, 0.0]),
+                query(2, 1, [first_component, 0.0]),
+                query(2, 2, [1.0, 0.0]),
+                query(3, 1, second_component, 1),
+                solve,
+                query(2, 1, [1.0, 0.0]),
+            ],
+            {},
+            "",
+            "",
+        )
+
+    errors = compare(trace(1.0, 2.0), trace(-1.0, second_component))
+    assert (errors == []) == (
+        type(second_component) is float and second_component == -2
+    )
+
+
 @pytest.mark.parametrize(
     "case",
     [

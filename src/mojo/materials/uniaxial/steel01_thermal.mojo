@@ -115,8 +115,17 @@ def steel01_thermal_set_trial(
     mut state: UniMaterialPointState,
     total_strain: Float64,
     temperature: Float64,
+    cooling_predictor: Bool = False,
 ):
     var properties = steel01_thermal_properties(mat, temperature)
+    if cooling_predictor:
+        # Before the first LoadControl correction, the section still has
+        # its committed stress and tangent. Its thermal load accounts for
+        # the change in elongation at that tangent.
+        var elongation_increment = properties.elongation - (total_strain - state.eps_c)
+        state.sig_t = state.sig_c - state.tangent_c * elongation_increment
+        state.tangent_t = state.tangent_c
+        return
     var strain = total_strain - properties.elongation
     var increment = strain - state.eps_c
     state.eps_t = state.eps_c

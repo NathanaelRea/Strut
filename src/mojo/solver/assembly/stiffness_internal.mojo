@@ -84,7 +84,9 @@ from sections import fiber_section2d_set_trial_from_offset
 from tag_types import BeamIntegrationTag, ElementTypeTag, GeomTransfTag, UniMaterialTypeTag
 
 
-def assemble_global_stiffness_typed(
+def assemble_global_stiffness_typed[
+    use_cached_frame2d_tangent: Bool = False
+](
     assembly_model: AssemblyModel,
     mut assembly_state: AssemblyState,
     u: List[Float64],
@@ -101,7 +103,10 @@ def assemble_global_stiffness_typed(
         K.append(row^)
     var F_int: List[Float64] = []
     F_int.resize(total_dofs, 0.0)
-    assemble_global_stiffness_and_internal[use_cached_frame3d_tangent=True](
+    assemble_global_stiffness_and_internal[
+        use_cached_frame3d_tangent=True,
+        use_cached_frame2d_tangent=use_cached_frame2d_tangent,
+    ](
         assembly_model,
         assembly_state,
         active_loads,
@@ -2021,7 +2026,7 @@ def assemble_global_stiffness_and_internal_native_soa[
 
 
 def assemble_global_stiffness_and_internal[
-    use_cached_frame3d_tangent: Bool = False
+    use_cached_frame3d_tangent: Bool = False, use_cached_frame2d_tangent: Bool = False
 ](
     assembly_model: AssemblyModel,
     mut assembly_state: AssemblyState,
@@ -2035,7 +2040,9 @@ def assemble_global_stiffness_and_internal[
     var elem_dof_pool: List[Int] = []
     _build_elem_dof_soa(assembly_model.typed_elements, elem_dof_offsets, elem_dof_pool)
     var assembly_scratch = AssemblyScratch()
-    _assemble_global_stiffness_and_internal_filtered[use_cached_frame3d_tangent](
+    _assemble_global_stiffness_and_internal_filtered[
+        use_cached_frame3d_tangent, use_cached_frame2d_tangent
+    ](
         assembly_model,
         assembly_state,
         active_loads,
@@ -2060,7 +2067,7 @@ def _record_copy_matrix(
 
 
 def _assemble_global_stiffness_and_internal_filtered[
-    use_cached_frame3d_tangent: Bool = False
+    use_cached_frame3d_tangent: Bool = False, use_cached_frame2d_tangent: Bool = False
 ](
     assembly_model: AssemblyModel,
     mut assembly_state: AssemblyState,
@@ -2118,6 +2125,7 @@ def _assemble_global_stiffness_and_internal_filtered[
     var force_beam_column2d_scratch = ForceBeamColumn2dScratch()
     var force_beam_column3d_scratch = Frame3dAssemblyScratch()
 
+    force_beam_column2d_scratch.reuse_trial_state = use_cached_frame2d_tangent
     var copy_matrices: Dict[Int, List[Float64]] = {}
     for e in range(elem_count):
         var elem = elements[e].copy()

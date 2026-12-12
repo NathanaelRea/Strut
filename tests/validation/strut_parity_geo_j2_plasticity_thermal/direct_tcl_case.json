@@ -7,7 +7,7 @@
   "tcl_source_version": "3.8.0",
   "parity_tolerance": {},
   "parity_tolerance_by_category": {},
-  "parity_tolerance_by_recorder": {"element_force": {"atol": 5e-7}},
-  "parity_tolerance_reason": "The free shell DOFs retain sub-micronewton residual differences during MPa-scale thermal yielding. Fiber stresses and strains and nodal displacements use the defaults.",
+  "parity_tolerance_by_recorder": {"element_force": {"atol": 2e-7}},
+  "parity_tolerance_reason": "Free shell DOFs retain sub-micronewton residual differences during thermal yielding. With pinned OpenSees 3.8.0 and the Haswell OpenBLAS kernel, changing only the numberer from RCM to Plain changes the near-zero force at row 30, column 9 by 5.95e-8, above the default 1e-8 absolute tolerance. Across eight combinations of solver and numberer, the largest absolute change within OpenSees was 1.22e-7. The largest Strut difference was 1.82e-7. Fiber stresses and strains and nodal displacements use the defaults.",
   "notes": "Layered ShellMITC4Thermal with viscous J2 steel and elastic concrete. Compares fiber stress and strain, shell forces and displacement during heating and cooling."
 }

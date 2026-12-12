@@ -8,6 +8,8 @@
     "Ex8.genericFrame3D.analyze.Dynamic.EQ.bidirect.tcl"
   ],
   "parity_mode": "response",
+  "response_tolerance": 1e-4,
+  "parity_tolerance_reason": "Tighten the normalized frame limit tenfold. The Haswell rerun reached 1.13811e-05 (RBase_node10103.out, running maximum).",
   "strict_until_step": 10,
-  "parity_mode_reason": "Changing OpenSees from RCM to Plain changes section 1 torque by up to 4.27e-07. The first strict mismatch against the pinned Haswell reference is at row 11. The largest normalized response error is 1.1338e-05 (RBase_node10103.out, running maximum), including fiber stress and strain histories."
+  "parity_mode_reason": "Changing OpenSees from RCM to Plain changes section 1 torque by up to 4.27e-07. The first strict mismatch against the pinned Haswell reference is at row 11. The original run reached 1.1338e-05 (RBase_node10103.out, running maximum), including fiber stress and strain histories."
 }

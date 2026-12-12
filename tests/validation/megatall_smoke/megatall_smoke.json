@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0",
-  "enabled": false,
+  "enabled": true,
   "status": "generated_smoke",
   "notes": "Deterministic extracted megatall smoke case derived from the generated native case. It keeps one real megatall frame member on the staged gravity/transient path, plus fixed ConcreteS shell, truss, and rigidDiaphragm probes. The extracted FiberSection3d frame member is converted to a stiffness-equivalent ElasticSection3d surrogate so the reduced smoke path remains mechanically stable while still exercising shells, staged analysis, UniformExcitation, and rigidDiaphragm loading.",
   "metadata": {

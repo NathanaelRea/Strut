@@ -1637,6 +1637,13 @@ def run_case_input(
                 stage_rayleigh_beta_k = stage.rayleigh.beta_k
                 stage_rayleigh_beta_k_init = stage.rayleigh.beta_k_init
                 stage_rayleigh_beta_k_comm = stage.rayleigh.beta_k_comm
+            shell_cache.shell.capture_asd_q4_committed_rayleigh(
+                stage_rayleigh_beta_k_comm != 0.0,
+                state.model.assembly.shell_elem_indices,
+                state.model.assembly.elem_dof_offsets,
+                state.model.assembly.elem_dof_pool,
+                u,
+            )
             capture_wall3d_committed_rayleigh(
                 shell_cache.shell,
                 stage_rayleigh_beta_k_comm != 0.0,

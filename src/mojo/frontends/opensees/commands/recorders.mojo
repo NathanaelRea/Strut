@@ -1731,6 +1731,7 @@ def handle[
         elif response in [
             "deformation",
             "deformations",
+            "deformatons",
             "basicDeformation",
             "basicDeformations",
             "basicDisplacement",
@@ -1844,8 +1845,20 @@ def handle[
     require(rec.type_tag != RecorderTypeTag.Unknown, family + " recorder response " + response)
     if explicit_elements and len(selected) == 0 and family == "Element" and not python:
         return empty_tcl_element_recorder(s, rec^)
+    # ElasticBeam2d::setResponse registers the typo "deformatons" alongside
+    # basicDeformation(s). Unsupported requests contribute no data columns.
+    var missing_beam_response = False
     var recorded = 0
     for j in range(len(selected)):
+        if family == "Element" and rec.type_tag == RecorderTypeTag.ElementDeformation:
+            var elastic_2d = kinds[j] == "elasticBeamColumn2d"
+            if (
+                elastic_2d
+                and response
+                in ["deformation", "deformations", "basicDisplacement", "basicDisplacements"]
+            ) or (not elastic_2d and response == "deformatons"):
+                missing_beam_response = True
+                continue
         if (
             not python
             and response == "section"
@@ -1866,6 +1879,8 @@ def handle[
         var id = selected[j]
         add_element_recorder(s, rec, id, dofs, section)
         recorded += 1
+    if recorded == 0 and missing_beam_response:
+        return empty_element_recorder(s, rec^, selected[0], echo_time, python)
     if recorded == 0 and not python and family == "Element" and response == "section":
         rec.delta_t = delta
         return empty_tcl_element_recorder(s, rec^)

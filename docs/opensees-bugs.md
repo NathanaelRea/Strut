@@ -162,10 +162,10 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 
 ## ASDShellQ4 does not update Rayleigh committed stiffness
 
-- **Source:** `element/shell/ASDShellQ4.cpp:991–1021`. `commitState()` commits the sections and damping but never calls `Element::commitState()`.
-- **Effect:** `betaKcomm` damping keeps using the stiffness stored by the `rayleigh` command, not the last committed tangent.
-- **Strut:** uses the committed tangent.
-- **Tests:** disabled, `strut_parity_elem_shell_asdshellq4_corot_beta_k_comm`. Resetting and reapplying Rayleigh after each OpenSees commit brings all 96 steps into strict parity.
+- **Source:** `element/shell/ASDShellQ4.cpp:991–1021` commits the sections and damping without calling `Element::commitState()`. `element/Element.cpp:185–197` stores the tangent when `betaKcomm` is activated.
+- **Effect:** `betaKcomm` damping continues to use the stiffness captured on activation.
+- **Strut:** retains the captured corotational ASDShellQ4 contribution in the transient Rayleigh matrix.
+- **Tests:** `strut_parity_elem_shell_asdshellq4_corot_beta_k_comm` activates the coefficient after a static displacement history and follows it with a transient stage.
 
 ## ASDShellT3 keeps the tangent captured by Rayleigh damping
 
@@ -1594,10 +1594,10 @@ selection reaches the built element.
 `deformation` and `deformations` spellings used in the wiki scripts produce
 time-only recorder rows in pinned OpenSees 3.8.0.
 
-Strut accepts the aliases and records the deformation. The
+Strut follows the registered spellings. The
 `opensees_example_ex1a_canti2d_eq` and `opensees_example_ex1a_canti2d_push`
-manifests exclude `Data/DCol.out` from parity. Their other recorder outputs
-still compare against OpenSees.
+cases compare every timestamp in `Data/DCol.out` against OpenSees. The
+`basicDisplacement` and `basicDisplacements` aliases also yield no columns.
 
 ## HookGap leaves the combined stress and tangent outputs unwritten
 

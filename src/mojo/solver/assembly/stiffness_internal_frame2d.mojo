@@ -70,6 +70,7 @@ from tag_types import ElementTypeTag, GeomTransfTag
 
 @fieldwise_init
 struct _Frame2dComputeContext(ImplicitlyCopyable):
+    var elements: Pointer[List[ElementInput], ImmUntrackedOrigin]
     var frame2d_elem_indices: Pointer[List[Int], ImmUntrackedOrigin]
     var node_x: Pointer[List[Float64], ImmUntrackedOrigin]
     var node_y: Pointer[List[Float64], ImmUntrackedOrigin]
@@ -153,6 +154,7 @@ def _evaluate_frame2d_fiber(
             k_global,
             f_global,
             sec.hinge_radau,
+            ctx.elements[][e].force_beam_iterations,
         )
     else:
         disp_beam_column2d_global_tangent_and_internal(
@@ -302,6 +304,7 @@ def _assemble_frame2d_native_soa_indices[
             sweep.workers[worker].kernel.compatibility_failed = False
     var tangent = backend.accepts_element_matrices()
     var ctx = _Frame2dComputeContext(
+        unsafe_untrack(Pointer(to=assembly_model.typed_elements)),
         unsafe_untrack(Pointer(to=frame2d_elem_indices)),
         unsafe_untrack(Pointer(to=node_x)),
         unsafe_untrack(Pointer(to=node_y)),
@@ -1040,6 +1043,7 @@ def _assemble_frame2d_soa_indices(
                 k_elem6,
                 f_elem6,
                 sec.hinge_radau,
+                assembly_model.typed_elements[e].force_beam_iterations,
             )
         else:
             disp_beam_column2d_global_tangent_and_internal(
@@ -1370,6 +1374,7 @@ def _assemble_frame2d_element(
             k_elem6,
             f_elem6,
             sec.hinge_radau,
+            elem.force_beam_iterations,
         )
     else:
         disp_beam_column2d_global_tangent_and_internal(

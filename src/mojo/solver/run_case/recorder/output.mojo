@@ -288,7 +288,7 @@ struct RecorderOutput[indexed: Bool, overwrite: Bool](Movable):
                     abort("drift denominator is zero")
                 self.recorder_drift_i_dof_index[r] = node_dof_index(i_idx, dof, ndf)
                 self.recorder_drift_j_dof_index[r] = node_dof_index(j_idx, dof, ndf)
-                self.recorder_drift_denominator[r] = dx
+                self.recorder_drift_denominator[r] = abs(dx)
                 var file_index = -1
                 if not rec.sink:
                     var filename = recorder_filename[RecorderTarget.Drift](

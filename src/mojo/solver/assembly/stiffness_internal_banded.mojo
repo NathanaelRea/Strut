@@ -312,6 +312,7 @@ def assemble_global_stiffness_banded_frame2d_typed(
                         k_global6,
                         f_dummy,
                         sec.hinge_radau,
+                        elem.force_beam_iterations,
                     )
                 else:
                     disp_beam_column2d_global_tangent_and_internal(
@@ -704,6 +705,7 @@ def assemble_global_stiffness_banded_frame2d_soa(
                     k_global6,
                     f_dummy,
                     sec.hinge_radau,
+                    assembly_model.typed_elements[e].force_beam_iterations,
                 )
             else:
                 disp_beam_column2d_global_tangent_and_internal(
