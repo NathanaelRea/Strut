@@ -661,7 +661,7 @@ function mount(root, shared) {
       (ta.setRangeText(str, ta.selectionStart, ta.selectionEnd, "end"), onInput());
   }
   function showEditor() {
-    app.setLayout({ tabs: { bottom: "editor" }, collapsed: { bottom: false } });
+    app.runCommand("focus.editor");
   }
 
   // ---- Events.

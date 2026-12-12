@@ -105,3 +105,13 @@
 .capture-recording > summary { position: sticky; top: 0; z-index: 2; background: var(--panel); }
 .capture-recording .capture-colhead { top: 34px; }
 .capture-recording .capture-row { grid-template-columns: minmax(180px, 1.5fr) repeat(3,minmax(58px,.52fr)) minmax(200px,1.2fr); }
+
+.capture-suggestions:not(:empty) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: var(--fs-xs);
+  color: var(--fg-2);
+}
+.capture-suggestions:empty { display: none; }

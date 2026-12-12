@@ -1,5 +1,5 @@
 // The strip above the viewport. Fit and the four standard views stay visible; the
-// rest sits in labelled menus: View (other views, projection, view cube), Display
+// rest sits in labelled menus: View (other views, projection, view cube, display presets), Display
 // (style, annotations, legend) and More (hide, isolate, export). Section cut and box
 // select stay as toggles because they change how the viewport behaves. Every item
 // names its keyboard shortcut; the shortcuts themselves are viewport commands.
@@ -7,7 +7,7 @@ import * as ui from "../../ui/index.js";
 
 /**
  * @param {object} app
- * @param {{ run: (id: string) => void, local: { boxTool: boolean, animate: boolean } }} ctx
+ * @param {{ run: (id: string) => void, local: { boxTool: boolean, animate: boolean }, presets: () => object[] }} ctx
  */
 export function createViewportToolbar(app, ctx) {
   const run = (id) => () => ctx.run(id);
@@ -37,7 +37,7 @@ export function createViewportToolbar(app, ctx) {
 
   const menuButton = (label: string, title: string) =>
     ui.createMenuButton({ label, title, variant: "quiet", items: [], onSelect });
-  const viewMenu = menuButton("View", "Other views, projection and view cube");
+  const viewMenu = menuButton("View", "Other views, projection, view cube and display presets");
   const displayMenu = menuButton("Display", "Display style, labels, supports and legend");
   viewMenu.el.classList.add("vp-menu-button");
   displayMenu.el.classList.add("vp-menu-button");
@@ -192,6 +192,8 @@ export function createViewportToolbar(app, ctx) {
         })),
         { type: "separator" },
         check("triad", "View cube and axes", "triad"),
+        { type: "separator" },
+        ...ctx.presets(),
       ],
     });
     displayMenu.update({

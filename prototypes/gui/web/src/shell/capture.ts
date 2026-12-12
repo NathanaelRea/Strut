@@ -9,6 +9,16 @@ const groups: [string, RegExp][] = [
   ["Springs and trusses", /^(spring|axial|material)/],
   ["Shells and continua", /./],
 ];
+// Suggest only histories the resolved recorder layout can actually provide.
+const historyViews = [
+  ["Member diagrams", "memberForce"],
+  ["Moment–curvature", "sectionForce", "sectionDeformation"],
+  ["Fibre response", "fiberStressStrain"],
+  ["Spring response", "springForce", "springDeformation"],
+  ["Truss response", "axialForce", "axialDeformation"],
+  ["Shell resultants", "shellStress"],
+  ["Quad stresses", "quadStress"],
+] as const;
 const bytes = (n) => (n == null ? "Unknown" : ui.formatBytes(n));
 const range = (a) => (a?.length === 2 ? a.map((v) => ui.formatDuration(v)).join(" – ") : "Unknown");
 const source = {
@@ -55,6 +65,7 @@ export function buildCaptureSheet(app: App, launch, getThreads) {
   };
   const question = ui.h("strong", { class: "capture-question" });
   const description = ui.h("p", { class: "capture-explain" });
+  const suggestions = ui.h("div", { class: "capture-suggestions" });
   const preset = ui.createSegmented({
     label: "Capture preset",
     options: ["quick", "standard", "full"].map((value) => ({
@@ -108,6 +119,7 @@ export function buildCaptureSheet(app: App, launch, getThreads) {
       ui.h("div", { class: "capture-decision-head" }, ui.h("span", null, "What to record"), preset.el),
       question,
       description,
+      suggestions,
     ),
     totals,
     recording.el,
@@ -163,6 +175,7 @@ export function buildCaptureSheet(app: App, launch, getThreads) {
     question.textContent = ask;
     description.textContent = why;
     run.update({ disabled: false });
+    suggestions.replaceChildren();
     if (pending) {
       timingDetail.replaceChildren();
       moreStats.replaceChildren();
@@ -483,6 +496,28 @@ export function buildCaptureSheet(app: App, launch, getThreads) {
       target?.scrollIntoView({ block: "center" });
       target?.querySelector<HTMLElement>("button,input")?.focus({ preventScroll: true });
     };
+    for (const [view, ...ids] of historyViews) {
+      const required = ids.map((id) => data.quantities.find((q) => q.id === id));
+      if (!required.every((q) => q?.available)) continue;
+      const missing = required.filter((q) => !q.option?.history || !q.entities);
+      if (!missing.length) continue;
+      const first = missing[0];
+      if (!suggestions.childElementCount) suggestions.append(ui.h("span", null, "Review recording for"));
+      suggestions.append(
+        ui.createButton({
+          label: view,
+          title: "Check history and scope for " + missing.map((q) => q.label).join(", "),
+          size: "sm",
+          onClick: () => {
+            if (first.option) {
+              expanded = first.id;
+              render();
+            }
+            showRecording('.capture-row[data-quantity="' + first.id + '"]');
+          },
+        }).el,
+      );
+    }
     ui.clear(
       issue,
       refused

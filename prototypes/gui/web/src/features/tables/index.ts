@@ -19,6 +19,9 @@ type TableColumn = {
 import * as ui from "../../ui/index.js";
 import { displayGeometry, isLive } from "../../state/app.js";
 import { typeCounts, nodeElements } from "../../state/derived.js";
+import { arrangementFor, readWorkspace } from "../../state/workspace.js";
+import { detectDomains, capabilities } from "../../state/adaptive.js";
+import { displacementProfile } from "./profile.js";
 import { compile } from "./query.js";
 
 const { h } = ui;
@@ -189,6 +192,30 @@ function mount(root, app) {
   });
   const countEl = h("span", { class: "tables-count" });
   const noteEl = h("span", { class: "tables-note" });
+  const profile = ui.createIconButton({
+    icon: "chart",
+    label: "Displacement profile of filtered nodes",
+    size: "sm",
+    onClick: () => {
+      const s = app.getState();
+      if (!disp || !g || source !== "playhead" || s.modes.active != null || app.resultSuspension()) return;
+      const vertical = Math.min(g.ndm - 1, s.organization.metadata.data?.verticalAxis ?? g.ndm - 1);
+      const { preset } = arrangementFor(readWorkspace(s.layout), s.script?.path).arrangement;
+      const soil =
+        preset === "geotechnical" ||
+        (preset === "automatic" && detectDomains(capabilities(s)).includes("geotechnical"));
+      displacementProfile(
+        g,
+        views.nodes.rows,
+        disp,
+        frameLabel(s),
+        s.view.units.length,
+        s.view.digits,
+        vertical,
+        soil ? vertical : 0,
+      );
+    },
+  });
   const copyBtn = ui.createIconButton({
     icon: "copy",
     label: "Copy selected rows (tab-separated)",
@@ -239,6 +266,7 @@ function mount(root, app) {
       capture,
       resortBtn,
       { type: "spacer" },
+      profile,
       copyBtn,
       exportMenu,
     ],
@@ -877,6 +905,13 @@ function mount(root, app) {
 
   // ---- meta line: counts, the frame results are shown at, and stale sort or filter
   function paintMeta() {
+    profile.el.hidden =
+      tab !== "nodes" ||
+      source !== "playhead" ||
+      !disp ||
+      app.getState().modes.active != null ||
+      !!app.resultSuspension();
+    profile.update({ disabled: !views.nodes.rows.length });
     const v = views[tab];
     const s = app.getState();
     sourceSeg.el.hidden = tab === "nodes" && s.modes.active != null;
@@ -1513,7 +1548,7 @@ function mount(root, app) {
 }
 
 function withPanel(app, fn) {
-  app.setLayout({ tabs: { bottom: "tables" }, collapsed: { bottom: false } });
+  app.runCommand("focus.tables");
   if (instance) {
     instance.focus();
     return fn(instance);

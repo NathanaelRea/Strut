@@ -1297,7 +1297,7 @@ function mount(root, app) {
     icon: "copy",
     enabled: hasSel,
     run: () => {
-      app.setLayout({ tabs: { right: "inspector" }, collapsed: { right: false } });
+      app.runCommand("focus.inspector");
       copyBtn.el.focus();
       copyAll();
     },

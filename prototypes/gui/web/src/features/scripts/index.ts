@@ -463,7 +463,7 @@ function mount(root, app) {
           query = "";
           rebuild();
         }
-        app.setLayout({ tabs: { left: root.id || "scripts" }, collapsed: { left: false }, maximized: false });
+        app.runCommand("focus.scripts");
         requestAnimationFrame(() => {
           tree.reveal(leafId(app.getState().script.path));
           tree.focus();
@@ -480,7 +480,7 @@ function mount(root, app) {
       keywords: "catalog find filter",
       enabled: (s) => !s.metaError,
       run: () => {
-        app.setLayout({ tabs: { left: root.id || "scripts" }, collapsed: { left: false }, maximized: false });
+        app.runCommand("focus.scripts");
         requestAnimationFrame(() => {
           search.focus();
           search.input.select();

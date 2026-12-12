@@ -449,3 +449,8 @@
 .plots-num.is-stale {
   transition: color var(--t-fast) var(--ease) 240ms;
 }
+
+/* Suggested plots for the analyses in the run. */
+.plots-panel .plots-suggested[hidden] {
+  display: none;
+}

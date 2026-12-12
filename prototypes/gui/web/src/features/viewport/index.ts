@@ -8,6 +8,7 @@ import { createRenderer } from "../../viewport/renderer.js";
 import { displayGeometry, isLive } from "../../state/app.js";
 import { bounds, nodeElements, meshProfile } from "../../state/derived.js";
 import { createViewportToolbar } from "./toolbar.js";
+import { createDisplayPresets } from "./presets.js";
 import { createLegend, createTooltip, statusText, quantityName } from "./readouts.js";
 
 const COMPONENT = { magnitude: "magnitude", x: "x", y: "y", z: "z", ux: "x", uy: "y", uz: "z" };
@@ -39,7 +40,13 @@ function mount(root, app) {
     pending: ["pending", "Buffering"],
   };
 
-  const toolbar = createViewportToolbar(app, { run, local, clipDefault });
+  let presets: ReturnType<typeof createDisplayPresets> | null = null;
+  const toolbar = createViewportToolbar(app, {
+    run,
+    local,
+    clipDefault,
+    presets: () => presets?.menuItems() ?? [],
+  });
   root.append(toolbar.el, stage);
 
   const legend = createLegend(jumpExtreme);
@@ -138,6 +145,11 @@ function mount(root, app) {
   );
 
   engineering = mountEngineering(root, stage, app, renderer);
+  presets = createDisplayPresets(app, renderer, clipDefault);
+  cleanups.push(
+    presets.onChange(() => syncToolbar()),
+    () => presets.destroy(),
+  );
   const floating = stage.querySelectorAll(".vp-legend, .vp-eng-legend, .vp-cube, .vp-status");
   const overlays = new ResizeObserver(() => {
     const base = stage.getBoundingClientRect();
@@ -797,7 +809,7 @@ function mount(root, app) {
         v.hiddenElements.size > 0 || v.isolatedElements.size > 0 || Object.keys(v.hiddenTypes).length > 0,
     });
   }
-  function clipDefault(axis?: number) {
+  function clipDefault(axis?: string) {
     const s = app.getState();
     const g = displayGeometry(s);
     const a = axis ?? s.view.clip.axis ?? "z";
@@ -1223,6 +1235,14 @@ function mount(root, app) {
         updateField();
         syncToolbar();
       },
+    },
+    {
+      id: "viewport.preset.save",
+      title: "Save display preset…",
+      group: "Viewport",
+      icon: "camera",
+      enabled: hasModel,
+      run: () => presets.save(),
     },
     {
       id: "viewport.exportPNG",

@@ -4,6 +4,7 @@
 
 import * as ui from "../../ui/index.js";
 import { isLive } from "../../state/app.js";
+import { analysisStages, stageAt } from "../../state/adaptive.js";
 import { buildAxis, frameAt, bufferedRanges, FALLBACK_FPS } from "./axis.js";
 import { SPEEDS, COMPONENTS, hasFrames, togglePlay, goEnd } from "./actions.js";
 
@@ -114,6 +115,34 @@ export function mountTransport(root, app) {
     onClick: () => app.setActiveMode(null),
   });
 
+  // Analysis stages: modal results and each analyze call. Picking one jumps to its start.
+  const stage = ui.createSelect({
+    options: [],
+    value: "",
+    width: 150,
+    size: "md",
+    label: "Analysis stage",
+    title: "Jump to an analysis stage: modal shapes or an analyze call",
+    onChange: (id) => selectStage(id),
+  });
+  stage.el.dataset.stagePicker = "";
+  function selectStage(id) {
+    const target = analysisStages(app.getState()).find((x) => x.id === id);
+    if (!target) return;
+    if (target.kind === "modal") {
+      if (app.getState().modes.active == null) app.setActiveMode(1);
+      return;
+    }
+    if (app.getState().modes.active != null) app.setActiveMode(null);
+    if (
+      target.firstFrame != null &&
+      target.firstFrame >= app.getState().run.firstFrame &&
+      target.firstFrame < app.getState().run.count &&
+      target.endFrame > target.firstFrame
+    )
+      app.seekFrame(target.firstFrame);
+  }
+
   const component = ui.createSelect({
     options: COMPONENTS.map((c) => (c.type ? c : { value: c.value, label: c.label, detail: c.detail })),
     value: "magnitude",
@@ -216,6 +245,7 @@ export function mountTransport(root, app) {
       optional(speed, 1),
       optional(follow, 4),
       optional(modeChip, 4),
+      optional(stage, 5),
       { type: "spacer" },
       optional(resultMode, 7),
       optional(component, 8),
@@ -336,8 +366,15 @@ export function mountTransport(root, app) {
         fTotal.textContent = "";
       } else {
         const address = app.frameAddress(k);
+        const current = stageAt(app.getState(), k);
         tKey.textContent = "";
-        tUnit.textContent = "";
+        // Only a unit the user chose; static pseudo-time and step counts have none.
+        tUnit.textContent = current?.kind === "transient" && current.unit ? current.unit : "";
+        root.dataset.stage = current?.kind ?? "";
+        if (current && stage.el.dataset.value !== current.id) {
+          stage.el.dataset.value = current.id;
+          stage.update({ value: current.id });
+        }
         timeOut.title = tVal.textContent = coordinate(address);
         fVal.textContent = address ? ui.formatInt(address.frame) : "–";
         fTotal.textContent = address ? "/ " + ui.formatInt(address.count) : "";
@@ -478,6 +515,8 @@ export function mountTransport(root, app) {
         s.playback.loop,
         s.playback.speed,
         s.modes.active,
+        s.modes.list,
+        s.view.units.time,
       ],
       paintState,
     ),
@@ -539,6 +578,7 @@ export function mountTransport(root, app) {
         title: `Mode ${mode} is shown instead of the run results. Click to show the run again.`,
       });
     root.classList.toggle("is-mode", mode != null);
+    paintStages(s);
     onHead(app.getPlayhead()); // following or not changes which frame the readouts name
 
     let message = null,
@@ -571,6 +611,37 @@ export function mountTransport(root, app) {
       );
       empty.classList.toggle("is-failed", s.run.status === "failed");
     }
+  }
+
+  function paintStages(s) {
+    const stages = analysisStages(s);
+    stage.el.hidden = stages.length < 2;
+    const active =
+      s.modes.active != null ? stages.find((x) => x.kind === "modal") : stageAt(s, app.getPlayhead().frame);
+    const kinds = new Set(stages.map((x) => x.kind));
+    stage.update({
+      options: stages.map((x) => ({
+        value: x.id,
+        label: x.label,
+        detail: x.status === "failed" ? "failed" : x.status === "live" ? "running" : undefined,
+        disabled:
+          x.kind !== "modal" &&
+          (x.firstFrame == null ||
+            x.firstFrame < s.run.firstFrame ||
+            x.firstFrame >= s.run.count ||
+            x.endFrame <= x.firstFrame),
+      })),
+      value: active?.id ?? stages[0]?.id ?? "",
+    });
+    stage.el.dataset.value = active?.id ?? "";
+    // Speed means analysis time only for transient calls; elsewhere it scales the frame rate.
+    const timed = kinds.has("transient");
+    speed.update({
+      title: timed
+        ? `Playback speed as a multiple of analysis time. Where time does not advance (static steps), frames play at ${FALLBACK_FPS} per second × speed.`
+        : `Static and modal stages have no analysis time, so frames play at ${FALLBACK_FPS} per second × speed.`,
+    });
+    root.classList.toggle("is-static-only", !timed && kinds.has("static"));
   }
 
   function paintView(s) {
@@ -660,7 +731,8 @@ export function mountTransport(root, app) {
     timeline.destroy();
     scaleMenu.destroy();
     root.replaceChildren();
-    root.classList.remove("tr", "is-narrow", "is-tight", "is-mode");
+    root.classList.remove("tr", "is-narrow", "is-tight", "is-mode", "is-static-only");
+    delete root.dataset.stage;
   };
 }
 

@@ -298,6 +298,7 @@ export function buildToolbar(app: App, shell) {
       runState,
       partial,
       { type: "spacer" },
+      ...(shell.workspaceButton ? [{ node: shell.workspaceButton, priority: 1 }] : []),
       { node: search, priority: 0 },
       settingsBtn,
     ],

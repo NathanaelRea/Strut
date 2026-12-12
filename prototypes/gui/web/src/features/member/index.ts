@@ -863,7 +863,7 @@ function mount(el, app) {
         group: "Member",
         run: () => {
           const waitForData = !el.offsetWidth && (id.startsWith("csv") || id === "png");
-          ui.revealPanel(app, "bottom", "member");
+          app.runCommand("focus.member");
           if (waitForData) {
             afterReveal = run;
             queue();

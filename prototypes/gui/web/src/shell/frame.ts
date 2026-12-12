@@ -1,10 +1,19 @@
-import type { App, Panel } from "../panels.js";
+import type { App, Panel, Snapshot } from "../panels.js";
 import * as ui from "../ui/index.js";
 import { LAYOUT_DEFAULTS } from "../state/app.js";
+import {
+  arrangementFor,
+  readWorkspace,
+  resolveDocks,
+  type DockPanel,
+  type DockSlot,
+} from "../state/workspace.js";
 import { SLOTS, defaultSize, shownSize } from "./util.js";
 
 // The window body: left, right and bottom docks around the centre column, built from the
-// kit's SplitPane and Dock. Features declare a slot; the frame places them.
+// kit's SplitPane and Dock. Features declare a slot; the workspace arrangement (state/workspace)
+// decides which dock panels are shown, in which dock and in what order. The three docks always
+// exist, so panels appearing or leaving never move the viewport's neighbours.
 const ORDER = [
   "browser",
   "scripts",
@@ -34,15 +43,33 @@ const DOCK = {
   right: { label: "Right dock", min: 220, icon: "panel-right", hide: "Hide right dock" },
   bottom: { label: "Bottom dock", min: 120, icon: "panel-bottom", hide: "Hide bottom dock" },
 };
+interface DockTab {
+  id: string;
+  title: string;
+  icon: string;
+  content: HTMLElement;
+  badgeOf?: (state: Snapshot) => { text?: string; tone?: string } | null;
+}
 interface Dock {
   dock: ReturnType<typeof ui.createDock>;
-  tabs: {
-    id: string;
-    title: string;
-    badgeOf?: (state: unknown) => { text?: string; tone?: string } | null;
-  }[];
+  /** The tabs shown now, in order. */
+  tabs: DockTab[];
   maximize: ReturnType<typeof ui.createDockMaximize>;
   setActive(id: string): void;
+}
+/** Recommendations from the adaptive workspace (state/adaptive), injected by main.ts. */
+export interface Adapt {
+  recommendPanels?: (state: Snapshot, preset: string) => string[];
+  suggestPreset?: (state: Snapshot) => string;
+}
+export interface FrameOptions {
+  adapt?: Adapt;
+  /** Context menu for a dock tab. */
+  onTabMenu?: (id: string, event: MouseEvent) => void;
+  /** Open the panel manager, optionally at one dock. */
+  onManage?: (slot?: DockSlot) => void;
+  /** Show a hidden panel (the frame calls this before focusing it). */
+  onReveal?: (id: string) => void;
 }
 const rank = (p) => {
   const i = ORDER.indexOf(p.feature);
@@ -89,7 +116,7 @@ function mountPanel(panel: Panel, app: App, stage: HTMLElement) {
  * Dock tabs show each panel's badge(state) ({ text, tone } or null): a count on Model, errors on
  * Console, an unsaved mark on the script editor.
  */
-export function buildFrame(app: App, panels: Panel[], stage: HTMLElement) {
+export function buildFrame(app: App, panels: Panel[], stage: HTMLElement, options: FrameOptions = {}) {
   const mounted = new Map();
   const cleanups = [];
   const sorted = [...panels].sort((a, b) => rank(a) - rank(b));
@@ -108,26 +135,75 @@ export function buildFrame(app: App, panels: Panel[], stage: HTMLElement) {
     centre.prepend(ui.h("div", { class: "shell-centre-main shell-centre-blank" }));
   centre.append(overlay);
 
-  // Docks.
+  // Docks. Every dock panel is mounted once; the arrangement moves its element between docks and
+  // a hidden stash, so a panel keeps its state while hidden or moved.
   const docks: Partial<Record<keyof typeof DOCK, Dock>> = {};
   const layout0 = app.getState().layout;
-  for (const slot of SLOTS) {
-    const list = inSlot(slot);
-    if (!list.length) continue;
-    const tabs = list.map((panel) => {
-      const m = mountPanel(panel, app, stage);
-      mounted.set(panel.id, m);
-      return {
-        id: panel.id,
-        title: panel.title,
-        icon: ICONS[panel.feature] ?? "panel-" + (slot === "bottom" ? "bottom" : slot),
-        content: m.el,
-        badgeOf:
-          panel.id === "editor"
-            ? (s) => panel.badge?.(s) ?? (s.edit.dirtyFiles?.length ? { tone: "info" } : null)
-            : panel.badge,
-      };
+  const stash = ui.h("div", { class: "shell-stash", hidden: true });
+  const dockPanels: DockPanel[] = sorted
+    .filter((p) => p.slot === "debug" || SLOTS.includes(p.slot))
+    .map((p) => ({ id: p.id, slot: (p.slot === "debug" ? "bottom" : p.slot) as DockSlot }));
+  const debugIds = sorted.filter((p) => p.slot === "debug").map((p) => p.id);
+  const tabInfo = new Map<string, DockTab>();
+  for (const panel of sorted) {
+    if (!dockPanels.some((d) => d.id === panel.id)) continue;
+    const m = mountPanel(panel, app, stage);
+    mounted.set(panel.id, m);
+    const slot = panel.slot === "debug" ? "bottom" : panel.slot;
+    tabInfo.set(panel.id, {
+      id: panel.id,
+      title: panel.title,
+      icon: ICONS[panel.feature] ?? "panel-" + slot,
+      content: m.el,
+      badgeOf:
+        panel.id === "editor"
+          ? (s) => panel.badge?.(s) ?? (s.edit.dirtyFiles?.length ? { tone: "info" } : null)
+          : panel.badge,
     });
+  }
+
+  // What the arrangement shows. Recommendations only add panels while one model and preset
+  // stay open, so docks do not lose tabs as results arrive; a new model or preset starts afresh.
+  let sticky = new Set<string>(),
+    stickyKey = "";
+  function workspaceOf(s = app.getState()) {
+    let ws = readWorkspace(s.layout);
+    const path = s.script?.path ?? null;
+    const { arrangement, scope } = arrangementFor(ws, path);
+    if (ws.active) {
+      const { name, geometry, ...saved } = ws.saved[ws.active];
+      if (JSON.stringify(saved) !== JSON.stringify(arrangement)) ws = { ...ws, active: null };
+    }
+    let recommended: Set<string> | null = null;
+    if (options.adapt?.recommendPanels)
+      try {
+        recommended = new Set(options.adapt.recommendPanels(s, arrangement.preset));
+      } catch (error) {
+        console.error(error);
+      }
+    const key = `${path}\n${arrangement.preset}`;
+    if (key !== stickyKey) {
+      stickyKey = key;
+      sticky = new Set();
+    }
+    // Debug panels exist only when asked for (?debug=1), so they are always recommended.
+    if (recommended) for (const id of [...recommended, ...debugIds]) sticky.add(id);
+    let suggested: string | null = null;
+    if (arrangement.preset === "automatic" && options.adapt?.suggestPreset)
+      try {
+        suggested = options.adapt.suggestPreset(s);
+      } catch (error) {
+        console.error(error);
+      }
+    const placed = resolveDocks(dockPanels, arrangement, recommended ? sticky : null);
+    return { ws, path, arrangement, scope, recommended, suggested, placed };
+  }
+  const placementKey = (s) => {
+    const w = workspaceOf(s);
+    return JSON.stringify([w.placed, w.arrangement.preset, w.scope]);
+  };
+
+  for (const slot of SLOTS as DockSlot[]) {
     const hide = ui.createIconButton({
       icon: "minus",
       label: DOCK[slot].hide,
@@ -138,30 +214,33 @@ export function buildFrame(app: App, panels: Panel[], stage: HTMLElement) {
       label: DOCK[slot].label.toLowerCase(),
       onClick: () => maximizeDock(slot),
     });
-    const saved = layout0.tabs[slot];
-    const active = tabs.some((t) => t.id === saved)
-      ? saved
-      : slot === "left" && !app.getState().script && tabs.some((t) => t.id === "scripts")
-        ? "scripts"
-        : tabs[0].id;
+    const manage = ui.createIconButton({
+      icon: "list",
+      label: "Panels in this dock…",
+      size: "sm",
+      onClick: () => options.onManage?.(slot),
+    });
+    manage.el.classList.add("shell-dock-manage");
     let syncing = false;
     const dock = ui.createDock({
       label: DOCK[slot].label,
-      tabs,
-      active: tabs[0].id,
-      actions: [maximize, hide],
+      tabs: [],
+      actions: [manage, maximize, hide],
+      empty: ui.createEmptyState({
+        icon: "panel-" + slot,
+        title: "No panels here",
+        help: "Show or move a panel into this dock.",
+        compact: true,
+        action: { label: "Manage panels", onClick: () => options.onManage?.(slot) },
+      }),
       onActivate: (id) => {
         if (!syncing) app.setLayout({ tabs: { [slot]: id }, collapsed: { [slot]: false } });
       },
+      onTabContextMenu: (id, e) => options.onTabMenu?.(id, e),
     });
-    // Create every panel body now so all panels live in the document from the start.
-    syncing = true;
-    for (const t of tabs) dock.update({ active: t.id });
-    dock.update({ active });
-    syncing = false;
     docks[slot] = {
       dock,
-      tabs,
+      tabs: [],
       maximize,
       setActive(id) {
         syncing = true;
@@ -170,7 +249,39 @@ export function buildFrame(app: App, panels: Panel[], stage: HTMLElement) {
       },
     };
   }
-
+  /** Put each shown panel in its dock and stash the rest. Keeps the active tab where possible. */
+  function arrange(first = false) {
+    const { placed } = workspaceOf();
+    const layout = app.getState().layout;
+    const wanted = {};
+    for (const slot of SLOTS) {
+      const d = docks[slot];
+      const tabs = placed[slot].filter((x) => x.shown).map((x) => tabInfo.get(x.id));
+      const current = d.dock.active();
+      const saved = layout.tabs[slot];
+      wanted[slot] = tabs.some((t) => t.id === saved)
+        ? saved
+        : first && slot === "left" && !app.getState().script && tabs.some((t) => t.id === "scripts")
+          ? "scripts"
+          : tabs.some((t) => t.id === current)
+            ? current
+            : tabs[0]?.id;
+      if (tabs.length !== d.tabs.length || tabs.some((t, i) => t !== d.tabs[i])) {
+        d.tabs = tabs;
+        d.dock.update({ tabs });
+      }
+    }
+    // A panel that left a dock lost its body; create bodies now so shown panels live in the document.
+    for (const slot of SLOTS) {
+      const d = docks[slot];
+      for (const t of d.tabs) if (!d.dock.body(t.id)?.contains(t.content)) d.setActive(t.id);
+      if (wanted[slot] && wanted[slot] !== d.dock.active()) d.setActive(wanted[slot]);
+    }
+    for (const t of tabInfo.values())
+      if (!SLOTS.some((slot) => docks[slot].tabs.includes(t)) && t.content.parentElement !== stash)
+        stash.append(t.content);
+  }
+  arrange(true);
   // Splits: bottom under the centre column, right beside it, left outside both. A size still at the
   // state default is shown scaled to the window and saved only once the user changes it.
   // A dock owns its geometry. Changing the active panel must never resize a
@@ -199,7 +310,9 @@ export function buildFrame(app: App, panels: Panel[], stage: HTMLElement) {
     const d = docks[slot],
       first = d.tabs.find((t) => t.id === d.dock?.active?.()) ?? d.tabs[0];
     return {
-      title: [first, ...d.tabs.filter((t) => t !== first)].map((t) => t.title).join(" · "),
+      title: first
+        ? [first, ...d.tabs.filter((t) => t !== first)].map((t) => t.title).join(" · ")
+        : DOCK[slot].label,
       icon: DOCK[slot].icon,
     };
   };
@@ -271,7 +384,7 @@ export function buildFrame(app: App, panels: Panel[], stage: HTMLElement) {
     );
     split.el.querySelector(":scope > .ui-split-handle").classList.add("shell-dock-handle");
   }
-  const el = ui.h("div", { class: "shell-body" }, body);
+  const el = ui.h("div", { class: "shell-body" }, body, stash);
   const playback = mounted.get("transport")?.el;
   if (playback)
     cleanups.push(
@@ -368,8 +481,16 @@ export function buildFrame(app: App, panels: Panel[], stage: HTMLElement) {
     ),
   );
 
+  // Follow the arrangement: presets, user choices and recommendations as the model changes.
+  cleanups.push(
+    app.select(placementKey, () => {
+      arrange();
+      for (const slot of SLOTS) splits[slot]?.update({ rail: rail(slot) });
+    }),
+  );
+
   // Tab badges from each panel's badge(state), repainted only when one changes.
-  const withBadge = Object.values(docks).flatMap((d) => d.tabs.filter((t) => t.badgeOf));
+  const withBadge = [...tabInfo.values()].filter((t) => t.badgeOf);
   if (withBadge.length)
     cleanups.push(
       app.select(
@@ -407,21 +528,21 @@ export function buildFrame(app: App, panels: Panel[], stage: HTMLElement) {
       ),
     );
 
+  /** The dock showing a panel now, "centre" for centre panels, or null when hidden or absent. */
   function slotOf(id) {
     return (
       Object.keys(docks).find((slot) => docks[slot].tabs.some((t) => t.id === id)) ??
-      (mounted.has(id) ? "centre" : null)
+      (mounted.has(id) && !tabInfo.has(id) ? "centre" : null)
     );
   }
 
   /** Patch a dock tab (title, tooltip, badge, tone); repaints only on a change. */
   function setTab(id, patch) {
-    const d = docks[slotOf(id)];
-    if (!d) return;
-    const tab = d.tabs.find((t) => t.id === id);
-    if (Object.entries(patch).every(([k, v]) => tab[k] === v)) return;
+    const tab = tabInfo.get(id);
+    if (!tab || Object.entries(patch).every(([k, v]) => tab[k] === v)) return;
     Object.assign(tab, patch);
-    d.dock.update({ tabs: d.tabs });
+    const d = docks[slotOf(id)];
+    if (d) d.dock.update({ tabs: d.tabs });
   }
 
   function showDock(slot) {
@@ -451,6 +572,7 @@ export function buildFrame(app: App, panels: Panel[], stage: HTMLElement) {
     },
     /** Reveal a panel: restore its dock, activate its tab and move focus into it. */
     focusPanel(id) {
+      if (tabInfo.has(id) && !slotOf(id)) options.onReveal?.(id);
       const slot = slotOf(id);
       if (!slot) return;
       if (docks[slot]) {
@@ -475,6 +597,11 @@ export function buildFrame(app: App, panels: Panel[], stage: HTMLElement) {
     },
     hasDock: (slot) => !!splits[slot],
     setTab,
+    /** The workspace in effect: arrangement, scope, recommendation and placement per dock. */
+    workspace: (s?: Snapshot) => workspaceOf(s),
+    /** Dock panels in their default order, with titles and icons. */
+    dockPanels: () =>
+      dockPanels.map((p) => ({ ...p, title: tabInfo.get(p.id).title, icon: tabInfo.get(p.id).icon })),
     destroy() {
       cleanups.reverse().forEach((fn) => fn());
       for (const m of mounted.values()) m.stop();
