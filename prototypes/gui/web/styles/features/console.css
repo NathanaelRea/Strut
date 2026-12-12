@@ -289,5 +289,75 @@
   align-self: center;
 }
 
-.con .con-run-completed-with-failures { color: var(--st-warning); }
-.con .con-hist-note { overflow-wrap: anywhere; }
+.con .con-run-completed-with-failures {
+  color: var(--st-warning);
+}
+.con .con-hist-note {
+  overflow-wrap: anywhere;
+}
+
+/* ---- Failed opens */
+.con .con-fail {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.con .con-fail > [hidden] {
+  display: none;
+}
+.con .con-fail-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.con .con-fail-row {
+  display: flex;
+  gap: var(--sp-3);
+  align-items: flex-start;
+  padding: var(--sp-2) var(--sp-4) var(--sp-2) var(--sp-3);
+  border-bottom: 1px solid var(--line);
+}
+.con .con-fail-row.is-resolved .con-fail-message {
+  color: var(--muted);
+}
+.con .con-fail-main {
+  flex: 1;
+  min-width: 0;
+}
+.con .con-fail-title {
+  display: flex;
+  gap: var(--sp-2);
+  align-items: baseline;
+  min-width: 0;
+}
+.con .con-fail-name {
+  font-weight: 600;
+  flex: none;
+}
+.con .con-fail-path,
+.con .con-fail-meta {
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.con .con-fail-message {
+  margin: var(--sp-1) 0;
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.con .con-fail-actions {
+  display: flex;
+  flex: none;
+  gap: var(--sp-1);
+}
+@media (max-width: 640px) {
+  .con .con-fail-row {
+    flex-direction: column;
+  }
+}

@@ -104,6 +104,7 @@ class Script:
     includes: list[str] = field(default_factory=list)
     includedBy: list[str] = field(default_factory=list)
     roots: list[str] = field(default_factory=list)
+    parityCase: str | None = None
 
 
 @dataclass

@@ -26,6 +26,31 @@ class CatalogTest(TestCase):
     def catalog(self):
         return Catalog([self.root], self.state, self.adapters)
 
+    def test_parity_cases_match_only_enabled_repo_entries(self):
+        from strut_gui.workspace import parity_cases
+
+        for case, flags in {
+            "good": {},
+            "off": {"enabled": False},
+            "expected": {"expected_reference_error": "error"},
+            "stub": {"tcl_prelude": ["proc exec args {}"]},
+            "pending": {"status": "todo"},
+            "bad": {"expected_parity_error": "error"},
+        }.items():
+            manifest = (
+                self.state / "tests" / "validation" / case / "direct_tcl_case.json"
+            )
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text(
+                json.dumps(
+                    {"name": case, "entry_tcl": f"tests/fixtures/{case}.tcl", **flags}
+                )
+            )
+        self.assertEqual(
+            parity_cases(self.state),
+            {str(self.state / "tests/fixtures/good.tcl"): "good"},
+        )
+
     def test_section_is_not_an_entry_and_cached_edges_survive_upgrade(self):
         section = self.root / "Ex9e.build.RCSection.Rect3D.tcl"
         section.write_text(

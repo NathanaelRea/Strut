@@ -389,7 +389,18 @@ namespace eval ::strut_gui {
             [regexp {^\s*while executing\n"(?:::)?(?:exit|quit)(?:\s[^"\n]*)?"} [dict get $options -errorinfo]]}]
     }
 
+    # Some examples catch a failed exec and then fail inside the handler.
+    # Keep only the program name, never the arguments.
+    variable blockedProgram {}
+    proc exec_result {cmd code result op} {
+        variable blockedProgram
+        if {$code == 1} { set blockedProgram [file tail [lindex $cmd 1]] }
+    }
     proc report_error {message options} {
+        variable blockedProgram
+        if {$blockedProgram ne "" && [string length $blockedProgram] < 128} {
+            append message " (earlier, Strut could not run exec for $blockedProgram)"
+        }
         set trace [dict get $options -errorinfo]
         set file null
         set line null
@@ -586,6 +597,7 @@ proc ::strut_gui::sourced {cmd op} {
 
 fconfigure stdout -buffering line
 puts {@@gui {"kind":"dependencies","edges":[]}}
+trace add execution exec leave ::strut_gui::exec_result
 trace add execution source enter ::strut_gui::sourced
 trace add execution analyze enter [list ::strut_gui::before $::strut_gui::inspect $::strut_gui::modeCount]
 trace add execution analyze leave ::strut_gui::after

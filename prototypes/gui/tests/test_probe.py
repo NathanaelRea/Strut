@@ -1,3 +1,4 @@
+import shutil
 import sys
 import unittest
 from pathlib import Path
@@ -21,6 +22,36 @@ from strut_gui.engine.strut_cli import ProbeEngine, StrutCLI
 
 
 class ProbeTest(unittest.TestCase):
+    def test_moment_frames_with_legacy_entry_and_sourced_files(self):
+        try:
+            engine = ProbeEngine(StrutCLI(find_strut()))
+        except SystemExit as exc:
+            self.skipTest(str(exc))
+        examples = (
+            Path(__file__).resolve().parents[3]
+            / "tests/fixtures/opensees/OpenSeesExamplesPractical"
+        )
+        for name in (
+            "dynamic_analysis_of_2_story_moment_frame/MRF_2Story_Concentrated_10Oct2013.tcl",
+            "pushover_analysis_of_2_story_moment_frame/pushover_concentrated.tcl",
+        ):
+            with self.subTest(script=name), TemporaryDirectory() as directory:
+                script = examples / name
+                shutil.copytree(script.parent, directory, dirs_exist_ok=True)
+                model = engine.inspect(Path(directory) / script.name)
+                self.assertEqual(len(model.geometry.nodeIds), 24)
+
+    def test_caught_exec_cannot_mask_external_dependency(self):
+        try:
+            engine = ProbeEngine(StrutCLI(find_strut()))
+        except SystemExit as exc:
+            self.skipTest(str(exc))
+        with TemporaryDirectory() as directory:
+            script = Path(directory) / "external.tcl"
+            script.write_text('if {[catch {exec matlab -r example}]} { puts "$msg" }')
+            with self.assertRaisesRegex(ValueError, "msg.*exec.*matlab"):
+                engine.inspect(script)
+
     def test_wall_recorders_survive_inspection_and_run(self):
         try:
             engine = ProbeEngine(StrutCLI(find_strut()))

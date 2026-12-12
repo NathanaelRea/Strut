@@ -53,6 +53,40 @@ const resource = <T = never>(
   error: ApiError = null,
 ): Resource<T> => ({ status, data, error: error?.message ?? null, unsupported: !!error?.unsupported });
 const PREFS = "strut.gui.preferences.v1";
+const OPEN_FAILURES = "strut.gui.open-failures.v1";
+const OPEN_FAILURE_LIMIT = 20;
+/** A model open that failed, kept in browser storage only. Never sent anywhere. */
+export type OpenFailure = {
+  path: string;
+  message: string;
+  file: string | null;
+  line: number | null;
+  firstAt: number;
+  lastAt: number;
+  repeats: number;
+  resolvedAt: number | null;
+};
+function readOpenFailures(text: string | null): OpenFailure[] {
+  try {
+    const list = JSON.parse(text ?? "[]");
+    if (!Array.isArray(list)) return [];
+    return list
+      .filter((f) => f && typeof f.path === "string" && typeof f.message === "string")
+      .slice(0, OPEN_FAILURE_LIMIT)
+      .map((f) => ({
+        path: f.path,
+        message: f.message,
+        file: typeof f.file === "string" ? f.file : null,
+        line: Number.isFinite(f.line) ? f.line : null,
+        firstAt: Number(f.firstAt) || 0,
+        lastAt: Number(f.lastAt) || 0,
+        repeats: Math.max(1, Math.floor(Number(f.repeats)) || 1),
+        resolvedAt: Number.isFinite(f.resolvedAt) ? f.resolvedAt : null,
+      }));
+  } catch {
+    return [];
+  }
+}
 export const LAYOUT_DEFAULTS = {
   threads: undefined as number | undefined,
   runPreset: "last" as RunPreset,
@@ -212,6 +246,12 @@ export function createApp(
   } catch {
     /* optional preferences */
   }
+  let openFailures: OpenFailure[] = [];
+  try {
+    openFailures = readOpenFailures(storage?.getItem(OPEN_FAILURES) ?? null);
+  } catch {
+    /* optional history */
+  }
   const {
     colorBy = "magnitude",
     resultMode = colorBy === "envelope" ? "envelope" : "step",
@@ -230,6 +270,8 @@ export function createApp(
     script: null as Script | null,
     source: resource<Source>(),
     openError: null,
+    /** Recent failed model opens, newest first. Browser-local; resolvedAt marks a later successful open. */
+    openFailures,
     edit: cleanEdit(),
     recents: prefs.recents ?? [],
     model: cleanModel(),
@@ -365,6 +407,42 @@ export function createApp(
       /* optional preferences */
     }
   }
+  function saveOpenFailures(list: OpenFailure[]) {
+    set({ openFailures: list });
+    try {
+      storage?.setItem(OPEN_FAILURES, JSON.stringify(list));
+    } catch {
+      /* optional history */
+    }
+  }
+  function noteOpenFailure(path: string, error) {
+    const message = String(error?.message ?? error ?? "Unknown error"),
+      file = typeof error?.file === "string" ? error.file : null,
+      line = Number.isFinite(error?.line) ? error.line : null,
+      now = Date.now(),
+      old = state.openFailures.find((f) => f.path === path),
+      repeat = old && !old.resolvedAt && old.message === message;
+    const entry: OpenFailure = {
+      path,
+      message,
+      file,
+      line,
+      firstAt: repeat ? old.firstAt : now,
+      lastAt: now,
+      repeats: repeat ? old.repeats + 1 : 1,
+      resolvedAt: null,
+    };
+    saveOpenFailures(
+      [entry, ...state.openFailures.filter((f) => f.path !== path)].slice(0, OPEN_FAILURE_LIMIT),
+    );
+  }
+  function noteOpenSuccess(path: string) {
+    if (!state.openFailures.some((f) => f.path === path && !f.resolvedAt)) return;
+    const now = Date.now();
+    saveOpenFailures(
+      state.openFailures.map((f) => (f.path === path && !f.resolvedAt ? { ...f, resolvedAt: now } : f)),
+    );
+  }
   function emit(next: ReturnType<typeof cleanHead> = head, force = false) {
     if (
       !force &&
@@ -395,6 +473,7 @@ export function createApp(
       const model = await api.inspect(path);
       if (epoch !== openEpoch || request !== inspectRequest) return;
       app.noteInspection(path);
+      noteOpenSuccess(path);
       diagonal(model.geometry);
       nodeIndex(model.geometry);
       elementIndex(model.geometry);
@@ -424,6 +503,7 @@ export function createApp(
     } catch (error) {
       if (epoch === openEpoch && request === inspectRequest) {
         app.noteInspection(path, error.message);
+        noteOpenFailure(path, error);
         patch("model", {
           status: "error",
           error: error.message,
@@ -1411,7 +1491,10 @@ export function createApp(
         try {
           script = await api.openScript(path);
         } catch (error) {
-          if (openRequest === request) set({ openError: resource("error", null, error) });
+          if (openRequest === request) {
+            set({ openError: resource("error", null, error) });
+            noteOpenFailure(path, error);
+          }
           return;
         }
         if (openRequest !== request) return;
@@ -1473,6 +1556,14 @@ export function createApp(
         ),
         ...(inspectModel ? [inspect(path)] : []),
       ]);
+    },
+    /** Forget recorded failed opens: one path, or all of them. */
+    clearOpenFailures(path?: string) {
+      saveOpenFailures(path == null ? [] : state.openFailures.filter((f) => f.path !== path));
+    },
+    /** Open a recorded failure again. Success marks it resolved; failure counts a repeat. */
+    retryOpenFailure(path: string) {
+      return app.openScript(path);
     },
     warmPlan() {
       return captureState.actions.requestPlan({
