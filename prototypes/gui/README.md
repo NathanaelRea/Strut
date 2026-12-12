@@ -38,6 +38,19 @@ choose General, Building, Bridge, Geotechnical or Component explicitly.
 - **Configure run** links to missing histories supported by the recorder plan.
   Review scope and cost there. Changing workspace never changes recording or units.
 
+## Opening repository examples
+
+Run `uv run scripts/setup_reference_data.py` from the repository root in each
+new checkout to install companion inputs. Use **Parity examples** in Quick
+Open or Scripts to find Tcl entries covered by enabled parity cases without a
+test prelude. The GUI uses your recording settings and local files, so these
+runs can still differ from the test.
+
+**Console → Failed opens** keeps the last 20 distinct script paths in this
+browser, including errors and repeat counts. Retry, copy a report, or clear
+entries there. A successful open marks an entry resolved. Run failures
+remain in run history.
+
 ## Run it
 
 From the repository root, build the browser app with Node.js 22 or newer and pnpm 12.21.0.

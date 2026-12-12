@@ -3,6 +3,7 @@ import type { Script } from "../../contract.js";
 // Scripts: open by absolute path, recents, and the catalog as a virtualised folder tree with
 // fuzzy search, match highlighting, per-folder counts, keyboard navigation and failed-open marks.
 import * as ui from "../../ui/index.js";
+import { parityCase, parityNote, PARITY_HELP } from "../../state/organization.js";
 
 const PATHLIKE = /^(\/|~|[A-Za-z]:[\\/])/;
 const RECENT = "recent";
@@ -13,6 +14,10 @@ const baseName = (p) => p.slice(p.lastIndexOf("/") + 1);
 
 /** Folder tree for scripts. matches: Map(path -> {score, indices}) when searching. */
 function describe(s) {
+  const base = describeFile(s);
+  return parityCase(s) ? "Parity · " + base : base;
+}
+function describeFile(s) {
   const lang = s.language === "python" || s.path.endsWith(".py") ? "Python" : "Tcl";
   if (!s.role || s.role === "entry") return lang + " · " + (s.includes?.length ?? 0) + " dependencies";
   return (
@@ -64,6 +69,7 @@ function catalogTree(scripts, matches, failures) {
       score: m?.score ?? 0,
       tone: failed ? "failed" : undefined,
       detail: failed ? "did not build" : describe(s),
+      note: parityNote(s),
     };
     // A fragment empties when appended, so highlighted labels are built afresh on every paint.
     if (indices?.length) Object.defineProperty(leaf, "label", { get: () => ui.highlight(s.name, indices) });
@@ -167,17 +173,29 @@ function mount(root, app) {
   });
   const note = ui.h("div", { class: "scripts-note", hidden: true });
   const all = ui.createCheckbox({ label: "Show all files", onChange: (on) => app.setEntriesOnly(!on) });
+  const parity = ui.createCheckbox({
+    label: "Parity examples",
+    title: PARITY_HELP,
+    onChange: (on) => app.setParityOnly(on),
+  });
+  parity.el.classList.add("scripts-parity");
   const engines = ui.h("span", { class: "scripts-engines" });
   const head = ui.h(
     "div",
     { class: "scripts-head" },
     search.el,
-    ui.h("div", { class: "scripts-filters" }, all.el, engines),
+    ui.h(
+      "div",
+      { class: "scripts-filters" },
+      ui.h("span", { class: "scripts-toggles" }, all.el, parity.el),
+      engines,
+    ),
     note,
   );
 
   const tree = ui.createTree({
-    tooltip: (node) => (node.path ? [node.path, node.detail].filter(Boolean).join("\n") : node.label),
+    tooltip: (node) =>
+      node.path ? [node.path, node.detail, node.note].filter(Boolean).join("\n") : node.label,
     multi: false,
     label: "Scripts",
     roots: [],
@@ -285,6 +303,9 @@ function mount(root, app) {
     }
     const scripts = app.visibleScripts();
     all.update({ checked: !s.organization.entriesOnly });
+    const hasParity = app.hasParityScripts();
+    parity.el.hidden = !hasParity;
+    parity.update({ checked: hasParity && s.organization.parityOnly });
     const py = s.meta?.engines?.[".py"];
     engines.textContent = py ? "Tcl · " + (py.available ? "Python" : "Python unavailable") : "";
     const tcl = s.meta?.engines?.[".tcl"];
@@ -309,13 +330,15 @@ function mount(root, app) {
       );
     }
     const { roots, count } = catalogTree(scripts, matches, failures);
+    const visible = new Set(scripts.map((x) => x.path));
     const hidden =
-      s.organization.entriesOnly && q
+      q && !pathLike && scripts.length !== (res.data?.length ?? 0)
         ? search_(
-            (res.data ?? []).filter((x) => (x.role && x.role !== "entry") || failures.has(x.path)),
+            (res.data ?? []).filter((x) => !visible.has(x.path)),
             q,
           ).size
         : 0;
+    const parityOn = hasParity && s.organization.parityOnly;
     const extra = [];
     if (pathLike)
       extra.push({ id: "open-path", openPath: q, label: `Open ${q}`, icon: "folder-open", detail: "Enter" });
@@ -338,6 +361,7 @@ function mount(root, app) {
               icon: "file-code",
               tone: failed ? "failed" : undefined,
               detail: failed ? "did not build" : x ? describe(x) : path.slice(0, path.lastIndexOf("/")),
+              note: x && parityNote(x),
             };
           }),
         });
@@ -364,7 +388,9 @@ function mount(root, app) {
           compact: true,
           title: `No script matches “${q}”`,
           help: hidden
-            ? "Turn on Show all files to see dependencies, fragments and scripts that failed to load."
+            ? parityOn
+              ? "Turn off Parity examples to search every script in the catalog."
+              : "Turn on Show all files to see dependencies, fragments and scripts that failed to load."
             : "Letters match in order across the folder and file name. Paste an absolute path to open a file outside the catalog.",
         }).el,
       );
@@ -411,10 +437,19 @@ function mount(root, app) {
   );
   cleanups.push(
     app.select((s) => s.organization.entriesOnly, rebuild),
+    app.select((s) => s.organization.parityOnly, rebuild),
     app.select((s) => s.organization.inspectionFailures, rebuild),
     app.select((s) => s.meta, rebuild),
   );
   cleanups.push(
+    app.registerCommand({
+      id: "scripts.parity",
+      title: "Toggle parity examples",
+      group: "File",
+      keywords: "parity verified catalog filter",
+      enabled: () => app.hasParityScripts(),
+      run: () => app.setParityOnly(!app.getState().organization.parityOnly),
+    }),
     app.registerCommand({
       id: "scripts.all-files",
       title: "Toggle all catalog files",

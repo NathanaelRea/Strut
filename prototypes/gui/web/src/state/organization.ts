@@ -1,8 +1,14 @@
-import type { Api, Group, ModelMetadata, TagRange } from "../contract.js";
+import type { Api, Group, ModelMetadata, TagRange, Script } from "../contract.js";
 
 import type { Resource, ResourceFactory } from "./app.js";
 
 const EMPTY = [];
+/** Enabled parity case behind a catalog script, when the backend reports one. */
+export const parityCase = (row: Pick<Script, "parityCase"> | undefined) => row?.parityCase;
+export const parityNote = (row: Pick<Script, "parityCase"> | undefined) =>
+  row?.parityCase && `Enabled parity case ${row.parityCase}. GUI runs and recordings may differ.`;
+export const PARITY_HELP =
+  "Only scripts backed by an enabled OpenSees parity case. GUI runs and recordings may differ from the reference run.";
 const COLORS = ["#438ad5", "#d67548", "#59a58f", "#ab76cb", "#c5a440", "#ba6180"];
 const members = new WeakMap();
 const expand = (ranges: TagRange[] = []) => {
@@ -21,6 +27,7 @@ export const organizationResources = (resource: ResourceFactory) => ({
   isolated: null as string | null,
   scriptTrees: new Map<string, Resource<Awaited<ReturnType<Api["scriptTree"]>>>>(),
   entriesOnly: true,
+  parityOnly: false,
   inspectionFailures: new Map<string, string>(),
 });
 
@@ -224,7 +231,15 @@ export function createOrganizationState(
     setEntriesOnly(entriesOnly) {
       patch("organization", { entriesOnly });
     },
-    /** Only the current session knows about build failures. Retrying a fixed script clears its warning. */
+    /** Toggle the catalog between every script and those backed by an enabled parity case. */
+    setParityOnly(parityOnly: boolean) {
+      patch("organization", { parityOnly });
+    },
+    /** True when the catalog reports at least one parity-backed script. */
+    hasParityScripts() {
+      return (get().scripts.data ?? EMPTY).some((row) => parityCase(row));
+    },
+    /** Hide failed inspections from the default catalog for this session, until a successful retry. */
     noteInspection(path: string, error?: string) {
       const failures = get().organization.inspectionFailures;
       if (failures.get(path) === error) return;
@@ -234,26 +249,44 @@ export function createOrganizationState(
       patch("organization", { inspectionFailures: next });
     },
     visibleRecents(): string[] {
-      const s = get();
-      if (!s.organization.entriesOnly) return s.recents;
-      const hidden = new Set<string>(s.organization.inspectionFailures.keys());
-      for (const row of s.scripts.data ?? []) if (row.role && row.role !== "entry") hidden.add(row.path);
-      return s.recents.filter((path) => !hidden.has(path));
+      const s = get(),
+        parity = s.organization.parityOnly && actions.hasParityScripts();
+      if (!s.organization.entriesOnly && !parity) return s.recents;
+      const hidden = new Set<string>(
+        s.organization.entriesOnly ? s.organization.inspectionFailures.keys() : [],
+      );
+      const known = new Set<string>();
+      for (const row of s.scripts.data ?? []) {
+        if (s.organization.entriesOnly && row.role && row.role !== "entry") hidden.add(row.path);
+        if (parity && parityCase(row)) known.add(row.path);
+      }
+      return s.recents.filter((path) => !hidden.has(path) && (!parity || known.has(path)));
     },
     /** Return stable catalog rows for the active filter. Untagged v1 rows count as entries. */
     visibleScripts() {
       const s = get(),
         rows = s.scripts.data ?? EMPTY,
         filter = s.organization.entriesOnly,
+        // The filter only applies while the backend reports parity cases, so it never empties
+        // the catalog on a backend that does not know about them.
+        parity = s.organization.parityOnly && rows.some((row) => parityCase(row)),
         failures = s.organization.inspectionFailures;
-      if (catalogCache?.rows !== rows || catalogCache.filter !== filter || catalogCache.failures !== failures)
+      if (
+        catalogCache?.rows !== rows ||
+        catalogCache.filter !== filter ||
+        catalogCache.parity !== parity ||
+        catalogCache.failures !== failures
+      )
         catalogCache = {
           rows,
           filter,
+          parity,
           failures,
-          value: filter
-            ? rows.filter((row) => (!row.role || row.role === "entry") && !failures.has(row.path))
-            : rows,
+          value: rows.filter(
+            (row) =>
+              (!filter || ((!row.role || row.role === "entry") && !failures.has(row.path))) &&
+              (!parity || parityCase(row)),
+          ),
         };
       return catalogCache.value;
     },

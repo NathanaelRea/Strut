@@ -70,6 +70,11 @@ class InspectionSnapshots(unittest.TestCase):
             metadata={"levels": [{"nodes": [[1, 1]]}]},
         )
 
+    def test_legacy_tcl_source_matches_solver_decoding(self):
+        workspace, _ = self.open_workspace()
+        self.script.write_bytes(b"# caf\xe9\r\n")
+        self.assertEqual(workspace.source(str(self.script))["text"], "# café\n")
+
     def open_workspace(self):
         engine = ProbeEngine(StrutCLI(str(self.binary)))
         workspace = Workspace(

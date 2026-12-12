@@ -2333,10 +2333,19 @@ class Workspace:
 
     def source(self, path):
         script = self.script_path(path)
-        with script.open(encoding="utf-8", errors="replace") as stream:
+        with script.open("rb") as stream:
+            raw = stream.read()
+            try:
+                text = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                text = (
+                    raw.decode("latin-1")
+                    if script.suffix.lower() == ".tcl"
+                    else raw.decode("utf-8", errors="replace")
+                )
             return {
                 "path": str(script),
-                "text": stream.read(),
+                "text": text.replace("\r\n", "\n").replace("\r", "\n"),
                 "mtime": os.fstat(stream.fileno()).st_mtime,
             }
 
@@ -2860,12 +2869,8 @@ class Workspace:
             code = None
             try:
                 with run.condition:
-                    run.script_mtime = script.stat().st_mtime
-                    run.source_revision = {
-                        "path": str(script),
-                        "mtime": run.script_mtime,
-                        "text": script.read_text(errors="replace"),
-                    }
+                    run.source_revision = self.source(str(script))
+                    run.script_mtime = run.source_revision["mtime"]
                 code = self.engine.run(
                     script, workdir, run.emit, run.cancel, threads, options
                 )
@@ -3712,6 +3717,30 @@ class ResultField:
                 yield step, time, float_array(self.entity_bytes(data, entity, row))
 
 
+def parity_cases(repo: Path) -> dict[str, str]:
+    """Index direct Tcl parity inputs without importing or running the test harness."""
+    cases = {}
+    for path in sorted((repo / "tests/validation").glob("*/direct_tcl_case.json")):
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict) or not isinstance(data.get("entry_tcl"), str):
+            continue
+        if (
+            not data.get("enabled", True)
+            or str(data.get("status", "")).strip().lower() in {"todo", "benchmark"}
+            or data.get("tcl_prelude")
+            or data.get("expected_reference_error")
+            or data.get("expected_parity_error")
+        ):
+            continue
+        entry = (repo / data["entry_tcl"]).resolve()
+        if entry.is_relative_to(repo / "tests/fixtures"):
+            cases.setdefault(str(entry), path.parent.name)
+    return cases
+
+
 class Catalog:
     """Store static hints and observed edges with source-file fingerprints."""
 
@@ -3719,6 +3748,12 @@ class Catalog:
         self.roots = roots
         self.adapters = adapters
         self.cache = state / "catalog-v2.json"
+        repo = Path(__file__).resolve().parents[3]
+        self.parity = (
+            parity_cases(repo)
+            if any(root.is_relative_to(repo / "tests/fixtures") for root in roots)
+            else {}
+        )
         self.rows = {}
         self.records = {}
         try:
@@ -3750,6 +3785,7 @@ class Catalog:
                     path.name,
                     str(Path(root.name) / path.parent.relative_to(root)),
                     language,
+                    parityCase=self.parity.get(name),
                 )
                 stat = resolved.stat()
                 signature = [stat.st_mtime_ns, stat.st_size]

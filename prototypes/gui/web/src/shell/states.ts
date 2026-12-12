@@ -1,6 +1,7 @@
 import type { App } from "../panels.js";
 import * as ui from "../ui/index.js";
 import { watch, splitPath } from "./util.js";
+import { parityCase, parityNote } from "../state/organization.js";
 import { shellOpens, openCatalogPath } from "./commands.js";
 
 // Whole-window states: the welcome surface when no script is open, backend unreachable,
@@ -39,6 +40,13 @@ export function buildStates(app: App, frame, shell) {
     ui.h("span", { class: "shell-welcome-search-text" }, "Search the catalog"),
     ui.createKbd({ keys: "Mod+O" }).el,
   );
+  const failedOpens = ui.createButton({
+    label: "Failed opens",
+    size: "sm",
+    variant: "quiet",
+    icon: "warning",
+    onClick: () => app.runCommand("console.failed-opens"),
+  });
   const recentList = ui.h("div", {
     class: "shell-recents",
     role: "group",
@@ -77,6 +85,7 @@ export function buildStates(app: App, frame, shell) {
         ui.h("div", { class: "shell-welcome-path" }, pathField.el, openBtn.el),
         pathNote,
       ),
+      failedOpens.el,
       recentSection,
       ui.h(
         "p",
@@ -119,7 +128,9 @@ export function buildStates(app: App, frame, shell) {
         s.scripts,
         s.recents,
         s.organization.entriesOnly,
+        s.organization.parityOnly,
         s.openError,
+        s.openFailures,
       ],
       (s) => {
         if (!s.script) {
@@ -139,6 +150,7 @@ export function buildStates(app: App, frame, shell) {
   );
 
   function renderWelcome(s) {
+    failedOpens.el.hidden = !s.openFailures.length || !s.commands.has("console.failed-opens");
     const down = !!s.metaError && s.scripts.status === "error";
     ui.clear(
       backendBox,
@@ -182,14 +194,28 @@ export function buildStates(app: App, frame, shell) {
       : "";
     pathNote.classList.toggle("is-error", !!err && !err.unsupported);
     pathNote.hidden = !err;
-    const byPath = new Map<string, { name: string; group?: string }>(
+    const byPath = new Map<string, { name: string; group?: string; parityCase?: string | null }>(
       (s.scripts.data ?? []).map((x) => [x.path, x]),
     );
-    const paths = app.visibleRecents().slice(0, 3);
+    const unresolved = new Set(s.openFailures.filter((f) => !f.resolvedAt).map((f) => f.path));
+    const paths = app
+      .visibleRecents()
+      .filter((path) => !unresolved.has(path))
+      .slice(0, 3);
     const hasRecent = paths.length > 0;
-    for (const script of app.visibleScripts()) {
+    // These scripts have parity coverage, which can use separate setup steps.
+    const visible = app.visibleScripts();
+    for (const script of [
+      ...visible.filter((x) => parityCase(x)),
+      ...visible.filter((x) => !parityCase(x)),
+    ]) {
       if (paths.length >= 5) break;
-      if (!paths.includes(script.path) && (!script.role || script.role === "entry")) paths.push(script.path);
+      if (
+        !unresolved.has(script.path) &&
+        !paths.includes(script.path) &&
+        (!script.role || script.role === "entry")
+      )
+        paths.push(script.path);
     }
     recentSection.querySelector("h3").textContent = hasRecent ? "Recent scripts and examples" : "Examples";
     const rows = paths.map((path) => {
@@ -201,9 +227,9 @@ export function buildStates(app: App, frame, shell) {
         { type: "button", class: "shell-recent", onClick: () => void openCatalogPath(app, path) },
         ui.icon("file-code"),
         ui.h("span", { class: "shell-recent-name" }, name),
-        ui.h("span", { class: "shell-recent-folder" }, folder),
+        ui.h("span", { class: "shell-recent-folder" }, parityCase(x) ? "Parity · " + folder : folder),
       );
-      ui.setTip(b, path);
+      ui.setTip(b, [path, parityNote(x)].filter(Boolean).join("\n"));
       return b;
     });
     ui.clear(recentList, rows);

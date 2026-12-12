@@ -1,5 +1,6 @@
 import type { App } from "../panels.js";
 import * as ui from "../ui/index.js";
+import { parityCase, parityNote, PARITY_HELP } from "../state/organization.js";
 
 // Keyboard and command surfaces: the one global key handler, the command palette, the
 // shortcut sheet and the quick-open picker. All read the app's command registry.
@@ -162,11 +163,13 @@ function buildQuickOpen(app: App) {
           : x.role && x.role !== "entry"
             ? x.role
             : null,
+        // Last, because the detail truncates from the start to keep the end of the folder.
+        parityCase(x) && "Parity",
       ]
         .filter(Boolean)
         .join(" · "),
       icon: "file-code",
-      tip: x.path,
+      tip: [x.path, parityNote(x)].filter(Boolean).join("\n"),
     },
     indices,
   });
@@ -213,16 +216,27 @@ function buildQuickOpen(app: App) {
       palette.focusSearch();
     },
   });
+  const parity = ui.createCheckbox({
+    label: "Parity examples",
+    title: PARITY_HELP,
+    onChange: (checked) => {
+      app.setParityOnly(checked);
+      refresh();
+      palette.focusSearch();
+    },
+  });
   const palette = ui.createCommandPalette({
-    searchAccessory: all.el,
+    searchAccessory: ui.h("span", { class: "shell-quick-filters" }, parity.el, all.el),
     icon: "folder-open",
     label: "Open a script",
     runLabel: "Open",
     rank,
     emptyText: (q) =>
       app.getState().scripts.status === "ready"
-        ? app.getState().organization.entriesOnly && rankScripts(app.getState().scripts.data ?? [], q).length
-          ? "Matches are hidden. Turn on Show all files to include dependencies, fragments and failed scripts."
+        ? rankScripts(app.getState().scripts.data ?? [], q).length
+          ? app.getState().organization.parityOnly && app.hasParityScripts()
+            ? "Matches are hidden. Turn off Parity examples to search every script."
+            : "Matches are hidden. Turn on Show all files to include dependencies, fragments and failed scripts."
           : `No script matches “${q}”. Paste an absolute path to open a file outside the catalog.`
         : "The catalog is unavailable. Paste an absolute path to a Tcl or Python script.",
     countText: (q, n, total) =>
@@ -238,6 +252,9 @@ function buildQuickOpen(app: App) {
     const s = app.getState();
     const commands = app.visibleScripts();
     all.update({ checked: !s.organization.entriesOnly });
+    const hasParity = app.hasParityScripts();
+    parity.el.hidden = !hasParity;
+    parity.update({ checked: hasParity && s.organization.parityOnly });
     palette.update({
       commands,
       placeholder:

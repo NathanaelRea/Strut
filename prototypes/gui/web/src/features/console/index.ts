@@ -7,6 +7,7 @@ const TERMINAL = ["completed", "failed", "cancelled"];
 import { createLog } from "./log.js";
 import { createCalls } from "./calls.js";
 import { createHistory, pinLabel } from "./history.js";
+import { createFailures, failureReport } from "./failures.js";
 import { watch, remaining, analysisTime, scriptName, errorRef, samePath } from "./util.js";
 
 const STALL_MS = 5000;
@@ -48,6 +49,7 @@ function mount(root, app) {
       { value: "log", label: "Log" },
       { value: "calls", label: "Calls" },
       { value: "history", label: "History" },
+      { value: "failures", label: "Failed opens" },
     ],
     onChange: (v) => setView(v),
   });
@@ -165,6 +167,25 @@ function mount(root, app) {
     ui.h("span", { class: "con-spacer" }),
     refreshBtn.el,
   );
+  const copyFailuresBtn = ui.createButton({
+    label: "Copy report",
+    icon: "copy",
+    size: "sm",
+    onClick: () => copyFailures(),
+  });
+  const clearFailuresBtn = ui.createButton({
+    label: "Clear",
+    size: "sm",
+    onClick: () => app.clearOpenFailures(),
+  });
+  const failTools = ui.h(
+    "div",
+    { class: "con-tools" },
+    ui.h("span", { class: "con-hint" }, "Saved in this browser only"),
+    ui.h("span", { class: "con-spacer" }),
+    copyFailuresBtn.el,
+    clearFailuresBtn.el,
+  );
   const toolbar = ui.h(
     "div",
     { class: "con-toolbar" },
@@ -173,6 +194,7 @@ function mount(root, app) {
     logTools,
     callTools,
     histTools,
+    failTools,
   );
 
   // ---- Bodies.
@@ -185,8 +207,9 @@ function mount(root, app) {
   });
   const calls = createCalls(app);
   const history = createHistory(app, { onRerun: (r) => rerun(r), onChange: () => paintToolbar() });
+  const failures = createFailures(app);
   const emptySlot = ui.h("div", { class: "con-empty" });
-  const body = ui.h("div", { class: "con-body" }, log.el, calls.el, history.el, emptySlot);
+  const body = ui.h("div", { class: "con-body" }, log.el, calls.el, history.el, failures.el, emptySlot);
   root.append(head, bannerSlot, toolbar, body);
 
   // ---- Actions.
@@ -244,6 +267,16 @@ function mount(root, app) {
     ui.copyText(log.text());
     ui.showToast({ tone: "info", title: `Copied ${ui.formatInt(log.rowCount())} log lines`, timeout: 2500 });
   }
+  function copyFailures() {
+    const list = app.getState().openFailures;
+    if (!list.length) return;
+    ui.copyText(failureReport(list));
+    ui.showToast({
+      tone: "info",
+      title: `Copied ${list.length} failed open${list.length === 1 ? "" : "s"}`,
+      timeout: 2500,
+    });
+  }
   function downloadLog() {
     if (!log.rowCount()) return;
     ui.download(logName("log"), logHeader() + log.text(), "text/plain;charset=utf-8");
@@ -267,6 +300,7 @@ function mount(root, app) {
     local.view = v;
     if (v === "calls") calls.paint(app.getState());
     if (v === "history") history.paint(app.getState());
+    if (v === "failures") failures.paint(app.getState());
     viewSwitch.update({ value: v });
     paintBody(app.getState());
     paintToolbar();
@@ -287,7 +321,9 @@ function mount(root, app) {
     logTools.hidden = v !== "log";
     callTools.hidden = v !== "calls";
     histTools.hidden = v !== "history";
+    failTools.hidden = v !== "failures";
     const s = app.getState();
+    const failing = s.openFailures.filter((f) => !f.resolvedAt).length;
     const failedCalls = s.run.calls.filter((x) => x.rc != null && x.rc !== 0).length;
     setOptions(viewSwitch, [
       { value: "log", label: "Log", title: `${ui.formatInt(log.total())} lines` },
@@ -301,7 +337,14 @@ function mount(root, app) {
         value: "history",
         label: s.runHistory.data?.length ? `History ${ui.formatInt(s.runHistory.data.length)}` : "History",
       },
+      {
+        value: "failures",
+        label: failing ? `Failed opens ${ui.formatInt(failing)}` : "Failed opens",
+        title: `${ui.formatInt(s.openFailures.length)} recorded, ${ui.formatInt(failing)} still failing`,
+      },
     ]);
+    copyFailuresBtn.update({ disabled: !s.openFailures.length });
+    clearFailuresBtn.update({ disabled: !s.openFailures.length });
     setOptions(levelSwitch, [
       { value: "all", label: "All" },
       { value: "warn", label: c.warn ? `Warnings ${ui.formatInt(c.warn)}` : "Warnings" },
@@ -372,6 +415,7 @@ function mount(root, app) {
     log.el.hidden = v !== "log" || !!empty;
     calls.el.hidden = v !== "calls";
     history.el.hidden = v !== "history";
+    failures.el.hidden = v !== "failures";
   }
 
   function stepText(c) {
@@ -643,6 +687,17 @@ function mount(root, app) {
     ),
   );
 
+  cleanups.push(
+    watch(
+      app,
+      (s) => [s.openFailures],
+      (s) => {
+        if (local.view === "failures") failures.paint(s);
+        paintToolbar();
+      },
+    ),
+  );
+
   // Elapsed, stall and the running call's wall time keep moving between events.
   const tick = setInterval(() => {
     const s = app.getState();
@@ -746,6 +801,37 @@ function mount(root, app) {
         setView("history");
         void app.loadRuns();
       },
+    },
+    {
+      id: "console.failed-opens",
+      title: "Show failed opens",
+      group: "Console",
+      run: () => setView("failures"),
+    },
+    {
+      id: "console.retry-failed-open",
+      title: "Retry the latest failed open",
+      group: "Console",
+      enabled: (s) => s.openFailures.some((f) => !f.resolvedAt),
+      run: () => {
+        setView("failures");
+        const f = app.getState().openFailures.find((x) => !x.resolvedAt);
+        if (f) return app.retryOpenFailure(f.path);
+      },
+    },
+    {
+      id: "console.copy-failed-opens",
+      title: "Copy failed opens report",
+      group: "Console",
+      enabled: (s) => s.openFailures.length > 0,
+      run: () => copyFailures(),
+    },
+    {
+      id: "console.clear-failed-opens",
+      title: "Clear failed opens",
+      group: "Console",
+      enabled: (s) => s.openFailures.length > 0,
+      run: () => app.clearOpenFailures(),
     },
   ];
   for (const c of commands)

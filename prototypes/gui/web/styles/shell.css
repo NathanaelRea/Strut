@@ -478,7 +478,7 @@
 .shell-body[data-full-dock="bottom"] .shell-dock-bottom,
 .shell-body[data-full-dock="left"] .shell-dock-left,
 .shell-body[data-full-dock="right"] .shell-dock-right { flex:1 1 0 !important; }
-.shell:has(.shell-welcome) :is(.shell-body .shell-dock-pane,.shell-dock-handle,.shell-centre-under) {display:none!important}
+.shell:has(.shell-welcome) :is(.shell-body .shell-dock-pane:not(:has(.con-fail:not([hidden]))),.shell-dock-handle,.shell-centre-under) {display:none!important}
 
 .capture-heading small {color:var(--fg-2);flex:1;min-width:12em}
 .capture-row[data-requested="yes"] {box-shadow:inset 3px 0 var(--accent);background:var(--sel-bg);padding-left:6px}
@@ -569,3 +569,11 @@
   }
 }
 .shell-panels [hidden] { display: none; }
+/* Quick Open filters sit after the search input; the parity toggle hides on catalogs without parity data. */
+.shell-quick-filters {display:flex;flex:none;align-items:center;gap:var(--sp-4);white-space:nowrap}
+.shell-quick-filters > [hidden] {display:none}
+
+@media (max-width: 540px) {
+  .ui-palette-search:has(.shell-quick-filters) { flex-wrap:wrap; height:auto; padding-block:var(--sp-3) }
+  .shell-quick-filters { flex-basis:100% }
+}

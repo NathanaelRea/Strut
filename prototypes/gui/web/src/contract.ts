@@ -17,6 +17,7 @@ export type Script = {
   includes?: string[];
   includedBy?: string[];
   roots?: string[];
+  parityCase?: string | null;
 };
 export type Source = { path: string; text: string; mtime?: number };
 /** Implicitly closed material patches in local [y,z] section coordinates. */
