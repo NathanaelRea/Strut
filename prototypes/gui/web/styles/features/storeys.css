@@ -7,7 +7,7 @@
 #storeys .storeys-profiles section {display:flex; flex:1; min-width:108px; flex-direction:column; border-inline-end:1px solid var(--line); padding:0 var(--sp-2)}
 #storeys .storeys-profiles strong {font-size:var(--fs-xs); font-weight:var(--fw-semibold); padding-inline-start:var(--sp-1)}
 #storeys .storeys-profiles .ui-chart, #storeys .storeys-history .ui-chart {flex:1;min-height:56px;height:100%}
-#storeys .storeys-readout {min-height:var(--ctl-sm);text-align:center;color:var(--muted)}
+#storeys .storeys-readout {min-height:calc(var(--ctl-sm) + 1.5em);text-align:center;color:var(--muted)}
 #storeys .storeys-readout small {display:block;font-size:var(--fs-2xs)}
 #storeys .storeys-note {padding:var(--sp-1) var(--sp-3); color:var(--muted); font-size:var(--fs-xs); flex-wrap:wrap; border-block-start:1px solid var(--line)}
 #storeys .storeys-cut-grid {display:grid;grid-template-columns:minmax(310px,auto) minmax(180px,1fr); flex:1;min-height:180px}

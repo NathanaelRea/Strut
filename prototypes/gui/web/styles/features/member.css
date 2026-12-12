@@ -15,3 +15,9 @@
 .member-detail .member-nodes{display:flex;justify-content:space-between;padding:0 var(--sp-4) 0 68px;font-size:var(--fs-2xs);color:var(--muted)}
 .member-detail .member-note {display:flex;align-items:center;justify-content:space-between;gap:var(--sp-2);padding-block:0}
 .member-detail .member-note span {overflow:hidden;text-overflow:ellipsis}
+.member-detail .member-body.is-compact{grid-template-columns:minmax(0,1fr)}
+.member-detail .member-body.is-compact>.member-aside{display:none}
+.member-detail .member-tools strong{margin-right:var(--sp-2);font-variant-numeric:tabular-nums}
+.member-detail .member-plots>.ui-chart+.ui-chart{border-top:1px solid var(--line)}
+.member-detail .member-extrema{border-top:1px solid var(--line);padding:var(--sp-1);gap:2px}
+.member-detail .member-extrema .ui-btn{font-variant-numeric:tabular-nums;justify-content:flex-start}

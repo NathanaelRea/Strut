@@ -439,11 +439,6 @@
 }
 
 
-.shell:has(.shell-welcome) .shell-centre-under { display: none; }
-.shell:has(.shell-welcome) .shell-body:not(.show-left) .shell-dock-left,
-.shell:has(.shell-welcome) .shell-body:not(.show-right) .shell-dock-right,
-.shell:has(.shell-welcome) .shell-body:not(.show-bottom) .shell-dock-bottom { display: none; }
-.shell:has(.shell-welcome) .shell-dock-handle { display: none; }
 .shell-runstate button { color: var(--warn); }
 .shell-toolbar > .shell-crumb { min-width: min(215px, 25vw); }
 @media (max-width: 1100px) {
@@ -465,7 +460,7 @@
 .capture-summary {display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px;min-height:68px}
 .capture-summary > div {display:flex;flex-direction:column;gap:4px}
 .capture-summary small {font-size:11px;color:var(--fg-2)}
-.capture-sheet input[type=number] {width:65px;font:inherit;color:inherit;background:var(--field);border:1px solid var(--line);border-radius:3px;padding:2px 4px}
+.capture-sheet input[type=number] {width:65px;font:inherit;color:inherit;background:var(--field);border:1px solid var(--line);border-radius:0;padding:2px 4px}
 
 .shell-partial {color:var(--st-warning);max-width:23ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
@@ -473,7 +468,6 @@
 .capture-row:nth-child(even):not(.capture-colhead) {background:var(--panel-2)}
 .ui-toasts {left:var(--sp-2);right:auto;bottom:calc(var(--statusbar-h) + var(--sp-1))}
 
-.shell-workspace-switch { display:none; }
 .shell-body[data-full-dock="bottom"] .shell-dock-left,
 .shell-body[data-full-dock="bottom"] .shell-dock-right,
 .shell-body[data-full-dock="bottom"] .ui-split--v > :first-child,
@@ -484,17 +478,7 @@
 .shell-body[data-full-dock="bottom"] .shell-dock-bottom,
 .shell-body[data-full-dock="left"] .shell-dock-left,
 .shell-body[data-full-dock="right"] .shell-dock-right { flex:1 1 0 !important; }
-@media(max-width:1280px) and (max-height:720px) {
-  .shell-body {flex-direction:column}
-  .shell-workspace-switch {display:flex; align-self:center; margin:3px}
-  .shell-body.single-results[data-full-dock=""] .shell-dock-left,
-  .shell-body.single-results[data-full-dock=""] .shell-dock-right,
-  .shell-body.single-results[data-full-dock=""] .ui-split--v > :first-child,
-  .shell-body.single-results[data-full-dock=""] .shell-dock-handle,
-  .shell-body:not(.single-results) .shell-dock-bottom {display:none}
-  .shell-body.single-results .shell-dock-bottom {flex:1 1 0 !important}
-}
-.shell:has(.shell-welcome) :is(.shell-body .shell-dock-pane,.shell-dock-handle,.shell-workspace-switch,.shell-centre-under) {display:none!important}
+.shell:has(.shell-welcome) :is(.shell-body .shell-dock-pane,.shell-dock-handle,.shell-centre-under) {display:none!important}
 
 .capture-heading small {color:var(--fg-2);flex:1;min-width:12em}
 .capture-row[data-requested="yes"] {box-shadow:inset 3px 0 var(--accent);background:var(--sel-bg);padding-left:6px}

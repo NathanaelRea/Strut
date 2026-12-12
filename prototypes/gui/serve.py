@@ -67,6 +67,15 @@ def main():
     parser.add_argument("script", type=Path, nargs="?")
     args = parser.parse_args()
 
+    web_root = HERE / "web" / "dist"
+    if (
+        not (web_root / "src" / "main.js").is_file()
+        or not (web_root / "index.html").is_file()
+    ):
+        parser.error(
+            "Build the GUI first: cd prototypes/gui/web && pnpm install --frozen-lockfile && pnpm build"
+        )
+
     fixtures = REPO / "tests" / "fixtures"
     roots = [
         fixtures / name
@@ -100,11 +109,11 @@ def main():
     for probe in probes:
         probe.observe = workspace.observe
     try:
-        server = make_server(workspace, HERE / "web", args.port)
+        server = make_server(workspace, web_root, args.port)
     except OSError as exc:
         if exc.errno != errno.EADDRINUSE:
             raise
-        server = make_server(workspace, HERE / "web", 0)
+        server = make_server(workspace, web_root, 0)
 
     def stop(_signum, _frame):
         raise KeyboardInterrupt

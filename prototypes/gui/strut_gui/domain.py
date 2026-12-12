@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from array import array
 from dataclasses import asdict, dataclass, field
-from typing import Literal
+from typing import Literal, NotRequired, TypedDict
 
 RunStatus = Literal["running", "completed", "failed", "cancelled"]
 
@@ -14,12 +14,22 @@ class Element:
     id: int
     type: str
     nodes: list[int]
+    profile: str | None = None
+    vecxz: list[float] | None = None
+    thickness: float | None = None
+    material: str | None = None
+    section: str | None = None
 
 
 @dataclass
 class Fixity:
     node: int
     dofs: list[int]
+
+
+class SectionProfile(TypedDict):
+    loops: list[list[list[float]]]
+    materials: NotRequired[list[str]]
 
 
 @dataclass
@@ -31,6 +41,24 @@ class Geometry:
     fixed: list[Fixity]
     masses: dict = field(default_factory=lambda: {"nodes": [], "values": []})
     constraints: list[dict] = field(default_factory=list)
+    profiles: dict[str, SectionProfile] = field(default_factory=dict)
+
+    def to_json(self):
+        data = {
+            **vars(self),
+            "elements": [
+                {
+                    key: value
+                    for key, value in vars(element).items()
+                    if value is not None
+                }
+                for element in self.elements
+            ],
+            "fixed": [vars(fixity) for fixity in self.fixed],
+        }
+        if not self.profiles:
+            del data["profiles"]
+        return data
 
 
 @dataclass
@@ -47,6 +75,16 @@ class ModelDetails:
     modes: list[dict] = field(default_factory=list)
     shapes: dict[int, bytes] = field(default_factory=dict)
     metadata: dict = field(default_factory=dict)
+
+
+def section_profile_key(tag, sections, profiles):
+    seen = set()
+    while tag is not None and tag not in seen:
+        if tag in profiles:
+            return tag
+        seen.add(tag)
+        tag = sections.get(tag, {}).get("baseSection")
+    return None
 
 
 @dataclass
@@ -255,24 +293,23 @@ class CaptureMetadata:
 
 
 FIBER_MAX_NATIVE_VALUES = 290_304
-FIBER_MAX_WORK_NS = 60_000_000_000
 FIBER_ESTIMATED_NS_PER_VALUE = 207.9
-FIBER_MAX_BYTES = 128 * 1024**2
-FIBER_REFUSAL = (
-    "Fibre capture exceeds 290,304 native values per step, 60 seconds of "
-    "estimated recorder work, or 128 MiB of saved results. Select one beam "
-    "or a smaller element range, or turn off fibre capture."
-)
 
 
-def fiber_refusal(raw_values, steps=None, total_bytes=None):
-    if (
-        raw_values > FIBER_MAX_NATIVE_VALUES
-        or (
-            steps is not None
-            and raw_values * steps * FIBER_ESTIMATED_NS_PER_VALUE > FIBER_MAX_WORK_NS
+def fiber_refusal(raw_values):
+    if raw_values > FIBER_MAX_NATIVE_VALUES:
+        return (
+            "Fibre recording exceeds the native recorder limit of 290,304 values per step. "
+            "Select a smaller element range or turn off fibre recording."
         )
-        or (total_bytes is not None and total_bytes > FIBER_MAX_BYTES)
-    ):
-        return FIBER_REFUSAL
+    return None
+
+
+def fiber_warning(raw_values, steps, total_bytes):
+    slow = (
+        steps is not None and raw_values * steps * FIBER_ESTIMATED_NS_PER_VALUE > 60e9
+    )
+    large = total_bytes is not None and total_bytes > 128 * 1024**2
+    if slow or large:
+        return "Large fibre recording. Narrow the scope to save time and storage."
     return None

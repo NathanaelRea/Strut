@@ -4,12 +4,16 @@ import errno
 import json
 import os
 import shutil
+import stat
+import zlib
 from array import array
+from base64 import b64decode, b64encode
 from bisect import bisect_left, bisect_right
 from collections import OrderedDict, defaultdict
 from contextlib import ExitStack, contextmanager, suppress
 from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
+from fcntl import LOCK_EX, flock
 from hashlib import sha256
 from itertools import pairwise
 from math import isfinite, sqrt
@@ -21,6 +25,7 @@ from tempfile import TemporaryDirectory
 from threading import Condition, Event, Lock, Thread
 from time import monotonic, time
 from uuid import uuid4
+from weakref import ref
 
 from .domain import (
     CAPTURE_CATALOG,
@@ -46,12 +51,20 @@ from .domain import (
     Status,
     TclError,
     fiber_refusal,
+    fiber_warning,
+    section_profile_key,
 )
 from .engine import Engine
 
 XYZ = Struct("<3f")
 FRAME_RESPONSE_BYTES = 32 * 1024 * 1024
 MODEL_CACHE_SIZE = 6
+CACHE_SLOTS = 8
+MAX_HEADER = 64 * 1024
+MAX_COMPRESSED = 24 * 1024**2
+MAX_MODEL = 128 * 1024**2
+CACHE_VERSION = 4
+CAPTURE_LAYOUT_CACHE_SIZE = 16
 CHECK_TAG_LIMIT = 100
 CUT_REPLAY_BYTES = 16 * 1024**2
 CUT_REPLAY_ELEMENTS = 8192
@@ -69,6 +82,13 @@ class RunEvictionRequired(Exception):
         self.run = retention["wouldEvict"]
         self.retention = retention
         self.expected_bytes = expected_bytes
+
+
+@dataclass(frozen=True)
+class CaptureLayoutSize:
+    fields: int
+    entities: int
+    values: int
 
 
 @dataclass(frozen=True)
@@ -95,7 +115,7 @@ def archive_file(directory, name):
 
 
 class Run:
-    def __init__(self, run_id, script, workdir, threads=None, budget=None):
+    def __init__(self, run_id, script, workdir, threads=None):
         self.run_id = run_id
         self.pinned = False
         self.saved = False
@@ -121,6 +141,7 @@ class Run:
         self.geometry = None
         self.details = None
         self.storey_envelopes = {}
+        self._profile_terms = {}
         self.member_load_stages = []
         self.model_id = None
         self.reaction_data = array("d")
@@ -137,8 +158,6 @@ class Run:
         self.cut_field = None
         self.ingest_storeys = None
         self.ingest_storey_terms = None
-        self.capture_bytes = 0
-        self.capture_budget = budget
         self.last_disk_check = 0
         self.emit(Status("running"))
 
@@ -180,7 +199,11 @@ class Run:
                 "outputs": [asdict(output) for output in outputs],
                 "events": [event.to_json() for event in self.events],
                 "modelId": self.model_id,
-                "model": asdict(self.details) if self.details else None,
+                "model": (
+                    {**vars(self.details), "geometry": self.details.geometry.to_json()}
+                    if self.details
+                    else None
+                ),
                 "capturePlan": self.capture_plan,
                 "fields": fields,
                 "memberLoadStages": self.member_load_stages,
@@ -390,6 +413,7 @@ class Run:
                     self.cut_field = None
                     self.ingest_storeys = self.ingest_storey_terms = None
                     self.geometry = item.geometry
+                    self._profile_terms.clear()
                     self.details = item.details
                     self.model_id = model_identity(self.script, item.details)
                     self.reaction_data = array("d")
@@ -454,11 +478,6 @@ class Run:
             self.last_disk_check = now
             if shutil.disk_usage(self.workdir).free < CAPTURE_RESERVE:
                 reason = "Results volume fell below the 128 MiB reserve"
-        over_budget = (
-            self.capture_budget is not None and self.capture_bytes > self.capture_budget
-        )
-        if over_budget and reason is None:
-            reason = "Capture exceeded the estimated history budget"
         if reason:
             candidates = [
                 result
@@ -473,12 +492,6 @@ class Run:
                     ),
                 )
                 costly.history_stopped = reason
-                if over_budget:
-                    # Allow smaller histories to continue through the next
-                    # margin before shedding another field.
-                    self.capture_budget = self.capture_bytes + max(
-                        1024 * 1024, self.capture_budget // 8
-                    )
                 event = CaptureStopped(costly.layout.id, reason, historyOnly=True)
                 self.events.append(
                     RunEvent(
@@ -486,7 +499,7 @@ class Run:
                     )
                 )
         previous = field.history_stopped
-        self.capture_bytes += field.append(row)
+        field.append(row)
         if row.field == "elementForce" and self.cut_field:
             replay = self.cut_field
             size = len(row.values) + ROW_INDEX.size
@@ -954,6 +967,23 @@ class Run:
                             extrema[i], frames[i] = value, frame
 
     def storey_terms(self, field, group, reference):
+        # Geometry, cut membership and offsets stay fixed between samples.
+        # Keep one plan each for recorded and displacement-only steps.
+        key = (group, json.dumps(reference or {"mode": "origin"}, sort_keys=True))
+        slot = field is not None
+        cached = self._profile_terms.get(slot)
+        if (
+            cached
+            and cached[0] is self.details
+            and cached[1] is field
+            and cached[2] == key
+        ):
+            return cached[3]
+        plan = self._build_storey_terms(field, group, reference)
+        self._profile_terms[slot] = (self.details, field, key, plan)
+        return plan
+
+    def _build_storey_terms(self, field, group, reference):
         model = self.details
         tags = self.cut_group(group) if field is not None else ()
         axis = model.metadata.get("verticalAxis", 2)
@@ -1463,7 +1493,9 @@ class Run:
             positions = [(0.0, False), (length, True)]
             if interior == "recorded":
                 positions.extend((x, True) for x, _ in sections)
-            elif interior == "equilibrium" and loaded:
+            # End extrema can come from different steps. Evaluate each step
+            # along the span before taking bounds, even without member loads.
+            elif interior == "equilibrium" and (loaded or envelope):
                 positions.extend(
                     (length * i / 20, True)
                     for i in range(1, 20)
@@ -2020,6 +2052,155 @@ def _display_path(path):
     return str(path)
 
 
+def model_data(model):
+    return {
+        **vars(model),
+        "geometry": model.geometry.to_json(),
+        "fibers": {
+            tag: b64encode(values).decode("ascii")
+            for tag, values in model.fibers.items()
+        },
+    }
+
+
+def restore_model(data):
+    if not isinstance(data, dict) or data["modes"] or data["shapes"]:
+        raise ValueError("Unexpected cached model")
+    geometry = data["geometry"]
+    geometry["elements"] = [Element(**row) for row in geometry["elements"]]
+    geometry["fixed"] = [Fixity(**row) for row in geometry["fixed"]]
+    data["geometry"] = Geometry(**geometry)
+    for key in ("nodes", "elements"):
+        data[key] = {int(tag): row for tag, row in data[key].items()}
+    data["fibers"] = {
+        tag: array("d", b64decode(values, validate=True))
+        for tag, values in data["fibers"].items()
+    }
+    model = ModelDetails(**data)
+    if (
+        len(model.geometry.coords) != 3 * len(model.geometry.nodeIds)
+        or len(model.geometry.nodeIds) != len(model.nodes)
+        or len(model.geometry.elements) != len(model.elements)
+        or not isinstance(model.snapshot, str)
+        or any(len(fibers) % 4 for fibers in model.fibers.values())
+    ):
+        raise ValueError("Invalid cached model geometry")
+    return model
+
+
+class InspectionCache:
+    """Keep verified model snapshots in a fixed number of private disk slots."""
+
+    def __init__(self, directory):
+        self.directory = directory
+
+    def path(self, script):
+        slot = int.from_bytes(sha256(os.fsencode(script)).digest()[:4]) % CACHE_SLOTS
+        return self.directory / f"{slot}.snapshot"
+
+    def private_directory(self):
+        info = self.directory.lstat()
+        return (
+            stat.S_ISDIR(info.st_mode)
+            and info.st_uid == os.getuid()
+            and not (info.st_mode & 0o077)
+        )
+
+    def load(self, script, engine_key, validate_inputs):
+        try:
+            if not self.private_directory():
+                return None
+            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+            with os.fdopen(os.open(self.path(script), flags), "rb") as stream:
+                if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                    return None
+                header = json.loads(stream.readline(MAX_HEADER))
+                if header["id"] != [CACHE_VERSION, byteorder, str(script), engine_key]:
+                    return None
+                files = tuple(
+                    (name, optional) for (name, optional), _ in header["files"]
+                )
+                if (
+                    (str(script), False) not in files
+                    or (str(script.with_suffix(".strut.json")), True) not in files
+                    or any(type(optional) is not bool for _, optional in files)
+                ):
+                    return None
+                signatures = validate_inputs(files)
+                if (
+                    signatures is None
+                    or json.loads(json.dumps(signatures)) != header["files"]
+                ):
+                    return None
+                compressed = stream.read(MAX_COMPRESSED + 1)
+                if len(compressed) > MAX_COMPRESSED:
+                    return None
+            decoder = zlib.decompressobj()
+            raw = decoder.decompress(compressed, MAX_MODEL + 1)
+            if len(raw) > MAX_MODEL or not decoder.eof or decoder.unused_data:
+                return None
+            model = restore_model(json.loads(raw))
+            if validate_inputs(files) == signatures:
+                return signatures, model
+        except (
+            OSError,
+            ValueError,
+            KeyError,
+            TypeError,
+            AttributeError,
+            OverflowError,
+            RecursionError,
+            zlib.error,
+        ):
+            pass
+        return None
+
+    def store(self, script, engine_key, signatures, model):
+        try:
+            if model.modes or model.shapes:
+                return
+            header = (
+                json.dumps(
+                    {
+                        "id": [CACHE_VERSION, byteorder, str(script), engine_key],
+                        "files": signatures,
+                    }
+                ).encode()
+                + b"\n"
+            )
+            if len(header) >= MAX_HEADER:
+                return
+            raw = json.dumps(model_data(model), separators=(",", ":")).encode()
+            if len(raw) > MAX_MODEL:
+                return
+            compressed = zlib.compress(raw, level=1)
+            if len(compressed) > MAX_COMPRESSED:
+                return
+            self.directory.mkdir(mode=0o700, exist_ok=True)
+            if not self.private_directory():
+                return
+            path = self.path(script)
+            staging = path.with_suffix(".tmp")
+            flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW
+            # One staging file per slot keeps interrupted and concurrent writes bounded.
+            with os.fdopen(
+                os.open(path.with_suffix(".lock"), flags, 0o600), "wb"
+            ) as lock:
+                flock(lock, LOCK_EX)
+                try:
+                    staging.unlink(missing_ok=True)
+                    with os.fdopen(
+                        os.open(staging, flags | os.O_EXCL, 0o600), "wb"
+                    ) as stream:
+                        stream.write(header)
+                        stream.write(compressed)
+                    staging.replace(path)
+                finally:
+                    staging.unlink(missing_ok=True)
+        except (OSError, ValueError, TypeError, OverflowError, RecursionError):
+            pass
+
+
 class Workspace:
     def __init__(
         self, engine: Engine, roots, output_reader, catalog_adapters, saved_runs=None
@@ -2041,6 +2222,8 @@ class Workspace:
         self.inspect_cancel = Event()
         self.models = OrderedDict()
         self.model_keys = {}
+        self.capture_layout_lock = Lock()
+        self.capture_layout_cache = OrderedDict()
         self.workers = set()
         self.closed = False
         cache = (
@@ -2048,10 +2231,10 @@ class Workspace:
             / "strut-gui"
         )
         cache.mkdir(parents=True, exist_ok=True)
+        self.inspection_cache = InspectionCache(cache / "model-inspection-v1")
         self.temp = TemporaryDirectory(prefix="server-", dir=cache)
-        default_budget = min(20 * 1024**3, shutil.disk_usage(cache).free // 10)
         self.retention_budget = max(
-            0, int(os.environ.get("STRUT_GUI_RETENTION_BYTES", default_budget))
+            0, int(os.environ.get("STRUT_GUI_RETENTION_BYTES", str(20 * 1024**3)))
         )
         default_saved = (
             Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
@@ -2232,21 +2415,71 @@ class Workspace:
     def inspect(self, path):
         script = self.script_path(path)
         with self.inspect_lock:
+            if self.inspect_cancel.is_set():
+                raise ValueError("The workspace is closing")
             with self.lock:
                 if self.catalog.is_stale(script):
                     self.scripts = self.catalog.refresh()
-            key = self.inspect_key(script)
-            with self.lock:
-                model_id = self.model_keys.get(key)
-                if model_id:
-                    self.models.move_to_end(model_id)
-                    return model_id, self.models[model_id][1]
-            if self.inspect_cancel.is_set():
-                raise ValueError("The workspace is closing")
+            adapter = (
+                self.engine.for_script(script)
+                if hasattr(self.engine, "for_script")
+                else self.engine
+            )
+            if getattr(adapter, "memoize_inspection", False):
+                key = self.inspect_key(script)
+                if cached := self.remembered_model(key):
+                    return cached
+                model = self.engine.inspect(script, cancel=self.inspect_cancel)
+                return self.remember(script, model, key), model
+
+            engine_signature = getattr(adapter, "inspection_signature", None)
+            engine_key = engine_signature() if engine_signature else None
+            if engine_key is not None:
+                with self.lock:
+                    previous = next(
+                        (
+                            key
+                            for key in reversed(self.model_keys)
+                            if key[:2] == (script, engine_key)
+                        ),
+                        None,
+                    )
+                if previous is not None:
+                    files = tuple(name for name, _ in previous[2])
+                    if adapter.revalidate_inspection(files) == previous[2] and (
+                        remembered := self.remembered_model(previous)
+                    ):
+                        return remembered
+                if cached := self.inspection_cache.load(
+                    script, engine_key, adapter.revalidate_inspection
+                ):
+                    signatures, model = cached
+                    key = script, engine_key, signatures
+                    if engine_signature() == engine_key:
+                        return self.remember(script, model, key), model
+                signatures = adapter.inspection_inputs(script)
+            else:
+                signatures = None
+            if signatures is not None:
+                files = tuple(name for name, _ in signatures)
+                key = script, engine_key, signatures
             model = self.engine.inspect(script, cancel=self.inspect_cancel)
-            return self.remember(
-                script, model, key if self.inspect_key(script) == key else None
-            ), model
+            if (
+                signatures is not None
+                and not self.inspect_cancel.is_set()
+                and adapter.revalidate_inspection(files) == signatures
+                and engine_signature() == engine_key
+            ):
+                self.inspection_cache.store(script, engine_key, signatures, model)
+                return self.remember(script, model, key), model
+            return self.remember(script, model), model
+
+    def remembered_model(self, key):
+        with self.lock:
+            model_id = self.model_keys.get(key)
+            if model_id:
+                self.models.move_to_end(model_id)
+                return model_id, self.models[model_id][1]
 
     def modes(self, path, count):
         if type(count) is not int or not 1 <= count <= 50:
@@ -2284,6 +2517,11 @@ class Workspace:
                         return run.details
         raise FileNotFoundError("Model not found")
 
+    def model_properties(self, model_id):
+        model = self.model(model_id)
+        enrich = getattr(self.engine, "model_properties", None)
+        return enrich(model) if enrich else model.properties
+
     def checks(self, model_id):
         return model_checks(self.model(model_id))
 
@@ -2297,8 +2535,11 @@ class Workspace:
         model = self.model(model_id)
         section = model_item(model.sections, tag, "Section")
         values = iter(model.fibers.get(tag, ()))
+        profiles = model.geometry.profiles
+        key = section_profile_key(tag, model.sections, profiles)
         return {
             **section,
+            **profiles.get(key, {}),
             "fibers": [
                 {"y": y, "z": z, "area": area, "material": int(material)}
                 for y, z, area, material in zip(values, values, values, values)
@@ -2332,11 +2573,20 @@ class Workspace:
         finally:
             temp.unlink(missing_ok=True)
 
-    def capture_plan(self, path, threads, capture, steps=None):
+    def capture_plan(self, path, threads, capture, steps=None, *, preview_id=None):
         self.validate_threads(threads)
         validate_capture_steps(steps)
         script = self.script_path(path)
-        _, model = self.inspect(path)
+        # Only advisory previews can refer to an already displayed model. Start
+        # always inspects the current inputs and checks actual storage itself.
+        model = None
+        if isinstance(preview_id, str):
+            with self.lock:
+                entry = self.models.get(preview_id)
+                if entry and model_identity(script, entry[1]) == preview_id:
+                    model = entry[1]
+        if model is None:
+            _, model = self.inspect(path)
         fingerprint = sha256(repr(self.inspect_key(script)).encode()).hexdigest()
         state = self.load_state(script)
         history = [
@@ -2354,17 +2604,20 @@ class Workspace:
             step_source = "literals" if steps is not None else "unknown"
             if self.engine.name == "fake":
                 step_source = "synthetic"
-        # Compute availability independently of the enabled quantities. The
-        # selected layouts are kept separate so scopes affect all estimates.
-        all_layouts = self.engine.layouts(
-            model, {key: CaptureOption() for key in CAPTURE_CATALOG}
-        )
         engine = (
             self.engine.for_script(script)
             if hasattr(self.engine, "for_script")
             else self.engine
         )
         version = engine.version()
+        layout_key = id(model), fingerprint, version
+        # Availability uses the whole model even when capture has a scope.
+        available, supported = self._capture_layout_sizes(
+            model,
+            layout_key,
+            {key: CaptureOption() for key in CAPTURE_CATALOG},
+            include_ranges=True,
+        )
         matching = [
             entry
             for entry in history
@@ -2375,7 +2628,8 @@ class Workspace:
         def plan_for(selection):
             return self._capture_estimate(
                 model,
-                all_layouts,
+                layout_key,
+                available,
                 selection,
                 threads,
                 steps,
@@ -2385,31 +2639,81 @@ class Workspace:
                 matching,
             )
 
-        standard, standard_options = plan_for({"preset": "standard"})
-        recommended = recommend_capture(standard, len(model.elements))
-        if capture is None:
-            capture = {"preset": recommended["preset"]}
-        plan, options = (
-            (standard, standard_options)
-            if capture == standard["capture"]
-            else plan_for(capture)
+        full = plan_for({"preset": "full"})
+        recommendation_reason = capture_default_limit(
+            full[0], len(model.elements), self.retention_budget
         )
-        plan["recommended"] = recommended
-        supported = defaultdict(set)
-        for field in all_layouts:
-            supported[field.quantity].update(entity["id"] for entity in field.entities)
-        plan["supported"] = {
-            quantity: tag_ranges(tags) for quantity, tags in supported.items()
+        if recommendation_reason is None:
+            default = full
+            recommendation_reason = (
+                "Full recording fits the default storage and time limits."
+            )
+        else:
+            standard = plan_for({"preset": "standard"})
+            standard_limit = capture_default_limit(
+                standard[0], len(model.elements), self.retention_budget
+            )
+            if standard_limit:
+                default = plan_for({"preset": "quick"})
+                recommendation_reason = standard_limit
+            else:
+                default = standard
+
+        recommended = {
+            "preset": default[0]["capture"]["preset"],
+            "reason": recommendation_reason,
         }
+        if capture is None or capture == default[0]["capture"]:
+            plan, options = default
+        elif capture == full[0]["capture"]:
+            plan, options = full
+        else:
+            plan, options = plan_for(capture)
+        plan["recommended"] = recommended
+        plan["supported"] = deepcopy(supported)
         with self.lock:
             plan["retention"] = self.retention(plan["totalBytes"] or 0)
         plan["wouldEvict"] = plan["retention"]["wouldEvict"]
         return plan, options, fingerprint
 
+    def _capture_layout_sizes(
+        self, model, layout_key, options, *, include_ranges=False
+    ):
+        key = layout_key, tuple(options.items()), include_ranges
+        with self.capture_layout_lock:
+            cached = self.capture_layout_cache.get(key)
+            if cached is not None and cached[0]() is model:
+                self.capture_layout_cache.move_to_end(key)
+                return cached[1], cached[2]
+
+            by_quantity = defaultdict(list)
+            for field in self.engine.layouts(model, options):
+                by_quantity[field.quantity].append(field)
+            sizes = {}
+            ranges = {}
+            for quantity, fields in by_quantity.items():
+                tags = {entity["id"] for field in fields for entity in field.entities}
+                sizes[quantity] = CaptureLayoutSize(
+                    fields=len(fields),
+                    entities=len(tags),
+                    values=sum(field.width for field in fields),
+                )
+                if include_ranges:
+                    ranges[quantity] = tag_ranges(tags)
+
+            # Keep only compact planning data. The weak reference prevents
+            # reusing a summary if Python recycles the model's object id.
+            self.capture_layout_cache[key] = ref(model), sizes, ranges
+            self.capture_layout_cache.move_to_end(key)
+            if len(self.capture_layout_cache) > CAPTURE_LAYOUT_CACHE_SIZE:
+                self.capture_layout_cache.popitem(last=False)
+            return sizes, ranges
+
     def _capture_estimate(
         self,
         model,
-        all_layouts,
+        layout_key,
+        available_layouts,
         capture,
         threads,
         steps,
@@ -2422,16 +2726,16 @@ class Workspace:
         groups = {group["id"] for group in model.metadata.get("groups", [])}
         if any(set(option.groups) - groups for option in options.values()):
             raise ValueError("Capture refers to an unknown group")
-        layouts = self.engine.layouts(model, options)
+        layouts, _ = self._capture_layout_sizes(model, layout_key, options)
         rows = []
         for key, label in CAPTURE_CATALOG.items():
-            available = [field for field in all_layouts if field.quantity == key]
-            selected = [field for field in layouts if field.quantity == key]
+            available = available_layouts.get(key)
+            selected = layouts.get(key)
             option = options.get(key)
-            values = sum(field.width for field in selected)
+            values = selected.values if selected else 0
             row_bytes = (
-                sum(4 * field.width + ROW_INDEX.size for field in selected)
-                if option and option.history
+                4 * values + ROW_INDEX.size * selected.fields
+                if selected and option and option.history
                 else 0
             )
             envelope_bytes = 16 * values if option and option.envelope else 0
@@ -2452,20 +2756,8 @@ class Workspace:
                         if option and not selected
                         else None
                     ),
-                    "availableEntities": len(
-                        {
-                            entity["id"]
-                            for field in available
-                            for entity in field.entities
-                        }
-                    ),
-                    "entities": len(
-                        {
-                            entity["id"]
-                            for field in selected
-                            for entity in field.entities
-                        }
-                    ),
+                    "availableEntities": available.entities if available else 0,
+                    "entities": selected.entities if selected else 0,
                     "values": values,
                     "recorderValuesPerStep": values
                     * (3 if key == "fiberStressStrain" else 1),
@@ -2491,11 +2783,13 @@ class Workspace:
             else legacy_bytes + sum(totals)
         )
         fiber = next(row for row in rows if row["id"] == "fiberStressStrain")
-        refusal = fiber_refusal(
-            fiber["recorderValuesPerStep"], steps, fiber["totalBytes"]
-        )
+        refusal = fiber_refusal(fiber["recorderValuesPerStep"])
         if refusal:
             fiber["refusal"] = refusal
+        elif warning := fiber_warning(
+            fiber["recorderValuesPerStep"], steps, fiber["totalBytes"]
+        ):
+            fiber["warning"] = warning
 
         def recorded_times(selection):
             key = json.dumps(selection, sort_keys=True)
@@ -2525,7 +2819,7 @@ class Workspace:
                 "reserveBytes": CAPTURE_RESERVE,
                 **({"refusal": refusal} if refusal else {}),
                 "fits": False
-                if refusal
+                if refusal or free < CAPTURE_RESERVE
                 else None
                 if total is None
                 else total <= max(0, free - CAPTURE_RESERVE),
@@ -2553,21 +2847,12 @@ class Workspace:
             selection = {"preset": "quick"}
             options = capture_options(selection)
             fingerprint = sha256(repr(self.inspect_key(script)).encode()).hexdigest()
-            budget = None
         else:
             selection = plan["capture"]
             if plan["fits"] is False:
                 raise ValueError(
                     plan.get("refusal") or "Capture plan exceeds free disk space"
                 )
-            budget = (
-                None
-                if plan["totalBytes"] is None
-                else max(
-                    int((plan["totalBytes"] - plan["legacyFrameBytes"]) * 1.25),
-                    plan["totalBytes"] - plan["legacyFrameBytes"] + 1024 * 1024,
-                )
-            )
         run_id = uuid4().hex
         workdir = Path(self.temp.name) / run_id
 
@@ -2649,7 +2934,7 @@ class Workspace:
             if candidate and candidate["runId"] != confirm_evict:
                 raise RunEvictionRequired(retention, expected_bytes)
             workdir.mkdir()
-            run = Run(run_id, script, workdir, threads, budget)
+            run = Run(run_id, script, workdir, threads)
             run.capture_plan = plan
             adapter = (
                 self.engine.for_script(script)
@@ -3011,35 +3296,27 @@ def validate_capture_steps(steps):
         raise ValueError("steps must be a positive safe integer")
 
 
-def recommend_capture(standard, element_count):
-    total = standard["totalBytes"]
-    time = standard["time"]
+def capture_default_limit(plan, element_count, retention_budget):
+    preset = plan["capture"]["preset"].capitalize()
+    total = plan["totalBytes"]
+    time = plan["time"]
     extra = time["extraRangeMs"]
-    known = time["knownRecorderRangeMs"]
-    duration = extra if extra is not None else known
-    preset = "quick"
-    if standard.get("refusal"):
-        reason = "Recording fibre results for the whole model would exceed the recorder budget."
-    elif standard["fits"] is False:
-        reason = "Recording Standard results for the whole model would exceed available disk space."
-    elif total is not None and total > 128 * 2**20:
-        reason = f"Recording Standard results for the whole model would use about {total / 2**20:,.0f} MiB."
-    elif duration is not None and duration[1] > 20_000:
+    duration = extra if extra is not None else time["knownRecorderRangeMs"]
+    if plan.get("refusal"):
+        return plan["refusal"]
+    if plan["fits"] is False:
+        return f"{preset} recording would exceed available disk space."
+    if total is not None and total > retention_budget:
+        return f"{preset} recording would exceed the run retention budget."
+    if total is not None and total > 128 * 2**20:
+        return f"{preset} recording would use about {total / 2**20:,.0f} MiB."
+    if duration is not None and duration[1] > 20_000:
         seconds = duration[1] / 1000
         elapsed = f"{seconds / 3600:,.1f} h" if seconds >= 3600 else f"{seconds:,.0f} s"
-        reason = (
-            f"Recording Standard results for the whole model could add about {elapsed}."
-        )
-    elif (total is None or extra is None) and element_count > 5_000:
-        reason = f"Recording costs are uncertain for this model's {element_count:,} elements."
-    else:
-        preset = "standard"
-        reason = (
-            "The model is small enough to record member forces even with uncertain recording costs."
-            if total is None or extra is None
-            else "Recording member forces for the whole model fits the default storage and time limits."
-        )
-    return {"preset": preset, "reason": reason}
+        return f"{preset} recording could add about {elapsed}."
+    if (total is None or extra is None) and element_count > 5_000:
+        return f"Recording costs are uncertain for this model's {element_count:,} elements."
+    return None
 
 
 def capture_options(capture):
@@ -3476,13 +3753,18 @@ class Catalog:
                 )
                 stat = resolved.stat()
                 signature = [stat.st_mtime_ns, stat.st_size]
-                if self.records.get(name, {}).get("signature") == signature:
+                record = self.records.get(name, {})
+                unchanged = record.get("signature") == signature
+                if unchanged and "geometry" in record:
                     continue
                 try:
-                    creates, references = scanner(resolved)
+                    creates, geometry, references = scanner(resolved)
                 except OSError:
-                    creates, references = False, []
+                    creates, geometry, references = False, False, []
                 self.records[name] = {
+                    # Preserve observed edges when upgrading existing static hints.
+                    **(record if unchanged else {}),
+                    "geometry": geometry,
                     "signature": signature,
                     "model": creates,
                     "references": references,
@@ -3536,7 +3818,9 @@ class Catalog:
                 roles[path] = "included"
                 continue
             reaches = self.reachable(path)
-            if any(self.records[target]["model"] for target in (path, *reaches)):
+            # Model setup and geometry often live in separate sourced files.
+            hints = [self.records[target] for target in (path, *reaches)]
+            if any(h["model"] for h in hints) and any(h["geometry"] for h in hints):
                 roles[path] = "entry"
                 for target in (path, *reaches):
                     roots[target].append(path)

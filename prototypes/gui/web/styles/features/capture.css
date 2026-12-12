@@ -1,0 +1,107 @@
+/* Run analysis: a short decision up front, configuration behind disclosures.
+   Selectors are scoped under .ui-dialog to win over the older rules in shell.css. */
+
+.ui-dialog .capture-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  height: auto;
+  max-height: min(720px, calc(100dvh - 155px));
+  overflow: auto;
+}
+
+.ui-dialog .capture-heading { color: var(--fg-2); font-size: var(--fs-xs); }
+.ui-dialog .capture-heading strong { font-weight: 500; overflow-wrap: anywhere; }
+
+/* Decision: preset plus a plain-language engineering explanation. */
+.capture-decision {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 0;
+  background: var(--panel-2);
+}
+.capture-decision-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.capture-decision-head > span { font-size: 11px; font-weight: 600; color: var(--fg-2); text-transform: uppercase; letter-spacing: .04em; }
+.capture-question { font-size: 14px; line-height: 1.35; }
+.capture-explain { margin: 0; color: var(--fg-2); line-height: 1.4; max-width: 68ch; }
+
+/* Key estimate: three figures, the time first. */
+.ui-dialog .capture-summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  min-height: 64px;
+  align-items: start;
+}
+.ui-dialog .capture-summary > div { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.ui-dialog .capture-summary strong { font-size: 18px; font-variant-numeric: tabular-nums; }
+.ui-dialog .capture-summary small { font-size: 11px; color: var(--fg-2); }
+.ui-dialog .capture-summary > [data-tone="warning"] small:last-child { color: var(--st-warning); }
+.ui-dialog .capture-summary[data-state] { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; color: var(--fg-2); }
+.ui-dialog .capture-summary[data-state="error"] { color: var(--st-warning); }
+
+/* Disclosures. */
+.capture-disclosure { border-top: 1px solid var(--line); }
+.capture-disclosure > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 2px;
+  cursor: pointer;
+  list-style: none;
+  font-weight: 600;
+  border-radius: 0;
+}
+.capture-disclosure > summary::-webkit-details-marker { display: none; }
+.capture-disclosure > summary::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform .12s;
+  flex: none;
+  margin-right: 2px;
+}
+.capture-disclosure[open] > summary::before { transform: rotate(45deg); }
+.capture-disclosure > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.capture-disclosure > summary:hover { background: var(--sel-bg); }
+.capture-disclosure-note { margin-left: auto; font-weight: 400; font-size: 11px; color: var(--fg-2); font-variant-numeric: tabular-nums; }
+.capture-disclosure[open] { padding-bottom: 6px; min-height: 0; overflow: auto; flex: 0 1 auto; }
+.capture-decision, .ui-dialog .capture-summary, .capture-disclosure, .ui-dialog .capture-heading { flex: none; }
+
+.ui-dialog .capture-rows { overflow: visible; border-block: 1px solid var(--line); }
+
+.capture-more-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  padding: 4px 0 10px;
+}
+.capture-more-stats > div { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.capture-more-stats small { font-size: 11px; color: var(--fg-2); }
+.capture-more-stats strong { font-variant-numeric: tabular-nums; }
+
+.ui-dialog .capture-foot { padding-top: 10px; border-top: 1px solid var(--line); flex: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .capture-disclosure > summary::before { transition: none; }
+}
+@media (max-width: 640px) {
+  .ui-dialog .capture-summary, .capture-more-stats { grid-template-columns: 1fr 1fr; }
+}
+
+.capture-recording[open] { max-height: min(390px, 50dvh); scroll-padding-top: 60px; }
+.capture-recording > summary { position: sticky; top: 0; z-index: 2; background: var(--panel); }
+.capture-recording .capture-colhead { top: 34px; }
+.capture-recording .capture-row { grid-template-columns: minmax(180px, 1.5fr) repeat(3,minmax(58px,.52fr)) minmax(200px,1.2fr); }

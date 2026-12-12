@@ -1,0 +1,195 @@
+import { expect, test, type Page } from "@playwright/test";
+
+async function open(page: Page) {
+  await page.goto("/?renderer=canvas2d&bench=1");
+  await page.locator(".shell-recent").first().click();
+  await expect(page.locator(".shell-crumb-name")).toContainText(".tcl");
+}
+async function configure(page: Page) {
+  await page.getByRole("button", { name: "Run options" }).click();
+  await page.getByRole("menuitem", { name: "Configure run…" }).click();
+}
+test("a warm estimate is shared with Configure and launching skips replanning", async ({ page }) => {
+  let plans = 0;
+  page.on("request", (r) => {
+    if (r.url().endsWith("/api/runs/plan")) plans++;
+  });
+  const ready = page.waitForResponse("**/api/runs/plan");
+  await open(page);
+  expect((await ready).ok()).toBeTruthy();
+  await configure(page);
+  await expect(page.locator(".capture-summary")).toContainText("Capture size");
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await configure(page);
+  await expect(page.locator(".capture-summary")).toContainText("Capture size");
+  const accepted = page.waitForResponse(
+    (r) => r.url().endsWith("/api/runs") && r.request().method() === "POST",
+  );
+  await page.getByRole("button", { name: "Start run" }).click();
+  expect((await accepted).ok()).toBeTruthy();
+  expect(plans).toBe(1);
+});
+test("a delayed estimate does not gate a one-click launch with a persisted preset", async ({ page }) => {
+  await open(page);
+  const menu = page.getByRole("button", { name: "Run options" });
+  await menu.press("ArrowDown");
+  await page.getByRole("menuitemradio", { name: "Quick" }).click();
+  await expect(page.locator(".run-split-preset")).toHaveText("Quick");
+  let release!: () => void;
+  const gate = new Promise<void>((r) => {
+    release = r;
+  });
+  await page.route("**/api/runs/plan", async (route) => {
+    await gate;
+    await route.continue();
+  });
+  const started = page.waitForRequest("**/api/runs/plan");
+  await open(page);
+  await started;
+  await expect(page.locator(".run-split-preset")).toHaveText("Quick");
+  await configure(page);
+  await expect(page.getByRole("button", { name: "Start run" })).toBeEnabled();
+  await page.keyboard.press("Escape");
+  const request = page.waitForRequest((r) => r.url().endsWith("/api/runs") && r.method() === "POST", {
+    timeout: 3000,
+  });
+  try {
+    await page.getByRole("button", { name: "Run", exact: true }).click();
+    expect((await request).postDataJSON().capture).toEqual({ preset: "quick" });
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+  } finally {
+    release();
+  }
+});
+
+test("live playback makes forward progress when frame transfers lag behind steps", async ({ page }) => {
+  await page.goto("/?api=mock&renderer=canvas2d");
+  const result = await page.evaluate(async () => {
+    const { createMockApi }: typeof import("../src/api/mock.js") = await import("/src/api/mock.js" as string);
+    const { createApp }: typeof import("../src/state/app.js") = await import("/src/state/app.js" as string);
+    const api = createMockApi({ durationMs: 2000, latency: 0 });
+    const fetchFrames = api.framesData;
+    api.framesData = async (...args) => {
+      await new Promise((resolve) => setTimeout(resolve, 235));
+      return fetchFrames(...args);
+    };
+    const app = createApp(api, {
+      scheduler: { request: requestAnimationFrame.bind(window), cancel: cancelAnimationFrame.bind(window) },
+    });
+    await app.init();
+    await app.openScript(app.getState().scripts.data![0].path);
+    const shown = new Set<number>();
+    const done = new Promise<void>((resolve) =>
+      app.subscribePlayhead((head) => {
+        const run = app.getState().run;
+        if (run.status === "running" && head.shownFrame >= 0) shown.add(head.shownFrame);
+        if (run.status === "completed" && head.shownFrame === run.count - 1 && run.count > 0) resolve();
+      }),
+    );
+    await app.run({ capture: { preset: "quick" } });
+    await done;
+    const previous = app.getState().run.id;
+    api.startRun = async () => {
+      throw new Error("Insufficient space");
+    };
+    const rejection = await app.run().catch((error: Error) => error.message);
+    if (rejection !== "Insufficient space" || app.getState().run.id !== previous)
+      throw new Error("A rejected launch replaced completed results");
+    app.destroy();
+    return [...shown];
+  });
+  expect(result.length).toBeGreaterThan(1);
+  expect(result).toEqual([...result].sort((a, b) => a - b));
+});
+
+test("cancel discards step and thread edits before a default launch", async ({ page }) => {
+  await open(page);
+  await configure(page);
+  const steps = page.getByRole("spinbutton", { name: "Expected steps" });
+  await steps.fill("2");
+  await steps.press("Tab");
+  await page.locator(".capture-estimate summary").click();
+  const threads = page.getByRole("spinbutton", { name: "Solver threads" });
+  const original = await threads.inputValue();
+  await threads.fill(original === "1" ? "2" : "1");
+  await threads.press("Tab");
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  const request = page.waitForRequest((r) => r.method() === "POST" && r.url().endsWith("/api/runs"));
+  await page.getByRole("button", { name: "Run", exact: true }).click();
+  const params = (await request).postDataJSON();
+  expect(params.steps).toBeUndefined();
+  expect(String(params.threads)).toEqual(original);
+});
+test("rapid recording edits merge into one launch even with an outstanding estimate", async ({ page }) => {
+  await open(page);
+  await configure(page);
+  await page.locator(".capture-recording summary").click();
+  await page.locator('.capture-row[data-quantity="nodeDisplacement"] button').click();
+  const interval = page.getByRole("spinbutton", { name: "Step interval" });
+  const envelope = page.getByRole("checkbox", { name: "Envelope", exact: true });
+  const checked = await envelope.isChecked();
+  await interval.fill("7");
+  await interval.press("Tab");
+  await envelope.press("Space");
+  const request = page.waitForRequest((r) => r.method() === "POST" && r.url().endsWith("/api/runs"));
+  await page.getByRole("button", { name: "Start run" }).click();
+  const params = (await request).postDataJSON();
+  expect(params.capture.quantities.nodeDisplacement).toMatchObject({ interval: 7, envelope: !checked });
+});
+
+test("closing an untouched dialog retains the estimate that finished while open", async ({ page }) => {
+  let plans = 0;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/api/runs/plan", async (route) => {
+    plans++;
+    await gate;
+    await route.continue();
+  });
+  const requested = page.waitForRequest("**/api/runs/plan");
+  await open(page);
+  await requested;
+  await configure(page);
+  release();
+  await expect(page.locator(".capture-summary")).toContainText("Capture size");
+  await page.keyboard.press("Escape");
+  await configure(page);
+  await expect(page.locator(".capture-summary")).toContainText("Capture size");
+  expect(plans).toBe(1);
+});
+
+test("reaction envelopes include the final recorded steps after a live preview", async ({ page }) => {
+  await page.goto("/?api=mock&renderer=canvas2d");
+  const counts = await page.evaluate(async () => {
+    const { createMockApi }: typeof import("../src/api/mock.js") = await import("/src/api/mock.js" as string);
+    const { createApp }: typeof import("../src/state/app.js") = await import("/src/state/app.js" as string);
+    const app = createApp(createMockApi({ durationMs: 1500, latency: 0 }), {
+      scheduler: { request: requestAnimationFrame.bind(window), cancel: cancelAnimationFrame.bind(window) },
+    });
+    await app.init();
+    await app.openScript(app.getState().scripts.data![0].path);
+    const count = () => app.getState().fields.envelopes.get("supportReaction")?.data?.count ?? 0;
+    const samples = () =>
+      app.getState().fields.manifest.data?.fields.find((f) => f.id === "supportReaction")?.samples ?? 0;
+    const until = async (ready: () => boolean) => {
+      for (let i = 0; i < 250 && !ready(); i++) await new Promise((resolve) => setTimeout(resolve, 20));
+      if (!ready())
+        throw new Error(
+          JSON.stringify({ status: app.getState().run.status, count: count(), samples: samples() }),
+        );
+    };
+    await app.run({ capture: { preset: "standard" } });
+    await until(() => app.getState().run.count > 0);
+    await app.loadFieldEnvelope("supportReaction");
+    const first = count();
+    await until(() => app.getState().run.status === "completed" && count() === samples() && count() > first);
+    const last = count();
+    app.destroy();
+    return { first, last };
+  });
+  expect(counts.first).toBeGreaterThan(0);
+  expect(counts.last).toBeGreaterThan(counts.first);
+});

@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "noEmit": true, "strict": true },
+  "include": [
+    "src/contract.ts",
+    "src/api/http.ts",
+    "src/features/tables/query.ts",
+    "src/viewport/types.ts"
+  ]
+}

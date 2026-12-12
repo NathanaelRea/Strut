@@ -84,3 +84,13 @@
   min-height: 32px;
   padding-block: var(--sp-1);
 }
+.md .md-elapsed {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.md .md-estimate {
+  margin: var(--sp-2) var(--sp-3);
+  font-size: var(--fs-sm);
+  color: var(--fg-2);
+}

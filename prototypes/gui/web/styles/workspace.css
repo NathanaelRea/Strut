@@ -1,0 +1,553 @@
+/* Workspace presentation. Linked last, after the kit, shell and feature styles.
+   It shapes the window into three bands and gives the work area its hierarchy:
+     1. App bar (--chrome): product mark, script, run controls, command search.
+     2. Workspace (--bg): the docks and the centre column sit on it as cards, separated
+        by --gutter. The gutter is also the splitter hit area.
+     3. Status line: quiet text on --bg, no box of its own.
+   Only the shell's top-level splits get gutters; splits inside a panel keep 1 px lines.
+   Nothing here changes layout logic or JS hooks: sizes stay owned by the split panes. */
+
+/* ------------------------------------------------------------ App bar */
+
+.shell-toolbar.ui-toolbar {
+  height: var(--toolbar-h);
+  padding: 0 var(--sp-3) 0 var(--sp-4);
+  gap: var(--sp-2);
+  background: var(--chrome);
+  border-bottom: 1px solid var(--line);
+}
+.shell-toolbar .ui-toolbar-sep {
+  height: 20px;
+  margin: 0 var(--sp-1);
+  background: var(--line);
+}
+.shell-brand {
+  gap: var(--sp-2);
+  padding: 0 var(--sp-2) 0 0;
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+/* Monochrome product mark: a squared S cut from a solid tile. The S is a mask, so the mark
+   needs no font and matches the favicon pixel for pixel. The "S" text node stays for
+   markup that has no CSS, and is hidden here. */
+.shell-brand-mark {
+  position: relative;
+  width: 22px;
+  height: 22px;
+  border-radius: 0;
+  background: var(--fg);
+  color: transparent;
+  font-size: 0;
+}
+.shell-brand-mark::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--panel);
+  -webkit-mask: var(--brand-glyph) center / 100% 100% no-repeat;
+  mask: var(--brand-glyph) center / 100% 100% no-repeat;
+}
+.shell-brand-mark--lg {
+  width: 44px;
+  height: 44px;
+}
+.shell-crumb {
+  height: 30px;
+  padding: 0 var(--sp-3);
+  border-radius: var(--r-3);
+  font-size: var(--fs-md);
+  transition: background-color var(--t-fast) linear;
+}
+.shell-crumb:focus-visible {
+  outline-offset: -2px;
+}
+.shell-crumb-name {
+  font-weight: var(--fw-semibold);
+}
+.shell-toolbar .ui-btn,
+.shell-toolbar .ui-select {
+  height: 28px;
+  border-radius: var(--r-3);
+}
+.shell-toolbar .ui-iconbtn {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--r-3);
+}
+.shell-toolbar .ui-btn--primary:not(.run-split-caret) {
+  min-width: 76px;
+  padding: 0 var(--sp-4) 0 var(--sp-3);
+  font-weight: var(--fw-semibold);
+}
+.shell-runinfo {
+  gap: var(--sp-2);
+}
+.shell-elapsed {
+  min-width: 52px;
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+  color: var(--muted);
+}
+.shell-toolbar .shell-cmdbtn {
+  width: 260px;
+  height: 30px;
+  gap: var(--sp-2);
+  padding: 0 var(--sp-1) 0 var(--sp-3);
+  border-color: var(--line);
+  border-radius: var(--r-3);
+  background: var(--panel-3);
+  transition: border-color var(--t-fast) linear, background-color var(--t-fast) linear;
+}
+.shell-cmdbtn:hover {
+  background: var(--field);
+}
+.shell-cmdbtn:focus-visible {
+  outline-offset: 1px;
+}
+
+/* ------------------------------------------------------------ Workspace frame */
+
+.shell {
+  background: var(--bg);
+}
+.shell-body {
+  padding: var(--gutter) var(--gutter) 0;
+  background: var(--bg);
+}
+.shell-banner {
+  margin: var(--gutter) var(--gutter) 0;
+  border: 1px solid var(--line);
+  border-radius: var(--r-panel);
+  background: var(--panel);
+  box-shadow: var(--shadow-card);
+}
+
+/* Top-level splitters become gutters: transparent at rest, an accent line on hover,
+   drag or keyboard focus. The ::before hit area still covers the whole gutter. */
+.shell-body .shell-dock-handle,
+.shell-body > .ui-split > .ui-split-handle {
+  flex-basis: var(--gutter);
+  background: transparent;
+}
+.shell-body .shell-dock-handle::before {
+  inset: 0 calc((var(--splitter) - var(--gutter)) / -2);
+}
+.shell-body .ui-split--v > .shell-dock-handle::before {
+  inset: calc((var(--splitter) - var(--gutter)) / -2) 0;
+}
+.shell-body .shell-dock-handle::after {
+  inset: 25% calc(50% - 1px);
+  border-radius: 0;
+}
+.shell-body .ui-split--v > .shell-dock-handle::after {
+  inset: calc(50% - 1px) 25%;
+}
+
+/* Cards: each dock and the centre column. */
+.shell-dock-pane > .ui-dock,
+.shell-dock-pane > .ui-split-rail,
+.shell-body .ui-split-pane > .shell-centre,
+.shell-body > .shell-centre {
+  border: 1px solid var(--line);
+  border-radius: var(--r-panel);
+  background: var(--panel);
+  box-shadow: var(--shadow-card);
+  overflow: hidden;
+}
+.shell-dock-pane > .ui-split-rail {
+  background: var(--panel-2);
+  transition: background-color var(--t-fast) linear;
+}
+.shell-dock-pane > .ui-split-rail:hover {
+  background: var(--panel);
+}
+/* The card's outline already separates it from the workspace; keep its child surfaces
+   flush to the rounded edge. */
+.shell-dock-pane > .ui-dock > .ui-dock-head {
+  border-radius: 0;
+}
+
+.shell-status.ui-statusbar {
+  height: var(--statusbar-h);
+  padding: 0 calc(var(--gutter) + var(--sp-1));
+  border-top: 0;
+  background: var(--bg);
+  color: var(--fg-2);
+}
+.shell-status .ui-status-item {
+  padding: 0 var(--sp-2);
+  border-radius: var(--r-2);
+  margin: 3px 0;
+}
+
+/* ------------------------------------------------------------ Dock tabs */
+
+.ui-dock-head {
+  height: var(--header-h);
+  padding: 0 0 0 var(--sp-1);
+  background: var(--panel);
+  border-bottom-color: var(--line);
+}
+.ui-dock-tab {
+  gap: var(--sp-2);
+  margin: 0 1px;
+  padding: 0 var(--sp-3);
+  border-right: 0;
+  color: var(--muted);
+  font-weight: var(--fw-medium);
+  transition: color var(--t-fast) linear, background-color var(--t-fast) linear;
+}
+.ui-dock-tab:hover {
+  background: transparent;
+  color: var(--fg);
+}
+.ui-dock-tab.is-active {
+  margin-bottom: 0;
+  background: transparent;
+  color: var(--fg);
+}
+.ui-dock-tab.is-active .ui-icon {
+  color: var(--accent-text);
+}
+.ui-dock-tab.is-active::after {
+  top: auto;
+  bottom: -1px;
+  left: var(--sp-2);
+  right: var(--sp-2);
+  height: 2px;
+  border-radius: 0;
+  background: var(--fg-2);
+}
+.ui-dock:focus-within .ui-dock-tab.is-active::after {
+  background: var(--accent);
+}
+.ui-dock-tab.is-closable {
+  padding-right: var(--sp-1);
+}
+.ui-dock-actions {
+  padding: 0 var(--sp-1);
+}
+
+/* Inner toolbars (viewport, transport, plots): one quiet band under the tabs. */
+.ui-dock-panel .ui-toolbar:not(.ui-toolbar--flat) {
+  background: var(--panel-2);
+  border-bottom-color: var(--line);
+}
+.ui-dock-panel .ui-toolbar-sep {
+  background: var(--line);
+}
+
+/* Panel and section headers. */
+.ui-phead--panel {
+  background: var(--panel);
+}
+.ui-phead--section .ui-phead-title,
+.ui-props-section {
+  letter-spacing: 0.06em;
+}
+
+/* ------------------------------------------------------------ Controls */
+
+.ui-btn {
+  box-shadow: var(--shadow-btn);
+}
+.ui-btn--primary {
+  box-shadow: 0 1px 2px rgba(20, 60, 140, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+.ui-btn:disabled,
+.ui-btn[aria-disabled="true"] {
+  box-shadow: none;
+}
+.ui-iconbtn[aria-pressed="true"],
+.ui-iconbtn.is-on {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.ui-seg {
+  border-color: transparent;
+  border-radius: var(--r-3);
+}
+.ui-seg-item {
+  border-radius: var(--r-2);
+}
+
+/* Focus: keep the 2 px ring, add a soft halo so it reads on busy canvases. */
+:where(.ui-btn, .ui-iconbtn, .ui-select, .shell-cmdbtn, .shell-crumb, .ui-dock-tab):focus-visible {
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--focus) 22%, transparent);
+}
+
+/* ------------------------------------------------------------ Property lists */
+
+.ui-props-row {
+  padding-left: var(--sp-4);
+}
+.ui-props-label {
+  flex-basis: var(--props-label, 46%);
+}
+@container (max-width: 220px) {
+  .ui-props-row {
+    padding-left: var(--sp-3);
+  }
+  .ui-props-label {
+    flex-basis: 50%;
+    font-size: var(--fs-xs);
+  }
+}
+
+/* ------------------------------------------------------------ Viewport */
+
+.vp .vp-legend {
+  border-radius: var(--r-3);
+}
+
+/* ------------------------------------------------------------ Welcome */
+
+.shell-overlay {
+  background: var(--panel);
+}
+.shell-welcome {
+  padding-top: max(40px, 11vh);
+}
+.shell-welcome-inner {
+  gap: var(--sp-6);
+  width: min(600px, 100%);
+}
+.shell-welcome-head {
+  gap: var(--sp-5);
+  padding-bottom: var(--sp-5);
+  border-bottom: 1px solid var(--line);
+}
+.shell-welcome-head h2 {
+  font-size: var(--fs-2xl);
+  line-height: 28px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+}
+.shell-welcome-head p {
+  margin-top: var(--sp-1);
+  font-size: var(--fs-md);
+}
+.shell-welcome-section {
+  gap: var(--sp-3);
+}
+.shell-welcome-section h3,
+.shell-pref-section h3,
+.shell-sheet-group h3 {
+  letter-spacing: 0.06em;
+}
+.shell-welcome-search,
+.shell-welcome-path .ui-field,
+.shell-welcome-path .ui-btn {
+  height: 34px;
+  border-radius: var(--r-3);
+}
+.shell-cmdbtn.shell-welcome-search {
+  width: 100%;
+  padding: 0 var(--sp-2) 0 var(--sp-3);
+  background: var(--field);
+  border-color: var(--line-field);
+  font-size: var(--fs-md);
+}
+.shell-recents {
+  border-radius: var(--r-panel);
+  box-shadow: var(--shadow-card);
+}
+.shell-recent {
+  height: 36px;
+  padding: 0 var(--sp-4);
+  font-size: var(--fs-md);
+  transition: background-color var(--t-fast) linear;
+}
+.shell-recent:hover .shell-recent-name {
+  color: var(--accent-text);
+}
+.shell-recent .ui-icon {
+  color: var(--accent-text);
+}
+
+/* ------------------------------------------------------------ Dialogs, menus, toasts */
+
+.ui-dialog {
+  border-radius: 0;
+}
+.ui-dialog-head {
+  height: 48px;
+}
+.ui-dialog-title {
+  font-size: 14px;
+}
+.ui-toasts {
+  left: calc(var(--gutter) + var(--sp-2));
+  bottom: calc(var(--statusbar-h) + var(--sp-3));
+}
+
+/* ------------------------------------------------------------ Boot placeholder (index.html) */
+
+.app-boot {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: var(--sp-4);
+  height: 100%;
+  color: var(--muted);
+  font-size: var(--fs-md);
+}
+#app > .app-boot:not(:only-child) {
+  display: none;
+}
+.app-boot .shell-brand-mark {
+  animation: app-boot-pulse 1.4s var(--ease) infinite;
+}
+@keyframes app-boot-pulse {
+  50% {
+    opacity: 0.55;
+  }
+}
+
+/* ------------------------------------------------------------ Responsive */
+
+@media (max-width: 1280px) {
+  :root {
+    --gutter: 4px;
+  }
+  .shell-toolbar .shell-cmdbtn {
+    width: 200px;
+  }
+}
+@media (max-width: 960px) {
+  .shell-toolbar.ui-toolbar {
+    padding: 0 var(--sp-2);
+  }
+  .shell-brand {
+    font-size: 0;
+    gap: 0;
+    padding: 0;
+  }
+  .shell-toolbar .shell-cmdbtn {
+    width: 30px;
+    padding: 0;
+    justify-content: center;
+  }
+  .shell-toolbar .shell-cmdbtn > :not(.ui-icon) {
+    display: none;
+  }
+}
+@media (max-height: 720px) {
+  :root {
+    --toolbar-h: 40px;
+    --header-h: 28px;
+    --statusbar-h: 22px;
+  }
+}
+
+/* ------------------------------------------------------------ Accessibility */
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0s !important;
+    animation-duration: 0s !important;
+    animation-iteration-count: 1 !important;
+  }
+}
+@media (prefers-contrast: more) {
+  :root {
+    --line: var(--line-strong);
+    --muted: var(--fg-2);
+  }
+}
+@media (forced-colors: active) {
+  .shell-dock-pane > .ui-dock,
+  .shell-body .ui-split-pane > .shell-centre,
+  .shell-banner,
+  .shell-recents {
+    border: 1px solid CanvasText;
+  }
+  .ui-dock-tab.is-active::after,
+  .ui-dock:focus-within .ui-dock-tab.is-active::after {
+    background: Highlight;
+  }
+  .shell-brand-mark {
+    forced-color-adjust: none;
+  }
+  :where(:focus-visible) {
+    outline-color: Highlight;
+  }
+}
+
+/* Leave the canvas clear for the model when the docks become rails. */
+@media (max-width: 600px) {
+  .shell-toolbar .shell-elapsed,
+  .shell-toolbar .shell-brand,
+  .shell-toolbar .shell-crumb .ui-icon {
+    display: none;
+  }
+  .shell-toolbar > .shell-crumb {
+    min-width: 0;
+    padding-inline: var(--sp-1);
+  }
+  .shell-toolbar .shell-crumb-name {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .vp .vp-legend-bar {
+    height: 72px;
+  }
+  .vp .vp-legend-ticks {
+    height: 84px;
+  }
+  .tr .tr-bar {
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+}
+
+/* Keep the navigation edge fixed, including when the results pane is folded. */
+.shell-dock-bottom {
+  --rail: calc(var(--header-h) + 2px);
+  container-type: inline-size;
+}
+.shell-dock-bottom > .ui-dock { flex-direction: column-reverse; }
+.shell-dock-bottom > .ui-dock > .ui-dock-head {
+  border-radius: 0;
+  border-top: 1px solid var(--line);
+  border-bottom: 0;
+}
+.shell-dock-bottom.is-collapsed > .ui-dock > .ui-dock-head { border-top-color: transparent; }
+.shell-dock-bottom.is-collapsed > .ui-dock > .ui-dock-body,
+.shell-dock-bottom.is-collapsed > .ui-dock > .ui-dock-head > .ui-dock-actions,
+.shell-dock-bottom.is-collapsed .ui-dock-tab.is-active::after { display: none; }
+.shell-dock-bottom.is-collapsed .ui-dock-tab.is-active:not(:hover),
+.shell-dock-bottom.is-collapsed .ui-dock-tab.is-active:not(:hover) .ui-icon { color: var(--muted); }
+.shell-dock-bottom .ui-dock-tab { cursor: pointer; font-weight: var(--fw-medium); }
+.shell-dock-bottom .ui-dock-tab:hover { background: var(--hover); }
+.shell-dock-bottom .ui-dock-tab.is-active::after { top: -1px; bottom: auto; }
+@container (max-width: 760px) {
+  .shell-dock-bottom .ui-dock-tab { padding-inline: var(--sp-2); }
+  .shell-dock-bottom .ui-dock-tab .ui-icon { display: none; }
+}
+.shell:has(.shell-welcome) .shell-toolbar :is(.ui-toolbar-sep, .shell-crumb),
+.shell:has(.shell-welcome) .shell-status { display: none; }
+.shell:has(.shell-welcome) .shell-centre-main { visibility: hidden; }
+
+/* Reserve space for live status so the other tabs never move during a run. */
+.shell-dock-bottom .ui-dock-tab[data-id="console"] { padding-right: 26px; }
+.shell-dock-bottom .ui-dock-tab[data-id="editor"] { padding-right: 17px; }
+.shell-dock-bottom .ui-dock-tab > :is(.ui-dot, .ui-badge) {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  max-width: 22px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.shell-selection-nav:not([hidden]) {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}

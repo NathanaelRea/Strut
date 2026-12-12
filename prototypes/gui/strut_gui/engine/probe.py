@@ -154,6 +154,8 @@ class Probe:
         self.section = None
         self.section_bases = {}
         self.springs = {}
+        self.walls = {}
+        self.planar = {}
         self.constraints = {}
 
     def load_factors(self):
@@ -221,6 +223,10 @@ class Probe:
                 self.row(stream, "section-base", tag, base)
             for tag, dirs in self.springs.items():
                 self.row(stream, "spring", tag, self.words(dirs))
+            for tag, args in self.walls.items():
+                self.row(stream, "wall", tag, *args)
+            for tag, (thickness, material) in self.planar.items():
+                self.row(stream, "planar", tag, thickness, material)
             for retained in self.ops.getRetainedNodes():
                 for follower in self.ops.getConstrainedNodes(retained):
                     kind = self.constraints.get((retained, follower), "constraint")
@@ -473,7 +479,14 @@ class Probe:
                 self.section_bases[tag] = args[args.index("-section") + 1]
         elif name in {"patch", "layer"} and self.section is not None:
             self.recipes.setdefault(self.section, []).append((name, args))
-        elif (
+        elif name == "element" and len(args) > 1:
+            self.walls.pop(args[1], None)
+            if "mvlem" in str(args[0]).lower() or args[0] == "E_SFI":
+                self.walls[args[1]] = args[2:]
+            self.planar.pop(args[1], None)
+            if (at := PLANAR_ARGS.get(args[0])) and max(at) < len(args):
+                self.planar[args[1]] = args[at[0]], args[at[1]]
+        if (
             name == "element"
             and args[0] in {"zeroLength", "twoNodeLink"}
             and "-dir" in args
@@ -490,6 +503,20 @@ class Probe:
             followers = tags[1:] if name == "rigidDiaphragm" else tags[1:2]
             for follower in followers:
                 self.constraints[(tags[0], follower)] = name.removesuffix("_Mixed")
+
+
+# Thickness and material argument indices from the OpenSees 3.8.0 parsers.
+PLANAR_ARGS = {
+    **dict.fromkeys(("quad", "stdQuad", "enhancedQuad"), (6, 8)),
+    **dict.fromkeys(("bbarQuad", "mixedQuad", "quadUP", "bbarQuadUP"), (6, 7)),
+    "quad8n": (10, 12),
+    "quad9n": (11, 13),
+    "tri6n": (8, 10),
+    "9_4_QuadUP": (11, 12),
+    **dict.fromkeys(("tri31", "Tri31"), (5, 7)),
+    **dict.fromkeys(("SSPquad", "SSPQuad"), (8, 6)),
+    **dict.fromkeys(("SSPquadUP", "SSPQuadUP"), (7, 6)),
+}
 
 
 def main():

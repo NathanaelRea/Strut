@@ -1,0 +1,506 @@
+/* Inspector result diagrams: member force diagrams along length and element face heat maps.
+   The diverging ramp tokens are read by diagram-common.ts with getComputedStyle, so keep them plain hex. */
+:root,
+[data-theme="light"] {
+  --diag-pos: #c8412f;
+  --diag-neg: #2d6bc9;
+  --diag-mid: #f3f4f6;
+  --diag-pos-fill: rgba(200, 65, 47, 0.16);
+  --diag-neg-fill: rgba(45, 107, 201, 0.16);
+  --diag-curve: #2b3440;
+  --diag-axis: #39434e;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --diag-pos: #e8735f;
+    --diag-neg: #5f9cf0;
+    --diag-mid: #262b32;
+    --diag-pos-fill: rgba(232, 115, 95, 0.2);
+    --diag-neg-fill: rgba(95, 156, 240, 0.2);
+    --diag-curve: #d7dce2;
+    --diag-axis: #aeb6c0;
+  }
+}
+[data-theme="dark"] {
+  --diag-pos: #e8735f;
+  --diag-neg: #5f9cf0;
+  --diag-mid: #262b32;
+  --diag-pos-fill: rgba(232, 115, 95, 0.2);
+  --diag-neg-fill: rgba(95, 156, 240, 0.2);
+  --diag-curve: #d7dce2;
+  --diag-axis: #aeb6c0;
+}
+
+/* ------------------------------------------------------------ Frame */
+
+.inspector .insp-diag {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+.inspector .insp-diag-head {
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+.insp-diag-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.insp-diag-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  margin-left: auto;
+  font-weight: var(--fw-regular);
+}
+.insp-shading-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+  justify-content: space-between;
+}
+.insp-diag-switch {
+  display: inline-flex;
+  padding: 1px;
+  border-radius: var(--r-2);
+  background: var(--seg-track);
+}
+.insp-diag-switch-btn {
+  font: inherit;
+  font-size: var(--fs-xs);
+  line-height: 16px;
+  padding: 1px 6px;
+  border: 0;
+  border-radius: var(--r-1);
+  color: var(--fg-2);
+  background: transparent;
+  cursor: pointer;
+}
+.insp-diag-switch-btn:hover {
+  color: var(--fg);
+}
+.insp-diag-switch-btn[aria-pressed="true"] {
+  color: var(--fg);
+  background: var(--seg-on);
+  box-shadow: var(--shadow-btn);
+}
+.insp-diag-switch-btn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.insp-diag-plot {
+  position: relative;
+  width: 100%;
+  min-height: 120px;
+  border: 1px solid var(--row-line);
+  border-radius: var(--r-2);
+  background: var(--plot-bg);
+  overflow: hidden;
+  transition: opacity var(--t-med) var(--ease);
+}
+.insp-diag-svg {
+  display: block;
+  font-family: var(--font);
+  font-variant-numeric: tabular-nums;
+  touch-action: none;
+}
+.insp-diag-svg:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.insp-diag-empty {
+  padding: var(--sp-5) var(--sp-3);
+  color: var(--muted);
+  text-align: center;
+}
+.insp-diag.is-held .insp-diag-plot {
+  opacity: 0.62;
+}
+.insp-diag.is-held small::before {
+  content: "◷ ";
+}
+
+.insp-diag-readout {
+  height: 2.7em;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  color: var(--fg-2);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: normal;
+  overflow: hidden;
+}
+.insp-diag-readout.is-cursor {
+  color: var(--fg);
+}
+.insp-diag-caption {
+  color: var(--muted);
+  font-size: var(--fs-2xs);
+  line-height: 14px;
+}
+.insp-diag.is-restricted .insp-diag-caption {
+  color: var(--warn);
+}
+
+/* ------------------------------------------------------------ Member diagram */
+
+.insp-diag-area {
+  stroke: none;
+}
+.insp-diag-area.is-pos {
+  fill: var(--diag-pos-fill);
+}
+.insp-diag-area.is-neg {
+  fill: var(--diag-neg-fill);
+}
+.insp-diag-area.is-band {
+  opacity: 0.75;
+}
+.insp-diag-curve {
+  fill: none;
+  stroke: var(--diag-curve);
+  stroke-width: 1.6;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.insp-diag-curve.is-max {
+  stroke: var(--diag-pos);
+}
+.insp-diag-curve.is-min {
+  stroke: var(--diag-neg);
+}
+.insp-diag-approx {
+  stroke: var(--diag-curve);
+  stroke-width: 1.2;
+  stroke-dasharray: 3 3;
+  opacity: 0.7;
+}
+.insp-diag-stem {
+  stroke: var(--diag-curve);
+  stroke-width: 0.6;
+  opacity: 0.28;
+}
+.insp-diag-stem.is-strong {
+  stroke-width: 1.4;
+  opacity: 0.8;
+}
+.insp-diag-station {
+  fill: var(--diag-curve);
+}
+.insp-diag-station.is-known {
+  fill: var(--plot-bg);
+  stroke: var(--diag-curve);
+  stroke-width: 1.4;
+}
+.insp-diag-disc {
+  stroke: var(--warn);
+  stroke-width: 1;
+  stroke-dasharray: 2 3;
+}
+.insp-diag-axis {
+  stroke: var(--diag-axis);
+  stroke-width: 2.4;
+  stroke-linecap: round;
+}
+.insp-diag-node {
+  fill: var(--plot-bg);
+  stroke: var(--diag-axis);
+  stroke-width: 1.6;
+}
+.insp-diag-end,
+.insp-diag-len,
+.insp-diag-note,
+.insp-face-node-label {
+  font-size: 10px;
+  fill: var(--plot-text);
+}
+.insp-diag-len {
+  fill: var(--muted);
+}
+.insp-diag-note {
+  font-style: italic;
+  fill: var(--muted);
+}
+.insp-diag-value {
+  font-size: 10px;
+  font-weight: var(--fw-medium);
+  fill: var(--fg);
+  paint-order: stroke;
+  stroke: var(--plot-bg);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+}
+.insp-diag-value.is-peak {
+  font-weight: var(--fw-semibold);
+}
+.insp-diag-value.is-seek {
+  cursor: pointer;
+  fill: var(--accent-text);
+  text-decoration: underline dotted;
+}
+.insp-diag-peak {
+  fill: var(--fg);
+  stroke: var(--plot-bg);
+  stroke-width: 1.5;
+}
+.insp-diag-cursor {
+  stroke: var(--plot-cursor);
+  stroke-width: 1;
+  stroke-dasharray: 2 2;
+  opacity: 0.6;
+  pointer-events: none;
+}
+.insp-diag-cursor-dot {
+  fill: var(--accent);
+  stroke: var(--plot-bg);
+  stroke-width: 1.5;
+  pointer-events: none;
+}
+
+/* ------------------------------------------------------------ Face heat map */
+
+.insp-face-cell {
+  stroke: none;
+  shape-rendering: crispEdges;
+}
+.insp-face-cell.is-quarter {
+  stroke: var(--plot-bg);
+  stroke-width: 1;
+  stroke-opacity: 0.7;
+}
+.insp-face-outline {
+  fill: none;
+  stroke: var(--diag-axis);
+  stroke-width: 1.6;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+.insp-face-outline.is-plain {
+  fill: var(--panel-3);
+}
+.insp-face-nodes,
+.insp-face-triad {
+  pointer-events: none;
+}
+.insp-face-point {
+  stroke: var(--fg);
+  stroke-width: 1.5;
+  cursor: help;
+}
+.insp-face-point.is-approx {
+  stroke-dasharray: 2 1.5;
+}
+.insp-face-point.is-seek {
+  cursor: pointer;
+}
+.insp-face-point:hover,
+.insp-face-point:focus-visible {
+  stroke: var(--accent);
+  stroke-width: 2.4;
+  outline: none;
+}
+.insp-face-point-value {
+  font-size: 10px;
+  font-weight: var(--fw-semibold);
+  fill: var(--fg);
+  paint-order: stroke;
+  stroke: var(--plot-bg);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+.insp-face-triad line {
+  stroke-width: 1.4;
+}
+.insp-face-triad text {
+  font-size: 10px;
+  font-weight: var(--fw-semibold);
+}
+.insp-face-triad .is-a {
+  stroke: var(--axis-x);
+  fill: var(--axis-x);
+}
+.insp-face-triad .is-b {
+  stroke: var(--axis-y);
+  fill: var(--axis-y);
+}
+.insp-face-triad text.is-a,
+.insp-face-triad text.is-b {
+  stroke: none;
+}
+
+/* ------------------------------------------------------------ Legend and key */
+
+.insp-diag-legend {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  font-size: var(--fs-2xs);
+  color: var(--fg-2);
+}
+.insp-diag-ramp-wrap {
+  position: relative;
+  flex: 1;
+  height: 8px;
+}
+.insp-diag-ramp {
+  position: absolute;
+  inset: 0;
+  border-radius: 0;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.08);
+}
+.insp-diag-ramp-zero {
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  left: 50%;
+  width: 1px;
+  background: var(--fg-2);
+}
+.insp-diag-legend-unit {
+  color: var(--muted);
+}
+.insp-diag-key {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1) var(--sp-3);
+  color: var(--muted);
+  font-size: var(--fs-2xs);
+}
+.insp-diag-key > span {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+}
+.insp-diag-key-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1.5px solid var(--fg);
+  background: var(--plot-bg);
+}
+.insp-diag-key-fill {
+  width: 12px;
+  height: 8px;
+  border-radius: 0;
+  background: linear-gradient(90deg, var(--diag-neg), var(--diag-mid) 50%, var(--diag-pos));
+}
+.insp-diag-key-fill.is-fit {
+  /* Hatched swatch: interpolated, not recorded. */
+  background:
+    repeating-linear-gradient(45deg, transparent 0 2px, rgba(255, 255, 255, 0.55) 2px 3px),
+    linear-gradient(90deg, var(--diag-neg), var(--diag-mid) 50%, var(--diag-pos));
+}
+
+/* Material stress-strain response: idealized backbone vs the recorded hysteresis. */
+.inspector .insp-matresp {
+  margin-top: var(--sp-2);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+.inspector .insp-matresp[hidden] {
+  display: none !important;
+}
+.insp-matresp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+.insp-matresp-title {
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-semibold);
+  color: var(--fg-2);
+}
+.insp-matresp-controls {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+}
+.insp-matresp-plot {
+  width: 100%;
+}
+.insp-matresp-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+.insp-matresp-axis {
+  stroke: var(--diag-axis);
+  stroke-width: 1;
+  opacity: 0.8;
+}
+.insp-matresp-tick,
+.insp-matresp-axis-label {
+  fill: var(--muted);
+  font-family: var(--font);
+  font-size: 9px;
+}
+.insp-matresp-axis-label {
+  font-size: 10px;
+}
+/* Reference backbone: dashed and muted — the idealized curve. */
+.insp-matresp-ref {
+  fill: none;
+  stroke: var(--diag-curve);
+  stroke-width: 1.5;
+  stroke-dasharray: 4 3;
+  opacity: 0.65;
+  vector-effect: non-scaling-stroke;
+}
+/* Recorded path: solid and accented — the analysis data. */
+.insp-matresp-loop {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+.insp-matresp-cursor {
+  fill: var(--plot-cursor, var(--accent));
+  stroke: var(--plot-bg);
+  stroke-width: 1.5;
+}
+.insp-matresp-mark {
+  stroke: var(--plot-bg);
+  stroke-width: 1;
+}
+.insp-matresp-mark.is-yield {
+  fill: var(--diag-pos);
+}
+.insp-matresp-mark.is-peak {
+  fill: var(--diag-neg);
+}
+.insp-matresp-mark.is-crush {
+  fill: var(--warn);
+}
+.insp-matresp-mark.is-tension {
+  fill: var(--diag-pos);
+}
+.insp-matresp-mark-label {
+  fill: var(--muted);
+  font-family: var(--font);
+  font-size: 9px;
+}
+.insp-matresp-caption {
+  color: var(--muted);
+  font-size: var(--fs-2xs);
+  line-height: var(--lh-tight);
+}
+.insp-matresp-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1) var(--sp-2);
+  color: var(--muted);
+  font-size: var(--fs-2xs);
+}
+.insp-matresp-status[hidden] {
+  display: none !important;
+}
+
+.insp-matresp-ref.is-primary { stroke: var(--accent); stroke-dasharray: none; opacity: 1; }

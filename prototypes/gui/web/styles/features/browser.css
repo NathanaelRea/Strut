@@ -132,6 +132,14 @@
 .browser-check[data-level="error"] { color: var(--st-failed); }
 .browser-check[data-level="warn"] { color: var(--st-warning); }
 
-.browser .browser-swatch { display:inline-block; width:9px; height:9px; margin-right:var(--sp-2); border-radius:2px; }
+.browser .browser-swatch { display:inline-block; width:9px; height:9px; margin-right:var(--sp-2); border-radius:0; }
 
 .browser .ui-props-value:has(.browser-vital) { min-width: max-content; }
+.browser-model-name {
+  display: block;
+  padding: var(--sp-3) var(--sp-3) var(--sp-1);
+  font-size: var(--fs-md);
+  overflow-wrap: anywhere;
+}
+.browser-checks > summary { cursor: pointer; color: var(--fg-2); }
+.browser-checks[open] > summary { margin-bottom: var(--sp-2); }

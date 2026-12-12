@@ -1,0 +1,113 @@
+/* Run controls in the main toolbar: split Run button, run-status slot and Cancel. */
+
+/* Split button: main half runs with the saved default, caret opens the run menu. */
+.run-split {
+  display: inline-flex;
+  align-items: stretch;
+  flex: none;
+}
+.run-split[hidden] {
+  display: none;
+}
+.run-split > .ui-btn {
+  height: var(--ctl-lg);
+}
+.shell-toolbar .run-split-main {
+  gap: var(--sp-2);
+  padding: 0 var(--sp-2) 0 var(--sp-3);
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.shell-toolbar .run-split-caret {
+  width: 28px;
+  min-width: 28px;
+  padding: 0;
+  border-left-color: color-mix(in srgb, var(--accent-fg) 35%, var(--accent));
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+.run-split-caret[aria-expanded="true"] {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+  border-left-color: color-mix(in srgb, var(--accent-fg) 35%, var(--accent-hover));
+}
+.run-split-caret:focus-visible,
+.run-split-main:focus-visible {
+  position: relative;
+  z-index: 1;
+}
+
+/* Fixed-size lead so the spinner and the play icon swap without a shift. */
+.run-split-lead {
+  display: inline-grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+}
+
+/* "Run" and "Running" share one cell; the wider word sets the width for both states. */
+.run-split-label {
+  display: inline-grid;
+}
+.run-split-label > * {
+  grid-area: 1 / 1;
+  text-align: left;
+}
+.run-split-busy,
+.run-split.is-live .run-split-idle {
+  visibility: hidden;
+}
+.run-split.is-live .run-split-busy {
+  visibility: visible;
+}
+
+/* The active default, always visible on the button itself. */
+.run-split-preset {
+  min-width: 4ch;
+  text-align: center;
+  padding: 1px var(--sp-1);
+  border-radius: var(--r-2);
+  background: color-mix(in srgb, var(--accent-fg) 20%, transparent);
+  color: var(--accent-fg);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-medium);
+  line-height: 14px;
+  white-space: nowrap;
+}
+
+/* While live, Run steps back so Cancel is the strongest control on the bar. */
+.run-split-main[aria-disabled="true"] {
+  cursor: default;
+}
+.run-split.is-live .run-split-main,
+.run-split.is-live .run-split-main:hover {
+  background: var(--accent);
+  border-color: var(--accent);
+  opacity: 0.7;
+}
+
+/* Status slot: a stable minimum width so status, clock and Cancel swap in place. */
+.run-status {
+  min-width: 190px;
+  gap: var(--sp-2);
+}
+.run-status[hidden] {
+  display: none;
+}
+.run-status .shell-elapsed {
+  min-width: 7ch;
+  text-align: right;
+}
+.run-status .shell-elapsed:empty {
+  display: none;
+}
+.run-status.is-live .shell-runstate {
+  display: none;
+}
+.run-cancel {
+  height: var(--ctl-lg);
+  padding: 0 var(--sp-3);
+}
+.run-cancel[hidden] {
+  display: none;
+}

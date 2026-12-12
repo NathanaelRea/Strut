@@ -51,8 +51,17 @@ def python_violations():
                     yield f"{path.relative_to(HERE)}:{node.lineno}: import {name}"
 
 
-def browser_allowed(relative, imported):
-    if relative == "main.js":
+def browser_allowed(relative, imported, type_only=False):
+    if type_only:
+        if relative == "panels.ts":
+            return imported == "state/app.js"
+        if relative.startswith(("shell/", "features/")) and imported == "panels.js":
+            return True
+        if relative.startswith(("features/", "ui/")) and imported == "contract.js":
+            return True
+        if relative.startswith("features/") and imported == "features/registry.js":
+            return True
+    if relative == "main.ts":
         return True
     layer = relative.split("/")
     if layer[0] == "api":
@@ -72,7 +81,7 @@ def browser_allowed(relative, imported):
 
 
 def browser_violations():
-    for path in sorted(WEB.rglob("*.js")):
+    for path in sorted(WEB.rglob("*.ts")):
         relative = path.relative_to(WEB).as_posix()
         raw = path.read_text()
         source = JS_TOKEN.sub(
@@ -85,7 +94,7 @@ def browser_violations():
         for token in re.finditer(r"\b(?:import|export)\b", code):
             match = JS_IMPORT.match(source, token.start())
             if match is None:
-                if relative != "main.js" and re.match(
+                if relative != "main.ts" and re.match(
                     r"import\s*\(", code[token.start() :]
                 ):
                     yield f"{relative}: nonliteral dynamic import"
@@ -95,7 +104,7 @@ def browser_violations():
                 posixpath.join(posixpath.dirname(relative), specifier)
             )
             if not specifier.startswith(("./", "../")) or not browser_allowed(
-                relative, imported
+                relative, imported, bool(re.match(r"import\s+type\b", match[0]))
             ):
                 yield f"{relative}: import {specifier}"
         if relative.startswith(

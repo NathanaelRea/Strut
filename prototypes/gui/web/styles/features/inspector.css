@@ -93,32 +93,73 @@
 .inspector .insp-section > .ui-banner {
   margin: var(--sp-2) var(--sp-3);
 }
-.inspector .insp-fibre {
+:is(.inspector, .browser-details) .insp-fibre {
   padding: var(--sp-2) var(--sp-3) 0;
 }
-.inspector .insp-fibre-canvas {
+:is(.inspector, .browser-details) .insp-fibre-canvas {
   display: block;
+  cursor: crosshair;
+  outline: 1px solid var(--line);
+  outline-offset: -1px;
+  border-radius: var(--r-2);
+  background: var(--panel);
 }
-.inspector .insp-fibre-legend {
+:is(.inspector, .browser-details) .insp-fibre-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  min-height: 20px;
+  margin-bottom: var(--sp-1);
+  font-size: var(--fs-xs);
+  color: var(--muted);
+}
+:is(.inspector, .browser-details) .insp-fibre-readout {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+:is(.inspector, .browser-details) .insp-fibre-zoom {
+  flex: none;
+  padding: 1px var(--sp-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r-2);
+  background: transparent;
+  color: var(--fg-2);
+  font: inherit;
+  cursor: pointer;
+}
+:is(.inspector, .browser-details) .insp-fibre-zoom:hover,
+:is(.inspector, .browser-details) .insp-fibre-zoom[aria-pressed="true"] {
+  border-color: var(--line-strong);
+  color: var(--fg);
+}
+:is(.inspector, .browser-details) .insp-fibre-zoom:focus-visible {
+  outline: 2px solid var(--focus, var(--accent));
+  outline-offset: 1px;
+}
+:is(.inspector, .browser-details) .insp-fibre-legend {
   display: flex;
   flex-direction: column;
   gap: var(--sp-0);
   padding: var(--sp-2) 0 var(--sp-1);
   font-size: var(--fs-xs);
 }
-.inspector .insp-fibre-key {
+:is(.inspector, .browser-details) .insp-fibre-key {
   display: flex;
   align-items: center;
   gap: var(--sp-2);
   min-width: 0;
 }
-.inspector .insp-fibre-swatch {
+:is(.inspector, .browser-details) .insp-fibre-swatch {
   flex: none;
   width: 10px;
   height: 10px;
-  border-radius: 50%;
+  border-radius: 0;
 }
-.inspector .insp-fibre-name {
+:is(.inspector, .browser-details) .insp-fibre-name {
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
@@ -126,7 +167,7 @@
   white-space: nowrap;
   color: var(--fg);
 }
-.inspector .insp-fibre-meta {
+:is(.inspector, .browser-details) .insp-fibre-meta {
   flex: none;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
@@ -148,3 +189,375 @@
 
 .inspector .ui-props-value:has(> .insp-link) { min-width: max-content; }
 .insp-warn { white-space: normal; overflow-wrap: anywhere; display: inline-block; }
+
+/* ---- Stable numbers: fixed-width digits, right-aligned, so values never shift while they change. */
+.inspector .insp-num {
+  display: inline-block;
+  min-width: 9ch;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  transition: color var(--t-fast) var(--ease);
+}
+.inspector .insp-address {
+  min-width: 14ch;
+  color: var(--fg-2);
+}
+.inspector .insp-current {
+  width: 100%;
+  justify-content: flex-end;
+}
+.inspector .insp-current.is-key .insp-num {
+  font-weight: var(--fw-semibold);
+  color: var(--fg);
+}
+/* Last good value shown while the next one loads: dimmed, never blanked. */
+.inspector .is-stale,
+.inspector .insp-num.is-stale {
+  color: var(--muted);
+}
+.inspector .insp-results.is-stale,
+.inspector .insp-design.is-stale {
+  opacity: 0.6;
+  transition: opacity var(--t-med) var(--ease);
+}
+
+/* Peak value with its governing step; same shape whether or not the step is known. */
+.inspector .insp-peak {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  width: 100%;
+  min-width: 0;
+}
+.inspector .insp-peak > .insp-num {
+  order: 2;
+}
+.inspector .insp-step {
+  order: 1;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0 var(--sp-1);
+  border: 0;
+  border-radius: var(--r-1);
+  background: none;
+  color: var(--accent-text);
+  font: inherit;
+  font-size: var(--fs-xs);
+  cursor: pointer;
+}
+.inspector button.insp-step:hover {
+  background: var(--hover);
+  text-decoration: underline;
+}
+.inspector .insp-step.is-pending {
+  color: var(--muted);
+  cursor: default;
+}
+
+/* Support: a badge plus one chip per DOF, filled when restrained. */
+.inspector .insp-dofs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px;
+}
+.inspector .insp-support {
+  margin-right: var(--sp-1);
+  font-weight: var(--fw-medium);
+  color: var(--fg);
+}
+.inspector .insp-support.is-free {
+  color: var(--muted);
+  font-weight: var(--fw-regular);
+}
+.inspector .insp-dof {
+  min-width: 20px;
+  padding: 0 3px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-1);
+  color: var(--muted);
+  font-size: var(--fs-2xs);
+  line-height: 14px;
+  text-align: center;
+}
+.inspector .insp-dof.is-fixed {
+  border-color: var(--vp-support, var(--accent));
+  background: var(--accent-soft);
+  color: var(--fg);
+}
+
+/* ---- Design card: section / material / transformation chips and the opened detail. */
+.inspector .insp-design {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3) var(--sp-3);
+  border-top: 1px solid var(--line);
+}
+.inspector .insp-design[hidden] {
+  display: none;
+}
+.inspector .insp-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+}
+.inspector .insp-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--sp-1);
+  max-width: 100%;
+  min-width: 0;
+  height: 22px;
+  padding: 0 var(--sp-2);
+  border: 1px solid var(--line);
+  border-radius: 0;
+  background: var(--panel-2);
+  color: var(--fg-2);
+  font: inherit;
+  font-size: var(--fs-xs);
+  line-height: 20px;
+  cursor: pointer;
+  transition:
+    background var(--t-fast) var(--ease),
+    border-color var(--t-fast) var(--ease);
+}
+.inspector .insp-chip:hover {
+  border-color: var(--line-strong);
+  background: var(--hover);
+}
+.inspector .insp-chip:focus-visible {
+  outline: 1px solid var(--focus);
+  outline-offset: 1px;
+}
+.inspector .insp-chip.is-open {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--fg);
+}
+.inspector .insp-chip-kind {
+  color: var(--muted);
+}
+.inspector .insp-chip-id {
+  color: var(--accent-text);
+  font-weight: var(--fw-semibold);
+  font-variant-numeric: tabular-nums;
+}
+.inspector .insp-chip-type {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.inspector .insp-chip-meta {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.inspector .insp-detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+.inspector .insp-detail .insp-fibre {
+  padding: 0;
+}
+.inspector .insp-fibre-placeholder {
+  display: grid;
+  place-items: center;
+  height: 160px;
+  border: 1px dashed var(--line);
+  border-radius: var(--r-2);
+  color: var(--muted);
+  font-size: var(--fs-xs);
+}
+.inspector .insp-muted {
+  color: var(--muted);
+  font-size: var(--fs-xs);
+}
+.inspector .insp-muted.is-failed {
+  color: var(--st-failed);
+}
+
+/* Key values as tiles: label above, number below. */
+.inspector .insp-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(88px, 1fr));
+  gap: var(--sp-1);
+}
+.inspector .insp-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  padding: var(--sp-1) var(--sp-2);
+  border-radius: var(--r-2);
+  background: var(--panel-2);
+}
+.inspector .insp-tile-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: var(--fs-2xs);
+}
+.inspector .insp-tile-value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg);
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+}
+.inspector .insp-tile-value small {
+  color: var(--muted);
+  font-size: var(--fs-2xs);
+}
+
+/* Material backbone sketch. */
+.inspector .insp-curve-fig {
+  margin: 0;
+}
+.inspector .insp-curve {
+  display: block;
+  width: 100%;
+  height: 84px;
+  border-radius: var(--r-2);
+  background: var(--plot-bg, var(--panel-2));
+}
+.inspector .insp-curve-axis {
+  fill: none;
+  stroke: var(--plot-grid-strong, var(--line-strong));
+  stroke-width: 1;
+}
+.inspector .insp-curve-line {
+  fill: none;
+  stroke: var(--plot-1);
+  stroke-width: 1.75;
+  stroke-linejoin: round;
+}
+.inspector .insp-curve-fig figcaption {
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: var(--fs-2xs);
+}
+
+/* Progressive disclosure: "n more" and "All engine fields". */
+.inspector .insp-more > summary,
+.inspector .insp-raw > summary {
+  width: max-content;
+  padding: 1px var(--sp-1);
+  border-radius: var(--r-1);
+  color: var(--fg-2);
+  font-size: var(--fs-xs);
+  cursor: pointer;
+  list-style-position: inside;
+}
+.inspector .insp-more > summary:hover,
+.inspector .insp-raw > summary:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+.inspector .insp-more[open] > summary {
+  margin-bottom: var(--sp-1);
+}
+.inspector .insp-more-line {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: var(--fs-2xs);
+  font-family: var(--mono);
+}
+.inspector .insp-raw[open] > summary {
+  margin-bottom: var(--sp-1);
+}
+.inspector .insp-raw > .ui-props {
+  margin: 0 calc(-1 * var(--sp-3));
+}
+.inspector .insp-chip.is-static {
+  cursor: default;
+  background: none;
+}
+.inspector .insp-chip.is-static:hover {
+  border-color: var(--line);
+}
+.inspector .insp-comparison {
+  border-top: 1px solid var(--line);
+  padding: var(--sp-3);
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+}
+.insp-comparison-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  min-height: 24px;
+}
+.insp-comparison-head {font-weight:var(--fw-semibold)}
+.insp-comparison select {
+  font: inherit;
+  color: var(--fg);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 0;
+  padding: 2px 5px;
+}
+.insp-comparison small {
+  display: block;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.insp-layered {
+  display: flex;
+  gap: var(--sp-4);
+  font-size: var(--fs-xs);
+  align-items: center;
+}
+.insp-layer-stack {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 34%;
+  height: 168px;
+  border: 1px solid var(--fg-2);
+  border-radius: 0;
+  overflow: hidden;
+}
+.insp-layer-stack span {
+  display: grid;
+  place-items: center;
+  min-height: 2px;
+  overflow: hidden;
+  box-shadow: inset 0 -1px var(--panel);
+}
+.insp-layer-stack small {
+  padding: 0 var(--sp-1);
+  border-radius: 0;
+  background: color-mix(in srgb, var(--panel) 78%, transparent);
+  color: var(--fg);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.insp-layer-legend {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  min-width: 0;
+}
+.inspector .insp-address {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.inspector .insp-num.is-stale {
+  transition-delay: 240ms;
+}

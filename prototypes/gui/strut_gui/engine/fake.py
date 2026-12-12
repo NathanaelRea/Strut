@@ -23,6 +23,7 @@ from ..domain import (
 
 class Fake:
     name = "fake"
+    memoize_inspection = True
     binary = None
 
     def version(self):
