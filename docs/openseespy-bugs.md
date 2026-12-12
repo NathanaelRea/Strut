@@ -11,6 +11,13 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut:** The native Tcl and Python Drift commands keep their own recorder implementation. The JSON-to-Python generator records both nodal displacements at 17 significant digits and applies the formula from `DriftRecorder::record` after flushing recorders.
 - **Tests:** The OpenSeesPy ports of Examples 5–8 omit the Drift file. The generated megatall smoke case and both 40-step variants exercise drift in the third coordinate direction. See also the [benchmark notes](../benchmark/README.md).
 
+## Nine block2D geometry points halve the element grid
+
+- **Source** `interpreter/OpenSeesElementCommands.cpp:1124–1136`. The element loop uses the number of supplied geometry points to decide whether to halve both subdivision counts.
+- **Effect** A 2-by-2 block of four-node quads with nine supplied geometry points generates nine nodes and just one element. The pinned wheel still uses the four-node connectivity for that element.
+- **Strut** The Python block command uses the full grid for nodes and halves the element loop when it reads nine geometry points.
+- **Test** `test_block2d_with_nine_geometry_points_limits_quad_elements`. The published Python Examples 6.1 and 7.1 exercise four and seven geometry points, respectively.
+
 ## wipe retains the last model dimensions
 
 - **Source:** `interpreter/OpenSeesCommands.cpp:970–1010` clears the domain and analysis but leaves `ndm` and `ndf` on `OpenSeesCommands`. The dimension queries use those fields at `interpreter/OpenSeesOutputCommands.cpp:2008–2082`. `domain/node/Node.cpp:66–80` uses the same fields when creating a node.
@@ -429,3 +436,31 @@ column in a recorder with `-time`.
 - **Effect** In the isolated `zeroLengthImpact3D` inventory case, OpenSeesPy 3.8.0 has returned a normal component of `-23.604394703182194` for `force` and `-23.760183713877264` for `forces`. The pinned Tcl executable returns the latter for both. The cause of the wheel's inconsistent result was not isolated.
 - **Strut** Both frontends use the same committed response for the two names, matching the pinned Tcl result.
 - **Case** `scripts/check_element_responses.py --tcl-session --element zeroLengthImpact3D`.
+
+## The Python TripleFrictionPendulumX example can crash during transient analysis
+
+The pinned wheel can terminate or hang in the original
+`EXAMPLES/ExamplePython/TripleFrictionPendulumX.py`. One parity-runner
+trace failed in `analyze(1, dt)` at line 185 after differentiating the
+imposed displacement history. The trace identified the transient
+analysis call without isolating the failing C++ operation.
+`SRC/element/frictionBearing/TripleFrictionPendulumX.cpp:1706–1735` also
+contains the initial history read described in the Tcl bearing notes.
+
+Strut initializes its bearing history explicitly. Its Python frontend
+rejects the full example's transient builder state. The default
+`source_triplefrictionpendulumx` case starts at time 0.01 before
+constructing the bearing and compares the nodal displacement and element
+force after ten gravity steps. The unchanged full script remains available
+for opt-in reference diagnostics.
+
+```sh
+uv run tests/validation/openseespy_oracle.py source_triplefrictionpendulumx_transient --backend openseespy.opensees
+```
+
+## The Python reliability evaluator retains stale nodal response parameters
+
+- **Source** `SRC/reliability/domain/functionEvaluator/PythonEvaluator.cpp::runAnalysis` refreshes the Python parameter dictionary after analysis. Its loop that would first update implicit response parameters is commented out. `TclEvaluator.cpp::runAnalysis` runs that loop.
+- **Effect** The published Python portal-frame evaluation uses the initial zero displacement in its limit-state parameter after analysis. It reports a starting limit-state value of 0.15. Tcl refreshes the displacement and reports 0.053118.
+- **Strut** Python retains the stored parameter value when it refreshes the evaluator namespace. Tcl samples the new displacement.
+- **Case** `source_reliability_portalframe`.

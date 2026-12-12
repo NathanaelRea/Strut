@@ -1,0 +1,12 @@
+{
+  "name": "opensees_source_regression_my0c",
+  "source_example_opt_in": true,
+  "entry_tcl": "tests/fixtures/opensees/upstream/OpenSeesSource/EXAMPLES/ExamplesForTesting/MY0c.ops",
+  "source_url": "https://github.com/OpenSees/OpenSees/blob/6e55293513192aa05c7e1205e66a5a1a1ed088c4/EXAMPLES/ExamplesForTesting/MY0c.ops",
+  "enabled": false,
+  "status": "todo",
+  "replay_tcl": "live",
+  "parity_mode": "step",
+  "disabled_reason": "Pinned OpenSees exits while constructing PressureIndependMultiYield with a nonpositive reference bulk modulus.",
+  "expected_reference_error": "refBulkModulus <= 0"
+}

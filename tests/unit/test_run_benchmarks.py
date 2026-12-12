@@ -1,3 +1,4 @@
+import hashlib
 import importlib.util
 import io
 import json
@@ -41,6 +42,49 @@ def _load_compare_case_module():
 
 
 compare_case = _load_compare_case_module()
+
+
+def test_upstream_examples_inventory_and_benchmark_suite():
+    inventory = json.loads(
+        (REPO_ROOT / "tests/fixtures/opensees/source_examples.json").read_text()
+    )
+    # git ls-tree -r --name-only e091a6a224:EXAMPLES | LC_ALL=C sort | sha256sum
+    paths = "".join(f"{path}\n" for path in sorted(inventory))
+    assert hashlib.sha256(paths.encode()).hexdigest() == (
+        "30d34c0374b81319dfc2c89a9c17a1ff5f2eca2b8fb753725a44fe74240153cc"
+    ), "The catalog must account for every file in the pinned upstream EXAMPLES tree"
+    mapped = set()
+    for path, value in inventory.items():
+        if isinstance(value, str):
+            assert value.strip(), path
+        else:
+            assert isinstance(value, list) and value, path
+            mapped.update(name for name in value if not name.startswith("source_"))
+    suite = run_benchmarks.expand_case_patterns(
+        REPO_ROOT / "tests/validation",
+        run_benchmarks.BENCHMARK_SUITES["opensees_source"],
+    )
+    assert {case.name for case in suite} == mapped
+    default_cases = {
+        case.name
+        for case in run_benchmarks.discover_default_cases(
+            REPO_ROOT / "tests/validation"
+        )
+    }
+    assert "opensees_source_truss1" in default_cases
+    assert "opensees_source_native_example1_truss" not in default_cases
+    for case in suite:
+        data = json.loads(case.metadata_path.read_text())
+        if data.get("entry_tcl", "").startswith(
+            "tests/fixtures/opensees/upstream/OpenSeesSource/EXAMPLES/"
+        ):
+            assert data.get("source_example_opt_in"), case.name
+            assert case.name not in default_cases
+        if not data.get("enabled", True):
+            assert data.get("disabled_reason"), case.name
+        assert not (
+            data.get("reference_runnable") and data.get("expected_reference_error")
+        ), case.name
 
 
 def _write_case(path: Path, enabled=True) -> None:
@@ -591,6 +635,9 @@ def test_filter_cases_by_enabled_counts_disabled_and_skipped(tmp_path: Path):
     disabled_case = validation_root / "disabled_case" / "disabled_case.json"
     _write_case(enabled_case, enabled=True)
     _write_case(benchmark_disabled_case, enabled=False)
+    data = json.loads(benchmark_disabled_case.read_text())
+    data["reference_runnable"] = True
+    benchmark_disabled_case.write_text(json.dumps(data))
     _write_case(disabled_case, enabled=False)
 
     case_specs = [
@@ -608,6 +655,14 @@ def test_filter_cases_by_enabled_counts_disabled_and_skipped(tmp_path: Path):
     assert [case.name for case in filtered] == ["enabled_case"]
     assert disabled_selected == 2
     assert skipped_disabled == 2
+    reference_cases, _, skipped = run_benchmarks.filter_cases_by_enabled(
+        case_specs, include_disabled=False, reference_only=True
+    )
+    assert [case.name for case in reference_cases] == [
+        "enabled_case",
+        "benchmark_disabled",
+    ]
+    assert skipped == 1
 
 
 def test_filter_cases_by_enabled_include_disabled_keeps_all_cases(tmp_path: Path):
@@ -1632,6 +1687,96 @@ def test_wall_time_strut_rejects_replay_without_recorders(monkeypatch, tmp_path)
             repeat=1,
             warmup=0,
         )
+
+
+def test_wall_time_strut_accepts_declared_files_in_fresh_replay_bundles(
+    monkeypatch, tmp_path
+):
+    target = tmp_path / "out"
+    source = tmp_path / "staged"
+    source.mkdir()
+    entry = source / "driver.tcl"
+    entry.write_text("puts initial\n")
+
+    def run(cmd, *, cwd, **kwargs):
+        assert cwd == target
+        trial = Path(cmd[2])
+        assert trial == target / "bundle" / entry.name
+        assert trial.read_text() == "puts initial\n"
+        assert not (trial.parent / "values.out").exists()
+        trial.write_text("# script edited the mirror\n")
+        (trial.parent / "values.out").write_text("42\n")
+        (target / "report.out").write_text("expected report\n")
+        (target / ".direct_tcl_recorders.json").write_text("{}")
+
+    monkeypatch.setattr(run_benchmarks, "run", run)
+    result = run_benchmarks._run_benchmark_pass(
+        entry={
+            "interactive_tcl": str(entry),
+            "replay_tcl": "live",
+            "strut_tcl_bundle": str(source),
+            "replay_files": ["values.out", "report.out"],
+        },
+        engine="strut",
+        target=target,
+        launch=[str(tmp_path / "strut")],
+        env={},
+        verbose=False,
+        repeat=2,
+        warmup=1,
+    )
+    assert result["repeats"] == 2
+    assert (target / "values.out").read_text() == "42\n"
+    assert entry.read_text() == "puts initial\n"
+
+
+@pytest.mark.parametrize(
+    ("index", "options", "files", "error"),
+    [
+        ({}, {}, {"unrelated.out": "1\n"}, "recorder output is missing"),
+        (
+            {},
+            {"replay_files": ["expected.out"]},
+            {"unrelated.out": "1\n"},
+            "declared output is missing: expected.out",
+        ),
+        (
+            {"missing.out": {}},
+            {"replay_files": ["expected.out"]},
+            {"expected.out": ""},
+            "recorder output is missing",
+        ),
+        (
+            {},
+            {"replay_empty_query_rows": {"query.out": 2}},
+            {"query.out": "\n"},
+            "expected 2 blank rows: query.out",
+        ),
+        (
+            {},
+            {"replay_empty_query_rows": {"query.out": 2}},
+            {"query.out": "1\n\n"},
+            "expected 2 blank rows: query.out",
+        ),
+    ],
+)
+def test_replay_checks_every_required_output(tmp_path, index, options, files, error):
+    (tmp_path / ".direct_tcl_recorders.json").write_text(json.dumps(index))
+    for path, contents in files.items():
+        (tmp_path / path).write_text(contents)
+    with pytest.raises(ValueError, match=error):
+        run_benchmarks._check_replay_outputs(options, tmp_path, tmp_path)
+
+
+def test_replay_accepts_declared_empty_query_files(tmp_path):
+    (tmp_path / ".direct_tcl_recorders.json").write_text("{}")
+    (tmp_path / "empty.out").write_text("")
+    (tmp_path / "blank-rows.out").write_text("\n\n")
+    run_benchmarks._check_replay_outputs(
+        {"replay_empty_query_rows": {"empty.out": 0, "blank-rows.out": 2}},
+        tmp_path,
+        tmp_path,
+    )
 
 
 def test_wall_time_opensees_requires_completion_marker(monkeypatch, tmp_path):

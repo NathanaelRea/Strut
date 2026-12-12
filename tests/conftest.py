@@ -62,7 +62,14 @@ def missing_pinned_fixtures(prefixes: tuple[str, ...] = ()) -> tuple[str, ...]:
             status = setup.file_status(entry)
             if status:
                 problems.append(f"tests/fixtures/opensees/{entry['path']}: {status}")
+    selected_paths = {tree["path"] for tree in setup.selected_trees(manifest)}
     for entry in manifest["trees"]:
+        # Broad bundle markers can cover siblings of the opt-in examples.
+        # Require an optional tree only when the marker points into that tree.
+        if entry["path"] not in selected_paths and not any(
+            PurePosixPath(prefix).is_relative_to(entry["path"]) for prefix in prefixes
+        ):
+            continue
         if _overlaps(entry["path"], prefixes):
             status = setup.tree_status(entry)
             if status:
@@ -76,6 +83,10 @@ def pytest_sessionstart(session: pytest.Session) -> None:
 
 
 def pytest_configure(config: pytest.Config) -> None:
+    config.addinivalue_line(
+        "markers",
+        "source_example: workload enabled by STRUT_RUN_SOURCE_EXAMPLES=1",
+    )
     config.addinivalue_line(
         "markers",
         "self_compiling_mojo: builds a standalone Mojo program without CI solver artifacts",
@@ -92,6 +103,15 @@ def pytest_configure(config: pytest.Config) -> None:
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]):
     # Let pytest apply -m and -k before assigning the selected tests to shards.
     yield
+    if os.getenv("STRUT_RUN_SOURCE_EXAMPLES", "1") != "1":
+        source_examples = [
+            item for item in items if item.get_closest_marker("source_example")
+        ]
+        if source_examples:
+            items[:] = [
+                item for item in items if not item.get_closest_marker("source_example")
+            ]
+            config.hook.pytest_deselected(items=source_examples)
     shard = os.getenv("STRUT_TEST_SHARD")
     if shard is None:
         return
@@ -126,9 +146,13 @@ def pytest_runtest_setup(item: pytest.Item) -> None:
         if problems:
             listed = "; ".join(problems[:3])
             more = f"; ... and {len(problems) - 3} more" if len(problems) > 3 else ""
+            command = _INSTALL_COMMAND
+            if any(
+                "/upstream/OpenSeesSource/EXAMPLES/" in problem for problem in problems
+            ):
+                command = f"STRUT_RUN_SOURCE_EXAMPLES=1 {command}"
             pytest.skip(
-                f"pinned test fixtures not installed ({listed}{more}); "
-                f"run: {_INSTALL_COMMAND}"
+                f"pinned test fixtures not installed ({listed}{more}); run: {command}"
             )
 
 

@@ -3,12 +3,32 @@ from engine_api.case_builder import CaseBuilder, require_builder
 from engine_api.builder.analysis import finish_static_analysis
 from engine_api.builder.model import finish
 from engine_api.builder.patterns_state import SeriesDefinition
-from solver.run_case.input_types import SolverAttemptInput, StageInput
+from solver.run_case.input_types import (
+    SolverAttemptInput,
+    StageInput,
+    analysis_system_tag,
+    numberer_tag,
+)
 from solver.run_case.main import run_case_input
 from solver.run_case.precheck import precheck_typed_case
 from solver.run_case.session import SessionProgress
 from strut_io import CaseSourceInfo
-from tag_types import AnalysisAlgorithmTag, AnalysisTypeTag, ConstraintHandlerTag
+from tag_types import (
+    AnalysisAlgorithmTag,
+    AnalysisSystemTag,
+    AnalysisTypeTag,
+    ConstraintHandlerTag,
+    NumbererTag,
+)
+
+
+def rocking_arpack_configured(self: CaseBuilder, arpack: Bool) -> Bool:
+    return (
+        arpack
+        and analysis_system_tag(self.analysis_state.system) == AnalysisSystemTag.UmfPack
+        and numberer_tag(self.analysis_state.numberer) == NumbererTag.RCM
+        and self.input.analysis.constraints_tag == ConstraintHandlerTag.Transformation
+    )
 
 
 def modal_stage(modes: Int, standard: Bool, largest: Bool) -> StageInput:
@@ -38,9 +58,9 @@ def append_final_modal_stage(mut self: CaseBuilder):
 
 
 def solve_eigen(
-    mut self: CaseBuilder, modes: Int, standard: Bool, largest: Bool
+    mut self: CaseBuilder, modes: Int, standard: Bool, largest: Bool, arpack: Bool = True
 ) raises -> List[Float64]:
-    var use_engine = standard or (self.dimension == 3 and self.dofs == 6)
+    var use_engine = standard or self.dimension == 3
     if self.input.analysis.tcl_static_plain_handler and len(self.input.stages) > 0:
         ref prior = self.input.stages[len(self.input.stages) - 1]
         use_engine = use_engine or len(prior.pattern.sp_constraints) > 0
@@ -69,6 +89,7 @@ def solve_eigen(
                 "elasticTubularJoint",
                 "dispBeamColumnInt",
                 "zeroLengthRocking",
+                "RockingBC",
                 "linearElasticSpring",
                 "inerter",
                 "FSIFluidElement2D",
@@ -90,9 +111,9 @@ def solve_eigen(
                 )
             )
         )
-    var values = engine_modes(self, modes, standard, largest) if use_engine else planar_modes(
-        self, modes, largest
-    )
+    var values = engine_modes(
+        self, modes, standard, largest, arpack
+    ) if use_engine else planar_modes(self, modes, largest)
     require_builder(len(values) == modes)
     self.analysis_state.eigen_modes = modes
     self.analysis_state.eigen_standard = standard
@@ -102,7 +123,7 @@ def solve_eigen(
 
 
 def engine_modes(
-    self: CaseBuilder, modes: Int, standard: Bool, largest: Bool
+    self: CaseBuilder, modes: Int, standard: Bool, largest: Bool, arpack: Bool = True
 ) raises -> List[Float64]:
     require_builder(len(self.nodes) > 0)
     var snapshot = CaseBuilder()
@@ -141,6 +162,7 @@ def engine_modes(
     snapshot.input.stages = self.input.stages.copy()
     var modal = modal_stage(modes, standard, largest)
     modal.analysis.tcl_static_plain_handler = self.input.analysis.tcl_static_plain_handler
+    modal.analysis.rocking_arpack = rocking_arpack_configured(self, arpack)
     snapshot.input.stages.append(modal^)
     finish_static_analysis(snapshot)
     var input = finish(snapshot, True)

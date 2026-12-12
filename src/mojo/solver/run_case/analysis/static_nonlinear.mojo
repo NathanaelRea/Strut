@@ -1,3 +1,4 @@
+from tag_types import NumbererTag
 from solver.run_case.recorder import RecorderMode, RecorderSampler, records_each_algorithm_update
 from solver.assembly.context import (
     ActiveElementLoadState,
@@ -8,6 +9,7 @@ from solver.assembly.context import (
 from solver.run_case.analysis_context import AnalysisDomain, AnalysisModel, AnalysisStepBase
 from tag_types import ConstraintHandlerTag
 from solver.reorder import uses_single_rank_graph_numberer, single_rank_equations
+from solver.rocking_numeric import has_rocking_umfpack
 from solver.run_case.joint2d_transform import (
     Joint2DStep,
     project_joint2d_arms,
@@ -40,6 +42,9 @@ from elements import (
     invalidate_force_beam_column2d_load_cache,
 )
 from std.os import abort, getenv
+from std.math import hypot
+from elements.beam_loads import beam2d_basic_fixed_end_and_reactions
+from elements.utils import _beam2d_transform_force_local_to_global_in_place
 
 from solver.assembly.frame3d_scratch import (
     Frame3dAssemblyScratch,
@@ -99,6 +104,7 @@ from solver.profile import (
 from solver.simd_contiguous import dot_float64_contiguous, sum_sq_float64_contiguous
 from solver.run_case.input_types import (
     AnalysisInput,
+    ElementLoadInput,
     is_arc_length_integrator,
     RecorderInput,
     SolverAttemptInput,
@@ -107,6 +113,7 @@ from tag_types import (
     AnalysisAlgorithmTag,
     AnalysisSystemTag,
     ElementTypeTag,
+    GeomTransfTag,
     IntegratorTypeTag,
     NonlinearAlgorithmMode,
     NonlinearTestTypeTag,
@@ -122,7 +129,7 @@ from solver.run_case.helpers import (
     _has_recorder_type,
     _write_run_progress_throttled,
 )
-from solver.run_case.load_state import StageLoads
+from solver.run_case.load_state import StageLoads, build_active_element_load_state
 from solver.run_case.nonlinear_bfgs import BFGSHistory, bfgs_update_count, is_bfgs
 from solver.run_case.nonlinear_broyden import BroydenHistory, default_broyden_count
 from solver.run_case.nonlinear_solver_chain import resolve_solver_chain
@@ -130,6 +137,88 @@ from solver.run_case.nonlinear_krylov import (
     default_krylov_max_dim,
     KrylovHistory,
 )
+
+
+def _planar_beam_reference_reactions(
+    assembly: AssemblyModel,
+    loads: StageLoads[_],
+    beam_indices: List[Int],
+    load_increment: Float64,
+    u: List[Float64],
+) raises -> List[Float64]:
+    # DomainChanged applies the new element loads before requesting the
+    # resisting force. The force-based section resultants are still cached.
+    var no_constant_loads: List[ElementLoadInput] = []
+    var increment = build_active_element_load_state(
+        no_constant_loads,
+        loads.pattern_elements,
+        load_increment,
+        assembly.typed_elements,
+        assembly.elem_id_to_index,
+        assembly.ndm,
+        assembly.ndf,
+    )
+    var reactions: List[Float64] = []
+    reactions.resize(len(u), 0.0)
+    var force: List[Float64] = []
+    force.resize(6, 0.0)
+    for e in beam_indices:
+        ref offsets = increment.elem_load_offsets
+        if offsets[e] == offsets[e + 1]:
+            continue
+        var kind = assembly.elem_type_tags[e]
+        if kind not in [ElementTypeTag.ForceBeamColumn2d, ElementTypeTag.DispBeamColumn2d]:
+            continue
+        var n = assembly.elem_node_offsets[e]
+        var i = assembly.elem_node_pool[n]
+        var j = assembly.elem_node_pool[n + 1]
+        var dx = assembly.node_x[j] - assembly.node_x[i]
+        var dy = assembly.node_y[j] - assembly.node_y[i]
+        var length = hypot(dx, dy)
+        var c = dx / length
+        var s = dy / length
+        var (axial, moment_i, moment_j, px, py_i, py_j) = beam2d_basic_fixed_end_and_reactions(
+            increment.element_loads,
+            offsets,
+            increment.elem_load_pool,
+            e,
+            1.0,
+            length,
+        )
+        var start = assembly.elem_dof_offsets[e]
+        force[0] = px
+        force[1] = py_i
+        force[2] = 0.0
+        force[3] = 0.0
+        force[4] = py_j
+        force[5] = 0.0
+        if kind == ElementTypeTag.DispBeamColumn2d:
+            var geom = assembly.elem_geom_tags[e]
+            var dux = u[assembly.elem_dof_pool[start + 3]] - u[assembly.elem_dof_pool[start]]
+            var duy = u[assembly.elem_dof_pool[start + 4]] - u[assembly.elem_dof_pool[start + 1]]
+            var along = c * dux + s * duy
+            var across = -s * dux + c * duy
+            var end_x = -axial
+            var end_y = (moment_i + moment_j) / length
+            if geom == GeomTransfTag.Corotational:
+                var deformed_length = hypot(length + along, across)
+                var cos_alpha = (length + along) / deformed_length
+                var sin_alpha = across / deformed_length
+                var shear = (moment_i + moment_j) / deformed_length
+                end_x = -axial * cos_alpha - shear * sin_alpha
+                end_y = -axial * sin_alpha + shear * cos_alpha
+            elif geom == GeomTransfTag.PDelta:
+                end_y -= axial * across / length
+            force[0] += end_x
+            force[1] += end_y
+            force[2] = moment_i
+            force[3] -= end_x
+            force[4] -= end_y
+            force[5] = moment_j
+        _beam2d_transform_force_local_to_global_in_place(force, c, s)
+        for dof in range(6):
+            reactions[assembly.elem_dof_pool[start + dof]] += force[dof]
+    return reactions^
 
 
 def _solve_displacement_control_augmented_from_factorized_backend(
@@ -142,12 +231,38 @@ def _solve_displacement_control_augmented_from_factorized_backend(
     mut solution_aug: List[Float64],
     mut rhs_solve: List[Float64],
     mut load_solve: List[Float64],
+    exact_update: Bool = False,
+    predictor: Bool = False,
 ) -> Bool:
     var free_count = len(rhs_free)
     if len(load_column_free) != free_count:
         abort("DisplacementControl load column size mismatch")
     if len(control_row) == 0 and (control_free < 0 or control_free >= free_count):
         abort("DisplacementControl control free index out of range")
+    if exact_update and len(control_row) == 0:
+        var reference = load_column_free.copy()
+        for i in range(free_count):
+            reference[i] = -reference[i]
+        if not predictor:
+            solve(backend, rhs_free, rhs_solve)
+        solve(backend, reference, load_solve)
+        var denominator = load_solve[control_free]
+        if denominator == 0.0:
+            return False
+        var delta_lambda: Float64
+        if predictor:
+            delta_lambda = disp_constraint_rhs / denominator
+            for i in range(free_count):
+                solution_aug[i] = load_solve[i] * delta_lambda
+        else:
+            delta_lambda = -rhs_solve[control_free] / denominator
+            for i in range(free_count):
+                solution_aug[i] = rhs_solve[i] + delta_lambda * load_solve[i]
+        solution_aug[free_count] = delta_lambda
+        # Accelerated corrections reuse the solved negative load column.
+        for i in range(free_count):
+            load_solve[i] = -load_solve[i]
+        return True
     solve(backend, rhs_free, rhs_solve)
     solve(backend, load_column_free, load_solve)
     return _apply_displacement_control(
@@ -157,6 +272,7 @@ def _solve_displacement_control_augmented_from_factorized_backend(
         control_row,
         disp_constraint_rhs,
         solution_aug,
+        exact_update,
     )
 
 
@@ -167,6 +283,7 @@ def _apply_displacement_control(
     control_row: List[Float64],
     disp_constraint_rhs: Float64,
     mut solution_aug: List[Float64],
+    exact_update: Bool = False,
 ) -> Bool:
     var free_count = len(rhs_solve)
     var control_rhs: Float64
@@ -187,7 +304,7 @@ def _apply_displacement_control(
     # The bordered equation prescribes this entry exactly. Avoid
     # cancellation when the two solved vectors have large components here.
     # A slaved control DOF (control_row) has no single free entry to pin.
-    if len(control_row) == 0:
+    if len(control_row) == 0 and not exact_update:
         solution_aug[control_free] = disp_constraint_rhs
     solution_aug[free_count] = delta_lambda
     return True
@@ -278,8 +395,20 @@ def _static_displacement_control_residual(
     )
     if has_transformation_mpc:
         F_int = _collapse_vector_by_mpc(F_int, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool)
-    for i in range(free_count):
-        residual_aug[i] = F_const_free[i] + load_scale * F_pattern_free[i] - F_int[free[i]]
+    if loads.has_uniform_excitation():
+        var active: List[Float64] = []
+        loads.static_excitation_at(
+            domain_time,
+            has_transformation_mpc,
+            mpc_coeff_pool,
+            active,
+            assembly_state.shell_cache.frame_masses,
+        )
+        for i in range(free_count):
+            residual_aug[i] = active[free[i]] - F_int[free[i]]
+    else:
+        for i in range(free_count):
+            residual_aug[i] = F_const_free[i] + load_scale * F_pattern_free[i] - F_int[free[i]]
     residual_aug[free_count] = attempt_target - u[control_idx]
 
 
@@ -341,6 +470,7 @@ def run_static_nonlinear_load_control(
     ref fiber_section3d_index_by_id = model.assembly.fiber_section3d_index_by_id
     ref layered_shell_section_defs = model.assembly.layered_shell_section_defs
     ref shell_cache = domain.assembly.shell_cache
+    shell_cache.continuum.set_rocking_dynamic(False)
     var total_dofs = model.total_dofs
     ref prescribed_dofs = model.prescribed_dofs
     ref prescribed_values = model.prescribed_values
@@ -426,7 +556,12 @@ def run_static_nonlinear_load_control(
     var penalty = PenaltyConstraints()
     var penalty_free: List[Int] = []
     var penalty_free_index: List[Int] = []
-    var parallel_numbering = uses_single_rank_graph_numberer(analysis.numberer_tag)
+    var rocking = len(shell_cache.continuum.rocking_entries) != 0
+    var numberer = (
+        NumbererTag.ParallelRCM if rocking
+        and analysis.numberer_tag == NumbererTag.RCM else analysis.numberer_tag
+    )
+    var parallel_numbering = uses_single_rank_graph_numberer(numberer)
     if use_penalty:
         if analysis.penalty_sp <= 0.0 or analysis.penalty_mp <= 0.0:
             abort("Penalty coefficients must be positive")
@@ -446,7 +581,7 @@ def run_static_nonlinear_load_control(
         if use_penalty:
             extra = penalty_mp_rows.reordering_edges()
         var parallel = single_rank_equations(
-            analysis.numberer_tag,
+            numberer,
             typed_nodes,
             typed_elements,
             ndf,
@@ -521,6 +656,7 @@ def run_static_nonlinear_load_control(
             runtime_metrics.active_nnz = 0
             runtime_metrics.active_profile_size = 0
     var backend = LinearSolverBackend()
+    backend.use_rocking_umfpack = rocking and has_rocking_umfpack()
     # Thermal shells count the sweeps that form a tangent, so they keep it.
     var tangent_sweeps_counted = model.assembly.state_counts_tangent_sweeps()
     var native_direct_backend_available = (
@@ -811,6 +947,7 @@ def run_static_nonlinear_load_control(
         if retry_attempt_count > 1 or session.enabled:
             domain.save_step_base(step_base)
         var converged = False
+        var converged_with_linear = False
         var attempt_algorithm_tag = primary_algorithm_tag
         var attempt_algorithm_mode = primary_algorithm_mode
         var attempt_line_search = primary_line_search
@@ -1486,6 +1623,7 @@ def run_static_nonlinear_load_control(
                 profile.close(PROFILE_FRAME_NONLINEAR_ITER)
                 if linear:
                     converged = True
+                    converged_with_linear = True
                     step_converged_iters = completed_updates
                     break
                 elif express:
@@ -1522,6 +1660,13 @@ def run_static_nonlinear_load_control(
         var evaluations = 2 if record_updated_shell_reactions else 1
         for evaluation in range(evaluations if converged else 0):
             if len(F_int_reaction) == 0 or evaluation > 0:
+                var linear_quad = converged_with_linear and evaluation == 0
+                if linear_quad:
+                    for i in range(len(shell_cache.quads)):
+                        ref quad = shell_cache.quads[i]
+                        quad.preserve_linear_soil_stress = (
+                            quad.pressure_dependent_definition >= 0 and quad.stage == 0
+                        )
                 F_int_reaction = assemble_internal_forces_typed_soa(
                     model.assembly,
                     domain.assembly,
@@ -1536,6 +1681,9 @@ def run_static_nonlinear_load_control(
                     domain_time=load_control_time,
                     update_bearing=evaluation == 0,
                 )
+                if linear_quad:
+                    for i in range(len(shell_cache.quads)):
+                        shell_cache.quads[i].preserve_linear_soil_stress = False
             if evaluation > 0:
                 break
             if bearing_update_failed(
@@ -1693,6 +1841,7 @@ def run_static_nonlinear_displacement_control(
     ref fiber_section3d_index_by_id = model.assembly.fiber_section3d_index_by_id
     ref layered_shell_section_defs = model.assembly.layered_shell_section_defs
     ref shell_cache = domain.assembly.shell_cache
+    shell_cache.continuum.set_rocking_dynamic(False)
     var total_dofs = model.total_dofs
     ref constrained = model.constrained
     ref penalty_mp_rows = model.penalty_mp_rows
@@ -1799,13 +1948,18 @@ def run_static_nonlinear_displacement_control(
         for node in range(node_count):
             for dof in range(1, typed_nodes[node].ndf + 1):
                 penalty_free.append(node_dof_index(node, dof, ndf))
-    var parallel_numbering = uses_single_rank_graph_numberer(analysis.numberer_tag)
+    var rocking = len(shell_cache.continuum.rocking_entries) != 0
+    var numberer = (
+        NumbererTag.ParallelRCM if rocking
+        and analysis.numberer_tag == NumbererTag.RCM else analysis.numberer_tag
+    )
+    var parallel_numbering = uses_single_rank_graph_numberer(numberer)
     if parallel_numbering:
         var extra: List[Int] = []
         if use_penalty:
             extra = penalty_mp_rows.reordering_edges()
         var parallel = single_rank_equations(
-            analysis.numberer_tag,
+            numberer,
             typed_nodes,
             typed_elements,
             ndf,
@@ -1831,6 +1985,7 @@ def run_static_nonlinear_displacement_control(
     F_int.resize(total_dofs, 0.0)
 
     var backend = LinearSolverBackend()
+    backend.use_rocking_umfpack = rocking and has_rocking_umfpack()
     # Thermal shells count the sweeps that form a tangent, so they keep it.
     var tangent_sweeps_counted = model.assembly.state_counts_tangent_sweeps()
     var native_direct_backend_available = (
@@ -2064,6 +2219,8 @@ def run_static_nonlinear_displacement_control(
             current_du_step = session.displacement_increment.value()
             du_last_iters = session.displacement_iterations
 
+    var uniform_excitation = loads.has_uniform_excitation()
+    var excitation_load: List[Float64] = []
     var load_factor = analysis.start_time
     var path_previous_increment = session.path_increment
     var has_pattern_reference_load = False
@@ -2081,6 +2238,7 @@ def run_static_nonlinear_displacement_control(
         abort(integrator_name + " reference load is zero")
     if (
         not has_pattern_reference_load
+        and not uniform_excitation
         and len(loads.pattern_elements) == 0
         and not has_fiber_beam_column2d
     ):
@@ -2097,18 +2255,28 @@ def run_static_nonlinear_displacement_control(
     sol_aug.resize(aug_size, 0.0)
     var aug_load_column_free: List[Float64] = []
     aug_load_column_free.resize(free_count, 0.0)
+    var has_planar_beam_reference = False
+    for load in loads.pattern_elements:
+        var element = model.assembly.elem_id_to_index[load.element]
+        if model.assembly.elem_type_tags[element] in [
+            ElementTypeTag.ForceBeamColumn2d,
+            ElementTypeTag.DispBeamColumn2d,
+        ]:
+            has_planar_beam_reference = True
+            break
     # Live Tcl supplies the committed domain time. Independent batch stages
     # may restart pseudo-time while carrying the prior displacement state.
     var establish_reference = (
         not path_active
         and (
             session.enabled
+            or uniform_excitation
             or use_domain_reference
             or signed_bounds
             or initial_predictor
             or getenv("STRUT_TCL_REPLAY") != ""
         )
-        and len(loads.pattern_elements) == 0
+        and (len(loads.pattern_elements) == 0 or has_planar_beam_reference)
         and len(session.displacement_reference) != free_count
     )
     if not path_active and len(session.displacement_reference) == free_count:
@@ -2286,19 +2454,30 @@ def run_static_nonlinear_displacement_control(
         var failure_status = -3
         # Even a zero increment takes a predictor and equilibrium corrections.
         var zero_increment = not path_active and not has_explicit_targets and current_du_step == 0.0
+        var pending_live_increment = (
+            session.enabled and not path_active and not has_explicit_targets
+        )
+        var prescribed_increment = rocking and not path_active and not has_explicit_targets
         while True:
             var remaining = hs.length if hs_active else target - u[control_idx]
-            # `min_du` is the cutback floor, not the target-reached tolerance.
-            # Using it here skips exact-size displacement steps whenever
-            # `remaining == min_du`, which is common for fixed-increment pushover.
-            if not project_line_search and abs(remaining) <= target_tol and not zero_increment:
+            # Each live increment takes a predictor before checking whether
+            # a successful cutback reached the target.
+            if (
+                not project_line_search
+                and abs(remaining) <= target_tol
+                and not zero_increment
+                and not pending_live_increment
+            ):
                 break
+            pending_live_increment = False
 
             domain.save_step_displacement(step_base)
             if retry_attempt_count > 1 or max_cutbacks > 0 or session.enabled:
                 domain.save_element_step_base(step_base)
             var lambda_base = load_factor
-            var attempt_du = remaining
+            # The first predictor uses the integrator increment directly.
+            var attempt_du = current_du_step if prescribed_increment else remaining
+            prescribed_increment = False
             var attempt_ok = False
 
             for cutback_idx in range(max_cutbacks + 1):
@@ -2488,6 +2667,9 @@ def run_static_nonlinear_displacement_control(
                             # calling updateDomain. Retain the ASD stress and tangent
                             # evaluated at the preceding accepted time increment.
                             shell_cache.reuse_asd_1d_response = not path_active
+                            shell_cache.continuum.use_committed_rocking_tangent(
+                                not establish_reference
+                            )
                             shell_cache.set_cyclic_soil_trial_mode(
                                 not establish_reference, establish_reference
                             )
@@ -2599,6 +2781,7 @@ def run_static_nonlinear_displacement_control(
                                 )
                         if is_predictor:
                             shell_cache.reuse_asd_1d_response = False
+                            shell_cache.continuum.use_committed_rocking_tangent(False)
                             shell_cache.set_cyclic_soil_trial_mode(False, False)
                         profile.close(PROFILE_FRAME_ASSEMBLE_STIFFNESS)
 
@@ -2628,6 +2811,16 @@ def run_static_nonlinear_displacement_control(
                         if use_penalty and refresh_tangent:
                             for slot in range(len(penalty.stiffness)):
                                 sparse_assembler.values[slot] += penalty.stiffness[slot]
+                        if uniform_excitation:
+                            loads.static_excitation_at(
+                                load_factor,
+                                has_transformation_mpc,
+                                mpc_coeff_pool,
+                                excitation_load,
+                                shell_cache.frame_masses,
+                            )
+                            for i in range(free_count):
+                                F_const_free[i] = excitation_load[free[i]]
                         var load_ext_scale = load_scale
                         if iteration_algorithm_mode == NonlinearAlgorithmMode.Newton:
                             if refresh_tangent:
@@ -2749,7 +2942,11 @@ def run_static_nonlinear_displacement_control(
                         for i in range(free_count):
                             rhs_aug[i] = R_f[i]
                         rhs_aug[free_count] = (
-                            0.0 if path_active else attempt_target - u[control_idx]
+                            0.0 if path_active
+                            or (
+                                rocking and not is_predictor
+                            ) else attempt_du if rocking else attempt_target
+                            - u[control_idx]
                         )
 
                         profile.open(PROFILE_FRAME_SOLVE_NONLINEAR)
@@ -2921,12 +3118,43 @@ def run_static_nonlinear_displacement_control(
                                     var unit_load_scale = load_scale_derivative * (
                                         load_factor + 1.0
                                     )
-                                    for i in range(free_count):
-                                        aug_load_column_free[i] = (
-                                            F_const_free[i]
-                                            + unit_load_scale * F_pattern_free[i]
-                                            - F_int[free[i]]
+                                    if uniform_excitation:
+                                        loads.static_excitation_at(
+                                            load_factor + 1.0,
+                                            has_transformation_mpc,
+                                            mpc_coeff_pool,
+                                            excitation_load,
+                                            shell_cache.frame_masses,
                                         )
+                                        for i in range(free_count):
+                                            aug_load_column_free[i] = (
+                                                excitation_load[free[i]] - F_int[free[i]]
+                                            )
+                                    else:
+                                        for i in range(free_count):
+                                            aug_load_column_free[i] = (
+                                                F_const_free[i]
+                                                + unit_load_scale * F_pattern_free[i]
+                                                - F_int[free[i]]
+                                            )
+                                    if has_planar_beam_reference:
+                                        var reference_reactions = _planar_beam_reference_reactions(
+                                            model.assembly,
+                                            loads,
+                                            frame2d_elem_indices,
+                                            load_scale_derivative,
+                                            u,
+                                        )
+                                        if has_transformation_mpc:
+                                            _collapse_vector_by_mpc_reusing(
+                                                reference_reactions,
+                                                mpc_row_offsets,
+                                                mpc_dof_pool,
+                                                mpc_coeff_pool,
+                                                mpc_force_work,
+                                            )
+                                        for i in range(free_count):
+                                            aug_load_column_free[i] -= reference_reactions[free[i]]
                                     if use_penalty:
                                         penalty.update_targets(
                                             load_factor + 1.0,
@@ -2961,6 +3189,8 @@ def run_static_nonlinear_displacement_control(
                                         sol_aug,
                                         aug_rhs_solve,
                                         aug_load_solve,
+                                        rocking,
+                                        is_predictor,
                                     )
                                 )
                         profile.close(PROFILE_FRAME_SOLVE_NONLINEAR)
@@ -3032,7 +3262,7 @@ def run_static_nonlinear_displacement_control(
                                 ):
                                     break
 
-                        if not path_active and len(control_row) == 0:
+                        if not rocking and not path_active and len(control_row) == 0:
                             # A slaved control DOF is met through control_row
                             # in the augmented solve instead.
                             sol_aug[control_free] = rhs_aug[free_count]
@@ -3046,7 +3276,7 @@ def run_static_nonlinear_displacement_control(
                             var du = sol_aug[i] * update_eta
                             var value = u[idx] + du
                             u[idx] = value
-                        if not path_active:
+                        if not path_active and not rocking:
                             u[control_idx] = attempt_target
                         load_factor += sol_aug[free_count] * update_eta
                         if adaptive_du and not path_active:
@@ -3472,7 +3702,16 @@ def run_static_nonlinear_displacement_control(
 
         var final_load_scale = load_scale_derivative * load_factor
         if has_reaction_recorder:
-            loads.reference_nodal[False](final_load_scale, F_step)
+            if uniform_excitation:
+                loads.static_excitation_at(
+                    load_factor,
+                    has_transformation_mpc,
+                    mpc_coeff_pool,
+                    F_step,
+                    shell_cache.frame_masses,
+                )
+            else:
+                loads.reference_nodal[False](final_load_scale, F_step)
         if has_pattern_element_loads:
             active_element_load_state = loads.reference_elements(final_load_scale)
         profile.open(PROFILE_FRAME_UNIAXIAL_COPY_RESET)

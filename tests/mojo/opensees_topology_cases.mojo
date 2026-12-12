@@ -151,6 +151,7 @@ def test_time_series_options_and_uniform_excitation() raises:
     ref paired = input.time_series[3]
     assert_equal(paired.tag, 7)
     assert_equal(paired.time_count, 2)
+    assert_true(paired.sorted_path_times)
     assert_equal(paired.values_count, 2)
     assert_equal(input.time_series_times[paired.time_offset + 1], 1.5)
     assert_equal(input.time_series_values[paired.values_offset + 1], 8.0)

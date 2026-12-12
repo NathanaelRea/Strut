@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 import argparse
-from contextlib import ExitStack
 import hashlib
 import json
 import math
 import os
 import shutil
 import subprocess
-from pathlib import Path
 import sys
+from contextlib import ExitStack
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -28,6 +29,28 @@ def ensure_clean_dir(path: Path) -> None:
     if path.exists():
         shutil.rmtree(path)
     path.mkdir(parents=True, exist_ok=True)
+
+
+def _strut_parity_env(repo_root, case_root, env, cleanup):
+    if sys.platform != "linux":
+        return env
+
+    from run_benchmarks import _opensees_binary
+
+    openblas = _opensees_binary(repo_root).parent.parent / "lib" / "libopenblas.so.0"
+    if not openblas.is_file():
+        return env
+
+    # RockingBC is ULP-sensitive, so Strut and the reference must share a LAPACK build.
+    generated = case_root / "generated"
+    generated.mkdir(parents=True, exist_ok=True)
+    shim = cleanup.enter_context(TemporaryDirectory(prefix="openblas-", dir=generated))
+    for soname in ("libopenblas.so.0", "libblas.so.3", "liblapack.so.3"):
+        (Path(shim) / soname).symlink_to(openblas)
+    library_path = env.get("LD_LIBRARY_PATH")
+    if library_path:
+        shim = os.pathsep.join((shim, library_path))
+    return {**env, "LD_LIBRARY_PATH": shim}
 
 
 def _case_enabled(case_path: Path) -> bool:
@@ -735,6 +758,8 @@ def _run_case(cleanup: ExitStack) -> None:
 
     verbose = os.getenv("STRUT_VERBOSE") == "1"
     env = os.environ.copy()
+    # Use the same BLAS kernel as the pinned reference launcher.
+    env.setdefault("OPENBLAS_CORETYPE", "Haswell")
     case_data = None
     is_interactive_tcl = bool(replay_mode or manifest_data.get("interactive_tcl"))
     if is_tcl:
@@ -810,12 +835,16 @@ def _run_case(cleanup: ExitStack) -> None:
         ]
     # Like OpenSees, Strut writes cwd-relative files (for example `print -file`)
     # into the working directory. Keep them in the case output, not the repo root.
-    run(strut_cmd, env=env, verbose=verbose, cwd=case_root / "strut")
+    strut_env = _strut_parity_env(repo_root, case_root, env, cleanup)
+    run(strut_cmd, env=strut_env, verbose=verbose, cwd=case_root / "strut")
 
     if is_tcl and is_interactive_tcl:
         # Tcl channels write beside the script. Keep declared comparison files
         # together with the solver's recorders before removing the script mirror.
-        for name in manifest_data.get("compare_files", []):
+        for name in (
+            *manifest_data.get("compare_files", []),
+            *manifest_data.get("compare_text_reports", []),
+        ):
             source = runtime_entry_tcl.parent / name
             destination = case_root / "strut" / name
             if not destination.exists() and source.is_file():
@@ -840,7 +869,9 @@ def _run_case(cleanup: ExitStack) -> None:
     )
     if replay_config is not None:
         replay_model = {**case_data, **replay_config.get("model", {})}
-        _run_element_replay(replay_model, replay_config, case_root, uv, env, verbose)
+        _run_element_replay(
+            replay_model, replay_config, case_root, uv, strut_env, verbose
+        )
 
     run(
         [

@@ -10,6 +10,26 @@ struct IntegratedFiber(ImplicitlyCopyable):
     var material: Int
 
 
+@fieldwise_init
+struct WideFlangeDefinition(ImplicitlyCopyable, Movable):
+    var material: Int
+    var dimensions: SIMD[DType.float64, 4]
+    var counts: SIMD[DType.int, 4]
+
+    def fibers(self) -> List[IntegratedFiber]:
+        return wide_flange_fibers(
+            self.material,
+            self.dimensions[0],
+            self.dimensions[1],
+            self.dimensions[2],
+            self.dimensions[3],
+            self.counts[0],
+            self.counts[1],
+            self.counts[2],
+            self.counts[3],
+        )
+
+
 def wide_flange_fibers(
     material: Int,
     depth: Float64,

@@ -10,6 +10,7 @@ from materials.uniaxial.min_max import StrainLimits
 from materials.uniaxial.multilinear import StressStrainPoint
 from sections.fiber_compact_history import CompactKind, FiberFallbackPoints, FiberPointResponse
 from materials.uniaxial.catalogue import (
+    lower_concrete,
     lower_concrete04,
     lower_elastic_pp,
     lower_elastic_pp_gap,
@@ -44,7 +45,7 @@ from sections.fiber3d import (
     fiber_section3d_set_trial_instance,
     fiber_section3d_runtime_reserve_instances,
 )
-from sections.fiber_kernels import fiber_same_bits
+from sections.fiber_kernels import _concrete02_tens_envlp_simd, fiber_same_bits
 from sections.thermal_profile2d import ThermalProfile2d
 from solver.simd_contiguous import FLOAT64_SIMD_WIDTH
 from std.testing import assert_equal, assert_false, assert_true
@@ -52,6 +53,7 @@ from tag_types import UniMaterialTypeTag
 
 
 def main() raises:
+    _test_concrete02_without_tension()
     assert_equal(fiber_history_parse_cache_size("98304K\n"), 96 * 1024 * 1024)
     assert_equal(fiber_history_parse_cache_size("32M"), 32 * 1024 * 1024)
     assert_equal(fiber_history_parse_cache_size(""), 32 * 1024 * 1024)
@@ -629,3 +631,18 @@ def _compare_flat_steel_trial[
         uniaxial_set_trial_strain(definitions[i], states[i], strain)
         assert_true(fiber_same_bits(responses[i][0], states[i].sig_t))
         assert_true(fiber_same_bits(responses[i][1], states[i].tangent_t))
+
+
+def _test_concrete02_without_tension() raises:
+    var material = lower_concrete[True, True](-4.0, -0.002, -0.8, -0.006, (0.1, 0.0, 0.0))
+    var envelope = _concrete02_tens_envlp_simd[2](
+        SIMD[DType.float64, 2](material.p0),
+        SIMD[DType.float64, 2](material.p1),
+        SIMD[DType.float64, 2](material.p5),
+        SIMD[DType.float64, 2](material.p6),
+        SIMD[DType.float64, 2](0.0, 0.001),
+    )
+    assert_equal(envelope[0][0], 0.0)
+    assert_equal(envelope[1][0], 4000.0)
+    assert_equal(envelope[0][1], 0.0)
+    assert_equal(envelope[1][1], 1.0e-10)

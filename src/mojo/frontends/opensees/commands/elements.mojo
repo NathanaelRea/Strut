@@ -20,7 +20,12 @@ from elements.py_macro2d import PyMacroParameters
 from std.utils import StaticTuple
 from .contact_elements import contact_element, pile_toe
 from .beam_integration import define_hinge_integration, define_user_hinge, define_moment_integration
-from engine_api.builder.beam_integration import RegularizedHinge, element_quadrature
+from engine_api.builder.beam_integration import (
+    HingeIntegration,
+    RegularizedHinge,
+    element_quadrature,
+    hinge_quadrature,
+)
 from engine_api.builder.nodes import add_node
 from .joint2d import damage_model, joint2d
 from elements.mvlem import MVLEMFiber
@@ -111,7 +116,7 @@ def handle[
         define_beam_integration(s, n, args, python)
         return Reply()
     if command in ["block2D", "block3D"]:
-        block(s, n, args, command == "block3D")
+        block(s, n, args, command == "block3D", python)
         return Reply()
     if command == "element":
         expect(n >= 2, "element expects a type")
@@ -490,6 +495,13 @@ def handle[
             var tolerance = 1.0e-14
             var iterations = 100
             var bilinear_period = 1
+            var relaxation = 1.0
+            var min_relaxation = 0.4
+            var tolerance_multiplier = 1.0
+            var normal_limit = 0.1
+            var tangent_limit = 10.0
+            var minimum_step = 1.0e-8
+            var limit_errors = False
             for i in range(12, n, 2):
                 require(i + 1 < n, "RockingBC option requires a value")
                 var option = args.word(i)
@@ -503,6 +515,20 @@ def handle[
                     require(args.integer(i + 1) == 1, "RockingBC alternate normal flexibility mode")
                 elif option == "-blevery":
                     bilinear_period = args.integer(i + 1)
+                elif option == "-af":
+                    relaxation = args.number(i + 1)
+                elif option == "-aflim":
+                    min_relaxation = args.number(i + 1)
+                elif option == "-convlimmult":
+                    tolerance_multiplier = args.number(i + 1)
+                elif option == "-NlimN":
+                    normal_limit = args.number(i + 1)
+                elif option == "-NlimT":
+                    tangent_limit = args.number(i + 1)
+                elif option == "-Dtlim":
+                    minimum_step = args.number(i + 1)
+                elif option == "-errorifNexceeds":
+                    limit_errors = args.integer(i + 1) != 0
                 else:
                     require(False, "RockingBC option is unavailable")
             element.rocking_bc = RockingBCParameters(
@@ -516,6 +542,13 @@ def handle[
                 tolerance,
                 iterations,
                 bilinear_period,
+                relaxation,
+                min(min_relaxation, relaxation),
+                tolerance_multiplier,
+                normal_limit,
+                tangent_limit,
+                minimum_step,
+                limit_errors,
             )
             append_element(s, element^)
             return Reply()
@@ -1607,6 +1640,32 @@ def integrated_beam[
         options = 7
     elif asymmetric and python:
         raise Error(kind + " requires an OpenSeesPy beamIntegration tag")
+    elif (
+        not python
+        and s.dimension == 2
+        and kind == "forceBeamColumn"
+        and specification.count() == 6
+        and specification.token(0) == "HingeRadauTwo"
+    ):
+        var section = specification.integer(1)
+        require(
+            section == specification.integer(3) and section == specification.integer(5),
+            "HingeRadauTwo requires uniform sections",
+        )
+        transform = args.integer(5)
+        var hinge = HingeIntegration(
+            "HingeRadauTwo", specification.number(2), specification.number(4)
+        )
+        quadrature = hinge_quadrature(s, element, hinge)
+        s.elements_state.inline_hinge_integrations[element.id] = hinge^
+        element.integration = "Custom"
+        element.num_int_pts = quadrature.count
+        sections.resize(quadrature.count, section)
+        s.elements_state.uniform_beam_sections[element.id] = section
+        element.section = add_integrated_beam_section(
+            s, sections, False, False, quadrature, uniform_force=True
+        )
+        options = 7
     elif specification.count() == 3:
         transform = args.integer(5)
         element.integration = specification.word(0)
@@ -3314,67 +3373,79 @@ def hinge_beam[A: CommandArgs](mut s: CaseBuilder, n: Int, args: A) raises:
     append_element(s, element^)
 
 
-def spatial_hinge_beam[A: CommandArgs](mut s: CaseBuilder, n: Int, args: A) raises:
-    require(s.dofs == 6 and n >= 16, "3D beamWithHinges argument form")
-    var first = args.integer(5)
-    var last = args.integer(7)
-    require(
-        args.number(6) >= 0.0 and args.number(8) >= 0.0,
-        "3D beamWithHinges hinge lengths",
+def spatial_hinge_beam[A: CommandArgs](mut builder: CaseBuilder, count: Int, words: A) raises:
+    expect(
+        builder.dofs == 6 and count >= 16,
+        "3D beamWithHinges requires end sections, hinge lengths and interior properties",
     )
-    var e = args.number(9)
-    var a = args.number(10)
-    var iz = args.number(11)
-    var iy = args.number(12)
-    var g = args.number(13)
-    var j = args.number(14)
-    var found = 0
-    for section in s.input.sections:
-        if section.id == first or section.id == last:
-            require(
-                section.type == "ElasticSection3d"
-                and section.E == e
-                and section.G == g
-                and section.A == a
-                and section.Iy == iy
-                and section.Iz == iz
-                and section.J == j
-                and section.shear_rigidity_y == 0.0
-                and section.shear_rigidity_z == 0.0,
-                "3D beamWithHinges requires identical elastic interior and end sections",
-            )
-            found += 1
-    expect(found == (1 if first == last else 2), "3D beamWithHinges section not found")
+    var first = words.integer(5)
+    var last = words.integer(7)
+    var length_i = words.number(6)
+    var length_j = words.number(8)
+    require(length_i >= 0.0 and length_j >= 0.0, "negative hinge length")
+    for tag in [first, last]:
+        var supported = False
+        for section in builder.input.sections:
+            if section.id == tag:
+                supported = section.type in [
+                    "ElasticSection3d",
+                    "AggregatorSection3d",
+                    "FiberSection3d",
+                ]
+                break
+        require(supported, "3D beamWithHinges requires elastic end sections")
+    var interior = SectionInput()
+    interior.type = "ElasticSection3d"
+    interior.E = words.number(9)
+    interior.A = words.number(10)
+    interior.Iz = words.number(11)
+    interior.Iy = words.number(12)
+    interior.G = words.number(13)
+    interior.J = words.number(14)
+    var transform = words.integer(15)
+    require(
+        transform in builder.transforms and builder.transforms[transform].kind == "Linear",
+        "3D beamWithHinges requires Linear geomTransf",
+    )
     var element = ElementInput()
-    var tag = args.integer(2)
-    element.id = tag
+    element.id = words.integer(2)
     element.type = "forceBeamColumn3d"
     element.do_rayleigh = True
-    element.section = first
-    element.integration = "Lobatto"
-    element.num_int_pts = 3
-    set_element_nodes(s, element, integers(args, 3, 5))
-    apply_beam_transform(s, element, args.integer(15))
-    require(element.geom_transf == "Linear", "3D beamWithHinges transformation")
+    element.integration = "Custom"
+    element.num_int_pts = 6
+    set_element_nodes(builder, element, [words.integer(3), words.integer(4)])
+    apply_beam_transform(builder, element, transform)
     var i = 16
-    while i < n:
-        var option = args.word(i)
+    while i < count:
+        var option = words.word(i)
         if option == "-mass":
-            require(i + 1 < n, "3D beamWithHinges mass option")
-            element.rho = args.number(i + 1)
+            expect(i + 1 < count, "beamWithHinges -mass requires density")
+            element.rho = words.number(i + 1)
             i += 2
         elif option == "-iter":
-            require(i + 2 < n, "3D beamWithHinges iteration option")
-            _ = args.integer(i + 1)
-            _ = args.number(i + 2)
+            expect(i + 2 < count, "beamWithHinges -iter expects iteration count and tolerance")
+            _ = words.integer(i + 1)
+            _ = words.number(i + 2)
             i += 3
         else:
             require(False, "3D beamWithHinges option " + option)
-    append_element(s, element^)
-    s.elements_state.uniform_elastic_hinges_3d.add(tag)
+    var quadrature = hinge_quadrature(
+        builder, element, HingeIntegration("HingeRadau", length_i, length_j)
+    )
+    var middle = add_generated_elastic_section(builder, interior^)
+    element.beam_section_tags = [first, 0, 0, 0, 0, last]
+    element.section = add_integrated_beam_section(
+        builder,
+        [first, middle, middle, middle, middle, last],
+        False,
+        False,
+        quadrature,
+        spatial_hinge=True,
+    )
+    append_element(builder, element^)
 
 
-def block[A: CommandArgs](mut s: CaseBuilder, n: Int, args: A, spatial: Bool) raises:
+def block[A: CommandArgs](mut s: CaseBuilder, n: Int, args: A, spatial: Bool, python: Bool) raises:
     var command = "block3D" if spatial else "block2D"
     var base = 4 if spatial else 3
     expect(n >= base + 5, command + " expects subdivisions, tags, element and coordinates")
@@ -3391,6 +3462,8 @@ def block[A: CommandArgs](mut s: CaseBuilder, n: Int, args: A, spatial: Bool) ra
     var end = n - 1
     var count: Int
     if spatial:
+        if python and kind == "SSPBrick":
+            kind = "SSPbrick"
         require(s.dimension == 3 and s.dofs == 3, command + " requires a 3D solid model")
         require(
             kind in ["stdBrick", "bbarBrick", "SSPbrick"],
@@ -3412,12 +3485,18 @@ def block[A: CommandArgs](mut s: CaseBuilder, n: Int, args: A, spatial: Bool) ra
             kind = "bbarQuad"
         elif kind in ["shell", "Shell", "shellMITC4", "ShellMITC4"]:
             kind = "shell"
+        elif python and kind == "SSPQuad":
+            kind = "SSPquad"
+        elif python and kind in ["shellDKGQ", "shellNLDKGQ"]:
+            kind = "S" + String(kind[byte=1:])
         require(
             kind
             in [
                 "quad",
                 "stdQuad",
                 "shell",
+                "ShellDKGQ",
+                "ShellNLDKGQ",
                 "bbarQuad",
                 "enhancedQuad",
                 "SSPquad",
@@ -3428,20 +3507,47 @@ def block[A: CommandArgs](mut s: CaseBuilder, n: Int, args: A, spatial: Bool) ra
             command + " element type " + kind,
         )
         count = 8 if kind == "quad8n" else 9 if kind == "quad9n" else 4
-        if end - start >= 2 and args.token(end - 2) == "-numEleNodes":
+        if not python and end - start >= 2 and args.token(end - 2) == "-numEleNodes":
             var requested = args.integer(end - 1)
             require(requested in [4, count], command + " incompatible -numEleNodes")
             end -= 2
     expect(end > start, command + " missing element properties")
     var options = args.copy()
-    if end - start == 1:
+    var coordinate_start = 0
+    if python:
+        var property_count = 1
+        if not spatial:
+            require(
+                kind
+                in [
+                    "quad",
+                    "stdQuad",
+                    "enhancedQuad",
+                    "SSPquad",
+                    "bbarQuad",
+                    "shell",
+                    "ShellDKGQ",
+                    "ShellNLDKGQ",
+                ],
+                command + " element type " + kind,
+            )
+            if kind in ["quad", "stdQuad", "enhancedQuad", "SSPquad"]:
+                property_count = 3
+            elif kind == "bbarQuad":
+                property_count = 2
+        end = start + property_count
+        coordinate_start = end
+        if not spatial and args.token(end) == "-numEleNodes":
+            require(args.integer(end + 1) == 4, command + " incompatible -numEleNodes")
+            coordinate_start += 2
+    elif end - start == 1:
         var unpacked = args.list_or_scalar(start)
         options = unpacked^
         start = 0
         end = options.count()
     var element = ElementInput()
     element.type = "fourNodeQuad" if kind in ["quad", "stdQuad"] else kind
-    if kind == "shell":
+    if kind in ["shell", "ShellDKGQ", "ShellNLDKGQ"]:
         require(
             s.dimension == 3 and s.dofs == 6 and end - start == 1, command + " shell section form"
         )
@@ -3454,18 +3560,32 @@ def block[A: CommandArgs](mut s: CaseBuilder, n: Int, args: A, spatial: Bool) ra
                 command + " model dimension or DOFs",
             )
         solid_properties(element, end, options, kind, start)
-    var coordinates = args.list(n - 1)
     var row = s.dimension + 1
-    expect(coordinates.count() % row == 0, command + " incomplete coordinate row")
+    var coordinates = args.copy() if python else args.list(n - 1)
+    var coordinate_count = coordinates.count() - coordinate_start
+    if python:
+        var corners = 8 if spatial else 4
+        expect(coordinate_count >= corners * row, command + " missing corner coordinates")
+    else:
+        expect(coordinate_count % row == 0, command + " incomplete coordinate row")
+    var max_points = 27 if spatial else 9
     var points: Dict[Int, List[Float64]] = {}
     var order: List[Int] = []
-    for i in range(0, coordinates.count(), row):
+    var point_count = coordinate_count // row
+    if python:
+        point_count = min(point_count, max_points)
+    for index in range(point_count):
+        var i = coordinate_start + index * row
         var point = coordinates.integer(i) - 1
-        expect(0 <= point < (27 if spatial else 9), command + " invalid geometry node tag")
+        expect(0 <= point < max_points, command + " invalid geometry node tag")
         if point not in points:
             order.append(point)
         points[point] = doubles(coordinates, i + 1, i + row)
-    add_block(s, element, points^, order, (nx, ny, nz), first_node, first_element, count)
+    # OPS_doBlock2D halves the element loop when nine geometry rows were read.
+    var element_divisor = 2 if python and not spatial and point_count == 9 else 1
+    add_block(
+        s, element, points^, order, (nx, ny, nz), first_node, first_element, count, element_divisor
+    )
 
 
 def brick_up[A: CommandArgs](mut s: CaseBuilder, n: Int, args: A, kind: String) raises:

@@ -7,7 +7,7 @@ from materials import uniaxial_commit_all
 from solver.run_case.recorder import RecorderMode, RecorderSampler
 from solver.run_case.recorder import RecorderTarget, recorder_filename, sample_explicit_displacement
 from solver.run_case.recorder.node_reaction import dynamic_reaction_error
-from solver.assembly.context import ActiveElementLoadState
+from solver.assembly.context import ActiveElementLoadState, SparseStageStorage
 from elements import ForceBeamColumn2dScratch
 from elements.asd_absorbing_boundary import BoundaryVector
 from solver.assembly.frame3d_scratch import Frame3dAssemblyScratch
@@ -74,7 +74,7 @@ from solver.run_case.loader import (
     remap_fiber_recorder_materials,
 )
 from solver.run_case.precheck import precheck_case_input_native
-from solver.run_case.quad_stage_domain import QuadStageDomain
+from solver.run_case.quad_stage_domain import QuadStageDomain, last_structural_row
 from solver.run_case.recorder_sink import RecorderStageCallback
 from solver.run_case.session import (
     SessionProtocol,
@@ -198,21 +198,23 @@ def _zero_nodal_force_vector(total_dofs: Int) -> List[Float64]:
     return F_stage^
 
 
-def _append_stage_time_series(
-    stage: StageInput,
+def _append_time_series(
+    series: List[TimeSeriesInput],
+    values: List[Float64],
+    times: List[Float64],
     mut time_series: List[TimeSeriesInput],
     mut time_series_values: List[Float64],
     mut time_series_times: List[Float64],
 ) raises:
     var values_offset = len(time_series_values)
     var time_offset = len(time_series_times)
-    for i in range(len(stage.time_series_values)):
-        time_series_values.append(stage.time_series_values[i])
-    for i in range(len(stage.time_series_times)):
-        time_series_times.append(stage.time_series_times[i])
+    for value in values:
+        time_series_values.append(value)
+    for time in times:
+        time_series_times.append(time)
 
-    for i in range(len(stage.time_series)):
-        var ts = stage.time_series[i]
+    for entry in series:
+        var ts = entry
         var existing = find_time_series_input(time_series, ts.tag)
         ts.values_offset += values_offset
         ts.time_offset += time_offset
@@ -264,6 +266,7 @@ def run_case_input(
     profile.start(safe_case_load_us)
 
     var root_sp_constraints = input.pattern.sp_constraints.copy()
+    var embedded_1d = input.model.embedded_1d
     var state = load_case_state_from_input(input^, progress_path, step_result.recording_only)
     if state.analysis.constraints_tag == ConstraintHandlerTag.Auto:
         prepare_auto_constraints(state.model, state.domain, state.analysis.auto_constraints)
@@ -572,6 +575,8 @@ def run_case_input(
             quad_elem_indices, frame2d_elem_indices, free, free_index, constrained
         )
         var has_removed_entities = False
+        var truss_only = len(state.model.assembly.truss_elem_indices) == len(typed_elements)
+        var umfpack_last_rows: List[Int] = []
 
         var load_control_time = 0.0
         var load_control_step = 0.0
@@ -591,6 +596,7 @@ def run_case_input(
         var session_stage = StageInput()
         while session or stage_idx + 1 < len(stages):
             var stage: StageInput
+            var replaced_system = False
             if session:
                 var command = step_result.read(replay_time)
                 var op = command.query.operation
@@ -601,6 +607,23 @@ def run_case_input(
                         ref element = state.model.assembly.typed_elements[i]
                         if element.id in command.pipe_updates:
                             element.pipe = command.pipe_updates[element.id].copy()
+                    step_result.acknowledge()
+                    continue
+                if op == "addPenaltyEqualDof":
+                    var equality = command.penalty_equal_dof.take()
+                    var retained = id_to_index[equality.retained_node]
+                    var constrained_node = id_to_index[equality.constrained_node]
+                    for i in range(len(equality.dofs)):
+                        var dof = equality.dofs[i]
+                        state.model.penalty_mp_rows.append_equality(
+                            node_dof_index(retained, dof, ndf),
+                            node_dof_index(constrained_node, dof, ndf),
+                            equality.retained_displacement[i],
+                            equality.constrained_displacement[i],
+                        )
+                    state.domain.assembly.sparse_stage_cache = SparseStageStorage()
+                    step_result.modified_newton_backend = None
+                    step_result.modified_newton_tangent_formed = False
                     step_result.acknowledge()
                     continue
                 if op == "updateElementDomain":
@@ -881,6 +904,12 @@ def run_case_input(
                                 or element.type_tag == ElementTypeTag.ZeroLength
                                 or element.type_tag == ElementTypeTag.ElasticBeamColumn2d
                                 or element.type_tag == ElementTypeTag.ElasticBeamColumn3d
+                                or (
+                                    element.type_tag == ElementTypeTag.ForceBeamColumn2d
+                                    and element.section >= 0
+                                    and typed_sections_by_id[element.section].type
+                                    == "ElasticSection2d"
+                                )
                             )
                             and not element.actuator
                         )
@@ -948,8 +977,14 @@ def run_case_input(
                     transient_state.hht = None
                     step_result.acknowledge()
                     continue
-                if op == "updateTrussMaterials":
-                    for update in command.truss_material_updates:
+                if op == "updateTrussParameters":
+                    for update in command.truss_parameter_updates:
+                        if update.parameter == "trussArea":
+                            var index = elem_id_to_index[update.element]
+                            typed_elements[index].area = update.value
+                            state.model.assembly.elem_area[index] = update.value
+                            supports_linear_transient_fast_path = False
+                            continue
                         apply_truss_material_update(
                             state.model.assembly,
                             state.domain.assembly,
@@ -977,6 +1012,15 @@ def run_case_input(
                     continue
                 if command.recorders and (command.stage or op == "replaceRecorders"):
                     var recorder_input = command.recorders.take()
+                    if len(recorder_input.time_series) > 0:
+                        _append_time_series(
+                            recorder_input.time_series,
+                            recorder_input.time_series_values,
+                            recorder_input.time_series_times,
+                            time_series,
+                            time_series_values,
+                            time_series_times,
+                        )
                     remap_fiber_recorder_materials(
                         recorder_input.recorders, state.recorder_material_by_id
                     )
@@ -1010,6 +1054,7 @@ def run_case_input(
                         step_result.acknowledge(error="missing stage")
                         continue
                     stage = command.stage.take()
+                    replaced_system = command.reset_system
                     for i in range(len(stage.material_stages)):
                         ref update = stage.material_stages[i]
                         update.material = _remap_compact_index_or_abort(
@@ -1027,6 +1072,7 @@ def run_case_input(
                             )
                     if op == "analyze":
                         if not command.resume_integrator:
+                            transient_state.explicit_half_velocity.clear()
                             transient_state.trbdf3 = None
                         if command.reset_algorithm_stats:
                             step_result.reset_algorithm_stats()
@@ -1054,6 +1100,8 @@ def run_case_input(
                         session_stage.permeability_updates.clear()
                         session_stage.quad_up_parameter_updates.clear()
                         session_stage.soil_parameter_updates.clear()
+                        session_stage.removed_nodes.clear()
+                        session_stage.removed_elements.clear()
                 for tag in command.node_states.keys():
                     if tag < 0 or tag >= len(id_to_index) or id_to_index[tag] < 0:
                         abort("node state update references an unknown node")
@@ -1096,11 +1144,16 @@ def run_case_input(
             if len(stage.removed_nodes) != 0 or len(stage.removed_elements) != 0:
                 step_result.modified_newton_backend = None
                 if (
-                    len(shell_cache.quads) + len(shell_cache.contacts) + len(frame2d_elem_indices)
+                    not truss_only
+                    and len(shell_cache.quads)
+                    + len(shell_cache.contacts)
+                    + len(frame2d_elem_indices)
                     != len(typed_elements)
-                    or has_transformation_mpc
-                ):
-                    abort("staged removals require a planar quad/beam/contact domain without MPCs")
+                ) or has_transformation_mpc:
+                    abort(
+                        "staged removals require a truss or planar quad/beam/contact domain without"
+                        " MPCs"
+                    )
                 reduced_quad_domain.apply_removals(
                     stage.removed_nodes,
                     stage.removed_elements,
@@ -1114,6 +1167,11 @@ def run_case_input(
                     constrained,
                     ndf,
                 )
+                if truss_only:
+                    var trusses = reduced_quad_domain.surviving_elements(
+                        state.model.assembly.truss_elem_indices, elem_node_offsets, elem_node_pool
+                    )
+                    swap(state.model.assembly.truss_elem_indices, trusses)
                 for i in range(len(shell_cache.contacts)):
                     ref contact = shell_cache.contacts[i]
                     contact.removed = reduced_quad_domain.removed_elements[contact.element]
@@ -1173,6 +1231,8 @@ def run_case_input(
                             if reduced_quad_domain.removed_elements[elem_id_to_index[element]]:
                                 abort("remove the recorder before removing its element")
                     stage_recorders.append(recorder)
+            if stage.analysis.integrator_tag != IntegratorTypeTag.ExplicitDifference:
+                transient_state.explicit_half_velocity.clear()
             if stage.analysis.integrator_tag != IntegratorTypeTag.TRBDF3:
                 transient_state.trbdf3 = None
             transient_state.stage = stage_idx
@@ -1293,6 +1353,12 @@ def run_case_input(
                 else:
                     abort("permeability update requires a coupled soil element")
             for update in stage.quad_up_parameter_updates:
+                if update.parameter == "trussArea":
+                    var index = elem_id_to_index[update.element]
+                    typed_elements[index].area = update.value
+                    state.model.assembly.elem_area[index] = update.value
+                    supports_linear_transient_fast_path = False
+                    continue
                 if update.parameter.startswith("trussMaterial."):
                     supports_linear_transient_fast_path = False
                     var material_update = update
@@ -1497,8 +1563,10 @@ def run_case_input(
                     )
 
             if len(stage.time_series) > 0:
-                _append_stage_time_series(
-                    stage,
+                _append_time_series(
+                    stage.time_series,
+                    stage.time_series_values,
+                    stage.time_series_times,
                     time_series,
                     time_series_values,
                     time_series_times,
@@ -1661,6 +1729,44 @@ def run_case_input(
                     var penalty_sp = _build_penalty_sp(
                         state.penalty_sp_dofs, stage_sp_constraints, id_to_index, typed_nodes, ndf
                     )
+                    if replaced_system or stage_analysis.system_tag != AnalysisSystemTag.UmfPack:
+                        umfpack_last_rows.clear()
+                    # UmfPack appends resized CSC columns without clearing the old
+                    # ones. SuiteSparse rejects a retained row outside the new size.
+                    if (
+                        session
+                        and truss_only
+                        and (embedded_1d or (ndm == 1 and ndf == 1))
+                        and stage_analysis.system_tag == AnalysisSystemTag.UmfPack
+                    ):
+                        var size = len(reduced_quad_domain.free)
+                        if len(umfpack_last_rows) == 0:
+                            umfpack_last_rows = last_structural_row(
+                                state.model.assembly.truss_elem_indices,
+                                elem_dof_offsets,
+                                elem_dof_pool,
+                                reduced_quad_domain.free_index,
+                                size,
+                            )
+                        elif size < len(umfpack_last_rows):
+                            var invalid_row = False
+                            for column in range(size):
+                                invalid_row = invalid_row or umfpack_last_rows[column] >= size
+                            if invalid_row:
+                                step_result.begin_command(stage_analysis.steps, 0, False)
+                                step_result.number_equations(
+                                    reduced_quad_domain.free_index,
+                                    size,
+                                    stage_analysis.constraints_tag,
+                                )
+                                step_result.fail(0, replay_time, status=-1)
+                                step_result.reply_result(
+                                    replay_time,
+                                    u,
+                                    transient_state.velocity,
+                                    transient_state.acceleration,
+                                )
+                                continue
                     var completed = run_static_nonlinear_load_control(
                         state.model,
                         state.domain,
@@ -1855,6 +1961,7 @@ def run_case_input(
                     finite_modes=replay != "" or session or stage_idx > 0 or Bool(modal_query),
                     standard=stage_analysis.standard_eigen,
                     largest=stage_analysis.largest_eigen,
+                    rocking_arpack=stage_analysis.rocking_arpack,
                     stage_free=Optional(
                         Pointer(to=reduced_quad_domain.free)
                         .as_imm()

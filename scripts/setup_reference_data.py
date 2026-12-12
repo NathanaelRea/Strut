@@ -13,8 +13,9 @@ What gets installed:
   sha256 of its source file or archive. OpenSees wiki sources are fetched
   from a commit-pinned mirror first. Each file is copied into
   ``tests/fixtures/opensees/<path>``.
-* ``trees``: whole archives extracted into ``tests/fixtures/opensees/<path>``.
-  This includes the pinned OpenSeesPy documentation scripts and input data.
+* ``trees``: archives or selected archive members extracted into
+  ``tests/fixtures/opensees/<path>``. This includes pinned OpenSees examples
+  and OpenSeesPy documentation scripts and input data.
 * The mega-tall, centrifuge, and effective-stress slope models are generated from rules and
   compact tables under ``scripts/``.
 * ``git``: source trees cloned at a pinned commit into the cache and linked
@@ -36,7 +37,6 @@ from __future__ import annotations
 import argparse
 import fcntl
 import hashlib
-import io
 import json
 import os
 import shutil
@@ -46,6 +46,7 @@ import tempfile
 import time
 import urllib.request
 import zipfile
+from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -100,6 +101,15 @@ def load_manifest() -> dict:
     for key in ("sources", "files", "trees", "git"):
         data.setdefault(key, [] if key != "sources" else {})
     return data
+
+
+def selected_trees(manifest: dict) -> list[dict]:
+    include_source = os.getenv("STRUT_RUN_SOURCE_EXAMPLES", "1") == "1"
+    return [
+        entry
+        for entry in manifest["trees"]
+        if include_source or not entry.get("source_example_opt_in")
+    ]
 
 
 def safe_relative(raw: str) -> PurePosixPath:
@@ -174,12 +184,12 @@ def read_member(archive: Path, kind: str, member: str) -> bytes:
     raise AssertionError("unreachable")
 
 
-def iter_archive(archive: Path, kind: str):
-    """Yield (member name, bytes) for every regular file in the archive."""
+def iter_archive(archive: Path, kind: str, select: Callable[[str], bool] | None = None):
+    """Yield (member name, bytes) for selected files in the archive."""
     if kind == "zip":
         with zipfile.ZipFile(archive) as zf:
             for info in zf.infolist():
-                if not info.is_dir():
+                if not info.is_dir() and (select is None or select(info.filename)):
                     yield info.filename, zf.read(info)
         return
     if kind == "rar":
@@ -189,7 +199,9 @@ def iter_archive(archive: Path, kind: str):
             die("extracting RAR needs libarchive-c; run via `uv run` after `uv sync`")
         with libarchive.file_reader(str(archive)) as reader:
             for entry in reader:
-                if not entry.isfile:
+                if not entry.isfile or (
+                    select is not None and not select(entry.pathname)
+                ):
                     continue
                 yield entry.pathname, b"".join(entry.get_blocks())
         return
@@ -222,43 +234,127 @@ def install_file(entry: dict, sources: dict, downloader: Downloader) -> bool:
     return True
 
 
+def tree_target(entry: dict) -> Path:
+    relative = safe_relative(entry["path"])
+    target = FIXTURE_ROOT
+    for part in relative.parts:
+        target /= part
+        if target.is_symlink():
+            die(f"refusing to install a fixture tree through symlink {target}")
+    return target
+
+
+def tree_stamp(entry: dict) -> str:
+    if "include" not in entry and "prefix" not in entry:
+        return entry["source"]
+    extraction = {
+        key: value for key, value in entry.items() if key != "source_example_opt_in"
+    }
+    return sha256_bytes(json.dumps(extraction, sort_keys=True).encode("utf-8"))
+
+
 def tree_status(entry: dict) -> str | None:
-    target = FIXTURE_ROOT / safe_relative(entry["path"])
+    target = tree_target(entry)
     marker = target / TREE_MARKER
-    if not marker.is_file():
+    if marker.is_symlink() or not marker.is_file():
         return "missing"
-    if marker.read_text(encoding="utf-8").strip() != entry["source"]:
+    contents = marker.read_text(encoding="utf-8").strip()
+    if "include" not in entry and "prefix" not in entry:
+        return None if contents == entry["source"] else "stale"
+
+    stamp, _, members = contents.partition("\n")
+    if stamp != tree_stamp(entry):
         return "stale"
+    installed = [PurePosixPath(name) for name in members.splitlines()]
+    if not installed or any(
+        not rel.parts
+        or rel.is_absolute()
+        or ".." in rel.parts
+        or not (target / rel).is_file()
+        for rel in installed
+    ):
+        return "missing files"
     return None
 
 
 def install_tree(entry: dict, sources: dict, downloader: Downloader) -> bool:
     if tree_status(entry) is None:
         return False
+    target = tree_target(entry)
+    filtered = "include" in entry or "prefix" in entry
+    if target.exists():
+        if (REPO_ROOT / ".git").exists():
+            tracked = subprocess.run(
+                ["git", "--literal-pathspecs", "ls-files", "-z", "--", str(target)],
+                cwd=REPO_ROOT,
+                check=True,
+                capture_output=True,
+            ).stdout
+            if tracked:
+                die(f"refusing to replace fixture tree with tracked files: {target}")
+        if filtered:
+            marker = target / TREE_MARKER
+            if marker.is_symlink() or not marker.is_file():
+                die(f"refusing to replace unmarked fixture tree: {target}")
+
     source = sources[entry["source"]]
     blob = ensure_blob(entry["source"], source, downloader)
-    target = FIXTURE_ROOT / safe_relative(entry["path"])
+    prefix = (
+        safe_relative(entry["prefix"]).as_posix() + "/" if "prefix" in entry else ""
+    )
     exclude = set(entry.get("exclude", []))
+    patterns = [safe_relative(pattern) for pattern in entry.get("include", [])]
+    matched = set()
+
+    def select(raw: str) -> bool:
+        name = raw.replace("\\", "/")
+        if not name.startswith(prefix):
+            return False
+        relative_name = name[len(prefix) :]
+        if (relative_name if prefix else raw) in exclude:
+            return False
+        if "include" not in entry:
+            return True
+        rel = safe_relative(relative_name)
+        # PurePosixPath.match can match from the right. Require an archive-root-relative match.
+        matches = {
+            pattern
+            for pattern in patterns
+            if len(rel.parts) == len(pattern.parts) and rel.match(pattern)
+        }
+        matched.update(matches)
+        return bool(matches)
+
     target.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(dir=target.parent, prefix=f".{target.name}."))
     try:
-        count = 0
-        for name, data in iter_archive(blob, source["kind"]):
-            if name in exclude:
-                continue
-            rel = safe_relative(name.replace("\\", "/"))
+        installed = []
+        for name, data in iter_archive(blob, source["kind"], select):
+            rel = safe_relative(name.replace("\\", "/")[len(prefix) :])
             out = staging / rel
+            if rel.as_posix() == TREE_MARKER or out.exists():
+                die(f"{entry['path']}: conflicting archive member {name!r}")
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_bytes(data)
-            count += 1
-        (staging / TREE_MARKER).write_text(entry["source"] + "\n", encoding="utf-8")
+            installed.append(rel.as_posix())
+        missing = set(patterns) - matched
+        if missing:
+            die(
+                f"{entry['path']}: no archive files match {', '.join(map(str, sorted(missing)))}"
+            )
+        stamp = [tree_stamp(entry)]
+        if filtered:
+            if not installed:
+                die(f"{entry['path']}: archive selection is empty")
+            stamp.extend(sorted(installed))
+        (staging / TREE_MARKER).write_text("\n".join(stamp) + "\n", encoding="utf-8")
         if target.exists():
             shutil.rmtree(target)
         staging.rename(target)
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise
-    log(f"extracted {count} files into {target.relative_to(REPO_ROOT)}")
+    log(f"extracted {len(installed)} files into {target.relative_to(REPO_ROOT)}")
     return True
 
 
@@ -345,6 +441,7 @@ def link_agent_reference(rel: str, target: Path) -> None:
 
 def cmd_install(skip_agent_reference: bool) -> None:
     manifest = load_manifest()
+    fixture_trees = selected_trees(manifest)
     sources = manifest["sources"]
     downloader = Downloader()
     reference_cache().mkdir(parents=True, exist_ok=True)
@@ -353,9 +450,7 @@ def cmd_install(skip_agent_reference: bool) -> None:
         written = sum(
             install_file(entry, sources, downloader) for entry in manifest["files"]
         )
-        trees = sum(
-            install_tree(entry, sources, downloader) for entry in manifest["trees"]
-        )
+        trees = sum(install_tree(entry, sources, downloader) for entry in fixture_trees)
         regenerated = sum(bundle.ensure_bundle() for bundle in generated_bundles())
         if not skip_agent_reference:
             for entry in manifest["git"]:
@@ -368,7 +463,7 @@ def cmd_install(skip_agent_reference: bool) -> None:
                     link_agent_reference(name, target)
     log(
         f"fixtures: {len(manifest['files'])} files ({written} written), "
-        f"{len(manifest['trees'])} trees ({trees} extracted); "
+        f"{len(fixture_trees)} trees ({trees} extracted); "
         f"{regenerated} generated models refreshed; "
         f"{downloader.count} download(s); cache {reference_cache()}"
     )
@@ -403,7 +498,7 @@ def collect_problems(manifest: dict, include_agent_reference: bool) -> list[str]
         status = file_status(entry)
         if status:
             problems.append(f"tests/fixtures/opensees/{entry['path']}: {status}")
-    for entry in manifest["trees"]:
+    for entry in selected_trees(manifest):
         status = tree_status(entry)
         if status:
             problems.append(f"tests/fixtures/opensees/{entry['path']}/: {status}")

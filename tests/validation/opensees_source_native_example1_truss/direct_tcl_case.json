@@ -1,0 +1,10 @@
+{
+  "name": "opensees_source_native_example1_truss",
+  "source_example_opt_in": true,
+  "entry_tcl": "tests/fixtures/opensees_source_native/example1_shadowtruss.tcl",
+  "source_url": "https://github.com/OpenSees/OpenSees/blob/e091a6a224f7fbd3c87e281305a0671636f4c335/EXAMPLES/Example1/main.cpp",
+  "enabled": true,
+  "parity_mode": "step",
+  "replay_tcl": "live",
+  "notes": "The direct C++ Example1 and the ShadowTruss client share the same elastic truss domain and static analysis settings. This Tcl translation compares all nodal displacements and member axial forces. The separate TCP client/server programs and actor message protocol are outside the numerical case."
+}

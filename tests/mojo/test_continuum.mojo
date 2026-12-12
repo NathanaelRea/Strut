@@ -1,3 +1,12 @@
+from elements.rocking_bc import RockingBC, RockingBCParameters
+from elements.rocking_bc_distribution import (
+    ELASTIC,
+    OPEN,
+    RockingDistribution,
+    RockingDistributionTrial,
+    RockingSample,
+    redistribute_rocking_interval,
+)
 from std.math import sqrt
 from materials.drucker_prager import (
     DruckerPragerDefinition,
@@ -24,7 +33,7 @@ from materials.pressure_depend_multi_yield import (
 )
 from materials.pressure_depend_multi_yield_02 import PressureDependMultiYield02Parameters
 from elements.quad4 import QuadPoint, QuadVector, quad4_plane_tangent
-from std.testing import assert_almost_equal, assert_equal, assert_true
+from std.testing import assert_almost_equal, assert_equal, assert_false, assert_true
 
 
 def test_quad4_plane_response() raises:
@@ -117,6 +126,8 @@ def test_continuum(kind: String) raises:
 
 
 def main() raises:
+    test_rocking_retry_after_restored_state_probe()
+    test_rocking_open_interval_preserves_committed_toe_offset()
     test_quad4_plane_response()
     test_drucker_prager_history()
     test_sspbrick_warped_mass()
@@ -259,3 +270,111 @@ def test_pdmy02_stationary_stage_entry() raises:
     assert_equal(state._active_t, 0)
     assert_almost_equal(tangent[0], 9569.398272598639, atol=1.0e-9)
     assert_almost_equal(tangent[21], 2392.3495681496597, atol=1.0e-9)
+
+
+def test_rocking_open_interval_preserves_committed_toe_offset() raises:
+    # Toe distribution measured from pinned OpenSees 3.8.0 immediately before
+    # the first differing commit. The final stress sample supplies the span.
+    var stresses: List[RockingSample] = [
+        RockingSample(-1.0, -7.086209167190326e-10),
+        RockingSample(-0.9999208600536257, -2.676399164609687e-07),
+        RockingSample(-0.9998979095835284, -5.181686065012691e-06),
+        RockingSample(-0.9998951337899221, -5.7760258681809056e-06),
+        RockingSample(-0.9998949061417771, -5.856294852557891e-06),
+        RockingSample(-0.8571428571428572, -0.0),
+    ]
+    var offsets: List[RockingSample] = [
+        RockingSample(-1.0, -0.0009776465438435381),
+        RockingSample(-0.9999208600536257, -0.0009697399379782833),
+        RockingSample(-0.9998979095835284, -0.0009674470337018124),
+        RockingSample(-0.9998951337899221, -0.0009671697138035888),
+        RockingSample(-0.9998949061417771, -0.0009671469702708084),
+        RockingSample(-0.8571428571428572, 0.0),
+    ]
+    var opening: List[Float64] = [
+        1.440691939073417e-06,
+        1.6741799373606128e-07,
+        1.8105989463591803e-08,
+        4.743527664309475e-11,
+        8.867376166568457e-19,
+        0.0,
+    ]
+    var categories: List[Int] = [OPEN, OPEN, OPEN, OPEN, ELASTIC]
+    var trial = RockingDistributionTrial(
+        RockingDistribution(stresses^, offsets^), opening^, categories^
+    )
+    var fitted = redistribute_rocking_interval(trial, -0.001)
+    assert_equal(fitted.offsets[1].coordinate, -0.9998978887885553)
+    assert_equal(fitted.offsets[1].value, -0.0009674449561459867)
+
+
+def test_rocking_retry_after_restored_state_probe() raises:
+    var parameters = RockingBCParameters(
+        15,
+        24197124.66475371,
+        0.0,
+        -24197.12466475371,
+        1.0,
+        1.0,
+        0.0,
+        1.0e-15,
+        50,
+        1,
+        1.0,
+        0.4,
+        1.0,
+        0.001,
+        1.0,
+        1.0e-8,
+        False,
+    )
+    var element = RockingBC(parameters, 0.0, -2.4665774377934467)
+    var stiffness = List[Float64](length=36, fill=0.0)
+    var static_displacement: List[Float64] = [0.0, -0.00002, 0.0, 0.0, 0.0, 0.0]
+    _ = element.evaluate(static_displacement, True, stiffness)
+    assert_false(element.failed)
+    element.commit()
+
+    element.dynamic = True
+    element.stiffness_damping = 0.0007732277236781
+    element.trial_time = 0.00001
+    var committed_displacement: List[Float64] = [0.00068, -0.000015, -0.00029, 0.0, 0.0, 0.0]
+    var force = element.evaluate(committed_displacement, True, stiffness)
+    assert_false(element.failed)
+    element.commit()
+    var widths = element.trial_width.copy()
+    var committed_stiffness = stiffness.copy()
+
+    var after_commit = element.copy()
+    _ = after_commit.evaluate(committed_displacement, True, stiffness)
+    assert_true(stiffness[0] != committed_stiffness[0])
+
+    element.parameters.limit_errors = True
+    element.trial_time = 0.00002
+    var rejected_displacement: List[Float64] = [0.001, -0.0001, -0.0003, 0.0, 0.0, 0.0]
+    _ = element.evaluate(rejected_displacement, True, stiffness)
+    assert_true(element.failed)
+    element.revert()
+    var no_probe = element.copy()
+    var restored_force = element.evaluate(committed_displacement, True, stiffness)
+    assert_false(element.failed)
+    for i in range(len(force)):
+        assert_equal(restored_force[i], force[i])
+    for i in range(len(widths)):
+        assert_equal(element.trial_width[i], widths[i])
+    for i in range(len(stiffness)):
+        assert_equal(stiffness[i], committed_stiffness[i])
+
+    element.trial_time = 0.00001001
+    no_probe.trial_time = element.trial_time
+    var retry_displacement: List[Float64] = [0.000680001, -0.000015, -0.00029, 0.0, 0.0, 0.0]
+    var unprobed_stiffness: List[Float64] = []
+    var unprobed_force = no_probe.evaluate(retry_displacement, True, unprobed_stiffness)
+    var retry_force = element.evaluate(retry_displacement, True, stiffness)
+    assert_false(element.failed)
+    for i in range(len(force)):
+        assert_equal(retry_force[i], unprobed_force[i])
+    for i in range(len(widths)):
+        assert_equal(element.trial_width[i], no_probe.trial_width[i])
+    for i in range(len(stiffness)):
+        assert_equal(stiffness[i], unprobed_stiffness[i])

@@ -5,6 +5,7 @@ from .fosm import FosmHost, _format, _pad, _limit_state_tags
 from .random_variables import (
     RandomVariable,
     ReliabilityTransformation,
+    reliability_tag_order,
     _normal_cdf,
     normal_pdf,
     _normal_quantile,
@@ -42,6 +43,7 @@ struct ArmijoSettings(ImplicitlyCopyable):
 
 
 struct FormSettings:
+    var implicit_gradient: Bool
     var check_configured: Bool
     var direction: String
     var polak_gamma: Float64
@@ -60,6 +62,7 @@ struct FormSettings:
     var results: List[FormResult]
 
     def __init__(out self):
+        self.implicit_gradient = False
         self.check_configured = False
         self.direction = ""
         self.polak_gamma = 1.0
@@ -202,6 +205,11 @@ struct FormSettings:
                 else:
                     raise Error("invalid convergence option " + option)
             self.check_configured = True
+            try:
+                Path("ConvergenceCheckLog.txt").write_text("")
+            except:
+                # The release can still run if its diagnostic stream cannot be opened.
+                pass
         elif command == "findDesignPoint":
             expect(kind == "StepSearch", "unsupported design point algorithm")
             expect(
@@ -215,10 +223,17 @@ struct FormSettings:
                     " size"
                 ),
             )
-            expect(args.count() in [2, 4], "unsupported design-point options")
-            if args.count() == 4:
-                expect(args.word(2) == "-maxNumIter", "StepSearch expects -maxNumIter")
-            self.limit = args.integer(3) if args.count() == 4 else 100
+            expect(args.count() % 2 == 0, "expected design-point options and values")
+            self.limit = 100
+            for i in range(2, args.count(), 2):
+                var option = args.word(i)
+                if option == "-maxNumIter":
+                    self.limit = args.integer(i + 1)
+                elif option == "-printDesignPointX":
+                    # SearchWithStepSizeAndStepDirection accepts the filename but only logs to stderr.
+                    _ = args.word(i + 1)
+                else:
+                    raise Error("unsupported design-point option " + option)
             expect(self.limit > 0, "positive maximum iteration count required")
             self.search_configured = True
         else:
@@ -249,6 +264,50 @@ def _dot(a: List[Float64], b: List[Float64]) -> Float64:
     for i in range(len(a)):
         value += a[i] * b[i]
     return value
+
+
+def _solve_lower(factor: List[List[Float64]], var values: List[Float64]) -> List[Float64]:
+    for j in range(len(factor)):
+        for k in range(j):
+            values[j] -= factor[j][k] * values[k]
+        values[j] /= factor[j][j]
+    return values^
+
+
+def _factor_row(factor: List[List[Float64]], values: List[Float64], j: Int) -> Float64:
+    if not len(factor):
+        return values[j]
+    var value = 0.0
+    for k in range(j + 1):
+        value += factor[j][k] * values[k]
+    return value
+
+
+def _moment_sensitivity(
+    transformation: ReliabilityTransformation,
+    variables: Dict[Int, RandomVariable],
+    tag: Int,
+    x: Float64,
+    z: List[Float64],
+    u: List[Float64],
+    alpha: List[Float64],
+    wrt_std: Bool,
+) raises -> Float64:
+    ref rv = variables[tag]
+    var sigma = rv.stdv()
+    var dz = rv.cdf_moment_derivative(x, wrt_std) / _unit_pdf(z[rv.index])
+    var du = List[Float64](length=len(z), fill=0.0)
+    du[rv.index] = dz
+    du = _solve_lower(transformation.cholesky, du^)
+    if len(transformation.cholesky) and len(transformation.correlations):
+        var h = sigma / 200.0
+        var factor = transformation.factor(
+            variables, tag, 0.0 if wrt_std else h, h if wrt_std else 0.0
+        )
+        var trial = _solve_lower(factor, z.copy())
+        for i in range(len(du)):
+            du[i] += (u[i] - trial[i]) / h
+    return sigma * _dot(alpha, du)
 
 
 def _project_to_surface[
@@ -315,11 +374,47 @@ def _polak_direction(
 
 
 def _unit_pdf(value: Float64) -> Float64:
-    return exp(-0.5 * value * value) / sqrt(2.0 * PI)
+    return (1.0 / sqrt(2.0 * PI)) * exp(-0.5 * (value * value))
+
+
+def _transform_tangent(rv: RandomVariable, x: Float64, z: Float64) raises -> Float64:
+    var gradient: Float64
+    if rv.kind == "normal":
+        gradient = rv.b
+    elif rv.kind == "lognormal":
+        gradient = x * rv.b
+    else:
+        gradient = _unit_pdf(z) / rv.evaluate("getPDF", x)
+    # Both release transformation classes invert Jzx to obtain Jxu.
+    return 1.0 / (1.0 / gradient)
 
 
 def _column(value: Float64, format: String, width: Int) -> String:
     return ("-" if value < 0.0 else " ") + _format(abs(value), format, width)
+
+
+def _convergence_column(value: Float64, format: String, width: Int) -> String:
+    var text = _format(value, format, 0)
+    for _ in range(text.byte_length(), width):
+        text = " " + text
+    return text^
+
+
+def _log_convergence(value: Float64, direction: Float64, distance: Float64):
+    var row = (
+        "check1=("
+        + _convergence_column(value, "%.3e", 11)
+        + "), check2=("
+        + _convergence_column(direction, "%.3e", 10)
+        + "), dist="
+        + _convergence_column(distance, "%.14f", 16)
+        + "\n"
+    )
+    try:
+        with open("ConvergenceCheckLog.txt", "a") as stream:
+            stream.write(row)
+    except:
+        pass
 
 
 def run_form[
@@ -338,7 +433,11 @@ def run_form[
         crossing_tag or args.count() in [2, 4],
         "runFORMAnalysis expects an output file and optional -relSens",
     )
-    expect(not len(transformation.cholesky), "FORM supports independent variables")
+    ref factor = transformation.cholesky
+    expect(
+        not len(factor) or len(factor) == len(variables),
+        "changed probability transformation dimension",
+    )
     var sensitivity = False
     if not crossing_tag and args.count() == 4:
         expect(args.word(2) == "-relSens", "expected -relSens")
@@ -348,13 +447,8 @@ def run_form[
     var tags = List[Int](length=count, fill=0)
     for tag in variables.keys():
         expect(tag in bindings, "FORM requires a parameter for each random variable")
-        expect(
-            not sensitivity or variables[tag].kind == "normal",
-            "FORM sensitivity requires normal variables",
-        )
         tags[variables[tag].index] = tag
-    var report_tags = tags.copy()
-    sort(report_tags)
+    var report_tags = reliability_tag_order(tags)
     var border = String("#######################################################################")
     var blank = String("#                                                                     #")
     var report = String()
@@ -364,6 +458,11 @@ def run_form[
         if crossing_tag and lsf != crossing_tag.value():
             continue
         expression = transformation.limit_states[lsf].expression
+        ref gradients = transformation.limit_states[lsf].gradients
+        var missing_gradient = False
+        if settings.implicit_gradient:
+            for tag in tags:
+                missing_gradient = missing_gradient or tag not in gradients
         var x = List[Float64](length=count, fill=0.0)
         var u = x.copy()
         var alpha = x.copy()
@@ -378,6 +477,8 @@ def run_form[
             x[j] = rv.start_value
             u[j] = rv.to_standard_normal(x[j])
             host.set_parameter(bindings[tags[j]], x[j])
+        var z = u.copy()
+        u = _solve_lower(factor, u^)
         var start = 0.0
         var end = 0.0
         var evaluations = 0
@@ -388,43 +489,56 @@ def run_form[
             steps = i
             host.run_evaluator()
             end = host.evaluate(expression)
-            evaluations += 1
             if i == 0:
                 start = end
+            if missing_gradient:
+                # OpenSees publishes the initial point without a completed iteration.
+                end = 0.0
+                break
+            evaluations += 1
             for j in range(count):
                 var parameter = bindings[tags[j]]
                 ref rv = variables[tags[j]]
-                var step = 0.001 * rv.stdv()
-                expect(step > 0.0, "zero random variable perturbation")
-                host.set_parameter(parameter, x[j] + step)
-                var perturbed: Float64
-                try:
-                    host.run_evaluator()
-                    perturbed = host.evaluate(expression)
-                finally:
-                    host.set_parameter(parameter, x[j])
-                evaluations += 1
-                if rv.kind == "normal":
-                    tangent[j] = rv.stdv()
+                if settings.implicit_gradient:
+                    gradient[j] = host.evaluate(gradients[tags[j]])
                 else:
-                    tangent[j] = _unit_pdf(u[j]) / rv.evaluate("getPDF", x[j])
-                gradient[j] = (perturbed - end) / step
-                alpha[j] = -gradient[j] * tangent[j]
+                    var step = 0.001 * rv.stdv()
+                    expect(step > 0.0, "zero random variable perturbation")
+                    host.set_parameter(parameter, x[j] + step)
+                    var perturbed: Float64
+                    try:
+                        host.run_evaluator()
+                        perturbed = host.evaluate(expression)
+                    finally:
+                        host.set_parameter(parameter, x[j])
+                    evaluations += 1
+                    gradient[j] = (perturbed - end) / step
+                tangent[j] = _transform_tangent(rv, x[j], rv.to_standard_normal(x[j]))
+                alpha[j] = gradient[j] * tangent[j]
+            if len(factor):
+                for j in range(count):
+                    var derivative = 0.0
+                    for k in range(j, count):
+                        derivative += (factor[k][j] * tangent[k]) * gradient[k]
+                    alpha[j] = derivative
             gradient_norm = sqrt(_dot(alpha, alpha))
             expect(gradient_norm > 0.0, "zero FORM gradient")
-            var inverse = 1.0 / gradient_norm
+            var inverse = -1.0 / gradient_norm
             for j in range(count):
                 alpha[j] *= inverse
             var beta = _dot(alpha, u)
-            var normalizer = max(1.0, sqrt(_dot(u, u)))
+            var distance = sqrt(_dot(u, u))
+            var normalizer = max(1.0, distance)
             var transverse = 0.0
             for j in range(count):
                 var component = (u[j] - beta * alpha[j]) / normalizer
                 transverse += component * component
             var scale = settings.scale if settings.scale != 0.0 else start
             var error = abs(end / scale) if scale != 0 else abs(end)
+            var direction_error = sqrt(transverse)
+            _log_convergence(error, direction_error, distance)
             converged = (
-                error < settings.tolerance_g and sqrt(transverse) < settings.tolerance_direction
+                error < settings.tolerance_g and direction_error < settings.tolerance_direction
             )
             if converged or i == settings.limit - 1:
                 break
@@ -464,7 +578,8 @@ def run_form[
                 for j in range(count):
                     u[j] += step_size * direction[j]
             for j in range(count):
-                x[j] = variables[tags[j]].from_standard_normal(u[j])
+                z[j] = _factor_row(factor, u, j)
+                x[j] = variables[tags[j]].from_standard_normal(z[j], nataf=len(factor) != 0)
                 host.set_parameter(bindings[tags[j]], x[j])
         var beta = _dot(alpha, u)
         var probability = 1.0 - _normal_cdf(beta)
@@ -504,14 +619,23 @@ def run_form[
             + blank
             + "\n"
         )
+        if missing_gradient:
+            report += (
+                "#  No convergence!                                                    #\n"
+                "#  Results shown for last iteration of analysis                       #\n"
+            )
+        # The reference leaves the stream in fixed mode after each parameter table.
+        # Setting scientific as well prints the later failure probabilities in hexadecimal.
+        var later = len(settings.results) > 1
+        var scalar_format = String("%.5f" if later else "%.5g")
         report += (
             "#  Limit-state function value at start point: ......... "
-            + _format(start, "%.5g", 12)
+            + _format(start, scalar_format, 12)
             + "  #\n"
         )
         report += (
             "#  Limit-state function value at end point: ........... "
-            + _format(end, "%.5g", 12)
+            + _format(end, scalar_format, 12)
             + "  #\n"
         )
         report += (
@@ -526,21 +650,38 @@ def run_form[
         )
         report += (
             "#  Reliability index beta: ............................ "
-            + _format(beta, "%.5g", 12)
+            + _format(beta, scalar_format, 12)
             + "  #\n"
         )
         report += (
             "#  FO approx. probability of failure, pf1: ............ "
-            + _format(probability, "%.5e", 12)
+            + _format(probability, "%a" if later else "%.5e", 12)
             + "  #\n"
         )
         report += (
             blank + "\n# rvtag   x*          u*         alpha    gamma    delta    eta       #\n"
         )
+        var gamma = alpha.copy()
+        if len(factor) and not missing_gradient:
+            # OpenSees evaluates the two Jacobians at the forward and inverse
+            # transforms. Some marginal distributions lose precision on the round trip.
+            for j in range(count):
+                var column = List[Float64](length=count, fill=0.0)
+                var forward_z = _factor_row(factor, u, j)
+                column[j] = 1.0 / _transform_tangent(variables[tags[j]], x[j], forward_z)
+                column = _solve_lower(factor, column^)
+                var squared_norm = 0.0
+                for k in range(j + 1):
+                    var entry = factor[j][k] * tangent[j]
+                    squared_norm += entry * entry
+                gamma[j] = sqrt(squared_norm) * _dot(column, alpha)
+            var length = sqrt(_dot(gamma, gamma))
+            for j in range(count):
+                gamma[j] /= length
         for tag in report_tags:
             var j = variables[tag].index
             host.set_response("alphaFORM", lsf, tag, alpha[j])
-            host.set_response("gammaFORM", lsf, tag, alpha[j])
+            host.set_response("gammaFORM", lsf, tag, gamma[j])
             host.set_response("designPointXFORM", lsf, tag, x[j])
             host.set_response("designPointUFORM", lsf, tag, u[j])
             report += (
@@ -550,11 +691,18 @@ def run_form[
                 + _column(x[j], "%.3e", 11)
                 + _column(u[j], "%.3e", 11)
                 + _column(alpha[j], "%.5f", 8)
-                + _column(alpha[j], "%.5f", 8)
+                + _column(gamma[j], "%.5f", 8)
             )
-            report += (
-                _column(-alpha[j], "%.5f", 8) + _column(-alpha[j] * u[j], "%.5f", 8)
-            ) if sensitivity else "    -        -    "
+            if sensitivity:
+                var delta = _moment_sensitivity(
+                    transformation, variables, tag, x[j], z, u, alpha, False
+                )
+                var eta = _moment_sensitivity(
+                    transformation, variables, tag, x[j], z, u, alpha, True
+                )
+                report += _column(delta, "%.5f", 8) + _column(eta, "%.5f", 8)
+            else:
+                report += "    -        -    "
             report += "   #\n"
         report += blank + "\n" + border + "\n\n\n"
     if not crossing_tag:

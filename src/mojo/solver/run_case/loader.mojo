@@ -7,6 +7,7 @@ from elements.tfp_state import TFPHistory
 from elements.fp_ptv_state import FPPTVHistory
 from materials.uniaxial.continuum import continuum_j2_tangent
 from materials.j2_plasticity import J2History, J2Vector, j2_trial
+from sections.fiber2d import BeamYieldPoint
 from sections.fiber2d import AxialEquilibriumPoint
 from elements.tpb1d import tpb1d_material
 from sections.interaction import InteractionSection
@@ -593,6 +594,9 @@ def _hinge_end_materials(
     if end.type == "ElasticSection2d":
         ea = end.E * end.A
         ei = end.E * end.I
+    elif end.orbison:
+        ea = end.orbison.value().ea
+        ei = end.orbison.value().ei
     elif end.type == "FiberSection2d":
         ref definition = fiber_defs[fiber_index[section]]
         if definition.elastic_count != definition.fiber_count or not definition.initial_flex_valid:
@@ -2225,6 +2229,16 @@ def load_case_state_from_input(
                 uniaxial_def_by_id,
                 material_index_by_raw_id,
             )
+        elif sec.orbison:
+            var definition = FiberSection2dDef()
+            definition.yield_section = sec.orbison
+            definition.fiber_count = 1
+            definition.initial_flex_valid = True
+            definition.initial_f00 = 1.0 / sec.orbison.value().ea
+            definition.initial_f11 = 1.0 / sec.orbison.value().ei
+            fiber_section_index_by_id[sid] = len(fiber_section_defs)
+            fiber_section_defs.append(definition^)
+            typed_sections_by_id[sid].type = "FiberSection2d"
         elif sec.nd_fiber:
             var nd_section = nd_fiber_from_input(
                 sec,
@@ -2261,6 +2275,7 @@ def load_case_state_from_input(
             )
             fiber_section_index_by_id[sid] = len(fiber_section_defs) - 1
             ref fiber = fiber_section_defs[fiber_section_index_by_id[sid]]
+            fiber.mixed_quadrature = sec.mixed_quadrature
             fiber.mixed = sec.mixed_fiber
             fiber.mixed_geom_nonlinear = sec.mixed_geom_nonlinear
         elif sec_type == "FiberSection3d":
@@ -2328,9 +2343,25 @@ def load_case_state_from_input(
             if point_id < 0:
                 abort("mixedBeamColumn integration section not found")
             var source = typed_sections_by_id[point_id]
+            if sec.spatial_hinge and source.type == "AggregatorSection3d":
+                _require_elastic_beam_aggregator(
+                    source,
+                    typed_sections_by_id,
+                    uniaxial_defs,
+                    uniaxial_def_by_id,
+                    "beamWithHinges",
+                )
+                source = _coerce_aggregator_section3d_for_beam_column(
+                    source, typed_sections_by_id, uniaxial_defs, uniaxial_def_by_id
+                ) if source.base_section >= 0 else elastic_aggregator_3d(
+                    source, uniaxial_defs, uniaxial_def_by_id
+                )
             if source.mixed_point_count > 0:
                 abort("mixedBeamColumn integration section must reference a base section")
-            var point = MixedPointSection(order, source.G * source.J, state_offset)
+            var modulus = source.beam_shear_modulus(
+                ElementTypeTag.ForceBeamColumn3d
+            ) if sec.spatial_hinge else source.G
+            var point = MixedPointSection(order, modulus * source.J, state_offset)
             if sec.elastic_force:
                 point.shear_y = source.shear_rigidity_y
                 point.shear_z = source.shear_rigidity_z
@@ -2343,6 +2374,13 @@ def load_case_state_from_input(
                     point.initial_tangent[2][2] = source.E * source.Iy
             elif is_3d and source.type == "FiberSection3d":
                 ref definition = fiber_section3d_defs[fiber_section3d_index_by_id[point_id]]
+                if sec.spatial_hinge:
+                    if definition.nd_section:
+                        raise Error("3D beamWithHinges requires uniaxial fiber end sections")
+                    if definition.added_shear_flexibility_y != 0.0:
+                        point.shear_y = 1.0 / definition.added_shear_flexibility_y
+                    if definition.added_shear_flexibility_z != 0.0:
+                        point.shear_z = 1.0 / definition.added_shear_flexibility_z
                 for f in range(definition.fiber_count):
                     var fiber = fiber_section3d_cells[definition.fiber_offset + f]
                     var material = uniaxial_defs[fiber.def_index]
@@ -2372,8 +2410,11 @@ def load_case_state_from_input(
                 abort("mixedBeamColumn integration section dimensions must match the element")
             state_offset += len(point.fibers)
             points.append(point^)
+        if sec.spatial_hinge and has_nonelastic:
+            raise Error("3D beamWithHinges requires elastic fiber end sections")
         if is_3d:
             var definition = FiberSection3dDef()
+            definition.spatial_hinge = sec.spatial_hinge
             definition.mixed = sec.mixed_fiber
             definition.elastic_force_points = sec.elastic_force
             definition.mixed_geom_nonlinear = sec.mixed_geom_nonlinear
@@ -2830,10 +2871,8 @@ def load_case_state_from_input(
                 not elem.axial_equilibrium
                 and elem.type != "dispBeamColumnNL2d"
                 and elem.geom_tag == GeomTransfTag.Corotational
-                and (
-                    (sec.type != "ElasticSection2d" or sec.shear_rigidity_y == 0.0)
-                    and not sec.nd_fiber
-                )
+                and sec.type == "ElasticSection2d"
+                and sec.shear_rigidity_y == 0.0
             ):
                 abort("Corotational dispBeamColumn2d requires an elastic shear section")
             if elem.type in ["timoshenkoBeamColumn2d", "dispBeamColumnNL2d"]:
@@ -5392,6 +5431,19 @@ def load_case_state_from_input(
             if has_material_hinges:
                 var hinge = sec.hinge_radau
                 elem_uniaxial_counts[e] = 4
+                ref hinge_layout = fiber_section_defs[fiber_section_index_by_id[sec_id]]
+                for end in range(2):
+                    var end_id = hinge.section_i if end == 0 else hinge.section_j
+                    ref end_section = typed_sections_by_id[end_id]
+                    if end_section.orbison:
+                        hinge_layout.hinge_yield_indices[elem_uniaxial_offsets[e] + end * 2] = len(
+                            hinge_layout.yield_points
+                        )
+                        hinge_layout.yield_points.append(
+                            BeamYieldPoint(end_section.orbison.value())
+                        )
+                        used_nonelastic_uniaxial = True
+                        force_beam_has_nonelastic = True
                 for def_index in [hinge.axial_i, hinge.flexural_i, hinge.axial_j, hinge.flexural_j]:
                     var material = uniaxial_defs[def_index]
                     elem_uniaxial_state_ids.append(len(uniaxial_states))
@@ -5426,7 +5478,9 @@ def load_case_state_from_input(
                 elem_uniaxial_counts[e] = state_count
                 for _ in range(state_count):
                     elem_uniaxial_state_ids.append(-1)
-                if sec_def.nd_section and sec_def.nd_section.value().nonlinear:
+                if sec_def.yield_section or (
+                    sec_def.nd_section and sec_def.nd_section.value().nonlinear
+                ):
                     used_nonelastic_uniaxial = True
                     force_beam_has_nonelastic = True
                 for i in range(sec_def.nonlinear_count):
@@ -5467,7 +5521,9 @@ def load_case_state_from_input(
                 elem_uniaxial_counts[e] = state_count
                 for _ in range(state_count):
                     elem_uniaxial_state_ids.append(-1)
-                if sec_def.nd_section and sec_def.nd_section.value().nonlinear:
+                if sec_def.yield_section or (
+                    sec_def.nd_section and sec_def.nd_section.value().nonlinear
+                ):
                     used_nonelastic_uniaxial = True
                     force_beam_has_nonelastic = True
                 for i in range(sec_def.nonlinear_count):
@@ -6071,7 +6127,10 @@ def load_case_state_from_input(
                 or mass_elem.type_tag == ElementTypeTag.ForceBeamColumn3d
             )
             and (
-                typed_sections_by_id[mass_elem.section].elastic_force
+                (
+                    typed_sections_by_id[mass_elem.section].elastic_force
+                    and not typed_sections_by_id[mass_elem.section].spatial_hinge
+                )
                 or typed_sections_by_id[mass_elem.section].mixed_elastic
                 or typed_sections_by_id[mass_elem.section].mixed_fiber
             )
@@ -7152,7 +7211,11 @@ def load_case_state_from_input(
             abort("unsupported pattern type: " + pattern_type)
     if len(time_series) > 0 or pattern_input.has_pattern:
         if not pattern_input.has_pattern:
-            if analysis_type_tag == AnalysisTypeTag.Staged and (
+            if recording_only:
+                # The pre-analysis record snapshot retains series for recorder
+                # offsets. Sampling does not apply a load pattern.
+                pass
+            elif analysis_type_tag == AnalysisTypeTag.Staged and (
                 shell_cache.has_coupled_elements() or has_stage_support_motions
             ):
                 # Stage patterns and support motions resolve their own series.

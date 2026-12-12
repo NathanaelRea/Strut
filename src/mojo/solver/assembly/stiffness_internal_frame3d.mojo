@@ -226,6 +226,7 @@ def _frame3d_element_tangent_and_force[
                 sec.elastic_force,
                 sec.mixed_elastic,
                 sec.mixed_geom_nonlinear,
+                section_load_quadrature=True,
                 bending_y=sec.bending_y,
                 bending_z=sec.bending_z,
             )
@@ -1081,6 +1082,7 @@ def _assemble_frame3d_soa_indices(
                         sec.elastic_force,
                         sec.mixed_elastic,
                         sec.mixed_geom_nonlinear,
+                        section_load_quadrature=True,
                         bending_y=sec.bending_y,
                         bending_z=sec.bending_z,
                     )
@@ -1433,6 +1435,7 @@ def _assemble_frame3d_element[
                     sec.elastic_force,
                     sec.mixed_elastic,
                     sec.mixed_geom_nonlinear,
+                    section_load_quadrature=True,
                     bending_y=sec.bending_y,
                     bending_z=sec.bending_z,
                 )

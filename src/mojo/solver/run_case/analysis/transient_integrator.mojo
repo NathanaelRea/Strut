@@ -385,7 +385,6 @@ struct TransientIntegrator(Movable):
                 u[i] = u_n[i] + dt * self.v_previous[i]
         elif self.tag == IntegratorTypeTag.ExplicitDifference:
             for i in range(len(u)):
-                self.v_previous[i] = v[i]
                 a[i] = correction[i]
                 v[i] += (self.dt * 0.125) * (3.0 * a[i] + a_n[i])
         elif len(self.full_u) > 0:
@@ -495,6 +494,12 @@ struct TransientIntegrator(Movable):
         mut a: List[Float64],
     ):
         if self.single_update:
+            if self.tag == IntegratorTypeTag.ExplicitDifference:
+                for i in range(len(v_n)):
+                    # The committed node velocity is for output. OpenSees keeps
+                    # the leapfrog half-step velocity, even when dt changes.
+                    var v_half = v_n[i] if self.same_dt_steps == 0 else self.v_previous[i]
+                    self.v_previous[i] = v_half + self.dt * a_n[i]
             self.same_dt_steps += 1
             if len(self.full_u) > 0 and not self.keeps_element_displacement():
                 for i in range(len(u)):

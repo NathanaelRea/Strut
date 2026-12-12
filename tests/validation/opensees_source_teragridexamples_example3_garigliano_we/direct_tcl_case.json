@@ -1,0 +1,38 @@
+{
+  "name": "opensees_source_teragridexamples_example3_garigliano_we",
+  "source_example_opt_in": true,
+  "entry_tcl": "tests/fixtures/opensees/upstream/OpenSeesSource/EXAMPLES/TeraGridExamples/Example3.tcl",
+  "source_url": "https://github.com/OpenSees/OpenSees/blob/6e55293513192aa05c7e1205e66a5a1a1ed088c4/EXAMPLES/TeraGridExamples/Example3.tcl",
+  "tcl_source_version": "3.7.1",
+  "parity_mode": "step",
+  "replay_tcl": "live",
+  "enabled": true,
+  "notes": "Runs ABRUZZO/GCN-WE.AT2, the first record in peerRecords.txt with a matching event and station in the pinned SmallMP archive. Staging reads that archive copy through the upstream ReadRecord helper and substitutes its tagged Path series for the historical PEER download. The full original model, analysis and envelope recorder are exercised.",
+  "extra_files": {
+    "strut_peer_record.txt": "ABRUZZO/GCN-WE.AT2"
+  },
+  "file_aliases": {
+    "ReadRecord.tcl": "../SmallMP/ReadRecord.tcl",
+    "GCN-WE.AT2": "../SmallMP/GM/GCN-WE.AT2"
+  },
+  "tcl_prelude": [
+    "cd [file dirname [info script]]",
+    "source ReadRecord.tcl",
+    "set strutEntry [file join [pwd] Example3.tcl]",
+    "set strutInput [open $strutEntry r]",
+    "set strutText [read $strutInput]",
+    "close $strutInput",
+    "set strutPeerLookup {set Gaccel \"PeerDatabase $gMotionDir $gMotionName -accel 384.4 -dT dT -nPts nPts\"}",
+    "set strutLocalLookup {",
+    "    ReadRecord $gMotionName.AT2 strut_peer_motion.dat dT nPts",
+    "    timeSeries Path 900001 -dt $dT -filePath strut_peer_motion.dat -factor 384.4",
+    "    set Gaccel 900001",
+    "}",
+    "set strutRecordList {open \"peerRecords.txt\" r}",
+    "set strutLocalList {open \"strut_peer_record.txt\" r}",
+    "set strutText [string map [list $strutRecordList $strutLocalList $strutPeerLookup $strutLocalLookup] $strutText]",
+    "set strutOutput [open $strutEntry w]",
+    "puts -nonewline $strutOutput $strutText",
+    "close $strutOutput"
+  ]
+}

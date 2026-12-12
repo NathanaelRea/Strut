@@ -84,6 +84,7 @@ struct Fiber3dStateFamily:
 
 struct FiberSection3dDef(Defaultable, ImplicitlyCopyable, Movable):
     var elastic_force_points: Bool
+    var spatial_hinge: Bool
     var mixed: Bool
     var mixed_points: List[MixedPointSection]
     var mixed_quadrature: BeamPointQuadrature
@@ -273,6 +274,7 @@ struct FiberSection3dDef(Defaultable, ImplicitlyCopyable, Movable):
 
     def __init__(out self):
         self.elastic_force_points = False
+        self.spatial_hinge = False
         self.mixed = False
         self.mixed_points = []
         self.mixed_quadrature = BeamPointQuadrature()
@@ -433,6 +435,7 @@ struct FiberSection3dDef(Defaultable, ImplicitlyCopyable, Movable):
     def __init__(out self, fiber_offset: Int, fiber_count: Int, y_bar: Float64, z_bar: Float64):
         self = Self()
         self.elastic_force_points = False
+        self.spatial_hinge = False
         self.mixed = False
         self.mixed_points = []
         self.mixed_quadrature = BeamPointQuadrature()
@@ -444,6 +447,7 @@ struct FiberSection3dDef(Defaultable, ImplicitlyCopyable, Movable):
 
     def __init__(out self, *, copy: Self):
         self.elastic_force_points = copy.elastic_force_points
+        self.spatial_hinge = copy.spatial_hinge
         self.mixed = copy.mixed
         self.mixed_points = copy.mixed_points.copy()
         self.mixed_quadrature = copy.mixed_quadrature

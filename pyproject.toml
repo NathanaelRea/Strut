@@ -20,6 +20,9 @@ classifiers = [
 ]
 dependencies = []
 
+[project.optional-dependencies]
+mpi = ["mpi4py>=4.1,<5"]
+
 [project.scripts]
 strut = "strut._cli:main"
 
@@ -28,6 +31,9 @@ Repository = "https://github.com/nathanaelrea/strut"
 Issues = "https://github.com/nathanaelrea/strut/issues"
 
 [dependency-groups]
+mpi-test = [
+    "mpich==4.3.2",
+]
 build = [
     "mojo>=1.2.0",
 ]

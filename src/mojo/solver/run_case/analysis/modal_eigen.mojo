@@ -1,3 +1,6 @@
+from solver.rocking_arpack import has_rocking_arpack, solve_rocking_arpack
+from solver.reorder import single_rank_equations
+from tag_types import NumbererTag
 from std.collections import Dict
 from elements import ForceBeamColumn2dScratch, reset_force_beam_column2d_scratch
 from solver.run_case.recorder import RecorderTarget, recorder_filename
@@ -437,6 +440,7 @@ def run_modal_eigen(
     session_result: Optional[Pointer[SessionModes, MutUntrackedOrigin]] = None,
     stage_free: Optional[Pointer[List[Int], ImmUntrackedOrigin]] = None,
     stage_constrained: Optional[Pointer[List[Bool], ImmUntrackedOrigin]] = None,
+    rocking_arpack: Bool = False,
 ) raises -> List[Float64]:
     ref id_to_index = model.assembly.id_to_index
     var ndf = model.assembly.ndf
@@ -467,14 +471,26 @@ def run_modal_eigen(
     var eigvals_raw: List[Float64] = []
     var eigvecs: List[List[Float64]] = []
     var factor: List[List[Float64]] = []
-    var order: List[Int]
+    var order: List[Int] = []
     var reciprocal_eigenvalues = not standard and (
         ndm == 3 or finite_modes or len(shell_cache.quads) > 0
     )
     var sparse_modes = SparseEigenModes()
+    var arpack_modes: List[List[Float64]] = []
+    var use_reference_arpack = (
+        rocking_arpack
+        and not standard
+        and not largest
+        and not has_transformation_mpc
+        and not stage_free
+        and modal_num_modes < free_count
+        and len(shell_cache.continuum.rocking_entries) > 0
+        and has_rocking_arpack()
+    )
     var use_sparse = False
     if (
-        not standard
+        not use_reference_arpack
+        and not standard
         and not largest
         and sparse_eigen_applies(free_count, modal_num_modes)
         and _sparse_assembly_matches_dense(model.assembly.elem_type_tags)
@@ -498,6 +514,8 @@ def run_modal_eigen(
         for i in range(modal_num_modes):
             order.append(i)
     else:
+        if use_reference_arpack:
+            shell_cache.continuum.use_committed_rocking_tangent(True)
         var K = assemble_global_stiffness_typed(
             model.assembly,
             domain.assembly,
@@ -505,6 +523,8 @@ def run_modal_eigen(
             active_element_loads,
             1.0,
         )
+        if use_reference_arpack:
+            shell_cache.continuum.use_committed_rocking_tangent(False)
         if has_transformation_mpc:
             K = _collapse_matrix_by_mpc(K, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool)
 
@@ -572,7 +592,35 @@ def run_modal_eigen(
                         has_mass = True
             if not has_mass:
                 raise Error("modal_eigen requires masses on free dofs")
-            if not reciprocal_eigenvalues:
+            if use_reference_arpack:
+                var graph_order = single_rank_equations(
+                    NumbererTag.ParallelRCM,
+                    model.assembly.typed_nodes,
+                    model.assembly.typed_elements,
+                    ndf,
+                    model.free_index,
+                    False,
+                    [],
+                )
+                var numbering = graph_order[0].copy()
+                var k_ordered = _zero_dense_matrix(free_count, free_count)
+                var m_ordered = _zero_dense_matrix(free_count, free_count)
+                for i in range(free_count):
+                    var row = free_index[numbering[i]]
+                    for j in range(free_count):
+                        var col = free_index[numbering[j]]
+                        k_ordered[i][j] = K_ff[row][col]
+                        m_ordered[i][j] = M_ff[row][col]
+                var modes = solve_rocking_arpack(k_ordered, m_ordered, modal_num_modes)
+                eigvals_raw = modes[0].copy()
+                order = []
+                for k in range(modal_num_modes):
+                    order.append(k)
+                    var shape = List[Float64](length=free_count, fill=0.0)
+                    for i in range(free_count):
+                        shape[free_index[numbering[i]]] = modes[1][k][i]
+                    arpack_modes.append(shape^)
+            elif not reciprocal_eigenvalues:
                 var msmall = 1.0e-10
                 var mass_floor = max_mass * 1.0e-12
                 if mass_floor <= 0.0:
@@ -583,46 +631,47 @@ def run_modal_eigen(
                     if M_f[i] <= 0.0:
                         M_f[i] = mass_floor
                     M_ff[i][i] = M_f[i]
-            var matrix: List[List[Float64]]
-            if reciprocal_eigenvalues:
-                # Factor K instead of M so massless DOFs need no artificial mass.
-                # The largest eigenvalues of L_K^-1 M L_K^-T are the reciprocals
-                # of the smallest finite eigenvalues of K v = lambda M v.
-                factor = _cholesky_factor_dense_spd(K_ff)
-                matrix = M_ff^
-            else:
-                factor = _cholesky_factor_dense_spd(M_ff)
-                matrix = K_ff^
-            var inverse_factor = _invert_lower_triangular(factor)
+            if not use_reference_arpack:
+                var matrix: List[List[Float64]]
+                if reciprocal_eigenvalues:
+                    # Factor K instead of M so massless DOFs need no artificial mass.
+                    # The largest eigenvalues of L_K^-1 M L_K^-T are the reciprocals
+                    # of the smallest finite eigenvalues of K v = lambda M v.
+                    factor = _cholesky_factor_dense_spd(K_ff)
+                    matrix = M_ff^
+                else:
+                    factor = _cholesky_factor_dense_spd(M_ff)
+                    matrix = K_ff^
+                var inverse_factor = _invert_lower_triangular(factor)
 
-            var A = _multiply_dense_matrices(inverse_factor, matrix)
-            A = _multiply_dense_by_transpose(A, inverse_factor)
+                var A = _multiply_dense_matrices(inverse_factor, matrix)
+                A = _multiply_dense_by_transpose(A, inverse_factor)
 
-            if reciprocal_eigenvalues:
-                var scale = 0.0
-                for i in range(free_count):
-                    scale = max(scale, abs(A[i][i]))
-                jacobi_symmetric_eigen(
-                    A, eigvals_raw, eigvecs, 8 * free_count * free_count, scale * 1.0e-13
-                )
-            else:
-                jacobi_symmetric_eigen(A, eigvals_raw, eigvecs)
-            order = _sorted_indices_ascending(eigvals_raw)
-            if reciprocal_eigenvalues:
-                for i in range(free_count // 2):
-                    var j = free_count - i - 1
-                    var col = order[i]
-                    order[i] = order[j]
-                    order[j] = col
-                var threshold = eigvals_raw[order[0]] * 1.0e-12
-                var finite = 0
-                while finite < free_count and eigvals_raw[order[finite]] > threshold:
-                    var col = order[finite]
-                    eigvals_raw[col] = 1.0 / eigvals_raw[col]
-                    finite += 1
-                if finite < modal_num_modes:
-                    raise Error("modal_eigen num_modes exceeds the number of finite modes")
-                order.resize(finite, 0)
+                if reciprocal_eigenvalues:
+                    var scale = 0.0
+                    for i in range(free_count):
+                        scale = max(scale, abs(A[i][i]))
+                    jacobi_symmetric_eigen(
+                        A, eigvals_raw, eigvecs, 8 * free_count * free_count, scale * 1.0e-13
+                    )
+                else:
+                    jacobi_symmetric_eigen(A, eigvals_raw, eigvecs)
+                order = _sorted_indices_ascending(eigvals_raw)
+                if reciprocal_eigenvalues:
+                    for i in range(free_count // 2):
+                        var j = free_count - i - 1
+                        var col = order[i]
+                        order[i] = order[j]
+                        order[j] = col
+                    var threshold = eigvals_raw[order[0]] * 1.0e-12
+                    var finite = 0
+                    while finite < free_count and eigvals_raw[order[finite]] > threshold:
+                        var col = order[finite]
+                        eigvals_raw[col] = 1.0 / eigvals_raw[col]
+                        finite += 1
+                    if finite < modal_num_modes:
+                        raise Error("modal_eigen num_modes exceeds the number of finite modes")
+                    order.resize(finite, 0)
 
     # GenBandArpack returns the selected subset in increasing eigenvalue order.
     if largest:
@@ -633,7 +682,9 @@ def run_modal_eigen(
     def mode_shape(mode_index: Int) {imm} -> List[Float64]:
         var col = order[mode_index]
         var reduced_mode: List[Float64] = []
-        if use_sparse:
+        if len(arpack_modes):
+            reduced_mode = arpack_modes[mode_index].copy()
+        elif use_sparse:
             # Already mass-normalized in the reduced coordinates.
             reduced_mode = sparse_modes.mode(mode_index)
         else:

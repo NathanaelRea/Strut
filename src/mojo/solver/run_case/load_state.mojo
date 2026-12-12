@@ -422,6 +422,29 @@ struct StageLoads[origin: Origin[mut=False]](Movable):
             frame_excitation_scale,
         )
 
+    def static_excitation_at(
+        self,
+        time: Float64,
+        has_transformation_mpc: Bool,
+        mpc_coeff_pool: List[Float64],
+        mut active: List[Float64],
+        mut frame_masses: List[FrameMass],
+    ) raises:
+        ref model = self.model[]
+        active.resize(model.total_dofs, 0.0)
+        self.prepare_excitation(False, active)
+        self.add_excitation_at(
+            time,
+            model.M_total,
+            model.assembly.ndf,
+            has_transformation_mpc,
+            model.mpc_row_offsets,
+            model.mpc_dof_pool,
+            mpc_coeff_pool,
+            active,
+            frame_masses,
+        )
+
     def set_initial_velocity(self, free: List[Int], ndf: Int, mut velocity: List[Float64]):
         set_uniform_excitation_initial_velocity(self.excitations, free, ndf, velocity)
 

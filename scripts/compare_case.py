@@ -86,7 +86,7 @@ def _parse_line(line: str):
     return [float(p) for p in parts]
 
 
-def _read_rows(stream, path, *, time_layout=None):
+def _read_rows(stream, path, *, time_layout=None, allow_infinity=False):
     for line_number, line in enumerate(stream, start=1):
         try:
             row = _parse_line(line)
@@ -96,7 +96,12 @@ def _read_rows(stream, path, *, time_layout=None):
             ) from exc
         if not row:
             continue
-        if not all(math.isfinite(value) for value in row):
+        valid = (
+            all(not math.isnan(value) for value in row)
+            if allow_infinity
+            else all(math.isfinite(value) for value in row)
+        )
+        if not valid:
             raise ValueError(f"non-finite recorder value in {path}, line {line_number}")
         if time_layout == "first":
             if len(row) == 1:
@@ -113,11 +118,17 @@ def _read_rows(stream, path, *, time_layout=None):
         yield row
 
 
-def _compare_vectors(ref, got, rtol=REL_TOL, atol=ABS_TOL, zero_floors=()):
+def _compare_vectors(
+    ref, got, rtol=REL_TOL, atol=ABS_TOL, zero_floors=(), *, allow_infinity=False
+):
     if len(ref) != len(got):
         return False, [f"length mismatch: {len(ref)} != {len(got)}"]
     errors = []
     for i, (r, g) in enumerate(zip(ref, got), start=1):
+        if allow_infinity and (math.isinf(r) or math.isinf(g)):
+            if r != g:
+                errors.append(f"dof {i}: ref={r:.6e} got={g:.6e}")
+            continue
         if zero_floors and max(abs(r), abs(g)) <= zero_floors[i - 1]:
             if abs(r - g) <= zero_floors[i - 1]:
                 continue
@@ -178,11 +189,24 @@ def _compare_output_file(
     response_load=None,
     response_metrics=None,
     response_scale_floor=0,
+    allow_empty=False,
+    allow_infinity=False,
+    expected_empty_rows=None,
 ):
     for path, engine in ((ref_file, "reference"), (strut_file, "strut")):
         if not path.is_file():
             failures.append(f"missing {engine} output: {path}")
             return None
+    if expected_empty_rows is not None:
+        for path in (ref_file, strut_file):
+            rows = path.read_text().splitlines()
+            if len(rows) != expected_empty_rows or any(row.strip() for row in rows):
+                failures.append(
+                    f"{label}: expected {expected_empty_rows} blank rows in {path}"
+                )
+        return None
+    if allow_empty and ref_file.stat().st_size == strut_file.stat().st_size == 0:
+        return None
 
     compare = (
         _compare_mode_shape_vectors
@@ -204,7 +228,11 @@ def _compare_output_file(
         peak_ref = max(peak_ref, max(map(abs, ref)))
         if not numerical_failure:
             values += len(ref)
-            if zero_floors:
+            if allow_infinity:
+                ok, errors = _compare_vectors(
+                    ref, got, rtol=rtol, atol=atol, allow_infinity=True
+                )
+            elif zero_floors:
                 ok, errors = compare(
                     ref, got, rtol=rtol, atol=atol, zero_floors=zero_floors
                 )
@@ -215,8 +243,13 @@ def _compare_output_file(
 
     try:
         with ref_file.open() as ref_stream, strut_file.open() as got_stream:
-            ref_rows = _read_rows(ref_stream, ref_file, time_layout=time_layout)
-            got_rows = _read_rows(got_stream, strut_file)
+            ref_rows = _read_rows(
+                ref_stream,
+                ref_file,
+                time_layout=time_layout,
+                allow_infinity=allow_infinity,
+            )
+            got_rows = _read_rows(got_stream, strut_file, allow_infinity=allow_infinity)
             for step, (ref, got) in enumerate(zip_longest(ref_rows, got_rows), start=1):
                 if ref is None or got is None:
                     if count == 0:
@@ -285,8 +318,15 @@ def _compare_output_file(
                 numerical_failure.clear()
                 values = 0
                 with ref_file.open() as ref_stream, strut_file.open() as got_stream:
-                    ref_rows = _read_rows(ref_stream, ref_file, time_layout=time_layout)
-                    got_rows = _read_rows(got_stream, strut_file)
+                    ref_rows = _read_rows(
+                        ref_stream,
+                        ref_file,
+                        time_layout=time_layout,
+                        allow_infinity=allow_infinity,
+                    )
+                    got_rows = _read_rows(
+                        got_stream, strut_file, allow_infinity=allow_infinity
+                    )
                     for step, (ref, got) in enumerate(zip(ref_rows, got_rows), start=1):
                         if mode == "response" and step > strict_until_step:
                             break
@@ -422,6 +462,10 @@ def _load_direct_tcl_case_data(
         missing = reference_files - outputs.keys()
         if missing:
             raise SystemExit(f"Missing Strut Tcl outputs: {', '.join(sorted(missing))}")
+        for path in manifest.get("compare_files", []):
+            outputs.setdefault(path, {})
+        for path in manifest.get("parity_empty_query_rows", {}):
+            outputs.setdefault(path, {})
         if not outputs:
             raise SystemExit(
                 "direct Tcl replay produced no recorders or solver queries"
@@ -444,6 +488,7 @@ def _load_direct_tcl_case_data(
     if manifest.get("interactive_tcl"):
         data = {
             "analysis": {"type": "static_linear"},
+            "compare_text_reports": manifest.get("compare_text_reports", []),
             "recorders": [
                 {"type": "raw_table", "file": str(path)}
                 for path in manifest["compare_files"]
@@ -508,6 +553,26 @@ def _load_direct_tcl_case_data(
         if key in manifest:
             data[key] = manifest[key]
     return data
+
+
+def undefined_form_endpoint(path):
+    lines = path.read_text().splitlines(keepends=True)
+    if sum(line.startswith("#  FORM ANALYSIS RESULTS") for line in lines) != 1:
+        return None
+    if not any(line.startswith("#  No convergence!") for line in lines):
+        return None
+    for label in ("Number of steps:", "Number of g-function evaluations:"):
+        counts = [line.split()[-2] for line in lines if line.startswith(f"#  {label}")]
+        if counts != ["0"]:
+            return None
+    reports = []
+    for line in lines:
+        if line.startswith("#  Limit-state function value at end point:"):
+            # No completed search iteration initialized this field.
+            reports.append("#  Limit-state function value at end point: <undefined>\n")
+        else:
+            reports.append(line)
+    return reports
 
 
 def _compare_output_dirs(
@@ -583,6 +648,16 @@ def _compare_output_dirs(
     )
 
     failures = []
+    for report in data.get("compare_text_reports", []):
+        reference = ref_dir / report
+        native = strut_dir / report
+        if not reference.is_file() or not native.is_file():
+            failures.append(f"missing text report {report}")
+        elif reference.read_text().split() != native.read_text().split():
+            ref_report = undefined_form_endpoint(reference)
+            if ref_report is None or ref_report != undefined_form_endpoint(native):
+                failures.append(f"text report {report} differs from OpenSees")
+
     compared_outputs = 0
     response_outputs = 0
     mode = parity_mode if compare_history else "final"
@@ -698,6 +773,15 @@ def _compare_output_dirs(
                 scale_zero=scale_zero,
                 scale_groups=scale_groups,
                 response_scale_floor=section_scales.get(filename, 0),
+                allow_empty=rec.get("replay")
+                and data.get("parity_allow_empty_replay_recorders", False),
+                allow_infinity=(
+                    rec.get("replay")
+                    and filename in data.get("parity_signed_infinity_recorders", ())
+                ),
+                expected_empty_rows=data.get("parity_empty_query_rows", {}).get(
+                    filename
+                ),
                 **file_options,
                 **options,
             )

@@ -335,10 +335,27 @@ struct _TclSessionScript:
         if self.session.compute_only or start == len(self.session.builder.input.recorders):
             return
         var source = RecorderSource(args)
-        var series = -1
-        for i in range(2, args.count() - 1):
-            if args.token(i) == "-timeSeries":
-                series = args.integer_token(i + 1)
+        var stop = len(self.session.builder.input.recorders)
+        for i in range(start, stop):
+            var recorder = self.session.builder.input.recorders[i]
+            if recorder.continuum_response.startswith("rockingDistribution "):
+                stop = i
+                break
+        self.attach_recorder_group(args, source, start, stop, 17)
+        for i in range(stop, len(self.session.builder.input.recorders)):
+            var sidecar = source
+            sidecar.path = self.session.builder.input.recorders[i].output
+            sidecar.include_time = False
+            self.attach_recorder_group(args, sidecar, i, i + 1, 6)
+
+    def attach_recorder_group(
+        mut self,
+        args: TclArgs,
+        source: RecorderSource,
+        start: Int,
+        stop: Int,
+        precision: Int,
+    ) raises:
         check_recorder_path(source.path)
         var replaced_group = -1
         for i in range(len(self.recorder_groups)):
@@ -350,10 +367,8 @@ struct _TclSessionScript:
             self.session.recorder_tag - 1, source.path.copy(), source.include_time
         )
         group.close_on_write = source.close_on_write
-        for i in range(start, len(self.session.builder.input.recorders)):
+        for i in range(start, stop):
             ref rec = self.session.builder.input.recorders[i]
-            if self.session.live and series >= 0:
-                rec.time_series_tag = series
             var stem = "__tcl_recorder_" + String(self.next_recorder_output)
             self.next_recorder_output += 1
             rec.output = stem
@@ -454,7 +469,7 @@ struct _TclSessionScript:
         make_output_dir(dirname(group.sink_path))
         var stream = RecorderSink(
             group.sink_path,
-            17,
+            precision,
             True,
             group.include_time,
             source.envelope,
@@ -463,7 +478,7 @@ struct _TclSessionScript:
         var sink = unsafe_alloc[RecorderSink](1)
         sink.unsafe_write(stream^)
         group.sink = sink
-        for i in range(start, len(self.session.builder.input.recorders)):
+        for i in range(start, stop):
             ref rec = self.session.builder.input.recorders[i]
             rec.sink = sink
             rec.sink_stride = 2 if group.lower_force else 1
@@ -756,10 +771,6 @@ def _builder_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
             return 0
         var previous_mode = state[].session.commands.tester_mode()
         if command == "wipe":
-            expect(
-                count == 1 or (count == 2 and word(words, 1).lower() == "all"),
-                "expected wipe ?all?",
-            )
             state[].finish_domain(interp)
             state[].next_recorder_output = 0
         if command in ["patch", "layer", "fiber", "Hfiber"]:
@@ -768,17 +779,26 @@ def _builder_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
             return 0
         if command == "parameter" and args.count() >= 3 and args.token(2) == "randomVariable":
             expect(state[].reliability.enabled, "random-variable parameter requires reliability")
-            require(args.count() == 4, "random-variable parameter object binding")
+            expect(args.count() >= 4, "random-variable parameter requires a variable tag")
             var parameter = args.integer(1)
             var variable = args.integer(3)
             expect(variable in state[].reliability.variables, "unknown random variable")
-            var binding = (
-                "parameter "
-                + String(parameter)
-                + " "
-                + String(state[].reliability.variables[variable].value)
-            )
-            var status = eval(interp, binding)
+            var status: Int32
+            if args.count() == 4:
+                status = eval(
+                    interp,
+                    "parameter "
+                    + String(parameter)
+                    + " "
+                    + String(state[].reliability.variables[variable].value),
+                )
+            else:
+                var binding: List[Raw] = [words[unsafe_offset=0], words[unsafe_offset=1]]
+                for i in range(4, args.count()):
+                    binding.append(words[unsafe_offset=i])
+                status = external_call["Tcl_EvalObjv", Int32](
+                    interp, len(binding), binding.unsafe_ptr(), Int32(0)
+                )
             if status == 0:
                 state[].reliability.random_parameters[variable] = parameter
             return status
@@ -927,6 +947,11 @@ def _session_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
             var enabled = id == CommandId.Reliability
             state[].reliability.update(interp, enabled)
             state[].session.reliability_enabled = enabled
+            state[].reliability.session = None
+            if enabled:
+                state[].reliability.session = Pointer(to=state[].session).unsafe_origin_cast[
+                    MutUntrackedOrigin
+                ]()
             for command_name in definition_commands():
                 if enabled:
                     _register(interp, registration[].state, _builder_callback, [command_name])
@@ -1243,7 +1268,7 @@ def _run_tcl_session_script(
                     if {![::strut_session_file isfile $resolved]} {
                         return [strut_unsupported_session "open missing file $path"]
                     }
-                } elseif {$mode in {w a a+}} {
+                } elseif {$mode in {w w+ a a+}} {
                     set resolved [::strut_session_file normalize [strut_session_write_path $path]]
                     ::strut_session_file mkdir [::strut_session_file dirname $resolved]
                 } else {

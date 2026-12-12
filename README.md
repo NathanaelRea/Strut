@@ -32,6 +32,18 @@ Run JSON cases with `strut model.json` and binary input caches with `strut model
 
 Needs Linux x86_64 (or WSL2) and an AVX2 CPU. A standalone build is on [Releases](https://github.com/nathanaelrea/strut/releases). To build from source, run `uv sync` and `uv run python scripts/build_mojo_solver.py`.
 
+### Optional numerical libraries
+
+The standalone CLI and Python wheel can use system OpenBLAS for RockingBC
+contact solves, system UMFPACK for RockingBC models using `system UmfPack`,
+and system ARPACK for the default generalized RockingBC eigenproblem.
+On Ubuntu 24.04 or 26.04, install `libopenblas0-pthread`, `libumfpack6`, and
+`libarpack2t64`. On Ubuntu 22.04, install `libopenblas0-pthread`,
+`libumfpack5`, and `libarpack2`. Strut uses its native solvers when a
+system library is unavailable. The pinned OpenSees reference's RockingBC
+force and contact histories are sensitive to the numerical library and
+its selected BLAS kernel.
+
 ## Python
 
 Strut is also a drop-in for OpenSeesPy. `pip install strut-fea`, then change one import:

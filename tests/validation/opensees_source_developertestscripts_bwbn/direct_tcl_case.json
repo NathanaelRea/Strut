@@ -1,0 +1,10 @@
+{
+  "name": "opensees_source_developertestscripts_bwbn",
+  "source_example_opt_in": true,
+  "entry_tcl": "tests/fixtures/opensees/upstream/OpenSeesSource/EXAMPLES/DeveloperTestScripts/BWBN.tcl",
+  "tcl_source_version": "3.7.1",
+  "source_url": "https://github.com/OpenSees/OpenSees/blob/6e55293513192aa05c7e1205e66a5a1a1ed088c4/EXAMPLES/DeveloperTestScripts/BWBN.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "replay_tcl": "live"
+}

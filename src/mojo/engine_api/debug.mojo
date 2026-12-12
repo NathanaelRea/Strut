@@ -92,6 +92,7 @@ from sections.orbison_yield_section import (
     OrbisonSurface,
     PlasticStiffnessPoint,
 )
+from sections.section_integration_2d import WideFlangeDefinition
 from sections.soil_footing import SoilFootingDefinition
 from sections.thermal_profile2d import ThermalProfile2d, ThermalShellHistory
 from solver.frequency_damping import DampingFilter
@@ -318,6 +319,10 @@ def _dump_NodeInput(mut out: String, value: NodeInput):
 
 
 def _dump_SectionInput(mut out: String, value: SectionInput):
+    out += "wide_flange\n"
+    out += String(Bool(value.wide_flange), "\n")
+    if value.wide_flange:
+        _dump_WideFlangeDefinition(out, value.wide_flange.value())
     out += "id\n"
     out += String(value.id, "\n")
     out += "type\n"
@@ -368,6 +373,8 @@ def _dump_SectionInput(mut out: String, value: SectionInput):
     out += String(value.mixed_elastic, "\n")
     out += "elastic_force\n"
     out += String(value.elastic_force, "\n")
+    out += "spatial_hinge\n"
+    out += String(value.spatial_hinge, "\n")
     out += "integrated_shear\n"
     out += String(value.integrated_shear, "\n")
     out += "integrated_nonlinear\n"
@@ -496,6 +503,19 @@ def _dump_SectionInput(mut out: String, value: SectionInput):
     _dump_CbdiSettings(out, value.cbdi)
 
 
+def _dump_WideFlangeDefinition(mut out: String, value: WideFlangeDefinition):
+    out += "material\n"
+    out += String(value.material, "\n")
+    out += "dimensions\n"
+    out += String(4, "\n")
+    for i4 in range(4):
+        out += String(bitcast[DType.uint64](value.dimensions[i4]), "\n")
+    out += "counts\n"
+    out += String(4, "\n")
+    for i4 in range(4):
+        out += String(value.counts[i4], "\n")
+
+
 def _dump_BeamPointQuadrature(mut out: String, value: BeamPointQuadrature):
     out += "count\n"
     out += String(value.count, "\n")
@@ -610,17 +630,23 @@ def _dump_OrbisonSection(mut out: String, value: OrbisonSection):
 
 def _dump_OrbisonSurface(mut out: String, value: OrbisonSurface):
     out += "capacity\n"
-    out += String(4, "\n")
-    for i4 in range(4):
+    out += String(2, "\n")
+    for i4 in range(2):
         out += String(bitcast[DType.uint64](value.capacity[i4]), "\n")
     out += "evolution\n"
     _dump_OrbisonEvolution(out, value.evolution)
+    out += "kind\n"
+    out += String(value.kind, "\n")
+    out += "coefficients\n"
+    out += String(8, "\n")
+    for i4 in range(8):
+        out += String(bitcast[DType.uint64](value.coefficients[i4]), "\n")
 
 
 def _dump_OrbisonEvolution(mut out: String, value: OrbisonEvolution):
     out += "scale\n"
-    out += String(4, "\n")
-    for i4 in range(4):
+    out += String(2, "\n")
+    for i4 in range(2):
         out += String(bitcast[DType.uint64](value.scale[i4]), "\n")
     out += "minimum\n"
     out += String(bitcast[DType.uint64](value.minimum), "\n")
@@ -3471,6 +3497,20 @@ def _dump_RockingBCParameters(mut out: String, value: RockingBCParameters):
     out += String(value.iterations, "\n")
     out += "bilinear_period\n"
     out += String(value.bilinear_period, "\n")
+    out += "relaxation\n"
+    out += String(bitcast[DType.uint64](value.relaxation), "\n")
+    out += "min_relaxation\n"
+    out += String(bitcast[DType.uint64](value.min_relaxation), "\n")
+    out += "tolerance_multiplier\n"
+    out += String(bitcast[DType.uint64](value.tolerance_multiplier), "\n")
+    out += "normal_limit\n"
+    out += String(bitcast[DType.uint64](value.normal_limit), "\n")
+    out += "tangent_limit\n"
+    out += String(bitcast[DType.uint64](value.tangent_limit), "\n")
+    out += "minimum_step\n"
+    out += String(bitcast[DType.uint64](value.minimum_step), "\n")
+    out += "limit_errors\n"
+    out += String(value.limit_errors, "\n")
 
 
 def _dump_BeamGTParameters(mut out: String, value: BeamGTParameters):
@@ -4018,6 +4058,8 @@ def _dump_AnalysisInput(mut out: String, value: AnalysisInput):
     out += String(value.standard_eigen, "\n")
     out += "largest_eigen\n"
     out += String(value.largest_eigen, "\n")
+    out += "rocking_arpack\n"
+    out += String(value.rocking_arpack, "\n")
     out += "force_beam_mode\n"
     out += String(value.force_beam_mode.byte_length(), ":", value.force_beam_mode, "\n")
     out += "force_beam_mode_tag\n"
@@ -4463,6 +4505,8 @@ def _dump_TimeSeriesInput(mut out: String, value: TimeSeriesInput):
     out += String(value.time_offset, "\n")
     out += "time_count\n"
     out += String(value.time_count, "\n")
+    out += "sorted_path_times\n"
+    out += String(value.sorted_path_times, "\n")
     out += "t_start\n"
     out += String(bitcast[DType.uint64](value.t_start), "\n")
     out += "t_finish\n"
@@ -5102,6 +5146,8 @@ def _equal_AnalysisInput(left: AnalysisInput, right: AnalysisInput) -> Bool:
     if left.standard_eigen != right.standard_eigen:
         return False
     if left.largest_eigen != right.largest_eigen:
+        return False
+    if left.rocking_arpack != right.rocking_arpack:
         return False
     if left.force_beam_mode != right.force_beam_mode:
         return False

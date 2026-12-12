@@ -1,0 +1,29 @@
+{
+  "name": "opensees_source_reliability_bar",
+  "source_example_opt_in": true,
+  "entry_tcl": "tests/fixtures/opensees/upstream/OpenSeesSource/EXAMPLES/Reliability/bar.tcl",
+  "tcl_source_version": "3.7.1",
+  "source_url": "https://github.com/OpenSees/OpenSees/blob/6e55293513192aa05c7e1205e66a5a1a1ed088c4/EXAMPLES/Reliability/bar.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "interactive_tcl": true,
+  "compare_files": [
+    "barFOSM_numeric.out"
+  ],
+  "tcl_postlude": [
+    "set report [open [file join [pwd] barFOSM.out] r]",
+    "set numeric [open barFOSM_numeric.out w]",
+    "while {[gets $report line] >= 0} {",
+    "    if {[regexp {^# +Estimated (mean|standard deviation): [ .]+([^ #]+)} $line -> label value]} {",
+    "        puts $numeric $value",
+    "    } elseif {[regexp {^# +([0-9]+) +([-+.0-9eE]+)( +[-+.0-9eE]+)? +#$} $line -> tag value extra]} {",
+    "        foreach field [concat $tag $value $extra] {puts $numeric $field}",
+    "    }",
+    "}",
+    "close $numeric",
+    "close $report"
+  ],
+  "compare_text_reports": [
+    "barFOSM.out"
+  ]
+}

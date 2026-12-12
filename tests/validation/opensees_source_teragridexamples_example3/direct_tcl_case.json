@@ -1,0 +1,11 @@
+{
+  "name": "opensees_source_teragridexamples_example3",
+  "source_example_opt_in": true,
+  "entry_tcl": "tests/fixtures/opensees/upstream/OpenSeesSource/EXAMPLES/TeraGridExamples/Example3.tcl",
+  "source_url": "https://github.com/OpenSees/OpenSees/blob/6e55293513192aa05c7e1205e66a5a1a1ed088c4/EXAMPLES/TeraGridExamples/Example3.tcl",
+  "tcl_source_version": "3.7.1",
+  "parity_mode": "step",
+  "replay_tcl": "live",
+  "enabled": false,
+  "disabled_reason": "Retrieves its motions through the legacy PeerDatabase service. The records listed in peerRecords.txt are absent from this directory."
+}

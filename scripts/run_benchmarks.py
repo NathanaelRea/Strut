@@ -92,6 +92,7 @@ class RuntimeFailure:
 
 
 BENCHMARK_SUITES: Dict[str, List[str]] = {
+    "opensees_source": ["opensees_source_*"],
     "root_cause_v1": [
         "opensees_example_ex5_frame2d_eq_uniform_rc_fiber",
         "opensees_example_ex2c_canti2d_inelastic_fiber",
@@ -1125,11 +1126,11 @@ def _analysis_is_transient(analysis: dict) -> bool:
     return False
 
 
-def _load_case_flags(path: Path) -> Tuple[bool, bool]:
+def _load_case_flags(path: Path, *, reference_only: bool = False) -> Tuple[bool, bool]:
     data = _load_case_metadata(path)
     enabled = bool(data.get("enabled", True))
     disabled = not enabled
-    runnable = enabled
+    runnable = enabled or (reference_only and data.get("reference_runnable") is True)
     return disabled, runnable
 
 
@@ -1156,12 +1157,16 @@ def load_case_enabled(path: Path) -> bool:
 def filter_cases_by_enabled(
     case_specs: List[CaseSpec],
     include_disabled: bool,
+    *,
+    reference_only: bool = False,
 ) -> Tuple[List[CaseSpec], int, int]:
     filtered = []
     disabled_selected = 0
     skipped_disabled = 0
     for case in case_specs:
-        disabled, runnable = _load_case_flags(_case_metadata_path(case))
+        disabled, runnable = _load_case_flags(
+            _case_metadata_path(case), reference_only=reference_only
+        )
         if disabled:
             disabled_selected += 1
         if include_disabled or runnable:
@@ -1233,19 +1238,19 @@ def expand_case_patterns(
 
 
 def discover_default_cases(
-    validation_root: Path, *, include_opt_in: bool = False
+    validation_root: Path,
+    *,
+    include_opt_in: bool = False,
+    include_source: bool = False,
 ) -> list[CaseSpec]:
     cases = discover_all_cases(validation_root)
-    if include_opt_in:
-        return cases
-
     selected = []
     for case in cases:
-        manifest = case.json_path or case.metadata_path
-        reason = (
-            _load_case_metadata(manifest).get("benchmark_opt_in") if manifest else None
-        )
-        if isinstance(reason, str) and reason.strip():
+        metadata = _load_case_metadata(_case_metadata_path(case))
+        if metadata.get("source_example_opt_in") and not include_source:
+            continue
+        reason = metadata.get("benchmark_opt_in")
+        if not include_opt_in and isinstance(reason, str) and reason.strip():
             log(f"Skipping {case.name}: {reason} (use --include-opt-in or --cases)")
         else:
             selected.append(case)
@@ -2218,6 +2223,21 @@ def _prepare_benchmark_case(
             if replay_mode or case.interactive_tcl:
                 entry.update(interactive_tcl=strut_entry, replay_tcl=replay_mode)
                 entry["strut_tcl_mode"] = "live"
+                if replay_mode:
+                    entry["strut_tcl_bundle"] = str(
+                        results_root / "tcl" / "strut" / case.name
+                    )
+                    entry["replay_files"] = list(
+                        dict.fromkeys(
+                            [
+                                *data.get("compare_files", []),
+                                *data.get("compare_text_reports", []),
+                            ]
+                        )
+                    )
+                    entry["replay_empty_query_rows"] = data.get(
+                        "parity_empty_query_rows", {}
+                    )
             else:
                 entry["input_tcl"] = strut_entry
                 entry["strut_tcl_mode"] = "batch"
@@ -2246,6 +2266,37 @@ def _strut_command(binary: str, entry: dict, target: Path) -> list[str]:
     return [binary, "--input", entry.get("strut_input", entry["json"]), *output_args]
 
 
+def _check_replay_outputs(entry: dict, target: Path, script_dir: Path) -> None:
+    recorder_index = target / ".direct_tcl_recorders.json"
+    if not recorder_index.is_file():
+        raise ValueError("Strut did not write its replay recorder index.")
+    outputs = json.loads(recorder_index.read_text())
+    if not isinstance(outputs, dict):
+        raise ValueError("Strut replay recorder index is not an output map.")
+    empty_queries = entry.get("replay_empty_query_rows", {})
+    declared = entry.get("replay_files", ())
+    if not (outputs or declared or empty_queries) or any(
+        not (target / name).is_file() for name in outputs
+    ):
+        raise ValueError("Strut replay recorder output is missing.")
+    for name in declared:
+        destination = target / name
+        if destination.is_file():
+            continue
+        source = script_dir / name
+        if not source.is_file():
+            raise ValueError(f"Strut replay declared output is missing: {name}")
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, destination)
+    for name, expected in empty_queries.items():
+        output = target / name
+        if not output.is_file():
+            raise ValueError(f"Strut replay declared query output is missing: {name}")
+        rows = output.read_text().splitlines()
+        if len(rows) != expected or any(row.strip() for row in rows):
+            raise ValueError(f"Strut replay expected {expected} blank rows: {name}")
+
+
 def _run_benchmark_pass(
     *,
     entry: dict,
@@ -2260,7 +2311,7 @@ def _run_benchmark_pass(
     compute_only: bool = False,
 ) -> dict:
     reference = engine in {"opensees", "openseesmp"}
-    bundle = entry.get("tcl_bundle") if reference else None
+    bundle = entry.get("tcl_bundle" if reference else "strut_tcl_bundle")
     if reference:
         cmd = [*launch, entry["tcl"]]
     else:
@@ -2274,15 +2325,26 @@ def _run_benchmark_pass(
     for index in range(warmup + repeat):
         ensure_clean_dir(target)
         trial_cmd = cmd
+        script_dir = Path(entry.get("interactive_tcl", ".")).parent
         if bundle:
             # Tcl can read relative inputs and write beside them. Give each
             # sample a fresh bundle inside its output directory before timing.
             trial_bundle = target / "bundle"
             shutil.copytree(bundle, trial_bundle, symlinks=True)
-            script = trial_bundle / Path(entry["tcl"]).relative_to(bundle)
+            script = trial_bundle / Path(
+                entry["tcl" if reference else "interactive_tcl"]
+            ).relative_to(bundle)
+            script_dir = script.parent
             for name in ("Data", "data"):
                 (script.parent / name).mkdir(exist_ok=True)
-            trial_cmd = [*launch, str(script)]
+            if reference:
+                trial_cmd = [*launch, str(script)]
+            else:
+                trial_cmd = _strut_command(
+                    launch[0], {**entry, "interactive_tcl": str(script)}, target
+                )
+                if compute_only:
+                    trial_cmd.append("--compute-only")
         if profile_path is not None and index == warmup + repeat - 1:
             trial_cmd = [*trial_cmd, "--profile", str(profile_path)]
         start = time.perf_counter()
@@ -2300,12 +2362,7 @@ def _run_benchmark_pass(
                 f"{ENGINE_LABELS[engine]} did not reach the Tcl wrapper's completion marker."
             )
         if not compute_only and not reference and entry.get("replay_tcl"):
-            recorder_index = target / ".direct_tcl_recorders.json"
-            if not recorder_index.is_file():
-                raise ValueError("Strut did not write its replay recorder index.")
-            outputs = json.loads(recorder_index.read_text())
-            if not outputs or any(not (target / name).is_file() for name in outputs):
-                raise ValueError("Strut replay recorder output is missing.")
+            _check_replay_outputs(entry, target, script_dir)
         analysis_us = (
             _read_analysis_us(timing_file) if compute_only or index >= warmup else None
         )
@@ -2487,7 +2544,9 @@ def main() -> None:
                     case_specs.extend(expand_case_patterns(validation_root, [part]))
     else:
         case_specs = discover_default_cases(
-            validation_root, include_opt_in=args.include_opt_in
+            validation_root,
+            include_opt_in=args.include_opt_in,
+            include_source=os.getenv("STRUT_RUN_SOURCE_EXAMPLES", "1") == "1",
         )
 
     if generated_cases:
@@ -2521,7 +2580,11 @@ def main() -> None:
         args.cases is None and os.getenv("STRUT_RUN_ALL_CASES") == "1"
     )
     case_specs, disabled_selected_count, skipped_disabled_count = (
-        filter_cases_by_enabled(case_specs, include_disabled=include_disabled_effective)
+        filter_cases_by_enabled(
+            case_specs,
+            include_disabled=include_disabled_effective,
+            reference_only=args.engine == "opensees",
+        )
     )
 
     if not case_specs:
@@ -2564,6 +2627,7 @@ def main() -> None:
         ensure_clean_dir(results_root / sub)
 
     env = os.environ.copy()
+    env.setdefault("OPENBLAS_CORETYPE", "Haswell")
     opensees_env = {**env, **OPENSEES_THREAD_ENV}
     verbose = env.get("STRUT_VERBOSE") == "1"
 
@@ -2654,6 +2718,7 @@ def main() -> None:
     if strut_solver is not None:
         strut_launch = [str(strut_solver.resolve())]
         strut_env = solver_environment()
+        strut_env["OPENBLAS_CORETYPE"] = env["OPENBLAS_CORETYPE"]
         launches.append(("strut", strut_launch, strut_env))
         if args.strut_single_thread:
             launches.append(

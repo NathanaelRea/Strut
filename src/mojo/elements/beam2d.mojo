@@ -1,3 +1,4 @@
+from std.ffi import external_call
 from std.collections import Array, List
 from std.math import atan2, hypot, sqrt
 from std.os import abort
@@ -510,7 +511,7 @@ def beam2d_corotational_global_tangent_and_internal(
 ):
     var dx = x2 - x1
     var dy = y2 - y1
-    var L = hypot(dx, dy)
+    var L = sqrt(dx * dx + dy * dy)
     if L == 0.0:
         abort("zero-length element")
     var c = dx / L
@@ -527,18 +528,19 @@ def beam2d_corotational_global_tangent_and_internal(
 
     var cos_alpha = Lx / Ln
     var sin_alpha = Ly / Ln
-    var alpha = atan2(Ly, Lx)
+    var alpha = external_call["atan2", Float64](sin_alpha, cos_alpha)
 
     var ub0 = Ln - L
     var ub1 = u_local[2] - alpha
     var ub2 = u_local[5] - alpha
 
-    var EA_L = E * A / L
+    var E_L = E / L
+    var EA_L = A * E_L
     var EI_L = E * I / L
     var kb00 = EA_L
-    var kb11 = 4.0 * EI_L
-    var kb12 = 2.0 * EI_L
-    var kb22 = 4.0 * EI_L
+    var kb12 = 2.0 * I * E_L
+    var kb11 = 2.0 * kb12
+    var kb22 = kb11
     if bending_factors:
         var f = bending_factors.value()
         kb11 = f[0] * EI_L
@@ -570,21 +572,19 @@ def beam2d_corotational_global_tangent_and_internal(
     ]
 
     var kl = _zero_matrix(6, 6)
-    for i in range(6):
-        var t0i = Tbl[0][i]
-        var t1i = Tbl[1][i]
-        var t2i = Tbl[2][i]
-        for j in range(6):
-            var t0j = Tbl[0][j]
-            var t1j = Tbl[1][j]
-            var t2j = Tbl[2][j]
-            kl[i][j] = (
-                kb00 * t0i * t0j
-                + kb11 * t1i * t1j
-                + kb12 * t1i * t2j
-                + kb12 * t2i * t1j
-                + kb22 * t2i * t2j
-            )
+    var kb: List[List[Float64]] = [
+        [kb00, 0.0, 0.0],
+        [0.0, kb11, kb12],
+        [0.0, kb12, kb22],
+    ]
+    var intermediate = _zero_matrix(3, 6)
+    for j in range(6):
+        for k in range(3):
+            for i in range(3):
+                intermediate[i][j] += kb[i][k] * Tbl[k][j]
+        for i in range(6):
+            for k in range(3):
+                kl[i][j] += Tbl[k][i] * intermediate[k][j]
 
     var s2 = sin_alpha * sin_alpha
     var c2 = cos_alpha * cos_alpha

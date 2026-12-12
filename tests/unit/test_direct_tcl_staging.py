@@ -1,6 +1,7 @@
 import json
 import subprocess
 import sys
+from contextlib import ExitStack
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,25 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
 import run_case
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux dynamic linker only")
+def test_strut_parity_env_prepends_reference_openblas(tmp_path, monkeypatch):
+    binary = tmp_path / "prefix" / "bin" / "OpenSees"
+    monkeypatch.setenv("OPENSEES_BIN", str(binary))
+    openblas = binary.parent.parent / "lib" / "libopenblas.so.0"
+    openblas.parent.mkdir(parents=True)
+    openblas.touch()
+    env = {"LD_LIBRARY_PATH": "/system-libs"}
+    with ExitStack() as cleanup:
+        strut_env = run_case._strut_parity_env(REPO_ROOT, tmp_path, env, cleanup)
+        shim_path, tail = strut_env["LD_LIBRARY_PATH"].split(":")
+        shim = Path(shim_path)
+        assert tail == env["LD_LIBRARY_PATH"] == "/system-libs"
+        assert {link.name: link.readlink() for link in shim.iterdir()} == dict.fromkeys(
+            ("libopenblas.so.0", "libblas.so.3", "liblapack.so.3"), openblas
+        )
+    assert not shim.exists()
 
 
 def test_ex2b_stages_a_three_dof_pushover_load(tmp_path):
@@ -24,14 +44,23 @@ def test_ex2b_stages_a_three_dof_pushover_load(tmp_path):
     assert entry.read_text() == original
 
 
+@pytest.mark.parametrize(
+    "bundle_parent",
+    [
+        ".",
+        "opensees/OpenSeesSource/EXAMPLES",
+        "opensees/upstream/OpenSeesSource/EXAMPLES",
+    ],
+)
 def test_direct_fixture_bundle_stages_only_its_scripts_and_explicit_inputs(
     tmp_path: Path,
     monkeypatch,
+    bundle_parent: str,
 ):
     fixtures = tmp_path / "tests" / "fixtures"
     monkeypatch.setattr(run_case.direct_tcl_support, "_FIXTURES_ROOT", fixtures)
-    bundle = fixtures / "future_bundle"
-    sibling = fixtures / "shared"
+    bundle = fixtures / bundle_parent / "future_bundle"
+    sibling = bundle.parent / "shared"
     bundle.mkdir(parents=True)
     sibling.mkdir()
     entry = bundle / "entry.tcl"
@@ -43,7 +72,7 @@ def test_direct_fixture_bundle_stages_only_its_scripts_and_explicit_inputs(
     data = sibling / "shared.dat"
     data.write_text("shared input\n")
     (sibling / "unrelated.dat").write_text("unrelated fixture\n")
-    (fixtures / "unrelated.txt").write_text("unrelated fixture\n")
+    (bundle.parent / "unrelated.txt").write_text("unrelated fixture\n")
     manifest = tmp_path / "direct_tcl_case.json"
     manifest.write_text(
         json.dumps(
@@ -71,6 +100,8 @@ def test_direct_fixture_bundle_stages_only_its_scripts_and_explicit_inputs(
     ]
     assert peer in hash_inputs
     assert data in hash_inputs
+    if bundle_parent != ".":
+        assert bundle / "local.dat" in hash_inputs
     assert mirror / "shared" / "peer.tcl" in hash_inputs
 
 

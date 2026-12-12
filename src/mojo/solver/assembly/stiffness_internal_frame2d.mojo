@@ -9,7 +9,7 @@ from elements.beam2d import beam2d_pdelta_global_internal_force_array
 from elements.force_beam_column2d import force_beam_column2d_initial_global_stiffness
 from elements.force_beam_column2d import (
     elastic_beam_column2d_global_tangent_and_internal,
-    force_beam_column2d_has_pdelta_load,
+    force_beam_column2d_has_element_load,
 )
 from std.collections import List
 from std.os import abort
@@ -594,9 +594,7 @@ def _assemble_frame2d_native_soa_indices[
                 or sec.integrated_nonlinear
                 or sec.hinge_radau.is_defined()
                 or elem_geom_tags[e] == GeomTransfTag.Corotational
-                or force_beam_column2d_has_pdelta_load(
-                    e, elem_type, elem_geom_tags[e], elem_load_offsets
-                )
+                or force_beam_column2d_has_element_load(e, elem_type, elem_load_offsets)
             ):
                 var q_offset = force_basic_offsets[e]
                 var state_offset = max(0, q_offset)
@@ -918,9 +916,7 @@ def _assemble_frame2d_soa_indices(
                 or sec.integrated_nonlinear
                 or sec.hinge_radau.is_defined()
                 or elem_geom_tags[e] == GeomTransfTag.Corotational
-                or force_beam_column2d_has_pdelta_load(
-                    e, elem_type, elem_geom_tags[e], elem_load_offsets
-                )
+                or force_beam_column2d_has_element_load(e, elem_type, elem_load_offsets)
             ):
                 var q_offset = force_basic_offsets[e]
                 var state_offset = max(0, q_offset)
@@ -1270,7 +1266,7 @@ def _assemble_frame2d_element(
             or sec.integrated_nonlinear
             or sec.hinge_radau.is_defined()
             or elem.geom_tag == GeomTransfTag.Corotational
-            or force_beam_column2d_has_pdelta_load(e, elem_type, elem.geom_tag, elem_load_offsets)
+            or force_beam_column2d_has_element_load(e, elem_type, elem_load_offsets)
         ):
             var q_offset = force_basic_offsets[e]
             var state_offset = max(0, q_offset)

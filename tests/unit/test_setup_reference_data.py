@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import subprocess
 import zipfile
 from pathlib import Path
 
 import pytest
-
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT_PATH = REPO_ROOT / "scripts" / "setup_reference_data.py"
@@ -157,3 +157,104 @@ def test_install_file_rejects_tampered_download(tmp_path, monkeypatch):
         setup_reference_data.install_file(entry, sources, TamperedDownloader())
     assert not (tmp_path / "fixtures" / "gm.acc").exists()
     assert not setup_reference_data.blob_path(sha).exists()
+
+
+@pytest.fixture
+def filtered_tree(tmp_path, monkeypatch):
+    fixture_root = tmp_path / "fixtures"
+    monkeypatch.setattr(setup_reference_data, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(setup_reference_data, "FIXTURE_ROOT", fixture_root)
+    monkeypatch.setenv("STRUT_CACHE_DIR", str(tmp_path / "cache"))
+    archive = tmp_path / "examples.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        for name in (
+            "revision/SRC/wrong.tcl",
+            "revision/EXAMPLES/Example/run.tcl",
+            "revision/EXAMPLES/Example/unused.tcl",
+            "revision/EXAMPLES/Example/results.out",
+            "revision/EXAMPLES/Example/results.vtu",
+            "revision/EXAMPLES/Example/results/visualization.tcl",
+            "revision/EXAMPLES/Example/GM/motion.AT2",
+        ):
+            zf.writestr(name, name.encode())
+    archive_bytes = archive.read_bytes()
+    sha = setup_reference_data.sha256_bytes(archive_bytes)
+    sources = {sha: {"kind": "zip", "urls": ["https://example.invalid/examples.zip"]}}
+    entry = {
+        "path": "upstream/EXAMPLES",
+        "source": sha,
+        "prefix": "revision/EXAMPLES",
+        "include": ["Example/*.tcl", "Example/GM/*.AT2"],
+        "exclude": ["Example/unused.tcl"],
+    }
+
+    class FakeDownloader:
+        count = 0
+
+        def fetch(self, url: str) -> bytes:
+            self.count += 1
+            return archive_bytes
+
+    return entry, sources, FakeDownloader(), fixture_root / entry["path"]
+
+
+def test_install_tree_selects_inputs_and_repairs_missing_members(filtered_tree):
+    entry, sources, downloader, target = filtered_tree
+    assert setup_reference_data.install_tree(entry, sources, downloader)
+    members = {"Example/run.tcl", "Example/GM/motion.AT2"}
+    assert {
+        p.relative_to(target).as_posix() for p in target.rglob("*") if p.is_file()
+    } == (members | {setup_reference_data.TREE_MARKER})
+    assert setup_reference_data.tree_status(entry) is None
+    assert not setup_reference_data.install_tree(entry, sources, downloader)
+
+    removed = target / "Example/GM/motion.AT2"
+    removed.unlink()
+    assert setup_reference_data.tree_status(entry) == "missing files"
+    assert setup_reference_data.install_tree(entry, sources, downloader)
+    assert removed.read_text() == "revision/EXAMPLES/Example/GM/motion.AT2"
+    assert downloader.count == 1
+
+
+def test_install_tree_rejects_unmatched_pattern_and_preserves_install(
+    filtered_tree, capsys
+):
+    entry, sources, downloader, target = filtered_tree
+    assert setup_reference_data.install_tree(entry, sources, downloader)
+    changed = {**entry, "include": [*entry["include"], "Example/missing/*.tcl"]}
+    assert setup_reference_data.tree_status(changed) == "stale"
+    with pytest.raises(SystemExit):
+        setup_reference_data.install_tree(changed, sources, downloader)
+    assert "no archive files match Example/missing/*.tcl" in capsys.readouterr().err
+    assert setup_reference_data.tree_status(entry) is None
+    assert (target / "Example/run.tcl").is_file()
+
+
+def test_install_tree_refuses_to_replace_tracked_files(filtered_tree, tmp_path, capsys):
+    entry, sources, downloader, target = filtered_tree
+    assert setup_reference_data.install_tree(entry, sources, downloader)
+    tracked = target / "local.tcl"
+    tracked.write_text("keep me")
+    subprocess.run(["git", "init", "--quiet", str(tmp_path)], check=True)
+    subprocess.run(["git", "add", str(tracked)], cwd=tmp_path, check=True)
+    changed = {**entry, "exclude": []}
+    with pytest.raises(SystemExit):
+        setup_reference_data.install_tree(changed, sources, downloader)
+    assert (
+        "refusing to replace fixture tree with tracked files" in capsys.readouterr().err
+    )
+    assert tracked.read_text() == "keep me"
+
+
+def test_install_tree_refuses_symlinked_parent(filtered_tree, tmp_path, capsys):
+    entry, sources, downloader, target = filtered_tree
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    target.parent.parent.mkdir()
+    target.parent.symlink_to(outside, target_is_directory=True)
+    with pytest.raises(SystemExit):
+        setup_reference_data.install_tree(entry, sources, downloader)
+    assert (
+        "refusing to install a fixture tree through symlink" in capsys.readouterr().err
+    )
+    assert list(outside.iterdir()) == []

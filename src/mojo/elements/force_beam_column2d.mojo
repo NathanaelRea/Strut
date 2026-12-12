@@ -31,7 +31,7 @@ from elements.nd_beam_column import (
     planar_integrated_elastic_basic,
 )
 from sections.nd_fiber import NDSectionResponse, SectionVector
-from tag_types import ElementTypeTag, GeomTransfTag
+from tag_types import ElementTypeTag
 from elements.hinge_radau2d import HingeRadau2d
 from elements.force_beam_column_cbdi import cbdi_elastic_basic_state, cbdi_elastic_2d_update
 from elements.utils import (
@@ -262,6 +262,18 @@ def _evaluate_force_beam_column2d_section_batch(
             if ip == 0 or ip == 5:
                 var material = hinges.material_indices(ip)
                 var offset = elem_state_offset + (0 if ip == 0 else 2)
+                var yield_index = sec_def.hinge_yield_indices.get(offset, -1)
+                if yield_index >= 0:
+                    var response = sec_def.yield_points[yield_index].evaluate(
+                        point.eps0, point.kappa
+                    )
+                    var valid, f00, f01, f11 = _fiber_section2d_response_flexibility(response)
+                    if not valid:
+                        return False
+                    scratch.section_batch_results.append(
+                        FiberSection2dBatchResult(response, True, f00, f01, f11)
+                    )
+                    continue
                 ref axial = uniaxial_states[elem_state_ids[offset]]
                 ref flexural = uniaxial_states[elem_state_ids[offset + 1]]
                 uniaxial_set_trial_strain(uniaxial_defs[material[0]], axial, point.eps0)
@@ -289,6 +301,7 @@ def _evaluate_force_beam_column2d_section_batch(
         scratch.section_batch_results,
         scratch.section_batch_profile,
         thermal,
+        allow_zero_tangent=not sec_def.yield_section,
     )
 
 
@@ -363,7 +376,7 @@ def _fiber_section2d_response_flexibility(
 
 
 def _fiber_section2d_all_materials_elastic(sec_def: FiberSection2dDef) -> Bool:
-    return sec_def.nonlinear_count == 0
+    return not sec_def.yield_section and sec_def.nonlinear_count == 0
 
 
 def _restore_force_beam_column2d_predictor_state(
@@ -1273,19 +1286,21 @@ def _force_beam_column2d_try_increment(
         if runtime_metrics.enabled:
             t_solve3_start = Int(perf_counter_ns())
         var k_inv = _invert_3x3_values(f00, f01, f02, f10, f11, f12, f20, f21, f22)
-        if not k_inv[0]:
+        if not k_inv[0] and (hinges.is_defined() or sec_def.yield_section):
             return (False, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
         if runtime_metrics.enabled:
             runtime_metrics.local_3x3_solve_ns += Int(perf_counter_ns()) - t_solve3_start
-        k00 = k_inv[1]
+        # Matrix::Solve copies the identity into kvTrial before DGESV.
+        # A singular factorization leaves the right-hand side in place.
+        k00 = k_inv[1] if k_inv[0] else 1.0
         k01 = k_inv[2]
         k02 = k_inv[3]
         k10 = k_inv[4]
-        k11 = k_inv[5]
+        k11 = k_inv[5] if k_inv[0] else 1.0
         k12 = k_inv[6]
         k20 = k_inv[7]
         k21 = k_inv[8]
-        k22 = k_inv[9]
+        k22 = k_inv[9] if k_inv[0] else 1.0
 
         var residual_0 = target_v0 - vr0
         var residual_1 = target_v1 - vr1
@@ -2358,13 +2373,12 @@ def nd_beam2d_basic_to_global(
     )
 
 
-def force_beam_column2d_has_pdelta_load(
-    element: Int, type_tag: Int, geom_tag: Int, load_offsets: List[Int]
+def force_beam_column2d_has_element_load(
+    element: Int, type_tag: Int, load_offsets: List[Int]
 ) -> Bool:
-    # PDelta uses the loaded basic axial force, before the transform adds end reactions.
+    # Force-based elements integrate the particular section forces at their quadrature points.
     return (
         type_tag == ElementTypeTag.ForceBeamColumn2d
-        and geom_tag == GeomTransfTag.PDelta
         and 0 <= element < len(load_offsets) - 1
         and load_offsets[element] < load_offsets[element + 1]
     )

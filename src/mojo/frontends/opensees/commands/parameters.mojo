@@ -3,12 +3,17 @@ from std.math import isfinite
 from .stochastic_process import bind_process_parameter, set_process_parameter
 from ..reply import Reply
 from materials.von_papa_damage import von_papa_parameter
-from solver.run_case.input_types import ElementParameterUpdate, NDMaterialParameterUpdate
+from solver.run_case.input_types import (
+    ElementParameterUpdate,
+    NDMaterialParameterUpdate,
+    NodalLoadInput,
+)
 from solver.run_case.loader import material_for_testing
 from solver.run_case.truss_material_update import truss_material_parameter, update_truss_material
 from .nd_materials import handle_soil_parameter
 from engine_api.case_builder import CaseBuilder
 from engine_api.builder.parameters import (
+    add_solid_parameter_target,
     define_permeability_parameter,
     define_sensitivity_solid_parameter,
     define_sensitivity_beam_parameter,
@@ -21,6 +26,130 @@ from engine_api.builder.parameters import (
     update_element_parameter_target,
 )
 from ..args import CommandArgs, element_response_index, expect, require
+
+
+def define_truss_parameter(mut s: CaseBuilder, tag: Int, id: Int, name: String) raises -> Bool:
+    for element in s.input.elements:
+        if element.id != id or element.type != "truss":
+            continue
+        if name == "A":
+            add_solid_parameter_target(s, tag, id, "trussArea")
+            s.analysis_state.parameter_values[tag] = element.area
+            return True
+        if element.section >= 0:
+            return False
+        var definition = element.truss_material_override.value().copy() if element.truss_material_override else material_for_testing(
+            s.input.materials, element.material
+        )
+        var value = truss_material_parameter(definition, name)
+        if value:
+            add_solid_parameter_target(s, tag, id, "trussMaterial." + name)
+            s.analysis_state.parameter_values[tag] = value.value()
+            return True
+        return False
+    return False
+
+
+def update_truss_parameter(mut s: CaseBuilder, id: Int, property: String, value: Float64) raises:
+    require(isfinite(value), "nonfinite truss parameter")
+    for i in range(len(s.input.elements)):
+        ref element = s.input.elements[i]
+        if element.id != id:
+            continue
+        if property == "trussArea":
+            element.area = value
+        else:
+            var definition = element.truss_material_override.value().copy() if element.truss_material_override else material_for_testing(
+                s.input.materials, element.material
+            )
+            _ = update_truss_material(definition, String(property[byte=14:]), value)
+            element.truss_material_override = definition
+        break
+    update_element_parameter_target(s, id, property, value)
+
+
+def _nodal_load_offset(s: CaseBuilder, pattern: Int, target: Int, dof: Int) raises -> Int:
+    expect(
+        target in s.nodes and 1 <= dof <= s.nodes[target].ndf, "invalid nodal load parameter DOF"
+    )
+    ref queries = s.patterns_state.load_queries[pattern]
+    var offset = 0
+    var latest = -1
+    for node in queries.node_tags:
+        if node == target:
+            latest = offset + dof - 1
+        offset += s.nodes[node].ndf
+    expect(latest >= 0, "node does not have a load in the pattern")
+    return latest
+
+
+def _bind_load_parameter[A: CommandArgs](mut s: CaseBuilder, tag: Int, args: A) raises:
+    var pattern = args.integer(3)
+    var kind = args.word(4)
+    var target = args.integer(5)
+    var axis = args.token(6)
+    expect(
+        pattern == s.patterns_state.active_plain_tag, "parameter requires the active Plain pattern"
+    )
+    if kind == "loadAtNode":
+        var latest = _nodal_load_offset(s, pattern, target, Int(axis))
+        s.analysis_state.parameter_values[tag] = s.patterns_state.load_queries[pattern].node_data[
+            latest
+        ]
+    elif kind == "elementLoad":
+        require(s.dimension == 2, "beamUniform load parameter requires a planar model")
+        if axis == "wTrans":
+            axis = "wy"
+        elif axis == "wAxial":
+            axis = "wx"
+        require(axis in ["wy", "wx"], "beamUniform load parameter " + axis)
+        var found = False
+        for load in s.input.element_loads:
+            if load.element == target and load.type == "beamUniform":
+                s.analysis_state.parameter_values[tag] = load.wy if axis == "wy" else load.wx
+                found = True
+                break
+        expect(found, "element does not have a beamUniform load in the pattern")
+    else:
+        raise Error("unsupported load pattern parameter " + kind)
+    s.analysis_state.load_parameters[tag] = (pattern, target, axis^)
+
+
+def _update_load_parameter(mut s: CaseBuilder, tag: Int, value: Float64) raises:
+    var (pattern, target, axis) = s.analysis_state.load_parameters[tag]
+    expect(
+        pattern == s.patterns_state.active_plain_tag and isfinite(value),
+        "load parameter requires an active Plain pattern and a finite value",
+    )
+    if axis in ["wy", "wx"]:
+        for i in range(len(s.input.element_loads)):
+            ref load = s.input.element_loads[i]
+            if load.element == target and load.type == "beamUniform":
+                if axis == "wy":
+                    load.wy = value
+                else:
+                    load.wx = value
+                ref queries = s.patterns_state.load_queries[pattern]
+                for j in range(len(queries.element_loads)):
+                    if queries.element_loads[j] == (target, 3):
+                        var component = 0 if axis == "wy" else 1
+                        queries.element_data[queries.element_data_offsets[j] + component] = value
+                        break
+                return
+        raise Error("element load parameter lost its load")
+    var dof = Int(axis)
+    var latest = _nodal_load_offset(s, pattern, target, dof)
+    ref queries = s.patterns_state.load_queries[pattern]
+    var delta = value - queries.node_data[latest]
+    queries.node_data[latest] = value
+    if delta == 0.0:
+        return
+    for i in range(len(s.input.loads) - 1, -1, -1):
+        ref load = s.input.loads[i]
+        if load.node == target and load.dof == dof:
+            load.value += delta
+            return
+    s.input.loads.append(NodalLoadInput(target, dof, delta))
 
 
 def handle[
@@ -56,12 +185,36 @@ def handle[
                 s.analysis_state.parameter_values[tag] = value
             return Reply(tag)
         require(not exists, "duplicate parameter")
+        if n == 6 and args.word(2) == "node":
+            var node = args.integer(3)
+            var kind = args.word(4)
+            var dof = args.integer_token(5)
+            expect(node in s.nodes, "parameter references an unknown node")
+            ref input = s.nodes[node]
+            require(kind in ["coord", "disp"], "node parameter " + kind)
+            var dimension = input.coordinate_count if kind == "coord" else input.ndf
+            expect(1 <= dof <= dimension, "node parameter dimension out of range")
+            var value = 0.0
+            if kind == "coord":
+                value = input.x if dof == 1 else (input.y if dof == 2 else input.z)
+            s.analysis_state.parameter_values[tag] = value
+            s.analysis_state.node_parameters[tag] = (node, dof, kind^)
+            return Reply(tag)
+        if n == 7 and args.word(2) == "loadPattern":
+            _bind_load_parameter(s, tag, args)
+            return Reply(tag)
         if n == 8 and args.word(2) == "loadPattern":
             require(
                 args.word(4) in ["timeSeries", "randomProcessDiscretizer"],
                 "load pattern parameter expects a time series",
             )
             bind_process_parameter(s, tag, args)
+            return Reply(tag)
+        if (
+            n >= 5
+            and args.word(2) == "element"
+            and define_truss_parameter(s, tag, args.integer(3), args.token(4))
+        ):
             return Reply(tag)
         require(n in [5, 6, 7] and args.word(2) == "element", "parameter argument form")
         if n == 7:
@@ -82,6 +235,8 @@ def handle[
         var tagged_material = n == 6 and args.word(4) in ["material", "-material"]
         require(n == 5 or tagged_material, "parameter argument form")
         var name = args.word(n - 1)
+        if define_truss_parameter(s, tag, args.integer(3), name):
+            return Reply(tag)
         if define_sensitivity_solid_parameter(s, tag, args.integer(3), name, tagged_material):
             return Reply(tag)
         if uniaxial_j2_parameter(name):
@@ -119,6 +274,8 @@ def handle[
         require(n in [5, 6, 7] and args.word(2) == "element", "addToParameter argument form")
         var tag = args.integer(1)
         require(tag in s.analysis_state.parameter_values, "unknown parameter tag")
+        if define_truss_parameter(s, tag, args.integer(3), args.token(4)):
+            return Reply(tag)
         if n == 7:
             require(args.word(4) == "section", "addToParameter section argument form")
             require(
@@ -149,10 +306,26 @@ def handle[
         var value = args.number(2)
         if tag in s.stochastic.parameters:
             set_process_parameter(s, tag, value)
+        elif tag in s.analysis_state.load_parameters:
+            _update_load_parameter(s, tag, value)
+        elif tag in s.analysis_state.node_parameters:
+            var (node, dof, kind) = s.analysis_state.node_parameters[tag]
+            if kind == "coord":
+                ref input = s.nodes[node]
+                if dof == 1:
+                    input.x = value
+                elif dof == 2:
+                    input.y = value
+                else:
+                    input.z = value
         elif tag in s.analysis_state.solid_parameters:
             var targets = s.analysis_state.solid_parameters[tag].copy()
             for element, property in targets:
-                if property.startswith("beam."):
+                if property == "trussArea" or property.startswith("trussMaterial."):
+                    update_truss_parameter(s, element, property, value)
+                elif property.startswith("wideFlange."):
+                    update_element_parameter_target(s, element, property, value)
+                elif property.startswith("beam."):
                     update_element_parameter_target(
                         s, element, "sensitivityBeam." + String(property[byte=5:]), value
                     )

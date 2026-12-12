@@ -211,6 +211,7 @@ from sections.section_integration_2d import (
     IntegratedFiber,
     reinforced_concrete_fibers,
     wide_flange_fibers,
+    WideFlangeDefinition,
 )
 from sections.thermal_profile2d import ThermalProfile2d, ThermalShellHistory
 
@@ -301,7 +302,12 @@ from materials.thermal_j2 import thermal_j2_elastic_definition
 from materials.thermal_isotropic import ThermalIsotropicDefinition, thermoelastic_softening
 from materials.uniaxial.multilinear import StressStrainPoint
 from strut_io import CaseSourceInfo, read_text_native
-from solver.time_series import TimeSeriesInput, find_time_series_input, waveform_tag
+from solver.time_series import (
+    TimeSeriesInput,
+    find_time_series_input,
+    path_times_increasing,
+    waveform_tag,
+)
 from materials.uniaxial.sand_cpt import qb_sand_cpt_points, tz_sand_cpt_points
 from tag_types import (
     AnalysisAlgorithmTag,
@@ -420,6 +426,7 @@ struct NodeInput(ImplicitlyCopyable, Movable):
 
 
 struct SectionInput(ImplicitlyCopyable, Movable):
+    var wide_flange: Optional[WideFlangeDefinition]
     var id: Int
     var type: String
     var E: Float64
@@ -440,6 +447,7 @@ struct SectionInput(ImplicitlyCopyable, Movable):
     var mixed_quadrature: BeamPointQuadrature
     var mixed_elastic: Bool
     var elastic_force: Bool
+    var spatial_hinge: Bool
     var integrated_shear: Bool
     var integrated_nonlinear: Bool
     var timoshenko: Bool
@@ -507,6 +515,7 @@ struct SectionInput(ImplicitlyCopyable, Movable):
         return None
 
     def __init__(out self):
+        self.wide_flange = None
         self.id = -1
         self.type = ""
         self.E = 0.0
@@ -527,6 +536,7 @@ struct SectionInput(ImplicitlyCopyable, Movable):
         self.mixed_quadrature = BeamPointQuadrature()
         self.mixed_elastic = False
         self.elastic_force = False
+        self.spatial_hinge = False
         self.integrated_shear = False
         self.integrated_nonlinear = False
         self.timoshenko = False
@@ -579,6 +589,7 @@ struct SectionInput(ImplicitlyCopyable, Movable):
         self.cbdi = CbdiSettings(0, 0.0)
 
     def __init__(out self, id: Int, type: String):
+        self.wide_flange = None
         self.id = id
         self.type = type
         self.beam_temperature_alpha = 0.0
@@ -599,6 +610,7 @@ struct SectionInput(ImplicitlyCopyable, Movable):
         self.mixed_quadrature = BeamPointQuadrature()
         self.mixed_elastic = False
         self.elastic_force = False
+        self.spatial_hinge = False
         self.integrated_shear = False
         self.integrated_nonlinear = False
         self.timoshenko = False
@@ -1724,6 +1736,7 @@ struct AnalysisInput(ImplicitlyCopyable, Movable):
     var num_modes: Int
     var standard_eigen: Bool
     var largest_eigen: Bool
+    var rocking_arpack: Bool
     var force_beam_mode: String
     var force_beam_mode_tag: Int
     var system: String
@@ -1815,6 +1828,7 @@ struct AnalysisInput(ImplicitlyCopyable, Movable):
         self.num_modes = 0
         self.standard_eigen = False
         self.largest_eigen = False
+        self.rocking_arpack = False
         self.force_beam_mode = "auto"
         self.force_beam_mode_tag = ForceBeamModeTag.Auto
         self.system = "BandGeneral"
@@ -4845,6 +4859,9 @@ def _append_time_series_entry_native(
                         "time_series time",
                     )
                 )
+            parsed_entry.sorted_path_times = not parsed_entry.has_dt and path_times_increasing(
+                time_pool, parsed_entry.time_offset, parsed_entry.time_count
+            )
         parsed.append(parsed_entry)
         return
     parsed_entry.type_tag = waveform_tag(typ)
@@ -7815,6 +7832,13 @@ def _parse_case_elements(mut case_input: CaseInput, doc: JsonDocument, root: Int
                 _json_get_float(doc, elem, "convlim", 1.0e-14),
                 _json_get_int(doc, elem, "maxtries", 100),
                 _json_get_int(doc, elem, "blevery", 1),
+                _json_get_float(doc, elem, "af", 1.0),
+                _json_get_float(doc, elem, "aflim", 0.4),
+                _json_get_float(doc, elem, "convlimmult", 1.0),
+                _json_get_float(doc, elem, "NlimN", 0.1),
+                _json_get_float(doc, elem, "NlimT", 10.0),
+                _json_get_float(doc, elem, "Dtlim", 1.0e-8),
+                _json_get_int(doc, elem, "errorifNexceeds", 0) != 0,
             )
         if parsed.type == "BeamGT":
             parsed.beam_gt = BeamGTParameters(

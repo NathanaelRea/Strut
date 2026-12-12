@@ -54,8 +54,8 @@ struct QuadStageDomain(Movable):
                 abort("staged removal refers to an unknown node")
             self.removed_nodes[node_indices[id]] = True
 
-        self.elements = self._surviving_elements(active_elements, elem_node_offsets, elem_node_pool)
-        self.beams = self._surviving_elements(active_beams, elem_node_offsets, elem_node_pool)
+        self.elements = self.surviving_elements(active_elements, elem_node_offsets, elem_node_pool)
+        self.beams = self.surviving_elements(active_beams, elem_node_offsets, elem_node_pool)
 
         self.apply_sp_constraints([], node_indices, base_free, base_constrained, ndf)
 
@@ -95,7 +95,7 @@ struct QuadStageDomain(Movable):
                 self.free_index[dof] = len(self.free)
                 self.free.append(dof)
 
-    def _surviving_elements(
+    def surviving_elements(
         self, active_elements: List[Int], offsets: List[Int], node_pool: List[Int]
     ) -> List[Int]:
         var surviving: List[Int] = []
@@ -107,3 +107,26 @@ struct QuadStageDomain(Movable):
                     abort("remove all attached elements before removing a node")
             surviving.append(element)
         return surviving^
+
+
+def last_structural_row(
+    elements: List[Int],
+    offsets: List[Int],
+    dofs: List[Int],
+    equations: List[Int],
+    size: Int,
+) -> List[Int]:
+    var rows: List[Int] = []
+    for column in range(size):
+        rows.append(column)
+    for element in elements:
+        var first = offsets[element]
+        var last = offsets[element + 1]
+        var maximum = -1
+        for i in range(first, last):
+            maximum = max(maximum, equations[dofs[i]])
+        for i in range(first, last):
+            var column = equations[dofs[i]]
+            if column >= 0:
+                rows[column] = max(rows[column], maximum)
+    return rows^

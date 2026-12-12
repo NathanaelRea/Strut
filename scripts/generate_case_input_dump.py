@@ -9,11 +9,12 @@ OUTPUT = ROOT / "engine_api/debug.mojo"
 
 
 def render():
+    sources = {path: path.read_text() for path in sorted(ROOT.rglob("*.mojo"))}
     structs = {}
-    for path in sorted(ROOT.rglob("*.mojo")):
+    for path, source in sources.items():
         for match in re.finditer(
             r"^struct (\w+)[^:]*?(?:\):|:)[ \t]*\n((?:[ \t]+[^\n]*\n|\n)*)",
-            path.read_text(),
+            source,
             re.M,
         ):
             fields = re.findall(r"^    var (\w+): ([^\n]+)", match[2], re.M)
@@ -51,28 +52,42 @@ def render():
 
     imports = defaultdict(set)
     generated = {}
-    aliases = {
-        "SoilVector": "StaticTuple[Float64, 6]",
-        "PendulumSurfaces": "Array[Float64, 3]",
-        "MultiFPEnvelope": "Array[Float64, 5]",
-    }
-    # Pick up other container aliases (e.g. `comptime Vector3 = Array[...]`)
-    # so new schema fields are dumped instead of crashing the generator.
-    for path in sorted(ROOT.rglob("*.mojo")):
-        for name, target in re.findall(
-            r"^comptime (\w+) = ((?:List|Array|StaticTuple|Tuple|Optional|SIMD)\[[^\n]*\])$",
-            path.read_text(),
-            re.M,
+    aliases = {}
+    imported = defaultdict(dict)
+    public_aliases = defaultdict(list)
+    for path, source in sources.items():
+        aliases[path] = dict(
+            re.findall(
+                r"^comptime (\w+) = ((?:List|Array|StaticTuple|Tuple|Optional|SIMD)\[[^\n]*\])$",
+                source,
+                re.M,
+            )
+        )
+        for name in aliases[path]:
+            if not name.startswith("_"):
+                public_aliases[name].append(path)
+        for module, multiline, single in re.findall(
+            r"^from ([.\w]+) import (?:\(([^)]*)\)|([^\n]+))", source, re.M
         ):
-            aliases.setdefault(name, target)
+            absolute = module.lstrip(".")
+            relative_levels = len(module) - len(absolute)
+            directory = path.parents[relative_levels - 1] if relative_levels else ROOT
+            target = directory.joinpath(*absolute.split("."))
+            module_path = target.with_suffix(".mojo")
+            if module_path not in sources:
+                module_path = target / "__init__.mojo"
+            if module_path not in sources:
+                continue
+            for entry in (multiline or single).split(","):
+                names = entry.strip().split(" as ")
+                if names[0]:
+                    imported[path][names[-1]] = (module_path, names[0])
 
     # Fixed-size counts can name module constants (e.g. `6 * WALL3D_DOFS`).
     constants = {}
-    for path in sorted(ROOT.rglob("*.mojo")):
+    for path, source in sources.items():
         module = ".".join(path.relative_to(ROOT).with_suffix("").parts)
-        for name in re.findall(
-            r"^comptime (\w+)\s*(?::[^=\n]+)?=", path.read_text(), re.M
-        ):
+        for name in re.findall(r"^comptime (\w+)\s*(?::[^=\n]+)?=", source, re.M):
             constants.setdefault(name, module)
 
     def import_constants(count):
@@ -94,16 +109,31 @@ def render():
         "uint64": "UInt64",
     }
 
-    def normalize(kind):
-        while kind in aliases and aliases[kind] != kind:
-            kind = aliases[kind]
+    def find_alias(kind, path):
+        visited = set()
+        while (path, kind) not in visited:
+            visited.add((path, kind))
+            if kind in aliases[path]:
+                return aliases[path][kind], path
+            if kind not in imported[path]:
+                break
+            path, kind = imported[path][kind]
+        # Some generated layouts refer to a public alias from a substituted type.
+        owners = public_aliases[kind]
+        if len(owners) == 1:
+            return aliases[owners[0]][kind], owners[0]
+        return None
+
+    def normalize(kind, path):
+        if resolved := find_alias(kind, path):
+            kind, path = resolved
         # Fixed-width SIMD fields dump like fixed-size arrays of their scalar.
         if match := re.fullmatch(r"SIMD\[DType\.(\w+), (\d+)\]", kind):
-            return f"StaticTuple[{simd_items[match[1]]}, {match[2]}]"
-        return kind
+            kind = f"StaticTuple[{simd_items[match[1]]}, {match[2]}]"
+        return kind, path
 
-    def write_field(lines, expression, kind, indent):
-        kind = normalize(kind)
+    def write_field(lines, expression, kind, path, indent):
+        kind, path = normalize(kind, path)
         add = lambda line: lines.append(" " * indent + line)
         if kind == "Float64":
             add(f'out += String(bitcast[DType.uint64]({expression}), "\\n")')
@@ -125,12 +155,12 @@ def render():
         elif kind.startswith("Optional["):
             add(f'out += String(Bool({expression}), "\\n")')
             add(f"if {expression}:")
-            write_field(lines, expression + ".value()", kind[9:-1], indent + 4)
+            write_field(lines, expression + ".value()", kind[9:-1], path, indent + 4)
         elif kind.startswith("ArcPointer["):
-            write_field(lines, expression + "[]", kind[11:-1], indent)
+            write_field(lines, expression + "[]", kind[11:-1], path, indent)
         elif kind.startswith("Tuple["):
             for index, item in enumerate(kind[6:-1].split(", ")):
-                write_field(lines, f"{expression}[{index}]", item, indent)
+                write_field(lines, f"{expression}[{index}]", item, path, indent)
         elif match := re.fullmatch(r"(List|Array|StaticTuple)\[(.*)\]", kind):
             container, items = match.groups()
             if container == "List":
@@ -143,7 +173,7 @@ def render():
             # only their diagonal.
             index = f"i{indent}"
             add(f"for {index} in range({count}):")
-            write_field(lines, f"{expression}[{index}]", item, indent + 4)
+            write_field(lines, f"{expression}[{index}]", item, path, indent + 4)
         else:
             visit(kind)
             add(f"_dump_{kind}(out, {expression})")
@@ -158,12 +188,12 @@ def render():
         generated[kind] = lines
         for name, field_type in fields:
             lines.append(f'    out += "{name}\\n"')
-            write_field(lines, f"value.{name}", field_type, 4)
+            write_field(lines, f"value.{name}", field_type, path, 4)
 
     comparisons = {}
 
-    def compare_field(lines, left, right, kind, indent):
-        kind = normalize(kind)
+    def compare_field(lines, left, right, kind, path, indent):
+        kind, path = normalize(kind, path)
 
         def add(line):
             lines.append(" " * indent + line)
@@ -190,7 +220,12 @@ def render():
             add("    return False")
             add(f"if {left}:")
             compare_field(
-                lines, left + ".value()", right + ".value()", kind[9:-1], indent + 4
+                lines,
+                left + ".value()",
+                right + ".value()",
+                kind[9:-1],
+                path,
+                indent + 4,
             )
         elif match := re.fullmatch(r"(List|Array|StaticTuple)\[(.*)\]", kind):
             container, items = match.groups()
@@ -204,7 +239,7 @@ def render():
             index = f"i{indent}"
             add(f"for {index} in range({count}):")
             compare_field(
-                lines, f"{left}[{index}]", f"{right}[{index}]", item, indent + 4
+                lines, f"{left}[{index}]", f"{right}[{index}]", item, path, indent + 4
             )
         else:
             compare_struct(kind)
@@ -214,7 +249,7 @@ def render():
     def compare_struct(kind):
         if kind in comparisons:
             return
-        _, fields = structs[kind]
+        path, fields = structs[kind]
         lines = [f"def _equal_{kind}(left: {kind}, right: {kind}) -> Bool:"]
         comparisons[kind] = lines
         for name, field_type in fields:
@@ -224,14 +259,17 @@ def render():
                 "has_start_time",
             }:
                 continue
-            compare_field(lines, f"left.{name}", f"right.{name}", field_type, 4)
+            compare_field(lines, f"left.{name}", f"right.{name}", field_type, path, 4)
         lines.append("    return True")
 
     def compare_stage(name, fields):
         lines = [f"def {name}(left: StageInput, right: StageInput) -> Bool:"]
-        for field, field_type in structs["StageInput"][1]:
+        path, stage_fields = structs["StageInput"]
+        for field, field_type in stage_fields:
             if field in fields:
-                compare_field(lines, f"left.{field}", f"right.{field}", field_type, 4)
+                compare_field(
+                    lines, f"left.{field}", f"right.{field}", field_type, path, 4
+                )
         lines.append("    return True")
         comparisons[name] = lines
 

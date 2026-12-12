@@ -1,5 +1,5 @@
 # Antiderivatives from RockingBC.cpp, SIS integral routines.
-from std.math import atan, log, log1p, pow
+from std.ffi import external_call
 
 comptime SISfunclim = 1.0e-15
 
@@ -396,3 +396,19 @@ def J_calc(y: Float64, r: Float64) -> Float64:
     var A = -1 / pi
     var B = -0.19532775
     return A * J_FA(y, r) + B * J_FB(y, r) + J_FP(y, r)
+
+
+def log(v: Float64) -> Float64:
+    return external_call["log", Float64](v)
+
+
+def log1p(v: Float64) -> Float64:
+    return external_call["log1p", Float64](v)
+
+
+def atan(v: Float64) -> Float64:
+    return external_call["atan", Float64](v)
+
+
+def pow(v: Float64, exp: Float64) -> Float64:
+    return external_call["pow", Float64](v, exp)

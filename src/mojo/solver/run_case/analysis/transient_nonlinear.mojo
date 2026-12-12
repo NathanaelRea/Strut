@@ -1,3 +1,5 @@
+from elements.beam2d import beam2d_corotational_global_tangent_and_internal
+from solver.rocking_numeric import has_rocking_umfpack
 from solver.huge_pages import resize_huge
 from solver.run_case.analysis.transient_state import HHTEndpointHistory
 from solver.analysis_failure import analysis_failure
@@ -224,6 +226,7 @@ def _has_nonparticipating_link_for_rayleigh(elements: List[ElementInput]) -> Boo
             return True
         if elem.type in [
             "zeroLengthND",
+            "RockingBC",
             "beamColumnJoint",
             "Joint2D",
             "LagrangeConstraint",
@@ -389,6 +392,7 @@ def _transient_residual(
     frame2d_elem_indices: List[Int],
     quad_elem_indices: List[Int],
     u: List[Float64],
+    nodal_acceleration: List[Float64],
     u_f: List[Float64],
     u_n: List[Float64],
     v_n: List[Float64],
@@ -449,8 +453,11 @@ def _transient_residual(
     ref mpc_dof_pool = model.mpc_dof_pool
     if not use_incremental_newmark:
         _build_trial_state_newmark_simd(u_f, u_n, v_n, a_n, a0, a2, a3, gamma, dt, a_trial, v_trial)
-    if len(assembly_state.clients):
+    if len(assembly_state.clients) or len(shell_cache.continuum.rocking_entries):
         assembly_state.client_accel.resize(len(u), 0.0)
+        if len(shell_cache.continuum.rocking_entries):
+            copy_float64_contiguous(assembly_state.client_accel, nodal_acceleration, len(u))
+            mats.supports.apply(v_full, assembly_state.client_accel)
         _scatter_free_vector_to_full(free, a_trial, assembly_state.client_accel)
         if has_transformation_mpc:
             _enforce_mpc_values(
@@ -473,6 +480,7 @@ def _transient_residual(
             mpc_coeff_pool,
             len(mats.supports.dofs) > 0,
         )
+    shell_cache.continuum.set_rocking_trial_motion(v_full, assembly_state.client_accel)
     var capture = mats.has_trial_element_rayleigh
     if assemble_tangent and force_only and not capture:
         var force_only_sink = NullMatrixSink()
@@ -623,9 +631,25 @@ def _transient_residual(
             u,
         )
     mats.ssp_quad_up_rayleigh.update(mats.assembler, shell_cache, elem_dof_offsets, elem_free_pool)
-    _assemble_transient_residual(
-        mats, P_ext_f, force, free, F_zero_length_damp_f, effective_v, effective_a, u_f, R_f
-    )
+    if len(mats.source_ordered_elements):
+        _assemble_lumped_rocking_newmark(
+            assembly_model,
+            assembly_state,
+            elem_free_pool,
+            u,
+            effective_v,
+            effective_a,
+            P_ext_f,
+            0.0,
+            0.0,
+            mats,
+            R_f,
+            False,
+        )
+    else:
+        _assemble_transient_residual(
+            mats, P_ext_f, force, free, F_zero_length_damp_f, effective_v, effective_a, u_f, R_f
+        )
     if integration.endpoint_weighted:
         _weight_hht_endpoint(
             mats, integration.displacement_weight, integration.endpoint_trial_mass_weight(), R_f
@@ -914,6 +938,8 @@ def _prepare_element_rayleigh(
             abort("Rayleigh damping element not found")
         var element = ids[override.tag]
         ref elem = elements[element]
+        if elem.type == "RockingBC":
+            continue
         if (
             elem.type_tag == ElementTypeTag.Truss or elem.type_tag == ElementTypeTag.ZeroLength
         ) and not elem.do_rayleigh:
@@ -971,6 +997,88 @@ def _prepare_element_rayleigh(
     swap(mats.assembler.values, mats.element_rayleigh_fixed)
     swap(mats.assembler.support_values, mats.element_rayleigh_support_fixed)
     return (use_current, use_initial, use_committed)
+
+
+def _assemble_lumped_rocking_newmark(
+    model: AssemblyModel,
+    state: AssemblyState,
+    elem_free_pool: List[Int],
+    u: List[Float64],
+    v: List[Float64],
+    a: List[Float64],
+    load: List[Float64],
+    coefficient_mass: Float64,
+    coefficient_damping: Float64,
+    mut mats: TransientSparseMatrices,
+    mut residual: List[Float64],
+    form_matrix: Bool,
+):
+    # The Newmark tangent starts with nodal mass. Add each element's stiffness
+    # and damping together before accumulating its tangent and internal forces.
+    if form_matrix:
+        zero_values(mats.k_effective, mats.pattern.value_count())
+        for i in range(len(residual)):
+            var slot = mats.pattern.diag_slot[i]
+            mats.k_effective[slot] = coefficient_mass * mats.mass[slot]
+    for i in range(len(residual)):
+        residual[i] = 0.0
+    for e in mats.source_ordered_elements:
+        var offset = model.elem_dof_offsets[e]
+        var tangent: List[List[Float64]] = []
+        var force: List[Float64] = []
+        var damping = 0.0
+        if model.typed_elements[e].rocking_bc:
+            ref cache = state.shell_cache.continuum
+            ref element = cache.entries[cache.index_by_element[e]].element.rocking_bc.value()
+            force = element.to_global(element.trial.local_force)
+            for i in range(6):
+                var row = List[Float64](length=6, fill=0.0)
+                for j in range(6):
+                    row[j] = element.trial_stiffness[6 * i + j]
+                tangent.append(row^)
+        else:
+            var local = List[Float64](length=6, fill=0.0)
+            for i in range(6):
+                local[i] = u[model.elem_dof_pool[offset + i]]
+            var node_offset = model.elem_node_offsets[e]
+            var first = model.elem_node_pool[node_offset]
+            var second = model.elem_node_pool[node_offset + 1]
+            ref section = model.typed_sections_by_id[model.elem_section_ids[e]]
+            beam2d_corotational_global_tangent_and_internal(
+                section.E,
+                section.A,
+                section.I,
+                model.node_x[first],
+                model.node_y[first],
+                model.node_x[second],
+                model.node_y[second],
+                local,
+                tangent,
+                force,
+                section.bending_z,
+            )
+            if not model.typed_elements[e].exclude_frame_rayleigh:
+                damping = mats.beta_k
+        for i in range(6):
+            var row = elem_free_pool[offset + i]
+            if row < 0:
+                continue
+            var damping_force = 0.0
+            for j in range(6):
+                var col = elem_free_pool[offset + j]
+                if col < 0:
+                    continue
+                var damping_term = damping * tangent[i][j]
+                damping_force += damping_term * v[col]
+                if form_matrix:
+                    var slot = mats.pattern.require_slot(row, col)
+                    mats.k_effective[slot] += tangent[i][j] + coefficient_damping * damping_term
+            residual[row] -= force[i] + damping_force
+    for i in range(len(residual)):
+        var mass = mats.mass[mats.pattern.diag_slot[i]]
+        var inertia = mass * a[i]
+        mats.inertia_force[i] = inertia
+        residual[i] += load[i] - inertia
 
 
 def _assemble_transient_residual(
@@ -1375,6 +1483,7 @@ def run_transient_nonlinear(
     ref fiber_section3d_index_by_id = model.assembly.fiber_section3d_index_by_id
     ref layered_shell_section_defs = model.assembly.layered_shell_section_defs
     ref shell_cache = domain.assembly.shell_cache
+    shell_cache.continuum.set_rocking_damping(rayleigh_beta_k, rayleigh, typed_elements)
     var base_has_transformation_mpc = model.has_transformation_mpc
     ref mpc_slave_dof = model.mpc_slave_dof
     ref mpc_row_offsets = model.mpc_row_offsets
@@ -1467,7 +1576,11 @@ def run_transient_nonlinear(
             break
 
     var has_bearings_using_trial_velocity = False
+    var has_force_beam_column2d = False
     for element in typed_elements:
+        has_force_beam_column2d = (
+            has_force_beam_column2d or element.type_tag == ElementTypeTag.ForceBeamColumn2d
+        )
         if element.friction.kind != 0 or len(element.rubber_bearing) != 0:
             has_bearings_using_trial_velocity = True
         if len(element.n4_biaxial) != 0 and element.has_viscous_material:
@@ -1485,18 +1598,33 @@ def run_transient_nonlinear(
     if len(matrix_link_pdelta) != 0:
         link_rate_force.resize(total_dofs, 0.0)
         link_rate_acceleration.resize(total_dofs, 0.0)
+    var has_rocking = len(shell_cache.continuum.rocking_entries) > 0
     var needs_trial_velocity = (
-        has_rate_material
+        has_rocking
+        or has_rate_material
         or has_bearings_using_trial_velocity
         or len(matrix_link_pdelta) != 0
         or len(domain.assembly.clients) > 0
     )
-    var incremental_newmark = not standard_newmark or (
-        one_correction or needs_trial_velocity or has_soil_materials or (ndm == 3 and ndf == 6)
+    # With small corrections, subtracting absolute displacements loses
+    # precision in the inertia residual. Follow Newmark::update and
+    # accumulate each correction in velocity and acceleration.
+    var incremental_newmark = (
+        not standard_newmark
+        or one_correction
+        or needs_trial_velocity
+        or has_soil_materials
+        or has_force_beam_column2d
+        or (ndm == 3 and ndf == 6)
     )
     var parallel_numbering = uses_single_rank_graph_numberer(analysis.numberer_tag)
     var use_opensees_numbering = parallel_numbering or (
-        (has_coupled_elements or has_soil_materials) and analysis.numberer_tag == NumbererTag.RCM
+        (
+            has_coupled_elements
+            or has_soil_materials
+            or len(shell_cache.continuum.rocking_entries) > 0
+        )
+        and analysis.numberer_tag == NumbererTag.RCM
     )
     var has_prescribed_pressures = len(prescribed_pressures) > 0
     var pressure_dofs: List[Int] = []
@@ -1636,6 +1764,41 @@ def run_transient_nonlinear(
         lump_columns=analysis.diagonal_lumped(),
     )
     var mats = TransientSparseMatrices(pattern^, assembler^)
+    if (
+        len(shell_cache.continuum.rocking_entries) > 0
+        and standard_newmark
+        and not analysis.diagonal_lumped()
+        and not use_penalty
+        and not has_transformation_mpc
+        and not has_modal_damping
+        and len(analysis.supplemental.support_motions) == 0
+        and len(domain.assembly.clients) == 0
+        and len(loads.constant_elements) == 0
+        and not loads.has_pattern_elements()
+        and rayleigh_alpha_m == 0.0
+        and rayleigh_beta_k_init == 0.0
+        and rayleigh_beta_k_comm == 0.0
+        and not rayleigh.has_regional_damping()
+    ):
+        for e in range(len(typed_elements)):
+            if not typed_elements[e].rocking_bc and (
+                elem_type_tags[e] != ElementTypeTag.ElasticBeamColumn2d
+                or elem_geom_tags[e] != GeomTransfTag.Corotational
+                or typed_elements[e].rho != 0.0
+                or typed_sections_by_id[model.assembly.elem_section_ids[e]].timoshenko
+            ):
+                mats.source_ordered_elements.clear()
+                break
+            var index = len(mats.source_ordered_elements)
+            mats.source_ordered_elements.append(e)
+            while (
+                index > 0
+                and typed_elements[mats.source_ordered_elements[index - 1]].id
+                > typed_elements[e].id
+            ):
+                mats.source_ordered_elements[index] = mats.source_ordered_elements[index - 1]
+                index -= 1
+            mats.source_ordered_elements[index] = e
     if rayleigh_beta_k != 0.0 or rayleigh_beta_k_init != 0.0 or rayleigh_beta_k_comm != 0.0:
         for e in range(len(typed_elements)):
             if typed_elements[e].exclude_frame_rayleigh:
@@ -1851,6 +2014,7 @@ def run_transient_nonlinear(
     var a2 = 0.0 if matrix_only else 1.0 / (beta * dt)
     var a3 = 1.0 / (2.0 * beta) - 1.0
     var integration = TransientIntegrator(analysis, free_count)
+    var explicit_difference = integration.tag == IntegratorTypeTag.ExplicitDifference
     if integration.tag == IntegratorTypeTag.TRBDF3 and transient_state.trbdf3:
         var history = transient_state.trbdf3.take()
         if history.dt == dt and len(history.u_previous) == free_count:
@@ -1858,6 +2022,9 @@ def run_transient_nonlinear(
             swap(integration.u_previous, history.u_previous)
             swap(integration.u_older, history.u_older)
             swap(integration.v_previous, history.v_previous)
+    if explicit_difference and len(transient_state.explicit_half_velocity) == free_count:
+        integration.same_dt_steps = 1
+        swap(integration.v_previous, transient_state.explicit_half_velocity)
     if integration.single_update and not one_correction:
         abort(analysis.integrator_type + " requires algorithm Linear")
     var uses_explicit_diagonal = (
@@ -2042,6 +2209,9 @@ def run_transient_nonlinear(
         or (need_comm_damp_tangent and not use_penalty and len(mats.supports.dofs) > 0)
     )
     var backend = LinearSolverBackend()
+    backend.use_rocking_umfpack = (
+        len(shell_cache.continuum.rocking_entries) > 0 and has_rocking_umfpack()
+    )
     if not uses_explicit_diagonal:
         initialize_structure(backend, analysis, free_count)
         # OpenSees' profile LDLᵀ factorization accepts negative pivots beyond the
@@ -2107,12 +2277,20 @@ def run_transient_nonlinear(
         zero_values(acceleration_initial, mats.nnz())
     # Form the true initial tangent for Newton algorithms on staged models.
     # Form the current tangent last for committed stiffness and damping setup.
+    shell_cache.continuum.set_rocking_trial_motion(
+        transient_state.velocity, transient_state.acceleration
+    )
     var need_true_initial = need_acceleration_initial or element_rayleigh[1]
     for tangent_pass in range(1 + Int(need_true_initial)):
         var initial_tangent = need_true_initial and tangent_pass == 0
         mats.assembler.capture_element_rayleigh = element_rayleigh[1] if initial_tangent else (
             element_rayleigh[0] or element_rayleigh[2]
         )
+        # A changed Tcl analyze timestep restarts this driver. OpenSees continues
+        # from the existing committed element state until Newmark advances time.
+        var read_committed_rocking = session.enabled and standard_newmark and not initial_tangent
+        if read_committed_rocking:
+            shell_cache.continuum.reuse_committed_rocking_at_driver_start(u)
         assemble_global_stiffness_and_internal_native_soa(
             model.assembly,
             domain.assembly,
@@ -2133,6 +2311,8 @@ def run_transient_nonlinear(
             initial_element_tangent=initial_tangent,
             domain_time=analysis.start_time,
         )
+        if read_committed_rocking:
+            shell_cache.continuum.use_committed_rocking_tangent(False)
         mats.assembler.capture_element_rayleigh = False
         if initial_tangent:
             _add_element_rayleigh_tangents(
@@ -2826,8 +3006,11 @@ def run_transient_nonlinear(
                             v_trial[eq] = mats.supports.velocity[i]
                         if mats.supports.accelerations[i] >= 0:
                             a_trial[eq] = mats.supports.acceleration[i]
-                if len(domain.assembly.clients):
+                if len(domain.assembly.clients) or has_rocking:
                     domain.assembly.client_accel.resize(len(u), 0.0)
+                    if has_rocking:
+                        copy_float64_contiguous(domain.assembly.client_accel, a, len(u))
+                        mats.supports.apply(v, domain.assembly.client_accel)
                     _scatter_free_vector_to_full(free, a_trial, domain.assembly.client_accel)
                     if has_transformation_mpc:
                         _enforce_mpc_values(
@@ -2851,6 +3034,7 @@ def run_transient_nonlinear(
                             mpc_coeff_pool,
                             len(mats.supports.dofs) > 0,
                         )
+                shell_cache.continuum.set_rocking_trial_motion(v, domain.assembly.client_accel)
                 var krylov_max_dim = attempt_krylov_max_dim
                 if krylov_max_dim > free_count:
                     krylov_max_dim = free_count
@@ -3182,18 +3366,35 @@ def run_transient_nonlinear(
                 mats.ssp_quad_up_rayleigh.update(
                     mats.assembler, shell_cache, elem_dof_offsets, elem_free_pool
                 )
-                _assemble_transient_residual(
-                    mats,
-                    P_ext_f,
-                    F_int,
-                    free,
-                    F_zero_length_damp_f,
-                    v_trial,
-                    a_trial,
-                    u_f,
-                    R_f,
-                    integration.tag == IntegratorTypeTag.CentralDifferenceNoDamping,
-                )
+                var source_ordered_rocking = len(mats.source_ordered_elements) > 0
+                if source_ordered_rocking:
+                    _assemble_lumped_rocking_newmark(
+                        model.assembly,
+                        domain.assembly,
+                        elem_free_pool,
+                        u,
+                        v_trial,
+                        a_trial,
+                        P_ext_f,
+                        tangent_a,
+                        tangent_v,
+                        mats,
+                        R_f,
+                        True,
+                    )
+                else:
+                    _assemble_transient_residual(
+                        mats,
+                        P_ext_f,
+                        F_int,
+                        free,
+                        F_zero_length_damp_f,
+                        v_trial,
+                        a_trial,
+                        u_f,
+                        R_f,
+                        integration.tag == IntegratorTypeTag.CentralDifferenceNoDamping,
+                    )
                 if matrix_only:
                     # GimmeMCK solves the assembled system but discards the correction.
                     # FullGeneral converts a singular LAPACK pivot to 1 - INFO.
@@ -3339,7 +3540,15 @@ def run_transient_nonlinear(
                     backend.stats.note_diagonal_solve(analysis.system_tag, free_count, diagonal_ns)
                 elif direct_newton_solve:
                     profile.open_together(PROFILE_FRAME_SOLVE_NONLINEAR, PROFILE_FRAME_FACTORIZE)
-                    if not is_kr_alpha:
+                    if source_ordered_rocking:
+                        if not try_factorize_pattern(
+                            backend,
+                            mats.pattern,
+                            mats.k_effective,
+                            runtime_metrics,
+                        ):
+                            break
+                    elif not is_kr_alpha:
                         if not mats.factorize_effective(
                             backend,
                             tangent_a,
@@ -3577,6 +3786,7 @@ def run_transient_nonlinear(
                         frame2d_elem_indices,
                         quad_elem_indices,
                         u,
+                        a,
                         u_f,
                         u_n,
                         v_n,
@@ -3675,6 +3885,7 @@ def run_transient_nonlinear(
                             frame2d_elem_indices,
                             quad_elem_indices,
                             u,
+                            a,
                             u_f,
                             u_n,
                             v_n,
@@ -3841,7 +4052,8 @@ def run_transient_nonlinear(
 
         if converged:
             if not standard_newmark:
-                integration.commit(u_n, v_n, a_n, u_f, v_trial, a_trial)
+                if not explicit_difference:
+                    integration.commit(u_n, v_n, a_n, u_f, v_trial, a_trial)
                 reaction_internal_current = False
             if incremental_newmark:
                 copy_float64_contiguous(v_f, v_trial, free_count)
@@ -3881,6 +4093,7 @@ def run_transient_nonlinear(
                 )
                 profile.close(PROFILE_FRAME_CONSTRAINTS)
 
+            shell_cache.continuum.set_rocking_trial_motion(v, a)
             if len(domain.assembly.clients):
                 domain.assembly.client_accel = a.copy()
             if need_comm_tangent and len(shell_cache.shell.nonlinear) > 0:
@@ -4004,6 +4217,8 @@ def run_transient_nonlinear(
                 + ")"
             )
 
+        if explicit_difference:
+            integration.commit(u_n, v_n, a_n, u_f, v_trial, a_trial)
         if accepted_sweep.needed:
             reaction_internal_current = True
             if need_comm_tangent:
@@ -4275,6 +4490,8 @@ def run_transient_nonlinear(
             integration.u_older.copy(),
             integration.v_previous.copy(),
         )
+    if explicit_difference and integration.same_dt_steps > 0:
+        swap(transient_state.explicit_half_velocity, integration.v_previous)
     domain.set_asd_t3_damping_step(t, 0.0, time_series, time_series_values, time_series_times)
     collect_linear_solver_stats(backend, runtime_metrics)
     session.band_general_expect_pivot = backend.band_general_expect_pivot

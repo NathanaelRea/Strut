@@ -1,3 +1,5 @@
+from .patterns import has_explicit_series
+from .log_file import write_diagnostic
 from .element_responses import (
     planar_beam_response,
     beam_geometry_response,
@@ -81,6 +83,18 @@ def collect_ids[A: CommandArgs](args: A, var i: Int, n: Int) -> List[Int]:
             break
         i += 1
     return ids^
+
+
+def _recorder_series_tag(s: CaseBuilder, tag: Int) raises -> Int:
+    if tag == 0 or tag == -1:
+        return -1
+    if has_explicit_series(s, tag):
+        return tag
+    write_diagnostic(
+        String("TimeSeries *getTimeSeries(int tag) - none found with tag: ", tag, "\n")
+    )
+    # The reference stores a null series when registration cannot find the tag.
+    return -1
 
 
 def output_stem(path: String) -> String:
@@ -314,6 +328,14 @@ def continuum_response[
     elif response in ["state", "pressure"]:
         rec.type_tag = RecorderTypeTag.QuadState
     elif (
+        n - i == 3
+        and kind in ["material", "integrPoint"]
+        and response in ["strain33", "Strain33", "plasticStrainDev", "plasticStrainDevs"]
+    ):
+        rec.type_tag = RecorderTypeTag.ContinuumResponse
+        rec.continuum_response = "simplifiedJ2"
+        rec.continuum_material_response = response
+    elif (
         cap_plasticity
         and n - i == 3
         and kind in ["material", "integrPoint"]
@@ -391,6 +413,7 @@ def handle[
     var xml_output = False
     var delta = 0.0
     var series = -1
+    var dof_series: List[Int] = []
     var perp: Optional[Int] = None
     var nodes: List[Int] = []
     var elements: List[Int] = []
@@ -472,6 +495,11 @@ def handle[
             elif flag == "-dT":
                 delta = args.number(i)
             elif flag == "-timeSeries":
+                if python and family == "Node":
+                    dof_series = collect_ids(args, i, n)
+                    expect(len(dof_series) > 0, "-timeSeries expects series tags")
+                    i += len(dof_series)
+                    continue
                 series = args.integer_token(i)
             else:
                 perp = args.integer_token(i)
@@ -530,15 +558,30 @@ def handle[
         require(rec.type_tag != RecorderTypeTag.Unknown, family + " recorder response " + response)
         if rec.type_tag == RecorderTypeTag.NodeReaction:
             rec.delta_t = delta
-        if response == "accel":
+        if len(dof_series):
+            for j in range(len(dof_series)):
+                dof_series[j] = _recorder_series_tag(s, dof_series[j])
+        else:
+            series = _recorder_series_tag(s, series)
+        var kinematic = response in ["disp", "vel", "accel"]
+        if kinematic:
             rec.time_series_tag = series
+            expect(
+                len(dof_series) == 0 or len(dof_series) == len(dofs),
+                "Node recorder requires one time series tag per requested DOF",
+            )
         for node in nodes:
             var joint_center = has_joint_center(s, node)
             if joint_center:
                 for dof in dofs:
                     require(dof <= 3, "Joint2D center recorder DOF above three")
             if family == "EnvelopeNode" or node in s.nodes or joint_center:
-                add_node_recorder(s, rec, node, dofs)
+                if kinematic and len(dof_series):
+                    for j in range(len(dofs)):
+                        rec.time_series_tag = dof_series[j]
+                        add_node_recorder(s, rec, node, [dofs[j]])
+                else:
+                    add_node_recorder(s, rec, node, dofs)
         return Reply()
 
     require(family in ["Element", "EnvelopeElement"], "recorder type " + family)
@@ -1326,9 +1369,26 @@ def handle[
                 rec.continuum_response = "localForce"
             elif response in ["sL", "slip"]:
                 rec.continuum_response = "sL"
-            elif response == "localDisplacements":
+            elif response in [
+                "localDisplacements",
+                "forceratioN",
+                "forceratioT",
+                "forceratioNmax",
+                "forceratioTmax",
+                "Dtmax",
+            ]:
                 rec.continuum_response = response
             else:
+                require(len(selected) == 1, "RockingBC distribution recorder requires one element")
+                var time_record = rec
+                time_record.type_tag = RecorderTypeTag.ContinuumResponse
+                time_record.continuum_response = "rockingDistributionResult"
+                add_element_recorder(s, time_record, selected[0], [], None)
+                rec.type_tag = RecorderTypeTag.ContinuumResponse
+                for field in ["Yup", "Up", "Ys", "S"]:
+                    rec.output = response + "_" + field + ".txt"
+                    rec.continuum_response = "rockingDistribution " + field
+                    add_element_recorder(s, rec, selected[0], [], None)
                 return Reply()
             rec.type_tag = RecorderTypeTag.ContinuumResponse
         elif all_beam_gt and len(selected) > 0:
@@ -1804,12 +1864,7 @@ def handle[
         if filter_zero_length_nd_springs and not zero_length_nd_has_spring[j]:
             continue
         var id = selected[j]
-        var solver_section = section
-        if section and id in s.elements_state.uniform_elastic_hinges_3d:
-            var point = section.value()
-            require(point in [1, 6], "3D beamWithHinges interior section recorder")
-            solver_section = 1 if point == 1 else 3
-        add_element_recorder(s, rec, id, dofs, solver_section)
+        add_element_recorder(s, rec, id, dofs, section)
         recorded += 1
     if recorded == 0 and not python and family == "Element" and response == "section":
         rec.delta_t = delta

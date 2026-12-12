@@ -96,10 +96,10 @@ def _direct_tcl_manifest_paths():
 
 
 def _include_direct_tcl_manifest_by_default(data: dict) -> bool:
-    if not data.get("enabled", True):
-        return False
     status = str(data.get("status", "")).strip().lower()
-    return status not in {"todo", "benchmark"}
+    if data.get("expected_parity_error") or data.get("expected_reference_error"):
+        return status != "benchmark"
+    return data.get("enabled", True) and status not in {"todo", "benchmark"}
 
 
 def _resolve_named_case_path(name: str):
@@ -116,6 +116,7 @@ def _resolve_named_case_path(name: str):
 def _enabled_case_paths():
     paths = []
     include_disabled = os.getenv("STRUT_RUN_ALL_CASES") == "1"
+    include_source = os.getenv("STRUT_RUN_SOURCE_EXAMPLES", "1") == "1"
     for path in _case_paths():
         data = _load_case_data(path)
         if include_disabled:
@@ -125,6 +126,8 @@ def _enabled_case_paths():
             paths.append(path)
     for manifest in _direct_tcl_manifest_paths():
         data = _load_case_data(manifest)
+        if data.get("source_example_opt_in") and not include_source:
+            continue
         if include_disabled or _include_direct_tcl_manifest_by_default(data):
             paths.append(manifest)
     return paths
@@ -180,13 +183,22 @@ def _fixture_bundle(case_path: Path):
     """
     if case_path.name != "direct_tcl_case.json" or not case_path.exists():
         return None
-    raw_entry = _load_case_data(case_path).get("entry_tcl")
+    manifest = _load_case_data(case_path)
+    raw_entry = manifest.get("entry_tcl")
     if not isinstance(raw_entry, str) or not raw_entry:
         return None
     entry = Path(raw_entry)
     if not entry.is_absolute():
         entry = _repo_root() / entry
     fixture_root = (_repo_root() / "tests" / "fixtures" / "opensees").resolve()
+    examples_roots = (
+        fixture_root / "OpenSeesSource/EXAMPLES",
+        fixture_root / "upstream/OpenSeesSource/EXAMPLES",
+    )
+    if any(entry.is_relative_to(root) for root in examples_roots) and not manifest.get(
+        "file_aliases"
+    ):
+        return entry.parent.relative_to(fixture_root).as_posix()
     try:
         return entry.resolve().parent.parent.relative_to(fixture_root).as_posix()
     except ValueError:
@@ -198,6 +210,18 @@ def _case_params():
     for case_path in _selected_case_paths():
         bundle = _fixture_bundle(case_path)
         marks = [] if bundle is None else [pytest.mark.requires_pinned_fixtures(bundle)]
+        if case_path.name == "direct_tcl_case.json" and case_path.exists():
+            manifest = _load_case_data(case_path)
+            if diagnostic := manifest.get("expected_parity_error") or manifest.get(
+                "expected_reference_error"
+            ):
+                marks.append(
+                    pytest.mark.xfail(
+                        raises=ExpectedParityError,
+                        strict=True,
+                        reason=manifest.get("disabled_reason", diagnostic),
+                    )
+                )
         case_id = (
             case_path.parent.name if case_path.suffix == ".json" else case_path.stem
         )
@@ -207,18 +231,78 @@ def _case_params():
     return params
 
 
+class ExpectedParityError(AssertionError):
+    pass
+
+
+def _check_reference_rejection(case_path, manifest, work):
+    from scripts.run_benchmarks import _opensees_binary
+    from scripts.run_case import (
+        _prepare_direct_tcl_entry,
+        _prepare_opensees_compat_entry,
+        _resolve_direct_tcl_source_files,
+    )
+
+    entry = _repo_root() / manifest["entry_tcl"]
+    sources = _resolve_direct_tcl_source_files(entry, case_path)
+    staged, _ = _prepare_direct_tcl_entry(entry, work, sources, manifest_path=case_path)
+    compat = _prepare_opensees_compat_entry(staged)
+    driver = compat.parent / "__strut_check_reference.tcl"
+    driver.write_text(
+        f"if {{[catch {{source {{{compat.name}}}}} message options]}} {{\n"
+        "    puts stderr [dict get $options -errorinfo]\n    exit 1\n}\n"
+        'puts "__STRUT_REFERENCE_COMPLETED__"\n'
+    )
+    result = subprocess.run(
+        [_opensees_binary(_repo_root()), driver.name],
+        env={"OPENBLAS_CORETYPE": "Haswell", **os.environ},
+        cwd=driver.parent,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        errors="replace",
+        timeout=60,
+    )
+    completed = "__STRUT_REFERENCE_COMPLETED__" in result.stdout
+    if result.returncode == 0 and completed:
+        return  # Strict XPASS makes a newly accepted driver visible.
+    diagnostic = manifest["expected_reference_error"]
+    assert diagnostic in result.stdout, result.stdout
+    raise ExpectedParityError(diagnostic)
+
+
 @pytest.mark.parametrize("case_path", _case_params())
 def test_parity_case(case_path: Path, tmp_path: Path):
     if not case_path.exists():
         pytest.fail(f"missing parity case: {case_path}")
 
+    command = ["scripts/run_case.py", str(case_path)]
+    env = {**os.environ, "STRUT_FORCE_CASE": "1"}
+    if case_path.name == "direct_tcl_case.json":
+        manifest = _load_case_data(case_path)
+        if manifest.get("expected_reference_error"):
+            _check_reference_rejection(case_path, manifest, tmp_path)
+            return
+        diagnostic = manifest.get("expected_parity_error")
+        if diagnostic:
+            result = subprocess.run(
+                command,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                errors="replace",
+            )
+            if result.returncode and diagnostic in result.stdout:
+                raise ExpectedParityError(diagnostic)
+            assert result.returncode == 0, result.stdout
+            return
+
     try:
         # Collection has already applied the enabled filter. Explicitly selected
         # and --all cases must run even when their manifest is disabled.
-        subprocess.check_call(
-            ["scripts/run_case.py", str(case_path)],
-            env={**os.environ, "STRUT_FORCE_CASE": "1"},
-        )
+        subprocess.check_call(command, env=env)
     except subprocess.CalledProcessError as exc:
         pytest.fail(f"parity failed for {case_path.name} (exit {exc.returncode})")
 
