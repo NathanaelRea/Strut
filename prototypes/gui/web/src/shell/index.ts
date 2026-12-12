@@ -203,6 +203,27 @@ export function mountShell(
     ),
   );
 
+  // Clear a stale Modes tab at startup and on model switches, before modal results
+  // can reveal it. Keep explicit choices made on Welcome (including ?tab=modes).
+  let previousPath: string | null | undefined;
+  cleanups.push(
+    app.select(
+      (s) => s.script?.path ?? null,
+      (path, s) => {
+        const fromWelcome = previousPath === null;
+        previousPath = path;
+        if (fromWelcome) return;
+        const { ws, placed } = frame.workspace(s);
+        for (const [slot, panels] of Object.entries(placed)) {
+          if (s.layout.tabs[slot] !== "modes" || !panels.some((p) => p.id === "modes")) continue;
+          if (ws.active && ws.saved[ws.active]?.geometry.tabs?.[slot] === "modes") return;
+          if (panels.some((p) => p.id === "inspector" && p.shown))
+            app.setLayout({ tabs: { [slot]: "inspector" } });
+        }
+      },
+    ),
+  );
+
   // Shell commands. Features register first; an id a feature already owns is left to it.
   const running = (s) => isLive(s) || s.launching;
   const register = (cmd) => {

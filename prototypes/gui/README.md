@@ -18,6 +18,9 @@ available results. It can recommend tools from multiple disciplines. The label
 falls back to General when the evidence is mixed or inconclusive. You can also
 choose General, Building, Bridge, Geotechnical or Component explicitly.
 
+- On screens wider than 1100 pixels, Inspector opens by default. You can
+  switch to Modes while working on a model. To start in Modes every time,
+  save a named workspace with that tab selected.
 - Right-click a dock tab to move, reorder, maximise, hide or pin it. Show and
   hide choices belong to a preset. Pins keep a panel available across presets.
   Opening a hidden tool through a command brings it back.

@@ -23,6 +23,7 @@ test("model settings and saved selections survive a fresh browser context", asyn
   const other = await browser.newPage();
   try {
     await other.goto(page.url());
+    await expect(other.locator(".shell-welcome-search")).toBeEnabled();
     await other.evaluate(async (path) => {
       const app = window.__gui!.app;
       await app.openScript(path);
@@ -57,7 +58,9 @@ test("legacy failed opens import once and display in the server history", async 
     );
   }, path);
   await page.goto("/?bench=1&renderer=canvas2d");
+  await expect(page.locator(".shell-welcome-search")).toBeEnabled();
   await page.reload();
+  await expect(page.locator(".shell-welcome-search")).toBeEnabled();
   const results = await (await page.request.get("/api/diagnostics?q=legacy-test")).json();
   expect(results.total).toBe(1);
   expect(results.items[0]).toMatchObject({ path, status: "failed", repeats: 3 });

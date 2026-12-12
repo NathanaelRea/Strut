@@ -247,3 +247,60 @@ test("a tool command restores a hidden panel in its chosen dock", async ({ page 
   });
   await expect(page.locator(".shell-dock-right .panel-tables")).toBeVisible();
 });
+
+test("desktop models start in Inspector and leave an explicit Modes choice alone until the next open", async ({
+  page,
+}) => {
+  await page.goto(mock + "&bench=1");
+  await page.getByRole("button", { name: /frame3d_pushover.tcl/ }).click();
+  const inspector = page.locator(".shell-dock-right .panel-inspector");
+  const modes = page.locator(".shell-dock-right .panel-modes");
+  await expect(inspector).toBeVisible();
+  await page.evaluate(() => window.__gui!.app.runCommand("focus.modes"));
+  await expect(modes).toBeVisible();
+  await page.evaluate(() => window.__gui!.app.setSelection({ kind: "node", tag: 1 }));
+  await expect(modes).toBeVisible();
+  await page.evaluate(() => window.__gui!.app.openScript("examples/frames/portal2d_dynamic.tcl"));
+  await expect(inspector).toBeVisible();
+  await expect(modes).toBeHidden();
+});
+
+test("a previous Modes tab does not take over Inspector on reload", async ({ page }) => {
+  await page.goto(mock + "&bench=1");
+  await page.locator(".shell-recent").first().click();
+  await page.evaluate(() => window.__gui!.app.runCommand("focus.modes"));
+  await expect(page.locator(".panel-modes")).toBeVisible();
+  await page.reload();
+  await page.locator(".shell-recent").first().click();
+  await expect.poll(() => page.evaluate(() => window.__gui!.app.getState().model.status)).toBe("ready");
+  await expect(page.locator(".panel-inspector")).toBeVisible();
+  await page.goto(mock + "&tab=modes");
+  await page.locator(".shell-recent").first().click();
+  await expect(page.locator(".panel-modes")).toBeVisible();
+});
+
+test("a named workspace can explicitly keep Modes as its opening tab", async ({ page }) => {
+  await page.goto(mock + "&bench=1");
+  await page.locator(".shell-recent").first().click();
+  await page.evaluate(() => window.__gui!.app.runCommand("focus.modes"));
+  const dialog = await openManager(page);
+  await dialog.getByRole("textbox", { name: "Workspace name" }).fill("Modal review");
+  await dialog.getByRole("button", { name: "Save current" }).click();
+  await dialog.getByRole("button", { name: "Done" }).click();
+  await page.evaluate(() => window.__gui!.app.openScript("examples/frames/portal2d_dynamic.tcl"));
+  await expect(page.locator(".shell-workspace-label")).toHaveText("Modal review");
+  await expect(page.locator(".panel-modes")).toBeVisible();
+});
+
+test("opening a model respects a manually hidden Inspector", async ({ page }) => {
+  await page.goto(mock + "&bench=1");
+  await page.locator(".shell-recent").first().click();
+  await page.evaluate(async () => {
+    const app = window.__gui!.app;
+    app.runCommand("focus.modes");
+    app.runCommand("layout.toggle-panel.inspector");
+    await app.openScript("examples/frames/portal2d_dynamic.tcl");
+  });
+  await expect(page.locator(".panel-modes")).toBeVisible();
+  await expect(page.getByRole("tab", { name: "Inspector" })).toHaveCount(0);
+});
