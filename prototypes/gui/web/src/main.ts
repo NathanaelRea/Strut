@@ -1,5 +1,6 @@
 import type { createRenderer } from "./viewport/renderer.js";
 // Composition root. Select concrete adapters and features here.
+import { createSettings } from "./api/settings.js";
 import { createHttpApi } from "./api/http.js";
 import { createMockApi } from "./api/mock.js";
 import { createApp } from "./state/app.js";
@@ -25,10 +26,7 @@ const params = new URLSearchParams(location.search);
 const mock = params.get("api") === "mock";
 const app = createApp(mock ? createMockApi() : createHttpApi(), {
   scheduler: { request: requestAnimationFrame.bind(window), cancel: cancelAnimationFrame.bind(window) },
-  storage: {
-    getItem: (key: string) => localStorage.getItem(mock ? "mock." + key : key),
-    setItem: (key: string, value: string) => localStorage.setItem(mock ? "mock." + key : key, value),
-  },
+  storage: await createSettings(mock),
 });
 const solo = params.get("solo");
 const features = [

@@ -41,8 +41,48 @@ export function createOrganizationState(
     legendCache,
     catalogCache;
   const modelKey = () => get().run.path ?? get().script?.path;
-  const updateGroups = (rows) =>
-    patch("organization", { session: new Map(get().organization.session).set(modelKey(), rows) });
+  // Persist user selections against the inspected snapshot. A changed mesh
+  // can reuse node numbers for entirely different parts of the model.
+  const groupKey = () => JSON.stringify([modelKey(), app.currentModel().modelId]);
+  const groupStorage = (key: string) => "strut.gui.groups.v1." + key;
+  const restored = new Map<string, Group[]>();
+  function savedGroups(): Group[] {
+    const key = groupKey();
+    const cached = get().organization.session.get(key) ?? restored.get(key);
+    if (cached) return cached;
+    const groups: Group[] = [];
+    if (app.currentModel().modelId) {
+      try {
+        const rows = JSON.parse(app.getSetting(groupStorage(key)) ?? "[]");
+        for (const row of rows) {
+          const validTags = (pairs: unknown) =>
+            Array.isArray(pairs) &&
+            pairs.every(
+              (pair) => Array.isArray(pair) && Number.isSafeInteger(pair[0]) && pair[0] === pair[1],
+            );
+          if (
+            row?.kind === "session" &&
+            typeof row.name === "string" &&
+            /^session-\d+$/.test(row.id) &&
+            validTags(row.nodes) &&
+            validTags(row.elements)
+          ) {
+            groups.push(row);
+            serial = Math.max(serial, Number(row.id.slice(8)));
+          }
+        }
+      } catch {
+        /* keep the model usable if a saved group was malformed */
+      }
+    }
+    restored.set(key, groups);
+    return groups;
+  }
+  function updateGroups(rows: Group[]) {
+    const key = groupKey();
+    if (app.currentModel().modelId) app.setSetting(groupStorage(key), JSON.stringify(rows));
+    patch("organization", { session: new Map(get().organization.session).set(key, rows) });
+  }
   const membership = (item) => {
     if (!item) return null;
     if (!members.has(item)) {
@@ -75,7 +115,7 @@ export function createOrganizationState(
     groups() {
       const s = get(),
         base = s.organization.metadata.data?.groups ?? EMPTY;
-      const extra = s.organization.session.get(modelKey()) ?? EMPTY;
+      const extra = savedGroups();
       if (groupsCache?.base !== base || groupsCache?.extra !== extra)
         groupsCache = { base, extra, rows: [...base, ...extra] };
       return groupsCache.rows;
@@ -98,6 +138,7 @@ export function createOrganizationState(
       for (const element of geometry()?.elements ?? EMPTY)
         if (selection.elements.has(element.id)) for (const tag of element.nodes) nodes.add(tag);
       const ranges = (tags: Iterable<number>): TagRange[] => Array.from(tags, (tag) => [tag, tag]);
+      const existing = savedGroups();
       const group: Group = {
         id: `session-${++serial}`,
         name: name?.trim() || `Group ${serial}`,
@@ -106,24 +147,22 @@ export function createOrganizationState(
         elements: ranges(selection.elements),
         nodes: ranges(nodes),
       };
-      updateGroups([...(get().organization.session.get(modelKey()) ?? EMPTY), group]);
+      updateGroups([...existing, group]);
       return group;
     },
     /** Rename a session group. */
     renameGroup(id, name) {
       if (name?.trim())
         updateGroups(
-          (get().organization.session.get(modelKey()) ?? EMPTY).map((group) =>
-            group.id === id ? { ...group, name: name.trim() } : group,
-          ),
+          savedGroups().map((group) => (group.id === id ? { ...group, name: name.trim() } : group)),
         );
     },
     /** Remove a session group and restore its visibility. */
     removeGroup(id) {
-      if (!(get().organization.session.get(modelKey()) ?? EMPTY).some((group) => group.id === id)) return;
+      if (!savedGroups().some((group) => group.id === id)) return;
       actions.setGroupVisible(id, true);
       if (get().organization.isolated === id) actions.isolateGroup(null);
-      updateGroups((get().organization.session.get(modelKey()) ?? EMPTY).filter((group) => group.id !== id));
+      updateGroups(savedGroups().filter((group) => group.id !== id));
     },
     /** Select the elements belonging to a group. */
     selectGroup(id: string, mode?: string) {

@@ -31,7 +31,7 @@ export function createFailures(app) {
     compact: true,
     icon: "check",
     title: "No failed opens",
-    help: "Scripts that fail to open are listed here, in this browser only, so you can retry them later.",
+    help: "Retry failed opens from this browser. The Diagnostics tab keeps a separate history.",
   });
   const el = ui.h("div", { class: "con-fail" }, list, empty.el);
   let shown: OpenFailure[] | null = null;

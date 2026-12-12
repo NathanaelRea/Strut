@@ -4,11 +4,15 @@ import type { Script } from "../../contract.js";
 // fuzzy search, match highlighting, per-folder counts, keyboard navigation and failed-open marks.
 import * as ui from "../../ui/index.js";
 import { parityCase, parityNote, PARITY_HELP } from "../../state/organization.js";
+import { createBookmarks } from "./bookmarks.js";
 
 const PATHLIKE = /^(\/|~|[A-Za-z]:[\\/])/;
 const RECENT = "recent";
+const BOOKMARKS = "bookmarks";
 const leafId = (path) => path;
 const recentId = (path) => "r:" + path;
+const bookmarkId = (path) => "b:" + path;
+const rowIds = (path) => [leafId(path), recentId(path), bookmarkId(path)];
 const folderOf = (s) => (s.group && s.group !== "." ? s.group : "");
 const baseName = (p) => p.slice(p.lastIndexOf("/") + 1);
 
@@ -154,6 +158,7 @@ function mount(root, app) {
   let browseExpanded = null; // folders the user opened while not searching
   let lastPick = null;
   let pathAttempt = false; // this panel reports only the open-by-path failures it started
+  const bookmarks = createBookmarks(app, () => rebuild());
 
   const search = ui.createSearchField({
     placeholder: "Search scripts, or paste a path",
@@ -195,7 +200,54 @@ function mount(root, app) {
 
   const tree = ui.createTree({
     tooltip: (node) =>
-      node.path ? [node.path, node.detail, node.note].filter(Boolean).join("\n") : node.label,
+      node.path
+        ? [
+            node.path,
+            node.detail,
+            node.note,
+            bookmarks.get(node.path)?.note && "Note: " + bookmarks.get(node.path).note,
+          ]
+            .filter(Boolean)
+            .join("\n")
+        : node.label,
+    trailing: (node) => {
+      if (!node.path) return [];
+      const marked = bookmarks.has(node.path);
+      return [
+        {
+          id: "bookmark",
+          icon: "pin",
+          label: marked ? "Remove bookmark" : "Bookmark this script",
+          pressed: marked,
+          always: marked && node.id === bookmarkId(node.path),
+        },
+      ];
+    },
+    onAction: (id, node) => {
+      if (id === "bookmark" && node.path) bookmarks.toggle(node.path);
+    },
+    onContextMenu: (node, e) => {
+      if (!node.path) return;
+      e.preventDefault();
+      const marked = bookmarks.has(node.path);
+      ui.showContextMenu(
+        e,
+        [
+          { id: "open", label: `Open ${baseName(node.path)}`, icon: "folder-open" },
+          { type: "separator" },
+          { id: "bookmark", label: marked ? "Remove bookmark" : "Bookmark", icon: "pin" },
+          { id: "note", label: marked ? "Edit bookmark note…" : "Bookmark with a note…" },
+          { type: "separator" },
+          { id: "copy", label: "Copy path", icon: "copy" },
+        ],
+        (item) => {
+          if (item.id === "open") open(node.path);
+          else if (item.id === "bookmark") bookmarks.toggle(node.path);
+          else if (item.id === "note") bookmarks.editNote(node.path, baseName(node.path));
+          else if (item.id === "copy") ui.copyText(node.path);
+        },
+      );
+    },
     multi: false,
     label: "Scripts",
     roots: [],
@@ -342,6 +394,36 @@ function mount(root, app) {
     const extra = [];
     if (pathLike)
       extra.push({ id: "open-path", openPath: q, label: `Open ${q}`, icon: "folder-open", detail: "Enter" });
+    const marks = bookmarks.list();
+    if (marks.length && !pathLike) {
+      const known = new Map<string, Script>((res.data ?? []).map((x) => [x.path, x]));
+      const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
+      const shownMarks = marks.filter((b) =>
+        terms.every((t) => b.path.toLowerCase().includes(t) || b.note.toLowerCase().includes(t)),
+      );
+      if (shownMarks.length)
+        extra.push({
+          id: BOOKMARKS,
+          label: "Bookmarks",
+          icon: "pin",
+          count: shownMarks.length,
+          children: shownMarks.map((b) => {
+            const x = known.get(b.path),
+              failed = failures.get(b.path);
+            return {
+              id: bookmarkId(b.path),
+              path: b.path,
+              label: x?.name ?? baseName(b.path),
+              icon: "file-code",
+              tone: failed ? "failed" : undefined,
+              detail:
+                b.note ||
+                (failed ? "did not build" : x ? describe(x) : b.path.slice(0, b.path.lastIndexOf("/"))),
+              note: x && parityNote(x),
+            };
+          }),
+        });
+    }
     if (!q && s.recents.length) {
       const known = new Map<string, Script>((res.data ?? []).map((x) => [x.path, x]));
       const recent = app.visibleRecents().slice(0, 8);
@@ -404,12 +486,12 @@ function mount(root, app) {
       browseExpanded = null;
     }
     const open = s.script?.path;
-    tree.update({ roots: currentRoots, expanded, selected: open ? [leafId(open), recentId(open)] : [] });
+    tree.update({ roots: currentRoots, expanded, selected: open ? rowIds(open) : [] });
     show(tree.el);
     if (q) tree.el.scrollTop = 0;
   }
   function defaultExpanded(s) {
-    const ids = [RECENT];
+    const ids = [BOOKMARKS, RECENT];
     const open = s.script;
     if (open) {
       let prefix = "";
@@ -480,7 +562,7 @@ function mount(root, app) {
           tree.select([]);
           return;
         }
-        tree.select([leafId(script.path), recentId(script.path)]);
+        tree.select(rowIds(script.path));
         if (!query) requestAnimationFrame(() => tree.reveal(leafId(script.path), "nearest"));
       },
     ),
@@ -501,6 +583,48 @@ function mount(root, app) {
         app.runCommand("focus.scripts");
         requestAnimationFrame(() => {
           tree.reveal(leafId(app.getState().script.path));
+          tree.focus();
+        });
+      },
+    }),
+  );
+  cleanups.push(
+    app.registerCommand({
+      id: "scripts.bookmark",
+      title: "Bookmark the open script",
+      group: "File",
+      icon: "pin",
+      keywords: "favourite favorite bookmark star pin",
+      enabled: (s) => !!s.script,
+      run: () => bookmarks.toggle(app.getState().script.path),
+    }),
+    app.registerCommand({
+      id: "scripts.bookmark-note",
+      title: "Edit the open script's bookmark note…",
+      group: "File",
+      keywords: "favourite favorite bookmark note",
+      enabled: (s) => !!s.script,
+      run: () => {
+        const script = app.getState().script;
+        bookmarks.editNote(script.path, script.name ?? baseName(script.path));
+      },
+    }),
+    app.registerCommand({
+      id: "scripts.bookmarks",
+      title: "Show bookmarked scripts",
+      group: "File",
+      icon: "pin",
+      keywords: "favourite favorite bookmarks",
+      run: () => {
+        if (query) {
+          search.update({ value: "" });
+          query = "";
+        }
+        rebuild();
+        app.runCommand("focus.scripts");
+        requestAnimationFrame(() => {
+          tree.expand(BOOKMARKS, true);
+          tree.reveal(BOOKMARKS);
           tree.focus();
         });
       },

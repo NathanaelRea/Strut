@@ -8,6 +8,7 @@ import { createLog } from "./log.js";
 import { createCalls } from "./calls.js";
 import { createHistory, pinLabel } from "./history.js";
 import { createFailures, failureReport } from "./failures.js";
+import { createDiagnostics } from "./diagnostics.js";
 import { watch, remaining, analysisTime, scriptName, errorRef, samePath } from "./util.js";
 
 const STALL_MS = 5000;
@@ -50,6 +51,7 @@ function mount(root, app) {
       { value: "calls", label: "Calls" },
       { value: "history", label: "History" },
       { value: "failures", label: "Failed opens" },
+      { value: "diagnostics", label: "Diagnostics" },
     ],
     onChange: (v) => setView(v),
   });
@@ -181,11 +183,12 @@ function mount(root, app) {
   const failTools = ui.h(
     "div",
     { class: "con-tools" },
-    ui.h("span", { class: "con-hint" }, "Saved in this browser only"),
+    ui.h("span", { class: "con-hint" }, "Clearing this list keeps Diagnostics history"),
     ui.h("span", { class: "con-spacer" }),
     copyFailuresBtn.el,
     clearFailuresBtn.el,
   );
+  const diagnostics = createDiagnostics(app, { onChange: () => paintToolbar() });
   const toolbar = ui.h(
     "div",
     { class: "con-toolbar" },
@@ -195,6 +198,7 @@ function mount(root, app) {
     callTools,
     histTools,
     failTools,
+    diagnostics.tools,
   );
 
   // ---- Bodies.
@@ -209,7 +213,16 @@ function mount(root, app) {
   const history = createHistory(app, { onRerun: (r) => rerun(r), onChange: () => paintToolbar() });
   const failures = createFailures(app);
   const emptySlot = ui.h("div", { class: "con-empty" });
-  const body = ui.h("div", { class: "con-body" }, log.el, calls.el, history.el, failures.el, emptySlot);
+  const body = ui.h(
+    "div",
+    { class: "con-body" },
+    log.el,
+    calls.el,
+    history.el,
+    failures.el,
+    diagnostics.el,
+    emptySlot,
+  );
   root.append(head, bannerSlot, toolbar, body);
 
   // ---- Actions.
@@ -301,6 +314,7 @@ function mount(root, app) {
     if (v === "calls") calls.paint(app.getState());
     if (v === "history") history.paint(app.getState());
     if (v === "failures") failures.paint(app.getState());
+    if (v === "diagnostics") void diagnostics.load();
     viewSwitch.update({ value: v });
     paintBody(app.getState());
     paintToolbar();
@@ -322,6 +336,7 @@ function mount(root, app) {
     callTools.hidden = v !== "calls";
     histTools.hidden = v !== "history";
     failTools.hidden = v !== "failures";
+    diagnostics.tools.hidden = v !== "diagnostics";
     const s = app.getState();
     const failing = s.openFailures.filter((f) => !f.resolvedAt).length;
     const failedCalls = s.run.calls.filter((x) => x.rc != null && x.rc !== 0).length;
@@ -341,6 +356,14 @@ function mount(root, app) {
         value: "failures",
         label: failing ? `Failed opens ${ui.formatInt(failing)}` : "Failed opens",
         title: `${ui.formatInt(s.openFailures.length)} recorded, ${ui.formatInt(failing)} still failing`,
+      },
+      {
+        value: "diagnostics",
+        label: "Diagnostics",
+        title:
+          diagnostics.total() == null
+            ? "Opens, inspections and runs recorded by the backend"
+            : `${ui.formatInt(diagnostics.total())} events match the filters`,
       },
     ]);
     copyFailuresBtn.update({ disabled: !s.openFailures.length });
@@ -416,6 +439,7 @@ function mount(root, app) {
     calls.el.hidden = v !== "calls";
     history.el.hidden = v !== "history";
     failures.el.hidden = v !== "failures";
+    diagnostics.el.hidden = v !== "diagnostics";
   }
 
   function stepText(c) {
@@ -698,6 +722,21 @@ function mount(root, app) {
     ),
   );
 
+  // New opens, inspections and runs land in the diagnostics history; refresh the page on view.
+  let diagTimer = null;
+  cleanups.push(
+    watch(
+      app,
+      (s) => [s.script, s.model.status, TERMINAL.includes(s.run.status) ? s.run.status : null],
+      () => {
+        if (local.view !== "diagnostics") return;
+        clearTimeout(diagTimer);
+        diagTimer = setTimeout(() => void diagnostics.load(), 300);
+      },
+    ),
+    () => clearTimeout(diagTimer),
+  );
+
   // Elapsed, stall and the running call's wall time keep moving between events.
   const tick = setInterval(() => {
     const s = app.getState();
@@ -820,6 +859,40 @@ function mount(root, app) {
       },
     },
     {
+      id: "console.diagnostics",
+      title: "Show diagnostics history",
+      group: "Console",
+      keywords: "diagnostics history sqlite opens inspections runs failures search",
+      run: () => setView("diagnostics"),
+    },
+    {
+      id: "console.diagnostics-regressions",
+      title: "Show diagnostics regressions",
+      group: "Console",
+      keywords: "diagnostics regression failed after success",
+      run: () => {
+        setView("diagnostics");
+        return diagnostics.show({ status: "regression" });
+      },
+    },
+    {
+      id: "console.diagnostics-failures",
+      title: "Show failed diagnostics events",
+      group: "Console",
+      keywords: "diagnostics failed errors",
+      run: () => {
+        setView("diagnostics");
+        return diagnostics.show({ status: "failed" });
+      },
+    },
+    {
+      id: "console.copy-diagnostic",
+      title: "Copy the selected diagnostics event",
+      group: "Console",
+      enabled: () => local.view === "diagnostics" && !!diagnostics.selected(),
+      run: () => diagnostics.copySelected(),
+    },
+    {
       id: "console.copy-failed-opens",
       title: "Copy failed opens report",
       group: "Console",
@@ -860,6 +933,7 @@ function mount(root, app) {
     log.destroy();
     calls.destroy();
     history.destroy();
+    diagnostics.destroy();
     root.replaceChildren();
   };
 }

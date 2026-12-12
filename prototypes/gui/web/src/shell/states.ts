@@ -47,6 +47,14 @@ export function buildStates(app: App, frame, shell) {
     icon: "warning",
     onClick: () => app.runCommand("console.failed-opens"),
   });
+  const diagnosticsBtn = ui.createButton({
+    label: "Diagnostics",
+    size: "sm",
+    variant: "quiet",
+    icon: "history",
+    title: "Search the recorded opens, inspections and runs",
+    onClick: () => app.runCommand("console.diagnostics"),
+  });
   const recentList = ui.h("div", {
     class: "shell-recents",
     role: "group",
@@ -85,7 +93,7 @@ export function buildStates(app: App, frame, shell) {
         ui.h("div", { class: "shell-welcome-path" }, pathField.el, openBtn.el),
         pathNote,
       ),
-      failedOpens.el,
+      ui.h("div", { class: "shell-welcome-links" }, failedOpens.el, diagnosticsBtn.el),
       recentSection,
       ui.h(
         "p",
