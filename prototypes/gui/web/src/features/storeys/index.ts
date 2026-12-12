@@ -146,7 +146,7 @@ function mount(el, app) {
         title,
         group: "Storeys",
         run: () => {
-          ui.revealPanel(app, "bottom", "storeys");
+          app.runCommand("focus.storeys");
           change(target ?? tab);
           requestAnimationFrame(() => pane?.[action]?.());
         },

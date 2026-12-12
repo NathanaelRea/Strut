@@ -4,6 +4,7 @@ import * as ui from "../../ui/index.js";
 import { createHistories } from "./histories.js";
 import { createFieldPlot } from "./field.js";
 import { plotSelection, plotReactions } from "./series.js";
+import { suggestPlots } from "../../state/adaptive.js";
 
 let instance = null;
 
@@ -44,6 +45,44 @@ function mount(root, app) {
       else void v.exportPNG();
     },
   });
+  // Plots suggested by the analyses that ran (modal, static, transient). Only registered commands.
+  const suggestedItems = (s) =>
+    suggestPlots(s)
+      .filter((x) => {
+        const cmd = s.commands.get(x.command);
+        return cmd && (!cmd.enabled || cmd.enabled(s));
+      })
+      .map((x) => ({ id: x.command, label: x.label, detail: x.detail }));
+  const suggested = ui.createMenuButton({
+    label: "Suggested",
+    icon: "chart",
+    size: "sm",
+    variant: "quiet",
+    title: "Plots suited to the analyses in this run",
+    items: [],
+    onSelect: (it) => {
+      if (it.detail === "static" || it.detail === "transient")
+        histories.setAxis(it.detail === "static" ? "frame" : "time");
+      app.runCommand(it.id);
+    },
+  });
+  suggested.el.classList.add("plots-suggested");
+  let suggestedKey: string | null = null;
+  const paintSuggested = (s) => {
+    const items = suggestedItems(s);
+    const key = items.map((x) => x.id + x.label).join("|");
+    if (key === suggestedKey) return;
+    suggestedKey = key;
+    suggested.update({ items });
+    suggested.el.hidden = !items.length;
+  };
+  const offSuggested = app.select(
+    (s) =>
+      suggestedItems(s)
+        .map((x) => x.id + x.label)
+        .join("|"),
+    (_, s) => paintSuggested(s),
+  );
   const toolbar = ui.createToolbar({
     label: "Plots",
     items: [
@@ -59,6 +98,7 @@ function mount(root, app) {
         onClick: () => app.runCommand("focus.storeys"),
       }),
       { type: "spacer" },
+      suggested,
       exportMenu,
     ],
   });
@@ -87,6 +127,8 @@ function mount(root, app) {
   };
   return () => {
     if (instance?.histories === histories) instance = null;
+    offSuggested();
+    suggested.destroy();
     histories.destroy();
     fieldPlot.destroy();
     toolbar.destroy();
@@ -95,7 +137,7 @@ function mount(root, app) {
 }
 
 function withPanel(app, fn) {
-  app.setLayout({ tabs: { bottom: "plots" }, collapsed: { bottom: false } });
+  app.runCommand("focus.plots");
   if (instance) {
     instance.focus();
     return fn(instance);

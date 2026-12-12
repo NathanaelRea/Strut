@@ -136,3 +136,14 @@
 .tr.is-narrow.is-mode .tr-readout--frame {
   display: none;
 }
+
+/* Analysis stage picker: truncate long call labels instead of growing the row. */
+.tr [data-stage-picker] {
+  max-width: 180px;
+}
+.tr.is-narrow [data-stage-picker] {
+  max-width: 120px;
+}
+.tr.is-tight [data-stage-picker] {
+  display: none;
+}

@@ -376,3 +376,13 @@
   background: var(--panel);
   font-variant-numeric: tabular-nums;
 }
+
+/* Save display preset dialog (a modal outside .vp). */
+.vp-preset-form {
+  display: grid;
+  gap: 10px;
+}
+.vp-preset-form p {
+  margin: 0;
+  color: var(--muted);
+}

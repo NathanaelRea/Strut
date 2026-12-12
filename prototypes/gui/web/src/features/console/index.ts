@@ -190,8 +190,8 @@ function mount(root, app) {
   root.append(head, bannerSlot, toolbar, body);
 
   // ---- Actions.
-  const showConsole = () => app.setLayout({ tabs: { bottom: "console" }, collapsed: { bottom: false } });
-  const showEditor = () => app.setLayout({ tabs: { bottom: "editor" }, collapsed: { bottom: false } });
+  const showConsole = () => app.runCommand("focus.console");
+  const showEditor = () => app.runCommand("focus.editor");
   /** Show the editor at an engine error's line when it is in the open script. */
   const showLine = (ref) => {
     const s = app.getState();

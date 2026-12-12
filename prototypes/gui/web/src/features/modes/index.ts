@@ -452,7 +452,7 @@ function mount(root, app) {
     title: "Set the number of modes to compute…",
     group: "Modes",
     run: () => {
-      app.setLayout({ tabs: { right: "modes" }, collapsed: { right: false } });
+      app.runCommand("focus.modes");
       requestAnimationFrame(() => {
         countField.focus();
         countField.el.querySelector("input")?.select();
@@ -493,7 +493,7 @@ export default {
         group: "Modes",
         enabled: canCompute,
         run: () => {
-          app.setLayout({ tabs: { right: "modes" }, collapsed: { right: false } });
+          app.runCommand("focus.modes");
           return app.requestModes(count);
         },
       },

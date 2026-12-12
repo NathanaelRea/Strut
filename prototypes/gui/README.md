@@ -10,6 +10,34 @@ runs entirely in the browser.
 
 Browse the [screenshot gallery](../../docs/images/gui/README.md) for model, analysis and results workflows.
 
+## Adaptive workspaces
+
+Choose **Workspace** in the toolbar or search for **Manage panels** with
+Ctrl+K. Automatic uses the resolved geometry, element types, levels, mass and
+available results. It can recommend tools from multiple disciplines. The label
+falls back to General when the evidence is mixed or inconclusive. You can also
+choose General, Building, Bridge, Geotechnical or Component explicitly.
+
+- Right-click a dock tab to move, reorder, maximise, hide or pin it. Show and
+  hide choices belong to a preset. Pins keep a panel available across presets.
+  Opening a hidden tool through a command brings it back.
+- In **Manage panels**, keep an arrangement for just the current script or
+  save a named workspace to reuse the arrangement, dock sizes and active tabs.
+  Workspaces live in this browser. **Reset panels** keeps named workspaces.
+- The viewport **View** menu saves display presets separately. These include
+  overlays, colours, scales and the camera when supported. On a different
+  model the 3D camera refits. The 2D fallback skips saved camera positions.
+- With multiple stages, the playback picker jumps to the first frame of an
+  analysis call or to the modal results. Static steps and transient time use
+  the existing run metadata. **Plots → Suggested** offers relevant histories.
+- In **Tables → Nodes**, filter the rows and use the displacement profile
+  button at the playhead. The chart freezes that frame and plots minimum and
+  maximum values at each distinct coordinate. Geotechnical starts along the
+  vertical axis. Coordinates are model coordinates, with no inferred ground
+  surface or bridge alignment.
+- **Configure run** links to missing histories supported by the recorder plan.
+  Review scope and cost there. Changing workspace never changes recording or units.
+
 ## Run it
 
 From the repository root, build the browser app with Node.js 22 or newer and pnpm 12.21.0.

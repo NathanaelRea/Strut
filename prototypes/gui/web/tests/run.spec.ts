@@ -193,3 +193,35 @@ test("reaction envelopes include the final recorded steps after a live preview",
   expect(counts.first).toBeGreaterThan(0);
   expect(counts.last).toBeGreaterThan(counts.first);
 });
+
+test("capture suggestions reveal missing histories without enabling them", async ({ page }) => {
+  await open(page);
+  await configure(page);
+  await page.getByRole("radio", { name: "Quick" }).click();
+  const suggestion = page.locator(".capture-suggestions").getByRole("button", { name: "Fibre response" });
+  await suggestion.click();
+  const row = page.locator('.capture-row[data-quantity="fiberStressStrain"]');
+  await expect(row).toBeVisible();
+  await expect(row.getByRole("checkbox")).not.toBeChecked();
+  await row.getByRole("checkbox").press("Space");
+  await expect(suggestion).toHaveCount(0);
+  await expect(row.getByRole("checkbox")).toBeChecked();
+});
+
+test("a filtered node profile retains its frame and changes coordinate axes", async ({ page }) => {
+  await page.goto("/?api=mock&renderer=canvas2d&demo=1");
+  await expect(page.locator(".panel-transport")).toBeVisible();
+  await page.keyboard.press("Control+k");
+  await page.keyboard.insertText("Show node table");
+  await page.keyboard.press("Enter");
+  const table = page.locator(".panel-tables");
+  await table.locator("input[placeholder^='Filter']").fill("1-10");
+  await expect(table.locator(".tables-count")).toContainText("10 of");
+  await table.getByRole("button", { name: "Displacement profile of filtered nodes" }).click();
+  const dialog = page.getByRole("dialog", { name: "Displacement profile" });
+  await expect(dialog).toContainText("10 of 10 nodes");
+  await dialog.getByRole("radio", { name: "Y", exact: true }).click();
+  await expect(dialog).toContainText("distinct Y coordinates");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+});

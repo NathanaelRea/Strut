@@ -14,7 +14,8 @@ import { buildCaptureSheet } from "./capture.js";
 // closes its find bar); it calls preventDefault and the global handler then leaves the key alone.
 import * as ui from "../ui/index.js";
 import { isLive, LAYOUT_DEFAULTS } from "../state/app.js";
-import { buildFrame } from "./frame.js";
+import { buildFrame, type Adapt } from "./frame.js";
+import { buildWorkspace } from "./workspace.js";
 import { buildToolbar } from "./toolbar.js";
 import { buildStatusBar } from "./statusbar.js";
 import { buildCommandSurfaces } from "./commands.js";
@@ -34,15 +35,16 @@ function applyTheme(app: App, override) {
 }
 
 /**
- * mountShell(root: HTMLElement, app: App, panels: Panel[], { solo, theme, mock }) -> cleanup
+ * mountShell(root: HTMLElement, app: App, panels: Panel[], { solo, theme, mock, adapt }) -> cleanup
  * panels come from composeFeatures(); slots are left, right, bottom, centre, under-centre and debug
- * (debug panels become a bottom-dock tab).
+ * (debug panels become a bottom-dock tab). adapt supplies the adaptive workspace's panel
+ * recommendations; without it every dock panel is shown unless the user hides it.
  */
 export function mountShell(
   root: HTMLElement,
   app: App,
   panels: Panel[],
-  { solo = false, theme = null, mock = false } = {},
+  { solo = false, theme = null, mock = false, adapt = null as Adapt | null } = {},
 ) {
   const cleanups = [];
   const themeOverride = theme === "light" || theme === "dark" ? theme : null;
@@ -89,7 +91,15 @@ export function mountShell(
   cleanups.push(() => root.removeEventListener("strut-renderer", onRenderer));
   const stage = ui.h("div", { class: "shell-stage", "aria-hidden": "true" });
   host.append(stage);
-  const frame = buildFrame(app, panels, stage);
+  // The workspace surfaces need the frame and the frame calls back into them; bind late.
+  let workspace: ReturnType<typeof buildWorkspace> | null = null;
+  const frame = buildFrame(app, panels, stage, {
+    adapt: adapt ?? undefined,
+    onTabMenu: (id, e) => workspace?.tabMenu(id, e),
+    onManage: (slot) => workspace?.open(slot),
+    onReveal: (id) => workspace?.reveal(id),
+  });
+  workspace = buildWorkspace(app, frame);
   const surfaces = buildCommandSurfaces(app);
   const prefs = buildPreferences(app, { themeOverride });
   const bannerSlot = ui.h("div", { class: "shell-banner", hidden: true });
@@ -100,6 +110,7 @@ export function mountShell(
       if (!app.getState().metaError) surfaces.openQuick(q);
     },
     openPalette: (q) => surfaces.openPalette(q),
+    workspaceButton: workspace.menuButton,
     focusPanel: (id) => frame.focusPanel(id),
     panelVisible: (id) => frame.panelVisible(id),
     banner(node) {
@@ -127,6 +138,13 @@ export function mountShell(
           ],
         },
         { type: "separator" },
+        { id: "workspace", label: "Workspace", icon: "panel-left", items: workspace.menuItems() },
+        {
+          id: "panels",
+          label: "Manage panels…",
+          icon: "list",
+          run: () => workspace.open(),
+        },
         {
           id: "max",
           label: l.maximized ? "Restore docks" : "Maximise viewport",
@@ -542,15 +560,19 @@ export function mountShell(
       title: "Reset layout",
       group: "Layout",
       icon: "rerun",
-      run: () =>
+      keywords: "workspace docks sizes panels",
+      run: () => {
+        workspace.resetPanels();
         app.setLayout({
           sizes: { ...LAYOUT_DEFAULTS.sizes },
           maximizedDock: null,
           collapsed: { left: null, right: null, bottom: null },
           maximized: false,
-          tabs: { left: frame.docks.left?.tabs[0].id, ...LAYOUT_DEFAULTS.tabs },
-        }),
+          tabs: { left: frame.docks.left?.tabs[0]?.id, ...LAYOUT_DEFAULTS.tabs },
+        });
+      },
     },
+    ...workspace.commands(),
     ...focusCommands,
     {
       id: "view.theme-auto",
@@ -608,6 +630,7 @@ export function mountShell(
     () => toolbar.destroy(),
     () => prefs.destroy(),
     () => surfaces.destroy(),
+    () => workspace.destroy(),
     () => frame.destroy(),
     () => host.remove(),
   );

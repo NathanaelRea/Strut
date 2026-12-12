@@ -4,6 +4,7 @@ import { createHttpApi } from "./api/http.js";
 import { createMockApi } from "./api/mock.js";
 import { createApp } from "./state/app.js";
 import { mountShell } from "./shell/index.js";
+import { recommendPanels, suggestPreset } from "./state/adaptive.js";
 import { composeFeatures } from "./features/registry.js";
 import scripts from "./features/scripts/index.js";
 import browser from "./features/browser/index.js";
@@ -67,15 +68,20 @@ if (params.get("bench") === "1") {
   });
 }
 registry.registerCommands(app);
-mountShell(root, app, registry.panels, { solo: !!solo, theme: params.get("theme"), mock });
+mountShell(root, app, registry.panels, {
+  solo: !!solo,
+  theme: params.get("theme"),
+  mock,
+  adapt: { recommendPanels, suggestPreset },
+});
 const ready = app.init();
+// ?tab= reveals a panel wherever the workspace keeps it, showing it if it is hidden.
 function showRequestedTab() {
   const aliases = { script: "editor", outputs: "plots", selection: "inspector", model: "browser" };
   const requested = params.get("tab"),
     id = aliases[requested] ?? requested;
   const panel = registry.panels.find((p) => p.id === id || p.feature === id);
-  const slot = panel?.slot === "debug" ? "bottom" : panel?.slot;
-  if (slot) app.setLayout({ tabs: { [slot]: panel.id }, collapsed: { [slot]: false } });
+  if (panel && app.getState().commands.has("focus." + panel.id)) void app.runCommand("focus." + panel.id);
 }
 if (params.has("tab") && !solo) showRequestedTab();
 if (mock && params.has("demo"))
