@@ -10,7 +10,9 @@
       "deformation": {
         "mode": "custom",
         "value": 0
-      }
+      },
+      "solids": true,
+      "solidOpacity": 1
     },
     "camera": {
       "target": [
@@ -67,7 +69,9 @@
       "deformation": {
         "mode": "custom",
         "value": 0
-      }
+      },
+      "solids": true,
+      "solidOpacity": 1
     },
     "visibility": {
       "isolatedGroups": [
@@ -115,6 +119,75 @@
     ]
   },
   {
+    "id": "tower-section",
+    "title": "Cut through a storey to inspect the structural system",
+    "engine": "real",
+    "script": "megatall",
+    "view": {
+      "colorMode": "group",
+      "style": "shaded",
+      "deformation": {
+        "mode": "custom",
+        "value": 0
+      },
+      "solids": true,
+      "solidOpacity": 1,
+      "clip": {
+        "axis": "z",
+        "position": 128,
+        "enabled": true,
+        "flip": false
+      },
+      "legend": false
+    },
+    "camera": {
+      "target": [
+        0,
+        0,
+        127
+      ],
+      "position": [
+        22,
+        -34,
+        224
+      ],
+      "zoom": 15,
+      "projection": "orthographic"
+    },
+    "layout": {
+      "collapsed": {
+        "left": true
+      }
+    },
+    "groupColors": {
+      "core-walls": "#4b9ee6",
+      "coupling-beams": "#d9a950",
+      "mega-columns": "#d67a8f",
+      "outrigger-trusses": "#59cbb0",
+      "belt-trusses": "#b68ae1",
+      "perimeter-columns": "#8ca5bf",
+      "floor-beams": "#648290",
+      "core-columns": "#597aaa",
+      "transfer-beams": "#f39565",
+      "rigid-links": "#8a9aa9"
+    },
+    "window": [
+      1480,
+      1000,
+      1.5
+    ],
+    "theme": "light",
+    "visibility": {
+      "isolatedGroups": [
+        "core-walls",
+        "outrigger-trusses",
+        "belt-trusses",
+        "mega-columns",
+        "coupling-beams"
+      ]
+    }
+  },
+  {
     "id": "tower-capture",
     "title": "Planning the tower’s analysis capture",
     "engine": "real",
@@ -125,8 +198,8 @@
     "camera": {
       "view": "iso"
     },
-    "command": "app.capture",
-    "waitFor": "Recorder overhead",
+    "command": "app.configureRun",
+    "waitFor": "Expected steps",
     "layout": {
       "tabs": {
         "left": "browser"
@@ -138,7 +211,39 @@
       1280,
       1040,
       1.5
-    ]
+    ],
+    "waitSelector": ".capture-summary input"
+  },
+  {
+    "id": "tower-recording",
+    "title": "Choosing quantities and recording intervals",
+    "engine": "real",
+    "script": "megatall-plan",
+    "view": {
+      "colorMode": "group"
+    },
+    "camera": {
+      "view": "iso"
+    },
+    "command": "app.configureRun",
+    "waitFor": "Expected steps",
+    "layout": {
+      "tabs": {
+        "left": "browser"
+      }
+    },
+    "planSteps": 130,
+    "crop": "dialog[open]",
+    "window": [
+      1280,
+      1040,
+      1.5
+    ],
+    "waitSelector": ".capture-recording[open] input",
+    "click": [
+      ".capture-recording summary"
+    ],
+    "theme": "light"
   },
   {
     "id": "tower-earthquake",
@@ -158,20 +263,24 @@
       "undeformed": true,
       "legendRange": {
         "mode": "frame"
+      },
+      "deformation": {
+        "mode": "custom",
+        "value": 100
       }
     },
     "camera": {
       "target": [
         0,
         0,
-        550
+        583
       ],
       "position": [
         120,
         -130,
         610
       ],
-      "zoom": 9,
+      "zoom": 6.6,
       "projection": "orthographic"
     },
     "layout": {
@@ -212,6 +321,144 @@
       960,
       1.5
     ]
+  },
+  {
+    "id": "tower-storeys",
+    "title": "Storey response of the twelve-storey moment frame",
+    "engine": "real",
+    "script": "scripts/docs/gui_shots/modal_frame.tcl",
+    "run": {
+      "threads": 4,
+      "capture": {
+        "preset": "standard",
+        "quantities": {
+          "elementForce": {
+            "history": true
+          }
+        }
+      }
+    },
+    "frame": 49,
+    "view": {
+      "undeformed": true,
+      "style": "shaded",
+      "solids": true,
+      "supports": true
+    },
+    "camera": {
+      "position": [
+        52,
+        -90,
+        44
+      ],
+      "target": [
+        9,
+        6,
+        21.6
+      ],
+      "zoom": 9.45,
+      "projection": "orthographic"
+    },
+    "layout": {
+      "tabs": {
+        "bottom": "storeys"
+      },
+      "collapsed": {
+        "left": true,
+        "bottom": false
+      },
+      "sizes": {
+        "bottom": 410
+      }
+    },
+    "waitFor": "70 of 70 force frames",
+    "window": [
+      1440,
+      1128,
+      1.5
+    ],
+    "units": {
+      "length": "m",
+      "time": "s",
+      "force": "N",
+      "mass": "kg"
+    },
+    "motion": "playback"
+  },
+  {
+    "id": "tower-cut",
+    "title": "Section force history across the fourth floor",
+    "engine": "real",
+    "script": "scripts/docs/gui_shots/modal_frame.tcl",
+    "run": {
+      "threads": 4,
+      "capture": {
+        "preset": "standard",
+        "quantities": {
+          "elementForce": {
+            "history": true
+          }
+        }
+      }
+    },
+    "frame": 49,
+    "view": {
+      "undeformed": false,
+      "style": "shaded",
+      "solids": true,
+      "supports": true,
+      "clip": {
+        "enabled": true,
+        "axis": "z",
+        "position": 14.4,
+        "flip": true
+      }
+    },
+    "camera": {
+      "position": [
+        52,
+        -90,
+        44
+      ],
+      "target": [
+        9,
+        6,
+        28
+      ],
+      "zoom": 13,
+      "projection": "orthographic"
+    },
+    "layout": {
+      "tabs": {
+        "bottom": "storeys"
+      },
+      "collapsed": {
+        "left": true,
+        "bottom": false
+      },
+      "sizes": {
+        "bottom": 410
+      }
+    },
+    "waitFor": "70 of 70 force frames",
+    "window": [
+      1440,
+      1128,
+      1.5
+    ],
+    "units": {
+      "length": "m",
+      "time": "s",
+      "force": "N",
+      "mass": "kg"
+    },
+    "cut": {
+      "name": "Level 4",
+      "elevation": 14.4
+    },
+    "cutPanel": true,
+    "theme": "light",
+    "motion": "playback"
   },
   {
     "id": "frame-moments",
@@ -284,7 +531,7 @@
         "bottom": false
       },
       "sizes": {
-        "bottom": 300
+        "bottom": 255
       }
     },
     "inputs": [
@@ -297,7 +544,8 @@
       "length": "in",
       "force": "kip",
       "time": "s"
-    }
+    },
+    "waitSelector": ".member-detail canvas"
   },
   {
     "id": "member-detail",
@@ -390,9 +638,112 @@
       1050,
       1.5
     ],
-    "click": [
-      ".member-tools button[aria-pressed=\"true\"]:first-of-type"
-    ]
+    "clickText": [
+      {
+        "selector": ".member-tools button",
+        "text": "N"
+      },
+      {
+        "selector": ".member-tools button",
+        "text": "Numbers"
+      }
+    ],
+    "waitSelector": ".member-detail canvas"
+  },
+  {
+    "id": "member-envelope",
+    "title": "Positive and negative bending envelopes along a span",
+    "engine": "real",
+    "script": "tests/fixtures/opensees/OpenSeesExamplesAdvanced/opensees_example_5_2d_frame_3_story_3_bay_reinforced_concrete_section_steel_w_section/Ex5.Frame2D.build.InelasticFiberRCSection.tcl",
+    "run": {
+      "capture": {
+        "preset": "full",
+        "quantities": {
+          "fiberStressStrain": {
+            "elements": [
+              [
+                111,
+                111
+              ]
+            ]
+          },
+          "sectionForce": {
+            "elements": [
+              [
+                111,
+                111
+              ]
+            ]
+          },
+          "sectionDeformation": {
+            "elements": [
+              [
+                111,
+                111
+              ]
+            ]
+          }
+        }
+      },
+      "threads": 4
+    },
+    "frame": 9,
+    "selection": {
+      "kind": "element",
+      "tag": 242
+    },
+    "view": {
+      "diagram": {
+        "visible": true,
+        "component": "Mz",
+        "scale": {
+          "mode": "custom",
+          "value": 0.005
+        }
+      },
+      "deformation": {
+        "mode": "custom",
+        "value": 0
+      },
+      "supports": true,
+      "resultMode": "envelope"
+    },
+    "camera": {
+      "view": "front",
+      "projection": "orthographic",
+      "zoomFactor": 0.84
+    },
+    "layout": {
+      "tabs": {
+        "right": "inspector"
+      },
+      "collapsed": {
+        "left": true,
+        "right": false
+      },
+      "sizes": {
+        "right": 426
+      }
+    },
+    "inputs": [
+      "LibUnits.tcl",
+      "BuildRCrectSection.tcl",
+      "LibMaterialsRC.tcl"
+    ],
+    "continueWith": "rc_cycles.tcl",
+    "units": {
+      "length": "in",
+      "force": "kip",
+      "time": "s"
+    },
+    "waitSelector": ".insp-diag-curve.is-max",
+    "theme": "light",
+    "window": [
+      1440,
+      960,
+      1.5
+    ],
+    "reveal": ".insp-comparison.is-member"
   },
   {
     "id": "frame-cut",
@@ -461,8 +812,8 @@
         "left": true,
         "bottom": false
       },
-      "bottomHeights": {
-        "storeys": 345
+      "sizes": {
+        "bottom": 345
       }
     },
     "waitFor": "Base reactions",
@@ -518,13 +869,17 @@
     "frame": 38,
     "view": {
       "deformation": {
-        "mode": "true"
+        "mode": "custom",
+        "value": 24
       },
-      "colorMode": "type"
+      "colorMode": "result",
+      "undeformed": true,
+      "supports": true
     },
     "camera": {
       "view": "front",
-      "projection": "orthographic"
+      "projection": "orthographic",
+      "zoomFactor": 0.92
     },
     "layout": {
       "tabs": {
@@ -534,8 +889,8 @@
         "left": true,
         "bottom": false
       },
-      "bottomHeights": {
-        "storeys": 535
+      "sizes": {
+        "bottom": 410
       }
     },
     "waitFor": "All-step envelope",
@@ -550,10 +905,173 @@
       "force": "kip",
       "time": "s"
     },
-    "crop": ".storeys-workspace",
     "window": [
       1450,
       1050,
+      1.5
+    ],
+    "theme": "light"
+  },
+  {
+    "id": "fibre-section",
+    "title": "Column fibre section: confined core, cover and bars",
+    "engine": "real",
+    "script": "tests/fixtures/openseespy/rc_frame3d_force_5x5x8.py",
+    "view": {
+      "style": "both",
+      "solids": true,
+      "colorMode": "section",
+      "deformation": {
+        "mode": "true"
+      }
+    },
+    "selection": {
+      "kind": "element",
+      "tag": 1
+    },
+    "camera": {
+      "position": [
+        720,
+        1750,
+        -2500
+      ],
+      "target": [
+        720,
+        576,
+        720
+      ],
+      "zoom": 0.415,
+      "projection": "perspective"
+    },
+    "layout": {
+      "tabs": {
+        "right": "inspector"
+      },
+      "collapsed": {
+        "left": true,
+        "right": false,
+        "bottom": true
+      },
+      "sizes": {
+        "right": 460
+      }
+    },
+    "waitSelector": ".insp-fibre-canvas",
+    "reveal": ".insp-fibre",
+    "units": {
+      "length": "in",
+      "force": "kip",
+      "time": "s"
+    },
+    "window": [
+      1500,
+      960,
+      1.5
+    ],
+    "inputs": [
+      "benchmark_models/synthetic_frames.py",
+      "benchmark_models/advanced_frames.py"
+    ]
+  },
+  {
+    "id": "material-response",
+    "title": "Steel02 bar stress–strain response at integration point 5",
+    "engine": "real",
+    "script": "tests/fixtures/opensees/OpenSeesExamplesAdvanced/opensees_example_5_2d_frame_3_story_3_bay_reinforced_concrete_section_steel_w_section/Ex5.Frame2D.build.InelasticFiberRCSection.tcl",
+    "run": {
+      "capture": {
+        "preset": "full",
+        "quantities": {
+          "fiberStressStrain": {
+            "elements": [
+              [
+                111,
+                111
+              ]
+            ]
+          },
+          "sectionForce": {
+            "elements": [
+              [
+                111,
+                111
+              ]
+            ]
+          },
+          "sectionDeformation": {
+            "elements": [
+              [
+                111,
+                111
+              ]
+            ]
+          }
+        }
+      },
+      "threads": 4
+    },
+    "frame": 104,
+    "view": {
+      "undeformed": true,
+      "supports": true,
+      "deformation": {
+        "mode": "custom",
+        "value": 7
+      }
+    },
+    "selection": {
+      "kind": "element",
+      "tag": 111
+    },
+    "camera": {
+      "view": "front",
+      "projection": "orthographic",
+      "zoomFactor": 1.04
+    },
+    "layout": {
+      "tabs": {
+        "right": "inspector"
+      },
+      "collapsed": {
+        "left": true,
+        "right": false,
+        "bottom": true
+      },
+      "sizes": {
+        "right": 520
+      }
+    },
+    "clickText": [
+      {
+        "selector": ".insp-chip",
+        "text": "Steel02"
+      },
+      {
+        "selector": ".insp-matresp-controls .ui-select",
+        "text": "IP"
+      },
+      {
+        "selector": "[role=\"option\"]",
+        "text": "IP 5 (9.50, 0)"
+      }
+    ],
+    "waitSelector": ".insp-matresp-loop",
+    "reveal": ".insp-matresp",
+    "inputs": [
+      "LibUnits.tcl",
+      "BuildRCrectSection.tcl",
+      "LibMaterialsRC.tcl"
+    ],
+    "continueWith": "rc_cycles.tcl",
+    "units": {
+      "length": "in",
+      "force": "kip",
+      "time": "s"
+    },
+    "crop": ".insp-design",
+    "window": [
+      1250,
+      1100,
       1.5
     ]
   },
@@ -621,10 +1139,7 @@
         "bottom": false
       },
       "sizes": {
-        "bottom": 370
-      },
-      "bottomHeights": {
-        "response": 420
+        "bottom": 420
       }
     },
     "inputs": [
@@ -708,9 +1223,6 @@
       },
       "sizes": {
         "bottom": 530
-      },
-      "bottomHeights": {
-        "response": 530
       }
     },
     "inputs": [
@@ -781,40 +1293,172 @@
         "right": "inspector"
       },
       "collapsed": {
-        "right": false
+        "right": false,
+        "left": true
       },
       "sizes": {
-        "right": 360
+        "right": 398
       }
     },
     "theme": "light",
     "window": [
-      1280,
-      720,
-      2
+      1440,
+      940,
+      1.5
     ],
-    "waitFor": "SHELL STRESS RESULTANTS",
     "units": {
       "length": "m",
       "force": "N",
       "time": "s",
       "mass": "kg"
-    }
+    },
+    "waitSelector": ".insp-comparison.is-face svg",
+    "reveal": ".insp-comparison.is-face"
+  },
+  {
+    "id": "plane-block-stress",
+    "title": "Plane-strain quad and SSPquad block under a lateral push",
+    "engine": "real",
+    "script": "tests/fixtures/multi_batch/plane_block.tcl",
+    "run": {
+      "capture": {
+        "preset": "standard",
+        "quantities": {
+          "quadStress": {
+            "history": true
+          }
+        }
+      },
+      "threads": 4
+    },
+    "frame": "peak",
+    "view": {
+      "style": "both",
+      "colorMode": "type",
+      "undeformed": true,
+      "supports": true,
+      "deformation": {
+        "mode": "custom",
+        "value": 60
+      },
+      "solids": true
+    },
+    "selection": {
+      "kind": "element",
+      "tag": 1
+    },
+    "camera": {
+      "position": [
+        3.7,
+        -2,
+        11
+      ],
+      "target": [
+        2.15,
+        2,
+        0
+      ],
+      "zoom": 103,
+      "projection": "orthographic"
+    },
+    "layout": {
+      "tabs": {
+        "right": "inspector"
+      },
+      "collapsed": {
+        "left": true,
+        "right": false
+      },
+      "sizes": {
+        "right": 380
+      }
+    },
+    "waitSelector": ".insp-diag.is-face svg",
+    "reveal": ".insp-diag.is-face",
+    "theme": "light",
+    "window": [
+      1440,
+      900,
+      1.5
+    ],
+    "endAfter": "analyze 4"
+  },
+  {
+    "id": "wall-macro-fibres",
+    "title": "MVLEM wall macro-fibres by material",
+    "engine": "real",
+    "script": "tests/fixtures/opensees/OpenSeesWallExamples/MVLEM_RW2/gravity.tcl",
+    "inputs": [
+      "MVLEM_RW2.tcl"
+    ],
+    "view": {
+      "style": "both",
+      "solids": true,
+      "colorMode": "result",
+      "supports": true
+    },
+    "camera": {
+      "position": [
+        62,
+        0,
+        320
+      ],
+      "target": [
+        48,
+        72,
+        0
+      ],
+      "zoom": 4,
+      "projection": "orthographic"
+    },
+    "layout": {
+      "collapsed": {
+        "left": true
+      }
+    },
+    "waitSelector": "[role=\"menu\"][aria-label=\"Run options\"]",
+    "units": {
+      "length": "in",
+      "force": "kip",
+      "time": "s"
+    },
+    "window": [
+      1060,
+      820,
+      1.5
+    ],
+    "click": [
+      ".run-split-caret"
+    ]
   },
   {
     "id": "mode-shape",
-    "title": "Mode shape and modal participation",
+    "title": "Lateral sway and modal participation of a twelve-storey frame",
     "engine": "real",
-    "script": "tests/fixtures/strut_parity/analysis_modal_eigen_3d.tcl",
+    "script": "scripts/docs/gui_shots/modal_frame.tcl",
     "mode": {
-      "count": 3,
-      "index": 1
+      "count": 18,
+      "index": 2
     },
     "view": {
-      "undeformed": true
+      "undeformed": true,
+      "solids": true,
+      "style": "shaded",
+      "supports": true
     },
     "camera": {
-      "view": "iso"
+      "position": [
+        52,
+        -90,
+        44
+      ],
+      "target": [
+        9,
+        6,
+        21.6
+      ],
+      "zoom": 12,
+      "projection": "orthographic"
     },
     "layout": {
       "tabs": {
@@ -826,9 +1470,22 @@
         "left": true
       },
       "sizes": {
-        "right": 580
+        "right": 640
       }
-    }
+    },
+    "theme": "dark",
+    "window": [
+      1440,
+      900,
+      1.5
+    ],
+    "units": {
+      "length": "m",
+      "time": "s",
+      "force": "N",
+      "mass": "kg"
+    },
+    "motion": "mode"
   },
   {
     "id": "tcl-error",
@@ -844,14 +1501,24 @@
       "threads": 4
     },
     "view": {
-      "style": "shaded",
+      "style": "both",
       "deformation": {
         "mode": "true"
       },
       "colorMode": "type"
     },
     "camera": {
-      "view": "front",
+      "position": [
+        6,
+        -10,
+        7
+      ],
+      "target": [
+        4,
+        0,
+        3.2
+      ],
+      "zoom": 54,
       "projection": "orthographic"
     },
     "layout": {
@@ -892,8 +1559,18 @@
       "undeformed": true
     },
     "camera": {
-      "view": "iso",
-      "projection": "orthographic"
+      "position": [
+        720,
+        1750,
+        -2500
+      ],
+      "target": [
+        720,
+        576,
+        720
+      ],
+      "zoom": 0.292,
+      "projection": "perspective"
     },
     "layout": {
       "tabs": {
@@ -918,5 +1595,82 @@
       "force": "kip",
       "time": "s"
     }
+  },
+  {
+    "id": "geo-slope",
+    "title": "Layered soil slope and coupled pore-pressure mesh",
+    "engine": "real",
+    "script": "tests/fixtures/opensees/OpenSeesExamplesPractical/dynamic_2d_effective_stress_analysis_of_slope/slopeAnalysis2Deff.tcl",
+    "endAfter": "element zeroLength 960 4067 4068 -mat 15 -dir 1",
+    "view": {
+      "style": "both",
+      "colorMode": "material",
+      "supports": true,
+      "legend": false
+    },
+    "layout": {
+      "collapsed": {
+        "left": true
+      }
+    },
+    "camera": {
+      "view": "front",
+      "zoomFactor": 1.05
+    },
+    "theme": "light",
+    "window": [
+      1520,
+      508,
+      1.5
+    ]
+  },
+  {
+    "id": "shell-ring",
+    "title": "Corotational shell strip rolled into a ring by an end moment",
+    "engine": "real",
+    "script": "tests/fixtures/opensees/STAIRlabGallery/content/en/examples/ShellCircle/circle.tcl",
+    "run": {
+      "capture": {
+        "preset": "standard"
+      },
+      "threads": 4
+    },
+    "frame": 19,
+    "view": {
+      "style": "shaded",
+      "colorMode": "result",
+      "undeformed": false,
+      "supports": true,
+      "deformation": {
+        "mode": "custom",
+        "value": 1
+      },
+      "solids": false
+    },
+    "camera": {
+      "position": [
+        13,
+        -22,
+        14
+      ],
+      "target": [
+        0,
+        0.5,
+        3.2
+      ],
+      "zoom": 74,
+      "projection": "orthographic"
+    },
+    "layout": {
+      "collapsed": {
+        "left": true
+      }
+    },
+    "theme": "dark",
+    "window": [
+      1360,
+      820,
+      1.5
+    ]
   }
 ]

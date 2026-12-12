@@ -7,9 +7,11 @@
       if (value) return value;
       await paint();
     }
-    throw new Error("Timed out waiting for " + label);
+    throw new Error("Timed out waiting for " + label + " in " + scene.id);
   }
   async function idle() {
+    quiet = 0;
+    await paint();
     await document.fonts.ready;
     await wait("requests and two quiet animation frames", () => {
       if (window.shotRequests || app.frameCache.stats().pending) { quiet = 0; return false; }
@@ -98,7 +100,6 @@
     tabs: layout.tabs ?? {},
     sizes: layout.sizes ?? {},
     collapsed: {left: false, right: true, bottom: true, ...layout.collapsed},
-    bottomHeights: layout.bottomHeights ?? {},
   });
   const groupByName = (items, name) => {
     const found = items.find(item => item.id === name || item.name === name);
@@ -166,30 +167,73 @@
   if (scene.planSteps) ready(await app.setCaptureSteps(scene.planSteps), "capture plan");
   if (scene.command) await app.runCommand(scene.command);
   if (scene.editorLine) app.revealSource({line: scene.editorLine, column: 1});
+  const visible = element => element?.getClientRects().length && element.checkVisibility();
+  const find = (selector, text) => {
+    const candidates = Array.from(document.querySelectorAll(selector)).filter(visible);
+    if (!text) return candidates[0];
+    return candidates.find(el => el.textContent.trim() === text) ??
+      candidates.find(el => el.textContent.includes(text));
+  };
   if (scene.click) {
     for (const selector of scene.click) {
-      const element = await wait(selector, () => document.querySelector(selector));
+      const element = await wait(selector, () => find(selector), 15);
       if (element.matches("[data-twisty]")) {
         element.dispatchEvent(new PointerEvent("pointerdown", {bubbles: true, button: 0}));
         document.activeElement?.blur();
       } else element.click();
     }
   }
+  for (const {selector, text} of scene.clickText ?? []) {
+    const element = await wait(text, () => find(selector, text), 15);
+    element.click();
+  }
+  if (scene.waitSelector) await wait(scene.waitSelector, () => find(scene.waitSelector), 20);
   if (scene.series?.length) await wait("visible history chart", () => document.querySelector(".plots-chart canvas")?.offsetWidth);
-  if (scene.waitFor) await wait(scene.waitFor, () => document.body.innerText.toLowerCase().includes(scene.waitFor.toLowerCase()));
+  if (scene.waitFor) await wait(scene.waitFor, () => document.body.innerText.toLowerCase().includes(scene.waitFor.toLowerCase()), 20);
   if (scene.command || scene.editorLine) document.activeElement?.blur();
   await wait("run notifications to clear", () => !document.querySelector(".ui-toast"));
   await idle();
   const camera = scene.camera ?? {};
   if (camera.view) renderer.view(camera.view, {animate: false});
   if (camera.position || camera.target || camera.zoom || camera.zoomFactor) renderer.setCamera(camera);
-  quiet = 0;
+  await idle();
+  if (scene.reveal) {
+    const el = await wait(scene.reveal, () => find(scene.reveal), 15);
+    el.scrollIntoView({block: "center", behavior: "instant"});
+    await idle();
+  }
+  // Capture the final dock sizes, after lazy font loads and panel transitions.
+  await Promise.allSettled(document.getAnimations().filter(a =>
+    a.effect?.getComputedTiming().iterations === 1).map(a => a.finished));
   await idle();
   let crop = scene.crop;
   if (typeof crop === "string") {
-    const rect = document.querySelector(crop)?.getBoundingClientRect();
+    const rect = find(crop)?.getBoundingClientRect();
     if (!rect?.width || !rect?.height) throw new Error("No visible crop target: " + crop);
     crop = {x: rect.x, y: rect.y, width: rect.width, height: rect.height};
   }
-  return { runId, crop, body: document.body.innerText };
+  if (crop && (crop.x < 0 || crop.y < 0 || crop.x + crop.width > innerWidth + 1 ||
+      crop.y + crop.height > innerHeight + 1)) throw new Error("Crop outside viewport: " + JSON.stringify(crop));
+  if (!Array.from(document.fonts).some(font =>
+    font.family.replace(/["']/g, "") === "IBM Plex Sans Variable" && font.status === "loaded"))
+    throw new Error("UI font not ready");
+  // Sample the renderer at fixed phases, independent of GPU and screenshot latency.
+  if (scene.motion === "mode") {
+    const field = app.screenField();
+    if (field.source !== "mode" || !field.scale) throw new Error("No mode shape for animation");
+    window.shotFrame = async (index, count) => {
+      renderer.setFrame({disp: field.disp, scale: field.scale * Math.cos(2 * Math.PI * index / count)});
+      await paint();
+      await paint();
+    };
+  } else if (scene.motion === "playback") {
+    window.shotFrame = async index => {
+      const at = state().run.firstFrame + index;
+      app.seekFrame(at);
+      await wait("displayed frame " + at, () => app.getPlayhead().shownFrame === at);
+      await idle();
+    };
+  }
+  const frameCount = scene.motion === "mode" ? 48 : state().run.count - state().run.firstFrame;
+  return { runId, crop, frameCount, body: document.body.innerText };
 })
