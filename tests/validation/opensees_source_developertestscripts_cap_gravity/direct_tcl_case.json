@@ -1,0 +1,14 @@
+{
+  "name": "opensees_source_developertestscripts_cap_gravity",
+  "source_example_opt_in": true,
+  "entry_tcl": "tests/fixtures/opensees/upstream/OpenSeesSource/EXAMPLES/DeveloperTestScripts/Cap.tcl",
+  "source_url": "https://github.com/OpenSees/OpenSees/blob/6e55293513192aa05c7e1205e66a5a1a1ed088c4/EXAMPLES/DeveloperTestScripts/Cap.tcl",
+  "tcl_source_version": "3.7.1",
+  "parity_mode": "step",
+  "replay_tcl": "live",
+  "enabled": true,
+  "tcl_prelude": [
+    "set strut_cap_gravity_only 1"
+  ],
+  "notes": "Compares the ten upstream gravity steps using the original displacement and material recorders. The transient phase requires elcentro.txt, which the pinned example does not supply."
+}

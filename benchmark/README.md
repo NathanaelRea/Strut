@@ -18,7 +18,7 @@ uv run scripts/run_benchmarks.py --benchmark-suite opensees_source --engine both
 uv run scripts/run_python_benchmarks.py --benchmark-suite opensees_source --engine both --warmup 1 --repeat 3
 ```
 
-Choose `--engine opensees` for Tcl or `--engine openseespy` for Python to include validated reference-only workloads. A strict expected failure checks the recorded diagnostic. An unexpected pass flags the case for promotion to paired benchmarks. The full 59-motion SmallMP parity check is opt-in. Its El Centro variant runs routinely. The RockingBC reference timing covers gravity, pushover and 0.02 seconds of free vibration. The paired TripleFrictionPendulumX case covers the ten gravity steps. ShadowTruss timings cover the numerical model with local elements.
+Choose `--engine opensees` for Tcl or `--engine openseespy` for Python to include validated reference-only workloads. A strict expected failure checks the recorded diagnostic. An unexpected pass flags the case for promotion to paired benchmarks. The full 59-motion SmallMP parity check is opt-in. Its El Centro variant runs routinely. The short RockingBC case covers gravity, pushover and 0.02 seconds of free vibration. The full suite also runs `opensees_source_rocking_bc_full` through 9.24 seconds, including all impacts. The paired TripleFrictionPendulumX case covers the ten gravity steps. ShadowTruss timings cover the numerical model with local elements.
 
 ## Python OpenSeesPy drop-in
 

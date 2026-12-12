@@ -10,6 +10,7 @@ def parity(monkeypatch):
         "STRUT_PARITY_CASES",
         "STRUT_PARITY_PROFILE",
         "STRUT_RUN_ALL_CASES",
+        "STRUT_RUN_SOURCE_EXAMPLES",
     ):
         monkeypatch.delenv(name, raising=False)
     path = Path(__file__).resolve().parents[1] / "validation" / "test_parity_cases.py"

@@ -2,6 +2,7 @@ from elements.rocking_bc import RockingBC, RockingBCParameters
 from elements.rocking_bc_distribution import (
     ELASTIC,
     OPEN,
+    YIELD,
     RockingDistribution,
     RockingDistributionTrial,
     RockingSample,
@@ -128,6 +129,8 @@ def test_continuum(kind: String) raises:
 def main() raises:
     test_rocking_retry_after_restored_state_probe()
     test_rocking_open_interval_preserves_committed_toe_offset()
+    test_rocking_two_knot_open_fit_updates_shared_endpoint()
+    test_rocking_sliding_force_and_width_gradient()
     test_quad4_plane_response()
     test_drucker_prager_history()
     test_sspbrick_warped_mass()
@@ -306,6 +309,67 @@ def test_rocking_open_interval_preserves_committed_toe_offset() raises:
     var fitted = redistribute_rocking_interval(trial, -0.001)
     assert_equal(fitted.offsets[1].coordinate, -0.9998978887885553)
     assert_equal(fitted.offsets[1].value, -0.0009674449561459867)
+
+
+def test_rocking_two_knot_open_fit_updates_shared_endpoint() raises:
+    var stress: List[RockingSample] = [
+        RockingSample(-1.0, -0.03),
+        RockingSample(-0.5, -0.03),
+        RockingSample(0.0, -0.02),
+    ]
+    var offsets: List[RockingSample] = [
+        RockingSample(-1.0, -0.1),
+        RockingSample(-0.5, -0.1),
+        RockingSample(0.0, -0.1),
+    ]
+    var trial = RockingDistributionTrial(
+        RockingDistribution(stress^, offsets^), [0.0, 0.0, 1.0], [YIELD, OPEN]
+    )
+    var fitted = redistribute_rocking_interval(trial, -0.03)
+    assert_equal(len(fitted.stresses), 3)
+    assert_equal(fitted.stresses[0].value, -0.03)
+    # The open fit round-trips its endpoint through the stress normalization.
+    assert_equal(fitted.stresses[1].value, -0.029999999999999995)
+    assert_equal(fitted.offsets[1].value, -0.1)
+
+
+def test_rocking_sliding_force_and_width_gradient() raises:
+    var parameters = RockingBCParameters(
+        3,
+        500000.0,
+        0.0,
+        -4000.0,
+        0.7,
+        1.0,
+        0.0,
+        1.0e-13,
+        50,
+        1,
+        1.0,
+        0.4,
+        1.0,
+        0.001,
+        1.0,
+        1.0e-8,
+        False,
+    )
+    var element = RockingBC(parameters, 2.0, 0.0)
+    var contact_widths: List[Float64] = [0.00011, 0.00006, -0.00018]
+    var contact_displacement: List[Float64] = [0.0, 0.003, -0.0002, -0.000015, -0.00003, -0.01]
+    # Values from the pinned contact integration and sliding derivative formulas.
+    var sliding = element.trial_state(contact_widths, contact_displacement, 77.32277236788602, 2)
+    assert_equal(sliding.slip_width_gradient[1], 1.0863920813804044)
+    assert_equal(sliding.slip_width_gradient[2], 1.2406346655978773)
+
+    var committed_shear_damping = 0.001
+    element.committed.raw_damping_force[2] = committed_shear_damping
+    var widths: List[Float64] = [0.001, 0.001, 0.001]
+    var local = List[Float64](length=6, fill=0.0)
+    # update() uses beta_Dt = -1 for a dynamic update at the committed time.
+    var trial = element.trial_state(widths, local, -1.0)
+    assert_equal(trial.sliding_mode, 2)
+    assert_equal(trial.slip, committed_shear_damping / element.k1)
+    assert_almost_equal(trial.local_force[2], 0.0, atol=1.0e-12)
 
 
 def test_rocking_retry_after_restored_state_probe() raises:
