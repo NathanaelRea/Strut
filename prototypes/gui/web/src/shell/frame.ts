@@ -288,7 +288,7 @@ export function buildFrame(app: App, panels: Panel[], stage: HTMLElement, option
   // neighbouring panel or change the canvas underneath the pointer.
   const compact = () => ({
     left: innerWidth < 1050,
-    right: innerWidth < 900 || !app.getState().selection.primary,
+    right: innerWidth < 900 || (innerWidth <= 1100 && !app.getState().selection.primary),
     bottom: true,
   });
   let responsive = compact();
@@ -395,7 +395,7 @@ export function buildFrame(app: App, panels: Panel[], stage: HTMLElement, option
         },
       ),
     );
-  // Reveal the inspector on first selection without overriding a manual collapse.
+  // In compact windows, reveal Inspector on selection unless the user collapsed the dock.
   cleanups.push(
     app.select(
       (s) => Boolean(s.selection.primary),
