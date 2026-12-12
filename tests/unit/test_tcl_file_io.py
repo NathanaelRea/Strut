@@ -31,6 +31,61 @@ puts converted
     assert (tmp_path / "out.txt").read_text() == "0.1 0.2\n"
 
 
+@pytest.mark.parametrize("mode", ["--input-tcl", "--interactive-tcl"])
+def test_tcl_source_detects_encoding_without_repeating_commands(tmp_path, mode):
+    scripts = tmp_path / "helpers"
+    scripts.mkdir()
+    (scripts / "outer.tcl").write_text(
+        """
+incr outerRuns
+set utf8 caféλ
+source inner.tcl
+""",
+        encoding="utf-8",
+    )
+    (scripts / "inner.tcl").write_text(
+        """
+incr innerRuns
+set latin1 café
+error {nested invalid or incomplete multibyte or wide character}
+""",
+        encoding="iso8859-1",
+    )
+    entry = tmp_path / "entry.tcl"
+    entry.write_text(
+        r"""
+proc checkSource {} {
+    set expected café
+    set outerRuns 0
+    set innerRuns 0
+    if {![catch {source helpers/outer.tcl} message]} {
+        error "missing source error"
+    }
+    if {$message ne "nested invalid or incomplete multibyte or wide character"} {
+        error $message
+    }
+    if {$outerRuns != 1 || $innerRuns != 1} {
+        error "source script ran more than once"
+    }
+    if {$latin1 ne $expected || $utf8 ne "${expected}\u03bb"} {
+        error "incorrect script encoding"
+    }
+}
+checkSource
+puts {source encoding verified}
+""",
+        encoding="iso8859-1",
+    )
+    result = subprocess.run(
+        [find_solver(ROOT), mode, entry, "--output", tmp_path / "output"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert result.stdout == "source encoding verified\n"
+
+
 @pytest.mark.parametrize("flags", [[], ["--interactive-tcl"]])
 def test_live_tcl_uses_generated_series_and_keeps_files(tmp_path, flags):
     source = tmp_path / "model.tcl"

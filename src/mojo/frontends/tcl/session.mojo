@@ -13,6 +13,7 @@ from frontends.opensees.commands.log_file import configure_log, write_diagnostic
 from .files import (
     FILE_PATH_HELPERS,
     LOG_PUTS,
+    set_file_context,
 )
 from std.ffi import external_call
 from std.memory.alloc import unsafe_alloc
@@ -1147,6 +1148,7 @@ def _run_tcl_session_script(
     var interp = create_interpreter()
     var context = Raw(unsafe_from_address=Int(Pointer(to=state)))
     try:
+        set_file_context(interp, script)
         var setup = """
             proc pset {args} {
                 if {[llength $args] ni {1 2}} {
@@ -1253,8 +1255,8 @@ def _run_tcl_session_script(
                 }
                 tailcall ::strut_session_file $subcommand {*}$args
             }
-            rename open ::strut_session_open
-            rename read ::strut_session_read
+            rename open ::strut_io_open
+            rename read ::strut_io_read
             rename close ::strut_io_close
             rename gets ::strut_session_gets
             namespace eval ::strut_session {
@@ -1276,7 +1278,7 @@ def _run_tcl_session_script(
                 } else {
                     return [strut_unsupported_session "open mode $mode"]
                 }
-                set chan [::strut_session_open $resolved $mode]
+                set chan [::strut_io_open $resolved $mode]
                 if {$mode ne "r"} {
                     dict set ::strut_session::writtenFiles $resolved 1
                 }
@@ -1290,7 +1292,7 @@ def _run_tcl_session_script(
                     return [strut_unsupported_session "read channel $chan"]
                 }
                 strut_session_read_path [dict get $::strut_session::readPaths $chan]
-                tailcall ::strut_session_read {*}$args
+                tailcall ::strut_io_read {*}$args
             }
             proc gets {chan args} {
                 if {![dict exists $::strut_session::readPaths $chan]} {
@@ -1307,7 +1309,7 @@ def _run_tcl_session_script(
                 dict unset ::strut_session::readPaths $chan
                 return {}
             }
-            rename source ::strut_session_source
+            rename source ::strut_source
             proc source {path} {
                 set resolved $path
                 if {[file pathtype $path] eq "relative"} {
@@ -1319,7 +1321,7 @@ def _run_tcl_session_script(
                 if {![::strut_session_file isfile $resolved]} {
                     return [strut_unsupported_session "source missing file $path"]
                 }
-                uplevel 1 [list ::strut_session_source -encoding utf-8 $resolved]
+                tailcall ::strut_io::source_script $resolved
             }
         """
         if eval(interp, setup + FILE_PATH_HELPERS) != 0:
@@ -1608,8 +1610,7 @@ def _run_tcl_session_script(
                 "remove",
             ],
         )
-        var path = script.as_c_string_span()
-        var code = external_call["Tcl_EvalFile", Int32](interp, path.ptr())
+        var code = eval(interp, "::strut_io::source_script $::strut_io_entry")
         if state.unsupported != "":
             raise Error("unsupported: " + state.unsupported)
         if code != 0 and not state.exit_code:

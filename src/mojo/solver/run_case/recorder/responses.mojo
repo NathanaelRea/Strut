@@ -98,6 +98,7 @@ from solver.assembly.stiffness_internal_bearings import (
 from solver.assembly.stiffness_internal_links import (
     matrix_link_response,
     _catenary_response,
+    _zero_length_row,
     _two_node_link_tgl,
     _two_node_link_tlb,
     _two_node_link_add_pdelta_forces,
@@ -110,7 +111,6 @@ from elements.sfi_mvlem import (
     sfi_mvlem_shear_deformation,
 )
 from elements.mvlem import mvlem_response
-from elements.link import LinkOrientation
 from elements.asd_absorbing_boundary import BoundaryVector
 from elements.lysmer_triangle import LysmerTriangleVector
 from std.collections import List
@@ -262,57 +262,6 @@ def _gather_element_u(dof_map: List[Int], u: List[Float64]) -> List[Float64]:
     for i in range(len(dof_map)):
         out[i] = u[dof_map[i]]
     return out^
-
-
-def _zero_length_row(dir: Int, ndm: Int, ndf: Int, trans: LinkOrientation) -> List[Float64]:
-    var row: List[Float64] = []
-    row.resize(2 * ndf, 0.0)
-    if ndm == 1 and ndf == 1:
-        return [-trans[0][0], trans[0][0]]
-    if ndm == 2 and ndf == 2:
-        var axis = dir - 1
-        row[0] = -trans[axis][0]
-        row[1] = -trans[axis][1]
-        row[2] = trans[axis][0]
-        row[3] = trans[axis][1]
-        return row^
-    if ndm == 2 and ndf == 3:
-        if dir == 1 or dir == 2:
-            var axis = dir - 1
-            row[0] = -trans[axis][0]
-            row[1] = -trans[axis][1]
-            row[3] = trans[axis][0]
-            row[4] = trans[axis][1]
-        else:
-            row[2] = -trans[2][2]
-            row[5] = trans[2][2]
-        return row^
-    if ndm == 3 and ndf == 3:
-        var axis = dir - 1
-        row[0] = -trans[axis][0]
-        row[1] = -trans[axis][1]
-        row[2] = -trans[axis][2]
-        row[3] = trans[axis][0]
-        row[4] = trans[axis][1]
-        row[5] = trans[axis][2]
-        return row^
-    if dir <= 3:
-        var axis = dir - 1
-        row[0] = -trans[axis][0]
-        row[1] = -trans[axis][1]
-        row[2] = -trans[axis][2]
-        row[6] = trans[axis][0]
-        row[7] = trans[axis][1]
-        row[8] = trans[axis][2]
-    else:
-        var axis = dir - 4
-        row[3] = -trans[axis][0]
-        row[4] = -trans[axis][1]
-        row[5] = -trans[axis][2]
-        row[9] = trans[axis][0]
-        row[10] = trans[axis][1]
-        row[11] = trans[axis][2]
-    return row^
 
 
 def _beam_uniform_load_for_element_global(
@@ -1309,6 +1258,21 @@ def truss_section_values(
     for value in force:
         deformation.append(value)
     return deformation^
+
+
+def compact_zero_length_force(elem: ElementInput, nodes: List[NodeInput], mut force: List[Float64]):
+    # A mixed displacement-pressure model pads the three-DOF spring nodes
+    # to the four-DOF assembly stride.
+    if (
+        elem.type_tag == ElementTypeTag.ZeroLength
+        and elem.dof_count == 8
+        and len(force) == 8
+        and nodes[elem.node_index_1].ndf == 3
+        and nodes[elem.node_index_2].ndf == 3
+    ):
+        for i in range(3):
+            force[3 + i] = force[4 + i]
+        force.resize(6, 0.0)
 
 
 def _zero_length_element_force_global(

@@ -12,6 +12,7 @@ from .commands.file_database_model import (
 )
 from .commands.analysis import empty_analysis_response, read_analyze_time
 from .commands.mass import read_mass
+from .commands.model import is_basic_model
 from engine_api.builder.mass import add_mass
 from engine_api.builder.modal import rocking_arpack_configured, solve_eigen
 from std.collections import Set
@@ -117,6 +118,7 @@ struct OpenSeesSession:
     var query_numbered: Bool
     var open_constraints: String
     var equivalent_plain_constraints: Bool
+    var open_promoted_plain_constraints: Bool
     var open_penalty_overlay: Bool
     var pending_transformation: Bool
     var modal_count: Int
@@ -196,6 +198,7 @@ struct OpenSeesSession:
         self.query_numbered = False
         self.open_constraints = ""
         self.equivalent_plain_constraints = False
+        self.open_promoted_plain_constraints = False
         self.open_penalty_overlay = False
         self.pending_transformation = False
         self.modal_count = 0
@@ -744,6 +747,20 @@ struct OpenSeesSession:
             and len(input.equation_constraints) == 0
             and len(input.analysis.supplemental.support_motions) == 0
         )
+        # A Tcl Plain gravity analysis with identity equalDOF ties uses the
+        # Transformation layout. Keep that provenance across wipeAnalysis.
+        self.open_promoted_plain_constraints = (
+            analysis_settings.tcl_static_plain_handler
+            and self.open_constraints == "Transformation"
+            and len(input.mp_constraints) > 0
+            and len(input.equation_constraints) == 0
+            and len(input.analysis.supplemental.support_motions) == 0
+        )
+        if self.open_promoted_plain_constraints:
+            for constraint in input.mp_constraints:
+                if constraint.type != "equalDOF":
+                    self.open_promoted_plain_constraints = False
+                    break
         self.solver.open(input^, self.source, self.output.copy())
         self.opened = True
         if len(self.preanalysis_recording.times):
@@ -782,7 +799,7 @@ struct OpenSeesSession:
             self.equivalent_plain_constraints
             and requested in ["Plain", "Transformation"]
             and self.open_constraints in ["Plain", "Transformation"]
-        )
+        ) or (self.open_promoted_plain_constraints and requested == "Plain")
 
     def can_use_open_constraints(self, requested: String) -> Bool:
         if (
@@ -902,6 +919,7 @@ struct OpenSeesSession:
         self.query_numbered = False
         self.open_constraints = ""
         self.equivalent_plain_constraints = False
+        self.open_promoted_plain_constraints = False
         self.open_penalty_overlay = False
         self.pending_transformation = False
         self.can_repeat = False
@@ -2018,6 +2036,16 @@ struct OpenSeesSession:
             not self.opened
             or is_domain_query(command)
             or command in ["wipe", "print", "getNDM", "getNDF", "setNodeCoord"]
+        ):
+            return
+        # Reissuing BasicBuilder can change the default node width without
+        # touching the assembled domain or the widths of its existing nodes.
+        if (
+            command == "model"
+            and args.count() >= 4
+            and is_basic_model(args.word(1))
+            and args.word(2) == "-ndm"
+            and args.integer(3) == self.builder.dimension
         ):
             return
         require(

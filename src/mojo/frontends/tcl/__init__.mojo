@@ -705,20 +705,12 @@ def load_tcl_case_result(
             if {$caller ne ""} {
                 set path [file join [file dirname $caller] $path]
             }
-            try {
-                uplevel 1 [list ::strut_source -encoding utf-8 $path]
-            } on error {message options} {
-                if {[string match {*invalid or incomplete multibyte or wide character} $message]} {
-                    return [uplevel 1 [list ::strut_source -encoding iso8859-1 $path]]
-                }
-                return -options $options $message
-            }
+            tailcall ::strut_io::source_script $path
         }
     """
     var code = eval(interp, setup + FILE_COMMANDS)
     if code == 0:
-        var bytes = path.as_c_string_span()
-        code = external_call["Tcl_EvalFile", Int32](interp, bytes.ptr())
+        code = eval(interp, "::strut_io::source_script $::strut_io_entry")
     var message = result_string(interp)
     external_call["Tcl_DeleteInterp", NoneType](interp)
     if state.reason != "":

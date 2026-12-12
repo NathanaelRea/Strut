@@ -37,6 +37,7 @@ from .output import RecorderOutput, RecorderTarget, _append_recorder_row, record
 from .responses import (
     _drift_value,
     _element_basic_force_for_recorder,
+    compact_zero_length_force,
     zero_length_metadata_response,
     zero_length_section_values,
     two_node_link_kinematic_values,
@@ -561,6 +562,7 @@ struct RecorderSampler[mode: Int](Movable):
                             t,
                             beam_response=rec.local_element_response,
                         )
+                    compact_zero_length_force(elem, typed_nodes, values)
                     self.output.emit[RecorderTarget.Element, select_dofs=True](
                         model,
                         rec,

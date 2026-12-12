@@ -528,6 +528,13 @@
       "member": "siteResponseAnalysis/velocityHistory.out"
     },
     {
+      "path": "OpenSeesExamplesPractical/site_response_analysis_of_a_layered_soil_column_total_stress_analysis/velocityHistory.out",
+      "sha256": "8cecd92610beab4c16c4e6a88cd2fd5a6f15e19c090f9ab48dd7572c95f8ca33",
+      "size": 135830,
+      "source": "962a9fd84daeaa1ae27c964ec99bf250df1c99517e3a498d202a369d489fca77",
+      "member": "siteResponseAnalysis/velocityHistory.out"
+    },
+    {
       "path": "OpenSeesExamplesPractical/three_dimensional_site_response_analysis_of_sloping_ground/flaviaWriter.m",
       "sha256": "42b03ac4a5395a5f382fb0f9655e76e575ad8015a4861fb23f8d8b85a91876d4",
       "size": 5667,

@@ -12,6 +12,22 @@ comptime FILE_ALIASES = """
 comptime FILE_PATH_HELPERS = """
 namespace eval ::strut_io {}
 
+proc ::strut_io::source_script {path} {
+    # Select the encoding before evaluating the file. A Tcl error from the
+    # script or anything it sources must not cause the script to run again.
+    set channel [::strut_io_open [::strut_file normalize $path] rb]
+    try {
+        set bytes [::strut_io_read $channel]
+    } finally {
+        ::strut_io_close $channel
+    }
+    set charset utf-8
+    if {[catch {encoding convertfrom -profile strict utf-8 $bytes}]} {
+        set charset iso8859-1
+    }
+    tailcall ::strut_source -encoding $charset $path
+}
+
 proc ::strut_io::delete {base args} {
     set options {}
     while {[lindex $args 0] eq "-force"} {

@@ -25,6 +25,48 @@ def test_tcl_element_output_queries(tmp_path):
     )
 
 
+def test_zero_length_force_in_mixed_dof_transient_model(tmp_path):
+    script = tmp_path / "mixed_dof.tcl"
+    script.write_text("""model basic -ndm 3 -ndf 3
+node 1 0 0 0
+node 2 0 0 0
+fix 1 1 1 1
+fix 2 1 1 0
+uniaxialMaterial Elastic 1 10
+element zeroLength 1 1 2 -mat 1 -dir 3
+model basic -ndm 3 -ndf 4
+node 3 1 0 0
+fix 3 1 1 1 1
+timeSeries Constant 1
+pattern Plain 1 1 {load 2 0 0 12}
+constraints Penalty 1.e14 1.e14
+numberer Plain
+system SparseGeneral
+test NormDispIncr 1e-10 10
+algorithm KrylovNewton
+integrator Newmark 0.5 0.25
+analysis Transient
+recorder Element -file force.out -ele 1 forces
+if {[analyze 1 0.01] != 0} {error "transient solve failed"}
+puts "FORCE [eleForce 1]"
+""")
+    result = subprocess.run(
+        [find_solver(ROOT), script, "--backend", "cpu", "--output", tmp_path / "out"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    force = next(
+        line for line in result.stdout.splitlines() if line.startswith("FORCE ")
+    )
+    expected = pytest.approx([0, 0, -12, 0, 0, 12])
+    assert [float(value) for value in force.split()[1:]] == expected
+    assert [
+        float(value) for value in (tmp_path / "out/force.out").read_text().split()
+    ] == expected
+
+
 def test_python_element_output_queries():
     from openseespy import opensees as reference
     from strut import opensees as actual
