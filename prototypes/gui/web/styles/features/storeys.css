@@ -1,0 +1,27 @@
+#storeys .storeys-workspace {display:flex; flex-direction:column; height:100%; min-height:0; color:var(--fg); font-size:var(--fs-sm); font-variant-numeric:tabular-nums}
+#storeys .storeys-workspace > header, #storeys .storeys-tools, #storeys .storeys-note {display:flex; align-items:center; gap:var(--sp-2)}
+#storeys .storeys-workspace > header {padding:var(--sp-1) var(--sp-3); border-bottom:1px solid var(--line); background:var(--panel-2); flex-wrap:wrap}
+#storeys .storeys-tools {flex-wrap:wrap}
+#storeys .storeys-body {display:flex; flex:1; flex-direction:column; overflow:auto; min-height:0}
+#storeys .storeys-profiles {flex:1; min-height:185px; display:flex; padding:var(--sp-1) 0}
+#storeys .storeys-profiles section {display:flex; flex:1; min-width:108px; flex-direction:column; border-inline-end:1px solid var(--line); padding:0 var(--sp-2)}
+#storeys .storeys-profiles strong {font-size:var(--fs-xs); font-weight:var(--fw-semibold); padding-inline-start:var(--sp-1)}
+#storeys .storeys-profiles .ui-chart, #storeys .storeys-history .ui-chart {flex:1;min-height:56px;height:100%}
+#storeys .storeys-readout {min-height:var(--ctl-sm);text-align:center;color:var(--muted)}
+#storeys .storeys-readout small {display:block;font-size:var(--fs-2xs)}
+#storeys .storeys-note {padding:var(--sp-1) var(--sp-3); color:var(--muted); font-size:var(--fs-xs); flex-wrap:wrap; border-block-start:1px solid var(--line)}
+#storeys .storeys-cut-grid {display:grid;grid-template-columns:minmax(310px,auto) minmax(180px,1fr); flex:1;min-height:180px}
+#storeys .storeys-cut-grid table {border-collapse:collapse;align-self:start;font-size:var(--fs-xs);text-align:right}
+#storeys .storeys-cut-grid th, #storeys .storeys-cut-grid td {padding:0 var(--sp-2);border-bottom:1px solid var(--line);height:20px}
+#storeys .storeys-cut-grid th:first-child {text-align:left}
+#storeys .storeys-cut-grid thead {color:var(--muted);background:var(--panel-2)}
+#storeys .storeys-cut-grid table[data-mode=envelope] td:nth-child(n+3), #storeys .storeys-cut-grid table[data-mode=step] td:nth-child(2) {background:var(--panel-2)}
+#storeys .storeys-history {display:flex;min-width:0;border-left:1px solid var(--line)}
+#storeys .storeys-note .ui-progress {width:90px}
+#storeys .storeys-levels {width:64px;flex:none;position:relative;overflow:hidden;border-inline-end:1px solid var(--line)}
+#storeys .storeys-levels button {position:absolute;transform:translateY(-50%);max-width:100%;right:0;overflow:hidden}
+#storeys .storeys-missing {display:grid;align-content:center;justify-items:start;gap:var(--sp-2);flex:1;font-size:var(--fs-xs);color:var(--muted)}
+#storeys .storeys-profiles .ui-chart[hidden] {display:none}
+#storeys .storeys-cut-grid[hidden] {display:none}
+#storeys .storeys-history .ui-chart {min-height:130px}
+#storeys .storeys-cut-grid thead small {display:block;font-weight:normal}

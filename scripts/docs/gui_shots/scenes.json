@@ -1,0 +1,922 @@
+[
+  {
+    "id": "tower-systems",
+    "title": "Inside the mega-tall tower’s outrigger zone",
+    "engine": "real",
+    "script": "megatall",
+    "view": {
+      "colorMode": "group",
+      "style": "both",
+      "deformation": {
+        "mode": "custom",
+        "value": 0
+      }
+    },
+    "camera": {
+      "target": [
+        0,
+        0,
+        138
+      ],
+      "position": [
+        95,
+        -135,
+        90
+      ],
+      "zoom": 11,
+      "projection": "perspective"
+    },
+    "layout": {
+      "collapsed": {
+        "left": true
+      }
+    },
+    "groupColors": {
+      "core-walls": "#4b9ee6",
+      "coupling-beams": "#d9a950",
+      "mega-columns": "#d67a8f",
+      "outrigger-trusses": "#59cbb0",
+      "belt-trusses": "#b68ae1",
+      "perimeter-columns": "#8ca5bf",
+      "floor-beams": "#648290",
+      "core-columns": "#597aaa",
+      "transfer-beams": "#f39565",
+      "rigid-links": "#8a9aa9"
+    },
+    "run": {
+      "capture": {
+        "preset": "quick"
+      },
+      "threads": 4
+    },
+    "frame": "last",
+    "window": [
+      1480,
+      1000,
+      1.5
+    ]
+  },
+  {
+    "id": "tower-lateral",
+    "title": "Core walls, outriggers and belt trusses",
+    "engine": "real",
+    "script": "megatall",
+    "view": {
+      "colorMode": "group",
+      "style": "both",
+      "deformation": {
+        "mode": "custom",
+        "value": 0
+      }
+    },
+    "visibility": {
+      "isolatedGroups": [
+        "core-walls",
+        "outrigger-trusses",
+        "belt-trusses"
+      ]
+    },
+    "camera": {
+      "target": [
+        -11,
+        -4,
+        118
+      ],
+      "position": [
+        60,
+        -155,
+        158
+      ],
+      "zoom": 10,
+      "projection": "orthographic"
+    },
+    "layout": {
+      "collapsed": {
+        "left": true
+      }
+    },
+    "groupColors": {
+      "core-walls": "#4b9ee6",
+      "outrigger-trusses": "#59cbb0",
+      "belt-trusses": "#b68ae1"
+    },
+    "run": {
+      "capture": {
+        "preset": "quick"
+      },
+      "threads": 4
+    },
+    "frame": "last",
+    "crop": ".vp-stage",
+    "window": [
+      1120,
+      820,
+      1.5
+    ]
+  },
+  {
+    "id": "tower-capture",
+    "title": "Planning the tower’s analysis capture",
+    "engine": "real",
+    "script": "megatall-plan",
+    "view": {
+      "colorMode": "group"
+    },
+    "camera": {
+      "view": "iso"
+    },
+    "command": "app.capture",
+    "waitFor": "Recorder overhead",
+    "layout": {
+      "tabs": {
+        "left": "browser"
+      }
+    },
+    "planSteps": 130,
+    "crop": "dialog[open]",
+    "window": [
+      1280,
+      1040,
+      1.5
+    ]
+  },
+  {
+    "id": "tower-earthquake",
+    "title": "Tower earthquake response and upper-storey displacement",
+    "engine": "real",
+    "script": "megatall",
+    "run": {
+      "capture": {
+        "preset": "quick"
+      },
+      "threads": 4
+    },
+    "frame": "peak",
+    "view": {
+      "colorMode": "result",
+      "colorBy": "ux",
+      "undeformed": true,
+      "legendRange": {
+        "mode": "frame"
+      }
+    },
+    "camera": {
+      "target": [
+        0,
+        0,
+        550
+      ],
+      "position": [
+        120,
+        -130,
+        610
+      ],
+      "zoom": 9,
+      "projection": "orthographic"
+    },
+    "layout": {
+      "tabs": {
+        "bottom": "plots"
+      },
+      "collapsed": {
+        "left": true,
+        "bottom": false
+      },
+      "sizes": {
+        "bottom": 310
+      }
+    },
+    "waitFor": "Time histories",
+    "series": [
+      {
+        "id": "roof-ux",
+        "kind": "node",
+        "tag": 15458,
+        "component": "ux"
+      },
+      {
+        "id": "upper-ux",
+        "kind": "node",
+        "tag": 13460,
+        "component": "ux"
+      },
+      {
+        "id": "mid-ux",
+        "kind": "node",
+        "tag": 17873,
+        "component": "ux"
+      }
+    ],
+    "window": [
+      1440,
+      960,
+      1.5
+    ]
+  },
+  {
+    "id": "frame-moments",
+    "title": "Distributed-load bending moments in a three-storey concrete frame",
+    "engine": "real",
+    "script": "tests/fixtures/opensees/OpenSeesExamplesAdvanced/opensees_example_5_2d_frame_3_story_3_bay_reinforced_concrete_section_steel_w_section/Ex5.Frame2D.build.InelasticFiberRCSection.tcl",
+    "run": {
+      "capture": {
+        "preset": "full",
+        "quantities": {
+          "fiberStressStrain": {
+            "elements": [
+              [
+                111,
+                111
+              ]
+            ]
+          },
+          "sectionForce": {
+            "elements": [
+              [
+                111,
+                111
+              ]
+            ]
+          },
+          "sectionDeformation": {
+            "elements": [
+              [
+                111,
+                111
+              ]
+            ]
+          }
+        }
+      },
+      "threads": 4
+    },
+    "frame": 9,
+    "selection": {
+      "kind": "element",
+      "tag": 242
+    },
+    "view": {
+      "diagram": {
+        "visible": true,
+        "component": "Mz",
+        "scale": {
+          "mode": "custom",
+          "value": 0.0495
+        }
+      },
+      "deformation": {
+        "mode": "custom",
+        "value": 0
+      },
+      "supports": true
+    },
+    "camera": {
+      "view": "front",
+      "projection": "orthographic",
+      "zoomFactor": 0.84
+    },
+    "layout": {
+      "tabs": {
+        "bottom": "member"
+      },
+      "collapsed": {
+        "left": true,
+        "bottom": false
+      },
+      "sizes": {
+        "bottom": 300
+      }
+    },
+    "inputs": [
+      "LibUnits.tcl",
+      "BuildRCrectSection.tcl",
+      "LibMaterialsRC.tcl"
+    ],
+    "continueWith": "rc_cycles.tcl",
+    "units": {
+      "length": "in",
+      "force": "kip",
+      "time": "s"
+    }
+  },
+  {
+    "id": "member-detail",
+    "title": "Parabolic span moment and station forces",
+    "engine": "real",
+    "script": "tests/fixtures/opensees/OpenSeesExamplesAdvanced/opensees_example_5_2d_frame_3_story_3_bay_reinforced_concrete_section_steel_w_section/Ex5.Frame2D.build.InelasticFiberRCSection.tcl",
+    "run": {
+      "capture": {
+        "preset": "full",
+        "quantities": {
+          "fiberStressStrain": {
+            "elements": [
+              [
+                111,
+                111
+              ]
+            ]
+          },
+          "sectionForce": {
+            "elements": [
+              [
+                111,
+                111
+              ]
+            ]
+          },
+          "sectionDeformation": {
+            "elements": [
+              [
+                111,
+                111
+              ]
+            ]
+          }
+        }
+      },
+      "threads": 4
+    },
+    "frame": 9,
+    "selection": {
+      "kind": "element",
+      "tag": 242
+    },
+    "view": {
+      "diagram": {
+        "visible": true,
+        "component": "Mz",
+        "scale": {
+          "mode": "custom",
+          "value": 0.0495
+        }
+      },
+      "deformation": {
+        "mode": "custom",
+        "value": 0
+      },
+      "supports": true
+    },
+    "camera": {
+      "view": "front",
+      "projection": "orthographic",
+      "zoomFactor": 0.84
+    },
+    "layout": {
+      "tabs": {
+        "bottom": "member"
+      },
+      "collapsed": {
+        "left": true,
+        "bottom": false
+      },
+      "sizes": {
+        "bottom": 525
+      }
+    },
+    "inputs": [
+      "LibUnits.tcl",
+      "BuildRCrectSection.tcl",
+      "LibMaterialsRC.tcl"
+    ],
+    "continueWith": "rc_cycles.tcl",
+    "units": {
+      "length": "in",
+      "force": "kip",
+      "time": "s"
+    },
+    "crop": ".member-detail",
+    "window": [
+      1250,
+      1050,
+      1.5
+    ],
+    "click": [
+      ".member-tools button[aria-pressed=\"true\"]:first-of-type"
+    ]
+  },
+  {
+    "id": "frame-cut",
+    "title": "Concrete frame base cut and reaction equilibrium",
+    "engine": "real",
+    "script": "tests/fixtures/opensees/OpenSeesExamplesAdvanced/opensees_example_5_2d_frame_3_story_3_bay_reinforced_concrete_section_steel_w_section/Ex5.Frame2D.build.InelasticFiberRCSection.tcl",
+    "run": {
+      "capture": {
+        "preset": "full",
+        "quantities": {
+          "fiberStressStrain": {
+            "elements": [
+              [
+                111,
+                111
+              ]
+            ]
+          },
+          "sectionForce": {
+            "elements": [
+              [
+                111,
+                111
+              ]
+            ]
+          },
+          "sectionDeformation": {
+            "elements": [
+              [
+                111,
+                111
+              ]
+            ]
+          }
+        }
+      },
+      "threads": 4
+    },
+    "frame": 106,
+    "cut": {
+      "name": "Base section",
+      "elevation": 0
+    },
+    "cutPanel": true,
+    "view": {
+      "deformation": {
+        "mode": "custom",
+        "value": 0
+      },
+      "colorMode": "type",
+      "supports": true,
+      "reactions": {
+        "visible": true
+      }
+    },
+    "camera": {
+      "view": "front",
+      "projection": "orthographic",
+      "zoomFactor": 0.89
+    },
+    "layout": {
+      "tabs": {
+        "bottom": "storeys"
+      },
+      "collapsed": {
+        "left": true,
+        "bottom": false
+      },
+      "bottomHeights": {
+        "storeys": 345
+      }
+    },
+    "waitFor": "Base reactions",
+    "inputs": [
+      "LibUnits.tcl",
+      "BuildRCrectSection.tcl",
+      "LibMaterialsRC.tcl"
+    ],
+    "continueWith": "rc_cycles.tcl",
+    "units": {
+      "length": "in",
+      "force": "kip",
+      "time": "s"
+    }
+  },
+  {
+    "id": "frame-storeys",
+    "title": "Storey shear, overturning and drift profiles",
+    "engine": "real",
+    "script": "tests/fixtures/opensees/OpenSeesExamplesAdvanced/opensees_example_5_2d_frame_3_story_3_bay_reinforced_concrete_section_steel_w_section/Ex5.Frame2D.build.InelasticFiberRCSection.tcl",
+    "run": {
+      "capture": {
+        "preset": "full",
+        "quantities": {
+          "fiberStressStrain": {
+            "elements": [
+              [
+                111,
+                111
+              ]
+            ]
+          },
+          "sectionForce": {
+            "elements": [
+              [
+                111,
+                111
+              ]
+            ]
+          },
+          "sectionDeformation": {
+            "elements": [
+              [
+                111,
+                111
+              ]
+            ]
+          }
+        }
+      },
+      "threads": 4
+    },
+    "frame": 38,
+    "view": {
+      "deformation": {
+        "mode": "true"
+      },
+      "colorMode": "type"
+    },
+    "camera": {
+      "view": "front",
+      "projection": "orthographic"
+    },
+    "layout": {
+      "tabs": {
+        "bottom": "storeys"
+      },
+      "collapsed": {
+        "left": true,
+        "bottom": false
+      },
+      "bottomHeights": {
+        "storeys": 535
+      }
+    },
+    "waitFor": "All-step envelope",
+    "inputs": [
+      "LibUnits.tcl",
+      "BuildRCrectSection.tcl",
+      "LibMaterialsRC.tcl"
+    ],
+    "continueWith": "rc_cycles.tcl",
+    "units": {
+      "length": "in",
+      "force": "kip",
+      "time": "s"
+    },
+    "crop": ".storeys-workspace",
+    "window": [
+      1450,
+      1050,
+      1.5
+    ]
+  },
+  {
+    "id": "fiber-hysteresis",
+    "title": "Reinforced concrete frame under reversed lateral loading",
+    "engine": "real",
+    "script": "tests/fixtures/opensees/OpenSeesExamplesAdvanced/opensees_example_5_2d_frame_3_story_3_bay_reinforced_concrete_section_steel_w_section/Ex5.Frame2D.build.InelasticFiberRCSection.tcl",
+    "run": {
+      "capture": {
+        "preset": "full",
+        "quantities": {
+          "fiberStressStrain": {
+            "elements": [
+              [
+                111,
+                111
+              ]
+            ]
+          },
+          "sectionForce": {
+            "elements": [
+              [
+                111,
+                111
+              ]
+            ]
+          },
+          "sectionDeformation": {
+            "elements": [
+              [
+                111,
+                111
+              ]
+            ]
+          }
+        }
+      },
+      "threads": 4
+    },
+    "frame": 104,
+    "view": {
+      "undeformed": true,
+      "supports": true,
+      "deformation": {
+        "mode": "custom",
+        "value": 7
+      }
+    },
+    "selection": {
+      "kind": "element",
+      "tag": 111
+    },
+    "camera": {
+      "view": "front",
+      "projection": "orthographic",
+      "zoomFactor": 1.04
+    },
+    "layout": {
+      "tabs": {
+        "bottom": "response"
+      },
+      "collapsed": {
+        "left": true,
+        "bottom": false
+      },
+      "sizes": {
+        "bottom": 370
+      },
+      "bottomHeights": {
+        "response": 420
+      }
+    },
+    "inputs": [
+      "LibUnits.tcl",
+      "BuildRCrectSection.tcl",
+      "LibMaterialsRC.tcl"
+    ],
+    "continueWith": "rc_cycles.tcl",
+    "units": {
+      "length": "in",
+      "force": "kip",
+      "time": "s"
+    },
+    "responsePair": {
+      "xField": "fiberStressStrain.5",
+      "fiberY": 9.5
+    }
+  },
+  {
+    "id": "response-detail",
+    "title": "Moment–curvature through successive load reversals",
+    "engine": "real",
+    "script": "tests/fixtures/opensees/OpenSeesExamplesAdvanced/opensees_example_5_2d_frame_3_story_3_bay_reinforced_concrete_section_steel_w_section/Ex5.Frame2D.build.InelasticFiberRCSection.tcl",
+    "run": {
+      "capture": {
+        "preset": "full",
+        "quantities": {
+          "fiberStressStrain": {
+            "elements": [
+              [
+                111,
+                111
+              ]
+            ]
+          },
+          "sectionForce": {
+            "elements": [
+              [
+                111,
+                111
+              ]
+            ]
+          },
+          "sectionDeformation": {
+            "elements": [
+              [
+                111,
+                111
+              ]
+            ]
+          }
+        }
+      },
+      "threads": 4
+    },
+    "frame": 104,
+    "view": {
+      "undeformed": true,
+      "supports": true,
+      "deformation": {
+        "mode": "custom",
+        "value": 7
+      }
+    },
+    "selection": {
+      "kind": "element",
+      "tag": 111
+    },
+    "camera": {
+      "view": "front",
+      "projection": "orthographic",
+      "zoomFactor": 1.04
+    },
+    "layout": {
+      "tabs": {
+        "bottom": "response"
+      },
+      "collapsed": {
+        "left": true,
+        "bottom": false
+      },
+      "sizes": {
+        "bottom": 530
+      },
+      "bottomHeights": {
+        "response": 530
+      }
+    },
+    "inputs": [
+      "LibUnits.tcl",
+      "BuildRCrectSection.tcl",
+      "LibMaterialsRC.tcl"
+    ],
+    "continueWith": "rc_cycles.tcl",
+    "units": {
+      "length": "in",
+      "force": "kip",
+      "time": "s"
+    },
+    "responsePair": {
+      "xLabel": "curvatureZ",
+      "yLabel": "Mz",
+      "xField": "sectionDeformation.5"
+    },
+    "crop": ".response-detail",
+    "window": [
+      1250,
+      1050,
+      1.5
+    ]
+  },
+  {
+    "id": "shell-resultants",
+    "title": "Shell stress resultants across a loaded wall",
+    "engine": "real",
+    "script": "tests/fixtures/multi_batch/shell_wall.tcl",
+    "run": {
+      "capture": {
+        "preset": "standard",
+        "quantities": {
+          "shellStress": {
+            "history": true
+          }
+        }
+      },
+      "threads": 4
+    },
+    "frame": 3,
+    "view": {
+      "style": "shaded",
+      "viewportScalar": "shell",
+      "elementScalar": {
+        "field": "shellStress",
+        "component": "1:N11"
+      }
+    },
+    "selection": {
+      "kind": "element",
+      "tag": 33
+    },
+    "camera": {
+      "view": "front",
+      "target": [
+        4.2,
+        0,
+        3.2
+      ],
+      "projection": "orthographic",
+      "zoomFactor": 0.88
+    },
+    "layout": {
+      "tabs": {
+        "left": "browser",
+        "right": "inspector"
+      },
+      "collapsed": {
+        "right": false
+      },
+      "sizes": {
+        "right": 360
+      }
+    },
+    "theme": "light",
+    "window": [
+      1280,
+      720,
+      2
+    ],
+    "waitFor": "SHELL STRESS RESULTANTS",
+    "units": {
+      "length": "m",
+      "force": "N",
+      "time": "s",
+      "mass": "kg"
+    }
+  },
+  {
+    "id": "mode-shape",
+    "title": "Mode shape and modal participation",
+    "engine": "real",
+    "script": "tests/fixtures/strut_parity/analysis_modal_eigen_3d.tcl",
+    "mode": {
+      "count": 3,
+      "index": 1
+    },
+    "view": {
+      "undeformed": true
+    },
+    "camera": {
+      "view": "iso"
+    },
+    "layout": {
+      "tabs": {
+        "left": "browser",
+        "right": "modes"
+      },
+      "collapsed": {
+        "right": false,
+        "left": true
+      },
+      "sizes": {
+        "right": 580
+      }
+    }
+  },
+  {
+    "id": "tcl-error",
+    "title": "Tracing a Tcl run failure to the source line",
+    "engine": "real",
+    "script": "tests/fixtures/multi_batch/shell_wall.tcl",
+    "insertErrorBefore": "analyze 3",
+    "expectFailure": true,
+    "run": {
+      "capture": {
+        "preset": "quick"
+      },
+      "threads": 4
+    },
+    "view": {
+      "style": "shaded",
+      "deformation": {
+        "mode": "true"
+      },
+      "colorMode": "type"
+    },
+    "camera": {
+      "view": "front",
+      "projection": "orthographic"
+    },
+    "layout": {
+      "tabs": {
+        "left": "browser",
+        "bottom": "editor"
+      },
+      "sizes": {
+        "bottom": 390
+      },
+      "collapsed": {
+        "bottom": false
+      }
+    },
+    "waitFor": "invalidStructuralCommand",
+    "command": "editor.show-run-error",
+    "units": {
+      "length": "m",
+      "force": "N",
+      "time": "s",
+      "mass": "kg"
+    }
+  },
+  {
+    "id": "python-frame",
+    "title": "OpenSeesPy reinforced concrete frame and source",
+    "engine": "real",
+    "script": "tests/fixtures/openseespy/rc_frame3d_force_5x5x8.py",
+    "run": {
+      "capture": {
+        "preset": "quick"
+      },
+      "threads": 4
+    },
+    "frame": "peak",
+    "view": {
+      "colorBy": "magnitude",
+      "undeformed": true
+    },
+    "camera": {
+      "view": "iso",
+      "projection": "orthographic"
+    },
+    "layout": {
+      "tabs": {
+        "left": "browser",
+        "bottom": "editor"
+      },
+      "collapsed": {
+        "bottom": false
+      },
+      "sizes": {
+        "bottom": 235
+      }
+    },
+    "theme": "light",
+    "inputs": [
+      "benchmark_models/synthetic_frames.py",
+      "benchmark_models/advanced_frames.py"
+    ],
+    "waitFor": "import openseespy.opensees as ops",
+    "units": {
+      "length": "in",
+      "force": "kip",
+      "time": "s"
+    }
+  }
+]
