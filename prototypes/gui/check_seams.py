@@ -11,7 +11,8 @@ WEB = HERE / "web" / "src"
 PYTHON_ALLOWED = {
     "domain": set(),
     "engine": {"domain"},
-    "workspace": {"domain", "engine"},
+    "workspace": {"domain", "engine", "telemetry"},
+    "telemetry": {"domain", "database"},
     "http_api": {"domain", "workspace"},
 }
 JS_IMPORT = re.compile(

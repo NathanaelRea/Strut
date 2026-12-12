@@ -139,7 +139,70 @@ def make_server(workspace: Workspace, web_root, port):
                 raise TypeError("Expected a JSON object")
             return body
 
+        def preferences(self):
+            # The browser may only access its own keys. Backend model metadata
+            # and run settings share the DB but have a separate namespace.
+            db = self.database()
+            if self.command == "GET":
+                return db.settings(prefix="strut.gui.")
+            if int(self.headers.get("Content-Length", "0")) > 8 * 1024 * 1024:
+                raise ValueError("Settings request too large")
+            body = self.read_body()
+            values = body.get("values", {})
+            if not isinstance(values, dict):
+                raise TypeError("Expected a settings object")
+            for key, value in values.items():
+                if not key.startswith("strut.gui.") or not isinstance(value, str):
+                    raise ValueError("Invalid browser setting")
+                json.loads(value)
+            failures = body.get("failures", [])
+            if not isinstance(failures, list) or len(failures) > 20:
+                raise ValueError("Invalid failed-open history")
+            for entry in failures:
+                if not isinstance(entry, dict) or not all(
+                    isinstance(entry.get(k), str) for k in ("path", "message")
+                ):
+                    raise ValueError("Invalid failed-open entry")
+                for field in ("firstAt", "lastAt", "resolvedAt"):
+                    date = entry.get(field)
+                    if date is not None and (
+                        type(date) is not int or not 0 <= date < 253402300800000
+                    ):
+                        raise ValueError("Invalid failed-open timestamp")
+            if failures:
+                db.import_failures(failures)
+            if values:
+                db.save_settings(values)
+            return {}
+
+        def database(self):
+            if workspace.database is None:
+                raise FileNotFoundError("Database unavailable")
+            return workspace.database
+
         def api(self, path, query):
+            if path == "/api/settings" and self.command in {"GET", "PUT"}:
+                return self.preferences()
+            if path == "/api/diagnostics" and self.command == "GET":
+                kind = query.get("kind", [""])[0]
+                status = query.get("status", [""])[0]
+                if kind not in {"", "open", "inspection", "run"} or status not in {
+                    "",
+                    "success",
+                    "failed",
+                    "running",
+                    "cancelled",
+                    "regression",
+                    "resolved",
+                }:
+                    raise ValueError("Invalid diagnostic filter")
+                return self.database().history(
+                    q=query.get("q", [""])[0],
+                    kind=kind,
+                    status=status,
+                    limit=max(1, min(200, int(query.get("limit", [100])[0]))),
+                    offset=max(0, int(query.get("offset", [0])[0])),
+                )
             if self.command == "POST":
                 if path == "/api/models/inspect":
                     model_id, model = workspace.inspect(self.read_body().get("path"))

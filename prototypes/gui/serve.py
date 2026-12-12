@@ -5,8 +5,10 @@ import errno
 import os
 import shutil
 import signal
+import sqlite3
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
@@ -41,6 +43,7 @@ def find_strut():
 
 
 def main():
+    from strut_gui.database import Database, default_database_path
     from strut_gui.engine import DispatchEngine
     from strut_gui.engine.fake import Fake
     from strut_gui.engine.output_files import OutputFiles
@@ -56,6 +59,12 @@ def main():
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--engine", choices=("strut", "fake"), default="strut")
+    parser.add_argument(
+        "--database",
+        type=Path,
+        help="Local SQLite history and settings file",
+        default=None,
+    )
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--python", default=os.environ.get("STRUT_PYTHON"))
     parser.add_argument(
@@ -96,6 +105,24 @@ def main():
         python = ProbeEngine(StrutPython(interpreter))
         probes = (tcl, python)
         engine = DispatchEngine(tcl, {".tcl": tcl, ".py": python})
+    # Demo sessions must never pollute real analysis history.
+    scratch = (
+        TemporaryDirectory(prefix="strut-demo-")
+        if args.engine == "fake" and not args.database
+        else None
+    )
+    database_path = (
+        (
+            args.database
+            or (Path(scratch.name) / "demo.db" if scratch else default_database_path())
+        )
+        .expanduser()
+        .resolve()
+    )
+    try:
+        database = Database(database_path)
+    except (OSError, sqlite3.Error, ValueError) as exc:
+        parser.error(f"Could not open {database_path}: {exc}")
     workspace = Workspace(
         engine,
         roots,
@@ -104,7 +131,9 @@ def main():
             ".tcl": ("tcl", scan_tcl, resolve_tcl),
             ".py": ("python", scan_python, resolve_python),
         },
-        saved_runs=args.saved_runs,
+        saved_runs=args.saved_runs
+        or (Path(scratch.name) / "runs" if scratch else None),
+        database=database,
     )
     for probe in probes:
         probe.observe = workspace.observe
@@ -121,6 +150,7 @@ def main():
     signal.signal(signal.SIGTERM, stop)
     try:
         with server:
+            print(f"database: {database_path}")
             print(f"engine: {engine.version()} ({engine.binary or 'no solver'})")
             print(f"http://127.0.0.1:{server.server_port}/", flush=True)
             server.serve_forever()
@@ -128,6 +158,8 @@ def main():
         pass
     finally:
         workspace.close()
+        if scratch:
+            scratch.cleanup()
 
 
 if __name__ == "__main__":
