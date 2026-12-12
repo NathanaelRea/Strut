@@ -92,6 +92,21 @@ def build_active_nodal_load(
     return active_load^
 
 
+@always_inline
+def uniform_excitation_acceleration(
+    excitation: UniformExcitationInput,
+    time: Float64,
+    series: List[TimeSeriesInput],
+    values: List[Float64],
+    times: List[Float64],
+) raises -> Float64:
+    if time >= 0.0:
+        return excitation.factor * eval_time_series_input(
+            series[excitation.accel], time, values, times
+        )
+    return 0.0
+
+
 def add_uniform_excitation_load(
     excitations: List[UniformExcitationInput],
     t: Float64,
@@ -114,12 +129,8 @@ def add_uniform_excitation_load(
     inertia.resize(len(mass), 0.0)
     clear_frame_excitation(frame_masses)
     for excitation in excitations:
-        var accel = (
-            excitation.factor
-            * eval_time_series_input(
-                time_series[excitation.accel], t, time_series_values, time_series_times
-            ) if t
-            >= 0.0 else 0.0
+        var accel = uniform_excitation_acceleration(
+            excitation, t, time_series, time_series_values, time_series_times
         )
         if excitation.direction <= ndm:
             for idx in range(excitation.direction - 1, len(mass), ndf):

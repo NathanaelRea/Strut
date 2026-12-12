@@ -4444,6 +4444,7 @@ def run_transient_nonlinear(
             copy_float64_contiguous(u_f, integration.full_u, free_count)
             swap(u, node_displacement)
         step += 1
+        session.trace_committed_step(step, t, loads)
         var command_finished = step == step_limit
         if adaptive:
             current_time_increment += dt

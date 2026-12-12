@@ -94,12 +94,13 @@ from solver.run_case.analysis_context import AnalysisModel
 from solver.run_case.analysis.penalty import PenaltyEqualDof
 from solver.run_case.analysis.transient_sparse import TransientSparseMatrices
 from solver.run_case.analysis.modal_output import modal_factor_data
-from solver.run_case.load_state import StageLoads
+from solver.run_case.load_state import StageLoads, uniform_excitation_acceleration
 from solver.sparse_pattern import SparsePattern
 from solver.time_series import TimeSeriesInput, eval_time_series_input
 from tag_types import ElementTypeTag, PatternTypeTag, GeomTransfTag
 from std.pathlib import Path
 from std.math import sqrt
+from std.os import getenv
 from strut_io import (
     CaseSourceInfo,
     make_output_dir,
@@ -510,6 +511,8 @@ struct SessionProgress(Movable):
     var binary_reply: Bool
     var reply_words: List[Float64]
     var test_history: ConvergenceHistory
+    var analysis_trace_path: String
+    var trace_has_test: Bool
     var algorithm_tag: Int
     var algorithm_iterations: Int
     var algorithm_factorizations: Int
@@ -571,6 +574,8 @@ struct SessionProgress(Movable):
         self.binary_reply = False
         self.reply_words = []
         self.test_history = ConvergenceHistory()
+        self.analysis_trace_path = getenv("STRUT_ANALYSIS_TRACE")
+        self.trace_has_test = False
         self.algorithm_tag = AnalysisAlgorithmTag.Unknown
         self.algorithm_iterations = 0
         self.algorithm_factorizations = 0
@@ -685,7 +690,50 @@ struct SessionProgress(Movable):
         if not self.enabled and not track:
             return None
         self.test_history.reset(tag, limit)
+        self.trace_has_test = True
         return Pointer(to=self.test_history).unsafe_origin_cast[MutUntrackedOrigin]()
+
+    @always_inline
+    def trace_committed_step(mut self, step: Int, time: Float64, loads: StageLoads[_]):
+        if self.analysis_trace_path != "" and self.enabled and not self.recording_only:
+            self.write_committed_step(step, time, loads)
+
+    def write_committed_step(mut self, step: Int, time: Float64, loads: StageLoads[_]):
+        var iterations = self.test_history.iterations if self.trace_has_test else 0
+        self.trace_has_test = False
+        try:
+            var row = (
+                String(step - self.command_start_step)
+                + "\t"
+                + String(time)
+                + "\t"
+                + String(iterations)
+                + "\t"
+            )
+            if iterations > 0:
+                for i in range(len(self.test_history.norms)):
+                    if i > 0:
+                        row += ","
+                    row += String(self.test_history.norms[i])
+            row += "\t"
+            ref model = loads.model[]
+            for i in range(len(loads.excitations)):
+                if i > 0:
+                    row += ","
+                ref excitation = loads.excitations[i]
+                var accel = uniform_excitation_acceleration(
+                    excitation,
+                    time,
+                    model.time_series,
+                    model.time_series_values,
+                    model.time_series_times,
+                )
+                row += String(excitation.direction) + ":" + String(accel)
+            with open(self.analysis_trace_path, "a") as trace:
+                trace.write(row + "\n")
+        except:
+            # A diagnostic destination must not change the analysis result.
+            self.analysis_trace_path = ""
 
     def reset_static_integrator(mut self):
         self.displacement_increment = None
@@ -754,6 +802,7 @@ struct SessionProgress(Movable):
         self.assembled_soe_rhs.clear()
         self.requested_steps = steps
         self.command_start_step = start_step
+        self.trace_has_test = False
         self.replied = False
         self.has_driver_time = False
         self.failed = False
