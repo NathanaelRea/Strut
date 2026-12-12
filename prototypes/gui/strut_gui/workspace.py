@@ -55,6 +55,7 @@ from .domain import (
     section_profile_key,
 )
 from .engine import Engine
+from .telemetry import Telemetry, outcome
 
 XYZ = Struct("<3f")
 FRAME_RESPONSE_BYTES = 32 * 1024 * 1024
@@ -121,6 +122,7 @@ class Run:
         self.saved = False
         self.source_revision = None
         self.engine_info = None
+        self.telemetry = {}
         self.sidecar = {}
         self.disk_bytes = 0
         self.capture_plan = None
@@ -196,6 +198,7 @@ class Run:
                 "run": {**self.info(), "saved": True, "pinned": True},
                 "source": self.source_revision,
                 "sidecar": self.sidecar,
+                "telemetry": self.telemetry,
                 "outputs": [asdict(output) for output in outputs],
                 "events": [event.to_json() for event in self.events],
                 "modelId": self.model_id,
@@ -266,6 +269,7 @@ class Run:
         run.source_revision = payload["source"]
         run.engine_info = info.get("engine")
         run.sidecar = payload["sidecar"]
+        run.telemetry = payload.get("telemetry") or {}
         run.capture_plan = payload["capturePlan"]
         run.member_load_stages = payload["memberLoadStages"]
         run.ingest_storeys = payload.get("storeyExtremaAtIngest")
@@ -2203,8 +2207,16 @@ class InspectionCache:
 
 class Workspace:
     def __init__(
-        self, engine: Engine, roots, output_reader, catalog_adapters, saved_runs=None
+        self,
+        engine: Engine,
+        roots,
+        output_reader,
+        catalog_adapters,
+        saved_runs=None,
+        database=None,
     ):
+        self.database = database
+        self.telemetry = Telemetry(database, engine)
         self.engine = engine
         self.output_reader = output_reader
         self.max_threads = (
@@ -2262,7 +2274,14 @@ class Workspace:
         )
         self.state.mkdir(parents=True, exist_ok=True)
         self.catalog = Catalog(self.roots, self.state, catalog_adapters)
+        self.refresh_catalog()
+        for run in self.runs.values():
+            self.telemetry.run(run, imported=True)
+            self.telemetry.artifacts(run)
+
+    def refresh_catalog(self):
         self.scripts = self.catalog.refresh()
+        self.telemetry.catalog(self.scripts, self.catalog.records, self.catalog.edges)
 
     def meta(self):
         engine = {"name": self.engine.name, "version": self.engine.version()}
@@ -2293,10 +2312,16 @@ class Workspace:
             worker.join()
         with self.inspect_lock:
             self.temp.cleanup()
+        for run in self.runs.values():
+            if not run.saved:
+                self.telemetry.artifacts(run, "released")
 
     def observe(self, script, edges, *, complete, inspect):
         with self.lock:
             self.scripts = self.catalog.observe(script, edges, complete, inspect)
+            self.telemetry.catalog(
+                self.scripts, self.catalog.records, self.catalog.edges
+            )
 
     def script_tree(self, path):
         script = str(self.script_path(path))
@@ -2317,21 +2342,31 @@ class Workspace:
         return resolved
 
     def open_script(self, path):
+        with self.telemetry.activity("open", path) as event:
+            return self._open_script(path, event)
+
+    def _open_script(self, path, event):
         if not isinstance(path, str) or not path:
             raise ValueError("A script path is required")
         script = Path(path).resolve()
+        if self.database is not None:
+            event["path"] = str(script)
         if script.suffix.lower() not in self.catalog.adapters or not script.is_file():
             raise FileNotFoundError("Script not found")
+        self.telemetry.script_details(event, script)
         with self.lock:
             if script.parent not in self.roots:
                 self.roots.append(script.parent)
-            self.scripts = self.catalog.refresh()
+            self.refresh_catalog()
             for row in self.scripts:
                 if row.path == str(script):
                     return row
         raise FileNotFoundError("Script not found")
 
     def source(self, path):
+        return self._source(path)
+
+    def _source(self, path, *, fingerprint=False):
         script = self.script_path(path)
         with script.open("rb") as stream:
             raw = stream.read()
@@ -2343,11 +2378,14 @@ class Workspace:
                     if script.suffix.lower() == ".tcl"
                     else raw.decode("utf-8", errors="replace")
                 )
-            return {
+            result = {
                 "path": str(script),
                 "text": text.replace("\r\n", "\n").replace("\r", "\n"),
                 "mtime": os.fstat(stream.fileno()).st_mtime,
             }
+            if fingerprint:
+                result["sha256"] = sha256(raw).hexdigest()
+            return result
 
     def save_source(self, path, text):
         script = self.script_path(path)
@@ -2371,7 +2409,7 @@ class Workspace:
                 with suppress(FileNotFoundError):
                     os.unlink(temp, dir_fd=directory)
         with self.lock:
-            self.scripts = self.catalog.refresh()
+            self.refresh_catalog()
         return {"path": str(script), "mtime": mtime}
 
     def inspect_key(self, script):
@@ -2422,13 +2460,24 @@ class Workspace:
         return model_id
 
     def inspect(self, path):
-        script = self.script_path(path)
+        with self.telemetry.activity(
+            "inspection", path, cancel=self.inspect_cancel
+        ) as event:
+            script = self.script_path(path)
+            self.telemetry.script_details(event, script)
+            model_id, model, source = self._inspect(script)
+            if self.database is not None:
+                event["options"]["source"] = source
+            self.telemetry.model_details(event, model_id, model)
+            return model_id, model
+
+    def _inspect(self, script):
         with self.inspect_lock:
             if self.inspect_cancel.is_set():
                 raise ValueError("The workspace is closing")
             with self.lock:
                 if self.catalog.is_stale(script):
-                    self.scripts = self.catalog.refresh()
+                    self.refresh_catalog()
             adapter = (
                 self.engine.for_script(script)
                 if hasattr(self.engine, "for_script")
@@ -2437,9 +2486,9 @@ class Workspace:
             if getattr(adapter, "memoize_inspection", False):
                 key = self.inspect_key(script)
                 if cached := self.remembered_model(key):
-                    return cached
+                    return *cached, "memory cache"
                 model = self.engine.inspect(script, cancel=self.inspect_cancel)
-                return self.remember(script, model, key), model
+                return self.remember(script, model, key), model, "solver"
 
             engine_signature = getattr(adapter, "inspection_signature", None)
             engine_key = engine_signature() if engine_signature else None
@@ -2458,14 +2507,14 @@ class Workspace:
                     if adapter.revalidate_inspection(files) == previous[2] and (
                         remembered := self.remembered_model(previous)
                     ):
-                        return remembered
+                        return *remembered, "memory cache"
                 if cached := self.inspection_cache.load(
                     script, engine_key, adapter.revalidate_inspection
                 ):
                     signatures, model = cached
                     key = script, engine_key, signatures
                     if engine_signature() == engine_key:
-                        return self.remember(script, model, key), model
+                        return self.remember(script, model, key), model, "disk cache"
                 signatures = adapter.inspection_inputs(script)
             else:
                 signatures = None
@@ -2480,8 +2529,8 @@ class Workspace:
                 and engine_signature() == engine_key
             ):
                 self.inspection_cache.store(script, engine_key, signatures, model)
-                return self.remember(script, model, key), model
-            return self.remember(script, model), model
+                return self.remember(script, model, key), model, "solver"
+            return self.remember(script, model), model, "solver"
 
     def remembered_model(self, key):
         with self.lock:
@@ -2491,13 +2540,31 @@ class Workspace:
                 return model_id, self.models[model_id][1]
 
     def modes(self, path, count):
+        with self.telemetry.activity(
+            "inspection",
+            path,
+            cancel=self.inspect_cancel,
+            options={"modeCount": count},
+            operation="modal",
+        ) as event:
+            return self._modes(path, count, event)
+
+    def _modes(self, path, count, event):
         if type(count) is not int or not 1 <= count <= 50:
             raise ValueError("count must be an integer from 1 to 50")
+        script = self.script_path(path)
+        self.telemetry.script_details(event, script)
         with self.inspect_lock:
-            script = self.script_path(path)
             if self.inspect_cancel.is_set():
                 raise ValueError("The workspace is closing")
-            model = self.engine.inspect(script, count, self.inspect_cancel)
+            started = monotonic()
+            stage = {"call": 1, "kind": "modal", "command": f"eigen {count}"}
+            try:
+                model = self.engine.inspect(script, count, self.inspect_cancel)
+            except Exception:
+                self.telemetry.modal_stage(event, stage, started, "failed")
+                raise
+            self.telemetry.modal_stage(event, stage, started, "success")
             cumulative = defaultdict(float)
             modes = []
             for mode in model.modes or []:
@@ -2513,7 +2580,9 @@ class Workspace:
                             or abs(total - reported[axis]) > 0.01
                         )
                 modes.append({**mode, "participationSuspect": suspect})
-            return {"modelId": self.remember(script, model), "modes": modes}
+            model_id = self.remember(script, model)
+            self.telemetry.model_details(event, model_id, model)
+            return {"modelId": model_id, "modes": modes}
 
     def model(self, model_id):
         with self.lock:
@@ -2568,12 +2637,22 @@ class Workspace:
         return self.state / f"{sha256(os.fsencode(script)).hexdigest()}.json"
 
     def load_state(self, script):
+        key = f"model:{script}"
+        saved = self.telemetry.load_state(key)
+        if saved is not None:
+            return saved
         try:
-            return json.loads(self.state_file(script).read_text())
+            old_state = json.loads(self.state_file(script).read_text())
         except (OSError, ValueError):
             return {}
+        if not isinstance(old_state, dict):
+            return {}
+        self.telemetry.write_state(key, old_state)
+        return old_state
 
     def write_state(self, script, state):
+        if self.telemetry.write_state(f"model:{script}", state):
+            return
         path = self.state_file(script)
         temp = path.with_suffix(f".{uuid4().hex}.tmp")
         try:
@@ -2841,8 +2920,22 @@ class Workspace:
         return {"capture": self.load_state(self.script_path(path)).get("capture")}
 
     def start(self, path, threads=None, capture=None, steps=None, confirm_evict=None):
+        options = {"threads": threads, "capture": capture, "steps": steps}
+        started = monotonic()
+        event = self.telemetry.attempt("run", path, options)
+        try:
+            return self._start(path, threads, capture, steps, confirm_evict, event)
+        except RunEvictionRequired:
+            raise
+        except Exception as exc:
+            if self.database is not None:
+                self.telemetry.record(event, started, outcome(exc))
+            raise
+
+    def _start(self, path, threads, capture, steps, confirm_evict, event):
         plan = None
         script = self.script_path(path)
+        self.telemetry.script_details(event, script)
         state = self.load_state(script)
         selection = capture if capture is not None else state.get("capture")
         try:
@@ -2869,8 +2962,12 @@ class Workspace:
             code = None
             try:
                 with run.condition:
-                    run.source_revision = self.source(str(script))
+                    run.source_revision = self._source(
+                        str(script), fingerprint=self.database is not None
+                    )
                     run.script_mtime = run.source_revision["mtime"]
+                    if self.database is not None:
+                        run.telemetry["scriptHash"] = run.source_revision.pop("sha256")
                 code = self.engine.run(
                     script, workdir, run.emit, run.cancel, threads, options
                 )
@@ -2898,6 +2995,8 @@ class Workspace:
                     except (OSError, ValueError) as exc:
                         run.pinned = False
                         run.emit(Log("stderr", str(exc)))
+                self.telemetry.run(run)
+                self.telemetry.artifacts(run)
                 if (
                     run.status == "completed"
                     and not run.analyze_failed
@@ -2947,6 +3046,16 @@ class Workspace:
                 else self.engine
             )
             run.engine_info = {"name": adapter.name, "version": adapter.version()}
+            if self.database is not None:
+                event["options"] = {
+                    "threads": threads,
+                    "capture": selection,
+                    "steps": steps,
+                }
+                run.telemetry = {
+                    key: event[key]
+                    for key in ("environment", "scriptHash", "options", "modelKey")
+                }
             run.sidecar = {"settings": state}
             with suppress(OSError, ValueError):
                 run.sidecar["model"] = json.loads(
@@ -2958,7 +3067,7 @@ class Workspace:
                 updated["capture"] = selection
                 self.write_state(script, updated)
             if candidate:
-                self.remove_run(candidate["runId"])
+                self.remove_run(candidate["runId"], "evicted")
                 self.last_evicted = {
                     "run": candidate,
                     "at": round(time() * 1000),
@@ -2966,6 +3075,8 @@ class Workspace:
                 }
             self.runs[run_id] = run
             self.workers.add(worker)
+            self.telemetry.run(run)
+            self.telemetry.artifacts(run)
             worker.start()
         return run_id
 
@@ -3048,9 +3159,10 @@ class Workspace:
                     run.saved = False
                     run.disk_bytes = result_size(target)
             run.pinned = pinned
+            self.telemetry.artifacts(run)
             return run.info()
 
-    def remove_run(self, run_id):
+    def remove_run(self, run_id, state="deleted"):
         run = model_item(self.runs, run_id, "Run")
         if run.status == "running":
             raise ValueError("Cancel the run before deleting it")
@@ -3062,6 +3174,7 @@ class Workspace:
                     f"Could not delete run: {exc.strerror or exc}"
                 ) from exc
         del self.runs[run_id]
+        self.telemetry.artifacts(run, state)
 
     def delete_run(self, run_id):
         with self.lock:
