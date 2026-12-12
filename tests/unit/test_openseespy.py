@@ -451,6 +451,48 @@ def test_diaphragm_gravity_to_transient_keeps_committed_state():
     assert ops.getTime() == pytest.approx(0.02)
 
 
+def test_plain_equal_dof_survives_wipe_analysis():
+    ops.node(1, 0.0, 0.0)
+    ops.node(2, 1.0, 0.0)
+    ops.node(3, 1.0, 0.0)
+    ops.fix(1, 1, 1)
+    ops.fix(2, 0, 1)
+    ops.fix(3, 0, 1)
+    ops.uniaxialMaterial("Elastic", 1, 100.0)
+    ops.element("truss", 1, 1, 2, 1.0, 1)
+    ops.element("truss", 2, 1, 3, 2.0, 1)
+    ops.equalDOF(2, 3, 1)
+
+    def setup_static_analysis():
+        ops.constraints("Plain")
+        ops.numberer("Plain")
+        ops.system("BandGeneral")
+        ops.test("NormDispIncr", 1e-12, 5)
+        ops.algorithm("Newton")
+        ops.integrator("LoadControl", 1.0)
+        ops.analysis("Static")
+
+    ops.timeSeries("Linear", 1)
+    ops.pattern("Plain", 1, 1)
+    ops.load(2, 15.0, 0.0)
+    setup_static_analysis()
+    assert ops.analyze(1) == 0
+    assert ops.nodeDisp(2, 1) == pytest.approx(0.05)
+    assert ops.nodeDisp(3, 1) == pytest.approx(0.05)
+
+    ops.loadConst("-time", 0.0)
+    ops.wipeAnalysis()
+    ops.timeSeries("Linear", 2)
+    ops.pattern("Plain", 2, 2)
+    ops.load(3, 15.0, 0.0)
+    setup_static_analysis()
+    assert ops.analyze(1) == 0
+    assert ops.nodeDisp(2, 1) == pytest.approx(0.1)
+    assert ops.nodeDisp(3, 1) == pytest.approx(0.1)
+    ops.reactions()
+    assert ops.nodeReaction(1, 1) == pytest.approx(-30.0)
+
+
 def test_live_nodal_mass_replaces_mass_after_gravity_and_during_transient():
     ops.wipe()
     ops.model("basic", "-ndm", 1, "-ndf", 1)

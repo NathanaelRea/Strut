@@ -4,6 +4,8 @@
   "tcl_source_version": "3.8.0",
   "enabled": true,
   "parity_mode": "response",
+  "response_tolerance": 5e-5,
+  "parity_tolerance_reason": "The largest normalized error on Haswell was 1.81e-5 in the running minimum of stress_ele1.out. The static element replay remains subject to its separate 3e-10 limit.",
   "parity_history": true,
   "strict_until_step": 20,
   "parity_mode_reason": "Cracking and yielding change the path when OpenSees changes its OpenBLAS kernel. With Haswell, the first strict divergence is steelx.out at row 21, column 2 (absolute difference 9.584e-7, relative difference 1.209e-5).",

@@ -2,6 +2,149 @@
 
 Possible OpenSees bugs found during triage are tracked in [opensees-bugs.md](opensees-bugs.md).
 
+## OpenSees 3.8.0 follow-up on the disabled cases
+
+These results supersede older measurements below where a case changed.
+The reference was the pinned Tcl 3.8.0 binary with the Haswell OpenBLAS
+kernel. Run a disabled case explicitly with
+`STRUT_MOJO_ASSERT=safe uv run run_tests.py --case NAME`. The failures below
+are retained at the original tolerances.
+
+The full selection contains 1,035 numerical cases and 42 reference
+rejection checks. Of the numerical cases, 14 use response metrics and
+the rest use step comparisons. Static output now defaults to checking
+every recorded step. Response cases also check each sample after the strict
+prefix against the same normalized limit as peaks and reversal points.
+Another 40 inputs are outside the default selection,
+including the benchmark-only tower and a separate generator fixture.
+PRs defer 26 more cases to the full run.
+
+### Results that changed
+
+- Moving from final values to full static histories added intermediate
+  checks in 1,221 files across 81 cases. The only new failure was the
+  deep-foundation reaction at node 501, step 19. The 3D linear elastic
+  displacement beam used a closed-form stiffness regardless of the integration
+  rule. It now integrates the section response with the specified points
+  and weights, using the tabulated OpenSees Legendre rule through order 10.
+  Both engines now record -6.5950143502815074e-10 at that step. A two-point
+  Lobatto regression catches the original 20% displacement error without
+  depending on near-zero residuals.
+- Using rounded Legendre tables across all beam types changed thermal
+  Example 2 at steps 719 and 720 despite agreement at the final step.
+  The new 3D elastic displacement path uses the tables. Other beam paths
+  still compute their quadrature. Before extending the change, trace the
+  thermal fiber tangent and corresponding force update at step 719.
+- The megatall smoke test exposed a drift sign error. OpenSees
+  `DriftRecorder.cpp:599` uses the absolute perpendicular length. Strut's
+  indexed recorder now does the same when node J is below node I.
+- The ASDShellQ4 corotational case now retains the stiffness captured when
+  committed-stiffness damping starts. All 96 rows agree. The two Ex1a
+  `DCol.out` recorders now compare all 1,010 timestamps each. See the
+  [OpenSees behavior notes](opensees-bugs.md).
+- Ex6 earthquake multiple support passed all 1,010 rows on both the baseline
+  and the updated solver. Ex6 bidirectional earthquake also has 1,010 rows on
+  both engines, but node 44 still differs at step 75.
+- Both unconfined Ex9c variants stop with 24 matching rows. The benchmark
+  wrapper now times the same retry sequence on both engines. This checks
+  agreement through the reference convergence failure.
+- In a loaded 2D force beam, a second compatibility update at unchanged
+  displacement can change a section force. The new modal regression uses
+  a single fixed iteration to expose this. The old solver changed the force
+  on an eigen query. OpenSees and the updated solver preserve it. Strut previously ignored
+  explicit `-iter` settings on this path. Both solvers now give a section
+  moment of 322.257 with the default tolerance and 322.196 with `-iter 10 1e-3`.
+  The regression checks both results before and after the query.
+- The Python corpus compares direct eigenvector queries with one sign per
+  mode per solve. Reversing just one component still fails. The thermal
+  beam and SteelFrame2D documentation examples now pass. The former needs
+  the committed fiber tangent on the first thermal correction. The latter
+  reuses the same Plain constraints after `wipeAnalysis`.
+
+### RockingBC dependencies
+
+The short case differed at element query row 1,948 on Fedora 44 with
+system UMFPACK and no ARPACK. The full case took 44 extra steps. The
+unmodified solver at `a4831ea2` and the updated solver gave the same
+short-case discrepancy. Loading Ubuntu 24.04 baseline AMD and UMFPACK
+alone left it unchanged. Adding `libarpack2t64` restored the short case
+on both binaries. ARPACK alone with Fedora's UMFPACK also passed the
+short case. With the three Ubuntu libraries, the full run matched all
+1,131,689 recorder rows. Check the
+[numerical libraries](../README.md#optional-numerical-libraries) before
+diagnosing contact derivatives. The native eigensolver fallback
+can give a different adaptive history.
+
+### Where strict agreement still breaks
+
+- **Frames.** Reusing the accepted tangent changes the Ex5 uniform sine
+  response slightly, but the first reported node 41 mismatch remains at
+  step 66. Ex3 still has a free-end section moment mismatch at step 98.
+  Compare section flexibility and the work residual at the last accepted
+  iteration before investigating the time integrator. The cyclic Ex5,
+  Ex6, Ex7 and Ex8 free or base displacement files first differ at steps
+  22, 24, 27 and 32 respectively. For the 11 Ex7 and Ex8 response cases,
+  rechecking the same files at strict step tolerances still finds differences.
+  The five Ex7 cases use a 2e-5 limit. The six Ex8 cases retain a 1e-4
+  limit because previous runs reached 7.50e-5.
+- **Soil.** The two PDMY02 hold cases first differ at step 9. Their largest
+  normalized errors were 6.70e-4 and 4.90e-4. Both still need the 1e-3
+  limit. The loose column and the effective-stress column first disagree
+  at step 11. Matching SSPbrickUP and 9_4_QuadUP accumulation order alone did
+  not restore strict parity. In the SSPbrickUP hold, the pinned reference
+  stayed on surface 12 for four commits at a load of -25. Moving that load
+  one representable value toward zero gave surfaces 12, 0, 0, 0. The
+  stdBrick case also has nonzero strain corrections during equilibrium
+  iterations. Trace its Jacobian and strain accumulation before changing
+  the material reversal criterion. The slope differs at step 22, excavation at step 17
+  and centrifuge at step 1. For the dependent total-stress column even
+  the envelope comparison fails. The penalty pore-pressure case still
+  fails at time 500. The smaller penalty and Transformation variants are
+  useful controls, but changing the original constraint system changes the problem.
+- **Shells and walls.** J2 thermal free forces differ
+  by 9.11e-8 at step 25. OpenSees changes the same class of
+  residual by 5.95e-8 when only its equation numberer changes. The force-only
+  absolute tolerance is now 2e-7. The cyclic SFI wall reached 1.81e-5 and
+  uses a 5e-5 response limit. The high-drift SFI wall misses at step 9, and the
+  RW-A15 specimen records 31 versus 3,530 rows. Compare the first rejected
+  displacement increment and rollback in the wall materials. The five-story
+  driver also hits an unsupported Curvature recorder in Strut.
+- **Other solvers.** The viscous damper still differs at step 1,501.
+  Compare the massless-DOF condensation with the reference shift-invert
+  solve. The SCBF modal matrix fails the positive-definiteness check.
+  The Drucker triaxial static solve does not converge. Thermal gallery
+  example 3 records 941 versus 1,010 rows. Trace the first failed heating
+  step using the published convergence test.
+- **Unstable references.** ConcreteSakaiKawashima happened to pass with
+  the default allocator. Repeating the pinned script with
+  `MALLOC_PERTURB_=1`, `85`, `165` and `254` produced three distinct
+  stress files. Keep the deterministic material regression and leave
+  live parity disabled. The reliability steel frame reaches FORM if
+  the bundled DiscretizeMember helper is resolved, then fails on the
+  missing gradient for random variable 801.
+- **Unavailable inputs and commands.** Eleven gallery scripts now check
+  specific reference failures. These tests do not measure solver parity.
+  ShellTwist exits before analysis. The XML shell example only queries an
+  eigenvalue and Strut rejects the XML recorder. Thermal example 4 lacks
+  the temperature files and the reference process crashed. Example 5
+  exceeded a 12-second reference probe, which does not establish a hang.
+  The external ShadowTruss executables and PeerDatabase records remain
+  unavailable. The full TripleFrictionPendulumX transient remains outside
+  the default run because of reference instability.
+- **Python.** The two sensitivity examples still need parameter propagation
+  to fiber copies. Example3b completes the KrylovNewton retry after accelerating
+  the linear system correction before projecting it onto the displacement
+  constraint. Column forces first differ at step 36. Trace the accepted section
+  flexibility and deformation after rollback. The first pile reaction
+  mismatch moved from call 1047 to 1049 after correcting beam integration.
+  The difference is 1.64e-9. Inspect cancellation of the opposing beam
+  end moments during the local-to-global transformation. The pinned reaction was
+  unchanged across the tested BLAS kernels. Keep the existing tolerance.
+  See the [Python example inventory](openseespy-examples-inventory.md) for
+  opt-in workloads and scripts that cannot run as published.
+
+## Original audit
+
 The baseline is `eac19873fc92e0a5ea507eab4c7087a92296d297` with OpenSees 3.8.0. This report covers the 63 cases that failed the baseline audit. Eleven now pass and 52 are disabled with per-case evidence in their manifests. Nine of the disabled cases previously compared no recorder output. The other 43 have outstanding solver or response support differences.
 
 The full suite passed 702 unit and schema checks and 226 parity tests, including 219 enabled cases and seven mega-tall slices. It used one OpenBLAS and one OpenMP thread per process.

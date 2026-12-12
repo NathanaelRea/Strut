@@ -658,33 +658,45 @@ def _transient_residual(
             R_f[i] += integration.endpoint_residual[i]
 
 
-def _restore_asd_t3_committed_rayleigh(
+def _restore_asd_committed_rayleigh(
     mut mats: TransientSparseMatrices,
     mut shell_cache: SurfaceAssemblyCache,
     shell_indices: List[Int],
     elem_dof_offsets: List[Int],
     elem_free_pool: List[Int],
 ):
-    # ASDShellT3 never calls Element::commitState, so the element's
-    # betaKcomm contribution stays at the stiffness captured on activation.
+    # The ASD shells omit Element::commitState and retain the stiffness
+    # captured when betaKcomm was activated.
     ref cache = shell_cache.shell
-    if len(cache.asd_triangles) == 0:
+    if len(cache.asd_triangles) == 0 and len(cache.corotational) == 0:
         return
     swap(mats.assembler.values, mats.k_comm)
     swap(mats.assembler.support_values, mats.support_k_comm)
-    var delta = Array[Float64, 18 * 18](fill=0.0)
+    var delta = Array[Float64, SHELL4_MATRIX_SIZE](fill=0.0)
     for e in shell_indices:
         ref entry = cache.entries[cache.entry_by_element[e]]
-        if entry.asd_triangle_index < 0:
+        if entry.asd_triangle_index >= 0:
+            ref state = cache.asd_triangles[entry.asd_triangle_index]
+            if len(state.rayleigh_frozen_tangent) == 0:
+                state.rayleigh_frozen_tangent = state.rayleigh_trial_tangent.copy()
+                continue
+            for i in range(len(state.rayleigh_frozen_tangent)):
+                delta[i] = state.rayleigh_frozen_tangent[i] - state.rayleigh_trial_tangent[i]
+        elif entry.corotational_index >= 0:
+            ref state = cache.corotational[entry.corotational_index]
+            if len(state.rayleigh_frozen_tangent) == 0:
+                continue
+            for i in range(SHELL4_MATRIX_SIZE):
+                delta[i] = state.rayleigh_frozen_tangent[i] - state.rayleigh_trial_tangent[i]
+        else:
             continue
-        ref state = cache.asd_triangles[entry.asd_triangle_index]
-        if len(state.rayleigh_frozen_tangent) == 0:
-            state.rayleigh_frozen_tangent = state.rayleigh_trial_tangent.copy()
-            continue
-        for i in range(len(delta)):
-            delta[i] = state.rayleigh_frozen_tangent[i] - state.rayleigh_trial_tangent[i]
         mats.assembler.add_element_matrix_borrowed(
-            e, elem_free_pool, elem_dof_offsets[e], 18, Pointer(to=delta[0]), len(delta)
+            e,
+            elem_free_pool,
+            elem_dof_offsets[e],
+            entry.dof_count,
+            Pointer(to=delta[0]),
+            entry.dof_count * entry.dof_count,
         )
     swap(mats.assembler.values, mats.k_comm)
     swap(mats.assembler.support_values, mats.support_k_comm)
@@ -2132,6 +2144,9 @@ def run_transient_nonlinear(
                 or typed_elements[e].type_tag == ElementTypeTag.SFIMVLEM3D
             ):
                 rayleigh_wall_indices.append(e)
+    shell_cache.shell.capture_asd_q4_committed_rayleigh(
+        rayleigh_beta_k_comm != 0.0, shell_elem_indices, elem_dof_offsets, elem_dof_pool, u
+    )
     for i in range(len(shell_cache.shell.asd_triangles)):
         ref state = shell_cache.shell.asd_triangles[i]
         if need_comm_tangent or rayleigh_beta_k_init != 0.0:
@@ -2401,7 +2416,7 @@ def run_transient_nonlinear(
         )
         copy_values(mats.k_comm, mats.assembler.values)
         mats.support_k_comm = mats.assembler.support_values.copy()
-        _restore_asd_t3_committed_rayleigh(
+        _restore_asd_committed_rayleigh(
             mats, shell_cache, shell_elem_indices, elem_dof_offsets, elem_free_pool
         )
         replace_wall3d_rayleigh(
@@ -4240,7 +4255,7 @@ def run_transient_nonlinear(
                 mats.ssp_quad_up_rayleigh.capture_committed(
                     mats.assembler, shell_cache, elem_dof_offsets, elem_free_pool
                 )
-                _restore_asd_t3_committed_rayleigh(
+                _restore_asd_committed_rayleigh(
                     mats, shell_cache, shell_elem_indices, elem_dof_offsets, elem_free_pool
                 )
                 replace_wall3d_rayleigh(

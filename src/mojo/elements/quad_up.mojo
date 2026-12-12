@@ -109,12 +109,18 @@ struct QuadUPPoint(ImplicitlyCopyable, Movable):
         for j in range(nodes):
             var x = self.dx[j]
             var y = self.dy[j]
-            var d00 = self.weight * (tangent[0] * x + tangent[2] * y)
-            var d10 = self.weight * (tangent[3] * x + tangent[5] * y)
-            var d20 = self.weight * (tangent[6] * x + tangent[8] * y)
-            var d01 = self.weight * (tangent[1] * y + tangent[2] * x)
-            var d11 = self.weight * (tangent[4] * y + tangent[5] * x)
-            var d21 = self.weight * (tangent[7] * y + tangent[8] * x)
+            # NineFourNodeQuadUP weights the right-hand B matrix before D * B.
+            var weight = self.weight
+            if nodes == 9:
+                x *= weight
+                y *= weight
+                weight = 1.0
+            var d00 = weight * (tangent[0] * x + tangent[2] * y)
+            var d10 = weight * (tangent[3] * x + tangent[5] * y)
+            var d20 = weight * (tangent[6] * x + tangent[8] * y)
+            var d01 = weight * (tangent[1] * y + tangent[2] * x)
+            var d11 = weight * (tangent[4] * y + tangent[5] * x)
+            var d21 = weight * (tangent[7] * y + tangent[8] * x)
             var col = quad_up_displacement_dof(j)
             for i in range(nodes):
                 var a = self.dx[i]

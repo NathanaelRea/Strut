@@ -1237,6 +1237,7 @@ struct ElementInput(Copyable, Movable):
     var integration: String
     var num_int_pts: Int
     var cbdi: CbdiSettings
+    var force_beam_iterations: Tuple[Int, Float64]
     var sensitivity_beam_section: Int
     var thermal_beam: Bool
     var disp_asym_center: Optional[SIMD[DType.float64, 2]]
@@ -1482,6 +1483,7 @@ struct ElementInput(Copyable, Movable):
         self.geom_vecxz_3 = 0.0
         self.integration = "Lobatto"
         self.cbdi = CbdiSettings(0, 0.0)
+        self.force_beam_iterations = (10, 1.0e-12)
         self.sensitivity_beam_section = -1
         self.thermal_beam = False
         self.disp_asym_center = None

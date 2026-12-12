@@ -4,5 +4,6 @@
   "tcl_source_version": "3.7.1",
   "source_url": "https://github.com/peer-open-source/opensees-gallery/blob/fd3958fde8a3d0a350321b3fbdd3f415ee16e2a2/content/validation/Frame/Legacy/AISC25.tcl",
   "reference": "R. C. Kaehler, D. W. White, and Y. D. Kim, Frame Design Using Web-Tapered Members, AISC Design Guide 25 (2011).",
-  "disabled_reason": "OpenSees 3.7.1 rejects a beam-column element definition."
+  "disabled_reason": "OpenSees 3.8.0 expects numeric elasticBeamColumn arguments where this driver supplies -section.",
+  "expected_reference_error": "expected floating-point number but got \"-section\""
 }

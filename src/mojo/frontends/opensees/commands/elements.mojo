@@ -1205,6 +1205,8 @@ def beam_options[
     if cbdi:
         expect(iterations > 0 and tolerance > 0.0, "invalid CBDI iteration limit or tolerance")
         element.cbdi = CbdiSettings(iterations, tolerance)
+    elif element.type == "forceBeamColumn2d":
+        element.force_beam_iterations = (iterations, tolerance)
     return nonlinear
 
 

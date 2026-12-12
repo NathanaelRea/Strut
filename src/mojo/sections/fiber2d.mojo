@@ -44,7 +44,10 @@ from materials.uniaxial.concrete02_thermal import (
     concrete_ec_thermal_set_trial,
 )
 from materials.uniaxial.thermal_steel import thermal_steel_set_trial
-from materials.uniaxial.steel01_thermal import steel01_thermal_set_trial
+from materials.uniaxial.steel01_thermal import (
+    steel01_thermal_properties,
+    steel01_thermal_set_trial,
+)
 from materials.uniaxial.ops import elastic_thermal_set_trial
 from sections.thermal_profile2d import ThermalProfile2d
 from simd_math import pow_nonneg
@@ -1607,7 +1610,16 @@ def fiber_uniaxial_thermal_trial(
     elif len(state.thermal_steel):
         thermal_steel_set_trial(mat, state, strain, temperature)
     elif mat.mat_type == UniMaterialTypeTag.Steel01Thermal:
-        steel01_thermal_set_trial(mat, state, strain, temperature)
+        if cooling_predictor and thermal.count > 0:
+            # Before the first LoadControl correction, the section still has
+            # its committed stress and tangent. Its thermal load accounts for
+            # the change in elongation at that tangent.
+            var elongation = steel01_thermal_properties(mat, temperature).elongation
+            var elongation_increment = elongation - (strain - state.eps_c)
+            state.sig_t = state.sig_c - state.tangent_c * elongation_increment
+            state.tangent_t = state.tangent_c
+        else:
+            steel01_thermal_set_trial(mat, state, strain, temperature)
     else:
         uniaxial_set_trial_strain[combined_response=True](mat, state, strain)
 

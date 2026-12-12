@@ -1016,6 +1016,7 @@ def _force_beam_column2d_try_increment(
     dv_trial1: Float64,
     dv_trial2: Float64,
     use_initial_section_flexibility: Int,
+    iterations: Tuple[Int, Float64],
     thermal: ThermalProfile2d,
     mut runtime_metrics: RuntimeProfileMetrics,
 ) -> Tuple[
@@ -1041,8 +1042,8 @@ def _force_beam_column2d_try_increment(
     ref section_load_axial = scratch.section_load_axial
     ref section_load_moment = scratch.section_load_moment
 
-    var elem_tol = hinges.tolerance if hinges.is_defined() else 1.0e-12
-    var max_elem_iters = hinges.max_iters if hinges.is_defined() else 10
+    var elem_tol = hinges.tolerance if hinges.is_defined() else iterations[1]
+    var max_elem_iters = hinges.max_iters if hinges.is_defined() else iterations[0]
 
     var target_v0 = base_v0 + dv_trial0
     var target_v1 = base_v1 + dv_trial1
@@ -1479,6 +1480,7 @@ def force_beam_column2d_global_tangent_and_internal(
     mut k_global_out: List[List[Float64]],
     mut f_global_out: List[Float64],
     hinges: HingeRadau2d = HingeRadau2d(),
+    iterations: Tuple[Int, Float64] = (10, 1.0e-12),
 ):
     var scratch = ForceBeamColumn2dScratch()
     var runtime_metrics = RuntimeProfileMetrics()
@@ -1511,6 +1513,7 @@ def force_beam_column2d_global_tangent_and_internal(
         k_global_out,
         f_global_out,
         hinges,
+        iterations,
     )
 
 
@@ -1542,6 +1545,7 @@ def force_beam_column2d_global_tangent_and_internal(
     mut k_global_out: List[List[Float64]],
     mut f_global_out: List[Float64],
     hinges: HingeRadau2d = HingeRadau2d(),
+    iterations: Tuple[Int, Float64] = (10, 1.0e-12),
 ):
     var runtime_metrics = RuntimeProfileMetrics()
     force_beam_column2d_global_tangent_and_internal(
@@ -1573,6 +1577,7 @@ def force_beam_column2d_global_tangent_and_internal(
         k_global_out,
         f_global_out,
         hinges,
+        iterations,
     )
 
 
@@ -1605,6 +1610,7 @@ def force_beam_column2d_global_tangent_and_internal(
     mut k_global_out: List[List[Float64]],
     mut f_global_out: List[Float64],
     hinges: HingeRadau2d = HingeRadau2d(),
+    iterations: Tuple[Int, Float64] = (10, 1.0e-12),
 ):
     _ensure_force_beam_column2d_geometry_cache(elem_index, x1, y1, x2, y2, scratch)
     var dx = x2 - x1
@@ -2009,6 +2015,7 @@ def force_beam_column2d_global_tangent_and_internal(
                 0.0,
                 0.0,
                 use_initial,
+                iterations,
                 thermal,
                 runtime_metrics,
             )
@@ -2066,6 +2073,7 @@ def force_beam_column2d_global_tangent_and_internal(
                     attempt_1,
                     attempt_2,
                     use_initial,
+                    iterations,
                     thermal,
                     runtime_metrics,
                 )

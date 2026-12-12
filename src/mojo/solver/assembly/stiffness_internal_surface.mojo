@@ -133,12 +133,14 @@ struct _ShellComputeData(ImplicitlyCopyable):
         if entry.corotational_index >= 0:
             var local = Array[Float64, SHELL4_DOFS](fill=0.0)
             var local_u = Pointer(to=local[0])
-            var frame = self.corotational[
-                unsafe_offset=entry.corotational_index
-            ].local_displacement(u, local_u)
+            ref transform = self.corotational[unsafe_offset=entry.corotational_index]
+            var frame = transform.local_displacement(u, local_u)
             asd_corotational_response[tangent](
                 frame, local_u, self.elastic.unsafe_offset(entry.offset), matrix, force
             )
+            comptime if tangent and not initial:
+                for i in range(len(transform.rayleigh_trial_tangent)):
+                    transform.rayleigh_trial_tangent[i] = matrix[unsafe_offset=i]
             return True
         return False
 

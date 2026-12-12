@@ -236,6 +236,40 @@ puts [eigen {solver_option} {len(expected)}]
     )
 
 
+def test_elastic_beam_2d_recorder_aliases(driver, tmp_path):
+    source = tmp_path / "beam.tcl"
+    source.write_text(
+        BEAM.replace(
+            "constraints Plain",
+            """foreach response {deformation deformations basicDisplacement basicDisplacements deformatons basicDeformation basicDeformations} {
+    recorder Element -file $response.out -time -ele 1 $response
+}
+constraints Plain""",
+        )
+    )
+    output = tmp_path / "native"
+    subprocess.run(
+        [driver, "--interactive-tcl", source, "--output", output], check=True
+    )
+
+    def rows(response):
+        return [
+            [float(value) for value in line.split()]
+            for line in (output / f"{response}.out").read_text().splitlines()
+        ]
+
+    for alias in (
+        "deformation",
+        "deformations",
+        "basicDisplacement",
+        "basicDisplacements",
+    ):
+        assert rows(alias) == [[0.25], [0.5], [0.75]]
+    basic = rows("basicDeformation")
+    assert len(basic) == 3 and all(len(row) == 4 for row in basic)
+    assert basic == rows("basicDeformations") == rows("deformatons")
+
+
 def test_interactive_beam_basic_deformation(driver, tmp_path):
     source = tmp_path / "case.tcl"
     script = BEAM.replace(

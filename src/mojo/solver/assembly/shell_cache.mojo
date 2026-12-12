@@ -21,6 +21,7 @@ from elements.shell_asd_transform import (
     ASDPoint,
     ASDPoints,
     ASDCorotational,
+    asd_corotational_response,
     asd_linear_stiffness,
 )
 from elements.shell_discrete_kirchhoff import discrete_kirchhoff_geometry
@@ -158,6 +159,44 @@ struct ShellAssemblyCache(Movable):
         self.has_massive_wall = False
         self.has_damped_asd_t3 = False
         self.has_nonlinear_asd_drilling = False
+
+    def capture_asd_q4_committed_rayleigh(
+        mut self,
+        enabled: Bool,
+        shell_indices: List[Int],
+        elem_dof_offsets: List[Int],
+        elem_dof_pool: List[Int],
+        u: List[Float64],
+    ):
+        if len(self.corotational) == 0:
+            return
+        var displacement = Array[Float64, SHELL4_DOFS](fill=0.0)
+        var local = Array[Float64, SHELL4_DOFS](fill=0.0)
+        var force = Array[Float64, SHELL4_DOFS](fill=0.0)
+        for e in shell_indices:
+            ref entry = self.entries[self.entry_by_element[e]]
+            if entry.corotational_index < 0:
+                continue
+            ref transform = self.corotational[entry.corotational_index]
+            if not enabled:
+                transform.rayleigh_frozen_tangent.clear()
+                transform.rayleigh_trial_tangent.clear()
+                continue
+            if len(transform.rayleigh_frozen_tangent) != 0:
+                continue
+            for i in range(SHELL4_DOFS):
+                displacement[i] = u[elem_dof_pool[elem_dof_offsets[e] + i]]
+            var trial = transform.copy()
+            var frame = trial.local_displacement(Pointer(to=displacement[0]), Pointer(to=local[0]))
+            transform.rayleigh_frozen_tangent.resize(SHELL4_MATRIX_SIZE, 0.0)
+            transform.rayleigh_trial_tangent.resize(SHELL4_MATRIX_SIZE, 0.0)
+            asd_corotational_response[True](
+                frame,
+                Pointer(to=local[0]),
+                self.elastic_matrices.unsafe_ptr().unsafe_offset(entry.offset),
+                transform.rayleigh_frozen_tangent.unsafe_ptr(),
+                Pointer(to=force[0]),
+            )
 
     def commit_layered_states(mut self):
         """Commit every ConcreteS trial state. Rebar states commit with the uniaxial list."""

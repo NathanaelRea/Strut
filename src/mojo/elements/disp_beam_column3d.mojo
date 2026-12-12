@@ -1,9 +1,9 @@
 from std.math import sqrt
 from elements.beam_loads import beam3d_basic_fixed_end_and_reactions
-from elements.beam_integration import beam_integration_cache_ensure
+from elements.beam_integration import beam_integration_cache_ensure, tabulated_legendre_cache_ensure
 from elements.nd_beam_column import spatial_integrated_elastic_basic
 from elements.corotational3d import Corotational3dTrial
-from sections.nd_fiber import SectionVector
+from sections.nd_fiber import NDSectionResponse, SectionVector
 from std.collections import List
 
 from solver.run_case.input_types import ElementLoadInput
@@ -16,6 +16,40 @@ from elements.force_beam_column3d import (
     nd_beam3d_basic_to_global,
     force_beam_column3d_global_tangent_and_internal,
 )
+
+
+def _integrate_spatial_elastic_section(
+    inv_length: Float64,
+    xis: List[Float64],
+    weights: List[Float64],
+    stiffness: SectionVector,
+    basic: SectionVector,
+) -> NDSectionResponse:
+    var result = NDSectionResponse()
+    for p in range(len(xis)):
+        var weight = weights[p]
+        var tangent_weight = weight * inv_length
+        var xi6 = 6.0 * xis[p]
+        var slope_i = xi6 - 4.0
+        var slope_j = xi6 - 2.0
+        for i in [0, 5]:
+            var strain = inv_length * basic[i]
+            result.force[i] += (stiffness[i] * strain) * weight
+            result.tangent[7 * i] += stiffness[i] * tangent_weight
+        for i in [1, 3]:
+            var strain = inv_length * (slope_i * basic[i] + slope_j * basic[i + 1])
+            var weighted_force = (stiffness[i] * strain) * weight
+            result.force[i] += slope_i * weighted_force
+            result.force[i + 1] += slope_j * weighted_force
+
+            var weighted_tangent = stiffness[i] * tangent_weight
+            var tangent_i = slope_i * weighted_tangent
+            var tangent_j = slope_j * weighted_tangent
+            result.tangent[7 * i] += slope_i * tangent_i
+            result.tangent[7 * i + 1] += slope_i * tangent_j
+            result.tangent[7 * i + 6] += slope_j * tangent_i
+            result.tangent[7 * i + 7] += slope_j * tangent_j
+    return result^
 
 
 def disp_beam_column3d_global_tangent_and_internal(
@@ -256,7 +290,7 @@ def disp_beam_column3d_global_tangent_and_internal(
     points: Int = 3,
     geometric: Bool = False,
 ):
-    if integrated_shear or geometric:
+    if integrated_shear or geometric or geom_transf == "Linear":
         var dx = x2 - x1
         var dy = y2 - y1
         var dz = z2 - z1
@@ -281,15 +315,34 @@ def disp_beam_column3d_global_tangent_and_internal(
         var v = _force_beam_column3d_basic_state(scratch.u_local, inv_length)
         var basic: SectionVector = [v[0], v[1], v[2], v[3], v[4], v[5]]
         var stiffness: SectionVector = [E * A, E * Iz, E * Iy, shear_y, shear_z, G * J]
-        beam_integration_cache_ensure(scratch.integration_cache, integration, points)
-        var result = spatial_integrated_elastic_basic(
-            length,
-            scratch.integration_cache.xis,
-            scratch.integration_cache.weights,
-            stiffness,
-            basic,
-            geometric,
-        )
+        if (
+            not integrated_shear
+            and not geometric
+            and integration == "Legendre"
+            and 1 <= points <= 10
+        ):
+            tabulated_legendre_cache_ensure(scratch.integration_cache, points)
+        else:
+            beam_integration_cache_ensure(scratch.integration_cache, integration, points)
+        var result: NDSectionResponse
+        if integrated_shear or geometric:
+            result = spatial_integrated_elastic_basic(
+                length,
+                scratch.integration_cache.xis,
+                scratch.integration_cache.weights,
+                stiffness,
+                basic,
+                geometric,
+            )
+        else:
+            var elastic_stiffness: SectionVector = [E * A, E * Iz, 0.0, E * Iy, 0.0, G * J]
+            result = _integrate_spatial_elastic_section(
+                inv_length,
+                scratch.integration_cache.xis,
+                scratch.integration_cache.weights,
+                elastic_stiffness,
+                basic,
+            )
         var fixed_end = beam3d_basic_fixed_end_and_reactions(
             element_loads, elem_load_offsets, elem_load_pool, elem_index, load_scale, length
         )

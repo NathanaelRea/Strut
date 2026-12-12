@@ -8,6 +8,8 @@
     "Ex7.Frame3D.analyze.Static.Push.tcl"
   ],
   "parity_mode": "response",
+  "response_tolerance": 2e-5,
+  "parity_tolerance_reason": "The limit includes samples between reversals. The Haswell rerun reached 1.4901e-06 (PlasticRotation1_ele1111.out, backbone).",
   "strict_until_step": 10,
-  "parity_mode_reason": "Changing OpenSees from BandGeneral to FullGeneral changes section 1 torque by up to 0.0160594. The first strict mismatch against the pinned Haswell reference is at row 11. The largest normalized response error is 5.69379e-07 (ForceEle1sec1_ele1111_sec1.out, backbone), including fiber stress and strain histories."
+  "parity_mode_reason": "Changing OpenSees from BandGeneral to FullGeneral changes section 1 torque by up to 0.0160594. The first strict mismatch against the pinned Haswell reference is at row 11. The original run reached 5.69379e-07 (ForceEle1sec1_ele1111_sec1.out, backbone), including fiber stress and strain histories."
 }

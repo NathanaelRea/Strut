@@ -2747,6 +2747,9 @@ def _dump_ElementInput(mut out: String, value: ElementInput):
     out += String(value.num_int_pts, "\n")
     out += "cbdi\n"
     _dump_CbdiSettings(out, value.cbdi)
+    out += "force_beam_iterations\n"
+    out += String(value.force_beam_iterations[0], "\n")
+    out += String(bitcast[DType.uint64](value.force_beam_iterations[1]), "\n")
     out += "sensitivity_beam_section\n"
     out += String(value.sensitivity_beam_section, "\n")
     out += "thermal_beam\n"
