@@ -207,11 +207,27 @@ def _sparse_modes(
         model, domain, active_element_loads, free, floor_mass, pattern, stiffness, mass
     )
     var transpose = build_transpose_slots(pattern)
-    for s in range(len(stiffness)):
-        var value = stiffness[s]
-        var mirrored = stiffness[transpose[s]]
-        if abs(value - mirrored) > 1.0e-9 * max(abs(value), abs(mirrored)):
-            return SparseEigenModes()
+    for i in range(pattern.n):
+        for s in range(pattern.diag_slot[i] + 1, pattern.row_start[i + 1]):
+            var value = stiffness[s]
+            var mirrored = stiffness[transpose[s]]
+            if abs(value - mirrored) <= 1.0e-9 * max(abs(value), abs(mirrored)):
+                continue
+            # Symmetric element contributions can cancel almost completely.
+            # Bound roundoff in diagonally scaled coordinates, so translation
+            # and rotation rows need no shared absolute stiffness tolerance.
+            var j = pattern.col_index[s]
+            var kii = stiffness[pattern.diag_slot[i]]
+            var kjj = stiffness[pattern.diag_slot[j]]
+            if (
+                kii <= 0.0
+                or kjj <= 0.0
+                or not (abs(value - mirrored) <= 1.0e-13 * sqrt(kii) * sqrt(kjj))
+            ):
+                return SparseEigenModes()
+            # Lower CSC is packed from upper CSR. Use the same entry as the
+            # lower-triangle Cholesky path for these cancellation residuals.
+            stiffness[s] = mirrored
     return sparse_pattern_eigen(pattern, stiffness, mass, num_modes)
 
 
