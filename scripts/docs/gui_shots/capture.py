@@ -143,11 +143,25 @@ def stage(scene, env):
 
     original = ROOT / source
     destination = (
-        WORK / "models" / (scene["id"] if scene.get("expectFailure") else original.stem)
+        WORK
+        / "models"
+        / (
+            scene["id"]
+            if scene.get("expectFailure") or scene.get("endAfter")
+            else original.stem
+        )
     )
     inputs = []
     for relative in [original.name, *scene.get("inputs", [])]:
         data = (original.parent / relative).read_bytes()
+        if relative == original.name and (end := scene.get("endAfter")):
+            lines = data.splitlines(keepends=True)
+            matches = [
+                i for i, line in enumerate(lines) if line.strip() == end.encode()
+            ]
+            if len(matches) != 1:
+                raise ValueError(f"Expected one {end!r} line in {original}")
+            data = b"".join(lines[: matches[0] + 1])
         if relative == original.name and (marker := scene.get("insertErrorBefore")):
             key = marker.encode()
             if data.count(key) != 1:
@@ -198,6 +212,47 @@ def drive(browser, driver, scene, path, run_id, *, solve_only=False):
     )
 
 
+def capture_motion(browser, scene, result, output):
+    """Write one complete cycle as H.264, keeping the full workspace visible."""
+    count = result["frameCount"]
+    fps = 30 if scene["motion"] == "mode" else 20
+    if not count:
+        raise ValueError("No frames to animate")
+    with tempfile.TemporaryDirectory(dir=WORK) as folder:
+        frames = Path(folder)
+        for index in range(count):
+            browser.evaluate(f"window.shotFrame({index}, {count})")
+            shot = browser.call("Page.captureScreenshot", format="png")
+            (frames / f"{index:04}.png").write_bytes(base64.b64decode(shot["data"]))
+        command = [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-framerate",
+            str(fps),
+            "-i",
+            str(frames / "%04d.png"),
+            "-an",
+            "-c:v",
+            "libx264",
+            "-threads",
+            "4",
+            "-crf",
+            "16",
+            "-vf",
+            "pad=ceil(iw/2)*2:ceil(ih/2)*2",
+            "-pix_fmt",
+            "yuv420p",
+            "-movflags",
+            "+faststart",
+            "-y",
+            str(frames / "clip.mp4"),
+        ]
+        if subprocess.run(command, check=False).returncode:
+            raise RuntimeError("FFmpeg could not encode the animation")
+        shutil.move(frames / "clip.mp4", output / (scene["id"] + ".mp4"))
+
+
 def capture(args, scenes):
     start = time.monotonic()
     WORK.mkdir(parents=True, exist_ok=True)
@@ -221,6 +276,7 @@ def capture(args, scenes):
             scene.get("expectFailure", False),
             tuple(scene.get("inputs", [])),
             scene.get("continueWith"),
+            scene.get("endAfter"),
         )
         if key not in staged:
             staged[key] = stage(scene, env)
@@ -298,6 +354,8 @@ def capture(args, scenes):
                 image = browser.call("Page.captureScreenshot", format="png", **settings)
                 (args.out / f"{name}.png").write_bytes(base64.b64decode(image["data"]))
                 (WORK / f"{name}.txt").write_text(result["body"])
+                if args.motion and scene.get("motion"):
+                    capture_motion(browser, scene, result, args.out)
                 browser.call(
                     "Target.disposeBrowserContext",
                     browser=True,
@@ -312,6 +370,11 @@ def capture(args, scenes):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--chrome")
+    parser.add_argument(
+        "--motion",
+        action="store_true",
+        help="Also encode animated scenes as MP4 using FFmpeg",
+    )
     parser.add_argument("--gpu", action="store_true")
     parser.add_argument("--rerun", action="store_true")
     parser.add_argument("--only", action="append", metavar="SCENE")
