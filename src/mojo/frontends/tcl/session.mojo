@@ -428,6 +428,8 @@ struct _TclSessionScript:
                     group.category = "envelope_element_force"
                 elif rec.type_tag == RecorderTypeTag.EnvelopeElementLocalForce:
                     group.category = "envelope_element_local_force"
+                elif rec.type_tag == RecorderTypeTag.SfiWallResponse:
+                    group.category = "sfi_wall_response"
                 elif rec.type_tag == RecorderTypeTag.ContinuumResponse:
                     if rec.continuum_response == "recorderTime":
                         group.category = "recorder_time"
