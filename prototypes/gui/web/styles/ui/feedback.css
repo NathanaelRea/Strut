@@ -28,7 +28,7 @@
 .ui-progress-bar {
   position: relative;
   height: 4px;
-  border-radius: 1px;
+  border-radius: 0;
   background: var(--track);
   overflow: hidden;
 }

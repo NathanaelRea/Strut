@@ -120,7 +120,7 @@ html.ui-dragging * {
 }
 .ui-dot--warning {
   background: var(--st-warning);
-  border-radius: 1px;
+  border-radius: 0;
   transform: rotate(45deg) scale(0.9);
 }
 .ui-dot--info,

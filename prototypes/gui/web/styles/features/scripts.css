@@ -36,3 +36,15 @@
 }
 .scripts-filters {display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:4px}
 .scripts-engines {font-size:var(--fs-xs);color:var(--fg-2)}
+/* Catalog rows: the file name comes first and keeps its width; the detail (language, role, or a
+   recent file's folder) takes what is left and truncates on its own. Full path is in the tooltip. */
+.scripts-tree .ui-tree-label {
+  flex: 0 1 auto;
+}
+.scripts-tree .ui-tree-label:has(+ .ui-tree-detail) {
+  max-width: 75%;
+}
+.scripts-tree .ui-tree-detail {
+  flex: 1 1 0;
+  margin-left: var(--sp-2);
+}

@@ -207,7 +207,7 @@
 .con .con-row mark {
   background: color-mix(in srgb, var(--st-warning) 28%, transparent);
   color: inherit;
-  border-radius: 1px;
+  border-radius: 0;
 }
 .con .con-row.is-current {
   box-shadow: inset 0 0 0 1px var(--focus);

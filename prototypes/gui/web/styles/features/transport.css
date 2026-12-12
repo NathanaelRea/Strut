@@ -48,6 +48,14 @@
   font-weight: var(--fw-semibold);
   text-align: right;
 }
+/* The panel sets min-widths that only grow within a run (see onHead), so the time label reads from
+   its left edge and the frame count keeps its place. */
+.tr .tr-readout--time .tr-val {
+  text-align: left;
+}
+.tr .tr-readout--frame .tr-unit {
+  display: inline-block;
+}
 .tr .tr-unit:empty {
   display: none;
 }

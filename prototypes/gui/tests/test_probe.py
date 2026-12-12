@@ -1,0 +1,213 @@
+import sys
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event, Timer
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from serve import find_strut
+from strut_gui.domain import (
+    Analyze,
+    CaptureMetadata,
+    CaptureOption,
+    CaptureRow,
+    CaptureStopped,
+    Frame,
+    Log,
+    Model,
+)
+from strut_gui.engine.strut_cli import ProbeEngine, StrutCLI
+
+
+class ProbeTest(unittest.TestCase):
+    def test_wall_recorders_survive_inspection_and_run(self):
+        try:
+            engine = ProbeEngine(StrutCLI(find_strut()))
+        except SystemExit as exc:
+            self.skipTest(str(exc))
+        script = (
+            Path(__file__).resolve().parents[3]
+            / "tests/fixtures/strut_parity/elem_esfi_mvlem_3d_eave.tcl"
+        )
+        model = engine.inspect(script)
+        self.assertEqual(model.geometry.elements[0].nodes, [1, 2, 4, 3])
+        events = []
+        with TemporaryDirectory() as directory:
+            output = Path(directory)
+            code = engine.run(
+                script,
+                output,
+                events.append,
+                Event(),
+                1,
+                {"nodeDisplacement": CaptureOption()},
+            )
+            self.assertEqual(code, 0, [e.text for e in events if isinstance(e, Log)])
+            self.assertEqual(sum(isinstance(e, Frame) for e in events), 91)
+            for name in ("curvature", "shear", "strain", "stress", "steelx", "steely"):
+                with self.subTest(recorder=name):
+                    rows = (output / f"{name}.out").read_text().splitlines()
+                    self.assertEqual(len(rows), 91)
+                    self.assertTrue(any(float(v) for row in rows for v in row.split()))
+
+    def test_layered_shell_section_metadata(self):
+        try:
+            strut = find_strut()
+        except SystemExit as exc:
+            self.skipTest(str(exc))
+        with TemporaryDirectory() as directory:
+            script = Path(directory) / "shell.tcl"
+            script.write_text("""wipe
+model BasicBuilder -ndm 3 -ndf 6
+node 1 0 0 0
+node 2 2 0 0
+node 3 2 0 1
+node 4 0 0 1
+nDMaterial ConcreteS 1 36e9 0.20 38.5e6 2.85e6 3.6e9
+nDMaterial PlateFromPlaneStress 2 1 15e9
+uniaxialMaterial Steel02 3 400e6 200e9 0.01 18.5 0.925 0.15
+nDMaterial PlateRebar 4 3 0
+section LayeredShell 7 3 2 0.01 4 0.003 2 0.02
+element ShellMITC4 10 1 2 3 4 7
+""")
+            engine = ProbeEngine(StrutCLI(strut))
+            model = engine.inspect(script)
+            steel = next(
+                m
+                for m in engine.model_properties(model)["materials"]
+                if m["type"] == "Steel02"
+            )
+            self.assertNotIn("_testArgs", steel)
+            rows = steel["cyclicTest"]
+            self.assertEqual(len(rows), 169)
+            self.assertAlmostEqual(rows[24][0], 0.002)
+            self.assertLess(rows[36][1], 0)
+            self.assertEqual(rows[36][0], 0)
+            self.assertNotIn("cyclicTest", model.properties["materials"][0])
+            self.assertEqual(model.elements[10]["props"]["section"], "7")
+            self.assertAlmostEqual(model.geometry.elements[0].thickness, 0.033)
+            self.assertEqual(
+                model.sections["7"]["layers"],
+                [
+                    {"material": "2", "thickness": 0.01},
+                    {"material": "4", "thickness": 0.003},
+                    {"material": "2", "thickness": 0.02},
+                ],
+            )
+
+    def test_profile_and_orientation_are_preserved_through_aggregator(self):
+        try:
+            strut = find_strut()
+        except SystemExit as exc:
+            self.skipTest(str(exc))
+        with TemporaryDirectory() as directory:
+            script = Path(directory) / "beam.tcl"
+            script.write_text("""wipe
+model BasicBuilder -ndm 3 -ndf 6
+node 1 0 0 0
+node 2 5 0 0
+uniaxialMaterial Elastic 1 200e9
+uniaxialMaterial Elastic 2 30e9
+section Fiber 3 -GJ 10000 {
+    patch rect 1 2 2 -0.25 -0.1 -0.2 0.1
+    patch rect 1 4 2 -0.2 -0.01 0.2 0.01
+    patch rect 1 2 2 0.2 -0.1 0.25 0.1
+}
+section Aggregator 4 2 Vy -section 3
+geomTransf PDelta 5 0 0 1
+element dispBeamColumn 6 1 2 3 4 5
+""")
+            model = ProbeEngine(StrutCLI(strut)).inspect(script)
+            geometry = model.geometry.to_json()
+            beam = geometry["elements"][0]
+            self.assertEqual(beam["vecxz"], [0, 0, 1])
+            self.assertEqual(beam["section"], "4")
+            self.assertEqual(beam["profile"], "3")
+            profile = geometry["profiles"][beam["profile"]]
+            self.assertEqual(profile["materials"], ["1", "1", "1"])
+            self.assertEqual(
+                profile["loops"][1],
+                [[-0.2, -0.01], [0.2, -0.01], [0.2, 0.01], [-0.2, 0.01]],
+            )
+
+    def test_remove_recorders_keeps_gui_frames_and_capture(self):
+        try:
+            strut = find_strut()
+        except SystemExit as exc:
+            self.skipTest(str(exc))
+        events = []
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            script = root / "two_stages.tcl"
+            script.write_text(
+                """wipe
+model BasicBuilder -ndm 1 -ndf 1
+node 1 0
+node 2 1
+fix 1 1
+uniaxialMaterial Elastic 1 128
+element truss 1 1 2 1 1
+timeSeries Linear 1
+pattern Plain 1 1 {load 2 8}
+constraints Plain
+numberer Plain
+system BandGeneral
+algorithm Linear
+integrator LoadControl 1
+analysis Static
+recorder Node -file user.out -time -node 2 -dof 1 disp
+analyze 2
+remove recorders
+remove recorders
+analyze 2
+"""
+            )
+            output = root / "run"
+            output.mkdir()
+            cancel = Event()
+            timer = Timer(10, cancel.set)
+            timer.start()
+            try:
+                code = ProbeEngine(StrutCLI(strut)).run(
+                    script,
+                    output,
+                    events.append,
+                    cancel,
+                    1,
+                    {
+                        "nodeDisplacement": CaptureOption(),
+                        "supportReaction": CaptureOption(),
+                    },
+                )
+            finally:
+                timer.cancel()
+
+            self.assertEqual(code, 0, [e.text for e in events if isinstance(e, Log)])
+            user_rows = (output / "user.out").read_text().splitlines()
+            self.assertEqual([float(row.split()[0]) for row in user_rows], [1, 2])
+
+        self.assertEqual(sum(isinstance(e, Model) for e in events), 1)
+        stages = [(e.call, e.rc, e.frames) for e in events if isinstance(e, Analyze)]
+        self.assertEqual(stages, [(1, 0, 2), (2, 0, 4)])
+        frames = [e for e in events if isinstance(e, Frame)]
+        self.assertEqual([e.time for e in frames], [1, 2, 3, 4])
+        self.assertEqual(
+            [e.reaction for e in frames], [(-8 * t, 0, 0) for t in range(1, 5)]
+        )
+        for field in ("nodeDisplacement", "supportReaction"):
+            rows = [
+                (e.step, e.time)
+                for e in events
+                if isinstance(e, CaptureRow) and e.field == field
+            ]
+            self.assertEqual(rows, [(0, 1), (1, 2), (2, 3), (3, 4)])
+        self.assertFalse([e for e in events if isinstance(e, CaptureStopped)])
+        active = [
+            recorder["active"]
+            for e in events
+            if isinstance(e, CaptureMetadata)
+            for recorder in e.definitions.get("fileRecorders", [])
+            if recorder["name"] == "user.out"
+        ]
+        self.assertEqual(active, [True, False])

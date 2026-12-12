@@ -258,7 +258,7 @@
 .ed .ed-marks mark {
   color: transparent;
   background: color-mix(in srgb, var(--st-warning) 30%, transparent);
-  border-radius: 2px;
+  border-radius: 0;
 }
 .ed .ed-marks mark.is-current {
   background: color-mix(in srgb, var(--st-warning) 60%, transparent);

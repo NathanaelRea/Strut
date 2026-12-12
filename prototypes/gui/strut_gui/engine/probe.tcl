@@ -1,9 +1,28 @@
 namespace eval ::strut_gui {
     variable domain 0
+    variable coupons {}
+    proc coupon {cmd code result op} {
+        variable coupons
+        if {$code != 0} return
+        lassign $cmd _ kind tag
+        if {$kind in {Steel01 Steel02 Concrete01 Concrete02} && [string is integer -strict $tag]} {
+            foreach v [lrange $cmd 3 end] {
+                if {![string is double -strict $v]} return
+            }
+            dict set coupons $tag [list $kind {*}[lrange $cmd 3 end]]
+        }
+    }
     variable armed 0
+    variable rearm 0
+    variable guiRecorders {}
     variable eventPath {}
     variable sectionTag {}
     variable sectionBases {}
+    variable shellSections {}
+    variable wallElements {}
+    variable planarElements {}
+    variable shellLayers {}
+    variable shellPlates {}
     variable recipes {}
     variable patterns {}
     variable literalLoads {}
@@ -18,6 +37,8 @@ namespace eval ::strut_gui {
     variable fileRecorders {}
     proc recorder_removal {cmd code result op} {
         variable fileRecorders
+        variable armed
+        variable rearm
         if {$code != 0} { return }
         switch -- [lindex $cmd 1] {
             recorder {
@@ -26,6 +47,7 @@ namespace eval ::strut_gui {
             }
             recorders {
                 foreach tag [dict keys $fileRecorders] { dict set fileRecorders $tag active 0 }
+                set rearm $armed
             }
         }
     }
@@ -78,6 +100,21 @@ namespace eval ::strut_gui {
     proc section_leave {cmd code result op} {
         variable sectionTag
         variable sectionBases
+        variable shellLayers
+        variable shellPlates
+        if {$code == 0} {
+            switch -exact -- [lindex $cmd 1] {
+                LayeredShell - LayeredShellThermal {
+                    dict set shellLayers $sectionTag [lrange $cmd 3 end]
+                }
+                ElasticMembranePlateSection {
+                    dict set shellPlates $sectionTag [list [lindex $cmd 5]]
+                }
+                PlateFiber - PlateFiberThermal {
+                    dict set shellPlates $sectionTag [list [lindex $cmd 4] [lindex $cmd 3]]
+                }
+            }
+        }
         if {$code == 0 && [lindex $cmd 1] eq "Aggregator"} {
             set at [lsearch -exact $cmd -section]
             if {$at >= 0} {
@@ -134,7 +171,46 @@ namespace eval ::strut_gui {
 
     proc element_created {cmd code result op} {
         variable springDirections
-        if {$code != 0 || [lindex $cmd 1] ni {zeroLength twoNodeLink}} {return}
+        variable shellSections
+        variable planarElements
+        if {$code != 0} {return}
+        set tag [lindex $cmd 2]
+        dict unset shellSections $tag
+        variable wallElements
+        dict unset wallElements $tag
+        dict unset planarElements $tag
+        if {[string match -nocase *mvlem* [lindex $cmd 1]] || [lindex $cmd 1] eq "E_SFI"} {
+            dict set wallElements $tag [lrange $cmd 3 end]
+        }
+        # Thickness and material argument indices from the OpenSees 3.8.0 parsers.
+        set planar [switch -exact -- [lindex $cmd 1] {
+            quad - stdQuad - enhancedQuad {list 7 9}
+            bbarQuad - mixedQuad - quadUP - bbarQuadUP {list 7 8}
+            quad8n {list 11 13}
+            quad9n {list 12 14}
+            tri6n {list 9 11}
+            9_4_QuadUP {list 12 13}
+            tri31 - Tri31 {list 6 8}
+            SSPquad - SSPQuad {list 9 7}
+            SSPquadUP - SSPQuadUP {list 8 7}
+            default {list}
+        }]
+        if {[llength $planar]} {
+            lassign $planar at material
+            dict set planarElements $tag [list [lindex $cmd $at] [lindex $cmd $material]]
+        }
+        switch -nocase -- [lindex $cmd 1] {
+            ShellDKGT - ShellNLDKGT - ShellNLDKGTThermal - ASDShellT3 {
+                dict set shellSections $tag [lindex $cmd 6]
+            }
+            Shell - ShellMITC4 - ShellMITC4Thermal - ShellDKGQ - ShellNLDKGQ - ASDShellQ4 {
+                dict set shellSections $tag [lindex $cmd 7]
+            }
+            ShellMITC9 {
+                dict set shellSections $tag [lindex $cmd 12]
+            }
+        }
+        if {[lindex $cmd 1] ni {zeroLength twoNodeLink}} {return}
         set start [lsearch -exact $cmd -dir]
         if {$start < 0} {return}
         set directions {}
@@ -260,10 +336,22 @@ namespace eval ::strut_gui {
                 }
             }
         }
+        variable shellSections
+        variable shellLayers
+        dict for {tag section} $shellSections {puts $stream "shell-section\t$tag\t$section"}
+        dict for {tag layers} $shellLayers {puts $stream "shell-layers\t$tag\t[join $layers \t]"}
+        variable shellPlates
+        dict for {tag plate} $shellPlates {puts $stream "shell-plate\t$tag\t[join $plate \t]"}
+        variable planarElements
+        variable wallElements
+        dict for {tag args} $wallElements {puts $stream "wall\t$tag\t[join $args \t]"}
+        dict for {tag planar} $planarElements {puts $stream "planar\t$tag\t[join $planar \t]"}
         dict for {tag base} $sectionBases {puts $stream "section-base\t$tag\t$base"}
         dict for {tag directions} $springDirections {
             puts $stream "spring\t$tag\t$directions"
         }
+        variable coupons
+        dict for {tag args} $coupons {puts $stream "coupon\t$tag\t[join $args \t]"}
         definitions $stream
         dict for {pattern _} $patterns {
             if {[catch {getNodeLoadTags $pattern} tags] || ![llength $tags]} { continue }
@@ -372,9 +460,12 @@ namespace eval ::strut_gui {
     proc before {inspect modeCount cmd op} {
         variable domain
         variable armed
+        variable rearm
+        variable guiRecorders
         variable workdir
         variable eventPath
         variable call
+        set resetReaction $rearm
         if {!$armed} {
             set ndm [model]
             if {$inspect} {
@@ -393,11 +484,17 @@ namespace eval ::strut_gui {
                 while {![file exists $eventPath]} { ::after 5 }
                 set dofs [lrange {1 2 3} 0 [expr {$ndm - 1}]]
                 if {$::strut_gui::legacyReactions && ![catch {getFixedNodes} fixed] && [llength $fixed]} {
-                    recorder Node -file [file join $workdir __gui_reaction_${domain}.out] -closeOnWrite -precision 17 -time -node {*}$fixed -dof {*}$dofs reaction
+                    lappend guiRecorders [list Node -file [file join $workdir __gui_reaction_${domain}.out] -closeOnWrite -precision 17 -time -node {*}$fixed -dof {*}$dofs reaction]
                 }
-                recorder Node -file $recorderPath -closeOnWrite -precision 17 -time -node {*}[getNodeTags] -dof {*}$dofs disp
-                source [file join $workdir __gui_capture_${domain}.tcl]
+                lappend guiRecorders [list Node -file $recorderPath -closeOnWrite -precision 17 -time -node {*}[getNodeTags] -dof {*}$dofs disp]
+                set rearm 1
             }
+        }
+        if {$rearm} {
+            # Keep the existing model, recorder pipes and frame counters.
+            foreach args $guiRecorders { recorder {*}$args }
+            source [file join $workdir __gui_capture_${domain}.tcl]
+            set rearm 0
         }
         incr call
         set stream [open [file join $workdir __gui_definitions_${call}.txt] w]
@@ -410,7 +507,7 @@ namespace eval ::strut_gui {
         } else {
             set steps null
         }
-        event [format {@@gui {"kind":"analyze-start","commandHex":"%s","steps":%s,"definitions":%s,"time":%s,"loadFactors":{%s}}} $command $steps $call [getTime] [load_factors]]
+        event [format {@@gui {"kind":"analyze-start","commandHex":"%s","steps":%s,"definitions":%s,"time":%s,"loadFactors":{%s},"resetReaction":%s}} $command $steps $call [getTime] [load_factors] $resetReaction]
     }
 
     proc after {cmd code result op} {
@@ -428,6 +525,8 @@ namespace eval ::strut_gui {
     proc wiped {cmd code result op} {
         variable domain
         variable armed
+        variable rearm
+        variable guiRecorders
         variable eventPath
         variable recipes
         variable patterns
@@ -438,6 +537,14 @@ namespace eval ::strut_gui {
         variable regions
         variable springDirections
         variable sectionBases
+        variable shellSections
+        variable shellLayers
+        set shellSections {}
+        set shellLayers {}
+        set ::strut_gui::shellPlates {}
+        set ::strut_gui::wallElements {}
+        set ::strut_gui::planarElements {}
+        set ::strut_gui::coupons {}
         set sectionBases {}
         set springDirections {}
         set series {}
@@ -454,6 +561,8 @@ namespace eval ::strut_gui {
         set eventPath {}
         incr domain
         set armed 0
+        set rearm 0
+        set guiRecorders {}
     }
 }
 
@@ -482,6 +591,7 @@ trace add execution analyze enter [list ::strut_gui::before $::strut_gui::inspec
 trace add execution analyze leave ::strut_gui::after
 trace add execution wipe leave ::strut_gui::wiped
 trace add execution analysis leave ::strut_gui::analysis_type
+trace add execution uniaxialMaterial leave ::strut_gui::coupon
 trace add execution section enter ::strut_gui::section_enter
 trace add execution section leave ::strut_gui::section_leave
 trace add execution pattern enter ::strut_gui::pattern_enter

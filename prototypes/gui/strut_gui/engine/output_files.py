@@ -71,7 +71,13 @@ class OutputFiles:
                     row = [float(fields[col]) for col in cols]
                 except (IndexError, ValueError):
                     continue
-                rows.append([value if isfinite(value) else 0.0 for value in row])
+                for col, value in zip(cols, row):
+                    if not isfinite(value):
+                        raise ValueError(
+                            f"Output {name!r} has a non-finite value "
+                            f"at row {index + 1}, column {col + 1}"
+                        )
+                rows.append(row)
         return {
             "name": name,
             "cols": cols,

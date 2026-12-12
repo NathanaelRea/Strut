@@ -95,7 +95,7 @@ the user sees and controls that set when they press Run.
 | Response of a picked element | Plot one result against another: moment against curvature at a section, stress against strain at a fibre picked on the section drawing, force against deformation of a spring or truss, base shear against roof displacement. The playhead rides along the loop. | Perform3D "Hysteresis Loops", SAP2000 hinge results, MIDAS fibre section window. |
 | Storey results | Shear, overturning moment, drift and displacement up the height, each with minimum, maximum and the current step, beside the input motion with a time marker. | ETABS "Combined Story Response". |
 | Section cuts | Cut through a group at a level or along a drawn line; read the six resultants on the cut over time; save the cut. Sum the forces of a selection without defining a cut. | ETABS "Draw Section Cuts", GSA assemblies, SeismoStruct cumulative option. |
-| Envelopes with where and when | Every view and table switches between the current step and the envelope, and each extreme says the step and place it occurred, with a jump to it. Open results at the step where the response peaks. | GSA enveloping, DIANA "Find extremes", opstool `absMax`. |
+| Envelopes with where and when | Every view and table switches between the current step and the envelope, and each extreme says the step and place it occurred, with a jump to it. Keep the current frame when paused and finish Follow live on the last step. | GSA enveloping, DIANA "Find extremes", opstool `absMax`. |
 | Reactions | Arrows with values at each support, and totals, at the playhead or as an envelope. | ETABS arrows or tabulated, SeismoStruct per support or total. |
 | Groups and storeys | Named groups (core walls, outriggers, a storey) from the model's sidecar file or made from a selection. They drive display, colour, isolation, cuts, table filters and the capture scope. | CSI groups, GSA assemblies, RFEM "Building Stories". |
 | Shell and wall results | Stress-resultant contours with a stated averaging choice; a wall read as one member with N, V and M. | ETABS, RFEM, DIANA, STKO; GSA assemblies. |
@@ -111,7 +111,7 @@ New feature folders, in addition to the table above:
 
 | Feature | Where | Holds |
 | --- | --- | --- |
-| capture sheet | dialog opened by Run, in `web/src/shell/` | The capture plan with its size, disk and time estimates. It lives in the shell because a feature must own a panel. |
+| capture sheet | dialog opened by Run options → Configure run…, in `web/src/shell/` | The capture plan with its size, disk and time estimates. It lives in the shell because a feature must own a panel. |
 | `member` | bottom dock | Member force diagrams for the selected member: detail view, stations, envelope. |
 | `response` | bottom dock | One result against another for the picked element; fibre picking on the section drawing. |
 | `storeys` | bottom dock | Storey profiles, section cuts and their histories. |

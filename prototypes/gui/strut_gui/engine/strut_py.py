@@ -154,10 +154,11 @@ def parse_python(path):
 def scan_python(path):
     tree = parse_python(path)
     if tree is None:
-        return False, []
+        return False, False, []
     nodes = list(ast.walk(tree))
     aliases = {"ops"}
-    names = set()
+    commands = {"model", "node", "mesh", "block2D", "block3D"}
+    names = {}
     dependencies = []
     dynamic_calls = {}
     for node in nodes:
@@ -182,12 +183,15 @@ def scan_python(path):
                 if module in {
                     "openseespy.opensees",
                     "strut.opensees",
-                } and alias.name in {"*", "model"}:
-                    names.add(alias.asname or "model")
+                }:
+                    if alias.name == "*":
+                        names.update({cmd: cmd for cmd in commands})
+                    elif alias.name in commands:
+                        names[alias.asname or alias.name] = alias.name
                 if module in {"openseespy", "strut"} and alias.name == "opensees":
                     aliases.add(alias.asname or "opensees")
-    model_calls = names | {f"{alias}.model" for alias in aliases}
-    creates = False
+    names.update({f"{alias}.{cmd}": cmd for alias in aliases for cmd in commands})
+    creates = geometry = False
     for node in nodes:
         if not isinstance(node, ast.Call):
             continue
@@ -195,7 +199,9 @@ def scan_python(path):
         head, dot, member = name.partition(".")
         name = dynamic_calls.get(head, head) + dot + member
         # Helpers may receive the shim as an ops parameter.
-        creates |= name in model_calls
+        if name in names:
+            creates |= names[name] == "model"
+            geometry |= names[name] != "model"
         if not node.args:
             continue
         arg = node.args[0]
@@ -232,7 +238,7 @@ def scan_python(path):
                     except ImportError:
                         continue
             dependencies.append(("module", module, node.lineno))
-    return creates, dependencies
+    return creates, geometry, dependencies
 
 
 def dotted(node):

@@ -12,17 +12,14 @@ CONTENT_TYPES = {
     ".html": "text/html",
     ".js": "text/javascript",
     ".css": "text/css",
+    ".woff2": "font/woff2",
     ".svg": "image/svg+xml",
     ".json": "application/json",
 }
 
 
 def geometry_json(geometry):
-    return {
-        **vars(geometry),
-        "elements": [vars(element) for element in geometry.elements],
-        "fixed": [vars(fixity) for fixity in geometry.fixed],
-    }
+    return geometry.to_json()
 
 
 def make_server(workspace: Workspace, web_root, port):
@@ -36,6 +33,8 @@ def make_server(workspace: Workspace, web_root, port):
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
             for name, value in (headers or {}).items():
                 self.send_header(name, str(value))
             self.end_headers()
@@ -50,11 +49,34 @@ def make_server(workspace: Workspace, web_root, port):
         def do_PUT(self):
             self.dispatch()
 
+        def valid_origin(self):
+            # Compare against the actual bound port, including ephemeral ports.
+            port = self.server.server_port
+            hosts = self.headers.get_all("Host", [])
+            if len(hosts) != 1:
+                return False
+            host = hosts[0].lower()
+            suffix = "" if port == 80 else f":{port}"
+            if host not in (f"127.0.0.1{suffix}", f"localhost{suffix}"):
+                return False
+            origins = self.headers.get_all("Origin", [])
+            # Non-browser clients and same-origin reads may omit Origin.
+            return not origins or origins == [f"http://{host}"]
+
         def dispatch(self):
-            url = urlsplit(self.path)
-            path = unquote(url.path)
-            query = parse_qs(url.query)
             try:
+                if not self.valid_origin():
+                    self.reply({"error": "Invalid local host or origin"}, 403)
+                    return
+                if self.command in ("POST", "PUT") and (
+                    len(self.headers.get_all("Content-Type", [])) != 1
+                    or self.headers.get_content_type() != "application/json"
+                ):
+                    self.reply({"error": "Expected application/json"}, 415)
+                    return
+                url = urlsplit(self.path)
+                path = unquote(url.path)
+                query = parse_qs(url.query)
                 if path.startswith("/api/"):
                     data = self.api(path, query)
                     if isinstance(data, tuple):
@@ -142,6 +164,7 @@ def make_server(workspace: Workspace, web_root, port):
                         body.get("threads"),
                         body.get("capture"),
                         body.get("steps"),
+                        preview_id=body.get("modelId"),
                     )
                     return plan
                 if path == "/api/runs":
@@ -304,7 +327,7 @@ def make_server(workspace: Workspace, web_root, port):
                 case ["metadata"]:
                     return workspace.model(model_id).metadata
                 case ["properties"]:
-                    return workspace.model(model_id).properties
+                    return workspace.model_properties(model_id)
                 case ["sections", tag]:
                     return workspace.section(model_id, tag)
                 case ["checks"]:

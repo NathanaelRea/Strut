@@ -1,22 +1,31 @@
-# Strut GUI prototype
+# Strut GUI
 
-> **PROTOTYPE. Throwaway code.** No test suite and minimal error handling.
-> Catalog hints and capture settings are stored locally.
-> Do not import it from the solver, the wheel, the tests or the benchmarks.
+The TypeScript workspace opens Tcl and OpenSeesPy scripts, previews their models,
+configures recording, and displays live and saved analysis results. The local
+Python service talks to the Strut CLI and the selected Python interpreter.
 
-## The question
+**Open only trusted scripts.** Model inspection and analysis execute the script
+with your local account's permissions. The mock API uses synthetic models and
+runs entirely in the browser.
 
-Can a GUI sit on Strut using only its public surfaces (the `strut` CLI and
-OpenSees Tcl and OpenSeesPy commands), and where do the seams go so the engine,
-transport and view can each be replaced on their own?
-
-It is a spike on structure, so there is one layout, not several UI variants.
+Browse the [screenshot gallery](../../docs/images/gui/README.md) for model, analysis and results workflows.
 
 ## Run it
 
+From the repository root, build the browser app with Node.js 22 or newer and pnpm 12.21.0.
+Repeat the build after changing TypeScript, CSS or HTML.
+
 ```bash
-uv run prototypes/gui/serve.py                 # real engine
-uv run prototypes/gui/serve.py --engine fake   # no solver needed
+pnpm --dir prototypes/gui/web install --frozen-lockfile
+pnpm --dir prototypes/gui/web build
+uv run prototypes/gui/serve.py --engine fake
+```
+
+Open the printed address. For a self-contained example, append
+`?api=mock&demo=1`. To run your own models, start the real engine instead.
+
+```bash
+uv run prototypes/gui/serve.py
 ```
 
 The real engine is `$STRUT_BIN`, else this checkout's `build/strut/strut`, else
@@ -35,7 +44,110 @@ Open the printed URL. Add `?api=mock` to run the page with no backend at all,
 `?debug=1` to show the store state, and `?renderer=canvas2d` to force the
 fallback renderer.
 
-`uv run prototypes/gui/check_seams.py` fails if a module imports across a seam.
+## Running an analysis
+
+Click **Run** or press Ctrl+Enter (Cmd+Enter on macOS). The arrow beside Run
+sets the default recording preset for future launches. **Auto** uses the
+recommended preset when a script has no previous settings. **Last** reuses
+that script's saved recording settings. Choose Quick, Standard or Full to
+override this behavior across scripts. The browser remembers your choice.
+
+Choose **Configure run…** from the same menu for a one-off configuration,
+the expected step count, recording scope and solver threads. Estimates load
+in the background. You can start while an estimate is pending. The service
+checks the actual request for storage and recorder limits and asks for
+confirmation before removing a stored run.
+
+Follow live displays completed frames while the solver advances. When a
+transfer takes longer than a step, the viewer skips ahead to the newest
+available step after the transfer finishes. Recorded intermediate frames are
+still available for scrubbing. Pause to keep the current frame selected.
+
+### Inspecting results
+
+**Solid model** draws members using their section patches and local axes,
+and walls using their thickness. Adjust **Solid opacity** from 0 to 100%
+to see inside. Edges and the selection stay visible. Models with over 10,000 elements start in
+the lighter line and surface view. Elements without a known outline or
+thickness stay in that view. Choose **Colour by** to distinguish material
+or section assignments. Press **F** to fit the selected member and **I** to
+isolate it. **Alt+H** restores hidden elements. Member diagrams and element
+contours temporarily switch to the line and surface view. The Canvas 2D
+fallback shows solid geometry up to 60,000 visible triangles. Use WebGL 2 for larger models.
+
+For plane elements with a declared thickness, choose **Isometric** to see
+the depth. **Front** returns to the XY plane. Higher-order elements use
+their midside nodes to draw the surface and its perimeter.
+
+Very slender planar meshes (aspect ratio 24:1 or greater) open with the
+narrow axis magnified. The viewport shows the factor, for example **X ×32**,
+and includes it in PNG exports. Choose **Reset to 1:1** for true proportions.
+This display setting leaves coordinates and recorded results unchanged.
+
+Use the previous and next selection arrows in the header to revisit a member
+or a whole selection. **Backspace** goes back and **Shift+Backspace** goes
+forward outside text fields. A new selection starts a new branch.
+
+Expand **Sections** in the model tree to preview a fibre section directly.
+In Inspector, **Enlarge** expands the section drawing. Hover over a fibre
+to read the local coordinates.
+
+Select a member to inspect forces along its local axis. The diagram identifies
+which stations are recorded and when the interior can be inferred from loading.
+Open **Member** for larger diagrams and **Numbers** for the station table.
+Select a shell to view a component on its face. Section and material buttons
+open the fibre drawing, layer stack or material properties. For Tcl models,
+the inspector runs separate cyclic tests for up to 64 distinct supported
+Steel01, Steel02, Concrete01 and Concrete02 definitions. Steel cycles reach
+one, two and four times nominal yield strain. Concrete unloads to zero strain
+after half the peak strain, peak strain and ultimate strain. These paths are
+references. Only recorded stress and strain describe the element's actual
+loading history. Other supported materials can show an idealized curve.
+
+For four-point shells, **Cells** shows recorded
+integration-point values by quadrant and **Smooth** estimates the field
+between them. **Envelope** shows bounds across steps. Individual extrema
+can occur at different times.
+
+During playback the sample label identifies the result being displayed.
+Pause at a specific step to check if it was recorded.
+
+Plots support more than eight series. Line patterns distinguish repeated
+colours. The Modes panel shows elapsed time and, after a successful solve,
+the last duration for that model and mode count.
+
+### Reopening large models
+
+The service keeps up to eight compressed inspection snapshots under
+`$XDG_CACHE_HOME/strut-gui/model-inspection-v1` (normally
+`~/.cache/strut-gui/model-inspection-v1`). Eligible Tcl models use literal
+declarations and traceable source files before the first analysis. On a
+reopen, the service verifies source, sidecar and engine file signatures.
+Changes or an unreadable snapshot trigger a fresh inspection. Dynamic Tcl
+and Python use live inspection. Launching always runs the solver.
+
+## Development and tests
+
+The build emits ES modules and copies the two HTML entry points and styles to
+`web/dist/`. The service exposes only that directory for static assets. Open
+`/kit.html` to inspect the shared controls. The browser has no runtime dependencies.
+
+```bash
+cd prototypes/gui/web
+pnpm exec playwright install chromium
+pnpm verify
+```
+
+`pnpm verify` checks formatting, import boundaries and TypeScript, runs the
+Python service tests, builds the app and runs Playwright. The HTTP adapter,
+API and viewport contracts, and table query parser also pass a separate
+strict TypeScript check. The real recorder test uses the same CLI lookup as
+the launcher and skips when no Strut binary is available.
+
+The browser tests start a fake service on loopback port 18875. They exercise
+the mock and HTTP adapters, Canvas 2D, and WebGL via software rendering.
+Set `CHROMIUM_PATH` to use an existing compatible Chromium executable.
+Run `pnpm format` to format TypeScript and build scripts.
 
 ## Seams
 
@@ -46,7 +158,7 @@ fallback renderer.
 │    │ ui/ kit    │ viewport/   │          │      │                            │
 │ state/   slices, frame cache, │          │ workspace.py  runs, events, frames│
 │    │     commands             │   HTTP   │      │ Engine protocol            │
-│ api/http.js │ api/mock.js     │ ◄──────► │ engine/ adapters and probe reader │
+│ api/http.ts │ api/mock.ts     │ ◄──────► │ engine/ adapters and probe reader │
 └───────────────────────────────┘          │      │ domain.py (plain data)     │
                                            └──────┼────────────────────────────┘
                                                   ▼
@@ -57,9 +169,9 @@ fallback renderer.
 | --- | --- | --- | --- |
 | Engine | `strut_gui/engine/__init__.py` `Engine` | `strut_cli`, `strut_py`, `fake` | drive `--session`, in-process `strut.opensees`, or OpenSees itself for overlays |
 | Transport | the HTTP contract below | `http_api.py` | move to a desktop shell or websockets |
-| Api (browser) | `web/src/contract.js` `Api` | `api/http.js`, `api/mock.js` | change transport without touching views |
-| Renderer | `web/src/viewport/renderer.js` | `webgl2` (default), `canvas2d` (fallback) | WebGPU, or a native shell |
-| Feature | `web/src/features/registry.js` | one folder per feature | add, drop or rewrite a panel alone |
+| Api (browser) | `web/src/contract.ts` `Api` | `api/http.ts`, `api/mock.ts` | change transport without touching views |
+| Renderer | `web/src/viewport/renderer.ts` | `webgl2` (default), `canvas2d` (fallback) | WebGPU, or a native shell |
+| Feature | `web/src/features/registry.ts` | one folder per feature | add, drop or rewrite a panel alone |
 
 Import rules, enforced by `check_seams.py`:
 
@@ -76,17 +188,20 @@ Browser (`web/src/`):
 
 | Folder | Holds | May import |
 | --- | --- | --- |
-| `main.js` | composition root; the only file that names Api adapters and the feature list | anything |
-| `contract.js` | types for the HTTP contract and the `Api` interface | nothing |
-| `api/` | `http.js`, `mock.js` | `contract.js` |
-| `state/` | app state, actions, frame cache, command registry. No DOM, no `fetch`; the `Api` is injected | `contract.js` |
+| `main.ts` | composition root; the only file that names Api adapters and the feature list | anything |
+| `contract.ts` | types for the HTTP contract and the `Api` interface | nothing |
+| `api/` | `http.ts`, `mock.ts` | `contract.ts` |
+| `state/` | app state, actions, frame cache, command registry. No DOM, no `fetch`; the `Api` is injected | `contract.ts` |
 | `ui/` | component kit: DOM only, no app state | `ui/` |
 | `viewport/` | renderers. Data in through methods, picks out through callbacks | `viewport/` |
 | `shell/` | window layout, docks, toolbar, status bar, command palette | `ui/`, `state/`, `shell/` |
-| `features/<name>/` | one feature: panels and commands | `ui/`, `state/`, its own folder; `viewport/renderer.js` for the viewport feature only |
+| `features/<name>/` | one feature: panels and commands | `ui/`, `state/`, its own folder; `viewport/renderer.ts` for the viewport feature only |
 
-Features never import each other, `api/`, `shell/` or `contract.js`. They talk
-through state.
+Feature modules communicate through state. The rules above cover runtime
+imports. Type-only imports also allow shared data types from `contract.ts`
+in features and the UI kit, `panels.ts` in features and the shell, and
+`features/registry.ts` in feature modules. Relative imports use the emitted
+`.js` extension so the browser can load them directly.
 Each feature owns `features/<name>/` and `styles/features/<name>.css`.
 
 ## How the engine adapter sees a model
@@ -159,10 +274,18 @@ Python model hints recognize `ops.model`, known shim aliases and imports of
 `model` or `*` from the shim. Both scans cache per-file hints and observed
 edges by mtime and size under the backend state directory.
 
-A file with incoming edges is `included`. An unreferenced file is `entry` if it
-or a reachable file contains a model command. Other unreferenced files are
-`fragment`. These roles are hints about execution. For example, the
-interactive Strut 0.1.3 binary can reject a differently cased Tcl source path
+The default picker shows model entry points. An unreferenced script qualifies
+when it and its dependencies collectively declare a model and create geometry
+with `node`, `block2D`, `block3D` or `mesh`. A file with incoming edges is
+`included`. Other files without both hints are classified as `fragment`.
+The catalog does not execute scripts to check these hints.
+
+Turn on **Show all files** in Quick Open or Scripts to include dependencies,
+fragments and scripts that failed inspection this session. Quick Open keeps
+your search when you change this setting. You can open a fragment for editing
+without executing it, or retry a model after fixing it. A successful inspection
+clears the failure flag. Dynamically generated commands may evade the static
+scan. The interactive Strut 0.1.3 binary can reject a differently cased Tcl source path
 that the static scan can resolve. A dependency cycle with no incoming route
 from an entry can contain only included files. The `roots` list includes an
 entry itself and lists all entries that reach a dependency.
@@ -277,6 +400,11 @@ are never synthesized for unavailable element families.
 
 ## HTTP contract (v1)
 
+Connect using `127.0.0.1` or `localhost` and the port printed by the launcher.
+The service validates the Host header and rejects any supplied Origin that
+does not match the local HTTP origin. All POST and PUT requests require
+`Content-Type: application/json`, including cancel and delete.
+
 Bodies are JSON unless marked binary. Errors are `{"error": str, "log"?: str}`
 with a 4xx or 5xx status. Inspect failures can also carry `file`, `line`, and
 `trace`. Python failures can also carry `frames: [{file, line, name}]`. Binary bodies are little-endian float32.
@@ -313,7 +441,7 @@ the UI shows as "not available".
 | `GET /api/runs/{id}/reactions` † | | `{nodes: [int], times: [number], fx: [number], fy: [number], fz: [number]}`, summed over the fixed nodes |
 | `GET /api/runs/{id}/outputs` | | `{outputs: [Output]}` |
 | `GET /api/runs/{id}/outputs/{name}?cols=0,3&maxRows=5000` | | `{name, cols: [int], rows: [[number]], totalRows, stride}` |
-| `POST /api/runs/{id}/cancel` | | `{}` |
+| `POST /api/runs/{id}/cancel` | `{}` | `{}` |
 
 `events` and `frames/meta` may hold the request for up to one second when
 nothing is new. `since` and `next` are cursors: pass the last `next` back.
@@ -381,6 +509,12 @@ Frames:
 - A `model` event starts a domain. After a `wipe`, geometry and frames describe
   the last domain that ran an analysis. Frame indices keep counting across
   domains, and frames below the latest `firstFrame` belong to an earlier domain.
+  Progress and analyze events already carry run-wide counts.
+- Tcl `remove recorders` stops user recorders. The probe restores its recorders
+  before the next analysis in the same domain without resetting frame indices.
+- Invalid displacement vectors fail the run before the affected frame is
+  published. Mode shapes follow the same finite float32 range checks.
+  Reading a non-finite recorder sample reports the output, row and column.
 - The node envelope route returns signed minima, maxima and absolute peaks in
   XYZ order, plus the maximum vector magnitude in the current domain. Its frame indices are
   absolute run indices, with the first occurrence used for ties. It returns 404
@@ -403,8 +537,11 @@ of the mandatory v1 displacement stream.
 
 ### Plan a run
 
-`POST /api/runs/plan {path, threads?, capture?, steps?}` inspects the model without
-executing its first `analyze`. It returns the following object.
+`POST /api/runs/plan {path, threads?, capture?, steps?, modelId?}` estimates
+recording from the displayed inspection snapshot when its ID matches the
+script. Otherwise it inspects the model up to the first `analyze`. The launch
+endpoint independently validates the current inputs. The estimate returns
+the following object.
 
 ```ts
 type CaptureOption = {
@@ -446,11 +583,11 @@ type Plan = {
 | `full` | Every available quantity | Same as standard. |
 | `none` | The mandatory v1 displacement stream only | The mandatory v1 displacement magnitude envelope only. |
 
-A plan request with no capture estimates its recommended preset. Standard is
-recommended when it fits, uses at most 128 MiB and adds at most 20 seconds
-of recorder time at the top of the estimated range. If size or recorder time
-is unknown, Standard is recommended for models with at most 5,000 elements
-when the known costs meet those limits. These limits leave room above the
+A plan request without capture settings tries Full, then Standard, then
+Quick. Full and Standard qualify when they fit, use at most 128 MiB and
+add at most 20 seconds of recorder time at the top of the estimated range.
+When costs are unknown, the same preference applies up to 5,000 elements
+if the known costs fit. You can explicitly choose a larger recording. These limits leave room above the
 4,320-element frame-grid's 10.8 MB and 1.2 seconds of added wall time and
 keep capture opt-in on the tower, where the measured known recorder
 contribution alone exceeded 20 seconds. An explicitly supplied capture
@@ -468,9 +605,10 @@ be toggled independently. It contains `rz` in planar three-DOF models and
 `rx, ry, rz` in spatial six-DOF models, for nodes with those DOFs. The
 translation stream retains its 3N layout.
 
-Fibre history and envelope plans are refused above 290,304 native values per
-step, 60 seconds of estimated recorder work at 207.9 ns per native value, or
-128 MiB of estimated saved fibre results. The per-step ceiling is four times
+The planner warns about fibre recordings above 60 seconds of estimated
+recorder work or 128 MiB of predicted results. You can still launch them
+when storage permits. Fibre history and envelope plans are refused above
+290,304 native values per step. The per-step ceiling is four times
 the largest calibrated case and also applies when the step count is unknown.
 Both history and envelope capture pay the native response cost on each step.
 A refused plan has `fits: false` and `refusal` on the plan and fibre row.
@@ -506,9 +644,8 @@ material metadata that Strut writes but the adapter strips.
 The run emits `{kind: "capture-stopped", field, reason, historyOnly, seq, ms}` for
 missing or invalid recorder data and when the disk guard drops history.
 It sacrifices the largest remaining optional history by bytes per step
-when free space drops below 128 MiB or saved capture crosses the estimated
-budget by 25% or 1 MiB, whichever is larger. A new margin gives smaller histories room
-to continue. Existing rows remain readable
+when free space drops below 128 MiB. The expected step count only informs
+the estimate. Existing rows remain readable
 and envelopes continue if requested. The Tcl session cannot remove a
 single recorder after analysis starts. The adapter drains its FIFO and drops
 new history, so disk use falls while solver-side recorder work continues.
@@ -684,7 +821,7 @@ saved in the directory exposed by `/api/meta.savedRunsDirectory`
 (`savedRunsDisplay` is the same path shortened for display: relative to the
 server's working directory when inside it, else with `~` for the home directory).
 `/api/meta.retention` exposes the budget. It defaults to
-the smaller of 20 GiB and one tenth of free space at startup. Set
+20 GiB. Free space is checked separately. Set
 `STRUT_GUI_RETENTION_BYTES` to override it. `GET /api/runs` keeps its
 `runs` array and adds `retention: {budgetBytes, usedBytes, wouldEvict, lastEvicted}`.
 Each run has `pinned`, `saved` and `bytes`. A plan reports the oldest eligible

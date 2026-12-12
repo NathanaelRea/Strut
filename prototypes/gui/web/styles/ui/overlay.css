@@ -160,6 +160,29 @@
   gap: var(--sp-3);
 }
 
+.ui-script-roots {
+  overflow-wrap: anywhere;
+}
+.ui-script-root {
+  display: flex;
+  gap: var(--sp-2);
+  align-items: center;
+  margin-bottom: var(--sp-2);
+}
+.ui-script-root > button {
+  max-width: 75%;
+}
+.ui-script-root > span {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+}
+
 /* ------------------------------------------------------------ Command palette */
 
 .ui-palette {
@@ -192,7 +215,8 @@
   display: inline-flex;
 }
 .ui-palette-input {
-  flex: 1 1 auto;
+  min-width: 0;
+  flex: 1 1 0;
   height: 100%;
   padding: 0;
   border: 0;
@@ -236,11 +260,17 @@
   flex: none;
   color: var(--fg-2);
 }
+/* The title keeps its full width; the detail only fills what is left. When both are long the title
+   stops at 70% so the end of the detail (folder, language) stays readable. */
 .ui-palette-title {
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.ui-palette-title:has(~ .ui-palette-detail) {
+  max-width: 70%;
+  font-weight: var(--fw-medium);
 }
 .ui-palette-hint-text {
   color: var(--muted);
@@ -252,6 +282,16 @@
   margin-left: auto;
   color: var(--muted);
   font-size: var(--fs-xs);
+}
+/* Basis 0: the detail never squeezes the title. rtl puts the ellipsis at the start, so a long
+   folder path shows its innermost folders; the inner <bdi dir="ltr"> keeps the text order. */
+.ui-palette-detail {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  direction: rtl;
+  text-align: right;
 }
 .ui-palette-row .ui-kbd {
   margin-left: auto;

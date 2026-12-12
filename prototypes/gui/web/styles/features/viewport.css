@@ -13,6 +13,29 @@
   background: var(--panel-2);
   overflow: hidden;
 }
+/* One row when it fits. Narrow panels drop the view icons (the View menu has them)
+   and wrap the section settings onto a second row instead of clipping them. */
+.vp .vp-toolbar {
+  container: vp-toolbar / inline-size;
+  flex-wrap: wrap;
+  height: auto;
+  min-height: 32px;
+  padding-block: 2px;
+  row-gap: 2px;
+}
+.vp .vp-views {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.vp .vp-toolbar [hidden] {
+  display: none;
+}
+@container vp-toolbar (max-width: 440px) {
+  .vp .vp-views {
+    display: none;
+  }
+}
 .vp .vp-toolbar[inert] {
   opacity: 0.5;
 }
@@ -23,6 +46,24 @@
 }
 .vp .vp-section-controls[hidden] {
   display: none;
+}
+/* Solid opacity: a compact icon + slider that appears next to the Solid model toggle. */
+.vp .vp-opacity-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+}
+.vp .vp-opacity-controls[hidden] {
+  display: none;
+}
+.vp .vp-opacity-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-2);
+}
+.vp .vp-opacity-icon svg {
+  width: 14px;
+  height: 14px;
 }
 .vp .vp-stage {
   position: relative;
@@ -69,6 +110,34 @@
 .vp .vp-legend[hidden] {
   display: none;
 }
+/* Held picture: the frame on screen lags the playhead while the next frame's data loads. A thin
+   bar fades in only after a short wait and lingers briefly, so loads that keep up never show it
+   and a run that keeps outpacing them shows it steadily rather than flashing every frame. */
+.vp .vp-legend::before,
+.vp .vp-eng-legend::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 6px;
+  right: 6px;
+  height: 2px;
+  border-radius: 0;
+  background: var(--accent);
+  opacity: 0;
+  transition: opacity 120ms linear 400ms;
+  pointer-events: none;
+}
+.vp .vp-legend.is-held::before,
+.vp .vp-eng-legend.is-held::before {
+  opacity: 0.7;
+  transition-delay: 250ms;
+}
+@media (prefers-reduced-motion: reduce) {
+  .vp .vp-legend::before,
+  .vp .vp-eng-legend::before {
+    transition-duration: 0s;
+  }
+}
 .vp .vp-legend-title {
   display: flex;
   flex-wrap: wrap;
@@ -93,7 +162,7 @@
   height: 128px;
   margin: 6px 0;
   border: 1px solid var(--line);
-  border-radius: 1px;
+  border-radius: 0;
 }
 .vp .vp-legend-ticks {
   display: flex;
@@ -181,7 +250,7 @@
   line-height: var(--lh-tight);
   color: var(--tip-fg);
   background: var(--tip-bg);
-  border-radius: var(--r-2);
+  border-radius: 0;
   pointer-events: none;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
@@ -271,7 +340,7 @@
   white-space: pre-line;
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 4px;
+  border-radius: 0;
   padding: var(--sp-2);
   color: var(--fg);
   font-size: var(--fs-xs);
@@ -299,3 +368,11 @@
   background:#1292bd;
 }
 .vp .vp-diagram-signs span + span::before { background:#e66126; }
+.vp .vp-profile {
+  position: absolute;
+  top: var(--sp-3);
+  left: var(--sp-3);
+  z-index: 2;
+  background: var(--panel);
+  font-variant-numeric: tabular-nums;
+}

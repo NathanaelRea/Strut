@@ -158,8 +158,19 @@
   right: 1px;
   top: 6px;
   height: 2px;
-  border-radius: 1px;
+  border-radius: 0;
   background: var(--sw);
+}
+.plots-swatch[data-dash="1"]::after,
+.plots-swatch[data-dash="2"]::after,
+.plots-swatch[data-dash="3"]::after {
+  height: 0;
+  border-top: 2px dashed var(--sw);
+  border-radius: 0;
+  background: none;
+}
+.plots-swatch[data-dash="2"]::after {
+  border-top-style: dotted;
 }
 .plots-swatch.is-off::after {
   opacity: 0.25;
@@ -435,3 +446,6 @@
 
 .plots-cut-row { height: auto; min-height: 24px; padding-block: 3px; }
 .plots-cut-row .plots-c-name { white-space: normal; overflow-wrap: anywhere; }
+.plots-num.is-stale {
+  transition: color var(--t-fast) var(--ease) 240ms;
+}

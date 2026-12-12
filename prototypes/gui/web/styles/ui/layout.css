@@ -1,5 +1,6 @@
-/* SplitPane, Dock, Toolbar, StatusBar, PanelHeader. Panels butt against each other
-   along 1 px lines; there are no gutters and no cards. */
+/* SplitPane, Dock, Toolbar, StatusBar, PanelHeader. Inside a split, panels butt against
+   each other along 1 px lines. The app shell (styles/workspace.css) turns its own top-level
+   docks into cards separated by --gutter. */
 
 /* ------------------------------------------------------------ SplitPane */
 
@@ -435,6 +436,6 @@
   outline-offset: -2px;
 }
 
-.ui-toolbar-overflow { position: fixed; pointer-events: auto; inset: auto; margin: 0; padding: 6px; max-width: min(360px, 95vw); border: 1px solid var(--line); border-radius: 5px; background: var(--panel); color: var(--fg); }
+.ui-toolbar-overflow { position: fixed; pointer-events: auto; inset: auto; margin: 0; padding: 6px; max-width: min(360px, 95vw); border: 1px solid var(--line); border-radius: 0; background: var(--panel); color: var(--fg); }
 .ui-toolbar-overflow:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
 .ui-long-text { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }

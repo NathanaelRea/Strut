@@ -115,6 +115,10 @@ class DispatchEngine:
     def inspect(self, script, count=0, cancel=None):
         return self.for_script(script).inspect(script, count, cancel)
 
+    def model_properties(self, model):
+        # Only Tcl snapshots carry the numeric recipes for isolated tests.
+        return self.default.model_properties(model)
+
     def layouts(self, model, capture):
         return self.default.layouts(model, capture)
 

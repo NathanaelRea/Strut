@@ -3,17 +3,29 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#fbfbfc" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#111417" media="(prefers-color-scheme: dark)" />
+    <meta name="description" content="Strut: check, run and inspect OpenSees models." />
     <title>Strut</title>
-    <link rel="icon" href="data:," />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cstyle%3Erect%7Bfill:%23000%7Dpath%7Bfill:%23fff%7D@media (prefers-color-scheme:dark)%7Brect%7Bfill:%23fff%7Dpath%7Bfill:%23000%7D%7D%3C/style%3E%3Crect width='32' height='32'/%3E%3Cpath d='M9 6h14v4H13v4h10v12H9v-4h10v-4H9z'/%3E%3C/svg%3E"
+    />
+    <link rel="preload" href="fonts/ibm-plex-sans-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="styles/fonts.css" />
     <link rel="stylesheet" href="styles/tokens.css" />
     <link rel="stylesheet" href="styles/ui/index.css" />
     <link rel="stylesheet" href="styles/app.css" />
     <link rel="stylesheet" href="styles/shell.css" />
+    <link rel="stylesheet" href="styles/features/capture.css" />
+    <link rel="stylesheet" href="styles/features/run.css" />
     <link rel="stylesheet" href="styles/features/scripts.css" />
     <link rel="stylesheet" href="styles/features/browser.css" />
     <link rel="stylesheet" href="styles/features/viewport.css" />
     <link rel="stylesheet" href="styles/features/transport.css" />
     <link rel="stylesheet" href="styles/features/inspector.css" />
+    <link rel="stylesheet" href="styles/features/inspector-diagrams.css" />
     <link rel="stylesheet" href="styles/features/console.css" />
     <link rel="stylesheet" href="styles/features/editor.css" />
     <link rel="stylesheet" href="styles/features/plots.css" />
@@ -23,9 +35,16 @@
     <link rel="stylesheet" href="styles/features/member.css" />
     <link rel="stylesheet" href="styles/features/response.css" />
     <link rel="stylesheet" href="styles/features/storeys.css" />
+    <link rel="stylesheet" href="styles/workspace.css" />
     <script type="module" src="src/main.js"></script>
   </head>
   <body>
-    <div id="app"></div>
+    <div id="app">
+      <div class="app-boot" role="status" aria-live="polite">
+        <span class="shell-brand-mark shell-brand-mark--lg" aria-hidden="true">S</span>
+        <span>Loading Strut…</span>
+        <noscript>Strut needs JavaScript to run.</noscript>
+      </div>
+    </div>
   </body>
 </html>

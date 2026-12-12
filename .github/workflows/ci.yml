@@ -73,6 +73,37 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
+  gui:
+    name: GUI checks and browser tests
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      STRUT_BIN: ${{ github.workspace }}/build/strut/strut_tests
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: actions/download-artifact@v8
+        with:
+          name: strut-cli
+          path: build/strut
+      - run: |
+          chmod +x "$STRUT_BIN"
+          .github/scripts/install_runtime_numerics.sh
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: prototypes/gui/web/package.json
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: prototypes/gui/web/pnpm-lock.yaml
+      - working-directory: prototypes/gui/web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm exec playwright install --with-deps chromium --only-shell
+          pnpm verify
+
   mojo-unit:
     name: Standalone Mojo units (${{ matrix.shard }})
     runs-on: ubuntu-latest

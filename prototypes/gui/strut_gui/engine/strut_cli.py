@@ -4,12 +4,17 @@ import json
 import math
 import os
 import re
+import shutil
+import stat
 import subprocess
 from array import array
 from bisect import bisect_right
 from collections import Counter, defaultdict
+from contextlib import suppress
 from dataclasses import dataclass
+from functools import lru_cache
 from hashlib import sha256
+from io import BytesIO
 from itertools import islice
 from math import cos, dist, fsum, radians, sin
 from pathlib import Path
@@ -38,6 +43,7 @@ from ..domain import (
     Progress,
     TclError,
     fiber_refusal,
+    section_profile_key,
 )
 
 PROBE = Path(__file__).with_name("probe.tcl")
@@ -47,6 +53,115 @@ FLOAT32_MAX = float.fromhex("0x1.fffffep127")
 def tcl_string(path):
     # Hex keeps arbitrary filenames out of Tcl syntax.
     return f"[encoding convertfrom utf-8 [binary decode hex {os.fsencode(path).hex()}]]"
+
+
+# Independent zero-rate cyclic tests run in a separate Strut process.
+_COUPON_COUNTS = {
+    "Steel01": (3, 7),
+    "Steel02": (3, 6, 10, 11),
+    "Concrete01": (4,),
+    "Concrete02": (7,),
+}
+
+
+def _coupon_definition(fields):
+    """Only re-emit supported, finite numeric arguments. Never execute model text."""
+    if (
+        not fields
+        or fields[0] not in _COUPON_COUNTS
+        or len(fields) - 1 not in _COUPON_COUNTS[fields[0]]
+    ):
+        return None
+    try:
+        params = tuple(map(float, fields[1:]))
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not all(map(math.isfinite, params)) or not params[1]:
+        return None
+    return (fields[0], *params)
+
+
+def _coupon_strains(recipe):
+    kind, a, b = recipe[:3]
+    if kind.startswith("Steel"):
+        e = abs(a / b)
+        targets = [e, -e, 2 * e, -2 * e, 4 * e, -4 * e, 0]
+    else:
+        e = abs(b)
+        targets = [-e / 2, 0, -e, 0, -abs(recipe[4]), 0]
+    if not e or not all(math.isfinite(v) for v in targets):
+        return []
+    points = [0.0]
+    for end in targets:
+        start = points[-1]
+        points.extend(start + (end - start) * i / 24 for i in range(1, 25))
+    return points if all(map(math.isfinite, points)) else []
+
+
+@lru_cache(maxsize=8)
+def _coupon_cycles(binary, recipes):
+    # Bound both the amount of work per model and the lifetime of the child.
+    script = ["model TestUniaxial 1"]
+    paths = {}
+    for tag, recipe in enumerate(recipes, 1):
+        points = _coupon_strains(recipe)
+        if not points:
+            continue
+        paths[tag] = points
+        args = " ".join(map(str, recipe[1:]))
+        path = " ".join(map(str, points))
+        script += [
+            "catch {",
+            f"uniaxialMaterial {recipe[0]} {tag} {args}",
+            f"uniaxialTest {tag}",
+            "set curve {}",
+            f"foreach e {{{path}}} {{",
+            "strainUniaxialTest $e",
+            "lappend curve [stressUniaxialTest]",
+            "}",
+            f'puts "{tag} $curve"',
+            "}",
+        ]
+    if not paths:
+        return {}
+    try:
+        with TemporaryDirectory(prefix="strut-coupon-") as directory:
+            source = Path(directory) / "cycle.tcl"
+            source.write_text("\n".join(script) + "\n")
+            proc = subprocess.run(
+                [binary, "--interactive-tcl", str(source), "--output", directory],
+                cwd=directory,
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=4,
+            )
+        values = {tag: [] for tag in paths}
+        for row in proc.stdout.splitlines():
+            tag, *stress = row.split()
+            values[int(tag)].extend(map(float, stress))
+        return {
+            recipes[i - 1]: list(zip(points, values[i], strict=True))
+            for i, points in paths.items()
+            if len(values[i]) == len(points) and all(map(math.isfinite, values[i]))
+        }
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        return {}
+
+
+def _tested_properties(binary, properties):
+    materials = properties["materials"]
+    recipes = [_coupon_definition(m.get("_testArgs")) for m in materials]
+    unique = tuple(dict.fromkeys(r for r in recipes if r))[:64]
+    results = _coupon_cycles(binary, unique) if unique else {}
+    rows = []
+    for m, r in zip(materials, recipes, strict=True):
+        row = dict(m)
+        row.pop("_testArgs", None)
+        if r in results:
+            row["cyclicTest"] = results[r]
+        rows.append(row)
+    return {**properties, "materials": rows}
 
 
 class StrutCLI:
@@ -117,6 +232,20 @@ class StrutCLI:
         return result
 
 
+def modal_memory_low(pid):
+    """Leave headroom if a large eigensolve falls back to dense assembly on Linux."""
+    try:
+        status = Path(f"/proc/{pid}/status").read_text()
+        resident = re.search(r"^VmRSS:\s+(\d+)", status, re.MULTILINE)
+        if not resident or int(resident[1]) < 1024**2:
+            return False
+        memory = Path("/proc/meminfo").read_text()
+        available = re.search(r"^MemAvailable:\s+(\d+)", memory, re.MULTILINE)
+        return bool(available and int(available[1]) < 2 * 1024**2)
+    except OSError:
+        return False
+
+
 class ProbeEngine:
     """Run a language probe using the shared recorder and model protocol."""
 
@@ -131,6 +260,20 @@ class ProbeEngine:
 
     def estimate_steps(self, script):
         return self.probe.estimate_steps(script)
+
+    def model_properties(self, model):
+        if isinstance(self.probe, StrutCLI):
+            return _tested_properties(self.binary, model.properties)
+        return model.properties
+
+    def inspection_signature(self):
+        return adapter_signature(self)
+
+    def inspection_inputs(self, script):
+        return literal_inputs(script)
+
+    def revalidate_inspection(self, files):
+        return dependency_signature(files)
 
     def inspect(self, script, count=0, cancel=None):
         model = None
@@ -157,6 +300,10 @@ class ProbeEngine:
                 inspect=True,
                 count=count,
             )
+            if count and code == -9:
+                raise ValueError(
+                    "The operating system stopped the modal solver. Check available memory before retrying."
+                )
             if code or model is None:
                 if diagnostic is not None:
                     raise InspectError(diagnostic, "\n".join(logs))
@@ -175,7 +322,10 @@ class ProbeEngine:
                             f"The engine returned eigenvalue {eigenvalue} for mode {index}"
                         )
                     values = (float(value) for line in stream for value in line.split())
-                    model.shapes[index] = pack_vectors(values, model.geometry)
+                    try:
+                        model.shapes[index] = pack_vectors(values, model.geometry)
+                    except ValueError as exc:
+                        raise ValueError(f"Invalid mode shape {index}: {exc}") from exc
                 frequency = math.sqrt(eigenvalue) / math.tau
                 model.modes.append(
                     {
@@ -218,8 +368,16 @@ class ProbeEngine:
             reader = _RunReader(script, workdir, selector, emit, inspect, capture or {})
             reader.register(process.stdout.fileno(), "stdout")
             reader.register(process.stderr.fileno(), "stderr")
+            next_memory_check = 0.0
             try:
                 while reader.has_process_streams or process.poll() is None:
+                    if count and monotonic() >= next_memory_check:
+                        next_memory_check = monotonic() + 0.1
+                        if modal_memory_low(process.pid):
+                            raise ValueError(
+                                "Mode computation stopped with less than 2 GiB of available memory. "
+                                "Close other applications or use a smaller model."
+                            )
                     if cancel.is_set() and process.poll() is None:
                         process.terminate()
                         try:
@@ -421,6 +579,9 @@ class _RunReader:
                     )
                     os.link(path, self.workdir / f"__gui_events_{data['domain']}.pipe")
             case "analyze-start":
+                if data.get("resetReaction") and self.reaction_stream is not None:
+                    self.reaction_stream.close()
+                    self.reaction_stream = None
                 self.call += 1
                 if self.geometry is not None:
                     path = self.workdir / f"__gui_definitions_{data['definitions']}.txt"
@@ -478,16 +639,19 @@ class _RunReader:
                         (self.workdir / f"__gui_stage_{data['call']}.ack").touch()
 
     def frame(self, line):
-        width = self.geometry.ndm
         fields = line.split()
-        if len(fields) != 1 + width * len(self.geometry.nodeIds):
-            return
         try:
+            if not fields:
+                raise ValueError("Empty recorder row")
             time = float(fields[0])
+            if not math.isfinite(time):
+                raise ValueError(f"Non-finite time {time}")
             values = pack_vectors(map(float, fields[1:]), self.geometry)
-        except ValueError:
-            return
-        self.time = time if math.isfinite(time) else 0.0
+        except ValueError as exc:
+            raise ValueError(
+                f"Invalid displacement recorder row {self.frames + 1}: {exc}"
+            ) from exc
+        self.time = time
         self.emit(Frame(self.time, values, self.reaction(time)))
         if self.displacement:
             self.emit(CaptureRow("nodeDisplacement", self.frames, self.time, values))
@@ -604,10 +768,12 @@ class _RunReader:
 
 def pack_vectors(numbers, geometry):
     width = geometry.ndm
-    values = array(
-        "f",
-        (value if -FLOAT32_MAX <= value <= FLOAT32_MAX else 0.0 for value in numbers),
-    )
+    values = array("f")
+    for index, value in enumerate(numbers, 1):
+        if not -FLOAT32_MAX <= value <= FLOAT32_MAX:
+            reason = "outside float32 range" if math.isfinite(value) else "non-finite"
+            raise ValueError(f"Vector component {index} is {reason} ({value})")
+        values.append(value)
     if len(values) != width * len(geometry.nodeIds):
         raise ValueError("Vector width does not match geometry")
     if width != 3:
@@ -676,15 +842,51 @@ def read_model(workdir, data):
     constraints = defaultdict(list)
     spring_directions = {}
     section_bases = {}
+    shell_sections = {}
+    shell_layers = {}
+    shell_plates = {}
+    walls = {}
+    planar = {}
     recipes = defaultdict(list)
+    coupons = {}
     for line in metadata.decode().splitlines():
         category, *fields = line.split("\t")
-        if category == "constraint":
+        if category == "coupon":
+            tag, *args = fields
+            coupons[tag] = args
+        elif category == "constraint":
             kind, retained, follower = fields
             constraints[kind, int(retained)].append(int(follower))
         elif category == "fiber":
             tag, *command = fields
             recipes[tag].append(command)
+        elif category == "shell-section":
+            tag, section = fields
+            shell_sections[int(tag)] = section
+        elif category == "shell-plate":
+            tag, thickness, *materials = fields
+            shell_plates[tag] = {"thickness": float(thickness)}
+            if materials:
+                shell_plates[tag]["material"] = materials[0]
+        elif category == "wall":
+            tag, *args = fields
+            walls[int(tag)] = args
+        elif category == "planar":
+            tag, thickness, material = fields
+            with suppress(ValueError):
+                planar[int(tag)] = float(thickness), material
+        elif category == "shell-layers":
+            tag, count, *layers = fields
+            n = int(count)
+            if len(layers) == 2 and 0 < n <= 10000:
+                layers = [layers[0], float(layers[1]) / n] * n
+            if len(layers) == 2 * n:
+                shell_layers[tag] = [
+                    {"material": material, "thickness": float(thickness)}
+                    for material, thickness in zip(
+                        layers[::2], layers[1::2], strict=True
+                    )
+                ]
         elif category == "section-base":
             tag, base = fields
             section_bases[tag] = base
@@ -709,8 +911,14 @@ def read_model(workdir, data):
     for row in model["geometry"]["elements"]:
         tag = int(row.pop("name"))
         kind = row.pop("type")
+        if tag in shell_sections and "shell" in kind.lower():
+            row.setdefault("section", shell_sections[tag])
         if tag in spring_directions:
             row["directions"] = spring_directions[tag]
+        if tag in planar:
+            # OpenSees prints these for most planar elements; Strut does not.
+            row.setdefault("thickness", planar[tag][0])
+            row.setdefault("material", planar[tag][1])
         tags = list(map(int, row.pop("nodes")))
         element = {"id": tag, "type": kind, "nodes": tags, "props": row}
         if len(tags) == 2 and all(node in nodes for node in tags):
@@ -721,7 +929,7 @@ def read_model(workdir, data):
         ndm,
         data["tags"],
         coords,
-        [Element(ele["id"], ele["type"], ele["nodes"]) for ele in elements.values()],
+        [],
         [Fixity(node, dofs) for node, dofs in fixed.items()],
         masses,
         [
@@ -741,10 +949,21 @@ def read_model(workdir, data):
             property_row(row) for row in source.get("crdTransformations", [])
         ],
     }
+    for m in properties["materials"]:
+        if (
+            m["kind"] == "uniaxial"
+            and m["tag"] in coupons
+            and coupons[m["tag"]][0] == m["type"]
+        ):
+            m["_testArgs"] = coupons[m["tag"]]
     fibers = {}
     for row in source.get("sections", []):
         section = property_row(row)
         tag = section["tag"]
+        if tag in shell_layers:
+            section["layers"] = shell_layers[tag]
+        if tag in shell_plates:
+            section.update(shell_plates[tag])
         if tag in section_bases:
             section["baseSection"] = section_bases[tag]
         if "fibers" in section:
@@ -760,6 +979,12 @@ def read_model(workdir, data):
             fibers[tag] = values
             section["fiberCount"] = len(values) // 4
         properties["sections"].append(section)
+    sections = {section["tag"]: section for section in properties["sections"]}
+    geometry.profiles = section_profiles(sections, recipes, ndm)
+    geometry.elements = viewer_elements(
+        elements, sections, properties["transforms"], geometry.profiles
+    )
+    add_wall_profiles(geometry, walls)
     details = make_details(
         geometry, nodes, elements, properties, fibers, bool(data["transient"])
     )
@@ -952,6 +1177,199 @@ def add_loads(nodes, pattern, tags, values):
 
 def property_row(row):
     return {**row, "tag": str(row["name"])}
+
+
+def patch_outline(command):
+    _, kind, _, _, _, *args = command
+    coords = list(map(float, args))
+    if not all(map(math.isfinite, coords)):
+        return []
+    if kind == "rect":
+        y, z, end_y, end_z = coords[:4]
+        low_y, high_y = sorted((y, end_y))
+        low_z, high_z = sorted((z, end_z))
+        return [[[low_y, low_z], [high_y, low_z], [high_y, high_z], [low_y, high_z]]]
+    if kind == "quad":
+        return [[coords[i : i + 2] for i in range(0, 8, 2)]]
+    if kind != "circ":
+        return []
+
+    y, z, inner, outer, *angles = coords
+    start, end = angles or (0, 360)
+    sweep = min(end - start, 360)
+    if sweep <= 0 or not 0 <= inner < outer:
+        return []
+
+    def arc(radius, first, last, segments, closed=False):
+        angles = (
+            radians(first + (last - first) * i / segments)
+            for i in range(segments if closed else segments + 1)
+        )
+        return [[y + radius * cos(angle), z + radius * sin(angle)] for angle in angles]
+
+    if inner == 0 and sweep == 360:
+        return [arc(outer, start, start + sweep, 32, closed=True)]
+    # Split wide annular patches into simple polygons so no polygon fills the hole.
+    pieces = math.ceil(sweep / 90) if inner else 1
+    segments = max(2, math.ceil(sweep / pieces / 11.25))
+    loops = []
+    for i in range(pieces):
+        first = start + sweep * i / pieces
+        last = start + sweep * (i + 1) / pieces
+        loop = arc(outer, first, last, segments)
+        loop.extend(arc(inner, last, first, segments) if inner else [[y, z]])
+        loops.append(loop)
+    return loops
+
+
+def section_profiles(sections, recipes, ndm):
+    profiles = {}
+    if ndm != 3:
+        return profiles
+
+    vertex_budget = 32768
+    for tag in sections:
+        loops, materials = [], []
+        for command in recipes.get(tag, ()):
+            if command[0] != "patch":
+                continue
+            outlines = patch_outline(command)
+            loops.extend(outlines)
+            materials.extend([command[2]] * len(outlines))
+            if len(loops) > 128:
+                break
+        if not loops or len(loops) > 128:
+            continue
+        vertices = sum(map(len, loops))
+        if vertices <= vertex_budget:
+            profiles[tag] = {"loops": loops, "materials": materials}
+            vertex_budget -= vertices
+    return profiles
+
+
+def shell_properties(section):
+    layers = section.get("layers", [])
+    thickness = section.get("thickness")
+    if thickness is None and layers:
+        thickness = fsum(float(layer["thickness"]) for layer in layers)
+    thickness = float(thickness) if thickness is not None else None
+    materials = {str(layer["material"]) for layer in layers if "material" in layer}
+    material = section.get("material")
+    if material is None and len(materials) == 1:
+        material = next(iter(materials))
+    return thickness if thickness and math.isfinite(
+        thickness
+    ) and thickness > 0 else None, material
+
+
+def add_wall_profiles(geometry, walls):
+    """Use the macro-fibre widths and thicknesses supplied to MVLEM."""
+    if not walls:
+        return
+    keys = {}
+    for element in geometry.elements:
+        args = walls.get(element.id)
+        if not args or "mvlem" not in element.type.lower():
+            continue
+
+        def values(flag, words):
+            result = []
+            for word in words[words.index(flag) + 1 :]:
+                if word.startswith("-"):
+                    break
+                result.append(word)
+            return result
+
+        try:
+            thickness = list(map(float, values("-thick", args)))
+            widths = list(map(float, values("-width", args)))
+            materials = values("-mat" if "-mat" in args else "-matConcrete", args)
+        except ValueError:
+            continue
+        if not 0 < len(widths) == len(thickness) == len(materials) <= 128 or not all(
+            math.isfinite(x) and x > 0 for x in widths + thickness
+        ):
+            continue
+        if len(element.nodes) == 4:
+            if len(set(thickness)) == 1:
+                element.thickness = thickness[0]
+            continue
+        if len(element.nodes) != 2 or geometry.ndm != 2:
+            continue
+        spec = tuple(zip(widths, thickness, materials, strict=True))
+        if spec not in keys:
+            loops = []
+            y = fsum(widths) / 2
+            for width, depth, _ in spec:
+                h = depth / 2
+                loops.append([[y - width, -h], [y, -h], [y, h], [y - width, h]])
+                y -= width
+            key = f"wall-{element.id}"
+            geometry.profiles[key] = {"loops": loops, "materials": materials}
+            keys[spec] = key
+        element.profile = keys[spec]
+
+
+def planar_thickness(value):
+    try:
+        thickness = float(value)
+    except (TypeError, ValueError):
+        return None
+    return thickness if math.isfinite(thickness) and thickness > 0 else None
+
+
+def viewer_elements(elements, sections, transforms, profiles):
+    vectors = {
+        transform["tag"]: vector
+        for transform in transforms
+        if (vector := transform.get("vecInLocXZPlane"))
+        and len(vector) == 3
+        and all(map(math.isfinite, vector))
+    }
+    profile_keys = {
+        tag: section_profile_key(tag, sections, profiles) for tag in sections
+    }
+    shell_sections = {
+        tag: shell_properties(section)
+        for tag, section in sections.items()
+        if "thickness" in section or "layers" in section
+    }
+    result = []
+    for element in elements.values():
+        props = element["props"]
+        section = props.get("section")
+        if (
+            section is None
+            and (stations := props.get("sections"))
+            and all(station == stations[0] for station in stations)
+        ):
+            section = stations[0]
+        section = str(section) if section is not None else None
+        shell = "shell" in element["type"].lower()
+        thickness, shell_material = (
+            shell_sections.get(section, (None, None)) if shell else (None, None)
+        )
+        if not shell and len(element["nodes"]) >= 3:
+            thickness = planar_thickness(props.get("thickness"))
+        material = props.get("material", shell_material)
+        profile = profile_keys.get(section)
+        if material is None and profile is not None:
+            materials = set(profiles[profile]["materials"])
+            if len(materials) == 1:
+                material = next(iter(materials))
+        result.append(
+            Element(
+                element["id"],
+                element["type"],
+                element["nodes"],
+                profile=profile,
+                vecxz=vectors.get(str(props.get("crdTransformation"))),
+                thickness=thickness,
+                material=str(material) if material is not None else None,
+                section=section,
+            )
+        )
+    return result
 
 
 def cells(command):
@@ -1432,18 +1850,297 @@ def recorder_layouts(model, capture):
     return list(recorders.values())
 
 
+MAX_INSPECTION_INPUTS = 128
+MAX_SOURCE_BYTES = 32 * 1024**2
+
+
+# A line-oriented subset of Tcl. Reject substitutions, continuations and
+# general control flow. Only these two known engine forms execute brace bodies.
+LITERAL = rb"[-+./a-zA-Z0-9_]+"
+COMMAND = re.compile(rb"([a-zA-Z][a-zA-Z0-9]*)[ \t]+(.*)")
+WORDS = re.compile(LITERAL + rb"(?:[ \t]+" + LITERAL + rb")*")
+SOURCE_NAME = re.compile(rb"(?:[a-zA-Z0-9_.-]+/)*[a-zA-Z0-9_.-]+\.tcl")
+COMMENT = re.compile(rb"#[^{}\\\x00]*")
+MESSAGE = re.compile(rb'"[a-zA-Z0-9 .,!?_:/+-]*"')
+FACTORIES = {
+    b"model": {b"BasicBuilder", b"basic"},
+    b"element": {
+        b"dispBeamColumn",
+        b"elasticBeamColumn",
+        b"truss",
+        b"ShellMITC4",
+        b"zeroLength",
+    },
+    b"uniaxialMaterial": {b"Concrete01", b"Elastic", b"Steel01", b"Steel02"},
+    b"nDMaterial": {
+        b"ConcreteS",
+        b"ElasticIsotropic",
+        b"PlateFromPlaneStress",
+        b"PlateRebar",
+    },
+    b"geomTransf": {b"Corotational", b"Linear", b"PDelta"},
+    b"section": {b"Aggregator", b"Elastic", b"Fiber", b"LayeredShell"},
+    b"timeSeries": {b"Constant", b"Linear"},
+}
+DECLARATIONS = {
+    b"node",
+    b"fix",
+    b"fixX",
+    b"fixY",
+    b"fixZ",
+    b"mass",
+    b"equalDOF",
+    b"rigidDiaphragm",
+    b"rigidLink",
+    b"constraints",
+    b"numberer",
+    b"system",
+    b"test",
+    b"algorithm",
+    b"integrator",
+    b"analysis",
+    b"loadConst",
+}
+BODIES = {
+    b"section": {b"fiber", b"layer", b"patch"},
+    b"pattern": {b"load", b"eleLoad", b"sp"},
+}
+FIBER_SECTION = re.compile(rb"Fiber[ \t]+[0-9]+(?:[ \t]+-GJ[ \t]+" + LITERAL + rb")?")
+PLAIN_PATTERN = re.compile(rb"Plain[ \t]+[0-9]+[ \t]+(?:[0-9]+|Linear)")
+RECORDER_FLAGS = {
+    b"-time",
+    b"-node",
+    b"-nodeRange",
+    b"-iNode",
+    b"-jNode",
+    b"-dof",
+    b"-perpDirn",
+}
+
+
+def file_signature(path, *, optional=False):
+    """Track inode replacement and edits even when size and mtime are restored."""
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        if optional and not path.is_symlink():
+            return None
+        raise
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError("Expected a regular file")
+    return (
+        str(path.resolve()),
+        info.st_dev,
+        info.st_ino,
+        info.st_mode,
+        info.st_size,
+        info.st_mtime_ns,
+        info.st_ctime_ns,
+    )
+
+
+def dependency_signature(files):
+    try:
+        return tuple(
+            ((name, optional), file_signature(Path(name), optional=optional))
+            for name, optional in files
+        )
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def literal_inputs(script):
+    """Return the exact source inputs of the declarative inspection prefix."""
+    files = {}
+    active = set()
+    remaining = MAX_SOURCE_BYTES
+
+    def scan(path, entry=False):
+        nonlocal remaining
+        if path in active or len(files) >= MAX_INSPECTION_INPUTS:
+            raise ValueError("Unbounded source graph")
+        signature = file_signature(path)
+        if signature[0] != str(path) or signature[4] > remaining:
+            raise ValueError("Unsupported source path or size")
+        remaining -= signature[4]
+        active.add(path)
+        files[(str(path), False)] = signature
+        with path.open("rb") as stream:
+            source = stream.read(signature[4] + 1)
+        if len(source) != signature[4]:
+            raise ValueError("Source changed while reading")
+        with BytesIO(source) as stream:
+            body = None
+            for raw in stream:
+                raw = raw.removesuffix(b"\n").removesuffix(b"\r")
+                if b"\r" in raw:
+                    raise ValueError("Unsupported Tcl line ending")
+                line = raw.strip(b" \t")
+                if not line or COMMENT.fullmatch(line):
+                    continue
+                if line.removesuffix(b";").rstrip(b" \t") == b"}" and body:
+                    body = None
+                    continue
+                if (
+                    line.removesuffix(b";").rstrip(b" \t") in {b"wipe", b"wipeAnalysis"}
+                    and not body
+                ):
+                    continue
+                match = COMMAND.fullmatch(line.removesuffix(b";").rstrip(b" \t"))
+                if match is None:
+                    raise ValueError("Unsupported Tcl command")
+                command, args = match.groups()
+                if command == b"puts" and body is None and MESSAGE.fullmatch(args):
+                    continue
+                opens = args.endswith(b" {")
+                if opens:
+                    args = args[:-2].rstrip(b" \t")
+                if not WORDS.fullmatch(args):
+                    raise ValueError("Unsupported Tcl arguments")
+                kind = args.split(None, 1)[0]
+                if body is not None:
+                    if not opens and command in BODIES[body]:
+                        continue
+                elif opens:
+                    if (command == b"section" and FIBER_SECTION.fullmatch(args)) or (
+                        command == b"pattern" and PLAIN_PATTERN.fullmatch(args)
+                    ):
+                        body = command
+                        continue
+                elif command == b"analyze" and entry:
+                    # The probe exits on entry to this command, after argument substitution.
+                    break
+                elif command == b"source" and SOURCE_NAME.fullmatch(args):
+                    parts = args.decode("ascii").split("/")
+                    if ".." not in parts and "." not in parts:
+                        scan(path.parent.joinpath(*parts))
+                        continue
+                elif command == b"recorder" and kind in {b"Node", b"Drift"}:
+                    # Only the fixed, relative output form used for native recorders.
+                    words = args.split()
+                    if (
+                        len(words) > 3
+                        and words[1] == b"-file"
+                        and re.fullmatch(rb"[a-zA-Z0-9_-]+\.txt", words[2])
+                        and all(
+                            not flag.startswith(b"-") or flag in RECORDER_FLAGS
+                            for flag in words[3:]
+                        )
+                    ):
+                        continue
+                elif command in DECLARATIONS or (
+                    kind != b"Fiber" and kind in FACTORIES.get(command, ())
+                ):
+                    continue
+                raise ValueError("Unsupported Tcl input")
+            if body is not None:
+                raise ValueError("Unclosed Tcl body")
+        active.remove(path)
+
+    try:
+        scan(script, entry=True)
+        sidecar = script.with_suffix(".strut.json")
+        files[(str(sidecar), True)] = file_signature(sidecar, optional=True)
+    except (OSError, ValueError, RuntimeError):
+        return None
+    return tuple(files.items())
+
+
+def adapter_signature(engine):
+    """Identify the real executable and bundled Tcl runtime behind a Strut CLI."""
+    if type(engine) is not ProbeEngine or type(engine.probe) is not StrutCLI:
+        return None
+    if any(
+        os.environ.get(key)
+        for key in (
+            "LD_PRELOAD",
+            "LD_LIBRARY_PATH",
+            "LD_AUDIT",
+            "TCL_LIBRARY",
+            "TCLLIBPATH",
+        )
+    ):
+        return None
+    binary = shutil.which(engine.binary)
+    if (
+        binary is None
+        or not Path(binary).is_absolute()
+        or (
+            not Path(engine.binary).is_absolute()
+            and any(not Path(path).is_absolute() for path in os.get_exec_path())
+        )
+    ):
+        return None
+    try:
+        launcher = Path(binary).resolve(strict=True)
+        native = launcher
+        paths = [Path(binary), PROBE, Path(__file__), PROBE.parent.parent / "domain.py"]
+        library_dirs = []
+        with launcher.open("rb") as stream:
+            prefix = stream.read(4096)
+        if prefix.startswith(b"#!"):
+            if b"from strut._cli import main" not in prefix or any(
+                os.environ.get(key) for key in ("PYTHONHOME", "PYTHONPATH")
+            ):
+                return None
+            interpreter = Path(os.fsdecode(prefix.splitlines()[0][2:]))
+            venv = interpreter.parent.parent
+            packages = list(venv.glob("lib/python*/site-packages/strut"))
+            if launcher.parent != interpreter.parent or len(packages) != 1:
+                return None
+            package = packages[0]
+            config = venv / "pyvenv.cfg"
+            if (
+                not re.search(
+                    r"(?mi)^include-system-site-packages\s*=\s*false\s*$",
+                    config.read_text(),
+                )
+                or any(package.parent.glob("*.pth"))
+                or (package.parent / "sitecustomize.py").exists()
+            ):
+                return None
+            native = package / "strut"
+            paths.extend((interpreter, config, native))
+            library_dirs.extend((package, package.with_name("strut_fea.libs")))
+            library_dirs.extend(package.parent.glob("strut_fea-*.dist-info"))
+            with native.open("rb") as stream:
+                prefix = stream.read(4)
+        if not prefix.startswith(b"\x7fELF"):
+            return None
+        library_dirs.append(native.parent / "lib")
+        for directory in library_dirs:
+            paths.extend(
+                path
+                for path in directory.rglob("*")
+                if "__pycache__" not in path.parts and path.is_file()
+            )
+        env = sorted(
+            (key, value)
+            for key, value in os.environ.items()
+            if key.startswith(("STRUT_", "LC_")) or key in {"LANG", "LANGUAGE"}
+        )
+        key = (
+            binary,
+            tuple((str(path), file_signature(path)) for path in sorted(set(paths))),
+            env,
+        )
+        return sha256(repr(key).encode()).hexdigest()
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
 # A static hint for literal commands. The execution probe handles Tcl
 # substitution, generated commands and commands inside procedure bodies.
 _TCL_CATALOG = re.compile(
-    r"(?m)(?:^[ \t]*|;[ \t]*|\[|\{[ \t]+)(?:::)?"
-    r"(?:(?P<model>model)(?=[ \t])|source[ \t]+(?:-encoding[ \t]+\S+[ \t]+)?"
+    r"(?m)(?:^[ \t]*|;[ \t]*|\[|\{[ \t]*|(?<=\")(?=block[23]D\b))(?:::)?"
+    r"(?:(?P<command>model|node|block2D|block3D|mesh)(?=[ \t])|source[ \t]+(?:-encoding[ \t]+\S+[ \t]+)?"
     r'(?P<target>\{[^{}\n]+\}|"[^"\n]+"|[^\s;\[\]{}"]+))'
 )
 
 
 def scan_tcl(path):
     source = path.read_text(errors="replace")
-    creates = False
+    creates = geometry = False
     dependencies = []
     previous = 0
     line = 1
@@ -1453,15 +2150,16 @@ def scan_tcl(path):
         previous = start
         if source[source.rfind("\n", 0, start) + 1 : start].lstrip().startswith("#"):
             continue
-        if match["model"]:
-            creates = True
+        if match["command"]:
+            creates |= match["command"] == "model"
+            geometry |= match["command"] != "model"
             continue
         raw = match["target"]
         literal = raw[1:-1] if raw[0] in '{"' else raw
         if raw[0] != "{" and any(char in literal for char in "$[\\"):
             continue
         dependencies.append(("case-path", literal, line))
-    return creates, dependencies
+    return creates, geometry, dependencies
 
 
 def literal_steps(source):

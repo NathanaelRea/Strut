@@ -5,13 +5,15 @@
    data-theme also works on any subtree, so a page can show both themes side by side.
    The two dark blocks below must stay identical. */
 :root {
-  /* Type. System stacks only: no network fonts. */
-  --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", "Liberation Mono", monospace;
+  /* Type. IBM Plex Sans and Plex Mono (SIL OFL 1.1), bundled in fonts/ by scripts/assets.mjs
+     and declared in fonts.css: no network fonts. System stacks are the fallback. */
+  --font: "IBM Plex Sans Variable", "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", "Liberation Mono", monospace;
   --fs-2xs: 10px;   /* axis ticks, rail labels */
   --fs-xs: 11px;    /* status bar, section labels, column headers, secondary text */
   --fs-sm: 12px;    /* default UI text: rows, controls, tabs */
-  --fs-md: 13px;    /* panel titles, field text, dialog body */
+  --fs-md: 13px;
+  --fs-2xl: 22px;   /* welcome title */    /* panel titles, field text, dialog body */
   --fs-lg: 15px;    /* dialog and empty-state titles */
   --fs-xl: 18px;    /* hero numbers only */
   --lh-tight: 16px;
@@ -36,21 +38,28 @@
   --ctl-lg: 28px;
   --row: 24px;
   --row-dense: 22px;
-  --header-h: 28px;   /* panel header and dock tab strip */
-  --toolbar-h: 36px;
-  --statusbar-h: 22px;
+  --header-h: 30px;   /* panel header and dock tab strip */
+  --toolbar-h: 44px;
+  --statusbar-h: 24px;
   --rail: 28px;       /* collapsed split pane */
   --splitter: 5px;    /* splitter hit area; the visible line is 1 px */
   --icon: 16px;
+  /* Product mark glyph, shared with the favicon in index.html: a squared S on a 32 grid. */
+  --brand-glyph: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M9 6h14v4H13v4h10v12H9v-4h10v-4H9z'/%3E%3C/svg%3E");
 
-  /* Radii: square-ish, never pills. */
-  --r-1: 2px;
-  --r-2: 3px;
-  --r-3: 4px;
+  /* Radii: square everywhere. Only status dots, spinners and plotted marks are round. */
+  --r-1: 0;
+  --r-2: 0;
+  --r-3: 0;
+  --r-panel: 0;     /* workspace cards: docks and the centre column */
+
+  /* Workspace frame: panels sit as cards on --bg, separated by a gutter that is also the
+     splitter hit area. */
+  --gutter: 6px;
 
   /* Motion: short, and only for state feedback. */
   --t-fast: 80ms;
-  --t-med: 140ms;
+  --t-med: 160ms;
   --ease: cubic-bezier(0.2, 0, 0, 1);
 
   --z-popover: 1000;
@@ -65,16 +74,17 @@
   --is-dark: 0;
 
   /* Surfaces, back to front. */
-  --bg: #e4e7eb;          /* window gutters behind panels */
+  --bg: #e1e5ea;          /* workspace behind the panel cards */
   --panel: #ffffff;       /* panel content */
-  --panel-2: #f5f6f8;     /* panel headers, toolbars, status bar */
-  --panel-3: #eceef1;     /* rails, inactive tab strip, table headers */
+  --panel-2: #f6f7f9;     /* panel headers, toolbars */
+  --panel-3: #eef0f3;     /* rails, inactive tab strip, table headers */
+  --chrome: #fbfbfc;      /* app toolbar */
   --field: #ffffff;       /* inputs */
   --overlay: #ffffff;     /* menus, popovers, dialogs */
   --scrim: rgba(20, 24, 30, 0.32);
 
   /* Lines. */
-  --line: #dde0e5;
+  --line: #dadee4;
   --line-strong: #c3c8cf;
   --line-field: #b9bfc7;  /* input borders */
   --row-line: #eef0f2;    /* faint rules between grid rows */
@@ -94,7 +104,7 @@
   /* Text. */
   --fg: #1b1f24;
   --fg-2: #444c56;
-  --muted: #687280;
+  --muted: #646e7b;
   --fg-disabled: #a3aab3;
 
   /* Interaction. Hover is neutral; selection is the accent; inactive selection is neutral. */
@@ -131,7 +141,9 @@
   --info-soft: #eceff2;
 
   /* Shadows: only floating layers get one, and it is a hairline plus a soft drop. */
-  --shadow-pop: 0 0 0 1px rgba(20, 24, 30, 0.10), 0 6px 18px rgba(20, 24, 30, 0.14);
+  --shadow-pop: 0 0 0 1px rgba(20, 24, 30, 0.10), 0 8px 24px rgba(20, 24, 30, 0.16);
+  --shadow-card: 0 1px 2px rgba(20, 24, 30, 0.06), 0 0 0 1px rgba(20, 24, 30, 0.02);
+  --shadow-btn: 0 1px 1px rgba(20, 24, 30, 0.06);
 
   /* Viewport (read by the renderers). */
   --vp-bg: #f7f8fa;
@@ -202,10 +214,11 @@
     color-scheme: dark;
     --is-dark: 1;
 
-    --bg: #0d0f12;
-    --panel: #16191d;
-    --panel-2: #1b1f24;
-    --panel-3: #20242a;
+    --bg: #0a0c0e;
+    --panel: #15181c;
+    --panel-2: #1a1e23;
+    --panel-3: #1f2329;
+    --chrome: #111417;
     --field: #111417;
     --overlay: #20242a;
     --scrim: rgba(0, 0, 0, 0.5);
@@ -228,7 +241,7 @@
 
     --fg: #d9dde2;
     --fg-2: #adb4bd;
-    --muted: #858d98;
+    --muted: #8a929d;
     --fg-disabled: #565d67;
 
     --hover: #23282e;
@@ -261,7 +274,9 @@
     --cancel-soft: #262833;
     --info-soft: #23272d;
 
-    --shadow-pop: 0 0 0 1px rgba(0, 0, 0, 0.6), 0 8px 24px rgba(0, 0, 0, 0.45);
+    --shadow-pop: 0 0 0 1px rgba(0, 0, 0, 0.6), 0 10px 28px rgba(0, 0, 0, 0.5);
+    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.4);
+    --shadow-btn: none;
 
     --vp-bg: #101316;
     --vp-model: #c3ccd6;
@@ -331,10 +346,11 @@
   color-scheme: dark;
   --is-dark: 1;
 
-  --bg: #0d0f12;
-  --panel: #16191d;
-  --panel-2: #1b1f24;
-  --panel-3: #20242a;
+  --bg: #0a0c0e;
+  --panel: #15181c;
+  --panel-2: #1a1e23;
+  --panel-3: #1f2329;
+  --chrome: #111417;
   --field: #111417;
   --overlay: #20242a;
   --scrim: rgba(0, 0, 0, 0.5);
@@ -357,7 +373,7 @@
 
   --fg: #d9dde2;
   --fg-2: #adb4bd;
-  --muted: #858d98;
+  --muted: #8a929d;
   --fg-disabled: #565d67;
 
   --hover: #23282e;
@@ -390,7 +406,9 @@
   --cancel-soft: #262833;
   --info-soft: #23272d;
 
-  --shadow-pop: 0 0 0 1px rgba(0, 0, 0, 0.6), 0 8px 24px rgba(0, 0, 0, 0.45);
+  --shadow-pop: 0 0 0 1px rgba(0, 0, 0, 0.6), 0 10px 28px rgba(0, 0, 0, 0.5);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-btn: none;
 
   --vp-bg: #101316;
   --vp-model: #c3ccd6;
