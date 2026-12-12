@@ -4,7 +4,10 @@
   "DatastarExamples/submit1": "DataStar scheduler launcher for Example1.tcl.",
   "DeveloperTestScripts/BWBN.tcl": ["opensees_source_developertestscripts_bwbn"],
   "DeveloperTestScripts/BiaxialConcrete_matTest.tcl": ["opensees_source_developertestscripts_biaxialconcrete_mattest"],
-  "DeveloperTestScripts/Cap.tcl": ["opensees_source_developertestscripts_cap"],
+  "DeveloperTestScripts/Cap.tcl": [
+    "opensees_source_developertestscripts_cap",
+    "opensees_source_developertestscripts_cap_gravity"
+  ],
   "DeveloperTestScripts/PlaneStressSimplifiedJ2.tcl": [
     "opensees_source_developertestscripts_planestresssimplifiedj2",
     "opensees_source_developertestscripts_planestresssimplifiedj2_stress_strain"
@@ -115,7 +118,10 @@
   "ExampleScripts/Rigid.tcl": ["opensees_source_rigid"],
   "ExampleScripts/RigidFrame3D.tcl": ["opensees_source_rigid_frame_3d"],
   "ExampleScripts/RigidFrame3Ddisplay.tcl": "Interactive display settings for the 3D rigid frame.",
-  "ExampleScripts/RockingBC.tcl": ["opensees_source_rocking_bc"],
+  "ExampleScripts/RockingBC.tcl": [
+    "opensees_source_rocking_bc",
+    "opensees_source_rocking_bc_full"
+  ],
   "ExampleScripts/SPtcl/Apply_KoBC.tcl": "SPtcl model setup or analysis fragment that requires the domain or variables in Spile_Sand.tcl.",
   "ExampleScripts/SPtcl/Apply_LateralLoad.tcl": "SPtcl model setup or analysis fragment that requires the domain or variables in Spile_Sand.tcl.",
   "ExampleScripts/SPtcl/Apply_PushoverBC.tcl": "SPtcl model setup or analysis fragment that requires the domain or variables in Spile_Sand.tcl.",

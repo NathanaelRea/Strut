@@ -9,6 +9,8 @@ import pytest
 # Each entry names the upstream direct-Tcl variant to defer and the case
 # that must remain enabled. New cases run unless explicitly added here.
 _PR_REPRESENTATIVES = {
+    # The full free-vibration history adds over a million adaptive steps.
+    "opensees_source_rocking_bc_full": "opensees_source_rocking_bc",
     # Both run the Chopra SDOF forced-vibration and earthquake histories.
     "gallery_validation_basic_test_sdof": "opensees_source_verification_sdof_transient",
     # Both use staged PIMY quad columns, a Viscous base dashpot and sampled

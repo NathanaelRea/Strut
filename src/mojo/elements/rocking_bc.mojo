@@ -77,8 +77,7 @@ struct RockingTrial(Copyable, Movable):
     var residual_tangent: List[List[Float64]]
     var normal_gradient: List[Float64]
     var moment_gradient: List[Float64]
-    var slip_normal_gradient: Float64
-    var slip_moment_gradient: Float64
+    var slip_width_gradient: List[Float64]
     var slip_local_gradient: List[Float64]
     var sliding_mode: Int
 
@@ -486,8 +485,7 @@ struct RockingBC(Copyable, Movable):
             [],
             [],
             [],
-            0.0,
-            0.0,
+            [],
             [],
             0,
         )
@@ -567,28 +565,26 @@ struct RockingBC(Copyable, Movable):
         var total_normal = (1.0 + damping) * normal - damping * self.committed.raw_force[
             0
         ] if damping >= 0.0 else normal + self.committed.raw_damping_force[0]
-        var slip_slope_n = 0.0
-        var slip_slope_m = 0.0
+        var slip_width_gradient = List[Float64](length=segments + 1, fill=0.0)
         var slip_local_gradient = List[Float64](length=6, fill=0.0)
         var sliding_mode = 0
         if friction != 0.0 or not closed or fixed_sliding_mode > 0:
             var damp_scale = max(0.0, damping) + 1.0
             var normal_scale = 0.0 if total_normal > 0.0 else damp_scale
             total_normal = min(0.0, total_normal)
-            var friction_lower = (local[5] + friction) / (1.0 - friction * local[5])
-            var friction_upper = (local[5] - friction) / (1.0 + friction * local[5])
-            if friction == 0.0:
-                friction_lower = 0.0
-                friction_upper = 0.0
-            var lower = total_normal * friction_lower
-            var upper = total_normal * friction_upper
+            var lower_factor = local[5] + friction
+            var upper_factor = local[5] - friction
+            var lower_divisor = 1.0 - friction * local[5]
+            var upper_divisor = 1.0 + friction * local[5]
+            var lower = total_normal * lower_factor / lower_divisor if friction != 0.0 else 0.0
+            var upper = total_normal * upper_factor / upper_divisor if friction != 0.0 else 0.0
             var pa = self.k1 * (local[2] - rotation) - self.k2 * moment
             var mb = self.k1
             if damping >= 0.0:
                 pa = (1.0 + damping) * pa - damping * old_shear
                 mb *= 1.0 + damping
             else:
-                pa -= self.committed.raw_damping_force[2]
+                pa += self.committed.raw_damping_force[2]
             pa += rotation * total_normal
             var pb = total_normal - mb
             var force = pa + pb * slip
@@ -596,27 +592,30 @@ struct RockingBC(Copyable, Movable):
                 sliding_mode = 1 if force < lower else (2 if force > upper else 0)
             var active_mode = sliding_mode if fixed_sliding_mode < 0 else fixed_sliding_mode
             if pb != 0.0 and active_mode > 0:
-                var limit = friction_lower if active_mode == 1 else friction_upper
-                slip = (total_normal * limit - pa) / pb
-                slip_slope_n = (limit - rotation - slip) * normal_scale / pb
-                slip_slope_m = damp_scale * self.k2 / pb
-                var rotation_slope = (damp_scale * self.k1 - total_normal) / (self.length * pb)
-                slip_local_gradient[1] = -rotation_slope
-                slip_local_gradient[2] = -damp_scale * self.k1 / pb
-                slip_local_gradient[4] = rotation_slope
-                var friction_denominator = (1.0 - friction * local[5]) if active_mode == 1 else (
-                    1.0 + friction * local[5]
-                )
-                slip_local_gradient[5] = (
-                    total_normal
-                    * (1.0 + friction * friction)
-                    / (friction_denominator * friction_denominator * pb)
-                ) if friction != 0.0 else 0.0
+                var limit = lower if active_mode == 1 else upper
+                var factor = lower_factor if active_mode == 1 else upper_factor
+                var divisor = lower_divisor if active_mode == 1 else upper_divisor
+                slip = (limit - pa) / pb
+                for j in range(segments + 1):
+                    var dn = normal_scale * normal_gradient[j]
+                    var dpa = damp_scale * (-self.k2 * moment_gradient[j]) + rotation * dn
+                    var dlimit = dn * factor / divisor if friction != 0.0 else 0.0
+                    slip_width_gradient[j] = (dlimit - dpa) / pb - (limit - pa) / pb / pb * dn
+                var inv_length = 1.0 / self.length
+                for j in range(6):
+                    var dr = inv_length * (Float64(j == 4) - Float64(j == 1))
+                    var dpa = damp_scale * self.k1 * (Float64(j == 2) - dr) + dr * total_normal
+                    var dlimit = 0.0
+                    if j == 5 and friction != 0.0:
+                        var sign = 1.0 if active_mode == 1 else -1.0
+                        dlimit = total_normal / divisor + sign * (
+                            total_normal * factor / divisor / divisor * friction
+                        )
+                    slip_local_gradient[j] = (dlimit - dpa) / pb
         var shifted_4 = local[4] + slip * self.length
         var shifted_3 = local[3] - slip * self.length * local[5]
         var rotation_delta = (shifted_4 - local[1]) / self.length
         var shear = self.k1 * (local[2] - rotation - slip) - self.k2 * moment
-        rotation += slip
         var half_rotation = 0.5 * (shifted_4 - local[1]) / self.length
         var extension = -local[0] - half_rotation * local[1] + shifted_3 + half_rotation * shifted_4
         var inverse_length = 1.0 / self.length
@@ -659,7 +658,7 @@ struct RockingBC(Copyable, Movable):
                 if j < segments:
                     d_uel_n += self.normal_influence[i][j] * axial_slopes[j][0]
                     d_uel_m += self.moment_influence[i][j] * moment_slopes[j][0]
-                var d_slip = slip_slope_n * normal_gradient[j] + slip_slope_m * moment_gradient[j]
+                var d_slip = slip_width_gradient[j]
                 var d_ues3 = -d_slip * self.length * local[5]
                 var d_ues4 = d_slip * self.length
                 var d_un0 = d_ues3 + rotation_delta * d_ues4
@@ -718,8 +717,7 @@ struct RockingBC(Copyable, Movable):
             residual_tangent^,
             normal_gradient^,
             moment_gradient^,
-            slip_slope_n,
-            slip_slope_m,
+            slip_width_gradient^,
             slip_local_gradient^,
             sliding_mode,
         )
@@ -835,7 +833,7 @@ struct RockingBC(Copyable, Movable):
         var local = displacement.copy()
         for node in range(0, 6, 3):
             local[node] = self.cosine * displacement[node] + self.sine * displacement[node + 1]
-            local[node + 1] = -self.sine * displacement[node] + self.cosine * displacement[node + 1]
+            local[node + 1] = self.cosine * displacement[node + 1] - self.sine * displacement[node]
         var damping = 0.0
         var dt = self.trial_time - self.committed_time
         if self.dynamic:
@@ -850,9 +848,7 @@ struct RockingBC(Copyable, Movable):
         for i in range(len(predicted)):
             var increment = 0.0
             for j in range(6):
-                increment += self.width_tangent[i][j] * (
-                    displacement[j] - self.global_displacement[j]
-                )
+                increment += self.width_tangent[i][j] * (local[j] - self.local_displacement[j])
             predicted[i] += self.parameters.relaxation * increment
         # OpenSees holds one sliding mode fixed during the width solve. At
         # lift-off, switching modes inside Newton can prevent either root from
@@ -929,9 +925,10 @@ struct RockingBC(Copyable, Movable):
         var torsion = self.f12
         for col in range(6):
             var dsp = self.trial.slip_local_gradient[col]
-            var d3 = Float64(col == 3) - dsp * self.length * local[5]
+            var d3 = Float64(col == 3)
             if col == 5:
                 d3 -= self.trial.slip * self.length
+            d3 -= dsp * self.length * local[5]
             var d4 = Float64(col == 4) + dsp * self.length
             var un0 = (
                 -Float64(col == 0) - real_rotation * Float64(col == 1) + d3 + real_rotation * d4
@@ -963,8 +960,7 @@ struct RockingBC(Copyable, Movable):
             var dm_raw = self.trial.moment_gradient[j] if j < points else 0.0
             var col = j - points
             var ds = (
-                self.trial.slip_normal_gradient * dn_raw
-                + self.trial.slip_moment_gradient * dm_raw if j
+                self.trial.slip_width_gradient[j] if j
                 < points else self.trial.slip_local_gradient[col]
             )
             var d1 = Float64(col == 1)
@@ -999,6 +995,8 @@ struct RockingBC(Copyable, Movable):
                 for i in range(6):
                     local_k[i * 6 + col] = df[i] + local_k[i * 6 + col]
         for column in range(6):
+            for j in range(points):
+                self.width_tangent[j][column] = local_width_rhs[column * points + j]
             var direction = List[Float64](length=6, fill=0.0)
             var local_start = column - column % 3
             if column % 3 == 0:
@@ -1009,10 +1007,6 @@ struct RockingBC(Copyable, Movable):
                 direction[local_start + 1] = self.cosine
             else:
                 direction[column] = 1.0
-            for j in range(points):
-                self.width_tangent[j][column] = 0.0
-                for i in range(6):
-                    self.width_tangent[j][column] += local_width_rhs[i * points + j] * direction[i]
             if not assemble:
                 continue
             var local_column = List[Float64](length=6, fill=0.0)

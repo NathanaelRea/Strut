@@ -7,5 +7,16 @@
   "parity_mode": "step",
   "replay_tcl": "live",
   "tcl_source_version": "3.0.2",
-  "parity_allow_empty_replay_recorders": true
+  "notes": "Compares nodal displacements and material strains for both consolidation steps, then checks the published plastic analysis failure and its empty recorder files.",
+  "parity_empty_query_rows": {
+    "__strut_domains/1/nodalDisp": 0,
+    "__strut_domains/1/stress1": 0,
+    "__strut_domains/1/strain1": 0,
+    "__strut_domains/1/stress2": 0,
+    "__strut_domains/1/strain2": 0,
+    "__strut_domains/1/stress3": 0,
+    "__strut_domains/1/strain3": 0,
+    "__strut_domains/1/stress4": 0,
+    "__strut_domains/1/strain4": 0
+  }
 }

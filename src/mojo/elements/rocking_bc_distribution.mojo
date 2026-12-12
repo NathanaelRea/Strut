@@ -119,10 +119,16 @@ def _local_extremum(points: List[RockingSample], i: Int) -> Bool:
 
 
 def _append_distribution(
-    mut distribution: RockingDistribution, stress: List[RockingSample], offsets: List[RockingSample]
+    mut distribution: RockingDistribution,
+    stress: List[RockingSample],
+    offsets: List[RockingSample],
+    previous_fitted: Bool,
 ):
-    # The preceding adjacent region has already supplied the left endpoint.
-    var first = 0 if not len(distribution.stresses) else 1
+    # When two fitted regions touch, the first fit owns the shared endpoint.
+    if len(distribution.stresses) and not previous_fitted:
+        distribution.stresses[len(distribution.stresses) - 1] = stress[0].copy()
+        distribution.offsets[len(distribution.offsets) - 1] = offsets[0].copy()
+    var first = Int(len(distribution.stresses) != 0)
     for i in range(first, len(stress)):
         distribution.stresses.append(stress[i].copy())
     for i in range(first, len(offsets)):
@@ -147,7 +153,7 @@ def redistribute_rocking_interval(
     ref offsets = source.offsets
     var last = len(stress) - 1
     if (
-        last < 2
+        last < 1
         or len(offsets) != len(stress)
         or len(trial.categories) != last
         or len(trial.opening) != len(stress)
@@ -165,6 +171,7 @@ def redistribute_rocking_interval(
 
     var result = RockingDistribution([], [])
     var first = 0
+    var previous_fitted = False
     while first < last:
         var stop = first + 1
         var category = trial.categories[first]
@@ -175,8 +182,9 @@ def redistribute_rocking_interval(
                 break
             stop += 1
 
-        if category == YIELD or stop == first + 1:
+        if category == YIELD:
             _retain_distribution(result, source, first, stop)
+            previous_fitted = False
             first = stop
             continue
 
@@ -192,7 +200,11 @@ def redistribute_rocking_interval(
                     offset = (
                         offset + fitted_width[0].interpolate(fitted_width[2], knot.coordinate)
                     ) - knot.value
-                    if yield_strain <= fitted[1].value / scale <= 0.0 and offset <= 0.0:
+                    if (
+                        fitted[1].value <= 0.0
+                        and fitted[1].value / scale >= yield_strain
+                        and offset <= 0.0
+                    ):
                         fitted_offsets.append(RockingSample(knot.coordinate, offset))
                     else:
                         fitted.clear()
@@ -212,8 +224,9 @@ def redistribute_rocking_interval(
                     fitted.clear()
         if len(fitted):
             fitted_offsets.append(offsets[stop].copy())
-            _append_distribution(result, fitted, fitted_offsets)
+            _append_distribution(result, fitted, fitted_offsets, previous_fitted)
         else:
             _retain_distribution(result, source, first, stop)
+        previous_fitted = len(fitted) != 0
         first = stop
     return result^

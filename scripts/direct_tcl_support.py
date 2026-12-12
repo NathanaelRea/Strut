@@ -447,6 +447,19 @@ def _patch_direct_tcl_compatibility(
                 text,
                 flags=re.MULTILINE,
             )
+            if original_tcl.name == "MY0a.ops":
+                # The source registers its recorders after consolidation.
+                # Capture the two elastic steps before the plastic analysis fails.
+                text = text.replace(
+                    "\nanalyze 2\n",
+                    "\nrecorder Node -precision 16 -file consolidation_disp.out "
+                    "-node 1 2 3 4 -dof 1 2 disp\n"
+                    "foreach point {1 2 3 4} {\n"
+                    "    recorder Element -precision 16 -file consolidation_strain_$point.out "
+                    "-ele 1 material $point strain\n"
+                    "}\nanalyze 2\nremove recorders\n",
+                    1,
+                )
         # The pinned reference executable is headless. Full precision keeps
         # discretization and solver comparisons independent of output rounding.
         text = re.sub(
@@ -535,6 +548,14 @@ def _patch_direct_tcl_compatibility(
             text = text.split("\nset tol 5.0", 1)[0] + "\n"
         if original_tcl.name in {"Example4.1.tcl", "Test.Example4.1.ops"}:
             text = text.replace("[getPID]", "0")
+        if original_tcl.parts[-2:] == ("DeveloperTestScripts", "Cap.tcl"):
+            encoding = "utf-8"
+            text = text.replace(
+                "\nloadConst -time 0.0",
+                "\nif {[info exists strut_cap_gravity_only]} {return}\n"
+                "loadConst -time 0.0",
+                1,
+            )
         if original_tcl.name == "RockingBC.tcl":
             # Keep the gravity and pushover phases intact. Cap the free
             # vibration history when the case requests a shorter replay.
