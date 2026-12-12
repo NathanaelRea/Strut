@@ -23,7 +23,7 @@ choose General, Building, Bridge, Geotechnical or Component explicitly.
   Opening a hidden tool through a command brings it back.
 - In **Manage panels**, keep an arrangement for just the current script or
   save a named workspace to reuse the arrangement, dock sizes and active tabs.
-  Workspaces live in this browser. **Reset panels** keeps named workspaces.
+  The local service saves workspaces in SQLite. **Reset panels** keeps named workspaces.
 - The viewport **View** menu saves display presets separately. These include
   overlays, colours, scales and the camera when supported. On a different
   model the 3D camera refits. The 2D fallback skips saved camera positions.
@@ -48,8 +48,71 @@ runs can still differ from the test.
 
 **Console → Failed opens** keeps the last 20 distinct script paths in this
 browser, including errors and repeat counts. Retry, copy a report, or clear
-entries there. A successful open marks an entry resolved. Run failures
-remain in run history.
+entries there. A successful open marks an entry resolved. Clearing this
+shortlist leaves the service's diagnostic history intact.
+
+## Local history and settings
+
+Open **Diagnostics** from Welcome or **Console → Diagnostics** to search
+opens, inspections and analyses across restarts. Filter by status, search
+a file name, error message, run ID or Git revision, then select a row to
+inspect the model summary, solver environment, recording options and stages.
+**Show run** is available while the results are retained. **Open model**
+loads the current file on disk.
+
+- **Regression** marks a failure with a previous success for the same
+  operation and model. **Resolved** marks a failure with a later success.
+  A row can have both flags. Compare the script hash, solver and options
+  before attributing the change to a particular commit.
+- Repository fixtures match across checkouts by repository-relative path.
+  Other scripts match by absolute path. Modal computations have their own
+  history within inspections. Planning a run can itself inspect the model.
+- In Scripts, bookmark a model and add a note from its context menu.
+  Units and significant digits set with a model open belong to that script.
+  Selection groups belong to a specific model snapshot.
+
+The Python CLI reads this same database without starting a solver. From a
+checkout, use the following commands. With an installed wheel, omit `uv run`.
+
+```bash
+uv run strut diagnostics --summary
+uv run strut diagnostics --kind run --status regression
+uv run strut diagnostics CallingMatlab --json
+```
+
+`--summary` groups the latest matching outcome per model and operation
+and lists common errors. Filters apply before grouping. Use `--limit` and
+`--offset` to page through history. The CLI reads events recorded by the GUI
+service. Running a Tcl script directly from the terminal does not add events.
+
+The database defaults to `$XDG_DATA_HOME/strut-gui/strut.db`, normally
+`~/.local/share/strut-gui/strut.db`. Use `--database PATH` on both
+`serve.py` and `strut diagnostics` to choose another file. The fake service
+uses a temporary database by default. Mock mode keeps its own browser state.
+
+The database contains local paths, log excerpts, model dependencies,
+bookmarks, preferences, named workspaces and viewport presets. Run diagnostics
+retain up to 160 log entries, prioritizing errors and warnings, with up to
+4,096 characters per message. Review details before sharing a report.
+History stays local and has no automatic expiry. Deleting results releases
+their files and keeps the event history. Full saved-run manifests and arrays
+remain in the saved-runs directory. The inspection cache stays separate.
+
+### Migrations
+
+On startup the GUI service reads SQLite's `user_version` under a write lock
+and applies pending migrations in order in one transaction. Failure rolls
+back the upgrade. Older clients refuse to write a newer schema. The CLI
+opens the database read-only. Start the matching GUI service to upgrade it.
+To add a migration, append SQL statements to `_MIGRATIONS` in
+`src/python/strut/_database.py` and test an upgrade from an earlier schema.
+
+The service imports saved-run manifests on startup and reads legacy model
+settings on first use. On first connection from an existing browser profile,
+the page imports its old preferences, display presets and failed-open
+shortlist. Existing database settings take precedence. Use the same browser
+profile, hostname and port to access old browser storage. Legacy files stay
+in place. Unsaved logs from a service that has already exited cannot be recovered.
 
 ## Run it
 
@@ -220,7 +283,7 @@ Python (`strut_gui/`):
 
 - `domain.py` imports nothing from the package and does no I/O.
 - `engine/*` imports `domain` only.
-- `workspace.py` imports `domain` and the `Engine` protocol. It never imports a
+- `workspace.py` imports `domain`, `telemetry` and the `Engine` protocol. It never imports a
   concrete adapter, `subprocess` or `http`.
 - `http_api.py` imports `workspace` and `domain`. It never imports `engine`.
 - Only `serve.py` names concrete adapters.
@@ -471,6 +534,9 @@ the UI shows as "not available".
 | `POST /api/models/modes` † | `{path, count}` | `{modelId, modes: [Mode]}` |
 | `GET /api/models/{modelId}/modes/{index}` † | | binary, 3N: the mode shape in `nodeIds` order, using the 1-based `Mode.index` |
 | `POST /api/runs` | `{path, threads?, capture?, steps?, confirmEvict?}` | `{runId}` or a 409 when a specific eviction needs confirmation |
+| `GET /api/diagnostics?q=&kind=&status=&limit=&offset=` | | `{items, total}`, newest first |
+| `GET /api/settings` | | Browser settings keyed by `strut.gui.*` |
+| `PUT /api/settings` | `{values?, failures?}` | Merge JSON-encoded settings or import legacy failed opens |
 | `GET /api/runs?expectedBytes=N` | | `{runs: [RunInfo], retention}`, newest first |
 | `GET /api/runs/{id}/events?since=N` | | `{status: RunStatus, events: [RunEvent], next: int}` |
 | `GET /api/runs/{id}/geometry` | | `{geometry: Geometry, modelId?: str}` |

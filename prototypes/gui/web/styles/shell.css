@@ -230,6 +230,12 @@
   margin: 2px 0 0;
   color: var(--fg-2);
 }
+.shell-welcome-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
 .shell-welcome-section {
   display: flex;
   flex-direction: column;
@@ -478,7 +484,7 @@
 .shell-body[data-full-dock="bottom"] .shell-dock-bottom,
 .shell-body[data-full-dock="left"] .shell-dock-left,
 .shell-body[data-full-dock="right"] .shell-dock-right { flex:1 1 0 !important; }
-.shell:has(.shell-welcome) :is(.shell-body .shell-dock-pane:not(:has(.con-fail:not([hidden]))),.shell-dock-handle,.shell-centre-under) {display:none!important}
+.shell:has(.shell-welcome) :is(.shell-body .shell-dock-pane:not(:has(:is(.con-fail,.con-diag):not([hidden]))),.shell-dock-handle,.shell-centre-under) {display:none!important}
 
 .capture-heading small {color:var(--fg-2);flex:1;min-width:12em}
 .capture-row[data-requested="yes"] {box-shadow:inset 3px 0 var(--accent);background:var(--sel-bg);padding-left:6px}

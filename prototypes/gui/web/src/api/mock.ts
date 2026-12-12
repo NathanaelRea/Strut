@@ -5,6 +5,9 @@ import type {
   Api,
   Capture,
   CaptureRecommendation,
+  DiagnosticEvent,
+  DiagnosticKind,
+  DiagnosticStatus,
   Diagram,
   Entity,
   FieldAvailability,
@@ -607,6 +610,131 @@ const descriptor = ({
   roots,
   language: path.endsWith(".py") ? "python" : "tcl",
 });
+const DIAGNOSTIC_ENVIRONMENT = {
+  engine: "mock 1.0.0",
+  python: "/mock/bin/python",
+  platform: "mock-linux",
+  threads: 4,
+};
+const DIAGNOSTIC_EPOCH = Date.parse("2026-12-01T08:00:00Z");
+
+/** Mock diagnostics history: a deterministic, newest-last record of opens, inspections and runs. */
+function createDiagnosticLog() {
+  const events: DiagnosticEvent[] = [];
+  function record(
+    kind: DiagnosticKind,
+    path: string,
+    status: DiagnosticStatus,
+    extra: Partial<DiagnosticEvent> = {},
+  ) {
+    const matching = events.filter((e) => e.kind === kind && e.path === path);
+    if (status === "success") for (const e of matching) if (e.status === "failed") e.resolved = true;
+    const event: DiagnosticEvent = {
+      id: events.length + 1,
+      kind,
+      path,
+      status,
+      startedAt: Date.now(),
+      durationMs: 0,
+      message: status === "success" ? "" : status,
+      scriptHash: hashText(path),
+      environment: DIAGNOSTIC_ENVIRONMENT,
+      options: {},
+      model: {},
+      stages: [],
+      diagnostics: [],
+      regression: status === "failed" && matching.some((e) => e.status === "success"),
+      resolved: false,
+      ...extra,
+    };
+    events.push(event);
+    return event;
+  }
+  const paths = [
+    "examples/frames/portal2d_dynamic.tcl",
+    "tests/fixtures/broken/convergence.tcl",
+    "examples/frames/frame3d.tcl",
+  ];
+  const broken = "tests/fixtures/broken/missing_material.tcl";
+  const kinds: DiagnosticKind[] = ["open", "inspection", "run"];
+  for (let i = 0; i < 60; i++) {
+    const kind = kinds[i % 3],
+      path = paths[Math.floor(i / 3) % paths.length];
+    const status: DiagnosticStatus = kind === "run" && i % 9 === 8 ? "cancelled" : "success";
+    record(kind, path, status, {
+      startedAt: DIAGNOSTIC_EPOCH + i * 60_000,
+      durationMs: 40 + ((i * 37) % 900),
+      message: status === "cancelled" ? "Cancelled by user" : "",
+      options: kind === "run" ? { threads: 4, capture: "standard" } : {},
+      model: kind === "open" ? {} : { ndm: 2, ndf: 3, nodes: 6 + i, elements: 6 + i },
+      stages:
+        kind === "run"
+          ? [
+              { name: "model", durationMs: 12 },
+              { name: "analysis", durationMs: 30 + i, steps: 100 },
+            ]
+          : [],
+      ...(kind === "run" ? { runId: `mock-seed-${i}`, frames: 100 + i } : {}),
+    });
+  }
+  const failure = {
+    message: 'can\'t read "Fy": no such variable',
+    file: broken,
+    line: 5,
+    diagnostics: [{ level: "error", message: 'can\'t read "Fy": no such variable', file: broken, line: 5 }],
+  };
+  record("inspection", broken, "success", {
+    startedAt: DIAGNOSTIC_EPOCH + 61 * 60_000,
+    durationMs: 120,
+    model: { ndm: 2, ndf: 3, nodes: 4, elements: 3 },
+  });
+  record("inspection", broken, "failed", {
+    startedAt: DIAGNOSTIC_EPOCH + 62 * 60_000,
+    durationMs: 80,
+    ...failure,
+  });
+  record("inspection", broken, "failed", {
+    startedAt: DIAGNOSTIC_EPOCH + 63 * 60_000,
+    durationMs: 75,
+    ...failure,
+  });
+  record("inspection", broken, "success", {
+    startedAt: DIAGNOSTIC_EPOCH + 64 * 60_000,
+    durationMs: 130,
+    model: { ndm: 2, ndf: 3, nodes: 4, elements: 3 },
+    diagnostics: [{ level: "warning", message: "Material 1 is defined but unused" }],
+  });
+  return {
+    record,
+    query({ q = "", kind = "", status = "", limit = 50, offset = 0 }) {
+      const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
+      const items = events
+        .filter(
+          (e) =>
+            (!kind || e.kind === kind) &&
+            (!status ||
+              (status === "regression"
+                ? e.regression
+                : status === "resolved"
+                  ? e.resolved
+                  : e.status === status)) &&
+            terms.every((t) =>
+              [e.path, e.message, e.file ?? "", e.runId ?? "", e.kind, e.status].some((x) =>
+                x.toLowerCase().includes(t),
+              ),
+            ),
+        )
+        .reverse();
+      return { items: items.slice(offset, offset + limit), total: items.length };
+    },
+  };
+}
+function hashText(text: string) {
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619);
+  return (h >>> 0).toString(16).padStart(8, "0");
+}
+
 const OUT = { "roof_disp.out": 4, "base_shear.out": 2, "large_recorder.out": 16 };
 
 /**
@@ -629,6 +757,7 @@ export function createMockApi({
   towerMemberLoads?: boolean;
 } = {}): Api {
   const scripts = new Map(SCRIPTS.map((s) => [s.path, s]));
+  const diagnosticLog = createDiagnosticLog();
   const sources = new Map<string, Source>();
   const models = new Map<string, MockModel>();
   const runs = new Map(savedRuns),
@@ -685,6 +814,14 @@ export function createMockApi({
       r.outcome = status === "completed" && r.failedCalls ? "completed-with-failures" : status;
       r.wallMs = Date.now() - r.startedAt;
       push({ kind: "status", status, exitCode, wallMs: r.wallMs });
+      diagnosticLog.record("run", r.path, status === "completed" ? "success" : status, {
+        startedAt: r.startedAt,
+        durationMs: r.wallMs,
+        message: r.error ?? (status === "cancelled" ? "Cancelled by user" : ""),
+        runId: r.runId,
+        frames: r.times.length,
+        options: { threads: r.threads ?? 4 },
+      });
       if (r.pinned) {
         r.saved = true;
         savedRuns.set(r.runId, r);
@@ -1266,7 +1403,11 @@ export function createMockApi({
     }),
     listScripts: () => [...scripts.values()].map(descriptor),
     openScript(path) {
-      if (!path.trim() || !/\.(?:tcl|py)$/i.test(path)) throw missing(`script: ${path}`);
+      if (!path.trim() || !/\.(?:tcl|py)$/i.test(path)) {
+        diagnosticLog.record("open", path, "failed", { message: `No such script: ${path}` });
+        throw missing(`script: ${path}`);
+      }
+      diagnosticLog.record("open", path, "success");
       if (!scripts.has(path))
         scripts.set(path, {
           path,
@@ -1293,8 +1434,21 @@ export function createMockApi({
       if (!m) {
         const error = new Error('can\'t read "Fy": no such variable');
         const trace = `${error.message}\n    while executing "uniaxialMaterial Steel02 1 $Fy $E 0.01"\n    (file "${path}" line 5)`;
+        diagnosticLog.record("inspection", path, "failed", {
+          message: error.message,
+          file: path,
+          line: 5,
+          diagnostics: [{ level: "error", message: error.message, file: path, line: 5, trace }],
+        });
         throw Object.assign(error, { status: 400, file: path, line: 5, trace, log: trace });
       }
+      diagnosticLog.record("inspection", path, "success", {
+        model: {
+          ndm: m.geometry.ndm,
+          nodes: m.geometry.nodeIds.length,
+          elements: m.geometry.elements.length,
+        },
+      });
       performance.mark("gui:geometry-parsed");
       return publicModel(m);
     },
@@ -1626,6 +1780,7 @@ export function createMockApi({
         ...(native ? { frameStart: 0, frameStop: r.times.length } : {}),
       };
     },
+    diagnostics: (query) => diagnosticLog.query(query),
     cancelRun(id) {
       const r = run(id);
       if (r.status === "running") r.cancel();

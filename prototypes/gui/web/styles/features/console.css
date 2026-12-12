@@ -361,3 +361,102 @@
     flex-direction: column;
   }
 }
+
+/* ---- Diagnostics: filters and pager in the toolbar, the event list beside the selected event. */
+.con .con-diag-tools > .ui-search {
+  flex: 0 1 220px;
+}
+.con .con-diag-range {
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
+.con .con-diag {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(280px, 38%);
+}
+.con .con-diag.is-loading .con-diag-list {
+  opacity: 0.7;
+}
+.con .con-diag-list {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.con .con-diag-list > * {
+  flex: 1 1 0;
+  min-height: 0;
+}
+.con .con-diag-regression {
+  color: var(--st-failed);
+}
+.con .con-diag-detail {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  border-left: 1px solid var(--line);
+  background: var(--panel-2);
+}
+.con .con-diag-detail > [hidden] {
+  display: none;
+}
+.con .con-diag-detail > .ui-empty {
+  height: 100%;
+}
+.con .con-diag-head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  padding: var(--sp-2) var(--sp-3);
+  border-bottom: 1px solid var(--line);
+}
+.con .con-diag-title {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+.con .con-diag-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.con .con-diag-path {
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.con .con-diag-message {
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.con .con-diag-message[hidden] {
+  display: none;
+}
+.con .con-diag-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+  margin-top: var(--sp-1);
+}
+.con .con-diag-actions > [hidden] {
+  display: none;
+}
+@media (max-width: 900px) {
+  .con .con-diag {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .con .con-diag-detail {
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
+}

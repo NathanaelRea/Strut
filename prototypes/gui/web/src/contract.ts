@@ -420,6 +420,44 @@ export type StoreyProfile = {
   availability?: Record<string, FieldAvailability>;
 };
 
+export type DiagnosticKind = "open" | "inspection" | "run";
+export type DiagnosticStatus = "success" | "failed" | "cancelled" | "running";
+/** One recorded open, inspection or run, from the backend's SQLite diagnostics history. */
+export type DiagnosticEvent = {
+  id: number;
+  kind: DiagnosticKind;
+  path: string;
+  status: DiagnosticStatus;
+  /** Epoch milliseconds. */
+  startedAt: number;
+  durationMs: number;
+  message: string;
+  file?: string;
+  line?: number;
+  scriptHash: string;
+  environment: Record<string, unknown>;
+  options: Record<string, unknown>;
+  model: Record<string, unknown>;
+  stages: Record<string, unknown>[];
+  diagnostics: Record<string, unknown>[];
+  runId?: string;
+  frames?: number;
+  artifacts?: { state: string; directory?: string | null; files: { path: string; bytes: number }[] };
+  /** Failure after an earlier success on this model and operation. */
+  regression: boolean;
+  /** Failure followed by a later success on this model and operation. */
+  resolved: boolean;
+};
+/** status also accepts "regression" and "resolved", which filter on those flags. */
+export type DiagnosticsQuery = {
+  q?: string;
+  kind?: string;
+  status?: string;
+  limit?: number;
+  offset?: number;
+};
+export type DiagnosticsPage = { items: DiagnosticEvent[]; total: number };
+
 export interface Api {
   scriptTree: (
     path: string,
@@ -546,6 +584,7 @@ export interface Api {
   readOutput: (id: string, name: string, options?: OutputOptions) => Promise<OutputRead>;
   cancelRun: (id: string) => Promise<void>;
   watchRun: (id: string, watcher: RunWatcher) => () => void;
+  diagnostics?: (query: DiagnosticsQuery) => Promise<DiagnosticsPage>;
 }
 
 export const TERMINAL: readonly RunOutcome[] = ["completed", "failed", "cancelled"];

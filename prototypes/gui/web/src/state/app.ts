@@ -7,6 +7,7 @@ import { TERMINAL } from "../contract.js";
 import type {
   Api,
   ApiError,
+  DiagnosticsQuery,
   Check,
   ElementDetail,
   Envelope,
@@ -55,7 +56,7 @@ const resource = <T = never>(
 const PREFS = "strut.gui.preferences.v1";
 const OPEN_FAILURES = "strut.gui.open-failures.v1";
 const OPEN_FAILURE_LIMIT = 20;
-/** A model open that failed, kept in browser storage only. Never sent anywhere. */
+/** Browser retry list. Legacy entries are imported once by the local service. */
 export type OpenFailure = {
   path: string;
   message: string;
@@ -257,7 +258,25 @@ export function createApp(
     resultMode = colorBy === "envelope" ? "envelope" : "step",
     ...viewPrefs
   } = prefs.view ?? {};
-  let ownUnits = prefs.view?.unitsChosen ?? !!prefs.view?.units;
+  const defaultUnits = { length: "", force: "", time: "", mass: "", ...prefs.view?.units };
+  const defaults = {
+    units: defaultUnits,
+    digits: prefs.view?.digits ?? 4,
+    unitsChosen: prefs.view?.unitsChosen ?? !!prefs.view?.units,
+  };
+  let ownUnits = defaults.unitsChosen;
+  const modelPrefs = (path: string) => "strut.gui.units.v1." + path;
+  function modelView(path: string) {
+    let view = defaults;
+    try {
+      const saved = JSON.parse(storage?.getItem(modelPrefs(path)) ?? "null");
+      if (saved?.units && Number.isInteger(saved.digits)) view = saved;
+    } catch {
+      /* use the defaults */
+    }
+    ownUnits = view.unitsChosen;
+    return { units: view.units, digits: view.digits };
+  }
   let state = {
     launching: false,
     capture: captureResources(resource),
@@ -393,14 +412,13 @@ export function createApp(
     patch(slice, { [field]: new Map(state[slice][field]).set(key, value) });
 
   function persist() {
-    const { units, digits } = state.view;
     try {
       storage?.setItem(
         PREFS,
         JSON.stringify({
           recents: state.recents,
           layout: state.layout,
-          view: { units, digits, unitsChosen: ownUnits },
+          view: defaults,
         }),
       );
     } catch {
@@ -1414,6 +1432,10 @@ export function createApp(
   const core = {
     /** Read the app snapshot. The playhead has a separate channel. */
     getState: () => state,
+    getSetting: (key: string) => storage?.getItem(key) ?? null,
+    setSetting: (key: string, value: string) => storage?.setItem(key, value),
+    diagnostics: (query: DiagnosticsQuery = {}) =>
+      api.diagnostics?.(query) ?? Promise.resolve({ items: [], total: 0 }),
     /**
      * Read a selected value immediately and thereafter on Object.is changes.
      * Callback receives (value, snapshot). Return a scalar or stable reference
@@ -1532,7 +1554,7 @@ export function createApp(
           hiddenBeforeGroups: new Set(),
           isolated: null,
         },
-        view: { ...state.view, ...newVisibility(), expandProfile: true },
+        view: { ...state.view, ...modelView(path), ...newVisibility(), expandProfile: true },
         playback: { ...state.playback, mode: "follow-live" },
         modes: cleanModes(),
         outputs: cleanOutputs(),
@@ -2328,7 +2350,14 @@ export function createApp(
         view.diagram.scale = { ...state.view.diagram.scale, ...values.diagram.scale };
       if (values.units) ownUnits = true;
       set({ view });
-      if (values.units || values.digits != null) persist();
+      if (values.units || values.digits != null) {
+        const settings = { units: view.units, digits: view.digits, unitsChosen: ownUnits };
+        if (state.script) app.setSetting(modelPrefs(state.script.path), JSON.stringify(settings));
+        else {
+          Object.assign(defaults, settings);
+          persist();
+        }
+      }
       if (viewWantsEnvelope() && hasFrames()) void app.loadEnvelope();
       emit(head, true);
     },

@@ -103,9 +103,9 @@ export const BUILT_IN: readonly Preset[] = [
   },
 ];
 
-function load(storage: Storage | null, key: string): Preset[] {
+function load(app): Preset[] {
   try {
-    const list = JSON.parse(storage?.getItem(key) ?? "[]");
+    const list = JSON.parse(app.getSetting(KEY) ?? "[]");
     return Array.isArray(list) ? list.filter((p) => typeof p?.name === "string" && p.display) : [];
   } catch {
     return [];
@@ -117,21 +117,13 @@ export function createDisplayPresets(
   renderer: PresetRenderer,
   clipDefault: (axis?: string) => { position: number },
 ) {
-  const mock = new URLSearchParams(location.search).get("api") === "mock";
-  const key = (mock ? "mock." : "") + KEY;
-  let storage: Storage | null = null;
-  try {
-    storage = localStorage;
-  } catch {
-    /* presets last only for this page */
-  }
-  let saved = load(storage, key);
+  let saved = load(app);
   let raf = 0;
   const changed = new Set<() => void>();
   function store(next: Preset[]) {
     saved = next;
     try {
-      storage?.setItem(key, JSON.stringify(saved));
+      app.setSetting(KEY, JSON.stringify(saved));
     } catch {
       /* optional */
     }

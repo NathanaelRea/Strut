@@ -231,6 +231,12 @@ export function createHttpApi(base = ""): Api {
       if (maxRows != null) query.set("maxRows", String(maxRows));
       return get(`${run(id)}/outputs/${enc(name)}${query.size ? "?" + query : ""}`);
     },
+    diagnostics(query) {
+      const params = new URLSearchParams();
+      for (const [key, value] of Object.entries(query))
+        if (value != null && value !== "") params.set(key, String(value));
+      return get(`/api/diagnostics${params.size ? "?" + params : ""}`, optional);
+    },
     async cancelRun(id) {
       await post(`${run(id)}/cancel`, {});
     },
