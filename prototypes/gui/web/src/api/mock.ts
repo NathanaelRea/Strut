@@ -86,7 +86,9 @@ type WithoutPosition<Event> = Event extends RunEvent ? Omit<Event, "seq" | "ms">
 type MockRunEvent = WithoutPosition<RunEvent>;
 
 type MockEndpoints = {
-  [K in Exclude<keyof Api, "watchRun">]-?: (...args: Parameters<Api[K]>) => Awaited<ReturnType<Api[K]>>;
+  [K in Exclude<keyof Api, "watchRun" | "projectUrl">]-?: (
+    ...args: Parameters<Api[K]>
+  ) => Awaited<ReturnType<Api[K]>>;
 };
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -1796,7 +1798,7 @@ export function createMockApi({
         return Reflect.apply(fn, undefined, args);
       },
     ]),
-  ) as Omit<Api, "watchRun">;
+  ) as Omit<Api, "watchRun" | "projectUrl">;
   const watchRun: Api["watchRun"] = (id, watcher) => {
     let stopped = false,
       ev = 0,
@@ -2982,32 +2984,56 @@ function mockCentroid(points) {
 function mockCutTerms(r, request) {
   const field = mockField(r, "elementForce"),
     info = engineeringModel(r.model);
-  const { elements, nodes, group, axis = info.axis, coordinate, tolerance = 1e-6, about = zero } = request;
+  const { elements, nodes, group, axis = info.axis, plane, tolerance = 1e-6, about = zero } = request;
+  const coordinate = plane ? 0 : request.coordinate;
+  const magnitude = plane ? Math.hypot(...plane.normal) : 1;
+  if (
+    plane &&
+    (!magnitude ||
+      !Number.isFinite(magnitude) ||
+      plane.normal.length !== 3 ||
+      plane.point.length !== 3 ||
+      !plane.point.every(Number.isFinite))
+  )
+    throw new Error("Pass a finite plane point and nonzero normal");
   if (group != null && !info.metadata.groups.some(({ id }) => id === group)) throw missing("capture group");
   if (elements == null && !Number.isFinite(coordinate))
     throw new Error("Pass a plane axis and finite coordinate");
   const nodeSet = new Set(nodes);
   const groupRanges = group == null ? null : info.metadata.groups.find(({ id }) => id === group).elements;
   const towerFloor =
+    !plane &&
     r.model.kind === "megatall" &&
     axis === info.axis &&
     coordinate >= 0 &&
     coordinate % 5 === 0 &&
     tolerance === 1e-6;
-  const candidates = elements ?? (towerFloor ? (info.towerCuts.get(coordinate) ?? []) : info.elements.keys());
+  const candidates =
+    elements ??
+    plane?.elements ??
+    (towerFloor ? (info.towerCuts.get(coordinate) ?? []) : info.elements.keys());
   const picks = [];
   for (const tag of candidates) {
     if (groupRanges && !contains(groupRanges, tag)) continue;
     const entry = info.elements.get(tag);
     if (!entry) throw new Error(`Unknown element ${tag}`);
-    const heights = entry.positions.map((p) => p[axis]);
+    const heights = entry.positions.map((p) =>
+      plane ? dot(minus(p, plane.point), plane.normal) / magnitude : p[axis],
+    );
     if (
       elements == null &&
       (Math.max(...heights) <= coordinate + tolerance || Math.min(...heights) > coordinate + tolerance)
     )
       continue;
-    if (elements == null && Math.min(...heights) < coordinate - tolerance)
-      throw new Error(`Plane cuts through the interior of element ${tag}`);
+    if (elements == null && Math.min(...heights) < coordinate - tolerance) {
+      if (!plane || entry.nodes.length !== 2)
+        throw new Error(`Plane cuts through the interior of element ${tag}`);
+      if (!field.byId.has(tag)) throw new Error(`Element ${tag} lacks global force capture`);
+      const ratio = heights[0] / (heights[0] - heights[1]);
+      const intersection = entry.positions[0].map((x, i) => x + ratio * (entry.positions[1][i] - x));
+      picks.push({ entry, end: heights[1] > 0 ? 1 : 0, ratio, intersection });
+      continue;
+    }
     if (!field.byId.has(tag)) throw new Error(`Element ${tag} lacks global force capture`);
     entry.nodes.forEach((node, i) => {
       if (elements == null ? Math.abs(heights[i] - coordinate) <= tolerance : nodeSet.has(node))
@@ -3015,7 +3041,12 @@ function mockCutTerms(r, request) {
     });
   }
   const reference = request.reference ?? { mode: request.about ? "point" : "origin", point: about };
-  const unique = new Map(picks.map(({ entry, end }) => [entry.nodes[end], entry.positions[end]]));
+  const unique = new Map(
+    picks.map(({ entry, end, intersection }) => [
+      intersection ?? entry.nodes[end],
+      intersection ?? entry.positions[end],
+    ]),
+  );
   const point =
     reference.mode === "centroid"
       ? mockCentroid([...unique.values()])
@@ -3028,13 +3059,25 @@ function mockResultant(r, frame, cut) {
   const sample = mockSample(r, frame),
     force = [0, 0, 0],
     moment = [0, 0, 0];
-  for (const { entry, end } of cut.picks) {
+  for (const { entry, end, ratio, intersection } of cut.picks) {
     if (!entry.towerShare && !entry.roof && !entry.braceSign && !entry.spring && !entry.memberLoad) continue;
     const [f, m] = globalEnd(sample, entry, end);
     const offset = cross(minus(entry.positions[end], cut.about), f.map(Math.fround));
+    const sign = intersection ? -1 : 1;
+    if (intersection && entry.memberLoad) {
+      const length = entry.length * (end ? 1 - ratio : ratio);
+      const load = entry.memberLoad.magnitude * (0.75 + 0.25 * sample.sine) * length;
+      const distributed = entry.axes[1].map((v) => v * load);
+      const midpoint = intersection.map((v, i) => (v + entry.positions[end][i]) / 2);
+      const torque = cross(minus(midpoint, cut.about), distributed);
+      for (let i = 0; i < 3; i++) {
+        force[i] -= distributed[i];
+        moment[i] -= torque[i];
+      }
+    }
     for (let i = 0; i < 3; i++) {
-      force[i] += Math.fround(f[i]);
-      moment[i] += Math.fround(m[i]) + offset[i];
+      force[i] += sign * Math.fround(f[i]);
+      moment[i] += sign * (Math.fround(m[i]) + offset[i]);
     }
   }
   return { frame, time: r.times[frame], force, moment };

@@ -22,6 +22,7 @@ import { buildCommandSurfaces } from "./commands.js";
 import { buildPreferences } from "./prefs.js";
 import { buildStates } from "./states.js";
 import { buildNotify } from "./notify.js";
+import { buildBatch, type BatchApi } from "./batch.js";
 
 function applyTheme(app: App, override) {
   return app.select(
@@ -35,16 +36,23 @@ function applyTheme(app: App, override) {
 }
 
 /**
- * mountShell(root: HTMLElement, app: App, panels: Panel[], { solo, theme, mock, adapt }) -> cleanup
+ * mountShell(root: HTMLElement, app: App, panels: Panel[], { solo, theme, mock, adapt, api }) -> cleanup
  * panels come from composeFeatures(); slots are left, right, bottom, centre, under-centre and debug
  * (debug panels become a bottom-dock tab). adapt supplies the adaptive workspace's panel
- * recommendations; without it every dock panel is shown unless the user hides it.
+ * recommendations; without it every dock panel is shown unless the user hides it. api enables batch
+ * runs, parameter sweeps and project downloads (see batch.ts).
  */
 export function mountShell(
   root: HTMLElement,
   app: App,
   panels: Panel[],
-  { solo = false, theme = null, mock = false, adapt = null as Adapt | null } = {},
+  {
+    solo = false,
+    theme = null,
+    mock = false,
+    adapt = null as Adapt | null,
+    api = null as BatchApi | null,
+  } = {},
 ) {
   const cleanups = [];
   const themeOverride = theme === "light" || theme === "dark" ? theme : null;
@@ -111,6 +119,7 @@ export function mountShell(
     },
     openPalette: (q) => surfaces.openPalette(q),
     workspaceButton: workspace.menuButton,
+    batchChip: null as HTMLElement | null,
     focusPanel: (id) => frame.focusPanel(id),
     panelVisible: (id) => frame.panelVisible(id),
     banner(node) {
@@ -172,6 +181,9 @@ export function mountShell(
     },
   };
 
+  // Batches start runs straight through the API, so they need it; without it the chip is absent.
+  const batch = api ? buildBatch(app, { api }) : null;
+  shell.batchChip = batch?.el ?? null;
   const toolbar = buildToolbar(app, shell);
   status = buildStatusBar(app, { mock, openUnits: () => prefs.open("units") });
   status.setRenderer(renderer);
@@ -649,6 +661,7 @@ export function mountShell(
     () => states.destroy(),
     () => status.destroy(),
     () => toolbar.destroy(),
+    () => batch?.destroy(),
     () => prefs.destroy(),
     () => surfaces.destroy(),
     () => workspace.destroy(),

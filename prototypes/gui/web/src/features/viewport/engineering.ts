@@ -2,6 +2,37 @@ import type { Element } from "../../contract.js";
 import { createLegend } from "./readouts.js";
 import * as ui from "../../ui/index.js";
 import { displayGeometry } from "../../state/app.js";
+import { classifyPlane, planeOutline, unit } from "../../state/resultants.js";
+import {
+  AVERAGING,
+  AVERAGING_NOTE,
+  averagedValue,
+  averageRows,
+  ENVELOPE_NOTE,
+  planAveraging,
+  SHELL_COMPONENTS,
+  type ShellAveraging,
+} from "./shell-average.js";
+
+/** Shell contour settings live in view.shellContour; defaults keep the recorded point-1 N11. */
+const shellSettings = (v): { component: string; averaging: ShellAveraging } => ({
+  component: v.shellContour?.component ?? "N11",
+  averaging: v.shellContour?.averaging ?? "point",
+});
+
+/** Model bounds, padded by 5% so a plane through the outer face still shows. */
+function bounds(g) {
+  if (!g?.coords?.length) return null;
+  const min = [Infinity, Infinity, Infinity],
+    max = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < g.coords.length; i += 3)
+    for (let k = 0; k < 3; k++) {
+      min[k] = Math.min(min[k], g.coords[i + k]);
+      max[k] = Math.max(max[k], g.coords[i + k]);
+    }
+  const pad = 0.05 * Math.max(1e-9, Math.hypot(max[0] - min[0], max[1] - min[1], max[2] - min[2]));
+  return { min: min.map((v) => v - pad), max: max.map((v) => v + pad) };
+}
 
 const components = {
   N: "Axial N",
@@ -15,7 +46,7 @@ const colors = {
   result: "Displacement",
   axial: "Axial · i-end",
   moment: "|Mz| · i-end",
-  shell: "Shell N11 · point 1",
+  shell: "Shell resultant",
   group: "Group",
   type: "Element type",
   section: "Section",
@@ -47,12 +78,36 @@ export function mountEngineering(root, stage, app, renderer) {
   });
   function chooseColor(c) {
     const spec = scalarFields[c];
+    const component = c === "shell" ? "1:" + shellSettings(app.getState().view).component : spec?.[1];
     set({
       colorMode: spec ? "result" : c,
       viewportScalar: spec ? c : null,
-      ...(spec && { elementScalar: { field: spec[0], component: spec[1] } }),
+      ...(spec && { elementScalar: { field: spec[0], component } }),
     });
   }
+  const shellComponent = ui.createSelect({
+    label: "Shell resultant component",
+    size: "sm",
+    options: SHELL_COMPONENTS.map((value) => ({ value, label: value })),
+    onChange: (component) => {
+      const v = app.getState().view;
+      set({
+        shellContour: { ...shellSettings(v), component },
+        elementScalar: { field: "shellStress", component: "1:" + component },
+      });
+    },
+  });
+  const shellAveraging = ui.createSelect({
+    label: "Shell averaging",
+    size: "sm",
+    options: options(AVERAGING),
+    onChange: (averaging) => set({ shellContour: { ...shellSettings(app.getState().view), averaging } }),
+  });
+  for (const [mode, label] of Object.entries(AVERAGING))
+    command("viewport.contour.shell." + mode, "Shell contour · " + label, () => {
+      set({ shellContour: { ...shellSettings(app.getState().view), averaging: mode } });
+      chooseColor("shell");
+    });
   for (const c of Object.keys(scalarFields))
     command("viewport.contour." + c, "Colour by " + colors[c], () => chooseColor(c));
   const scale = ui.createSelect({
@@ -90,7 +145,7 @@ export function mountEngineering(root, stage, app, renderer) {
   command("viewport.reactions.allLabels", "Toggle all support reaction labels", () =>
     set({ reactions: { visible: true, allLabels: !app.getState().view.reactions.allLabels } }),
   );
-  controls.push(color, diagram, scale, number, reactions, allLabels);
+  controls.push(color, shellComponent, shellAveraging, diagram, scale, number, reactions, allLabels);
   const strip = ui.h(
     "div",
     { class: "vp-results-toolbar", role: "toolbar", "aria-label": "Engineering results" },
@@ -108,6 +163,9 @@ export function mountEngineering(root, stage, app, renderer) {
     scale.el.hidden = !v.diagram.visible;
     number.el.hidden = !v.diagram.visible || v.diagram.scale.mode !== "custom";
     reactions.el.hidden = !results && !v.reactions.visible;
+    shellComponent.el.hidden = shellAveraging.el.hidden = !(
+      v.colorMode === "result" && v.viewportScalar === "shell"
+    );
     allLabels.el.hidden = !v.reactions.visible;
   }
   const legend = ui.h("div", { class: "vp-eng-legend" }),
@@ -240,20 +298,32 @@ export function mountEngineering(root, stage, app, renderer) {
       if (shown.length) messages.push("Total · " + shown.join(" / ") + (unit.force ? " " + unit.force : ""));
     }
     if (v.viewportScalar && v.colorMode === "result") {
-      messages.push(colors[v.viewportScalar]);
+      messages.push(contourName(v));
+      if (v.viewportScalar === "shell") {
+        const { averaging } = shellSettings(v);
+        messages.push(AVERAGING_NOTE[averaging]);
+        if (averaging !== "point" && v.resultMode === "envelope") messages.push(ENVELOPE_NOTE);
+      }
       if (!field?.scalar) messages.push(unavailable(v.elementScalar.field));
     }
     if (field?.scalar && scalarSummary && v.legend) {
       const m = v.viewportScalar,
         unitText = ui.formatUnit(
-          m === "moment" ? "moment" : m === "shell" ? "forcePerLength" : "force",
+          m === "moment"
+            ? "moment"
+            : m === "shell"
+              ? // Shell moments are per unit length: force·length/length.
+                shellSettings(v).component.startsWith("M")
+                ? "force"
+                : "forcePerLength"
+              : "force",
           unit,
         );
       const when = (side) =>
         app.frameAddress(scalarSummary[side + "Frame"] ?? app.getPlayhead().frame)?.frame;
       contourLegend.update({
         ...scalarSummary,
-        name: colors[m],
+        name: contourName(v),
         unit: unitText,
         digits: v.digits,
         entity: "element",
@@ -426,8 +496,33 @@ export function mountEngineering(root, stage, app, renderer) {
       renderer.setOptions({ cut: null });
       return;
     }
-    const d = cut.definition,
-      axis = Number(d.axis ?? s.organization.metadata.data?.verticalAxis ?? 2);
+    const d = cut.definition;
+    if (d.plane) {
+      const scope = d.group ? app.groupMembership(d.group)?.elementSet : null;
+      const c = classifyPlane(g, d.plane, scope, d.tolerance ?? 1e-6);
+      const box = bounds(g);
+      cutCaption =
+        cut.name +
+        " · positive side of n (" +
+        d.plane.normal.map((v) => ui.formatNumber(v, { digits: 3 })).join(", ") +
+        ")" +
+        (c.crossings.length ? " · " + c.crossings.filter((x) => x.member).length + " members crossed" : "") +
+        (c.unsupported.length ? " · " + c.unsupported.length + " shell/solid interiors (rejected)" : "");
+      renderer.setOptions({
+        cut: {
+          axis: -1,
+          elements: [...c.ends, ...c.crossings.map((x) => x.element)],
+          nodes: c.nodes,
+          name: cut.name,
+          outline: box ? planeOutline(box.min, box.max, d.plane) : [],
+          normal: unit(d.plane.normal),
+          crossings: c.crossings.filter((x) => x.member).map((x) => x.point),
+          rejected: c.unsupported.map((x) => x.point),
+        },
+      });
+      return;
+    }
+    const axis = Number(d.axis ?? s.organization.metadata.data?.verticalAxis ?? 2);
     const coord = app.levels().find((l) => l.id === d.level)?.z ?? d.coordinate;
     const group = d.group ? app.groupMembership(d.group)?.elementSet : null;
     let elements = d.elements;
@@ -448,6 +543,21 @@ export function mountEngineering(root, stage, app, renderer) {
     renderer.setOptions({
       cut: { axis, coord, elements: elements ?? [], nodes: d.nodes ?? [], name: cut.name },
     });
+  }
+  let planKeys = [],
+    plan = null;
+  /** The averaging plan for the shell contour, or null for unaveraged point values. */
+  function averagingPlan() {
+    const s = app.getState(),
+      { component, averaging } = shellSettings(s.view),
+      g = displayGeometry(s),
+      layout = s.fields.layouts.get("shellStress")?.data;
+    const keys = [g, layout, component, averaging];
+    if (keys.some((k, i) => k !== planKeys[i])) {
+      planKeys = keys;
+      plan = averaging !== "point" && g && layout ? planAveraging(g, layout, component, averaging) : null;
+    }
+    return plan;
   }
   let scalarSummary = null;
   const contourLegend = createLegend((tag, side) => {
@@ -495,6 +605,30 @@ export function mountEngineering(root, stage, app, renderer) {
       v.elementScalar.field,
       scalar && v.legendRange.mode,
     ].join("|");
+    const scalarLayer = (k, kind, stepMode) => {
+      if (!kind) return { scalar: null, scalarKind: kind, rows: null, runEnvelope: null };
+      const raw = app.elementScalar(k),
+        rows = stepMode
+          ? app.fieldCache.get(v.elementScalar.field, k)
+          : s.fields.envelopes.get(v.elementScalar.field)?.data,
+        runEnvelope = s.fields.envelopes.get(v.elementScalar.field)?.data;
+      const plan = kind === "shell" ? averagingPlan() : null;
+      if (!plan || !raw) return { scalar: raw, scalarKind: kind, rows, runEnvelope };
+      const averagedRows = averageRows(plan, rows);
+      return {
+        scalar: {
+          ...raw,
+          layout: plan.layout,
+          component: plan.component,
+          smooth: plan.smooth,
+          averaging: plan.averaging,
+          value: (tag) => averagedValue(plan, averagedRows, tag),
+        },
+        scalarKind: kind,
+        rows: averagedRows,
+        runEnvelope: averageRows(plan, runEnvelope),
+      };
+    };
     const build = (k) => {
       const diagramField = v.diagram.visible ? app.memberDiagramField(v.diagram.component, k) : null;
       const detail = diagramField && s.selection.primary?.kind === "element" ? app.memberDetail(k) : null;
@@ -503,14 +637,7 @@ export function mountEngineering(root, stage, app, renderer) {
         diagramField,
         diagram: diagramField?.ends,
         reactions: v.reactions.visible ? app.supportReactions(k) : null,
-        scalar: scalar ? app.elementScalar(k) : null,
-        scalarKind: scalar,
-        rows: scalar
-          ? step
-            ? app.fieldCache.get(v.elementScalar.field, k)
-            : s.fields.envelopes.get(v.elementScalar.field)?.data
-          : null,
-        runEnvelope: scalar ? s.fields.envelopes.get(v.elementScalar.field)?.data : null,
+        ...scalarLayer(k, scalar, step),
         range: v.legendRange,
         settings: v.diagram,
         allReactionLabels: !!v.reactions.allLabels,
@@ -583,7 +710,15 @@ export function mountEngineering(root, stage, app, renderer) {
     let next = build(at),
       nextAt = step ? at : null;
     // Hold only for the same overlays and settings; any change of what is shown applies at once.
-    const keys = [base, v.diagram.component, v.diagram, v.elementScalar, v.units, v.reactions.allLabels];
+    const keys = [
+      base,
+      v.diagram.component,
+      v.diagram,
+      v.elementScalar,
+      v.shellContour,
+      v.units,
+      v.reactions.allLabels,
+    ];
     const sameView = keys.length === holdKeys.length && keys.every((k, i) => k === holdKeys[i]);
     const waiting = loading || next.playing;
     if (step && !complete(next) && waiting) {
@@ -620,6 +755,8 @@ export function mountEngineering(root, stage, app, renderer) {
         scale.update({ value: v.diagram.scale.mode });
         number.update({ value: v.diagram.scale.value });
         reactions.update({ pressed: v.reactions.visible });
+        shellComponent.update({ value: shellSettings(v).component });
+        shellAveraging.update({ value: shellSettings(v).averaging });
         allLabels.update({ pressed: !!v.reactions.allLabels });
         showControls();
         updateCategories();
@@ -683,6 +820,13 @@ export function mountEngineering(root, stage, app, renderer) {
   );
   return {
     report,
+    /** The value the contour shows for an element, when it is not the recorded component. */
+    hoverScalar(tag) {
+      const scalar = field?.scalar;
+      if (!scalar?.averaging) return null;
+      const value = scalar.value(tag);
+      return value == null ? null : { label: contourName(app.getState().view), value };
+    },
     paintExport(ctx, dpr, theme) {
       const pos = stage.getBoundingClientRect();
       if (!contourLegend.el.hidden) {
@@ -743,6 +887,12 @@ export function mountEngineering(root, stage, app, renderer) {
       contourLegend.el.remove();
     },
   };
+}
+
+function contourName(v) {
+  if (v.viewportScalar !== "shell") return colors[v.viewportScalar];
+  const { component, averaging } = shellSettings(v);
+  return "Shell " + component + " · " + AVERAGING[averaging].toLowerCase();
 }
 
 function selectedInteriorExtreme(detail, component) {

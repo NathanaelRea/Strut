@@ -460,3 +460,184 @@
     border-top: 1px solid var(--line);
   }
 }
+
+/* ---- Analysis monitor: summary, findings and calls on the left; norm, iteration and motion charts. */
+.con .con-mon {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.con .con-mon > [hidden],
+.con .con-mon-content[hidden] {
+  display: none !important;
+}
+.con .con-mon-content {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(300px, 2fr) minmax(0, 5fr);
+}
+.con .con-mon-side {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-right: 1px solid var(--line);
+}
+.con .con-mon-side > .ui-grid {
+  flex: 1 1 88px;
+  min-height: 66px;
+}
+.con .con-mon-summary {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px var(--sp-1);
+  max-height: 64px;
+  overflow: auto;
+  padding: var(--sp-1) var(--sp-3);
+  border-bottom: 1px solid var(--line);
+}
+.con .con-mon-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--sp-1);
+  padding: 1px var(--sp-2);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+.con .con-mon-chip > span {
+  color: var(--muted);
+}
+.con .con-mon-chip > b {
+  font-family: var(--mono);
+  font-weight: 500;
+}
+.con .con-mon-chip.is-failed {
+  border-color: var(--st-failed);
+  color: var(--st-failed);
+}
+.con .con-mon-chip.is-warning {
+  border-color: var(--st-warning);
+  color: var(--st-warning);
+}
+.con .con-mon-findings {
+  flex: 0 1 auto;
+  min-height: 34px;
+  max-height: 34%;
+  overflow: auto;
+  border-bottom: 1px solid var(--line);
+}
+.con .con-mon-findings:empty {
+  display: none;
+}
+.con .con-mon-finding {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  gap: var(--sp-2);
+  align-items: start;
+  padding: var(--sp-2) var(--sp-3);
+  font-size: var(--fs-xs);
+}
+.con .con-mon-finding + .con-mon-finding {
+  border-top: 1px solid var(--line);
+}
+.con .con-mon-finding p {
+  margin: 2px 0 0;
+  color: var(--fg-2);
+}
+.con .con-mon-finding[data-level="error"] > svg,
+.con .con-mon-finding[data-level="error"] b {
+  color: var(--st-failed);
+}
+.con .con-mon-finding[data-level="warn"] > svg,
+.con .con-mon-finding[data-level="warn"] b {
+  color: var(--st-warning);
+}
+.con .con-mon-retry {
+  color: var(--st-warning);
+}
+.con .con-mon-charts {
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-rows: minmax(0, 1fr);
+  overflow: hidden;
+}
+.con .con-mon-tile {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--line);
+}
+.con .con-mon-tile:first-child {
+  border-left: 0;
+}
+.con .con-mon-tile > header {
+  flex: none;
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+  padding: var(--sp-1) var(--sp-3);
+  font-size: var(--fs-xs);
+}
+.con .con-mon-tile > header > strong {
+  white-space: nowrap;
+}
+.con .con-mon-note {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+.con .con-mon-tile > .ui-chart {
+  flex: 1;
+  min-height: 0;
+}
+.con .con-mon-tile > [hidden] {
+  display: none;
+}
+.con .con-mon-missing {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--sp-3);
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  text-align: center;
+}
+@media (max-width: 1100px) {
+  .con .con-mon-content {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .con .con-mon-side {
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+}
+
+/* Keep the step controls and plots reachable when the failure banner is open. */
+.con:has(.con-mon:not([hidden])) .con-head-notes {
+  display: none;
+}
+.con:has(.con-mon:not([hidden])) .con-banner {
+  max-height: 55px;
+  overflow: auto;
+}
+.con .con-mon, .con .con-mon-side {
+  overflow: auto;
+}
+.con .con-mon-content {
+  min-height: 190px;
+}
+.con .con-mon-tile > header > button {
+  margin-left: auto;
+}

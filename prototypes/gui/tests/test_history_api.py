@@ -9,7 +9,6 @@ from http.client import HTTPConnection
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
-from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -17,7 +16,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src/python"))
 
 from strut._cli import main
 from strut_gui.database import Database
+from strut_gui.engine.fake import Fake
+from strut_gui.engine.output_files import OutputFiles
 from strut_gui.http_api import make_server
+from strut_gui.workspace import Workspace
 
 
 class HistoryApi(unittest.TestCase):
@@ -25,7 +27,16 @@ class HistoryApi(unittest.TestCase):
         self.root = Path(self.enterContext(TemporaryDirectory()))
         self.path = self.root / "user.db"
         self.db = Database(self.path)
-        server = make_server(SimpleNamespace(database=self.db), self.root, 0)
+        workspace = Workspace(
+            Fake(),
+            [],
+            OutputFiles(),
+            {},
+            saved_runs=self.root / "runs",
+            database=self.db,
+        )
+        self.addCleanup(workspace.close)
+        server = make_server(workspace, self.root, 0)
         self.port = server.server_port
         thread = Thread(
             target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True

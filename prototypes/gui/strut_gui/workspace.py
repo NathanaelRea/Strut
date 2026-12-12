@@ -2,6 +2,7 @@
 
 import errno
 import json
+import mmap
 import os
 import shutil
 import stat
@@ -11,7 +12,7 @@ from base64 import b64decode, b64encode
 from bisect import bisect_left, bisect_right
 from collections import OrderedDict, defaultdict
 from contextlib import ExitStack, contextmanager, suppress
-from copy import deepcopy
+from copy import copy, deepcopy
 from dataclasses import asdict, dataclass, replace
 from fcntl import LOCK_EX, flock
 from hashlib import sha256
@@ -21,7 +22,7 @@ from pathlib import Path
 from struct import Struct, unpack
 from struct import error as StructError
 from sys import byteorder
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, TemporaryFile
 from threading import Condition, Event, Lock, Thread
 from time import monotonic, time
 from uuid import uuid4
@@ -55,6 +56,7 @@ from .domain import (
     section_profile_key,
 )
 from .engine import Engine
+from .projects import project_archive, snapshot, study_script, unit_labels
 from .telemetry import Telemetry, outcome
 
 XYZ = Struct("<3f")
@@ -121,6 +123,8 @@ class Run:
         self.pinned = False
         self.saved = False
         self.source_revision = None
+        self.units = None
+        self.provenance = None
         self.engine_info = None
         self.telemetry = {}
         self.sidecar = {}
@@ -155,6 +159,10 @@ class Run:
         self.frame_path = None
         self.node_indices = {}
         self.frame_base = 0
+        self.domain_index = 0
+        self.domain_event_start = 0
+        self.domain_parent = None
+        self.domains = []
         self.events = []
         self.fields = {}
         self.cut_field = None
@@ -164,6 +172,8 @@ class Run:
         self.emit(Status("running"))
 
     def move_files(self, directory):
+        for domain in self.domains:
+            domain.move_files(directory)
         self.workdir = directory
         if self.frame_path is not None:
             self.frame_path = directory / self.frame_path.name
@@ -177,51 +187,7 @@ class Run:
     def archive(self, directory, budget, outputs):
         """Publish a self-contained run only once its manifest and files are complete."""
         with self.condition:
-            self.finalize_fields()
-            fields = [
-                {
-                    "layout": asdict(field.layout),
-                    "state": field.manifest(),
-                    "data": field.path.name,
-                    "index": field.index_path.name,
-                    "envelope": field.envelope_path.name
-                    if field.envelope_path.exists()
-                    else None,
-                }
-                for field in [
-                    *self.fields.values(),
-                    *([self.cut_field] if self.cut_field else []),
-                ]
-            ]
-            manifest = {
-                "version": 1,
-                "run": {**self.info(), "saved": True, "pinned": True},
-                "source": self.source_revision,
-                "sidecar": self.sidecar,
-                "telemetry": self.telemetry,
-                "outputs": [asdict(output) for output in outputs],
-                "events": [event.to_json() for event in self.events],
-                "modelId": self.model_id,
-                "model": (
-                    {**vars(self.details), "geometry": self.details.geometry.to_json()}
-                    if self.details
-                    else None
-                ),
-                "capturePlan": self.capture_plan,
-                "fields": fields,
-                "memberLoadStages": self.member_load_stages,
-                "storeyExtremaAtIngest": self.ingest_storeys,
-                "frames": {
-                    "first": self.frame_base,
-                    "file": self.frame_path.name if self.frame_path else None,
-                    "times": self.times,
-                    "peaks": self.peaks,
-                    "envelope": self.envelope,
-                    "extremes": self.extremes if self.times else {},
-                    "extremeFrames": self.extreme_frames,
-                    "reactions": self.reaction_data,
-                },
-            }
+            manifest = self.archive_manifest(outputs)
             files_size = result_size(self.workdir)
             while True:
                 content = json.dumps(manifest, default=archive_json).encode()
@@ -245,19 +211,85 @@ class Run:
             self.disk_bytes = size
             self.move_files(directory)
 
+    def archive_manifest(self, outputs):
+        self.finalize_fields()
+        fields = [
+            {
+                "layout": asdict(field.layout),
+                "state": field.manifest(),
+                "data": field.path.name,
+                "index": field.index_path.name,
+                "envelope": field.envelope_path.name
+                if field.envelope_path.exists()
+                else None,
+            }
+            for field in [
+                *self.fields.values(),
+                *([self.cut_field] if self.cut_field else []),
+            ]
+        ]
+        manifest = {
+            "version": 1,
+            "run": {**self.info(), "saved": True, "pinned": True},
+            "source": self.source_revision,
+            "sidecar": self.sidecar,
+            "telemetry": self.telemetry,
+            "outputs": [asdict(output) for output in outputs],
+            "events": [event.to_json() for event in self.events],
+            "modelId": self.model_id,
+            "model": (
+                {**vars(self.details), "geometry": self.details.geometry.to_json()}
+                if self.details
+                else None
+            ),
+            "capturePlan": self.capture_plan,
+            "fields": fields,
+            "memberLoadStages": self.member_load_stages,
+            "storeyExtremaAtIngest": self.ingest_storeys,
+            "frames": {
+                "first": self.frame_base,
+                "file": self.frame_path.name if self.frame_path else None,
+                "times": self.times,
+                "peaks": self.peaks,
+                "envelope": self.envelope,
+                "extremes": self.extremes if self.times else {},
+                "extremeFrames": self.extreme_frames,
+                "reactions": self.reaction_data,
+            },
+        }
+        if self.domains:
+            manifest["domains"] = [
+                domain.archive_manifest(()) for domain in self.domains
+            ]
+        return manifest
+
     @classmethod
     def restore(cls, directory):
         payload = json.loads(archive_file(directory, "__gui_run.json").read_text())
+        return cls.restore_manifest(directory, payload)
+
+    @classmethod
+    def restore_manifest(cls, directory, payload, parent=None):
         info = payload["run"]
+        index = len(parent.domains) if parent else info.get("domainIndex", 0)
+        expected_id = parent.domain_id(index) if parent else directory.name
         if (
             payload["version"] != 1
-            or info["runId"] != directory.name
+            or info["runId"] != expected_id
             or info["status"] == "running"
+            or (
+                parent
+                and (
+                    info["parentRunId"] != parent.run_id or info["domainIndex"] != index
+                )
+            )
         ):
             raise ValueError("Unsupported saved run manifest")
         run = cls(info["runId"], Path(info["path"]), directory, info.get("threads"))
         run.saved = run.pinned = True
-        run.disk_bytes = result_size(directory)
+        run.domain_index = index
+        run.domain_parent = parent
+        run.disk_bytes = 0 if parent else result_size(directory)
         run.status = info["status"]
         run.calls = info["calls"]
         run.analyze_failed = info["outcome"] == "completed-with-failures"
@@ -267,6 +299,8 @@ class Run:
         run.error = info.get("error")
         run.events = [ArchivedEvent(event) for event in payload["events"]]
         run.source_revision = payload["source"]
+        run.units = info.get("units")
+        run.provenance = info.get("provenance")
         run.engine_info = info.get("engine")
         run.sidecar = payload["sidecar"]
         run.telemetry = payload.get("telemetry") or {}
@@ -323,9 +357,39 @@ class Run:
                 run.cut_field = field
             else:
                 run.fields[field.layout.id] = field
+        if parent is None:
+            for domain in payload.get("domains", []):
+                run.domains.append(cls.restore_manifest(directory, domain, parent=run))
         return run
 
-    def emit(self, item):
+    def inherit_run_metadata(self):
+        if self.domain_parent is not None:
+            self.units = self.domain_parent.units
+            self.provenance = self.domain_parent.provenance
+
+    def domain_id(self, index):
+        return f"d{index + 1}-{self.run_id}"
+
+    def retain_domain(self):
+        # The new domain takes fresh containers. The snapshot keeps the old
+        # buffers and shares the lock and result directory with its parent.
+        domain = copy(self)
+        domain.run_id = self.domain_id(self.domain_index)
+        domain.model_id = sha256(
+            f"{domain.run_id}:{self.model_id}".encode()
+        ).hexdigest()[:32]
+        domain.domain_parent = self
+        domain.domains = []
+        domain.disk_bytes = 0
+        domain.events = [
+            replace(event, seq=index)
+            for index, event in enumerate(self.events[self.domain_event_start :])
+        ]
+        domain.emit(Status("completed", 0, round((monotonic() - self.started) * 1000)))
+        self.domains.append(domain)
+        self.domain_index += 1
+
+    def emit(self, item, *, retain=True):
         with self.condition:
             if isinstance(item, Frame):
                 self.append_frame(item)
@@ -412,19 +476,22 @@ class Run:
                 self.append_capture(item)
             else:
                 if isinstance(item, Model):
-                    self.finalize_fields()
+                    if retain and self.geometry is not None:
+                        self.retain_domain()
+                    self.domain_event_start = len(self.events)
                     self.fields = {}
                     self.cut_field = None
                     self.ingest_storeys = self.ingest_storey_terms = None
                     self.geometry = item.geometry
-                    self._profile_terms.clear()
+                    self._profile_terms = {}
+                    self.storey_envelopes = {}
                     self.details = item.details
                     self.model_id = model_identity(self.script, item.details)
                     self.reaction_data = array("d")
                     self.frame_base = self.frame_count
-                    self.member_load_stages.clear()
-                    self.times.clear()
-                    self.peaks.clear()
+                    self.member_load_stages = []
+                    self.times = []
+                    self.peaks = []
                     nodes = self.geometry.nodeIds
                     self.node_indices = {tag: index for index, tag in enumerate(nodes)}
                     self.envelope = array("f", [0]) * (4 * len(nodes))
@@ -775,6 +842,8 @@ class Run:
         return field
 
     def section_cut(self, request):
+        from . import section_plane
+
         with self.condition:
             field = self.resultant_field() or self.field("elementForce")
             model = self.details
@@ -784,9 +853,27 @@ class Run:
             }
             origin = [0, 0, 0]
             cut_nodes = set()
+            members = []
             selected = request.get("elements")
             nodes = request.get("nodes")
-            if selected is not None:
+            if "plane" in request:
+                if any(
+                    key in request
+                    for key in ("elements", "nodes", "axis", "coordinate")
+                ):
+                    raise ValueError(
+                        "Pass the plane without axis coordinates or explicit tags"
+                    )
+                picks, members = section_plane.plane_terms(
+                    self,
+                    model,
+                    field,
+                    self.cut_group(request.get("group")),
+                    request["plane"],
+                    request.get("tolerance", 1e-6),
+                    cut_nodes,
+                )
+            elif selected is not None:
                 if not isinstance(selected, list) or not isinstance(nodes, list):
                     raise ValueError("Pass element and node tag arrays")
                 selected_set = set(selected)
@@ -815,7 +902,11 @@ class Run:
                     model, field, tags, axis, coordinate, tolerance, origin, cut_nodes
                 )
             reference = self.reference(
-                reference, (model.nodes[node]["coords"] for node in sorted(cut_nodes))
+                reference,
+                [
+                    *(model.nodes[node]["coords"] for node in sorted(cut_nodes)),
+                    *(cut.point for cut in members),
+                ],
             )
             origin = reference["point"]
             picks = [
@@ -828,11 +919,32 @@ class Run:
                 start + min(10000, nonnegative(request.get("count", 10000))),
             )
             series = []
+            stages = self.member_load_stages
+            dependencies = {"elementForce"}
             with field.path.open("rb") as data, field.index_path.open("rb") as index:
                 for row in range(start, end):
                     step, time = field.index_at(index, row)
                     values = field.values_at(data, row)
                     force, moment = self.cut_result(values, picks)
+                    if members:
+                        stage_index = (
+                            bisect_right(
+                                stages,
+                                self.frame_base + step,
+                                key=lambda stage: stage["start"],
+                            )
+                            - 1
+                        )
+                        stage = stages[stage_index] if stage_index >= 0 else None
+                        for cut in members:
+                            f, m, used_axes = section_plane.member_result(
+                                self, cut, values, stage, step, time, origin
+                            )
+                            if used_axes:
+                                dependencies.add("memberAxes")
+                            for i in range(3):
+                                force[i] += f[i]
+                                moment[i] += m[i]
                     series.append(
                         {
                             "frame": self.frame_base + step,
@@ -844,8 +956,8 @@ class Run:
             return {
                 "about": origin,
                 "reference": reference,
-                "terms": len(picks),
-                "dependencies": ["elementForce"],
+                "terms": len(picks) + len(members),
+                "dependencies": sorted(dependencies),
                 "coverage": self.coverage(field),
                 "rows": series,
                 "next": end,
@@ -1850,11 +1962,51 @@ class Run:
                 raise FileNotFoundError("Geometry is not available")
             return self.details, self.model_id
 
+    def last_nodal_balance(self):
+        """Compare recorded support reactions with known static nodal loads only."""
+        if (
+            self.status != "completed"
+            or self.analyze_failed
+            or not self.details
+            or self.details.transient
+            or not self.member_load_stages
+            or not self.reaction_data
+        ):
+            return None
+        stage = self.member_load_stages[-1]
+        if stage.get("loads") or stage.get("memberLoadTime") != self.reaction_data[-4]:
+            return None
+        factors = stage.get("memberLoadFactors", {})
+        applied = [0.0] * 3
+        scale = 0.0
+        for node in self.details.nodes.values():
+            for load in node.get("loads", ()):
+                factor = factors.get(str(load["pattern"]))
+                if factor is None:
+                    return None
+                for axis, value in enumerate(
+                    load["values"][: self.details.geometry.ndm]
+                ):
+                    applied[axis] += factor * value
+                    scale += abs(factor * value)
+        if not scale or not isfinite(scale):
+            return None
+        residual = [
+            a + r for a, r in zip(applied, self.reaction_data[-3:], strict=True)
+        ]
+        return {
+            "applied": applied,
+            "residual": residual,
+            "relative": max(map(abs, residual)) / scale,
+        }
+
     def reactions(self):
         with self.condition:
             if self.geometry is None:
                 raise FileNotFoundError("Reactions are not available")
+            balance = self.last_nodal_balance()
             return {
+                **({"nodalBalance": balance} if balance else {}),
                 "nodes": [fix.node for fix in self.geometry.fixed],
                 **{
                     key: self.reaction_data[index::4].tolist()
@@ -1864,10 +2016,12 @@ class Run:
 
     def info(self):
         with self.condition:
+            owner = self.domain_parent or self
             info = {
                 "runId": self.run_id,
-                "pinned": self.pinned,
-                "saved": self.saved,
+                "domainIndex": self.domain_index,
+                "pinned": owner.pinned,
+                "saved": owner.saved,
                 "bytes": self.disk_bytes,
                 "path": str(self.script),
                 "status": self.status,
@@ -1883,6 +2037,13 @@ class Run:
                 "frames": self.frame_count,
                 "calls": self.calls,
             }
+            if self.domain_parent is not None:
+                self.inherit_run_metadata()
+                info["parentRunId"] = self.domain_parent.run_id
+            if self.units is not None:
+                info["units"] = self.units
+            if self.provenance is not None:
+                info["provenance"] = self.provenance
             if self.engine_info is not None:
                 info["engine"] = self.engine_info
             if self.threads is not None:
@@ -1932,10 +2093,28 @@ class Run:
             times = self.times.copy()
             stream = self.frame_path.open("rb")
         ux, uy, uz = [], [], []
-        with stream:
+        # Map only the committed prefix. A live writer can append more frames
+        # without changing the snapshot, and a run move keeps the same inode.
+        with stream, ExitStack() as files:
+            frames = None
+            if times:
+                with suppress(OSError, OverflowError):
+                    frames = files.enter_context(
+                        mmap.mmap(
+                            stream.fileno(),
+                            len(times) * row_bytes,
+                            access=mmap.ACCESS_READ,
+                        )
+                    )
+                    if row_bytes > mmap.PAGESIZE and hasattr(mmap, "MADV_RANDOM"):
+                        frames.madvise(mmap.MADV_RANDOM)
             for index in range(len(times)):
-                stream.seek(index * row_bytes + offset)
-                x, y, z = XYZ.unpack(stream.read(XYZ.size))
+                position = index * row_bytes + offset
+                if frames is not None:
+                    x, y, z = XYZ.unpack_from(frames, position)
+                else:
+                    stream.seek(position)
+                    x, y, z = XYZ.unpack(stream.read(XYZ.size))
                 ux.append(x)
                 uy.append(y)
                 uz.append(z)
@@ -1987,8 +2166,9 @@ class Run:
             self.error = reason
             # Publish a new empty result domain before the terminal event. A
             # client that already displayed live frames then drops those rows.
+            self.domains.clear()
             if self.geometry is not None:
-                self.emit(Model(self.geometry, details=self.details))
+                self.emit(Model(self.geometry, details=self.details), retain=False)
             retired = self.workdir.with_name(f".{self.run_id}-over-budget")
             os.rename(self.workdir, retired)
             self.workdir.mkdir()
@@ -2591,8 +2771,9 @@ class Workspace:
                 return self.models[model_id][1]
             for run in self.runs.values():
                 with run.condition:
-                    if run.model_id == model_id:
-                        return run.details
+                    for domain in (run, *reversed(run.domains)):
+                        if domain.model_id == model_id:
+                            return domain.details
         raise FileNotFoundError("Model not found")
 
     def model_properties(self, model_id):
@@ -2661,7 +2842,9 @@ class Workspace:
         finally:
             temp.unlink(missing_ok=True)
 
-    def capture_plan(self, path, threads, capture, steps=None, *, preview_id=None):
+    def capture_plan(
+        self, path, threads, capture, steps=None, *, preview_id=None, study=False
+    ):
         self.validate_threads(threads)
         validate_capture_steps(steps)
         script = self.script_path(path)
@@ -2673,7 +2856,12 @@ class Workspace:
                 entry = self.models.get(preview_id)
                 if entry and model_identity(script, entry[1]) == preview_id:
                     model = entry[1]
-        if model is None:
+        if study:
+            # The generated sibling lives only for this job. Do not register
+            # its random filename as a model, diagnostic, or inspection cache.
+            with self.inspect_lock:
+                model = self.engine.inspect(script, cancel=self.inspect_cancel)
+        elif model is None:
             _, model = self.inspect(path)
         fingerprint = sha256(repr(self.inspect_key(script)).encode()).hexdigest()
         state = self.load_state(script)
@@ -2919,12 +3107,39 @@ class Workspace:
     def last_capture(self, path):
         return {"capture": self.load_state(self.script_path(path)).get("capture")}
 
-    def start(self, path, threads=None, capture=None, steps=None, confirm_evict=None):
+    def start(
+        self,
+        path,
+        threads=None,
+        capture=None,
+        steps=None,
+        confirm_evict=None,
+        units=None,
+        parameters=None,
+    ):
         options = {"threads": threads, "capture": capture, "steps": steps}
         started = monotonic()
         event = self.telemetry.attempt("run", path, options)
         try:
-            return self._start(path, threads, capture, steps, confirm_evict, event)
+            labels = unit_labels(units)
+            original = self.script_path(path)
+            script = study_script(original, parameters)
+            try:
+                return self._start(
+                    path,
+                    threads,
+                    capture,
+                    steps,
+                    confirm_evict,
+                    event,
+                    labels,
+                    parameters,
+                    script,
+                )
+            except BaseException:
+                if script != original:
+                    script.unlink(missing_ok=True)
+                raise
         except RunEvictionRequired:
             raise
         except Exception as exc:
@@ -2932,7 +3147,18 @@ class Workspace:
                 self.telemetry.record(event, started, outcome(exc))
             raise
 
-    def _start(self, path, threads, capture, steps, confirm_evict, event):
+    def _start(
+        self,
+        path,
+        threads,
+        capture,
+        steps,
+        confirm_evict,
+        event,
+        units,
+        parameters,
+        execution,
+    ):
         plan = None
         script = self.script_path(path)
         self.telemetry.script_details(event, script)
@@ -2940,7 +3166,7 @@ class Workspace:
         selection = capture if capture is not None else state.get("capture")
         try:
             plan, options, fingerprint = self.capture_plan(
-                path, threads, selection, steps
+                str(execution), threads, selection, steps, study=execution != script
             )
         except InspectError:
             if selection is not None or steps is not None:
@@ -2961,18 +3187,28 @@ class Workspace:
         def execute():
             code = None
             try:
+                revision = self._source(str(execution), fingerprint=True)
+                revision["path"] = str(script)
+                with self.lock:
+                    dependencies = self.catalog.reachable(str(script))
+                origin = snapshot(run, execution, dependencies, selection, parameters)
+                if revision.pop("sha256") != origin["scriptHash"]:
+                    raise ValueError("Script changed while preparing run")
                 with run.condition:
-                    run.source_revision = self._source(
-                        str(script), fingerprint=self.database is not None
-                    )
-                    run.script_mtime = run.source_revision["mtime"]
+                    run.source_revision = revision
+                    run.provenance = origin
+                    run.script_mtime = revision["mtime"]
                     if self.database is not None:
-                        run.telemetry["scriptHash"] = run.source_revision.pop("sha256")
+                        run.telemetry["scriptHash"] = origin["scriptHash"]
                 code = self.engine.run(
-                    script, workdir, run.emit, run.cancel, threads, options
+                    execution, workdir, run.emit, run.cancel, threads, options
                 )
             except Exception as exc:  # noqa: BLE001
                 run.emit(Log("stderr", str(exc)))
+            finally:
+                if execution != script:
+                    with suppress(OSError):
+                        execution.unlink(missing_ok=True)
             with self.lock:
                 run.finalize_fields()
                 run.disk_bytes = result_size(run.workdir)
@@ -3039,6 +3275,7 @@ class Workspace:
                 raise RunEvictionRequired(retention, expected_bytes)
             workdir.mkdir()
             run = Run(run_id, script, workdir, threads)
+            run.units = units
             run.capture_plan = plan
             adapter = (
                 self.engine.for_script(script)
@@ -3120,20 +3357,83 @@ class Workspace:
 
     def list_runs(self):
         with self.lock:
-            return [run.info() for run in reversed(self.runs.values())]
+            return self._run_rows()
+
+    def _run_rows(self):
+        rows = []
+        for run in reversed(self.runs.values()):
+            with run.condition:
+                rows.extend(domain.info() for domain in (run, *reversed(run.domains)))
+        return rows
 
     def run_history(self, expected=0):
         with self.lock:
-            return {
-                "runs": [run.info() for run in reversed(self.runs.values())],
-                "retention": self.retention(expected),
-            }
+            return {"runs": self._run_rows(), "retention": self.retention(expected)}
+
+    def require_database(self):
+        if self.database is None:
+            raise FileNotFoundError("Database unavailable")
+        return self.database
+
+    def browser_settings(self):
+        return self.require_database().settings(prefix="strut.gui.")
+
+    def save_browser_settings(self, body):
+        db = self.require_database()
+        values = body.get("values", {})
+        if not isinstance(values, dict):
+            raise TypeError("Expected a settings object")
+        for key, value in values.items():
+            if not key.startswith("strut.gui.") or not isinstance(value, str):
+                raise ValueError("Invalid browser setting")
+            json.loads(value)
+        failures = body.get("failures", [])
+        if not isinstance(failures, list) or len(failures) > 20:
+            raise ValueError("Invalid failed-open history")
+        for entry in failures:
+            if not isinstance(entry, dict) or not all(
+                isinstance(entry.get(k), str) for k in ("path", "message")
+            ):
+                raise ValueError("Invalid failed-open entry")
+            for field in ("firstAt", "lastAt", "resolvedAt"):
+                date = entry.get(field)
+                if date is not None and (
+                    type(date) is not int or not 0 <= date < 253402300800000
+                ):
+                    raise ValueError("Invalid failed-open timestamp")
+        if failures:
+            db.import_failures(failures)
+        if values:
+            db.save_settings(values)
+        return {}
+
+    def diagnostics(self, *, kind, status, q, limit, offset):
+        db = self.require_database()
+        if (kind and kind not in db.kinds) or (status and status not in db.statuses):
+            raise ValueError("Invalid diagnostic filter")
+        return db.history(kind=kind, status=status, q=q, limit=limit, offset=offset)
+
+    @contextmanager
+    def export_project(self, run_id):
+        # Write the snapshot under the run lock, then release it before the
+        # potentially slow transfer to the client.
+        run = self.run(run_id)
+        with TemporaryFile() as stream:
+            with run.condition:
+                if run.status == "running":
+                    raise ValueError("Finish or cancel the run before exporting")
+                if run.domain_parent is not None:
+                    raise ValueError("Export the parent run to include all domains")
+                manifest = run.archive_manifest(self.outputs(run))
+                project_archive(run, json.dumps(manifest, default=archive_json), stream)
+            stream.seek(0)
+            yield stream
 
     def pin_run(self, run_id, pinned):
         if not isinstance(pinned, bool):
             raise TypeError("pinned must be a boolean")
         with self.lock:
-            run = model_item(self.runs, run_id, "Run")
+            run = self.manageable_run(run_id)
             if pinned and not run.saved and run.status != "running":
                 run.archive(
                     self.saved_runs / run_id,
@@ -3163,7 +3463,7 @@ class Workspace:
             return run.info()
 
     def remove_run(self, run_id, state="deleted"):
-        run = model_item(self.runs, run_id, "Run")
+        run = self.manageable_run(run_id)
         if run.status == "running":
             raise ValueError("Cancel the run before deleting it")
         with run.condition:
@@ -3181,12 +3481,27 @@ class Workspace:
             self.remove_run(run_id)
         return {}
 
+    def manageable_run(self, run_id):
+        run = self._run(run_id)
+        if run.domain_parent is not None:
+            raise ValueError("Retained domains are read-only. Manage the parent run.")
+        return run
+
     def run(self, run_id):
         with self.lock:
-            try:
-                return self.runs[run_id]
-            except KeyError:
-                raise FileNotFoundError("Run not found") from None
+            return self._run(run_id)
+
+    def _run(self, run_id):
+        if run_id in self.runs:
+            return self.runs[run_id]
+        _, _, parent_id = run_id.partition("-")
+        if parent := self.runs.get(parent_id):
+            with parent.condition:
+                for domain in parent.domains:
+                    if domain.run_id == run_id:
+                        domain.inherit_run_metadata()
+                        return domain
+        raise FileNotFoundError("Run not found")
 
     def outputs(self, run):
         with run.condition:
@@ -3881,9 +4196,13 @@ class Catalog:
         for root in self.roots:
             for path in sorted(root.rglob("*")):
                 adapter = self.adapters.get(path.suffix.lower())
-                if adapter is None or any(
-                    part in {".venv", "__pycache__", ".git"}
-                    for part in path.relative_to(root).parts
+                if (
+                    adapter is None
+                    or path.name.startswith(".strut-study-")
+                    or any(
+                        part in {".venv", "__pycache__", ".git"}
+                        for part in path.relative_to(root).parts
+                    )
                 ):
                     continue
                 resolved = path.resolve()

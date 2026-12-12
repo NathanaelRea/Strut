@@ -10,6 +10,62 @@ runs entirely in the browser.
 
 Browse the [screenshot gallery](../../docs/images/gui/README.md) for model, analysis and results workflows.
 
+## Inspecting and comparing runs
+
+Use the model browser's **Checks** before running. Click a finding to locate
+the affected nodes and elements. The report uses available model metadata.
+A clean report cannot establish that an analysis is stable or complete.
+
+Open **Monitor** in the console to inspect convergence, failed calls and retries.
+The [analysis trace](../../docs/analysis-trace.md) records committed steps
+without breaking up a native `analyze` call. Its rows arrive when the call
+returns. The step picker keeps the latest 50,000 steps per call and reports
+any omitted steps. The peak displacement chart updates as frames arrive,
+even during a long call. Older engines may supply only the last convergence test. The plotted
+ground acceleration combines UniformExcitation patterns on the lowest active
+axis. Inspect a failed call to see its last committed state. A failed call
+without an accepted step cannot have a deformed shape of its own.
+
+After `wipe`, **History** lists earlier domains as read-only entries. Switch
+to one to inspect its geometry and recorded frames. Save, export or remove
+the parent run to manage all its domains together. Frame numbers remain
+absolute across the run. Each run stores the unit labels in use at launch.
+Changing labels does not convert any numbers.
+
+In **Plots**, pin a baseline before switching runs. Compare displacements,
+histories, governing envelopes or the two script revisions. The baseline
+is cleared on page reload. Displacement frames are sampled evenly when
+they would exceed 48 MiB. Check the frame match and the units before interpreting
+differences. In **Spectra**, choose recorded input acceleration or a plotted
+history for Fourier analysis. For elastic response spectra, use an acceleration
+series and verify the sample spacing. Uneven time steps are resampled.
+
+## Batch studies and portable projects
+
+Use **Batch runs** to queue scripts or to vary named numeric tokens in a
+template. For example, use `set E {{modulus}}` in Tcl or `E = {{modulus}}`
+in Python. Enter a list such as `20000, 25000, 30000` or a range such as
+`20000:30000:5000`. Combine multiple lists as a Cartesian product or pair
+them by position. The queue runs one job at a time while this page is open.
+The template needs write access to its directory for a temporary sibling
+script. Each variation uses that sibling for inspection and execution.
+Scripts that rely on their own filename may need adjustment. User-defined
+output files may still overwrite each other between runs.
+
+**Download project** exports a finished run to ZIP. It includes the run
+manifest, captured results, outputs, engine identity, capture choices, unit
+labels, study parameters and a copy of the executed script. The
+`__gui_inputs` directory also contains known catalog dependencies,
+the model sidecar and recognized literal `-filePath` inputs within the script
+directory. The manifest records SHA-256 hashes and known omitted paths.
+Dynamic inputs and external packages may need to be supplied separately.
+Review the archive for private paths, scripts and logs before sharing.
+
+To replay a trusted export, stop the service and extract the directory named
+after the run ID into an empty saved-runs directory. Start the GUI with
+`--saved-runs` pointing at that directory. To rerun the script, open the
+copy in `__gui_inputs` with the required solver and dependencies installed.
+
 ## Adaptive workspaces
 
 Choose **Workspace** in the toolbar or search for **Manage panels** with
@@ -285,8 +341,8 @@ Import rules, enforced by `check_seams.py`:
 Python (`strut_gui/`):
 
 - `domain.py` imports nothing from the package and does no I/O.
-- `engine/*` imports `domain` only.
-- `workspace.py` imports `domain`, `telemetry` and the `Engine` protocol. It never imports a
+- Engine modules may import each other and `domain`.
+- `workspace.py` uses `domain`, `telemetry`, `projects`, `section_plane` and the `Engine` protocol. It never imports a
   concrete adapter, `subprocess` or `http`.
 - `http_api.py` imports `workspace` and `domain`. It never imports `engine`.
 - Only `serve.py` names concrete adapters.
@@ -536,11 +592,12 @@ the UI shows as "not available".
 | `GET /api/models/{modelId}/checks` † | | `{checks: [Check]}` |
 | `POST /api/models/modes` † | `{path, count}` | `{modelId, modes: [Mode]}` |
 | `GET /api/models/{modelId}/modes/{index}` † | | binary, 3N: the mode shape in `nodeIds` order, using the 1-based `Mode.index` |
-| `POST /api/runs` | `{path, threads?, capture?, steps?, confirmEvict?}` | `{runId}` or a 409 when a specific eviction needs confirmation |
+| `POST /api/runs` | `{path, threads?, capture?, steps?, confirmEvict?, units?, parameters?}` | `{runId}` or a 409 when a specific eviction needs confirmation |
 | `GET /api/diagnostics?q=&kind=&status=&limit=&offset=` | | `{items, total}`, newest first |
 | `GET /api/settings` | | Browser settings keyed by `strut.gui.*` |
 | `PUT /api/settings` | `{values?, failures?}` | Merge JSON-encoded settings or import legacy failed opens |
 | `GET /api/runs?expectedBytes=N` | | `{runs: [RunInfo], retention}`, newest first |
+| `GET /api/runs/{id}/project` | | ZIP containing a finished parent run and its known inputs |
 | `GET /api/runs/{id}/events?since=N` | | `{status: RunStatus, events: [RunEvent], next: int}` |
 | `GET /api/runs/{id}/geometry` | | `{geometry: Geometry, modelId?: str}` |
 | `GET /api/runs/{id}/frames/meta?since=K` | | `FramesMeta` |
@@ -594,6 +651,10 @@ type RunStatus = "running" | "completed" | "failed" | "cancelled"
 type RunInfo  = { runId: string, path: string, status: RunStatus, startedAt: number, wallMs?: number, frames: number,
                   threads?: number, calls?: number, error?: string,
                   outcome?: RunStatus | "completed-with-failures", scriptMtime?: number }
+type Monitor = { algorithm?: string, test?: string, tolerance?: number,
+                 iterations?: number, norms?: number[],
+                 steps?: {step: number, time: number, iterations: number | null, norms: (number | null)[], rc: number}[],
+                 motion?: {axis: number, times: number[], values: number[]} }
 type RunEvent =
   | { seq: number, ms: number, kind: "log", stream: "stdout" | "stderr", text: string }
   | { seq: number, ms: number, kind: "error", message: string, file?: string, line?: number, trace: string,
@@ -601,7 +662,7 @@ type RunEvent =
   | { seq: number, ms: number, kind: "model", nodes: number, elements: number, firstFrame: number }
   | { seq: number, ms: number, kind: "analyze-start", call: number, command: string, steps?: number }
   | { seq: number, ms: number, kind: "progress", call: number, step: number, steps?: number, time: number, frames: number, stepsPerSec: number }
-  | { seq: number, ms: number, kind: "analyze", call: number, command: string, rc: number, time: number, frames: number }
+  | { seq: number, ms: number, kind: "analyze", call: number, command: string, rc: number, time: number, frames: number, monitor?: Monitor }
   | { seq: number, ms: number, kind: "status", status: RunStatus, exitCode?: number, wallMs?: number }
 type FramesMeta = { firstFrame: number, count: number, next: number,
                     times: number[], peaks: number[] }   // entries for frames max(since, firstFrame) .. count - 1
@@ -619,7 +680,8 @@ Frames:
 - A `model` event starts a domain. After a `wipe`, geometry and frames describe
   the last domain that ran an analysis. Frame indices keep counting across
   domains, and frames below the latest `firstFrame` belong to an earlier domain.
-  Progress and analyze events already carry run-wide counts.
+  Earlier domains have their own read-only run IDs with a zero-based
+  `domainIndex` and a `parentRunId`. Progress and analyze events carry run-wide counts.
 - Tcl `remove recorders` stops user recorders. The probe restores its recorders
   before the next analysis in the same domain without resetting frame indices.
 - Invalid displacement vectors fail the run before the affected frame is
@@ -868,8 +930,12 @@ The request and response carry `reference: {mode, point}` with modes
 omit it to use the global origin. The plane form selects an upper free
 body along axis 0, 1 or 2. It requires the plane to pass through an element
 face defined by the nodes at that elevation. Elements lying in the plane
-are excluded. A plane through an element interior or a missing required
-force is an error. Storey profiles apply this rule at all recorded levels,
+are excluded. Axis cuts reject interior intersections. For an arbitrary
+plane, send `plane: {normal: [nx, ny, nz], point: [x, y, z]}`. The normal
+points toward the retained side. Interior cuts use static equilibrium on
+supported beams and trusses in undeformed geometry. Unsupported loads,
+offsets, transient intersections and inconsistent end forces produce errors.
+A missing required force is an error. Storey profiles apply this rule at all recorded levels,
 report unavailable levels individually, and use one datum for the profile.
 The default is the global origin. A profile centroid uses all model nodes.
 The profile and envelope routes accept a JSON-encoded `reference` query

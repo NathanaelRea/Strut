@@ -386,3 +386,34 @@
   margin: 0;
   color: var(--muted);
 }
+
+/* Drawing a section cut line: the rubber band and the instruction. */
+.vp .vp-drawcut {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 3;
+}
+.vp .vp-drawcut line {
+  stroke: rgb(54 160 127);
+  stroke-width: 2;
+  stroke-dasharray: 6 4;
+}
+.vp .vp-drawcut-hint {
+  position: absolute;
+  z-index: 3;
+  bottom: var(--sp-3);
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: calc(100% - 2 * var(--sp-3));
+  padding: var(--sp-1) var(--sp-3);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  font-size: var(--fs-xs);
+}
+.vp.is-drawing-cut canvas,
+.vp .is-drawing-cut canvas {
+  cursor: crosshair;
+}

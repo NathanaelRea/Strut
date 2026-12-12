@@ -1,0 +1,241 @@
+import { test, expect, type Page } from "@playwright/test";
+import {
+  readMonitor,
+  mergeMonitor,
+  committedSteps,
+  failedAttempt,
+  stepFrame,
+  diagnose,
+  MAX_STEPS,
+  type MonitoredCall,
+} from "../src/state/monitor.js";
+
+// A traced multi-step call: every committed step reports its own time, iterations and norms. The
+// final failed attempt of a failed call is the monitor's top-level test state and has no step entry.
+const step = (n: number, time: number, norms: number[]) => ({
+  step: n,
+  time,
+  iterations: norms.length,
+  norms,
+  rc: 0,
+});
+const okMonitor = {
+  algorithm: "Newton",
+  test: "NormDispIncr",
+  tolerance: 1e-8,
+  iterations: 2,
+  norms: [1e-3, 1e-9, 0, 0],
+  steps: [
+    step(1, 0.01, [1e-2, 1e-6, 1e-12]),
+    step(2, 0.02, [1e-2, 1e-5, 1e-9, 1e-14]),
+    step(3, 0.03, [1e-3, 1e-9]),
+  ],
+};
+const failMonitor = {
+  algorithm: "Newton",
+  test: "NormDispIncr",
+  tolerance: 1e-8,
+  iterations: 10,
+  norms: [1e-2, 1e-1, 1, 10, 100, 1e3, 1e4, 1e5, 1e6, 1e7],
+  steps: [step(1, 0.04, [1e-2, 1e-6, 1e-12]), step(2, 0.05, [1e-2, 1e-4, 1e-7, 1e-10])],
+};
+const call = (
+  n: number,
+  rc: number,
+  firstFrame: number,
+  endFrame: number,
+  monitor: unknown,
+): MonitoredCall => ({
+  call: n,
+  command: "analyze 3 0.01",
+  rc,
+  startTime: null,
+  endTime: null,
+  firstFrame,
+  endFrame,
+  monitor: readMonitor(monitor),
+});
+
+test("committed steps stay apart from a failed call's final attempt", () => {
+  const ok = call(1, 0, 0, 3, okMonitor);
+  const failed = call(2, -3, 3, 5, failMonitor);
+  expect(committedSteps(ok.monitor).map((s) => s.step)).toEqual([1, 2, 3]);
+  expect(committedSteps(failed.monitor).map((s) => s.time)).toEqual([0.04, 0.05]);
+  expect(failedAttempt(ok)).toBeNull();
+  const attempt = failedAttempt(failed)!;
+  expect(attempt.iterations).toBe(10);
+  expect(attempt.norms).toHaveLength(10);
+  expect(attempt.afterStep).toBe(2);
+  // Diagnostics still read the call's final state, so a failed call reports the failed attempt.
+  expect(diagnose([ok, failed]).attempts[1].iterations).toBe(10);
+
+  // A legacy single-step failure has a failed step entry and no committed step.
+  const legacy = call(3, -3, 5, 5, {
+    iterations: 4,
+    norms: [1, 2, 3, 4],
+    steps: [{ ...step(1, 0.06, [1, 2, 3, 4]), rc: -3 }],
+  });
+  expect(committedSteps(legacy.monitor)).toEqual([]);
+  expect(failedAttempt(legacy)).toMatchObject({ iterations: 4, afterStep: 0 });
+  // Without a trace, a multi-step failure reports no steps; how many it committed is unknown.
+  expect(failedAttempt(call(4, -3, 5, 7, { iterations: 3, norms: [1, 2, 3] }))?.afterStep).toBeNull();
+});
+
+test("a committed step maps to the frame it wrote, when that frame exists", () => {
+  const run = { firstFrame: 0, count: 5 };
+  const failed = call(2, -3, 3, 5, failMonitor);
+  const [s1, s2] = committedSteps(failed.monitor);
+  expect(stepFrame(run, failed, s1)).toEqual({ frame: 3 });
+  expect(stepFrame(run, failed, s2)).toEqual({ frame: 4 });
+  // Capture stopped after the first frame of the call.
+  expect(stepFrame({ firstFrame: 0, count: 4 }, failed, s2).frame).toBeNull();
+  // The call ran in a model the script wiped.
+  expect(stepFrame({ firstFrame: 6, count: 9 }, failed, s1).frame).toBeNull();
+  expect(stepFrame(run, failed, { ...s1, rc: -3 }).frame).toBeNull();
+});
+
+test("steps beyond the per-call limit are counted, not dropped silently", () => {
+  const many = Array.from({ length: MAX_STEPS + 5 }, (_, i) => step(i + 1, i, [1, 1e-9]));
+  const m = readMonitor({ steps: many })!;
+  expect(m.steps).toHaveLength(MAX_STEPS);
+  expect(m.steps[0].step).toBe(6);
+  expect(m.omittedSteps).toBe(5);
+
+  const merged = mergeMonitor(
+    m,
+    readMonitor({ steps: [step(MAX_STEPS + 6, 1, [1]), step(MAX_STEPS + 7, 2, [1])] }),
+  )!;
+  expect(merged.steps).toHaveLength(MAX_STEPS);
+  expect(merged.steps.at(-1)!.step).toBe(MAX_STEPS + 7);
+  expect(merged.omittedSteps).toBe(7);
+  // A repeated report of the same steps adds nothing.
+  expect(mergeMonitor(merged, readMonitor({ steps: [step(MAX_STEPS + 7, 2, [1])] }))!.steps).toBe(
+    merged.steps,
+  );
+});
+
+async function mount(page: Page, runCount = 5) {
+  await page.goto("/?api=mock&renderer=canvas2d");
+  await page.evaluate(
+    async ({ okMonitor, failMonitor, runCount }) => {
+      const { createMonitor }: typeof import("../src/features/console/monitor.js") = await import(
+        "/src/features/console/monitor.js" as string
+      );
+      const { readMonitor }: typeof import("../src/state/monitor.js") = await import(
+        "/src/state/monitor.js" as string
+      );
+      const seeks: number[] = [];
+      (window as unknown as { __seeks: number[] }).__seeks = seeks;
+      const app = { seekFrame: (i: number) => seeks.push(i), seekTime: () => {}, inputMotion: () => null };
+      const monitor = createMonitor(app);
+      (window as unknown as { __monitor: typeof monitor }).__monitor = monitor;
+      const host = document.createElement("div");
+      host.className = "con";
+      host.id = "monitor-host";
+      Object.assign(host.style, {
+        position: "fixed",
+        inset: "0",
+        zIndex: "10000",
+        background: "var(--bg, #fff)",
+        display: "flex",
+        flexDirection: "column",
+      });
+      host.append(monitor.tools, monitor.el);
+      document.body.append(host);
+      const mk = (
+        n: number,
+        rc: number,
+        firstFrame: number,
+        endFrame: number,
+        endTime: number,
+        m: unknown,
+      ) => ({
+        call: n,
+        command: "analyze 3 0.01",
+        rc,
+        startTime: null,
+        endTime,
+        firstFrame,
+        endFrame,
+        monitor: readMonitor(m),
+      });
+      monitor.paint({
+        run: {
+          id: "steps",
+          status: "failed",
+          firstFrame: 0,
+          count: runCount,
+          calls: [mk(1, 0, 0, 3, 0.03, okMonitor), mk(2, -3, 3, 5, 0.05, failMonitor)],
+        },
+      });
+    },
+    { okMonitor, failMonitor, runCount },
+  );
+  return page.locator("#monitor-host");
+}
+
+const seeks = (page: Page) =>
+  page.evaluate(() => (window as unknown as { __seeks: number[] }).__seeks.slice());
+
+test("the step picker walks committed steps and keeps the failed attempt separate", async ({ page }) => {
+  const host = await mount(page);
+  const steps = host.getByRole("group", { name: /Steps of analyze/ });
+  const note = host.locator(".con-mon-tile").first().locator(".con-mon-note");
+  const field = steps.getByRole("spinbutton", { name: "Committed step" });
+  const failed = steps.getByRole("button", { name: "Failed attempt" });
+
+  // Following the latest call: a failed call opens on its final attempt.
+  await expect(steps).toHaveAccessibleName("Steps of analyze #2");
+  await expect(failed).toHaveAttribute("aria-pressed", "true");
+  await expect(steps).toContainText("of 2 committed · showing failed attempt");
+  await expect(note).toContainText("Failed attempt after step 2 · 10 iterations · diverging");
+  await expect(steps.getByRole("button", { name: "Next step" })).toBeDisabled();
+
+  // Back to the last committed step: its own norms, time and iterations, and its frame.
+  await steps.getByRole("button", { name: "Previous step" }).click();
+  await expect(failed).toHaveAttribute("aria-pressed", "false");
+  await expect(field).toHaveValue("2");
+  await expect(note).toContainText("Step 2 · t 0.05000 · 4 iterations");
+  expect(await seeks(page)).toEqual([4]);
+  // Picking a step pins the call, so a live run would not move the selection.
+  await expect(host.getByRole("button", { name: "Follow latest" })).toBeEnabled();
+
+  await field.fill("1");
+  await field.press("Enter");
+  await expect(note).toContainText("Step 1 · t 0.04000 · 3 iterations");
+  await expect(steps.getByRole("button", { name: "Previous step" })).toBeDisabled();
+  expect(await seeks(page)).toEqual([4, 3]);
+
+  await steps.getByRole("button", { name: "Show frame" }).click();
+  expect(await seeks(page)).toEqual([4, 3, 3]);
+
+  // The failed attempt committed nothing; its frame is the last state the call committed.
+  await failed.click();
+  await expect(note).toContainText("Failed attempt after step 2");
+  expect((await seeks(page)).at(-1)).toBe(4);
+
+  // A successful call has no failed attempt and opens on its latest committed step.
+  await page.evaluate(() =>
+    (window as unknown as { __monitor: { select(c: number): void } }).__monitor.select(1),
+  );
+  await expect(steps).toHaveAccessibleName("Steps of analyze #1");
+  await expect(failed).toBeHidden();
+  await expect(steps).toContainText("of 3 committed");
+  await expect(note).toContainText("Step 3 · t 0.03000 · 2 iterations");
+
+  // The per-call iteration chart is still there.
+  await expect(host.getByLabel("Iterations per analyze call")).toBeVisible();
+});
+
+test("a step whose frame was not recorded cannot be shown", async ({ page }) => {
+  // Capture stopped after the failed call's first frame.
+  const host = await mount(page, 4);
+  const steps = host.getByRole("group", { name: "Steps of analyze #2" });
+  await steps.getByRole("button", { name: "Previous step" }).click();
+  await expect(steps.getByRole("spinbutton", { name: "Committed step" })).toHaveValue("2");
+  await expect(steps.getByRole("button", { name: "Show frame" })).toBeDisabled();
+  expect(await seeks(page)).toEqual([]);
+  await steps.getByRole("button", { name: "Previous step" }).click();
+  expect(await seeks(page)).toEqual([3]);
+  await expect(steps.getByRole("button", { name: "Show frame" })).toBeEnabled();
+});

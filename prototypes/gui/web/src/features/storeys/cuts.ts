@@ -18,6 +18,8 @@ import {
 } from "./common.js";
 
 import { frameKeys, frameValues, stem, writeCSV, writePNG } from "./export.js";
+import { classifyPlane, isShell, WALL_COMPONENTS, wallForces, wallFrame } from "../../state/resultants.js";
+import { planeFields, planeLabel, WALL_NOTE } from "./plane-form.js";
 const names = ["Fx", "Fy", "Fz", "Mx", "My", "Mz"];
 const coordinates = new WeakMap();
 function coord(geometry) {
@@ -55,16 +57,27 @@ function validPlanePositions(app, axis, group) {
 
 function membership(app, definition) {
   const g = app.currentModel().geometry;
-  if (!g) return { elements: [], nodes: [], interior: [] };
+  if (!g) return { elements: [], nodes: [], interior: [], crossings: [], points: [] };
+  const group = app.groupMembership(definition.group)?.elementSet;
+  if (definition.plane) {
+    const c = classifyPlane(g, definition.plane, group, definition.tolerance ?? 1e-6);
+    const members = c.crossings.filter((x) => x.member);
+    return {
+      elements: [...c.ends, ...members.map((x) => x.element)],
+      nodes: c.nodes,
+      interior: c.unsupported.map((x) => x.element),
+      crossings: c.crossings,
+      points: c.points,
+    };
+  }
   const level = app.levels().find((l) => l.id === definition.level);
   const axis = definition.axis ?? app.getState().organization.metadata.data?.verticalAxis ?? 2;
   const position = level?.z ?? definition.coordinate;
-  const group = app.groupMembership(definition.group)?.elementSet;
   const explicit = definition.elements && new Set(definition.elements),
     ends = new Set(definition.nodes);
   const coords = coord(g),
     elements = [],
-    nodes = new Set(),
+    nodes = new Set<number>(),
     interior = [];
   for (const e of g.elements) {
     if ((group && !group.has(e.id)) || (explicit && !explicit.has(e.id))) continue;
@@ -80,7 +93,22 @@ function membership(app, definition) {
       taken.forEach((n) => nodes.add(n));
     }
   }
-  return { elements, nodes: [...nodes], interior };
+  return {
+    elements,
+    nodes: [...nodes],
+    interior,
+    crossings: [],
+    points: [...nodes].map((n) => coords.get(n)),
+  };
+}
+
+/** The cut normal for wall axes: the plane normal, the level/plane axis, or the vertical. */
+function cutNormal(app, definition) {
+  if (definition.plane) return definition.plane.normal;
+  const axis = definition.elements
+    ? (app.getState().organization.metadata.data?.verticalAxis ?? 2)
+    : (definition.axis ?? app.getState().organization.metadata.data?.verticalAxis ?? 2);
+  return [0, 1, 2].map((k) => (k === axis ? 1 : 0));
 }
 
 function cutForm(app, activate) {
@@ -106,7 +134,28 @@ function cutForm(app, activate) {
     "Group",
   );
   const row = (label, field) => h("p", {}, h("label", {}, label, " ", field.el));
-  let submit;
+  let submit, dialog;
+  const g = app.currentModel().geometry;
+  const centre = g?.coords?.length
+    ? [0, 1, 2].map((k) => {
+        let lo = Infinity,
+          hi = -Infinity;
+        for (let i = k; i < g.coords.length; i += 3)
+          ((lo = Math.min(lo, g.coords[i])), (hi = Math.max(hi, g.coords[i])));
+        return (lo + hi) / 2;
+      })
+    : [0, 0, 0];
+  const drawCommand = s.commands.has("viewport.drawCut") ? "viewport.drawCut" : null;
+  const general = planeFields(
+    { normal: [0, 1, 2].map((k) => (k === axis ? 1 : 0)), point: centre },
+    () => preflight(),
+    drawCommand
+      ? () => {
+          dialog?.close();
+          void app.runCommand(drawCommand);
+        }
+      : undefined,
+  );
   function preflight() {
     const valid = validate();
     if (submit) submit.disabled = !valid;
@@ -128,6 +177,30 @@ function cutForm(app, activate) {
       }
       message.textContent = s.selection.elements.size ? "" : "Select at least one element.";
       return s.selection.elements.size > 0;
+    }
+    if (kind === "general") {
+      const plane = general.value();
+      if (!plane) {
+        message.textContent = "Enter a nonzero normal and a point, three finite numbers each.";
+        return false;
+      }
+      const m = membership(app, { plane, group });
+      const members = m.crossings.filter((c) => c.member).length;
+      message.replaceChildren(
+        m.elements.length -
+          members +
+          " elements end on the plane · " +
+          members +
+          " members crossed" +
+          (m.interior.length
+            ? " · plane passes through the interior of " +
+              m.interior.length +
+              " shell or solid elements (first " +
+              m.interior[0] +
+              "), which cuts do not support"
+            : ""),
+      );
+      return m.elements.length > 0 && !m.interior.length;
     }
     if (kind === "plane" && (!z.value().trim() || !Number.isFinite(Number(z.value())))) {
       message.textContent = "Enter a finite plane coordinate.";
@@ -170,7 +243,8 @@ function cutForm(app, activate) {
       if (groups.length) fields.append(row("Scope", groupPick));
       else fields.append(h("p", {}, "No groups defined. The cut spans the whole model."));
       if (!levels.length) fields.append(h("p", {}, "No levels defined. Choose a plane or a selection."));
-      if (kind === "level")
+      if (kind === "general") fields.append(general.el);
+      else if (kind === "level")
         fields.append(
           row(
             "Level",
@@ -211,6 +285,7 @@ function cutForm(app, activate) {
         options: [
           ...(levels.length ? [option("level", "Level")] : []),
           option("plane", "Plane"),
+          option("general", "Any plane"),
           option("selection", "Selection"),
         ],
         value: kind,
@@ -225,7 +300,7 @@ function cutForm(app, activate) {
     message,
   );
   render();
-  const dialog = modal("Add section cut", form, [
+  dialog = modal("Add section cut", form, [
     { label: "Cancel" },
     {
       label: "Add cut",
@@ -233,7 +308,11 @@ function cutForm(app, activate) {
       onClick: (close) => {
         let cut;
         if (kind === "selection") cut = app.addCutFromSelection(name.value().trim() || undefined);
-        else {
+        else if (kind === "general") {
+          const plane = general.value();
+          if (!plane || !preflight()) return;
+          cut = app.addCut(name.value().trim() || planeLabel(plane), group ? { plane, group } : { plane });
+        } else {
           const coordinate = Number(z.value());
           if (kind === "plane" && (!z.value().trim() || !Number.isFinite(coordinate))) {
             message.textContent = "Enter a finite plane coordinate.";
@@ -266,6 +345,10 @@ function cutForm(app, activate) {
 function describe(app, cut) {
   const d = cut.definition;
   if (d.elements) return d.elements.length + " selected elements";
+  if (d.plane) {
+    const group = app.groups().find((g) => g.id === d.group);
+    return (group?.name || group?.id || "Whole model") + " · " + planeLabel(d.plane, (v) => number(app, v));
+  }
   const level = app.levels().find((l) => l.id === d.level);
   const group = app.groups().find((g) => g.id === d.group);
   return (
@@ -395,9 +478,30 @@ export function cuts(app, host, controls, refresh) {
     members = membership(app, def),
     level = app.levels().find((l) => l.id === def.level);
   const geom = app.currentModel().geometry;
+  const byTag = new Map<number, { type: string; nodes: number[] }>(
+    (geom?.elements ?? []).map((e) => [e.id, e]),
+  );
+  const walls = [...members.elements, ...members.interior].some(
+    (tag) => byTag.has(tag) && isShell(byTag.get(tag)),
+  );
+  const wall = walls ? wallFrame(members.points, cutNormal(app, def)) : null;
+  // Columns: six global components, then wall components when the cut passes through a wall.
+  const series = [
+    ...names.map((name, i) => ({ name, kind: i < 3 ? "force" : "moment", title: "Global " + name })),
+    ...(wall ? WALL_COMPONENTS.map((c) => ({ name: c.name, kind: c.kind, title: c.title })) : []),
+  ];
+  const indicesOf = (c) =>
+    c === 6 ? [0, 1, 2] : c === 7 ? [3, 4, 5] : c === 14 ? [6, 7, 8] : c >= 8 ? [c - 2] : [c];
+  const wallValues = (r) => {
+    if (!wall) return [];
+    const w = wallForces(r.force, r.moment, reference().point, wall);
+    return WALL_COMPONENTS.map((c) => w[c.key]);
+  };
   const side = def.elements
     ? "Global end forces at selected nodes"
-    : "Global end forces on the plane from elements on its positive side";
+    : def.plane
+      ? "Global end forces on the plane from elements on its positive side, plus internal forces at members the plane crosses"
+      : "Global end forces on the plane from elements on its positive side";
   const definition = describe(app, cut);
   const reference = () => app.cutResultant(cut.id)?.reference ?? def.reference;
   const datum = () => datumLabel(reference());
@@ -434,6 +538,38 @@ export function cuts(app, host, controls, refresh) {
             ").",
         ),
         h("strong", {}, count + " elements · " + members.nodes.length + " nodes"),
+        members.crossings.length
+          ? h(
+              "p",
+              {},
+              members.crossings.filter((c) => c.member).length +
+                " members crossed at interior points" +
+                (members.interior.length
+                  ? " · " +
+                    members.interior.length +
+                    " other crossed elements (" +
+                    [...new Set(members.crossings.filter((c) => !c.member).map((c) => c.type))].join(", ") +
+                    "), which cuts reject"
+                  : ""),
+            )
+          : null,
+        wall
+          ? h(
+              "p",
+              {},
+              "Wall axes · N along (" +
+                wall.normal.map(fmt).join(", ") +
+                ") · V along (" +
+                wall.length.map(fmt).join(", ") +
+                ") · M about (" +
+                wall.thickness.map(fmt).join(", ") +
+                ") · centroid (" +
+                wall.centroid.map(fmt).join(", ") +
+                ") · length " +
+                fmt(wall.extent),
+            )
+          : null,
+        wall ? h("p", { class: "storeys-disclaimer" }, WALL_NOTE) : null,
         list.el,
       ),
       onClose: () => {
@@ -454,7 +590,12 @@ export function cuts(app, host, controls, refresh) {
   const grid = h("div", { class: "storeys-cut-grid" }, table, plot);
   host.append(bar, grid);
   const comp = select(
-    [...names.map((n, i) => option(i, n)), option(6, "All forces"), option(7, "All moments")],
+    [
+      ...names.map((n, i) => option(i, n)),
+      option(6, "All forces"),
+      option(7, "All moments"),
+      ...(wall ? [...WALL_COMPONENTS.map((c, i) => option(8 + i, c.name)), option(14, "Wall N, V, M")] : []),
+    ],
     0,
     (v) => {
       component = Number(v);
@@ -561,9 +702,19 @@ export function cuts(app, host, controls, refresh) {
     grid.hidden = !rows.length;
     const extremes = history?.extremes ?? {};
     rows.forEach((r, i) => {
-      values.push([...r.force, ...r.moment]);
+      values.push([...r.force, ...r.moment, ...wallValues(r)]);
       byFrame.set(r.frame, i);
     });
+    const extremeOf = (j) => {
+      if (j < 6) return extremes[names[j]];
+      let min = null,
+        max = null;
+      values.forEach((v, i) => {
+        if (!min || v[j] < min.value) min = { value: v[j], frame: rows[i].frame };
+        if (!max || v[j] > max.value) max = { value: v[j], frame: rows[i].frame };
+      });
+      return { min, max };
+    };
     times = rows.map((r) => displayFrame(r.frame));
     currentCells = [];
     table.replaceChildren(
@@ -597,33 +748,51 @@ export function cuts(app, host, controls, refresh) {
         : "—";
     const body = h("tbody", {});
     table.append(body);
-    names.forEach((name, i) => {
+    series.forEach(({ name, kind, title }, i) => {
       const cell = h("td", {}),
-        e = extremes[name];
+        e = extremeOf(i);
       const scale = Math.max(Math.abs(e?.min?.value || 0), Math.abs(e?.max?.value || 0));
       currentCells.push({ cell, scale });
       body.append(
         h(
           "tr",
-          {},
-          h("th", {}, name + " " + (i < 3 ? u.force : u.moment + " · " + datum())),
+          i === 6 ? { class: "storeys-wall-row" } : {},
+          h(
+            "th",
+            { title: i < 6 ? title : title + ". " + WALL_NOTE },
+            name +
+              " " +
+              (kind === "force" ? u.force : u.moment + " · " + (i < 6 ? datum() : "about wall centroid")),
+          ),
           cell,
           h("td", {}, jump(e?.min?.value, e?.min?.frame, scale)),
           h("td", {}, jump(e?.max?.value, e?.max?.frame, scale)),
         ),
       );
     });
-    const indices = component === 6 ? [0, 1, 2] : component === 7 ? [3, 4, 5] : [component];
+    const indices = indicesOf(component).filter((j) => j < series.length),
+      mixed = new Set(indices.map((j) => series[j].kind)).size > 1,
+      first = series[indices[0]] ?? series[0];
     chart.update({
       legend: indices.length > 1,
       xLabel: "Frame",
       yLabel:
-        (names[component] ?? (component === 6 ? "Force" : "Moment")) +
-        (indices[0] >= 3 ? " · " + datum() : ""),
-      yUnit: indices[0] < 3 ? u.force : u.moment,
+        (indices.length > 1
+          ? component === 14
+            ? "Wall N, V, M"
+            : component === 6
+              ? "Force"
+              : "Moment"
+          : first.name) + (indices[0] >= 6 ? " · wall axes" : first.kind === "moment" ? " · " + datum() : ""),
+      yUnit: mixed ? "" : first.kind === "force" ? u.force : u.moment,
       holdKey: [component, datum(), JSON.stringify(app.getState().view.units)].join("|"),
       series: rows.length
-        ? indices.map((j) => ({ id: names[j], name: names[j], x: times, y: values.map((v) => v[j]) }))
+        ? indices.map((j) => ({
+            id: series[j].name,
+            name: series[j].name + (mixed ? " " + (series[j].kind === "force" ? u.force : u.moment) : ""),
+            x: times,
+            y: values.map((v) => v[j]),
+          }))
         : [],
     });
     bar.replaceChildren(
@@ -633,6 +802,23 @@ export function cuts(app, host, controls, refresh) {
       stamp,
       h("span", {}, statusText || ""),
     );
+    if (wall)
+      bar.append(
+        h(
+          "span",
+          { class: "storeys-disclaimer", title: WALL_NOTE },
+          "Wall N, V, M assume one straight planar wall" +
+            (wall.straightness > 0.05 ? " · cut points are not collinear, check the wall axes" : ""),
+        ),
+      );
+    if (members.interior.length)
+      bar.append(
+        h(
+          "span",
+          { class: "storeys-disclaimer" },
+          "Plane crosses " + members.interior.length + " shell or solid interiors, which cuts reject",
+        ),
+      );
     if (!history?.valueAt(app.getPlayhead().frame)) {
       const { fix } = app.fieldAvailability("elementForce");
       if (fix) bar.append(button("Configure recording…", () => app.requestCapture(fix)));
@@ -674,7 +860,7 @@ export function cuts(app, host, controls, refresh) {
         check.append(button("Configure recording…", () => app.requestCapture(availability.fix)));
       return;
     }
-    const indices = component === 6 ? [0, 1, 2] : component === 7 ? [3, 4, 5] : [component];
+    const indices = indicesOf(component).filter((j) => j < 6);
     check.textContent =
       sum && row
         ? indices
@@ -731,6 +917,17 @@ export function cuts(app, host, controls, refresh) {
     scope: definition,
     datum: datum(),
     axes: "global",
+    ...(wall
+      ? {
+          "wall axes": {
+            N: wall.normal,
+            V: wall.length,
+            M: wall.thickness,
+            centroid: wall.centroid,
+          },
+          "wall assumptions": WALL_NOTE,
+        }
+      : {}),
     "sampled frames": [displayFrame(history?.rows?.[0]?.frame), displayFrame(history?.rows?.at(-1)?.frame)],
     samples: history?.rows?.length,
   });
@@ -744,12 +941,18 @@ export function cuts(app, host, controls, refresh) {
         "About X",
         "About Y",
         "About Z",
+        ...(wall
+          ? WALL_COMPONENTS.map(
+              (c) => c.name + " " + (c.kind === "force" ? units(app).force : units(app).moment),
+            )
+          : []),
       ],
       ...(history?.rows ?? []).map((r) => [
         ...frameValues(app, r.frame),
         ...[...r.force, ...r.moment].map((v) => Number(v.toPrecision(7))),
         reference().mode,
         ...reference().point,
+        ...wallValues(r).map((v) => Number(v.toPrecision(7))),
       ]),
     ]);
   actions.png = async () => {

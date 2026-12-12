@@ -20,10 +20,10 @@ def main(argv: list[str]) -> None:
         default=None,
         help=f"SQLite path (default: {default_database_path()})",
     )
-    parser.add_argument("--kind", choices=["open", "inspection", "run"], default="")
+    parser.add_argument("--kind", choices=Database.kinds, default="")
     parser.add_argument(
         "--status",
-        choices=["success", "failed", "cancelled", "running", "regression", "resolved"],
+        choices=Database.statuses,
         default="",
     )
     parser.add_argument("--limit", type=int, default=25)

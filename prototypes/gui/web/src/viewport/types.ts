@@ -63,6 +63,20 @@ export interface OverlayOptions {
   occupied?: { x: number; y: number; w: number; h: number }[];
   categories?: ReadonlyMap<number, string>;
   groupHover?: Iterable<number>;
-  cut?: { axis: number; coord?: number; elements: number[]; nodes: number[]; name: string };
+  cut?: {
+    axis: number;
+    coord?: number;
+    elements: number[];
+    nodes: number[];
+    name: string;
+    /** A general plane clipped to the model box, in model coordinates; drawn instead of axis/coord. */
+    outline?: number[][];
+    /** Unit normal of a general plane: an arrow marks the kept side. */
+    normal?: number[];
+    /** Interior points where the plane crosses members, in model coordinates. */
+    crossings?: number[][];
+    /** Crossed elements the cut cannot integrate, drawn as warnings. */
+    rejected?: number[][];
+  };
   engineering?: EngineeringOverlay;
 }

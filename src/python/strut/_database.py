@@ -156,6 +156,9 @@ _ATTEMPT_FIELDS = {
 class Database:
     """Open a short-lived connection per operation for request-thread safety."""
 
+    kinds = ("open", "inspection", "run")
+    statuses = ("success", "failed", "cancelled", "running", "regression", "resolved")
+
     def __init__(self, path: Path, *, read_only: bool = False):
         self.path = Path(path).expanduser().resolve()
         self.read_only = read_only

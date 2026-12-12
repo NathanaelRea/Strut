@@ -1,5 +1,5 @@
 import type { Feature } from "../registry.js";
-import type { Element, Geometry, ModelSummary, Group, Level, Check } from "../../contract.js";
+import type { Element, Geometry, ModelSummary, Group, Level } from "../../contract.js";
 // Model browser: the model's vital signs, find by tag, and a virtualised tree of nodes, elements by
 // type, sections, materials, transformations, supports by fixity, constraints, masses and model
 // checks. Visibility (hide, isolate, show all) and selection go through the shared state, so the
@@ -24,12 +24,18 @@ import {
   resolveFind,
   ancestorsOf,
 } from "./model.js";
+import {
+  createHealthPanel,
+  healthInputs,
+  cachedHealth,
+  computeHealth,
+  latestHealth,
+} from "./health-panel.js";
 
 const DEFAULT_EXPANDED = ["g:selection"];
 const EMPTY = new Set<number>();
 
 type ScopeEntry = (Group | Level) & { parent?: string; kind?: string; z?: number };
-type CheckRow = { id: string; label: string; icon: string; tone?: string; check?: Check; items?: number };
 
 /** Frame the selection with the viewport's own command ("viewport.fit" fits the selection when there is one). */
 function fitSelection(app) {
@@ -316,64 +322,6 @@ function mount(root, app) {
       error: !res.unsupported ? res.error : null,
     };
   }
-  function checksGroup(info): {
-    id: string;
-    label: string;
-    icon: string;
-    detail: string;
-    muted?: boolean;
-    tone?: string;
-    count?: number;
-    children?: CheckRow[];
-  } {
-    const { list, source, error } = info;
-    const base = {
-      id: "g:checks",
-      label: source === "basic" ? "Model checks (basic)" : "Model checks",
-      icon: "warning",
-    };
-    if (!list) return { ...base, detail: "checking…", muted: true };
-    const problems = list.filter((c) => c.level === "error" || c.level === "warn");
-    const errors = list.filter((c) => c.level === "error").length;
-    const tone = errors ? "failed" : problems.length ? "warning" : undefined;
-    const children: CheckRow[] = list.map((c, i) => {
-      const items = (c.nodes?.length ?? 0) + (c.elements?.length ?? 0);
-      return {
-        id: "k:" + i,
-        check: c,
-        label: c.message,
-        icon:
-          c.level === "error"
-            ? "error"
-            : c.level === "warn"
-              ? "warning"
-              : c.code === "ok"
-                ? "success"
-                : "info",
-        tone: c.level === "error" ? "failed" : c.level === "warn" ? "warning" : undefined,
-        items,
-      };
-    });
-    if (error)
-      children.unshift({
-        id: "k:engine-error",
-        label: "Engine checks failed: " + error,
-        icon: "error",
-        tone: "failed",
-      });
-    if (!list.length) children.push({ id: "k:none", label: "No problems found", icon: "success" });
-    return {
-      ...base,
-      icon: errors ? "error" : "warning",
-      tone,
-      count: problems.length || undefined,
-      detail: problems.length
-        ? `${errors} error${errors === 1 ? "" : "s"}, ${problems.length - errors} warning${problems.length - errors === 1 ? "" : "s"}`
-        : "no problems",
-      children,
-    };
-  }
-
   // ---- DOM.
   const vitals = ui.createPropertyGrid({
     sections: [],
@@ -413,6 +361,15 @@ function mount(root, app) {
   const details = ui.h("div", { class: "browser-details", hidden: true });
   const stateHost = ui.h("div", { class: "browser-state" });
   const checksEl = ui.h("details", { class: "browser-checks" });
+  const health = createHealthPanel(app, {
+    locate: (item) => {
+      const picks = checkPicks(item);
+      if (!picks.length) return;
+      selectPicks(picks);
+      fitSelection(app);
+    },
+  });
+  checksEl.append(health.summary, health.body);
   root.append(vitalsEl, checksEl, findEl, visEl, treeHost, details, stateHost);
 
   let roots = [];
@@ -1093,6 +1050,38 @@ function mount(root, app) {
       );
   }
 
+  // ---- Model health: engine checks folded into the preflight report, computed after first paint.
+  let healthTimer = null,
+    healthOpenedFor = null;
+  function paintHealth(s, g) {
+    const info = checkList(s, g);
+    const engine =
+      info.source === "engine"
+        ? info.list
+        : info.error
+          ? [{ level: "warn" as const, code: "engine-error", message: "Engine checks failed: " + info.error }]
+          : null;
+    const { key, input } = healthInputs(app, s, g, engine);
+    const report = cachedHealth(g, key);
+    if (report) {
+      health.paint(report, s);
+      // Open the panel once per model when it has something to fix.
+      if (healthOpenedFor !== g) {
+        healthOpenedFor = g;
+        checksEl.open = health.hasProblems();
+      }
+      return;
+    }
+    health.paint(latestHealth(g), s, true);
+    clearTimeout(healthTimer);
+    healthTimer = setTimeout(() => {
+      if (ctx.g !== g) return;
+      computeHealth(g, key, input());
+      paintHealth(app.getState(), g);
+    }, 30);
+  }
+  cleanups.push(() => clearTimeout(healthTimer));
+
   // ---- Subscriptions.
   let lastStruct = null,
     lastProps = null,
@@ -1127,22 +1116,7 @@ function mount(root, app) {
   function rebuild(s, g) {
     const st = structureOf(g);
     const info = checkList(s, g);
-    const checks = checksGroup(info);
-    if (info.list !== lastChecksKey) checksEl.open = !!(checks.count || info.error);
-    ui.clear(
-      checksEl,
-      ui.h("summary", null, checks.label + " · " + checks.detail),
-      ...(checks.children ?? [{ label: checks.detail }]).map((row) =>
-        ui.h(
-          "div",
-          { class: "browser-check", dataset: { level: row.check?.level ?? "info" } },
-          ui.h("span", null, (row.check ? row.check.level.toUpperCase() + " · " : "") + row.label),
-          row.items
-            ? ui.createButton({ label: "Show", size: "sm", onClick: () => jump(row.check) }).el
-            : null,
-        ),
-      ),
-    );
+    paintHealth(s, g);
     const groups = app.groups(),
       levels = app.levels();
     const colors = ["#438ad5", "#d67548", "#59a58f", "#ab76cb", "#c5a440", "#ba6180"];
@@ -1286,6 +1260,15 @@ function mount(root, app) {
           rebuild(s, ctx.g);
           paintVitals(s, ctx.g);
         }
+      },
+    ),
+  );
+  cleanups.push(
+    watch(
+      app,
+      (s) => [s.run.reactions, s.view.units, s.run.count > s.run.firstFrame],
+      (s) => {
+        if (ctx.g) paintHealth(s, ctx.g);
       },
     ),
   );
@@ -1513,17 +1496,18 @@ function mount(root, app) {
     enabled: () => !!ctx.g,
     run: () => {
       void app.runCommand("focus.browser");
-      const g = checksGroup(checkList(app.getState(), ctx.g));
-      const list = [...(g?.children ?? [])].filter((c) => c.check && checkPicks(c.check).length);
+      const list = health.locatable();
       if (!list.length) {
-        ui.showToast({ tone: "completed", title: "No model checks to visit" });
+        ui.showToast({ tone: "completed", title: "No model health findings to visit" });
         return;
       }
       checkCursor = (checkCursor + 1) % list.length;
-      const row = list[checkCursor];
-      checksEl.scrollIntoView({ block: "nearest" });
-      jump(row.check);
-      checksEl.querySelectorAll("button")[checkCursor]?.focus();
+      const item = list[checkCursor];
+      checksEl.open = true;
+      const row = health.rowFor(item.id);
+      row?.scrollIntoView({ block: "nearest" });
+      jump(item);
+      row?.focus();
     },
   });
 
@@ -1548,6 +1532,14 @@ function badge(s) {
     if (!basicMemo.has(g)) basicMemo.set(g, basicChecks(g));
     list = basicMemo.get(g);
   }
+  const report = latestHealth(g);
+  if (report)
+    return report.counts.error + report.counts.warn
+      ? {
+          text: String(report.counts.error + report.counts.warn),
+          tone: report.counts.error ? "error" : "warn",
+        }
+      : null;
   if (!list) return null;
   const errors = list.filter((c) => c.level === "error").length,
     warns = list.filter((c) => c.level === "warn").length;

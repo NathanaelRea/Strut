@@ -25,3 +25,6 @@
 #storeys .storeys-cut-grid[hidden] {display:none}
 #storeys .storeys-history .ui-chart {min-height:130px}
 #storeys .storeys-cut-grid thead small {display:block;font-weight:normal}
+#storeys .storeys-disclaimer, .storeys-form .storeys-disclaimer, .ui-dialog .storeys-disclaimer {color:var(--st-warning); font-size:var(--fs-xs); max-width:60ch}
+#storeys .storeys-cut-grid tr.storeys-wall-row > * {border-top:2px solid var(--line)}
+.storeys-plane p {margin:var(--sp-1) 0; display:flex; gap:var(--sp-2); align-items:center; flex-wrap:wrap}

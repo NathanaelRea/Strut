@@ -9,6 +9,7 @@ import { createCalls } from "./calls.js";
 import { createHistory, pinLabel } from "./history.js";
 import { createFailures, failureReport } from "./failures.js";
 import { createDiagnostics } from "./diagnostics.js";
+import { createMonitor } from "./monitor.js";
 import { watch, remaining, analysisTime, scriptName, errorRef, samePath } from "./util.js";
 
 const STALL_MS = 5000;
@@ -49,6 +50,7 @@ function mount(root, app) {
     options: [
       { value: "log", label: "Log" },
       { value: "calls", label: "Calls" },
+      { value: "monitor", label: "Monitor" },
       { value: "history", label: "History" },
       { value: "failures", label: "Failed opens" },
       { value: "diagnostics", label: "Diagnostics" },
@@ -158,7 +160,28 @@ function mount(root, app) {
     copyBtn.el,
     saveBtn.el,
   );
-  const callTools = ui.h("div", { class: "con-tools" }, callsHint);
+  const prevFailedBtn = ui.createIconButton({
+    icon: "chevron-up",
+    label: "Previous failed call",
+    size: "sm",
+    onClick: () => stepFailedCall(-1),
+  });
+  const nextFailedBtn = ui.createIconButton({
+    icon: "chevron-down",
+    label: "Next failed call",
+    size: "sm",
+    onClick: () => stepFailedCall(1),
+  });
+  const failedLabel = ui.h("span", { class: "con-hint" });
+  const callTools = ui.h(
+    "div",
+    { class: "con-tools" },
+    callsHint,
+    ui.h("span", { class: "con-spacer" }),
+    failedLabel,
+    prevFailedBtn.el,
+    nextFailedBtn.el,
+  );
   const histTools = ui.h(
     "div",
     { class: "con-tools" },
@@ -189,6 +212,7 @@ function mount(root, app) {
     clearFailuresBtn.el,
   );
   const diagnostics = createDiagnostics(app, { onChange: () => paintToolbar() });
+  const monitor = createMonitor(app);
   const toolbar = ui.h(
     "div",
     { class: "con-toolbar" },
@@ -199,6 +223,7 @@ function mount(root, app) {
     histTools,
     failTools,
     diagnostics.tools,
+    monitor.tools,
   );
 
   // ---- Bodies.
@@ -218,6 +243,7 @@ function mount(root, app) {
     { class: "con-body" },
     log.el,
     calls.el,
+    monitor.el,
     history.el,
     failures.el,
     diagnostics.el,
@@ -309,9 +335,28 @@ function mount(root, app) {
       },
     );
   }
+  /** Open the Calls view on a failed call and move the playhead to the state it left. */
+  function showFailedCall(call) {
+    setView("calls");
+    requestAnimationFrame(() => calls.focus(call));
+  }
+  function showMonitor(call = null) {
+    setView("monitor");
+    if (call != null) monitor.select(call);
+  }
+  function stepFailedCall(step) {
+    if (local.view === "monitor") return monitor.jumpFailed(step);
+    if (local.view !== "calls") setView("calls");
+    if (!calls.stepFailed(step))
+      ui.showToast({ tone: "completed", title: "No failed analyze calls", timeout: 2000 });
+  }
   function setView(v) {
     local.view = v;
     if (v === "calls") calls.paint(app.getState());
+    if (v === "monitor") {
+      monitor.paint(app.getState());
+      monitor.playhead(app.getPlayhead());
+    }
     if (v === "history") history.paint(app.getState());
     if (v === "failures") failures.paint(app.getState());
     if (v === "diagnostics") void diagnostics.load();
@@ -337,6 +382,7 @@ function mount(root, app) {
     histTools.hidden = v !== "history";
     failTools.hidden = v !== "failures";
     diagnostics.tools.hidden = v !== "diagnostics";
+    monitor.tools.hidden = v !== "monitor";
     const s = app.getState();
     const failing = s.openFailures.filter((f) => !f.resolvedAt).length;
     const failedCalls = s.run.calls.filter((x) => x.rc != null && x.rc !== 0).length;
@@ -347,6 +393,11 @@ function mount(root, app) {
         label: s.run.calls.length
           ? `Calls ${ui.formatInt(s.run.calls.length)}${failedCalls ? ` · ${failedCalls} failed` : ""}`
           : "Calls",
+      },
+      {
+        value: "monitor",
+        label: "Monitor",
+        title: "Convergence of each analyze call, iterations and the input motion",
       },
       {
         value: "history",
@@ -366,6 +417,9 @@ function mount(root, app) {
             : `${ui.formatInt(diagnostics.total())} events match the filters`,
       },
     ]);
+    prevFailedBtn.update({ disabled: !failedCalls });
+    nextFailedBtn.update({ disabled: !failedCalls });
+    failedLabel.textContent = failedCalls ? `${failedCalls} failed` : "";
     copyFailuresBtn.update({ disabled: !s.openFailures.length });
     clearFailuresBtn.update({ disabled: !s.openFailures.length });
     setOptions(levelSwitch, [
@@ -383,9 +437,11 @@ function mount(root, app) {
     const picked = history.selectedRun();
     pinBtn.update({
       label: pinLabel(picked, s.meta?.retention?.sessionOnly === false),
-      disabled: !!s.metaError || !picked,
+      disabled: !!s.metaError || !picked || !!picked.parentRunId,
     });
-    deleteBtn.update({ disabled: !!s.metaError || !picked || picked.status === "running" });
+    deleteBtn.update({
+      disabled: !!s.metaError || !picked || !!picked.parentRunId || picked.status === "running",
+    });
     refreshBtn.update({ disabled: !!s.metaError });
     showRunBtn.update({ disabled: !!s.metaError || !picked || picked.runId === s.run.id });
     rerunRunBtn.update({
@@ -422,7 +478,7 @@ function mount(root, app) {
           help: "Press Ctrl+Enter to run it. Progress, the engine log and every analyze call appear here as it runs.",
           action: s.metaError
             ? undefined
-            : { label: "Run", icon: "play", shortcut: "Mod+Enter", onClick: () => runNow() },
+            : { label: "Run script", icon: "play", shortcut: "Mod+Enter", onClick: () => runNow() },
         };
     } else if (v === "log" && !r.lines.length && r.status === "starting") {
       empty = {
@@ -437,6 +493,7 @@ function mount(root, app) {
     emptySlot.hidden = !empty;
     log.el.hidden = v !== "log" || !!empty;
     calls.el.hidden = v !== "calls";
+    monitor.el.hidden = v !== "monitor";
     history.el.hidden = v !== "history";
     failures.el.hidden = v !== "failures";
     diagnostics.el.hidden = v !== "diagnostics";
@@ -606,6 +663,15 @@ function mount(root, app) {
                 },
               ]
             : []),
+          ...(failedCalls.length
+            ? [
+                {
+                  label: `Go to analyze #${failedCalls[0].call}`,
+                  icon: "target",
+                  onClick: () => showFailedCall(failedCalls[0].call),
+                },
+              ]
+            : []),
           ...(s.script ? [{ label: "Rerun", icon: "rerun", onClick: () => rerun(null) }] : []),
         ],
       };
@@ -623,7 +689,11 @@ function mount(root, app) {
         tone: "warning",
         title: `${failedCalls.length} analyze call${failedCalls.length === 1 ? "" : "s"} returned nonzero`,
         message: `analyze #${c.call} (${c.command}) returned ${c.rc} at step ${ui.formatInt(c.stepsDone)}. The script carried on, so later results may not be meaningful.`,
-        actions: [{ label: "Show calls", icon: "list", onClick: () => setView("calls") }],
+        actions: [
+          { label: `Go to analyze #${c.call}`, icon: "target", onClick: () => showFailedCall(c.call) },
+          { label: "Show calls", icon: "list", onClick: () => setView("calls") },
+          { label: "Convergence", icon: "chart", onClick: () => showMonitor(c.call) },
+        ],
       };
     }
     if (props)
@@ -674,8 +744,24 @@ function mount(root, app) {
       (s) => {
         if (local.view === "calls") calls.paint(s);
         if (local.view === "calls") paintToolbar();
+        if (local.view === "monitor") monitor.paint(s);
       },
     ),
+  );
+  // The motion sidecar arrives with the model metadata, after the calls.
+  cleanups.push(
+    watch(
+      app,
+      (s) => [s.organization?.metadata, s.run.monitorMotion, s.view.units],
+      (s) => {
+        if (local.view === "monitor") monitor.paint(s);
+      },
+    ),
+  );
+  cleanups.push(
+    app.subscribePlayhead((head) => {
+      if (local.view === "monitor") monitor.playhead(head);
+    }),
   );
   cleanups.push(
     watch(
@@ -831,6 +917,29 @@ function mount(root, app) {
       },
     },
     {
+      id: "console.monitor",
+      title: "Show analysis monitor",
+      group: "Console",
+      keywords: "convergence norm iterations algorithm test tolerance input motion retries",
+      run: () => showMonitor(),
+    },
+    {
+      id: "console.next-failed-call",
+      title: "Go to next failed analyze call",
+      group: "Console",
+      keywords: "failed analyze call rc nonzero retry",
+      enabled: (s) => s.run.calls.some((c) => c.rc != null && c.rc !== 0),
+      run: () => stepFailedCall(1),
+    },
+    {
+      id: "console.previous-failed-call",
+      title: "Go to previous failed analyze call",
+      group: "Console",
+      keywords: "failed analyze call rc nonzero retry",
+      enabled: (s) => s.run.calls.some((c) => c.rc != null && c.rc !== 0),
+      run: () => stepFailedCall(-1),
+    },
+    {
       id: "console.history",
       title: "Show run history",
       group: "Console",
@@ -932,6 +1041,7 @@ function mount(root, app) {
     cleanups.forEach((fn) => fn());
     log.destroy();
     calls.destroy();
+    monitor.destroy();
     history.destroy();
     diagnostics.destroy();
     root.replaceChildren();

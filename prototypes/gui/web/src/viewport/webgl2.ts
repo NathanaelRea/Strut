@@ -1006,6 +1006,94 @@ export function createWebgl2Renderer(canvas, callbacks: RendererCallbacks = {}) 
     return out;
   }
 
+  /** A general cut plane: its outline in the model box, a kept-side arrow and crossing marks. */
+  function drawCutPlane(ctx, vp, cut, items) {
+    const q = [0, 0, 0],
+      local = (w) => [w[0] - scene.centre[0], w[1] - scene.centre[1], w[2] - scene.centre[2]];
+    ctx.save();
+    ctx.beginPath();
+    const screen = cut.outline.map((w) => {
+      vp.project(...local(w), q);
+      return [q[0], q[1]];
+    });
+    screen.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+    ctx.closePath();
+    ctx.fillStyle = "rgba(54,160,127,.10)";
+    ctx.strokeStyle = "rgba(54,160,127,.8)";
+    ctx.fill();
+    ctx.setLineDash([4, 3]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    const c = [0, 0, 0];
+    for (const w of cut.outline) for (let k = 0; k < 3; k++) c[k] += w[k] / cut.outline.length;
+    if (cut.normal) {
+      // Arrow from the outline centre toward the kept side, a fixed fraction of the model size.
+      const a = [0, 0, 0],
+        b = [0, 0, 0],
+        reach = 0.12 * Math.max(...[0, 1, 2].map((k) => scene.max[k] - scene.min[k]), 1e-9);
+      vp.project(...local(c), a);
+      vp.project(...local(c.map((v, k) => v + reach * cut.normal[k])), b);
+      const angle = Math.atan2(b[1] - a[1], b[0] - a[0]),
+        size = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      ctx.strokeStyle = ctx.fillStyle = "rgba(54,160,127,.95)";
+      ctx.lineWidth = 1.6;
+      if (size < 6) {
+        // The normal points along the view: a dot (toward the eye) or a cross (away).
+        const toward = b[2] > a[2];
+        ctx.beginPath();
+        ctx.arc(a[0], a[1], 7, 0, 2 * Math.PI);
+        ctx.stroke();
+        ctx.beginPath();
+        if (toward) {
+          ctx.arc(a[0], a[1], 2.2, 0, 2 * Math.PI);
+          ctx.fill();
+        } else {
+          ctx.moveTo(a[0] - 4.5, a[1] - 4.5);
+          ctx.lineTo(a[0] + 4.5, a[1] + 4.5);
+          ctx.moveTo(a[0] + 4.5, a[1] - 4.5);
+          ctx.lineTo(a[0] - 4.5, a[1] + 4.5);
+          ctx.stroke();
+        }
+      } else {
+        ctx.beginPath();
+        ctx.moveTo(a[0], a[1]);
+        ctx.lineTo(b[0], b[1]);
+        ctx.stroke();
+        ctx.save();
+        ctx.translate(b[0], b[1]);
+        ctx.rotate(angle);
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(-7, -3.5);
+        ctx.lineTo(-7, 3.5);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
+      items.push({ x: a[0], y: a[1], text: cut.name + " · kept side", prio: 2 });
+    }
+    ctx.restore();
+    ctx.save();
+    const mark = (points, color, cross) => {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.6;
+      for (const w of points ?? []) {
+        vp.project(...local(w), q);
+        ctx.beginPath();
+        if (cross) {
+          ctx.moveTo(q[0] - 4, q[1] - 4);
+          ctx.lineTo(q[0] + 4, q[1] + 4);
+          ctx.moveTo(q[0] + 4, q[1] - 4);
+          ctx.lineTo(q[0] - 4, q[1] + 4);
+        } else ctx.arc(q[0], q[1], 4, 0, 2 * Math.PI);
+        ctx.stroke();
+      }
+    };
+    mark(cut.crossings, "rgba(54,160,127,.95)", false);
+    mark(cut.rejected, "#bd5740", true);
+    ctx.restore();
+  }
+
   let markerHits = [];
   function paintOverlay(ctx, vp, scale, plane, diagram) {
     const font = `11px ${theme.mono}`;
@@ -1016,7 +1104,8 @@ export function createWebgl2Renderer(canvas, callbacks: RendererCallbacks = {}) 
     const p: [number, number, number] = [0, 0, 0],
       q = [0, 0, 0];
     const items = [];
-    if (opts.cut && Number.isFinite(opts.cut.coord)) {
+    if (opts.cut?.outline?.length >= 3) drawCutPlane(ctx, vp, opts.cut, items);
+    else if (opts.cut && Number.isFinite(opts.cut.coord)) {
       const { axis, coord, name } = opts.cut,
         planeAxes = [0, 1, 2].filter((i) => i !== axis);
       ctx.save();

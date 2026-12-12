@@ -3,6 +3,7 @@ import type { Feature } from "../registry.js";
 // The renderer (src/viewport/) draws and picks; this module connects it to the
 // app state, and owns the toolbar, legend, status line, tooltip and menus.
 import { mountEngineering } from "./engineering.js";
+import { mountDrawCut } from "./draw-cut.js";
 import * as ui from "../../ui/index.js";
 import { createRenderer } from "../../viewport/renderer.js";
 import { displayGeometry, isLive } from "../../state/app.js";
@@ -145,6 +146,8 @@ function mount(root, app) {
   );
 
   engineering = mountEngineering(root, stage, app, renderer);
+  const drawCut = mountDrawCut(app, stage, canvas, renderer);
+  cleanups.push(() => drawCut.destroy());
   presets = createDisplayPresets(app, renderer, clipDefault);
   cleanups.push(
     presets.onChange(() => syncToolbar()),
@@ -726,10 +729,14 @@ function mount(root, app) {
     } else {
       lines.push([`Element ${pick.tag}`, info.type, "is-head"]);
       if (s.view.viewportScalar && s.view.colorMode === "result") {
+        const shown = engineering?.hoverScalar(pick.tag);
         const scalar = app.elementScalar(),
-          raw = scalar?.value(pick.tag);
+          raw = shown ? shown.value : scalar?.value(pick.tag);
         if (raw != null)
-          lines.push([scalar.component, fmt(s.view.viewportScalar === "moment" ? Math.abs(raw) : raw)]);
+          lines.push([
+            shown?.label ?? scalar.component,
+            fmt(s.view.viewportScalar === "moment" ? Math.abs(raw) : raw),
+          ]);
       }
       lines.push([
         "nodes",

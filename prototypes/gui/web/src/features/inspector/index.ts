@@ -36,6 +36,7 @@ import { displayGeometry, isLive } from "../../state/app.js";
 import { nodeIndex, elementIndex, nodeElements } from "../../state/derived.js";
 import { capturedResults } from "./results.js";
 import { createDesignCard } from "./design.js";
+import { createQuickResultant } from "./quick-resultant.js";
 
 const NA = "not available with this engine";
 const DOFS3 = ["ux", "uy", "uz", "rx", "ry", "rz"],
@@ -142,7 +143,8 @@ function mount(root, app) {
   const note = ui.h("div", { class: "insp-note", hidden: true });
   const captured = capturedResults(app);
   const design = createDesignCard(app);
-  const body = ui.h("div", { class: "insp-body" }, grid.el, captured.el, design.el, extra, note);
+  const quick = createQuickResultant(app);
+  const body = ui.h("div", { class: "insp-body" }, grid.el, quick.el, captured.el, design.el, extra, note);
   const empty = ui.h("div", { class: "insp-empty" });
   root.append(bar, body, empty);
 
@@ -984,6 +986,7 @@ function mount(root, app) {
     const g = displayGeometry(s);
     const sel = s.selection;
     const count = sel.nodes.size + sel.elements.size;
+    quick.update(s);
     live = null;
     previousSelectionText = selectionResult?.cell?.textContent ?? previousSelectionText;
     selectionResult = null;
@@ -1090,6 +1093,7 @@ function mount(root, app) {
   // ---- Playhead: constant work per tick, only the live cells change.
   function tick(head) {
     captured.tick(head);
+    quick.tick();
     if (!live && !selectionResult) return;
     const field = app.screenField();
     if (selectionResult) {
@@ -1189,6 +1193,20 @@ function mount(root, app) {
     ),
   );
   cleanups.push(() => captured.destroy());
+  cleanups.push(() => quick.destroy());
+  cleanups.push(app.subscribeFieldCache(() => quick.tick()));
+  cleanups.push(
+    watch(
+      app,
+      (s) => [
+        s.fields.manifest.data,
+        s.view.resultMode,
+        s.organization.metadata.data,
+        s.fields.layouts.get("elementForce"),
+      ],
+      (s) => quick.update(s),
+    ),
+  );
   cleanups.push(app.subscribePlayhead((head) => tick(head)));
 
   // ---- Subscriptions.

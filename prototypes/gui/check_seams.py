@@ -10,8 +10,10 @@ PACKAGE = HERE / "strut_gui"
 WEB = HERE / "web" / "src"
 PYTHON_ALLOWED = {
     "domain": set(),
-    "engine": {"domain"},
-    "workspace": {"domain", "engine", "telemetry"},
+    "engine": {"domain", "engine"},
+    "projects": set(),
+    "section_plane": {"domain"},
+    "workspace": {"domain", "engine", "telemetry", "projects", "section_plane"},
     "telemetry": {"domain", "database"},
     "http_api": {"domain", "workspace"},
 }
@@ -44,7 +46,7 @@ def python_violations():
                 forbidden = layer == "workspace" and module[0] in {"http", "subprocess"}
                 if module[0] == "strut_gui" and len(module) > 1:
                     forbidden |= module[1] not in PYTHON_ALLOWED.get(layer, set())
-                    if module[1] == "engine":
+                    if module[1] == "engine" and layer != "engine":
                         forbidden |= module[2:] != ["Engine"] or not isinstance(
                             node, ast.ImportFrom
                         )
@@ -58,7 +60,10 @@ def browser_allowed(relative, imported, type_only=False):
             return imported == "state/app.js"
         if relative.startswith(("shell/", "features/")) and imported == "panels.js":
             return True
-        if relative.startswith(("features/", "ui/")) and imported == "contract.js":
+        if (
+            relative.startswith(("features/", "ui/", "shell/"))
+            and imported == "contract.js"
+        ):
             return True
         if relative.startswith("features/") and imported == "features/registry.js":
             return True

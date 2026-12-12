@@ -561,3 +561,44 @@
 .inspector .insp-num.is-stale {
   transition-delay: 240ms;
 }
+
+/* Quick resultant of the selected elements at the playhead. */
+.inspector .insp-quick {
+  margin: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--line);
+  padding: var(--sp-2);
+}
+.inspector .insp-quick-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+.inspector .insp-quick-head strong {
+  flex: 1;
+  font-size: var(--fs-xs);
+}
+.inspector .insp-quick .insp-note {
+  margin: var(--sp-1) 0;
+}
+.inspector .insp-quick-disclaimer {
+  color: var(--st-warning);
+}
+.inspector .insp-quick-table {
+  border-collapse: collapse;
+  font-size: var(--fs-xs);
+  width: 100%;
+}
+.inspector .insp-quick-table th {
+  text-align: left;
+  font-weight: normal;
+  color: var(--muted);
+}
+.inspector .insp-quick-table td {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.inspector .insp-quick-unit {
+  color: var(--muted);
+  width: 4em;
+}

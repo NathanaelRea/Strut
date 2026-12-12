@@ -91,6 +91,17 @@ export type Mode = {
 export type RunStatus = "running" | "completed" | "failed" | "cancelled";
 export type RunOutcome = RunStatus | "idle" | "starting" | "completed-with-failures";
 export type RunInfo = {
+  units?: Record<string, string>;
+  domainIndex?: number;
+  parentRunId?: string;
+  provenance?: {
+    scriptHash: string;
+    engine: { name: string; version: string };
+    dependencies: { path: string; sha256: string }[];
+    omitted: string[];
+    capture: Capture;
+    parameters: Record<string, number>;
+  };
   runId: string;
   path: string;
   status: RunStatus;
@@ -145,6 +156,21 @@ export type RunEvent = { seq: number; ms: number } & (
       time: number;
       frames: number;
       patternFactors?: Record<string, number>;
+      monitor?: {
+        algorithm?: string;
+        test?: string;
+        tolerance?: number;
+        iterations?: number;
+        norms?: (number | null)[];
+        steps?: {
+          step: number;
+          time: number;
+          iterations: number | null;
+          norms: (number | null)[];
+          rc: number;
+        }[];
+        motion?: { axis: number; times: number[]; values: number[] };
+      };
     }
   | { kind: "capture-stopped"; field: string; reason: string; historyOnly: boolean }
   | { kind: "status"; status: RunStatus; exitCode?: number; wallMs?: number }
@@ -160,7 +186,14 @@ export type FramesMeta = {
 export type FrameData = Float32Array & { from: number; count: number; width: number; coverage?: Coverage };
 export type Envelope = Float32Array & { count: number };
 export type NodeHistory = { times: number[]; ux: number[]; uy: number[]; uz: number[] };
-export type Reactions = { nodes: number[]; times: number[]; fx: number[]; fy: number[]; fz: number[] };
+export type Reactions = {
+  nodalBalance?: { applied: number[]; residual: number[]; relative: number };
+  nodes: number[];
+  times: number[];
+  fx: number[];
+  fy: number[];
+  fz: number[];
+};
 export type Output = { name: string; bytes: number; cols: number; rows?: number };
 // Optional OutputRead.calls contains the 1-based analyze call for each returned row.
 export type OutputOptions = { cols?: number[]; maxRows?: number };
@@ -382,6 +415,7 @@ export type FieldAvailability = {
 };
 export type Reference = { mode: "centroid" | "origin" | "point"; point: number[] };
 export type Cut = {
+  plane?: { normal: number[]; point: number[]; elements?: number[] };
   elements?: number[];
   nodes?: number[];
   axis?: number;
@@ -567,7 +601,10 @@ export interface Api {
     capture?: Capture,
     steps?: number,
     confirmEvict?: string,
+    units?: Record<string, string>,
+    parameters?: Record<string, number>,
   ) => Promise<string>;
+  projectUrl?: (id: string) => string;
   listRuns: () => Promise<RunInfo[]>;
   runHistory: (expectedBytes?: number) => Promise<{ runs: RunInfo[]; retention: Retention }>;
   runSource?: (id: string) => Promise<Source & { sidecar: object }>;

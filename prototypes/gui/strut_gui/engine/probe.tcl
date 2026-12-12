@@ -33,6 +33,9 @@ namespace eval ::strut_gui {
     variable regions {}
     variable springDirections {}
     variable call 0
+    variable algorithm {}
+    variable test {}
+    variable excitationAxes {}
 
     variable fileRecorders {}
     proc recorder_removal {cmd code result op} {
@@ -87,8 +90,16 @@ namespace eval ::strut_gui {
     }
     proc removed_loads {cmd code result op} {
         variable memberLoads
+        variable patterns
+        variable excitationAxes
         if {$code == 0 && [lindex $cmd 1] eq "loadPattern"} {
-            dict unset memberLoads [lindex $cmd 2]
+            set tag [lindex $cmd 2]
+            dict unset memberLoads $tag
+            if {[string is integer -strict $tag]} {
+                set tag [expr {int($tag)}]
+                dict unset patterns $tag
+                dict unset excitationAxes $tag
+            }
         }
     }
 
@@ -134,16 +145,26 @@ namespace eval ::strut_gui {
 
     proc pattern_created {cmd code result op} {
         variable patterns
+        variable excitationAxes
         variable literalLoads
         variable nativeLoad
         if {$code != 0} { return }
         set tag [lindex $cmd 2]
+        if {[string is integer -strict $tag]} { set tag [expr {int($tag)}] }
         set kind [lindex $cmd 1]
         set seriesTag {}
+        dict unset excitationAxes $tag
         if {$kind eq "Plain"} {set seriesTag [lindex $cmd 3]}
         if {$kind eq "UniformExcitation"} {
             set at [lsearch -exact $cmd -accel]
-            if {$at >= 0} {set seriesTag [lindex $cmd [expr {$at + 1}]]}
+            if {$at < 0} {set at [lsearch -exact $cmd -acceleration]}
+            if {$at >= 0} {
+                set seriesTag [lindex $cmd [expr {$at + 1}]]
+            }
+            set direction [lindex $cmd 3]
+            if {[string is integer -strict $tag] && [string is integer -strict $direction]} {
+                dict set excitationAxes $tag [expr {$direction - 1}]
+            }
         }
         dict set patterns $tag [list $kind $seriesTag]
         dict unset literalLoads $tag
@@ -462,10 +483,65 @@ namespace eval ::strut_gui {
         set factors {}
         foreach tag [dict keys $::strut_gui::patterns] {
             if {[string is integer -strict $tag] && ![catch {getLoadFactor $tag} value]} {
-                lappend factors [format {"%s":%s} $tag $value]
+                set value [finite_number $value]
+                if {$value ne ""} {
+                    lappend factors [format {"%d":%s} $tag $value]
+                }
             }
         }
         return [join $factors ,]
+    }
+
+    proc finite_number {value} {
+        if {![catch {expr {abs(double($value)) < Inf}} finite] && $finite} {
+            return [format %.17g $value]
+        }
+        return {}
+    }
+
+    proc analysis_config {cmd code result op} {
+        variable algorithm
+        variable test
+        if {$code != 0} { return }
+        switch -- [namespace tail [lindex $cmd 0]] {
+            algorithm { set algorithm [lrange $cmd 1 end] }
+            test { set test [lrange $cmd 1 end] }
+            wipeAnalysis { set algorithm {}; set test {} }
+        }
+    }
+
+    proc convergence {cmd code rc} {
+        variable algorithm
+        variable test
+        set fields {}
+        if {[llength $algorithm]} {
+            lappend fields [format {"algorithmHex":"%s"} [hex [lindex $algorithm 0]]]
+        }
+        if {[llength $test]} {
+            set kind [lindex $test 0]
+            lappend fields [format {"testHex":"%s"} [hex $kind]]
+            set tolerance [finite_number [lindex $test 1]]
+            if {$kind ne "FixedNumIter" && $tolerance ne ""} {
+                lappend fields [format {"tolerance":%s} $tolerance]
+            }
+        }
+        set steps [lindex $cmd 1]
+        if {$code == 0 && $rc ni {-1 -2} && [string is integer -strict $steps] && $steps > 0 &&
+            [lindex $algorithm 0] ne "Linear" &&
+            ![catch {testIter} iterations] &&
+            [string is integer -strict $iterations] && $iterations > 0} {
+            lappend fields [format {"iterations":%d} $iterations]
+            if {![catch {
+                set norms [lmap value [testNorm] {
+                    set value [finite_number $value]
+                    if {$value eq ""} { error "Non-finite convergence norm" }
+                    set value
+                }]
+            }]} {
+                lappend fields [format {"norms":%s} [numbers $norms]]
+            }
+        }
+        return [join $fields ,]
     }
 
     proc before {inspect modeCount cmd op} {
@@ -518,7 +594,11 @@ namespace eval ::strut_gui {
         } else {
             set steps null
         }
-        event [format {@@gui {"kind":"analyze-start","commandHex":"%s","steps":%s,"definitions":%s,"time":%s,"loadFactors":{%s},"resetReaction":%s}} $command $steps $call [getTime] [load_factors] $resetReaction]
+        set axes {}
+        dict for {tag axis} $::strut_gui::excitationAxes {
+            lappend axes [format {"%d":%d} $tag $axis]
+        }
+        event [format {@@gui {"kind":"analyze-start","commandHex":"%s","steps":%s,"definitions":%s,"time":%s,"loadFactors":{%s},"resetReaction":%s,"excitationAxes":{%s}}} $command $steps $call [getTime] [load_factors] $resetReaction [join $axes ,]]
     }
 
     proc after {cmd code result op} {
@@ -526,7 +606,7 @@ namespace eval ::strut_gui {
         variable workdir
         variable call
         if {![string is integer -strict $result]} { set result -1 }
-        event [format {@@gui {"kind":"analyze","rc":%s,"time":%s,"call":%s,"loadFactors":{%s}}} $result [getTime] $call [load_factors]]
+        event [format {@@gui {"kind":"analyze","rc":%s,"time":%s,"call":%s,"loadFactors":{%s},"convergence":{%s}}} $result [getTime] $call [load_factors] [convergence $cmd $code $result]]
         if {$eventPath ne ""} {
             set ack [file join $workdir __gui_stage_${call}.ack]
             while {![file exists $ack]} { ::after 2 }
@@ -562,6 +642,9 @@ namespace eval ::strut_gui {
         set regions {}
         set recipes {}
         set patterns {}
+        set ::strut_gui::excitationAxes {}
+        set ::strut_gui::algorithm {}
+        set ::strut_gui::test {}
         set ::strut_gui::memberLoads {}
         set ::strut_gui::fileRecorders {}
         set ::strut_gui::activePattern {}
@@ -603,6 +686,11 @@ trace add execution analyze enter [list ::strut_gui::before $::strut_gui::inspec
 trace add execution analyze leave ::strut_gui::after
 trace add execution wipe leave ::strut_gui::wiped
 trace add execution analysis leave ::strut_gui::analysis_type
+foreach command {algorithm test wipeAnalysis} {
+    if {[llength [info commands $command]]} {
+        trace add execution $command leave ::strut_gui::analysis_config
+    }
+}
 trace add execution uniaxialMaterial leave ::strut_gui::coupon
 trace add execution section enter ::strut_gui::section_enter
 trace add execution section leave ::strut_gui::section_leave

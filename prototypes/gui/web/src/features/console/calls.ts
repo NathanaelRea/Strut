@@ -1,7 +1,9 @@
 // One row per analyze call: command, steps, result code, wall time, rate, analysis time range.
-// A click seeks the playhead to the call's first frame.
+// A click seeks the playhead to the call's first frame; a failed call goes to the last state it
+// committed, so the failure is always reachable.
 import * as ui from "../../ui/index.js";
 import { remaining } from "./util.js";
+import { seekCall, nextFailed } from "./navigate.js";
 
 /** createCalls(app) -> { el, paint(snapshot), destroy }. Wall time per call is the state's wallMs. */
 export function createCalls(app) {
@@ -114,25 +116,19 @@ export function createCalls(app) {
     ];
   }
 
+  let current = null;
   function seek(c) {
     if (!c || !run) return;
-    if (c.firstFrame < run.firstFrame) {
-      ui.showToast({
-        tone: "info",
-        title: `analyze #${c.call} ran in an earlier model`,
-        message: "The script called wipe after it, so only the last model's frames can be shown.",
-      });
-      return;
-    }
-    if (c.firstFrame >= run.count) {
-      ui.showToast({
-        tone: "info",
-        title: `analyze #${c.call} has no frames yet`,
-        message: "The playhead moves once its first step is recorded.",
-      });
-      return;
-    }
-    app.seekFrame(c.firstFrame);
+    current = c.call;
+    seekCall(app, run, c);
+  }
+  /** Select, scroll to and seek a call by number. */
+  function focus(call) {
+    const c = run?.calls.find((x) => x.call === call);
+    if (!c) return false;
+    grid.select([c.call], { scroll: true, cursor: c.call });
+    seek(c);
+    return true;
   }
 
   return {
@@ -147,11 +143,22 @@ export function createCalls(app) {
       }
       grid.update({ rows: run.calls });
     },
-    /** Scroll to the first failed call, if any. */
+    /** Scroll to the first failed call, if any, and select it without moving the playhead. */
     revealFailed() {
       const bad = run?.calls.find((c) => c.rc != null && c.rc !== 0);
-      if (bad) grid.scrollToRow(bad.call, "center");
+      if (!bad) return;
+      grid.scrollToRow(bad.call, "center");
+      grid.select([bad.call], { cursor: bad.call });
     },
+    focus,
+    /** Go to the next (or previous) failed call after the selected one. Returns the call or null. */
+    stepFailed(step = 1) {
+      if (!run) return null;
+      const c = nextFailed(run.calls, current, step as 1 | -1);
+      if (c) focus(c.call);
+      return c;
+    },
+    failedCount: () => run?.calls.filter((c) => c.rc != null && c.rc !== 0).length ?? 0,
     destroy: () => grid.destroy?.(),
   };
 }

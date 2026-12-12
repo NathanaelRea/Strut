@@ -38,10 +38,16 @@ void main(){
  color=missing>.5 ? vec4(.53,.54,.56,1.) : texture(ramp,vec2(clamp((value-range.x)/max(1e-16,range.y-range.x),0.,1.),.5));
 }`;
 
+// Averaged shell contours carry one value per element node and interpolate across the face.
+const SMOOTH_VS = VS.replace("flat out float value;", "out float value;");
+const SMOOTH_FS = FS.replace("flat in float value;", "in float value;");
+
 export function createElementContour(gl, program, texture) {
-  const P = program(VS, FS),
-    u = P.u,
-    vao = gl.createVertexArray(),
+  const flat = program(VS, FS),
+    smooth = program(SMOOTH_VS, SMOOTH_FS);
+  let P = flat,
+    u = P.u;
+  const vao = gl.createVertexArray(),
     buffer = gl.createBuffer();
   const reduction = createPeakReduction(gl, program, texture);
   const textures = [texture(), texture()],
@@ -78,8 +84,12 @@ export function createElementContour(gl, program, texture) {
               entry = scalar.layout.byId.get(tag);
             const k = entry?.components.indexOf(scalar.component) ?? -1;
             const off = k < 0 ? -1 : entry.offset + k;
-            if (off >= 0) entries.push({ tag, offsets: [off, off] });
-            const add = (target, n) => target.push(...scene.pos.subarray(n * 3, n * 3 + 3), n, off);
+            // Per-node offsets (nodal averaging): each vertex reads its own node's value.
+            const nodal: Map<number, number> | undefined = k < 0 ? undefined : entry.nodeOffsets;
+            if (nodal) for (const o of nodal.values()) entries.push({ tag, offsets: [o, o] });
+            else if (off >= 0) entries.push({ tag, offsets: [off, off] });
+            const add = (target, n) =>
+              target.push(...scene.pos.subarray(n * 3, n * 3 + 3), n, nodal?.get(scene.nodeTags[n]) ?? off);
             for (let j = 2 * scene.segStart[e]; j < 2 * scene.segStart[e + 1]; j++) add(line, scene.segs[j]);
             for (let j = 2 * scene.edgeStart[e]; j < 2 * scene.edgeStart[e + 1]; j++)
               add(line, scene.edges[j]);
@@ -165,6 +175,8 @@ export function createElementContour(gl, program, texture) {
         };
         rangeKey = key;
       }
+      P = scalar.smooth ? smooth : flat;
+      u = P.u;
       gl.useProgram(P.p);
       gl.bindVertexArray(vao);
       gl.uniformMatrix4fv(u.mvp, false, mvp);
@@ -189,7 +201,8 @@ export function createElementContour(gl, program, texture) {
     },
     destroy() {
       reduction.destroy();
-      gl.deleteProgram(P.p);
+      gl.deleteProgram(flat.p);
+      gl.deleteProgram(smooth.p);
       gl.deleteVertexArray(vao);
       gl.deleteBuffer(buffer);
       textures.forEach((t) => gl.deleteTexture(t));

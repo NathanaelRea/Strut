@@ -122,6 +122,13 @@ class Probe:
     def __init__(self, ops, workdir, inspect, count, reactions, scriptdir):
         self.ops = ops
         self.native_recorder = ops.recorder
+        self.query_errors = (
+            AttributeError,
+            RuntimeError,
+            TypeError,
+            ValueError,
+            getattr(ops, "OpenSeesError", RuntimeError),
+        )
         self.workdir = workdir
         self.inspect = inspect
         self.count = count
@@ -145,6 +152,8 @@ class Probe:
         self.transient = False
         self.event_path = None
         self.patterns = {}
+        self.excitation_axes = {}
+        self.algorithm = self.test = ()
         self.member_loads = {}
         self.active_pattern = None
         self.frozen_patterns = set()
@@ -163,11 +172,35 @@ class Probe:
         for tag in self.patterns:
             try:
                 factor = self.ops.getLoadFactor(tag)
-            except (AttributeError, RuntimeError, ValueError):
+            except self.query_errors:
                 continue
             if math.isfinite(factor):
                 factors[tag] = factor
         return factors
+
+    def convergence(self):
+        result = {}
+        if self.algorithm:
+            result["algorithmHex"] = hex_text(self.algorithm[0])
+        if self.test:
+            result["testHex"] = hex_text(self.test[0])
+            if len(self.test) > 1 and self.test[0] != "FixedNumIter":
+                tolerance = float(self.test[1])
+                if math.isfinite(tolerance):
+                    result["tolerance"] = tolerance
+        return result
+
+    def convergence_result(self):
+        with suppress(*self.query_errors):
+            iterations = self.ops.testIter()
+            if type(iterations) is int and iterations > 0:
+                result = {"iterations": iterations}
+                with suppress(*self.query_errors):
+                    norms = list(self.ops.testNorm())
+                    if all(map(math.isfinite, norms)):
+                        result["norms"] = norms
+                return result
+        return {}
 
     def definitions(self, stream):
         for tag, recorder in self.file_recorders:
@@ -343,10 +376,27 @@ class Probe:
                 "definitions": self.call,
                 "loadFactors": self.load_factors(),
                 "time": self.ops.getTime(),
+                "excitationAxes": self.excitation_axes,
             },
             self.event_path,
         )
-        rc = original(*args, **kwargs)
+        rc = -1
+        convergence = self.convergence()
+        try:
+            rc = original(*args, **kwargs)
+            # A linear solve can leave a previously configured test's history intact.
+            if (
+                steps
+                and steps > 0
+                and rc not in {-1, -2}
+                and self.algorithm[:1] != ("Linear",)
+            ):
+                convergence.update(self.convergence_result())
+        finally:
+            self.finish_analysis(rc, convergence)
+        return rc
+
+    def finish_analysis(self, rc, convergence):
         write_event(
             {
                 "kind": "analyze",
@@ -354,6 +404,7 @@ class Probe:
                 "time": self.ops.getTime(),
                 "call": self.call,
                 "loadFactors": self.load_factors(),
+                "convergence": convergence,
             },
             self.event_path,
         )
@@ -361,7 +412,6 @@ class Probe:
             ack = self.file("stage", "ack", self.call)
             while not ack.exists():
                 sleep(0.002)
-        return rc
 
     def command(self, name, original):
         @wraps(original)
@@ -443,12 +493,17 @@ class Probe:
                 self.user_recorders.discard(args[1])
             elif args[0] == "loadPattern":
                 self.patterns.pop(args[1], None)
+                self.excitation_axes.pop(args[1], None)
                 self.member_loads.pop(args[1], None)
                 self.frozen_patterns.discard(args[1])
             elif args[0] == "timeSeries":
                 self.series.pop(args[1], None)
         elif name == "wipe":
             self.wiped()
+        elif name == "wipeAnalysis":
+            self.algorithm = self.test = ()
+        elif name in {"algorithm", "test"}:
+            setattr(self, name, args)
         elif name == "analysis":
             self.transient = str(args[0]).endswith("Transient")
         elif name == "timeSeries":
@@ -456,10 +511,15 @@ class Probe:
         elif name == "pattern":
             kind, tag, *rest = args
             series = ""
+            self.excitation_axes.pop(tag, None)
             if kind == "Plain" and rest:
                 series = rest[0]
-            elif kind == "UniformExcitation" and "-accel" in rest:
-                series = rest[rest.index("-accel") + 1]
+            elif kind == "UniformExcitation":
+                self.excitation_axes[tag] = int(rest[0]) - 1
+                for option in ("-accel", "-acceleration"):
+                    if option in rest:
+                        series = rest[rest.index(option) + 1]
+                        break
             self.patterns[tag] = kind, series
             self.active_pattern = tag
         elif name == "eleLoad":
@@ -535,6 +595,9 @@ def main():
         for name in (
             "analyze",
             "wipe",
+            "wipeAnalysis",
+            "algorithm",
+            "test",
             "eigen",
             "analysis",
             "timeSeries",

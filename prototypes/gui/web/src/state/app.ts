@@ -3,6 +3,7 @@ import { createFieldState, fieldResources } from "./fields.js";
 import { createEngineeringState, engineeringResources } from "./engineering.js";
 import { createOrganizationState, organizationResources } from "./organization.js";
 import { elementIndex, nodeIndex, meshProfile } from "./derived.js";
+import { mergeMonitor, mergeMotion, normalizeMonitorEvents } from "./monitor.js";
 import { TERMINAL } from "../contract.js";
 import type {
   Api,
@@ -143,6 +144,7 @@ const cleanModel = () => ({
   ...details(),
 });
 const cleanRun = () => ({
+  units: null as Record<string, string> | null,
   id: null,
   status: "idle" as RunOutcome,
   outcome: "idle" as RunOutcome,
@@ -162,6 +164,8 @@ const cleanRun = () => ({
   lines: [],
   dropped: 0,
   calls: [],
+  /** Input motion sampled by analyze monitors, merged across calls. */
+  monitorMotion: null,
   progress: null,
   etaSeconds: null,
   geometry: null as Geometry | null,
@@ -914,7 +918,7 @@ export function createApp(
       : "info";
   }
   function events(status, batch) {
-    let { wallMs, exitCode, progress, error, lines, dropped } = state.run;
+    let { wallMs, exitCode, progress, error, lines, dropped, monitorMotion } = state.run;
     const calls = new Map(state.run.calls.map((c) => [c.call, c]));
     let failedCalls = state.run.failedCalls;
     let errorLocation = state.run.errorLocation;
@@ -922,10 +926,17 @@ export function createApp(
       callChanged = false,
       statusEvent = false;
     if (batch.length) lines = lines.slice();
+    // Collect one page before merging. Restoring thousands of one-step calls
+    // must not rebuild the complete input record after every call.
+    let pendingMotion = null;
+    batch = normalizeMonitorEvents(batch);
     for (const event of batch) {
       const e = { ...event, level: severity(event) };
       lines.push(e);
-      if (e.kind === "model") latestDomain = eventDomain = e.firstFrame;
+      if (e.kind === "model") {
+        latestDomain = eventDomain = e.firstFrame;
+        monitorMotion = pendingMotion = null;
+      }
       if (e.kind === "status") {
         wallMs = e.wallMs ?? wallMs;
         exitCode = e.exitCode ?? exitCode;
@@ -960,6 +971,7 @@ export function createApp(
         startTime: old?.startTime ?? prev?.endTime ?? 0,
         endTime: e.time ?? old?.endTime ?? null,
         patternFactors: e.patternFactors ?? old?.patternFactors ?? null,
+        monitor: mergeMonitor(old?.monitor, e.monitor),
         firstFrame,
         endFrame: e.frames ?? old?.endFrame ?? null,
       };
@@ -969,10 +981,19 @@ export function createApp(
       ) {
         call.startTime = Number.isFinite(dt) ? e.time - call.stepsDone * dt : e.time;
       }
+      if (e.monitor?.motion) {
+        const motion = e.monitor.motion;
+        if (pendingMotion?.axis !== motion.axis) pendingMotion = { axis: motion.axis, times: [], values: [] };
+        for (let i = 0; i < motion.times.length; i++) {
+          pendingMotion.times.push(motion.times[i]);
+          pendingMotion.values.push(motion.values[i]);
+        }
+      }
       calls.set(e.call, call);
       callChanged = true;
       progress = e.kind === "analyze" ? null : call;
     }
+    if (pendingMotion) monitorMotion = mergeMotion(monitorMotion, pendingMotion);
     const newest = batch.at(-1);
     if (progress && newest) {
       const wallMs = Math.max(0, newest.ms - progress.startMs);
@@ -1007,6 +1028,7 @@ export function createApp(
       progress,
       elapsed: wallMs ?? Date.now() - state.run.startedAt,
       calls: callChanged ? [...calls.values()] : state.run.calls,
+      monitorMotion,
       etaSeconds:
         progress?.rate > 0 && progress.steps != null
           ? Math.max(0, (progress.steps - progress.stepsDone) / progress.rate)
@@ -1743,7 +1765,14 @@ export function createApp(
             : null;
         let id, failure;
         try {
-          id = await api.startRun(path, threads, capture ?? undefined, steps ?? undefined, confirmEvict);
+          id = await api.startRun(
+            path,
+            threads,
+            capture ?? undefined,
+            steps ?? undefined,
+            confirmEvict,
+            state.view.units,
+          );
         } catch (error) {
           if (error.needsDecision === "would-evict") {
             if (current()) {
@@ -1772,6 +1801,7 @@ export function createApp(
         const run = {
           ...cleanRun(),
           id: id ?? null,
+          units: { ...state.view.units },
           number: id ? runNumber(id) : null,
           path,
           status,
@@ -1883,7 +1913,10 @@ export function createApp(
     /** Remove a retained run explicitly. */
     async deleteRun(id) {
       await api.deleteRun(id);
-      if (state.run.id === id) {
+      if (
+        state.run.id === id ||
+        state.runHistory.data?.some((row) => row.runId === state.run.id && row.parentRunId === id)
+      ) {
         resetRun();
         set({
           run: cleanRun(),
@@ -1934,10 +1967,16 @@ export function createApp(
         (revision(script.path) > (record?.revision ?? 0) ||
           (script.mtime != null && currentMtime != null && currentMtime > script.mtime));
       set({
+        view: {
+          ...state.view,
+          units: { ...(info?.units ?? modelView(info?.path ?? state.script?.path).units) },
+        },
         run: {
           ...cleanRun(),
           id,
           number: runNumber(id),
+          units: info?.units,
+          provenance: info?.provenance,
           script,
           path: script?.path ?? null,
           status: info?.status ?? "running",
@@ -2564,6 +2603,8 @@ export function createApp(
         return unavailable("Static calls have load factors instead of recorder times.");
       return { frames: earliest, times: outputTimes };
     },
+    /** Read a history for comparison without registering it in the plot list. */
+    readSeries: (spec) => seriesData(spec, false),
     /** Add a PlotSeries or replace the matching id. Data is a Resource<{x,y}> in plots.data. */
     addSeries(spec) {
       patch("plots", { series: [...state.plots.series.filter((s) => s.id !== spec.id), spec] });
@@ -2685,9 +2726,9 @@ export function createApp(
       };
     },
     /** Run the registered command if its enabled test passes. */
-    runCommand(id) {
+    runCommand(id, ...args: unknown[]) {
       const cmd = state.commands.get(id);
-      if (cmd && (!cmd.enabled || cmd.enabled(state))) return cmd.run();
+      if (cmd && (!cmd.enabled || cmd.enabled(state))) return cmd.run(...args);
     },
     /** Stop watches, scheduled animation and subscriptions. */
     destroy() {
@@ -2708,7 +2749,7 @@ export function createApp(
     read: engineeringRead,
     app: core,
     geometry: () => displayGeometry(state),
-    unitsChosen: () => ownUnits,
+    unitsChosen: () => ownUnits || !!state.run.units,
     setUnits: (units) => patch("view", { units: { length: "", force: "", time: "", mass: "", ...units } }),
   };
   const app = Object.assign(
@@ -2718,5 +2759,28 @@ export function createApp(
     createOrganizationState(api, extensions),
     createEngineeringState(api, extensions, fieldState.actions.fieldCache),
   );
+  // Scripts without a motion sidecar still show the excitation the analyze monitors sampled.
+  const metadataMotion = app.inputMotion;
+  let monitorMotionView = { source: null, units: null, value: null };
+  app.inputMotion = () => {
+    const own = metadataMotion();
+    if (own || app.screenField?.().source === "mode") return own;
+    const motion = state.run.monitorMotion;
+    if (!motion?.times.length) return null;
+    const units = state.view.units;
+    if (monitorMotionView.source !== motion || monitorMotionView.units !== units)
+      monitorMotionView = {
+        source: motion,
+        units,
+        value: {
+          axis: motion.axis,
+          times: motion.times,
+          acceleration: motion.values,
+          units: units.length && units.time ? `${units.length}/${units.time}²` : "",
+          source: "monitor",
+        },
+      };
+    return monitorMotionView.value;
+  };
   return app;
 }

@@ -91,7 +91,15 @@ export function createHistory(app, { onRerun, onChange }) {
         get: (r) => r.outcome ?? r.status,
         format: (v) => WORD[v] ?? v,
       },
-      { key: "name", title: "Script", width: 220, get: (r) => scriptName(r.path) },
+      {
+        key: "name",
+        title: "Script",
+        width: 220,
+        get: (r) =>
+          r.parentRunId || r.domainIndex
+            ? scriptName(r.path) + " · Domain " + (r.domainIndex + 1)
+            : scriptName(r.path),
+      },
       {
         key: "bytes",
         title: "Size",
@@ -104,13 +112,15 @@ export function createHistory(app, { onRerun, onChange }) {
         title: "Retention",
         width: 110,
         get: (r) =>
-          r.saved
-            ? "Saved"
-            : r.pinned
-              ? typeof r.saved === "boolean"
-                ? "Save pending"
-                : "Session (pinned)"
-              : "Session only",
+          r.parentRunId
+            ? "With parent"
+            : r.saved
+              ? "Saved"
+              : r.pinned
+                ? typeof r.saved === "boolean"
+                  ? "Save pending"
+                  : "Session (pinned)"
+                : "Session only",
       },
       { key: "startedAt", title: "Started", width: 132, numeric: true, format: (v) => (v ? day(v) : "–") },
       {
@@ -147,11 +157,21 @@ export function createHistory(app, { onRerun, onChange }) {
             disabled: !!app.getState().metaError,
           },
           { type: "separator" },
-          { id: "pin", label: pinLabel(row), disabled: !!app.getState().metaError || !app.pinRun },
+          {
+            id: "pin",
+            label: pinLabel(row),
+            disabled: !!app.getState().metaError || !!row.parentRunId || !app.pinRun,
+          },
           {
             id: "delete",
             label: "Delete run…",
-            disabled: !!app.getState().metaError || row.status === "running" || !app.deleteRun,
+            disabled:
+              !!app.getState().metaError || row.status === "running" || !!row.parentRunId || !app.deleteRun,
+          },
+          {
+            id: "origin",
+            label: "Show provenance…",
+            disabled: !app.getState().commands.has("run.provenance"),
           },
           { id: "copy", label: "Copy script path", icon: "copy" },
         ],
@@ -160,6 +180,7 @@ export function createHistory(app, { onRerun, onChange }) {
           else if (item.id === "rerun") onRerun(row);
           else if (item.id === "pin") void pin(row);
           else if (item.id === "delete") remove(row);
+          else if (item.id === "origin") app.runCommand("run.provenance", row.runId);
           else if (item.id === "copy") ui.copyText(row.path);
         },
       );

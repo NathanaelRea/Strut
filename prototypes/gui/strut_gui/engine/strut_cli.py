@@ -10,7 +10,7 @@ import subprocess
 from array import array
 from bisect import bisect_right
 from collections import Counter, defaultdict
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from dataclasses import dataclass
 from functools import lru_cache
 from hashlib import sha256
@@ -20,11 +20,13 @@ from math import cos, dist, fsum, radians, sin
 from pathlib import Path
 from selectors import EVENT_READ, DefaultSelector
 from sys import byteorder
-from tempfile import TemporaryDirectory
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 from threading import Event
 from time import monotonic
 
 from ..domain import (
+    BEAMS,
+    TRUSSES,
     Analyze,
     AnalyzeStart,
     CaptureLayouts,
@@ -45,6 +47,7 @@ from ..domain import (
     fiber_refusal,
     section_profile_key,
 )
+from .monitor import AnalysisTrace, analysis_monitor
 
 PROBE = Path(__file__).with_name("probe.tcl")
 FLOAT32_MAX = float.fromhex("0x1.fffffep127")
@@ -166,6 +169,7 @@ def _tested_properties(binary, properties):
 
 class StrutCLI:
     name = "strut"
+    supports_analysis_trace = True
 
     def __init__(self, binary="strut"):
         # Runs use their own working directory, so a relative path must not move.
@@ -355,17 +359,26 @@ class ProbeEngine:
         if threads is not None:
             env["STRUT_THREADS"] = str(threads)
         args, cwd = self.probe.launch(script, workdir, inspect, count, capture)
-        with (
-            DefaultSelector() as selector,
-            subprocess.Popen(
-                args,
-                cwd=cwd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                env=env,
-            ) as process,
-        ):
+        with ExitStack() as stack:
+            trace = None
+            if not inspect and getattr(self.probe, "supports_analysis_trace", False):
+                stream = stack.enter_context(
+                    NamedTemporaryFile(prefix="strut-analysis-")
+                )
+                env["STRUT_ANALYSIS_TRACE"] = stream.name
+                trace = AnalysisTrace(stream.name)
+            selector = stack.enter_context(DefaultSelector())
+            process = stack.enter_context(
+                subprocess.Popen(
+                    args,
+                    cwd=cwd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    env=env,
+                )
+            )
             reader = _RunReader(script, workdir, selector, emit, inspect, capture or {})
+            reader.analysis_trace = trace
             reader.register(process.stdout.fileno(), "stdout")
             reader.register(process.stderr.fileno(), "stderr")
             next_memory_check = 0.0
@@ -427,6 +440,8 @@ class _RunReader:
         self.details = None
         self.frames = self.call = self.step = self.reported_step = 0
         self.active = None
+        self.analysis_start = None
+        self.analysis_trace = None
         self.started = self.reported_at = self.time = 0.0
 
     @property
@@ -596,6 +611,7 @@ class _RunReader:
                 self.active = AnalyzeStart(
                     self.call, bytes.fromhex(data["commandHex"]).decode(), data["steps"]
                 )
+                self.analysis_start = data
                 self.started = monotonic()
                 self.step = self.reported_step = 0
                 self.emit(self.active)
@@ -632,9 +648,18 @@ class _RunReader:
                             data["time"],
                             self.frames,
                             data.get("loadFactors", {}),
+                            analysis_monitor(
+                                self.analysis_start,
+                                data,
+                                self.step,
+                                self.analysis_trace.read_call()
+                                if self.analysis_trace
+                                else (),
+                            ),
                         )
                     )
                     self.active = None
+                    self.analysis_start = None
                     if self.recorder is not None:
                         (self.workdir / f"__gui_stage_{data['call']}.ack").touch()
 
@@ -1489,19 +1514,6 @@ class FiberRow:
         return result
 
 
-BEAMS = {
-    "elasticbeam2d",
-    "elasticbeam3d",
-    "elasticbeamcolumn2d",
-    "elasticbeamcolumn3d",
-    "elasticforcebeamcolumn2d",
-    "elasticforcebeamcolumn3d",
-    "dispbeamcolumn2d",
-    "dispbeamcolumn3d",
-    "forcebeamcolumn2d",
-    "forcebeamcolumn3d",
-}
-TRUSSES = {"truss", "corottruss"}
 GLOBAL = (
     BEAMS | TRUSSES | {"zerolength", "twonodelink", "shellmitc4", "stdbrick", "brick"}
 )

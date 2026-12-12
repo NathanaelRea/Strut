@@ -6,6 +6,20 @@ from array import array
 from dataclasses import asdict, dataclass, field
 from typing import Literal, NotRequired, TypedDict
 
+BEAMS = {
+    "elasticbeam2d",
+    "elasticbeam3d",
+    "elasticbeamcolumn2d",
+    "elasticbeamcolumn3d",
+    "elasticforcebeamcolumn2d",
+    "elasticforcebeamcolumn3d",
+    "dispbeamcolumn2d",
+    "dispbeamcolumn3d",
+    "forcebeamcolumn2d",
+    "forcebeamcolumn3d",
+}
+TRUSSES = {"truss", "corottruss"}
+
 RunStatus = Literal["running", "completed", "failed", "cancelled"]
 
 
@@ -180,6 +194,7 @@ class Analyze:
     time: float
     frames: int
     patternFactors: dict = field(default_factory=dict)
+    monitor: dict | None = None
     kind: str = field(default="analyze", init=False)
 
 
@@ -207,11 +222,14 @@ class RunEvent:
     )
 
     def to_json(self):
-        payload = (
-            self.payload.to_json()
-            if isinstance(self.payload, Model)
-            else asdict(self.payload)
-        )
+        if isinstance(self.payload, Model):
+            payload = self.payload.to_json()
+        elif isinstance(self.payload, Analyze):
+            # Step traces are immutable once emitted. Avoid recursively copying
+            # every norm for every HTTP response and saved manifest.
+            payload = {**vars(self.payload), "kind": self.payload.kind}
+        else:
+            payload = asdict(self.payload)
         if isinstance(self.payload, TclError) and self.payload.frames is None:
             payload.pop("frames")
         return {

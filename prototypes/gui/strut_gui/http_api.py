@@ -1,6 +1,8 @@
 """Local HTTP transport for the workspace and browser assets."""
 
 import json
+import shutil
+from contextlib import AbstractContextManager
 from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -79,7 +81,21 @@ def make_server(workspace: Workspace, web_root, port):
                 query = parse_qs(url.query)
                 if path.startswith("/api/"):
                     data = self.api(path, query)
-                    if isinstance(data, tuple):
+                    if isinstance(data, AbstractContextManager):
+                        with data as stream:
+                            size = stream.seek(0, 2)
+                            stream.seek(0)
+                            self.send_response(200)
+                            self.send_header("Content-Type", "application/zip")
+                            self.send_header(
+                                "Content-Disposition",
+                                'attachment; filename="strut-project.zip"',
+                            )
+                            self.send_header("Content-Length", str(size))
+                            self.send_header("Cache-Control", "no-store")
+                            self.end_headers()
+                            shutil.copyfileobj(stream, self.wfile)
+                    elif isinstance(data, tuple):
                         body, headers = data
                         self.reply(
                             body,
@@ -140,45 +156,11 @@ def make_server(workspace: Workspace, web_root, port):
             return body
 
         def preferences(self):
-            # The browser may only access its own keys. Backend model metadata
-            # and run settings share the DB but have a separate namespace.
-            db = self.database()
             if self.command == "GET":
-                return db.settings(prefix="strut.gui.")
+                return workspace.browser_settings()
             if int(self.headers.get("Content-Length", "0")) > 8 * 1024 * 1024:
                 raise ValueError("Settings request too large")
-            body = self.read_body()
-            values = body.get("values", {})
-            if not isinstance(values, dict):
-                raise TypeError("Expected a settings object")
-            for key, value in values.items():
-                if not key.startswith("strut.gui.") or not isinstance(value, str):
-                    raise ValueError("Invalid browser setting")
-                json.loads(value)
-            failures = body.get("failures", [])
-            if not isinstance(failures, list) or len(failures) > 20:
-                raise ValueError("Invalid failed-open history")
-            for entry in failures:
-                if not isinstance(entry, dict) or not all(
-                    isinstance(entry.get(k), str) for k in ("path", "message")
-                ):
-                    raise ValueError("Invalid failed-open entry")
-                for field in ("firstAt", "lastAt", "resolvedAt"):
-                    date = entry.get(field)
-                    if date is not None and (
-                        type(date) is not int or not 0 <= date < 253402300800000
-                    ):
-                        raise ValueError("Invalid failed-open timestamp")
-            if failures:
-                db.import_failures(failures)
-            if values:
-                db.save_settings(values)
-            return {}
-
-        def database(self):
-            if workspace.database is None:
-                raise FileNotFoundError("Database unavailable")
-            return workspace.database
+            return workspace.save_browser_settings(self.read_body())
 
         def api(self, path, query):
             if path == "/api/settings" and self.command in {"GET", "PUT"}:
@@ -186,17 +168,7 @@ def make_server(workspace: Workspace, web_root, port):
             if path == "/api/diagnostics" and self.command == "GET":
                 kind = query.get("kind", [""])[0]
                 status = query.get("status", [""])[0]
-                if kind not in {"", "open", "inspection", "run"} or status not in {
-                    "",
-                    "success",
-                    "failed",
-                    "running",
-                    "cancelled",
-                    "regression",
-                    "resolved",
-                }:
-                    raise ValueError("Invalid diagnostic filter")
-                return self.database().history(
+                return workspace.diagnostics(
                     q=query.get("q", [""])[0],
                     kind=kind,
                     status=status,
@@ -239,6 +211,8 @@ def make_server(workspace: Workspace, web_root, port):
                             body.get("capture"),
                             body.get("steps"),
                             body.get("confirmEvict"),
+                            units=body.get("units"),
+                            parameters=body.get("parameters"),
                         )
                     }
 
@@ -283,6 +257,8 @@ def make_server(workspace: Workspace, web_root, port):
                 return {}
             if self.command == "GET":
                 since = max(0, int(query.get("since", ["0"])[0]))
+                if resource == ["project"]:
+                    return workspace.export_project(parts[3])
                 if resource == ["events"]:
                     status, events, cursor = run.read_events(since)
                     return {

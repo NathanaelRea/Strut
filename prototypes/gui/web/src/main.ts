@@ -24,7 +24,8 @@ import debug from "./features/debug/index.js";
 
 const params = new URLSearchParams(location.search);
 const mock = params.get("api") === "mock";
-const app = createApp(mock ? createMockApi() : createHttpApi(), {
+const api = mock ? createMockApi() : createHttpApi();
+const app = createApp(api, {
   scheduler: { request: requestAnimationFrame.bind(window), cancel: cancelAnimationFrame.bind(window) },
   storage: await createSettings(mock),
 });
@@ -71,6 +72,7 @@ mountShell(root, app, registry.panels, {
   theme: params.get("theme"),
   mock,
   adapt: { recommendPanels, suggestPreset },
+  api,
 });
 const ready = app.init();
 // ?tab= reveals a panel wherever the workspace keeps it, showing it if it is hidden.

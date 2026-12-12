@@ -5,6 +5,7 @@ import type {
   Check,
   Coverage,
   Envelope,
+  Events,
   FieldEnvelope,
   FieldIndex,
   FrameData,
@@ -207,16 +208,27 @@ export function createHttpApi(base = ""): Api {
     checks: async (id) => (await get<{ checks: Check[] }>(`${model(id)}/checks`, optional)).checks,
     modes: (path, count) => post("/api/models/modes", { path, count }, optional),
     modeShape: (id, index) => getBinary(`${model(id)}/modes/${enc(index)}`, { binary: "shape", ...optional }),
-    startRun: async (path, threads, capture, steps, confirmEvict) =>
+    projectUrl: (id) => base + run(id) + "/project",
+    startRun: async (path, threads, capture, steps, confirmEvict, units, parameters) =>
       String(
-        (await post<{ runId: string }>("/api/runs", { path, threads, capture, steps, confirmEvict })).runId,
+        (
+          await post<{ runId: string }>("/api/runs", {
+            path,
+            threads,
+            capture,
+            steps,
+            confirmEvict,
+            units,
+            parameters,
+          })
+        ).runId,
       ),
     listRuns: async () => (await get<{ runs: RunInfo[] }>("/api/runs")).runs,
     runHistory: (expected = 0) => get(`/api/runs?expectedBytes=${expected}`),
     runSource: (id) => get(`${run(id)}/source`, optional),
     pinRun: (id, pinned) => post(`${run(id)}/pin`, { pinned }, optional),
     deleteRun: (id) => post(`${run(id)}/delete`, {}, optional),
-    events: (id, since = 0, signal) => get(`${run(id)}/events?since=${since}`, { signal }),
+    events: (id, since = 0, signal) => get<Events>(`${run(id)}/events?since=${since}`, { signal }),
     runGeometry: (id) => get(`${run(id)}/geometry`),
     framesMeta: (id, since = 0, signal) => get(`${run(id)}/frames/meta?since=${since}`, { signal }),
     framesData: (id, from, count) =>

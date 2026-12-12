@@ -18,6 +18,7 @@ INSTALL = (
 
 class StrutPython:
     name = "strut-python"
+    supports_analysis_trace = True
 
     def __init__(self, binary):
         self.binary = binary

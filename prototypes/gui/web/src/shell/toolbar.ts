@@ -153,7 +153,10 @@ function buildRunSplit(app: App) {
   };
 }
 
-/** buildToolbar(app, shell) -> { el, destroy } where shell has openQuick, openPalette, settingsItems, runSelected. */
+/**
+ * buildToolbar(app, shell) -> { el, destroy } where shell has openQuick, openPalette, settingsItems,
+ * runSelected and, when batches are available, batchChip (the batch queue's progress chip).
+ */
 export function buildToolbar(app: App, shell) {
   const cleanups = [];
   const brand = ui.h(
@@ -297,6 +300,7 @@ export function buildToolbar(app: App, shell) {
       run.el,
       runState,
       partial,
+      ...(shell.batchChip ? [{ node: shell.batchChip, priority: 1 }] : []),
       { type: "spacer" },
       ...(shell.workspaceButton ? [{ node: shell.workspaceButton, priority: 1 }] : []),
       { node: search, priority: 0 },

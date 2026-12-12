@@ -3,6 +3,9 @@ import type { Feature } from "../registry.js";
 import * as ui from "../../ui/index.js";
 import { createHistories } from "./histories.js";
 import { createFieldPlot } from "./field.js";
+import { createCompare } from "./compare.js";
+import { createSpectra } from "./spectra.js";
+import { baselineStore } from "./baseline.js";
 import { plotSelection, plotReactions } from "./series.js";
 import { suggestPlots } from "../../state/adaptive.js";
 
@@ -17,7 +20,10 @@ function mount(root, app) {
   const fieldPlot = createFieldPlot(app, (sample) => {
     if (histories.pin(sample)) setView("histories");
   });
-  let view = prefs().view === "field" ? "field" : "histories";
+  const compare = createCompare(app, opts);
+  const spectra = createSpectra(app, opts);
+  const VIEWS = ["histories", "field", "compare", "spectra"];
+  let view = VIEWS.includes(prefs().view) ? prefs().view : "histories";
 
   const viewSeg = ui.createSegmented({
     size: "sm",
@@ -26,11 +32,15 @@ function mount(root, app) {
     options: [
       { value: "histories", label: "Time histories", icon: "chart" },
       { value: "field", label: "Captured field", icon: "chart" },
+      { value: "compare", label: "Compare", icon: "pin" },
+      { value: "spectra", label: "Spectra", icon: "chart" },
     ],
     onChange: (v) => setView(v),
   });
   const histTools = ui.h("div", { class: "plots-tools" }, histories.tools.map(ui.nodeOf));
   const fieldTools = ui.h("div", { class: "plots-tools" }, fieldPlot.tools.map(ui.nodeOf));
+  const compareTools = ui.h("div", { class: "plots-tools" }, compare.tools.map(ui.nodeOf));
+  const spectraTools = ui.h("div", { class: "plots-tools" }, spectra.tools.map(ui.nodeOf));
   const exportMenu = ui.createMenuButton({
     label: "Export",
     icon: "download",
@@ -90,6 +100,8 @@ function mount(root, app) {
       { type: "separator" },
       histTools,
       fieldTools,
+      compareTools,
+      spectraTools,
       ui.createButton({
         label: "Storeys ↗",
         size: "sm",
@@ -102,15 +114,20 @@ function mount(root, app) {
       exportMenu,
     ],
   });
-  const stage = ui.h("div", { class: "plots-stage" }, histories.el, fieldPlot.el);
+  const stage = ui.h("div", { class: "plots-stage" }, histories.el, fieldPlot.el, compare.el, spectra.el);
   root.append(toolbar.el, stage);
 
-  const current = () => (view === "field" ? fieldPlot : histories);
+  const current = () =>
+    view === "field" ? fieldPlot : view === "compare" ? compare : view === "spectra" ? spectra : histories;
   function setView(v) {
     view = v;
     viewSeg.update({ value: v });
     histories.el.hidden = histTools.hidden = v !== "histories";
     fieldPlot.el.hidden = fieldTools.hidden = v !== "field";
+    compare.el.hidden = compareTools.hidden = v !== "compare";
+    spectra.el.hidden = spectraTools.hidden = v !== "spectra";
+    compare.setActive(v === "compare");
+    spectra.setActive(v === "spectra");
     const ready = fieldPlot.setActive(v === "field");
     if (v === "histories") histories.redraw();
     savePrefs({ view: v });
@@ -122,8 +139,11 @@ function mount(root, app) {
     focus: () => viewSeg.el.querySelector("button")?.focus(),
     histories,
     fieldPlot,
+    compare,
+    spectra,
     setView,
     view: () => view,
+    current,
   };
   return () => {
     if (instance?.histories === histories) instance = null;
@@ -131,6 +151,8 @@ function mount(root, app) {
     suggested.destroy();
     histories.destroy();
     fieldPlot.destroy();
+    compare.destroy();
+    spectra.destroy();
     toolbar.destroy();
     root.replaceChildren();
   };
@@ -258,13 +280,68 @@ function commands(app) {
       id: "plots.export-csv",
       title: "Export plot data as CSV",
       group: "Plots",
-      run: () => withPanel(app, (p) => (p.view() === "field" ? p.fieldPlot : p.histories).exportCSV()),
+      run: () => withPanel(app, (p) => p.current().exportCSV()),
     },
     {
       id: "plots.export-png",
       title: "Export plot as PNG",
       group: "Plots",
-      run: () => withPanel(app, (p) => void (p.view() === "field" ? p.fieldPlot : p.histories).exportPNG()),
+      run: () => withPanel(app, (p) => void p.current().exportPNG()),
+    },
+    {
+      id: "plots.compare",
+      title: "Compare runs against a pinned baseline",
+      group: "Plots",
+      run: () => withPanel(app, (p) => p.setView("compare")),
+    },
+    {
+      id: "plots.pin-baseline",
+      title: "Pin the displayed run as the comparison baseline",
+      group: "Plots",
+      enabled: (s) => hasRun(s) && !!s.run.geometry,
+      run: () =>
+        withPanel(app, (p) => {
+          p.setView("compare");
+          return p.compare.pin();
+        }),
+    },
+    {
+      id: "plots.clear-baseline",
+      title: "Clear the comparison baseline",
+      group: "Plots",
+      enabled: () => !!baselineStore(app).get(),
+      run: () => baselineStore(app).clear(),
+    },
+    ...(["viewports", "histories", "envelope", "script"] as const).map((tab) => ({
+      id: `plots.compare.${tab}`,
+      title: `Compare: ${{ viewports: "synchronized viewports", histories: "overlaid time histories", envelope: "envelope changes", script: "script diff" }[tab]}`,
+      group: "Plots",
+      enabled: () => !!baselineStore(app).get(),
+      run: () =>
+        withPanel(app, (p) => {
+          p.setView("compare");
+          p.compare.setTab(tab);
+        }),
+    })),
+    {
+      id: "plots.spectra",
+      title: "Fourier spectrum of a plotted history",
+      group: "Plots",
+      run: () =>
+        withPanel(app, (p) => {
+          p.setView("spectra");
+          p.spectra.setMode("fourier");
+        }),
+    },
+    {
+      id: "plots.response-spectrum",
+      title: "Response spectrum of a plotted history",
+      group: "Plots",
+      run: () =>
+        withPanel(app, (p) => {
+          p.setView("spectra");
+          p.spectra.setMode("response");
+        }),
     },
   ];
 }
