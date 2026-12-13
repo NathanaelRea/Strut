@@ -12,6 +12,7 @@ from .commands.file_database_model import (
 )
 from .commands.analysis import empty_analysis_response, read_analyze_time
 from .commands.mass import read_mass
+from .commands.model import is_basic_model
 from engine_api.builder.mass import add_mass
 from engine_api.builder.modal import rocking_arpack_configured, solve_eigen
 from std.collections import Set
@@ -2038,6 +2039,16 @@ struct OpenSeesSession:
             not self.opened
             or is_domain_query(command)
             or command in ["wipe", "print", "getNDM", "getNDF", "setNodeCoord"]
+        ):
+            return
+        # Reissuing BasicBuilder can change the default node width without
+        # touching the assembled domain or the widths of its existing nodes.
+        if (
+            command == "model"
+            and args.count() >= 4
+            and is_basic_model(args.word(1))
+            and args.word(2) == "-ndm"
+            and args.integer(3) == self.builder.dimension
         ):
             return
         require(

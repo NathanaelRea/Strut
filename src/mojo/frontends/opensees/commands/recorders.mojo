@@ -1701,8 +1701,7 @@ def handle[
             rec.continuum_response = response
         elif response in ["localForce", "localForces"]:
             rec.type_tag = RecorderTypeTag.ElementLocalForce
-            if python:
-                rec.local_element_response = "loadedLocalForce"
+            rec.local_element_response = "loadedLocalForce"
         elif response in ["basicForce", "basicForces"]:
             rec.type_tag = RecorderTypeTag.ElementBasicForce
         elif all_axial and response == "axialForce":

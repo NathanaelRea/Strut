@@ -63,6 +63,7 @@ from solver.assembly import (
 from solver.run_case.helpers import _collapse_matrix_by_mpc, _collapse_vector_by_mpc
 from solver.run_case.recorder.responses import (
     _element_basic_force_for_recorder,
+    compact_zero_length_force,
     inertia_truss_values,
     zero_length_metadata_response,
     zero_length_section_values,
@@ -2425,6 +2426,8 @@ struct SessionProgress(Movable):
                     self.loads[].excitations,
                     replay_time,
                 )
+            if kind == "element_force" or dynamic_force:
+                compact_zero_length_force(elem, model.assembly.typed_nodes, values)
             return SessionResponse(values=values^)
         if op == "printX":
             return SessionResponse(values=self.last_soe_solution.copy())

@@ -8,6 +8,10 @@ from sections.tester import SectionTester, is_tester_command
 from engine_api.builder.model import declare_model
 
 
+def is_basic_model(name: String) -> Bool:
+    return name in ["basic", "Basic", "BasicBuilder", "basicBuilder"]
+
+
 def handle[
     A: CommandArgs
 ](mut s: CaseBuilder, mut state: CommandState, command: String, args: A) raises -> Reply:
@@ -82,7 +86,7 @@ def handle[
             "expected model basic -ndm <ndm> ?-ndf <ndf>?",
         )
         require(
-            args.word(1) in ["basic", "Basic", "BasicBuilder", "basicBuilder"],
+            is_basic_model(args.word(1)),
             "model builder " + args.word(1),
         )
         var dimension = args.integer(3)

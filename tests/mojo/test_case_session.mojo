@@ -242,6 +242,39 @@ def test_deferred_load_queries_match_eager(output: String) raises:
     assert_true(deferred, "analyze never deferred the load queries")
 
 
+def test_eigen_before_gravity_with_multiple_patterns(output: String) raises:
+    var session = OpenSeesSession(CaseSourceInfo("", ""), output, live=True)
+    for line in [
+        "model basic -ndm 3 -ndf 3",
+        "node 1 0 0 0",
+        "node 2 1 0 0",
+        "fix 1 1 1 1",
+        "fix 2 0 1 1",
+        "mass 2 2 0 0",
+        "uniaxialMaterial Elastic 1 40",
+        "element truss 1 1 2 1 1",
+        "timeSeries Linear 1",
+        "timeSeries Linear 2",
+        "pattern Plain 1 1",
+        "load 2 1 0 0",
+        "pattern Plain 2 2",
+        "load 2 2 0 0",
+        "constraints Transformation",
+        "numberer RCM",
+        "system SparseSYM",
+        "algorithm Newton",
+        "integrator LoadControl 1.0",
+        "analysis Static",
+    ]:
+        _ = run_session(session, line)
+    var eigenvalues = _reply_values(run_session(session, "eigen 1"))
+    assert_equal(len(eigenvalues), 1)
+    assert_true(abs(eigenvalues[0] - 20.0) < 1e-12)
+    assert_equal(run_session(session, "analyze 1").value[Int], 0)
+    assert_true(abs(_reply_number(run_session(session, "nodeDisp 2 1")) - 0.075) < 1e-12)
+    _ = run_session(session, "wipe")
+
+
 def main() raises:
     var path = "tests/validation/elastic_truss_3d_basic/elastic_truss_3d_basic.json"
     var input = parse_case_input_native(parse_json_native(Path(path).read_text()))
@@ -279,3 +312,4 @@ def main() raises:
     session.wipe()
     test_parked_queries_match_the_worker(String(argv()[1]))
     test_deferred_load_queries_match_eager(String(argv()[1]))
+    test_eigen_before_gravity_with_multiple_patterns(String(argv()[1]))

@@ -7215,6 +7215,14 @@ def load_case_state_from_input(
                 # The pre-analysis record snapshot retains series for recorder
                 # offsets. Sampling does not apply a load pattern.
                 pass
+            elif (
+                analysis_type_tag == AnalysisTypeTag.Staged
+                and len(input.stages) == 1
+                and input.stages[0].analysis.type_tag == AnalysisTypeTag.ModalEigen
+            ):
+                # A standalone modal stage assembles the current tangent and
+                # mass without applying any load pattern.
+                pass
             elif analysis_type_tag == AnalysisTypeTag.Staged and (
                 shell_cache.has_coupled_elements() or has_stage_support_motions
             ):
