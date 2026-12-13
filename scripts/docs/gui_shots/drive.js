@@ -177,7 +177,7 @@
   if (scene.click) {
     for (const selector of scene.click) {
       const element = await wait(selector, () => find(selector), 15);
-      if (element.matches("[data-twisty]")) {
+      if (element.matches("[data-twisty], .ui-tree-row")) {
         element.dispatchEvent(new PointerEvent("pointerdown", {bubbles: true, button: 0}));
         document.activeElement?.blur();
       } else element.click();

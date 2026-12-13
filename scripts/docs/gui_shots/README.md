@@ -22,10 +22,10 @@ The first command after the web build captures the PNGs and three MP4 loops. The
 - `--rerun` solves again even when a matching saved run exists. Otherwise, the tool fingerprints the staged entry and inputs, solver identity and capture options, and reopens matching saved results from `.local_data/gui/shots/runs/`. Model inspection, capture estimates and the modes calculation still use the solver as needed.
 - SwiftShader provides software WebGL by default. For the optional hardware path, use `uv run scripts/gpu_guard.py -- uv run scripts/docs/gui_shots/capture.py --gpu`.
 
-Only the two root README images are checked in. To refresh them, rebuild the web app and run
+The three root README images are checked in. To refresh them, rebuild the web app and run the following command.
 
 ```sh
-uv run scripts/docs/gui_shots/capture.py --only tower-systems --only tower-storeys
+uv run scripts/docs/gui_shots/capture.py --only tower-systems --only tower-storeys --only fibre-section
 ```
 
 The driver checks for the bundled IBM Plex Sans font and waits for frame requests, dock layout and finite animations to settle. Browser builds, measured run times and available disk space can change what appears in a capture.

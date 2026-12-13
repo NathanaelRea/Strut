@@ -49,6 +49,7 @@ tests/fixtures/openseespy/references/**/.regenerate.lock
 
 # GUI screenshots: regenerate with uv run scripts/docs/gui_shots/capture.py
 docs/images/gui/*.png
+!docs/images/gui/fibre-section.png
 !docs/images/gui/tower-systems.png
 !docs/images/gui/tower-storeys.png
 docs/images/gui/*.mp4

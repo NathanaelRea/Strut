@@ -1,6 +1,6 @@
 # Strut GUI screenshot gallery
 
-The [megatall close-up](tower-systems.png) and [storey response](tower-storeys.png) are included in the repository. Other images and videos in this index are available after local generation.
+The repository includes the [megatall close-up](tower-systems.png), [storey response](tower-storeys.png) and [column fibre section](fibre-section.png). Generate the rest of the gallery locally.
 
 Follow the [capture setup](../../../scripts/docs/gui_shots/README.md), then run the following from the repository root. Append `--only` and a scene ID from the tables to refresh one image.
 
@@ -25,7 +25,7 @@ The [illustrative frame](../../../scripts/docs/gui_shots/modal_frame.tcl) has tw
 | `tower-systems` | Solid beams, slabs and braces coloured by structural group at an outrigger level. |
 | `tower-lateral` | The isolated core, outriggers and belt trusses. |
 | `tower-section` | A horizontal cut at 128 m isolates the core, coupling beams, mega-columns, outriggers and belt trusses. |
-| `fibre-section` | A 3D column and its 582 fibres, keyed by core concrete, cover concrete and steel. |
+| `fibre-section` | A selected column in the 3D frame, with the model navigator and an inspector showing its 582 fibres by core concrete, cover concrete and steel. |
 | `wall-macro-fibres` | An MVLEM wall with distinct boundary and web materials, plus the Run preset menu. |
 | `python-frame` | An eight-storey OpenSeesPy frame with displacement contours and its source. |
 
