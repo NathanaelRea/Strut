@@ -164,17 +164,13 @@ def analyze(
                     fixed.append(node.constraint_dof(i))
                 require_builder(motion.dof in fixed)
         stage.analysis.supplemental.support_motions = self.patterns_state.imposed_motions.copy()
-        # An initialized Transformation handler keeps its fixed SP.
-        stage.analysis.supplemental.impose_support_displacements = (
-            stage.analysis.constraints_tag == ConstraintHandlerTag.Transformation
-            and not (
-                self.patterns_state.support_added_after_initialization
-                and (
-                    self.analysis_state.eigen_initialized_transient
-                    or self.analysis_state.transient_handler_initialized
-                )
-            )
-        )
+        # The Transformation handler only enforces displacements from SPs it saw at setup.
+        var first_late = len(self.patterns_state.imposed_motions)
+        if self.patterns_state.first_late_imposed_motion:
+            first_late = self.patterns_state.first_late_imposed_motion.value()
+        if stage.analysis.constraints_tag == ConstraintHandlerTag.Transformation:
+            stage.analysis.supplemental.impose_support_displacements = first_late > 0
+            stage.analysis.supplemental.support_displacement_count = first_late
         stage.analysis.type = "transient_nonlinear"
         stage.analysis.type_tag = AnalysisTypeTag.TransientNonlinear
     stage.analysis.steps = steps
@@ -533,6 +529,7 @@ def wipe_analysis(mut self: CaseBuilder):
     state.variable_transient_analysis = False
     state.eigen_initialized_transient = False
     state.transient_handler_initialized = False
+    self.patterns_state.first_late_imposed_motion = None
     state.pending_initialize = False
     state.preserve_newmark_on_initial_state_reset = False
     state.integrator = None

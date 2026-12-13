@@ -481,10 +481,6 @@ def begin_multiple_support(mut self: CaseBuilder, tag: Int) raises:
     require_builder(tag not in self.patterns_state.pattern_tags)
     if not has_coupled_soil(self):
         require_builder(not self.patterns_state.has_support_pattern)
-        self.patterns_state.support_added_after_initialization = (
-            self.analysis_state.eigen_initialized_transient
-            or self.analysis_state.transient_handler_initialized
-        )
         self.patterns_state.has_support_pattern = True
     self.patterns_state.active_support = True
     self.patterns_state.pressure_motions.clear()
@@ -560,6 +556,11 @@ def impose_ground_motion(mut self: CaseBuilder, node: Int, dof: Int, tag: Int) r
     var motion = self.patterns_state.ground_motions[tag]
     motion.node = node
     motion.dof = dof
+    if not self.patterns_state.first_late_imposed_motion and (
+        self.analysis_state.eigen_initialized_transient
+        or self.analysis_state.transient_handler_initialized
+    ):
+        self.patterns_state.first_late_imposed_motion = len(self.patterns_state.imposed_motions)
     self.patterns_state.imposed_motions.append(motion)
 
 

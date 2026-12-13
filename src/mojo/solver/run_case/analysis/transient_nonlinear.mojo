@@ -2026,6 +2026,7 @@ def run_transient_nonlinear(
             ndf,
             time_series,
             impose_support_displacements,
+            analysis.supplemental.support_displacement_count,
         )
     if not use_penalty and len(mats.supports.dofs) > 0:
         for dof in mats.supports.dofs:

@@ -7275,6 +7275,14 @@ def load_case_state_from_input(
                 ts_index = find_time_series_input(time_series, ts_tag)
                 if ts_index < 0:
                     abort("time_series tag not found")
+            elif (
+                analysis_type_tag == AnalysisTypeTag.Staged
+                and len(nodal_loads) == 0
+                and len(element_loads) == 0
+            ):
+                # A ground motion can register several series before its first
+                # imposedMotion. No root load needs a series in this case.
+                pass
             else:
                 abort("pattern missing for multiple time_series")
         elif pattern_type_tag == PatternTypeTag.Plain:

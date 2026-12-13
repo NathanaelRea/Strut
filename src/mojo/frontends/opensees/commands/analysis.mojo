@@ -274,6 +274,7 @@ def handle[
         ):
             s.analysis_state.modified_newton_system_resized = True
             s.analysis_state.transient_handler_initialized = False
+            s.patterns_state.first_late_imposed_motion = None
         s.analysis_state.preserve_newmark_on_initial_state_reset = False
         s.analysis_state.static_analysis = kind == "Static"
         s.analysis_state.tcl_static_analysis = kind == "Static" and not host.python_semantics()
@@ -346,6 +347,8 @@ def handle[
             s.analysis_state.integrator = _transient_integrator(n, args, kind)
             if kind == "Newmark":
                 s.analysis_state.eigen_initialized_transient = False
+                if not s.analysis_state.transient_handler_initialized:
+                    s.patterns_state.first_late_imposed_motion = None
         s.analysis_state.preserve_newmark_on_initial_state_reset = False
         s.analysis_state.static_integrator = static
         s.analysis_state.load_control_has_run = False

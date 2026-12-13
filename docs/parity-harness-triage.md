@@ -36,7 +36,7 @@ STRUT_FORCE_CASE=1 uv run scripts/run_case.py tests/validation/NAME/direct_tcl_c
 
 ### Interpreting the full run
 
-The bounds-checked run with fresh Tcl references returned 3,025 passes
+The bounds-checked run after the motion and sensitivity fixes returned 3,033 passes
 and 77 expected failures across the unit, JSON and parity suites. Of the
 77, 42 check Tcl reference rejections, 20 track the numerical differences
 above, nine track OpenSeesPy documentation examples and six cover one

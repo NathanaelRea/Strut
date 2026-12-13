@@ -4233,6 +4233,8 @@ def _dump_AnalysisConstraintsInput(mut out: String, value: AnalysisConstraintsIn
         _dump_SupportMotionInput(out, value.support_motions[i4])
     out += "impose_support_displacements\n"
     out += String(value.impose_support_displacements, "\n")
+    out += "support_displacement_count\n"
+    out += String(value.support_displacement_count, "\n")
     out += "static_sensitivity_parameters\n"
     out += String(len(value.static_sensitivity_parameters), "\n")
     for i4 in range(len(value.static_sensitivity_parameters)):
@@ -5370,6 +5372,8 @@ def _equal_AnalysisConstraintsInput(
         if not _equal_SupportMotionInput(left.support_motions[i4], right.support_motions[i4]):
             return False
     if left.impose_support_displacements != right.impose_support_displacements:
+        return False
+    if left.support_displacement_count != right.support_displacement_count:
         return False
     if len(left.static_sensitivity_parameters) != len(right.static_sensitivity_parameters):
         return False

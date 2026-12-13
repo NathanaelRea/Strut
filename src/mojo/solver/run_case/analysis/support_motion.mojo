@@ -26,6 +26,7 @@ struct SupportKinematics(Movable):
         ndf: Int,
         series: List[TimeSeriesInput],
         impose_displacement: Bool = False,
+        displacement_count: Int = -1,
     ):
         self.dofs = []
         self.displacements = []
@@ -45,7 +46,9 @@ struct SupportKinematics(Movable):
             self.dofs.append(node_dof_index(node, motion.dof, ndf))
             self.committed_velocity.append(0.0)
             self.committed_acceleration.append(0.0)
-            if impose_displacement:
+            if impose_displacement and (
+                displacement_count < 0 or len(self.dofs) <= displacement_count
+            ):
                 self.displacements.append(_support_series_index(series, motion.time_series))
                 self.committed_displacement.append(0.0)
             self.velocities.append(_support_series_index(series, motion.velocity_series))

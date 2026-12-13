@@ -1722,6 +1722,7 @@ struct AnalysisConstraintsInput(ImplicitlyCopyable, Movable):
     var modal_damping_num_modes: Int
     var support_motions: List[SupportMotionInput]
     var impose_support_displacements: Bool
+    var support_displacement_count: Int
     var static_sensitivity_parameters: List[StaticSensitivityParameter]
 
     def __init__(out self):
@@ -1730,6 +1731,7 @@ struct AnalysisConstraintsInput(ImplicitlyCopyable, Movable):
         self.modal_damping_num_modes = -1
         self.support_motions = []
         self.impose_support_displacements = False
+        self.support_displacement_count = -1
         self.static_sensitivity_parameters = []
 
     def __init__(out self, *, copy: Self):
@@ -1738,6 +1740,7 @@ struct AnalysisConstraintsInput(ImplicitlyCopyable, Movable):
         self.modal_damping_num_modes = copy.modal_damping_num_modes
         self.support_motions = copy.support_motions.copy()
         self.impose_support_displacements = copy.impose_support_displacements
+        self.support_displacement_count = copy.support_displacement_count
         self.static_sensitivity_parameters = copy.static_sensitivity_parameters.copy()
 
 

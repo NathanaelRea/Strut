@@ -271,11 +271,20 @@ def test_python_transformation_support_motion_after_gravity(component, fail_firs
 
 
 @pytest.mark.parametrize("recreate_analysis", [False, True])
-def test_python_transformation_support_motion_after_transient_step(recreate_analysis):
+@pytest.mark.parametrize(
+    "pattern_at_first_step", ["absent", "empty", "with_ground_motion", "with_motion"]
+)
+def test_python_transformation_support_motion_after_transient_step(
+    recreate_analysis, pattern_at_first_step
+):
     import openseespy.opensees as pinned
     import strut.opensees as strut
 
     def response(ops):
+        def add_ground_motion():
+            ops.timeSeries("Path", 1, "-dt", 0.01, "-values", 5.0, 1.0, 2.0, 3.0)
+            ops.groundMotion(1, "Plain", "-accel", 1)
+
         def configure():
             ops.constraints("Transformation")
             ops.numberer("Plain")
@@ -295,10 +304,17 @@ def test_python_transformation_support_motion_after_transient_step(recreate_anal
             ops.uniaxialMaterial("Elastic", 1, 20.0)
             ops.element("truss", 1, 1, 2, 1.0, 1)
             configure()
+            if pattern_at_first_step != "absent":
+                ops.pattern("MultipleSupport", 1)
+            if pattern_at_first_step in ("with_ground_motion", "with_motion"):
+                add_ground_motion()
+            if pattern_at_first_step == "with_motion":
+                ops.imposedMotion(1, 2, 1)
             assert ops.analyze(1, 0.01) == 0
-            ops.pattern("MultipleSupport", 1)
-            ops.timeSeries("Path", 1, "-dt", 0.01, "-values", 5.0, 1.0, 2.0, 3.0)
-            ops.groundMotion(1, "Plain", "-accel", 1)
+            if pattern_at_first_step == "absent":
+                ops.pattern("MultipleSupport", 1)
+            if pattern_at_first_step in ("absent", "empty"):
+                add_ground_motion()
             ops.imposedMotion(1, 1, 1)
             if recreate_analysis:
                 ops.wipeAnalysis()
@@ -309,6 +325,7 @@ def test_python_transformation_support_motion_after_transient_step(recreate_anal
                 ops.nodeVel(1, 1),
                 ops.nodeAccel(1, 1),
                 ops.nodeDisp(2, 1),
+                ops.nodeDisp(1, 2),
             ]
         finally:
             ops.wipe()
@@ -316,4 +333,5 @@ def test_python_transformation_support_motion_after_transient_step(recreate_anal
     expected = response(pinned)
     assert (expected[0] != 0.0) == recreate_analysis
     assert expected[2] == 2.0
+    assert (expected[4] != 0.0) == (pattern_at_first_step == "with_motion")
     np.testing.assert_allclose(response(strut), expected, rtol=1e-10, atol=1e-12)
