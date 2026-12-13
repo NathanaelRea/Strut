@@ -46,9 +46,7 @@ from .domain import (
     Log,
     Model,
     ModelDetails,
-    Pause,
     Progress,
-    RunControl,
     RunEvent,
     Script,
     Status,
@@ -147,9 +145,7 @@ class Run:
         self.started_at = round(time() * 1000)
         self.wall_ms = None
         self.condition = Condition()
-        self.cancel = RunControl(
-            self.condition, lambda paused: self.emit(Pause(paused))
-        )
+        self.cancel = Event()
         self.status = "running"
         self.geometry = None
         self.details = None
@@ -2034,7 +2030,6 @@ class Run:
                 "bytes": self.disk_bytes,
                 "path": str(self.script),
                 "status": self.status,
-                "paused": self.status == "running" and self.cancel.paused,
                 "outcome": "completed-with-failures"
                 if self.status == "completed" and self.analyze_failed
                 else self.status,
@@ -2164,12 +2159,6 @@ class Run:
                 "peakMagnitude": sqrt(self.extremes["peakMagnitude"][node]),
                 "peakMagnitudeFrame": self.extreme_frames["peakMagnitude"][node],
             }
-
-    def request_pause(self, paused):
-        with self.condition:
-            if self.status != "running":
-                raise ValueError("The run is no longer active")
-        self.cancel.request(paused)
 
     def request_cancel(self):
         with self.condition:
@@ -3221,7 +3210,6 @@ class Workspace:
             except Exception as exc:  # noqa: BLE001
                 run.emit(Log("stderr", str(exc)))
             finally:
-                run.cancel.finish()
                 if execution != script:
                     with suppress(OSError):
                         execution.unlink(missing_ok=True)

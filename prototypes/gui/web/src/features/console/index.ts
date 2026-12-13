@@ -543,11 +543,6 @@ function mount(root, app) {
       tag.update({ status: "running", text: "Starting" });
       label = `Starting ${scriptName(r.path)}`;
       detail.push(`${ui.formatDuration(elapsed)} elapsed`);
-    } else if (live && r.paused) {
-      tag.update({ status: "pending", text: "Paused" });
-      label = p ? `#${p.call} · ${p.command}` : scriptName(r.path);
-      if (p?.steps) value = p.stepsDone / p.steps;
-      detail.push(`${ui.formatInt(r.count)} frames`, "Solver held in memory");
     } else if (live) {
       tag.update({ status: "running", text: "Running" });
       const stalled = Date.now() - lastChange;

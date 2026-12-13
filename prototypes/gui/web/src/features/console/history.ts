@@ -5,7 +5,6 @@ import { scriptName } from "./util.js";
 const WORD = {
   "completed-with-failures": "Completed with failed calls",
   running: "Running",
-  paused: "Paused",
   completed: "Completed",
   failed: "Failed",
   cancelled: "Cancelled",
@@ -89,7 +88,7 @@ export function createHistory(app, { onRerun, onChange }) {
         key: "status",
         title: "Status",
         width: 174,
-        get: (r) => (r.paused ? "paused" : (r.outcome ?? r.status)),
+        get: (r) => r.outcome ?? r.status,
         format: (v) => WORD[v] ?? v,
       },
       {
@@ -223,9 +222,7 @@ export function createHistory(app, { onRerun, onChange }) {
         });
       }
       rows = (res.data ?? []).map((r) =>
-        r.runId === displayed
-          ? { ...r, paused: s.run.paused, outcome: s.run.outcome, frames: s.run.count }
-          : r,
+        r.runId === displayed ? { ...r, outcome: s.run.outcome, frames: s.run.count } : r,
       );
       grid.update({ rows, selected: picked ? [picked] : [] });
       const policy = res.retention,

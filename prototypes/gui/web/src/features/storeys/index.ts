@@ -135,7 +135,6 @@ function mount(el, app) {
     ...[
       (s) => s.modes,
       (s) => s.run.status,
-      (s) => s.run.paused,
       (s) => s.run.count,
       (s) => s.model.modelId,
       (s) => s.organization.metadata,

@@ -105,7 +105,6 @@ export type RunInfo = {
   runId: string;
   path: string;
   status: RunStatus;
-  paused?: boolean;
   outcome?: RunOutcome;
   mtime?: number | null;
   scriptMtime?: number | null;
@@ -174,7 +173,6 @@ export type RunEvent = { seq: number; ms: number } & (
       };
     }
   | { kind: "capture-stopped"; field: string; reason: string; historyOnly: boolean }
-  | { kind: "pause"; paused: boolean }
   | { kind: "status"; status: RunStatus; exitCode?: number; wallMs?: number }
 );
 export type Events = { status: RunStatus; events: RunEvent[]; next: number };
@@ -621,7 +619,6 @@ export interface Api {
   reactions: (id: string) => Promise<Reactions>;
   listOutputs: (id: string) => Promise<Output[]>;
   readOutput: (id: string, name: string, options?: OutputOptions) => Promise<OutputRead>;
-  setRunPaused: (id: string, paused: boolean) => Promise<void>;
   cancelRun: (id: string) => Promise<void>;
   watchRun: (id: string, watcher: RunWatcher) => () => void;
   diagnostics?: (query: DiagnosticsQuery) => Promise<DiagnosticsPage>;

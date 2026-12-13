@@ -323,21 +323,21 @@ export function profiles(app, host, controls, refresh, hasForces) {
     const profileFrame = shown?.frame ?? at;
     // The envelope endpoint reads retained frames directly. A stale field
     // manifest must not leave a stopped analysis waiting for another step.
-    const complete = s.run.paused || !["running", "starting"].includes(s.run.status);
+    const complete = !["running", "starting"].includes(s.run.status);
     let e = app.storeyEnvelope();
     if (complete && !e?.status && s.run.count > s.run.firstFrame) {
       void app.loadStoreyEnvelope();
       e = app.storeyEnvelope();
     }
     const ready = !!e?.ready;
-    const partial = s.run.paused || s.run.status === "cancelled" || s.run.status === "failed";
+    const partial = s.run.status === "cancelled" || s.run.status === "failed";
     if (!partial) showStep = false;
     const peaks = ready && partial && s.view.resultMode === "step";
     partialView.hidden = !peaks;
     partialView.querySelector(".ui-btn-label").textContent = showStep ? "Show peaks" : "Show step";
     const mode = peaks && !showStep ? "envelope" : s.view.resultMode;
     const computing = !complete
-      ? "Pause or finish to calculate"
+      ? "Available after the run ends"
       : "Computing " + (e?.done ?? 0) + " of " + (e?.total ?? field?.count ?? s.run.count);
     progressBar.el.hidden = !complete || ready || e?.status === "error";
     progressBar.update({ value: (e?.done ?? 0) / (e?.total || field?.count || 1) });
@@ -568,7 +568,7 @@ export function profiles(app, host, controls, refresh, hasForces) {
             ? ""
             : "Envelope pending";
     note.textContent = [
-      s.run.paused ? "Paused" : s.run.outcome !== "completed" && s.run.status,
+      s.run.outcome !== "completed" && s.run.status,
       address(app, profileFrame),
       choice === "both" && "X blue · Y orange",
       forceProfile?.unsupported

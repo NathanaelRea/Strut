@@ -227,17 +227,9 @@ available step after the transfer finishes. Recorded intermediate frames are
 still available for scrubbing. Pause playback to keep the current frame
 selected while the analysis continues.
 
-Use **Pause** in the top toolbar to suspend the analysis itself. **Resume**
-continues the same solver process, including its integrator, material history
-and script state. Pausing retains memory and requires the GUI server to stay
-running. After refreshing the browser, open the paused entry in Run history.
-**Cancel** permanently ends the analysis and keeps recorded results. Saving
-results does not save a resumable solver process.
-
-On a paused or cancelled run, Storeys shows the min–max band over retained
-frames and labels the governing peaks with their frame numbers. Choose
-**Show step** to read the current frame. Resuming clears the partial band
-until the next pause or the end of the run.
+**Cancel** ends the analysis and keeps recorded results. Storeys shows
+the min–max band over retained frames and labels the governing peaks with
+their frame numbers. Choose **Show step** to read the current frame.
 
 In the viewport, the mouse Back and Forward buttons navigate selection
 history. Right-drag still pans the camera.

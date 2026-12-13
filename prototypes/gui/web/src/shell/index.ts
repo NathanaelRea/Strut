@@ -528,22 +528,6 @@ export function mountShell(
       run: () => startRun(true),
     },
     {
-      id: "app.pauseAnalysis",
-      title: "Pause analysis",
-      group: "Run",
-      icon: "pause",
-      enabled: (s) => s.run.status === "running" && !s.run.paused && !s.run.pausePending,
-      run: () => app.setRunPaused(true),
-    },
-    {
-      id: "app.resumeAnalysis",
-      title: "Resume analysis",
-      group: "Run",
-      icon: "play",
-      enabled: (s) => s.run.status === "running" && s.run.paused && !s.run.pausePending,
-      run: () => app.setRunPaused(false),
-    },
-    {
       id: "app.cancel",
       title: "Cancel run",
       group: "Run",

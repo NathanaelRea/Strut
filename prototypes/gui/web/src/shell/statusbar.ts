@@ -107,8 +107,6 @@ export function buildStatusBar(app: App, { mock, openUnits }) {
           tone = "running";
           const p = r.progress;
           if (r.status === "starting") text = "Starting run…";
-          else if (r.paused)
-            text = `Analysis paused · ${ui.formatInt(r.count)} frames · Solver held in memory`;
           else if (p) {
             const steps =
               p.steps != null

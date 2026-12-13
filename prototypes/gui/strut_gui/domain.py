@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from array import array
 from dataclasses import asdict, dataclass, field
-from threading import Event, Lock
 from typing import Literal, NotRequired, TypedDict
 
 BEAMS = {
@@ -208,12 +207,6 @@ class Status:
 
 
 @dataclass
-class Pause:
-    paused: bool
-    kind: str = field(default="pause", init=False)
-
-
-@dataclass
 class RunEvent:
     seq: int
     ms: int
@@ -225,7 +218,6 @@ class RunEvent:
         | Progress
         | Analyze
         | Status
-        | Pause
         | CaptureStopped
     )
 
@@ -343,61 +335,3 @@ def fiber_warning(raw_values, steps, total_bytes, per_100_steps_bytes):
     return (
         f"Fibre recording may add {detail}.{unknown} Narrow the scope to reduce cost."
     )
-
-
-class RunControl(Event):
-    """Cancellation event with acknowledged pause and resume requests."""
-
-    def __init__(self, condition, on_pause):
-        super().__init__()
-        self.condition = condition
-        self.on_pause = on_pause
-        self.paused = False
-        self.requested = False
-        self.finished = False
-        self.requests = Lock()
-
-    def request(self, paused):
-        # Serialize competing HTTP requests while the worker acknowledges each.
-        with self.requests, self.condition:
-            if self.finished or self.is_set():
-                raise ValueError("The run is no longer active")
-            self.requested = paused
-            self.condition.notify_all()
-            ready = self.condition.wait_for(
-                lambda: self.paused == paused or self.finished or self.is_set(),
-                timeout=5,
-            )
-            if self.finished or self.is_set():
-                raise ValueError("The run is no longer active")
-            if not ready:
-                self.requested = self.paused
-                self.condition.notify_all()
-                raise ValueError("The solver did not acknowledge the request")
-
-    def acknowledge(self, paused):
-        with self.condition:
-            if self.paused != paused:
-                self.paused = paused
-                self.on_pause(paused)
-                self.condition.notify_all()
-
-    def checkpoint(self):
-        with self.condition:
-            if not self.is_set():
-                self.acknowledge(self.requested)
-                self.condition.wait_for(lambda: not self.requested or self.is_set())
-                if not self.is_set():
-                    self.acknowledge(False)
-            return self.is_set()
-
-    def set(self):
-        with self.condition:
-            super().set()
-            self.condition.notify_all()
-
-    def finish(self):
-        with self.condition:
-            self.finished = True
-            self.acknowledge(False)
-            self.condition.notify_all()

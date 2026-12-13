@@ -147,8 +147,6 @@ const cleanRun = () => ({
   units: null as Record<string, string> | null,
   id: null,
   status: "idle" as RunOutcome,
-  paused: false,
-  pausePending: false,
   outcome: "idle" as RunOutcome,
   failedCalls: [],
   script: null,
@@ -923,7 +921,7 @@ export function createApp(
       : "info";
   }
   function events(status, batch) {
-    let { paused, wallMs, exitCode, progress, error, lines, dropped, monitorMotion } = state.run;
+    let { wallMs, exitCode, progress, error, lines, dropped, monitorMotion } = state.run;
     const calls = new Map(state.run.calls.map((c) => [c.call, c]));
     let failedCalls = state.run.failedCalls;
     let errorLocation = state.run.errorLocation;
@@ -942,7 +940,6 @@ export function createApp(
         latestDomain = eventDomain = e.firstFrame;
         monitorMotion = pendingMotion = null;
       }
-      if (e.kind === "pause") paused = e.paused;
       if (e.kind === "status") {
         wallMs = e.wallMs ?? wallMs;
         exitCode = e.exitCode ?? exitCode;
@@ -1021,10 +1018,8 @@ export function createApp(
       const record = runRecords.get(state.run.id) ?? {};
       runRecords.set(state.run.id, { ...record, outcome });
     }
-    const pauseChanged = paused !== state.run.paused;
     patch("run", {
       status,
-      paused: status === "running" && paused,
       outcome,
       failedCalls,
       wallMs,
@@ -1044,19 +1039,14 @@ export function createApp(
     });
     if (
       batch.some((event) => ["analyze-start", "capture-stopped", "model", "analyze"].includes(event.kind)) ||
-      statusEvent ||
-      pauseChanged
+      statusEvent
     ) {
       void refreshEngineering();
       // The domain geometry owns metadata. Analyze calls do not change its groups.
     } else if (progress && Date.now() - lastFieldRefresh >= 750) {
       void refreshEngineering();
     }
-    if (pauseChanged) {
-      patch("engineering", { storeyEnvelopes: new Map() });
-      refreshResults(true);
-    }
-    if (statusEvent || pauseChanged) {
+    if (statusEvent) {
       void app.loadRuns();
       if (
         TERMINAL.includes(status) &&
@@ -1557,13 +1547,7 @@ export function createApp(
         if (openRequest !== request) return;
         void app.loadScripts();
       }
-      if (activeRun) {
-        const paused =
-          state.run.id === activeRun
-            ? state.run.paused
-            : state.runHistory.data?.find((r) => r.runId === activeRun)?.paused;
-        if (!paused) await app.cancel(activeRun);
-      }
+      if (activeRun) await app.cancel();
       if (request !== openRequest) return;
       const epoch = ++openEpoch;
       captureState.cancel();
@@ -1858,27 +1842,15 @@ export function createApp(
       }
     },
 
-    /** Suspend the solver independently of the playback controls. */
-    async setRunPaused(paused: boolean) {
-      const { id, status, pausePending } = state.run;
-      if (!id || status !== "running" || pausePending) return;
-      patch("run", { pausePending: true });
-      try {
-        await api.setRunPaused(id, paused);
-      } catch (error) {
-        if (state.run.id === id) patch("run", { error: error.message });
-      } finally {
-        if (state.run.id === id) patch("run", { pausePending: false });
-      }
-    },
     /** Cancel the active run. Received results remain available. */
-    async cancel(id = isLive(state) ? state.run.id : activeRun) {
+    async cancel() {
+      const id = activeRun;
       if (!id) return;
       try {
         await api.cancelRun(id);
         if (activeRun === id) activeRun = null;
       } catch (error) {
-        if (state.run.id === id) patch("run", { error: error.message });
+        if (activeRun === id) patch("run", { error: error.message });
       }
     },
     /** Read elapsed milliseconds including time since the most recent progress event. */
@@ -2011,7 +1983,6 @@ export function createApp(
           script,
           path: script?.path ?? null,
           status: info?.status ?? "running",
-          paused: !!info?.paused,
           outcome: info?.outcome ?? info?.status ?? "running",
           usedSaved: record?.usedSaved ?? false,
           stale,

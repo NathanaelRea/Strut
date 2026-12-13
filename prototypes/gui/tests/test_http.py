@@ -62,8 +62,6 @@ class LocalRequests(unittest.TestCase):
         for method, path in [
             ("POST", "/api/runs"),
             ("POST", "/api/runs/1/cancel"),
-            ("POST", "/api/runs/1/pause"),
-            ("POST", "/api/runs/1/resume"),
             ("POST", "/api/runs/1/delete"),
             ("PUT", "/api/scripts/source"),
         ]:
@@ -96,14 +94,3 @@ class LocalRequests(unittest.TestCase):
                     self.request("POST", "/api/runs", headers, b'{"path":"a.tcl"}'),
                     (200, {"runId": "run-1"}),
                 )
-
-    def test_pause_and_resume_dispatch(self):
-        headers = [("Host", self.host), ("Content-Type", "application/json")]
-        for resource, paused in [("pause", True), ("resume", False)]:
-            with self.subTest(resource=resource):
-                self.assertEqual(
-                    self.request("POST", f"/api/runs/1/{resource}", headers),
-                    (200, {}),
-                )
-                self.workspace.run.assert_called_with("1")
-                self.workspace.run.return_value.request_pause.assert_called_with(paused)

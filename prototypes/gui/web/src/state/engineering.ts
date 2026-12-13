@@ -64,12 +64,11 @@ export function createEngineeringState(api: Api, { app, get, patch, read, geomet
     reactionMemo = memo(),
     detailMemo = memo();
   const envelopeResult = new WeakMap();
-  // Poll only a fixed snapshot. A resumed run can advance while a previous
-  // envelope request is still in flight.
+  // Frame counts and the force manifest can finish updating after cancellation.
   const storeySnapshot = () => {
     const { run, fields } = get();
     const forces = fields.manifest.data?.fields.find((f) => f.id === "elementForce");
-    return keyOf(run.status, run.paused, run.count, forces?.count);
+    return keyOf(run.status, run.count, forces?.count);
   };
   const nodeOffsets = new WeakMap();
   const axesAt = (tag, layouts, rows) => {
