@@ -938,6 +938,7 @@ def run_transient_linear[
             domain.commit_linear_transient(model, t, dt)
             profile.close[record_events](PROFILE_FRAME_UNIAXIAL_COMMIT_ALL)
         step += 1
+        session.trace_committed_step(step, t, loads)
         if session.enabled and step == step_limit:
             var more_steps = session.continue_steps(
                 step,

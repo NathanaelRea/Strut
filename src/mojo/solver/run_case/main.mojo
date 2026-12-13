@@ -1742,6 +1742,7 @@ def run_case_input(
                     run_static_linear(state.model, state.domain, profile, loads, stage_analysis)
                     stage_final_pattern_scale = loads.reference_factor(1.0)
                     replay_time = 1.0
+                    step_result.trace_committed_step(1, replay_time, loads)
                 except error:
                     if not session:
                         raise error

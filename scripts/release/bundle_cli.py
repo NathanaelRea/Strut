@@ -14,6 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 PYTHON_SOURCE = ROOT / "src/python/strut"
+GUI_SOURCE = ROOT / "gui"
 TCL_DSO = "libtcl9.0.so"
 MODULAR_DSOS = (
     "libKGENCompilerRTShared.so",
@@ -103,6 +104,41 @@ def make_tarball(bundle, output):
     )
 
 
+def stage_gui(stage: Path, *, source: Path = GUI_SOURCE) -> Path:
+    """Copy the GUI and its already-built frontend into a wheel source tree."""
+    dist = source / "web/dist"
+    notices = ("OFL-IBM-Plex-Sans.txt", "OFL-IBM-Plex-Mono.txt")
+    if not all(
+        (dist / path).is_file()
+        for path in (
+            "index.html",
+            "src/main.js",
+            *(f"fonts/{name}" for name in notices),
+        )
+    ):
+        raise RuntimeError(
+            "Build the GUI with pnpm install --frozen-lockfile and pnpm build in gui/web"
+        )
+
+    package = stage / "src/python/strut_gui"
+    shutil.copytree(
+        source / "strut_gui",
+        package,
+        ignore=shutil.ignore_patterns("__pycache__", "web"),
+    )
+    shutil.copytree(
+        dist, package / "web/dist", ignore=shutil.ignore_patterns("kit.html")
+    )
+    gui_license = stage / "gui/LICENSE"
+    gui_license.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(source / "LICENSE", gui_license)
+    licenses = stage / "licenses"
+    licenses.mkdir(exist_ok=True)
+    for name in notices:
+        shutil.copy2(dist / "fonts" / name, licenses / name)
+    return package
+
+
 def make_wheel(stage, bundle, output, version):
     for name in (
         "pyproject.toml",
@@ -113,6 +149,7 @@ def make_wheel(stage, bundle, output, version):
     ):
         shutil.copy2(ROOT / name, stage)
     shutil.copytree(ROOT / "licenses", stage / "licenses")
+    stage_gui(stage)
     package = stage / "src/python/strut"
     shutil.copytree(
         PYTHON_SOURCE, package, ignore=shutil.ignore_patterns("__pycache__", "*.so")
@@ -180,6 +217,12 @@ def check_elfs(root):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--stage-gui",
+        type=Path,
+        metavar="WHEEL_SOURCE",
+        help="stage the GUI in a wheel source tree without building native code",
+    )
     parser.add_argument("--output", type=Path, default=ROOT / "dist/release")
     parser.add_argument(
         "--amd", type=Path, default=Path("/usr/lib/x86_64-linux-gnu/libamd.so.2")
@@ -189,6 +232,9 @@ def main():
         "--skip-build", action="store_true", help="package the existing native builds"
     )
     args = parser.parse_args()
+    if args.stage_gui is not None:
+        stage_gui(args.stage_gui)
+        return
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     version = run(

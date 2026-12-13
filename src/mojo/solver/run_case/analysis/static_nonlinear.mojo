@@ -1765,6 +1765,7 @@ def run_static_nonlinear_load_control(
             rayleigh=session.applied_rayleigh,
         )
         step += 1
+        session.trace_committed_step(step, load_control_time, loads)
         if session.enabled and step == step_limit:
             var more_steps = session.continue_steps(
                 step,
@@ -3844,6 +3845,7 @@ def run_static_nonlinear_displacement_control(
             rayleigh=session.applied_rayleigh,
         )
         step += 1
+        session.trace_committed_step(step, load_factor, loads)
         if session.enabled and step == step_limit:
             var more_steps = session.continue_steps(
                 step,

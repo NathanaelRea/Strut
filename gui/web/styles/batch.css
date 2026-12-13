@@ -1,0 +1,396 @@
+/* Batch runs, parameter sweeps and run provenance (src/shell/batch.ts, provenance.ts). */
+.batch-chip {
+  display: inline-grid;
+  grid-template-columns: auto auto;
+  grid-template-rows: auto 3px;
+  column-gap: var(--sp-1);
+  align-items: center;
+  height: var(--ctl);
+  padding: 0 var(--sp-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r-2);
+  background: var(--panel);
+  color: var(--fg);
+  font: inherit;
+  font-size: var(--fs-xs);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.batch-chip:hover {
+  background: var(--hover);
+}
+.batch-chip-label {
+  font-variant-numeric: tabular-nums;
+}
+.batch-chip-bar {
+  grid-column: 1 / -1;
+  height: 2px;
+  background: var(--line);
+  overflow: hidden;
+}
+.batch-chip-fill {
+  display: block;
+  height: 100%;
+  width: 0;
+  background: var(--st-completed, var(--fg-2));
+  transition: width 0.2s;
+}
+.batch-chip.is-active .batch-chip-fill {
+  background: var(--st-running, var(--fg));
+}
+.batch-chip.has-failures .batch-chip-fill {
+  background: var(--st-failed);
+}
+
+.batch-sheet {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: var(--sp-3);
+  height: min(640px, calc(100dvh - 160px));
+}
+.batch-compose,
+.batch-queue {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  min-height: 0;
+}
+.batch-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+.batch-head {
+  justify-content: space-between;
+}
+.batch-foot {
+  justify-content: flex-end;
+}
+.batch-options {
+  display: flex;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
+}
+.batch-pane {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+.batch-paths,
+.batch-input {
+  font: inherit;
+  font-family: var(--mono, monospace);
+  font-size: var(--fs-xs);
+  color: inherit;
+  background: var(--field);
+  border: 1px solid var(--line);
+  border-radius: var(--r-1);
+  padding: 4px 6px;
+  min-width: 0;
+}
+.batch-paths {
+  width: 100%;
+  resize: vertical;
+  box-sizing: border-box;
+}
+.batch-template {
+  flex: 1 1 260px;
+}
+.batch-tokens {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+.batch-token {
+  display: grid;
+  grid-template-columns: minmax(90px, auto) minmax(160px, 1fr) minmax(0, 1fr);
+  gap: var(--sp-2);
+  align-items: center;
+}
+.batch-token code {
+  font-size: var(--fs-xs);
+  color: var(--fg-2);
+}
+.batch-token-preview {
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.batch-token-preview.is-error,
+.batch-summary.is-error,
+.batch-job-error {
+  color: var(--st-failed);
+}
+.batch-input[aria-invalid="true"] {
+  border-color: var(--st-failed);
+}
+.batch-summary {
+  margin-right: auto;
+  font-size: var(--fs-xs);
+  color: var(--fg-2);
+}
+.batch-muted,
+.prov-muted {
+  font-size: var(--fs-xs);
+  color: var(--muted);
+}
+.batch-queue {
+  border-top: 1px solid var(--line);
+  padding-top: var(--sp-2);
+}
+.batch-queue-head .ui-progress {
+  flex: 1 1 220px;
+}
+.batch-nav {
+  display: inline-flex;
+}
+.batch-jobs {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  flex: 1;
+  border: 1px solid var(--line);
+}
+.batch-job,
+.batch-empty {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr) auto auto;
+  gap: var(--sp-2);
+  align-items: center;
+  padding: 3px var(--sp-2);
+  min-height: var(--row, 26px);
+  border-bottom: 1px solid var(--row-line, var(--line));
+}
+.batch-empty {
+  display: block;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  padding: var(--sp-3);
+}
+.batch-job.is-shown {
+  background: var(--sel-bg);
+}
+.batch-job-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.batch-job-name,
+.batch-job-params,
+.batch-job-error {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.batch-job-params {
+  font-family: var(--mono, monospace);
+  font-size: var(--fs-xs);
+  color: var(--fg-2);
+}
+.batch-job-error {
+  font-size: var(--fs-xs);
+}
+.batch-job-meta {
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.batch-job-actions {
+  display: inline-flex;
+  gap: 2px;
+  align-items: center;
+}
+@media (max-width: 640px) {
+  .batch-token {
+    grid-template-columns: 1fr;
+  }
+  .batch-job {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .batch-job-meta,
+  .batch-job-actions {
+    grid-column: 2;
+  }
+}
+
+.prov-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  max-height: min(560px, calc(100dvh - 200px));
+  overflow: auto;
+}
+.prov-section h3 {
+  font-size: 12px;
+  margin: 0 0 4px;
+  color: var(--fg-2);
+}
+.prov-facts {
+  display: grid;
+  grid-template-columns: minmax(110px, max-content) minmax(0, 1fr);
+  gap: 2px var(--sp-3);
+  margin: 0;
+}
+.prov-facts dt {
+  color: var(--fg-2);
+  font-size: var(--fs-xs);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.prov-facts dd {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  min-width: 0;
+}
+.prov-facts dd > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.prov-facts dd.is-mono > span {
+  font-family: var(--mono, monospace);
+  font-size: var(--fs-xs);
+}
+.prov-json {
+  margin: 0;
+  padding: var(--sp-2);
+  background: var(--panel-2);
+  font-size: var(--fs-xs);
+  max-height: 200px;
+  overflow: auto;
+}
+.prov-omitted {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  font-family: var(--mono, monospace);
+  font-size: var(--fs-xs);
+}
+
+.batch-queue-pane {
+  min-height: 0;
+  display: grid;
+  grid-template-rows: auto minmax(120px, 1fr);
+  gap: var(--sp-3);
+  overflow: auto;
+}
+.batch-study {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  min-height: 0;
+  min-width: 0;
+}
+.batch-queue-pane[hidden],
+.batch-study[hidden],
+.batch-study-content[hidden],
+.batch-study .ui-chart[hidden],
+.batch-study-control[hidden] {
+  display: none;
+}
+.batch-study-toolbar {
+  padding-block: var(--sp-2);
+  border-block: 1px solid var(--line);
+}
+.batch-study-summary {
+  flex: 1;
+  color: var(--fg-2);
+  font-size: var(--fs-xs);
+}
+.batch-study-content {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  overflow: auto;
+}
+.batch-study-plot {
+  display: grid;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-2);
+  background: var(--panel);
+}
+.batch-study-plot .ui-chart {
+  height: clamp(130px, 24vh, 220px);
+}
+.batch-study-control {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  font-size: var(--fs-xs);
+  color: var(--fg-2);
+}
+.batch-study-control select {
+  max-width: min(45vw, 320px);
+}
+.batch-study-sensitivity {
+  font-size: var(--fs-xs);
+  color: var(--fg-2);
+}
+.batch-study-scroll {
+  flex: 1 0 160px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--r-2);
+}
+.batch-study-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.batch-study-table :is(td, th) {
+  padding: var(--sp-2);
+  text-align: right;
+  border-bottom: 1px solid var(--line);
+}
+.batch-study-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--panel-2);
+}
+.batch-study-table th button {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: inherit;
+  cursor: pointer;
+  padding: 0;
+}
+.batch-study-table th button:hover {
+  text-decoration: underline;
+}
+.batch-study-table :is(td, th):has(.batch-study-actions, .ui-tag),
+.batch-study-table th:has([data-sort="status"]) {
+  text-align: left;
+}
+.batch-study-table tr:hover td {
+  background: var(--hover);
+}
+.batch-study-detail {
+  white-space: normal;
+  min-width: 12ch;
+  max-width: 34ch;
+  overflow-wrap: anywhere;
+  color: var(--fg-2);
+  margin-top: 2px;
+}
+.batch-study-actions {
+  display: flex;
+  gap: var(--sp-1);
+  justify-content: end;
+}
