@@ -345,3 +345,42 @@ test("zero frames do not pin the auto scale of profiles or time histories", asyn
     expect(again).toBe(large);
   }
 });
+
+test("hidden result tabs release the previous model before their first paint", async ({ page }) => {
+  await frame(page);
+  await page.evaluate(async () => {
+    const app = window.__gui!.app;
+    app.setSelection({ kind: "element", tag: 1 });
+    await app.run({ capture: { preset: "full" } });
+  });
+  const panels = [
+    ["focus.member", ".member-plots canvas"],
+    ["response.global", ".response-detail canvas"],
+    ["focus.storeys", ".storeys-profiles canvas"],
+  ];
+  for (const [command, selector] of panels) {
+    await page.evaluate((id) => window.__gui!.app.runCommand(id), command);
+    await expect(page.locator(selector).first()).toBeVisible();
+  }
+  await page.evaluate(async () => {
+    const app = window.__gui!.app;
+    await app.runCommand("focus.console");
+    await app.cancel();
+  });
+  await expect
+    .poll(() => page.evaluate(() => window.__gui!.app.getState().run.status))
+    .toMatch(/cancelled|completed/);
+  await page.evaluate(async () => {
+    const app = window.__gui!.app;
+    await app.openScript("examples/frames/portal2d_dynamic.tcl");
+    await app.run({ capture: { preset: "full" } });
+  });
+  await expect.poll(() => page.evaluate(() => window.__gui!.app.getState().run.count)).toBeGreaterThan(0);
+  // Check before reveal. Waiting for visibility would miss the stale frame before ResizeObserver fires.
+  const charts = page.locator(panels.map(([, selector]) => selector).join(", "));
+  expect(await charts.count()).toBe(0);
+  await page.evaluate(() => window.__gui!.app.runCommand("focus.member"));
+  await expect(page.locator(".member-detail")).toContainText("Pick a member");
+  await page.evaluate(() => window.__gui!.app.runCommand("response.global"));
+  await expect(page.locator(".response-detail canvas").first()).toBeVisible();
+});

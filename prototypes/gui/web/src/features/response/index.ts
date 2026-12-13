@@ -1,4 +1,4 @@
-import { isLive } from "../../state/app.js";
+import { isLive, resultDomainKey } from "../../state/app.js";
 import type { Feature } from "../registry.js";
 import type { FieldAvailability, Fiber, NativeRecorder } from "../../contract.js";
 import { stem, writeCSV, writePNG, frameKeys, frameValues } from "./export.js";
@@ -52,7 +52,6 @@ function mount(el, app) {
     pairs = [],
     serial = 0,
     raf,
-    domain,
     section,
     element;
   const color = (i) =>
@@ -497,11 +496,6 @@ function mount(el, app) {
     const s = app.getState(),
       g = app.currentModel().geometry,
       primary = s.selection.primary;
-    if (domain !== s.run.id + "|" + s.run.firstFrame) {
-      pins.length = 0;
-      node = null;
-      domain = s.run.id + "|" + s.run.firstFrame;
-    }
     reset();
     tag = primary?.kind === "element" ? primary.tag : null;
     element = g && tag != null ? g.elements[elementIndex(g).get(tag)] : null;
@@ -689,16 +683,18 @@ function mount(el, app) {
   observer.observe(el);
   disposers.push(() => observer.disconnect());
   disposers.push(
+    app.select(resultDomainKey, () => {
+      // Staging can preserve a chart during a live refresh, never across runs.
+      pins.length = 0;
+      node = lastNodeSelection = afterReveal = null;
+      reset();
+      commit(false);
+      queue();
+    }),
     app.select((s) => s.selection, queue),
     app.select((s) => s.modes, queue),
     app.select((s) => s.fields.manifest.data, queue),
-    app.select(
-      (s) =>
-        [s.run.id, s.run.firstFrame, s.run.count > 0, s.run.status, s.view.digits, s.view.resultMode].join(
-          "|",
-        ),
-      queue,
-    ),
+    app.select((s) => [s.run.count > 0, s.run.status, s.view.digits, s.view.resultMode].join("|"), queue),
     app.select((s) => s.view.units, queue),
     app.select((s) => s.engineering.chosenPairs, queue),
     app.subscribePlayhead(tick),

@@ -1,3 +1,4 @@
+import { resultDomainKey } from "../../state/app.js";
 import type { Feature } from "../registry.js";
 import * as ui from "../../ui/index.js";
 
@@ -39,6 +40,13 @@ function mount(el, app) {
   }
   function refresh() {
     if (!disposed && !raf) raf = requestAnimationFrame(render);
+  }
+  function clearPane() {
+    pane?.destroy();
+    pane = null;
+    pngButton = null;
+    host.replaceChildren();
+    tools.replaceChildren();
   }
   function render() {
     raf = 0;
@@ -83,11 +91,7 @@ function mount(el, app) {
     ];
     if (key.some((v, i) => v !== signature[i])) {
       signature = key;
-      pane?.destroy();
-      pane = null;
-      pngButton = null;
-      host.replaceChildren();
-      tools.replaceChildren();
+      clearPane();
       if (app.resultSuspension()) {
         host.append(
           empty("Storey and cut results suspended", "Return to the analysis run to inspect these results."),
@@ -123,10 +127,13 @@ function mount(el, app) {
   ro.observe(root);
   const dispose = [
     app.subscribePlayhead(refresh),
+    app.select(resultDomainKey, () => {
+      clearPane();
+      signature = [];
+      refresh();
+    }),
     ...[
       (s) => s.modes,
-      (s) => s.run.id,
-      (s) => s.run.firstFrame,
       (s) => s.run.status,
       (s) => s.run.count,
       (s) => s.model.modelId,

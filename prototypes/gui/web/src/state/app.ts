@@ -201,6 +201,9 @@ const clamp = (x, a, b) => Math.min(Math.max(x, a), b);
 
 /** Whether the displayed run is starting or running. */
 export const isLive = (s) => s.run.status === "starting" || s.run.status === "running";
+/** Hidden panels must retire rendered results on a domain change, before their next resize. */
+export const resultDomainKey = (s) =>
+  s.run.id ? `run:${s.run.id}:${s.run.firstFrame}` : `script:${s.script?.path ?? ""}`;
 /** Geometry for the displayed domain. */
 export const displayGeometry = (s) =>
   s.run.geometry ??

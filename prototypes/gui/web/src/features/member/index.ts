@@ -1,3 +1,4 @@
+import { resultDomainKey } from "../../state/app.js";
 import type { Feature } from "../registry.js";
 import { writeCSV, writePNG, frameKeys, frameValues } from "./export.js";
 import * as ui from "../../ui/index.js";
@@ -830,12 +831,21 @@ function mount(el, app) {
   observer.observe(el);
   cleanup.push(() => observer.disconnect());
   cleanup.push(
+    app.select(resultDomainKey, () => {
+      generation++;
+      envelopeKey = null;
+      envelopeData = null;
+      afterReveal = null;
+      clearCharts();
+      chain = [];
+      diagrams = [];
+      rows = [];
+      root.replaceChildren();
+      queue();
+    }),
     app.select((s) => s.selection, queue),
     app.select((s) => s.modes, queue),
-    app.select(
-      (s) => [s.run.id, s.run.firstFrame, s.run.count > 0, s.run.outcome, s.view.resultMode].join("|"),
-      queue,
-    ),
+    app.select((s) => [s.run.count > 0, s.run.outcome, s.view.resultMode].join("|"), queue),
     app.select((s) => s.fields.manifest.data, queue),
     app.select(
       (s) => s.view.units,
