@@ -273,6 +273,7 @@ def handle[
             or variable != s.analysis_state.variable_transient_analysis
         ):
             s.analysis_state.modified_newton_system_resized = True
+            s.analysis_state.transient_handler_initialized = False
         s.analysis_state.preserve_newmark_on_initial_state_reset = False
         s.analysis_state.static_analysis = kind == "Static"
         s.analysis_state.tcl_static_analysis = kind == "Static" and not host.python_semantics()
@@ -365,6 +366,8 @@ def handle[
     elif command == "initialize":
         require(n == 1, "initialize options")
         s.analysis_state.pending_initialize = True
+        if s.analysis_state.transient_analysis:
+            s.analysis_state.transient_handler_initialized = True
     elif command == "loadConst":
         require(n == 1 or (n == 3 and args.word(1) == "-time"), "loadConst arguments")
         load_const(s, args.number(2) if n == 3 else s.analysis_state.current_time)
@@ -649,9 +652,24 @@ def read_algorithm[A: CommandArgs](n: Int, args: A) raises -> SolverAttemptInput
         attempt.algorithm = kind
         return attempt
     elif kind == "Newton":
-        require(n == 2 or (n == 3 and args.word(2) == "-initial"), "algorithm " + kind + " options")
-        if n == 3:
-            kind = "ModifiedNewtonInitial"
+        # OPS_NewtonRaphsonAlgorithm scans all words and ignores unknown
+        # arguments, including the numeric retry arguments in dispControl.tcl.
+        for j in range(2, n):
+            var flag = args.token(j)
+            if flag in ["-initial", "-Initial"]:
+                kind = "ModifiedNewtonInitial"
+            elif flag in [
+                "-secant",
+                "-Secant",
+                "-hall",
+                "-Hall",
+                "-intialThenCurrent",
+                "-intialCurrent",
+            ]:
+                require(False, "algorithm Newton option " + flag)
+        attempt.algorithm = kind
+        attempt.algorithm_tag = analysis_algorithm_tag(kind)
+        return attempt
     elif kind == "BFGS":
         attempt.broyden_count = -1
     else:

@@ -1694,23 +1694,51 @@ struct SupportMotionInput(ImplicitlyCopyable, Movable):
     var factor: Float64
 
 
+struct StaticSensitivityParameter(ImplicitlyCopyable, Movable):
+    var tag: Int
+    var beam_section_properties: List[Tuple[Int, String]]
+    var beam_material_properties: List[Tuple[Int, String]]
+    var coordinate: Optional[Tuple[Int, Int]]
+    var nodal_load: Optional[Tuple[Int, Int]]
+
+    def __init__(out self, tag: Int):
+        self.tag = tag
+        self.beam_section_properties = []
+        self.beam_material_properties = []
+        self.coordinate = None
+        self.nodal_load = None
+
+    def __init__(out self, *, copy: Self):
+        self.tag = copy.tag
+        self.beam_section_properties = copy.beam_section_properties.copy()
+        self.beam_material_properties = copy.beam_material_properties.copy()
+        self.coordinate = copy.coordinate
+        self.nodal_load = copy.nodal_load
+
+
 struct AnalysisConstraintsInput(ImplicitlyCopyable, Movable):
     var modal_damping_matrix: Bool
     var modal_damping: List[Float64]
     var modal_damping_num_modes: Int
     var support_motions: List[SupportMotionInput]
+    var impose_support_displacements: Bool
+    var static_sensitivity_parameters: List[StaticSensitivityParameter]
 
     def __init__(out self):
         self.modal_damping_matrix = True
         self.modal_damping = []
         self.modal_damping_num_modes = -1
         self.support_motions = []
+        self.impose_support_displacements = False
+        self.static_sensitivity_parameters = []
 
     def __init__(out self, *, copy: Self):
         self.modal_damping_matrix = copy.modal_damping_matrix
         self.modal_damping = copy.modal_damping.copy()
         self.modal_damping_num_modes = copy.modal_damping_num_modes
         self.support_motions = copy.support_motions.copy()
+        self.impose_support_displacements = copy.impose_support_displacements
+        self.static_sensitivity_parameters = copy.static_sensitivity_parameters.copy()
 
 
 @fieldwise_init
@@ -1739,6 +1767,7 @@ struct AnalysisInput(ImplicitlyCopyable, Movable):
     var standard_eigen: Bool
     var largest_eigen: Bool
     var rocking_arpack: Bool
+    var arpack_selection: Bool
     var force_beam_mode: String
     var force_beam_mode_tag: Int
     var system: String
@@ -1831,6 +1860,7 @@ struct AnalysisInput(ImplicitlyCopyable, Movable):
         self.standard_eigen = False
         self.largest_eigen = False
         self.rocking_arpack = False
+        self.arpack_selection = True
         self.force_beam_mode = "auto"
         self.force_beam_mode_tag = ForceBeamModeTag.Auto
         self.system = "BandGeneral"
@@ -4960,6 +4990,9 @@ def parse_analysis_input_from_native(
         analysis.supplemental.modal_damping.append(
             _json_number_value(doc, doc.array_item(modal_damping, i), "modal_damping")
         )
+    analysis.supplemental.impose_support_displacements = _json_get_bool(
+        doc, analysis_index, "impose_support_displacements", False
+    )
     var motions = _json_key(doc, analysis_index, "support_motions")
     for i in range(_json_expect_array_len(doc, motions, "support_motions")):
         var motion = doc.array_item(motions, i)

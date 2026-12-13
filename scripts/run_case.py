@@ -18,6 +18,12 @@ if str(SCRIPT_DIR) not in sys.path:
 import direct_tcl_support
 from solver_runner import find_solver
 
+_PARITY_BLAS_DEFAULTS = {
+    "OPENBLAS_CORETYPE": "Haswell",
+    "OPENBLAS_NUM_THREADS": "1",
+    "OMP_NUM_THREADS": "1",
+}
+
 
 def run(cmd, env=None, verbose=False, cwd=None):
     if verbose:
@@ -58,13 +64,16 @@ def _case_enabled(case_path: Path) -> bool:
     return bool(data.get("enabled", True))
 
 
-def _compute_combined_hash(paths: list[Path]) -> str:
+def _compute_combined_hash(paths: list[Path], env: dict[str, str]) -> str:
     digest = hashlib.sha256()
     for path in paths:
         resolved = path.resolve()
         digest.update(str(resolved).encode("utf-8"))
         digest.update(b"\0")
         digest.update(resolved.read_bytes())
+        digest.update(b"\0")
+    for name in _PARITY_BLAS_DEFAULTS:
+        digest.update(f"{name}={env[name]}".encode())
         digest.update(b"\0")
     return digest.hexdigest()
 
@@ -739,8 +748,9 @@ def _run_case(cleanup: ExitStack) -> None:
 
     verbose = os.getenv("STRUT_VERBOSE") == "1"
     env = os.environ.copy()
-    # Use the same BLAS kernel as the pinned reference launcher.
-    env.setdefault("OPENBLAS_CORETYPE", "Haswell")
+    # Keep the BLAS kernel and reduction order consistent across parity runs.
+    for name, value in _PARITY_BLAS_DEFAULTS.items():
+        env.setdefault(name, value)
     case_data = None
     is_interactive_tcl = bool(replay_mode or manifest_data.get("interactive_tcl"))
     if is_tcl:
@@ -767,8 +777,8 @@ def _run_case(cleanup: ExitStack) -> None:
 
     refresh_reference = os.getenv("STRUT_REFRESH_REFERENCE") == "1"
     ref_hash_file = case_root / "reference" / ".ref_hash"
+    current_hash = _compute_combined_hash(hash_inputs, env)
     if not refresh_reference:
-        current_hash = _compute_combined_hash(hash_inputs)
         stored_hash = (
             ref_hash_file.read_text().strip() if ref_hash_file.exists() else None
         )
@@ -839,9 +849,7 @@ def _run_case(cleanup: ExitStack) -> None:
         _normalize_reference_outputs(
             case_data, case_root / "reference", strut_dir=case_root / "strut"
         )
-    ref_hash_file.write_text(
-        _compute_combined_hash(hash_inputs) + "\n", encoding="utf-8"
-    )
+    ref_hash_file.write_text(current_hash + "\n", encoding="utf-8")
 
     replay_config = (
         manifest_data.get("element_replay")

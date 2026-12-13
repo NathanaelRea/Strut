@@ -41,6 +41,7 @@ from solver.run_case.input_types import (
     ElementParameterUpdate,
     NodalLoadInput,
     StageInput,
+    StaticSensitivityParameter,
     PatternInput,
     SectionInput,
 )
@@ -104,6 +105,7 @@ struct OpenSeesSession:
     var preanalysis_recording: RecorderSeed
     var preanalysis_equations: Dict[Int, List[Int]]
     var preanalysis_system_size: Optional[Int]
+    var pending_sfi_mvlem_initialization: List[Int]
     var recorder_tag: Int
     var iga_patches: Dict[Int, IGAPatch]
     var object_classes: Dict[Tuple[String, Int], String]
@@ -185,6 +187,7 @@ struct OpenSeesSession:
         self.preanalysis_recording = RecorderSeed()
         self.preanalysis_equations = {}
         self.preanalysis_system_size = None
+        self.pending_sfi_mvlem_initialization = []
         self.recorder_tag = 0
         self.iga_patches = {}
         self.object_classes = {}
@@ -345,6 +348,18 @@ struct OpenSeesSession:
                 self.failed_increment = response.increment
                 self.failed_iterations = response.iterations
             return response.status
+        var sensitivity_parameters: List[StaticSensitivityParameter] = []
+        if self.sensitivity_mode != 0:
+            sensitivity_parameters = self.planar_fiber_sensitivity_parameters()
+            if len(sensitivity_parameters) > 0:
+                require(
+                    not transient and tag == IntegratorTypeTag.LoadControl,
+                    "planar fiber sensitivity requires static LoadControl",
+                )
+                require(
+                    self.sensitivity_mode == 1,
+                    "planar fiber sensitivity requires -computeAtEachStep",
+                )
         self.builder.analysis_state.current_time = self.time
         var current_pattern = self.builder.input.pattern
         var current_loads = self.builder.input.loads.copy()
@@ -363,6 +378,7 @@ struct OpenSeesSession:
         if not self.opened:
             finish_static_analysis(self.builder)
         var stage = self.builder.input.stages[0]
+        stage.analysis.supplemental.static_sensitivity_parameters = sensitivity_parameters^
         self.builder.input.stages.clear()
         if (
             tag == IntegratorTypeTag.DisplacementControl
@@ -405,7 +421,12 @@ struct OpenSeesSession:
                         and self.open_constraints == "Transformation"
                     )
                 )
-                and len(stage.analysis.supplemental.support_motions) == 0
+                # The support motion carries the prescribed displacement
+                # independently of the existing fixed-DOF equation layout.
+                and (
+                    len(stage.analysis.supplemental.support_motions) == 0
+                    or stage.analysis.supplemental.impose_support_displacements
+                )
                 and len(stage.prescribed_pressures) == 0
             ):
                 stage.analysis.constraints = self.open_constraints
@@ -777,6 +798,7 @@ struct OpenSeesSession:
         )
         self.solver.open(input^, self.source, self.output.copy())
         self.opened = True
+        self.apply_sfi_mvlem_initialization()
         if len(self.preanalysis_recording.times):
             var cmd = SessionCommand("seedRecorders")
             cmd.recorder_seed = self.preanalysis_recording.copy()
@@ -784,6 +806,14 @@ struct OpenSeesSession:
             self.preanalysis_recording = RecorderSeed()
         self.preanalysis_equations.clear()
         self.preanalysis_system_size = None
+
+    def apply_sfi_mvlem_initialization(mut self) raises:
+        if not self.opened or len(self.pending_sfi_mvlem_initialization) == 0:
+            return
+        var command = SessionCommand("initializeWallTangents")
+        command.observation_tags = self.pending_sfi_mvlem_initialization.copy()
+        _ = self.solver.request(command^)
+        self.pending_sfi_mvlem_initialization.clear()
 
     def can_prepare_penalty_overlay(self, stage: StageInput) -> Bool:
         if (
@@ -907,6 +937,7 @@ struct OpenSeesSession:
         self.preanalysis_recording = RecorderSeed()
         self.preanalysis_equations.clear()
         self.preanalysis_system_size = None
+        self.pending_sfi_mvlem_initialization.clear()
         self.database_path = ""
         self.database_tags = FileDatabaseTags()
         self.restored_database = False
@@ -1022,6 +1053,9 @@ struct OpenSeesSession:
             self.builder.analysis_state.eigen_modes = len(eigenvalues)
             self.builder.analysis_state.eigen_standard = standard
             self.builder.analysis_state.eigen_largest = largest and not sorts_ascending
+            self.builder.analysis_state.eigen_arpack = not sorts_ascending
+            if self.builder.analysis_state.transient_analysis:
+                self.builder.analysis_state.transient_handler_initialized = True
             if (
                 self.open_penalty_overlay or self.open_lagrange_overlay
             ) and self.builder.analysis_state.transient_analysis:
@@ -1044,6 +1078,7 @@ struct OpenSeesSession:
         stage.analysis.num_modes = count
         stage.analysis.standard_eigen = standard
         stage.analysis.largest_eigen = largest
+        stage.analysis.arpack_selection = arpack
         stage.analysis.rocking_arpack = rocking_arpack_configured(self.builder, arpack)
         stage.analysis.tcl_static_plain_handler = (
             self.builder.input.analysis.tcl_static_plain_handler
@@ -1335,7 +1370,10 @@ struct OpenSeesSession:
             self.changed_process_series.clear()
             self.pattern_changed = True
         _ = self.solve_session_modes(
-            self.modal_count, self.modal_standard, self.builder.analysis_state.eigen_largest
+            self.modal_count,
+            self.modal_standard,
+            self.builder.analysis_state.eigen_largest,
+            self.builder.analysis_state.eigen_arpack,
         )
         self.can_repeat = False
 
@@ -1379,6 +1417,50 @@ struct OpenSeesSession:
             self.close_domain()
         self.builder.analysis_state.current_time = 0.0
         self.builder.analysis_state.load_control_has_run = False
+
+    def planar_fiber_sensitivity_parameters(self) raises -> List[StaticSensitivityParameter]:
+        ref state = self.builder.analysis_state
+        var has_wide_flange = False
+        for tag in state.solid_parameters.keys():
+            for element, property in state.solid_parameters[tag]:
+                if property.startswith("wideFlange."):
+                    for beam in self.builder.input.elements:
+                        if beam.id == element and beam.type == "dispBeamColumn2d":
+                            has_wide_flange = True
+                            break
+        var parameters: List[StaticSensitivityParameter] = []
+        if not has_wide_flange:
+            return parameters^
+        for tag in state.parameter_values.keys():
+            var parameter = StaticSensitivityParameter(tag)
+            if tag in state.solid_parameters:
+                for element, property in state.solid_parameters[tag]:
+                    require(
+                        property.startswith("wideFlange."),
+                        "planar fiber sensitivity parameter " + property,
+                    )
+                    var name = String(property[byte=11:])
+                    require(
+                        name not in ["lpI", "lpJ", "lp"],
+                        "planar fiber sensitivity integration length parameter",
+                    )
+                    if name in ["d", "db", "tf", "tw", "bf", "b"]:
+                        parameter.beam_section_properties.append((element, name^))
+                    else:
+                        parameter.beam_material_properties.append((element, name^))
+            if tag in state.node_parameters:
+                var (node, axis, kind) = state.node_parameters[tag]
+                require(
+                    kind == "coord" and 1 <= axis <= 2,
+                    "planar fiber sensitivity requires a planar coordinate parameter",
+                )
+                parameter.coordinate = (node, axis)
+            if tag in state.load_parameters:
+                var (_, target, axis) = state.load_parameters[tag]
+                require(axis not in ["wy", "wx"], "planar fiber sensitivity element load")
+                parameter.nodal_load = (target, Int(axis))
+            parameters.append(parameter^)
+        return parameters^
 
     def dispatch_analyze[A: CommandArgs](mut self, args: A) raises -> Int:
         var n = args.count()
@@ -1466,6 +1548,12 @@ struct OpenSeesSession:
             )
             var mode = args.word(1)
             require(mode in ["-computeAtEachStep", "-computeByCommand"], "sensitivity mode")
+            if len(self.planar_fiber_sensitivity_parameters()) > 0:
+                require(
+                    mode == "-computeAtEachStep",
+                    "planar fiber sensitivity requires -computeAtEachStep",
+                )
+                self.settings_changed = True
             self.sensitivity_mode = 1 if mode == "-computeAtEachStep" else 2
             return Reply()
         elif id == CommandId.ComputeGradients:
@@ -1546,7 +1634,14 @@ struct OpenSeesSession:
                 or parameter in self.builder.analysis_state.permeability_parameters,
                 "sensitivity parameter not found",
             )
-            if not self.sensitivities_ready or parameter not in solid_parameters:
+            if not self.sensitivities_ready:
+                return Reply(0.0)
+            if len(self.planar_fiber_sensitivity_parameters()) > 0:
+                var response = self.solver.query(
+                    SessionQuery("sensPlanarFiberNodeDisp", node, String(parameter), False, dof)
+                )
+                return Reply(response.values[0])
+            if parameter not in solid_parameters:
                 return Reply(0.0)
             var targets = String("")
             for element, property in solid_parameters[parameter]:
@@ -1899,6 +1994,14 @@ struct OpenSeesSession:
                 )
                 self.query_numbered = True
                 self.query_system_fresh = False
+            self.pending_sfi_mvlem_initialization.clear()
+            for element in self.builder.input.elements:
+                if (
+                    element.type == "SFI_MVLEM"
+                    and element.id not in self.builder.analysis_state.removed_elements
+                ):
+                    self.pending_sfi_mvlem_initialization.append(element.id)
+            self.apply_sfi_mvlem_initialization()
         elif id == CommandId.Display:
             return Reply(clear=True)
         elif id == CommandId.GetPID or id == CommandId.GetNP:

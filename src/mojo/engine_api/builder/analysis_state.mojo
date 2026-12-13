@@ -59,7 +59,9 @@ struct AnalysisState:
     var eigen_modes: Int
     var eigen_standard: Bool
     var eigen_largest: Bool
+    var eigen_arpack: Bool
     var eigen_initialized_transient: Bool
+    var transient_handler_initialized: Bool
     var modal_damping_matrix: Bool
     var modal_damping: List[Float64]
     var modal_damping_modes: Int
@@ -134,7 +136,9 @@ struct AnalysisState:
         self.eigen_modes = 0
         self.eigen_standard = False
         self.eigen_largest = False
+        self.eigen_arpack = True
         self.eigen_initialized_transient = False
+        self.transient_handler_initialized = False
         self.modal_damping_matrix = True
         self.modal_damping = []
         self.modal_damping_modes = -1

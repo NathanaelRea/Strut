@@ -3,7 +3,8 @@
   "entry_tcl": "tests/fixtures/opensees/OpenSeesManual/Centrifuge/CentrifugeCapped.tcl",
   "tcl_source_version": "3.7.1",
   "enabled": false,
-  "disabled_reason": "Both engines complete both gravity stages and the capped 0.15 seconds of shaking. Removing the duplicate FourNodeQuad mass lowers the first shaking row node 1 horizontal displacement error from 8.919e-5 to 1.070e-7, with a peak-normalized node 1 displacement error of 2.897e-4. Strict parity still fails at shaking row 1. The worst peak-normalized response error is 4.716 in the final acceleration at node 3799, above the 1e-3 limit.",
+  "expected_parity_error": "node 1 mismatch at step 1",
+  "disabled_reason": "Both engines complete both gravity stages and 0.15 seconds of shaking. Node 1 horizontal displacement differs by 1.069e-7 on the first shaking row.",
   "source_url": "https://opensees.berkeley.edu/OpenSees/manuals/usermanual/documents/CentrifugeExample.tcl",
   "reference": "Antonios Vytiniotis, Simulating a Centrifuge Test using the OpenSees Framework, OpenSees User Manual, chapter 4188.",
   "notes": "Both gravity stages and the first 0.15 seconds of the original adaptive shaking sequence."

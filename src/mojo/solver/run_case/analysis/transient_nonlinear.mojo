@@ -1,3 +1,4 @@
+from elements.sfi_mvlem import sfi_mvlem_2d_form_tangent
 from elements.beam2d import beam2d_corotational_global_tangent_and_internal
 from solver.rocking_numeric import has_rocking_umfpack
 from solver.huge_pages import resize_huge
@@ -1347,6 +1348,51 @@ def _update_post_step_newmark_simd(
     )
 
 
+def _form_sfi_mvlem_newmark_tangents(
+    model: AssemblyModel,
+    mut state: AssemblyState,
+    elements: List[Int],
+    elem_free_pool: List[Int],
+    mut mats: TransientSparseMatrices,
+) raises:
+    # The residual has already advanced each wall once. Newmark::formEleTangent
+    # then reads K through addKtToTang, followed by another getter for betaK in
+    # addCtoTang. The residual continues to use its earlier damping matrix.
+    var support = mats.assembler.support_values.copy()
+    var capture = mats.assembler.capture_tangent_scratch
+    mats.assembler.capture_tangent_scratch = False
+    for e in elements:
+        ref elem = model.typed_elements[e]
+        ref tangent = state.sfi_mvlem_tangents[e]
+        var residual_tangent = tangent.copy()
+        var difference = tangent.copy()
+        for damping_pass in range(2):
+            sfi_mvlem_2d_form_tangent(
+                elem.wall,
+                model.elem_uniaxial_offsets[e],
+                model.elem_uniaxial_state_ids,
+                state.uniaxial_states,
+                False,
+                tangent,
+            )
+            for i in range(elem.dof_count):
+                for j in range(elem.dof_count):
+                    difference[i][j] = tangent[i][j] - residual_tangent[i][j]
+            if damping_pass == 0:
+                swap(mats.assembler.values, mats.k_tangent)
+            else:
+                swap(mats.assembler.values, mats.k_damp)
+            mats.assembler.add_element_matrix(
+                e, elem_free_pool, model.elem_dof_offsets[e], elem.dof_count, difference
+            )
+            if damping_pass == 0:
+                swap(mats.assembler.values, mats.k_tangent)
+            else:
+                swap(mats.assembler.values, mats.k_damp)
+    mats.assembler.capture_tangent_scratch = capture
+    mats.assembler.support_values = support^
+
+
 def _assemble_link_filter_pair(
     assembly_model: AssemblyModel,
     mut assembly_state: AssemblyState,
@@ -1370,6 +1416,7 @@ def _assemble_link_filter_pair(
         False,
         mats.assembler,
         F_link_scratch,
+        skip_participating_sfi_mvlem=True,
     )
     shell_cache.continuum.add_nonrayleigh_stiffness(
         typed_elements,
@@ -1433,6 +1480,7 @@ def _assemble_link_filter_pair(
         True,
         mats.assembler,
         F_link_scratch,
+        skip_participating_sfi_mvlem=True,
     )
     swap(mats.assembler.values, mats.k_link_rayleigh)
     for i in range(len(support_link_all)):
@@ -1967,9 +2015,17 @@ def run_transient_nonlinear(
         add_frame_mass_sparse(
             shell_cache.frame_masses, mats.assembler, mats.mass_rayleigh, rayleigh_only=True
         )
+    var impose_support_displacements = (
+        not use_penalty and analysis.supplemental.impose_support_displacements
+    )
     if len(analysis.supplemental.support_motions) > 0:
         mats.supports = SupportKinematics(
-            analysis.supplemental.support_motions, typed_nodes, id_to_index, ndf, time_series
+            analysis.supplemental.support_motions,
+            typed_nodes,
+            id_to_index,
+            ndf,
+            time_series,
+            impose_support_displacements,
         )
     if not use_penalty and len(mats.supports.dofs) > 0:
         for dof in mats.supports.dofs:
@@ -2198,8 +2254,22 @@ def run_transient_nonlinear(
         if is_weighted_newton(attempts[i].algorithm_tag):
             has_weighted_newton = True
             break
+    var sfi_mvlem_newmark_elements: List[Int] = []
+    if (
+        standard_newmark
+        and rayleigh_beta_k != 0.0
+        and rayleigh_beta_k_init == 0.0
+        and rayleigh_beta_k_comm == 0.0
+        and not rayleigh.has_regional_damping()
+        and not has_weighted_newton
+    ):
+        for e in two_node_link_elem_indices:
+            if typed_elements[e].type == "SFI_MVLEM" and typed_elements[e].do_rayleigh:
+                sfi_mvlem_newmark_elements.append(e)
+    var has_sfi_mvlem_newmark = len(sfi_mvlem_newmark_elements) > 0
     var need_current_damp_tangent = (
-        has_coupled_elements
+        has_sfi_mvlem_newmark
+        or has_coupled_elements
         or need_link_rayleigh_filter
         or not standard_newmark
         or has_weighted_newton
@@ -2310,6 +2380,7 @@ def run_transient_nonlinear(
         # Rayleigh setup reads the accepted beam tangent. Newmark advances
         # time and applies the next load before updating the element again.
         var read_committed_frame3d = standard_newmark and not initial_tangent
+        force_beam_column2d_scratch.read_committed_tangent = read_committed_frame3d
         if read_committed_frame3d:
             force_beam_column3d_scratch.set_reuse_trial_state(True)
         assemble_global_stiffness_and_internal_native_soa(
@@ -2330,10 +2401,12 @@ def run_transient_nonlinear(
             F_int,
             initial_wall_tangent=initial_tangent,
             initial_element_tangent=initial_tangent,
+            preserve_sfi_mvlem_tangent=has_sfi_mvlem_newmark,
             domain_time=analysis.start_time,
         )
         if read_committed_rocking:
             shell_cache.continuum.use_committed_rocking_tangent(False)
+        force_beam_column2d_scratch.read_committed_tangent = False
         if read_committed_frame3d:
             force_beam_column3d_scratch.set_reuse_trial_state(False)
         mats.assembler.capture_element_rayleigh = False
@@ -2791,6 +2864,7 @@ def run_transient_nonlinear(
                 mpc_row_offsets,
                 mpc_dof_pool,
                 mpc_coeff_pool,
+                impose_support_displacements,
             )
             _enforce_mpc_values(
                 v,
@@ -2838,6 +2912,7 @@ def run_transient_nonlinear(
                 mpc_row_offsets,
                 mpc_dof_pool,
                 mpc_coeff_pool,
+                impose_support_displacements,
             )
             profile.close(PROFILE_FRAME_CONSTRAINTS)
         domain.save_reduced_step_displacement(step_base, u_f, free_count)
@@ -2850,9 +2925,24 @@ def run_transient_nonlinear(
         shell_cache.update_asd_base_motion(t, time_series, time_series_values, time_series_times)
 
         if len(mats.supports.dofs) > 0:
+            if not use_penalty:
+                mats.supports.save_committed_rates(v, a)
             mats.supports.update(t, time_series, time_series_values, time_series_times)
             if not use_penalty:
                 mats.supports.apply(v, a)
+                mats.supports.apply_step_displacement(
+                    t, time_series, time_series_values, time_series_times, u
+                )
+                if impose_support_displacements and has_transformation_mpc:
+                    _enforce_mpc_values(
+                        u,
+                        constrained,
+                        mpc_slave_dof,
+                        mpc_row_offsets,
+                        mpc_dof_pool,
+                        mpc_coeff_pool,
+                        True,
+                    )
         if use_penalty:
             var factor = loads.reference_factor(t)
             mats.penalty.update_targets(
@@ -2927,6 +3017,7 @@ def run_transient_nonlinear(
                         mpc_row_offsets,
                         mpc_dof_pool,
                         mpc_coeff_pool,
+                        impose_support_displacements,
                     )
                 domain.restore_element_step_base(step_base)
                 domain.revert_fibers()
@@ -3511,6 +3602,20 @@ def run_transient_nonlinear(
                             modified_tangent_formed[attempt] = False
                         break
 
+                if (
+                    has_sfi_mvlem_newmark
+                    and need_tangent_matrix
+                    and attempt_algorithm_mode != NonlinearAlgorithmMode.ModifiedNewtonInitial
+                    and acceleration_tangent != NewtonTangent.Initial
+                ):
+                    _form_sfi_mvlem_newmark_tangents(
+                        model.assembly,
+                        domain.assembly,
+                        sfi_mvlem_newmark_elements,
+                        elem_free_pool,
+                        mats,
+                    )
+
                 session.note_algorithm_tangent(need_tangent_matrix)
                 if accelerated and need_tangent_matrix:
                     use_mass_tangent = acceleration_tangent == NewtonTangent.NoTangent
@@ -3737,6 +3842,7 @@ def run_transient_nonlinear(
                         mpc_row_offsets,
                         mpc_dof_pool,
                         mpc_coeff_pool,
+                        impose_support_displacements,
                     )
                     profile.close(PROFILE_FRAME_CONSTRAINTS)
                 shell_cache.continuum.update_beam_gt(u)
@@ -3895,6 +4001,7 @@ def run_transient_nonlinear(
                                 mpc_row_offsets,
                                 mpc_dof_pool,
                                 mpc_coeff_pool,
+                                impose_support_displacements,
                             )
                         shell_cache.continuum.update_beam_gt(u)
                         if runtime_metrics.enabled:
@@ -4095,6 +4202,7 @@ def run_transient_nonlinear(
                     mpc_row_offsets,
                     mpc_dof_pool,
                     mpc_coeff_pool,
+                    impose_support_displacements,
                 )
                 _enforce_mpc_values(
                     v,
@@ -4166,7 +4274,7 @@ def run_transient_nonlinear(
                         domain_time=t,
                     )
 
-                if accepted_sweep.force_only:
+                if accepted_sweep.force_only and not has_sfi_mvlem_newmark:
                     var force_only_sink = NullMatrixSink()
                     assemble_accepted_state(force_only_sink)
                 else:
@@ -4190,13 +4298,16 @@ def run_transient_nonlinear(
                 _scatter_free_vector_to_full(free, v_n, v)
                 _scatter_free_vector_to_full(free, a_n, a)
                 if len(mats.supports.dofs) > 0 and not use_penalty:
-                    mats.supports.update(
-                        committed_time, time_series, time_series_values, time_series_times
-                    )
-                    mats.supports.apply(v, a)
+                    mats.supports.restore_committed(u, v, a)
                 if has_transformation_mpc:
                     _enforce_mpc_values(
-                        u, constrained, mpc_slave_dof, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool
+                        u,
+                        constrained,
+                        mpc_slave_dof,
+                        mpc_row_offsets,
+                        mpc_dof_pool,
+                        mpc_coeff_pool,
+                        impose_support_displacements,
                     )
                     _enforce_mpc_values(
                         v,
@@ -4376,6 +4487,7 @@ def run_transient_nonlinear(
                     mpc_row_offsets,
                     mpc_dof_pool,
                     mpc_coeff_pool,
+                    impose_support_displacements,
                 )
         var F_int_reaction: List[Float64] = []
         var use_solver_internal_for_reaction = (

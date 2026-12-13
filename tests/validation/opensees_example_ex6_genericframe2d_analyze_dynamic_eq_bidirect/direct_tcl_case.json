@@ -7,5 +7,6 @@
     "Ex6.genericFrame2D.build.InelasticFiberRCSection.tcl",
     "Ex6.genericFrame2D.analyze.Dynamic.EQ.bidirect.tcl"
   ],
-  "disabled_reason": "Both engines record 1,010 rows with the pinned Haswell reference. The first reported displacement mismatch is node 44, DOF 1 at step 75 (OpenSees -3.419857e-04, Strut -3.419872e-04, absolute error 1.430e-09)."
+  "disabled_reason": "Node 44, DOF 1 differs at step 75. OpenSees records -3.419857e-04 and Strut records -3.419872e-04, an absolute difference of 1.430e-09.",
+  "expected_parity_error": "node 44 mismatch at step 75"
 }

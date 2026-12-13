@@ -35,6 +35,9 @@ from materials.pressure_depend_multi_yield import (
 from materials.pressure_depend_multi_yield_02 import PressureDependMultiYield02Parameters
 from elements.quad4 import QuadPoint, QuadVector, quad4_plane_tangent
 from std.testing import assert_almost_equal, assert_equal, assert_false, assert_true
+from elements.quad_up import QuadUPVector
+from solver.assembly.quad_up_cache import QuadUPAssemblyEntry
+from solver.run_case.input_types import ElementInput, MaterialInput, NodeInput
 
 
 def test_quad4_plane_response() raises:
@@ -135,6 +138,7 @@ def main() raises:
     test_drucker_prager_history()
     test_sspbrick_warped_mass()
     test_pdmy02_stationary_stage_entry()
+    test_nine_four_quad_up_body_force_accumulation()
     for kind in [
         "stdBrick",
         "bbarBrick",
@@ -442,3 +446,42 @@ def test_rocking_retry_after_restored_state_probe() raises:
         assert_equal(element.trial_width[i], no_probe.trial_width[i])
     for i in range(len(stiffness)):
         assert_equal(stiffness[i], unprobed_stiffness[i])
+
+
+def test_nine_four_quad_up_body_force_accumulation() raises:
+    var nodes: List[NodeInput] = [
+        NodeInput(1, 0.0, 0.0, 0.0, False),
+        NodeInput(2, 1.0, 0.0, 0.0, False),
+        NodeInput(3, 1.0, 2.0, 0.0, False),
+        NodeInput(4, 0.0, 2.0, 0.0, False),
+        NodeInput(5, 0.5, 0.0, 0.0, False),
+        NodeInput(6, 1.0, 1.0, 0.0, False),
+        NodeInput(7, 0.5, 2.0, 0.0, False),
+        NodeInput(8, 0.0, 1.0, 0.0, False),
+        NodeInput(9, 0.5, 1.0, 0.0, False),
+    ]
+    var element = ElementInput()
+    element.type = "9_4_QuadUP"
+    element.node_count = 9
+    element.dof_count = 22
+    element.thickness = 1.0
+    element.up_bulk = 5.5e6
+    element.quad_body_x = 9.81 * 0.02
+    element.quad_body_y = -9.81 * sqrt(1.0 - 0.02 * 0.02)
+    var material = MaterialInput()
+    material.type = "ElasticIsotropic"
+    material.E = 1.0e4
+    material.nu = 0.25
+    material.rho = 2.0
+
+    var cache = QuadUPAssemblyEntry(
+        0, element, nodes, [0, 1, 2, 3, 4, 5, 6, 7, 8], 0, material, [], []
+    )
+    var force = QuadUPVector(fill=0.0)
+    var matrix: List[Float64] = []
+    cache.evaluate([], [], QuadUPVector(fill=0.0), False, force, matrix)
+
+    # OpenSees 3.8.0 eleResponse force for the undeformed loose-gravity geometry.
+    # A separate body-force sum changes the rounding that seeds the plastic stage.
+    assert_equal(force[1], 1.0897819781956395)
+    assert_equal(force[3], -0.021800000000000003)

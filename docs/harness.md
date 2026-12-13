@@ -63,18 +63,23 @@ queries compare each component with one shared sign per mode and eigensolve.
 ARPACK, fullGenLapack, and the Strut eigensolver can choose either sign for
 the same mode shape. Stdout and stderr are
 available as failure diagnostics. The default `run_tests.py` builds the
-extension and runs this suite from the committed references. Direct pytest
+extension and runs this suite. Direct pytest
 runs skip Strut comparisons if the extension is unavailable.
 
 Reference setup also fetches the pinned OpenSeesPyDoc examples. The worker
 runs the published Python files in a temporary workspace with their sibling
-inputs. An import proxy keeps the source intact and records calls from both
-the driver and its helpers. The inventory lists every script, expected
-failure, and harness adaptation. [Documentation example inventory](openseespy-examples-inventory.md)
+inputs. An import proxy records calls from both the driver and its helpers.
+The inventory lists every script, expected failure, and harness adaptation. [Documentation example inventory](openseespy-examples-inventory.md)
 
-The default regeneration command includes the documentation cases that run
-on the pinned wheel within the default suite budget. Run an opt-in case with
-`STRUT_RUN_ALL_CASES=1` and `pytest -k <case>`. It captures a native
+The default regeneration command includes the documentation cases with
+stored references. Example4a–4d, PM4Sand cyclic calibration and the nonlinear
+MDOF and SDOF cases capture a fresh reference during each default run. CI
+runs the Python and Tcl parity suites across both shards. The serial job
+checks the pinned errors for the withdrawn FRP material
+and the RotD script. It deselects the seven opt-in examples and fails on
+unexpected skips. A separate MPICH job runs the explicit source truss and
+both documentation trusses on two ranks. Run an opt-in case with
+`STRUT_RUN_ALL_CASES=1 uv run pytest tests/validation/test_openseespy_parity.py -k <case>`. It captures a native
 reference in the test workspace. `run_tests.py --all` passes the same
 switch. `scripts/run_python_benchmarks.py` runs the passing cases and scaled
 CPU models in fresh processes and checks each sample against the oracle.
@@ -930,6 +935,14 @@ Node displacement outputs are written as space-separated values with one row per
 
 For OpenSees, the Tcl recorder writes a space-separated vector per line. The comparator reads every row by default for both static and transient cases.
 
+Tcl `-xml` recorders write response labels and a numeric `Data` block.
+Node responses include displacement, velocity, acceleration and reaction.
+Element support covers selected truss and 2D elastic beam responses, plus
+ASDShellQ4 global forces, layered section forces and elastic isotropic fiber
+stresses. Unsupported XML responses report an error. The shell gallery
+only queries an eigenvalue before `wipe`, so the recorder tests also compare
+metadata and two loaded steps against the pinned executable.
+
 Element force outputs are written as space-separated values with one row per analysis step.
 For `elasticBeamColumn2d`, `forceBeamColumn2d`, and `dispBeamColumn2d`, the vector contains 6 global end forces (3 at node 1, 3 at node 2) in the OpenSees "force" recorder ordering.
 For `elasticBeamColumn3d`, `forceBeamColumn3d`, and `dispBeamColumn3d`, the vector contains 12 global end forces (6 at node 1, 6 at node 2).
@@ -996,10 +1009,11 @@ displacement is checked in its original units and sign.
 
 - For static analyses with time series, Strut uses normalized pseudoTime `t = (step + 1) / steps` (static_linear uses `t = 1.0`).
 - Default validation runs enabled numerical cases and checks the specific diagnostic for direct Tcl inputs with `expected_reference_error`. Those reference checks are strict expected failures. A new reference success fails the test and prompts a parity review. Benchmark-only inputs stay out of the default selection.
+- A direct Tcl manifest with `expected_parity_error` runs both engines in the default suite. The comparison must fail with the specified diagnostic on a line of its own. An unexpected pass or a different failure requires review. Keep these cases separate from passing numerical coverage.
 - Select an individual case with `uv run run_tests.py --case NAME`. `STRUT_RUN_ALL_CASES=1` includes disabled cases. `STRUT_FORCE_CASE=1` forces a disabled case in `scripts/run_case.py`.
 - Recorder entries may set `"parity": false` to generate outputs but exclude that recorder from parity checks.
 - Benchmarks run all `"enabled": true` validation cases by default; `--include-disabled` adds disabled cases too.
-- OpenSees reference outputs are cached by the hash of the input bundle and reference runner in `tests/validation/<case>/reference/.ref_hash`. Set `STRUT_REFRESH_REFERENCE=1` to regenerate.
+- The parity runner defaults to `OPENBLAS_CORETYPE=Haswell`, `OPENBLAS_NUM_THREADS=1` and `OMP_NUM_THREADS=1` for both engines. Explicit environment settings take precedence. The cache key in `tests/validation/<case>/reference/.ref_hash` includes these settings, the input bundle and the reference runner. Changing the thread count can change the recorded response. Set `STRUT_REFRESH_REFERENCE=1` to regenerate.
 - Benchmarks use `scripts/run_benchmarks.py`. Wall-time results go to `benchmark/results/` (`benchmark/results-profile/` with `--profile`). Compute-only results go to `benchmark/results-compute/`. Summary snapshots are archived in `benchmark/archive/` unless `--no-archive` or `--profile` is set.
 - The runner measures wall time with recorders enabled by default. Use `--compute-only` for analysis time with recorders disabled on both engines. Run `uv run run_tests.py` for parity comparisons.
 - Benchmark results in `summary.json` report `strut_tcl_mode` for direct Tcl cases.

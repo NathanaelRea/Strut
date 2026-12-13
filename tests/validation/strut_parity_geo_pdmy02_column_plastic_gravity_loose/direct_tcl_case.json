@@ -2,6 +2,7 @@
   "name": "strut_parity_geo_pdmy02_column_plastic_gravity_loose",
   "entry_tcl": "tests/fixtures/strut_parity_geo/pdmy02_column_plastic_gravity_loose.tcl",
   "enabled": false,
+  "expected_parity_error": "node 11 mismatch at step 11",
   "parity_mode": "step",
   "parity_history": true,
   "parity_tolerance": {},

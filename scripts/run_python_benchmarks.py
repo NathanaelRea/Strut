@@ -27,7 +27,13 @@ from opensees_source_python import (
     SOURCE_UNBENCHMARKABLE,
     source_examples,
 )
-from openseespy_examples import DOCS_ROOT, EXAMPLE_XFAIL, default_examples
+from openseespy_examples import (
+    DOCS_ROOT,
+    EXAMPLE_XFAIL,
+    LIVE_EXAMPLES,
+    MPI_EXAMPLES,
+    default_examples,
+)
 from openseespy_oracle import (
     CORPUS_BLOCKERS,
     CORPUS_XFAIL,
@@ -75,7 +81,13 @@ def run_case(
             data = json.loads(source.read_text())
             options["script"] = root / "model.py"
             emit_case(source, options["script"], PythonWriter)
-        if source or case in MODELS or case in source_examples():
+        if (
+            source
+            or case in MODELS
+            or case in LIVE_EXAMPLES
+            or mpi_launcher is not None
+            or case in source_examples()
+        ):
             baseline = root / "reference"
             baseline.mkdir()
             expected = capture(capture_name, REFERENCE_BACKEND, baseline, **options)
@@ -200,7 +212,7 @@ def main():
     parser.add_argument(
         "--mpi-launcher",
         type=Path,
-        help="Use this MPICH-compatible mpiexec for the explicit two-rank case.",
+        help="Use this MPICH-compatible mpiexec for the two-rank truss cases.",
     )
     parser.add_argument("--repeat", type=int, default=3)
     parser.add_argument("--warmup", type=int, default=1)
@@ -214,8 +226,9 @@ def main():
         parser.error("--repeat must be positive and --warmup nonnegative")
     if args.benchmark_suite and args.case:
         parser.error("--benchmark-suite cannot be combined with --case")
-    if args.mpi_launcher and args.case and SOURCE_MPI_CASE not in args.case:
-        parser.error(f"--mpi-launcher applies to {SOURCE_MPI_CASE}")
+    mpi_cases = MPI_EXAMPLES | {SOURCE_MPI_CASE}
+    if args.mpi_launcher and args.case and mpi_cases.isdisjoint(args.case):
+        parser.error("--mpi-launcher requires a two-rank truss example")
     needs_docs = not args.benchmark_suite and (
         not args.case or any(case.startswith("doc_") for case in args.case)
     )
@@ -246,6 +259,7 @@ def main():
                 or case not in (CORPUS_XFAIL.keys() | CORPUS_BLOCKERS.keys())
             ),
             *(case for case in default_examples() if case not in EXAMPLE_XFAIL),
+            *(sorted(MPI_EXAMPLES) if args.mpi_launcher else []),
             *selected_source_cases,
             *MODELS,
         ]
@@ -257,7 +271,7 @@ def main():
     }
     if unknown := set(selected) - set(available) - sources.keys():
         reasons = SOURCE_UNBENCHMARKABLE | {
-            SOURCE_MPI_CASE: "The published script requires --mpi-launcher."
+            case: "The published script requires --mpi-launcher." for case in mpi_cases
         }
         details = "; ".join(
             f"{case}: {reasons[case]}" if case in reasons else case
@@ -309,7 +323,7 @@ def main():
                 timeout=args.timeout,
                 mpi_launcher=(
                     args.mpi_launcher.resolve()
-                    if args.mpi_launcher and case == SOURCE_MPI_CASE
+                    if args.mpi_launcher and case in mpi_cases
                     else None
                 ),
             )

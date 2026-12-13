@@ -8,6 +8,10 @@ from solver.time_series import TimeSeriesInput, eval_time_series_input, find_tim
 
 struct SupportKinematics(Movable):
     var dofs: List[Int]
+    var displacements: List[Int]
+    var committed_displacement: List[Float64]
+    var committed_velocity: List[Float64]
+    var committed_acceleration: List[Float64]
     var velocities: List[Int]
     var accelerations: List[Int]
     var factors: List[Float64]
@@ -21,8 +25,13 @@ struct SupportKinematics(Movable):
         id_to_index: List[Int],
         ndf: Int,
         series: List[TimeSeriesInput],
+        impose_displacement: Bool = False,
     ):
         self.dofs = []
+        self.displacements = []
+        self.committed_displacement = []
+        self.committed_velocity = []
+        self.committed_acceleration = []
         self.velocities = []
         self.accelerations = []
         self.factors = []
@@ -34,6 +43,11 @@ struct SupportKinematics(Movable):
             var node = id_to_index[motion.node]
             require_dof_in_range(motion.dof, nodes[node].ndf, "imposed motion")
             self.dofs.append(node_dof_index(node, motion.dof, ndf))
+            self.committed_velocity.append(0.0)
+            self.committed_acceleration.append(0.0)
+            if impose_displacement:
+                self.displacements.append(_support_series_index(series, motion.time_series))
+                self.committed_displacement.append(0.0)
             self.velocities.append(_support_series_index(series, motion.velocity_series))
             self.accelerations.append(_support_series_index(series, motion.acceleration_series))
             self.factors.append(motion.factor)
@@ -54,6 +68,33 @@ struct SupportKinematics(Movable):
             self.acceleration[i] = self.factors[i] * _support_series_value(
                 time, self.accelerations[i], series, values, times
             )
+
+    def save_committed_rates(mut self, v: List[Float64], a: List[Float64]):
+        for i in range(len(self.dofs)):
+            self.committed_velocity[i] = v[self.dofs[i]]
+            self.committed_acceleration[i] = a[self.dofs[i]]
+
+    def apply_step_displacement(
+        mut self,
+        time: Float64,
+        series: List[TimeSeriesInput],
+        values: List[Float64],
+        times: List[Float64],
+        mut u: List[Float64],
+    ) raises:
+        for i in range(len(self.displacements)):
+            self.committed_displacement[i] = u[self.dofs[i]]
+        for i in range(len(self.displacements)):
+            u[self.dofs[i]] = self.factors[i] * _support_series_value(
+                time, self.displacements[i], series, values, times
+            )
+
+    def restore_committed(self, mut u: List[Float64], mut v: List[Float64], mut a: List[Float64]):
+        for i in range(len(self.displacements)):
+            u[self.dofs[i]] = self.committed_displacement[i]
+        for i in range(len(self.dofs)):
+            v[self.dofs[i]] = self.committed_velocity[i]
+            a[self.dofs[i]] = self.committed_acceleration[i]
 
     def apply(self, mut v: List[Float64], mut a: List[Float64]):
         for i in range(len(self.dofs)):

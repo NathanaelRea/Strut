@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests" / "validation"))
 
-from openseespy_examples import default_examples
+from openseespy_examples import stored_examples
 from openseespy_oracle import (
     GENERATED_RECORDERS,
     LARGE_RECORDER_CASES,
@@ -36,7 +36,7 @@ def main():
         "cases", nargs="*", metavar="CASE", help="Defaults to every case."
     )
     args = parser.parse_args()
-    available = [*cases(), *default_examples()]
+    available = [*cases(), *stored_examples()]
     selected = args.cases or available
     if unknown := set(selected) - set(available):
         parser.error(f"unknown cases: {', '.join(sorted(unknown))}")

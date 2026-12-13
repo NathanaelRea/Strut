@@ -103,6 +103,24 @@ def test_python_modified_newton_option_order(options, iterations):
             ops.wipe()
 
 
+@pytest.mark.parametrize(
+    ("options", "iterations"),
+    [((500, 1), 3), (("-Initial", 500, 1), 11), ((500, "-initial"), 11)],
+)
+def test_newton_ignores_unrecognized_retry_arguments(options, iterations):
+    from openseespy import opensees as reference
+    from strut import opensees as actual
+
+    for ops in (reference, actual):
+        _python_model(ops, ())
+        try:
+            ops.algorithm("Newton", *options)
+            assert ops.analyze(2) == 0
+            assert ops.testIter() == iterations
+        finally:
+            ops.wipe()
+
+
 def test_python_failed_convergence_rearms_factor_once():
     from openseespy import opensees as reference
     from strut import opensees as actual

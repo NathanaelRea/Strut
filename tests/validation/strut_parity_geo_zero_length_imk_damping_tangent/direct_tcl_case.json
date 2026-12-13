@@ -1,0 +1,12 @@
+{
+  "name": "strut_parity_geo_zero_length_imk_damping_tangent",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/zero_length_imk_damping_tangent.tcl",
+  "enabled": true,
+  "replay_tcl": "live",
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "A preloaded ModIMKPeakOriented spring compares the Newmark effective tangent and residual with zeroLength Rayleigh damping disabled and enabled."
+}

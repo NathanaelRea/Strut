@@ -303,6 +303,9 @@ def _assemble_frame2d_native_soa_indices[
             ].kernel.reuse_trial_state = force_beam_column2d_scratch.reuse_trial_state
             sweep.workers[
                 worker
+            ].kernel.read_committed_tangent = force_beam_column2d_scratch.read_committed_tangent
+            sweep.workers[
+                worker
             ].kernel.update_after_revert = force_beam_column2d_scratch.update_after_revert
             sweep.workers[worker].kernel.compatibility_failed = False
     var tangent = backend.accepts_element_matrices()

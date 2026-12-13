@@ -532,6 +532,8 @@ struct SessionProgress(Movable):
     var assembled_soe_values: List[Float64]
     var assembled_soe_rhs: List[Float64]
     var last_soe_solution: List[Float64]
+    var planar_fiber_history: Dict[Int, Dict[Int, List[SIMD[DType.float64, 2]]]]
+    var planar_fiber_displacements: Dict[Int, List[Float64]]
     var equation_numbers: List[Int]
     var equation_count: Int
     var equation_constraints: Int
@@ -591,6 +593,8 @@ struct SessionProgress(Movable):
         self.assembled_soe_values = []
         self.assembled_soe_rhs = []
         self.last_soe_solution = []
+        self.planar_fiber_history = {}
+        self.planar_fiber_displacements = {}
         self.equation_numbers = []
         self.equation_count = -1
         self.equation_constraints = ConstraintHandlerTag.Plain
@@ -1193,6 +1197,13 @@ struct SessionProgress(Movable):
                 if Float64(request.tag) in equations:
                     result.append(Float64(model.assembly.typed_nodes[node].id))
             return SessionResponse(values=result^)
+        if op == "sensPlanarFiberNodeDisp":
+            var node_index = model.assembly.id_to_index[request.tag]
+            var dof = node_index * model.assembly.ndf + request.section - 1
+            var parameter = Int(request.element_response)
+            if parameter not in self.planar_fiber_displacements:
+                return SessionResponse(values=[0.0])
+            return SessionResponse(values=[self.planar_fiber_displacements[parameter][dof]])
         if op == "sensNodeDisp":
             var node_index = model.assembly.id_to_index[request.tag]
             var dof = node_index * model.assembly.ndf + request.section - 1

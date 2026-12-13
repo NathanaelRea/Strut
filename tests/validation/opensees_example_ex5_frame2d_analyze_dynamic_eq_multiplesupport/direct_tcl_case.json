@@ -7,5 +7,6 @@
     "Ex5.Frame2D.build.InelasticFiberRCSection.tcl",
     "Ex5.Frame2D.analyze.Dynamic.EQ.multipleSupport.tcl"
   ],
-  "disabled_reason": "Full-precision node 11 mismatch at step 346, DOF 1. OpenSees -3.475299e-03, Strut -3.475304e-03, absolute error 5.149e-09, relative error 1.482e-06."
+  "disabled_reason": "Node 41, DOF 1 differs at step 946. OpenSees records -2.548929e-04 and Strut records -2.548917e-04, an absolute difference of 1.275e-09.",
+  "expected_parity_error": "node 41 mismatch at step 946"
 }

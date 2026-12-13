@@ -2738,7 +2738,8 @@ def uni_mat_needs_trial_rate(mat_def: UniMaterialDef) -> Bool:
 
 def _has_trial_damping(mat_def: UniMaterialDefinition) -> Bool:
     return (
-        mat_def.mat_type == UniMaterialTypeTag.CoulombDamper
+        mat_def.mat_type == UniMaterialTypeTag.ModIMKPeakOriented
+        or mat_def.mat_type == UniMaterialTypeTag.CoulombDamper
         or mat_def.mat_type == UniMaterialTypeTag.Viscous
         or mat_def.mat_type == UniMaterialTypeTag.Damper
         or mat_def.mat_type == UniMaterialTypeTag.PySimple2

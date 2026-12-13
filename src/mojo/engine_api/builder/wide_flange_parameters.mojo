@@ -19,6 +19,18 @@ def _dimension_index(name: String) -> Int:
     return -1
 
 
+def _hardening_property(name: String) -> Int:
+    if name == "E":
+        return 0
+    if name in ["fy", "Fy", "sigmaY"]:
+        return 1
+    if name in ["Hiso", "H_iso"]:
+        return 2
+    if name in ["Hkin", "H_kin"]:
+        return 3
+    return -1
+
+
 def _section_index(builder: CaseBuilder, tag: Int) raises -> Int:
     for i in range(len(builder.input.sections)):
         if builder.input.sections[i].id == tag:
@@ -37,10 +49,11 @@ def bind_wide_flange_parameter(
     mut builder: CaseBuilder, element: Int, name: String
 ) raises -> Optional[Float64]:
     var dimension = _dimension_index(name)
+    var property = _hardening_property(name)
     var hinge_parameter = name in ["lpI", "lpJ", "lp"]
     if hinge_parameter and element not in builder.elements_state.inline_hinge_integrations:
         return None
-    if dimension < 0 and not hinge_parameter and name not in ["E", "fy", "Hkin"]:
+    if dimension < 0 and not hinge_parameter and property < 0:
         return None
     for index in range(len(builder.input.elements)):
         ref beam = builder.input.elements[index]
@@ -65,8 +78,10 @@ def bind_wide_flange_parameter(
             current = hinge.right if name == "lpJ" else hinge.left
         elif name == "E":
             current = material.direct_uniaxial_def.p0
-        elif name == "fy":
+        elif property == 1:
             current = material.direct_uniaxial_def.p1
+        elif property == 2:
+            current = material.direct_uniaxial_def.p2
         else:
             current = material.direct_uniaxial_def.p3
         if element in builder.elements_state.local_wide_flange_elements:
@@ -126,8 +141,10 @@ def update_wide_flange_parameter(
                 require_builder(value > 0.0)
                 material.E = value
                 material.direct_uniaxial_def.p0 = value
-            elif name == "fy":
+            elif _hardening_property(name) == 1:
                 material.direct_uniaxial_def.p1 = value
+            elif _hardening_property(name) == 2:
+                material.direct_uniaxial_def.p2 = value
             else:
                 material.direct_uniaxial_def.p3 = value
         builder.elements_state.wide_flange_pending = True

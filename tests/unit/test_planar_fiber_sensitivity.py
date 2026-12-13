@@ -1,0 +1,125 @@
+import numpy as np
+import pytest
+from strut import opensees as ops
+
+
+def _configure_cantilever(module, properties, flange_thickness=0.035, axial_load=0.0):
+    module.model("basic", "-ndm", 2, "-ndf", 3)
+    for tag, x in ((1, 0.0), (2, 1.0), (3, 2.0)):
+        module.node(tag, x, 0.0)
+    module.fix(1, 1, 1, 1)
+    module.uniaxialMaterial("Hardening", 1, 200_000.0, 250.0, 800.0, 4_000.0)
+    module.section("WFSection2d", 1, 1, 0.5, 0.08, 0.22, flange_thickness, 8, 2)
+    module.geomTransf("Corotational", 1)
+    module.beamIntegration("Legendre", 1, 1, 5)
+    for tag in (1, 2):
+        module.element("dispBeamColumn", tag, tag, tag + 1, 1, 1)
+
+    parameters = range(1, len(properties) + 1)
+    for parameter, targets in zip(parameters, properties, strict=True):
+        module.parameter(parameter)
+        for element in (1, 2):
+            for property_name in targets:
+                module.addToParameter(parameter, "element", element, property_name)
+
+    module.timeSeries("Linear", 1)
+    module.pattern("Plain", 1, 1)
+    module.load(3, axial_load, 1.2, 0.0)
+    module.constraints("Transformation")
+    module.numberer("RCM")
+    module.system("BandGeneral")
+    module.test("NormDispIncr", 1e-12, 20, 0)
+    module.algorithm("Newton")
+    module.integrator("LoadControl", 0.1)
+    module.analysis("Static")
+    return parameters
+
+
+def _cantilever_history(module, properties, **section_options):
+    module.wipe()
+    try:
+        parameters = _configure_cantilever(module, properties, **section_options)
+        module.sensitivityAlgorithm("-computeAtEachStep")
+
+        rows = []
+        for _ in range(10):
+            assert module.analyze(1) == 0
+            gradients = [
+                module.sensNodeDisp(3, 2, parameter) for parameter in parameters
+            ]
+            for parameter, expected in zip(parameters, gradients, strict=True):
+                assert module.sensNodeDisp(3, 2, parameter) == expected
+            rows.append([module.nodeDisp(3, 2), *gradients])
+        return np.asarray(rows)
+    finally:
+        module.wipe()
+
+
+def test_grouped_wide_flange_sensitivity_through_yield():
+    pinned = pytest.importorskip("openseespy.opensees")
+
+    properties = (
+        ("d",),
+        ("tf",),
+        ("bf",),
+        ("tw",),
+        ("E",),
+        ("Fy",),
+        ("Hiso",),
+        ("Hkin",),
+    )
+    expected = _cantilever_history(pinned, properties)
+    assert expected[0, 1] < 0.0
+    assert expected[0, 6] == 0.0
+    assert expected[-1, 6] < 0.0
+    np.testing.assert_allclose(
+        _cantilever_history(ops, properties), expected, rtol=1e-8, atol=1e-12
+    )
+
+
+def test_planar_fiber_sensitivity_rejects_integrator_change(capsys):
+    ops.wipe()
+    try:
+        _configure_cantilever(ops, (("d",),))
+        ops.sensitivityAlgorithm("-computeAtEachStep")
+        ops.integrator("DisplacementControl", 3, 2, 0.001)
+
+        with pytest.raises(ops.OpenSeesError):
+            ops.analyze(1)
+        assert (
+            "planar fiber sensitivity requires static LoadControl"
+            in capsys.readouterr().err
+        )
+
+        ops.integrator("LoadControl", 0.1)
+        assert ops.analyze(1) == 0
+        assert ops.sensNodeDisp(3, 2, 1) < 0.0
+    finally:
+        ops.wipe()
+
+
+def test_planar_fiber_sensitivity_combines_section_and_material_targets():
+    pinned = pytest.importorskip("openseespy.opensees")
+    properties = (("d",), ("Fy",), ("d", "Fy"), ("Fy", "d"))
+
+    expected = _cantilever_history(pinned, properties)
+    assert expected[-1, 2] < 0.0
+    np.testing.assert_allclose(
+        expected[:, 3], expected[:, 1] + expected[:, 2], rtol=1e-10, atol=1e-12
+    )
+    np.testing.assert_allclose(
+        _cantilever_history(ops, properties), expected, rtol=1e-8, atol=1e-12
+    )
+
+
+def test_planar_fiber_zero_web_sensitivity_tracks_axial_stress():
+    pinned = pytest.importorskip("openseespy.opensees")
+    properties = (("d",), ("tf",), ("tw",), ("Fy",))
+    options = {"flange_thickness": 0.25, "axial_load": 31.0}
+
+    expected = _cantilever_history(pinned, properties, **options)
+    assert expected[0, 4] == 0.0
+    assert abs(expected[-1, 4]) > 1e-6
+    np.testing.assert_allclose(
+        _cantilever_history(ops, properties, **options), expected, rtol=1e-8, atol=1e-12
+    )

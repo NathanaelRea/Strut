@@ -227,6 +227,11 @@ def render():
                 path,
                 indent + 4,
             )
+        elif kind.startswith("Tuple["):
+            for index, item in enumerate(kind[6:-1].split(", ")):
+                compare_field(
+                    lines, f"{left}[{index}]", f"{right}[{index}]", item, path, indent
+                )
         elif match := re.fullmatch(r"(List|Array|StaticTuple)\[(.*)\]", kind):
             container, items = match.groups()
             if container == "List":

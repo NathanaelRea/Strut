@@ -70,6 +70,7 @@ from sections import (
 
 struct ForceBeamColumn2dScratch(Copyable, Movable):
     var reuse_trial_state: Bool
+    var read_committed_tangent: Bool
     var update_after_revert: Bool
     var compatibility_failed: Bool
     var mixed_end_force: StaticTuple[Float64, 3]
@@ -100,6 +101,7 @@ struct ForceBeamColumn2dScratch(Copyable, Movable):
 
     def __init__(out self):
         self.reuse_trial_state = False
+        self.read_committed_tangent = False
         self.update_after_revert = False
         self.compatibility_failed = False
         self.mixed_end_force = StaticTuple[Float64, 3](fill=0.0)
@@ -1731,6 +1733,7 @@ def force_beam_column2d_global_tangent_and_internal(
         and force_basic_q_state[initialized_offset] != 0.0
         and (
             scratch.reuse_trial_state
+            or scratch.read_committed_tangent
             or (not has_element_loads and force_basic_q_state[initialized_offset] == 1.0)
         )
         and sqrt(remaining_0 * remaining_0 + remaining_1 * remaining_1 + remaining_2 * remaining_2)

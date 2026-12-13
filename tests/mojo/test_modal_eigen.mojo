@@ -3,6 +3,7 @@ from std.memory import bitcast
 from std.testing import TestSuite, assert_equal, assert_false, assert_true
 
 from solver.eigen import jacobi_symmetric_eigen
+from solver.generalized_eigen import dense_generalized_modes, sorted_eigen_indices
 from solver.run_case.analysis.modal_eigen import (
     _cholesky_factor_dense_spd,
     _invert_lower_triangular,
@@ -10,7 +11,6 @@ from solver.run_case.analysis.modal_eigen import (
     _multiply_dense_matrices,
     _solve_assembled_sparse_modes,
     _solve_lower_triangular,
-    _sorted_indices_ascending,
     _zero_dense_matrix,
 )
 from solver.simd_contiguous import FLOAT64_SIMD_WIDTH
@@ -148,7 +148,7 @@ def test_assembled_sparse_modes_mirror_cancellation_and_reject_asymmetry() raise
     var dense_values: List[Float64] = []
     var dense_vectors: List[List[Float64]] = []
     jacobi_symmetric_eigen(dense, dense_values, dense_vectors)
-    var order = _sorted_indices_ascending(dense_values)
+    var order = sorted_eigen_indices(dense_values)
     for mode in range(pattern.n):
         var dense_mode = order[mode]
         assert_true(abs(sparse.eigenvalues[mode] - dense_values[dense_mode]) < 1.0e-10)
@@ -162,6 +162,23 @@ def test_assembled_sparse_modes_mirror_cancellation_and_reject_asymmetry() raise
     stiffness[upper] = 0.125
     var asymmetric = _solve_assembled_sparse_modes(pattern, stiffness, mass, pattern.n)
     assert_false(asymmetric.usable())
+
+
+def test_indefinite_stiffness_excludes_infinite_mode() raises:
+    # B^T K^-1 B = [[1, 3], [3, 9]]. Its second eigenvalue is zero
+    # even when Jacobi leaves a small signed residual after rotation.
+    var stiffness: List[List[Float64]] = [[1.0, 0.0, -3.0], [0.0, 0.0, 1.0], [-3.0, 1.0, 0.0]]
+    var mass = _zero_dense_matrix(3, 3)
+    mass[0][0] = 1.0
+    mass[1][1] = 1.0
+    var modes = dense_generalized_modes(stiffness, mass, 1, True, True)
+    assert_true(abs(modes[0][0] - 0.1) < 1.0e-14)
+    var rejected = False
+    try:
+        _ = dense_generalized_modes(stiffness, mass, 2, True, False)
+    except error:
+        rejected = String(error) == "modal_eigen num_modes exceeds the number of finite modes"
+    assert_true(rejected)
 
 
 def main() raises:

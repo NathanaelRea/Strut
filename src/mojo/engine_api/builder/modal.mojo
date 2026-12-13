@@ -31,13 +31,14 @@ def rocking_arpack_configured(self: CaseBuilder, arpack: Bool) -> Bool:
     )
 
 
-def modal_stage(modes: Int, standard: Bool, largest: Bool) -> StageInput:
+def modal_stage(modes: Int, standard: Bool, largest: Bool, arpack: Bool) -> StageInput:
     var stage = StageInput()
     stage.analysis.type = "modal_eigen"
     stage.analysis.type_tag = AnalysisTypeTag.ModalEigen
     stage.analysis.num_modes = modes
     stage.analysis.standard_eigen = standard
     stage.analysis.largest_eigen = largest
+    stage.analysis.arpack_selection = arpack
     stage.analysis.solver_chain_count = 1
     var attempt = SolverAttemptInput()
     attempt.algorithm = "Newton"
@@ -53,6 +54,7 @@ def append_final_modal_stage(mut self: CaseBuilder):
                 self.analysis_state.eigen_modes,
                 self.analysis_state.eigen_standard,
                 self.analysis_state.eigen_largest,
+                self.analysis_state.eigen_arpack,
             )
         )
 
@@ -118,6 +120,7 @@ def solve_eigen(
     self.analysis_state.eigen_modes = modes
     self.analysis_state.eigen_standard = standard
     self.analysis_state.eigen_largest = largest
+    self.analysis_state.eigen_arpack = arpack
     self.analysis_state.eigen_initialized_transient = not self.analysis_state.static_analysis
     return values^
 
@@ -160,7 +163,7 @@ def engine_modes(
     snapshot.input.equation_constraints = self.input.equation_constraints.copy()
     snapshot.input.dampings = self.input.dampings.copy()
     snapshot.input.stages = self.input.stages.copy()
-    var modal = modal_stage(modes, standard, largest)
+    var modal = modal_stage(modes, standard, largest, arpack)
     modal.analysis.tcl_static_plain_handler = self.input.analysis.tcl_static_plain_handler
     modal.analysis.rocking_arpack = rocking_arpack_configured(self, arpack)
     snapshot.input.stages.append(modal^)

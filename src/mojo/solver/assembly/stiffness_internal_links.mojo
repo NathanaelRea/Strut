@@ -23,7 +23,7 @@ from std.os import abort
 from elements import link_orientation_matrix
 from elements.link import LinkOrientation
 from elements.catenary_cable import CableResponse, CableVector, catenary_cable_response
-from elements.sfi_mvlem import sfi_mvlem_response
+from elements.sfi_mvlem import sfi_mvlem_response, sfi_mvlem_2d_force, sfi_mvlem_2d_form_tangent
 from elements.mvlem import mvlem_response
 from tag_types import ElementTypeTag, GeomTransfTag
 from materials import (
@@ -1640,6 +1640,7 @@ def _assemble_two_node_link_element_native[
     elem_free_pool: List[Int],
     mut backend: S,
     mut F_int: List[Float64],
+    mut sfi_mvlem_tangents: Dict[Int, List[List[Float64]]],
     v: List[Float64] = List[Float64](),
     dt: Float64 = 0.0,
     initial_wall_tangent: Bool = False,
@@ -1652,6 +1653,8 @@ def _assemble_two_node_link_element_native[
     reuse_rate_response: Bool = False,
     domain_time: Optional[Float64] = None,
     reuse_sfi3d_trial: Bool = False,
+    preserve_sfi_mvlem_tangent: Bool = False,
+    reuse_sfi_mvlem_trial: Bool = False,
 ):
     if elem.masonry_panel:
         var dofs = _elem_dof_map(elem)
@@ -1837,6 +1840,52 @@ def _assemble_two_node_link_element_native[
         for i in range(6):
             F_int[dofs[i]] += force[i]
         backend.add_element_matrix(e, elem_free_pool, elem_free_offsets[e], 6, tangent)
+        return
+    if elem.type == "SFI_MVLEM":
+        var dof_map = _elem_dof_map(elem)
+        var force = sfi_mvlem_2d_force(
+            elem.wall,
+            _gather_element_u(dof_map, u),
+            elem_uniaxial_offsets[e],
+            elem_uniaxial_state_ids,
+            uniaxial_states,
+            not (reuse_sfi3d_trial or reuse_sfi_mvlem_trial),
+        )
+        for i in range(elem.dof_count):
+            F_int[dof_map[i]] += force[i]
+        if backend.accepts_element_matrices():
+            if preserve_sfi_mvlem_tangent:
+                var tangent = List[List[Float64]]()
+                sfi_mvlem_2d_form_tangent(
+                    elem.wall,
+                    elem_uniaxial_offsets[e],
+                    elem_uniaxial_state_ids,
+                    uniaxial_states,
+                    initial_wall_tangent,
+                    tangent,
+                    update_trial_tangent=False,
+                )
+                backend.add_element_matrix(
+                    e, elem_free_pool, elem_free_offsets[e], elem.dof_count, tangent
+                )
+            else:
+                if e not in sfi_mvlem_tangents:
+                    sfi_mvlem_tangents[e] = List[List[Float64]]()
+                try:
+                    ref tangent = sfi_mvlem_tangents[e]
+                    sfi_mvlem_2d_form_tangent(
+                        elem.wall,
+                        elem_uniaxial_offsets[e],
+                        elem_uniaxial_state_ids,
+                        uniaxial_states,
+                        initial_wall_tangent,
+                        tangent,
+                    )
+                    backend.add_element_matrix(
+                        e, elem_free_pool, elem_free_offsets[e], elem.dof_count, tangent
+                    )
+                except:
+                    abort("missing SFI_MVLEM tangent after initialization")
         return
     if elem.type_tag == ElementTypeTag.SFIMVLEM:
         var dof_map = _elem_dof_map(elem)

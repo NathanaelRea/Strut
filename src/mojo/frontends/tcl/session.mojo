@@ -72,6 +72,7 @@ struct _RecorderGroup(Movable):
     var algorithm_iteration: Bool
     var category: String
     var include_time: Bool
+    var xml: Bool
     var lower_force: Bool
     var close_on_write: Bool
     var active: Bool
@@ -84,6 +85,7 @@ struct _RecorderGroup(Movable):
         self.algorithm_iteration = False
         self.category = ""
         self.include_time = include_time
+        self.xml = False
         self.lower_force = False
         self.close_on_write = False
         self.active = True
@@ -225,6 +227,8 @@ struct _TclSessionScript:
                 require(i < response_index, "Node eigen recorder filename")
                 name = word(words, i)
                 i += 1
+            elif option == "-xml":
+                require(False, "Tcl -xml Node eigen recorder")
             elif option == "-precision":
                 require(i < response_index, "Node eigen recorder precision")
                 precision = integer(interp, words, i)
@@ -333,16 +337,22 @@ struct _TclSessionScript:
                         output.write(prefix + row + "\n")
 
     def track_recorder(mut self, args: TclArgs, start: Int) raises:
+        var source = RecorderSource(args)
+        if source.xml:
+            source.build_xml_header(
+                args, self.session.builder.input, self.session.builder.nodes, start
+            )
         if self.session.compute_only or start == len(self.session.builder.input.recorders):
             return
-        var source = RecorderSource(args)
         var stop = len(self.session.builder.input.recorders)
         for i in range(start, stop):
             var recorder = self.session.builder.input.recorders[i]
             if recorder.continuum_response.startswith("rockingDistribution "):
                 stop = i
                 break
-        self.attach_recorder_group(args, source, start, stop, 17)
+        self.attach_recorder_group(
+            args, source, start, stop, source.precision if source.xml else 17
+        )
         for i in range(stop, len(self.session.builder.input.recorders)):
             var sidecar = source
             sidecar.path = self.session.builder.input.recorders[i].output
@@ -368,6 +378,7 @@ struct _TclSessionScript:
             self.session.recorder_tag - 1, source.path.copy(), source.include_time
         )
         group.close_on_write = source.close_on_write
+        group.xml = source.xml
         for i in range(start, stop):
             ref rec = self.session.builder.input.recorders[i]
             var stem = "__tcl_recorder_" + String(self.next_recorder_output)
@@ -462,7 +473,7 @@ struct _TclSessionScript:
                     require(False, "interactive recorder " + args.token(args.count() - 1))
         if group.name.startswith("/"):
             group.sink_path = group.name
-        elif not self.session.live or not group.include_time:
+        elif not self.session.live or not group.include_time or group.xml:
             group.sink_path = (
                 self.output + "/" + self.recorder_relative(group.name, self.session.live)
             )
@@ -476,6 +487,7 @@ struct _TclSessionScript:
             True,
             group.include_time,
             source.envelope,
+            xml_header=source.header,
             close_on_write=group.close_on_write,
         )
         var sink = unsafe_alloc[RecorderSink](1)
@@ -578,13 +590,15 @@ struct _TclSessionScript:
         for group_index in range(len(self.recorder_groups)):
             ref group = self.recorder_groups[group_index]
             group.sink.value()[].close()
-            if not self.session.live:
+            if not self.session.live or (group.xml and not Path(group.sink_path).exists()):
                 continue
             var relative = self.recorder_relative(group.name, self.session.live)
             var destination = self.output + "/" + relative
             if destination != group.sink_path:
                 make_output_dir(dirname(destination))
-                if group.category == "recorder_time":
+                if group.xml:
+                    Path(destination).write_text(Path(group.sink_path).read_text())
+                elif group.category == "recorder_time":
                     copy_recorder_rows(group.sink_path, destination, False)
                 else:
                     self.raw_recorder_text(interp, group, destination)
@@ -595,6 +609,7 @@ struct _TclSessionScript:
                     + json_string(group.category)
                     + ', "include_time": '
                     + ("true" if group.include_time else "false")
+                    + (', "xml": true' if group.xml else "")
                     + "}"
                 )
         if self.session.live:
@@ -843,6 +858,9 @@ def _builder_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
             command = "recorder"
             spec = command_spec(command)
         var recorder_start = len(state[].session.builder.input.recorders)
+        var recorder_tag = state[].session.recorder_tag
+        var recorder_changed = state[].session.recorder_changed
+        var settings_changed = state[].session.settings_changed
         if command == "recorder":
             state[].session.check_builder_command(command, args)
             if state[].track_modal(interp, words, Int(count)):
@@ -880,7 +898,15 @@ def _builder_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
             if algorithm_recorder:
                 for i in range(recorder_start, len(state[].session.builder.input.recorders)):
                     state[].session.builder.input.recorders[i].algorithm_iteration = True
-            state[].track_recorder(args, recorder_start)
+            try:
+                state[].track_recorder(args, recorder_start)
+            except error:
+                while len(state[].session.builder.input.recorders) > recorder_start:
+                    _ = state[].session.builder.input.recorders.pop()
+                state[].session.recorder_tag = recorder_tag
+                state[].session.recorder_changed = recorder_changed
+                state[].session.settings_changed = settings_changed
+                raise error
         if command in ["getNodeLoadData", "getEleLoadData"]:
             render_load_data(interp, reply)
         elif command == "nodeBounds" and len(state[].session.builder.nodes) == 0:

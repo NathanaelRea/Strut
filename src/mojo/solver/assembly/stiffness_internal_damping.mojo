@@ -319,6 +319,10 @@ def _zero_flat_prefix(mut values: List[Float64], count: Int):
 def _zero_length_trial_damping(elem: ElementInput, state: UniMaterialState) -> Float64:
     if elem.do_rayleigh or elem.damp_material_count > 0:
         return state.damping_tangent
+    if len(state.imk_peak_history) > 0:
+        # ModIMKPeakOriented::setTrialStrain writes ekP and Tangent together.
+        # ZeroLength uses getDampTangent in the matrix only, never as eta*v.
+        return state.tangent_t
     if len(state.py_simple3) > 0:
         return state.py_simple3[1].damping_tangent
     return state.damping_tangent + state.py_tz_qz.t_damp_tangent

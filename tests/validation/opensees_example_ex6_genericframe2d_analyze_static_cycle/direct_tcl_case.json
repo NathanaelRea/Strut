@@ -3,10 +3,11 @@
   "entry_tcl": "tests/fixtures/opensees/OpenSeesExamplesAdvanced/opensees_example_6_generic_2d_frame_n_story_n_bay_reinforced_concrete_section_steel_w_section/Ex6.genericFrame2D.analyze.Static.Cycle.tcl",
   "tcl_source_version": "3.7.1",
   "enabled": false,
+  "expected_parity_error": "__strut_domains/2/Data/DFree.out step count mismatch: 780 != 328",
   "source_files": [
     "Ex6.genericFrame2D.build.InelasticFiberRCSection.tcl",
     "Ex6.genericFrame2D.analyze.Static.Cycle.tcl"
   ],
   "replay_tcl": "live",
-  "disabled_reason": "Both engines record 780 rows, including the fiber stress-strain recorder. The first strict mismatch is RBase.out at row 17. The first differing analyze status is call 80 (0 in OpenSees and -3 in Strut). The largest peak-normalized response error is 2.80177 (element 111 section 1 force at a turning point). Changing OpenSees from BandGeneral to FullGeneral changes analyze statuses and produces a 0.0504 peak displacement difference."
+  "disabled_reason": "Strut records 328 of the 780 cyclic steps in OpenSees. Changing OpenSees from BandGeneral to FullGeneral also changes analyze statuses and produces a 0.0504 peak displacement difference."
 }

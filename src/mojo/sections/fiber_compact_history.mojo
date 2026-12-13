@@ -649,6 +649,15 @@ struct FiberFallbackPoints(ImplicitlyCopyable, Movable):
                     p.response.trial.stress = p.response.committed.stress
                     p.response.trial.strain = p.response.committed.strain
 
+    def committed_hardening_state(self, inst: Int, lane: Int) -> SIMD[DType.float64, 2]:
+        var site = self._sites[lane]
+        var index = self._history_index(inst, site)
+        if site.kind == CompactKind.Generic:
+            ref state = self.generic[index]
+            return [state.eps_p_c, state.alpha_c]
+        ref point = self._hardening[index]
+        return [point.history.committed.plastic, point.history.committed.accumulated]
+
     def response(
         self,
         inst: Int,

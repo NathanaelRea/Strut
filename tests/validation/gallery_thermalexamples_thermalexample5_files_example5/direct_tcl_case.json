@@ -1,8 +1,9 @@
 {
-  "enabled": false,
+  "enabled": true,
+  "replay_tcl": "live",
   "entry_tcl": "tests/fixtures/opensees/STAIRlabGallery/content/en/examples/thermalExamples/thermalexample5/files/Example5.tcl",
   "tcl_source_version": "3.7.1",
   "source_url": "https://github.com/peer-open-source/opensees-gallery/blob/fd3958fde8a3d0a350321b3fbdd3f415ee16e2a2/content/en/examples/thermalExamples/thermalexample5/files/Example5.tcl",
-  "disabled_reason": "OpenSees 3.8.0 records 1,081 rows and Strut records 1,100. Midspan displacement and support reaction histories first differ at row 137 during heating.",
-  "reference": "European Committee for Standardization, Eurocode 3: Design of Steel Structures, Part 1.2, General Rules \u2013 Structural Fire Design (2005). A. Rubert and P. Schaumann, Structural steel and plane frame assemblies under fire action, Fire Safety Journal 10 (1986), 173\u2013184."
+  "reference": "European Committee for Standardization, Eurocode 3: Design of Steel Structures, Part 1.2, General Rules \u2013 Structural Fire Design (2005). A. Rubert and P. Schaumann, Structural steel and plane frame assemblies under fire action, Fire Safety Journal 10 (1986), 173\u2013184.",
+  "notes": "Both engines commit 1,081 rows through thermal load factor 0.981. Live replay compares the recorder histories and the failure status of the next heating step."
 }

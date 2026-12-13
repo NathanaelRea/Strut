@@ -48,7 +48,7 @@ through the oracle.
 
 The two upstream sparse solver benchmark programs use a small CPU mesh and a built-in solver from each program’s comparison. GPU and custom solver branches require separate coverage.
 
-Run the two-rank parity test with the locked MPICH build used in CI.
+Run the three two-rank truss tests with the locked MPICH build used in CI.
 
 ```sh
 uv run --group mpi-test --extra mpi bash .github/scripts/test_mpi_parity.sh
@@ -65,14 +65,21 @@ STRUT_OPENSEESPY_MPI_LAUNCHER=/path/to/mpich/bin/mpiexec uv run --extra mpi pyte
 uv run --extra mpi scripts/run_python_benchmarks.py --case source_example_mpi_paralleltruss_explicit --mpi-launcher /path/to/mpich/bin/mpiexec --warmup 0 --repeat 1
 ```
 
-The harness checks all 31 analysis calls and the final node 4 displacement on
-each rank. Strut exchanges the rank-local truss definitions, sums contributions
+For the explicit source example the harness checks 31 analysis calls and
+the final node 4 displacement on each rank. Strut exchanges the rank-local truss definitions, sums contributions
 to shared nodal mass and load, and runs the assembled CPU model on each rank.
 This path supports fixed truss models with Plain load patterns, ParallelPlain
 numbering, and the MPIDiagonal explicit transient analysis used by the driver.
 Its timings include assembly and replicated solving. Supply the same
 `--mpi-launcher` to `--benchmark-suite opensees_source` to include the MPI case
 in a suite run.
+
+The same launcher accepts `--case doc_paralleltruss` and
+`--case doc_paralleltruss2`. The first model uses a replicated CPU solve
+for the partitioned static truss. A second load pattern on rank 0 drives
+the shared node under displacement control. In the second model each
+rank solves its own complete truss with UmfPack. The two ranks report
+different displacements because rank 1 doubles the elastic modulus.
 
 The passing handwritten, Tcl-port and documentation cases run alongside the
 generated workloads. The documentation inventory records the upstream examples

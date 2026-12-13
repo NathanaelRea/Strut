@@ -1,7 +1,14 @@
 from std.memory.alloc import unsafe_alloc
 from std.os.path import dirname
 from std.pathlib import Path
-from solver.run_case.input_types import CaseInput
+from solver.run_case.input_types import CaseInput, NodeInput
+from frontends.opensees.args import require
+from frontends.opensees.recorder_xml import (
+    beam_and_truss_metadata,
+    node_metadata,
+    shell_q4_metadata,
+    xml_header,
+)
 from solver.run_case.recorder_sink import RecorderSink, RecorderStageContext
 from strut_io import make_output_dir, output_file_path
 from tag_types import AnalysisTypeTag, RecorderTypeTag
@@ -13,6 +20,9 @@ struct RecorderSource(ImplicitlyCopyable, Movable):
     var include_time: Bool
     var envelope: Bool
     var close_on_write: Bool
+    var xml: Bool
+    var precision: Int
+    var header: String
 
     def __init__(out self, args: TclArgs):
         self.path = ""
@@ -20,6 +30,9 @@ struct RecorderSource(ImplicitlyCopyable, Movable):
         var family = args.token(1)
         self.envelope = family in ["EnvelopeNode", "EnvelopeElement"]
         self.close_on_write = False
+        self.xml = False
+        self.precision = 6
+        self.header = ""
         var i = 2
         while i < args.count():
             var flag = args.token(i)
@@ -28,12 +41,19 @@ struct RecorderSource(ImplicitlyCopyable, Movable):
             i += 1
             if flag in ["-file", "-xml"]:
                 self.path = args.token(i)
+                self.xml = flag == "-xml"
                 i += 1
             elif flag == "-time" or (flag == "-load" and family != "Drift"):
                 self.include_time = True
             elif flag == "-closeOnWrite":
                 self.close_on_write = True
-            elif flag in ["-precision", "-dT", "-timeSeries", "-perpDirn", "-region"]:
+            elif flag == "-precision":
+                try:
+                    self.precision = args.integer_token(i)
+                except:
+                    pass
+                i += 1
+            elif flag in ["-dT", "-timeSeries", "-perpDirn", "-region"]:
                 i += 1
             elif flag in ["-nodeRange", "-eleRange"]:
                 i += 2
@@ -48,12 +68,90 @@ struct RecorderSource(ImplicitlyCopyable, Movable):
                             break
                         i += 1
 
+    def build_xml_header(
+        mut self,
+        args: TclArgs,
+        input: CaseInput,
+        nodes: Dict[Int, NodeInput],
+        first: Int,
+    ) raises:
+        require(1 <= self.precision <= 64, "Tcl -xml recorder precision")
+        require(first < len(input.recorders), "Tcl -xml recorder without supported responses")
+        var metadata = String()
+        if self.include_time:
+            metadata = (
+                "    <TimeOutput>\n        <ResponseType>time</ResponseType>\n    </TimeOutput>\n"
+            )
+        for i in range(first, len(input.recorders)):
+            ref recorder = input.recorders[i]
+            if recorder.node_count > 0:
+                var tag = input.recorder_nodes_pool[recorder.node_offset]
+                require(
+                    tag in nodes
+                    and args.token(args.count() - 1) in ["disp", "vel", "accel", "reaction"],
+                    "Tcl -xml node recorder response",
+                )
+                require(recorder.dof_count > 0, "Tcl -xml node recorder requires DOFs")
+                for j in range(recorder.dof_count):
+                    var dof = input.recorder_dofs_pool[recorder.dof_offset + j]
+                    require(1 <= dof <= nodes[tag].ndf, "Tcl -xml node recorder DOF")
+                metadata += node_metadata(
+                    nodes[tag], recorder, input.recorder_dofs_pool, self.precision
+                )
+                continue
+            require(recorder.element_count == 1, "Tcl -xml recorder response")
+            var tag = input.recorder_elements_pool[recorder.element_offset]
+            var matched = False
+            for element in input.elements:
+                if element.id != tag:
+                    continue
+                if element.type == "ASDShellQ4":
+                    require(
+                        args.token(args.count() - 1)
+                        in ["force", "forces", "globalForce", "globalForces", "stress"],
+                        "Tcl -xml ASDShellQ4 recorder response",
+                    )
+                    metadata += shell_q4_metadata(input, element, recorder, self.precision)
+                else:
+                    if element.type in ["truss", "corotTruss"]:
+                        require(
+                            args.token(args.count() - 1)
+                            in [
+                                "force",
+                                "forces",
+                                "globalForce",
+                                "globalForces",
+                                "axialForce",
+                                "basicForce",
+                                "basicForces",
+                                "defo",
+                                "deformation",
+                                "deformations",
+                                "basicDefo",
+                                "basicDeformation",
+                                "basicDeformations",
+                            ]
+                            and recorder.material_response == "",
+                            "Tcl -xml truss recorder response",
+                        )
+                    else:
+                        require(
+                            element.type == "elasticBeamColumn2d",
+                            "Tcl -xml recorder metadata for " + element.type,
+                        )
+                    metadata += beam_and_truss_metadata(element, recorder, nodes)
+                matched = True
+                break
+            require(matched, "Tcl -xml recorder element")
+        self.header = xml_header(metadata)
+
 
 @fieldwise_init
 struct _StagedRecorderFile(ImplicitlyCopyable, Movable):
     var sink: Pointer[RecorderSink, MutUntrackedOrigin]
     var start_stage: Int
     var end_stage: Int
+    var xml: Bool
 
 
 struct StagedRecorderFiles(Movable):
@@ -82,7 +180,7 @@ struct StagedRecorderFiles(Movable):
                 var sink = unsafe_alloc[RecorderSink](1)
                 sink.unsafe_write(stream^)
                 self.sinks.append(
-                    _StagedRecorderFile(sink, recorder.start_stage, recorder.end_stage)
+                    _StagedRecorderFile(sink, recorder.start_stage, recorder.end_stage, False)
                 )
                 recorder.sink = sink
                 continue
@@ -90,17 +188,18 @@ struct StagedRecorderFiles(Movable):
                 var path = String(output_file_path(Path(output), source.path))
                 var stream = RecorderSink(
                     path,
-                    17,
+                    source.precision if source.xml else 17,
                     False,
                     source.include_time,
                     source.envelope,
+                    xml_header=source.header,
                     close_on_write=source.close_on_write,
                     defer_open=True,
                 )
                 var sink = unsafe_alloc[RecorderSink](1)
                 sink.unsafe_write(stream^)
                 self.sinks[tag] = _StagedRecorderFile(
-                    sink, recorder.start_stage, recorder.end_stage
+                    sink, recorder.start_stage, recorder.end_stage, source.xml
                 )
             input.recorders[i].sink = self.sinks[tag].value().sink
 
@@ -113,7 +212,8 @@ struct StagedRecorderFiles(Movable):
             if entry and entry.value().start_stage == stage:
                 var sink = entry.value().sink
                 make_output_dir(dirname(sink[].path))
-                sink[].open_for_write()
+                if not entry.value().xml:
+                    sink[].open_for_write()
 
     def close(mut self) raises:
         for entry in self.sinks:
@@ -273,6 +373,8 @@ def recorder_json(
         out += '{"type":' + json_string(category)
         out += ',"output":' + json_string(recorder.output)
         out += ',"raw_path":' + json_string(source.path)
+        if source.xml:
+            out += ',"xml":true'
         if recorder.wall_response != "":
             out += ',"response":' + json_string(recorder.wall_response)
         if recorder.continuum_response != "":

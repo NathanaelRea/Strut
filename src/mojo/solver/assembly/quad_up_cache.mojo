@@ -52,6 +52,7 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
     var solid_points: List[QuadUPPoint]
     var pressure_points: List[QuadUPPoint]
     var fluid_density: Float64
+    var solid_density: Float64
     var body_x: Float64
     var body_y: Float64
     var body_x_factor: Float64
@@ -136,6 +137,7 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
                 self.mixed_points.append(BbarQuadUPPoint(self.solid_points[i], average))
                 self.pressure_points[i] = average.fluid_gradient(self.pressure_points[i])
         self.fluid_density = elem.quad_density
+        self.solid_density = material.rho
         self.body_x = elem.quad_body_x
         self.body_y = elem.quad_body_y
         self.body_x_factor = 1.0
@@ -223,8 +225,9 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
                 for i in range(self.nodes):
                     var row = quad_up_displacement_dof(i)
                     var weighted_shape = point.weight * material.rho * point.shape[i]
-                    self.external_force[row] += weighted_shape * elem.quad_body_x
-                    self.external_force[row + 1] += weighted_shape * elem.quad_body_y
+                    if self.nodes != 9:
+                        self.external_force[row] += weighted_shape * elem.quad_body_x
+                        self.external_force[row + 1] += weighted_shape * elem.quad_body_y
                     for j in range(self.nodes):
                         var col = quad_up_displacement_dof(j)
                         var mass = weighted_shape * point.shape[j]
@@ -294,6 +297,8 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
             self._form_fluid_terms()
 
     def _form_body_force(mut self):
+        if self.nodes == 9:
+            return
         for i in range(4):
             self.external_force[3 * i] = (
                 self.solid_row_mass[3 * i] * self.body_x * self.body_x_factor
@@ -386,6 +391,8 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
                     if form_tangent:
                         matrix[index] = self.stabilization[index]
         var tangent = self.elastic_tangent
+        var body_x = self.body_x * self.body_x_factor
+        var body_y = self.body_y * self.body_y_factor
         for i in range(len(self.solid_points)):
             var point = self.solid_points[i]
             var strain = self.material_strain(i, u)
@@ -466,6 +473,11 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
                 var row = quad_up_displacement_dof(j)
                 force[row] += point.weight * (point.dx[j] * stress[0] + point.dy[j] * stress[3])
                 force[row + 1] += point.weight * (point.dy[j] * stress[1] + point.dx[j] * stress[3])
+                if self.nodes == 9:
+                    # NineFourNodeQuadUP combines stress and gravity at each point.
+                    var density_shape = point.shape[j] * self.solid_density
+                    force[row] -= point.weight * (density_shape * body_x)
+                    force[row + 1] -= point.weight * (density_shape * body_y)
             if form_tangent:
                 point.add_stiffness(self.nodes, self.dofs, tangent, matrix)
 

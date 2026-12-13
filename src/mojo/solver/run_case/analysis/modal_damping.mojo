@@ -3,13 +3,13 @@ from std.math import sqrt
 from std.os import abort
 
 from solver.eigen import jacobi_symmetric_eigen
+from solver.generalized_eigen import sorted_eigen_indices
 from solver.run_case.analysis.modal_eigen import (
     _cholesky_factor_dense_spd,
     _multiply_dense_by_transpose,
     _multiply_dense_matrices,
     _solve_lower_triangular,
     _solve_upper_from_lower_transpose,
-    _sorted_indices_ascending,
     sparse_eigen_applies,
 )
 from solver.sparse_eigen import sparse_pattern_eigen
@@ -108,7 +108,7 @@ def build_modal_damping(
     var eigenvalues: List[Float64] = []
     var eigenvectors: List[List[Float64]] = []
     jacobi_symmetric_eigen(scaled, eigenvalues, eigenvectors, 8 * n * n, scale * 1.0e-13)
-    var order = _sorted_indices_ascending(eigenvalues)
+    var order = sorted_eigen_indices(eigenvalues)
 
     for mode in range(mode_count):
         var column = order[n - mode - 1]
