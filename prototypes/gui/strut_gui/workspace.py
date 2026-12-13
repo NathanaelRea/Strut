@@ -3302,6 +3302,16 @@ class Workspace:
         run_id = uuid4().hex
         workdir = Path(self.temp.name) / run_id
 
+        def emit_study(item):
+            if isinstance(item, Model) and item.details is not None:
+                # Study substitutions preserve the original line numbers.
+                for key in ("materials", "sections", "transforms"):
+                    for row in item.details.properties.get(key, ()):
+                        source = row.get("source")
+                        if source and source["path"] == str(execution):
+                            source["path"] = str(script)
+            run.emit(item)
+
         def execute():
             code = None
             try:
@@ -3319,7 +3329,12 @@ class Workspace:
                     if self.database is not None:
                         run.telemetry["scriptHash"] = origin["scriptHash"]
                 code = self.engine.run(
-                    execution, workdir, run.emit, run.cancel, threads, options
+                    execution,
+                    workdir,
+                    emit_study if execution != script else run.emit,
+                    run.cancel,
+                    threads,
+                    options,
                 )
             except Exception as exc:  # noqa: BLE001
                 run.emit(Log("stderr", str(exc)))

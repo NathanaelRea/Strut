@@ -15,7 +15,10 @@ Browse the [screenshot gallery](../../docs/images/gui/README.md) for model, anal
 In the Model browser, use **Tree** to find nodes and elements. Select a
 material, section or transformation to preview its definition below the tree.
 Drag the divider to resize the preview, or focus it and use the arrow keys.
-Clearing the preview leaves the tree in place.
+Clearing the preview leaves the tree in place. Double-click a definition or
+press Enter to jump to its line in **Script**. If a helper file defines it,
+the editor opens that file and keeps the entry script active for analysis.
+Dynamically evaluated code may have no source location.
 
 Open **Overview** for model details or **Health** for preflight checks.
 Click a finding to locate

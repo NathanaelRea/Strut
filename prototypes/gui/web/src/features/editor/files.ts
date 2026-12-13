@@ -221,6 +221,7 @@ export function editorFiles(shared) {
     saveAll,
     discard,
     revealError,
+    open,
     root: () => rootPath,
     onReveal: (fn) => {
       reveal = fn;

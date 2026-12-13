@@ -289,7 +289,7 @@ function mount(root, app) {
           muted: !list.length,
           detail: list.length ? null : "none",
           children: list.map((p) => ({
-            id: `p:${key}:${p.tag}`,
+            id: `p:${key}:${p.kind ?? ""}:${p.tag}`,
             label: `${p.tag} · ${p.type}`,
             icon,
             prop: p,
@@ -443,6 +443,7 @@ function mount(root, app) {
 
   // ---- Trailing actions and visibility.
   function trailing(n) {
+    if (n.prop?.source) return [{ id: "source", icon: "file-code", label: sourceLabel(n.prop.source) }];
     if (n.orgGroup)
       return [
         {
@@ -527,6 +528,7 @@ function mount(root, app) {
     dialog.open();
   }
   function action(id, n?) {
+    if (id === "source") return activate(n);
     if (id === "colour") return app.setView({ colorMode: "group", viewportScalar: null });
     if (id === "create") return nameGroup();
     if (id === "visibility") return app.setGroupVisible(n.orgGroup.id, n.muted);
@@ -579,7 +581,15 @@ function mount(root, app) {
     selectPicks(picks);
     if (node?.check) fitSelection(app);
   }
+  function sourceLabel({ path, line }) {
+    return "Go to definition · " + path.split(/[\\/]/).pop() + ":" + line;
+  }
   function activate(node) {
+    if (node.prop) {
+      if (node.prop.source) app.revealSource(node.prop.source);
+      else ui.showToast({ tone: "info", title: "Source location unavailable for " + node.label });
+      return;
+    }
     if (node.children?.length) {
       tree.expand(node.id, !tree.expanded().includes(node.id));
       return;
@@ -687,6 +697,7 @@ function mount(root, app) {
     if (n.orgGroup) return (n.orgGroup.name ?? n.orgGroup.id) + " · " + n.orgGroup.kind;
     if (n.check)
       return n.check.message + (n.items ? ` · ${ui.formatInt(n.items)} item${n.items === 1 ? "" : "s"}` : "");
+    if (n.prop?.source) return n.label + " · Double-click or press Enter · " + sourceLabel(n.prop.source);
     if (n.prop) return `${n.label}${n.detail ? " · " + n.detail : ""}`;
     if (n.id?.startsWith("g:") || n.id?.startsWith("k:"))
       return String(n.label).length > 14 || n.detail ? [n.label, n.detail].filter(Boolean).join(" · ") : null;
@@ -760,6 +771,7 @@ function mount(root, app) {
         { id: "fit", label: "Select and fit", icon: "fit" },
       );
     }
+    if (n.prop?.source) items.push({ id: "source", label: sourceLabel(n.prop.source), icon: "file-code" });
     if (n.prop) items.push({ id: "copy-prop", label: "Copy as text", icon: "copy" });
     const vis = ctx.view;
     if (Object.keys(vis.hiddenTypes).length || vis.hiddenElements.size || vis.isolatedElements.size)
@@ -817,6 +829,9 @@ function mount(root, app) {
         break;
       case "select-bucket":
         selectPicks([...n.children].map((r) => pickOf(r.id)));
+        break;
+      case "source":
+        activate(n);
         break;
       case "copy-prop":
         void ui.copyText(propText(n.prop));

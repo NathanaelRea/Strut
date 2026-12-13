@@ -232,19 +232,29 @@ export function createTree<Item extends TreeNode = TreeNode>(props: TreeProps<It
     if (e.button === 2 && selected.has(flat[i].node.id)) return;
     if (e.button === 0 || e.button === 2) clickSelect(i, e);
   });
-  // Focus or hover may repaint a virtual row before click. Resolve the
-  // branch on press, just like the disclosure arrow. Ignore double presses.
+  // Selection repaints the label on pointerdown, so a click or dblclick may never
+  // reach the row. Use the browser's press count and verify both presses hit the same item.
+  let firstPress: TreeKey | null = null;
   d.on(el, "mousedown", (e) => {
-    if (e.button !== 0) return;
     const target = e.target as Element;
-    if (e.detail > 1 || target.closest(".ui-tree-action, [data-twisty]")) return;
+    const previous = firstPress;
+    firstPress = null;
+    if (e.button !== 0 || target.closest(".ui-tree-action, [data-twisty]")) return;
     const row = target.closest<HTMLElement>(".ui-tree-row");
     const i = row ? list.indexOf(row) : -1;
-    if (i >= 0 && flat[i].node.children?.length && p.expandOnClick?.(flat[i].node)) {
+    if (i < 0) return;
+    const node = flat[i].node;
+    if (node.children?.length && p.expandOnClick?.(node)) {
+      if (e.detail > 1) return;
       e.preventDefault();
       el.focus({ preventScroll: true });
       cursor = i;
       toggle(i);
+    } else if (e.detail === 1) firstPress = node.id;
+    else if (e.detail === 2 && previous === node.id) {
+      e.preventDefault();
+      if (p.onActivate) p.onActivate(node);
+      else toggle(i);
     }
   });
   let hoverRow = null;
@@ -261,15 +271,6 @@ export function createTree<Item extends TreeNode = TreeNode>(props: TreeProps<It
     if (hoverRow == null) return;
     hoverRow = null;
     p.onHover?.(null);
-  });
-  d.on(el, "dblclick", (e) => {
-    const row = (e.target as Element).closest<HTMLElement>(".ui-tree-row");
-    if (!row || (e.target as Element).closest<HTMLElement>(".ui-tree-action, [data-twisty]")) return;
-    const i = list.indexOf(row);
-    if (i < 0) return;
-    if (flat[i].node.children?.length && p.expandOnClick?.(flat[i].node)) return;
-    if (flat[i].node.children?.length && !p.onActivate) toggle(i);
-    else p.onActivate?.(flat[i].node);
   });
   d.on(el, "contextmenu", (e) => {
     const row = (e.target as Element).closest<HTMLElement>(".ui-tree-row");

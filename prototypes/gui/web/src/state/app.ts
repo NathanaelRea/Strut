@@ -1520,8 +1520,8 @@ export function createApp(
     setOpenGuard(fn) {
       openGuard = fn;
     },
-    revealSource({ line, column }) {
-      patch("edit", { reveal: { line, column, seq: ++revealSeq } });
+    revealSource({ path, line, column }) {
+      patch("edit", { reveal: { path, line, column, seq: ++revealSeq } });
     },
     /** Load engine metadata, catalog and history at startup. */
     async init() {

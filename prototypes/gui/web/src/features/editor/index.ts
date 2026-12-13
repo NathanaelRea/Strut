@@ -899,26 +899,62 @@ function mount(root, shared) {
       },
     ),
   );
-  // Another panel asked to show a line (app.revealSource): each new seq moves the caret there.
-  let revealSeq = app.getState().edit.reveal?.seq ?? 0;
+  // Requests belong to the entry script even while the editor shows an included file.
+  // Wait for the requested buffer, and discard jumps superseded during a file read.
+  const initialReveal = shared.getState().edit.reveal;
+  let pendingReveal = null;
+  function revealWhenReady() {
+    const target = pendingReveal;
+    if (!target) return;
+    const s = app.getState();
+    if (s.script?.path !== target.path) {
+      pendingReveal = null;
+      return;
+    }
+    if (s.source.status === "loading") return;
+    pendingReveal = null;
+    if (s.source.status !== "ready") return;
+    requestAnimationFrame(() => {
+      if (shared.getState().edit.reveal !== target.request || loadedPath !== target.path || body.hidden)
+        return;
+      const { line: savedLine, column } = target.request;
+      let line = savedLine;
+      if (target.request.path) {
+        // A local edit may have moved the definition. Only follow an unambiguous match.
+        const original = s.source.data.text.split("\n")[savedLine - 1];
+        if (original === undefined || lines[savedLine - 1] !== original) {
+          const match = original?.trim() ? lines.indexOf(original) : -1;
+          if (match < 0 || lines.lastIndexOf(original) !== match) {
+            ui.showToast({
+              tone: "info",
+              title: "Definition line has changed",
+              message: "The model refers to line " + savedLine + " of the saved file.",
+            });
+            return;
+          }
+          line = match + 1;
+        }
+      }
+      gotoLine(line);
+      if (column > 0) {
+        const offset = starts[Math.min(lines.length, line) - 1] + column - 1;
+        ta.setSelectionRange(offset, offset);
+        updateCaret();
+      }
+    });
+  }
   cleanups.push(
-    app.select(
+    app.select((s) => s.source, revealWhenReady),
+    shared.select(
       (s) => s.edit.reveal,
-      (reveal) => {
-        if (!reveal || reveal.seq === revealSeq) return;
-        revealSeq = reveal.seq;
+      (request, state) => {
+        pendingReveal = null;
+        if (!request || request === initialReveal || !state.script) return;
         showEditor();
-        requestAnimationFrame(() =>
-          requestAnimationFrame(() => {
-            if (body.hidden || !lines.length) return;
-            gotoLine(reveal.line);
-            if (reveal.column > 0) {
-              const line = Math.min(lines.length, reveal.line) - 1;
-              ta.setSelectionRange(starts[line] + reveal.column - 1, starts[line] + reveal.column - 1);
-              updateCaret();
-            }
-          }),
-        );
+        const path = request.path ?? state.script.path;
+        pendingReveal = { path, request };
+        void files.open(path);
+        revealWhenReady();
       },
     ),
   );

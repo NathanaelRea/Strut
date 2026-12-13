@@ -24,6 +24,80 @@ from strut_gui.engine.strut_py import StrutPython, find_python
 
 
 class ProbeTest(unittest.TestCase):
+    def check_property_sources(self, engine, root, entry_name, helper_name):
+        script = root / entry_name
+        helper = root / helper_name
+        properties = engine.model_properties(engine.inspect(script))
+        materials = {(row["kind"], row["tag"]): row for row in properties["materials"]}
+        for kind, tag, line in (
+            ("uniaxial", "1", 4),
+            ("uniaxial", "2", 4),
+            ("nd", "1", 5),
+            ("nd", "2", 5),
+        ):
+            self.assertEqual(
+                materials[kind, tag]["source"], {"path": str(helper), "line": line}
+            )
+        self.assertNotIn("source", materials["uniaxial", "3"])
+        self.assertEqual(
+            properties["sections"][0]["source"], {"path": str(helper), "line": 6}
+        )
+        self.assertEqual(
+            properties["transforms"][0]["source"], {"path": str(script), "line": 5}
+        )
+
+    def test_tcl_property_sources(self):
+        try:
+            engine = ProbeEngine(StrutCLI(find_strut()))
+        except SystemExit as exc:
+            self.skipTest(str(exc))
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            (root / "model.tcl").write_text("""model BasicBuilder -ndm 2 -ndf 3
+node 1 0 0
+source {mats é.tcl}
+set tag 1
+geomTransf Linear $tag
+set command {uniaxialMaterial Elastic 3 100}
+eval $command
+""")
+            (root / "mats é.tcl").write_text("""set kind Elastic
+proc defineMaterials {kind} {
+    foreach tag {1 2} {
+        uniaxialMaterial $kind $tag 200
+        nDMaterial ElasticIsotropic $tag 200 0.2
+        section Elastic $tag 200 2 3
+    }
+}
+defineMaterials $kind
+""")
+            self.check_property_sources(engine, root, "model.tcl", "mats é.tcl")
+
+    def test_python_property_sources(self):
+        interpreter = find_python(None)
+        if interpreter is None:
+            self.skipTest("Strut Python is unavailable")
+        engine = ProbeEngine(StrutPython(interpreter))
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            (root / "model.py").write_text("""import openseespy.opensees as ops
+ops.model("basic", "-ndm", 2, "-ndf", 3)
+ops.node(1, 0, 0)
+import materials
+ops.geomTransf("Linear", 1)
+exec("ops.uniaxialMaterial('Elastic', 3, 100)")
+""")
+            (
+                root / "materials.py"
+            ).write_text("""from openseespy.opensees import nDMaterial, section, uniaxialMaterial
+kind = "Elastic"
+for tag in (1, 2):
+    uniaxialMaterial(kind, tag, 200)
+    nDMaterial("ElasticIsotropic", tag, 200, .2)
+    section(kind, tag, 200, 2, 3)
+""")
+            self.check_property_sources(engine, root, "model.py", "materials.py")
+
     def test_python_material_preview_across_batches(self):
         interpreter = find_python(None)
         if interpreter is None:

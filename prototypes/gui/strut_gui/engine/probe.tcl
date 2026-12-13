@@ -1,6 +1,22 @@
 namespace eval ::strut_gui {
     variable domain 0
     variable coupons {}
+    variable propertySources {}
+    proc property_source {name cmd code result op} {
+        variable propertySources
+        set tag [lindex $cmd 2]
+        if {$code != 0 || ![string is integer -strict $tag]} { return }
+        # Tcl_GetIntFromObj passes a signed 32-bit tag to the solver.
+        set tag [expr {(($tag + 0x80000000) & 0xffffffff) - 0x80000000}]
+        set key [list $name $tag]
+        # The trace invocation occupies the frame immediately above this one.
+        set frame [info frame -2]
+        if {[dict exists $frame file]} {
+            dict set propertySources $key [list [dict get $frame file] [dict get $frame line]]
+        } else {
+            dict unset propertySources $key
+        }
+    }
     proc coupon {cmd code result op} {
         variable coupons
         if {$code != 0} return
@@ -375,6 +391,12 @@ namespace eval ::strut_gui {
         }
         variable coupons
         dict for {tag args} $coupons {puts $stream "coupon\t$tag\t[join $args \t]"}
+        variable propertySources
+        dict for {key location} $propertySources {
+            lassign $key name tag
+            lassign $location file line
+            puts $stream "property-source\t$name\t$tag\t[hex $file]\t$line"
+        }
         definitions $stream
         dict for {pattern _} $patterns {
             if {[catch {getNodeLoadTags $pattern} tags] || ![llength $tags]} { continue }
@@ -638,6 +660,7 @@ namespace eval ::strut_gui {
         set ::strut_gui::wallElements {}
         set ::strut_gui::planarElements {}
         set ::strut_gui::coupons {}
+        set ::strut_gui::propertySources {}
         set sectionBases {}
         set springDirections {}
         set series {}
@@ -694,6 +717,11 @@ foreach command {algorithm test wipeAnalysis} {
     }
 }
 trace add execution uniaxialMaterial leave ::strut_gui::coupon
+foreach command {uniaxialMaterial nDMaterial section geomTransf} {
+    if {[llength [info commands $command]]} {
+        trace add execution $command leave [list ::strut_gui::property_source $command]
+    }
+}
 trace add execution section enter ::strut_gui::section_enter
 trace add execution section leave ::strut_gui::section_leave
 trace add execution pattern enter ::strut_gui::pattern_enter

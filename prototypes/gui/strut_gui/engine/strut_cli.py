@@ -905,11 +905,25 @@ def read_model(workdir, data):
     planar = {}
     recipes = defaultdict(list)
     coupons = {}
+    property_sources = {}
+    source_paths = {}
     for line in metadata.decode().splitlines():
         category, *fields = line.split("\t")
         if category == "coupon":
             tag, *args = fields
             coupons[tag] = args
+        elif category == "property-source":
+            command, tag, path_hex, number = fields
+            if path_hex not in source_paths:
+                source_paths[path_hex] = None
+                with suppress(OSError, ValueError, RuntimeError):
+                    path = Path(os.fsdecode(bytes.fromhex(path_hex)))
+                    if path.is_absolute():
+                        path = path.resolve(strict=True)
+                        if path.is_file() and not path.is_relative_to(workdir):
+                            source_paths[path_hex] = str(path)
+            if (path := source_paths[path_hex]) and int(number) > 0:
+                property_sources[command, tag] = {"path": path, "line": int(number)}
         elif category == "constraint":
             kind, retained, follower = fields
             constraints[kind, int(retained)].append(int(follower))
@@ -996,13 +1010,17 @@ def read_model(workdir, data):
     source = model["properties"]
     properties = {
         "materials": [
-            {**property_row(row), "kind": kind}
-            for key, kind in (("uniaxialMaterials", "uniaxial"), ("ndMaterials", "nd"))
+            {**property_row(row, command, property_sources), "kind": kind}
+            for key, kind, command in (
+                ("uniaxialMaterials", "uniaxial", "uniaxialMaterial"),
+                ("ndMaterials", "nd", "nDMaterial"),
+            )
             for row in source.get(key, [])
         ],
         "sections": [],
         "transforms": [
-            property_row(row) for row in source.get("crdTransformations", [])
+            property_row(row, "geomTransf", property_sources)
+            for row in source.get("crdTransformations", [])
         ],
     }
     for m in properties["materials"]:
@@ -1027,7 +1045,7 @@ def read_model(workdir, data):
             )
     fibers = {}
     for row in source.get("sections", []):
-        section = property_row(row)
+        section = property_row(row, "section", property_sources)
         tag = section["tag"]
         if tag in shell_layers:
             section["layers"] = shell_layers[tag]
@@ -1244,8 +1262,12 @@ def add_loads(nodes, pattern, tags, values):
         at = end
 
 
-def property_row(row):
-    return {**row, "tag": str(row["name"])}
+def property_row(row, command, property_sources):
+    tag = str(row["name"])
+    result = {**row, "tag": tag}
+    if (location := property_sources.get((command, tag))) is not None:
+        result["source"] = location
+    return result
 
 
 def patch_outline(command):

@@ -66,6 +66,7 @@ export type Property = {
   tag: string;
   type: string;
   kind?: string;
+  source?: { path: string; line: number };
   cyclicTest?: [number, number][];
   fiberCount?: number;
   fibers?: Fiber[];

@@ -38,7 +38,11 @@ type MockScript = Omit<Script, "name"> & {
   guard?: boolean;
   source?: string;
 };
-type MockModel = ReturnType<typeof build> & { towerMemberLoads?: boolean; modeCount?: number };
+type MockModel = ReturnType<typeof build> & {
+  scriptPath?: string;
+  towerMemberLoads?: boolean;
+  modeCount?: number;
+};
 interface MockRun extends Omit<RunInfo, "frames" | "outcome"> {
   script: MockScript;
   outcome: RunOutcome;
@@ -351,6 +355,19 @@ const GROUPS = [
   "benchmarks",
 ];
 const SCRIPTS = [...BASE];
+const mockDefinitions = {
+  materials: [
+    "uniaxialMaterial Steel02 1 345 200000 0.01 18 0.925 0.15",
+    "uniaxialMaterial Concrete02 2 -35 -0.002 -7 -0.006 0.1 3 200",
+    "nDMaterial ElasticIsotropic 3 30000 0.2",
+  ],
+  sections: [
+    "section Fiber 1 { ... }",
+    "section Fiber 2 { ... }",
+    "section ElasticMembranePlateSection 3 30000 0.2 0.25 0",
+  ],
+  transforms: ["geomTransf Linear 1", "geomTransf PDelta 2 0 1 0"],
+};
 const tclIncludes = ["examples/frames/library.tcl", "examples/frames/loads.tcl"];
 BASE[0].includes = tclIncludes;
 SCRIPTS.push(
@@ -361,7 +378,7 @@ SCRIPTS.push(
     role: "included",
     includedBy: [BASE[0].path],
     roots: [BASE[0].path],
-    source: "proc frameMaterial {} { return 1 }\n",
+    source: ["proc frameMaterial {} { return 1 }", ...mockDefinitions.materials, ""].join("\n"),
   },
   {
     path: tclIncludes[1],
@@ -424,6 +441,8 @@ function sourceFor(s, g) {
     `model BasicBuilder -ndm ${g ? g.ndm : 3} -ndf ${g && g.ndm === 2 ? 3 : 6}`,
   ];
   if (!g) return [...lines, "uniaxialMaterial Steel02 1 $Fy $E 0.01", "# $Fy is never set", ""].join("\n");
+  if (!s.includes?.includes(tclIncludes[0])) lines.push(...mockDefinitions.materials);
+  lines.push(...mockDefinitions.sections, ...mockDefinitions.transforms);
   const shown = Math.min(g.nodeIds.length, 40);
   for (let i = 0; i < shown; i++)
     lines.push(
@@ -789,7 +808,12 @@ export function createMockApi({
     return models.get(id);
   }
   function scriptModel(s) {
-    return s.model === "broken" ? null : getModel(s.model === "domains" ? "frame" : s.model);
+    if (s.model === "broken") return null;
+    // Share the geometry, but each entry script has its own definition locations.
+    const base = getModel(s.model === "domains" ? "frame" : s.model);
+    const modelId = base.modelId + ":" + s.path;
+    if (!models.has(modelId)) models.set(modelId, { ...base, modelId, scriptPath: s.path });
+    return models.get(modelId);
   }
   function publicModel(m: MockModel) {
     engineeringModel(m);
@@ -1493,8 +1517,23 @@ export function createMockApi({
       };
     },
     properties(id) {
-      model(id);
-      return { materials: MATERIALS, sections: SECTIONS, transforms: TRANSFORMS };
+      const m = model(id);
+      const entry = m.scriptPath && script(m.scriptPath);
+      function located(rows, group: keyof typeof mockDefinitions) {
+        if (!entry) return rows;
+        const file =
+          group === "materials" && entry.includes?.includes(tclIncludes[0]) ? script(tclIncludes[0]) : entry;
+        const lines = (sources.get(file.path)?.text ?? sourceFor(file, m.geometry)).split("\n");
+        return rows.map((row, i) => {
+          const line = lines.indexOf(mockDefinitions[group][i]) + 1;
+          return line ? { ...row, source: { path: file.path, line } } : row;
+        });
+      }
+      return {
+        materials: located(MATERIALS, "materials"),
+        sections: located(SECTIONS, "sections"),
+        transforms: located(TRANSFORMS, "transforms"),
+      };
     },
     section(id, tag) {
       model(id);

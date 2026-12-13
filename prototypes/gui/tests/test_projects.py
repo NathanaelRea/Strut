@@ -143,6 +143,10 @@ analyze 2
                     run.condition.wait_for(lambda run=run: run.status != "running", 10)
                 )
             self.assertEqual(run.status, "completed", run.info())
+            self.assertEqual(
+                self.workspace.model_properties(run.model_id)["materials"][0]["source"],
+                {"path": str(self.model.resolve()), "line": 7},
+            )
             displacement = run.history(2)
             reactions = run.reactions()
             for name, values in [

@@ -18,6 +18,8 @@ from pathlib import Path
 from time import sleep
 from types import ModuleType
 
+PROPERTY_COMMANDS = ("uniaxialMaterial", "nDMaterial", "section", "geomTransf")
+
 
 class Inspected(BaseException):
     pass
@@ -162,6 +164,7 @@ class Probe:
         self.regions = {}
         self.recipes = {}
         self.coupons = {}
+        self.property_sources = {}
         self.section = None
         self.section_bases = {}
         self.springs = {}
@@ -253,6 +256,10 @@ class Probe:
         with self.file("metadata", "txt", self.domain).open("w") as stream:
             for tag, args in self.coupons.items():
                 self.row(stream, "coupon", tag, *args)
+            for (name, tag), (file, line) in self.property_sources.items():
+                self.row(
+                    stream, "property-source", name, tag, os.fsencode(file).hex(), line
+                )
             for tag, recipes in self.recipes.items():
                 for name, args in recipes:
                     self.row(stream, "fiber", tag, name, *args)
@@ -432,6 +439,17 @@ class Probe:
                 self.user_recorders.clear()
                 return None
             result = original(*args, **kwargs)
+            if name in PROPERTY_COMMANDS and len(args) >= 2:
+                with suppress(TypeError):
+                    # The solver converts property tags to signed 32-bit integers.
+                    tag = (integer_index(args[1]) + 2**31) % 2**32 - 2**31
+                    key = name, tag
+                    frame = sys._getframe(1)
+                    file = frame.f_code.co_filename
+                    if os.path.isabs(file):
+                        self.property_sources[key] = file, frame.f_lineno
+                    else:
+                        self.property_sources.pop(key, None)
             self.record(name, args)
             return result
 
@@ -618,8 +636,7 @@ def main():
             "loadConst",
             "pattern",
             "region",
-            "uniaxialMaterial",
-            "section",
+            *PROPERTY_COMMANDS,
             "patch",
             "layer",
             "element",
