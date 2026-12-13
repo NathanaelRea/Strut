@@ -411,7 +411,10 @@ struct OpenSeesSession:
                 stage.analysis.constraints_tag = constraint_handler_tag(self.open_constraints)
             require(
                 stage.analysis.constraints == self.open_constraints
-                or stage.analysis.constraints_tag == ConstraintHandlerTag.Penalty
+                or (
+                    not self.open_lagrange_overlay
+                    and stage.analysis.constraints_tag == ConstraintHandlerTag.Penalty
+                )
                 or (
                     self.open_lagrange_overlay
                     and stage.analysis.constraints_tag == ConstraintHandlerTag.Lagrange

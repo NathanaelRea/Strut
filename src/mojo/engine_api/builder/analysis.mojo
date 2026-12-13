@@ -405,7 +405,10 @@ def can_stage_diaphragm_lagrange(self: CaseBuilder, stage: StageInput) -> Bool:
         or len(self.input.mp_constraints) == 0
         or len(self.input.equation_constraints) != 0
         or len(stage.pattern.sp_constraints) != 0
-        or len(stage.additional_plain_patterns) != 0
+        or (
+            stage.analysis.integrator_tag != IntegratorTypeTag.LoadControl
+            and len(stage.additional_plain_patterns) != 0
+        )
     ):
         return False
     var constrained = Set[Int]()

@@ -1020,8 +1020,10 @@ For 3D frames with disjoint rigid diaphragms, a static Lagrange analysis
 can precede a Transformation analysis in the same domain. The multiplier
 equations participate in LoadControl and DisplacementControl. Switching
 to Transformation preserves the committed element state and frozen loads.
-This path excludes mixed constraint types, pattern SP constraints and
-additional simultaneous Plain patterns. The reference runner passes
+This path excludes mixed constraint types and pattern SP constraints.
+LoadControl also supports simultaneous Plain patterns with distinct time
+series. DisplacementControl requires a single reference pattern.
+The reference runner passes
 the requested constraint handler directly to OpenSees 3.8.0.
 
 Unsupported commands and forms exit with status 1 and name the command on

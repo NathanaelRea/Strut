@@ -552,10 +552,12 @@ def _transient_residual(
         # each element's current-stiffness Rayleigh force. The algorithm's own
         # tangent can still be from the previous trial or the initial state.
         if mats.use_current_k_damp:
+            mats.support_k_current = mats.assembler.support_values.copy()
             if len(mats.k_link_all) > 0:
-                _assemble_link_filter_pair(
+                var support_adjustment = _assemble_link_filter_pair(
                     assembly_model, assembly_state, mats, u, elem_free_pool, F_link_scratch
                 )
+                _apply_rayleigh_support_adjustment(mats.support_k_current, support_adjustment)
                 link_filtered_values(
                     mats.k_current_damp,
                     mats.assembler.values,
@@ -564,8 +566,6 @@ def _transient_residual(
                 )
             else:
                 copy_values(mats.k_current_damp, mats.assembler.values)
-            if len(mats.assembler.support_values) > 0:
-                mats.support_k_current = mats.assembler.support_values.copy()
         if not assemble_tangent:
             mats.assembler.values = saved_matrix^
             mats.assembler.support_values = saved_support^
@@ -1354,9 +1354,8 @@ def _assemble_link_filter_pair(
     u: List[Float64],
     elem_free_pool: List[Int],
     mut F_link_scratch: List[Float64],
-):
-    """Assemble all-link and Rayleigh-participating-link tangents into
-    `mats.k_link_all` / `mats.k_link_rayleigh` (assembler target restored)."""
+) -> List[Float64]:
+    """Assemble the link tangents for Rayleigh damping and return their support adjustment."""
     ref typed_elements = assembly_model.typed_elements
     ref shell_cache = assembly_state.shell_cache
     ref elem_dof_offsets = assembly_model.elem_dof_offsets
@@ -1436,9 +1435,15 @@ def _assemble_link_filter_pair(
         F_link_scratch,
     )
     swap(mats.assembler.values, mats.k_link_rayleigh)
-    for i in range(len(support_tangent)):
-        support_tangent[i] += mats.assembler.support_values[i] - support_link_all[i]
+    for i in range(len(support_link_all)):
+        support_link_all[i] = mats.assembler.support_values[i] - support_link_all[i]
     mats.assembler.support_values = support_tangent^
+    return support_link_all^
+
+
+def _apply_rayleigh_support_adjustment(mut tangent: List[Float64], adjustment: List[Float64]):
+    for i in range(len(tangent)):
+        tangent[i] += adjustment[i]
 
 
 def run_transient_nonlinear(
@@ -2224,14 +2229,6 @@ def run_transient_nonlinear(
         rayleigh_beta_k_init != 0.0 or need_initial_tangent
     )
     var need_comm_damp_tangent = need_link_rayleigh_filter and rayleigh_beta_k_comm != 0.0
-    # The iteration's link filter feeds the current-stiffness term. It also
-    # takes the excluded links out of the support columns of imposed motions.
-    # The committed-stiffness term copies those columns at commit when no
-    # sweep assembles the accepted state again, as when NormUnbalance accepts.
-    var need_iteration_link_filter = need_link_rayleigh_filter and (
-        need_current_damp_tangent
-        or (need_comm_damp_tangent and not use_penalty and len(mats.supports.dofs) > 0)
-    )
     var backend = LinearSolverBackend()
     backend.use_rocking_umfpack = (has_rocking or rate_umfpack) and has_rocking_umfpack()
     if not uses_explicit_diagonal:
@@ -2445,8 +2442,9 @@ def run_transient_nonlinear(
             shell_cache.shell,
             False,
         )
+    var initial_support_adjustment: List[Float64] = []
     if need_link_rayleigh_filter:
-        _assemble_link_filter_pair(
+        initial_support_adjustment = _assemble_link_filter_pair(
             model.assembly,
             domain.assembly,
             mats,
@@ -2461,11 +2459,11 @@ def run_transient_nonlinear(
                 mats.k_link_all,
                 mats.k_link_rayleigh,
             )
-    else:
-        if need_comm_damp_tangent:
-            copy_values(mats.k_comm_damp, mats.k_comm)
+            _apply_rayleigh_support_adjustment(mats.support_k_comm, initial_support_adjustment)
     if rayleigh_beta_k_init != 0.0:
         mats.support_k_init = mats.assembler.support_values.copy()
+        if need_link_rayleigh_filter:
+            _apply_rayleigh_support_adjustment(mats.support_k_init, initial_support_adjustment)
         replace_wall3d_rayleigh(
             mats,
             typed_elements,
@@ -3172,30 +3170,28 @@ def run_transient_nonlinear(
                     )
                     profile.close(PROFILE_FRAME_CONSTRAINTS)
                 reaction_internal_current = True
-                # Only the current-stiffness Rayleigh term reads the filtered
-                # link matrices here. The filtered support columns also reach
-                # the committed-stiffness term at commit. The main assembly has
-                # already set every link at this displacement.
-                if need_iteration_link_filter:
-                    _assemble_link_filter_pair(
-                        model.assembly,
-                        domain.assembly,
-                        mats,
-                        u,
-                        elem_free_pool,
-                        F_link_scratch,
-                    )
-                    if need_current_damp_tangent:
+                if mats.use_current_k_damp:
+                    mats.support_k_current = mats.assembler.support_values.copy()
+                    if need_link_rayleigh_filter:
+                        var support_adjustment = _assemble_link_filter_pair(
+                            model.assembly,
+                            domain.assembly,
+                            mats,
+                            u,
+                            elem_free_pool,
+                            F_link_scratch,
+                        )
                         link_filtered_values(
                             mats.k_current_damp,
                             mats.assembler.values,
                             mats.k_link_all,
                             mats.k_link_rayleigh,
                         )
-                elif mats.use_current_k_damp:
-                    copy_values(mats.k_current_damp, mats.assembler.values)
-                if rayleigh_beta_k != 0.0 and len(mats.assembler.support_values) > 0:
-                    mats.support_k_current = mats.assembler.support_values.copy()
+                        _apply_rayleigh_support_adjustment(
+                            mats.support_k_current, support_adjustment
+                        )
+                    else:
+                        copy_values(mats.k_current_damp, mats.assembler.values)
                 var refresh_material_damping = has_trial_material_damping and (
                     (
                         attempt_algorithm_mode == NonlinearAlgorithmMode.Newton
@@ -4260,9 +4256,6 @@ def run_transient_nonlinear(
                         mats.element_rayleigh_support_committed,
                     )
                 copy_values(mats.k_comm, mats.assembler.values)
-                # The support columns of the last assembly. The iteration's link
-                # filter has already filtered them unless a later assembly
-                # replaced them. The commit-time filter below comes too late.
                 mats.support_k_comm = mats.assembler.support_values.copy()
                 mats.ssp_quad_up_rayleigh.capture_committed(
                     mats.assembler, shell_cache, elem_dof_offsets, elem_free_pool
@@ -4285,10 +4278,8 @@ def run_transient_nonlinear(
                     shell_cache.shell,
                     False,
                 )
-                # The committed-stiffness Rayleigh term is the only reader of
-                # the filtered link matrices at commit.
                 if need_comm_damp_tangent:
-                    _assemble_link_filter_pair(
+                    var support_adjustment = _assemble_link_filter_pair(
                         model.assembly,
                         domain.assembly,
                         mats,
@@ -4302,6 +4293,7 @@ def run_transient_nonlinear(
                         mats.k_link_all,
                         mats.k_link_rayleigh,
                     )
+                    _apply_rayleigh_support_adjustment(mats.support_k_comm, support_adjustment)
         profile.open(PROFILE_FRAME_UNIAXIAL_COMMIT_ALL)
         if len(mats.updating_shell_masses) > 0:
             _update_nonlinear_shell_mass(mats, shell_cache, u)

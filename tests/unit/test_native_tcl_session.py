@@ -650,3 +650,112 @@ for {set i 0} {$i < 4} {incr i} {
         assert row[1:4] == pytest.approx(
             (displacement, -0.0065, -32.0), rel=0.0, abs=1e-12
         )
+
+
+def test_lagrange_diaphragm_load_control_with_two_plain_patterns(driver, tmp_path):
+    source = tmp_path / "lagrange_two_patterns.tcl"
+    source.write_text("""\
+wipe
+model basic -ndm 3 -ndf 6
+node 1 1 0 0
+node 2 1 0 3
+node 3 0 0 3
+fix 1 1 1 1 1 1 1
+fix 3 0 0 1 1 1 0
+geomTransf Linear 1 0 1 0
+element elasticBeamColumn 1 1 2 1.0 3000 1000 0.1 0.1 0.1 1
+rigidDiaphragm 3 3 2
+timeSeries Linear 1
+pattern Plain 1 1 { load 2 1 1 -20 0 0 0 }
+constraints Lagrange
+numberer RCM
+system BandGeneral
+test NormDispIncr 1e-12 30
+algorithm Newton
+integrator LoadControl 0.25
+analysis Static
+if {[analyze 1] != 0} {error "first static step failed"}
+puts "step [systemSize] [getTime] [nodeDisp 2 1]"
+timeSeries Linear 2 -factor 2
+pattern Plain 2 2 { load 2 2 0 -10 0 0 0 }
+if {[analyze 1] != 0} {error "second static step failed"}
+puts "step [systemSize] [getTime] [nodeDisp 2 1]"
+""")
+    result = subprocess.run(
+        [
+            driver,
+            "--interactive-tcl",
+            source,
+            "--output",
+            tmp_path,
+            "--replay-mode",
+            "live",
+        ],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    history = [
+        tuple(map(float, line.split()[1:]))
+        for line in result.stdout.splitlines()
+        if line.startswith("step ")
+    ]
+    assert len(history) == 2
+    assert history[0] == pytest.approx((30, 0.25, 0.0075))
+    assert history[1] == pytest.approx((30, 0.5, 0.075))
+
+
+def test_excluded_rayleigh_links_with_imposed_support_velocity(driver, tmp_path):
+    source = tmp_path / "support_rayleigh.tcl"
+    model = """\
+wipe
+model basic -ndm 2 -ndf 2
+node 1 0 0
+node 2 0 0 -mass 1 0
+node 3 0 0 -mass 2 0
+fix 1 1 1
+fix 2 0 1
+fix 3 0 1
+uniaxialMaterial Steel01 1 0.1 80 0.05
+element zeroLength 1 1 2 -mat 1 -dir 1 -doRayleigh 0
+element zeroLength 2 2 3 -mat 1 -dir 1 -doRayleigh 0
+constraints Transformation
+numberer Plain
+system BandGeneral
+test EnergyIncr 1e-10 12
+algorithm Newton
+rayleigh 0 {current} 0 {committed}
+integrator Newmark .5 .25
+analysis Transient
+eigen 1
+timeSeries Trig 1 0 1 1 -factor 0.3
+timeSeries Constant 2 -factor 0.3
+pattern MultipleSupport 1 {{
+    groundMotion 1 Plain -vel 2
+    imposedMotion 1 1 1
+}}
+pattern Plain 2 1 {{load 2 3 0}}
+recorder Node -precision 16 -time -file motion.out -node 2 -dof 1 disp
+analyze 4 .1
+"""
+    histories = []
+    for current, committed in [(0, 0), (0.05, 0), (0, 0.05)]:
+        source.write_text(model.format(current=current, committed=committed))
+        output = tmp_path / f"rayleigh_{current}_{committed}"
+        subprocess.run(
+            [driver, "--input-tcl", source, "--output", output],
+            cwd=tmp_path,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        history = [
+            tuple(map(float, line.split()))
+            for line in (output / "motion.out").read_text().splitlines()
+        ]
+        assert [time for time, _ in history] == pytest.approx([0.1, 0.2, 0.3, 0.4])
+        histories.append([disp for _, disp in history])
+    baseline, current, committed = histories
+    assert current == pytest.approx(baseline, rel=0.0, abs=1e-12)
+    assert committed == pytest.approx(baseline, rel=0.0, abs=1e-12)
