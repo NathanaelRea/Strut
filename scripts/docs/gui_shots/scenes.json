@@ -940,15 +940,16 @@
         576,
         720
       ],
-      "zoom": 0.415,
+      "zoom": 0.34,
       "projection": "perspective"
     },
     "layout": {
       "tabs": {
+        "left": "browser",
         "right": "inspector"
       },
       "collapsed": {
-        "left": true,
+        "left": false,
         "right": false,
         "bottom": true
       },
@@ -956,6 +957,11 @@
         "right": 460
       }
     },
+    "click": [
+      "[data-id='g:sections'][aria-expanded='false'] [data-twisty]",
+      "[data-id='g:materials'][aria-expanded='false'] [data-twisty]",
+      ".ui-tree-row[data-id^='p:materials:'][data-id$=':3']"
+    ],
     "waitSelector": ".insp-fibre-canvas",
     "reveal": ".insp-fibre",
     "units": {

@@ -1,4 +1,4 @@
-# Strut
+# 🔥 Strut 🔥
 
 **Nonlinear structural analysis, 100x faster than OpenSees.**
 
@@ -30,7 +30,11 @@ Find the storey with the largest drift, then scrub through the load history to s
 
 <img src="docs/images/gui/tower-storeys.png" alt="Twelve-storey frame at step 50 with storey shear, overturning moment, local drift and translation plotted against height">
 
-Select a member to inspect end forces or trace a recorded fibre’s stress–strain loop. Double-click a material to jump to its definition in the script. [GUI guide](gui/README.md)
+Select a column to see its fibre section in the Inspector. In the Model tree, select a material to preview its stress–strain curve or double-click it to jump to its definition in the script.
+
+<img src="docs/images/gui/fibre-section.png" alt="Model tree and Steel02 stress–strain preview on the left, an eight-storey frame in the centre and the selected column’s 582 fibres in the Inspector on the right">
+
+You can also inspect member end forces and trace a recorded fibre’s stress–strain loop. [GUI guide](gui/README.md)
 
 ## Engine
 
