@@ -1,6 +1,12 @@
 import numpy as np
 import pytest
-from strut import opensees as ops
+
+
+@pytest.fixture(scope="module")
+def ops():
+    from strut import opensees
+
+    return opensees
 
 
 def _configure_cantilever(module, properties, flange_thickness=0.035, axial_load=0.0):
@@ -55,7 +61,7 @@ def _cantilever_history(module, properties, **section_options):
         module.wipe()
 
 
-def test_grouped_wide_flange_sensitivity_through_yield():
+def test_grouped_wide_flange_sensitivity_through_yield(ops):
     pinned = pytest.importorskip("openseespy.opensees")
 
     properties = (
@@ -77,7 +83,7 @@ def test_grouped_wide_flange_sensitivity_through_yield():
     )
 
 
-def test_planar_fiber_sensitivity_rejects_integrator_change(capsys):
+def test_planar_fiber_sensitivity_rejects_integrator_change(capsys, ops):
     ops.wipe()
     try:
         _configure_cantilever(ops, (("d",),))
@@ -98,7 +104,7 @@ def test_planar_fiber_sensitivity_rejects_integrator_change(capsys):
         ops.wipe()
 
 
-def test_planar_fiber_sensitivity_combines_section_and_material_targets():
+def test_planar_fiber_sensitivity_combines_section_and_material_targets(ops):
     pinned = pytest.importorskip("openseespy.opensees")
     properties = (("d",), ("Fy",), ("d", "Fy"), ("Fy", "d"))
 
@@ -112,7 +118,7 @@ def test_planar_fiber_sensitivity_combines_section_and_material_targets():
     )
 
 
-def test_planar_fiber_zero_web_sensitivity_tracks_axial_stress():
+def test_planar_fiber_zero_web_sensitivity_tracks_axial_stress(ops):
     pinned = pytest.importorskip("openseespy.opensees")
     properties = (("d",), ("tf",), ("tw",), ("Fy",))
     options = {"flange_thickness": 0.25, "axial_load": 31.0}
