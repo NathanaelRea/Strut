@@ -296,7 +296,16 @@ def test_parity_case(case_path: Path, tmp_path: Path):
                 text=True,
                 errors="replace",
             )
-            if result.returncode and diagnostic in result.stdout:
+            # A later known mismatch must not hide a new first failure.
+            failures = result.stdout.partition("PARITY FAILED\n")[2].splitlines()
+            if (
+                result.returncode == 1
+                and failures[:1] == [diagnostic]
+                and all(
+                    line in failures
+                    for line in manifest.get("additional_parity_errors", [])
+                )
+            ):
                 raise ExpectedParityError(diagnostic)
             assert result.returncode == 0, result.stdout
             return

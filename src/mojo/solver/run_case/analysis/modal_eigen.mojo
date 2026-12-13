@@ -1,3 +1,4 @@
+from solver.generalized_eigen import dense_generalized_modes, sorted_eigen_indices
 from solver.rocking_arpack import has_rocking_arpack, solve_rocking_arpack
 from solver.reorder import single_rank_equations
 from tag_types import NumbererTag
@@ -242,27 +243,6 @@ def _solve_assembled_sparse_modes(
     return sparse_pattern_eigen(pattern, stiffness, mass, num_modes)
 
 
-def _sorted_indices_ascending(values: List[Float64]) -> List[Int]:
-    var n = len(values)
-    var idx: List[Int] = []
-    idx.resize(n, 0)
-    for i in range(n):
-        idx[i] = i
-    for i in range(n):
-        var min_i = i
-        var min_v = values[idx[i]]
-        for j in range(i + 1, n):
-            var v = values[idx[j]]
-            if v < min_v:
-                min_v = v
-                min_i = j
-        if min_i != i:
-            var tmp = idx[i]
-            idx[i] = idx[min_i]
-            idx[min_i] = tmp
-    return idx^
-
-
 def _zero_dense_matrix(rows: Int, cols: Int) -> List[List[Float64]]:
     var out: List[List[Float64]] = []
     for _ in range(rows):
@@ -468,6 +448,7 @@ def run_modal_eigen(
     stage_free: Optional[Pointer[List[Int], ImmUntrackedOrigin]] = None,
     stage_constrained: Optional[Pointer[List[Bool], ImmUntrackedOrigin]] = None,
     rocking_arpack: Bool = False,
+    arpack_selection: Bool = True,
 ) raises -> List[Float64]:
     ref id_to_index = model.assembly.id_to_index
     var ndf = model.assembly.ndf
@@ -503,7 +484,7 @@ def run_modal_eigen(
         ndm == 3 or finite_modes or len(shell_cache.quads) > 0
     )
     var sparse_modes = SparseEigenModes()
-    var arpack_modes: List[List[Float64]] = []
+    var solved_modes: List[List[Float64]] = []
     var use_reference_arpack = (
         rocking_arpack
         and not standard
@@ -543,7 +524,9 @@ def run_modal_eigen(
     else:
         if use_reference_arpack:
             shell_cache.continuum.use_committed_rocking_tangent(True)
-        var K = assemble_global_stiffness_typed[use_cached_frame2d_tangent=True](
+        var K = assemble_global_stiffness_typed[
+            use_cached_frame2d_tangent=True, use_sfi_mvlem_current_tangent=True
+        ](
             model.assembly,
             domain.assembly,
             u,
@@ -570,7 +553,7 @@ def run_modal_eigen(
             jacobi_symmetric_eigen(
                 K_ff, eigvals_raw, eigvecs, 8 * free_count * free_count, scale * 1.0e-15
             )
-            order = _sorted_indices_ascending(eigvals_raw)
+            order = sorted_eigen_indices(eigvals_raw)
         else:
             var M_f: List[Float64] = []
             M_f.resize(free_count, 0.0)
@@ -646,7 +629,7 @@ def run_modal_eigen(
                     var shape = List[Float64](length=free_count, fill=0.0)
                     for i in range(free_count):
                         shape[free_index[numbering[i]]] = modes[1][k][i]
-                    arpack_modes.append(shape^)
+                    solved_modes.append(shape^)
             elif not reciprocal_eigenvalues:
                 var msmall = 1.0e-10
                 var mass_floor = max_mass * 1.0e-12
@@ -659,12 +642,23 @@ def run_modal_eigen(
                         M_f[i] = mass_floor
                     M_ff[i][i] = M_f[i]
             if not use_reference_arpack:
+                try:
+                    if reciprocal_eigenvalues:
+                        factor = _cholesky_factor_dense_spd(K_ff)
+                except:
+                    var fallback_modes = dense_generalized_modes(
+                        K_ff, M_ff, modal_num_modes, arpack_selection, largest
+                    )
+                    eigvals_raw = fallback_modes[0].copy()
+                    solved_modes = fallback_modes[1].copy()
+                    for k in range(modal_num_modes):
+                        order.append(k)
+            if len(solved_modes) == 0:
                 var matrix: List[List[Float64]]
                 if reciprocal_eigenvalues:
                     # Factor K instead of M so massless DOFs need no artificial mass.
                     # The largest eigenvalues of L_K^-1 M L_K^-T are the reciprocals
                     # of the smallest finite eigenvalues of K v = lambda M v.
-                    factor = _cholesky_factor_dense_spd(K_ff)
                     matrix = M_ff^
                 else:
                     factor = _cholesky_factor_dense_spd(M_ff)
@@ -683,7 +677,7 @@ def run_modal_eigen(
                     )
                 else:
                     jacobi_symmetric_eigen(A, eigvals_raw, eigvecs)
-                order = _sorted_indices_ascending(eigvals_raw)
+                order = sorted_eigen_indices(eigvals_raw)
                 if reciprocal_eigenvalues:
                     for i in range(free_count // 2):
                         var j = free_count - i - 1
@@ -701,7 +695,7 @@ def run_modal_eigen(
                     order.resize(finite, 0)
 
     # GenBandArpack returns the selected subset in increasing eigenvalue order.
-    if largest:
+    if largest and len(solved_modes) == 0:
         var first = len(order) - modal_num_modes
         for i in range(modal_num_modes):
             order[i] = order[first + i]
@@ -709,8 +703,8 @@ def run_modal_eigen(
     def mode_shape(mode_index: Int) {imm} -> List[Float64]:
         var col = order[mode_index]
         var reduced_mode: List[Float64] = []
-        if len(arpack_modes):
-            reduced_mode = arpack_modes[mode_index].copy()
+        if len(solved_modes):
+            reduced_mode = solved_modes[mode_index].copy()
         elif use_sparse:
             # Already mass-normalized in the reduced coordinates.
             reduced_mode = sparse_modes.mode(mode_index)

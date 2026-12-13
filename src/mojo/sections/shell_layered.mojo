@@ -297,6 +297,13 @@ struct ShellNDLayerState(ImplicitlyCopyable, Movable):
         self.out_of_plane_strain = self.committed_out_of_plane_strain.copy()
 
 
+@fieldwise_init
+struct ShellElasticIsotropicLayer(ImplicitlyCopyable, Movable):
+    var z: Float64
+    var E: Float64
+    var nu: Float64
+
+
 struct LayeredShellSectionDef(Defaultable, ImplicitlyCopyable, Movable):
     """Layer data shared by every Gauss point that uses the section.
 
@@ -309,6 +316,7 @@ struct LayeredShellSectionDef(Defaultable, ImplicitlyCopyable, Movable):
     var elastic_tangent: Array[Float64, 64]
     var rebars: List[ShellRebarLayer]
     var rebar_slot_by_layer: List[Int]
+    var isotropic_by_layer: List[Optional[ShellElasticIsotropicLayer]]
     var concretes: List[ShellConcreteLayer]
     var j2_layers: List[ShellNDLayer]
     var shear_scale: Float64
@@ -328,6 +336,7 @@ struct LayeredShellSectionDef(Defaultable, ImplicitlyCopyable, Movable):
         self.elastic_tangent = Array[Float64, 64](fill=0.0)
         self.rebars = []
         self.rebar_slot_by_layer = []
+        self.isotropic_by_layer = []
         self.concretes = []
         self.j2_layers = []
         self.shear_scale = 1.0
@@ -342,6 +351,7 @@ struct LayeredShellSectionDef(Defaultable, ImplicitlyCopyable, Movable):
         self.elastic_tangent = copy.elastic_tangent.copy()
         self.rebars = copy.rebars.copy()
         self.rebar_slot_by_layer = copy.rebar_slot_by_layer.copy()
+        self.isotropic_by_layer = copy.isotropic_by_layer.copy()
         self.concretes = copy.concretes.copy()
         self.j2_layers = copy.j2_layers.copy()
         self.shear_scale = copy.shear_scale
@@ -548,6 +558,7 @@ def append_layered_shell_section_from_input(
         total_thickness += layer.thickness
 
     sec_def.rebar_slot_by_layer.resize(sec.shell_layer_count, -1)
+    sec_def.isotropic_by_layer.resize(sec.shell_layer_count, None)
     var curr_loc = 0.0
     if total_thickness <= 0.0:
         abort("LayeredShellSection total thickness must be positive")
@@ -745,6 +756,8 @@ def append_layered_shell_section_from_input(
                     sec_def.j2_layers.append(ShellNDLayer(definition, z, weight, True, False))
                     continue
             var base_mat = elastic_plate_fiber_base(layer.material, materials_by_id)
+            if mat.type == "ElasticIsotropic" and not mat.isotropic_3d:
+                sec_def.isotropic_by_layer[i] = ShellElasticIsotropicLayer(z, mat.E, mat.nu)
             _add_elastic_plate(
                 sec_def.elastic_tangent,
                 base_mat.E,

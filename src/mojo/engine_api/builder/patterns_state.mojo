@@ -82,6 +82,7 @@ struct PatternsState:
     var load_queries: Dict[Int, PatternLoadQueries]
     var active_support: Bool
     var has_support_pattern: Bool
+    var first_late_imposed_motion: Optional[Int]
     var ground_motions: Dict[Int, SupportMotionInput]
     var pressure_motions: Dict[Int, Tuple[Float64, Float64, Float64]]
     var imposed_motions: List[SupportMotionInput]
@@ -104,6 +105,7 @@ struct PatternsState:
         self.load_queries = {}
         self.active_support = False
         self.has_support_pattern = False
+        self.first_late_imposed_motion = None
         self.ground_motions = {}
         self.pressure_motions = {}
         self.imposed_motions = []

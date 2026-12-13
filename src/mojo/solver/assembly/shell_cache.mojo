@@ -121,6 +121,7 @@ struct ShellAssemblyCache(Movable):
     var nonlinear: List[ShellNLDKGQState]
     var corotational: List[ASDCorotational]
     var asd_quad_tangents: Dict[Int, Array[Float64, 64]]
+    var asd_quad_layered_sections: Dict[Int, Int]
     var asd_triangles: List[ASDShellT3State]
     var layered_geometry: List[Float64]
     var elastic_matrices: List[Float64]
@@ -145,6 +146,7 @@ struct ShellAssemblyCache(Movable):
         self.nonlinear = []
         self.corotational = []
         self.asd_quad_tangents = {}
+        self.asd_quad_layered_sections = {}
         self.asd_triangles = []
         self.layered_geometry = []
         self.elastic_matrices = []
@@ -614,7 +616,9 @@ struct ShellAssemblyCache(Movable):
                 var j2_offset = len(self.j2_states)
                 var tangent: Array[Float64, 64]
                 if sec.type == "LayeredShellSection":
-                    ref definition = layered_sections[section_index[elem.section]]
+                    var definition_index = section_index[elem.section]
+                    self.asd_quad_layered_sections[e] = definition_index
+                    ref definition = layered_sections[definition_index]
                     if (
                         len(definition.rebars) != 0
                         or len(definition.concretes) != 0
@@ -745,7 +749,23 @@ struct ShellAssemblyCache(Movable):
         var z: Float64
         var stress_values: List[Float64] = [0.0, 0.0, 0.0, 0.0, 0.0]
         var shear_scale = 1.0
-        if entry.section >= 0:
+        var modulus = sec.E
+        var poisson = sec.nu
+        var layered_index = self.asd_quad_layered_sections.get(index, -1)
+        if layered_index >= 0:
+            # The condensed ASDShellQ4 assembly entry stores no stateful section.
+            ref definition = layered_sections[layered_index]
+            if (
+                fiber < 0
+                or fiber >= len(definition.isotropic_by_layer)
+                or not definition.isotropic_by_layer[fiber]
+            ):
+                abort("ASDShellQ4 fiber recorder requires an ElasticIsotropic LayeredShell layer")
+            ref elastic_layer = definition.isotropic_by_layer[fiber].value()
+            z = elastic_layer.z
+            modulus = elastic_layer.E
+            poisson = elastic_layer.nu
+        elif entry.section >= 0:
             ref definition = layered_sections[entry.section]
             if definition.thermal_shell:
                 if fiber >= len(definition.j2_layers):
@@ -825,11 +845,11 @@ struct ShellAssemblyCache(Movable):
         ]
         if not stress:
             return fiber_strain^
-        var plane = sec.E / (1.0 - sec.nu * sec.nu)
-        var shear = sec.E / (2.0 * (1.0 + sec.nu))
+        var plane = modulus / (1.0 - poisson * poisson)
+        var shear = modulus / (2.0 * (1.0 + poisson))
         return [
-            plane * (fiber_strain[0] + sec.nu * fiber_strain[1]),
-            plane * (fiber_strain[1] + sec.nu * fiber_strain[0]),
+            plane * (fiber_strain[0] + poisson * fiber_strain[1]),
+            plane * (fiber_strain[1] + poisson * fiber_strain[0]),
             shear * fiber_strain[2],
             shear * fiber_strain[3],
             shear * fiber_strain[4],

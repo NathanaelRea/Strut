@@ -1,11 +1,12 @@
 from std.memory.alloc import unsafe_alloc
-from solver.run_case.recorder_sink import RecorderSink, append_recorder_field as append_value
+from solver.run_case.recorder_sink import RecorderSink
 from std.os.path import realpath
 from std.pathlib import Path
 
 from frontends.opensees.args import expect, require
 from frontends.opensees.value_args import ValueArgs
-from solver.run_case.input_types import CaseInput, ElementInput, NodeInput, RecorderInput
+from solver.run_case.input_types import CaseInput, NodeInput
+from frontends.opensees.recorder_xml import beam_and_truss_metadata, node_metadata, xml_header
 from tag_types import RecorderTypeTag
 
 
@@ -97,7 +98,7 @@ struct FileRecorder(Movable):
                 var node = input.recorder_nodes_pool[recorder.node_offset]
                 if self.xml:
                     expect(node in nodes, "XML node recorder requires an existing node")
-                    self.xml_metadata += _node_metadata(
+                    self.xml_metadata += node_metadata(
                         nodes[node], recorder, input.recorder_dofs_pool, self.precision
                     )
             elif recorder.type_tag != RecorderTypeTag.Drift:
@@ -119,16 +120,11 @@ struct FileRecorder(Movable):
                 if self.xml:
                     for item in input.elements:
                         if item.id == element:
-                            self.xml_metadata += _element_metadata(item, recorder, nodes)
+                            self.xml_metadata += beam_and_truss_metadata(item, recorder, nodes)
                             break
         var header = String()
         if self.xml:
-            header = (
-                '<?xml version="1.0" encoding="UTF-8"?>\n <OpenSees\n  xmlns:xsi ='
-                ' "http://www.w3.org/2001/XMLSchema-instance"\n  xsi:noNamespaceSchemaLocation ='
-                ' "http://OpenSees.berkeley.edu/xml-schema/xmlns/OpenSees.xsd">\n'
-            )
-            header += self.xml_metadata + "    <Data>\n"
+            header = xml_header(self.xml_metadata)
         var stream = RecorderSink(
             self.path,
             self.precision,
@@ -172,101 +168,3 @@ struct FileRecorder(Movable):
                 self.sink.value()[].close()
             else:
                 self.sink.value()[].flush()
-
-
-def _escaped_xml(value: String) -> String:
-    return (
-        value.replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-        .replace('"', "&quot;")
-        .replace("'", "&apos;")
-    )
-
-
-def _response_type(label: String) -> String:
-    return "        <ResponseType>" + _escaped_xml(label) + "</ResponseType>\n"
-
-
-def _node_metadata(
-    node: NodeInput,
-    recorder: RecorderInput,
-    dofs: List[Int],
-    precision: Int,
-) raises -> String:
-    var prefix: String
-    if recorder.type_tag == RecorderTypeTag.NodeDisplacement:
-        prefix = "D"
-    elif recorder.type_tag == RecorderTypeTag.NodeVelocity:
-        prefix = "V"
-    elif recorder.type_tag == RecorderTypeTag.NodeAcceleration:
-        prefix = "A"
-    else:
-        require(recorder.type_tag == RecorderTypeTag.NodeReaction, "XML node recorder response")
-        prefix = "R"
-    var text = String('    <NodeOutput nodeTag="', node.id, '"')
-    var coordinates = [node.x, node.y, node.z]
-    var format = "%." + String(precision) + "g"
-    for i in range(3):
-        text += String(" coord", i + 1, '="')
-        append_value(text, coordinates[i] if i < node.coordinate_count else 0.0, format)
-        text += '"'
-    text += ">\n"
-    for i in range(recorder.dof_count):
-        text += _response_type(prefix + String(dofs[recorder.dof_offset + i]))
-    return text + "    </NodeOutput>\n"
-
-
-def _element_metadata(
-    element: ElementInput,
-    recorder: RecorderInput,
-    nodes: Dict[Int, NodeInput],
-) raises -> String:
-    require(
-        recorder.section_count == 0 and recorder.dof_count == 0, "XML element recorder selection"
-    )
-    var element_class: String
-    var labels: List[String] = []
-    if element.type in ["truss", "corotTruss"]:
-        element_class = "Truss"
-        if recorder.type_tag == RecorderTypeTag.ElementForce:
-            var dofs = nodes[element.node_1].ndf
-            require(dofs <= 3, "XML truss global force with more than three node DOFs")
-            for end in range(1, 3):
-                for dof in range(1, dofs + 1):
-                    labels.append(String("P", end, "_", dof))
-        elif recorder.type_tag == RecorderTypeTag.ElementBasicForce:
-            labels = ["N"]
-        elif recorder.type_tag == RecorderTypeTag.ElementDeformation:
-            labels = ["U"]
-        else:
-            require(False, "XML truss recorder response")
-    elif element.type == "elasticBeamColumn2d":
-        element_class = "ElasticBeam2d"
-        if recorder.type_tag == RecorderTypeTag.ElementForce:
-            labels = ["Px_1", "Py_1", "Mz_1", "Px_2", "Py_2", "Mz_2"]
-        elif recorder.type_tag == RecorderTypeTag.ElementLocalForce:
-            labels = ["N_1", "V_1", "M_1", "N_2", "V_2", "M_2"]
-        elif recorder.type_tag == RecorderTypeTag.ElementBasicForce:
-            labels = ["N", "M_1", "M_2"]
-        elif recorder.type_tag == RecorderTypeTag.ElementDeformation:
-            labels = ["eps", "theta1", "theta2"]
-        else:
-            require(False, "XML elastic beam recorder response")
-    else:
-        require(False, "XML recorder metadata for " + element.type)
-        return ""
-    var text = String(
-        '    <ElementOutput eleType="',
-        _escaped_xml(element_class),
-        '" eleTag="',
-        element.id,
-        '" node1="',
-        element.node_1,
-        '" node2="',
-        element.node_2,
-        '">\n',
-    )
-    for label in labels:
-        text += _response_type(label)
-    return text + "    </ElementOutput>\n"

@@ -17,11 +17,14 @@ from opensees_source_python import (
 from openseespy_examples import (
     DOCS_ROOT,
     EXAMPLE_HEAVY,
-    EXAMPLE_SKIP,
+    MPI_EXAMPLES,
+    REFERENCE_ERRORS,
     EXAMPLE_XFAIL,
     HELPERS,
+    LIVE_EXAMPLES,
     default_examples,
     examples,
+    stored_examples,
 )
 from openseespy_oracle import (
     CORPUS_BLOCKERS,
@@ -65,12 +68,16 @@ def test_openseespy_reference_inventory():
     sources = sorted(DOCS_ROOT.rglob("*.py"))
     expected_files = {path for path in sources if path.name not in HELPERS}
     assert set(examples().values()) == expected_files
-    assert not (EXAMPLE_HEAVY.keys() & EXAMPLE_SKIP.keys())
+    assert not (EXAMPLE_HEAVY.keys() & REFERENCE_ERRORS.keys())
     assert (
-        EXAMPLE_SKIP.keys() | EXAMPLE_HEAVY.keys() | EXAMPLE_XFAIL.keys()
+        REFERENCE_ERRORS.keys()
+        | EXAMPLE_HEAVY.keys()
+        | EXAMPLE_XFAIL.keys()
+        | MPI_EXAMPLES
     ) <= examples().keys()
+    assert LIVE_EXAMPLES <= set(default_examples())
     assert sorted(path.stem for path in REFERENCES.glob("*.json")) == sorted(
-        [*cases(), *default_examples()]
+        [*cases(), *stored_examples()]
     )
 
 
@@ -165,11 +172,22 @@ def test_openseespy_parity(case, strut_backend, tmp_path):
     assert not failures, "\n".join([*failures, actual.stdout, actual.stderr])
 
 
+@pytest.mark.parametrize("case", sorted(REFERENCE_ERRORS))
+def test_openseespy_docs_reference_rejection(case, tmp_path):
+    require_reference_backend()
+    with pytest.raises(RuntimeError) as error:
+        capture(case, REFERENCE_BACKEND, tmp_path, env=CPU_ENV)
+    lines = str(error.value).splitlines()
+    assert lines[0] == f"{case} under {REFERENCE_BACKEND} exited with status 1"
+    assert REFERENCE_ERRORS[case] in lines
+    assert "opensees.OpenSeesError: See stderr output" in lines
+
+
 def example_params():
-    for case in sorted(examples()):
+    for case in sorted(examples().keys() - MPI_EXAMPLES - REFERENCE_ERRORS.keys()):
         marks = []
-        if case in EXAMPLE_SKIP:
-            marks.append(pytest.mark.skip(reason=EXAMPLE_SKIP[case]))
+        if case in EXAMPLE_HEAVY:
+            marks.append(pytest.mark.nondefault_example)
         if case in EXAMPLE_HEAVY and os.getenv("STRUT_RUN_ALL_CASES") != "1":
             marks.append(
                 pytest.mark.skip(
@@ -189,7 +207,7 @@ def example_params():
 
 @pytest.mark.parametrize("case", list(example_params()))
 def test_openseespy_docs_examples(case, strut_backend, tmp_path):
-    if case in EXAMPLE_HEAVY:
+    if case in EXAMPLE_HEAVY or case in LIVE_EXAMPLES:
         require_reference_backend()
         baseline = tmp_path / "baseline"
         baseline.mkdir()
@@ -198,6 +216,8 @@ def test_openseespy_docs_examples(case, strut_backend, tmp_path):
                 case, REFERENCE_BACKEND, baseline, timeout=180, env=CPU_ENV
             )
         except TimeoutExpired:
+            if case in LIVE_EXAMPLES:
+                raise
             pytest.skip("OpenSeesPy did not finish in the 180-second opt-in window")
     else:
         expected = reference(case)
@@ -274,18 +294,25 @@ def test_opensees_source_python_examples(
 
 if launcher := os.getenv(MPI_LAUNCHER_ENV):
 
-    @pytest.mark.requires_pinned_fixtures(SOURCE_FIXTURE)
+    @pytest.mark.parametrize(
+        "case",
+        [
+            pytest.param(
+                SOURCE_MPI_CASE,
+                marks=pytest.mark.requires_pinned_fixtures(SOURCE_FIXTURE),
+            ),
+            *sorted(MPI_EXAMPLES),
+        ],
+    )
     def test_opensees_source_python_mpi(
-        source_reference_backend, strut_backend, tmp_path
+        case, source_reference_backend, strut_backend, tmp_path
     ):
         baseline = tmp_path / "reference"
         baseline.mkdir()
         actual_path = tmp_path / "actual"
         actual_path.mkdir()
         options = {"env": CPU_ENV, "mpi_launcher": launcher}
-        expected = capture(
-            SOURCE_MPI_CASE, source_reference_backend, baseline, **options
-        )
-        actual = capture(SOURCE_MPI_CASE, strut_backend, actual_path, **options)
+        expected = capture(case, source_reference_backend, baseline, **options)
+        actual = capture(case, strut_backend, actual_path, **options)
         failures = compare(expected, actual)
         assert not failures, "\n".join([*failures, actual.stdout, actual.stderr])

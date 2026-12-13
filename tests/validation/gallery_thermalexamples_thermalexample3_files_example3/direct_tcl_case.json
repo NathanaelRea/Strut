@@ -1,8 +1,13 @@
 {
   "enabled": false,
+  "replay_tcl": "live",
+  "expected_parity_error": "__strut_domains/2/Example3_OUTPUT/Midspan_Disp.out mismatch at step 652",
+  "additional_parity_errors": [
+    "__strut_domains/2/Example3_OUTPUT/RXNs.out mismatch at step 647"
+  ],
   "entry_tcl": "tests/fixtures/opensees/STAIRlabGallery/content/en/examples/thermalExamples/thermalexample3/files/Example3.tcl",
   "tcl_source_version": "3.7.1",
   "source_url": "https://github.com/peer-open-source/opensees-gallery/blob/fd3958fde8a3d0a350321b3fbdd3f415ee16e2a2/content/en/examples/thermalExamples/thermalexample3/files/Example3.tcl",
-  "disabled_reason": "Pinned OpenSees 3.8.0 fails to converge during heating and records 941 rows. Strut records 1,010 rows.",
+  "disabled_reason": "Both engines record 941 rows through thermal load factor 0.931. Support reactions first differ at row 647 and midspan displacement at row 652.",
   "reference": "W. Maddalozzo and E. C. Fischer, Post-earthquake fire performance of steel buildings, 17th World Conference on Earthquake Engineering, Sendai, Japan (2020)."
 }

@@ -20,7 +20,7 @@ SOURCE_UNBENCHMARKABLE = {
 }
 
 
-def check_mpi_rank(rank, calls):
+def check_mpi_rank(rank, calls, case=SOURCE_MPI_CASE):
     """Check that a rank solved the published two-rank truss model."""
     by_name = {call["name"]: call for call in calls}
     if (
@@ -29,6 +29,25 @@ def check_mpi_rank(rank, calls):
     ):
         raise RuntimeError(f"MPI rank {rank} did not join the two-rank domain")
     solves = [call for call in calls if call["name"] == "analyze"]
+    if case != SOURCE_MPI_CASE:
+        # Both documentation scripts exit successfully without solving
+        # anything if the launcher fails to form a two-rank world.
+        stages = 2 if case == "doc_paralleltruss" else 1
+        responses = [call for call in calls if call["name"] == "nodeDisp"]
+        if len(solves) != stages or any(
+            call["args"] != [10] or call.get("return") != 0 for call in solves
+        ):
+            raise RuntimeError(f"{case} rank {rank} did not finish all load stages")
+        if len(responses) != stages or any(
+            call["args"] != [4]
+            or len(call.get("return", ())) != 2
+            or not all(math.isfinite(value) for value in call["return"])
+            for call in responses
+        ):
+            raise RuntimeError(
+                f"{case} rank {rank} did not report node 4 displacements"
+            )
+        return
     if len(solves) != 31 or any(call.get("return") != 0 for call in solves):
         raise RuntimeError(f"MPI rank {rank} did not complete all 31 analyze calls")
     coordinates = by_name.get("nodeCoord", {})

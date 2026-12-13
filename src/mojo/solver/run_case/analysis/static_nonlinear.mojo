@@ -28,6 +28,7 @@ from solver.run_case.nonlinear_acceleration import (
 )
 from solver.run_case.nonlinear_line_search import LineSearch
 from solver.run_case.analysis.static_step_size import adapt_static_increment
+from solver.run_case.analysis.planar_fiber_sensitivity import compute_planar_fiber_sensitivities
 from solver.run_case.session import SessionProgress
 from solver.run_case.nonlinear_convergence import (
     ConvergenceTestState,
@@ -831,6 +832,7 @@ def run_static_nonlinear_load_control(
             F_int,
             initial_wall_tangent=True,
             initial_element_tangent=True,
+            preserve_sfi_mvlem_tangent=True,
             domain_time=analysis.start_time,
         )
         if not use_banded_loadcontrol:
@@ -1017,6 +1019,12 @@ def run_static_nonlinear_load_control(
                 tangent_initialized = True
                 tangent_factored = backend.factorized
             var secant_history = SecantHistory()
+            # KrylovNewton tests the updated residual before requesting a restart tangent.
+            var test_before_wall_tangent = (
+                attempt_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton
+                and attempt_test_mode == NonlinearTestTypeTag.NormUnbalance
+                and ElementTypeTag.SFIMVLEM in model.assembly.elem_type_tags
+            )
             var checks_residual = (
                 not linear
                 and not express
@@ -1137,6 +1145,7 @@ def run_static_nonlinear_load_control(
                         F_int,
                         material_domain_step=load_control_time - committed_time,
                         domain_time=load_control_time,
+                        reuse_sfi_mvlem_trial=iter_idx == 0 and len(prescribed_dofs) == 0,
                     )
                 elif use_native_internal_force_only:
                     F_int = assemble_internal_forces_typed_soa(
@@ -1177,6 +1186,7 @@ def run_static_nonlinear_load_control(
                         F_int,
                         material_domain_step=load_control_time - committed_time,
                         domain_time=load_control_time,
+                        reuse_sfi_mvlem_trial=iter_idx == 0 and len(prescribed_dofs) == 0,
                     )
                     if has_transformation_mpc:
                         _collapse_vector_by_mpc_reusing(
@@ -1205,6 +1215,7 @@ def run_static_nonlinear_load_control(
                         F_int,
                         material_domain_step=load_control_time - committed_time,
                         domain_time=load_control_time,
+                        reuse_sfi_mvlem_trial=iter_idx == 0 and len(prescribed_dofs) == 0,
                     )
                     if has_transformation_mpc:
                         _collapse_vector_by_mpc_reusing(
@@ -1214,6 +1225,11 @@ def run_static_nonlinear_load_control(
                             mpc_coeff_pool,
                             mpc_force_work,
                         )
+                if (
+                    attempt_algorithm_mode == NonlinearAlgorithmMode.ModifiedNewtonInitial
+                    or initial_acceleration_tangent
+                ):
+                    domain.assembly.initialize_sfi_mvlem_tangents(model.assembly)
                 if iter_idx == 0:
                     shell_cache.set_cyclic_soil_trial_mode(False, False)
                     shell_cache.continuum.use_drucker_prager_trial(False)
@@ -1320,6 +1336,7 @@ def run_static_nonlinear_load_control(
                         bfgs_history.local_test.denominator = test_options.norm(F_f, free_count)
                 if (
                     checks_residual
+                    and not test_before_wall_tangent
                     and iter_idx > 0
                     and not bfgs
                     and (not broyden or broyden_history.updates > 0)
@@ -1483,8 +1500,10 @@ def run_static_nonlinear_load_control(
                         joint_step.restore(joint_arms, u)
                 shell_cache.continuum.update_beam_gt(u)
                 var line_search = attempt_algorithm_tag == AnalysisAlgorithmTag.NewtonLineSearch
-                var check_updated_residual = test_needs_updated_residual(attempt_test_mode) or (
-                    session.enabled and attempt_test_mode == NonlinearTestTypeTag.FixedNumIter
+                var check_updated_residual = (
+                    test_before_wall_tangent
+                    or test_needs_updated_residual(attempt_test_mode)
+                    or (session.enabled and attempt_test_mode == NonlinearTestTypeTag.FixedNumIter)
                 )
                 var check_bfgs_residual = bfgs and checks_residual and not refresh_tangent
                 F_int_reaction.clear()
@@ -1652,7 +1671,7 @@ def run_static_nonlinear_load_control(
                         converged = cycle_result > 0
                         step_converged_iters = completed_updates if bfgs else iter_idx + 1
                         break
-                elif not checks_residual:
+                elif not checks_residual or test_before_wall_tangent:
                     var result = test_state.evaluate(
                         attempt_test_mode,
                         test_options,
@@ -1717,6 +1736,16 @@ def run_static_nonlinear_load_control(
                     layered_shell_section_defs,
                     uniaxial_defs,
                     uniaxial_states,
+                )
+            if len(analysis.supplemental.static_sensitivity_parameters) > 0:
+                compute_planar_fiber_sensitivities(
+                    model,
+                    domain,
+                    analysis.supplemental.static_sensitivity_parameters,
+                    free,
+                    backend,
+                    session.planar_fiber_history,
+                    session.planar_fiber_displacements,
                 )
             domain.commit_static(model, active_element_load_state)
             profile.close(PROFILE_FRAME_UNIAXIAL_COMMIT_ALL)
@@ -2367,6 +2396,7 @@ def run_static_nonlinear_displacement_control(
             F_int,
             initial_wall_tangent=True,
             initial_element_tangent=True,
+            preserve_sfi_mvlem_tangent=True,
             domain_time=analysis.start_time,
         )
         copy_values(K_init_values, sparse_assembler.values)
@@ -2582,6 +2612,11 @@ def run_static_nonlinear_displacement_control(
                     # OpenSees DisplacementControl takes a predictor with the
                     # current tangent in newStep(), before the solution algorithm
                     # applies its own tangent policy and convergence test.
+                    var test_before_wall_tangent = (
+                        attempt_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton
+                        and attempt_test_mode == NonlinearTestTypeTag.NormUnbalance
+                        and ElementTypeTag.SFIMVLEM in model.assembly.elem_type_tags
+                    )
                     var checks_residual = (
                         not express and attempt_test_mode == NonlinearTestTypeTag.NormUnbalance
                     )
@@ -2818,6 +2853,11 @@ def run_static_nonlinear_displacement_control(
                                     mpc_coeff_pool,
                                     mpc_force_work,
                                 )
+                        if (
+                            iteration_algorithm_mode == NonlinearAlgorithmMode.ModifiedNewtonInitial
+                            or initial_acceleration_tangent
+                        ):
+                            domain.assembly.initialize_sfi_mvlem_tangents(model.assembly)
                         if is_predictor:
                             shell_cache.reuse_asd_1d_response = False
                             shell_cache.continuum.use_committed_rocking_tangent(False)
@@ -2957,6 +2997,7 @@ def run_static_nonlinear_displacement_control(
                         # after the integrator has applied its predictor.
                         if (
                             checks_residual
+                            and not test_before_wall_tangent
                             and not bfgs
                             and iter_idx > 1
                             and (not broyden or broyden_history.updates > 0)
@@ -3361,8 +3402,9 @@ def run_static_nonlinear_displacement_control(
                             iteration_algorithm_tag == AnalysisAlgorithmTag.NewtonLineSearch
                         )
                         var check_updated_residual = (
-                            test_needs_updated_residual(attempt_test_mode) and not is_predictor
-                        )
+                            test_before_wall_tangent
+                            or test_needs_updated_residual(attempt_test_mode)
+                        ) and not is_predictor
                         var check_bfgs_residual = (
                             bfgs and checks_residual and not is_predictor and not refresh_tangent
                         )
@@ -3625,7 +3667,7 @@ def run_static_nonlinear_displacement_control(
                                 converged = cycle_result > 0
                                 converged_iters = iter_idx
                                 break
-                        elif not checks_residual:
+                        elif not checks_residual or test_before_wall_tangent:
                             var result = test_state.evaluate(
                                 attempt_test_mode,
                                 test_options,

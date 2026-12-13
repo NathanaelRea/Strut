@@ -85,6 +85,10 @@ def pytest_sessionstart(session: pytest.Session) -> None:
 def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line(
         "markers",
+        "nondefault_example: OpenSeesPy documentation script excluded from the default run",
+    )
+    config.addinivalue_line(
+        "markers",
         "source_example: workload enabled by STRUT_RUN_SOURCE_EXAMPLES=1",
     )
     config.addinivalue_line(

@@ -136,6 +136,7 @@ from solver.run_case.input_types import (
     SoilParameterUpdate,
     SolverAttemptInput,
     StageInput,
+    StaticSensitivityParameter,
     SupportMotionInput,
     UniformExcitationInput,
 )
@@ -4063,6 +4064,8 @@ def _dump_AnalysisInput(mut out: String, value: AnalysisInput):
     out += String(value.largest_eigen, "\n")
     out += "rocking_arpack\n"
     out += String(value.rocking_arpack, "\n")
+    out += "arpack_selection\n"
+    out += String(value.arpack_selection, "\n")
     out += "force_beam_mode\n"
     out += String(value.force_beam_mode.byte_length(), ":", value.force_beam_mode, "\n")
     out += "force_beam_mode_tag\n"
@@ -4228,6 +4231,14 @@ def _dump_AnalysisConstraintsInput(mut out: String, value: AnalysisConstraintsIn
     out += String(len(value.support_motions), "\n")
     for i4 in range(len(value.support_motions)):
         _dump_SupportMotionInput(out, value.support_motions[i4])
+    out += "impose_support_displacements\n"
+    out += String(value.impose_support_displacements, "\n")
+    out += "support_displacement_count\n"
+    out += String(value.support_displacement_count, "\n")
+    out += "static_sensitivity_parameters\n"
+    out += String(len(value.static_sensitivity_parameters), "\n")
+    for i4 in range(len(value.static_sensitivity_parameters)):
+        _dump_StaticSensitivityParameter(out, value.static_sensitivity_parameters[i4])
 
 
 def _dump_SupportMotionInput(mut out: String, value: SupportMotionInput):
@@ -4243,6 +4254,41 @@ def _dump_SupportMotionInput(mut out: String, value: SupportMotionInput):
     out += String(value.acceleration_series, "\n")
     out += "factor\n"
     out += String(bitcast[DType.uint64](value.factor), "\n")
+
+
+def _dump_StaticSensitivityParameter(mut out: String, value: StaticSensitivityParameter):
+    out += "tag\n"
+    out += String(value.tag, "\n")
+    out += "beam_section_properties\n"
+    out += String(len(value.beam_section_properties), "\n")
+    for i4 in range(len(value.beam_section_properties)):
+        out += String(value.beam_section_properties[i4][0], "\n")
+        out += String(
+            value.beam_section_properties[i4][1].byte_length(),
+            ":",
+            value.beam_section_properties[i4][1],
+            "\n",
+        )
+    out += "beam_material_properties\n"
+    out += String(len(value.beam_material_properties), "\n")
+    for i4 in range(len(value.beam_material_properties)):
+        out += String(value.beam_material_properties[i4][0], "\n")
+        out += String(
+            value.beam_material_properties[i4][1].byte_length(),
+            ":",
+            value.beam_material_properties[i4][1],
+            "\n",
+        )
+    out += "coordinate\n"
+    out += String(Bool(value.coordinate), "\n")
+    if value.coordinate:
+        out += String(value.coordinate.value()[0], "\n")
+        out += String(value.coordinate.value()[1], "\n")
+    out += "nodal_load\n"
+    out += String(Bool(value.nodal_load), "\n")
+    if value.nodal_load:
+        out += String(value.nodal_load.value()[0], "\n")
+        out += String(value.nodal_load.value()[1], "\n")
 
 
 def _dump_AutoConstraintOptions(mut out: String, value: AutoConstraintOptions):
@@ -5152,6 +5198,8 @@ def _equal_AnalysisInput(left: AnalysisInput, right: AnalysisInput) -> Bool:
         return False
     if left.rocking_arpack != right.rocking_arpack:
         return False
+    if left.arpack_selection != right.arpack_selection:
+        return False
     if left.force_beam_mode != right.force_beam_mode:
         return False
     if left.force_beam_mode_tag != right.force_beam_mode_tag:
@@ -5323,6 +5371,17 @@ def _equal_AnalysisConstraintsInput(
     for i4 in range(len(left.support_motions)):
         if not _equal_SupportMotionInput(left.support_motions[i4], right.support_motions[i4]):
             return False
+    if left.impose_support_displacements != right.impose_support_displacements:
+        return False
+    if left.support_displacement_count != right.support_displacement_count:
+        return False
+    if len(left.static_sensitivity_parameters) != len(right.static_sensitivity_parameters):
+        return False
+    for i4 in range(len(left.static_sensitivity_parameters)):
+        if not _equal_StaticSensitivityParameter(
+            left.static_sensitivity_parameters[i4], right.static_sensitivity_parameters[i4]
+        ):
+            return False
     return True
 
 
@@ -5339,6 +5398,42 @@ def _equal_SupportMotionInput(left: SupportMotionInput, right: SupportMotionInpu
         return False
     if left.factor != right.factor:
         return False
+    return True
+
+
+def _equal_StaticSensitivityParameter(
+    left: StaticSensitivityParameter, right: StaticSensitivityParameter
+) -> Bool:
+    if left.tag != right.tag:
+        return False
+    if len(left.beam_section_properties) != len(right.beam_section_properties):
+        return False
+    for i4 in range(len(left.beam_section_properties)):
+        if left.beam_section_properties[i4][0] != right.beam_section_properties[i4][0]:
+            return False
+        if left.beam_section_properties[i4][1] != right.beam_section_properties[i4][1]:
+            return False
+    if len(left.beam_material_properties) != len(right.beam_material_properties):
+        return False
+    for i4 in range(len(left.beam_material_properties)):
+        if left.beam_material_properties[i4][0] != right.beam_material_properties[i4][0]:
+            return False
+        if left.beam_material_properties[i4][1] != right.beam_material_properties[i4][1]:
+            return False
+    if Bool(left.coordinate) != Bool(right.coordinate):
+        return False
+    if left.coordinate:
+        if left.coordinate.value()[0] != right.coordinate.value()[0]:
+            return False
+        if left.coordinate.value()[1] != right.coordinate.value()[1]:
+            return False
+    if Bool(left.nodal_load) != Bool(right.nodal_load):
+        return False
+    if left.nodal_load:
+        if left.nodal_load.value()[0] != right.nodal_load.value()[0]:
+            return False
+        if left.nodal_load.value()[1] != right.nodal_load.value()[1]:
+            return False
     return True
 
 

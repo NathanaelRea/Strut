@@ -1,3 +1,4 @@
+from elements.sfi_mvlem import sfi_mvlem_2d_form_tangent
 from solver.run_case.recorder.responses import _element_force_global_for_recorder
 from materials.uniaxial.core import has_asd_concrete_1d
 from solver.run_case.input_types import ElementInput, NodeInput
@@ -85,7 +86,8 @@ from tag_types import BeamIntegrationTag, ElementTypeTag, GeomTransfTag, UniMate
 
 
 def assemble_global_stiffness_typed[
-    use_cached_frame2d_tangent: Bool = False
+    use_cached_frame2d_tangent: Bool = False,
+    use_sfi_mvlem_current_tangent: Bool = False,
 ](
     assembly_model: AssemblyModel,
     mut assembly_state: AssemblyState,
@@ -106,6 +108,7 @@ def assemble_global_stiffness_typed[
     assemble_global_stiffness_and_internal[
         use_cached_frame3d_tangent=True,
         use_cached_frame2d_tangent=use_cached_frame2d_tangent,
+        use_sfi_mvlem_current_tangent=use_sfi_mvlem_current_tangent,
     ](
         assembly_model,
         assembly_state,
@@ -1173,6 +1176,8 @@ def assemble_global_stiffness_and_internal_native_soa[
     update_bearing: Bool = True,
     reuse_sfi3d_trial: Bool = False,
     record_events: Bool = True,
+    preserve_sfi_mvlem_tangent: Bool = False,
+    reuse_sfi_mvlem_trial: Bool = False,
 ) raises:
     ref nodes = assembly_model.typed_nodes
     ref elements = assembly_model.typed_elements
@@ -1626,6 +1631,7 @@ def assemble_global_stiffness_and_internal_native_soa[
             elem_free_pool,
             backend,
             F_int,
+            assembly_state.sfi_mvlem_tangents,
             v_effective,
             material_domain_step.value() if elements[e].triple_pendulum.sliding
             and material_domain_step else dt,
@@ -1638,6 +1644,8 @@ def assemble_global_stiffness_and_internal_native_soa[
             update_bearing=update_bearing,
             domain_time=domain_time,
             reuse_sfi3d_trial=reuse_sfi3d_trial,
+            preserve_sfi_mvlem_tangent=preserve_sfi_mvlem_tangent,
+            reuse_sfi_mvlem_trial=reuse_sfi_mvlem_trial,
         )
         _profile_scope_close(
             do_profile,
@@ -2026,7 +2034,9 @@ def assemble_global_stiffness_and_internal_native_soa[
 
 
 def assemble_global_stiffness_and_internal[
-    use_cached_frame3d_tangent: Bool = False, use_cached_frame2d_tangent: Bool = False
+    use_cached_frame3d_tangent: Bool = False,
+    use_cached_frame2d_tangent: Bool = False,
+    use_sfi_mvlem_current_tangent: Bool = False,
 ](
     assembly_model: AssemblyModel,
     mut assembly_state: AssemblyState,
@@ -2041,7 +2051,7 @@ def assemble_global_stiffness_and_internal[
     _build_elem_dof_soa(assembly_model.typed_elements, elem_dof_offsets, elem_dof_pool)
     var assembly_scratch = AssemblyScratch()
     _assemble_global_stiffness_and_internal_filtered[
-        use_cached_frame3d_tangent, use_cached_frame2d_tangent
+        use_cached_frame3d_tangent, use_cached_frame2d_tangent, use_sfi_mvlem_current_tangent
     ](
         assembly_model,
         assembly_state,
@@ -2067,7 +2077,9 @@ def _record_copy_matrix(
 
 
 def _assemble_global_stiffness_and_internal_filtered[
-    use_cached_frame3d_tangent: Bool = False, use_cached_frame2d_tangent: Bool = False
+    use_cached_frame3d_tangent: Bool = False,
+    use_cached_frame2d_tangent: Bool = False,
+    use_sfi_mvlem_current_tangent: Bool = False,
 ](
     assembly_model: AssemblyModel,
     mut assembly_state: AssemblyState,
@@ -2331,6 +2343,23 @@ def _assemble_global_stiffness_and_internal_filtered[
                 K,
                 F_int,
             )
+        elif use_sfi_mvlem_current_tangent and elem.type == "SFI_MVLEM":
+            # FE_Element::addKtToTang reads the existing FSAM trial tangent.
+            if e not in assembly_state.sfi_mvlem_tangents:
+                assembly_state.sfi_mvlem_tangents[e] = List[List[Float64]]()
+            ref tangent = assembly_state.sfi_mvlem_tangents[e]
+            sfi_mvlem_2d_form_tangent(
+                elem.wall,
+                elem_uniaxial_offsets[e],
+                elem_uniaxial_state_ids,
+                uniaxial_states,
+                False,
+                tangent,
+            )
+            for i in range(elem.dof_count):
+                var row = _elem_dof(elem, i)
+                for k in range(elem.dof_count):
+                    K[row][_elem_dof(elem, k)] += tangent[i][k]
         elif (
             elem_type == ElementTypeTag.TwoNodeLink
             or elem_type == ElementTypeTag.MVLEM
@@ -2606,6 +2635,7 @@ def assemble_link_stiffness_native[
     only_rayleigh_participating: Bool,
     mut sink: S,
     mut F_scratch: List[Float64],
+    skip_participating_sfi_mvlem: Bool = False,
 ):
     """Link-element (zeroLength, twoNodeLink, truss) tangent scattered into `sink`.
 
@@ -2723,6 +2753,12 @@ def assemble_link_stiffness_native[
         )
     for idx in range(len(two_node_link_elem_indices)):
         var e = two_node_link_elem_indices[idx]
+        if (
+            skip_participating_sfi_mvlem
+            and elements[e].do_rayleigh
+            and elements[e].type == "SFI_MVLEM"
+        ):
+            continue
         if not _assembly_filter_accepts_element(elements[e], filter_mode):
             continue
         _assemble_two_node_link_element_native(
@@ -2742,6 +2778,7 @@ def assemble_link_stiffness_native[
             elem_free_pool,
             sink,
             F_scratch,
+            assembly_state.sfi_mvlem_tangents,
             update_bearing=False,
             reuse_rate_response=True,
         )

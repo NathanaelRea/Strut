@@ -1,4 +1,5 @@
 from solver.frequency_damping import FrequencyDampingHistory
+from elements.sfi_mvlem import sfi_mvlem_2d_form_tangent
 from elements.actuator_channel import ActuatorChannel, AdapterChannel, RemoteElementClient
 from std.collections import List
 from std.os import abort
@@ -270,6 +271,7 @@ struct SparseStageStorage(Movable):
 
 struct AssemblyState(Movable):
     var uniaxial_states: List[UniMaterialState]
+    var sfi_mvlem_tangents: Dict[Int, List[List[Float64]]]
     var auto_constraint_weights: List[Float64]
     var lagrange_sp: Float64
     var lagrange_mp: Float64
@@ -292,6 +294,7 @@ struct AssemblyState(Movable):
 
     def __init__(out self):
         self.uniaxial_states = []
+        self.sfi_mvlem_tangents = {}
         self.auto_constraint_weights = []
         self.lagrange_sp = 1.0
         self.lagrange_mp = 1.0
@@ -311,6 +314,23 @@ struct AssemblyState(Movable):
         self.shell_cache = SurfaceAssemblyCache()
         self.force_basic_q = []
         self.sparse_stage_cache = SparseStageStorage()
+
+    def initialize_sfi_mvlem_tangent(mut self, model: AssemblyModel, element: Int):
+        var tangent = List[List[Float64]]()
+        sfi_mvlem_2d_form_tangent(
+            model.typed_elements[element].wall,
+            model.elem_uniaxial_offsets[element],
+            model.elem_uniaxial_state_ids,
+            self.uniaxial_states,
+            True,
+            tangent,
+        )
+        self.sfi_mvlem_tangents[element] = tangent^
+
+    def initialize_sfi_mvlem_tangents(mut self, model: AssemblyModel):
+        for element in model.two_node_link_elem_indices:
+            if model.typed_elements[element].type == "SFI_MVLEM":
+                self.initialize_sfi_mvlem_tangent(model, element)
 
     def identify_td_concrete_states(mut self):
         for index in range(len(self.uniaxial_states)):

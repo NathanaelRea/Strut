@@ -1,5 +1,6 @@
 {
   "enabled": false,
+  "expected_parity_error": "node 4 mismatch at step 3518",
   "status": "enabled",
   "entry_tcl": "tests/fixtures/opensees/OpenSeesExamplesPractical/dynamic_analyses_of_1_story_moment_frame_with_viscous_dampers/ShearFrameVD.tcl",
   "tcl_source_version": "3.7.1",
@@ -12,5 +13,5 @@
   "benchmark_size": "medium",
   "source_url": "https://opensees.berkeley.edu/wiki/index.php/Dynamic_Analyses_of_1-Story_Moment_Frame_with_Viscous_Dampers",
   "reference": "Sarven Akcelyan and Dimitrios G. Lignos, McGill University",
-  "disabled_reason": "Both engines use alphaM=0.35903906786393491. All 40,960 displacements pass with a peak difference of 2.193e-11. With baseline UMFPACK and RCM, acceleration first differs at step 3,932 and the peak difference is 1.584e-4."
+  "disabled_reason": "All 40,960 displacements pass with a peak difference of 2.1924e-11. With baseline UMFPACK and RCM, node 4 acceleration first differs at step 3,518 and the peak difference is 2.7223e-4."
 }

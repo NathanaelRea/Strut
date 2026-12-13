@@ -30,6 +30,15 @@ WINDOWS_OUTPUTS = {
     "Example4d": "Data-4-inelasticFiber",
     "InelasticFiberSectionPortal2Dframe": "Data-4-inelasticFiber",
 }
+SINGLE_MODE_EIGEN_EXAMPLES = {
+    "Example2b.py",
+    "Example2c.py",
+    "Example3.py",
+    "Example4a.py",
+    "Example4b.py",
+    "Example4c.py",
+    "Example4d.py",
+}
 
 
 def examples():
@@ -46,6 +55,14 @@ def stage_example(source, workdir):
     )
     if output := WINDOWS_OUTPUTS.get(source.stem):
         (workdir / output).mkdir()
+    script = workdir / source.name
+    if source.name in SINGLE_MODE_EIGEN_EXAMPLES:
+        # The published scripts expect a scalar from eigen(1).
+        content = script.read_bytes()
+        expression = b"math.pow(Lambda, 0.5)"
+        if content.count(expression) != 1:
+            raise ValueError(f"Unexpected eigenvalue expression in {source.name}")
+        script.write_bytes(content.replace(expression, b"math.pow(Lambda[0], 0.5)"))
     if source.name == "Example4a.py":
         shutil.copyfile(workdir / "H-E12140.AT2", workdir / "H-E12140.at2")
     if source.name == "example_RotD_Spectra_Generation.py":
@@ -53,7 +70,7 @@ def stage_example(source, workdir):
             shutil.copyfile(motion, workdir / motion.name)
             # ReadGMFile receives a Windows-style path from the published driver.
             shutil.copyfile(motion, workdir.parent / f"work\\{motion.name}")
-    return workdir / source.name
+    return script
 
 
 def _register_module(name, **attributes):
@@ -171,19 +188,14 @@ def _configure_visualization(script):
 
 
 # These scripts cannot reach the intended analysis as published on the pinned wheel.
-EXAMPLE_SKIP = {
-    "doc_example2b": "math.pow() receives the list returned by eigen(1).",
-    "doc_example2c": "math.pow() receives the list returned by eigen(1).",
-    "doc_example3": "math.pow() receives the list returned by eigen(1).",
-    "doc_example4a": "math.pow() receives the list returned by eigen(1).",
-    "doc_example4b": "math.pow() receives the list returned by eigen(1).",
-    "doc_example4c": "math.pow() receives the list returned by eigen(1).",
-    "doc_example4d": "math.pow() receives the list returned by eigen(1).",
-    "doc_examplefrp": "The 3.8.0 binary rejects the withdrawn FRPConfinedConcrete material.",
-    "doc_example_rotd_spectra_generation": "The wildcard ops import shadows Python filter; ReadGMFile invokes the OpenSees reliability command with two arguments.",
-    "doc_paralleltruss": "Exits before model construction without two MPI ranks. The pinned Tcl launcher is incompatible with the wheel's PMI1 client.",
-    "doc_paralleltruss2": "Exits before model construction without two MPI ranks. The pinned Tcl launcher is incompatible with the wheel's PMI1 client.",
+REFERENCE_ERRORS = {
+    "doc_examplefrp": "temporarily removed from the compiled versions of OpenSees (Tcl and Py)",
+    "doc_example_rotd_spectra_generation": (
+        "ERROR: Invalid number of arguments to filter command: filter tag type arg1 arg2 ..."
+    ),
 }
+
+MPI_EXAMPLES = {"doc_paralleltruss", "doc_paralleltruss2"}
 
 EXAMPLE_HEAVY = {
     "doc_dambreak": "PFEM remeshing and VTK output exceeded the 60-second default limit.",
@@ -191,19 +203,25 @@ EXAMPLE_HEAVY = {
     "doc_dambreak3d": "3D PFEM remeshing and VTK output exceeded the 60-second default limit.",
     "doc_elasticobstacle": "PFEM remeshing and VTK output exceeded the 60-second default limit.",
     "doc_obstacle_bg": "PFEM remeshing and VTK output exceeded the 60-second default limit.",
-    "doc_pm4sand_cyc_cal": "188,000 calls plus over 10 MB of recorder data.",
-    "doc_example_name_spaced_nonlinear_sdof": "749,000 calls over its parameter sweep.",
     "doc_freefieldeffective": "Effective-stress site response exceeded the 60-second default limit.",
-    "doc_nonlinear_mdof": "35,001 steps and over 5 MB of recorder histories.",
     "doc_rcshearwall": "The native fiber wall analysis exceeded the 60-second default limit.",
+}
+
+# Capture large traces directly from the pinned wheel. Each portal driver
+# repeats over 27,000 calls, the MDOF driver records 35,001 steps and the
+# SDOF parameter sweep generates about 749,000 calls.
+LIVE_EXAMPLES = {
+    "doc_example4a",
+    "doc_example4b",
+    "doc_example4c",
+    "doc_example4d",
+    "doc_nonlinear_mdof",
+    "doc_example_name_spaced_nonlinear_sdof",
+    "doc_pm4sand_cyc_cal",
 }
 
 # Keep the diagnostic specific so a different error breaks the test.
 EXAMPLE_XFAIL = {
-    "doc_cantileversensitivity2d_v1": (
-        "unsupported addToParameter element property",
-        "The cantilever attaches material sensitivities to Hardening fiber copies in forceBeamColumn.",
-    ),
     "doc_dambreak": (
         "recorder requires -file",
         "PVD recorder, PFEM analysis, mesh, and remesh are unsupported.",
@@ -220,13 +238,33 @@ EXAMPLE_XFAIL = {
         "recorder requires -file",
         "PVD recorder, PFEM analysis, mesh, and remesh are unsupported.",
     ),
+    "doc_example3": (
+        "Data-3-inelastic/FCol.out mismatch at step 191",
+        "The cantilever column force differs at step 191.",
+    ),
     "doc_example3b": (
         "Data-3-inelastic/FCol.out mismatch at step 36",
         "The KrylovNewton retry succeeds, but column forces diverge at step 36 and displacement and base reactions at step 51.",
     ),
+    "doc_example4a": (
+        "call 14457 (nodeDisp).return:",
+        "Portal frame displacement differs at call 14457.",
+    ),
+    "doc_example4b": (
+        "call 19775 (nodeDisp).return:",
+        "Portal frame displacement differs at call 19775 with imposed support accelerations.",
+    ),
+    "doc_example4c": (
+        "call 6188 (nodeDisp).return:",
+        "Portal frame displacement differs at call 6188 with imposed support displacements.",
+    ),
+    "doc_example4d": (
+        "Data-4-inelasticFiber/FCol.out mismatch at step 11",
+        "Portal frame column forces differ on the first transient step.",
+    ),
     "doc_freefieldeffective": (
-        "unsupported model after the session opened",
-        "The effective-stress example reissues model with three DOFs after gravity analysis.",
+        "Gdisplacement.txt mismatch at step 11",
+        "The effective-stress column first differs during plastic gravity at step 11.",
     ),
     "doc_obstacle_bg": (
         "recorder requires -file",
@@ -252,4 +290,13 @@ EXAMPLE_XFAIL = {
 
 
 def default_examples():
-    return sorted(examples().keys() - EXAMPLE_SKIP.keys() - EXAMPLE_HEAVY.keys())
+    return sorted(
+        examples().keys()
+        - REFERENCE_ERRORS.keys()
+        - EXAMPLE_HEAVY.keys()
+        - MPI_EXAMPLES
+    )
+
+
+def stored_examples():
+    return sorted(set(default_examples()) - LIVE_EXAMPLES)

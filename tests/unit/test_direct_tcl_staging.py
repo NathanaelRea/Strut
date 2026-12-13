@@ -31,6 +31,69 @@ def test_strut_parity_env_prepends_reference_openblas(tmp_path, monkeypatch):
     assert not shim.exists()
 
 
+@pytest.mark.parametrize(
+    ("setting", "override"),
+    [
+        ("OPENBLAS_CORETYPE", "Sandybridge"),
+        ("OPENBLAS_NUM_THREADS", "4"),
+        ("OMP_NUM_THREADS", "2"),
+    ],
+)
+def test_direct_tcl_reference_cache_tracks_blas_settings(
+    tmp_path, monkeypatch, setting, override
+):
+    entry = tmp_path / "fixtures" / "entry.tcl"
+    entry.parent.mkdir()
+    entry.write_text("set x 1\n")
+    case_root = tmp_path / "case"
+    case_root.mkdir()
+    manifest = case_root / "direct_tcl_case.json"
+    manifest.write_text(json.dumps({"entry_tcl": str(entry), "interactive_tcl": True}))
+    reference = tmp_path / "OpenSees"
+    reference.touch()
+    solver = tmp_path / "strut"
+    defaults = {
+        "OPENBLAS_CORETYPE": "Haswell",
+        "OPENBLAS_NUM_THREADS": "1",
+        "OMP_NUM_THREADS": "1",
+    }
+    for name in defaults:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("OPENSEES_BIN", str(reference))
+    monkeypatch.delenv("STRUT_REFRESH_REFERENCE", raising=False)
+    monkeypatch.setattr(sys, "argv", ["run_case.py", str(manifest)])
+    monkeypatch.setattr(run_case, "find_solver", lambda *args, **kwargs: solver)
+    monkeypatch.setattr(
+        run_case, "_strut_parity_env", lambda repo_root, case_root, env, cleanup: env
+    )
+    launches = []
+
+    def record_launch(cmd, *, env, **kwargs):
+        engine = Path(cmd[0]).name
+        if engine in {"run_opensees.sh", solver.name}:
+            launches.append((engine, {name: env[name] for name in defaults}))
+
+    monkeypatch.setattr(run_case, "run", record_launch)
+    run_case.main()
+    run_case.main()
+    assert launches == [
+        ("run_opensees.sh", defaults),
+        ("strut", defaults),
+        ("strut", defaults),
+    ]
+    launches.clear()
+
+    monkeypatch.setenv(setting, override)
+    run_case.main()
+    run_case.main()
+    overridden = {**defaults, setting: override}
+    assert launches == [
+        ("run_opensees.sh", overridden),
+        ("strut", overridden),
+        ("strut", overridden),
+    ]
+
+
 def test_ex2b_stages_a_three_dof_pushover_load(tmp_path):
     entry = tmp_path / "Ex2b.Canti2D.InelasticSection.Push.tcl"
     original = "\tload 2 $Hload 0.0 0.0 0.0 0.0 0.0; # lateral load\n"

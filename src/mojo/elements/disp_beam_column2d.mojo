@@ -88,6 +88,9 @@ def planar_integrated_fiber_basic(
     basic: SectionVector,
     initial: Bool = False,
     geometric: Bool = False,
+    thermal: ThermalProfile2d = ThermalProfile2d(),
+    cooling_predictor: Bool = False,
+    record_committed: Bool = False,
 ) -> NDSectionResponse:
     if section.nd_section:
         return nd_disp_beam_response(
@@ -108,9 +111,22 @@ def planar_integrated_fiber_basic(
             stiffness[0] = section.initial_f11 * inv_det
             stiffness[1] = -section.initial_f01 * inv_det
             stiffness[7] = section.initial_f00 * inv_det
+        elif record_committed:
+            var resultants = fiber_section2d_trial_resultants(
+                section, offset + i * count, e[0], e[1], committed=True
+            )
+            force[0] = resultants[0]
+            force[1] = resultants[1]
         else:
             var point = fiber_section2d_set_trial_from_offset(
-                section, uniaxial_states, offset + i * count, count, e[0], e[1]
+                section,
+                uniaxial_states,
+                offset + i * count,
+                count,
+                e[0],
+                e[1],
+                thermal,
+                cooling_predictor=cooling_predictor,
             )
             force[0] = point.axial_force
             force[1] = point.moment_z
@@ -251,6 +267,9 @@ def disp_beam_column2d_global_tangent_and_internal(
                 f_global_out,
             )
             return
+    var thermal = beam2d_thermal_load(
+        element_loads, elem_load_offsets, elem_load_pool, elem_index, load_scale
+    )
     if integrated_shear or geometric or sec_def.nd_section or geom_transf == "Corotational":
         var displacement = force_beam_column2d_basic_displacement(
             L, u_local, geom_transf == "Corotational"
@@ -274,6 +293,9 @@ def disp_beam_column2d_global_tangent_and_internal(
                 basic,
                 initial,
                 geometric,
+                thermal=thermal,
+                cooling_predictor=cooling_predictor,
+                record_committed=record_committed,
             ) if integrated_shear
             or geometric
             or not sec_def.nd_section else nd_disp_beam_response(
@@ -298,9 +320,6 @@ def disp_beam_column2d_global_tangent_and_internal(
         load_scale != 0.0
         and elem_index + 1 < len(elem_load_offsets)
         and elem_load_offsets[elem_index] < elem_load_offsets[elem_index + 1]
-    )
-    var thermal = beam2d_thermal_load(
-        element_loads, elem_load_offsets, elem_load_pool, elem_index, load_scale
     )
 
     _ensure_zero_matrix(k_global_out, 6, 6)

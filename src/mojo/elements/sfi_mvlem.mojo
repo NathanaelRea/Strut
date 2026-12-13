@@ -92,6 +92,100 @@ def sfi_mvlem_response(
     return result^
 
 
+def sfi_mvlem_2d_force(
+    wall: MVLEMGeometry,
+    u: List[Float64],
+    offset: Int,
+    state_ids: List[Int],
+    mut states: List[UniMaterialState],
+    update_materials: Bool,
+) -> List[Float64]:
+    var h = wall.height
+    var gamma = sfi_mvlem_shear_deformation(wall, u) / h
+    var force = List[Float64](length=6 + len(wall.fibers), fill=0.0)
+    var horizontal = 0.0
+    var vertical = 0.0
+    var axial = List[Float64](length=len(wall.fibers), fill=0.0)
+    for i in range(len(wall.fibers)):
+        ref fiber = wall.fibers[i]
+        ref state = states[state_ids[offset + i]]
+        if update_materials:
+            var x = fiber.center
+            var eps_y = (-u[1] - x * u[2] + u[4] + x * u[5]) / h
+            fsam_set_trial_strain(state, PanelVector(u[6 + i] / fiber.width, eps_y, gamma, 0.0))
+        var stress = state.fsam[0].trial.stress
+        force[6 + i] = stress[0] * (h * (fiber.concrete_area / fiber.width))
+        horizontal -= stress[2] * fiber.concrete_area
+        axial[i] = stress[1] * fiber.concrete_area
+        vertical += axial[i]
+    force[0] = horizontal
+    force[1] = -vertical
+    force[2] = -horizontal * wall.c * h
+    force[3] = -horizontal
+    force[4] = vertical
+    force[5] = -horizontal * (1.0 - wall.c) * h
+    for i in range(len(wall.fibers)):
+        var moment = axial[i] * wall.fibers[i].center
+        force[2] -= moment
+        force[5] += moment
+    return force^
+
+
+def sfi_mvlem_2d_form_tangent(
+    wall: MVLEMGeometry,
+    offset: Int,
+    state_ids: List[Int],
+    mut states: List[UniMaterialState],
+    initial: Bool,
+    mut matrix: List[List[Float64]],
+    update_trial_tangent: Bool = True,
+):
+    if initial or len(matrix) == 0:
+        matrix.clear()
+        var size = 6 + len(wall.fibers)
+        for _ in range(size):
+            matrix.append(List[Float64](length=size, fill=0.0))
+    var h = wall.height
+    var c = wall.c
+    var shear = 0.0
+    var vertical = 0.0
+    var moment = 0.0
+    var eccentricity = 0.0
+    for i in range(len(wall.fibers)):
+        ref fiber = wall.fibers[i]
+        ref panel = states[state_ids[offset + i]].fsam[0]
+        var tangent = panel.params.initial_tangent() if initial else panel.trial.tangent.copy()
+        if initial and update_trial_tangent:
+            panel.trial.tangent = tangent.copy()
+        var thickness = fiber.concrete_area / fiber.width
+        var axial = tangent[1][1] * fiber.width * thickness / h
+        matrix[6 + i][6 + i] += tangent[0][0] * h * thickness / fiber.width
+        shear += tangent[2][2] * fiber.width * thickness / h
+        vertical += axial
+        moment += axial * fiber.center * fiber.center
+        eccentricity += axial * fiber.center
+    matrix[0][0] += shear
+    matrix[0][2] += -shear * c * h
+    matrix[0][3] -= shear
+    matrix[0][5] += -shear * (1.0 - c) * h
+    matrix[1][1] += vertical
+    matrix[1][2] += eccentricity
+    matrix[1][4] -= vertical
+    matrix[1][5] -= eccentricity
+    matrix[2][2] += h * h * c * c * shear + moment
+    matrix[2][3] += h * c * shear
+    matrix[2][4] -= eccentricity
+    matrix[2][5] += (1.0 - c) * c * h * h * shear - moment
+    matrix[3][3] += shear
+    matrix[3][5] += shear * (1.0 - c) * h
+    matrix[4][4] += vertical
+    matrix[4][5] += eccentricity
+    matrix[5][5] += (1.0 - c) * (1.0 - c) * h * h * shear + moment
+    for row in range(1, 6):
+        for col in range(row):
+            matrix[row][col] = matrix[col][row]
+
+
 def sfi_mvlem_recorded_force(
     wall: MVLEMGeometry,
     offset: Int,
@@ -104,7 +198,7 @@ def sfi_mvlem_recorded_force(
     # A reaction read refreshes the element's cached resisting force. Return
     # the change from the converged assembly for adding to the reaction vector.
     var force: List[Float64] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-    var axial_moment = 0.0
+    var axial_moments = List[Float64](capacity=len(wall.fibers))
     for i in range(len(wall.fibers)):
         ref fiber = wall.fibers[i]
         ref panel = states[state_ids[offset + i]].fsam[0]
@@ -119,11 +213,14 @@ def sfi_mvlem_recorded_force(
         var axial = stress[1] * fiber.concrete_area
         force[0] -= stress[2] * fiber.concrete_area
         force[4] += axial
-        axial_moment += axial * fiber.center
+        axial_moments.append(axial * fiber.center)
     force[1] = -force[4]
-    force[2] = -force[0] * wall.c * wall.height - axial_moment
+    force[2] = -force[0] * wall.c * wall.height
     force[3] = -force[0]
-    force[5] = -force[0] * (1.0 - wall.c) * wall.height + axial_moment
+    force[5] = -force[0] * (1.0 - wall.c) * wall.height
+    for moment in axial_moments:
+        force[2] -= moment
+        force[5] += moment
     return force^
 
 

@@ -153,11 +153,8 @@ def analyze(
         require_builder(self.analysis_state.transient_analysis)
         if stage.analysis.constraints_tag != ConstraintHandlerTag.Penalty:
             require_builder(
-                stage.analysis.constraints_tag == ConstraintHandlerTag.Plain
-                or (
-                    self.analysis_state.eigen_initialized_transient
-                    and stage.analysis.constraints_tag == ConstraintHandlerTag.Transformation
-                )
+                stage.analysis.constraints_tag
+                in [ConstraintHandlerTag.Plain, ConstraintHandlerTag.Transformation]
             )
             require_builder(self.dimension != 2 or self.analysis_state.has_constraints)
             for motion in self.patterns_state.imposed_motions:
@@ -167,6 +164,13 @@ def analyze(
                     fixed.append(node.constraint_dof(i))
                 require_builder(motion.dof in fixed)
         stage.analysis.supplemental.support_motions = self.patterns_state.imposed_motions.copy()
+        # The Transformation handler only enforces displacements from SPs it saw at setup.
+        var first_late = len(self.patterns_state.imposed_motions)
+        if self.patterns_state.first_late_imposed_motion:
+            first_late = self.patterns_state.first_late_imposed_motion.value()
+        if stage.analysis.constraints_tag == ConstraintHandlerTag.Transformation:
+            stage.analysis.supplemental.impose_support_displacements = first_late > 0
+            stage.analysis.supplemental.support_displacement_count = first_late
         stage.analysis.type = "transient_nonlinear"
         stage.analysis.type_tag = AnalysisTypeTag.TransientNonlinear
     stage.analysis.steps = steps
@@ -295,6 +299,8 @@ def analyze(
         self.analysis_state.modified_newton_system_changed = False
         self.analysis_state.modified_newton_system_resized = False
     append_analysis_stage(self, stage^)
+    if self.analysis_state.transient_analysis:
+        self.analysis_state.transient_handler_initialized = True
     self.analysis_state.pending_samples.clear()
     self.analysis_state.permeability_updates.clear()
     self.analysis_state.quad_up_parameter_updates.clear()
@@ -522,6 +528,8 @@ def wipe_analysis(mut self: CaseBuilder):
     state.transient_analysis = False
     state.variable_transient_analysis = False
     state.eigen_initialized_transient = False
+    state.transient_handler_initialized = False
+    self.patterns_state.first_late_imposed_motion = None
     state.pending_initialize = False
     state.preserve_newmark_on_initial_state_reset = False
     state.integrator = None

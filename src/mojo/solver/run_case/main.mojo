@@ -603,6 +603,16 @@ def run_case_input(
                 var op = command.query.operation
                 if op == "discard":
                     return
+                if op == "initializeWallTangents":
+                    for tag in command.observation_tags:
+                        if 0 <= tag < len(elem_id_to_index) and elem_id_to_index[tag] >= 0:
+                            var element = elem_id_to_index[tag]
+                            if typed_elements[element].type == "SFI_MVLEM":
+                                state.domain.assembly.initialize_sfi_mvlem_tangent(
+                                    state.model.assembly, element
+                                )
+                    step_result.acknowledge()
+                    continue
                 if op == "updatePipeTemperatures":
                     for i in range(len(typed_elements)):
                         ref element = state.model.assembly.typed_elements[i]
@@ -2007,6 +2017,7 @@ def run_case_input(
                     standard=stage_analysis.standard_eigen,
                     largest=stage_analysis.largest_eigen,
                     rocking_arpack=stage_analysis.rocking_arpack,
+                    arpack_selection=stage_analysis.arpack_selection,
                     stage_free=Optional(
                         Pointer(to=reduced_quad_domain.free)
                         .as_imm()

@@ -54,6 +54,37 @@ from engine_api.builder.recorders import (
 from ..args import CommandArgs, element_response_coordinate, element_response_index, expect, require
 
 
+def _has_asd_quad_fiber(s: CaseBuilder, tag: Int, rec: RecorderInput) raises -> Bool:
+    # ASDShellQ4 and LayeredShellFiberSection return no response for
+    # out-of-range selectors. Filter these before planning the sampler.
+    if not 0 <= rec.integration_point < 4:
+        return False
+    for element in s.input.elements:
+        if element.id != tag:
+            continue
+        for section in s.input.sections:
+            if section.id != element.section:
+                continue
+            if section.type == "PlateFiber":
+                return 1 <= rec.shell_fiber <= 5
+            if (
+                section.type != "LayeredShellSection"
+                or not 1 <= rec.shell_fiber <= section.shell_layer_count
+            ):
+                return False
+            ref layer = s.input.shell_layers[section.shell_layer_offset + rec.shell_fiber - 1]
+            for material in s.input.materials:
+                if material.id == layer.material and material.nd_material:
+                    require(
+                        material.type == "ElasticIsotropic" and not material.isotropic_3d,
+                        "ASDShellQ4 recorder fiber material",
+                    )
+                    return True
+            return False
+        break
+    return False
+
+
 def empty_element_recorder(
     mut s: CaseBuilder, var rec: RecorderInput, element: Int, echo_time: Bool, python: Bool
 ) -> Reply:
@@ -506,7 +537,7 @@ def handle[
             i += 1
 
     expect(path != "", "recorder requires -file")
-    require(python or not xml_output, "Tcl -xml recorder output")
+    require(python or not xml_output or family in ["Node", "Element"], "Tcl -xml recorder type")
     var rec = RecorderInput()
     rec.output = output_stem(path)
     if family == "Drift":
@@ -1846,7 +1877,7 @@ def handle[
         return empty_tcl_element_recorder(s, rec^)
     # ElasticBeam2d::setResponse registers the typo "deformatons" alongside
     # basicDeformation(s). Unsupported requests contribute no data columns.
-    var missing_beam_response = False
+    var missing_response = False
     var recorded = 0
     for j in range(len(selected)):
         if family == "Element" and rec.type_tag == RecorderTypeTag.ElementDeformation:
@@ -1856,7 +1887,7 @@ def handle[
                 and response
                 in ["deformation", "deformations", "basicDisplacement", "basicDisplacements"]
             ) or (not elastic_2d and response == "deformatons"):
-                missing_beam_response = True
+                missing_response = True
                 continue
         if (
             not python
@@ -1876,9 +1907,12 @@ def handle[
         if filter_zero_length_nd_springs and not zero_length_nd_has_spring[j]:
             continue
         var id = selected[j]
+        if rec.shell_fiber > 0 and kinds[j] == "ASDShellQ4" and not _has_asd_quad_fiber(s, id, rec):
+            missing_response = True
+            continue
         add_element_recorder(s, rec, id, dofs, section)
         recorded += 1
-    if recorded == 0 and missing_beam_response:
+    if recorded == 0 and missing_response:
         return empty_element_recorder(s, rec^, selected[0], echo_time, python)
     if recorded == 0 and not python and family == "Element" and response == "section":
         rec.delta_t = delta

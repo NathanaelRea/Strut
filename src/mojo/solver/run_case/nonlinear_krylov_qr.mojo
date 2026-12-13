@@ -1,5 +1,81 @@
 from std.collections import List
 from std.math import sqrt
+from std.ffi import _Global, OwnedDLHandle
+from solver.rocking_numeric import lapack_handle
+
+
+comptime _lapack = _Global[
+    StorageType=Optional[OwnedDLHandle],
+    name="StrutKrylovLAPACK",
+    init_fn=lapack_handle,
+]
+
+
+def _lapack_least_squares(
+    directions: List[List[Float64]], update: List[Float64], mut rhs: List[Float64]
+) -> Bool:
+    if len(directions) > len(update):
+        return False
+    var rows = Int32(len(update))
+    var columns = Int32(len(directions))
+    var lda = rows
+    var ldb = rows
+    var matrix = List[Float64](length=Int(rows) * Int(columns), fill=0.0)
+    for column in range(Int(columns)):
+        for row in range(Int(rows)):
+            matrix[column * Int(rows) + row] = directions[column][row]
+    # OpenSees supplies the minimum workspace to DGELS.
+    var workspace_size = 2 * columns
+    var workspace = List[Float64](length=Int(workspace_size), fill=0.0)
+    var transpose = UInt8(78)
+    var right_hand_sides = Int32(1)
+    var status = Int32(0)
+    try:
+        if not _lapack.get_or_create_ptr()[]:
+            return False
+        ref library = _lapack.get_or_create_ptr()[].value()
+        rhs = update.copy()
+        library.call["dgels_", NoneType](
+            Pointer(to=transpose),
+            Pointer(to=rows),
+            Pointer(to=columns),
+            Pointer(to=right_hand_sides),
+            matrix.unsafe_ptr(),
+            Pointer(to=lda),
+            rhs.unsafe_ptr(),
+            Pointer(to=ldb),
+            workspace.unsafe_ptr(),
+            Pointer(to=workspace_size),
+            Pointer(to=status),
+        )
+        if status < 0:
+            return False
+        # Collinear correction vectors are common during axial loading.
+        # Preserve the scalar QR path for numerically rank-deficient systems,
+        # where BLAS rounding can turn a zero pivot into an enormous update.
+        var largest = 0.0
+        for j in range(Int(columns)):
+            largest = max(largest, abs(matrix[j * (Int(rows) + 1)]))
+        var threshold = largest * Float64(rows) * 2.220446049250313e-16
+        for j in range(Int(columns)):
+            if abs(matrix[j * (Int(rows) + 1)]) <= threshold:
+                return False
+        return True
+    except:
+        return False
+
+
+def _apply_correction(
+    mut update: List[Float64],
+    history_v: List[List[Float64]],
+    history_av: List[List[Float64]],
+    rhs: List[Float64],
+):
+    for j in range(len(history_v)):
+        for i in range(len(update)):
+            update[i] += rhs[j] * history_v[j][i]
+        for i in range(len(update)):
+            update[i] -= rhs[j] * history_av[j][i]
 
 
 def krylov_apply_qr_acceleration(
@@ -17,6 +93,10 @@ def krylov_apply_qr_acceleration(
     var count = len(update)
     for i in range(count):
         history_av[dimension - 1][i] -= update[i]
+
+    if _lapack_least_squares(history_av, update, rhs):
+        _apply_correction(update, history_v, history_av, rhs)
+        return
 
     columns = history_av.copy()
     rhs = update.copy()
@@ -70,8 +150,4 @@ def krylov_apply_qr_acceleration(
             rhs[j] /= columns[j][j]
             for i in range(j):
                 rhs[i] -= columns[j][i] * rhs[j]
-    for j in range(dimension):
-        for i in range(count):
-            update[i] += rhs[j] * history_v[j][i]
-        for i in range(count):
-            update[i] -= rhs[j] * history_av[j][i]
+    _apply_correction(update, history_v, history_av, rhs)

@@ -4296,6 +4296,16 @@ def append_fiber_section2d_from_input(
     )
 
     var recorder_sites = _condense_fiber_cells_by_y(fibers, fiber_offset, True)
+    if sec.wide_flange and len(fibers) > fiber_offset:
+        var profile = sec.wide_flange.value()
+        var material = fibers[fiber_offset].def_index
+        if (
+            profile.dimensions[0] == 2.0 * profile.dimensions[3]
+            and uniaxial_defs[material].mat_type == UniMaterialTypeTag.Hardening
+        ):
+            # In a zero-depth web the reference's fibers share one strain.
+            # Keep their common trial history even though their force is zero.
+            fibers.append(FiberCell(0.0, 0.0, 0.0, material))
     var fiber_count = len(fibers) - fiber_offset
     if fiber_count <= 0:
         abort("FiberSection2d produced no fibers")

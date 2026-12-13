@@ -197,6 +197,7 @@ def _dispatch_callback(
             state[].reliability.cutsets.remove(args)
             result(interp, "")
             return 0
+        var recorder_start = len(state[].builder.input.recorders)
         var previous_mode = state[].commands.tester_mode()
         var reply = dispatch_builder(
             state[].builder,
@@ -242,7 +243,17 @@ def _dispatch_callback(
             and end > 1
             and word(words, 1) not in ["display", "plot", "plotDifferent"]
         ):
-            state[].recorder_sources.append(RecorderSource(args))
+            var source = RecorderSource(args)
+            if source.xml:
+                try:
+                    source.build_xml_header(
+                        args, state[].builder.input, state[].builder.nodes, recorder_start
+                    )
+                except error:
+                    while len(state[].builder.input.recorders) > recorder_start:
+                        _ = state[].builder.input.recorders.pop()
+                    raise error
+            state[].recorder_sources.append(source^)
             register_recorder_group(state[].builder, state[].next_recorder_tag)
             result(interp, String(state[].next_recorder_tag))
             state[].next_recorder_tag += 1

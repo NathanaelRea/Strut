@@ -53,6 +53,20 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut:** validates the number of entries and uses the final parsed value for each variable, while leaving current variable values alone until an analysis runs.
 - **Tests:** `test_python_stochastic_selectors_control_samples` compares seeded samples from two random variables and a start-point file with distinct values.
 
+## Late imposed motions leave a numbered Transformation displacement fixed
+
+- **Source** `interpreter/OpenSeesPatternCommands.cpp:1179–1192` adds imposed motions directly to the load pattern. `domain/domain/Domain.cpp:844–855` only invalidates the domain for SPs already present when the pattern is registered. The Transformation handler collects SPs when it numbers the domain (`analysis/handler/TransformationConstraintHandler.cpp:132–160,215–230`). `domain/constraints/ImposedMotionSP.cpp:118–141` applies trial velocity and acceleration directly.
+- **Effect** When the Transformation handler already numbered the domain for `initialize`, `eigen`, or `analyze`, a late imposed motion on a fixed DOF changes velocity and acceleration while displacement stays fixed. Recreating the analysis after inserting the motion lets Transformation impose displacement as well.
+- **Strut** Tracks the motions present when the handler numbered the domain. Earlier motions drive displacement, while later motions on fixed DOFs update only the support rates until the analysis is recreated. Failed steps restore the accepted support displacement, velocity, and acceleration for node queries, which read committed values in OpenSees.
+- **Tests** `test_python_transformation_support_motion_after_transient_step` checks late insertion with and without rebuilding the analysis. It covers an absent or empty pattern, a predeclared ground motion and a pattern containing both early and late imposed motions. `test_python_transformation_support_motion_after_gravity` exercises displacement and acceleration input after static gravity, including a failed first step.
+
+## Newton ignores unrecognized arguments
+
+- **Source** `tcl/commands.cpp:3852–3853` and `analysis/algorithm/equiSolnAlgo/NewtonRaphson.cpp:54–92`.
+- **Effect** The factory scans all arguments without an error for unknown words. The RW-A15 wall restores ordinary Newton with `algorithm Newton 500 1`. Neither number changes the convergence test.
+- **Strut** Ignores unrecognized words and honors `-initial` and `-Initial` among them. Recognized tangent modes without an implementation still report an error.
+- **Tests** `test_newton_ignores_unrecognized_retry_arguments` checks the iteration count after yielding. `opensees_wall_sfi_mvlem_rw_a15_p10_s78` exercises the retry in Tcl.
+
 ## Newton exposes an uninitialized iteration count before the first solve
 
 - **Source:** `analysis/algorithm/equiSolnAlgo/NewtonRaphson.cpp:95–116`, `:158`, and `:255–258`. ModifiedNewton has the same behavior in `analysis/algorithm/equiSolnAlgo/ModifiedNewton.cpp:88–102`, `:157`, and `:234–237`.
@@ -331,6 +345,13 @@ Each entry gives the source location, the effect, what Strut does, and where it 
   point in the update and reports its own force in section recorders.
 - **Tests:** `strut_parity_elem_mixed_beam_column_nonuniform_3d`.
 
+## A zeroLength ModIMKPeakOriented hinge adds stiffness to the Newmark damping matrix
+
+- **Source** `element/zeroLength/ZeroLength.cpp:914–967,1051–1074`, `material/uniaxial/ModIMKPeakOriented.cpp:722,744–749` and `analysis/integrator/Newmark.cpp:284–299`.
+- **Effect** With Rayleigh damping disabled on the element, `getDamp` adds the material's latest trial stiffness as a damping coefficient. The inertial resisting force has no corresponding velocity term. Enabling Rayleigh damping uses the Rayleigh matrix and resisting force instead.
+- **Strut** Adds the material term to Newmark's effective matrix when the hinge has Rayleigh damping disabled. The dynamic residual uses the element's ordinary resisting force.
+- **Tests** `strut_parity_geo_zero_length_imk_damping_tangent` checks both settings over two fixed-iteration Newmark steps. `opensees_wall_sfi_mvlem_five_story` uses hinges with the default setting.
+
 ## ZeroLengthND reads orientation rows past its 3×3 matrix
 
 - **Source:** `element/zeroLength/ZeroLengthND.cpp:1000–1017`, using
@@ -460,7 +481,7 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 
 Each current-tangent call adds to the existing element matrix, including at unchanged displacement. Forming the initial tangent clears the matrix and overwrites the panels' trial tangents. After `initialize` with `GimmeMCK`, three successive `printA -ret` queries at zero displacement on a two-panel wall produced transverse panel diagonals of 303,188.4, 454,782.6 and 606,376.8 in the pinned Tcl 3.8.0 binary. See `element/mvlem/SFI_MVLEM.cpp:1178–1181,1394–1399,1541–1598`, `material/nD/FSAM.cpp:904–943` and `tcl/commands.cpp:2366–2370`.
 
-Strut's 2D wall currently forms a fresh tangent from its panels. The accumulation and its interaction with retries and Rayleigh damping remain an open parity difference in `opensees_wall_sfi_mvlem_rw_a15_p10_s78` and `opensees_wall_sfi_mvlem_five_story`.
+Strut now retains the 2D wall tangent across current-stiffness requests. Explicit initialization in live replay seeds the matrix with the initial stiffness. KrylovNewton checks the updated residual before requesting a restart tangent. `test_live_sfi_wall_tangent_accumulates_after_initialization` checks both initialization paths, and `strut_parity_geo_sfi_mvlem_cyclic` checks load reversals. With current-stiffness Rayleigh damping, Newmark requests a separate tangent for the residual, the stiffness term and the damping term. See `analysis/integrator/Newmark.cpp:284–299`, `element/Element.cpp:211–227,327–351` and `element/mvlem/SFI_MVLEM.cpp:1733–1757`. The preloaded `strut_parity_geo_sfi_mvlem_newmark` and the complete `opensees_wall_sfi_mvlem_five_story` histories pass. The first remaining displacement difference in `opensees_wall_sfi_mvlem_rw_a15_p10_s78` occurs at row 26.
 
 ## FSAM strain cancellation changes the SteelMPF reversal history
 
@@ -2238,6 +2259,13 @@ The same routine divides viscosity by the signed domain time increment. A negati
 - **Effect** The thermal trial path recomputes stress and tangent when the trial strain equals the committed strain. A temperature change can update the response at a fixed mechanical strain.
 - **Strut** Runs the Concrete02 history equations on every thermal trial.
 - **Tests** `strut_parity_material_concrete02_thermal` holds axial deformation at zero while a gradient heats the section.
+
+## Steel01Thermal distinguishes zero strain increments from tiny nonzero increments
+
+- **Source** `SRC/material/uniaxial/Steel01Thermal.cpp:167–194` resets trial values to the committed state and reevaluates them when the mechanical strain increment equals zero or exceeds machine epsilon in magnitude. Lines 707–712 hold thermal elongation constant from just above 750 °C through 860 °C, while lines 655–671 continue to change the modulus and strength.
+- **Effect** With constant thermal elongation, the first LoadControl correction can be small enough to satisfy `NormDispIncr` after the element update (`SRC/analysis/algorithm/equiSolnAlgo/NewtonRaphson.cpp:187–204`). Some fibers retain their committed stresses while others recompute them at the new temperature. A roundoff change can decide which fibers update and change the accepted reaction and displacement histories.
+- **Strut** Preserves the same zero-increment and machine-epsilon tests, uses the previous tangent for the first LoadControl correction, and records the accepted response.
+- **Cases** Thermal Gallery Example 3 records 941 rows in both engines and first differs during the elongation plateau. Pinned OpenSees 3.8.0 also records 941 rows with both Haswell and Sandy Bridge OpenBLAS kernels. At thermal load factor 0.674, the first support reaction is 29,622.7743 with Haswell and 30,000.0001 with Sandy Bridge. The corresponding midspan displacements are -417.8417 mm and -420.1901 mm.
 
 ## Thermal beam cooling applies an incremental force on the first residual
 

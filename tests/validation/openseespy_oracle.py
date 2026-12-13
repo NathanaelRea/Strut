@@ -255,14 +255,17 @@ def capture(
         source_examples,
         stage_source_example,
     )
-    from openseespy_examples import examples, stage_example
+    from openseespy_examples import MPI_EXAMPLES, examples, stage_example
 
-    if case == SOURCE_MPI_CASE and mpi_launcher is None:
+    mpi_case = case == SOURCE_MPI_CASE or case in MPI_EXAMPLES
+    if mpi_case and mpi_launcher is None:
         raise ValueError(f"{case} requires a two-rank MPI launcher")
     if mpi_launcher is not None and (
-        case != SOURCE_MPI_CASE or backend not in {REFERENCE_BACKEND, STRUT_BACKEND}
+        not mpi_case or backend not in {REFERENCE_BACKEND, STRUT_BACKEND}
     ):
-        raise ValueError("MPI capture is available only for the source MPI case")
+        raise ValueError(
+            "MPI capture requires a two-rank truss example and a supported backend"
+        )
     workdir = workspace / "work"
     source = source_examples().get(case)
     example = examples().get(case)
@@ -322,7 +325,7 @@ def capture(
     for rank, output in enumerate(traces):
         rank_calls = json.loads(output.read_text())
         if mpi_launcher is not None:
-            check_mpi_rank(rank, rank_calls)
+            check_mpi_rank(rank, rank_calls, case)
         calls.extend(rank_calls)
     files = {
         path.relative_to(workdir).as_posix(): path
@@ -704,7 +707,12 @@ def main():
 
     parser = argparse.ArgumentParser(description=__doc__)
     from opensees_source_python import source_examples
-    from openseespy_examples import EXAMPLE_HEAVY, EXAMPLE_SKIP, examples
+    from openseespy_examples import (
+        EXAMPLE_HEAVY,
+        LIVE_EXAMPLES,
+        REFERENCE_ERRORS,
+        examples,
+    )
 
     parser.add_argument("case", choices=[*cases(), *examples(), *source_examples()])
     parser.add_argument("--backend", default=STRUT_BACKEND)
@@ -714,8 +722,8 @@ def main():
         "--output", type=Path, help="Save the trace and recorder files here."
     )
     args = parser.parse_args()
-    if args.compare and args.case in EXAMPLE_SKIP:
-        parser.error(EXAMPLE_SKIP[args.case])
+    if args.compare and args.case in REFERENCE_ERRORS:
+        parser.error(REFERENCE_ERRORS[args.case])
     with TemporaryDirectory(prefix=f"strut-openseespy-{args.case}-") as directory:
         root = Path(directory)
         actual = root / "actual"
@@ -729,7 +737,12 @@ def main():
             timeout=180 if heavy else 60,
             mpi_launcher=mpi_launcher,
         )
-        if args.compare and (heavy or args.case in source_examples()):
+        if args.compare and (
+            heavy
+            or mpi_launcher is not None
+            or args.case in LIVE_EXAMPLES
+            or args.case in source_examples()
+        ):
             require_reference_backend()
             baseline = root / "reference"
             baseline.mkdir()

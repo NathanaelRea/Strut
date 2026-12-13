@@ -198,3 +198,140 @@ if {[analyze 2 .1] != 0} {error "support analysis failed"}
         [find_solver(ROOT), "--input-tcl", script, "--dump-case-input", dump], tmp_path
     )
     assert "support_motions\n1\n" in dump.read_text()
+
+
+@pytest.mark.parametrize("component", ["-disp", "-accel"])
+@pytest.mark.parametrize("fail_first", [False, True])
+def test_python_transformation_support_motion_after_gravity(component, fail_first):
+    import openseespy.opensees as pinned
+    import strut.opensees as strut
+
+    def response(ops):
+        ops.wipe()
+        try:
+            ops.model("basic", "-ndm", 2, "-ndf", 2)
+            ops.node(1, 0.0, 0.0)
+            ops.node(2, 1.0, 0.0)
+            ops.fix(1, 1, 1)
+            ops.fix(2, 0, 1)
+            ops.mass(2, 1.0, 0.0)
+            ops.uniaxialMaterial("Elastic", 1, 20.0)
+            ops.element("truss", 1, 1, 2, 1.0, 1)
+            ops.timeSeries("Linear", 1)
+            ops.pattern("Plain", 1, 1)
+            ops.load(2, 1.0, 0.0)
+            ops.constraints("Plain")
+            ops.numberer("Plain")
+            ops.system("BandGeneral")
+            ops.algorithm("Newton")
+            ops.integrator("LoadControl", 1.0)
+            ops.analysis("Static")
+            assert ops.analyze(1) == 0
+            ops.loadConst("-time", 0.0)
+            ops.pattern("MultipleSupport", 2)
+            ops.timeSeries("Path", 2, "-dt", 0.01, "-values", 5.0, 1.0, 2.0, 3.0)
+            ops.groundMotion(1, "Plain", component, 2)
+            ops.imposedMotion(1, 1, 1)
+            ops.wipeAnalysis()
+            ops.constraints("Transformation")
+            ops.numberer("Plain")
+            ops.system("BandGeneral")
+            ops.algorithm("Newton")
+            ops.integrator("Newmark", 0.5, 0.25)
+            ops.analysis("Transient")
+            if fail_first:
+                ops.test("NormDispIncr", 1e-50, 1)
+                committed = [
+                    read(1, 1) for read in (ops.nodeDisp, ops.nodeVel, ops.nodeAccel)
+                ]
+                assert ops.analyze(1, 0.01) == -3
+                assert ops.getTime() == 0.0
+                assert [
+                    read(1, 1) for read in (ops.nodeDisp, ops.nodeVel, ops.nodeAccel)
+                ] == committed
+                ops.test("NormDispIncr", 1e-12, 5)
+            history = []
+            for _ in range(2):
+                assert ops.analyze(1, 0.01) == 0
+                history.append(
+                    [
+                        ops.nodeDisp(1, 1),
+                        ops.nodeVel(1, 1),
+                        ops.nodeAccel(1, 1),
+                        ops.nodeDisp(2, 1),
+                    ]
+                )
+            return np.array(history)
+        finally:
+            ops.wipe()
+
+    expected = response(pinned)
+    assert expected[0, 0] != 0.0
+    np.testing.assert_allclose(response(strut), expected, rtol=1e-10, atol=1e-12)
+
+
+@pytest.mark.parametrize("recreate_analysis", [False, True])
+@pytest.mark.parametrize(
+    "pattern_at_first_step", ["absent", "empty", "with_ground_motion", "with_motion"]
+)
+def test_python_transformation_support_motion_after_transient_step(
+    recreate_analysis, pattern_at_first_step
+):
+    import openseespy.opensees as pinned
+    import strut.opensees as strut
+
+    def response(ops):
+        def add_ground_motion():
+            ops.timeSeries("Path", 1, "-dt", 0.01, "-values", 5.0, 1.0, 2.0, 3.0)
+            ops.groundMotion(1, "Plain", "-accel", 1)
+
+        def configure():
+            ops.constraints("Transformation")
+            ops.numberer("Plain")
+            ops.system("BandGeneral")
+            ops.algorithm("Newton")
+            ops.integrator("Newmark", 0.5, 0.25)
+            ops.analysis("Transient")
+
+        ops.wipe()
+        try:
+            ops.model("basic", "-ndm", 2, "-ndf", 2)
+            ops.node(1, 0.0, 0.0)
+            ops.node(2, 1.0, 0.0)
+            ops.fix(1, 1, 1)
+            ops.fix(2, 0, 1)
+            ops.mass(2, 1.0, 0.0)
+            ops.uniaxialMaterial("Elastic", 1, 20.0)
+            ops.element("truss", 1, 1, 2, 1.0, 1)
+            configure()
+            if pattern_at_first_step != "absent":
+                ops.pattern("MultipleSupport", 1)
+            if pattern_at_first_step in ("with_ground_motion", "with_motion"):
+                add_ground_motion()
+            if pattern_at_first_step == "with_motion":
+                ops.imposedMotion(1, 2, 1)
+            assert ops.analyze(1, 0.01) == 0
+            if pattern_at_first_step == "absent":
+                ops.pattern("MultipleSupport", 1)
+            if pattern_at_first_step in ("absent", "empty"):
+                add_ground_motion()
+            ops.imposedMotion(1, 1, 1)
+            if recreate_analysis:
+                ops.wipeAnalysis()
+                configure()
+            assert ops.analyze(1, 0.01) == 0
+            return [
+                ops.nodeDisp(1, 1),
+                ops.nodeVel(1, 1),
+                ops.nodeAccel(1, 1),
+                ops.nodeDisp(2, 1),
+                ops.nodeDisp(1, 2),
+            ]
+        finally:
+            ops.wipe()
+
+    expected = response(pinned)
+    assert (expected[0] != 0.0) == recreate_analysis
+    assert expected[2] == 2.0
+    assert (expected[4] != 0.0) == (pattern_at_first_step == "with_motion")
+    np.testing.assert_allclose(response(strut), expected, rtol=1e-10, atol=1e-12)
