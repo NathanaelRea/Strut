@@ -1,6 +1,6 @@
 from std.math import atan2, cos, sin, sqrt
 from std.memory import bitcast
-from std.testing import TestSuite, assert_equal, assert_true
+from std.testing import TestSuite, assert_equal, assert_false, assert_true
 
 from solver.eigen import jacobi_symmetric_eigen
 from solver.run_case.analysis.modal_eigen import (
@@ -8,10 +8,13 @@ from solver.run_case.analysis.modal_eigen import (
     _invert_lower_triangular,
     _multiply_dense_by_transpose,
     _multiply_dense_matrices,
+    _solve_assembled_sparse_modes,
     _solve_lower_triangular,
+    _sorted_indices_ascending,
     _zero_dense_matrix,
 )
 from solver.simd_contiguous import FLOAT64_SIMD_WIDTH
+from solver.sparse_pattern import SparsePattern
 
 
 def _assert_same_bits(actual: Float64, expected: Float64) raises:
@@ -116,6 +119,49 @@ def test_jacobi_keeps_first_pivot_after_updating_rows() raises:
     # Rotating (0, 1) creates equal maxima at (0, 2) and (1, 3).
     _assert_same_bits(A[0][2], 0.0)
     assert_true(A[1][3] > 1.0)
+
+
+def test_assembled_sparse_modes_mirror_cancellation_and_reject_asymmetry() raises:
+    var pattern = SparsePattern()
+    pattern.n = 3
+    pattern.row_start = [0, 3, 6, 9]
+    pattern.col_index = [0, 1, 2, 0, 1, 2, 0, 1, 2]
+    pattern.diag_slot = [0, 4, 8]
+    var upper = pattern.require_slot(0, 1)
+    var lower = pattern.require_slot(1, 0)
+    var stiffness: List[Float64] = [4.0, 4.0e-13, -1.0, 1.0e-15, 9.0, -2.0, -1.0, -2.0, 6.0]
+    var mass: List[Float64] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+    var expected_mirror = stiffness[lower]
+
+    var sparse = _solve_assembled_sparse_modes(pattern, stiffness, mass, pattern.n)
+    assert_true(sparse.usable())
+    assert_equal(sparse.count, pattern.n)
+    _assert_same_bits(stiffness[upper], expected_mirror)
+    _assert_same_bits(stiffness[lower], expected_mirror)
+
+    # With identity mass, the dense generalized problem reduces to K x = lambda x.
+    var dense: List[List[Float64]] = [
+        [4.0, expected_mirror, -1.0],
+        [expected_mirror, 9.0, -2.0],
+        [-1.0, -2.0, 6.0],
+    ]
+    var dense_values: List[Float64] = []
+    var dense_vectors: List[List[Float64]] = []
+    jacobi_symmetric_eigen(dense, dense_values, dense_vectors)
+    var order = _sorted_indices_ascending(dense_values)
+    for mode in range(pattern.n):
+        var dense_mode = order[mode]
+        assert_true(abs(sparse.eigenvalues[mode] - dense_values[dense_mode]) < 1.0e-10)
+        var sparse_vector = sparse.mode(mode)
+        var alignment = 0.0
+        for i in range(pattern.n):
+            alignment += sparse_vector[i] * dense_vectors[i][dense_mode]
+        # Eigenvectors are defined up to sign.
+        assert_true(abs(abs(alignment) - 1.0) < 1.0e-10)
+
+    stiffness[upper] = 0.125
+    var asymmetric = _solve_assembled_sparse_modes(pattern, stiffness, mass, pattern.n)
+    assert_false(asymmetric.usable())
 
 
 def main() raises:

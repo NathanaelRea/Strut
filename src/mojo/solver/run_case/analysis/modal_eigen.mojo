@@ -208,6 +208,15 @@ def _sparse_modes(
     _assemble_sparse_modal_matrices(
         model, domain, active_element_loads, free, floor_mass, pattern, stiffness, mass
     )
+    return _solve_assembled_sparse_modes(pattern, stiffness, mass, num_modes)
+
+
+def _solve_assembled_sparse_modes(
+    pattern: SparsePattern,
+    mut stiffness: List[Float64],
+    mass: List[Float64],
+    num_modes: Int,
+) raises -> SparseEigenModes:
     var transpose = build_transpose_slots(pattern)
     for i in range(pattern.n):
         for s in range(pattern.diag_slot[i] + 1, pattern.row_start[i + 1]):
