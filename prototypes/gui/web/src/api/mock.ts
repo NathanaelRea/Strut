@@ -56,6 +56,7 @@ interface MockRun extends Omit<RunInfo, "frames" | "outcome"> {
   capture?: Capture;
   timer?: ReturnType<typeof setTimeout>;
   cancel?: () => void;
+  setPaused?: (paused: boolean) => void;
   guardFrame?: number;
   storeyTerms?: WeakMap<
     object,
@@ -812,6 +813,7 @@ export function createMockApi({
     }
     function finish(status: RunStatus, exitCode: number) {
       clearInterval(r.timer);
+      r.paused = false;
       r.status = status;
       r.outcome = status === "completed" && r.failedCalls ? "completed-with-failures" : status;
       r.wallMs = Date.now() - r.startedAt;
@@ -881,7 +883,16 @@ export function createMockApi({
       callAt = Date.now();
     push({ kind: "analyze-start", call, command, steps });
     const interval = Math.min(250, Math.max(10, durationMs / 80));
+    let stoppedAt = 0;
+    r.setPaused = (paused) => {
+      if (paused === !!r.paused) return;
+      if (paused) stoppedAt = Date.now();
+      else callAt += Date.now() - stoppedAt;
+      r.paused = paused;
+      push({ kind: "pause", paused });
+    };
     r.timer = setInterval(() => {
+      if (r.paused) return;
       const elapsed = Date.now() - callAt;
       const duration =
         call === 1
@@ -964,6 +975,7 @@ export function createMockApi({
     runId,
     path,
     status,
+    paused,
     outcome,
     mtime,
     startedAt,
@@ -979,6 +991,7 @@ export function createMockApi({
     runId,
     path,
     status,
+    paused,
     outcome,
     mtime,
     scriptMtime: mtime,
@@ -1783,6 +1796,11 @@ export function createMockApi({
       };
     },
     diagnostics: (query) => diagnosticLog.query(query),
+    setRunPaused(id, paused) {
+      const r = run(id);
+      if (r.status !== "running" || !r.setPaused) throw new Error("Run cannot be paused");
+      r.setPaused(paused);
+    },
     cancelRun(id) {
       const r = run(id);
       if (r.status === "running") r.cancel();

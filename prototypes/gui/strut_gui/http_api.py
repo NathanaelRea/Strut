@@ -252,6 +252,10 @@ def make_server(workspace: Workspace, web_root, port):
                 return workspace.delete_run(parts[3])
             if self.command == "POST" and resource == ["section-cut"]:
                 return run.section_cut(self.read_body())
+            if self.command == "POST" and resource in (["pause"], ["resume"]):
+                self.read_body()
+                run.request_pause(resource == ["pause"])
+                return {}
             if self.command == "POST" and resource == ["cancel"]:
                 run.request_cancel()
                 return {}

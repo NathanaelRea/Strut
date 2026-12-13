@@ -19,6 +19,7 @@ from itertools import islice
 from math import cos, dist, fsum, radians, sin
 from pathlib import Path
 from selectors import EVENT_READ, DefaultSelector
+from signal import SIGCONT, SIGSTOP
 from sys import byteorder
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from threading import Event
@@ -43,6 +44,7 @@ from ..domain import (
     Model,
     ModelDetails,
     Progress,
+    RunControl,
     TclError,
     section_profile_key,
 )
@@ -249,6 +251,44 @@ def modal_memory_low(pid):
         return False
 
 
+class _ProcessPause:
+    """Signal and reap stop notifications on the subprocess owner's thread."""
+
+    def __init__(self, process, control):
+        self.process = process
+        self.control = control
+        self.stopping = False
+
+    def update(self):
+        process, control = self.process, self.control
+        with control.condition:
+            if process.poll() is not None or control.is_set():
+                return False
+            if not control.requested:
+                self.resume()
+                control.acknowledge(False)
+                return False
+            if control.paused:
+                control.condition.wait(timeout=0.1)
+                return True
+            if not self.stopping:
+                process.send_signal(SIGSTOP)
+                self.stopping = True
+            # A signal sent successfully does not mean the solver has stopped.
+            pid, status = os.waitpid(process.pid, os.WNOHANG | os.WUNTRACED)
+            if pid:
+                if os.WIFSTOPPED(status):
+                    control.acknowledge(True)
+                    return True
+                process.returncode = os.waitstatus_to_exitcode(status)
+            return False
+
+    def resume(self):
+        if self.stopping:
+            self.process.send_signal(SIGCONT)
+            self.stopping = False
+
+
 class ProbeEngine:
     """Run a language probe using the shared recorder and model protocol."""
 
@@ -352,6 +392,9 @@ class ProbeEngine:
     def _execute(
         self, script, workdir, emit, cancel, threads, *, inspect, count=0, capture=None
     ):
+        if cancel.is_set():
+            return -1
+        control = cancel if not inspect and isinstance(cancel, RunControl) else None
         env = os.environ.copy()
         env["MPLBACKEND"] = "Agg"
         env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -374,15 +417,20 @@ class ProbeEngine:
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                     env=env,
+                    # If the server dies, POSIX wakes an orphaned stopped group.
+                    process_group=0 if control is not None else None,
                 )
             )
             reader = _RunReader(script, workdir, selector, emit, inspect, capture or {})
             reader.analysis_trace = trace
             reader.register(process.stdout.fileno(), "stdout")
             reader.register(process.stderr.fileno(), "stderr")
+            pause = _ProcessPause(process, control) if control is not None else None
             next_memory_check = 0.0
             try:
                 while reader.has_process_streams or process.poll() is None:
+                    if pause is not None and pause.update():
+                        continue
                     if count and monotonic() >= next_memory_check:
                         next_memory_check = monotonic() + 0.1
                         if modal_memory_low(process.pid):
@@ -392,6 +440,8 @@ class ProbeEngine:
                             )
                     if cancel.is_set() and process.poll() is None:
                         process.terminate()
+                        if pause is not None:
+                            pause.resume()
                         try:
                             process.wait(timeout=0.5)
                         except subprocess.TimeoutExpired:

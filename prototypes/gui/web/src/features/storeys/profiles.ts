@@ -104,7 +104,14 @@ export function profiles(app, host, controls, refresh, hasForces) {
   const datumButton = button(datum(), () => editDatum(app.storeyDatum(), (ref) => app.setStoreyDatum(ref)));
   const stepExport = button("Step CSV", () => exportCSV(false));
   const envExport = button("Envelope CSV", () => exportCSV(true));
-  controls.append(datumButton, stepExport, envExport);
+  // On partial runs show governing values and their frame numbers alongside
+  // the recorded line without changing the result mode of the whole model.
+  let showStep = false;
+  const partialView = button("Show step", () => {
+    showStep = !showStep;
+    update();
+  });
+  controls.append(datumButton, partialView, stepExport, envExport);
   const charts = [],
     grid = h("div", { class: "storeys-profiles" });
   const motion = app.inputMotion();
@@ -283,8 +290,7 @@ export function profiles(app, host, controls, refresh, hasForces) {
   }
   function update() {
     const head = app.getPlayhead(),
-      s = app.getState(),
-      mode = s.view.resultMode;
+      s = app.getState();
 
     const field = s.fields.manifest.data?.fields.find((f) => f.id === "elementForce");
     const following = s.playback.mode === "follow-live" && s.run.status === "running";
@@ -315,17 +321,25 @@ export function profiles(app, host, controls, refresh, hasForces) {
     else if (shown && !p?.error && !p?.unsupported) p = shown.p;
     else shown = null;
     const profileFrame = shown?.frame ?? at;
-    const complete =
-      !["running", "starting"].includes(s.run.status) &&
-      (!hasForces || s.fields.manifest.data?.status === s.run.status);
+    // The envelope endpoint reads retained frames directly. A stale field
+    // manifest must not leave a stopped analysis waiting for another step.
+    const complete = s.run.paused || !["running", "starting"].includes(s.run.status);
     let e = app.storeyEnvelope();
-    if (complete && !e?.status && s.run.count) {
+    if (complete && !e?.status && s.run.count > s.run.firstFrame) {
       void app.loadStoreyEnvelope();
       e = app.storeyEnvelope();
     }
     const ready = !!e?.ready;
-    const computing = "Computing " + (e?.done ?? 0) + " of " + (e?.total ?? field?.count ?? s.run.count);
-    progressBar.el.hidden = ready || e?.status === "error";
+    const partial = s.run.paused || s.run.status === "cancelled" || s.run.status === "failed";
+    if (!partial) showStep = false;
+    const peaks = ready && partial && s.view.resultMode === "step";
+    partialView.hidden = !peaks;
+    partialView.querySelector(".ui-btn-label").textContent = showStep ? "Show peaks" : "Show step";
+    const mode = peaks && !showStep ? "envelope" : s.view.resultMode;
+    const computing = !complete
+      ? "Pause or finish to calculate"
+      : "Computing " + (e?.done ?? 0) + " of " + (e?.total ?? field?.count ?? s.run.count);
+    progressBar.el.hidden = !complete || ready || e?.status === "error";
     progressBar.update({ value: (e?.done ?? 0) / (e?.total || field?.count || 1) });
     envExport.disabled = !ready;
     const envelopeError = e?.status === "error" ? "The storey envelope could not be read." : "";
@@ -554,7 +568,7 @@ export function profiles(app, host, controls, refresh, hasForces) {
             ? ""
             : "Envelope pending";
     note.textContent = [
-      s.run.outcome !== "completed" && s.run.status,
+      s.run.paused ? "Paused" : s.run.outcome !== "completed" && s.run.status,
       address(app, profileFrame),
       choice === "both" && "X blue · Y orange",
       forceProfile?.unsupported
@@ -562,6 +576,7 @@ export function profiles(app, host, controls, refresh, hasForces) {
         : forceProfile?.error || p?.error || (p?.data ? "Line · recorded step" : "Reading profile…"),
       p?.data?.rows.some((row) => row.error) && "Some level cuts unavailable · see Details",
       envelopeError || progress,
+      peaks && !showStep && "Peaks over retained steps",
       !motion &&
         s.run.calls.some((call) => call.kind === "transient") &&
         "Input motion unavailable for this run",
@@ -639,7 +654,7 @@ export function profiles(app, host, controls, refresh, hasForces) {
     );
   }
   async function png() {
-    const envelope = app.getState().view.resultMode === "envelope";
+    const envelope = lastMode === "envelope";
     if (envelope && !app.storeyEnvelope()?.ready) return;
     const file = stem(app, "storeys", envelope),
       header = app.exportHeader({ fields: ["elementForce", "nodeDisplacement"], datum: datum() });
@@ -677,13 +692,12 @@ export function profiles(app, host, controls, refresh, hasForces) {
     method,
     direction: chooseDirection,
     level: () => level.el.click(),
-    csv: () => exportCSV(app.getState().view.resultMode === "envelope"),
+    csv: () => exportCSV(lastMode === "envelope"),
     stepCSV: () => exportCSV(false),
     envelopeCSV: () => exportCSV(true),
     datum: () => datumButton.click(),
     separateExports: true,
-    pngUnavailable: () =>
-      app.getState().view.resultMode === "envelope" && envExport.disabled ? envExport.title : undefined,
+    pngUnavailable: () => (lastMode === "envelope" && envExport.disabled ? envExport.title : undefined),
     png,
     destroy() {
       disposed = true;

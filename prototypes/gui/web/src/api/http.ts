@@ -249,6 +249,9 @@ export function createHttpApi(base = ""): Api {
         if (value != null && value !== "") params.set(key, String(value));
       return get(`/api/diagnostics${params.size ? "?" + params : ""}`, optional);
     },
+    async setRunPaused(id, paused) {
+      await post(`${run(id)}/${paused ? "pause" : "resume"}`, {});
+    },
     async cancelRun(id) {
       await post(`${run(id)}/cancel`, {});
     },

@@ -18,6 +18,7 @@ from ..domain import (
     Model,
     ModelDetails,
     Progress,
+    RunControl,
 )
 
 
@@ -208,6 +209,11 @@ class Fake:
         return layouts
 
     def run(self, script, workdir, emit, cancel, threads, capture):
+        checkpoint = (
+            cancel.checkpoint if isinstance(cancel, RunControl) else cancel.is_set
+        )
+        if checkpoint():
+            return -1
         details = self.inspect(script)
         geometry = details.geometry
         emit(Log("stdout", f"Building portal frame for {script.name}"))
@@ -222,7 +228,7 @@ class Fake:
         time = 0.0
         with (workdir / "sway.out").open("w") as output:
             for index in range(steps):
-                if cancel.wait(1 / 30):
+                if cancel.wait(1 / 30) or checkpoint():
                     return -1
                 time = (index + 1) * 0.05
                 amplitude = 0.1 * exp(-time) * sin(10 * time)

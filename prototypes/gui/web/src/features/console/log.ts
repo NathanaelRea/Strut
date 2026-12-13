@@ -46,6 +46,8 @@ function rowsFor(e) {
           kind: "event",
         },
       ];
+    case "pause":
+      return [{ text: e.paused ? "Analysis paused" : "Analysis resumed", level: "event", kind: "event" }];
     case "status":
       if (e.status === "running") return [{ text: "Run started", level: "event", kind: "event" }];
       return [

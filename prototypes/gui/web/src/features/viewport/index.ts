@@ -145,6 +145,19 @@ function mount(root, app) {
     { prefer: params.get("renderer") },
   );
 
+  // Consume the full side-button gesture before either renderer captures
+  // the pointer. Only pointerdown navigates, once per physical press.
+  function historyButton(e: MouseEvent) {
+    if (e.button !== 3 && e.button !== 4) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (e.type === "pointerdown") app.navigateSelection(e.button === 3 ? "back" : "forward");
+  }
+  for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "auxclick"] as const) {
+    stage.addEventListener(type, historyButton, true);
+    cleanups.push(() => stage.removeEventListener(type, historyButton, true));
+  }
+
   engineering = mountEngineering(root, stage, app, renderer);
   const drawCut = mountDrawCut(app, stage, canvas, renderer);
   cleanups.push(() => drawCut.destroy());

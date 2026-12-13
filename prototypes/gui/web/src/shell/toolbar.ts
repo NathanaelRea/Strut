@@ -34,6 +34,7 @@ function buildRunSplit(app: App) {
     RUN_PRESETS.find((p) => p.id === app.getState().layout.runPreset) ?? LAST_PRESET;
   let preset = readRunDefault();
   let live = false,
+    controllable = false,
     disabled = false;
   const lead = ui.h("span", { class: "run-split-lead" });
   const chip = ui.h("span", { class: "run-split-preset" });
@@ -44,7 +45,9 @@ function buildRunSplit(app: App) {
       class: "ui-btn ui-btn--primary run-split-main",
       "aria-keyshortcuts": ui.formatShortcut("Mod+Enter"),
       onClick: () => {
-        if (!live && !disabled) void app.runCommand("app.run");
+        if (controllable)
+          void app.runCommand(app.getState().run.paused ? "app.resumeAnalysis" : "app.pauseAnalysis");
+        else if (!live && !disabled) void app.runCommand("app.run");
       },
     },
     lead,
@@ -109,23 +112,38 @@ function buildRunSplit(app: App) {
 
   function render() {
     el.classList.toggle("is-live", live);
-    main.classList.toggle("is-busy", live);
-    main.setAttribute("aria-label", live ? "Running" : "Run");
-    main.setAttribute("aria-busy", live ? "true" : "false");
-    main.setAttribute("aria-disabled", live || disabled ? "true" : "false");
-    caret.disabled = disabled;
-    if (lead.dataset.live !== String(live)) {
-      lead.dataset.live = String(live);
-      lead.replaceChildren(live ? ui.createSpinner({ size: 12, label: "Running" }).el : ui.icon("play"));
-    }
     const s = app.getState();
+    const paused = s.run.paused;
+    const label = paused ? "Resume" : "Pause";
+    controllable = s.run.status === "running" && !!s.run.id && !s.run.pausePending;
+    const busy = live && !controllable;
+    main.querySelector(".run-split-busy").textContent = controllable ? label : "Running";
+    main.classList.toggle("is-busy", busy);
+    main.setAttribute("aria-label", controllable ? label + " analysis" : live ? "Running" : "Run");
+    main.setAttribute("aria-busy", busy ? "true" : "false");
+    main.setAttribute("aria-disabled", !controllable && disabled ? "true" : "false");
+    caret.disabled = disabled;
+    const icon = busy ? "spinner" : controllable && !paused ? "pause" : "play";
+    if (lead.dataset.icon !== icon) {
+      lead.dataset.icon = icon;
+      lead.replaceChildren(busy ? ui.createSpinner({ size: 12, label: "Running" }).el : ui.icon(icon));
+    }
     const previous = s.capture.last.get(s.script?.path)?.data;
     const first = preset === LAST_PRESET && !previous?.capture;
     chip.textContent = first ? "Auto" : preset.chip;
-    main.setAttribute("aria-description", preset.tip);
+    const tip = controllable
+      ? paused
+        ? "Resume this analysis from its current state"
+        : "Pause analysis in memory. Keep the server running to resume."
+      : preset.tip;
+    main.setAttribute("aria-description", tip);
     chip.dataset.preset = preset.id;
     const active = s.run.capturePlan?.capture.preset;
-    ui.setTip(main, live ? (active ? "Running · " + active : "Running") : preset.tip, "Mod+Enter");
+    ui.setTip(
+      main,
+      controllable ? tip : live ? (active ? "Running · " + active : "Running") : preset.tip,
+      live ? undefined : "Mod+Enter",
+    );
   }
 
   function sync() {
@@ -221,7 +239,7 @@ export function buildToolbar(app: App, shell) {
     icon: "stop",
     variant: "danger",
     shortcut: "Mod+.",
-    title: "Cancel the run; frames so far are kept",
+    title: "End this run permanently. Recorded frames are kept. Use Pause to resume later.",
     onClick: () => app.runCommand("app.cancel"),
   });
   cancelBtn.el.classList.add("run-cancel");
@@ -356,6 +374,9 @@ export function buildToolbar(app: App, shell) {
       app,
       (s) => [
         s.run.status,
+        s.run.paused,
+        s.run.pausePending,
+        s.run.id,
         s.run.exitCode,
         s.run.outcome,
         s.script,
@@ -369,12 +390,12 @@ export function buildToolbar(app: App, shell) {
           status = s.run.status;
         run.setState({
           live: live || s.launching,
-          hidden: !s.script,
+          hidden: !s.script && !live,
           disabled: !s.script || live || s.launching,
         });
         cancelBtn.el.hidden = !live;
         let tag = null;
-        // While live the busy Run button already says "Running"; only the clock shows here.
+        // Live analysis controls share this space with the clock.
         if (s.launching && !live) tag = { status: "pending", text: "Starting…" };
         else if (live) tag = null;
         else if (status === "failed")
@@ -401,7 +422,7 @@ export function buildToolbar(app: App, shell) {
                 : "",
           );
         }
-        runState.hidden = !s.script;
+        runState.hidden = !s.script && !live;
         runState.classList.toggle("is-live", live);
         if (live && !timer) timer = window.setInterval(tick, 100);
         if (!live && timer) {

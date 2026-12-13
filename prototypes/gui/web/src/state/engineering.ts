@@ -64,6 +64,13 @@ export function createEngineeringState(api: Api, { app, get, patch, read, geomet
     reactionMemo = memo(),
     detailMemo = memo();
   const envelopeResult = new WeakMap();
+  // Poll only a fixed snapshot. A resumed run can advance while a previous
+  // envelope request is still in flight.
+  const storeySnapshot = () => {
+    const { run, fields } = get();
+    const forces = fields.manifest.data?.fields.find((f) => f.id === "elementForce");
+    return keyOf(run.status, run.paused, run.count, forces?.count);
+  };
   const nodeOffsets = new WeakMap();
   const axesAt = (tag, layouts, rows) => {
     const axes = rows.map((data, i) => {
@@ -871,13 +878,18 @@ export function createEngineeringState(api: Api, { app, get, patch, read, geomet
     /** Load per-level retained-history min/max values and their global frames. */
     async loadStoreyEnvelope(group?: string, force?: boolean) {
       const reference = actions.storeyDatum(),
-        key = keyOf(group, reference);
+        snapshot = storeySnapshot(),
+        current = () => storeySnapshot() === snapshot,
+        key = keyOf(group, reference, snapshot);
       const loaded = await run(
         "storeyEnvelopes",
         key,
         async (id, firstFrame) => {
           const domain = () =>
-            get().run.id === id && get().run.firstFrame === firstFrame && actions.storeyDatum() === reference;
+            current() &&
+            get().run.id === id &&
+            get().run.firstFrame === firstFrame &&
+            actions.storeyDatum() === reference;
           for (;;) {
             const progress = await api.storeyEnvelope(id, group, reference);
             if (progress.error) throw new Error(progress.error);
@@ -903,13 +915,17 @@ export function createEngineeringState(api: Api, { app, get, patch, read, geomet
           }
         },
         force,
+        snapshot,
+        current,
       );
       return loaded;
     },
     /** Read the storey envelope resource for a group and its readiness. */
     storeyEnvelope(group?: string) {
       if (suspended()) return null;
-      const result = get().engineering.storeyEnvelopes.get(keyOf(group, actions.storeyDatum()));
+      const result = get().engineering.storeyEnvelopes.get(
+        keyOf(group, actions.storeyDatum(), storeySnapshot()),
+      );
       if (!result) return result;
       if (!envelopeResult.has(result))
         envelopeResult.set(result, {
