@@ -1418,6 +1418,22 @@ struct OpenSeesSession:
         self.builder.analysis_state.current_time = 0.0
         self.builder.analysis_state.load_control_has_run = False
 
+    def has_wide_flange_displacement_beams(self) -> Bool:
+        ref input = self.builder.input
+        ref removed = self.builder.analysis_state.removed_elements
+        var wide_flange_sections = Set[Int]()
+        for section in input.sections:
+            if section.wide_flange:
+                wide_flange_sections.add(section.id)
+        var has_beam = False
+        for beam in input.elements:
+            if beam.id in removed:
+                continue
+            if beam.type != "dispBeamColumn2d" or beam.section not in wide_flange_sections:
+                return False
+            has_beam = True
+        return has_beam
+
     def planar_fiber_sensitivity_parameters(self) raises -> List[StaticSensitivityParameter]:
         ref state = self.builder.analysis_state
         var has_wide_flange = False
@@ -1429,7 +1445,11 @@ struct OpenSeesSession:
                             has_wide_flange = True
                             break
         var parameters: List[StaticSensitivityParameter] = []
-        if not has_wide_flange:
+        if not has_wide_flange and not (
+            len(state.solid_parameters) == 0
+            and (len(state.node_parameters) > 0 or len(state.load_parameters) > 0)
+            and self.has_wide_flange_displacement_beams()
+        ):
             return parameters^
         for tag in state.parameter_values.keys():
             var parameter = StaticSensitivityParameter(tag)

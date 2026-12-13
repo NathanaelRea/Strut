@@ -83,6 +83,33 @@ def test_grouped_wide_flange_sensitivity_through_yield(ops):
     )
 
 
+@pytest.mark.parametrize(
+    "target",
+    [("loadPattern", 1, "loadAtNode", 3, 2), ("node", 3, "coord", 1)],
+    ids=["nodal-load", "nodal-coordinate"],
+)
+def test_planar_fiber_sensitivity_without_section_or_material_parameters(ops, target):
+    pinned = pytest.importorskip("openseespy.opensees")
+
+    def history(module):
+        module.wipe()
+        try:
+            _configure_cantilever(module, ())
+            module.parameter(1, *target)
+            module.sensitivityAlgorithm("-computeAtEachStep")
+            gradients = []
+            for _ in range(10):
+                assert module.analyze(1) == 0
+                gradients.append(module.sensNodeDisp(3, 2, 1))
+            return gradients
+        finally:
+            module.wipe()
+
+    expected = history(pinned)
+    assert expected[0] > 0.0
+    np.testing.assert_allclose(history(ops), expected, rtol=1e-8, atol=1e-12)
+
+
 def test_planar_fiber_sensitivity_rejects_integrator_change(capsys, ops):
     ops.wipe()
     try:
