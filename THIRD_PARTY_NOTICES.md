@@ -1,5 +1,11 @@
 # Third-party notices
 
+## GUI fonts
+
+The Python wheel includes IBM Plex Sans and IBM Plex Mono from Fontsource.
+Their SIL Open Font License 1.1 notices ship with the fonts in
+`strut_gui/web/dist/fonts/`.
+
 ## Modular Mojo runtime
 
 The Linux wheel and command-line tarball redistribute the Modular Inc. Mojo runtime libraries

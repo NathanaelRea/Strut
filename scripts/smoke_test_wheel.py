@@ -1,13 +1,124 @@
-"""Check that the installed CPU wheel can solve a model without Mojo installed."""
+"""Check the installed solver and GUI without Mojo or frontend build tools."""
 
+import argparse
+import json
 import math
 import platform
+import re
+import subprocess
 from contextlib import redirect_stderr
 from importlib.util import find_spec
 from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import monotonic, sleep
+from urllib.request import Request, urlopen
+
+
+def smoke_gui(launcher, *prefix):
+    with TemporaryDirectory(prefix="strut-wheel-gui-") as tmp:
+        work = Path(tmp)
+        model = work / "test frame.tcl"
+        model.write_text(
+            "model BasicBuilder -ndm 2 -ndf 3\n"
+            "node 1 0 0\nnode 2 2 0\nfix 1 1 1 1\n"
+            "geomTransf Linear 1\nelement elasticBeamColumn 1 1 2 0.01 2e11 1e-5 1\n"
+        )
+        python_model = work / "beam.py"
+        python_model.write_text(
+            "import strut.opensees as ops\n"
+            "ops.model('basic', '-ndm', 2, '-ndf', 3)\n"
+            "ops.node(1, 0, 0)\nops.node(2, 2, 0)\nops.fix(1, 1, 1, 1)\n"
+            "ops.geomTransf('Linear', 1)\n"
+            "ops.element('elasticBeamColumn', 1, 1, 2, 0.01, 2e11, 1e-5, 1)\n"
+        )
+        log = work / "gui.log"
+        with (
+            log.open("wb") as output,
+            subprocess.Popen(
+                [
+                    launcher,
+                    *prefix,
+                    "gui",
+                    model,
+                    "--port",
+                    "0",
+                    "--database",
+                    work / "gui.db",
+                    "--saved-runs",
+                    work / "runs",
+                ],
+                cwd=work,
+                env={},
+                stdout=output,
+                stderr=subprocess.STDOUT,
+            ) as process,
+        ):
+            try:
+                deadline = monotonic() + 30
+                while process.poll() is None and monotonic() < deadline:
+                    match = re.search(
+                        r"^http://127\.0\.0\.1:\d+/$", log.read_text(), re.MULTILINE
+                    )
+                    if match:
+                        break
+                    sleep(0.05)
+                else:
+                    raise RuntimeError(
+                        f"Installed GUI failed to start:\n{log.read_text()}"
+                    )
+                url = match[0]
+                with urlopen(url, timeout=5) as response:
+                    if b'src="src/main.js"' not in response.read():
+                        raise RuntimeError(
+                            "Installed GUI did not serve the frontend HTML"
+                        )
+                with urlopen(url + "src/main.js", timeout=5) as response:
+                    if (
+                        response.headers.get_content_type()
+                        not in {
+                            "text/javascript",
+                            "application/javascript",
+                        }
+                        or not response.read()
+                    ):
+                        raise RuntimeError("Installed GUI did not serve its JavaScript")
+                with urlopen(url + "api/meta", timeout=5) as response:
+                    meta = json.load(response)
+                    if meta["engine"]["name"] != "strut":
+                        raise RuntimeError(
+                            "Installed GUI did not report the Strut engine"
+                        )
+                    if meta.get("entry") != str(model):
+                        raise RuntimeError("GUI lost its entry script")
+                for script in (model, python_model):
+                    request = Request(
+                        url + "api/models/inspect",
+                        data=json.dumps({"path": str(script)}).encode(),
+                        headers={"Content-Type": "application/json"},
+                    )
+                    with urlopen(request, timeout=30) as response:
+                        geometry = json.load(response)["geometry"]
+                        if (
+                            geometry["nodeIds"] != [1, 2]
+                            or len(geometry["elements"]) != 1
+                        ):
+                            raise RuntimeError(f"Unexpected GUI model: {geometry}")
+                print("GUI served the frontend and inspected Tcl and Python beams")
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait()
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("launcher", type=Path, nargs="?")
+    args = parser.parse_args()
     if find_spec("mojo") is not None:
         raise RuntimeError("Run the wheel smoke test in an environment without Mojo")
 
@@ -82,6 +193,8 @@ def main():
     if "expressions require the Tcl CLI" not in diagnostic:
         raise RuntimeError(f"Unexpected hinge diagnostic: {diagnostic}")
     print(diagnostic)
+    if args.launcher is not None:
+        smoke_gui(args.launcher.absolute())
 
 
 if __name__ == "__main__":

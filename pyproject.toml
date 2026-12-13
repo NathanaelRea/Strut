@@ -1,11 +1,11 @@
 [project]
 name = "strut-fea"
-description = "Fast OpenSeesPy-compatible finite element solver written in Mojo"
+description = "Structural analysis engine and local GUI for OpenSees Tcl and Python models"
 dynamic = ["readme", "version"]
 requires-python = ">=3.11"
 authors = [{ name = "Nathanael Rea" }]
-license = "LicenseRef-UC-Regents-OpenSees AND LicenseRef-MAX-Platform-Software-License AND TCL AND BSD-3-Clause"
-license-files = ["COPYRIGHT.md", "THIRD_PARTY_NOTICES.md", "licenses/*.txt"]
+license = "LicenseRef-UC-Regents-OpenSees AND LicenseRef-MAX-Platform-Software-License AND TCL AND BSD-3-Clause AND MIT AND OFL-1.1"
+license-files = ["COPYRIGHT.md", "THIRD_PARTY_NOTICES.md", "licenses/*.txt", "gui/LICENSE"]
 keywords = ["finite element analysis", "structural analysis", "OpenSees", "Mojo"]
 classifiers = [
     "Development Status :: 3 - Alpha",
@@ -78,8 +78,10 @@ local_scheme = "no-local-version"
 fallback_version = "0.0.0"
 
 [tool.setuptools.packages.find]
-where = ["src/python"]
+where = ["src/python", "gui"]
+include = ["strut", "strut.*", "strut_gui", "strut_gui.*"]
 namespaces = false
 
 [tool.setuptools.package-data]
 strut = ["_native.so", "strut", "lib/*.so", "lib/tcl9.0/**/*"]
+strut_gui = ["engine/*.tcl", "web/dist/**/*"]

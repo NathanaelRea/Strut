@@ -99,13 +99,13 @@ jobs:
           .github/scripts/install_runtime_numerics.sh
       - uses: pnpm/action-setup@v4
         with:
-          package_json_file: prototypes/gui/web/package.json
+          package_json_file: gui/web/package.json
       - uses: actions/setup-node@v6
         with:
           node-version: 24
           cache: pnpm
-          cache-dependency-path: prototypes/gui/web/pnpm-lock.yaml
-      - working-directory: prototypes/gui/web
+          cache-dependency-path: gui/web/pnpm-lock.yaml
+      - working-directory: gui/web
         env:
           VIRTUAL_ENV: ${{ github.workspace }}/.venv
           PYTHONPATH: ${{ github.workspace }}/src/python
@@ -113,6 +113,17 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm exec playwright install --with-deps chromium --only-shell
           pnpm verify
+      - name: Inspect Tcl and Python models in the staged GUI
+        run: uv run --locked python -m scripts.release.check_gui
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: gui-browser-failures
+          path: |
+            gui/web/test-results/**/test-failed-*.png
+            gui/web/test-results/**/error-context.md
+          if-no-files-found: ignore
+          retention-days: 7
 
   mojo-unit:
     name: Standalone Mojo units (${{ matrix.shard }})

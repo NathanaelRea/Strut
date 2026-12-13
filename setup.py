@@ -16,14 +16,19 @@ class StrutWheel(bdist_wheel):
         return "py3", "none", platform
 
     def run(self):
-        package = Path("src/python/strut")
+        packages = Path("src/python")
         if not all(
-            (package / path).is_file()
+            (packages / path).is_file()
             for path in (
-                "_native.so",
-                "strut",
-                "lib/libstrut_amd.so",
-                "lib/tcl9.0/init.tcl",
+                "strut/_native.so",
+                "strut/strut",
+                "strut/lib/libstrut_amd.so",
+                "strut/lib/tcl9.0/init.tcl",
+                "strut_gui/__init__.py",
+                "strut_gui/serve.py",
+                "strut_gui/engine/probe.tcl",
+                "strut_gui/web/dist/index.html",
+                "strut_gui/web/dist/src/main.js",
             )
         ):
             raise RuntimeError(

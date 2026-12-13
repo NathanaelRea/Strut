@@ -9,6 +9,11 @@ from ._cpu import check_cpu
 
 
 def main() -> None:
+    if sys.argv[1:2] == ["gui"]:
+        from strut_gui.serve import main as gui
+
+        gui(sys.argv[2:], prog="strut gui")
+        return
     if sys.argv[1:2] == ["diagnostics"]:
         from ._diagnostics import main as diagnostics
 

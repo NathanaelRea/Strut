@@ -22,7 +22,7 @@ from chromium import Chromium
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
-GUI = ROOT / "prototypes/gui"
+GUI = ROOT / "gui"
 WORK = ROOT / ".local_data/gui/shots"
 OUTPUT = ROOT / "docs/images/gui"
 

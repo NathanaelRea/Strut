@@ -1,7 +1,7 @@
 # Mega-tall tower for the Strut GUI
 
 This generator packages the OpenSees Model1 core-and-outrigger tower for the
-Strut GUI prototype. It uses the [benchmark reconstruction](../megatall_recon/)
+Strut GUI. It uses the [benchmark reconstruction](../megatall_recon/)
 to generate the model and synthetic ground motion. It lives separately because
 the reconstruction's nine-file fixture feeds benchmarks and parity tests.
 
@@ -11,12 +11,12 @@ Run from the repository root.
 uv run python -m scripts.megatall_gui
 uv run python -m scripts.megatall_gui --out-dir /tmp/megatall-demo --steps 5
 uv run python -m scripts.megatall_gui --steps 50 --gravity-steps 10
-uv run prototypes/gui/serve.py .local_data/gui/megatall/megatall_gui.tcl
+uv run strut gui .local_data/gui/megatall/megatall_gui.tcl
 ```
 
 The default output directory is `.local_data/gui/megatall/`. Open the URL
-printed by the launcher and select `megatall_gui.tcl`. The prototype can run
-the entry script, and sidecar support is planned.
+printed by the launcher. The GUI opens `megatall_gui.tcl` and loads its
+group and level definitions from the sidecar. Click **Run** to start the analysis.
 
 The entry script uses the CPU benchmark's solver configuration and recorders
 for reactions, storey displacements and drifts. It drops the three whole-model

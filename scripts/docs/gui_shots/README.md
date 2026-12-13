@@ -3,13 +3,13 @@
 From the repository root, build the current UI and regenerate the [gallery](../../../docs/images/gui/README.md).
 
 ```sh
-pnpm --dir prototypes/gui/web install --frozen-lockfile
-pnpm --dir prototypes/gui/web build
+pnpm --dir gui/web install --frozen-lockfile
+pnpm --dir gui/web build
 uv run scripts/docs/gui_shots/capture.py --motion
 uv run scripts/docs/gui_shots/package_gallery.py
 ```
 
-The runner starts the prototype on an ephemeral loopback port and controls a clean Chromium browser over its DevTools pipe. It takes screenshots of the actual app. Every result in the gallery comes from Strut. The gallery combines full workspaces with direct Chromium crops of panels and dialogs. The runner stages fixtures, generates the mega-tall demonstration with 10 gravity steps and 120 transient steps, and stores browser and backend scratch data under `.local_data/gui/shots/`. It writes the PNGs to `docs/images/gui/`.
+The runner starts the GUI on an ephemeral loopback port and controls a clean Chromium browser over its DevTools pipe. It takes screenshots of the actual app. Every result in the gallery comes from Strut. The gallery combines full workspaces with direct Chromium crops of panels and dialogs. The runner stages fixtures, generates the mega-tall demonstration with 10 gravity steps and 120 transient steps, and stores browser and backend scratch data under `.local_data/gui/shots/`. It writes the PNGs to `docs/images/gui/`.
 
 The first command after the web build captures the PNGs and three MP4 loops. The packaging command writes an offline gallery to `.local_data/gui/shots/strut-gui-screenshots.zip`. Extract the archive and open `index.html`. To generate just the stills, omit `--motion` and skip packaging.
 
@@ -22,10 +22,10 @@ The first command after the web build captures the PNGs and three MP4 loops. The
 - `--rerun` solves again even when a matching saved run exists. Otherwise, the tool fingerprints the staged entry and inputs, solver identity and capture options, and reopens matching saved results from `.local_data/gui/shots/runs/`. Model inspection, capture estimates and the modes calculation still use the solver as needed.
 - SwiftShader provides software WebGL by default. For the optional hardware path, use `uv run scripts/gpu_guard.py -- uv run scripts/docs/gui_shots/capture.py --gpu`.
 
-The PNGs are local, Git-ignored outputs. To refresh just the section and material views after a UI change, rebuild the web app and run
+Only the two root README images are checked in. To refresh them, rebuild the web app and run
 
 ```sh
-uv run scripts/docs/gui_shots/capture.py --only fibre-section --only material-response
+uv run scripts/docs/gui_shots/capture.py --only tower-systems --only tower-storeys
 ```
 
 The driver checks for the bundled IBM Plex Sans font and waits for frame requests, dock layout and finite animations to settle. Browser builds, measured run times and available disk space can change what appears in a capture.

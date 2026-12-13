@@ -39,7 +39,7 @@ def package():
     for section in (GALLERY / "README.md").read_text().split("\n## ")[1:]:
         page.append(f"<h2>{escape(section.splitlines()[0])}</h2><section>")
         for name, caption in re.findall(
-            r"^\| \[([\w-]+)\]\(\1\.png\) \| (.*?) \|$", section, re.MULTILINE
+            r"^\| `([\w-]+)` \| (.*?) \|$", section, re.MULTILINE
         ):
             scene = scenes.pop(name)
             title = escape(scene["title"])

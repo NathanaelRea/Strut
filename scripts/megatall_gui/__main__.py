@@ -1,4 +1,4 @@
-"""Generate the mega-tall tower demonstration for the Strut GUI prototype."""
+"""Generate the mega-tall tower demonstration for the Strut GUI."""
 
 import argparse
 import json
@@ -225,9 +225,9 @@ def generate(out_dir, steps, gravity_steps, command):
         "the model and its loads. GMX.txt holds the synthetic ground motion.\n"
         "megatall_gui.strut.json records the structural groups, levels and units.\n\n"
         "From the repository root, start the GUI with:\n"
-        f"  uv run prototypes/gui/serve.py {shlex.quote(str((out_dir / 'megatall_gui.tcl').resolve()))}\n"
-        "Open the URL printed by the launcher and select megatall_gui.tcl.\n"
-        "The prototype can open and run the model. Sidecar support is planned.\n"
+        f"  uv run strut gui {shlex.quote(str((out_dir / 'megatall_gui.tcl').resolve()))}\n"
+        "Open the URL printed by the launcher.\n"
+        "The GUI reads structural groups, levels and units from the sidecar.\n"
     )
     out_dir.mkdir(parents=True, exist_ok=True)
     for name, content in files.items():

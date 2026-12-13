@@ -1,6 +1,6 @@
 # What structural analysis programs let an engineer see and do with results
 
-Research for the GUI prototype in [`prototypes/gui/`](../../prototypes/gui/UX.md), to decide what it should show beyond displacements. Done 2026-12-10.
+Research for the GUI in [`gui/`](../../gui/UX.md), to decide what it should show beyond displacements. Done 2026-12-10.
 
 Every claim about a program is cited to the vendor's own manual, help site or source. Versions are listed in [Sources](#6-sources-and-what-could-not-be-verified). A dash in a table means "not found in the pages read", not "the program lacks it". Part 4 maps each capability to the OpenSees recorders and queries that Strut implements.
 
@@ -320,7 +320,7 @@ The GUI gets data from OpenSees Tcl commands. Strut's recorder command accepts f
 
 Four facts shape what follows.
 
-- **Record first.** A recorder must exist before the step it records ([OpenSees][os-ele]). Clicking an element after a run cannot produce its history unless it was recorded. The probe in `prototypes/gui/README.md` already injects a displacement recorder for all nodes at the first `analyze`; element results need the same treatment, or a rerun.
+- **Record first.** A recorder must exist before the step it records ([OpenSees][os-ele]). Clicking an element after a run cannot produce its history unless it was recorded. The probe in `gui/README.md` already injects a displacement recorder for all nodes at the first `analyze`; element results need the same treatment, or a rerun.
 - **The element decides.** Response names are passed to the element, and "if an element does not provide the response requested, nothing is recorded for that element" ([OpenSees][os-ele]). Column layout differs per element type.
 - **Queries need the interactive path.** `docs/engine-api.md` says batch Tcl hides `eleResponse`, and interactive Tcl registers live element queries. A query returns the current committed state only.
 - **Unconfirmed in Strut.** Response names below come from the OpenSees 3.8.0 source in `docs/agent-reference/OpenSees/` and from keyword lists in Strut's parsers. Whether Strut returns each response for each element type was not run. `docs/opensees-examples-inventory.md` records one known difference: `recorder EnvelopeElement` writes 1 row where OpenSees writes 6 in the RC frame pushover case.
