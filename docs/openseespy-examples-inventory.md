@@ -94,7 +94,7 @@ wheel's time limit before Strut parity can be evaluated.
 | `eigenvalue_mass_units_bridge_example.py` | `doc_eigenvalue_mass_units_bridge_example` | Passing. |
 | `ElasticObstacle.py` | `doc_elasticobstacle` | Opt-in. PFEM remeshing and VTK output exceeded the 60-second default limit. Strut xfail. PVD recorder, PFEM analysis, mesh, and remesh are unsupported. |
 | `ElasticTruss.py` | `doc_elastictruss` | Passing. |
-| `example_name_spaced_nonlinear_sdof.py` | `doc_example_name_spaced_nonlinear_sdof` | Opt-in. 749,000 calls over its parameter sweep. Strut xfail. A velocity in the SDOF sweep diverges by 4.55e-7 at call 61,179. |
+| `example_name_spaced_nonlinear_sdof.py` | `doc_example_name_spaced_nonlinear_sdof` | Opt-in. 749,000 calls over its parameter sweep. Passes the full sweep. |
 | `example_RotD_Spectra_Generation.py` | `doc_example_rotd_spectra_generation` | Skipped. The wildcard ops import shadows Python filter; ReadGMFile invokes the OpenSees reliability command with two arguments. |
 | `freeFieldEffective.py` | `doc_freefieldeffective` | Opt-in. Effective-stress site response exceeded the 60-second default limit. Strict xfail. The example reissues `model` with three DOFs after gravity analysis. |
 | `hello.py` | `doc_hello` | Passing. |
@@ -107,7 +107,7 @@ wheel's time limit before Strut parity can be evaluated.
 | `paralleltri31.py` | `doc_paralleltri31` | Passing in a single process. |
 | `paralleltruss.py` | `doc_paralleltruss` | Skipped. Exits before model construction without two MPI ranks. The pinned Tcl launcher is incompatible with the wheel's PMI1 client. |
 | `paralleltruss2.py` | `doc_paralleltruss2` | Skipped. Exits before model construction without two MPI ranks. The pinned Tcl launcher is incompatible with the wheel's PMI1 client. |
-| `pile.py` | `doc_pile` | Strict xfail. A near-zero node reaction differs by 1.64e-9, outside the existing tolerance. |
+| `pile.py` | `doc_pile` | Strict xfail. The bending reaction at node 261 differs by 1.63e-9, outside the existing tolerance. |
 | `plot_nonlinear_mdof_graphs.py` | — | Helper or constants module. |
 | `PM4Sand_Cyc_Cal.py` | `doc_pm4sand_cyc_cal` | Opt-in. 188,000 calls plus over 10 MB of recorder data. Strut xfail. Vertical SP constraints are added after gravity loading opens the session. |
 | `PortalFrame2d.py` | `doc_portalframe2d` | Passing. |

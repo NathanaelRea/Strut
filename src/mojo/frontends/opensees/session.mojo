@@ -51,6 +51,7 @@ from engine_api.builder.patterns import (
     freeze_plain_pattern_sps,
 )
 from engine_api.builder.analysis import (
+    can_stage_diaphragm_lagrange,
     set_time as set_builder_time,
     promote_plain_constraints,
     set_system,
@@ -120,6 +121,7 @@ struct OpenSeesSession:
     var equivalent_plain_constraints: Bool
     var open_promoted_plain: Bool
     var open_penalty_overlay: Bool
+    var open_lagrange_overlay: Bool
     var pending_transformation: Bool
     var modal_count: Int
     var modal_data: List[Float64]
@@ -200,6 +202,7 @@ struct OpenSeesSession:
         self.equivalent_plain_constraints = False
         self.open_promoted_plain = False
         self.open_penalty_overlay = False
+        self.open_lagrange_overlay = False
         self.pending_transformation = False
         self.modal_count = 0
         self.modal_data = []
@@ -374,6 +377,12 @@ struct OpenSeesSession:
             self.builder.analysis_state.steps = 0
             return -2
         require(
+            not self.open_lagrange_overlay
+            or self.builder.input.analysis.constraints_tag != ConstraintHandlerTag.Lagrange
+            or len(stage.pattern.sp_constraints) == 0,
+            "cannot add a Lagrange SP after the session opened",
+        )
+        require(
             len(stage.pattern.sp_constraints) == 0
             or (
                 tag == IntegratorTypeTag.LoadControl
@@ -403,26 +412,38 @@ struct OpenSeesSession:
                 stage.analysis.constraints_tag = constraint_handler_tag(self.open_constraints)
             require(
                 stage.analysis.constraints == self.open_constraints
-                or stage.analysis.constraints_tag == ConstraintHandlerTag.Penalty,
+                or (
+                    not self.open_lagrange_overlay
+                    and stage.analysis.constraints_tag == ConstraintHandlerTag.Penalty
+                )
+                or (
+                    self.open_lagrange_overlay
+                    and stage.analysis.constraints_tag == ConstraintHandlerTag.Lagrange
+                ),
                 "changed session constraint handler",
             )
         var recorder_input: Optional[CaseInput] = None
         if not self.opened:
             self.open_penalty_overlay = self.can_prepare_penalty_overlay(stage)
+            self.open_lagrange_overlay = (
+                stage.analysis.constraints_tag == ConstraintHandlerTag.Lagrange
+                and can_stage_diaphragm_lagrange(self.builder, stage)
+            )
             if (
                 len(stage.analysis.supplemental.support_motions) > 0
                 or len(stage.pattern.sp_constraints) > 0
                 or self.open_penalty_overlay
+                or self.open_lagrange_overlay
             ):
                 self.builder.input.stages.append(stage)
             self.open_domain(
                 current_pattern, current_loads^, current_element_loads^, configured_plain
             )
-            if (
-                configured_lagrange
-                and stage.analysis.constraints_tag == ConstraintHandlerTag.Penalty
+            if configured_lagrange and (
+                self.open_lagrange_overlay
+                or stage.analysis.constraints_tag == ConstraintHandlerTag.Penalty
             ):
-                # Lower each diaphragm stage from the retained Tcl handler.
+                # Keep the configured Tcl handler across layout preparation.
                 # The solver's Penalty layout does not configure a Tcl Penalty handler.
                 self.builder.input.analysis.constraints = "Lagrange"
                 self.builder.input.analysis.constraints_tag = ConstraintHandlerTag.Lagrange
@@ -721,7 +742,7 @@ struct OpenSeesSession:
             self.elements[element.id] = kind
         var recorders = recorder_snapshot(self.builder.input)
         var input = finish(self.builder, self.compute_only)
-        if self.open_penalty_overlay:
+        if self.open_penalty_overlay or self.open_lagrange_overlay:
             # Keep the reduced layout for later Transformation stages. The
             # live Penalty stage uses the solver's physical penalty rows.
             input.analysis.constraints = "Transformation"
@@ -801,6 +822,7 @@ struct OpenSeesSession:
             requested == self.open_constraints
             or self.can_use_equivalent_constraints(requested)
             or (self.open_penalty_overlay and requested in ["Penalty", "Lagrange"])
+            or (self.open_lagrange_overlay and requested == "Lagrange")
         ):
             return True
         # Static 3D diaphragm stages lower Lagrange to Penalty in build_analysis.
@@ -916,6 +938,7 @@ struct OpenSeesSession:
         self.equivalent_plain_constraints = False
         self.open_promoted_plain = False
         self.open_penalty_overlay = False
+        self.open_lagrange_overlay = False
         self.pending_transformation = False
         self.can_repeat = False
         self.repeat_dt = None
@@ -999,7 +1022,9 @@ struct OpenSeesSession:
             self.builder.analysis_state.eigen_modes = len(eigenvalues)
             self.builder.analysis_state.eigen_standard = standard
             self.builder.analysis_state.eigen_largest = largest and not sorts_ascending
-            if self.open_penalty_overlay and self.builder.analysis_state.transient_analysis:
+            if (
+                self.open_penalty_overlay or self.open_lagrange_overlay
+            ) and self.builder.analysis_state.transient_analysis:
                 # A pre-motion eigen query initializes the transient analysis.
                 # Later patterns use the same motion rules as staged Tcl.
                 self.builder.analysis_state.eigen_initialized_transient = True
@@ -1585,7 +1610,10 @@ struct OpenSeesSession:
                 var response = self.solver.query(SessionQuery(command, equation, "", False, 1))
                 for value in response.values:
                     var tag = Int(value)
-                    if tag not in self.builder.analysis_state.removed_nodes:
+                    if (
+                        tag in self.builder.nodes
+                        and tag not in self.builder.analysis_state.removed_nodes
+                    ):
                         tags.append(tag)
             else:
                 for tag in self.preanalysis_equations.keys():
@@ -2506,7 +2534,7 @@ struct OpenSeesSession:
         self.check_builder_command(command, args)
         if (
             command == "constraints"
-            and self.open_penalty_overlay
+            and (self.open_penalty_overlay or self.open_lagrange_overlay)
             and self.builder.input.analysis.constraints != "Transformation"
             and args.count() >= 2
             and args.word(1) == "Transformation"

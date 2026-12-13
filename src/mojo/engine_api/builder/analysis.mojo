@@ -1,3 +1,4 @@
+from std.collections import Set
 from solver.run_case.analysis.variable_time_step import VariableTimeStep
 from .nd_materials_state import same_nd_material_stages
 from engine_api.builder.analysis_state import AnalysisState
@@ -148,19 +149,6 @@ def analyze(
     if stage.analysis.constraints_tag == ConstraintHandlerTag.Penalty:
         stage.analysis.penalty_sp = self.analysis_state.penalty_sp
         stage.analysis.penalty_mp = self.analysis_state.penalty_mp
-    if (
-        not self.analysis_state.transient_analysis
-        and self.dimension == 3
-        and stage.analysis.constraints_tag == ConstraintHandlerTag.Lagrange
-        and integrator_tag in [IntegratorTypeTag.LoadControl, IntegratorTypeTag.DisplacementControl]
-    ):
-        for constraint in self.input.mp_constraints:
-            if constraint.type == "rigidDiaphragm":
-                stage.analysis.constraints = "Penalty"
-                stage.analysis.constraints_tag = ConstraintHandlerTag.Penalty
-                stage.analysis.penalty_sp = 1.0e10
-                stage.analysis.penalty_mp = 1.0e10
-                break
     if len(self.patterns_state.imposed_motions) > 0:
         require_builder(self.analysis_state.transient_analysis)
         if stage.analysis.constraints_tag != ConstraintHandlerTag.Penalty:
@@ -267,6 +255,20 @@ def analyze(
     stage.removed_nodes = self.analysis_state.pending_removed_nodes.copy()
     stage.removed_elements = self.analysis_state.pending_removed_elements.copy()
     stage_plain_patterns(self, stage)
+    if (
+        not self.analysis_state.transient_analysis
+        and self.dimension == 3
+        and stage.analysis.constraints_tag == ConstraintHandlerTag.Lagrange
+        and integrator_tag in [IntegratorTypeTag.LoadControl, IntegratorTypeTag.DisplacementControl]
+        and not can_stage_diaphragm_lagrange(self, stage)
+    ):
+        for constraint in self.input.mp_constraints:
+            if constraint.type == "rigidDiaphragm":
+                stage.analysis.constraints = "Penalty"
+                stage.analysis.constraints_tag = ConstraintHandlerTag.Penalty
+                stage.analysis.penalty_sp = 1.0e10
+                stage.analysis.penalty_mp = 1.0e10
+                break
     if (
         not self.analysis_state.transient_analysis
         and integrator_tag != IntegratorTypeTag.LoadControl
@@ -394,11 +396,65 @@ def can_merge_analysis_stage(
     return same_nd_material_stages(previous, stage) and same_stage_settings(previous, stage)
 
 
+def can_stage_diaphragm_lagrange(self: CaseBuilder, stage: StageInput) -> Bool:
+    if (
+        self.dimension != 3
+        or stage.analysis.type_tag != AnalysisTypeTag.StaticNonlinear
+        or stage.analysis.integrator_tag
+        not in [IntegratorTypeTag.LoadControl, IntegratorTypeTag.DisplacementControl]
+        or len(self.input.mp_constraints) == 0
+        or len(self.input.equation_constraints) != 0
+        or len(stage.pattern.sp_constraints) != 0
+        or (
+            stage.analysis.integrator_tag != IntegratorTypeTag.LoadControl
+            and len(stage.additional_plain_patterns) != 0
+        )
+    ):
+        return False
+    var constrained = Set[Int]()
+    for mp in self.input.mp_constraints:
+        if mp.type != "rigidDiaphragm" or mp.constrained_node in constrained:
+            return False
+        constrained.add(mp.constrained_node)
+    for mp in self.input.mp_constraints:
+        if mp.retained_node in constrained:
+            return False
+    return True
+
+
+def _uses_lagrange_diaphragm_layout(self: CaseBuilder) -> Bool:
+    if self.input.stages[0].analysis.constraints_tag != ConstraintHandlerTag.Lagrange:
+        return False
+    if self.input.analysis.constraints_tag not in [
+        ConstraintHandlerTag.Lagrange,
+        ConstraintHandlerTag.Transformation,
+    ]:
+        return False
+    var transformed = False
+    for stage in self.input.stages:
+        if stage.analysis.constraints_tag == ConstraintHandlerTag.Lagrange:
+            if transformed or not can_stage_diaphragm_lagrange(self, stage):
+                return False
+        elif (
+            stage.analysis.constraints_tag == ConstraintHandlerTag.Transformation
+            or stage.analysis.type_tag == AnalysisTypeTag.ModalEigen
+        ):
+            transformed = True
+        else:
+            return False
+    return True
+
+
 def finish_static_analysis(mut self: CaseBuilder) raises:
     finish_series(self)
     require_builder(len(self.input.stages) > 0 and len(self.input.elements) > 0)
+    # Give the static Lagrange stages the same physical domain as later
+    # Transformation stages. Only their active equation layout changes.
+    var lagrange_diaphragm_layout = _uses_lagrange_diaphragm_layout(self)
+    if lagrange_diaphragm_layout:
+        self.input.analysis.constraints = "Transformation"
+        self.input.analysis.constraints_tag = ConstraintHandlerTag.Transformation
     # Use the effective stage handler for domains whose entire analysis uses Penalty.
-    # In particular, the 3D diaphragm conversion happens before this point.
     var all_penalty = True
     for stage in self.input.stages:
         if stage.analysis.constraints_tag != ConstraintHandlerTag.Penalty:
@@ -419,7 +475,10 @@ def finish_static_analysis(mut self: CaseBuilder) raises:
     self.input.analysis.solver_chain_count = 1
     self.input.analysis_solver_chain_pool.append(attempt)
     for i in range(len(self.input.stages)):
-        if self.input.stages[i].analysis.constraints_tag != ConstraintHandlerTag.Penalty:
+        var stage_handler = self.input.stages[i].analysis.constraints_tag
+        if stage_handler != ConstraintHandlerTag.Penalty and not (
+            lagrange_diaphragm_layout and stage_handler == ConstraintHandlerTag.Lagrange
+        ):
             self.input.stages[i].analysis.constraints = self.input.analysis.constraints
             self.input.stages[i].analysis.constraints_tag = self.input.analysis.constraints_tag
     self.input.pattern = PatternInput()

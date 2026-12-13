@@ -42,5 +42,14 @@ test NormDispIncr 1.0e-8 30
 algorithm Newton
 integrator Newmark 1.5 1.0
 analysis Transient
-analyze 5 500.0
+set status [analyze 5 500.0]
+if {$penaltyFactor == 1.0e14} {
+    # The original step fails in the pinned release. Check rollback before
+    # retrying with the same penalty, material and convergence settings.
+    if {$status != -3 || [getTime] != 0.0} {error "expected first-step rollback"}
+    if {[nodeDisp 9 2] != 0.0 || [nodeVel 1 3] != 0.0} {error "trial response survived rollback"}
+    if {[analyze 5 0.01] != 0} {error "small-step retry failed"}
+} elseif {$status != 0} {
+    error "gravity analysis failed"
+}
 wipe

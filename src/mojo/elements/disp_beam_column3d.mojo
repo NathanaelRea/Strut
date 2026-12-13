@@ -361,6 +361,7 @@ def disp_beam_column3d_global_tangent_and_internal(
             scratch,
             k_global_out,
             f_global_out,
+            uncoupled_torsion=not integrated_shear and not geometric,
         )
         return
     force_beam_column3d_global_tangent_and_internal(

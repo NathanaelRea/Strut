@@ -10,16 +10,28 @@ kernel. Run a disabled case explicitly with
 `STRUT_MOJO_ASSERT=safe uv run run_tests.py --case NAME`. The failures below
 are retained at the original tolerances.
 
-The full selection contains 1,038 numerical cases and 42 reference
-rejection checks. Of the numerical cases, 11 use response metrics and
-1,027 use step comparisons. Static output now defaults to checking
+The full selection contains 1,042 numerical cases and 42 reference
+rejection checks. Of the numerical cases, 9 use response metrics and
+1,033 use step comparisons. Static output now defaults to checking
 every recorded step. Response cases also check each sample after the strict
 prefix against the same normalized limit as peaks and reversal points.
-Another 39 inputs are outside the default selection,
+Another 35 inputs are outside the default selection,
 including the benchmark-only tower and a separate generator fixture.
 PRs defer 26 more cases to the full run.
 
 ### Results that changed
+
+- The Ex7 and Ex8 pushover and cyclic histories pass step comparison
+  with their published Lagrange constraints. The pushover runs have 110
+  and 3,370 rows and the cycles have 780 and 7,800. The old Tcl wrapper
+  substituted Penalty coefficients of 1e10 on the reference side, and
+  Strut made the same substitution. OpenSees 3.8.0 accepts the original
+  scripts. Strut now assembles multiplier equations for the static stages
+  and deactivates them when the script switches to Transformation. A
+  reduced regression checks the change from 51 to 9 equations, the
+  gravity preload, the first eigenvalue and four transient steps. The
+  pushovers pass in batch and live execution. Both cycles use live Tcl
+  because the batch run still differs after load reversals.
 
 - Moving from final values to full static histories added intermediate
   checks in 1,221 files across 81 cases. The only new failure was the
@@ -64,6 +76,12 @@ PRs defer 26 more cases to the full run.
   steps. Newmark adds each velocity and acceleration correction for
   zero-length elements. Reconstructing them from the total displacement
   lost small corrections at yield.
+- The opt-in nonlinear SDOF sweep passes all 749,000 calls. During unloading,
+  the Steel01 spring leaves its plastic plateau and regains its elastic
+  tangent. The updated residual now includes the resulting current-stiffness
+  Rayleigh force. In the eight-step regression both solvers take two
+  corrections and report acceleration 50.6484315524. Reusing the zero
+  tangent gave 51 after a single correction.
 - Both 3D SFI walls now pass all 91 rows at the default step tolerances.
   Under axial preload, FSAM computes transverse strain by adding the mean
   and deviatoric terms. The sum rounds to exactly zero in the first five
@@ -89,6 +107,18 @@ PRs defer 26 more cases to the full run.
   The [reversal test](opensees-bugs.md) remains sensitive to roundoff.
   Moving the SSPbrickUP load of -25 one representable value toward zero
   changes four reference surface IDs from 12, 12, 12, 12 to 12, 0, 0, 0.
+- The gallery DruckerPrager triaxial test now matches all 962 accepted
+  steps and the `-3` return at committed time 96.2. The published test
+  allows only one Newton iteration. At the start of a LoadControl step,
+  `Brick::formResidAndTangent` reads the stress and tangent from the last
+  update. Reintegrating at unchanged strain could select the elastic branch
+  at a yielded point and let Strut accept an extra step.
+- The quadUP pore-pressure tie now checks the failed step and the recovery.
+  The pinned release and Strut both return `-3` on the first 500-second
+  step with 1e14 penalties. Live Tcl checks that time, top displacement
+  and base pore pressure return to zero. The retry compares five 0.01-second
+  steps with the same constraints, material and convergence test. The
+  separate 1e8 control still checks five 500-second steps.
 
 ### RockingBC dependencies
 
@@ -110,18 +140,21 @@ can give a different adaptive history.
   response slightly, but the first reported node 41 mismatch remains at
   step 66. Ex3 still has a free-end section moment mismatch at step 98.
   Compare section flexibility and the work residual at the last accepted
-  iteration before investigating the time integrator. The cyclic Ex5,
-  Ex6, Ex7 and Ex8 free or base displacement files first differ at steps
-  22, 24, 27 and 32 respectively. For the 11 Ex7 and Ex8 response cases,
-  rechecking the same files at strict step tolerances still finds differences.
-  The five Ex7 cases use a 2e-5 limit. The six Ex8 cases retain a 1e-4
-  limit because previous runs reached 7.50e-5.
+  iteration before investigating the time integrator. The cyclic Ex5 and
+  Ex6 free or base displacement files first differ at steps 22 and 24.
+  All nine Ex7 and Ex8 dynamic cases still have strict differences.
+  The four Ex7 cases use a 2e-5 response limit and the five Ex8 cases
+  use 1e-4. In the uniform earthquake scripts, the free displacement
+  first differs at rows 224 and 22. The first 250 transient steps take
+  the same number of Newton iterations. Nodal accelerations begin to
+  differ on the second transient step, by 4.32e-8 and 1.15e-7.
+  Removing committed-stiffness Rayleigh damping in both solvers still
+  leaves a displacement mismatch. Check the first committed force-beam
+  state and residual before that second solve.
 - **Soil.** The loose column and the effective-stress column first disagree
   at step 11. The slope differs at step 22, excavation at step 17
   and centrifuge at step 1. For the dependent total-stress column even
-  the envelope comparison fails. The penalty pore-pressure case still
-  fails at time 500. The smaller penalty and Transformation variants are
-  useful controls, but changing the original constraint system changes the problem.
+  the envelope comparison fails.
 - **Shells and walls.** J2 thermal free forces differ
   by 9.11e-8 at step 25. OpenSees changes the same class of
   residual by 5.95e-8 when only its equation numberer changes. The force-only
@@ -134,10 +167,11 @@ can give a different adaptive history.
   free stiffness and solves for the mass-weighted flexibility. The viscous
   damper period is 0.7000001804328131 and both engines use an alphaM of
   0.35903906786393491. All 40,960 displacements pass with a maximum
-  difference of 2.193e-11. Acceleration first differs at step 3,332
-  and the maximum difference is 3.027e-4. The SCBF modal matrix fails the positive-definiteness check.
-  The Drucker triaxial static solve does not converge. Thermal gallery
-  example 3 records 941 versus 1,010 rows. Trace the first failed heating
+  difference of 2.193e-11. KrylovNewton now uses QR for rate-dependent
+  materials. With the baseline UMFPACK library and RCM, acceleration first
+  differs at step 3,932 and the maximum difference is 1.584e-4, down from
+  3.027e-4. The SCBF modal matrix fails the positive-definiteness check.
+  Thermal gallery example 3 records 941 versus 1,010 rows. Trace the first failed heating
   step using the published convergence test.
 - **Unstable references.** ConcreteSakaiKawashima happened to pass with
   the default allocator. Repeating the pinned script with
@@ -160,12 +194,20 @@ can give a different adaptive history.
   constraint. Column forces first differ at step 36. In a reduced probe, switching
   to KrylovNewton after 25 accepted steps takes 66 iterations in OpenSeesPy.
   Requesting 50 steps and retrying after failure at step 26 takes 63.
-  Strut takes 52 in both runs. Check the extra element update in
-  `Domain::revertToLastCommit` after restoring section state. The first pile reaction
-  mismatch moved from call 1047 to 1049 after correcting beam integration.
-  The difference is 1.64e-9. Inspect cancellation of the opposing beam
-  end moments during the local-to-global transformation. The pinned reaction was
-  unchanged across the tested BLAS kernels. Keep the existing tolerance.
+  Strut previously took 52 in both runs. Reapplying the committed
+  element loads and updating the force beams after rollback changes
+  the failed-step retry to 34 iterations. Check the separate trial
+  and committed basic forces through the next attempt.
+  The pile's first mismatch is now the bending reaction at node 261,
+  call 1047, with an absolute difference of 1.63e-9. Reconstructing the
+  opposing beam end moments from each solver's own displacements reproduces
+  its reaction. Displacement differences near 1e-16 are amplified during
+  cancellation. The current run has 17 out-of-tolerance components,
+  down from 21, but the maximum reaction difference rose from 5.39e-8
+  to 7.99e-8. Matching the reference equation order alone leaves 18.
+  After reindexing, the first lateral and rotational tangent entries match
+  exactly. OpenSees uses pivoted SuperLU here and Strut uses sparse LDLᵀ.
+  Switching OpenSees to UmfPack changes a reaction by 1.06e-7.
   See the [Python example inventory](openseespy-examples-inventory.md) for
   opt-in workloads and scripts that cannot run as published.
 

@@ -1,3 +1,4 @@
+from std.ffi import external_call
 from std.os import abort
 
 from materials.uniaxial.py_tz_qz_state import _abs, PyTzQzState
@@ -5,6 +6,12 @@ from materials.uniaxial.py_tz_qz_state import _abs, PyTzQzState
 
 comptime _PY_TOLERANCE: Float64 = 1.0e-12
 comptime _PY_MAX_ITERATIONS: Int = 20
+
+
+@always_inline
+def _py_pow(value: Float64, exponent: Float64) -> Float64:
+    # OpenSees evaluates these powers with scalar libm pow.
+    return external_call["pow", Float64](value, exponent)
 
 
 struct _PyParams(Copyable, Movable):
@@ -78,14 +85,14 @@ def py_simple1_initial_tangent(
 ) -> Float64:
     var p = _PyParams(p0, p1, p2, p3, p4, simple2)
     var nf_tang = p.nf_krig
-    var drag_tang = (p.pult * p.drag) * (p.y50 / 2.0) * ((p.y50 / 2.0) ** -2.0)
+    var drag_tang = (p.pult * p.drag) * (p.y50 / 2.0) * _py_pow(p.y50 / 2.0, -2.0)
     var close_yleft = -p.y50 / 100.0
     var close_yright = p.y50 / 100.0
     var close_tang = (
         1.8
         * p.pult
         * (p.y50 / 50.0)
-        * (((p.y50 / 50.0 + close_yright) ** -2.0) + ((p.y50 / 50.0 - close_yleft) ** -2.0))
+        * (_py_pow(p.y50 / 50.0 + close_yright, -2.0) + _py_pow(p.y50 / 50.0 - close_yleft, -2.0))
     )
     var gap_tang = close_tang + drag_tang
     return (1.0 / gap_tang + 1.0 / nf_tang + 1.0 / p.far_tang) ** -1.0
@@ -102,7 +109,7 @@ def py_simple1_init_state(
 ) -> Float64:
     var p = _PyParams(p0, p1, p2, p3, p4, simple2)
     s = PyTzQzState()
-    s.py_reference_power = p.yref**p.np
+    s.py_reference_power = _py_pow(p.yref, p.np)
 
     s.t_far_p = 0.0
     s.t_far_y = 0.0
@@ -123,7 +130,7 @@ def py_simple1_init_state(
     s.t_drag_tang = (
         (p.pult * p.drag - s.t_drag_p)
         * (p.y50 / 2.0)
-        * ((p.y50 / 2.0 - s.t_drag_y + s.t_drag_yin) ** -2.0)
+        * _py_pow(p.y50 / 2.0 - s.t_drag_y + s.t_drag_yin, -2.0)
     )
 
     s.t_close_yleft = -p.y50 / 100.0
@@ -135,8 +142,8 @@ def py_simple1_init_state(
         * p.pult
         * (p.y50 / 50.0)
         * (
-            ((p.y50 / 50.0 + s.t_close_yright - s.t_close_y) ** -2.0)
-            + ((p.y50 / 50.0 + s.t_close_y - s.t_close_yleft) ** -2.0)
+            _py_pow(p.y50 / 50.0 + s.t_close_yright - s.t_close_y, -2.0)
+            + _py_pow(p.y50 / 50.0 + s.t_close_y - s.t_close_yleft, -2.0)
         )
     )
 
@@ -176,8 +183,8 @@ def _py_get_closure(p: _PyParams, mut s: PyTzQzState, ylast: Float64, dy: Float6
         * p.pult
         * (p.y50 / 50.0)
         * (
-            ((p.y50 / 50.0 + s.t_close_yright - s.t_close_y) ** -2.0)
-            + ((p.y50 / 50.0 + s.t_close_y - s.t_close_yleft) ** -2.0)
+            _py_pow(p.y50 / 50.0 + s.t_close_yright - s.t_close_y, -2.0)
+            + _py_pow(p.y50 / 50.0 + s.t_close_y - s.t_close_yleft, -2.0)
         )
     )
     if s.t_close_tang <= 1.0e-2 * p.pult / p.y50:
@@ -214,7 +221,7 @@ def _py_get_drag(p: _PyParams, mut s: PyTzQzState, ylast: Float64, dy: Float64):
         s.t_drag_tang = (
             (pmax - s.t_drag_pin)
             * (p.y50 / 2.0)
-            * ((p.y50 / 2.0 + s.t_drag_y - s.t_drag_yin) ** -2.0)
+            * _py_pow(p.y50 / 2.0 + s.t_drag_y - s.t_drag_yin, -2.0)
         )
 
     if dy_total < 0.0:
@@ -224,7 +231,7 @@ def _py_get_drag(p: _PyParams, mut s: PyTzQzState, ylast: Float64, dy: Float64):
         s.t_drag_tang = (
             (pmax + s.t_drag_pin)
             * (p.y50 / 2.0)
-            * ((p.y50 / 2.0 - s.t_drag_y + s.t_drag_yin) ** -2.0)
+            * _py_pow(p.y50 / 2.0 - s.t_drag_y + s.t_drag_yin, -2.0)
         )
 
     if _abs(s.t_drag_p) >= pmax:
@@ -318,10 +325,10 @@ def _py_get_near_field(
                 p.np
                 * (p.pult - s.t_nf_pinr)
                 * s.py_reference_power
-                * ((p.yref - s.t_nf_yinr + s.t_nf_y) ** (-p.np - 1.0))
+                * _py_pow(p.yref - s.t_nf_yinr + s.t_nf_y, -p.np - 1.0)
             )
             s.t_nf_p = p.pult - (p.pult - s.t_nf_pinr) * (
-                (p.yref / (p.yref - s.t_nf_yinr + s.t_nf_y)) ** p.np
+                _py_pow(p.yref / (p.yref - s.t_nf_yinr + s.t_nf_y), p.np)
             )
 
     if nf_dy < 0.0:
@@ -333,10 +340,10 @@ def _py_get_near_field(
                 p.np
                 * (p.pult + s.t_nf_pinl)
                 * s.py_reference_power
-                * ((p.yref + s.t_nf_yinl - s.t_nf_y) ** (-p.np - 1.0))
+                * _py_pow(p.yref + s.t_nf_yinl - s.t_nf_y, -p.np - 1.0)
             )
             s.t_nf_p = -p.pult + (p.pult + s.t_nf_pinl) * (
-                (p.yref / (p.yref + s.t_nf_yinl - s.t_nf_y)) ** p.np
+                _py_pow(p.yref / (p.yref + s.t_nf_yinl - s.t_nf_y), p.np)
             )
 
     if _abs(s.t_nf_p) >= p.pult:

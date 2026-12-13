@@ -963,19 +963,19 @@ def _accum_basic_flexibility_ip(
     var wf22 = wL * sec_f22
     var wf23 = wL * sec_f23
     var wf33 = wL * sec_f33
-    var b_mi2 = b_mi * b_mi
-    var b_mimj = b_mi * b_mj
-    var b_mj2 = b_mj * b_mj
-
-    var wf13_mi = wf13 * b_mi
-    var wf13_mj = wf13 * b_mj
-    var wf12_mi = wf12 * b_mi
-    var wf12_mj = wf12 * b_mj
-    var wf23_mi2 = wf23 * b_mi2
-    var wf23_mimj = wf23 * b_mimj
-    var wf23_mj2 = wf23 * b_mj2
-    var wf33_mimj = wf33 * b_mimj
-    var wf22_mimj = wf22 * b_mimj
+    # ForceBeamColumn3d::update forms (fs * wtL) * b before multiplying
+    # by b transposed. With the two products rounded independently, even
+    # paired entries in the integrated matrix can differ in their last bits.
+    var wf13_mi = b_mi * wf13
+    var wf13_mj = b_mj * wf13
+    var wf12_mi = b_mi * wf12
+    var wf12_mj = b_mj * wf12
+    var wf23_mi = b_mi * wf23
+    var wf23_mj = b_mj * wf23
+    var wf33_mi = b_mi * wf33
+    var wf33_mj = b_mj * wf33
+    var wf22_mi = b_mi * wf22
+    var wf22_mj = b_mj * wf22
 
     f_basic[0] += wf11
     f_basic[1] += wf13_mi
@@ -984,28 +984,28 @@ def _accum_basic_flexibility_ip(
     f_basic[4] += wf12_mj
 
     f_basic[5] += wf13_mi
-    f_basic[6] += wf33 * b_mi2
-    f_basic[7] += wf33_mimj
-    f_basic[8] += wf23_mi2
-    f_basic[9] += wf23_mimj
+    f_basic[6] += b_mi * wf33_mi
+    f_basic[7] += b_mi * wf33_mj
+    f_basic[8] += b_mi * wf23_mi
+    f_basic[9] += b_mi * wf23_mj
 
     f_basic[10] += wf13_mj
-    f_basic[11] += wf33_mimj
-    f_basic[12] += wf33 * b_mj2
-    f_basic[13] += wf23_mimj
-    f_basic[14] += wf23_mj2
+    f_basic[11] += b_mj * wf33_mi
+    f_basic[12] += b_mj * wf33_mj
+    f_basic[13] += b_mj * wf23_mi
+    f_basic[14] += b_mj * wf23_mj
 
     f_basic[15] += wf12_mi
-    f_basic[16] += wf23_mi2
-    f_basic[17] += wf23_mimj
-    f_basic[18] += wf22 * b_mi2
-    f_basic[19] += wf22_mimj
+    f_basic[16] += b_mi * wf23_mi
+    f_basic[17] += b_mi * wf23_mj
+    f_basic[18] += b_mi * wf22_mi
+    f_basic[19] += b_mi * wf22_mj
 
     f_basic[20] += wf12_mj
-    f_basic[21] += wf23_mimj
-    f_basic[22] += wf23_mj2
-    f_basic[23] += wf22_mimj
-    f_basic[24] += wf22 * b_mj2
+    f_basic[21] += b_mj * wf23_mi
+    f_basic[22] += b_mj * wf23_mj
+    f_basic[23] += b_mj * wf22_mi
+    f_basic[24] += b_mj * wf22_mj
 
 
 def _force_beam_column3d_try_increment[
@@ -1158,9 +1158,11 @@ def _force_beam_column3d_try_increment[
             var dss1 = moment_y_target - trial.force[1]
             var dss2 = moment_z_target - trial.force[2]
             var flex = initial_flexibility if use_initial_flex else trial.flexibility
-            var dvs0 = flex[0] * dss0 + flex[1] * dss1 + flex[2] * dss2
-            var dvs1 = flex[1] * dss0 + flex[3] * dss1 + flex[4] * dss2
-            var dvs2 = flex[2] * dss0 + flex[4] * dss1 + flex[5] * dss2
+            # The section stores My before Mz here. OpenSees multiplies
+            # the flexibility by the force difference in P, Mz, My order.
+            var dvs0 = flex[0] * dss0 + flex[2] * dss2 + flex[1] * dss1
+            var dvs1 = flex[1] * dss0 + flex[4] * dss2 + flex[3] * dss1
+            var dvs2 = flex[2] * dss0 + flex[5] * dss2 + flex[4] * dss1
 
             var sec_vs0 = trial.deformation[0] + dvs0
             var sec_vs1 = trial.deformation[1] + dvs1
@@ -1186,18 +1188,18 @@ def _force_beam_column3d_try_increment[
             var dss_res0 = axial_target - resp_trial.axial_force
             var dss_res1 = moment_y_target - resp_trial.moment_y
             var dss_res2 = moment_z_target - resp_trial.moment_z
-            var dvs_res0 = sf11 * dss_res0 + sf12 * dss_res1 + sf13 * dss_res2
-            var dvs_res1 = sf12 * dss_res0 + sf22 * dss_res1 + sf23 * dss_res2
-            var dvs_res2 = sf13 * dss_res0 + sf23 * dss_res1 + sf33 * dss_res2
+            var dvs_res0 = sf11 * dss_res0 + sf13 * dss_res2 + sf12 * dss_res1
+            var dvs_res1 = sf12 * dss_res0 + sf23 * dss_res2 + sf22 * dss_res1
+            var dvs_res2 = sf13 * dss_res0 + sf33 * dss_res2 + sf23 * dss_res1
 
-            var tot_vs0 = sec_vs0 + dvs_res0
-            var tot_vs1 = sec_vs1 + dvs_res1
-            var tot_vs2 = sec_vs2 + dvs_res2
-            v_from_0 += wL * tot_vs0
-            v_from_1 += wL * b_mi * tot_vs2
-            v_from_2 += wL * b_mj * tot_vs2
-            v_from_3 += wL * b_mi * tot_vs1
-            v_from_4 += wL * b_mj * tot_vs1
+            var dei0 = (sec_vs0 + dvs_res0) * wL
+            var dei1 = (sec_vs1 + dvs_res1) * wL
+            var dei2 = (sec_vs2 + dvs_res2) * wL
+            v_from_0 += dei0
+            v_from_1 += b_mi * dei2
+            v_from_2 += b_mj * dei2
+            v_from_3 += b_mi * dei1
+            v_from_4 += b_mj * dei1
 
             _accum_basic_flexibility_ip(
                 scratch.f_basic_flat, wL, b_mi, b_mj, sf11, sf12, sf13, sf22, sf23, sf33
@@ -3335,6 +3337,7 @@ def nd_beam3d_basic_to_global(
     mut scratch: ForceBeamColumn3dScratch,
     mut tangent: List[List[Float64]],
     mut force: List[Float64],
+    uncoupled_torsion: Bool = False,
 ):
     ref q = result.force
     ref k = result.tangent
@@ -3353,35 +3356,46 @@ def nd_beam3d_basic_to_global(
             force[j + 6] += scratch.R[j + 3] * p2 + scratch.R[j + 6] * p4
         return
 
-    var b = Array[Float64, 72](fill=0.0)
-    b[0] = -1.0
-    b[6] = 1.0
-    b[13] = inv_length
-    b[19] = -inv_length
-    b[17] = 1.0
-    b[25] = inv_length
-    b[31] = -inv_length
-    b[35] = 1.0
-    b[38] = -inv_length
-    b[44] = inv_length
-    b[40] = 1.0
-    b[50] = -inv_length
-    b[56] = inv_length
-    b[58] = 1.0
-    b[63] = -1.0
-    b[69] = 1.0
+    if uncoupled_torsion:
+        # LinearCrdTransf3d groups bending terms before applying 1/L on
+        # each side of the basic stiffness transformation.
+        var stiffness = Beam3dMat5(fill=0.0)
+        comptime for i in range(5):
+            comptime for j in range(5):
+                stiffness[5 * i + j] = k[6 * i + j]
+        _beam3d_assemble_local_stiffness_from_basic(
+            stiffness, inv_length, k[35], scratch.k_local_flat
+        )
+    else:
+        var b = Array[Float64, 72](fill=0.0)
+        b[0] = -1.0
+        b[6] = 1.0
+        b[13] = inv_length
+        b[19] = -inv_length
+        b[17] = 1.0
+        b[25] = inv_length
+        b[31] = -inv_length
+        b[35] = 1.0
+        b[38] = -inv_length
+        b[44] = inv_length
+        b[40] = 1.0
+        b[50] = -inv_length
+        b[56] = inv_length
+        b[58] = 1.0
+        b[63] = -1.0
+        b[69] = 1.0
 
-    var weighted = Array[Float64, 72](fill=0.0)
-    for a in range(6):
-        for j in range(12):
-            for c in range(6):
-                weighted[12 * a + j] += k[6 * a + c] * b[12 * c + j]
-    for i in range(12):
-        for j in range(12):
-            var value = 0.0
-            for a in range(6):
-                value += b[12 * a + i] * weighted[12 * a + j]
-            scratch.k_local_flat[12 * i + j] = value
+        var weighted = Array[Float64, 72](fill=0.0)
+        for a in range(6):
+            for j in range(12):
+                for c in range(6):
+                    weighted[12 * a + j] += k[6 * a + c] * b[12 * c + j]
+        for i in range(12):
+            for j in range(12):
+                var value = 0.0
+                for a in range(6):
+                    value += b[12 * a + i] * weighted[12 * a + j]
+                scratch.k_local_flat[12 * i + j] = value
     _beam3d_assemble_local_force_from_basic(
         q[0], q[1], q[2], q[3], q[4], q[5], inv_length, scratch.f_local
     )

@@ -1,5 +1,7 @@
 {
-  "enabled": false,
+  "enabled": true,
+  "parity_mode": "step",
+  "replay_tcl": "live",
   "entry_tcl": "tests/fixtures/opensees/STAIRlabGallery/content/en/examples/triaxial-drucker/drucker.tcl",
   "tcl_source_version": "openseesrt-fd3958f",
   "tcl_upgrade_note": "Translates keyword DruckerPrager parameters to the OpenSees 3.7.1 order.",
@@ -7,5 +9,5 @@
     "file mkdir out"
   ],
   "source_url": "https://github.com/peer-open-source/opensees-gallery/blob/fd3958fde8a3d0a350321b3fbdd3f415ee16e2a2/content/en/examples/triaxial-drucker/drucker.tcl",
-  "disabled_reason": "The translated original produces OpenSees recorder output. Generated Tcl diverges in stress and material state, and the Strut nonlinear solve does not converge."
+  "notes": "Live Tcl compares all 962 accepted steps, the -3 return on the next step and the committed time of 96.2. The published test allows one Newton iteration."
 }
