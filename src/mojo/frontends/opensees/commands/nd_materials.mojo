@@ -49,7 +49,15 @@ from materials.pressure_depend_multi_yield_02 import PressureDependMultiYield02P
 from materials.pressure_depend_multi_yield_03 import PressureDependMultiYield03Parameters
 from materials.pressure_independ_multi_yield import PressureIndependMultiYieldDef
 from solver.run_case.input_types import MaterialInput, ShellLayerInput
-from ..args import CommandArgs, doubles, expect, optional_integer, optional_number, require
+from ..args import (
+    CommandArgs,
+    doubles,
+    element_response_index,
+    expect,
+    optional_integer,
+    optional_number,
+    require,
+)
 
 
 def asd_plastic[A: CommandArgs](mut material: MaterialInput, n: Int, args: A) raises:
@@ -1364,7 +1372,8 @@ def handle_soil_parameter[
         return None
     var tag: Optional[Int] = None
     if tagged:
-        tag = args.integer(n - 1)
+        # OPS_setParameter forwards char** to the material's atoi selector.
+        tag = element_response_index(args, n - 1)
     var point = 0
     var end = n - 2 if tagged else n - 1
     if end >= 7 and args.token(end - 2) == "material":

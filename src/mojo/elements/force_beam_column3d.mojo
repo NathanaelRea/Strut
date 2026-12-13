@@ -91,6 +91,8 @@ struct ForceBeamColumn3dSectionTrial(ImplicitlyCopyable, Movable):
 
 struct ForceBeamColumn3dScratch(Copyable, Movable):
     var reuse_trial_state: Bool
+    var recover_failure: Bool
+    var compatibility_failed: Bool
     var corotational_states: List[Corotational3dState]
     var response_rotation: Optional[Corotational3dState]
     var integration_cache: BeamIntegrationCache
@@ -127,6 +129,8 @@ struct ForceBeamColumn3dScratch(Copyable, Movable):
 
     def __init__(out self):
         self.reuse_trial_state = False
+        self.recover_failure = False
+        self.compatibility_failed = False
         self.corotational_states = []
         self.response_rotation = None
         self.integration_cache = BeamIntegrationCache()
@@ -173,6 +177,8 @@ struct ForceBeamColumn3dScratch(Copyable, Movable):
 
 
 def reset_force_beam_column3d_scratch(mut scratch: ForceBeamColumn3dScratch):
+    scratch.recover_failure = False
+    scratch.compatibility_failed = False
     scratch.integration_cache.is_valid = False
     scratch.geometry_valid.clear()
     scratch.load_valid.clear()
@@ -3260,7 +3266,10 @@ def _force_beam_column3d_fiber_with_section[
         num_subdivide += 1
 
     if not converged:
-        abort("forceBeamColumn3d element compatibility did not converge")
+        if not scratch.recover_failure:
+            abort("forceBeamColumn3d element compatibility did not converge")
+        # The transient driver discards this assembly and reverts the trial.
+        scratch.compatibility_failed = True
     if not read_cached_tangent:
         force_basic_q_state[basic_state_offset] = accepted_basic_0
         force_basic_q_state[basic_state_offset + 1] = accepted_basic_1

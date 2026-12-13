@@ -7,6 +7,7 @@ from frontends.opensees.recorder_xml import (
     beam_and_truss_metadata,
     node_metadata,
     shell_q4_metadata,
+    spatial_section_metadata,
     xml_header,
 )
 from solver.run_case.recorder_sink import RecorderSink, RecorderStageContext
@@ -105,7 +106,9 @@ struct RecorderSource(ImplicitlyCopyable, Movable):
             for element in input.elements:
                 if element.id != tag:
                     continue
-                if element.type == "ASDShellQ4":
+                if element.type == "forceBeamColumn3d" and recorder.section_count:
+                    metadata += spatial_section_metadata(input, element, recorder, self.precision)
+                elif element.type == "ASDShellQ4":
                     require(
                         args.token(args.count() - 1)
                         in ["force", "forces", "globalForce", "globalForces", "stress"],
@@ -136,7 +139,7 @@ struct RecorderSource(ImplicitlyCopyable, Movable):
                         )
                     else:
                         require(
-                            element.type == "elasticBeamColumn2d",
+                            element.type in ["elasticBeamColumn2d", "forceBeamColumn3d"],
                             "Tcl -xml recorder metadata for " + element.type,
                         )
                     metadata += beam_and_truss_metadata(element, recorder, nodes)

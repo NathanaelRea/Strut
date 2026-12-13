@@ -124,6 +124,7 @@ from solver.run_case.input_types import (
     NodalLoadInput,
     NodeInput,
     ParallelComponentInput,
+    PatternDisplacementInput,
     PatternInput,
     PermeabilityUpdate,
     PlainPatternInput,
@@ -4235,6 +4236,15 @@ def _dump_AnalysisConstraintsInput(mut out: String, value: AnalysisConstraintsIn
     out += String(value.impose_support_displacements, "\n")
     out += "support_displacement_count\n"
     out += String(value.support_displacement_count, "\n")
+    out += "pattern_displacements\n"
+    out += String(len(value.pattern_displacements), "\n")
+    for i4 in range(len(value.pattern_displacements)):
+        _dump_PatternDisplacementInput(out, value.pattern_displacements[i4])
+    out += "released_fixities\n"
+    out += String(len(value.released_fixities), "\n")
+    for i4 in range(len(value.released_fixities)):
+        out += String(value.released_fixities[i4][0], "\n")
+        out += String(value.released_fixities[i4][1], "\n")
     out += "static_sensitivity_parameters\n"
     out += String(len(value.static_sensitivity_parameters), "\n")
     for i4 in range(len(value.static_sensitivity_parameters)):
@@ -4254,6 +4264,17 @@ def _dump_SupportMotionInput(mut out: String, value: SupportMotionInput):
     out += String(value.acceleration_series, "\n")
     out += "factor\n"
     out += String(bitcast[DType.uint64](value.factor), "\n")
+
+
+def _dump_PatternDisplacementInput(mut out: String, value: PatternDisplacementInput):
+    out += "node\n"
+    out += String(value.node, "\n")
+    out += "dof\n"
+    out += String(value.dof, "\n")
+    out += "time_series\n"
+    out += String(value.time_series, "\n")
+    out += "value\n"
+    out += String(bitcast[DType.uint64](value.value), "\n")
 
 
 def _dump_StaticSensitivityParameter(mut out: String, value: StaticSensitivityParameter):
@@ -5375,6 +5396,20 @@ def _equal_AnalysisConstraintsInput(
         return False
     if left.support_displacement_count != right.support_displacement_count:
         return False
+    if len(left.pattern_displacements) != len(right.pattern_displacements):
+        return False
+    for i4 in range(len(left.pattern_displacements)):
+        if not _equal_PatternDisplacementInput(
+            left.pattern_displacements[i4], right.pattern_displacements[i4]
+        ):
+            return False
+    if len(left.released_fixities) != len(right.released_fixities):
+        return False
+    for i4 in range(len(left.released_fixities)):
+        if left.released_fixities[i4][0] != right.released_fixities[i4][0]:
+            return False
+        if left.released_fixities[i4][1] != right.released_fixities[i4][1]:
+            return False
     if len(left.static_sensitivity_parameters) != len(right.static_sensitivity_parameters):
         return False
     for i4 in range(len(left.static_sensitivity_parameters)):
@@ -5397,6 +5432,20 @@ def _equal_SupportMotionInput(left: SupportMotionInput, right: SupportMotionInpu
     if left.acceleration_series != right.acceleration_series:
         return False
     if left.factor != right.factor:
+        return False
+    return True
+
+
+def _equal_PatternDisplacementInput(
+    left: PatternDisplacementInput, right: PatternDisplacementInput
+) -> Bool:
+    if left.node != right.node:
+        return False
+    if left.dof != right.dof:
+        return False
+    if left.time_series != right.time_series:
+        return False
+    if left.value != right.value:
         return False
     return True
 

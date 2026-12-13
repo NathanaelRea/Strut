@@ -185,30 +185,19 @@ def _compare_cantilever(tmp_path, mode, material, beam, section, *, expected_ste
     )
     assert result.returncode == 0, result.stdout + result.stderr
     result, actual = _run_strut(tmp_path, mode, script)
-    staged_plastic_step = (
-        expected_steps < 100
-        and mode == "--input-tcl"
-        and result.returncode == 2
-        and "static_nonlinear did not converge (DisplacementControl)" in result.stderr
-    )
-    assert result.returncode == 0 or staged_plastic_step, result.stdout + result.stderr
+    if expected_steps < 100 and mode == "--input-tcl":
+        assert result.returncode == 2, result.stdout + result.stderr
+        assert (
+            "static_nonlinear did not converge (DisplacementControl)" in result.stderr
+        )
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
     for stem in ["base", "sec_force", "sec_defo"]:
         expected = np.loadtxt(tmp_path / f"{stem}.out", ndmin=2)
         assert expected.shape[0] == expected_steps
         (recording,) = actual.glob(f"{stem}*.out")
         observed = np.loadtxt(recording, ndmin=2)
-        if staged_plastic_step:
-            assert observed.shape[0] == expected_steps + 1
-            if stem == "base":
-                assert expected[-1, 0] == pytest.approx(990)
-                assert observed[-1, 0] == pytest.approx(1000)
-            observed = observed[:-1]
         np.testing.assert_allclose(observed, expected, rtol=1e-8, atol=1e-9)
-    if staged_plastic_step:
-        pytest.xfail(
-            f"Haswell OpenSees commits {expected_steps} steps to a base moment of 990. "
-            f"Staged Strut commits {expected_steps + 1} steps to 1000 before nonconvergence."
-        )
 
 
 def _write_cantilever(tmp_path, material, beam, section):

@@ -7,5 +7,6 @@
   "parity_mode": "step",
   "replay_tcl": "live",
   "enabled": false,
-  "disabled_reason": "The driver sources ~/utility/DiscretizeMember.tcl. Resolving it to the bundled helper gets OpenSees 3.8.0 to FORM, where the implicit gradient for random variable 801 is undefined and the design-point search fails."
+  "disabled_reason": "The published driver sources ~/utility/DiscretizeMember.tcl. The bundled-helper variant checks the FORM report separately.",
+  "expected_reference_error": "couldn't read file \"~/utility/DiscretizeMember.tcl\""
 }

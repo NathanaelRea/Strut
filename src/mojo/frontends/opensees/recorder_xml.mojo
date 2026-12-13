@@ -1,3 +1,6 @@
+from elements.beam_integration import beam_integration_is_supported, beam_integration_xi_weight
+from sections.fiber3d import collect_nd_fiber_geometry
+from .commands.class_types import uniaxial_class_name
 from solver.run_case.input_types import (
     CaseInput,
     ElementInput,
@@ -87,6 +90,28 @@ def beam_and_truss_metadata(
             labels = ["U"]
         else:
             require(False, "XML truss recorder response")
+    elif element.type == "forceBeamColumn3d":
+        element_class = "ForceBeamColumn3d"
+        if recorder.type_tag == RecorderTypeTag.ElementForce:
+            for end in range(1, 3):
+                for component in ["Px", "Py", "Pz", "Mx", "My", "Mz"]:
+                    labels.append(String(component, "_", end))
+        elif (
+            recorder.local_element_response == "beamLocal basicForce"
+            or recorder.type_tag == RecorderTypeTag.ElementBasicForce
+        ):
+            labels = ["N", "Mz_1", "Mz_2", "My_1", "My_2", "T"]
+        elif (
+            recorder.type_tag == RecorderTypeTag.ElementLocalForce
+            and recorder.local_element_response in ["", "loadedLocalForce"]
+        ):
+            for end in range(1, 3):
+                for component in ["N", "Vy", "Vz", "T", "My", "Mz"]:
+                    labels.append(String(component, "_", end))
+        elif recorder.type_tag == RecorderTypeTag.ElementDeformation:
+            labels = ["eps", "thetaZ_1", "thetaZ_2", "thetaY_1", "thetaY_2", "thetaX"]
+        else:
+            require(False, "XML ForceBeamColumn3d recorder response")
     elif element.type == "elasticBeamColumn2d":
         element_class = "ElasticBeam2d"
         if recorder.type_tag == RecorderTypeTag.ElementForce:
@@ -102,7 +127,14 @@ def beam_and_truss_metadata(
     else:
         require(False, "XML recorder metadata for " + element.type)
         return ""
-    var text = String(
+    var text = _element_header(element, element_class)
+    for label in labels:
+        text += _response_type(label)
+    return text + "    </ElementOutput>\n"
+
+
+def _element_header(element: ElementInput, element_class: String) -> String:
+    return String(
         '    <ElementOutput eleType="',
         _escaped_xml(element_class),
         '" eleTag="',
@@ -113,9 +145,89 @@ def beam_and_truss_metadata(
         element.node_2,
         '">\n',
     )
-    for label in labels:
-        text += _response_type(label)
-    return text + "    </ElementOutput>\n"
+
+
+def spatial_section_metadata(
+    input: CaseInput, element: ElementInput, recorder: RecorderInput, precision: Int
+) raises -> String:
+    require(
+        recorder.section_count == 1
+        and recorder.dof_count == 0
+        and beam_integration_is_supported(element.integration, element.num_int_pts),
+        "XML ForceBeamColumn3d section selection",
+    )
+    var point = input.recorder_sections_pool[recorder.section_offset]
+    require(1 <= point <= element.num_int_pts, "XML ForceBeamColumn3d integration point")
+    var xi = beam_integration_xi_weight(element.integration, element.num_int_pts, point - 1)[0]
+    var format = "%." + String(precision) + "g"
+    var text = _element_header(element, "ForceBeamColumn3d")
+    text += String('        <GaussPointOutput number="', point, '" eta="')
+    append_value(text, 2.0 * xi - 1.0, format)
+    text += '">\n'
+    for section in input.sections:
+        if section.id != element.section:
+            continue
+        require(
+            section.type == "FiberSection3d"
+            and not section.nd_fiber
+            and section.mixed_point_count == 0,
+            "XML spatial fiber section",
+        )
+        if recorder.continuum_response == "section forceAndDeformation":
+            text += String(
+                '            <SectionOutput secType="FiberSection3d" secTag="', section.id, '">\n'
+            )
+            for label in ["eps", "kappaZ", "kappaY", "theta", "P", "Mz", "My", "T"]:
+                text += "        " + _response_type(label)
+            text += "            </SectionOutput>\n"
+        else:
+            var words = recorder.continuum_response.split(" ")
+            require(
+                len(words) == 3 and words[0] == "index" and words[2] == "stressStrain",
+                "XML spatial fiber response",
+            )
+            var index = Int(words[1])
+            var tag_count = 0
+            for material in input.materials:
+                tag_count = max(tag_count, material.id + 1)
+            require(
+                section.fiber_patch_offset + section.fiber_patch_count <= len(input.fiber_patches)
+                and section.fiber_layer_offset + section.fiber_layer_count
+                <= len(input.fiber_layers)
+                and section.fiber_offset + section.fiber_count <= len(input.fibers)
+                and section.fiber_patch_count + section.fiber_layer_count + section.fiber_count > 0,
+                "XML spatial fiber geometry",
+            )
+            var geometry = collect_nd_fiber_geometry(
+                section, input.fiber_patches, input.fiber_layers, input.fibers, tag_count
+            )
+            require(0 <= index < len(geometry[0]), "XML spatial fiber index")
+            ref cell = geometry[0][index]
+            text += '            <FiberOutput yLoc="'
+            append_value(text, cell.y, format)
+            text += '" zLoc="'
+            append_value(text, cell.z, format)
+            text += '" area="'
+            append_value(text, cell.area, format)
+            text += '">\n'
+            var kind = String()
+            for material in input.materials:
+                if material.id == cell.def_index:
+                    kind = uniaxial_class_name(material.type)
+                    break
+            require(kind != "", "XML spatial fiber material")
+            text += String(
+                '                <UniaxialMaterialOutput matType="',
+                _escaped_xml(kind),
+                '" matTag="',
+                cell.def_index,
+                '">\n',
+            )
+            for label in ["sig11", "eps11"]:
+                text += "            " + _response_type(label)
+            text += "                </UniaxialMaterialOutput>\n            </FiberOutput>\n"
+        return text + "        </GaussPointOutput>\n    </ElementOutput>\n"
+    raise Error("unknown XML spatial fiber section")
 
 
 def shell_q4_metadata(

@@ -222,7 +222,13 @@ def analyze(
         stage.analysis.step_retry_continue_after_failure = True
         stage.analysis.step_retry_continue_target_disp = target
         stage.analysis.step_retry_continue_max_steps = max_steps
-        if integrator_tag == IntegratorTypeTag.DisplacementControl:
+    if integrator_tag == IntegratorTypeTag.DisplacementControl:
+        # A failed Newton step returns to the Tcl caller. Do not insert a
+        # ModifiedNewtonInitial attempt or an implicit displacement cutback.
+        if attempt.algorithm_tag == AnalysisAlgorithmTag.Newton:
+            stage.analysis.has_solver_chain_override = True
+            stage.analysis.integrator_max_cutbacks = 0
+        elif continuation:
             stage.analysis.integrator_max_cutbacks = 0
     attempt.test_type = stage.analysis.test_type
     attempt.test_type_tag = stage.analysis.test_type_tag
@@ -259,6 +265,10 @@ def analyze(
     stage.removed_nodes = self.analysis_state.pending_removed_nodes.copy()
     stage.removed_elements = self.analysis_state.pending_removed_elements.copy()
     stage_plain_patterns(self, stage)
+    if len(stage.analysis.supplemental.pattern_displacements) > 0:
+        require_builder(integrator_tag == IntegratorTypeTag.Newmark and not variable_step)
+        stage.analysis.type = "transient_nonlinear"
+        stage.analysis.type_tag = AnalysisTypeTag.TransientNonlinear
     if (
         not self.analysis_state.transient_analysis
         and self.dimension == 3

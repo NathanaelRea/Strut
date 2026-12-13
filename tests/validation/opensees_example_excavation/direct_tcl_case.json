@@ -3,8 +3,8 @@
   "entry_tcl": "tests/fixtures/opensees/OpenSeesExamplesPractical/excavation_supported_by_cantilevered_sheet_pile_wall/Excavation.tcl",
   "tcl_source_version": "3.7.1",
   "enabled": false,
-  "expected_parity_error": "node 2 mismatch at step 17",
-  "disabled_reason": "Node 2 vertical displacement first differs by 2.941e-8 at step 17. Roundoff in the KrylovNewton solve changes the late excavation stress path.",
+  "expected_parity_error": "node 2 mismatch at step 9",
+  "disabled_reason": "Node 2 vertical displacement differs by 2.606e-9 at step 9. Rounding in the PDMY02 tangent and KrylovNewton solve changes the excavation stress path.",
   "source_url": "https://opensees.berkeley.edu/wiki/index.php/Excavation_Supported_by_Cantilevered_Sheet_Pile_Wall",
   "reference": "Excavation Supported by Cantilevered Sheet Pile Wall, Christopher McGann and Pedro Arduino, University of Washington.",
   "parity_history": true

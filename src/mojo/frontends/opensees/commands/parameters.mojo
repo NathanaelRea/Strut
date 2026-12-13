@@ -376,7 +376,7 @@ def handle[
             return Reply()
         var status = handle_soil_parameter(s, n, args)
         if status:
-            return status.take()
+            return Reply() if python else status.take()
         require(n >= 6 and args.word(1) == "-value", "setParameter argument form")
         var name = args.word(n - 1)
         if uniaxial_j2_parameter(name):

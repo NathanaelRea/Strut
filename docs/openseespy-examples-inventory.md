@@ -68,7 +68,7 @@ Paths are relative to `pyExamples/`. A strict xfail identifies the first
 confirmed Strut discrepancy. In the latest opt-in run, the pinned wheel
 exceeded 180 seconds for all five PFEM drivers and the RC shear wall.
 Only the effective-stress column reached comparison. It reproduced the
-known gravity mismatch at step 11.
+known gravity mismatch at step 13.
 
 | Published file | Case | Status |
 | --- | --- | --- |
@@ -103,7 +103,7 @@ known gravity mismatch at step 11.
 | `ElasticTruss.py` | `doc_elastictruss` | Passing. |
 | `example_name_spaced_nonlinear_sdof.py` | `doc_example_name_spaced_nonlinear_sdof` | Passing. Live comparison of the full parameter sweep. |
 | `example_RotD_Spectra_Generation.py` | `doc_example_rotd_spectra_generation` | Reference rejection. The wildcard import shadows Python filter and the wheel rejects the Rayleigh array. After those fixes, the published loop would trace over 171 million calls. |
-| `freeFieldEffective.py` | `doc_freefieldeffective` | Opt-in. Effective-stress site response exceeded the 60-second default limit. Strict xfail. Both engines finish the analysis. Gravity displacement, strain and stress first differ at step 11. |
+| `freeFieldEffective.py` | `doc_freefieldeffective` | Opt-in. Effective-stress site response exceeded the 60-second default limit. Strict xfail. Both engines finish the analysis. Gravity displacement, strain and stress first differ at step 13. |
 | `hello.py` | `doc_hello` | Passing. |
 | `hello2.py` | `doc_hello2` | Passing in a single process. |
 | `MomentCurvature.py` | `doc_momentcurvature` | Passing. |
@@ -116,7 +116,7 @@ known gravity mismatch at step 11.
 | `paralleltruss2.py` | `doc_paralleltruss2` | Passing on two MPI ranks. Independent UmfPack models use different elastic moduli and return different displacements. |
 | `pile.py` | `doc_pile` | Strict xfail. The bending reaction at node 261 differs by 1.63e-9, outside the existing tolerance. |
 | `plot_nonlinear_mdof_graphs.py` | — | Helper or constants module. |
-| `PM4Sand_Cyc_Cal.py` | `doc_pm4sand_cyc_cal` | Strict xfail. The live reference captures 188,000 calls and over 10 MB of recorder data. Vertical SP constraints are added after gravity loading opens the session. |
+| `PM4Sand_Cyc_Cal.py` | `doc_pm4sand_cyc_cal` | Strict xfail. Both engines complete 187,723 calls. Displacement, pore pressure and strain histories pass. Stress first differs at step 22,357 (call 66,730). |
 | `PortalFrame2d.py` | `doc_portalframe2d` | Passing. |
 | `RCFrameEarthquake.py` | `doc_rcframeearthquake` | Passing through gravity loading, modal analysis, and the earthquake history. |
 | `RCFrameGravity.py` | `doc_rcframegravity` | Passing. |
@@ -140,7 +140,6 @@ one row. The counts give the number of examples each group would move forward.
 | 5 | PFEM analysis, `remesh`, and PVD/BgPVD recorders | `dambreak`, `dambreak-bg`, `dambreak3D`, `ElasticObstacle`, `obstacle-bg` |
 | 1 | Steel01 fiber parameter propagation and sensitivity histories for forceBeamColumn | `SteelFrameSensitivity2D_v1` |
 | 1 | `nDMaterial('PlaneStressUserMaterial', ...)` | `RCshearwall` |
-| 1 | New SP constraints after gravity | `PM4Sand_Cyc_Cal` |
 
 ## Historical Tcl verification
 

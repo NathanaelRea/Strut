@@ -66,6 +66,7 @@ struct Frame3dAssemblyScratch(Movable):
         while len(self.workers) < count:
             var worker = ForceBeamColumn3dScratch()
             worker.reuse_trial_state = self.main.reuse_trial_state
+            worker.recover_failure = self.main.recover_failure
             self.workers.append(worker^)
             var u: List[Float64] = []
             u.resize(FRAME3D_DOFS, 0.0)
@@ -82,6 +83,21 @@ struct Frame3dAssemblyScratch(Movable):
         if len(self.forces) < slots * FRAME3D_DOFS:
             self.matrices.resize(slots * FRAME3D_MATRIX_SIZE, 0.0)
             self.forces.resize(slots * FRAME3D_DOFS, 0.0)
+
+    def begin_transient_attempt(mut self):
+        self.main.recover_failure = True
+        self.main.compatibility_failed = False
+        for i in range(len(self.workers)):
+            self.workers[i].recover_failure = True
+            self.workers[i].compatibility_failed = False
+
+    def compatibility_failed(self) -> Bool:
+        if self.main.compatibility_failed:
+            return True
+        for worker in self.workers:
+            if worker.compatibility_failed:
+                return True
+        return False
 
     def set_reuse_trial_state(mut self, reuse: Bool):
         self.main.reuse_trial_state = reuse

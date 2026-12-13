@@ -30,3 +30,7 @@ def remove_sp(mut self: CaseBuilder, tag: Int, dof: Int) raises:
             fixed.append(current)
     node.set_constraint_dofs(fixed^)
     self.nodes[tag] = node
+    for i in range(len(self.fixed_node_dofs)):
+        if self.fixed_node_dofs[i] == (tag, dof):
+            _ = self.fixed_node_dofs.pop(i)
+            break

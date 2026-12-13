@@ -145,11 +145,9 @@ struct PenaltyConstraints(Movable):
         var offset = len(sp_dofs) - len(sp_values)
         for i in range(len(sp_values)):
             self.sp_values[offset + i] = sp_values[i]
-        self.stiffness.resize(pattern.value_count(), 0.0)
         for dof in sp_dofs:
             var eq = free_index[dof]
             self.sp_equations.append(eq)
-            self.stiffness[pattern.diag_slot[eq]] += alpha_sp
         self.mp_offsets = mp_rows.offsets.copy()
         self.mp_coefficients = mp_rows.coefficients.copy()
         self.mp_initial_displacements = mp_rows.initial_displacements.copy()
@@ -158,38 +156,53 @@ struct PenaltyConstraints(Movable):
             self.mp_equations.append(free_index[dof])
         # Rigid diaphragms share one FE per master and slave pair. OpenSees
         # sums C^T C in that FE before multiplying by alpha and assembling.
+        for block_index in range(len(mp_rows.blocks)):
+            ref block = mp_rows.blocks[block_index]
+            var equations: List[Int] = []
+            for dof in block.dofs:
+                equations.append(free_index[dof])
+            var tangent: List[Float64] = []
+            for coefficient in block.gram:
+                tangent.append(coefficient * alpha_mp)
+            self.mp_block_tangents.append(
+                PenaltyMPBlockTangent(block.first_row, block.row_count, equations^, tangent^)
+            )
+        var stiffness = List[Float64](length=pattern.value_count(), fill=0.0)
+        self.add_tangent_to(pattern, stiffness)
+        self.stiffness = stiffness^
+
+    def add_tangent_to(self, pattern: SparsePattern, mut values: List[Float64]):
+        for eq in self.sp_equations:
+            values[pattern.diag_slot[eq]] += self.alpha_sp
+        for eq in self.motion_equations:
+            values[pattern.diag_slot[eq]] += self.alpha_sp
         var row = 0
         var block_index = 0
         while row + 1 < len(self.mp_offsets):
-            if block_index < len(mp_rows.blocks) and mp_rows.blocks[block_index].first_row == row:
-                ref block = mp_rows.blocks[block_index]
-                var width = len(block.dofs)
-                var equations = List[Int](length=width, fill=-1)
-                var tangent = List[Float64](length=width * width, fill=0.0)
-                for i in range(width):
-                    equations[i] = free_index[block.dofs[i]]
-                for i in range(width):
-                    for j in range(width):
-                        var slot = i * width + j
-                        var value = block.gram[slot] * alpha_mp
-                        tangent[slot] = value
+            if (
+                block_index < len(self.mp_block_tangents)
+                and self.mp_block_tangents[block_index].first_row == row
+            ):
+                ref block = self.mp_block_tangents[block_index]
+                var width = len(block.equations)
+                for j in range(width):
+                    for i in range(width):
+                        var value = block.tangent[i * width + j]
                         if value != 0.0:
-                            self.stiffness[
-                                pattern.require_slot(equations[i], equations[j])
+                            values[
+                                pattern.require_slot(block.equations[i], block.equations[j])
                             ] += value
-                self.mp_block_tangents.append(
-                    PenaltyMPBlockTangent(row, block.row_count, equations^, tangent^)
-                )
                 row += block.row_count
                 block_index += 1
                 continue
             var first = self.mp_offsets[row]
             var last = self.mp_offsets[row + 1]
-            for i in range(first, last):
-                for j in range(first, last):
-                    self.stiffness[
-                        pattern.require_slot(self.mp_equations[i], self.mp_equations[j])
-                    ] += (alpha_mp * self.mp_coefficients[i] * self.mp_coefficients[j])
+            for j in range(first, last):
+                for i in range(first, last):
+                    var slot = pattern.require_slot(self.mp_equations[i], self.mp_equations[j])
+                    values[slot] += (
+                        self.alpha_mp * self.mp_coefficients[i] * self.mp_coefficients[j]
+                    )
             row += 1
 
     def add_motions(
@@ -240,6 +253,7 @@ struct PenaltyConstraints(Movable):
         u: List[Float64],
         mut residual: List[Float64],
         free: List[Int] = [],
+        multiply_mp_before_subtraction: Bool = False,
     ):
         for i in range(len(self.sp_equations)):
             var eq = self.sp_equations[i]
@@ -273,6 +287,20 @@ struct PenaltyConstraints(Movable):
                 continue
             var first = self.mp_offsets[row]
             var last = self.mp_offsets[row + 1]
+            if multiply_mp_before_subtraction:
+                # PenaltyMP_FE forms -K(u - u0) from its local tangent.
+                for i in range(first, last):
+                    var force = 0.0
+                    var scale = self.alpha_mp * self.mp_coefficients[i]
+                    for j in range(first, last):
+                        var eq = self.mp_equations[j]
+                        var dof = free[eq] if len(free) > 0 else eq
+                        force -= (scale * self.mp_coefficients[j]) * (
+                            u[dof] - self.mp_initial_displacements[j]
+                        )
+                    residual[self.mp_equations[i]] += force
+                row += 1
+                continue
             var gap = 0.0
             for i in range(first, last):
                 var eq = self.mp_equations[i]

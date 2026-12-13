@@ -1,5 +1,5 @@
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -56,6 +56,33 @@ def test_element_rayleigh_tcl(tmp_path, alias, last):
     script = tmp_path / "damping.tcl"
     script.write_text(MODEL + "\n".join(commands) + "\n" + STEPS)
 
+    _compare_transient(reference, script, tmp_path)
+
+
+def test_force_beam_3d_committed_region_damping(tmp_path):
+    reference = opensees_executable()
+    if not reference.is_file():
+        pytest.skip("Pinned OpenSees unavailable")
+    # Only one of the two yielding beams contributes committed stiffness.
+    model = """
+model basic -ndm 3 -ndf 6
+node 1 0 0 0
+node 2 1 0 0 -mass 2 0 0 0 0 0
+fix 1 1 1 1 1 1 1
+fix 2 0 1 1 1 1 1
+uniaxialMaterial Steel01 1 .8 20 .1
+section Fiber 1 -GJ 10 {patch rect 1 2 2 -.5 -.5 .5 .5}
+geomTransf Linear 1 0 0 1
+element forceBeamColumn 1 1 2 1 Lobatto 1 3
+element forceBeamColumn 2 1 2 1 Lobatto 1 3
+region 7 -ele 1 -rayleigh 0 0 0 .05
+"""
+    script = tmp_path / "region.tcl"
+    script.write_text(model + STEPS.replace("load 2 4 0", "load 2 4 0 0 0 0 0"))
+    _compare_transient(reference, script, tmp_path)
+
+
+def _compare_transient(reference, script, tmp_path):
     def rows(argv):
         result = subprocess.run(argv, capture_output=True, text=True, check=True)
         values = [

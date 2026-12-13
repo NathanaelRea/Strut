@@ -79,6 +79,13 @@ def handle[
         elif kind in ["sp", "SPconstraint"]:
             expect(n == 4, "remove " + kind + " expects node and DOF")
             remove_sp(s, args.integer(2), args.integer(3))
+        elif kind == "timeSeries":
+            expect(n == 3, "remove timeSeries expects a tag")
+            var tag = args.integer(2)
+            # Patterns own copies. Keep the retired definition alive and let
+            # add_series retag it if another explicit series takes this tag.
+            if tag in s.patterns_state.series:
+                s.patterns_state.series[tag].generated = True
         else:
             require(
                 kind in ["loadPattern", "node", "element", "ele", "parameter"], "remove " + kind

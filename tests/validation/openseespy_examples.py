@@ -143,7 +143,6 @@ def configure_example(script):
 
     if script.name == "example_RotD_Spectra_Generation.py":
         import matplotlib.cbook
-
         from matplotlib import MatplotlibDeprecationWarning
 
         matplotlib.cbook.mplDeprecation = MatplotlibDeprecationWarning
@@ -263,8 +262,8 @@ EXAMPLE_XFAIL = {
         "Portal frame column forces differ on the first transient step.",
     ),
     "doc_freefieldeffective": (
-        "Gdisplacement.txt mismatch at step 11",
-        "The effective-stress column first differs during plastic gravity at step 11.",
+        "Gdisplacement.txt mismatch at step 13",
+        "The effective-stress column first differs during plastic gravity at step 13.",
     ),
     "doc_obstacle_bg": (
         "recorder requires -file",
@@ -275,8 +274,8 @@ EXAMPLE_XFAIL = {
         "The bending reaction at node 261 differs by 1.63e-9, outside the existing tolerance.",
     ),
     "doc_pm4sand_cyc_cal": (
-        "sp after the session opened",
-        "The script adds vertical SP constraints to the open analysis after gravity loading.",
+        "call 66730 (eleResponse).return[0]",
+        "The cyclic calibration runs to completion, but stress differs at step 22357.",
     ),
     "doc_rcshearwall": (
         "unsupported nDMaterial PlaneStressUserMaterial",

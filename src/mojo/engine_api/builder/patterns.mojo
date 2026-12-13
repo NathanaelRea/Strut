@@ -7,6 +7,7 @@ from engine_api.builder.patterns_state import PlainDefinition, SeriesDefinition
 from solver.run_case.input_types import (
     ElementLoadInput,
     NodalLoadInput,
+    PatternDisplacementInput,
     PatternInput,
     PlainPatternInput,
     PrescribedPressureInput,
@@ -304,6 +305,12 @@ def stage_plain_patterns(self: CaseBuilder, mut stage: StageInput) raises:
     stage.pattern = self.input.pattern
     stage.loads = self.input.loads.copy()
     stage.element_loads = self.input.element_loads.copy()
+    var transform_displacements = (
+        self.analysis_state.transient_analysis and stage.analysis.constraints == "Transformation"
+    )
+    if transform_displacements:
+        _add_pattern_displacements(stage.pattern, stage.analysis.supplemental.pattern_displacements)
+        stage.pattern.sp_constraints.clear()
     var reference_index = -1
     if (
         stage.analysis.type_tag == AnalysisTypeTag.StaticNonlinear
@@ -350,9 +357,15 @@ def _add_supplemental_plain(
     elements: List[ElementLoadInput],
 ) raises:
     if len(pattern.sp_constraints) > 0:
-        if not stage.analysis.tcl_static_plain_handler:
+        if (
+            self.analysis_state.transient_analysis
+            and stage.analysis.constraints == "Transformation"
+        ):
+            _add_pattern_displacements(pattern, stage.analysis.supplemental.pattern_displacements)
+        elif stage.analysis.tcl_static_plain_handler:
+            stage.pattern.sp_constraints.extend(pattern.sp_constraints.copy())
+        else:
             raise Error("SP constraints in multiple patterns require Tcl Static with Plain")
-        stage.pattern.sp_constraints.extend(pattern.sp_constraints.copy())
     var series = self.patterns_state.series[pattern.time_series].input
     if series.type_tag == TimeSeriesTypeTag.Constant:
         var factor = series.factor * series.pattern_scale
@@ -434,6 +447,15 @@ def add_uniform_excitation(
     self.input.pattern.excitations.append(
         UniformExcitationInput(direction, series, velocity, factor)
     )
+
+
+def _add_pattern_displacements(
+    pattern: PatternInput, mut displacements: List[PatternDisplacementInput]
+):
+    for sp in pattern.sp_constraints:
+        displacements.append(
+            PatternDisplacementInput(sp.node, sp.dof, pattern.time_series, sp.value)
+        )
 
 
 def has_coupled_soil(self: CaseBuilder) -> Bool:

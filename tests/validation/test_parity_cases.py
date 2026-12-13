@@ -5,7 +5,6 @@ from pathlib import Path
 
 import pytest
 
-
 # Each entry names the upstream direct-Tcl variant to defer and the case
 # that must remain enabled. New cases run unless explicitly added here.
 _PR_REPRESENTATIVES = {
@@ -255,9 +254,13 @@ def _check_reference_rejection(case_path, manifest, work):
         "    puts stderr [dict get $options -errorinfo]\n    exit 1\n}\n"
         'puts "__STRUT_REFERENCE_COMPLETED__"\n'
     )
+    # A source command using ~/ must not pick up a developer's local Tcl helpers.
+    home = work / "home"
+    home.mkdir()
     result = subprocess.run(
         [_opensees_binary(_repo_root()), driver.name],
-        env={"OPENBLAS_CORETYPE": "Haswell", **os.environ},
+        check=False,
+        env={"OPENBLAS_CORETYPE": "Haswell", **os.environ, "HOME": str(home)},
         cwd=driver.parent,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
@@ -290,6 +293,7 @@ def test_parity_case(case_path: Path, tmp_path: Path):
         if diagnostic:
             result = subprocess.run(
                 command,
+                check=False,
                 env=env,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,

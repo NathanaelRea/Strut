@@ -1,5 +1,6 @@
 from elements.sfi_mvlem import sfi_mvlem_2d_form_tangent
 from elements.beam2d import beam2d_corotational_global_tangent_and_internal
+from solver.band_lapack import has_band_lapack
 from solver.rocking_numeric import has_rocking_umfpack
 from solver.huge_pages import resize_huge
 from solver.run_case.analysis.transient_state import HHTEndpointHistory
@@ -56,7 +57,7 @@ from solver.assembly.shell_mass import (
 from solver.run_case.analysis.transient_integrator import KRAlphaOperators, TransientIntegrator
 from solver.run_case.analysis.transient_state import TRBDF3History
 from std.algorithm import vectorize
-from std.collections import Dict, List
+from std.collections import Dict, List, Set
 from std.memory import bitcast
 from elements import (
     ForceBeamColumn2dScratch,
@@ -118,7 +119,7 @@ from solver.sparse_pattern import (
 )
 from solver.run_case.analysis.modal_damping import build_modal_damping
 from solver.run_case.analysis.penalty import PenaltyMPRows
-from solver.run_case.analysis.support_motion import SupportKinematics
+from solver.run_case.analysis.support_motion import PatternedSlaveDisplacement, SupportKinematics
 from solver.run_case.analysis.transient_sparse import TransientSparseMatrices
 from solver.run_case.analysis.regional_rayleigh import assemble_regional_rayleigh
 from solver.dof import node_dof_index, require_dof_in_range
@@ -483,7 +484,11 @@ def _transient_residual(
             len(mats.supports.dofs) > 0,
         )
     shell_cache.continuum.set_rocking_trial_motion(v_full, assembly_state.client_accel)
-    var capture = mats.has_trial_element_rayleigh
+    # A residual test can accept this assembly without another stiffness sweep.
+    # Save its element tangents for the next step's committed damping matrix.
+    var capture = mats.has_trial_element_rayleigh or (
+        assemble_tangent and mats.has_committed_element_rayleigh
+    )
     if assemble_tangent and force_only and not capture:
         var force_only_sink = NullMatrixSink()
         assemble_global_stiffness_and_internal_native_soa(
@@ -539,7 +544,7 @@ def _transient_residual(
             record_events=False,
         )
         mats.assembler.capture_element_rayleigh = False
-        if capture:
+        if mats.has_trial_element_rayleigh:
             _add_element_rayleigh_tangents(
                 mats.assembler,
                 mats.element_rayleigh,
@@ -651,7 +656,22 @@ def _transient_residual(
             u,
         )
     mats.ssp_quad_up_rayleigh.update(mats.assembler, shell_cache, elem_dof_offsets, elem_free_pool)
-    if len(mats.source_ordered_elements):
+    if mats.local_quad_up_newmark:
+        _assemble_quad_up_newmark(
+            shell_cache,
+            elem_dof_offsets,
+            elem_free_pool,
+            u_f,
+            effective_v,
+            effective_a,
+            P_ext_f,
+            0.0,
+            0.0,
+            mats,
+            R_f,
+            False,
+        )
+    elif len(mats.source_ordered_elements):
         _assemble_lumped_rocking_newmark(
             assembly_model,
             assembly_state,
@@ -1113,6 +1133,67 @@ def _assemble_lumped_rocking_newmark(
         residual[i] += load[i] - inertia
 
 
+def _assemble_quad_up_newmark(
+    cache: SurfaceAssemblyCache,
+    offsets: List[Int],
+    equations: List[Int],
+    u: List[Float64],
+    v: List[Float64],
+    a: List[Float64],
+    load: List[Float64],
+    mass_scale: Float64,
+    damping_scale: Float64,
+    mut mats: TransientSparseMatrices,
+    mut residual: List[Float64],
+    form_matrix: Bool,
+):
+    # NineFourNodeQuadUP adds every inertia term to its resisting force,
+    # followed by every damping term. Newmark adds K, C, and M to the same
+    # element tangent before the equation system scatters the local columns.
+    zero_values(residual, len(load))
+    if form_matrix:
+        zero_values(mats.k_effective, mats.nnz())
+    for element in mats.source_ordered_elements:
+        var up_index = cache.up_quad_index[element]
+        if up_index < 0:
+            var (first, second, coefficient) = mats.local_quad_up_dashpots[element]
+            var force = coefficient * (v[second] - v[first])
+            residual[first] += force
+            residual[second] -= force
+            if form_matrix:
+                var damping = damping_scale * coefficient
+                mats.k_effective[mats.pattern.diag_slot[first]] += damping
+                mats.k_effective[mats.pattern.diag_slot[second]] += damping
+                mats.k_effective[mats.pattern.require_slot(first, second)] -= damping
+                mats.k_effective[mats.pattern.require_slot(second, first)] -= damping
+            continue
+        ref entry = cache.up_quads[up_index]
+        var offset = offsets[element]
+        var size = entry.dofs
+        for i in range(size):
+            var row = equations[offset + i]
+            var force = entry.local_force[i]
+            for j in range(size):
+                force += entry.mass[i * size + j] * a[equations[offset + j]]
+            for j in range(size):
+                force += entry.damping[i * size + j] * v[equations[offset + j]]
+            residual[row] -= force
+        if form_matrix:
+            for j in range(size):
+                var col = equations[offset + j]
+                for i in range(size):
+                    var row = equations[offset + i]
+                    var index = i * size + j
+                    var value = entry.local_tangent[index] + damping_scale * entry.damping[index]
+                    value += mass_scale * entry.mass[index]
+                    mats.k_effective[mats.pattern.require_slot(row, col)] += value
+    mats.penalty.subtract_force(u, residual, multiply_mp_before_subtraction=True)
+    for i in range(len(load)):
+        residual[i] += load[i]
+    if form_matrix:
+        mats.penalty.add_tangent_to(mats.pattern, mats.k_effective)
+
+
 def _assemble_transient_residual(
     mut mats: TransientSparseMatrices,
     P_ext_f: List[Float64],
@@ -1570,10 +1651,45 @@ def run_transient_nonlinear(
     shell_cache.continuum.set_rocking_damping(rayleigh_beta_k, rayleigh, typed_elements)
     var base_has_transformation_mpc = model.has_transformation_mpc
     ref mpc_slave_dof = model.mpc_slave_dof
-    ref mpc_row_offsets = model.mpc_row_offsets
-    ref mpc_dof_pool = model.mpc_dof_pool
-    ref mpc_coeff_pool = model.mpc_coeff_pool
-    ref constrained = model.constrained
+    var released = Set[Int]()
+    for key in analysis.supplemental.released_fixities:
+        var index = node_dof_index(id_to_index[key[0]], key[1], ndf)
+        if mpc_slave_dof[index]:
+            raise Error("cannot release a fixed DOF that is also an MP slave")
+        released.add(index)
+    var released_offsets: List[Int] = []
+    var released_pool: List[Int] = []
+    var released_coeffs: List[Float64] = []
+    var released_mask: List[Bool] = []
+    if len(released) > 0:
+        released_mask = model.constrained.copy()
+        for dof in range(total_dofs):
+            released_offsets.append(len(released_pool))
+            if dof in released:
+                released_mask[dof] = False
+                released_pool.append(dof)
+                released_coeffs.append(1.0)
+            else:
+                for row in range(model.mpc_row_offsets[dof], model.mpc_row_offsets[dof + 1]):
+                    released_pool.append(model.mpc_dof_pool[row])
+                    released_coeffs.append(model.mpc_coeff_pool[row])
+        released_offsets.append(len(released_pool))
+    ref mpc_row_offsets = (
+        Pointer(to=released_offsets).as_imm() if len(released)
+        > 0 else Pointer(to=model.mpc_row_offsets).as_imm()
+    )[]
+    ref mpc_dof_pool = (
+        Pointer(to=released_pool).as_imm() if len(released)
+        > 0 else Pointer(to=model.mpc_dof_pool).as_imm()
+    )[]
+    ref mpc_coeff_pool = (
+        Pointer(to=released_coeffs).as_imm() if len(released)
+        > 0 else Pointer(to=model.mpc_coeff_pool).as_imm()
+    )[]
+    ref constrained = (
+        Pointer(to=released_mask).as_imm() if len(released)
+        > 0 else Pointer(to=model.constrained).as_imm()
+    )[]
     ref force_beam_column3d_scratch = domain.frame3d_scratch
     ref runtime_metrics = profile.metrics
     domain.assembly.creep_enabled = analysis.creep_enabled
@@ -1709,19 +1825,66 @@ def run_transient_nonlinear(
         and analysis.numberer_tag == NumbererTag.RCM
     )
     var has_prescribed_pressures = len(prescribed_pressures) > 0
+    var patterned_dofs = Set[Int]()
+    var blocked_dofs = Set[Int]()
+    var slave_sp_dofs = Set[Int]()
+    var slave_sp_nodes = Set[Int]()
+    for sp in analysis.supplemental.pattern_displacements:
+        var node = id_to_index[sp.node]
+        var index = node_dof_index(node, sp.dof, ndf)
+        if not mpc_slave_dof[index]:
+            patterned_dofs.add(index)
+        else:
+            slave_sp_dofs.add(index)
+            slave_sp_nodes.add(node)
+            # TransformationDOF_Group::addSP_Constraint writes this dependent
+            # SP's ID into the next independent slot, if there is one.
+            for dof in range(sp.dof + 1, typed_nodes[node].ndf + 1):
+                var candidate = node_dof_index(node, dof, ndf)
+                if not mpc_slave_dof[candidate]:
+                    blocked_dofs.add(candidate)
+                    break
+    var has_patterned_displacements = len(patterned_dofs) > 0
+    var has_prescribed_loads = has_prescribed_pressures or (
+        has_patterned_displacements and has_coupled_elements
+    )
     var pressure_dofs: List[Int] = []
     var pressure_load: List[Float64] = []
     var prescribed_velocity: List[Float64] = []
     var prescribed_acceleration: List[Float64] = []
-    if has_prescribed_pressures:
+    if has_prescribed_loads:
+        prescribed_velocity.resize(total_dofs, 0.0)
+        prescribed_acceleration.resize(total_dofs, 0.0)
+        pressure_load.resize(total_dofs, 0.0)
+        # Pattern SPs change only displacement. The rates left behind when an
+        # equation becomes constrained still contribute to the u-p residual.
+        for index in patterned_dofs:
+            prescribed_velocity[index] = transient_state.velocity[index]
+            prescribed_acceleration[index] = transient_state.acceleration[index]
+        if has_patterned_displacements and has_transformation_mpc:
+            _enforce_mpc_values(
+                prescribed_velocity,
+                constrained,
+                mpc_slave_dof,
+                mpc_row_offsets,
+                mpc_dof_pool,
+                mpc_coeff_pool,
+                True,
+            )
+            _enforce_mpc_values(
+                prescribed_acceleration,
+                constrained,
+                mpc_slave_dof,
+                mpc_row_offsets,
+                mpc_dof_pool,
+                mpc_coeff_pool,
+                True,
+            )
         if (
             not has_coupled_elements
             or analysis.constraints_tag != ConstraintHandlerTag.Transformation
         ):
             abort("prescribed pore pressure requires coupled elements and Transformation")
-        prescribed_velocity.resize(total_dofs, 0.0)
-        prescribed_acceleration.resize(total_dofs, 0.0)
-        pressure_load.resize(total_dofs, 0.0)
         for pressure in prescribed_pressures:
             if (
                 pressure.node < 0
@@ -1756,12 +1919,19 @@ def run_transient_nonlinear(
                 pressure_load, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool
             )
     var reordered_free: List[Int] = []
-    if use_opensees_numbering or use_penalty or has_prescribed_pressures:
+    var layout_changed = has_patterned_displacements or len(released) > 0 or len(blocked_dofs) > 0
+    if use_opensees_numbering or use_penalty or has_prescribed_pressures or layout_changed:
         var active: List[Bool] = []
         active.resize(total_dofs, use_penalty)
         if not use_penalty:
             for dof in base_free:
                 active[dof] = True
+        for index in released:
+            active[index] = True
+        for index in patterned_dofs:
+            active[index] = False
+        for index in blocked_dofs:
+            active[index] = False
         for index in pressure_dofs:
             active[index] = False
         var node_order: List[Int] = []
@@ -1786,13 +1956,37 @@ def run_transient_nonlinear(
     ref free = (
         Pointer(to=reordered_free).as_imm() if use_penalty
         or use_opensees_numbering
-        or has_prescribed_pressures else Pointer(to=base_free).as_imm()
+        or has_prescribed_pressures
+        or layout_changed else Pointer(to=base_free).as_imm()
     )[]
     var free_count = len(free)
     var free_index: List[Int] = []
     free_index.resize(total_dofs, -1)
     for i in range(free_count):
         free_index[free[i]] = i
+    var slave_displacements: List[PatternedSlaveDisplacement] = []
+    if standard_newmark:
+        for node in slave_sp_nodes:
+            var fixed_retained = False
+            for dof in range(1, typed_nodes[node].ndf + 1):
+                var index = node_dof_index(node, dof, ndf)
+                if mpc_slave_dof[index]:
+                    for term in range(mpc_row_offsets[index], mpc_row_offsets[index + 1]):
+                        fixed_retained = fixed_retained or free_index[mpc_dof_pool[term]] < 0
+            if fixed_retained:
+                for dof in range(1, typed_nodes[node].ndf + 1):
+                    var index = node_dof_index(node, dof, ndf)
+                    if mpc_slave_dof[index]:
+                        var count = mpc_row_offsets[index + 1] - mpc_row_offsets[index]
+                        slave_displacements.append(
+                            PatternedSlaveDisplacement(
+                                index,
+                                index in slave_sp_dofs,
+                                0.0,
+                                List[Float64](length=count, fill=0.0),
+                                0.0,
+                            )
+                        )
     session.number_equations(free_index, free_count, analysis.constraints_tag)
     if session.enabled and domain.assembly.lagrange_zero_row:
         session.fail(0, analysis.start_time)
@@ -1846,7 +2040,71 @@ def run_transient_nonlinear(
         lump_columns=analysis.diagonal_lumped(),
     )
     var mats = TransientSparseMatrices(pattern^, assembler^)
-    if (
+    mats.local_quad_up_newmark = (
+        len(shell_cache.up_quads) > 0
+        and standard_newmark
+        and use_penalty
+        and analysis.system_tag in [AnalysisSystemTag.BandGeneral, AnalysisSystemTag.ProfileSPD]
+        and len(attempts) == 1
+        and primary_algorithm_tag
+        in [
+            AnalysisAlgorithmTag.Newton,
+            AnalysisAlgorithmTag.KrylovNewton,
+        ]
+        and not has_modal_damping
+        and not has_prescribed_pressures
+        and len(analysis.supplemental.support_motions) == 0
+        and rayleigh_alpha_m == 0.0
+        and rayleigh_beta_k == 0.0
+        and rayleigh_beta_k_init == 0.0
+        and rayleigh_beta_k_comm == 0.0
+        and not rayleigh.has_regional_damping()
+    )
+    if mats.local_quad_up_newmark:
+        mats.local_quad_up_dashpots.resize(len(typed_elements), (0, 0, 0.0))
+        for e in range(len(typed_elements)):
+            var up_index = shell_cache.up_quad_index[e]
+            if up_index >= 0 and shell_cache.up_quads[up_index].nodes == 9:
+                continue
+            ref elem = typed_elements[e]
+            if (
+                elem.type != "zeroLength"
+                or elem.material_count != 1
+                or elem.damp_material_count != 0
+                or elem.damping_tag >= 0
+                or elem.has_orient_x
+                or elem.has_orient_y
+            ):
+                mats.local_quad_up_newmark = False
+                break
+            var state_id = elem_uniaxial_state_ids[elem_uniaxial_offsets[e]]
+            ref material = uniaxial_defs[uniaxial_state_defs[state_id]]
+            var node_dofs = typed_nodes[elem.node_index_1].ndf
+            if material.mat_type != UniMaterialTypeTag.Viscous or not (
+                1 <= elem.dir_1 <= node_dofs
+            ):
+                mats.local_quad_up_newmark = False
+                break
+            var offset = elem_dof_offsets[e] + elem.dir_1 - 1
+            # The element pool pads both nodes to the model width, including
+            # the unused pressure slot of a two-DOF dashpot node.
+            var first = elem_free_pool[offset]
+            var second = elem_free_pool[offset + elem.dof_count // 2]
+            if first < 0 or second < 0:
+                mats.local_quad_up_newmark = False
+                break
+            mats.local_quad_up_dashpots[e] = (first, second, material.p0)
+        for mass in M_total:
+            if mass != 0.0:
+                mats.local_quad_up_newmark = False
+                break
+    for i in range(len(shell_cache.up_quads)):
+        ref entry = shell_cache.up_quads[i]
+        if mats.local_quad_up_newmark:
+            entry.local_tangent.resize(entry.dofs * entry.dofs, 0.0)
+        else:
+            entry.local_tangent.clear()
+    if mats.local_quad_up_newmark or (
         len(shell_cache.continuum.rocking_entries) > 0
         and standard_newmark
         and not analysis.diagonal_lumped()
@@ -1863,11 +2121,15 @@ def run_transient_nonlinear(
         and not rayleigh.has_regional_damping()
     ):
         for e in range(len(typed_elements)):
-            if not typed_elements[e].rocking_bc and (
-                elem_type_tags[e] != ElementTypeTag.ElasticBeamColumn2d
-                or elem_geom_tags[e] != GeomTransfTag.Corotational
-                or typed_elements[e].rho != 0.0
-                or typed_sections_by_id[model.assembly.elem_section_ids[e]].timoshenko
+            if (
+                not mats.local_quad_up_newmark
+                and not typed_elements[e].rocking_bc
+                and (
+                    elem_type_tags[e] != ElementTypeTag.ElasticBeamColumn2d
+                    or elem_geom_tags[e] != GeomTransfTag.Corotational
+                    or typed_elements[e].rho != 0.0
+                    or typed_sections_by_id[model.assembly.elem_section_ids[e]].timoshenko
+                )
             ):
                 mats.source_ordered_elements.clear()
                 break
@@ -2015,8 +2277,8 @@ def run_transient_nonlinear(
         add_frame_mass_sparse(
             shell_cache.frame_masses, mats.assembler, mats.mass_rayleigh, rayleigh_only=True
         )
-    var impose_support_displacements = (
-        not use_penalty and analysis.supplemental.impose_support_displacements
+    var impose_support_displacements = not use_penalty and (
+        analysis.supplemental.impose_support_displacements or has_patterned_displacements
     )
     if len(analysis.supplemental.support_motions) > 0:
         mats.supports = SupportKinematics(
@@ -2025,9 +2287,21 @@ def run_transient_nonlinear(
             id_to_index,
             ndf,
             time_series,
-            impose_support_displacements,
+            not use_penalty and analysis.supplemental.impose_support_displacements,
             analysis.supplemental.support_displacement_count,
         )
+    for sp in analysis.supplemental.pattern_displacements:
+        var index = node_dof_index(id_to_index[sp.node], sp.dof, ndf)
+        if not mpc_slave_dof[index]:
+            mats.supports.append_pattern_displacement(index, sp.time_series, sp.value, time_series)
+    if has_patterned_displacements and has_transformation_mpc:
+        for index in range(total_dofs):
+            if mpc_slave_dof[index]:
+                var row = mpc_row_offsets[index]
+                if mpc_row_offsets[index + 1] == row + 1 and mpc_dof_pool[row] in patterned_dofs:
+                    # The slave contributes its own element damping and mass
+                    # columns for the retained equation's fixed rates.
+                    mats.supports.append_pattern_displacement(index, -1, 0.0, time_series)
     if not use_penalty and len(mats.supports.dofs) > 0:
         for dof in mats.supports.dofs:
             if free_index[dof] >= 0:
@@ -2214,6 +2488,7 @@ def run_transient_nonlinear(
         mats, model, domain.assembly, rayleigh, elem_dof_offsets, elem_free_pool
     )
     mats.has_trial_element_rayleigh = element_rayleigh[0]
+    mats.has_committed_element_rayleigh = element_rayleigh[2]
     var need_comm_tangent = rayleigh_beta_k_comm != 0.0 or element_rayleigh[2]
     var rayleigh_wall_indices: List[Int] = []
     if need_comm_tangent or rayleigh_beta_k_init != 0.0:
@@ -2301,6 +2576,11 @@ def run_transient_nonlinear(
     )
     var need_comm_damp_tangent = need_link_rayleigh_filter and rayleigh_beta_k_comm != 0.0
     var backend = LinearSolverBackend()
+    backend.use_band_lapack = (
+        mats.local_quad_up_newmark
+        and analysis.system_tag == AnalysisSystemTag.BandGeneral
+        and has_band_lapack()
+    )
     backend.use_rocking_umfpack = (has_rocking or rate_umfpack) and has_rocking_umfpack()
     if not uses_explicit_diagonal:
         initialize_structure(backend, analysis, free_count)
@@ -2824,6 +3104,9 @@ def run_transient_nonlinear(
     var step_limit = steps
     var step = 0
     while current_time_increment < target_time_increment if adaptive else step < step_limit:
+        for i in range(len(slave_displacements)):
+            ref slave = slave_displacements[i]
+            slave.begin_step(u, mpc_row_offsets[slave.dof], mpc_dof_pool)
         if dt != next_dt:
             dt = next_dt
             integration.dt = dt
@@ -2867,6 +3150,9 @@ def run_transient_nonlinear(
                 mpc_coeff_pool,
                 impose_support_displacements,
             )
+            for slave_index in range(len(slave_displacements)):
+                ref slave = slave_displacements[slave_index]
+                slave.restore_committed(u)
             _enforce_mpc_values(
                 v,
                 constrained,
@@ -2944,6 +3230,13 @@ def run_transient_nonlinear(
                         mpc_coeff_pool,
                         True,
                     )
+                    # The handler first copies constrained retained values to
+                    # the slave. Newmark applies a transformed increment later.
+                    for i in range(len(slave_displacements)):
+                        ref slave = slave_displacements[i]
+                        slave.predict(
+                            u, mpc_row_offsets[slave.dof], mpc_dof_pool, mpc_coeff_pool, free_index
+                        )
         if use_penalty:
             var factor = loads.reference_factor(t)
             mats.penalty.update_targets(
@@ -2990,7 +3283,7 @@ def run_transient_nonlinear(
             invalidate_force_beam_column2d_load_cache(force_beam_column2d_scratch)
             invalidate_frame3d_assembly_load_cache(force_beam_column3d_scratch)
         _gather_from_free_simd(free, F_ext_step, P_ext_f)
-        if has_prescribed_pressures:
+        if has_prescribed_loads:
             for i in range(free_count):
                 P_ext_f[i] += pressure_load[free[i]]
 
@@ -3006,6 +3299,7 @@ def run_transient_nonlinear(
         var attempt_broyden_count = primary_broyden_count
         var attempt_krylov_max_dim = primary_krylov_max_dim
         for attempt in range(retry_attempt_count):
+            force_beam_column3d_scratch.begin_transient_attempt()
             if attempt > 0:
                 domain.revert_surface_and_transformation()
                 domain.restore_reduced_step_displacement(step_base, u_f, free_count)
@@ -3020,6 +3314,9 @@ def run_transient_nonlinear(
                         mpc_coeff_pool,
                         impose_support_displacements,
                     )
+                    for slave_index in range(len(slave_displacements)):
+                        ref slave = slave_displacements[slave_index]
+                        u[slave.dof] = slave.predictor
                 domain.restore_element_step_base(step_base)
                 domain.revert_fibers()
                 attempt_algorithm_tag = attempts[attempt].algorithm_tag
@@ -3214,7 +3511,9 @@ def run_transient_nonlinear(
                         domain_time=t,
                     )
                 else:
-                    mats.assembler.capture_element_rayleigh = element_rayleigh[0]
+                    mats.assembler.capture_element_rayleigh = (
+                        element_rayleigh[0] or element_rayleigh[2]
+                    )
                     assemble_global_stiffness_and_internal_native_soa(
                         model.assembly,
                         domain.assembly,
@@ -3247,9 +3546,11 @@ def run_transient_nonlinear(
                             mats.element_rayleigh_support_trial,
                         )
                 profile.close(PROFILE_FRAME_ASSEMBLE_STIFFNESS)
-                if bearing_update_failed(
-                    bearing_state_ids, uniaxial_states
-                ) or shell_cache.asd_update_failed(uniaxial_states):
+                if (
+                    force_beam_column3d_scratch.compatibility_failed()
+                    or bearing_update_failed(bearing_state_ids, uniaxial_states)
+                    or shell_cache.asd_update_failed(uniaxial_states)
+                ):
                     break
                 if has_transformation_mpc:
                     profile.open(PROFILE_FRAME_CONSTRAINTS)
@@ -3476,8 +3777,23 @@ def run_transient_nonlinear(
                 mats.ssp_quad_up_rayleigh.update(
                     mats.assembler, shell_cache, elem_dof_offsets, elem_free_pool
                 )
-                var source_ordered_rocking = len(mats.source_ordered_elements) > 0
-                if source_ordered_rocking:
+                var source_ordered = len(mats.source_ordered_elements) > 0
+                if mats.local_quad_up_newmark:
+                    _assemble_quad_up_newmark(
+                        shell_cache,
+                        elem_dof_offsets,
+                        elem_free_pool,
+                        u_f,
+                        v_trial,
+                        a_trial,
+                        P_ext_f,
+                        tangent_a,
+                        tangent_v,
+                        mats,
+                        R_f,
+                        True,
+                    )
+                elif source_ordered:
                     _assemble_lumped_rocking_newmark(
                         model.assembly,
                         domain.assembly,
@@ -3664,7 +3980,7 @@ def run_transient_nonlinear(
                     backend.stats.note_diagonal_solve(analysis.system_tag, free_count, diagonal_ns)
                 elif direct_newton_solve:
                     profile.open_together(PROFILE_FRAME_SOLVE_NONLINEAR, PROFILE_FRAME_FACTORIZE)
-                    if source_ordered_rocking:
+                    if source_ordered:
                         if not try_factorize_pattern(
                             backend,
                             mats.pattern,
@@ -3718,6 +4034,11 @@ def run_transient_nonlinear(
                                 has_zero_length_dampers,
                                 runtime_metrics,
                                 tangent_u,
+                            ):
+                                break
+                        elif mats.local_quad_up_newmark:
+                            if not try_factorize_pattern(
+                                backend, mats.pattern, mats.k_effective, runtime_metrics
                             ):
                                 break
                         elif reuse_modified_tangent:
@@ -3845,6 +4166,9 @@ def run_transient_nonlinear(
                         mpc_coeff_pool,
                         impose_support_displacements,
                     )
+                    for slave_index in range(len(slave_displacements)):
+                        ref slave = slave_displacements[slave_index]
+                        slave.correct(u, mpc_row_offsets[slave.dof], mpc_dof_pool, mpc_coeff_pool)
                     profile.close(PROFILE_FRAME_CONSTRAINTS)
                 shell_cache.continuum.update_beam_gt(u)
                 var line_search = attempt_algorithm_tag == AnalysisAlgorithmTag.NewtonLineSearch
@@ -3956,9 +4280,11 @@ def run_transient_nonlinear(
                         integration,
                         force_only=updated_force_only,
                     )
-                    if bearing_update_failed(
-                        bearing_state_ids, uniaxial_states
-                    ) or shell_cache.asd_update_failed(uniaxial_states):
+                    if (
+                        force_beam_column3d_scratch.compatibility_failed()
+                        or bearing_update_failed(bearing_state_ids, uniaxial_states)
+                        or shell_cache.asd_update_failed(uniaxial_states)
+                    ):
                         break
                     assembled_at_trial = reuse_updated_assembly
                     reaction_probe_current = (
@@ -4004,6 +4330,11 @@ def run_transient_nonlinear(
                                 mpc_coeff_pool,
                                 impose_support_displacements,
                             )
+                            for slave_index in range(len(slave_displacements)):
+                                ref slave = slave_displacements[slave_index]
+                                slave.correct(
+                                    u, mpc_row_offsets[slave.dof], mpc_dof_pool, mpc_coeff_pool
+                                )
                         shell_cache.continuum.update_beam_gt(u)
                         if runtime_metrics.enabled:
                             runtime_metrics.transient_line_search_sweeps += 1
@@ -4056,9 +4387,11 @@ def run_transient_nonlinear(
                             link_rate_force,
                             integration,
                         )
-                        if bearing_update_failed(
-                            bearing_state_ids, uniaxial_states
-                        ) or shell_cache.asd_update_failed(uniaxial_states):
+                        if (
+                            force_beam_column3d_scratch.compatibility_failed()
+                            or bearing_update_failed(bearing_state_ids, uniaxial_states)
+                            or shell_cache.asd_update_failed(uniaxial_states)
+                        ):
                             break
                         reaction_probe_current = can_record_trial_reactions
                         search.evaluate(du_f, R_f, free_count)
@@ -4066,9 +4399,11 @@ def run_transient_nonlinear(
                         line_search_moved = moved
                     for i in range(free_count):
                         du_f[i] *= search.solution_eta
-                if bearing_update_failed(
-                    bearing_state_ids, uniaxial_states
-                ) or shell_cache.asd_update_failed(uniaxial_states):
+                if (
+                    force_beam_column3d_scratch.compatibility_failed()
+                    or bearing_update_failed(bearing_state_ids, uniaxial_states)
+                    or shell_cache.asd_update_failed(uniaxial_states)
+                ):
                     break
                 if attempt_algorithm_tag == AnalysisAlgorithmTag.Broyden:
                     broyden_history.record_step(du_f, free_count)
@@ -4205,6 +4540,9 @@ def run_transient_nonlinear(
                     mpc_coeff_pool,
                     impose_support_displacements,
                 )
+                for slave_index in range(len(slave_displacements)):
+                    ref slave = slave_displacements[slave_index]
+                    slave.correct(u, mpc_row_offsets[slave.dof], mpc_dof_pool, mpc_coeff_pool)
                 _enforce_mpc_values(
                     v,
                     constrained,
@@ -4287,7 +4625,8 @@ def run_transient_nonlinear(
                     for i in range(len(shell_cache.shell.nonlinear)):
                         shell_cache.shell.nonlinear[i].evaluating_committed_tangent = False
                 converged = not (
-                    bearing_update_failed(bearing_state_ids, uniaxial_states)
+                    force_beam_column3d_scratch.compatibility_failed()
+                    or bearing_update_failed(bearing_state_ids, uniaxial_states)
                     or shell_cache.asd_update_failed(uniaxial_states)
                 )
 
@@ -4310,6 +4649,9 @@ def run_transient_nonlinear(
                         mpc_coeff_pool,
                         impose_support_displacements,
                     )
+                    for slave_index in range(len(slave_displacements)):
+                        ref slave = slave_displacements[slave_index]
+                        slave.restore_committed(u)
                     _enforce_mpc_values(
                         v,
                         constrained,

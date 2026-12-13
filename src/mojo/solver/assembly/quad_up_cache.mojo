@@ -77,6 +77,8 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
     var solid_row_mass: QuadUPVector
     var initial_stiffness: List[Float64]
     var initial_state: Optional[InitialStateAnalysisPoint]
+    var local_force: QuadUPVector
+    var local_tangent: List[Float64]
 
     def __init__(
         out self,
@@ -151,6 +153,8 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
         self.elastic_tangent = PlaneMatrix(fill=0.0)
         self.initial_stiffness = []
         self.initial_state = None
+        self.local_force = QuadUPVector(fill=0.0)
+        self.local_tangent = []
         if wrapped:
             self.initial_state = InitialStateAnalysisPoint()
         if material.manzari:
@@ -237,6 +241,7 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
                         self.solid_row_mass[row + 1] += mass
             self.mass = self.solid_mass.copy()
             var coupling_points = quad_up_points(self.nodes, 4, elem.thickness, x, y)
+            var inverse_bulk = 1.0 / elem.up_bulk
             for q in range(4):
                 var p = self.pressure_points[q]
                 var coupling = coupling_points[q]
@@ -244,9 +249,14 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
                     var row = 3 * i + 2
                     for j in range(4):
                         var col = 3 * j + 2
-                        self.mass[row * self.dofs + col] -= (
-                            p.weight * p.shape[i] * p.shape[j] / elem.up_bulk
-                        )
+                        if self.nodes == 9:
+                            self.mass[row * self.dofs + col] += (
+                                -p.weight * inverse_bulk * p.shape[i] * p.shape[j]
+                            )
+                        else:
+                            self.mass[row * self.dofs + col] -= (
+                                p.weight * p.shape[i] * p.shape[j] / elem.up_bulk
+                            )
                     for j in range(self.nodes):
                         var col = quad_up_displacement_dof(j)
                         var gradient_x = average.dx[j] if self.mixed else coupling.dx[j]
@@ -480,6 +490,12 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
                     force[row + 1] -= point.weight * (density_shape * body_y)
             if form_tangent:
                 point.add_stiffness(self.nodes, self.dofs, tangent, matrix)
+
+        if len(self.local_tangent) != 0:
+            self.local_force = force
+            if form_tangent:
+                for i in range(len(matrix)):
+                    self.local_tangent[i] = matrix[i]
 
     def apply_pm4sand_parameter(mut self, name: String, value: Float64, point: Int):
         for i in range(len(self.pm4sand)):

@@ -7,5 +7,6 @@
   "parity_mode": "step",
   "replay_tcl": "live",
   "enabled": false,
-  "disabled_reason": "Launches separately compiled ShadowTruss client and server executables, which the pinned OpenSees distribution does not provide."
+  "disabled_reason": "Launches separately compiled ShadowTruss client and server executables, which the pinned OpenSees distribution does not provide.",
+  "expected_reference_error": "couldn't execute \"./serverTruss\""
 }
