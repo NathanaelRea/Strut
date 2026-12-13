@@ -1025,6 +1025,8 @@ Existing `analyze-start` and `analyze` events define stages.
 
 ### Browser result contract
 
+- CSV downloads start with one row of column names followed directly by data.
+  They omit the run metadata produced by `exportHeader()`.
 - `exportHeader(extra)` produces plain `# key: value` provenance lines for
   the displayed run, including script revision, engine version, result mode,
   units and field capture status. Pass `extra.fields` to select the involved
@@ -1260,8 +1262,8 @@ formatting does not preserve the serial per-element fibre response cost.
   and storey results expose `coverage` for their force source. Storey results
   carry `displacementCoverage` separately. Per-value field envelopes ingest each
   recorder row before applying the history interval. Custom cut and storey force
-  results based on retained frames report that count. Export headers mark
-  thinned histories and report their coverage by field. `fieldAvailability()`
+  results based on retained frames report that count. `exportHeader()` marks
+  thinned histories and reports their coverage by field. `fieldAvailability()`
   reports `status: "thinned"` when the history is thinned and the queried sample
   is available, or `"frame-missing"` when the sample is absent.
 - `frameAddress(i)` and `exportColumns(i)` expose `pseudoTime`,

@@ -1,4 +1,4 @@
-import { download, toCSV } from "../../ui/index.js";
+import { download } from "../../ui/index.js";
 
 export const frameKeys = [
   "frame",
@@ -26,19 +26,6 @@ export function frameValues(app, frame) {
 export function stem(app, label, envelope = false) {
   return app.exportStem(
     label + "-" + (envelope ? "envelope" : "F" + app.frameAddress(app.getPlayhead().frame)?.frame),
-  );
-}
-export function writeCSV(app, filename, extra, rows) {
-  download(
-    filename + ".csv",
-    app
-      .exportHeader({
-        "stored precision": "float32 fields · 7 significant digits for result values",
-        ...extra,
-      })
-      .join("\r\n") +
-      "\r\n" +
-      toCSV(rows),
   );
 }
 export function writePNG(canvas, filename, header) {

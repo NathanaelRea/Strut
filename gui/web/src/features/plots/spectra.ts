@@ -351,11 +351,7 @@ export function createSpectra(app, { prefs, savePrefs }) {
     const xName = mode === "fourier" ? "frequency" : "period";
     const rows: unknown[][] = [["series", xName, mode === "fourier" ? "amplitude" : ordinate]];
     for (const r of results) for (let i = 0; i < r.x.length; i++) rows.push([r.name, r.x[i], r.y[i]]);
-    const extra =
-      mode === "fourier"
-        ? { spectrum: "Fourier amplitude (single-sided)", window: windowKind }
-        : { spectrum: "Elastic response (Nigam-Jennings)", damping: `${damping}%`, ordinate };
-    ui.download(`${mode}-spectrum.csv`, [...app.exportHeader(extra), ui.toCSV(rows)].join("\n"));
+    ui.download(`${mode}-spectrum.csv`, ui.toCSV(rows));
   }
 
   return {

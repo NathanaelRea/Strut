@@ -22,7 +22,7 @@ type HistoryEntry = {
   stale?: boolean;
 };
 
-import { storedPrecision, storedValue, datumSuffix, coverageLabel, frameValues } from "./capture.js";
+import { storedValue, datumSuffix, coverageLabel, frameValues } from "./capture.js";
 // Time histories: any number of series in stacked charts by quantity (displacement, force,
 // other) with a shared x axis, a series table with values at the cursor and peaks, and the
 // global playhead as the cursor. Data comes from state (plots.series, plots.data); per playhead
@@ -1296,43 +1296,7 @@ export function createHistories(app, { prefs, savePrefs }) {
         ]);
       }
     }
-    const cuts = list
-      .map((e) => captured.get(e.id)?.field)
-      .filter((f) => f?.startsWith("cut/"))
-      .map((f) => s.engineering.cuts.find((c) => c.id === f.slice(4)))
-      .filter(Boolean);
-    const fields = new Set(
-      list.flatMap((e) => {
-        const f = captured.get(e.id)?.field;
-        if (f) return captured.get(e.id).dependencies ?? [f];
-        return e.spec.kind === "node"
-          ? ["nodeDisplacement"]
-          : e.spec.kind === "reaction"
-            ? ["supportReaction"]
-            : [];
-      }),
-    );
-    return [
-      ...app.exportHeader({
-        fields: [...fields],
-        ...(hasRows && {
-          "recorder alignment": Object.fromEntries(
-            list
-              .filter((e) => e.raw.rowIndices)
-              .map((e) => [e.spec.name, e.raw.frames ? "one row per analysis frame" : "row index"]),
-          ),
-        }),
-        ...(list.some((e) => captured.has(e.id)) && { "stored precision": storedPrecision }),
-        ...(cuts.length && {
-          cuts: cuts.map((c) => ({
-            name: c.name,
-            definition: c.definition,
-            datum: app.cutResultant(c.id)?.datum,
-          })),
-        }),
-      }),
-      ui.toCSV(rows),
-    ].join("\n");
+    return ui.toCSV(rows);
   }
   function fileBase() {
     const datums = new Set(

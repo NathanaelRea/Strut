@@ -17,7 +17,7 @@ import {
   units,
 } from "./common.js";
 
-import { frameKeys, frameValues, stem, writeCSV, writePNG } from "./export.js";
+import { frameKeys, frameValues, stem, writePNG } from "./export.js";
 import {
   classifyPlane,
   isShell,
@@ -1016,28 +1016,31 @@ export function cuts(app, host, controls, refresh) {
   });
   actions.csv = () =>
     history?.rows?.length &&
-    writeCSV(app, stem(app, cut.name + "-" + reference().mode + "-" + reference().point.join("_")), extra(), [
-      [
-        ...frameKeys,
-        ...names.map((n, i) => n + " " + (i < 3 ? units(app).force : units(app).moment)),
-        "Datum",
-        "About X",
-        "About Y",
-        "About Z",
-        ...(wall
-          ? WALL_COMPONENTS.map(
-              (c) => c.name + " " + (c.kind === "force" ? units(app).force : units(app).moment),
-            )
-          : []),
-      ],
-      ...(history?.rows ?? []).map((r) => [
-        ...frameValues(app, r.frame),
-        ...[...r.force, ...r.moment].map((v) => Number(v.toPrecision(7))),
-        reference().mode,
-        ...reference().point,
-        ...wallValues(r).map((v) => Number(v.toPrecision(7))),
+    ui.download(
+      stem(app, cut.name + "-" + reference().mode + "-" + reference().point.join("_")) + ".csv",
+      ui.toCSV([
+        [
+          ...frameKeys,
+          ...names.map((n, i) => n + " " + (i < 3 ? units(app).force : units(app).moment)),
+          "Datum",
+          "About X",
+          "About Y",
+          "About Z",
+          ...(wall
+            ? WALL_COMPONENTS.map(
+                (c) => c.name + " " + (c.kind === "force" ? units(app).force : units(app).moment),
+              )
+            : []),
+        ],
+        ...(history?.rows ?? []).map((r) => [
+          ...frameValues(app, r.frame),
+          ...[...r.force, ...r.moment].map((v) => Number(v.toPrecision(7))),
+          reference().mode,
+          ...reference().point,
+          ...wallValues(r).map((v) => Number(v.toPrecision(7))),
+        ]),
       ]),
-    ]);
+    );
   actions.png = async () => {
     if (!history?.rows?.length) return;
     const filename = stem(app, cut.name + "-" + reference().mode + "-" + reference().point.join("_")),

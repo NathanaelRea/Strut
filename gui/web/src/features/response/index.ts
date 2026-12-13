@@ -1,7 +1,7 @@
 import { isLive, resultDomainKey } from "../../state/app.js";
 import type { Feature } from "../registry.js";
 import type { FieldAvailability, Fiber, NativeRecorder } from "../../contract.js";
-import { stem, writeCSV, writePNG, frameKeys, frameValues } from "./export.js";
+import { stem, writePNG, frameKeys, frameValues } from "./export.js";
 import * as ui from "../../ui/index.js";
 import { elementIndex, nodeIndex } from "../../state/derived.js";
 import { createLoop } from "./loop.js";
@@ -264,7 +264,7 @@ function mount(el, app) {
         ]),
       );
     }
-    writeCSV(app, filename(), { ...extra(), scope: "Full retained histories across all calls" }, rows);
+    ui.download(filename() + ".csv", ui.toCSV(rows));
   }
   async function png() {
     const { charts } = shown;

@@ -1,4 +1,4 @@
-import { storedPrecision, storedValue, datumSuffix, coverageLabel, frameValues } from "./capture.js";
+import { storedValue, datumSuffix, coverageLabel, frameValues } from "./capture.js";
 import * as ui from "../../ui/index.js";
 
 import { GROUPS } from "./series.js";
@@ -301,30 +301,16 @@ export function createFieldPlot(app, pin) {
           app.exportStem(
             "field-frames" + samples.x[0] + "-" + samples.x.at(-1) + datumSuffix(samples.datum),
           ) + ".csv",
-          [
-            ...app.exportHeader({
-              fields: samples.dependencies,
-              ...(samples.coverage && { coverage: samples.coverage }),
-              "stored precision": storedPrecision,
-              series: samples.name,
-              ...(samples.datum && {
-                datum: samples.datum,
-                cut: samples.field.slice(4),
-                "cut definition": app.getState().engineering.cuts.find((c) => c.id === samples.field.slice(4))
-                  ?.definition,
-              }),
-            }),
-            ui.toCSV([
-              [
-                ...Object.keys(app.exportColumns(null)),
-                samples.name + (samples.unit ? " (" + samples.unit + ")" : ""),
-              ],
-              ...samples.x.map((x, i) => [
-                ...frameValues(app.exportColumns(samples.frames[i])),
-                storedValue(samples.y[i]),
-              ]),
+          ui.toCSV([
+            [
+              ...Object.keys(app.exportColumns(null)),
+              samples.name + (samples.unit ? " (" + samples.unit + ")" : ""),
+            ],
+            ...samples.x.map((x, i) => [
+              ...frameValues(app.exportColumns(samples.frames[i])),
+              storedValue(samples.y[i]),
             ]),
-          ].join("\n"),
+          ]),
         );
     },
     async exportPNG() {
