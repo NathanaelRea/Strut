@@ -9,7 +9,7 @@
   ],
   "parity_mode": "response",
   "response_tolerance": 2e-5,
-  "parity_tolerance_reason": "The limit includes samples between reversals. The Haswell rerun reached 4.8214e-06 (ForceEle1sec5_ele1111_sec5.out, backbone).",
+  "parity_tolerance_reason": "The limit covers every sample and reversal. With Lagrange gravity constraints, the Haswell run reached 1.7602e-06 (PlasticRotation1_ele1111.out, pointwise).",
   "strict_until_step": 10,
-  "parity_mode_reason": "Changing OpenSees from ModifiedNewton to Newton changes section 1 torque by up to 4.68e-5 and the first transient support reaction by 4.84e-6. Generated Tcl preserves the pre-motion eigen setup. The first strict mismatch against the pinned Haswell reference is at row 11. The original run reached 4.8203e-06 (ForceEle1sec5_ele1111_sec5.out, backbone), including fiber stress and strain histories."
+  "parity_mode_reason": "With the original Lagrange handler, the strict comparison reports a node 111 mismatch at step 12. Response checks cover all recorded histories, including fiber stress and strain."
 }

@@ -464,3 +464,38 @@ def test_python_thread_count_controls_solver(monkeypatch):
     assert ops.getNumThreads() == 1
     with pytest.raises(ops.OpenSeesError):
         ops.setNumThreads("3")
+
+
+def test_linear_3d_displacement_beam_bending_tangent():
+    import openseespy.opensees as reference
+    import strut.opensees as actual
+
+    def coupling(ops):
+        ops.wipe()
+        try:
+            ops.model("basic", "-ndm", 3, "-ndf", 6)
+            ops.node(1, 0, 0, 0)
+            ops.node(2, 0, 0, 0.0185)
+            ops.fix(1, 1, 1, 1, 1, 1, 1)
+            ops.section("Elastic", 1, 25_000_000, 0.785, 0.049, 0.049, 9_615_385, 0.098)
+            ops.geomTransf("Linear", 1, 0, -1, 0)
+            ops.beamIntegration("Legendre", 1, 1, 3)
+            ops.element("dispBeamColumn", 1, 1, 2, 1, 1)
+            ops.timeSeries("Linear", 1)
+            ops.pattern("Plain", 1, 1)
+            ops.load(2, 1, 0, 0, 0, 0, 0)
+            ops.system("FullGeneral")
+            ops.constraints("Plain")
+            ops.numberer("Plain")
+            ops.integrator("LoadControl", 1)
+            ops.algorithm("Newton")
+            ops.analysis("Static")
+            assert ops.analyze(1) == 0
+            tangent = ops.printA("-ret")
+            return tangent[4], tangent[9]
+        finally:
+            ops.wipe()
+
+    # Summing the basic moments after scaling by 1/L changes these couplings
+    # by one ULP on this beam.
+    assert coupling(actual) == coupling(reference)

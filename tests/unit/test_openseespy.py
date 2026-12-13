@@ -404,6 +404,41 @@ def test_strength_control_shared_rule_tag_and_hysteresis():
     assert history(actual) == pytest.approx(expected)
 
 
+def test_lagrange_diaphragm_keeps_multipliers_after_reconfiguration():
+    ops.wipe()
+    ops.model("basic", "-ndm", 3, "-ndf", 6)
+    ops.node(1, 1, 0, 0)
+    ops.node(2, 1, 0, 3)
+    ops.node(3, 0, 0, 3)
+    ops.fix(1, 1, 1, 1, 1, 1, 1)
+    ops.fix(3, 0, 0, 1, 1, 1, 0)
+    ops.geomTransf("Linear", 1, 0, 1, 0)
+    ops.element("elasticBeamColumn", 1, 1, 2, 1.0, 3000, 1000, 0.1, 0.1, 0.1, 1)
+    ops.rigidDiaphragm(3, 3, 2)
+    ops.timeSeries("Linear", 1)
+    ops.pattern("Plain", 1, 1)
+    ops.load(2, 1, 1, -20, 0, 0, 0)
+    ops.constraints("Lagrange")
+    ops.numberer("RCM")
+    ops.system("BandGeneral")
+    ops.test("NormDispIncr", 1e-12, 30)
+    ops.algorithm("Newton")
+    ops.integrator("LoadControl", 0.25)
+    ops.analysis("Static")
+    assert ops.analyze(1) == 0
+    assert ops.systemSize() == 30
+    ops.test("NormDispIncr", 1e-11, 30)
+    assert ops.analyze(1) == 0
+    assert ops.systemSize() == 30
+    ops.algorithm("ModifiedNewton")
+    assert ops.analyze(1) == 0
+    assert ops.systemSize() == 30
+    ops.integrator("LoadControl", 0.125)
+    assert ops.analyze(1) == 0
+    assert ops.systemSize() == 30
+    assert ops.nodeDisp(2, 1) == pytest.approx(0.02625)
+
+
 def test_diaphragm_gravity_to_transient_keeps_committed_state():
     ops.wipe()
     ops.model("basic", "-ndm", 3, "-ndf", 6)
@@ -606,3 +641,54 @@ def test_newmark_small_corrections_at_yield():
     assert ops.nodeDisp(2, 1) == pytest.approx(0.01690406640481987, abs=1e-12)
     assert ops.nodeVel(2, 1) == pytest.approx(0.38614702091857955, abs=1e-11)
     assert ops.nodeAccel(2, 1) == pytest.approx(-5.625970684738149, abs=1e-10)
+
+
+def test_newmark_energy_includes_trial_rayleigh_force_after_yield():
+    ops.wipe()
+    ops.model("basic", "-ndm", 1, "-ndf", 1)
+    ops.node(1, 0)
+    ops.node(2, 0, "-mass", 1)
+    ops.fix(1, 1)
+    ops.uniaxialMaterial("Steel01", 1, 1.0, 50.0, 0.0)
+    ops.element("zeroLength", 1, 1, 2, "-mat", 1, "-dir", 1, "-doRayleigh", 1)
+    ops.rayleigh(0.0, 0.02, 0.0, 0.0)
+    ops.timeSeries("Path", 1, "-dt", 0.03, "-values", 0.0, 50.0, -50.0, -50.0, 0.0)
+    ops.pattern("UniformExcitation", 1, 1, "-accel", 1)
+    ops.algorithm("Newton")
+    ops.system("BandGen")
+    ops.numberer("Plain")
+    ops.constraints("Plain")
+    ops.integrator("Newmark", 0.5, 0.25)
+    ops.analysis("Transient")
+    ops.test("EnergyIncr", 5e-5, 10)
+    assert ops.analyze(7, 0.01) == 0
+
+    # On reversal, the spring regains its elastic tangent and current-stiffness
+    # damping. OpenSees takes a second correction with that updated residual.
+    assert ops.analyze(1, 0.01) == 0
+    assert ops.testIter() == 2
+    assert ops.nodeVel(2, 1) == pytest.approx(0.3190859913523317, abs=1e-12)
+    assert ops.nodeAccel(2, 1) == pytest.approx(50.64843155241202, abs=1e-10)
+
+
+def test_krylov_preserves_small_viscous_damper_correction():
+    ops.wipe()
+    ops.model("basic", "-ndm", 1, "-ndf", 1)
+    ops.node(1, 0.0)
+    ops.node(2, 0.0, "-mass", 1.0)
+    ops.fix(1, 1)
+    ops.uniaxialMaterial("ViscousDamper", 1, 100.0, 20.0, 1.0)
+    ops.element("zeroLength", 1, 1, 2, "-mat", 1, "-dir", 1)
+    ops.timeSeries("Constant", 1)
+    ops.pattern("Plain", 1, 1)
+    ops.load(2, 1.0e-8)
+    ops.test("FixedNumIter", 2)
+    ops.algorithm("KrylovNewton")
+    ops.system("BandGeneral")
+    ops.numberer("Plain")
+    ops.constraints("Plain")
+    ops.integrator("Newmark", 0.5, 0.25)
+    ops.analysis("Transient")
+    assert ops.analyze(1, 0.1) == 0
+    # OpenSeesPy 3.8.0 applies the second correction even at this load scale.
+    assert ops.nodeAccel(2, 1) == pytest.approx(8.2435275428277e-9, rel=1e-10, abs=0.0)

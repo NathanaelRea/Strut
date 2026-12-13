@@ -224,10 +224,6 @@ EXAMPLE_XFAIL = {
         "Data-3-inelastic/FCol.out mismatch at step 36",
         "The KrylovNewton retry succeeds, but column forces diverge at step 36 and displacement and base reactions at step 51.",
     ),
-    "doc_example_name_spaced_nonlinear_sdof": (
-        "call 61179 (nodeVel).return:",
-        "A velocity in the SDOF sweep diverges by 4.55e-7 at call 61,179.",
-    ),
     "doc_freefieldeffective": (
         "unsupported model after the session opened",
         "The effective-stress example reissues model with three DOFs after gravity analysis.",
@@ -237,8 +233,8 @@ EXAMPLE_XFAIL = {
         "BgPVD recorder, PFEM analysis, mesh, and remesh are unsupported.",
     ),
     "doc_pile": (
-        "call 1049 (nodeReaction).return[4]",
-        "A near-zero node reaction differs by 1.64e-9, outside the existing tolerance.",
+        "call 1047 (nodeReaction).return[4]",
+        "The bending reaction at node 261 differs by 1.63e-9, outside the existing tolerance.",
     ),
     "doc_pm4sand_cyc_cal": (
         "sp after the session opened",

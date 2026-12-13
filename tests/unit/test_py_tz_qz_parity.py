@@ -189,3 +189,24 @@ def test_py_tz_qz_revert_trial_restores_committed_state(
         len(committed_prefix) + 2,
     )
     np.testing.assert_allclose(with_revert[-1], clean[-1], rtol=1e-12, atol=1e-12)
+
+
+def test_py_simple1_pile_spring_tangent(py_tz_qz_engines):
+    # One trial per commit isolates PySimple1 from the pile's global solve.
+    # The pinned material uses scalar pow in both closure and near-field terms.
+    _, driver = py_tz_qz_engines
+    values = _response(
+        [
+            str(driver),
+            "PySimple1",
+            "1",
+            "2",
+            "213.64254567284334",
+            "0.0016066857286728502",
+            "0",
+            "0",
+            *(str(i * 1.0e-4) for i in range(1, 14)),
+        ],
+        13,
+    )
+    assert values[-1, 1] == 57068.20152664168

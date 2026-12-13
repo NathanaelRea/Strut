@@ -483,3 +483,279 @@ def test_sfi_wall_recorders_preserve_zero_steel_strain_during_preload(driver, tm
     (steel_x,) = output.glob("__strut_domains/*/steelx.out")
     rows = [tuple(map(float, row.split())) for row in steel_x.read_text().splitlines()]
     assert rows == [(0.0, 0.0)] * 5
+
+
+def test_rigid_diaphragm_penalty_rcm_numbering(driver, tmp_path):
+    source = tmp_path / "rigid_penalty.tcl"
+    source.write_text("""\
+wipe
+model basic -ndm 3 -ndf 6
+node 1 0 -1 0
+node 2 0 0 0
+node 3 1 0 0
+node 4 0.5 0 0.5
+fix 1 1 1 1 1 1 1
+fix 4 0 1 0 1 0 1
+rigidDiaphragm 2 4 2 3
+geomTransf Linear 1 0 0 1
+element elasticBeamColumn 1 1 2 1 1000 300 1 1 1 1
+element elasticBeamColumn 2 2 3 1 1000 300 1 1 1 1
+timeSeries Linear 1
+pattern Plain 1 1 {
+    load 3 1 -1 0 0 0 0
+}
+constraints Penalty 1.0e10 1.0e10
+numberer RCM
+system BandGeneral
+test NormDispIncr 1e-10 8
+algorithm Newton
+integrator LoadControl 1
+analysis Static
+if {[analyze 1] != 0} {
+    error "gravity analysis failed"
+}
+foreach tag {1 2 3 4} {
+    puts "equations $tag [nodeDOFs $tag]"
+}
+""")
+    result = subprocess.run(
+        [
+            driver,
+            "--interactive-tcl",
+            source,
+            "--output",
+            tmp_path,
+            "--replay-mode",
+            "live",
+        ],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    equations = [
+        tuple(map(int, row.split()[1:]))
+        for row in result.stdout.splitlines()
+        if row.startswith("equations ")
+    ]
+    assert equations == [
+        (1, 18, 19, 20, 21, 22, 23),
+        (2, 12, 13, 14, 15, 16, 17),
+        (3, 6, 7, 8, 9, 10, 11),
+        (4, 0, 1, 2, 3, 4, 5),
+    ]
+
+
+@pytest.mark.parametrize("wipe_analysis", [False, True])
+def test_lagrange_diaphragm_to_transformation(driver, tmp_path, wipe_analysis):
+    source = tmp_path / "lagrange_handoff.tcl"
+    source.write_text(
+        """\
+wipe
+model BasicBuilder -ndm 3 -ndf 6
+node 1 0 0 0
+node 2 2 0 0
+node 3 0 0 3
+node 4 2 0 3
+node 5 1 0 3
+fix 1 1 1 1 1 1 1
+fix 2 1 1 1 1 1 1
+fix 5 0 0 1 1 1 0
+geomTransf PDelta 1 0 1 0
+uniaxialMaterial Steel02 1 40 3000 0.005 18 0.925 0.15
+section Fiber 1 -GJ 120 {
+    fiber 0.1 0.1 1 1
+    fiber -0.1 0.1 1 1
+    fiber 0.1 -0.1 1 1
+    fiber -0.1 -0.1 1 1
+}
+element forceBeamColumn 1 1 3 1 Lobatto 1 5
+element forceBeamColumn 2 2 4 1 Lobatto 1 5
+rigidDiaphragm 3 5 3 4
+mass 3 2.0 2.0 0.0 0.0 0.0 0.0
+mass 4 3.0 3.0 0.0 0.0 0.0 0.0
+timeSeries Linear 1
+pattern Plain 1 1 {
+    eleLoad -ele 1 -type -beamUniform 0 0 -6
+    eleLoad -ele 2 -type -beamUniform 0 0 -4
+    load 4 0 0 -20 0 0 0
+}
+constraints Lagrange
+numberer RCM
+system BandGeneral
+test NormDispIncr 1e-12 30
+algorithm Newton
+integrator LoadControl 0.25
+analysis Static
+if {[analyze 2] != 0} {error "gravity failed"}
+test NormDispIncr 1e-12 30
+if {[analyze 2] != 0} {error "gravity continuation failed"}
+puts "layout [systemSize] [getNodeTags]"
+puts "before [nodeDisp 4 3] [eleResponse 2 section 1 force]"
+loadConst -time 0
+__WIPE_ANALYSIS__
+constraints Transformation
+numberer RCM
+system BandGeneral
+test NormDispIncr 1e-12 30
+algorithm Newton
+integrator Newmark 0.5 0.25
+analysis Transient
+puts "first mode [eigen 1]"
+timeSeries Linear 2
+pattern Plain 2 2 {
+    load 3 5.0 1.0 0 0 0 0
+}
+for {set i 0} {$i < 4} {incr i} {
+    if {[analyze 1 0.1] != 0} {error "transient failed"}
+    puts "after [systemSize] [nodeDisp 5 1] [nodeDisp 4 3] [eleResponse 2 section 1 force]"
+}
+""".replace("__WIPE_ANALYSIS__", "wipeAnalysis" if wipe_analysis else "")
+    )
+    result = subprocess.run(
+        [
+            driver,
+            "--interactive-tcl",
+            source,
+            "--output",
+            tmp_path,
+            "--replay-mode",
+            "live",
+        ],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    lines = [line.split() for line in result.stdout.splitlines()]
+    (layout,) = [tuple(map(int, row[1:])) for row in lines if row[0:1] == ["layout"]]
+    assert layout == (51, 1, 2, 3, 4, 5)
+    (before,) = [tuple(map(float, row[1:])) for row in lines if row[0:1] == ["before"]]
+    assert before == pytest.approx((-0.0065, -32.0, 0.0, 0.0, 0.0), rel=0.0, abs=1e-12)
+    (eigenvalue,) = [float(row[2]) for row in lines if row[0:2] == ["first", "mode"]]
+    assert eigenvalue == pytest.approx(3.73398855772210, rel=0.0, abs=1e-12)
+
+    history = [tuple(map(float, row[1:])) for row in lines if row[0:1] == ["after"]]
+    assert len(history) == 4
+    # The multiplier equations disappear while the gravity load and the
+    # force beam's accepted section state carry into the first transient step.
+    expected = (
+        0.00024752475247524764,
+        0.001475345554357417,
+        0.004624934849136326,
+        0.010561655437018765,
+    )
+    for row, displacement in zip(history, expected, strict=True):
+        assert row[0] == 9
+        assert row[1:4] == pytest.approx(
+            (displacement, -0.0065, -32.0), rel=0.0, abs=1e-12
+        )
+
+
+def test_lagrange_diaphragm_load_control_with_two_plain_patterns(driver, tmp_path):
+    source = tmp_path / "lagrange_two_patterns.tcl"
+    source.write_text("""\
+wipe
+model basic -ndm 3 -ndf 6
+node 1 1 0 0
+node 2 1 0 3
+node 3 0 0 3
+fix 1 1 1 1 1 1 1
+fix 3 0 0 1 1 1 0
+geomTransf Linear 1 0 1 0
+element elasticBeamColumn 1 1 2 1.0 3000 1000 0.1 0.1 0.1 1
+rigidDiaphragm 3 3 2
+timeSeries Linear 1
+pattern Plain 1 1 { load 2 1 1 -20 0 0 0 }
+constraints Lagrange
+numberer RCM
+system BandGeneral
+test NormDispIncr 1e-12 30
+algorithm Newton
+integrator LoadControl 0.25
+analysis Static
+if {[analyze 1] != 0} {error "first static step failed"}
+puts "step [systemSize] [getTime] [nodeDisp 2 1]"
+timeSeries Linear 2 -factor 2
+pattern Plain 2 2 { load 2 2 0 -10 0 0 0 }
+if {[analyze 1] != 0} {error "second static step failed"}
+puts "step [systemSize] [getTime] [nodeDisp 2 1]"
+""")
+    result = subprocess.run(
+        [
+            driver,
+            "--interactive-tcl",
+            source,
+            "--output",
+            tmp_path,
+            "--replay-mode",
+            "live",
+        ],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    history = [
+        tuple(map(float, line.split()[1:]))
+        for line in result.stdout.splitlines()
+        if line.startswith("step ")
+    ]
+    assert len(history) == 2
+    assert history[0] == pytest.approx((30, 0.25, 0.0075))
+    assert history[1] == pytest.approx((30, 0.5, 0.075))
+
+
+def test_excluded_rayleigh_links_with_imposed_support_velocity(driver, tmp_path):
+    source = tmp_path / "support_rayleigh.tcl"
+    model = """\
+wipe
+model basic -ndm 2 -ndf 2
+node 1 0 0
+node 2 0 0 -mass 1 0
+node 3 0 0 -mass 2 0
+fix 1 1 1
+fix 2 0 1
+fix 3 0 1
+uniaxialMaterial Steel01 1 0.1 80 0.05
+element zeroLength 1 1 2 -mat 1 -dir 1 -doRayleigh 0
+element zeroLength 2 2 3 -mat 1 -dir 1 -doRayleigh 0
+constraints Transformation
+numberer Plain
+system BandGeneral
+test EnergyIncr 1e-10 12
+algorithm Newton
+rayleigh 0 {current} 0 {committed}
+integrator Newmark .5 .25
+analysis Transient
+eigen 1
+timeSeries Trig 1 0 1 1 -factor 0.3
+timeSeries Constant 2 -factor 0.3
+pattern MultipleSupport 1 {{
+    groundMotion 1 Plain -vel 2
+    imposedMotion 1 1 1
+}}
+pattern Plain 2 1 {{load 2 3 0}}
+recorder Node -precision 16 -time -file motion.out -node 2 -dof 1 disp
+analyze 4 .1
+"""
+    histories = []
+    for current, committed in [(0, 0), (0.05, 0), (0, 0.05)]:
+        source.write_text(model.format(current=current, committed=committed))
+        output = tmp_path / f"rayleigh_{current}_{committed}"
+        subprocess.run(
+            [driver, "--input-tcl", source, "--output", output],
+            cwd=tmp_path,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        history = [
+            tuple(map(float, line.split()))
+            for line in (output / "motion.out").read_text().splitlines()
+        ]
+        assert [time for time, _ in history] == pytest.approx([0.1, 0.2, 0.3, 0.4])
+        histories.append([disp for _, disp in history])
+    baseline, current, committed = histories
+    assert current == pytest.approx(baseline, rel=0.0, abs=1e-12)
+    assert committed == pytest.approx(baseline, rel=0.0, abs=1e-12)

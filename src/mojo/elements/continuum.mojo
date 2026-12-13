@@ -1382,6 +1382,34 @@ struct ContinuumElement(Copyable, Movable):
         self.trial_force = force.copy()
         return force^
 
+    def read_drucker_prager_trial(mut self, u: List[Float64], tangent: Bool) -> List[Float64]:
+        # Brick::formResidAndTangent reads the response left by Brick::update.
+        # Reintegrating the committed plastic strain can select the elastic
+        # branch on the yield surface and lose the accepted plastic tangent.
+        if len(self.trial) != len(self.strains) or len(self.trial_force) != self.dofs:
+            return self.evaluate_continuum(u, tangent)
+        for p in range(len(self.trial)):
+            ref B = self.strains[p]
+            for i in range(6):
+                var strain = 0.0
+                for j in range(self.dofs):
+                    strain += B[i * self.dofs + j] * u[j]
+                if strain != self.trial[p].strain[i]:
+                    return self.evaluate_continuum(u, tangent)
+        if tangent:
+            for i in range(len(self.stiffness)):
+                self.stiffness[i] = 0.0
+            for p in range(len(self.trial)):
+                _add_energy(
+                    self.stiffness,
+                    self.strains[p],
+                    self.trial[p].tangent,
+                    self.dofs,
+                    6,
+                    self.weights[p],
+                )
+        return self.trial_force.copy()
+
     def evaluate_continuum(
         mut self, u: List[Float64], tangent: Bool, dt: Float64 = 0.0
     ) -> List[Float64]:

@@ -9,7 +9,7 @@
   ],
   "parity_mode": "response",
   "response_tolerance": 1e-4,
-  "parity_tolerance_reason": "Tighten the normalized frame limit tenfold. The Haswell rerun reached 1.13811e-05 (RBase_node10103.out, running maximum).",
+  "parity_tolerance_reason": "The limit covers every sample and reversal. With Lagrange gravity constraints, the Haswell run reached 1.587e-05 (RBase_node10203.out, pointwise).",
   "strict_until_step": 10,
-  "parity_mode_reason": "Changing OpenSees from RCM to Plain changes section 1 torque by up to 4.27e-07. The first strict mismatch against the pinned Haswell reference is at row 11. The original run reached 1.1338e-05 (RBase_node10103.out, running maximum), including fiber stress and strain histories."
+  "parity_mode_reason": "With the original Lagrange handler, the strict comparison reports a node 30303 mismatch at step 46. Response checks cover all recorded histories, including fiber stress and strain."
 }

@@ -479,6 +479,7 @@ struct ContinuumAssemblyEntry(Copyable, Movable):
     var multiplier_dofs: Int
     var preserve_material_trial: Bool
     var integrate_elastic_brick_force: Bool
+    var read_drucker_prager: Bool
 
     def __init__(
         out self,
@@ -496,6 +497,7 @@ struct ContinuumAssemblyEntry(Copyable, Movable):
         self.multiplier_dofs = 0
         self.preserve_material_trial = False
         self.integrate_elastic_brick_force = False
+        self.read_drucker_prager = False
 
     def evaluate(mut self, u: List[Float64], tangent: Bool, dt: Float64) -> List[Float64]:
         if self.iga_shell:
@@ -508,6 +510,8 @@ struct ContinuumAssemblyEntry(Copyable, Movable):
         if len(self.composite_points) == 0:
             if self.multiplier_dofs > 0:
                 return self.lagrange_force(u)
+            if self.read_drucker_prager:
+                return self.element.read_drucker_prager_trial(u, tangent)
             if self.integrate_elastic_brick_force:
                 return self.element.elastic_brick_resisting_force(u)
             return self.element.evaluate(u, tangent, dt)
@@ -614,6 +618,7 @@ def _scatter_continuum[
 
 struct ContinuumAssemblyCache(Movable):
     var material_dt: Float64
+    var drucker_prager_bricks: List[Int]
     var rocking_entries: List[Int]
     var nonlinear: List[Int]
     var beam_gt_entries: List[Int]
@@ -630,6 +635,7 @@ struct ContinuumAssemblyCache(Movable):
 
     def __init__(out self):
         self.material_dt = 0.0
+        self.drucker_prager_bricks = []
         self.rocking_entries = []
         self.nonlinear = []
         self.beam_gt_entries = []
@@ -1428,6 +1434,12 @@ struct ContinuumAssemblyCache(Movable):
             max_dofs = max(max_dofs, solid.dofs)
             var entry = ContinuumAssemblyEntry(i, dofs^, solid^, composite_points^)
             entry.preserve_material_trial = len(elem.interface_material_points) > 0
+            if (
+                elem.type == "stdBrick"
+                and entry.element.drucker_prager
+                and not entry.element.initial_nd_offsets
+            ):
+                self.drucker_prager_bricks.append(len(self.entries))
             entry.integrate_elastic_brick_force = (
                 elem.type == "stdBrick" and not entry.element.is_nonlinear()
             )
@@ -1443,6 +1455,10 @@ struct ContinuumAssemblyCache(Movable):
                 work += 6 * len(solid.strains) * matrix_entries
             self.work.plan.append(work)
         self.work.finish_plan()
+
+    def use_drucker_prager_trial(mut self, reuse: Bool):
+        for i in self.drucker_prager_bricks:
+            self.entries[i].read_drucker_prager = reuse
 
     def use_committed_rocking_tangent(mut self, reuse: Bool):
         for i in self.rocking_entries:

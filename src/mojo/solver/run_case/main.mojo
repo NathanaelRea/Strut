@@ -1,4 +1,5 @@
 from solver.run_case.analysis.auto_constraints import prepare_auto_constraints
+from solver.run_case.helpers import _collapse_load_keeping_restrained
 from solver.run_case.truss_material_update import apply_truss_material_update
 from solver.run_case.session import RecorderSeed
 from solver.run_case.analysis.beam_sensitivity import update_beam_sensitivity_section
@@ -689,8 +690,17 @@ def run_case_input(
                     step_result.acknowledge()
                     continue
                 if op == "initializeNumbering":
-                    if uses_single_rank_graph_numberer(command.query.section):
-                        var penalty = command.query.tag == ConstraintHandlerTag.Penalty
+                    var penalty = command.query.tag == ConstraintHandlerTag.Penalty
+                    var lagrange_overlay = (
+                        command.query.tag == ConstraintHandlerTag.Lagrange
+                        and state.model.assembly.lagrange_overlay_node_start >= 0
+                    )
+                    var full_layout = penalty or lagrange_overlay
+                    if uses_single_rank_graph_numberer(
+                        command.query.section,
+                        include_rcm=lagrange_overlay
+                        or (penalty and len(state.model.penalty_mp_rows.blocks) > 0),
+                    ):
                         var extra: List[Int] = []
                         if penalty:
                             extra = state.model.penalty_mp_rows.reordering_edges()
@@ -700,13 +710,13 @@ def run_case_input(
                             typed_elements,
                             ndf,
                             free_index,
-                            penalty,
+                            full_layout,
                             extra,
                         )
                         step_result.number_equations(
                             parallel[1], len(parallel[0]), command.query.tag
                         )
-                    elif command.query.tag == ConstraintHandlerTag.Penalty:
+                    elif full_layout:
                         var numbers = List[Int](length=len(free_index), fill=-1)
                         var count = 0
                         for i in range(len(typed_nodes)):
@@ -1515,7 +1525,18 @@ def run_case_input(
                 and stage_type_tag != AnalysisTypeTag.StaticNonlinear
             ):
                 abort("Penalty requires static or transient nonlinear analysis")
-            if not stage_is_penalty and stage_analysis.constraints != state.constraints_handler:
+            var has_lagrange_overlay = state.model.assembly.lagrange_overlay_node_start >= 0
+            var stage_is_lagrange_overlay = (
+                has_lagrange_overlay
+                and stage_analysis.constraints_tag == ConstraintHandlerTag.Lagrange
+            )
+            if stage_is_lagrange_overlay and stage_type_tag != AnalysisTypeTag.StaticNonlinear:
+                abort("Lagrange overlay requires a nonlinear static stage")
+            if (
+                not stage_is_penalty
+                and not stage_is_lagrange_overlay
+                and stage_analysis.constraints != state.constraints_handler
+            ):
                 abort("staged analysis requires compatible constraints handlers")
             if stage_analysis.constraints_tag == ConstraintHandlerTag.Auto:
                 var options = stage_analysis.auto_constraints
@@ -1526,12 +1547,20 @@ def run_case_input(
                 ):
                     prepare_auto_constraints(state.model, state.domain, options)
                     active_auto_options = options
+            var active_lagrange_sp = (
+                0.0 if has_lagrange_overlay
+                and not stage_is_lagrange_overlay else stage_analysis.lagrange_sp
+            )
+            var active_lagrange_mp = (
+                0.0 if has_lagrange_overlay
+                and not stage_is_lagrange_overlay else stage_analysis.lagrange_mp
+            )
             if len(state.model.assembly.lagrange_groups) and (
-                stage_analysis.lagrange_sp != state.domain.assembly.lagrange_sp
-                or stage_analysis.lagrange_mp != state.domain.assembly.lagrange_mp
+                active_lagrange_sp != state.domain.assembly.lagrange_sp
+                or active_lagrange_mp != state.domain.assembly.lagrange_mp
             ):
                 var old_sp = state.domain.assembly.lagrange_sp
-                var new_sp = stage_analysis.lagrange_sp
+                var new_sp = active_lagrange_sp
                 if old_sp != 0.0 and old_sp != new_sp:
                     var scale = new_sp / old_sp
                     ref entries = state.model.assembly.lagrange_pattern_sp
@@ -1539,13 +1568,11 @@ def run_case_input(
                         var dof = node_dof_index(id_to_index[entries[key]], 1, ndf)
                         frozen_nodal[dof] *= scale
                         loads.constant_nodal[dof] *= scale
-                state.domain.assembly.lagrange_sp = stage_analysis.lagrange_sp
-                state.domain.assembly.lagrange_mp = stage_analysis.lagrange_mp
+                state.domain.assembly.lagrange_sp = active_lagrange_sp
+                state.domain.assembly.lagrange_mp = active_lagrange_mp
                 state.domain.assembly.lagrange_zero_row = False
                 for group in state.model.assembly.lagrange_groups:
-                    var alpha = (
-                        stage_analysis.lagrange_sp if group.sp else stage_analysis.lagrange_mp
-                    )
+                    var alpha = active_lagrange_sp if group.sp else active_lagrange_mp
                     ref entry = shell_cache.continuum.entries[
                         shell_cache.continuum.index_by_element[elem_id_to_index[group.element]]
                     ]
@@ -1558,8 +1585,10 @@ def run_case_input(
                         transient_state.acceleration[dof] = 0.0
                     state.domain.assembly.lagrange_zero_row = (
                         state.domain.assembly.lagrange_zero_row
-                        or group.has_zero_row
-                        or alpha == 0.0
+                        or (
+                            (not has_lagrange_overlay or stage_is_lagrange_overlay)
+                            and (group.has_zero_row or alpha == 0.0)
+                        )
                     )
 
             if len(stage.time_series) > 0:
@@ -1579,6 +1608,7 @@ def run_case_input(
             var collapse_stage_loads = (
                 has_transformation_mpc
                 and not stage_is_penalty
+                and not stage_is_lagrange_overlay
                 and not (
                     len(shell_cache.continuum.joint2d_arms) > 0
                     and stage_analysis.type_tag == AnalysisTypeTag.StaticNonlinear
@@ -1680,9 +1710,16 @@ def run_case_input(
                 swap(previous_nodal, loads.constant_nodal)
                 swap(previous_elements, loads.constant_elements)
             loads.constant_nodal = frozen_nodal.copy()
+            if has_lagrange_overlay and collapse_stage_loads:
+                loads.constant_nodal = _collapse_load_keeping_restrained(
+                    loads.constant_nodal, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool
+                )
             if len(stage.constant_loads) > 0:
-                var extra = loads.stage_nodal(stage.constant_loads, has_transformation_mpc)
-                loads.constant_nodal = build_active_nodal_load(frozen_nodal, extra, 1.0)
+                var extra = loads.stage_nodal(
+                    stage.constant_loads,
+                    collapse_stage_loads if has_lagrange_overlay else has_transformation_mpc,
+                )
+                loads.constant_nodal = build_active_nodal_load(loads.constant_nodal, extra, 1.0)
             loads.constant_elements = frozen_elements.copy()
             append_scaled_element_loads(loads.constant_elements, stage.constant_element_loads, 1.0)
             sample_explicit_displacement(
