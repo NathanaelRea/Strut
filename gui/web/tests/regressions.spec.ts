@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type BrowserModules } from "./browser-modules.js";
 import { compile } from "../src/features/tables/query.js";
 import type { RunEvent } from "../src/contract.js";
 
@@ -25,7 +25,7 @@ test("run events preserve run-wide frame counts after a model change", async ({ 
   await page.goto("/?api=mock&renderer=canvas2d");
 
   const events = await page.evaluate(async () => {
-    const { createHttpApi }: typeof import("../src/api/http.js") = await import("/src/api/http.js" as string);
+    const { createHttpApi }: BrowserModules = await import("/__playwright_modules.js" as string);
     return new Promise<RunEvent[]>((resolve, reject) => {
       const received: RunEvent[] = [];
       createHttpApi().watchRun("post-wipe", {
@@ -98,7 +98,7 @@ test("cancellation sends JSON even without parameters", async ({ page }) => {
   await page.goto("/?api=mock&renderer=canvas2d");
   const request = page.waitForRequest("**/api/runs/example/cancel");
   await page.evaluate(async () => {
-    const { createHttpApi }: typeof import("../src/api/http.js") = await import("/src/api/http.js" as string);
+    const { createHttpApi }: BrowserModules = await import("/__playwright_modules.js" as string);
     await createHttpApi().cancelRun("example");
   });
   const cancel = await request;

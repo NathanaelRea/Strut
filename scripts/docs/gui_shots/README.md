@@ -16,7 +16,8 @@ The first command after the web build captures the PNGs and three MP4 loops. The
 ## Requirements and flags
 
 - Strut is selected by the existing GUI launcher in this order: `STRUT_BIN`, `build/strut/strut`, then `strut` on PATH. The Python scene also needs an interpreter that imports `strut.opensees`. The launcher checks the current environment and the environment associated with the `strut` launcher. Set `STRUT_PYTHON` to override it.
-- Chromium is selected from `--chrome PATH`, `CHROME`, common Chromium and Chrome names on PATH, then the Playwright cache. Install it with `uvx playwright install chromium` if needed. The capture tool uses the Python standard library.
+- Chromium is selected from `--chrome PATH`, `CHROME`, common Chromium and Chrome names on PATH, then the Playwright cache. Install it with `uvx playwright install chromium` if needed.
+- Capture uses Node.js and the TypeScript compiler installed with the web dependencies. It compiles [drive.ts](drive.ts) in temporary storage before starting Chromium. Run `pnpm --dir gui/web exec tsc --project ../../scripts/docs/gui_shots/tsconfig.json --noEmit` to check the driver types.
 - `--motion` requires FFmpeg with libx264. Scenes with `motion: "mode"` sample one 1.6-second cycle at 30 fps. Scenes with `motion: "playback"` seek every saved frame in order at 20 fps. Each frame comes from the GUI at the specified phase or load step, independently of capture latency.
 - `--list` shows scene IDs and titles. `--only ID` selects a scene and can be repeated. `--out DIR` chooses the output directory.
 - `--rerun` solves again even when a matching saved run exists. Otherwise, the tool fingerprints the staged entry and inputs, solver identity and capture options, and reopens matching saved results from `.local_data/gui/shots/runs/`. Model inspection, capture estimates and the modes calculation still use the solver as needed.

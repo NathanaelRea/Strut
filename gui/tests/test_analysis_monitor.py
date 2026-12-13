@@ -11,6 +11,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from solver import requires_solver
+
 from serve import find_strut
 from strut_gui.domain import Analyze, Log, Progress, RunEvent
 from strut_gui.engine.monitor import AnalysisTrace
@@ -199,12 +201,15 @@ class AnalysisMonitorTest(TestCase):
     def setUp(self):
         self.path = Path(self.enterContext(TemporaryDirectory()))
 
+    @requires_solver
     def test_tcl_monitor(self):
         check_monitor(self.path, "tcl")
 
+    @requires_solver
     def test_python_monitor(self):
         check_monitor(self.path, "py")
 
+    @requires_solver
     def test_commits_before_batch_failure(self):
         check_partial(self.path)
 

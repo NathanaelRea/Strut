@@ -11,6 +11,8 @@ from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from solver import requires_solver
+
 from strut_gui.engine.output_files import OutputFiles
 from strut_gui.engine.strut_cli import resolve_tcl, scan_tcl
 from strut_gui.projects import study_script, unit_labels
@@ -103,6 +105,7 @@ class ProjectTest(unittest.TestCase):
             unit_labels({"force": 42})
         self.assertFalse(list(self.root.glob(".strut-study-*")))
 
+    @requires_solver
     def test_real_study_matches_native_recorders(self):
         from serve import find_strut
         from strut_gui.engine.strut_cli import ProbeEngine, StrutCLI

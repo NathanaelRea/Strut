@@ -9,11 +9,14 @@ from unittest import SkipTest, TestCase
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from solver import requires_solver
+
 from serve import find_strut
 from strut_gui.domain import CaptureOption, CaptureRow, CaptureStopped, Log
 from strut_gui.engine.strut_cli import ProbeEngine, StrutCLI
 
 
+@requires_solver
 class WideRecordingTest(TestCase):
     def test_native_fibre_history(self):
         try:

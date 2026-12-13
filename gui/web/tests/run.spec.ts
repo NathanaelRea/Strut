@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
+import { expect, test, type BrowserModules } from "./browser-modules.js";
 
 async function open(page: Page) {
   await page.goto("/?renderer=canvas2d&bench=1");
@@ -65,8 +66,7 @@ test("a delayed estimate does not gate a one-click launch with a persisted prese
 test("live playback makes forward progress when frame transfers lag behind steps", async ({ page }) => {
   await page.goto("/?api=mock&renderer=canvas2d");
   const result = await page.evaluate(async () => {
-    const { createMockApi }: typeof import("../src/api/mock.js") = await import("/src/api/mock.js" as string);
-    const { createApp }: typeof import("../src/state/app.js") = await import("/src/state/app.js" as string);
+    const { createMockApi, createApp }: BrowserModules = await import("/__playwright_modules.js" as string);
     const api = createMockApi({ durationMs: 2000, latency: 0 });
     const fetchFrames = api.framesData;
     api.framesData = async (...args) => {
@@ -164,8 +164,7 @@ test("closing an untouched dialog retains the estimate that finished while open"
 test("reaction envelopes include the final recorded steps after a live preview", async ({ page }) => {
   await page.goto("/?api=mock&renderer=canvas2d");
   const counts = await page.evaluate(async () => {
-    const { createMockApi }: typeof import("../src/api/mock.js") = await import("/src/api/mock.js" as string);
-    const { createApp }: typeof import("../src/state/app.js") = await import("/src/state/app.js" as string);
+    const { createMockApi, createApp }: BrowserModules = await import("/__playwright_modules.js" as string);
     const app = createApp(createMockApi({ durationMs: 1500, latency: 0 }), {
       scheduler: { request: requestAnimationFrame.bind(window), cancel: cancelAnimationFrame.bind(window) },
     });
@@ -229,7 +228,7 @@ test("a filtered node profile retains its frame and changes coordinate axes", as
 test("wide fibre histories and envelopes warn without blocking launch", async ({ page }) => {
   await page.goto("/?api=mock&renderer=canvas2d");
   const result = await page.evaluate(async () => {
-    const { createMockApi }: typeof import("../src/api/mock.js") = await import("/src/api/mock.js" as string);
+    const { createMockApi }: BrowserModules = await import("/__playwright_modules.js" as string);
     const api = createMockApi({ latency: 0 });
     const path = "tests/fixtures/stress/huge_frame.tcl";
     const plans = [];

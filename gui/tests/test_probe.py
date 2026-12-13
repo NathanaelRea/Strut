@@ -7,6 +7,8 @@ from threading import Event, Timer
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from solver import requires_solver
+
 from serve import find_strut
 from strut_gui.domain import (
     Analyze,
@@ -23,6 +25,7 @@ from strut_gui.engine.strut_cli import ProbeEngine, StrutCLI
 from strut_gui.engine.strut_py import StrutPython, find_python
 
 
+@requires_solver
 class ProbeTest(unittest.TestCase):
     def check_property_sources(self, engine, root, entry_name, helper_name):
         script = root / entry_name

@@ -1,6 +1,8 @@
-"""Exercise the wheel's GUI layout with the solver already built by PR CI."""
+"""Check staged GUI assets independently or exercise both native engines."""
 
+import argparse
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -10,9 +12,31 @@ from scripts.release.bundle_cli import PYTHON_SOURCE, stage_gui
 from scripts.smoke_test_wheel import smoke_gui
 
 
+def check_assets(dist):
+    html = (dist / "index.html").read_text(encoding="utf-8")
+    references = {
+        path.removeprefix("./")
+        for path in re.findall(r'(?:src|href)="([^"]+)"', html)
+        if not path.startswith("data:")
+    }
+    if "src/main.js" not in references:
+        raise RuntimeError("Staged GUI is missing its module entry")
+    for path in references:
+        asset = (dist / path).resolve()
+        if not asset.is_relative_to(dist.resolve()) or not asset.is_file():
+            raise RuntimeError(f"Missing or invalid staged GUI asset: {path}")
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--assets-only", action="store_true")
+    args = parser.parse_args()
     with TemporaryDirectory() as tmp:
-        packages = stage_gui(Path(tmp)).parent
+        gui = stage_gui(Path(tmp))
+        check_assets(gui / "web/dist")
+        if args.assets_only:
+            return
+        packages = gui.parent
         engine = packages / "strut"
         shutil.copytree(
             PYTHON_SOURCE, engine, ignore=shutil.ignore_patterns("__pycache__")

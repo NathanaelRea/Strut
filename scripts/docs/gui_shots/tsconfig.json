@@ -1,0 +1,14 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "types": [],
+    "module": "NodeNext",
+    "moduleDetection": "legacy",
+    "rootDir": "../../..",
+    "outDir": "../../../.local_data/gui/shots/driver",
+    "noEmitOnError": true,
+    "skipLibCheck": true,
+    "noImplicitReturns": true
+  },
+  "files": ["drive.ts"]
+}

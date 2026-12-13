@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
+import { expect, test, type BrowserModules } from "./browser-modules.js";
 
 async function frame(page: Page) {
   page.on("pageerror", (error) => {
@@ -313,7 +314,7 @@ test("material response follows the selected fibre across integration points", a
 test("zero frames do not pin the auto scale of profiles or time histories", async ({ page }) => {
   await frame(page);
   const bounds = await page.evaluate(async () => {
-    const { createChart }: typeof import("../src/ui/chart.js") = await import("/src/ui/chart.js" as string);
+    const { createChart }: BrowserModules = await import("/__playwright_modules.js" as string);
     return Promise.all(
       [true, false].map(async (profile) => {
         const data = (v: number) => [{ x: profile ? [0, v] : [0, 1], y: profile ? [0, 1] : [0, v] }];

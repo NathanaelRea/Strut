@@ -6,17 +6,6 @@ name: Benchmark
 
 on:
   pull_request:
-    paths:
-      - "src/mojo/**"
-      - "scripts/**"
-      - "!scripts/docs/**"
-      - "tests/validation/**"
-      - "tests/fixtures/**"
-      - "pyproject.toml"
-      - ".python-version"
-      - "uv.lock"
-      - ".github/scripts/benchmark/**"
-      - ".github/workflows/benchmark.yml"
 
 concurrency:
   group: benchmark-${{ github.ref }}
@@ -27,7 +16,12 @@ permissions:
   pull-requests: write
 
 jobs:
+  changes:
+    uses: ./.github/workflows/changed-jobs.yml
+
   benchmark:
+    needs: changes
+    if: needs.changes.outputs.benchmark == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:

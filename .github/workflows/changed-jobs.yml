@@ -1,0 +1,38 @@
+name: Select changed jobs
+
+on:
+  workflow_call:
+    outputs:
+      backend:
+        value: ${{ jobs.changes.outputs.backend }}
+      gui:
+        value: ${{ jobs.changes.outputs.gui }}
+      gui_integration:
+        value: ${{ jobs.changes.outputs.gui_integration }}
+      benchmark:
+        value: ${{ jobs.changes.outputs.benchmark }}
+      dashboard:
+        value: ${{ jobs.changes.outputs.dashboard }}
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      backend: ${{ steps.select.outputs.backend }}
+      gui: ${{ steps.select.outputs.gui }}
+      gui_integration: ${{ steps.select.outputs.gui_integration }}
+      benchmark: ${{ steps.select.outputs.benchmark }}
+      dashboard: ${{ steps.select.outputs.dashboard }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          sparse-checkout: .github/scripts/changed_jobs.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10.4.0
+      - id: select
+        run: uv run --no-project python .github/scripts/changed_jobs.py

@@ -10,6 +10,8 @@ from unittest import TestCase
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from solver import requires_solver
+
 from strut_gui.domain import CaptureOption, CaptureRow, FieldLayout
 from strut_gui.workspace import ResultField, Run
 
@@ -178,6 +180,7 @@ class SectionPlaneTest(TestCase):
         with self.assertRaisesRegex(ValueError, "known element tags"):
             self.run.section_cut({"plane": {**plane, "elements": [9]}})
 
+    @requires_solver
     def test_interior_cut_matches_split_opensees_element_recorder(self):
         root = Path(__file__).resolve().parents[2]
         binary = subprocess.run(

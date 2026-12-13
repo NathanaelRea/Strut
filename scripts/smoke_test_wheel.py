@@ -69,7 +69,7 @@ def smoke_gui(launcher, *prefix):
                     )
                 url = match[0]
                 with urlopen(url, timeout=5) as response:
-                    if b'src="src/main.js"' not in response.read():
+                    if not re.search(rb'src="(?:\./)?src/main\.js"', response.read()):
                         raise RuntimeError(
                             "Installed GUI did not serve the frontend HTML"
                         )
