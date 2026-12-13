@@ -77,16 +77,23 @@ jobs:
     name: GUI checks and browser tests
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     env:
       STRUT_BIN: ${{ github.workspace }}/build/strut/strut_tests
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.4.0
+      # The downloaded binaries link against the locked Mojo runtime in .venv.
+      - uses: ./.github/actions/setup-ci
+        with:
+          reference: "true"
       - uses: actions/download-artifact@v8
         with:
           name: strut-cli
           path: build/strut
+      - uses: actions/download-artifact@v8
+        with:
+          name: strut-python
+          path: src/python/strut
       - run: |
           chmod +x "$STRUT_BIN"
           .github/scripts/install_runtime_numerics.sh
@@ -99,6 +106,9 @@ jobs:
           cache: pnpm
           cache-dependency-path: prototypes/gui/web/pnpm-lock.yaml
       - working-directory: prototypes/gui/web
+        env:
+          VIRTUAL_ENV: ${{ github.workspace }}/.venv
+          PYTHONPATH: ${{ github.workspace }}/src/python
         run: |
           pnpm install --frozen-lockfile
           pnpm exec playwright install --with-deps chromium --only-shell
