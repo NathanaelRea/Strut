@@ -15,9 +15,10 @@ export function createLoop(props) {
         paint();
       });
   };
+  const background = (series) => series.map((s) => ({ ...s, color: s.color + "55" }));
   const chart = createChart({
     ...props,
-    series: props.series.map((s) => ({ ...s, color: s.color + "55" })),
+    series: background(props.series),
     onView: schedule,
     onLayout: schedule,
   });
@@ -59,12 +60,17 @@ export function createLoop(props) {
       transform = key;
       last = -1;
       positions.clear();
-      canvas.width = Math.round(w * dpr);
-      canvas.height = Math.round(h * dpr);
+      if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+        canvas.width = Math.round(w * dpr);
+        canvas.height = Math.round(h * dpr);
+      } else {
+        ctx.resetTransform();
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+      }
       canvas.style.width = w + "px";
       canvas.style.height = h + "px";
     }
-    if (marker.width !== canvas.width || marker.height !== canvas.height) {
+    if (marker.width !== canvas.width || marker.height !== canvas.height || !marker.style.width) {
       marker.width = canvas.width;
       marker.height = canvas.height;
       marker.style.width = canvas.style.width;
@@ -123,6 +129,16 @@ export function createLoop(props) {
   }
   return {
     ...chart,
+    updateData(next) {
+      const changedCall = props.xLabel !== next.xLabel;
+      props = next;
+      // Keep the mounted chart and zoom. Repaint the trace against the new
+      // data even if the playhead hasn't moved since the previous snapshot.
+      transform = "";
+      chart.update({ ...next, series: background(next.series) });
+      if (changedCall) chart.resetView();
+      schedule();
+    },
     setFrame(value) {
       frame = value;
       chart.setCursor(null);

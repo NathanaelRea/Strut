@@ -47,18 +47,23 @@ export async function globalHistory(app, tag, axis) {
   const a = node.data,
     b = base.data,
     first = app.getState().run.firstFrame;
-  if (a.times.length !== b.times.length || a.times.some((t, i) => t !== b.times[i]))
-    throw Error("The two histories need matching recorded frames.");
+  // The two endpoints may snapshot different steps of the same live run.
+  // Only pair the shared prefix, and still reject a mismatched time grid.
+  const count = Math.min(a.times.length, b.times.length);
+  for (let i = 0; i < count; i++)
+    if (a.times[i] !== b.times[i]) throw Error("The two histories need matching recorded frames.");
+  const prefix = (values) =>
+    values.length === count ? values : (values.subarray?.(0, count) ?? values.slice(0, count));
   return {
     tag,
     xField: "nodeDisplacement",
     yField: "supportReaction",
     xLabel: "U" + axis,
     yLabel: "Base F" + axis,
-    frames: Uint32Array.from(a.times, (_, i) => i + first),
-    times: a.times,
-    x: a["u" + axis],
-    y: b["f" + axis],
+    frames: Uint32Array.from({ length: count }, (_, i) => i + first),
+    times: prefix(a.times),
+    x: prefix(a["u" + axis]),
+    y: prefix(b["f" + axis]),
   };
 }
 export async function axialPairs(app, tag, pairs) {

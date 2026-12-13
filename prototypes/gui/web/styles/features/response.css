@@ -22,3 +22,4 @@
 .response-detail .response-tools {flex-wrap:nowrap;overflow-x:auto}
 .response-detail .response-side svg {height:clamp(48px,7vh,70px)}
 .response-recorders {display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp-1);padding:var(--sp-2);overflow:auto}
+.response-detail .response-options:not([hidden]){display:contents}

@@ -19,17 +19,54 @@ import {
 function mount(el, app) {
   const h = ui.h,
     root = h("div", { class: "response-detail" });
-  // Each sync builds its view into fresh, detached containers and swaps them in once it has
-  // something final to show, so refreshes during live runs and scrubbing never blank the panel.
+  // Stage structural changes only. New samples update the mounted view in place.
   const containers = () => ({
-    bar: h("div", { class: "response-tools" }),
+    bar: h("div", { class: "response-options" }),
     side: h("div", { class: "response-side" }),
     plot: h("div", { class: "response-plot" }),
     readout: h("div", { class: "response-readout" }),
   });
   let { bar, side, plot, readout } = containers();
   const body = h("div", { class: "response-body" }, side, plot);
-  root.append(bar, body, readout);
+  // These inputs also work before the first sample or with no element selected.
+  const source = ui.createSelect({
+    label: "Response source",
+    size: "sm",
+    options: [],
+    onChange: (v) => {
+      global = v === "global";
+      queue();
+    },
+  });
+  const nodeInput = ui.createNumberField({
+    label: "Displacement node",
+    min: 0,
+    onChange: (v) => {
+      const g = app.currentModel().geometry;
+      if (g && nodeIndex(g).has(v)) {
+        node = v;
+        queue();
+      } else nodeInput.update({ value: node });
+    },
+  });
+  const direction = ui.createSelect({
+    label: "Direction",
+    size: "sm",
+    value: "x",
+    options: ["x", "y", "z"].map((v) => ({ value: v, label: v.toUpperCase() })),
+    onChange: (v) => {
+      axis = v;
+      queue();
+    },
+  });
+  const globalTools = h(
+    "div",
+    { class: "response-options", hidden: true },
+    h("span", null, "Node"),
+    nodeInput.el,
+    direction.el,
+  );
+  root.append(h("div", { class: "response-tools" }, source.el, globalTools, bar), body, readout);
   el.append(root);
   const fmt = (v) => ui.formatNumber(v, { digits: app.getState().view.digits });
   const btn = (label, onClick, title?) =>
@@ -41,7 +78,8 @@ function mount(el, app) {
     menus = [],
     shown = { bar, side, plot, readout, charts, menus, content: false, current: null },
     staged = null,
-    requestedCall,
+    callMenu,
+    peakButtons = [],
     current,
     mode = "loop",
     global = false,
@@ -85,6 +123,8 @@ function mount(el, app) {
     ({ bar, side, plot, readout } = containers());
     charts = [];
     menus = [];
+    callMenu = null;
+    peakButtons = [];
     staged = { bar, side, plot, readout, charts, menus, content: false, current: null };
     current = null;
     pairs = [];
@@ -94,7 +134,6 @@ function mount(el, app) {
     if (!staged) return;
     staged.content = content;
     staged.current = content ? current : null;
-    requestedCall = undefined;
     for (const key of ["bar", "side", "plot", "readout"]) shown[key].replaceWith(staged[key]);
     discard(shown);
     shown = staged;
@@ -256,24 +295,27 @@ function mount(el, app) {
       });
     queue();
   }
+  function responseFrame(d) {
+    const head = app.getPlayhead(),
+      s = app.getState();
+    const frame = head.shownFrame >= s.run.firstFrame ? head.shownFrame : head.frame;
+    // Recorder reads trail live playback. Label the latest available sample
+    // with its own frame until the next snapshot arrives.
+    return isLive(s) && s.playback.mode === "follow-live" && frame > d.frames.at(-1)
+      ? d.frames.at(-1)
+      : frame;
+  }
   // The playhead drives the shown view, even while a newer one is being built.
   function tick() {
     const { current, charts, readout } = shown;
     if (!current || !el.offsetWidth) return;
     // Mark the frame actually on screen (shownFrame), not the one still buffering, so the cursor
     // and the incremental X–Y trace stay locked to the model during playback and scrubbing.
-    const head = app.getPlayhead(),
-      first = app.getState().run.firstFrame,
-      d = current.h,
-      f = head.shownFrame >= first ? head.shownFrame : head.frame,
+    const d = current.h,
+      f = responseFrame(d),
       i = exact(d.frames, f);
-    const call = app.frameAddress(f)?.call;
-    if (mode === "time" && current.call !== call) {
-      // Rebuild once per call change; repeated ticks while it loads must not restart it.
-      if (requestedCall !== call) {
-        requestedCall = call;
-        queue();
-      }
+    if (mode === "time" && current.call !== app.frameAddress(f)?.call && !staged) {
+      refresh();
       return;
     }
     for (const ch of charts) ch.setFrame(f);
@@ -284,7 +326,7 @@ function mount(el, app) {
       if (issue.fix) readout.append(btn("Configure recording…", () => app.requestCapture(issue.fix)));
       return;
     }
-    readout.textContent =
+    const label =
       app.frameAddress(f)?.label +
       "   ·   " +
       d.xLabel +
@@ -298,6 +340,7 @@ function mount(el, app) {
       fmt(d.y[i]) +
       " " +
       unitOf(d.yField, d.yLabel, u);
+    if (readout.textContent !== label) readout.textContent = label;
   }
   function integrationStrip(points, active) {
     const strip = h("div", {
@@ -400,54 +443,66 @@ function mount(el, app) {
       current = null;
       return;
     }
-    plot.replaceChildren();
-    const legend = h("div", { class: "response-legend" });
-    all.forEach((c, i) => {
-      const item = h("span", null, name(c));
-      item.style.borderColor = color(i);
-      legend.append(item);
-    });
-    plot.append(legend);
-    const call = app.frameAddress(app.getPlayhead().frame)?.call;
-    current.call = call;
-    if (mode === "time") {
-      const starts = new Map();
-      d.frames.forEach((f) => {
-        const address = app.frameAddress(f);
-        if (address && !starts.has(address.call)) starts.set(address.call, { frame: f, kind: address.kind });
+    if (!charts.length) {
+      plot.replaceChildren();
+      const legend = h("div", { class: "response-legend" });
+      all.forEach((c, i) => {
+        const item = h("span", null, name(c));
+        item.style.borderColor = color(i);
+        legend.append(item);
       });
-      bar.append(
-        select(
-          "Analysis call",
-          [...starts].map(([id, { kind }]) => ({ value: id, label: "Call " + id + " · " + kind })),
-          call,
-          (id) => app.seekFrame(starts.get(id).frame),
-        ),
-      );
+      plot.append(legend);
     }
+    const call = app.frameAddress(responseFrame(d))?.call;
+    current.call = call;
+    // Share one call lookup per sample between the two time histories.
+    // Loop plots can use the recorded arrays directly.
+    const starts = new Map();
+    const histories = all
+      .map((c, n) => {
+        const identity = { id: c.key, name: name(c), color: color(n) };
+        if (mode === "loop") return { ...identity, frames: c.h.frames, times: c.h.times, x: c.h.x, y: c.h.y };
+        const frames = [],
+          times = [],
+          x = [],
+          y = [];
+        c.h.frames.forEach((f, i) => {
+          const address = app.frameAddress(f);
+          if (!address) return;
+          if (c === current && !starts.has(address.call))
+            starts.set(address.call, { frame: f, kind: address.kind });
+          if (address.call !== call) return;
+          frames.push(f);
+          times.push(c.h.times[i]);
+          x.push(c.h.x[i]);
+          y.push(c.h.y[i]);
+        });
+        return { ...identity, frames, times, x, y };
+      })
+      .filter((c) => c.frames.length);
+    if (mode === "time") {
+      const options = [...starts].map(([id, { kind }]) => ({
+        value: id,
+        label: "Call " + id + " · " + kind,
+      }));
+      const onChange = (id) => app.seekFrame(starts.get(id).frame);
+      if (!callMenu) {
+        callMenu = ui.createSelect({ label: "Analysis call", options, value: call, onChange, size: "sm" });
+        menus.push(callMenu);
+        bar.append(callMenu.el);
+      } else callMenu.update({ options, value: call, onChange });
+    }
+    let slot = 0;
     for (const key of mode === "loop" ? ["loop"] : ["x", "y"]) {
       const xy = key === "loop",
         yl = xy ? d.yLabel : d[key + "Label"];
-      const series = all
-        .map((c, n) => {
-          const indices = Array.from<number>(c.h.frames.keys()).filter(
-            (i) => xy || app.frameAddress(c.h.frames[i])?.call === call,
-          );
-          return {
-            id: c.key,
-            name: name(c),
-            frames: indices.map((i) => c.h.frames[i]),
-            x: indices.map((i) => (xy ? c.h.x[i] : c.h.times[i])),
-            y: indices.map((i) => (xy ? c.h.y[i] : c.h[key][i])),
-            color: color(n),
-          };
-        })
-        .filter((c) => c.frames.length);
+      const series = xy ? histories : histories.map((c) => ({ ...c, x: c.times, y: c[key] }));
       if (!series.length) continue;
       const transient = app.frameAddress(series[0].frames[0])?.kind === "transient";
       const xl = xy ? d.xLabel : "Call " + call + " · " + (transient ? "Time" : "t* (static)");
-      const chart = createLoop({
+      const props = {
         mode: "xy",
+        holdKey: xy ? current.key : current.key + ":" + call,
         envelope: app.getState().view.resultMode === "envelope",
         legend: false,
         series,
@@ -464,23 +519,32 @@ function mount(el, app) {
             label: "F" + frameLabel(d.frames[p.index]),
           })),
         onCursor: (i) => app.seekFrame(series[0].frames[i]),
-      });
-      charts.push(chart);
-      plot.append(chart.el);
+      };
+      if (charts[slot]) charts[slot].updateData(props);
+      else {
+        const chart = createLoop(props);
+        charts.push(chart);
+        plot.append(chart.el);
+      }
+      slot++;
     }
+    while (charts.length > slot) charts.pop().destroy();
     const scale = { x: 0, y: 0 };
     for (const { key, index } of peaks) scale[key] = Math.max(scale[key], Math.abs(d[key][index]));
-    const peakButtons = peaks.map(({ key, index, type }) => {
+    if (!peakButtons.length) {
+      peakButtons = peaks.map(() => ui.createButton({ variant: "quiet", size: "sm" }));
+      side.append(h("div", { class: "response-peaks" }, ...peakButtons.map((b) => b.el)));
+    }
+    peaks.forEach(({ key, index, type }, n) => {
       const value = d[key][index],
         frame = d.frames[index];
       const display = ui.formatNumber(value, { digits: app.getState().view.digits, ref: scale[key] });
-      return btn(
-        d[key + "Label"] + " " + type + " " + display + " · F" + frameLabel(frame),
-        () => app.seekFrame(frame),
-        String(value),
-      );
+      peakButtons[n].update({
+        label: d[key + "Label"] + " " + type + " " + display + " · F" + frameLabel(frame),
+        onClick: () => app.seekFrame(frame),
+        title: String(value),
+      });
     });
-    side.append(h("div", { class: "response-peaks" }, ...peakButtons));
     if (staged) commit(true);
     else Object.assign(shown, { content: true, current });
     tick();
@@ -490,9 +554,35 @@ function mount(el, app) {
       requestAnimationFrame(action);
     }
   }
-  async function sync() {
-    const token = ++serial;
-    if (!el.offsetWidth) return;
+  async function sync(token, rebuild) {
+    if (!rebuild && current && shown.content && !staged) {
+      let result;
+      try {
+        result = global
+          ? await globalHistory(app, node, axis)
+          : await chosenHistory(app, tag, index, pairs[index]);
+      } catch {
+        // Keep the last valid sample during a transient read failure. After
+        // completion, fall through to the regular availability diagnostic.
+        if (isLive(app.getState())) return;
+      }
+      if (token !== serial) return;
+      if (result?.frames.length) {
+        if (
+          result.x === current.h.x &&
+          result.y === current.h.y &&
+          (mode === "loop" || current.call === app.frameAddress(responseFrame(result))?.call)
+        ) {
+          tick();
+          return;
+        }
+        // A pinned curve is a snapshot, so never mutate the old one.
+        current = { ...current, h: result };
+        show();
+        return;
+      }
+      if (isLive(app.getState())) return;
+    }
     const s = app.getState(),
       g = app.currentModel().geometry,
       primary = s.selection.primary;
@@ -502,20 +592,15 @@ function mount(el, app) {
     if (primary?.kind === "node" && primary !== lastNodeSelection) node = primary.tag;
     lastNodeSelection = primary;
     if (node == null && g?.nodeIds.length) node = g.nodeIds.at(-1);
-    bar.append(
-      select(
-        "Response source",
-        [
-          { value: "element", label: tag == null ? "Element response" : "Element " + tag },
-          { value: "global", label: "Structure · base shear" },
-        ],
-        global ? "global" : "element",
-        (v) => {
-          global = v === "global";
-          queue();
-        },
-      ),
-    );
+    source.update({
+      value: global ? "global" : "element",
+      options: [
+        { value: "element", label: tag == null ? "Element response" : "Element " + tag },
+        { value: "global", label: "Structure · base shear" },
+      ],
+    });
+    globalTools.hidden = !global || node == null || !!app.resultSuspension();
+    if (node != null && nodeInput.value() !== node) nodeInput.update({ value: node });
     if (app.resultSuspension())
       return empty("Response histories suspended", "Return to the analysis run to inspect responses.");
     if (!s.run.count && isLive(s))
@@ -536,30 +621,6 @@ function mount(el, app) {
       empty("Loading response", "Reading recorded quantities.");
       let result;
       if (global) {
-        const input = ui.createNumberField({
-          value: node,
-          label: "Displacement node",
-          min: 0,
-          onChange: (v) => {
-            if (g && nodeIndex(g).has(v)) {
-              node = v;
-              queue();
-            }
-          },
-        });
-        bar.append(
-          h("span", null, "Node"),
-          input.el,
-          select(
-            "Direction",
-            ["x", "y", "z"].map((v) => ({ value: v, label: v.toUpperCase() })),
-            axis,
-            (v) => {
-              axis = v;
-              queue();
-            },
-          ),
-        );
         result = await globalHistory(app, node, axis);
       } else {
         const r = await app.loadResponsePairs(tag);
@@ -669,15 +730,38 @@ function mount(el, app) {
         empty("Response history unavailable", "No retained pair overlaps this frame.", true);
     }
   }
+  // Coalesce data notifications while a read is pending, without starving
+  // that read when the solver produces samples faster than the API responds.
+  let busy = false,
+    dirty = false,
+    rebuild = true;
+  function refresh() {
+    dirty = true;
+    if (busy || raf) return;
+    raf = requestAnimationFrame(async () => {
+      raf = 0;
+      if (!el.offsetWidth) return;
+      busy = true;
+      dirty = false;
+      const full = rebuild;
+      rebuild = false;
+      try {
+        await sync(serial, full);
+      } finally {
+        busy = false;
+        if (dirty) refresh();
+      }
+    });
+  }
   function queue() {
     serial++;
-    cancelAnimationFrame(raf);
-    raf = requestAnimationFrame(sync);
+    rebuild = true;
+    refresh();
   }
   let visible = false;
   const observer = new ResizeObserver(() => {
     const next = !!el.offsetWidth;
-    if (next && !visible) queue();
+    if (next && !visible) refresh();
     visible = next;
   });
   observer.observe(el);
@@ -686,15 +770,19 @@ function mount(el, app) {
     app.select(resultDomainKey, () => {
       // Staging can preserve a chart during a live refresh, never across runs.
       pins.length = 0;
+      globalTools.hidden = true;
       node = lastNodeSelection = afterReveal = null;
       reset();
       commit(false);
       queue();
     }),
-    app.select((s) => s.selection, queue),
+    app.select((s) => s.selection.primary, queue),
     app.select((s) => s.modes, queue),
-    app.select((s) => s.fields.manifest.data, queue),
-    app.select((s) => [s.run.count > 0, s.run.status, s.view.digits, s.view.resultMode].join("|"), queue),
+    app.select((s) => s.fields.manifest.data, refresh),
+    app.select((s) => global && s.run.histories.get(node)?.data, refresh),
+    app.select((s) => global && s.run.reactions.data, refresh),
+    app.select((s) => [s.run.count > 0, s.run.status].join("|"), refresh),
+    app.select((s) => [s.view.digits, s.view.resultMode].join("|"), queue),
     app.select((s) => s.view.units, queue),
     app.select((s) => s.engineering.chosenPairs, queue),
     app.subscribePlayhead(tick),
@@ -745,10 +833,14 @@ function mount(el, app) {
     );
   return () => {
     serial++;
+    dirty = false;
     cancelAnimationFrame(raf);
     disposers.forEach((d) => d());
     if (staged) discard(staged);
     discard(shown);
+    source.destroy();
+    nodeInput.destroy();
+    direction.destroy();
     el.replaceChildren();
   };
 }

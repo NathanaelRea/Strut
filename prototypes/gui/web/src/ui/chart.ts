@@ -235,14 +235,14 @@ export function createChart(props: ChartProps = {}) {
     if (held?.key === p.holdKey && held.x0 != null) {
       x0 = Math.min(x0, held.x0);
       x1 = Math.max(x1, held.x1);
-    } else held = { key: p.holdKey, natural: 0 };
+    } else if (held?.key !== p.holdKey) held = { key: p.holdKey, natural: 0 };
     held.x0 = x0;
     held.x1 = x1;
     return [x0, x1];
   }
   function holdY([y0, y1, placeholder]: number[]) {
     if (profile()) return [y0, y1];
-    if (p.holdKey == null || userX || loop()) {
+    if (p.holdKey == null || userX) {
       held = null;
       return [y0, y1];
     }
@@ -256,7 +256,7 @@ export function createChart(props: ChartProps = {}) {
     if (held?.key === p.holdKey && held.y0 != null) {
       y0 = Math.min(y0, held.y0);
       y1 = Math.max(y1, held.y1);
-    } else held = { key: p.holdKey, natural: 0 };
+    } else if (held?.key !== p.holdKey) held = { key: p.holdKey, natural: 0 };
     held.y0 = y0;
     held.y1 = y1;
     return [y0, y1];
@@ -265,7 +265,7 @@ export function createChart(props: ChartProps = {}) {
   function ensureView() {
     const bounds = dataExtent();
     if (!view || !userX) {
-      const [x0, x1] = profile() ? holdX(bounds) : bounds;
+      const [x0, x1] = profile() || (loop() && p.holdKey != null) ? holdX(bounds) : bounds;
       view = { ...(view ?? {}), x0, x1 };
     }
     if (!userY) [view.y0, view.y1] = holdY(yExtent(view.x0, view.x1));
