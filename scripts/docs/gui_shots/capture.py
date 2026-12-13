@@ -205,10 +205,33 @@ def save_manifest(path, manifest):
     pending.replace(path)
 
 
+def compile_driver():
+    compiler = GUI / "web/node_modules/typescript/bin/tsc"
+    if not compiler.is_file():
+        raise RuntimeError(
+            "TypeScript not found. Run pnpm --dir gui/web install --frozen-lockfile."
+        )
+    with tempfile.TemporaryDirectory(dir=WORK) as folder:
+        command = [
+            "node",
+            str(compiler),
+            "--project",
+            str(HERE / "tsconfig.json"),
+            "--outDir",
+            folder,
+        ]
+        if subprocess.run(command, check=False).returncode:
+            raise RuntimeError("Could not compile the screenshot driver")
+        return (Path(folder) / HERE.relative_to(ROOT) / "drive.js").read_text(
+            encoding="utf-8"
+        )
+
+
 def drive(browser, driver, scene, path, run_id, *, solve_only=False):
     payload = ", ".join(map(json.dumps, [scene, path, run_id, solve_only]))
     return browser.evaluate(
-        f"{driver.strip()}({payload})", timeout=scene.get("runTimeout", 900) + 180
+        f"(() => {{\n{driver}\nreturn driveScene({payload});\n}})()",
+        timeout=scene.get("runTimeout", 900) + 180,
     )
 
 
@@ -267,7 +290,7 @@ def capture(args, scenes):
     }
     manifest_path = WORK / "captures.json"
     manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
-    driver = (HERE / "drive.js").read_text()
+    driver = compile_driver()
     executable = find_chrome(args.chrome or os.environ.get("CHROME"))
     staged = {}
     for scene in scenes:

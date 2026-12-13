@@ -1,6 +1,6 @@
 name: Lint
 
-# Runs on every PR, including docs-only changes that skip ci.yml.
+# Runs on every PR, including changes that only affect documentation.
 on:
   push:
     branches: [main]
@@ -17,6 +17,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.4.0
       - run: uv run --locked --only-group workflow-lint python scripts/check_workflow_scripts.py
+      - run: uv run --no-project python .github/scripts/test_changed_jobs.py
 
   ruff:
     runs-on: ubuntu-latest

@@ -208,17 +208,28 @@ in place. Unsaved logs from a service that has already exited cannot be recovere
 
 ## Run from source
 
-From the repository root, build the browser app with Node.js 22 or newer and pnpm 12.21.0.
-Repeat the build after changing TypeScript, CSS or HTML.
+Use Node.js 22.12 or newer and pnpm 12.21.0. For frontend development, run
+these commands from the repository root.
 
 ```bash
 pnpm --dir gui/web install --frozen-lockfile
-pnpm --dir gui/web build
-uv run gui/serve.py --engine fake
+pnpm --dir gui/web dev
 ```
 
-Open the printed address. For a self-contained example, append
-`?api=mock&demo=1`. To run your own models, start the real engine instead.
+Open the loopback URL Vite prints. It uses the in-browser mock by default.
+Append `?demo=1` for a populated workspace or open `/kit.html` for the UI kit.
+Vite picks up TypeScript, CSS and HTML edits automatically. No solver build
+or Python service is needed.
+
+To exercise the HTTP adapter, build the static app and start the fake service.
+Repeat the build after frontend edits when using the Python server.
+
+```bash
+pnpm --dir gui/web build
+uv run --no-project gui/serve.py --engine fake
+```
+
+Open the printed address. To run your own models, start the real engine instead.
 
 ```bash
 uv run python scripts/build_mojo_solver.py
@@ -339,9 +350,9 @@ and Python use live inspection. Launching always runs the solver.
 
 ## Development and tests
 
-The build emits ES modules and copies the two HTML entry points and styles to
-`web/dist/`. The service exposes only that directory for static assets. Open
-`/kit.html` to inspect the shared controls. The browser has no runtime dependencies.
+Vite bundles the app and UI kit into `web/dist/`. The Python service serves
+static files from that directory. The wheel includes the app, local fonts and
+licenses. End users do not need Node.js.
 
 ```bash
 cd gui/web
@@ -350,10 +361,21 @@ pnpm verify
 ```
 
 `pnpm verify` checks formatting, import boundaries and TypeScript, runs the
-Python service tests, builds the app and runs Playwright. The HTTP adapter,
-API and viewport contracts, and table query parser also pass a separate
-strict TypeScript check. The real recorder test uses the same CLI lookup as
-the launcher and skips when no Strut binary is available.
+Python service unit tests, builds the app and runs Playwright. It works without
+Strut or OpenSees installed. Use `pnpm check` for type checking alone. Vite
+transpiles TypeScript during `pnpm build` and leaves type checking to that
+separate command.
+
+`pnpm test:integration` runs only tests marked `@requires_solver`. These need
+the Strut CLI, the local Python extension, the pinned OpenSees binary and
+reference fixtures. Missing prerequisites fail this suite. CI runs it separately
+from the browser checks and exercises the staged wheel against both engines.
+
+Changes confined to `gui/web/` run the solver-free checks and validate the
+staged frontend with `uv run --no-project python -m scripts.release.check_gui --assets-only`
+from the repository root. Changes to the Python service, solver or packaging
+also run native integration. See the [CI path rules](../.github/scripts/changed_jobs.py)
+for shared inputs and other job selections.
 
 The browser tests start a fake service on loopback port 18875. They exercise
 the mock and HTTP adapters, Canvas 2D, and WebGL via software rendering.
@@ -411,8 +433,8 @@ Browser (`web/src/`):
 Feature modules communicate through state. The rules above cover runtime
 imports. Type-only imports also allow shared data types from `contract.ts`
 in features and the UI kit, `panels.ts` in features and the shell, and
-`features/registry.ts` in feature modules. Relative imports use the emitted
-`.js` extension so the browser can load them directly.
+`features/registry.ts` in feature modules. Relative imports keep the `.js`
+extension. TypeScript and Vite resolve them to the corresponding `.ts` sources.
 Each feature owns `features/<name>/` and `styles/features/<name>.css`.
 
 ## How the engine adapter sees a model

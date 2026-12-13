@@ -127,7 +127,9 @@ def stage_gui(stage: Path, *, source: Path = GUI_SOURCE) -> Path:
         ignore=shutil.ignore_patterns("__pycache__", "web"),
     )
     shutil.copytree(
-        dist, package / "web/dist", ignore=shutil.ignore_patterns("kit.html")
+        dist,
+        package / "web/dist",
+        ignore=shutil.ignore_patterns("kit.html", "kit-*.js", "kit-*.css"),
     )
     gui_license = stage / "gui/LICENSE"
     gui_license.parent.mkdir(parents=True, exist_ok=True)

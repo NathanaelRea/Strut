@@ -6,6 +6,8 @@ from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from solver import requires_solver
+
 from serve import find_strut
 from strut_gui.engine.probe import PLANAR_ARGS
 from strut_gui.engine.strut_cli import ProbeEngine, StrutCLI, read_model
@@ -106,6 +108,7 @@ class PlanarThicknessTest(unittest.TestCase):
                 self.assertEqual((args[at], args[material]), (0.25, 7))
 
 
+@requires_solver
 class PlanarProbeTest(unittest.TestCase):
     def test_wall_macro_fibres_are_drawn_at_their_declared_size(self):
         try:

@@ -13,6 +13,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from solver import requires_solver
+
 from serve import find_strut
 from strut_gui.engine.output_files import OutputFiles
 from strut_gui.engine.strut_cli import ProbeEngine, StrutCLI, resolve_tcl, scan_tcl
@@ -34,6 +36,7 @@ def pinned_opensees():
     )
 
 
+@requires_solver
 class ResultAcceptanceTest(unittest.TestCase):
     def setUp(self):
         try:

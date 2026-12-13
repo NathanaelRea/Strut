@@ -1,5 +1,5 @@
 {
   "extends": "./tsconfig.json",
-  "compilerOptions": {"noEmit":true, "types":["node"]},
-  "include":["tests", "playwright.config.ts", "src"]
+  "compilerOptions": { "types": ["node", "vite/client"] },
+  "include": ["tests", "playwright.config.ts", "vite.config.ts", "src", "kit.ts"]
 }

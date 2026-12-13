@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type BrowserModules } from "./browser-modules.js";
 import { globalHistory } from "../src/features/response/history.js";
 
 test("align live displacement and reaction snapshots without pairing different times", async () => {
@@ -25,7 +25,7 @@ test("slow reads coalesce bursts, recover from a missed refresh and update the e
 }) => {
   await page.goto("/?api=mock&renderer=canvas2d");
   const panel = await page.evaluateHandle(async () => {
-    const { default: feature } = await import("/src/features/response/index.js" as string);
+    const { responseFeature }: BrowserModules = await import("/__playwright_modules.js" as string);
     const host = document.createElement("div");
     host.id = "synthetic-response";
     Object.assign(host.style, { position: "fixed", inset: "0", zIndex: "100", background: "white" });
@@ -90,7 +90,7 @@ test("slow reads coalesce bursts, recover from a missed refresh and update the e
         return { data: { times, fx: times } };
       },
     };
-    feature.panels[0].mount(host, app);
+    responseFeature.panels[0].mount(host, app);
     commands.get("response.global")();
     commands.get("response.view")();
     const advance = (count: number) => {

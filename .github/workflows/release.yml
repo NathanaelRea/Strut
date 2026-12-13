@@ -43,6 +43,7 @@ jobs:
         working-directory: gui/web
         run: |
           pnpm install --frozen-lockfile
+          pnpm check
           pnpm build
       - run: uv run --locked python -m scripts.release.bundle_cli
       - uses: actions/upload-artifact@v7

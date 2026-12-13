@@ -24,9 +24,12 @@ for attempt in 1 2 3; do
   fi
   cat "$row" >> history.jsonl
   # Publish the dashboard from main with each row; Pages serves this branch.
-  cp "$source_worktree/benchmark/dashboard/index.html" index.html
+  dashboard="$source_worktree/benchmark/dashboard/dist"
+  git rm -r --ignore-unmatch -- assets
+  cp "$dashboard/index.html" index.html
+  cp -R "$dashboard/assets" assets
   touch .nojekyll
-  git add history.jsonl index.html .nojekyll
+  git add history.jsonl index.html assets .nojekyll
   git commit -m "Record benchmark for ${MAIN_SHA:0:12}"
   if git -C "$source_worktree" push origin "$(git rev-parse HEAD):refs/heads/bench-data"; then exit 0; fi
   if [[ "$attempt" == 3 ]]; then break; fi

@@ -1,0 +1,19 @@
+name: Build benchmark dashboard
+description: Test the history helpers and build the static Pages site.
+runs:
+  using: composite
+  steps:
+    - uses: pnpm/action-setup@v4
+      with:
+        package_json_file: benchmark/dashboard/package.json
+    - uses: actions/setup-node@v6
+      with:
+        node-version: 24
+        cache: pnpm
+        cache-dependency-path: benchmark/dashboard/pnpm-lock.yaml
+    - shell: bash
+      working-directory: benchmark/dashboard
+      run: |
+        pnpm install --frozen-lockfile
+        pnpm test
+        pnpm build

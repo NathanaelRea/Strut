@@ -1,27 +1,11 @@
 name: Benchmark main
 
-# Records every merge that changes what the solver or the suite reads; the paths
-# match benchmark.yml. Pushes that queue behind a running job keep only the newest
-# pending one, so a burst of merges can record fewer rows than merges.
+# Records merges that change what the solver or the suite reads. Benchmark jobs
+# queued behind a running job keep only the newest pending run.
 on:
   push:
     branches: [main]
-    paths:
-      - "src/mojo/**"
-      - "scripts/**"
-      - "!scripts/docs/**"
-      - "tests/validation/**"
-      - "tests/fixtures/**"
-      - "pyproject.toml"
-      - ".python-version"
-      - "uv.lock"
-      - ".github/scripts/benchmark/**"
-      - ".github/workflows/benchmark-main.yml"
   workflow_dispatch:
-
-concurrency:
-  group: benchmark-main
-  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -31,7 +15,15 @@ env:
   ANCHOR_REF: 313ba1d9967a34f8c4c6bebb09b25f3c88dd2684
 
 jobs:
+  changes:
+    uses: ./.github/workflows/changed-jobs.yml
+
   benchmark:
+    needs: changes
+    if: needs.changes.outputs.benchmark == 'true'
+    concurrency:
+      group: benchmark-main
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -99,6 +91,9 @@ jobs:
       - name: Write job summary
         if: always() && hashFiles('benchmark.md') != ''
         run: cat benchmark.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: ./.github/actions/dashboard
+        if: steps.history.outputs.recorded != 'true'
 
       - name: Append benchmark history
         if: steps.history.outputs.recorded != 'true'

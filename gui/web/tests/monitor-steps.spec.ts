@@ -1,4 +1,5 @@
-import { test, expect, type Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
+import { expect, test, type BrowserModules } from "./browser-modules.js";
 import {
   readMonitor,
   mergeMonitor,
@@ -118,11 +119,8 @@ async function mount(page: Page, runCount = 5) {
   await page.goto("/?api=mock&renderer=canvas2d");
   await page.evaluate(
     async ({ okMonitor, failMonitor, runCount }) => {
-      const { createMonitor }: typeof import("../src/features/console/monitor.js") = await import(
-        "/src/features/console/monitor.js" as string
-      );
-      const { readMonitor }: typeof import("../src/state/monitor.js") = await import(
-        "/src/state/monitor.js" as string
+      const { createMonitor, readMonitor }: BrowserModules = await import(
+        "/__playwright_modules.js" as string
       );
       const seeks: number[] = [];
       (window as unknown as { __seeks: number[] }).__seeks = seeks;
@@ -263,19 +261,8 @@ test("a streamed call updates the live monitor and exposes both motion channels"
   await page.goto("/?api=mock&renderer=canvas2d");
   await page.evaluate(
     async ({ stepOne, stepTwo }) => {
-      const { createApp }: typeof import("../src/state/app.js") = await import("/src/state/app.js" as string);
-      const { createMockApi }: typeof import("../src/api/mock.js") = await import(
-        "/src/api/mock.js" as string
-      );
-      const { createMonitor }: typeof import("../src/features/console/monitor.js") = await import(
-        "/src/features/console/monitor.js" as string
-      );
-      const { createSpectra }: typeof import("../src/features/plots/spectra.js") = await import(
-        "/src/features/plots/spectra.js" as string
-      );
-      const { profiles }: typeof import("../src/features/storeys/profiles.js") = await import(
-        "/src/features/storeys/profiles.js" as string
-      );
+      const { createApp, createMockApi, createMonitor, createSpectra, profiles }: BrowserModules =
+        await import("/__playwright_modules.js" as string);
       const api = createMockApi();
       let watcher: Parameters<typeof api.watchRun>[1];
       api.watchRun = (_id, callbacks) => {

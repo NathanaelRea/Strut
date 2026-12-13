@@ -1,20 +1,9 @@
 name: CI
 
-# Docs, images and the scripts that generate them (scripts/docs/) do not
-# affect the solver, so changes limited to them skip this workflow. lint.yml
-# still checks formatting on every PR.
 on:
   push:
     branches: [main]
-    paths-ignore:
-      - "**/*.md"
-      - "docs/**"
-      - "scripts/docs/**"
   pull_request:
-    paths-ignore:
-      - "**/*.md"
-      - "docs/**"
-      - "scripts/docs/**"
   workflow_dispatch:
 
 concurrency:
@@ -29,8 +18,13 @@ env:
   STRUT_FAIL_ON_SKIP: "1"
 
 jobs:
+  changes:
+    uses: ./.github/workflows/changed-jobs.yml
+
   build:
     name: Build ${{ matrix.target }}
+    needs: changes
+    if: needs.changes.outputs.backend == 'true' || needs.changes.outputs.gui_integration == 'true'
     runs-on: ubuntu-latest
     env:
       UV_NO_DEV: "1"
@@ -75,11 +69,55 @@ jobs:
 
   gui:
     name: GUI checks and browser tests
-    needs: build
+    needs: changes
+    if: needs.changes.outputs.gui == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: gui/web/package.json
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: gui/web/pnpm-lock.yaml
+      - working-directory: gui/web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm exec playwright install --with-deps chromium --only-shell
+          pnpm verify
+      - name: Check staged GUI assets
+        run: uv run --no-project python -m scripts.release.check_gui --assets-only
+      - uses: actions/upload-artifact@v7
+        if: needs.changes.outputs.gui_integration == 'true'
+        with:
+          name: strut-gui-web
+          path: gui/web/dist
+          if-no-files-found: error
+          overwrite: true
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: gui-browser-failures
+          path: |
+            gui/web/test-results/**/test-failed-*.png
+            gui/web/test-results/**/error-context.md
+          if-no-files-found: ignore
+          retention-days: 7
+
+  gui-integration:
+    name: GUI native integration
+    needs: [changes, build, gui]
+    if: needs.changes.outputs.gui_integration == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
       STRUT_BIN: ${{ github.workspace }}/build/strut/strut_tests
+      VIRTUAL_ENV: ${{ github.workspace }}/.venv
+      PYTHONPATH: ${{ github.workspace }}/src/python
     steps:
       - uses: actions/checkout@v7
       # The downloaded binaries link against the locked Mojo runtime in .venv.
@@ -94,39 +132,34 @@ jobs:
         with:
           name: strut-python
           path: src/python/strut
+      - uses: actions/download-artifact@v8
+        with:
+          name: strut-gui-web
+          path: gui/web/dist
       - run: |
           chmod +x "$STRUT_BIN"
           .github/scripts/install_runtime_numerics.sh
-      - uses: pnpm/action-setup@v4
-        with:
-          package_json_file: gui/web/package.json
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 24
-          cache: pnpm
-          cache-dependency-path: gui/web/pnpm-lock.yaml
-      - working-directory: gui/web
-        env:
-          VIRTUAL_ENV: ${{ github.workspace }}/.venv
-          PYTHONPATH: ${{ github.workspace }}/src/python
-        run: |
-          pnpm install --frozen-lockfile
-          pnpm exec playwright install --with-deps chromium --only-shell
-          pnpm verify
+      - name: Run GUI service tests with the native engine
+        run: uv run --no-project gui/run_service_tests.py --integration
       - name: Inspect Tcl and Python models in the staged GUI
         run: uv run --locked python -m scripts.release.check_gui
-      - uses: actions/upload-artifact@v7
-        if: failure()
-        with:
-          name: gui-browser-failures
-          path: |
-            gui/web/test-results/**/test-failed-*.png
-            gui/web/test-results/**/error-context.md
-          if-no-files-found: ignore
-          retention-days: 7
+
+  dashboard:
+    name: Benchmark dashboard
+    needs: changes
+    # Benchmark main already checks and builds the dashboard when it runs.
+    if: >-
+      needs.changes.outputs.dashboard == 'true' &&
+      (github.event_name != 'push' || needs.changes.outputs.benchmark != 'true')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/dashboard
 
   mojo-unit:
     name: Standalone Mojo units (${{ matrix.shard }})
+    needs: changes
+    if: needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
     env:
       STRUT_TEST_SHARD: ${{ matrix.shard }}
@@ -147,7 +180,8 @@ jobs:
 
   tests:
     name: ${{ matrix.name }}
-    needs: build
+    needs: [changes, build]
+    if: needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
     env:
       STRUT_MOJO_BIN: ${{ github.workspace }}/build/strut/strut_tests

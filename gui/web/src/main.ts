@@ -23,7 +23,7 @@ import storeys from "./features/storeys/index.js";
 import debug from "./features/debug/index.js";
 
 const params = new URLSearchParams(location.search);
-const mock = params.get("api") === "mock";
+const mock = params.get("api") === "mock" || (import.meta.env.DEV && !params.has("api"));
 const api = mock ? createMockApi() : createHttpApi();
 const app = createApp(api, {
   scheduler: { request: requestAnimationFrame.bind(window), cancel: cancelAnimationFrame.bind(window) },
