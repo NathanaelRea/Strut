@@ -71,6 +71,66 @@ test("node, truss and spring results offer the available components and next-run
   });
 });
 
+test("plotting truss axial force pins one history when a manifest refresh supersedes the paint", async ({
+  page,
+}) => {
+  await open(page, "examples/frames/portal2d_dynamic.tcl");
+  const truss = await selectElement(page, "Truss");
+  await run(page);
+  const axial = result(page, "axialForce");
+  await expect(axial).toHaveAttribute("data-status", "Recorded");
+  // Stop the mock stream so the forced refresh below controls when the manifest changes.
+  await page.evaluate(() => window.__gui!.app.cancel());
+  await expect.poll(() => page.evaluate(() => window.__gui!.app.getState().run.status)).toBe("cancelled");
+  await page.evaluate(() => window.__gui!.app.loadFields(true));
+
+  const gates = await page.evaluateHandle((tag) => {
+    const app = window.__gui!.app;
+    const load = app.loadFieldHistory;
+    const calls: Array<{ release: () => void; settled: ReturnType<typeof load> }> = [];
+    app.loadFieldHistory = (field, entity, force) => {
+      if (field !== "axialForce" || entity !== tag) return load(field, entity, force);
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const settled = gate.then(() => load(field, entity, force));
+      calls.push({ release, settled });
+      if (calls.length === 2) app.loadFieldHistory = load;
+      return settled;
+    };
+    return calls;
+  }, truss);
+
+  await axial.getByRole("button", { name: "Plot truss axial force" }).click();
+  await expect.poll(() => gates.evaluate((calls) => calls.length)).toBe(1);
+  expect(
+    await page.evaluate(async () => {
+      const app = window.__gui!.app;
+      const previous = app.getState().fields.manifest.data;
+      await app.loadFields(true);
+      return app.getState().fields.manifest.data !== previous;
+    }),
+  ).toBe(true);
+  await expect.poll(() => gates.evaluate((calls) => calls.length)).toBe(2);
+
+  const pinned = page.getByRole("button", {
+    name: `Remove element ${truss} · Truss axial force · N`,
+    exact: true,
+    includeHidden: true,
+  });
+  await expect(pinned).toHaveCount(0);
+  // Let the superseded paint finish before the replacement can provide samples.
+  await gates.evaluate(async ([first]) => {
+    first.release();
+    await first.settled;
+  });
+  await expect(pinned).toHaveCount(0);
+  await gates.evaluate(([, second]) => second.release());
+  await expect(pinned).toHaveCount(1);
+  await expect(pinned).toBeVisible();
+});
+
 test("thinned beam coverage updates without replacing focused controls", async ({ page }) => {
   await open(page, "examples/frames/thinned_capture.tcl");
   await select(page, "element", 1);

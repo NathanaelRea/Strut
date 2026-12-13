@@ -34,6 +34,7 @@ export function createFieldPlot(app, pin) {
     label: "Captured field",
     options: [],
     onChange: (v) => {
+      target = null;
       field = v;
       component = null;
       void paint();
@@ -48,6 +49,7 @@ export function createFieldPlot(app, pin) {
     step: 1,
     width: 96,
     onChange: (value) => {
+      target = null;
       fiberIndex = Math.round(value);
       void paint();
     },
@@ -57,6 +59,7 @@ export function createFieldPlot(app, pin) {
     label: "Component",
     options: [],
     onChange: (v) => {
+      target = null;
       component = v;
       void paint();
     },
@@ -88,6 +91,8 @@ export function createFieldPlot(app, pin) {
       s = app.getState(),
       p = s.selection.primary;
     if (!active) return;
+    if (target && (target.runId !== s.run.id || target.kind !== p?.kind || target.tag !== p?.tag))
+      target = null;
     const offline = !!s.metaError;
     for (const control of [fields, comps, fiber, add]) control.update({ disabled: offline });
     if (offline) {
@@ -105,13 +110,12 @@ export function createFieldPlot(app, pin) {
       .map((f) => ({ value: f.id, label: app.fieldLabel(f.id) }));
     for (const cut of s.engineering.cuts.filter((c) => c.path === s.run.path))
       choices.push({ value: "cut/" + cut.id, label: cut.name });
-    if (target && (target.field?.startsWith("cut/") || target.tag === p?.tag)) {
+    if (target) {
       field = target.field;
       component = target.component;
       if (!choices.some((o) => o.value === field) && !field.startsWith("cut/"))
         choices.push({ value: field, label: app.fieldLabel(field) });
     }
-    target = null;
     if (!choices.some((o) => o.value === field))
       field =
         choices.find((o) => o.value === (p?.kind === "element" ? "memberForce" : "supportReaction"))?.value ??
@@ -231,6 +235,12 @@ export function createFieldPlot(app, pin) {
       digits: s.view.digits,
     });
     cursor(app.getPlayhead());
+    // A live manifest update can supersede any awaited read. Only the winning
+    // paint consumes the plot request, once the requested samples exist.
+    if (target && field === target.field) {
+      target = null;
+      pin(samples);
+    }
   }
   function cursor(head) {
     if (!active || !samples) return;
@@ -276,13 +286,14 @@ export function createFieldPlot(app, pin) {
   return {
     el,
     tools: [fields, fiber, comps, add],
-    addCurrent,
     setActive(v) {
       active = v;
+      if (!v) target = null;
       return paint();
     },
     target(value) {
-      target = value;
+      const { run, selection } = app.getState();
+      target = value && { ...value, runId: run.id, kind: selection.primary?.kind };
     },
     exportCSV() {
       if (samples)

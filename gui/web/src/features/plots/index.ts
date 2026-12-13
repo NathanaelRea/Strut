@@ -182,7 +182,7 @@ function commands(app) {
       group: "Plots",
       enabled: (s) => hasRun(s) && !!s.selection.primary,
       run: () =>
-        withPanel(app, async (p) => {
+        withPanel(app, (p) => {
           const pick = app.getState().selection.primary;
           const support =
             app.getState().selection.nodes.size === 1 &&
@@ -194,8 +194,7 @@ function commands(app) {
               tag: pick.tag,
               component: support ? "Fx" : "i:N",
             });
-            await p.setView("field");
-            p.fieldPlot.addCurrent();
+            return p.setView("field");
           } else {
             p.setView("histories");
             plotSelection(app);
@@ -270,10 +269,9 @@ function commands(app) {
       group: "Plots",
       enabled: (s) => !s.metaError && !!s.layout.plots?.fieldTarget && !!s.run.id,
       run: () =>
-        withPanel(app, async (p) => {
+        withPanel(app, (p) => {
           p.fieldPlot.target(app.getState().layout.plots?.fieldTarget);
-          await p.setView("field");
-          p.fieldPlot.addCurrent();
+          return p.setView("field");
         }),
     },
     {
