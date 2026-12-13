@@ -75,6 +75,7 @@ from solver.sparse_pattern import (
     build_sparse_assembler,
     copy_values,
 )
+from solver.assembly.stiffness_internal_frame2d import update_reverted_force_beams_2d
 from solver.assembly.stiffness_internal_bearings import (
     bearing_history_state_ids,
     bearing_update_failed,
@@ -545,7 +546,12 @@ def run_static_nonlinear_load_control(
             chain_has_modified_newton_initial = True
             break
     var use_penalty = analysis.constraints == "Penalty"
-    var has_transformation_mpc = base_has_transformation_mpc and not use_penalty
+    var use_lagrange_overlay = (
+        model.assembly.lagrange_overlay_node_start >= 0
+        and analysis.constraints_tag == ConstraintHandlerTag.Lagrange
+    )
+    var use_full_constraint_layout = use_penalty or use_lagrange_overlay
+    var has_transformation_mpc = base_has_transformation_mpc and not use_full_constraint_layout
     ref joint_arms = shell_cache.continuum.joint2d_arms
     var use_joint_constraint = (
         len(joint_arms) > 0 or len(shell_cache.continuum.joint3d_arms) > 0
@@ -561,7 +567,11 @@ def run_static_nonlinear_load_control(
         NumbererTag.ParallelRCM if rocking
         and analysis.numberer_tag == NumbererTag.RCM else analysis.numberer_tag
     )
-    var parallel_numbering = uses_single_rank_graph_numberer(numberer)
+    # The penalty FE graph includes the diaphragm constraint edges.
+    var parallel_numbering = uses_single_rank_graph_numberer(
+        numberer,
+        include_rcm=use_lagrange_overlay or (use_penalty and len(penalty_mp_rows.blocks) > 0),
+    )
     if use_penalty:
         if analysis.penalty_sp <= 0.0 or analysis.penalty_mp <= 0.0:
             abort("Penalty coefficients must be positive")
@@ -570,6 +580,7 @@ def run_static_nonlinear_load_control(
             and analysis.integrator_tag != IntegratorTypeTag.Unknown
         ):
             abort("static Penalty requires LoadControl")
+    if use_full_constraint_layout:
         penalty_free_index.resize(total_dofs, -1)
         for node in range(node_count):
             for dof in range(1, typed_nodes[node].ndf + 1):
@@ -586,16 +597,18 @@ def run_static_nonlinear_load_control(
             typed_elements,
             ndf,
             base_free_index,
-            use_penalty,
+            use_full_constraint_layout,
             extra,
         )
         penalty_free = parallel[0].copy()
         penalty_free_index = parallel[1].copy()
     ref free = (
-        Pointer(to=penalty_free).as_imm() if use_penalty
+        Pointer(to=penalty_free).as_imm() if use_full_constraint_layout
         or parallel_numbering else Pointer(to=base_free).as_imm()
     )[]
-    ref free_index = penalty_free_index if use_penalty or parallel_numbering else base_free_index
+    ref free_index = (
+        penalty_free_index if use_full_constraint_layout or parallel_numbering else base_free_index
+    )
     var free_count = len(free)
     session.number_equations(
         free_index,
@@ -1103,6 +1116,7 @@ def run_static_nonlinear_load_control(
                 if iter_idx == 0:
                     # LoadControl::newStep applies the handler without a domain update.
                     shell_cache.set_cyclic_soil_trial_mode(False, True)
+                    shell_cache.continuum.use_drucker_prager_trial(len(prescribed_dofs) == 0)
                     domain.assembly.reuse_td_concrete_response = len(prescribed_dofs) == 0
                 if use_native_tangent_assembly:
                     assemble_global_stiffness_and_internal_native_soa(
@@ -1202,6 +1216,7 @@ def run_static_nonlinear_load_control(
                         )
                 if iter_idx == 0:
                     shell_cache.set_cyclic_soil_trial_mode(False, False)
+                    shell_cache.continuum.use_drucker_prager_trial(False)
                     domain.assembly.reuse_td_concrete_response = False
                 if reuse_loaded_beam_state:
                     force_beam_column2d_scratch.reuse_trial_state = False
@@ -1878,6 +1893,7 @@ def run_static_nonlinear_displacement_control(
     var force_beam_column2d_scratch = ForceBeamColumn2dScratch()
     var has_force_beam_column2d = False
     var has_fiber_beam_column2d = False
+    var revert_force_beam_indices: List[Int] = []
     for i in range(len(typed_elements)):
         if typed_elements[i].type_tag == ElementTypeTag.ForceBeamColumn2d:
             has_force_beam_column2d = True
@@ -1888,6 +1904,7 @@ def run_static_nonlinear_displacement_control(
                 and typed_sections_by_id[sec_id].type == "FiberSection2d"
             ):
                 has_fiber_beam_column2d = True
+                revert_force_beam_indices.append(i)
         elif typed_elements[i].type_tag == ElementTypeTag.DispBeamColumn2d:
             var sec_id = typed_elements[i].section
             if (
@@ -1932,7 +1949,12 @@ def run_static_nonlinear_displacement_control(
             chain_has_modified_newton_initial = True
             break
     var use_penalty = analysis.constraints == "Penalty"
-    var has_transformation_mpc = base_has_transformation_mpc and not use_penalty
+    var use_lagrange_overlay = (
+        model.assembly.lagrange_overlay_node_start >= 0
+        and analysis.constraints_tag == ConstraintHandlerTag.Lagrange
+    )
+    var use_full_constraint_layout = use_penalty or use_lagrange_overlay
+    var has_transformation_mpc = base_has_transformation_mpc and not use_full_constraint_layout
     ref joint_arms = shell_cache.continuum.joint2d_arms
     var use_joint_constraint = (
         len(joint_arms) > 0 or len(shell_cache.continuum.joint3d_arms) > 0
@@ -1946,6 +1968,7 @@ def run_static_nonlinear_displacement_control(
     if use_penalty:
         if analysis.penalty_sp <= 0.0 or analysis.penalty_mp <= 0.0:
             abort("Penalty coefficients must be positive")
+    if use_full_constraint_layout:
         for node in range(node_count):
             for dof in range(1, typed_nodes[node].ndf + 1):
                 penalty_free.append(node_dof_index(node, dof, ndf))
@@ -1954,7 +1977,11 @@ def run_static_nonlinear_displacement_control(
         NumbererTag.ParallelRCM if rocking
         and analysis.numberer_tag == NumbererTag.RCM else analysis.numberer_tag
     )
-    var parallel_numbering = uses_single_rank_graph_numberer(numberer)
+    # The penalty FE graph includes the diaphragm constraint edges.
+    var parallel_numbering = uses_single_rank_graph_numberer(
+        numberer,
+        include_rcm=use_lagrange_overlay or (use_penalty and len(penalty_mp_rows.blocks) > 0),
+    )
     if parallel_numbering:
         var extra: List[Int] = []
         if use_penalty:
@@ -1965,12 +1992,12 @@ def run_static_nonlinear_displacement_control(
             typed_elements,
             ndf,
             model.free_index,
-            use_penalty,
+            use_full_constraint_layout,
             extra,
         )
         penalty_free = parallel[0].copy()
     ref free = (
-        Pointer(to=penalty_free).as_imm() if use_penalty
+        Pointer(to=penalty_free).as_imm() if use_full_constraint_layout
         or parallel_numbering else Pointer(to=base_free).as_imm()
     )[]
     var free_count = len(free)
@@ -2151,7 +2178,7 @@ def run_static_nonlinear_displacement_control(
                     has_free_term = True
             if not has_free_term:
                 abort("DisplacementControl dof is constrained")
-        elif constrained[control_idx] and not use_penalty:
+        elif constrained[control_idx] and not use_full_constraint_layout:
             abort("DisplacementControl dof is constrained")
         elif has_transformation_mpc and mpc_slave_dof[control_idx]:
             abort("DisplacementControl dof must be retained for transformation mp_constraints")
@@ -2504,6 +2531,14 @@ def run_static_nonlinear_displacement_control(
                     if attempt > 0 or cutback_idx > 0:
                         domain.restore_step_base(step_base)
                     domain.revert_element_trials()
+                    if (attempt > 0 or cutback_idx > 0) and len(revert_force_beam_indices) > 0:
+                        update_reverted_force_beams_2d(
+                            model.assembly,
+                            domain.assembly,
+                            loads.reference_elements(load_scale_derivative * lambda_base),
+                            revert_force_beam_indices,
+                            u,
+                        )
                     load_factor = lambda_base
                     if attempt > 0:
                         attempt_algorithm_tag = attempts[attempt].algorithm_tag
@@ -3663,11 +3698,29 @@ def run_static_nonlinear_displacement_control(
                     continuation_active = True
                     domain.restore_step_base_in_place(step_base, total_dofs)
                     domain.revert_element_trials()
+                    if len(revert_force_beam_indices) > 0:
+                        update_reverted_force_beams_2d(
+                            model.assembly,
+                            domain.assembly,
+                            loads.reference_elements(load_scale_derivative * lambda_base),
+                            revert_force_beam_indices,
+                            u,
+                        )
                     load_factor = lambda_base
                     continue
                 if session.enabled:
                     domain.restore_step_base(step_base)
                     domain.revert_element_trials()
+                    # Domain::revertToLastCommit reapplies the committed loads
+                    # and updates the reverted elements before returning.
+                    if len(revert_force_beam_indices) > 0:
+                        update_reverted_force_beams_2d(
+                            model.assembly,
+                            domain.assembly,
+                            loads.reference_elements(load_scale_derivative * lambda_base),
+                            revert_force_beam_indices,
+                            u,
+                        )
                     if hs_active:
                         path_previous_increment = load_factor - lambda_base
                     elif adaptive_du:

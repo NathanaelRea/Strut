@@ -8,6 +8,8 @@ from frontends.opensees.command_table import command_spec
 from frontends.opensees.reply import EmptyReply, Reply
 from frontends.opensees.session import OpenSeesSession
 from json_native import parse_json_native
+from solver.run_case.analysis.penalty import PenaltyConstraints, PenaltyMPRows
+from solver.sparse_pattern import SparsePattern
 from solver.run_case.input_types import (
     AnalysisInput,
     MassInput,
@@ -242,7 +244,44 @@ def test_deferred_load_queries_match_eager(output: String) raises:
     assert_true(deferred, "analyze never deferred the load queries")
 
 
+def test_rigid_diaphragm_penalty_multiplies_the_assembled_constraint_tangent() raises:
+    var pattern = SparsePattern()
+    pattern.n = 6
+    for i in range(6):
+        pattern.diag_slot.append(7 * i)
+        for j in range(6):
+            pattern.col_index.append(j)
+        pattern.row_start.append(6 * (i + 1))
+
+    # A rigid diaphragm in the X-Z plane with lever arms of 144 and -288.
+    # PenaltyMP_FE evaluates -(alpha * C^T C) * u. Factoring C out of the
+    # multiplication gives a different residual when translations nearly cancel.
+    var rows = PenaltyMPRows()
+    rows.offsets = [0, 3, 6, 8]
+    rows.dofs = [0, 3, 5, 1, 4, 5, 2, 5]
+    rows.coefficients = [-1.0, 1.0, 144.0, -1.0, 1.0, -288.0, -1.0, 1.0]
+    rows.append_block(0, [0, 1, 2, 3, 4, 5])
+    var penalty = PenaltyConstraints()
+    penalty.prepare(pattern, [0, 1, 2, 3, 4, 5], [], rows, 0.0, 1.0e10)
+    var u: List[Float64] = [0.09505712, -0.0007842400000000003, 2.123e-5, 0.092, 0.00533, 2.123e-5]
+    var residual = List[Float64](length=6, fill=0.0)
+    penalty.subtract_force(u, residual)
+    _assert_same_values(
+        residual,
+        [
+            -3.725290298461914e-9,
+            7.450580596923828e-9,
+            0.0,
+            3.725290298461914e-9,
+            -7.450580596923828e-9,
+            0.0,
+        ],
+        "rigid diaphragm penalty residual",
+    )
+
+
 def main() raises:
+    test_rigid_diaphragm_penalty_multiplies_the_assembled_constraint_tangent()
     var path = "tests/validation/elastic_truss_3d_basic/elastic_truss_3d_basic.json"
     var input = parse_case_input_native(parse_json_native(Path(path).read_text()))
     input.masses.append(MassInput(2, 1, 2.0))

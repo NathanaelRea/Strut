@@ -1830,12 +1830,13 @@ def _add_lagrange_group(
 def _expand_constraint_elements(
     mut input: CaseInput,
     mut assembly: AssemblyModel,
+    overlay: Bool = False,
 ) raises:
     var auto = input.analysis.constraints_tag == ConstraintHandlerTag.Auto
-    if not auto and input.analysis.constraints_tag != ConstraintHandlerTag.Lagrange:
+    if not auto and not overlay and input.analysis.constraints_tag != ConstraintHandlerTag.Lagrange:
         return
     for stage in input.stages:
-        if stage.analysis.constraints_tag != input.analysis.constraints_tag:
+        if not overlay and stage.analysis.constraints_tag != input.analysis.constraints_tag:
             abort("cannot change an Auto or Lagrange constraint handler in staged analysis")
     var node_index = Dict[Int, Int]()
     var node_tag = 0
@@ -1867,7 +1868,8 @@ def _expand_constraint_elements(
                     assembly,
                 )
             # The auxiliary transverse coordinate is outside the public 1D domain.
-            input.nodes[i].constraint_count = 1 if input.model.embedded_1d else 0
+            if not overlay:
+                input.nodes[i].constraint_count = 1 if input.model.embedded_1d else 0
             if input.model.embedded_1d:
                 input.nodes[i].constraint_1 = 2
 
@@ -1886,7 +1888,10 @@ def _expand_constraint_elements(
             )
 
     var mpcs: List[MPConstraintInput] = []
-    swap(mpcs, input.mp_constraints)
+    if overlay:
+        mpcs = input.mp_constraints.copy()
+    else:
+        swap(mpcs, input.mp_constraints)
     for mpc in mpcs:
         var rows: List[List[_LagrangeTerm]] = []
         if mpc.type in ["equalDOF", "equalDOF_Mixed"]:
@@ -1937,7 +1942,16 @@ def load_case_state_from_input(
     var joint3d_centers = expand_joint3d_center_nodes(input)
     var state = RunCaseState()
     if len(joint3d_centers) == 0:
-        _expand_constraint_elements(input, state.model.assembly)
+        var overlay = (
+            input.analysis.constraints_tag == ConstraintHandlerTag.Transformation
+            and len(input.stages) > 0
+            and input.stages[0].analysis.constraints_tag == ConstraintHandlerTag.Lagrange
+        )
+        if overlay:
+            state.model.assembly.lagrange_overlay_node_start = len(input.nodes)
+            input.analysis.lagrange_sp = input.stages[0].analysis.lagrange_sp
+            input.analysis.lagrange_mp = input.stages[0].analysis.lagrange_mp
+        _expand_constraint_elements(input, state.model.assembly, overlay)
         state.domain.assembly.lagrange_sp = input.analysis.lagrange_sp
         state.domain.assembly.lagrange_mp = input.analysis.lagrange_mp
         for group in state.model.assembly.lagrange_groups:
@@ -6585,6 +6599,12 @@ def load_case_state_from_input(
             abort("node ndf must be in 1..model ndf")
         for dof in range(node.ndf + 1, ndf + 1):
             constrained[node_dof_index(i, dof, ndf)] = True
+        if (
+            state.model.assembly.lagrange_overlay_node_start >= 0
+            and i >= state.model.assembly.lagrange_overlay_node_start
+        ):
+            for dof in range(1, node.ndf + 1):
+                constrained[node_dof_index(i, dof, ndf)] = True
         if uses_penalty:
             for j in range(node.constraint_count):
                 var dof = node.constraint_dof(j)
@@ -6850,6 +6870,7 @@ def load_case_state_from_input(
                 abort("[load-fail] rigidDiaphragm matrix rows must match constrained_dofs")
             if mpc.rigid_matrix_col_count != mpc.rigid_retained_dof_count:
                 abort("[load-fail] rigidDiaphragm matrix columns must match retained_dofs")
+            var first_penalty_row = len(state.model.penalty_mp_rows.offsets) - 1
             for row in range(mpc.rigid_constrained_dof_count):
                 var constrained_dof_no = _mp_constraint_rigid_constrained_dof(mpc, row)
                 require_dof_in_range(constrained_dof_no, ndf, "rigidDiaphragm")
@@ -6898,6 +6919,22 @@ def load_case_state_from_input(
                 if not root_uses_penalty:
                     mpc_slave_dof[constrained_dof] = True
                     constrained[constrained_dof] = True
+
+            if uses_penalty and mpc_type == "rigidDiaphragm":
+                var dofs: List[Int] = []
+                for row in range(mpc.rigid_constrained_dof_count):
+                    dofs.append(
+                        node_dof_index(
+                            constrained_idx, _mp_constraint_rigid_constrained_dof(mpc, row), ndf
+                        )
+                    )
+                for col in range(mpc.rigid_retained_dof_count):
+                    dofs.append(
+                        node_dof_index(
+                            retained_idx, _mp_constraint_rigid_retained_dof(mpc, col), ndf
+                        )
+                    )
+                state.model.penalty_mp_rows.append_block(first_penalty_row, dofs^)
 
     var equation_rows = Dict[Int, List[Tuple[Int, Float64]]]()
     if uses_penalty or has_lagrange_equations:
@@ -7068,7 +7105,11 @@ def load_case_state_from_input(
         )
         and constraints_handler_tag == ConstraintHandlerTag.Transformation
     )
-    if not root_uses_penalty and not joint2d_static:
+    if (
+        not root_uses_penalty
+        and not joint2d_static
+        and state.model.assembly.lagrange_overlay_node_start < 0
+    ):
         F_total = _collapse_vector_by_mpc(F_total, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool)
 
     var active_index_by_dof: List[Int] = []
@@ -7104,11 +7145,12 @@ def load_case_state_from_input(
     var use_sparse_sym_graph_ordering = (
         system_tag == AnalysisSystemTag.SparseSYM and sparse_sym_ordering != 0
     )
-    var use_lagrange_rcm = (
-        numberer_tag == NumbererTag.RCM and len(state.model.assembly.lagrange_groups) > 0
+    var use_opensees_rcm = numberer_tag == NumbererTag.RCM and (
+        len(state.model.assembly.lagrange_groups) > 0
+        or (system_tag == AnalysisSystemTag.SuperLU and has_transformation_mpc)
     )
     if (
-        use_lagrange_rcm
+        use_opensees_rcm
         or use_banded_linear
         or use_banded_nonlinear
         or use_sparse_sym_graph_ordering
@@ -7118,7 +7160,7 @@ def load_case_state_from_input(
         var use_adjacency_ordering = (
             numberer_tag in [NumbererTag.RCM, NumbererTag.AMD] or use_sparse_sym_graph_ordering
         )
-        if use_lagrange_rcm:
+        if use_opensees_rcm:
             node_order = opensees_rcm_node_order(typed_elements, node_count, [], ndf)
         elif use_adjacency_ordering:
             var adjacency = build_node_adjacency_typed(typed_elements, node_count)

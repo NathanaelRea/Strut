@@ -425,6 +425,7 @@ def _transient_residual(
     mut assembly_scratch: AssemblyScratch,
     mut F_int_full: List[Float64],
     mut F_int_probe: List[Float64],
+    mut F_link_scratch: List[Float64],
     mut F_zero_length_damp: List[Float64],
     mut mpc_force_work: List[Float64],
     matrix_link_pdelta: List[Int],
@@ -505,7 +506,7 @@ def _transient_residual(
             domain_time=t,
             record_events=False,
         )
-    elif assemble_tangent or capture:
+    elif assemble_tangent or capture or mats.use_current_k_damp:
         var saved_matrix: List[Float64] = []
         var saved_support: List[Float64] = []
         if not assemble_tangent:
@@ -547,6 +548,24 @@ def _transient_residual(
                 mats.element_rayleigh_trial,
                 mats.element_rayleigh_support_trial,
             )
+        # OpenSees forms the updated unbalance with the new trial tangent in
+        # each element's current-stiffness Rayleigh force. The algorithm's own
+        # tangent can still be from the previous trial or the initial state.
+        if mats.use_current_k_damp:
+            if len(mats.k_link_all) > 0:
+                _assemble_link_filter_pair(
+                    assembly_model, assembly_state, mats, u, elem_free_pool, F_link_scratch
+                )
+                link_filtered_values(
+                    mats.k_current_damp,
+                    mats.assembler.values,
+                    mats.k_link_all,
+                    mats.k_link_rayleigh,
+                )
+            else:
+                copy_values(mats.k_current_damp, mats.assembler.values)
+            if len(mats.assembler.support_values) > 0:
+                mats.support_k_current = mats.assembler.support_values.copy()
         if not assemble_tangent:
             mats.assembler.values = saved_matrix^
             mats.assembler.support_values = saved_support^
@@ -1628,13 +1647,12 @@ def run_transient_nonlinear(
         or has_incremental_element
         or (ndm == 3 and ndf == 6)
     )
-    var parallel_numbering = uses_single_rank_graph_numberer(analysis.numberer_tag)
+    var rate_umfpack = has_rate_material and analysis.system_tag == AnalysisSystemTag.UmfPack
+    var parallel_numbering = uses_single_rank_graph_numberer(
+        analysis.numberer_tag, include_rcm=use_penalty and len(penalty_mp_rows.blocks) > 0
+    )
     var use_opensees_numbering = parallel_numbering or (
-        (
-            has_coupled_elements
-            or has_soil_materials
-            or len(shell_cache.continuum.rocking_entries) > 0
-        )
+        (has_coupled_elements or has_soil_materials or has_rocking or rate_umfpack)
         and analysis.numberer_tag == NumbererTag.RCM
     )
     var has_prescribed_pressures = len(prescribed_pressures) > 0
@@ -2181,14 +2199,6 @@ def run_transient_nonlinear(
         or not standard_newmark
         or has_weighted_newton
     ) and rayleigh_beta_k != 0.0
-    # OpenSees forms each element's Rayleigh force from its current stiffness,
-    # also while ModifiedNewton keeps solving with an older tangent.
-    var modified_newton_current_damp = False
-    if rayleigh_beta_k != 0.0:
-        for i in range(retry_attempt_count):
-            if attempts[i].algorithm_tag == AnalysisAlgorithmTag.ModifiedNewton:
-                modified_newton_current_damp = True
-                break
     var need_acceleration_initial = matrix_only and (
         analysis.integrator_theta != 0.0 or rayleigh_beta_k_init != 0.0
     )
@@ -2223,9 +2233,7 @@ def run_transient_nonlinear(
         or (need_comm_damp_tangent and not use_penalty and len(mats.supports.dofs) > 0)
     )
     var backend = LinearSolverBackend()
-    backend.use_rocking_umfpack = (
-        len(shell_cache.continuum.rocking_entries) > 0 and has_rocking_umfpack()
-    )
+    backend.use_rocking_umfpack = (has_rocking or rate_umfpack) and has_rocking_umfpack()
     if not uses_explicit_diagonal:
         initialize_structure(backend, analysis, free_count)
         # OpenSees' profile LDLᵀ factorization accepts negative pivots beyond the
@@ -2244,10 +2252,7 @@ def run_transient_nonlinear(
     mats.beta_k_init = rayleigh_beta_k_init
     mats.beta_k_comm = rayleigh_beta_k_comm
     mats.use_k_damp = need_current_damp_tangent
-    var use_current_k_damp = (
-        has_coupled_elements or not standard_newmark or has_weighted_newton
-    ) and need_current_damp_tangent
-    mats.use_current_k_damp = use_current_k_damp
+    mats.use_current_k_damp = rayleigh_beta_k != 0.0
     mats.use_k_init_damp = need_initial_damp_tangent
     mats.use_k_comm_damp = need_comm_damp_tangent
     mats.has_c_zero_length = has_linear_material_damping
@@ -2260,7 +2265,7 @@ def run_transient_nonlinear(
         zero_values(mats.k_link_rayleigh, mats.nnz())
     if need_current_damp_tangent:
         zero_values(mats.k_damp, mats.nnz())
-    if need_current_damp_tangent or modified_newton_current_damp:
+    if mats.use_current_k_damp:
         zero_values(mats.k_current_damp, mats.nnz())
     if need_initial_tangent:
         zero_values(mats.k_init, mats.nnz())
@@ -2954,10 +2959,6 @@ def run_transient_nonlinear(
                 and acceleration_options.factor_once
             )
             var reuse_modified_tangent = modified_factor_once and modified_tangent_formed[attempt]
-            mats.use_current_k_damp = use_current_k_damp or (
-                modified_newton_current_damp
-                and attempt_algorithm_tag == AnalysisAlgorithmTag.ModifiedNewton
-            )
             var secant_history = SecantHistory()
             var tangent_initialized = reuse_modified_tangent
             # Set when the previous iteration's updated residual already assembled
@@ -3191,7 +3192,7 @@ def run_transient_nonlinear(
                             mats.k_link_all,
                             mats.k_link_rayleigh,
                         )
-                elif need_current_damp_tangent or modified_newton_current_damp:
+                elif mats.use_current_k_damp:
                     copy_values(mats.k_current_damp, mats.assembler.values)
                 if rayleigh_beta_k != 0.0 and len(mats.assembler.support_values) > 0:
                     mats.support_k_current = mats.assembler.support_values.copy()
@@ -3647,7 +3648,10 @@ def run_transient_nonlinear(
                     secant_history.accelerate(acceleration_options, du_f, R_f, free_count)
                 if attempt_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton:
                     _copy_nonlinear_vector(linear_correction, du_f, free_count)
-                    if has_coupled_elements:
+                    # KrylovNewton::leastSquares uses DGELS. Regularizing
+                    # the normal equations suppresses small displacement
+                    # corrections that still affect the trial velocity.
+                    if has_coupled_elements or has_rate_material:
                         krylov_history.accelerate_qr(du_f)
                     else:
                         _ = krylov_history.accelerate(du_f, free_count)
@@ -3840,6 +3844,7 @@ def run_transient_nonlinear(
                         assembly_scratch,
                         F_int,
                         F_int_probe,
+                        F_link_scratch,
                         F_zero_length_damp,
                         mpc_force_work,
                         matrix_link_pdelta,
@@ -3939,6 +3944,7 @@ def run_transient_nonlinear(
                             assembly_scratch,
                             F_int,
                             F_int_probe,
+                            F_link_scratch,
                             F_zero_length_damp,
                             mpc_force_work,
                             matrix_link_pdelta,

@@ -743,6 +743,39 @@ def _test_force_beam_compatibility_retry() raises:
                 assert_true(fiber_same_bits(force[i], reference_force[i]))
                 for j in range(6):
                     assert_true(fiber_same_bits(tangent[i][j], reference_tangent[i][j]))
+
+            # Give the restored force a small compatibility residual while
+            # leaving the committed section strain and nodal displacement
+            # unchanged. OpenSees refreshes the force after a domain revert.
+            basic[0] += 0.125
+            scratch.update_after_revert = True
+            force_beam_column2d_global_tangent_and_internal(
+                0.0,
+                0.0,
+                1.0,
+                0.0,
+                [0.0, 0.0, 0.0, -0.0025, 0.0, 0.0],
+                section,
+                fibers,
+                materials,
+                states,
+                indices,
+                offset,
+                num_points * len(fibers),
+                "Linear",
+                "Lobatto",
+                num_points,
+                basic,
+                0,
+                count,
+                scratch,
+                tangent,
+                force,
+            )
+            assert_false(scratch.compatibility_failed)
+            assert_true(abs(force[3] + 0.5) < 1.0e-12)
+            for i in range(3, 3 + 2 * num_points):
+                assert_true(fiber_same_bits(basic[i], reference_basic[i]))
         else:
             reference_basic = basic^
             reference_force = force^

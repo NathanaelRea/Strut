@@ -106,14 +106,18 @@ def is_parallel_numberer(tag: Int) -> Bool:
     return tag in [NumbererTag.ParallelPlain, NumbererTag.ParallelRCM]
 
 
-def uses_single_rank_graph_numberer(tag: Int) -> Bool:
-    return is_parallel_numberer(tag) or tag == NumbererTag.AMD
+def uses_single_rank_graph_numberer(tag: Int, include_rcm: Bool = False) -> Bool:
+    return (
+        is_parallel_numberer(tag)
+        or tag == NumbererTag.AMD
+        or (include_rcm and tag == NumbererTag.RCM)
+    )
 
 
 def single_rank_node_order(
     tag: Int, elements: List[ElementInput], count: Int, extra_edges: List[Int], ndf: Int
 ) -> List[Int]:
-    if tag == NumbererTag.ParallelRCM:
+    if tag in [NumbererTag.RCM, NumbererTag.ParallelRCM]:
         return opensees_rcm_node_order(elements, count, extra_edges, ndf)
     if tag == NumbererTag.AMD:
         var adjacency = build_node_adjacency_typed(elements, count)

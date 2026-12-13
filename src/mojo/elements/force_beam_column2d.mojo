@@ -70,6 +70,7 @@ from sections import (
 
 struct ForceBeamColumn2dScratch(Copyable, Movable):
     var reuse_trial_state: Bool
+    var update_after_revert: Bool
     var compatibility_failed: Bool
     var mixed_end_force: StaticTuple[Float64, 3]
     var integration_cache: BeamIntegrationCache
@@ -99,6 +100,7 @@ struct ForceBeamColumn2dScratch(Copyable, Movable):
 
     def __init__(out self):
         self.reuse_trial_state = False
+        self.update_after_revert = False
         self.compatibility_failed = False
         self.mixed_end_force = StaticTuple[Float64, 3](fill=0.0)
         self.integration_cache = BeamIntegrationCache()
@@ -1055,8 +1057,11 @@ def _force_beam_column2d_try_increment(
             var dvs0 = solve_f00 * dss0 + solve_f01 * dss1
             var dvs1 = solve_f01 * dss0 + solve_f11 * dss1
 
-            point.eps0 += dvs0
-            point.kappa += dvs1
+            # ForceBeamColumn2d clears initialFlag on revert, keeping the
+            # committed section deformation for the whole first update.
+            if not scratch.update_after_revert:
+                point.eps0 += dvs0
+                point.kappa += dvs1
             point.flags = FIBER_SECTION2D_BATCH_FLAG_CORRECTOR
         var t_corrector_eval_start = 0
         if runtime_metrics.enabled:
@@ -1720,7 +1725,8 @@ def force_beam_column2d_global_tangent_and_internal(
         and elem_load_offsets[elem_index] < elem_load_offsets[elem_index + 1]
     )
     var converged = (
-        thermal.count == 0
+        not scratch.update_after_revert
+        and thermal.count == 0
         and not hinges.is_defined()
         and force_basic_q_state[initialized_offset] != 0.0
         and (
@@ -1759,7 +1765,7 @@ def force_beam_column2d_global_tangent_and_internal(
     var num_subdivide = 1
     var cutback_factor = 10.0
 
-    if all_materials_elastic and not converged:
+    if all_materials_elastic and not converged and not scratch.update_after_revert:
         var solved = _force_beam_column2d_exact_elastic_state(
             L,
             scratch.integration_cache.xis,

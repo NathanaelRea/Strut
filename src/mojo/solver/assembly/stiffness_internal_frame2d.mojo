@@ -57,7 +57,7 @@ from solver.profile import (
     PROFILE_FRAME_ASSEMBLE_FIBER_SECTION_RESPONSE,
     _profile_metrics_note_element_timing,
 )
-from solver.sparse_pattern import ElementMatrixSink
+from solver.sparse_pattern import ElementMatrixSink, NullMatrixSink
 from solver.run_case.input_types import (
     ElementInput,
     ElementLoadInput,
@@ -301,6 +301,9 @@ def _assemble_frame2d_native_soa_indices[
             sweep.workers[
                 worker
             ].kernel.reuse_trial_state = force_beam_column2d_scratch.reuse_trial_state
+            sweep.workers[
+                worker
+            ].kernel.update_after_revert = force_beam_column2d_scratch.update_after_revert
             sweep.workers[worker].kernel.compatibility_failed = False
     var tangent = backend.accepts_element_matrices()
     var ctx = _Frame2dComputeContext(
@@ -749,6 +752,45 @@ def _assemble_frame2d_native_soa_indices[
             if sweep.workers[worker].kernel.compatibility_failed:
                 force_beam_column2d_scratch.compatibility_failed = True
                 break
+
+
+def update_reverted_force_beams_2d(
+    assembly_model: AssemblyModel,
+    mut assembly_state: AssemblyState,
+    active_loads: ActiveElementLoadState,
+    force_beam_indices: List[Int],
+    u: List[Float64],
+) raises:
+    if not force_beam_indices:
+        return
+    var profile = AnalysisProfile()
+    var scratch = ForceBeamColumn2dScratch()
+    scratch.update_after_revert = True
+    var sweep = Frame2dAssemblyScratch()
+    var dof_map = List[Int](length=6, fill=0)
+    var displacements = List[Float64](length=6, fill=0.0)
+    var tangent: List[Float64] = []
+    var force = List[Float64](length=len(u), fill=0.0)
+    var sink = NullMatrixSink()
+    _assemble_frame2d_native_soa_indices(
+        assembly_model,
+        assembly_state,
+        profile,
+        active_loads,
+        force_beam_indices,
+        assembly_model.elem_dof_offsets,
+        assembly_model.elem_dof_pool,
+        1.0,
+        u,
+        scratch,
+        sweep,
+        dof_map,
+        displacements,
+        tangent,
+        sink,
+        force,
+        record_events=False,
+    )
 
 
 def _assemble_frame2d_soa_indices(

@@ -39,6 +39,7 @@ struct AssemblyModel(Movable):
     var ndf: Int
     var typed_nodes: List[NodeInput]
     var auto_groups: List[AutoConstraintGroup]
+    var lagrange_overlay_node_start: Int
     var lagrange_groups: List[LagrangeGroup]
     var lagrange_pattern_sp: Dict[Tuple[Int, Int], Int]
     var lagrange_reaction_terms: Dict[Int, List[Tuple[Int, Float64, Bool]]]
@@ -120,6 +121,7 @@ struct AssemblyModel(Movable):
         self.ndf = 0
         self.typed_nodes = []
         self.auto_groups = []
+        self.lagrange_overlay_node_start = -1
         self.lagrange_groups = []
         self.lagrange_pattern_sp = {}
         self.lagrange_reaction_terms = {}

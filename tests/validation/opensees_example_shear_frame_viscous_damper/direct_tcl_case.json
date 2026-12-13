@@ -12,5 +12,5 @@
   "benchmark_size": "medium",
   "source_url": "https://opensees.berkeley.edu/wiki/index.php/Dynamic_Analyses_of_1-Story_Moment_Frame_with_Viscous_Dampers",
   "reference": "Sarven Akcelyan and Dimitrios G. Lignos, McGill University",
-  "disabled_reason": "Both engines use alphaM=0.35903906786393491. All 40,960 displacements pass with a peak difference of 2.193e-11. Acceleration first differs at step 3,332 and the peak difference is 3.027e-4."
+  "disabled_reason": "Both engines use alphaM=0.35903906786393491. All 40,960 displacements pass with a peak difference of 2.193e-11. With baseline UMFPACK and RCM, acceleration first differs at step 3,932 and the peak difference is 1.584e-4."
 }
