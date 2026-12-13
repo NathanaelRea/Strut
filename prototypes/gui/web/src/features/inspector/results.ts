@@ -1,6 +1,7 @@
 import { isLive } from "../../state/app.js";
 import { elementIndex } from "../../state/derived.js";
 import * as ui from "../../ui/index.js";
+import { plotResult } from "./discovery.js";
 import { faceDiagram } from "./diagram-face.js";
 import { memberDiagram } from "./diagram-member.js";
 
@@ -172,23 +173,17 @@ export function capturedResults(app) {
     const abandon = () => retire(built, diagrams);
     for (const field of fields) {
       const info = manifest?.data?.fields.find((item) => item.id === field);
-      if (!info || !(s.view.resultMode === "envelope" ? info.option.envelope : info.option.history)) {
-        out.append(unavailable(field, node ? undefined : p.tag));
-        continue;
-      }
+      if (!info || !(s.view.resultMode === "envelope" ? info.option.envelope : info.option.history)) continue;
       const layout = await app.loadFieldLayout(field);
       if (token !== version) return abandon();
       const entity = layout?.data?.byId.get(p.tag);
-      if (!entity) {
-        out.append(unavailable(field, node ? undefined : p.tag));
-        continue;
-      }
+      if (!entity) continue;
       const envelope = s.view.resultMode === "envelope";
       const prior = s.fields.envelopes.get(field)?.data;
       const res = envelope ? await app.loadFieldEnvelope(field, prior && prior.count < info.samples) : null;
       if (token !== version) return abandon();
       if (envelope && !res?.data) {
-        out.append(unavailable(field, node ? undefined : p.tag));
+        if (res?.error) out.append(ui.h("div", { class: "insp-result-status" }, res.error));
         continue;
       }
       const rows = [],
@@ -222,12 +217,6 @@ export function capturedResults(app) {
           u,
         );
         const format = (v) => ui.formatNumber(v, { digits: s.view.digits, unit });
-        const plot = () => {
-          app.setLayout({
-            plots: { ...app.getState().layout.plots, fieldTarget: { field, tag: p.tag, component } },
-          });
-          if (app.getState().commands.has("plots.add-field")) app.runCommand("plots.add-field");
-        };
         const offset = entity.offset + column;
         live.push({ cell, sign, offset, format, key, component });
         if (envelope) {
@@ -257,7 +246,7 @@ export function capturedResults(app) {
                 icon: "chart",
                 label: "Plot " + component,
                 disabled: !!s.metaError,
-                onClick: plot,
+                onClick: () => plotResult(app, field, p.tag, component),
               }).el,
             ),
           });

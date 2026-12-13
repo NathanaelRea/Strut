@@ -213,7 +213,7 @@ export function createHealthPanel(app, { locate }: { locate: Locate }) {
           ui.h(
             "div",
             { class: "browser-health-eq" },
-            ui.h("span", null, "Check the final support reactions and applied loads"),
+            ui.h("span", null, "Check the recorded forces at the final frame"),
             ui.createButton({
               label: reactions?.status === "loading" ? "Checking…" : "Check",
               size: "sm",
@@ -243,7 +243,7 @@ export function createHealthPanel(app, { locate }: { locate: Locate }) {
       return;
     }
     const key = JSON.stringify([
-      r.items.map((i) => i.id + i.level + i.title),
+      r.items.map((i) => [i.id, i.level, i.title, i.detail]),
       filter,
       showPassed,
       r.tributary?.length,

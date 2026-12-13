@@ -34,6 +34,7 @@ type ForceExtreme = { value: number; tag: number; component: string; frame: numb
 import * as ui from "../../ui/index.js";
 import { displayGeometry, isLive } from "../../state/app.js";
 import { nodeIndex, elementIndex, nodeElements } from "../../state/derived.js";
+import { createResultDiscovery } from "./discovery.js";
 import { capturedResults } from "./results.js";
 import { createDesignCard } from "./design.js";
 import { createQuickResultant } from "./quick-resultant.js";
@@ -142,9 +143,20 @@ function mount(root, app) {
   const extra = ui.h("div", { class: "insp-extra" });
   const note = ui.h("div", { class: "insp-note", hidden: true });
   const captured = capturedResults(app);
+  const discovery = createResultDiscovery(app);
   const design = createDesignCard(app);
   const quick = createQuickResultant(app);
-  const body = ui.h("div", { class: "insp-body" }, grid.el, quick.el, captured.el, design.el, extra, note);
+  const body = ui.h(
+    "div",
+    { class: "insp-body" },
+    discovery.el,
+    grid.el,
+    quick.el,
+    captured.el,
+    design.el,
+    extra,
+    note,
+  );
   const empty = ui.h("div", { class: "insp-empty" });
   root.append(bar, body, empty);
 
@@ -1190,6 +1202,29 @@ function mount(root, app) {
       app,
       (s) => [s.fields.manifest.data, s.playback.mode],
       () => captured.tick(app.getPlayhead()),
+    ),
+  );
+  cleanups.push(
+    watch(
+      app,
+      (s) => [
+        displayGeometry(s),
+        s.selection.primary,
+        s.script,
+        s.modes.active,
+        s.metaError,
+        s.run.id,
+        s.run.count,
+        s.run.firstFrame,
+        s.run.outcome,
+        s.run.capturePlan,
+        s.fields.manifest,
+        s.fields.layouts,
+        s.capture.plan,
+        s.capture.planStale,
+        s.view.resultMode,
+      ],
+      (s) => discovery.update(s, displayGeometry(s)),
     ),
   );
   cleanups.push(() => captured.destroy());

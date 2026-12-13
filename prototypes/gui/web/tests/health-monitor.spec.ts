@@ -157,6 +157,7 @@ test("convergence rates and run diagnostics name failures and retries", () => {
     steps: [],
     omittedSteps: 0,
     motion: null,
+    motions: [],
   });
   const call = (n: number, rc: number, norms: number[], algorithm?: string) => ({
     call: n,

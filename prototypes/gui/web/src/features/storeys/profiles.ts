@@ -7,6 +7,7 @@ type ProfileBounds = {
   localDriftMaxNodes?: number[][];
 };
 
+import { motionAxisLabel } from "../../state/monitor.js";
 import type { Level } from "../../contract.js";
 import * as ui from "../../ui/index.js";
 
@@ -114,7 +115,7 @@ export function profiles(app, host, controls, refresh, hasForces) {
   controls.append(datumButton, partialView, stepExport, envExport);
   const charts = [],
     grid = h("div", { class: "storeys-profiles" });
-  const motion = app.inputMotion();
+
   const progressBar = ui.createProgressBar({ size: "sm", label: "Storey envelope" });
   const note = h("span"),
     foot = h("div", { class: "storeys-note" }, note, progressBar.el);
@@ -123,8 +124,9 @@ export function profiles(app, host, controls, refresh, hasForces) {
     const chart = ui.createChart({ legend: false, ...props });
     const head = h("strong", {}, title),
       readout = h("div", { class: "storeys-readout" });
-    grid.append(h("section", {}, head, chart.el, readout));
-    return { chart, head, readout };
+    const section = h("section", {}, head, chart.el, readout);
+    grid.append(section);
+    return { chart, head, readout, section };
   }
   for (const [key, label] of quantities) {
     if (!hasForces && ["shear", "overturningMoment"].includes(key)) {
@@ -209,14 +211,56 @@ export function profiles(app, host, controls, refresh, hasForces) {
   }
   const observer = new ResizeObserver(() => requestAnimationFrame(labelAxis));
   observer.observe(grid);
-  const input =
-    motion &&
-    tile("Input motion · " + axes[motion.axis], {
+  let motionAxis = null;
+  let motion = null;
+  let motionOptions = "";
+  let motionTimeUnit = "";
+  const motionSelect = select(
+    [],
+    null,
+    (value) => {
+      motionAxis = value;
+      update();
+    },
+    "Storey motion channel",
+  );
+  controls.append(motionSelect.el);
+  const input = tile("Input motion", {
+    series: [],
+    onCursor: (t) => app.seekTime(t),
+  });
+  function paintMotion() {
+    const motions = app.inputMotions();
+    const next = motions.find((item) => String(item.axis) === motionAxis) ?? motions[0] ?? null;
+    const timeUnit = units(app).time;
+    const key = JSON.stringify([next?.axis, motions.map((item) => item.axis)]);
+    motionSelect.el.hidden = motions.length < 2;
+    if (key !== motionOptions) {
+      motionOptions = key;
+      motionSelect.update({
+        value: next ? String(next.axis) : null,
+        options: motions.map((item) => option(String(item.axis), motionAxisLabel(item.axis))),
+      });
+    }
+    input.section.style.display = next ? "" : "none";
+    input.chart.setCursor(app.getPlayhead().time);
+    if (next === motion && timeUnit === motionTimeUnit) return;
+    if (!!motion !== !!next) lastFrame = null;
+    motion = next;
+    motionTimeUnit = timeUnit;
+    if (!motion) return;
+    input.head.textContent = "Input motion · " + motionAxisLabel(motion.axis);
+    input.chart.update({
       series: [{ id: "input", name: "Acceleration", x: motion.times, y: motion.acceleration }],
       yUnit: motion.units,
-      xUnit: units(app).time,
-      onCursor: (t) => app.seekTime(t),
+      xUnit: timeUnit,
+      holdKey: motion.axis,
     });
+  }
+  const stopMotion = app.select(
+    () => app.inputMotions(),
+    () => update(),
+  );
   function method() {
     const errors = (app.storeyProfile()?.data?.rows ?? []).filter((row) => row.error);
     modal(
@@ -289,6 +333,7 @@ export function profiles(app, host, controls, refresh, hasForces) {
     }
   }
   function update() {
+    paintMotion();
     const head = app.getPlayhead(),
       s = app.getState();
 
@@ -358,7 +403,6 @@ export function profiles(app, host, controls, refresh, hasForces) {
     stepExport.disabled = !p?.data;
     datumButton.querySelector(".ui-btn-label")?.replaceChildren(datum());
     datumButton.title = datum();
-    input?.chart.setCursor(app.getPlayhead().time);
     if (
       lastProfile === p &&
       lastEnvelope === e &&
@@ -658,7 +702,7 @@ export function profiles(app, host, controls, refresh, hasForces) {
     if (envelope && !app.storeyEnvelope()?.ready) return;
     const file = stem(app, "storeys", envelope),
       header = app.exportHeader({ fields: ["elementForce", "nodeDisplacement"], datum: datum() });
-    const items = [...charts.filter((t) => t && !t.chart.el.hidden), ...(input ? [input] : [])],
+    const items = [...charts.filter((t) => t && !t.chart.el.hidden), ...(motion ? [input] : [])],
       bitmaps = await Promise.all(
         items.map(async (t) => createImageBitmap(await t.chart.toPNG({ scale: 2 }))),
       );
@@ -702,6 +746,8 @@ export function profiles(app, host, controls, refresh, hasForces) {
     destroy() {
       disposed = true;
       observer.disconnect();
+      stopMotion();
+      motionSelect.destroy();
       direction.destroy();
       level.destroy();
       progressBar.destroy();

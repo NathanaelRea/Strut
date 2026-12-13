@@ -183,6 +183,7 @@ class Progress:
     time: float
     frames: int
     stepsPerSec: float
+    monitor: dict | None = None
     kind: str = field(default="progress", init=False)
 
 
@@ -224,7 +225,7 @@ class RunEvent:
     def to_json(self):
         if isinstance(self.payload, Model):
             payload = self.payload.to_json()
-        elif isinstance(self.payload, Analyze):
+        elif isinstance(self.payload, (Analyze, Progress)):
             # Step traces are immutable once emitted. Avoid recursively copying
             # every norm for every HTTP response and saved manifest.
             payload = {**vars(self.payload), "kind": self.payload.kind}

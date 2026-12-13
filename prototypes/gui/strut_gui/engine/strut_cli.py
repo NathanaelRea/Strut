@@ -608,13 +608,18 @@ class _RunReader:
                     self.call, bytes.fromhex(data["commandHex"]).decode(), data["steps"]
                 )
                 self.analysis_start = data
+                if self.analysis_trace:
+                    self.analysis_trace.begin_call()
                 self.started = monotonic()
                 self.step = self.reported_step = 0
                 self.emit(self.active)
             case "analyze":
                 if self.active is not None:
                     # Every recorder write precedes the analyze-leave marker.
-                    # Drain the other FIFOs before checking the stage boundary.
+                    # Drain the recorder FIFOs before checking the stage boundary.
+                    if self.recorder is not None:
+                        while self.read(self.recorder):
+                            pass
                     for field, fd in self.capture_fds.items():
                         while self.read(fd):
                             pass
@@ -767,24 +772,32 @@ class _RunReader:
 
     def progress(self):
         now = monotonic()
-        if (
-            self.active is None
-            or self.step == self.reported_step
-            or now - self.reported_at < 0.25
-        ):
+        if self.active is None or now - self.reported_at < 0.25:
+            return
+        trace = self.analysis_trace.read_delta() if self.analysis_trace else ()
+        step = max(self.step, self.reported_step)
+        time = self.time
+        monitor = None
+        if trace:
+            latest, _ = trace[-1]
+            if latest["step"] >= step:
+                step, time = latest["step"], latest["time"]
+            monitor = analysis_monitor(self.analysis_start, {}, step, trace, delta=True)
+        elif step == self.reported_step:
             return
         self.emit(
             Progress(
                 self.call,
-                self.step,
+                step,
                 self.active.steps,
-                self.time,
+                time,
                 self.frames,
-                self.step / max(now - self.started, 0.001),
+                step / max(now - self.started, 0.001),
+                monitor,
             )
         )
         self.reported_at = now
-        self.reported_step = self.step
+        self.reported_step = step
 
 
 def pack_vectors(numbers, geometry):

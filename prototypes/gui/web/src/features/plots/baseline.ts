@@ -39,7 +39,7 @@ export type Baseline = {
   stride: number;
   envelope: Float32Array | null;
   envelopeSource: "run" | "frames" | null;
-  motion?: { axis: number; times: Float64Array; y: Float64Array };
+  motions: { axis: number; times: Float64Array; y: Float64Array }[];
   series: BaselineSeries[];
   script: string | null;
   scriptError: string | null;
@@ -138,15 +138,14 @@ function createStore(app) {
     }
 
     const now = app.getState();
-    const excitation = app.inputMotion?.();
-    const motion =
-      excitation?.times?.length >= 4
-        ? {
-            axis: excitation.axis,
-            times: Float64Array.from(excitation.times),
-            y: Float64Array.from(excitation.acceleration),
-          }
-        : undefined;
+    const motions = app
+      .inputMotions()
+      .filter((motion) => motion.times.length >= 4)
+      .map((motion) => ({
+        axis: motion.axis,
+        times: Float64Array.from(motion.times),
+        y: Float64Array.from(motion.acceleration),
+      }));
     const series: BaselineSeries[] = [];
     for (const spec of now.plots.series) {
       const value = now.plots.data.get(spec.id);
@@ -206,7 +205,7 @@ function createStore(app) {
       stride,
       envelope,
       envelopeSource,
-      motion,
+      motions,
       series,
       script,
       scriptError,

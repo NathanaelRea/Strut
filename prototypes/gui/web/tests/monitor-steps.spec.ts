@@ -126,7 +126,7 @@ async function mount(page: Page, runCount = 5) {
       );
       const seeks: number[] = [];
       (window as unknown as { __seeks: number[] }).__seeks = seeks;
-      const app = { seekFrame: (i: number) => seeks.push(i), seekTime: () => {}, inputMotion: () => null };
+      const app = { seekFrame: (i: number) => seeks.push(i), seekTime: () => {}, inputMotions: () => [] };
       const monitor = createMonitor(app);
       (window as unknown as { __monitor: typeof monitor }).__monitor = monitor;
       const host = document.createElement("div");
@@ -135,7 +135,7 @@ async function mount(page: Page, runCount = 5) {
       Object.assign(host.style, {
         position: "fixed",
         inset: "0",
-        zIndex: "10000",
+        zIndex: "calc(var(--z-popover) - 1)",
         background: "var(--bg, #fff)",
         display: "flex",
         flexDirection: "column",
@@ -238,4 +238,162 @@ test("a step whose frame was not recorded cannot be shown", async ({ page }) => 
   await steps.getByRole("button", { name: "Previous step" }).click();
   expect(await seeks(page)).toEqual([3]);
   await expect(steps.getByRole("button", { name: "Show frame" })).toBeEnabled();
+});
+
+test("final steps replace incremental estimates and motion merges by axis and time", () => {
+  const x = { axis: 0, times: [0, 0.01], values: [1, 2] };
+  const y = { axis: 1, times: [0.01, 0], values: [3, 4] };
+  const first = readMonitor({ steps: [okMonitor.steps[1]], motion: x, motions: [x, y] })!;
+  const second = readMonitor({ steps: okMonitor.steps.slice(0, 2) })!;
+  const live = mergeMonitor(first, second)!;
+  expect(live.steps.map((s) => s.step)).toEqual([1, 2]);
+  expect(live.iterations).toBe(4);
+  expect(live.motions).toEqual([x, { axis: 1, times: [0, 0.01], values: [4, 3] }]);
+
+  const final = readMonitor({
+    steps: [step(1, 0.01, [1, 0.001])],
+    motions: [{ axis: 0, times: [0.01, 0.02], values: [9, 10] }],
+  });
+  const result = mergeMonitor(live, final, true)!;
+  expect(result.steps).toEqual(final.steps);
+  expect(result.motions).toEqual([{ axis: 0, times: [0, 0.01, 0.02], values: [1, 9, 10] }, live.motions[1]]);
+});
+
+test("a streamed call updates the live monitor and exposes both motion channels", async ({ page }) => {
+  await page.goto("/?api=mock&renderer=canvas2d");
+  await page.evaluate(
+    async ({ stepOne, stepTwo }) => {
+      const { createApp }: typeof import("../src/state/app.js") = await import("/src/state/app.js" as string);
+      const { createMockApi }: typeof import("../src/api/mock.js") = await import(
+        "/src/api/mock.js" as string
+      );
+      const { createMonitor }: typeof import("../src/features/console/monitor.js") = await import(
+        "/src/features/console/monitor.js" as string
+      );
+      const { createSpectra }: typeof import("../src/features/plots/spectra.js") = await import(
+        "/src/features/plots/spectra.js" as string
+      );
+      const { profiles }: typeof import("../src/features/storeys/profiles.js") = await import(
+        "/src/features/storeys/profiles.js" as string
+      );
+      const api = createMockApi();
+      let watcher: Parameters<typeof api.watchRun>[1];
+      api.watchRun = (_id, callbacks) => {
+        watcher = callbacks;
+        return () => {};
+      };
+      const app = createApp(api, {
+        scheduler: { request: requestAnimationFrame.bind(window), cancel: cancelAnimationFrame.bind(window) },
+      });
+      await app.openScript("examples/frames/frame3d_pushover.tcl");
+      await app.loadModelMetadata();
+      await app.run({});
+      const monitor = createMonitor(app);
+      const spectra = createSpectra(app, { prefs: {}, savePrefs: () => {} });
+      const host = document.createElement("div");
+      host.id = "streaming-monitor";
+      host.className = "con";
+      Object.assign(host.style, {
+        position: "fixed",
+        inset: "0",
+        zIndex: "calc(var(--z-popover) - 1)",
+        background: "var(--panel)",
+      });
+      Object.assign(spectra.el.style, { position: "relative", height: "240px" });
+      monitor.el.style.height = "320px";
+      host.append(monitor.tools, monitor.el, ...spectra.tools.map((tool) => tool.el), spectra.el);
+      document.body.append(host);
+      spectra.setActive(true);
+      spectra.el.hidden = false;
+      let seq = 0;
+      const motion = (values: number[], axis: number) => ({ axis, times: [0, 0.005, 0.01, 0.02], values });
+      const x = motion([1, 2, 3, 4], 0);
+      const y = motion([-1, -2, -3, -4], 1);
+      const emit = (...rows) => {
+        watcher.onEvents(
+          "running",
+          rows.map((row) => ({ ...row, seq: ++seq, ms: 100 * seq })),
+        );
+        monitor.paint(app.getState());
+      };
+      const report = (kind, changes) => ({
+        kind,
+        call: 1,
+        command: "analyze 8 0.01",
+        ...changes,
+      });
+      emit(
+        report("analyze-start", { steps: 8 }),
+        report("progress", {
+          step: 1,
+          time: 0.01,
+          frames: 1,
+          monitor: { steps: [stepOne], motion: x, motions: [x, y] },
+        }),
+      );
+      Object.assign(window, {
+        mountStoreyMotion: () => {
+          const storeys = document.createElement("section");
+          const tools = document.createElement("div");
+          const body = document.createElement("div");
+          storeys.id = "monitor-storeys";
+          storeys.append(tools, body);
+          host.prepend(storeys);
+          profiles(app, body, tools, () => {}, false).update();
+        },
+        advanceMonitor: () =>
+          emit(
+            report("progress", {
+              step: 2,
+              time: 0.02,
+              frames: 2,
+              monitor: { steps: [stepTwo], motions: [y] },
+            }),
+          ),
+        finishMonitor: () =>
+          emit(
+            report("analyze", {
+              rc: 0,
+              time: 0.02,
+              frames: 2,
+              monitor: { steps: [stepOne, { ...stepTwo, iterations: 1, norms: [0.0001] }], motions: [x, y] },
+            }),
+          ),
+        wipeMonitor: () => {
+          emit(
+            { kind: "model", firstFrame: 2, nodes: 4, elements: 2 },
+            report("analyze", { rc: 0, time: 0.02, frames: 2, monitor: { motions: [x, y] } }),
+          );
+          return app.inputMotions();
+        },
+      });
+    },
+    { stepOne: okMonitor.steps[0], stepTwo: okMonitor.steps[1] },
+  );
+  const host = page.locator("#streaming-monitor");
+  const convergence = host.locator(".con-mon-tile").first().locator(".con-mon-note");
+  await expect(convergence).toContainText("Step 1");
+  await expect(convergence).toContainText("live");
+  await expect(host.locator(".con-mon-motion")).toContainText("X 4 · Y 4 samples");
+  await host.getByRole("button", { name: "Monitor motion channel: All axes" }).click();
+  const channel = page.getByRole("option", { name: "Y", exact: true });
+  await expect(channel).toBeVisible();
+  await page.evaluate(() => (window as unknown as { advanceMonitor(): void }).advanceMonitor());
+  await expect(convergence).toContainText("Step 2 · t 0.02000 · 4 iterations");
+  await channel.click();
+  await expect(host.locator(".con-mon-motion")).toContainText("Input motion · Y");
+  await host.getByRole("button", { name: /Series: Input acceleration · X/ }).press("ArrowDown");
+  await expect(host.getByLabel("Fourier amplitude of Input acceleration · Y")).toBeVisible();
+
+  await page.evaluate(() => (window as unknown as { finishMonitor(): void }).finishMonitor());
+  await expect(convergence).toContainText("Step 2 · t 0.02000 · 1 iteration");
+  await expect(host.locator(".con-mon-motion")).toContainText("4 samples");
+  await page.evaluate(() => (window as unknown as { mountStoreyMotion(): void }).mountStoreyMotion());
+  const storeys = page.locator("#monitor-storeys");
+  await expect(storeys).toContainText("Input motion · X");
+  await storeys.getByRole("button", { name: "Storey motion channel" }).press("ArrowDown");
+  await expect(storeys).toContainText("Input motion · Y");
+  expect(await page.evaluate(() => (window as unknown as { wipeMonitor(): unknown }).wipeMonitor())).toEqual(
+    [],
+  );
 });

@@ -602,3 +602,64 @@
   color: var(--muted);
   width: 4em;
 }
+
+.inspector .insp-discovery {
+  border-bottom: 1px solid var(--line);
+  font-size: var(--fs-sm);
+}
+.inspector .insp-discovery summary {
+  padding: var(--sp-2) var(--sp-3);
+  cursor: pointer;
+  font-weight: var(--fw-semibold);
+}
+.inspector .insp-discovery-total {
+  float: right;
+  color: var(--muted);
+  font-weight: normal;
+  font-variant-numeric: tabular-nums;
+}
+.inspector .insp-discovery-row {
+  display: grid;
+  gap: var(--sp-1);
+  justify-items: start;
+  padding: var(--sp-2) var(--sp-3);
+  border-top: 1px solid var(--line);
+}
+.inspector .insp-discovery-label {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  width: 100%;
+}
+.inspector .insp-discovery-status,
+.inspector .insp-discovery-coverage {
+  color: var(--muted);
+  font-size: var(--fs-xs);
+}
+.inspector .insp-discovery-status {
+  flex-shrink: 0;
+}
+.inspector .insp-discovery-coverage {
+  font-variant-numeric: tabular-nums;
+}
+.inspector .insp-discovery-row[data-status="Partial"] .insp-discovery-status {
+  color: var(--st-warning);
+}
+.inspector .insp-discovery-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  max-width: 100%;
+}
+.inspector .insp-discovery [hidden] {
+  display: none;
+}
+.inspector .insp-discovery-actions select {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--r-1);
+  background: var(--panel);
+  color: var(--fg);
+  padding: var(--sp-1) var(--sp-2);
+}

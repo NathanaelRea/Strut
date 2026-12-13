@@ -1,18 +1,20 @@
 import os
 import subprocess
 import sys
+from itertools import count
 from math import isclose
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
 from unittest import SkipTest, TestCase
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from serve import find_strut
-from strut_gui.domain import Analyze, Log, RunEvent
+from strut_gui.domain import Analyze, Log, Progress, RunEvent
 from strut_gui.engine.monitor import AnalysisTrace
-from strut_gui.engine.strut_cli import ProbeEngine, StrutCLI
+from strut_gui.engine.strut_cli import ProbeEngine, StrutCLI, _RunReader
 from strut_gui.engine.strut_py import StrutPython, find_python
 
 
@@ -208,3 +210,114 @@ class AnalysisMonitorTest(TestCase):
 
     def test_old_analyze_event_omits_monitor(self):
         check_legacy()
+
+    def test_trace_waits_for_full_rows_and_keeps_all_call_steps(self):
+        path = self.path / "steps.tsv"
+        trace = AnalysisTrace(path)
+        trace.begin_call()
+        assert trace.read_delta() == []
+        path.write_text("1\t0.1\t2\t1e-6,nan\t1:2,")
+        assert trace.read_delta() == []
+        with path.open("a") as stream:
+            stream.write("1:3,2:7\n2\t0.2\t3\t\t")
+        assert trace.read_delta() == [
+            (
+                {
+                    "step": 1,
+                    "time": 0.1,
+                    "iterations": 2,
+                    "norms": [1e-6, None],
+                    "rc": 0,
+                },
+                {0: 5, 1: 7},
+            )
+        ]
+        assert trace.read_delta() == []
+        with path.open("a") as stream:
+            stream.write("2:-1\n")
+        assert [row["step"] for row, _ in trace.read_delta()] == [2]
+        assert [row["step"] for row, _ in trace.read_call()] == [1, 2]
+        trace.begin_call()
+        with path.open("a") as stream:
+            stream.write("1\t0.3\t0\t\t\n")
+        assert [row["step"] for row, _ in trace.read_call()] == [1]
+
+    def test_live_monitor_deltas_and_authoritative_analyze(self):
+        path = self.path / "steps.tsv"
+        events = []
+        reader = _RunReader(None, self.path, None, events.append, False, None)
+        reader.analysis_trace = AnalysisTrace(path)
+        start = {
+            "kind": "analyze-start",
+            "commandHex": b"analyze 4 0.1".hex(),
+            "steps": 4,
+            "time": 0,
+            "excitationAxes": {"10": 0, "20": 0, "30": 1},
+            "loadFactors": {"10": 0, "20": 1, "30": 2},
+        }
+        end = {
+            "kind": "analyze",
+            "rc": -3,
+            "time": 0.3,
+            "loadFactors": {"10": 4, "20": 5, "30": 10},
+            "convergence": {"iterations": 8, "norms": [0.01]},
+        }
+        with patch("strut_gui.engine.strut_cli.monotonic", side_effect=count(1)):
+            reader.event(start)
+            path.write_text("1\t0.1\t2\t0.002,0\t1:1,1:2,2:8\n")
+            reader.progress()
+            reader.progress()
+            with path.open("a") as stream:
+                stream.write("2\t0.2\t3\t0.001,0\t1:2,1:3,2:9\n")
+            reader.progress()
+            deltas = [event for event in events if isinstance(event, Progress)]
+            assert [event.step for event in deltas] == [1, 2]
+            for step, (delta, values) in enumerate(zip(deltas, [(3, 8), (5, 9)]), 1):
+                assert delta.call == 1
+                assert [row["step"] for row in delta.monitor["steps"]] == [step]
+                assert delta.monitor["motions"] == [
+                    {"axis": axis, "times": [delta.time], "values": [value]}
+                    for axis, value in enumerate(values)
+                ]
+                assert delta.monitor["motion"] == delta.monitor["motions"][0]
+                assert delta.monitor["patternMotions"] == [
+                    {"tag": 30, **delta.monitor["motions"][1]}
+                ]
+                assert RunEvent(1, 0, delta).to_json()["monitor"] == delta.monitor
+            with path.open("a") as stream:
+                stream.write("3\t0.3\t4\t0.0001,0\t1:4,1:5,2:10\n")
+            with patch(
+                "strut_gui.engine.strut_cli.monotonic", return_value=reader.reported_at
+            ):
+                reader.event(end)
+            assert [event for event in events if isinstance(event, Progress)] == deltas
+            reader.event({**start, "steps": 1, "time": 0.3})
+            with path.open("a") as stream:
+                stream.write("1\t0.4\t3\t0.001,0\t1:5,1:6,2:11\n")
+            reader.event({**end, "rc": 0, "time": 0.4})
+
+        final, next_call = [event for event in events if isinstance(event, Analyze)]
+        assert final.rc == -3
+        assert final.monitor["iterations"] == 8
+        assert [row["step"] for row in final.monitor["steps"]] == [1, 2, 3]
+        assert [row["rc"] for row in final.monitor["steps"]] == [0, 0, 0]
+        assert final.monitor["motions"] == [
+            {"axis": 0, "times": [0, 0.1, 0.2, 0.3], "values": [1, 3, 5, 9]},
+            {"axis": 1, "times": [0, 0.1, 0.2, 0.3], "values": [2, 8, 9, 10]},
+        ]
+        assert final.monitor["motion"] == final.monitor["motions"][0]
+        assert final.monitor["patternMotions"] == [
+            {"tag": 10, "axis": 0, "times": [0, 0.3], "values": [0, 4]},
+            {"tag": 20, "axis": 0, "times": [0, 0.3], "values": [1, 5]},
+            {"tag": 30, **final.monitor["motions"][1]},
+        ]
+        assert final.monitor["patternMotions"] == [
+            {"tag": 10, "axis": 0, "times": [0, 0.3], "values": [0, 4]},
+            {"tag": 20, "axis": 0, "times": [0, 0.3], "values": [1, 5]},
+            {"tag": 30, **final.monitor["motions"][1]},
+        ]
+        assert next_call.call == 2
+        assert [row["step"] for row in next_call.monitor["steps"]] == [1]
+
+    def test_old_progress_event_omits_monitor(self):
+        assert "monitor" not in RunEvent(1, 0, Progress(1, 1, 2, 0.1, 1, 2)).to_json()

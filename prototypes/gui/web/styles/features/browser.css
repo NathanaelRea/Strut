@@ -210,6 +210,10 @@
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+.browser-health-item[data-id="equilibrium:transient"] .browser-health-text > small {
+  display: block;
+  overflow-wrap: anywhere;
+}
 .browser-health-passed {
   margin-top: var(--sp-1);
   padding: 0;

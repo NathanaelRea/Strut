@@ -245,7 +245,7 @@ test("response spectrum uses input motion without a plotted series", async ({ pa
   await page.evaluate(() => {
     const app = window.__gui!.app;
     Object.assign(app, {
-      inputMotion: () => ({ axis: 1, times: [0, 0.1, 0.2, 0.3, 0.4], acceleration: [0, 2, 0, -2, 0] }),
+      inputMotions: () => [{ axis: 1, times: [0, 0.1, 0.2, 0.3, 0.4], acceleration: [0, 2, 0, -2, 0] }],
     });
     return app.runCommand("plots.response-spectrum");
   });

@@ -1,3 +1,4 @@
+import { motionAxisLabel } from "../../state/monitor.js";
 // Frequency-domain view of a plotted history: the Fourier amplitude spectrum or elastic
 // response spectra (Sd, PSv, PSa) of the series treated as a ground acceleration. A pinned
 // baseline's copy of the same series is overlaid when there is one.
@@ -192,29 +193,29 @@ export function createSpectra(app, { prefs, savePrefs }) {
     if (!active) return;
     const s = app.getState();
     const b = store.get();
-    const motion = app.inputMotion?.();
-    const input =
-      motion?.times?.length >= 4
-        ? {
-            id: "motion:" + motion.axis,
-            kind: "captured",
-            quantity: "acceleration",
-            name: "Input acceleration · " + (["X", "Y", "Z"][motion.axis] ?? motion.axis),
-          }
-        : null;
-    const candidates = input ? [input, ...s.plots.series] : s.plots.series;
+    const motions = app.inputMotions();
+    const inputs = motions
+      .filter((motion) => motion.times.length >= 4)
+      .map((motion) => ({
+        id: "motion:" + motion.axis,
+        kind: "captured",
+        quantity: "acceleration",
+        name: "Input acceleration · " + motionAxisLabel(motion.axis),
+        motion,
+      }));
+    const candidates = [...inputs, ...s.plots.series];
     sourceSelect.update({
       options: candidates.map((x) => ({ value: x.id, label: seriesName(x) })),
       value: candidates.some((x) => x.id === source) ? source : (candidates[0]?.id ?? null),
     });
     paintTools();
     spec = candidates.find((x) => x.id === source) ?? candidates[0] ?? null;
+    const input = inputs.find((candidate) => candidate === spec);
+    const motion = input?.motion;
     const baselineItem =
       spec && b
         ? spec === input
-          ? b.motion?.axis === motion.axis
-            ? b.motion
-            : null
+          ? b.motions.find((channel) => channel.axis === motion.axis)
           : b.series.find((x) => x.spec.id === spec.id)
         : null;
     if (!spec && !baselineItem) {
@@ -333,7 +334,7 @@ export function createSpectra(app, { prefs, savePrefs }) {
   );
   d.add(
     app.select(
-      () => app.inputMotion?.(),
+      () => app.inputMotions(),
       () => active && queue(),
     ),
   );

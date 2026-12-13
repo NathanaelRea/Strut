@@ -587,6 +587,9 @@
   padding: var(--sp-1) var(--sp-3);
   font-size: var(--fs-xs);
 }
+.con .con-mon-motion > header {
+  flex-wrap: wrap;
+}
 .con .con-mon-tile > header > strong {
   white-space: nowrap;
 }

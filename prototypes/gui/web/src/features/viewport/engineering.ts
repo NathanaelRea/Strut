@@ -507,6 +507,7 @@ export function mountEngineering(root, stage, app, renderer) {
         d.plane.normal.map((v) => ui.formatNumber(v, { digits: 3 })).join(", ") +
         ")" +
         (c.crossings.length ? " · " + c.crossings.filter((x) => x.member).length + " members crossed" : "") +
+        (c.crossings.some((x) => x.recovered) ? " · mean stress estimate" : "") +
         (c.unsupported.length ? " · " + c.unsupported.length + " shell/solid interiors (rejected)" : "");
       renderer.setOptions({
         cut: {
@@ -516,7 +517,7 @@ export function mountEngineering(root, stage, app, renderer) {
           name: cut.name,
           outline: box ? planeOutline(box.min, box.max, d.plane) : [],
           normal: unit(d.plane.normal),
-          crossings: c.crossings.filter((x) => x.member).map((x) => x.point),
+          crossings: c.crossings.filter((x) => x.member || x.recovered).map((x) => x.point),
           rejected: c.unsupported.map((x) => x.point),
         },
       });

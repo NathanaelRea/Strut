@@ -44,7 +44,7 @@
 
 .batch-sheet {
   display: grid;
-  grid-template-rows: auto minmax(120px, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
   gap: var(--sp-3);
   height: min(640px, calc(100dvh - 160px));
 }
@@ -273,4 +273,124 @@
   padding-left: 18px;
   font-family: var(--mono, monospace);
   font-size: var(--fs-xs);
+}
+
+.batch-queue-pane {
+  min-height: 0;
+  display: grid;
+  grid-template-rows: auto minmax(120px, 1fr);
+  gap: var(--sp-3);
+  overflow: auto;
+}
+.batch-study {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  min-height: 0;
+  min-width: 0;
+}
+.batch-queue-pane[hidden],
+.batch-study[hidden],
+.batch-study-content[hidden],
+.batch-study .ui-chart[hidden],
+.batch-study-control[hidden] {
+  display: none;
+}
+.batch-study-toolbar {
+  padding-block: var(--sp-2);
+  border-block: 1px solid var(--line);
+}
+.batch-study-summary {
+  flex: 1;
+  color: var(--fg-2);
+  font-size: var(--fs-xs);
+}
+.batch-study-content {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  overflow: auto;
+}
+.batch-study-plot {
+  display: grid;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-2);
+  background: var(--panel);
+}
+.batch-study-plot .ui-chart {
+  height: clamp(130px, 24vh, 220px);
+}
+.batch-study-control {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  font-size: var(--fs-xs);
+  color: var(--fg-2);
+}
+.batch-study-control select {
+  max-width: min(45vw, 320px);
+}
+.batch-study-sensitivity {
+  font-size: var(--fs-xs);
+  color: var(--fg-2);
+}
+.batch-study-scroll {
+  flex: 1 0 160px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--r-2);
+}
+.batch-study-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.batch-study-table :is(td, th) {
+  padding: var(--sp-2);
+  text-align: right;
+  border-bottom: 1px solid var(--line);
+}
+.batch-study-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--panel-2);
+}
+.batch-study-table th button {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: inherit;
+  cursor: pointer;
+  padding: 0;
+}
+.batch-study-table th button:hover {
+  text-decoration: underline;
+}
+.batch-study-table :is(td, th):has(.batch-study-actions, .ui-tag),
+.batch-study-table th:has([data-sort="status"]) {
+  text-align: left;
+}
+.batch-study-table tr:hover td {
+  background: var(--hover);
+}
+.batch-study-detail {
+  white-space: normal;
+  min-width: 12ch;
+  max-width: 34ch;
+  overflow-wrap: anywhere;
+  color: var(--fg-2);
+  margin-top: 2px;
+}
+.batch-study-actions {
+  display: flex;
+  gap: var(--sp-1);
+  justify-content: end;
 }

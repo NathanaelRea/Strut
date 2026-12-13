@@ -45,6 +45,21 @@ export type Equilibrium = {
   gravity: number | null;
 };
 
+type TransientBalance =
+  | { kind: "transient"; status: "unavailable"; reason: string }
+  | {
+      kind: "transient";
+      status: "partial";
+      frame: number;
+      time: number;
+      applied: number[];
+      inertia: number[];
+      reaction: number[];
+      residual: number[];
+      relative: number | null;
+      reason: string;
+    };
+
 export type HealthLevelInput = { id: string; name?: string | null; z: number; nodes: number[] };
 
 export type HealthInput = {
@@ -53,7 +68,11 @@ export type HealthInput = {
   levels?: HealthLevelInput[];
   properties?: Properties | null;
   engineChecks?: Check[] | null;
-  reactions?: Reactions | null;
+  reactions?:
+    | (Omit<Reactions, "nodalBalance"> & {
+        nodalBalance?: Reactions["nodalBalance"] | TransientBalance;
+      })
+    | null;
   /** View length unit, used only to pick g for the equilibrium comparison. */
   lengthUnit?: string | null;
 };
@@ -697,7 +716,30 @@ export function modelHealth(g: Geometry, input: HealthInput = {}): HealthReport 
   // ---- Equilibrium: support reactions against the weight of the vertical mass.
   let equilibrium: Equilibrium | null = null;
   const r = input.reactions;
-  if (r?.times?.length) {
+  const balance = r?.nodalBalance;
+  if (balance && "kind" in balance) {
+    const formatVector = (values: number[]) =>
+      values
+        .slice(0, trans)
+        .map((value, axis) => `${AXES[axis]} ${fmt(value)}`)
+        .join(" · ");
+    add({
+      id: "equilibrium:transient",
+      category: "equilibrium",
+      level: "info",
+      title:
+        balance.status === "partial"
+          ? `Partial force balance at frame ${balance.frame} (time ${fmt(balance.time)})`
+          : "Transient force balance unavailable",
+      detail:
+        balance.status === "partial"
+          ? `Applied (${formatVector(balance.applied)}). Reactions (${formatVector(balance.reaction)}). ` +
+            `Nodal inertia (${formatVector(balance.inertia)}). Residual (${formatVector(balance.residual)}). ` +
+            balance.reason
+          : balance.reason + " Equilibrium is unverified.",
+      nodes: r?.nodes,
+    });
+  } else if (r?.times?.length) {
     const frame = r.times.length - 1;
     const resultant = [r.fx[frame] ?? 0, r.fy[frame] ?? 0, r.fz[frame] ?? 0];
     const gravity = gravityFor(input.lengthUnit);
@@ -709,8 +751,7 @@ export function modelHealth(g: Geometry, input: HealthInput = {}): HealthReport 
       .slice(0, trans)
       .map((v, k) => `Σ${AXES[k]} ${fmt(v)}`)
       .join(" · ");
-    if (r.nodalBalance) {
-      const balance = r.nodalBalance;
+    if (balance && !("kind" in balance)) {
       add({
         id: "equilibrium:nodal",
         category: "equilibrium",

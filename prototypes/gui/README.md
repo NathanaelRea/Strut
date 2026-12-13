@@ -52,6 +52,12 @@ script. Each variation uses that sibling for inspection and execution.
 Scripts that rely on their own filename may need adjustment. User-defined
 output files may still overwrite each other between runs.
 
+Open **Study results** to compare peak and final displacement, inspect
+the governing frame and time, and export the cases to CSV. To measure
+sensitivity, select a parameter and hold the others fixed. The reported
+slope uses the two outermost completed values in that slice. Failed runs
+stay in the table and export.
+
 **Download project** exports a finished run to ZIP. It includes the run
 manifest, captured results, outputs, engine identity, capture choices, unit
 labels, study parameters and a copy of the executed script. The
@@ -65,6 +71,20 @@ To replay a trusted export, stop the service and extract the directory named
 after the run ID into an empty saved-runs directory. Start the GUI with
 `--saved-runs` pointing at that directory. To rerun the script, open the
 copy in `__gui_inputs` with the required solver and dependencies installed.
+
+## Finding and checking results
+
+Select a node or element in **Inspector** to see available fields, plot a
+component or configure missing recordings for the next run. In **Monitor**,
+choose an input axis or overlay the axis totals. The committed-step picker
+shows convergence during a long call and separates the failed attempt from
+its committed steps. See the [analysis trace](../../docs/analysis-trace.md)
+for sampling and retry semantics.
+
+The transient balance in **Model Health** compares final-frame nodal loads
+and support reactions with nodal mass times recorded acceleration. Even a
+zero residual is a partial check. Damping, element inertia and unrecorded
+loads can contribute to the full balance.
 
 ## Adaptive workspaces
 
@@ -662,6 +682,8 @@ type RunInfo  = { runId: string, path: string, status: RunStatus, startedAt: num
 type Monitor = { algorithm?: string, test?: string, tolerance?: number,
                  iterations?: number, norms?: number[],
                  steps?: {step: number, time: number, iterations: number | null, norms: (number | null)[], rc: number}[],
+                 motions?: {axis: number, times: number[], values: number[]}[],
+                 patternMotions?: {tag: number, axis: number, times: number[], values: number[]}[],
                  motion?: {axis: number, times: number[], values: number[]} }
 type RunEvent =
   | { seq: number, ms: number, kind: "log", stream: "stdout" | "stderr", text: string }
@@ -669,7 +691,7 @@ type RunEvent =
       frames?: { file: string, line: number, name: string }[] }
   | { seq: number, ms: number, kind: "model", nodes: number, elements: number, firstFrame: number }
   | { seq: number, ms: number, kind: "analyze-start", call: number, command: string, steps?: number }
-  | { seq: number, ms: number, kind: "progress", call: number, step: number, steps?: number, time: number, frames: number, stepsPerSec: number }
+  | { seq: number, ms: number, kind: "progress", call: number, step: number, steps?: number, time: number, frames: number, stepsPerSec: number, monitor?: Monitor }
   | { seq: number, ms: number, kind: "analyze", call: number, command: string, rc: number, time: number, frames: number, monitor?: Monitor }
   | { seq: number, ms: number, kind: "status", status: RunStatus, exitCode?: number, wallMs?: number }
 type FramesMeta = { firstFrame: number, count: number, next: number,
@@ -917,9 +939,7 @@ same stations at retained frames. `recordedComponents` identifies recorded
 components at each station. `axes` is three xyz unit vectors or null. Frame
 arguments are global frame indices. A missing requested sample returns 404. If the recorded ends fail the
 load-equilibrium check, the diagram returns only the ends and an
-`interiorReason`. Strut 0.1.3 Tcl batch recorders can omit fixed-end load
-effects from the native `localForce` rows even when the Tcl `eleResponse`
-query includes them.
+`interiorReason`.
 
 Pair indices are zero-based in the list returned for the current run and
 element. Pair histories align x and y by global frame, page from a global
@@ -940,9 +960,23 @@ body along axis 0, 1 or 2. It requires the plane to pass through an element
 face defined by the nodes at that elevation. Elements lying in the plane
 are excluded. Axis cuts reject interior intersections. For an arbitrary
 plane, send `plane: {normal: [nx, ny, nz], point: [x, y, z]}`. The normal
-points toward the retained side. Interior cuts use static equilibrium on
-supported beams and trusses in undeformed geometry. Unsupported loads,
-offsets, transient intersections and inconsistent end forces produce errors.
+points toward the retained side. Optional `plane.elements` restricts the
+cut to selected element tags. Static and transient member cuts balance
+recorded global resisting forces on the undeformed chord. Full-span uniform
+and point beam loads require resolvable Constant or Linear factors. This basis
+excludes distributed inertia and Rayleigh damping. Unsupported loads, joint
+offsets and inconsistent end forces produce errors.
+
+**Estimate shell and solid interior cuts** sets `plane.continuum` to `"mean"`.
+This uses the first moments of self-equilibrated nodal forces and couples
+to estimate average traction and bending across a planar convex shell or
+quad, affine eight-node brick or tetrahedron. It cannot recover stress
+gradients. The response identifies estimated elements in `meanStressElements`.
+Use a mesh-edge cut for recorded nodal resultants. For folded or disconnected
+walls, **Wall panels** creates separate cuts with local axes and centroids.
+The combined cut reports global forces and moments.
+
+
 A missing required force is an error. Storey profiles apply this rule at all recorded levels,
 report unavailable levels individually, and use one datum for the profile.
 The default is the global origin. A profile centroid uses all model nodes.

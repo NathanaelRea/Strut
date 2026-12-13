@@ -127,6 +127,24 @@ export type Retention = {
   wouldEvict: RunInfo | null;
   lastEvicted?: { run: RunInfo; at: number; byRunId: string } | null;
 };
+type MotionPayload = { axis: number; times: number[]; values: number[] };
+type MonitorPayload = {
+  algorithm?: string;
+  test?: string;
+  tolerance?: number;
+  iterations?: number;
+  norms?: (number | "inf" | "Infinity" | null)[];
+  steps?: {
+    step: number;
+    time: number;
+    iterations: number | null;
+    norms: (number | "inf" | "Infinity" | null)[];
+    rc: number;
+  }[];
+  motion?: MotionPayload;
+  motions?: MotionPayload[];
+  omittedSteps?: number;
+};
 export type RunEvent = { seq: number; ms: number } & (
   | { kind: "log"; stream: "stdout" | "stderr"; text: string }
   | {
@@ -147,6 +165,7 @@ export type RunEvent = { seq: number; ms: number } & (
       time: number;
       frames: number;
       stepsPerSec: number;
+      monitor?: MonitorPayload;
     }
   | {
       kind: "analyze";
@@ -156,21 +175,7 @@ export type RunEvent = { seq: number; ms: number } & (
       time: number;
       frames: number;
       patternFactors?: Record<string, number>;
-      monitor?: {
-        algorithm?: string;
-        test?: string;
-        tolerance?: number;
-        iterations?: number;
-        norms?: (number | null)[];
-        steps?: {
-          step: number;
-          time: number;
-          iterations: number | null;
-          norms: (number | null)[];
-          rc: number;
-        }[];
-        motion?: { axis: number; times: number[]; values: number[] };
-      };
+      monitor?: MonitorPayload;
     }
   | { kind: "capture-stopped"; field: string; reason: string; historyOnly: boolean }
   | { kind: "status"; status: RunStatus; exitCode?: number; wallMs?: number }
@@ -415,7 +420,7 @@ export type FieldAvailability = {
 };
 export type Reference = { mode: "centroid" | "origin" | "point"; point: number[] };
 export type Cut = {
-  plane?: { normal: number[]; point: number[]; elements?: number[] };
+  plane?: { normal: number[]; point: number[]; elements?: number[]; continuum?: "mean" };
   elements?: number[];
   nodes?: number[];
   axis?: number;
@@ -562,6 +567,7 @@ export interface Api {
     about: number[];
     reference?: Reference;
     terms: number;
+    meanStressElements?: number[];
     coverage?: Coverage;
     dependencies?: string[];
     rows: { frame: number; time: number; force: number[]; moment: number[] }[];

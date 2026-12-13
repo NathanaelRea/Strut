@@ -18,8 +18,15 @@ import {
 } from "./common.js";
 
 import { frameKeys, frameValues, stem, writeCSV, writePNG } from "./export.js";
-import { classifyPlane, isShell, WALL_COMPONENTS, wallForces, wallFrame } from "../../state/resultants.js";
-import { planeFields, planeLabel, WALL_NOTE } from "./plane-form.js";
+import {
+  classifyPlane,
+  isShell,
+  WALL_COMPONENTS,
+  wallForces,
+  wallFrame,
+  wallPanels,
+} from "../../state/resultants.js";
+import { planeFields, planeLabel, WALL_NOTE, MEAN_NOTE } from "./plane-form.js";
 const names = ["Fx", "Fy", "Fz", "Mx", "My", "Mz"];
 const coordinates = new WeakMap();
 function coord(geometry) {
@@ -61,7 +68,7 @@ function membership(app, definition) {
   const group = app.groupMembership(definition.group)?.elementSet;
   if (definition.plane) {
     const c = classifyPlane(g, definition.plane, group, definition.tolerance ?? 1e-6);
-    const members = c.crossings.filter((x) => x.member);
+    const members = c.crossings.filter((x) => x.member || x.recovered);
     return {
       elements: [...c.ends, ...members.map((x) => x.element)],
       nodes: c.nodes,
@@ -186,18 +193,21 @@ function cutForm(app, activate) {
       }
       const m = membership(app, { plane, group });
       const members = m.crossings.filter((c) => c.member).length;
+      const estimated = m.crossings.filter((c) => c.recovered).length;
       message.replaceChildren(
         m.elements.length -
-          members +
+          members -
+          estimated +
           " elements end on the plane · " +
           members +
           " members crossed" +
+          (estimated ? " · " + estimated + " estimated intersections" : "") +
           (m.interior.length
             ? " · plane passes through the interior of " +
               m.interior.length +
               " shell or solid elements (first " +
               m.interior[0] +
-              "), which cuts do not support"
+              "). Enable estimates for planar shells, quads, affine bricks or tetrahedra."
             : ""),
       );
       return m.elements.length > 0 && !m.interior.length;
@@ -484,7 +494,70 @@ export function cuts(app, host, controls, refresh) {
   const walls = [...members.elements, ...members.interior].some(
     (tag) => byTag.has(tag) && isShell(byTag.get(tag)),
   );
-  const wall = walls ? wallFrame(members.points, cutNormal(app, def)) : null;
+  if (def.plane && !def.plane.continuum && members.interior.length) {
+    const plane = { ...def.plane, continuum: "mean" as const };
+    if (
+      !classifyPlane(geom, plane, app.groupMembership(def.group)?.elementSet, def.tolerance ?? 1e-6)
+        .unsupported.length
+    )
+      controls.append(
+        button(
+          "Estimate interiors",
+          () => activate(app.addCut(cut.name + " · mean stress", { ...def, plane })),
+          { title: MEAN_NOTE },
+        ),
+      );
+  }
+  const estimated = members.crossings.some((c) => c.recovered);
+  const onlyShells = walls && members.elements.every((tag) => byTag.has(tag) && isShell(byTag.get(tag)));
+  const panels = walls ? wallPanels(geom, members.elements) : [];
+  if (panels.length && (!onlyShells || panels.length > 1)) {
+    const makePanel = (tags: number[], index: number) => {
+      const name = cut.name + " · Wall " + (index + 1);
+      const reference = { mode: "centroid" as const, point: [0, 0, 0] };
+      if (def.plane) return app.addCut(name, { plane: { ...def.plane, elements: tags }, reference });
+      if (!def.elements) {
+        const normal = cutNormal(app, def);
+        const point = normal.map((x) => x * (level?.z ?? def.coordinate));
+        return app.addCut(name, { plane: { normal, point, elements: tags }, reference });
+      }
+      const nodes = new Set(tags.flatMap((t) => byTag.get(t).nodes));
+      return app.addCut(name, {
+        elements: tags,
+        nodes: members.nodes.filter((n) => nodes.has(n)),
+        reference,
+      });
+    };
+    controls.append(
+      button("Wall panels (" + panels.length + ")", () => {
+        const body = h(
+          "div",
+          {},
+          h(
+            "p",
+            {},
+            "Create an independent cut for a connected planar wall. Each panel uses its own centroid and axes.",
+          ),
+        );
+        const dialog = modal("Wall panels", body, [{ label: "Close" }]);
+        panels.forEach((tags, i) =>
+          body.append(
+            h(
+              "p",
+              {},
+              button("Wall " + (i + 1) + " · " + tags.length + " shells", () => {
+                activate(makePanel(tags, i));
+                dialog.close();
+              }),
+              "  E" + tags.slice(0, 4).join(", E") + (tags.length > 4 ? " …" : ""),
+            ),
+          ),
+        );
+      }),
+    );
+  }
+  const candidate = onlyShells && panels.length === 1 ? wallFrame(members.points, cutNormal(app, def)) : null;
+  const wall = candidate && candidate.straightness < 1e-5 ? candidate : null;
   // Columns: six global components, then wall components when the cut passes through a wall.
   const series = [
     ...names.map((name, i) => ({ name, kind: i < 3 ? "force" : "moment", title: "Global " + name })),
@@ -811,6 +884,15 @@ export function cuts(app, host, controls, refresh) {
             (wall.straightness > 0.05 ? " · cut points are not collinear, check the wall axes" : ""),
         ),
       );
+    if (panels.length > 1)
+      bar.append(
+        h(
+          "span",
+          { class: "storeys-disclaimer" },
+          "Combined global resultant · open Wall panels for local forces",
+        ),
+      );
+    if (estimated) bar.append(h("span", { class: "storeys-disclaimer" }, MEAN_NOTE));
     if (members.interior.length)
       bar.append(
         h(
@@ -911,6 +993,7 @@ export function cuts(app, host, controls, refresh) {
   const extra = () => ({
     fields: ["elementForce"],
     cut: cut.name,
+    ...(estimated ? { "interior recovery": MEAN_NOTE } : {}),
     "resultant coverage": coverageLabel(app, "elementForce", history?.coverage),
     "force history": coverageLabel(app, "elementForce"),
     definition: cut.definition,

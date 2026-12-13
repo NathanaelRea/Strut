@@ -13,6 +13,7 @@ import {
   failedAttempt,
   stepFrame,
   RATE_TEXT,
+  motionAxisLabel,
   type Diagnosis,
   type Attempt,
   type MonitorStep,
@@ -20,7 +21,6 @@ import {
 } from "../../state/monitor.js";
 import { seekCall, callTarget, nextFailed } from "./navigate.js";
 
-const AXES = ["X", "Y", "Z"];
 const LEVEL_ICON = { error: "error", warn: "warning", info: "info" };
 
 /** createMonitor(app) -> { el, tools, paint(snapshot), playhead(head), select(call), diagnosis(), destroy }. */
@@ -35,6 +35,9 @@ export function createMonitor(app) {
     stepCall: number | null = null,
     problemsOnly = false,
     lastMotion = null,
+    lastMotionKey = "",
+    lastMotionOptions = "",
+    motionAxis = "all",
     lastIterKey = "",
     lastNormKey = "";
 
@@ -270,7 +273,17 @@ export function createMonitor(app) {
       paintMotion();
     },
   });
-  motionTile.querySelector("header").append(responseToggle.el);
+  const motionSelect = ui.createSelect({
+    label: "Monitor motion channel",
+    size: "sm",
+    options: [],
+    onChange: (axis) => {
+      motionAxis = axis;
+      paintMotion();
+    },
+  });
+  motionTile.classList.add("con-mon-motion");
+  motionTile.querySelector("header").append(motionSelect.el, responseToggle.el);
   const charts = ui.h(
     "div",
     { class: "con-mon-charts" },
@@ -523,13 +536,12 @@ export function createMonitor(app) {
     const key = JSON.stringify([
       a?.call.call,
       step ? step.step : shown,
-      norms.length,
-      norms.at(-1),
-      failNorms.length,
+      norms,
+      failNorms,
       before?.call.call,
       tol,
       run?.count,
-      pinned == null && run?.status === "running",
+      pinned == null && a?.call.rc == null && run?.status === "running",
     ]);
     if (key === lastNormKey) return;
     lastNormKey = key;
@@ -599,7 +611,7 @@ export function createMonitor(app) {
               (rate.reduction != null && norms.length > 1
                 ? ` · fell ${rate.reduction.toFixed(1)} decades`
                 : ""),
-          pinned == null && run?.status === "running" ? "live" : null,
+          pinned == null && a?.call.rc == null && run?.status === "running" ? "live" : null,
         ]
           .filter(Boolean)
           .join(" · ");
@@ -616,6 +628,8 @@ export function createMonitor(app) {
       list.length,
       list.at(-1)?.call.call,
       list.at(-1)?.iterations,
+      list.at(-1)?.call.endTime,
+      list.at(-1)?.failed,
       byTime,
       pinned,
     ]);
@@ -656,14 +670,31 @@ export function createMonitor(app) {
   }
   let iterTime = false;
   function paintMotion() {
-    const motion = app.inputMotion?.();
+    const motions = app.inputMotions?.() ?? [app.inputMotion?.()].filter(Boolean);
+    const hasMotion = motions.length > 0;
     const start = run?.firstFrame ?? 0;
     const end = run?.count ?? 0;
     const hasResponse = end > start && run.peaks?.length >= end && run.times?.length >= end;
-    responseToggle.el.hidden = !motion || !hasResponse;
-    const response = hasResponse && (!motion || preferPeak);
-    const data = response ? run.peaks : motion;
-    if (data === lastMotion && data) return;
+    responseToggle.el.hidden = !hasMotion || !hasResponse;
+    const response = hasResponse && (!hasMotion || preferPeak);
+    motionSelect.el.hidden = response || motions.length < 2;
+    if (motionAxis !== "all" && !motions.some((motion) => String(motion.axis) === motionAxis))
+      motionAxis = "all";
+    const optionsKey = JSON.stringify([motionAxis, motions.map((motion) => motion.axis)]);
+    if (optionsKey !== lastMotionOptions) {
+      lastMotionOptions = optionsKey;
+      motionSelect.update({
+        value: motionAxis,
+        options: [
+          { value: "all", label: "All axes" },
+          ...motions.map((motion) => ({ value: String(motion.axis), label: motionAxisLabel(motion.axis) })),
+        ],
+      });
+    }
+    const data = response ? run.peaks : hasMotion ? motions : null;
+    const key = JSON.stringify([run?.id, start, response ? end : null, motionAxis]);
+    if (data === lastMotion && key === lastMotionKey) return;
+    lastMotionKey = key;
     lastMotion = data;
     motionChart.el.hidden = !data;
     motionEmpty.hidden = !!data;
@@ -682,17 +713,31 @@ export function createMonitor(app) {
             y: run.peaks.slice(first, end),
           },
         ],
+        legend: false,
         yUnit: app.getState().view.units.length || undefined,
         holdKey: "response-" + run.id,
       });
-    } else if (motion) {
+    } else if (hasMotion) {
+      const visible = motions.filter((motion) => motionAxis === "all" || String(motion.axis) === motionAxis);
+      const single = visible.length === 1 ? visible[0] : null;
       motionChart.update({
-        series: [{ id: "motion", name: "Acceleration", x: motion.times, y: motion.acceleration }],
-        yUnit: motion.units || undefined,
-        holdKey: run?.id ?? null,
+        series: visible.map((motion, i) => ({
+          id: `motion-${motion.axis}`,
+          name: motionAxisLabel(motion.axis),
+          x: motion.times,
+          y: motion.acceleration,
+          color: css(`--plot-${i + 1}`, undefined),
+        })),
+        legend: !single,
+        yUnit: visible[0].units || undefined,
+        holdKey: `${run?.id}:${start}:${motionAxis}`,
       });
-      motionHead.textContent = `Input motion · ${AXES[motion.axis] ?? "axis " + motion.axis}`;
-      motionNote.textContent = ui.formatInt(motion.times.length) + " samples";
+      motionHead.textContent = single ? `Input motion · ${motionAxisLabel(single.axis)}` : "Input motion";
+      motionNote.textContent = single
+        ? ui.formatInt(single.times.length) + " samples"
+        : visible
+            .map((motion) => `${motionAxisLabel(motion.axis)} ${ui.formatInt(motion.times.length)}`)
+            .join(" · ") + " samples";
     } else {
       motionHead.textContent = "Input motion";
       motionNote.textContent = "";
@@ -719,7 +764,7 @@ export function createMonitor(app) {
             ? "Each analyze call reports its algorithm, test and norm history here, with the input motion in step with the playhead."
             : r.calls.length
               ? "Analyze events carry no monitor. The Calls view still lists each call and its result."
-              : "The monitor fills in as calls finish.",
+              : "The monitor fills in as steps commit.",
       }).el,
     );
   }
@@ -728,6 +773,13 @@ export function createMonitor(app) {
     el,
     tools,
     paint(s) {
+      if (run?.id !== s.run.id || run?.firstFrame !== s.run.firstFrame) {
+        pinned = null;
+        stepSel = null;
+        stepCall = null;
+        motionAxis = "all";
+      }
+      const statusChanged = run?.status !== s.run.status;
       run = s.run;
       if (diagFor !== run.calls) {
         diagFor = run.calls;
@@ -746,7 +798,7 @@ export function createMonitor(app) {
         paintGrid();
         paintNorms();
         paintIterations();
-      }
+      } else if (statusChanged) paintNorms();
       paintMotion();
       paintEmpty(s);
     },
@@ -767,6 +819,7 @@ export function createMonitor(app) {
       normChart.destroy();
       iterChart.destroy();
       motionChart.destroy();
+      motionSelect.destroy();
     },
   };
 }

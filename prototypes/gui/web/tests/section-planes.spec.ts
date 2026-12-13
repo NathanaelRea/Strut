@@ -7,6 +7,7 @@ import {
   transferMoment,
   wallForces,
   wallFrame,
+  wallPanels,
 } from "../src/state/resultants.js";
 import { averageRows, averagedValue, planAveraging } from "../src/features/viewport/shell-average.js";
 
@@ -162,4 +163,24 @@ test("a general plane cut is described, drawn and keeps axis cuts unchanged", as
   await page.evaluate(() => window.__gui!.app.runCommand("storeys.cuts"));
   await expect(page.locator(".storeys-note")).toContainText("n (");
   expect(await page.evaluate(() => window.__gui!.app.getState().commands.has("viewport.drawCut"))).toBe(true);
+});
+
+test("mean stress recovery is explicit and folded panels keep separate local axes", () => {
+  const g = {
+    ...geometry,
+    nodeIds: [...geometry.nodeIds, 10, 11],
+    coords: [...geometry.coords, 14, 2, 0, 14, 2, 2],
+    elements: [...geometry.elements, { id: 5, type: "ShellMITC4", nodes: [6, 10, 11, 9] }],
+  };
+  const plane = { normal: [0, 0, 1], point: [0, 0, 1], continuum: "mean" as const };
+  expect(classifyPlane(g, plane).unsupported).toHaveLength(0);
+  expect(wallPanels(g, [1, 3, 4, 5])).toEqual([[3, 4], [5]]);
+  const face = classifyPlane(g, { ...plane, elements: [3, 4] });
+  expect(face.points).toHaveLength(3);
+  const section = classifyPlane(g, { ...plane, elements: [5] });
+  expect(section.crossings.map((c) => c.element)).toEqual([5]);
+  const panel = wallFrame(section.points, plane.normal)!;
+  close(panel.centroid, [14, 1, 1]);
+  close(panel.length, [0, 1, 0]);
+  expect(panel.extent).toBeCloseTo(2);
 });

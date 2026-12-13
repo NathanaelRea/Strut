@@ -24,9 +24,11 @@ import {
   type SweepMode,
 } from "./batch-plan.js";
 import { createBatchQueue, isFinished, type JobState, type QueueSnapshot } from "./batch-queue.js";
+import { buildStudyResults, type StudyApi } from "./batch-results.js";
 import { downloadProject, openProvenance } from "./provenance.js";
 
-export type BatchApi = Pick<Api, "startRun" | "cancelRun" | "watchRun" | "readSource" | "projectUrl">;
+export type BatchApi = Pick<Api, "startRun" | "cancelRun" | "watchRun" | "readSource" | "projectUrl"> &
+  StudyApi;
 
 const STATUS_TAG: Record<JobState["status"], { status: string; text: string }> = {
   pending: { status: "pending", text: "Queued" },
@@ -43,6 +45,7 @@ export function buildBatch(app: App, { api }: { api: BatchApi }) {
   const cleanups: (() => void)[] = [];
   let snap: QueueSnapshot = { jobs: [], active: false, cancelling: false, done: 0, progress: 0 };
   let follow = true;
+  let studyNumber = 0;
   let cursor: string | null = null; // runId of the result in view, for previous/next
 
   const threads = () => {
@@ -138,6 +141,7 @@ export function buildBatch(app: App, { api }: { api: BatchApi }) {
 
   let dialog: ReturnType<typeof ui.createDialog> | null = null;
   let tab: "scripts" | "sweep" = "scripts";
+  let workspace: "queue" | "study" = "queue";
   let paint: (() => void) | null = null;
 
   function render() {
@@ -169,29 +173,69 @@ export function buildBatch(app: App, { api }: { api: BatchApi }) {
     else ui.showToast({ tone: "warning", title: "Run " + runId + " is no longer retained" });
   }
 
-  function open(which?: "scripts" | "sweep") {
-    if (which) tab = which;
+  function open(which?: "scripts" | "sweep" | "study") {
+    if (which === "study") workspace = "study";
+    else if (which) {
+      workspace = "queue";
+      tab = which;
+    }
     if (dialog?.isOpen()) {
       paint?.();
       return;
     }
     const body = ui.h("div", { class: "batch-sheet" });
+    let shownWorkspace = workspace;
+    const switcher = ui.createSegmented<"queue" | "study">({
+      label: "Batch workspace",
+      value: workspace,
+      options: [
+        { value: "queue", label: "Queue" },
+        { value: "study", label: "Study results" },
+      ],
+      onChange: (value) => {
+        shownWorkspace = workspace = value;
+        paint?.();
+      },
+    });
+    const study = buildStudyResults(api, {
+      show(id) {
+        dialog?.close();
+        show(id);
+      },
+      compare(id) {
+        dialog?.close();
+        show(id);
+        void app.runCommand("plots.compare");
+      },
+    });
     dialog = ui.createDialog({
       title: "Batch runs",
       width: 760,
       body,
       onClose: () => {
         paint = null;
+        study.destroy();
         dialog?.destroy();
         dialog = null;
       },
     });
     const composer = buildComposer();
     const list = buildQueueList();
-    body.append(composer.el, list.el);
+    const queuePane = ui.h("div", { class: "batch-queue-pane" }, composer.el, list.el);
+    body.append(switcher.el, queuePane, study.el);
     paint = () => {
-      composer.paint();
-      list.paint();
+      const studying = workspace === "study";
+      if (shownWorkspace !== workspace) {
+        shownWorkspace = workspace;
+        switcher.update({ value: workspace });
+      }
+      if (dialog) dialog.el.style.width = studying ? "1160px" : "760px";
+      queuePane.hidden = studying;
+      if (!studying) {
+        composer.paint();
+        list.paint();
+      }
+      study.paint(snap.jobs, studying);
     };
     paint();
     dialog.open();
@@ -456,7 +500,10 @@ export function buildBatch(app: App, { api }: { api: BatchApi }) {
           title: "Sweeping the saved template",
           message: "Unsaved edits to " + fileName(template) + " are not part of this batch.",
         });
-      queue.enqueue(p.jobs);
+      if (tab === "sweep") {
+        const study = String(++studyNumber);
+        queue.enqueue(p.jobs.map((job) => ({ ...job, study })));
+      } else queue.enqueue(p.jobs);
       if (tab === "scripts") paths.value = "";
       paintComposer();
     }
@@ -650,6 +697,13 @@ export function buildBatch(app: App, { api }: { api: BatchApi }) {
       group: "Run",
       keywords: "batch sweep parameters template tokens",
       run: () => open("sweep"),
+    }),
+    register({
+      id: "batch.study",
+      title: "Study results…",
+      group: "Run",
+      keywords: "batch sweep parameters sensitivity outcomes",
+      run: () => open("study"),
     }),
     register({
       id: "batch.cancel",

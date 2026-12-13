@@ -3,7 +3,7 @@ import { createFieldState, fieldResources } from "./fields.js";
 import { createEngineeringState, engineeringResources } from "./engineering.js";
 import { createOrganizationState, organizationResources } from "./organization.js";
 import { elementIndex, nodeIndex, meshProfile } from "./derived.js";
-import { mergeMonitor, mergeMotion, normalizeMonitorEvents } from "./monitor.js";
+import { mergeMonitor, mergeMotions, normalizeMonitorEvents, type MonitorMotion } from "./monitor.js";
 import { TERMINAL } from "../contract.js";
 import type {
   Api,
@@ -165,7 +165,8 @@ const cleanRun = () => ({
   dropped: 0,
   calls: [],
   /** Input motion sampled by analyze monitors, merged across calls. */
-  monitorMotion: null,
+  monitorMotions: [] as MonitorMotion[],
+  monitorDomain: 0,
   progress: null,
   etaSeconds: null,
   geometry: null as Geometry | null,
@@ -388,7 +389,8 @@ export function createApp(
   let saveTask,
     runRequest,
     inspectRequest = 0;
-  let eventDomain = 0;
+  let eventDomain = 0,
+    eventModel = 0;
   let frameError = null,
     finalEnvelope = false,
     lastFieldRefresh = 0;
@@ -609,6 +611,7 @@ export function createApp(
     runEpoch++;
     wantsEnvelope = false;
     eventDomain = 0;
+    eventModel = 0;
     invalidateFrames(keepMetadata);
     times = new Float64Array();
     peaks = new Float32Array();
@@ -921,7 +924,7 @@ export function createApp(
       : "info";
   }
   function events(status, batch) {
-    let { wallMs, exitCode, progress, error, lines, dropped, monitorMotion } = state.run;
+    let { wallMs, exitCode, progress, error, lines, dropped, monitorMotions } = state.run;
     const calls = new Map(state.run.calls.map((c) => [c.call, c]));
     let failedCalls = state.run.failedCalls;
     let errorLocation = state.run.errorLocation;
@@ -931,14 +934,17 @@ export function createApp(
     if (batch.length) lines = lines.slice();
     // Collect one page before merging. Restoring thousands of one-step calls
     // must not rebuild the complete input record after every call.
-    let pendingMotion = null;
+    const pendingMotions = new Map<number, MonitorMotion>();
     batch = normalizeMonitorEvents(batch);
     for (const event of batch) {
       const e = { ...event, level: severity(event) };
       lines.push(e);
       if (e.kind === "model") {
         latestDomain = eventDomain = e.firstFrame;
-        monitorMotion = pendingMotion = null;
+        eventModel++;
+        progress = null;
+        monitorMotions = [];
+        pendingMotions.clear();
       }
       if (e.kind === "status") {
         wallMs = e.wallMs ?? wallMs;
@@ -953,6 +959,8 @@ export function createApp(
       if (!["analyze-start", "progress", "analyze"].includes(e.kind)) continue;
       const old = calls.get(e.call),
         prev = calls.get(e.call - 1);
+      if (old?.rc != null && e.kind !== "analyze") continue;
+      const callModel = old?.model ?? eventModel;
       const steps = e.steps ?? old?.steps ?? (Number(e.command?.match(/^analyze\s+(\d+)/)?.[1]) || null);
       const command = e.command ?? old?.command ?? "";
       const dt = Number(command.match(/^analyze\([^,]+,\s*([^,)]+)/)?.[1] ?? command.trim().split(/\s+/)[2]);
@@ -974,7 +982,8 @@ export function createApp(
         startTime: old?.startTime ?? prev?.endTime ?? 0,
         endTime: e.time ?? old?.endTime ?? null,
         patternFactors: e.patternFactors ?? old?.patternFactors ?? null,
-        monitor: mergeMonitor(old?.monitor, e.monitor),
+        monitor: mergeMonitor(old?.monitor, e.monitor, e.kind === "analyze"),
+        model: callModel,
         firstFrame,
         endFrame: e.frames ?? old?.endFrame ?? null,
       };
@@ -984,19 +993,27 @@ export function createApp(
       ) {
         call.startTime = Number.isFinite(dt) ? e.time - call.stepsDone * dt : e.time;
       }
-      if (e.monitor?.motion) {
-        const motion = e.monitor.motion;
-        if (pendingMotion?.axis !== motion.axis) pendingMotion = { axis: motion.axis, times: [], values: [] };
-        for (let i = 0; i < motion.times.length; i++) {
-          pendingMotion.times.push(motion.times[i]);
-          pendingMotion.values.push(motion.values[i]);
+      if (callModel === eventModel) {
+        for (const motion of e.monitor?.motions ?? []) {
+          let pending = pendingMotions.get(motion.axis);
+          if (!pending) {
+            pending = { axis: motion.axis, times: [], values: [] };
+            pendingMotions.set(motion.axis, pending);
+          }
+          for (let i = 0; i < motion.times.length; i++) {
+            pending.times.push(motion.times[i]);
+            pending.values.push(motion.values[i]);
+          }
         }
       }
       calls.set(e.call, call);
       callChanged = true;
-      progress = e.kind === "analyze" ? null : call;
+      if (callModel === eventModel) {
+        if (e.kind !== "analyze") progress = call;
+        else if (progress?.call === e.call) progress = null;
+      }
     }
-    if (pendingMotion) monitorMotion = mergeMotion(monitorMotion, pendingMotion);
+    monitorMotions = mergeMotions(monitorMotions, [...pendingMotions.values()]);
     const newest = batch.at(-1);
     if (progress && newest) {
       const wallMs = Math.max(0, newest.ms - progress.startMs);
@@ -1031,7 +1048,8 @@ export function createApp(
       progress,
       elapsed: wallMs ?? Date.now() - state.run.startedAt,
       calls: callChanged ? [...calls.values()] : state.run.calls,
-      monitorMotion,
+      monitorMotions,
+      monitorDomain: eventDomain,
       etaSeconds:
         progress?.rate > 0 && progress.steps != null
           ? Math.max(0, (progress.steps - progress.stepsDone) / progress.rate)
@@ -2764,26 +2782,34 @@ export function createApp(
   );
   // Scripts without a motion sidecar still show the excitation the analyze monitors sampled.
   const metadataMotion = app.inputMotion;
-  let monitorMotionView = { source: null, units: null, value: null };
-  app.inputMotion = () => {
+  const noMotions = [];
+  let motionView = { source: null, units: null, value: noMotions };
+  function inputMotions() {
     const own = metadataMotion();
-    if (own || app.screenField?.().source === "mode") return own;
-    const motion = state.run.monitorMotion;
-    if (!motion?.times.length) return null;
     const units = state.view.units;
-    if (monitorMotionView.source !== motion || monitorMotionView.units !== units)
-      monitorMotionView = {
-        source: motion,
+    const source =
+      own ??
+      (app.screenField?.().source !== "mode" && state.run.monitorDomain === state.run.firstFrame
+        ? state.run.monitorMotions
+        : noMotions);
+    if (motionView.source !== source || motionView.units !== units)
+      motionView = {
+        source,
         units,
-        value: {
-          axis: motion.axis,
-          times: motion.times,
-          acceleration: motion.values,
-          units: units.length && units.time ? `${units.length}/${units.time}²` : "",
-          source: "monitor",
-        },
+        value: own
+          ? [own]
+          : source.map((motion: MonitorMotion) => ({
+              axis: motion.axis,
+              times: motion.times,
+              acceleration: motion.values,
+              units: units.length && units.time ? `${units.length}/${units.time}²` : "",
+              source: "monitor",
+            })),
       };
-    return monitorMotionView.value;
-  };
-  return app;
+    return motionView.value;
+  }
+  return Object.assign(app, {
+    inputMotions,
+    inputMotion: () => inputMotions()[0] ?? null,
+  });
 }

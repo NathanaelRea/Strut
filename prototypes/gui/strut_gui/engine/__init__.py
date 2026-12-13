@@ -3,8 +3,9 @@
 inspect returns a model snapshot or raises with diagnostics. run emits records on the
 calling thread. Each Model starts a frame series. Frame carries one timestamp
 and 3N finite little-endian float32 values in nodeIds order. AnalyzeStart identifies
-a call, Progress reports rows from that call (at most 4 Hz), and Analyze ends
-it. Call numbers span the run, while event frame counts refer to the series.
+a call, Progress reports commits from that call (at most 4 Hz), and Analyze ends
+it. Progress can carry a monitor delta, and Analyze carries the final monitor.
+Call numbers span the run, while event frame counts refer to the series.
 
 layouts resolves capture options to a static field layout for an inspected
 model. During a run CaptureLayouts follows Model. CaptureRow carries a

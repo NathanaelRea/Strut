@@ -7,14 +7,12 @@ import { axes, button, h } from "./common.js";
 export const WALL_NOTE =
   "Wall N, V, M project the cut resultant onto axes taken from the cut points: N along the cut " +
   "normal, V along their principal direction, M about normal × V-axis, with moments moved to the " +
-  "unweighted centroid of the cut points. This assumes one straight, planar wall in the cut; " +
-  "signs follow the recorded element end forces, not a tension-positive design convention. Shell " +
-  "terms come only from nodes on the plane, so the cut must follow shell element edges.";
+  "centroid of the cut points. Signs follow recorded element end forces. Split intersecting " +
+  "or curved walls into straight segments to read local components.";
+export const MEAN_NOTE =
+  "Estimated from element-average stresses and couples. Stress gradients within an element are unresolved. Check against a mesh-edge cut.";
 export const PLANE_NOTE =
-  "General planes keep the side the normal points to. The backend cuts two-node beams and trusses " +
-  "where the plane crosses them, from their end forces and member loads, for static results only, " +
-  "and without member offsets. It rejects planes through shell or solid interiors: place the " +
-  "plane on element edges there.";
+  "Beam and truss cuts use resisting forces on the original chord. Distributed inertia, damping and joint offsets are excluded.";
 
 const parse = (text: string) => {
   const parts = text.trim().split(/[,\s]+/),
@@ -45,10 +43,14 @@ export function planeFields(initial: CutPlane, onChange: () => void, draw?: () =
   point.el.setAttribute("aria-label", "Point on plane");
   normal.input.addEventListener("input", onChange);
   point.input.addEventListener("input", onChange);
+  const mean = h("input", { type: "checkbox", checked: initial.continuum === "mean" });
+  mean.addEventListener("change", onChange);
   const value = (): CutPlane | null => {
     const n = parse(normal.value()),
       p = parse(point.value());
-    return n && p ? validPlane({ normal: n, point: p }) : null;
+    const plane = n && p ? validPlane({ normal: n, point: p }) : null;
+    if (plane && mean.checked) plane.continuum = "mean";
+    return plane;
   };
   const flip = button("Flip side", () => {
     const v = value();
@@ -64,6 +66,8 @@ export function planeFields(initial: CutPlane, onChange: () => void, draw?: () =
     row("Point", point.el),
     h("p", {}, flip, draw ? button("Draw line in viewport", draw, { icon: "ruler" }) : null),
     h("p", { class: "storeys-disclaimer" }, PLANE_NOTE),
+    h("label", {}, mean, " Estimate shell and solid interior cuts"),
+    h("p", { class: "storeys-disclaimer" }, MEAN_NOTE),
   );
   return { el, value };
 }

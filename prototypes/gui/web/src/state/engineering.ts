@@ -772,7 +772,8 @@ export function createEngineeringState(api: Api, { app, get, patch, read, geomet
           }
           const group = app.groups().find((item) => item.id === definition.group);
           if (group?.kind === "session" && definition.plane) {
-            const elements = [...app.groupMembership(group).elementSet];
+            const scope = app.groupMembership(group).elementSet;
+            const elements = definition.plane.elements?.filter((tag) => scope.has(tag)) ?? [...scope];
             if (!elements.length) throw new Error("The selected group contains no elements");
             delete definition.group;
             definition.plane = { ...definition.plane, elements };

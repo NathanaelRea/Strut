@@ -28,6 +28,7 @@ export type AnalyzeMonitor = {
   /** Oldest steps dropped to stay within MAX_STEPS. `steps` keeps the newest; show the count. */
   omittedSteps: number;
   motion: MonitorMotion | null;
+  motions: MonitorMotion[];
 };
 
 /** Steps kept per call. Large enough for long transient calls; anything beyond is counted, not lost silently. */
@@ -72,19 +73,16 @@ export function readMonitor(raw: unknown): AnalyzeMonitor | null {
       });
     }
   }
-  let motion: MonitorMotion | null = null;
-  const mo = m.motion as Record<string, unknown> | null | undefined;
-  if (mo && typeof mo === "object" && Array.isArray(mo.times) && Array.isArray(mo.values)) {
-    const times: number[] = [],
-      values: number[] = [];
-    const n = Math.min(mo.times.length, mo.values.length, MAX_MOTION);
-    for (let i = 0; i < n; i++)
-      if (finite(mo.times[i]) && finite(mo.values[i])) {
-        times.push(mo.times[i]);
-        values.push(mo.values[i]);
-      }
-    if (times.length) motion = { axis: count(mo.axis) ?? 0, times, values };
-  }
+  const legacy = readMotion(m.motion);
+  let motions = mergeMotions(
+    [],
+    (Array.isArray(m.motions) ? m.motions : []).flatMap((channel) => {
+      const motion = readMotion(channel);
+      return motion ? [motion] : [];
+    }),
+  );
+  if (legacy && !motions.some((channel) => channel.axis === legacy.axis))
+    motions = mergeMotions(motions, [legacy]);
   const out: AnalyzeMonitor = {
     algorithm: text(m.algorithm),
     test: text(m.test),
@@ -93,9 +91,15 @@ export function readMonitor(raw: unknown): AnalyzeMonitor | null {
     norms: cleanNorms(m.norms, iterations),
     steps,
     omittedSteps,
-    motion,
+    motion: motions.find((channel) => channel.axis === legacy?.axis) ?? motions[0] ?? null,
+    motions,
   };
-  return out.algorithm || out.test || out.norms.length || steps.length || motion || iterations != null
+  return out.algorithm ||
+    out.test ||
+    out.norms.length ||
+    Array.isArray(m.steps) ||
+    motions.length ||
+    iterations != null
     ? out
     : null;
 }
@@ -112,47 +116,123 @@ export function normalizeMonitorEvents<T>(events: T[]): T[] {
   });
 }
 
-const stepKey = (s: MonitorStep) => `${s.step}|${s.time}|${s.rc}|${s.iterations}|${s.norms.length}`;
+function readMotion(raw: unknown): MonitorMotion | null {
+  if (!raw || typeof raw !== "object") return null;
+  const mo = raw as Record<string, unknown>;
+  if (!Array.isArray(mo.times) || !Array.isArray(mo.values)) return null;
+  const times: number[] = [],
+    values: number[] = [];
+  const n = Math.min(mo.times.length, mo.values.length);
+  for (let i = Math.max(0, n - MAX_MOTION); i < n; i++) {
+    if (finite(mo.times[i]) && finite(mo.values[i])) {
+      times.push(mo.times[i]);
+      values.push(mo.values[i]);
+    }
+  }
+  return times.length ? { axis: count(mo.axis) ?? 0, times, values } : null;
+}
 
-/** Fold a newer monitor for the same call into the older one: latest test state, every step once. */
+function sameStep(a: MonitorStep | undefined, b: MonitorStep) {
+  return (
+    a &&
+    Object.is(a.time, b.time) &&
+    a.rc === b.rc &&
+    a.iterations === b.iterations &&
+    a.norms.length === b.norms.length &&
+    a.norms.every((norm, i) => Object.is(norm, b.norms[i]))
+  );
+}
+
+/** Merge deltas by ordinal. A final report replaces the live step history. */
 export function mergeMonitor(
   old: AnalyzeMonitor | null | undefined,
   next: AnalyzeMonitor | null | undefined,
+  final = false,
 ) {
   if (!next) return old ?? null;
-  if (!old) return next;
-  const seen = new Set(old.steps.map(stepKey));
-  const added = next.steps.filter((s) => !seen.has(stepKey(s)));
-  const all = added.length ? [...old.steps, ...added] : old.steps;
-  const dropped = Math.max(0, all.length - MAX_STEPS);
+  const previous = !final && old ? old.steps : [];
+  let steps = previous;
+  if (next.steps.length) {
+    const first = previous[0]?.step ?? 1;
+    const last = previous.at(-1)?.step ?? 0;
+    const added = next.steps.filter((step) => step.step >= first || !(old?.omittedSteps && !final));
+    const ascending = added.every((step, i) => step.step > (added[i - 1]?.step ?? last));
+    if (ascending) {
+      if (added.length) steps = [...previous, ...added];
+    } else {
+      const byStep = new Map(previous.map((step) => [step.step, step]));
+      let changed = false;
+      for (const step of added) {
+        if (sameStep(byStep.get(step.step), step)) continue;
+        byStep.set(step.step, step);
+        changed = true;
+      }
+      if (changed) steps = [...byStep.values()].sort((a, b) => a.step - b.step);
+    }
+  }
+  const dropped = Math.max(0, steps.length - MAX_STEPS);
+  const motions = mergeMotions(old?.motions ?? [], next.motions);
   return {
     ...next,
-    algorithm: next.algorithm ?? old.algorithm,
-    test: next.test ?? old.test,
-    tolerance: next.tolerance ?? old.tolerance,
-    steps: dropped ? all.slice(dropped) : all,
-    omittedSteps: Math.max(old.omittedSteps ?? 0, next.omittedSteps ?? 0) + dropped,
-    motion: mergeMotion(old.motion, next.motion),
+    algorithm: next.algorithm ?? old?.algorithm ?? null,
+    test: next.test ?? old?.test ?? null,
+    tolerance: next.tolerance ?? old?.tolerance ?? null,
+    iterations: final
+      ? next.iterations
+      : (next.iterations ?? steps.at(-1)?.iterations ?? old?.iterations ?? null),
+    norms: final || next.norms.length ? next.norms : (steps.at(-1)?.norms ?? old?.norms ?? []),
+    steps: dropped ? steps.slice(dropped) : steps,
+    omittedSteps: Math.max(final ? 0 : (old?.omittedSteps ?? 0), next.omittedSteps) + dropped,
+    motions,
+    motion:
+      motions.find((channel) => channel.axis === (next.motion ?? old?.motion)?.axis) ?? motions[0] ?? null,
   };
 }
 
-/** Merge motion samples (per committed step or per call boundary) into one ascending series. A later
- * sample at the same time wins. */
-export function mergeMotion(a: MonitorMotion | null | undefined, b: MonitorMotion | null | undefined) {
-  if (!b) return a ?? null;
-  if (!a || a.axis !== b.axis) a = { axis: b.axis, times: [], values: [] };
-  const at = new Map<number, number>();
-  for (let i = 0; i < a.times.length; i++) at.set(a.times[i], a.values[i]);
+/** Fold samples by axis and time. The last value reported for a time wins. */
+export function mergeMotions(previous: MonitorMotion[], incoming: MonitorMotion[]): MonitorMotion[] {
+  if (!incoming.length) return previous;
+  const channels = new Map(previous.map((channel) => [channel.axis, channel]));
   let changed = false;
-  for (let i = 0; i < b.times.length; i++)
-    if (at.get(b.times[i]) !== b.values[i]) {
-      at.set(b.times[i], b.values[i]);
-      changed = true;
-    }
-  if (!changed) return a;
-  const times = [...at.keys()].sort((x, y) => x - y).slice(-MAX_MOTION);
-  return { axis: a.axis, times, values: times.map((t) => at.get(t) as number) };
+  for (const channel of incoming) {
+    const old = channels.get(channel.axis);
+    const next = mergeMotion(old, channel);
+    if (next === old) continue;
+    channels.set(channel.axis, next);
+    changed = true;
+  }
+  return changed ? [...channels.values()].sort((a, b) => a.axis - b.axis) : previous;
 }
+
+export function mergeMotion(old: MonitorMotion | null | undefined, next: MonitorMotion): MonitorMotion {
+  if (old?.axis !== next.axis) old = undefined;
+  const last = old?.times.at(-1) ?? -Infinity;
+  if (next.times.every((t, i) => t > (next.times[i - 1] ?? last))) {
+    return old
+      ? {
+          axis: next.axis,
+          times: [...old.times, ...next.times].slice(-MAX_MOTION),
+          values: [...old.values, ...next.values].slice(-MAX_MOTION),
+        }
+      : next.times.length > MAX_MOTION
+        ? { axis: next.axis, times: next.times.slice(-MAX_MOTION), values: next.values.slice(-MAX_MOTION) }
+        : next;
+  }
+  const at = new Map<number, number>();
+  old?.times.forEach((t, i) => at.set(t, old.values[i]));
+  next.times.forEach((t, i) => at.set(t, next.values[i]));
+  const times = [...at.keys()].sort((a, b) => a - b).slice(-MAX_MOTION);
+  const values = times.map((t) => at.get(t)!);
+  if (
+    old &&
+    times.length === old.times.length &&
+    times.every((t, i) => t === old.times[i] && values[i] === old.values[i])
+  )
+    return old;
+  return { axis: next.axis, times, values };
+}
+
+export const motionAxisLabel = (axis: number) => ["X", "Y", "Z"][axis] ?? `Axis ${axis}`;
 
 /** The committed steps of a monitor, oldest first. Excludes a legacy failed-step entry. */
 export function committedSteps(m: AnalyzeMonitor | null | undefined): MonitorStep[] {

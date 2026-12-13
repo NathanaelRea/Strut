@@ -3,7 +3,7 @@
 
 export type Vec3 = [number, number, number];
 /** A cut plane. The cut keeps the side its normal points to (the positive side). */
-export type CutPlane = { normal: number[]; point: number[] };
+export type CutPlane = { normal: number[]; point: number[]; continuum?: "mean"; elements?: number[] };
 type Geometry = {
   nodeIds: ArrayLike<number>;
   coords: ArrayLike<number>;
@@ -56,6 +56,7 @@ function tidy(v: Vec3): Vec3 {
   return v.map((x) => (Math.abs(x) < 1e-9 ? 0 : Math.abs(Math.abs(x) - 1) < 1e-9 ? Math.sign(x) : x)) as Vec3;
 }
 export const flipPlane = (plane: CutPlane): CutPlane => ({
+  ...plane,
   normal: plane.normal.map((v) => (v === 0 ? 0 : -v)),
   point: [...plane.point],
 });
@@ -64,7 +65,7 @@ export function validPlane(plane: CutPlane | null | undefined): CutPlane | null 
   if (!plane || plane.normal?.length !== 3 || plane.point?.length !== 3) return null;
   if (![...plane.normal, ...plane.point].every(Number.isFinite)) return null;
   const normal = unit(plane.normal);
-  return normal ? { normal, point: [...plane.point] } : null;
+  return normal ? { ...plane, normal, point: [...plane.point] } : null;
 }
 /** The axis whose unit vector the plane normal is, or -1. Axis planes keep their own request. */
 export function planeAxis(plane: CutPlane) {
@@ -99,6 +100,8 @@ export type PlaneCrossing = {
   /** Parameter from node i to node j for line members. */
   t?: number;
   member: boolean;
+  segment?: Vec3[];
+  recovered?: boolean;
 };
 export type PlaneClassification = {
   /** Elements on the positive side touching the plane at nodes: their end forces there count. */
@@ -134,8 +137,12 @@ export function classifyPlane(
   const ends: number[] = [],
     nodes = new Set<number>(),
     crossings: PlaneCrossing[] = [];
+  // Adjacent shells share one intersection on their common edge. Count
+  // it once in the wall centroid, even when edge orientations are reversed.
+  const edgeHits = new Map<string, Vec3>();
+  const included = plane.elements && new Set(plane.elements);
   for (const e of g.elements) {
-    if (scope && !scope.has(e.id)) continue;
+    if ((included && !included.has(e.id)) || (scope && !scope.has(e.id))) continue;
     const d = e.nodes.map(distance);
     if (d.some((v) => !Number.isFinite(v))) continue;
     const hi = Math.max(...d),
@@ -159,25 +166,50 @@ export function classifyPlane(
     } else {
       const hits: Vec3[] = [];
       const n = e.nodes.length;
-      for (let i = 0; i < n; i++) {
-        const j = (i + 1) % n;
+      const brick = n === 8 && /brick/i.test(e.type);
+      const tetra = n === 4 && /tetra/i.test(e.type);
+      const edges = Array.from({ length: n }, (_, i) => [
+        i,
+        brick ? 4 * Math.floor(i / 4) + ((i + 1) % 4) : (i + 1) % n,
+      ]);
+      if (brick) for (let i = 0; i < 4; i++) edges.push([i, i + 4]);
+      if (tetra) edges.push([0, 2], [1, 3]);
+      for (const [i, j] of edges) {
         if ((d[i] < -tolerance && d[j] > tolerance) || (d[i] > tolerance && d[j] < -tolerance)) {
           const a = xyz.get(e.nodes[i]),
             b = xyz.get(e.nodes[j]);
-          hits.push(add(a, scale(sub(b, a), d[i] / (d[i] - d[j]))));
-        } else if (Math.abs(d[i]) <= tolerance) hits.push(xyz.get(e.nodes[i]));
+          const u = e.nodes[i],
+            v = e.nodes[j];
+          const key = Math.min(u, v) + "/" + Math.max(u, v);
+          if (!edgeHits.has(key)) edgeHits.set(key, add(a, scale(sub(b, a), d[i] / (d[i] - d[j]))));
+          hits.push(edgeHits.get(key));
+        } else if (Math.abs(d[i]) <= tolerance && !hits.includes(xyz.get(e.nodes[i])))
+          hits.push(xyz.get(e.nodes[i]));
       }
       const point = hits.length ? mean(hits) : mean(e.nodes.map((tag) => xyz.get(tag)));
-      crossings.push({ element: e.id, type: e.type, member, point });
+      const recovered =
+        plane.continuum === "mean" &&
+        (brick || tetra || ((n === 3 || n === 4) && (isShell(e) || /quad/i.test(e.type))));
+      crossings.push({
+        element: e.id,
+        type: e.type,
+        member,
+        point,
+        recovered,
+        segment: isShell(e) ? hits : undefined,
+      });
     }
   }
-  const points = [...[...nodes].map((tag) => xyz.get(tag)), ...crossings.map((c) => c.point)];
+  const points = [
+    ...[...nodes].map((tag) => xyz.get(tag)),
+    ...crossings.flatMap((c) => c.segment ?? [c.point]),
+  ];
   return {
     ends,
     nodes: [...nodes],
     crossings,
-    unsupported: crossings.filter((c) => !c.member),
-    points,
+    unsupported: crossings.filter((c) => !c.member && !c.recovered),
+    points: [...new Set(points)],
   };
 }
 export function mean(points: ArrayLike<number>[]): Vec3 {
@@ -398,4 +430,43 @@ export function wallForces(
     Mo: dot(m, frame.length),
     T: dot(m, frame.normal),
   };
+}
+
+/** Partition wall faces at a cut into connected coplanar panels. Sharing a
+ * corner alone is insufficient; a common mesh edge provides continuity.
+ * A faceted curved wall therefore has one local frame per straight panel. */
+export function wallPanels(g: Geometry, tags: number[]) {
+  const active = new Set(tags),
+    xyz = nodeCoordinates(g);
+  const parent = new Map<number, number>();
+  const edges = new Map<string, { id: number; normal: Vec3 }[]>();
+  function root(tag: number) {
+    let id = tag;
+    while (parent.get(id) !== id) id = parent.get(id);
+    parent.set(tag, id);
+    return id;
+  }
+  for (const e of g.elements) {
+    if (!active.has(e.id) || !isShell(e)) continue;
+    const [a, b, c] = e.nodes.map((t) => xyz.get(t));
+    const normal = unit(cross(sub(b, a), sub(c, a)));
+    if (!normal) continue;
+    parent.set(e.id, e.id);
+    e.nodes.forEach((n, i) => {
+      const m = e.nodes[(i + 1) % e.nodes.length],
+        key = Math.min(n, m) + "/" + Math.max(n, m);
+      const neighbors = edges.get(key) ?? [];
+      for (const neighbor of neighbors)
+        if (Math.abs(dot(neighbor.normal, normal)) > 1 - 1e-10) parent.set(root(e.id), root(neighbor.id));
+      neighbors.push({ id: e.id, normal });
+      edges.set(key, neighbors);
+    });
+  }
+  const groups = new Map<number, number[]>();
+  for (const tag of parent.keys()) {
+    const id = root(tag);
+    if (!groups.has(id)) groups.set(id, []);
+    groups.get(id).push(tag);
+  }
+  return [...groups.values()];
 }

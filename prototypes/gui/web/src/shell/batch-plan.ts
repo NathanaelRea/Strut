@@ -16,7 +16,7 @@ const NUMBER = /^[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$/;
 export type Parameters = Record<string, number>;
 export type SweepAxis = { name: string; values: number[] };
 export type SweepMode = "grid" | "zip";
-export type BatchJob = { key: string; path: string; parameters?: Parameters; label: string };
+export type BatchJob = { key: string; path: string; parameters?: Parameters; label: string; study?: string };
 
 /** Unique {{name}} tokens in first-appearance order. */
 export function templateTokens(text: string): string[] {
