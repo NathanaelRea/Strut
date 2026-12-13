@@ -775,7 +775,7 @@ export function createProfile(app, { prefs, savePrefs }) {
         ...(peakDrift ? dirs.map((_, q) => (k ? peakDrift[k - 1][q].value : null)) : []),
       ]),
     );
-    return [...app.exportHeader({ fields: ["nodeDisplacement"] }), ui.toCSV(rows)].join("\n");
+    return ui.toCSV(rows);
   }
 
   return {

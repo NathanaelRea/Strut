@@ -7,11 +7,10 @@ const roof = (t: number) => 0.1 * Math.exp(-t) * Math.sin(10 * t);
 async function csv(page: Page, button: Locator) {
   const download = page.waitForEvent("download");
   await button.click();
-  const lines = (await readFile(await (await download).path(), "utf8")).trim().split(/\r?\n/);
-  const start = lines.findIndex((l) => l.startsWith("frame,"));
-  expect(start).toBeGreaterThanOrEqual(0);
-  const header = lines[start].split(",");
-  return lines.slice(start + 1).map((l) => {
+  const lines = (await readFile(await (await download).path(), "utf8")).trimEnd().split(/\r?\n/);
+  expect(lines[0]).toMatch(/^frame,/);
+  const header = lines[0].split(",");
+  return lines.slice(1).map((l) => {
     const cells = l.split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/);
     expect(cells).toHaveLength(header.length);
     return Object.fromEntries(header.map((key, i) => [key, cells[i]]));

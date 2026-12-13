@@ -1,4 +1,4 @@
-import { download, toCSV } from "../../ui/index.js";
+import { download } from "../../ui/index.js";
 
 export const frameKeys = [
   "frame",
@@ -22,9 +22,6 @@ export function frameValues(app, frame) {
     cols.time ?? "",
     cols.patternFactors ? JSON.stringify(cols.patternFactors) : "",
   ];
-}
-export function writeCSV(app, filename, extra, rows) {
-  download(filename + ".csv", app.exportHeader(extra).join("\r\n") + "\r\n" + toCSV(rows));
 }
 export function writePNG(canvas, filename, header) {
   const out = document.createElement("canvas"),

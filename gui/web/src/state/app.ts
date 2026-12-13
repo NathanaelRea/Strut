@@ -2039,7 +2039,7 @@ export function createApp(
         pending: ranges.size,
       }),
     },
-    /** Provenance lines for CSV exports from the displayed run. */
+    /** Provenance lines for exported images and copied mode tables. */
     exportHeader(
       extra: Record<string, unknown> & {
         context?: string;

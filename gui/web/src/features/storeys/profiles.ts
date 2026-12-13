@@ -25,7 +25,7 @@ import {
   selectLevel,
   units,
 } from "./common.js";
-import { frameKeys, frameValues, stem, writeCSV, writePNG } from "./export.js";
+import { frameKeys, frameValues, stem, writePNG } from "./export.js";
 import { editDatum, datumLabel } from "./common.js";
 
 const quantities = [
@@ -680,22 +680,7 @@ export function profiles(app, host, controls, refresh, hasForces) {
           }
         }
     const thinned = envelope && profile.coverage?.interval > 1;
-    writeCSV(
-      app,
-      stem(app, thinned ? "storeys-thinned" : "storeys", envelope),
-      {
-        fields: ["elementForce", "nodeDisplacement"],
-        datum: datum(),
-        "force history": coverage("shear"),
-        "displacement history": coverage("displacement"),
-        "force result":
-          !envelope && !profile.rows.some((r) => r.shear)
-            ? "No force or moment recorded at this frame"
-            : coverage("shear", profile),
-        "result mode": thinned ? "envelope · thinned force history" : envelope ? "envelope" : "step",
-      },
-      rows,
-    );
+    ui.download(stem(app, thinned ? "storeys-thinned" : "storeys", envelope) + ".csv", ui.toCSV(rows));
   }
   async function png() {
     const envelope = lastMode === "envelope";

@@ -114,10 +114,7 @@ function saveModes(app) {
   const s = app.getState(),
     { list, columns } = table(s);
   if (!list.length) return;
-  ui.download(
-    (s.script?.name ?? "model").replace(/\.[^.]+$/, "") + "-modes.csv",
-    [...modeHeader(app), ui.toCSV(list, columns)].join("\n"),
-  );
+  ui.download((s.script?.name ?? "model").replace(/\.[^.]+$/, "") + "-modes.csv", ui.toCSV(list, columns));
 }
 
 // Keep timings local to the same model, engine and requested mode count.

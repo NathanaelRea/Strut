@@ -1,6 +1,6 @@
 import { resultDomainKey } from "../../state/app.js";
 import type { Feature } from "../registry.js";
-import { writeCSV, writePNG, frameKeys, frameValues } from "./export.js";
+import { writePNG, frameKeys, frameValues } from "./export.js";
 import * as ui from "../../ui/index.js";
 import { DIAGRAM_COMPONENTS, DIAGRAM_SIGN } from "../../state/engineering.js";
 import { orderedMembers } from "./data.js";
@@ -342,18 +342,13 @@ function mount(el, app) {
               c,
             ]);
         }
-    writeCSV(
-      app,
-      filename(env, at),
-      { ...extra(dataSource), "result mode": env ? "envelope" : "step" },
-      data,
-    );
+    ui.download(filename(env, at) + ".csv", ui.toCSV(data));
   }
   const filename = (env = !!rows[0]?.min, at = app.getPlayhead().frame) =>
     app.exportStem(
       "member-" + chain.map((e) => e.id).join("-") + "-" + (env ? "envelope" : "F" + address(at)),
     );
-  const extra = (source = diagrams) => ({
+  const extra = () => ({
     fields: [
       "memberForce",
       ...app
@@ -362,8 +357,8 @@ function mount(el, app) {
         .map((f) => f.id),
     ],
     member: chain.map((e) => e.id),
-    "stations per member": source.map((d) => d.stations.length),
-    interior: source.map((d) => d.interior ?? "interpolated"),
+    "stations per member": diagrams.map((d) => d.stations.length),
+    interior: diagrams.map((d) => d.interior ?? "interpolated"),
   });
   async function png() {
     if (!charts.size) return;

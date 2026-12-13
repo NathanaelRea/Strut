@@ -1039,16 +1039,6 @@ export function createCompare(app, { prefs, savePrefs }) {
   setTab(tab);
 
   /* ------------------------------------------------------------------ export */
-  function header(extra: Record<string, unknown> = {}) {
-    const b = store.get();
-    return app.exportHeader({
-      context: "comparison",
-      baseline: b ? `${b.label} (${b.runId})` : "none",
-      "baseline units": b?.units ?? "",
-      "frame matching": sync,
-      ...extra,
-    });
-  }
   function exportCSV() {
     const b = store.get();
     if (!b) return;
@@ -1096,7 +1086,7 @@ export function createCompare(app, { prefs, savePrefs }) {
           r.node,
           r.node,
         ]);
-      ui.download("envelope-comparison.csv", [...header(), ui.toCSV(rows)].join("\n"));
+      ui.download("envelope-comparison.csv", ui.toCSV(rows));
       return;
     }
     // Histories (and viewports): every baseline series with the current run's value at each baseline x.
@@ -1126,7 +1116,7 @@ export function createCompare(app, { prefs, savePrefs }) {
         ]);
       }
     }
-    ui.download("history-comparison.csv", [...header(), ui.toCSV(rows)].join("\n"));
+    ui.download("history-comparison.csv", ui.toCSV(rows));
   }
   async function exportPNG() {
     if (tab === "histories" && overlays.size) {

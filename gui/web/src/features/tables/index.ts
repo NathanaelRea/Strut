@@ -1208,26 +1208,8 @@ function mount(root, app) {
             get: (i) => csvValue(app.exportColumns(c.frame(i))[key]),
           });
       }
-    const fields = modal
-      ? []
-      : tab === "nodes"
-        ? ["nodeDisplacement", ...(v.columns.some((c) => c.result) ? ["nodeRotation"] : [])]
-        : [tab === "elements" ? elementField(s) : "supportReaction"];
     const suffix = tab + (modal ? "-mode" + s.modes.active : at) + (which === "all" ? "" : "-" + which);
-    ui.download(
-      app.exportStem(suffix) + ".csv",
-      [
-        ...app.exportHeader({
-          fields,
-          ...(source === "envelope" &&
-            !modal && {
-              "envelope coverage": Object.fromEntries(fields.map((id) => [id, app.fieldCoverage(id, true)])),
-            }),
-          "result mode": modal ? "mode " + s.modes.active : source,
-        }),
-        ui.toCSV(rows, cols),
-      ].join("\n"),
-    );
+    ui.download(app.exportStem(suffix) + ".csv", ui.toCSV(rows, cols));
   }
   function copySelection() {
     const v = views[tab];
