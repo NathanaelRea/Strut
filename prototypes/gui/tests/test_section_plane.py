@@ -109,7 +109,65 @@ class SectionPlaneTest(TestCase):
         self.run.reaction_data[-2] = 26
         self.assertAlmostEqual(self.run.last_nodal_balance()["relative"], 0.1)
         self.run.details.transient = True
-        self.assertIsNone(self.run.last_nodal_balance())
+        balance = self.run.last_nodal_balance()
+        self.assertEqual(balance["status"], "unavailable")
+        self.assertIn("support reaction", balance["reason"])
+
+    def test_transient_beam_balances_member_load_and_changing_end_actions(self):
+        self.run.details.transient = True
+        # Point load scales with time. The free-end resisting force and couple
+        # vary independently, as they can in a transient displacement history.
+        self.loads(("-beamPoint", "5", ".8"))
+        self.forces((0, -8, -72, 0, 3, 2), (0, -8, -63, 0, -2, 3))
+        result = self.cut(about=(4, 0, 0))
+        self.assertEqual(
+            result["rows"],
+            [
+                {"frame": 3, "time": 1, "force": [0, -8, 0], "moment": [0, 0, -40]},
+                {"frame": 4, "time": 2, "force": [0, -8, 0], "moment": [0, 0, -31]},
+            ],
+        )
+
+    def test_transient_truss_reports_changing_axial_force(self):
+        self.run.details.transient = True
+        self.run.details.elements[1]["type"] = "Truss"
+        self.forces((-7, 0, 7, 0), (2, 0, -2, 0), components=("Fx", "Fy"))
+        self.assertEqual(
+            self.cut(about=(4, 1, 0))["rows"],
+            [
+                {"frame": 3, "time": 1, "force": [-7, 0, 0], "moment": [0, 0, -7]},
+                {"frame": 4, "time": 2, "force": [2, 0, 0], "moment": [0, 0, 2]},
+            ],
+        )
+
+    def test_transient_cut_checks_balance_at_each_frame(self):
+        self.run.details.transient = True
+        self.forces((0, -3, -30, 0, 3, 0), (0, -3, -30, 0, 4, 0))
+        self.assertEqual(self.cut(count=1)["rows"][0]["force"], [0, -3, 0])
+        with self.assertRaisesRegex(ValueError, "end forces do not balance"):
+            self.cut()
+
+    def test_transient_cut_rejects_unresolved_member_load_factors(self):
+        self.run.details.transient = True
+        self.loads(("-beamPoint", "5", ".8"))
+        self.run.member_load_stages[0]["loads"][0]["series"] = "Path"
+        self.forces((0, -5, -40, 0, 0, 0))
+        with self.assertRaisesRegex(ValueError, "lacks supported member load factors"):
+            self.cut()
+
+    def test_interior_cut_rejects_nonfinite_resisting_force(self):
+        self.forces((float("nan"), 0, 0, 0, 0, 0))
+        with self.assertRaisesRegex(ValueError, "nonfinite global end forces"):
+            self.cut()
+
+    def test_interior_cut_rejects_member_with_joint_offsets(self):
+        self.run.details.properties = {
+            "transforms": [{"tag": 1, "type": "LinearCrdTransf2d", "iOffset": [0, 1]}]
+        }
+        self.run.details.elements[1]["props"] = {"crdTransformation": "1"}
+        self.forces((0, -3, -30, 0, 3, 0))
+        with self.assertRaisesRegex(ValueError, "unsupported member offsets"):
+            self.cut()
 
     def test_plane_scope_ignores_unrecorded_neighbors(self):
         self.forces((-3, 0, 0, 3, 0, 0))
@@ -232,3 +290,124 @@ exit
             self.cut()
         with self.assertRaisesRegex(ValueError, "normal must be nonzero"):
             self.cut(normal=(0, 0, 0))
+
+    def continuum(self, kind, points, forces):
+        model = self.run.details
+        model.geometry.ndm = 3
+        model.nodes = {i: {"coords": p} for i, p in enumerate(points, 1)}
+        tags = list(model.nodes)
+        model.elements[1] = {"type": kind, "nodes": tags}
+        names = ("Fx", "Fy", "Fz", "Mx", "My", "Mz")[: len(forces[0])]
+        self.capture(
+            "elementForce",
+            [f"{i}:{n}" for i in range(len(tags)) for n in names],
+            [[v for f in forces for v in f]],
+            nodes=tags,
+        )
+
+    def test_shell_average_membrane_and_bending_cut(self):
+        # Two-unit wide wall, uniform membrane force 6 and couple 3 per unit width.
+        self.continuum(
+            "ShellMITC4",
+            [(0, 0, 0), (2, 0, 0), (2, 0, 4), (0, 0, 4)],
+            [(0, 0, 6, 0, 3, 0)] * 2 + [(0, 0, -6, 0, -3, 0)] * 2,
+        )
+        plane = {"normal": [0, 1, 1], "point": [0, 0, 1]}
+        with self.assertRaisesRegex(ValueError, "unsupported"):
+            self.run.section_cut({"plane": plane})
+        result = self.run.section_cut({"plane": {**plane, "continuum": "mean"}})
+        self.assertEqual(result["meanStressElements"], [1])
+        self.assertAlmostEqual(result["rows"][0]["force"][2], 12)
+        self.assertAlmostEqual(result["rows"][0]["moment"][1], 6 - 12)
+        reverse = self.run.section_cut(
+            {
+                "plane": {**plane, "continuum": "mean", "normal": [0, -1, -1]},
+                "reference": {"mode": "centroid"},
+            }
+        )
+        self.assertEqual(reverse["about"], [1, 0, 1])
+        self.assertAlmostEqual(reverse["rows"][0]["moment"][1], -6)
+
+    def test_brick_oblique_section_under_constant_stress(self):
+        points = [
+            (x, y, z) for z in (0, 1) for x, y in ((0, 0), (1, 0), (1, 1), (0, 1))
+        ]
+        self.continuum("stdBrick", points, [(2 * x - 1, 0, 0) for x, y, z in points])
+        # x+y=.5 clips half the projected face area. sigma_xx = 4.
+        r = self.run.section_cut(
+            {"plane": {"normal": [1, 1, 0], "point": [0.5, 0, 0], "continuum": "mean"}}
+        )
+        row = r["rows"][0]
+        self.assertAlmostEqual(row["force"][0], -2)
+        self.assertAlmostEqual(row["moment"][1], -1)
+        self.assertAlmostEqual(row["moment"][2], 0.5)
+
+    def test_tetra_section_shrinks_with_height(self):
+        self.continuum(
+            "FourNodeTetrahedron",
+            [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)],
+            [(0, 0, -1), (0, 0, 0), (0, 0, 0), (0, 0, 1)],
+        )
+        for z in (0.25, 0.5, 0.75):
+            r = self.run.section_cut(
+                {
+                    "plane": {
+                        "normal": [0, 0, 1],
+                        "point": [0, 0, z],
+                        "continuum": "mean",
+                    }
+                }
+            )
+            self.assertAlmostEqual(r["rows"][0]["force"][2], -3 * (1 - z) ** 2)
+
+    def test_unbalanced_solid_load_is_not_recovered(self):
+        self.continuum(
+            "FourNodeTetrahedron",
+            [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)],
+            [(0, 0, 1)] * 4,
+        )
+        with self.assertRaisesRegex(ValueError, "self-equilibrated"):
+            self.run.section_cut(
+                {
+                    "plane": {
+                        "normal": [0, 0, 1],
+                        "point": [0, 0, 0.5],
+                        "continuum": "mean",
+                    }
+                }
+            )
+
+    def test_warped_shell_and_nonaffine_brick_are_rejected(self):
+        plane = {"normal": [0, 0, 1], "point": [0, 0, 0.5], "continuum": "mean"}
+        self.continuum(
+            "ShellMITC4", [(0, 0, 0), (1, 0, 0), (1, 0, 1), (0, 0.1, 1)], [(0,) * 6] * 4
+        )
+        with self.assertRaisesRegex(ValueError, "must be planar"):
+            self.run.section_cut({"plane": plane})
+        points = [
+            (x, y, z) for z in (0, 1) for x, y in ((0, 0), (1, 0), (1, 1), (0, 1))
+        ]
+        points[6] = (1.1, 1, 1)
+        self.continuum("stdBrick", points, [(0,) * 3] * 8)
+        with self.assertRaisesRegex(ValueError, "affine brick"):
+            self.run.section_cut({"plane": plane})
+
+    def test_missing_continuum_end_is_rejected(self):
+        self.continuum(
+            "ShellMITC4", [(0, 0, 0), (1, 0, 0), (1, 0, 1), (0, 0, 1)], [(0,) * 6] * 4
+        )
+        self.run.fields["elementForce"].entities[1]["components"] = [
+            f"{i}:{component}"
+            for i in range(3)
+            for component in ("Fx", "Fy", "Fz", "Mx", "My", "Mz")
+        ]
+        with self.assertRaisesRegex(ValueError, "lacks complete nodal forces"):
+            self.run.section_cut(
+                {
+                    "plane": {
+                        "normal": [0, 0, 1],
+                        "point": [0, 0, 0.5],
+                        "continuum": "mean",
+                    }
+                }
+            )

@@ -1,7 +1,15 @@
-"""Geometry and positive-side equilibrium for arbitrary section planes."""
+"""Geometry and positive-side equilibrium for arbitrary section planes.
+
+Interior beam and truss cuts use the recorded global resisting end forces at
+each frame, including transient frames. This is the element `forces` response.
+The result does not reconstruct inertia or Rayleigh damping along the member.
+Beam equilibrium includes recorded full-span uniform and point member loads
+with resolvable Constant or Linear factors. Truss equilibrium uses end forces
+alone. Each frame must balance in both force and moment on the model chord.
+"""
 
 from dataclasses import dataclass
-from math import dist, hypot, isclose, isfinite
+from math import atan2, dist, hypot, isclose, isfinite
 
 from .domain import BEAMS, TRUSSES
 
@@ -92,10 +100,15 @@ def plane_terms(run, model, field, tags, plane, tolerance, cut_nodes):
             )
             continue
         kind = element["type"].lower()
+        if len(nodes) >= 3 and plane.get("continuum") == "mean":
+            members.append(
+                continuum_cut(
+                    run, model, field, tag, kind, nodes, ends, normal, distances
+                )
+            )
+            continue
         if len(nodes) != 2 or kind not in BEAMS | TRUSSES:
             raise ValueError(f"Plane cuts through unsupported element {tag} ({kind})")
-        if getattr(model, "transient", False):
-            raise ValueError(f"Element {tag} interior cut requires static results")
         transform = transforms.get(
             str(element.get("props", {}).get("crdTransformation")), {}
         )
@@ -225,11 +238,15 @@ def member_loads(run, cut, stage, step, time, length):
 
 
 def member_result(run, cut, values, stage, step, time, origin):
+    if isinstance(cut, ContinuumCut):
+        return cut.result(values, origin)
     length = dist(*cut.ends)
     loads, used_axes = member_loads(run, cut, stage, step, time, length)
 
     def end_action(end):
         wrench = [values[at] if at is not None else 0 for at in cut.terms[end]]
+        if not all(map(isfinite, wrench)):
+            raise ValueError(f"Element {cut.tag} has nonfinite global end forces")
         return wrench[:3], wrench[3:]
 
     def load_actions(lo, hi):
@@ -260,7 +277,9 @@ def member_result(run, cut, values, stage, step, time, origin):
 
     ends = [(point, *end_action(i)) for i, point in enumerate(cut.ends)]
     force, moment, scale = resultant((*ends, *load_actions(0, 1)), cut.point)
-    if max(hypot(*force), hypot(*moment) / length) > 5e-6 * scale:
+    if not all(map(isfinite, (*force, *moment, scale))) or (
+        max(hypot(*force), hypot(*moment) / length) > 5e-6 * scale
+    ):
         raise ValueError(
             f"Element {cut.tag} end forces do not balance its member loads"
         )
@@ -268,3 +287,163 @@ def member_result(run, cut, values, stage, step, time, origin):
     lo, hi = (cut.ratio, 1) if cut.positive else (0, cut.ratio)
     force, moment, _ = resultant((ends[cut.positive], *load_actions(lo, hi)), origin)
     return [-v for v in force], [-v for v in moment], used_axes
+
+
+def dot(a, b):
+    return sum(x * y for x, y in zip(a, b, strict=True))
+
+
+def mean(points):
+    return tuple(sum(c) / len(points) for c in zip(*points, strict=True))
+
+
+def normalized(v):
+    length = hypot(*v)
+    if not length:
+        raise ValueError("Degenerate cut geometry")
+    return tuple(x / length for x in v)
+
+
+def polygon_section(points, normal):
+    """Area and centroid of a convex planar section, triangulated about an interior point."""
+    center = mean(points)
+    u = normalized(difference(points[0], center))
+    v = cross(normal, u)
+
+    def angle(p):
+        r = difference(p, center)
+        return atan2(dot(v, r), dot(u, r))
+
+    ring = sorted(points, key=angle)
+    area = 0
+    centroid = [0.0] * 3
+    for a, b in zip(ring, ring[1:] + ring[:1], strict=True):
+        weight = hypot(*cross(difference(a, center), difference(b, center))) / 2
+        area += weight
+        for i, x in enumerate(mean([center, a, b])):
+            centroid[i] += x * weight
+    if not area:
+        raise ValueError("Degenerate solid section")
+    return area, tuple(x / area for x in centroid)
+
+
+@dataclass(frozen=True)
+class ContinuumCut:
+    """Constant-resultant recovery by virtual work on a linear displacement field.
+
+    For nodal translations u_i = (x_i - center) dot n, internal work is
+    measure * mean(stress) @ n. Use the section measure and the negative
+    co-normal to get the force on the kept side. Apply the same first moment
+    to shell nodal couples. This cannot resolve stress gradients.
+    """
+
+    tag: int
+    point: tuple
+    weights: tuple
+    terms: tuple
+    size: float
+
+    def result(self, values, origin):
+        wrench = [0.0] * 6
+        total = [0.0] * 6
+        scale = 0
+        for w, (position, offsets) in zip(self.weights, self.terms, strict=True):
+            f = [values[i] if i is not None else 0 for i in offsets]
+            if not all(map(isfinite, f)):
+                raise ValueError(f"Element {self.tag} has nonfinite nodal forces")
+            arm = cross(difference(position, self.point), f[:3])
+            scale = max(scale, hypot(*f[:3]), hypot(*f[3:]) / self.size)
+            for j in range(6):
+                total[j] += f[j] + (arm[j - 3] if j >= 3 else 0)
+                wrench[j] += w * f[j]
+        if max(hypot(*total[:3]), hypot(*total[3:]) / self.size) > max(
+            1e-10, scale * 1e-5
+        ):
+            raise ValueError(
+                f"Element {self.tag} is not self-equilibrated. Use a mesh-edge cut for applied element loads."
+            )
+        lever = cross(difference(self.point, origin), wrench[:3])
+        return (
+            wrench[:3],
+            [m + t for m, t in zip(wrench[3:], lever, strict=True)],
+            False,
+        )
+
+
+def continuum_cut(run, model, field, tag, kind, nodes, ends, normal, distances):
+    n = len(nodes)
+    size = max(dist(ends[0], p) for p in ends)
+    eps = size * 1e-8
+    if not size:
+        raise ValueError(f"Element {tag} is degenerate")
+    a, b, c = ends[:3]
+    ab, ac = difference(b, a), difference(c, a)
+    surface = n in (3, 4) and any(
+        k in kind for k in ("shell", "quad", "mitc", "plate", "dkg")
+    )
+    if surface:
+        axis = normalized(cross(ab, ac))
+        edges = [(i, (i + 1) % n) for i in range(n)]
+        if any(abs(dot(axis, difference(p, a))) > eps for p in ends):
+            raise ValueError(f"Element {tag} must be planar")
+        if any(
+            dot(
+                axis,
+                cross(
+                    difference(ends[j], ends[i]), difference(ends[(j + 1) % n], ends[j])
+                ),
+            )
+            <= 0
+            for i, j in edges
+        ):
+            raise ValueError(f"Element {tag} must be convex")
+        measure, _ = polygon_section(ends, axis)
+        normal = normalized(
+            tuple(x - dot(normal, axis) * y for x, y in zip(normal, axis, strict=True))
+        )
+    elif n == 8 and "brick" in kind:
+        # Restrict the volume and edge mapping to affine eight-node bricks.
+        ad, ae = difference(ends[3], a), difference(ends[4], a)
+        measure = abs(dot(cross(ab, ad), ae))
+        for i, j, k in ((1, 3, 2), (1, 4, 5), (3, 4, 7), (2, 4, 6)):
+            if dist(difference(ends[k], ends[i]), difference(ends[j], a)) > eps:
+                raise ValueError(f"Element {tag} must be an affine brick")
+        edges = [(i, i // 4 * 4 + (i + 1) % 4) for i in range(8)] + [
+            (i, i + 4) for i in range(4)
+        ]
+    elif n == 4 and "tetra" in kind:
+        measure = abs(dot(cross(ab, ac), difference(ends[3], a))) / 6
+        edges = [(i, j) for i in range(4) for j in range(i)]
+    else:
+        raise ValueError(f"Plane cuts through unsupported element {tag} ({kind})")
+    if measure <= 1e-12 * size ** (2 if surface else 3):
+        raise ValueError(f"Element {tag} is degenerate")
+    hits = []
+    for i, j in edges:
+        x, y = distances[i], distances[j]
+        if x * y > 0 or x == y:
+            continue
+        t = x / (x - y)
+        p = tuple(a + t * (b - a) for a, b in zip(ends[i], ends[j], strict=True))
+        if all(dist(q, p) > eps for q in hits):
+            hits.append(p)
+    if (surface and len(hits) != 2) or (not surface and len(hits) < 3):
+        raise ValueError(f"Element {tag} has an unresolved plane intersection")
+    if surface:
+        section, point = dist(*hits), mean(hits)
+    else:
+        section, point = polygon_section(hits, normal)
+    center = mean(ends)
+    weights = tuple(
+        -dot(difference(p, center), normal) * section / measure for p in ends
+    )
+    terms = tuple(
+        term
+        for node in nodes
+        for term in run.cut_terms(model, field, {tag}, {node}, (0, 0, 0))
+    )
+    if len(terms) != n or any(
+        any(i is None for i in offsets[: model.geometry.ndm]) for _, offsets in terms
+    ):
+        raise ValueError(f"Element {tag} lacks complete nodal forces")
+    return ContinuumCut(tag, point, weights, terms, size)

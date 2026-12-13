@@ -962,6 +962,11 @@ class Run:
                 "about": origin,
                 "reference": reference,
                 "terms": len(picks) + len(members),
+                "meanStressElements": [
+                    cut.tag
+                    for cut in members
+                    if isinstance(cut, section_plane.ContinuumCut)
+                ],
                 "dependencies": sorted(dependencies),
                 "coverage": self.coverage(field),
                 "rows": series,
@@ -1968,19 +1973,58 @@ class Run:
             return self.details, self.model_id
 
     def last_nodal_balance(self):
-        """Compare recorded support reactions with known static nodal loads only."""
+        """Compare the final committed reactions with the recorded force terms."""
+        transient = self.details is not None and self.details.transient
+
+        def unavailable(reason):
+            if transient:
+                return {"kind": "transient", "status": "unavailable", "reason": reason}
+            return None
+
+        if self.status != "completed" or self.analyze_failed or not self.details:
+            return unavailable("The analysis did not complete successfully.")
+        # A unique final time identifies a static step even if earlier
+        # reactions were not recorded. Transients also need aligned inertia.
         if (
-            self.status != "completed"
-            or self.analyze_failed
-            or not self.details
-            or self.details.transient
-            or not self.member_load_stages
+            not self.times
             or not self.reaction_data
+            or (
+                len(self.reaction_data) != 4 * len(self.times)
+                and (transient or self.times.count(self.times[-1]) != 1)
+            )
         ):
-            return None
+            return unavailable(
+                "The final support reaction cannot be matched to a frame."
+            )
+        step = len(self.times) - 1
+        time = self.times[step]
+        frame = self.frame_base + step
+        if not self.member_load_stages or self.reaction_data[-4] != time:
+            return unavailable(
+                "Final-frame loads or support reactions are unavailable."
+            )
         stage = self.member_load_stages[-1]
-        if stage.get("loads") or stage.get("memberLoadTime") != self.reaction_data[-4]:
-            return None
+        if stage["start"] > frame or stage.get("memberLoadTime") != time:
+            return unavailable("Applied load factors are unavailable at this frame.")
+        if stage.get("loads"):
+            return unavailable(
+                "Member loads are outside the recorded nodal force balance."
+            )
+        if transient and any(
+            pattern["type"] != "Plain"
+            for pattern in self.details.metadata.get("patterns", ())
+        ):
+            return unavailable(
+                "Excitation and other non-Plain pattern forces cannot be reconstructed."
+            )
+
+        ndm = self.details.geometry.ndm
+        if transient and any(
+            not set(range(1, ndm + 1)).issubset(fix.dofs) for fix in self.geometry.fixed
+        ):
+            return unavailable(
+                "The aggregate reaction includes free directions at partially restrained nodes."
+            )
         factors = stage.get("memberLoadFactors", {})
         applied = [0.0] * 3
         scale = 0.0
@@ -1988,22 +2032,92 @@ class Run:
             for load in node.get("loads", ()):
                 factor = factors.get(str(load["pattern"]))
                 if factor is None:
-                    return None
-                for axis, value in enumerate(
-                    load["values"][: self.details.geometry.ndm]
-                ):
+                    return unavailable(
+                        "A nodal load is missing its final-frame factor."
+                    )
+                for axis, value in enumerate(load["values"][:ndm]):
                     applied[axis] += factor * value
                     scale += abs(factor * value)
-        if not scale or not isfinite(scale):
-            return None
+        reaction = self.reaction_data[-3:]
+        if transient:
+            try:
+                inertia, inertia_scale = self.final_nodal_inertia(step, time)
+            except (FileNotFoundError, StructError, ValueError):
+                return unavailable(
+                    "Matching acceleration and nodal mass are required at every massive free translational DOF."
+                )
+        else:
+            inertia, inertia_scale = [0.0] * 3, 0.0
+
         residual = [
-            a + r for a, r in zip(applied, self.reaction_data[-3:], strict=True)
+            a + r - m for a, r, m in zip(applied, reaction, inertia, strict=True)
         ]
+        scale += inertia_scale
+        if not all(map(isfinite, [scale, *residual])):
+            return unavailable("The recorded force terms are non-finite.")
+        if not transient:
+            if not scale:
+                return None
+            return {
+                "applied": applied,
+                "residual": residual,
+                "relative": max(map(abs, residual)) / scale,
+            }
+
+        scale += sum(map(abs, reaction))
+        if not isfinite(scale):
+            return unavailable("The recorded force scale is non-finite.")
         return {
+            "kind": "transient",
+            "status": "partial",
+            "frame": frame,
+            "time": time,
             "applied": applied,
+            "inertia": inertia,
+            "reaction": reaction.tolist(),
             "residual": residual,
-            "relative": max(map(abs, residual)) / scale,
+            "relative": max(map(abs, residual)) / scale if scale else None,
+            "reason": (
+                "Damping, element inertia and loads outside the captured nodal definitions "
+                "are not accounted for. Equilibrium is unverified."
+            ),
         }
+
+    def final_nodal_inertia(self, step, time):
+        ndm = self.details.geometry.ndm
+        terms = []
+        for tag, node in self.details.nodes.items():
+            mass = node.get("mass", ())
+            if len(mass) < ndm or not all(map(isfinite, mass[:ndm])):
+                raise ValueError("Missing translational nodal mass")
+            for axis in range(ndm):
+                # The plain reaction recorder excludes inertia. A fixed DOF's
+                # inertia cancels when converting the recorded reaction to a
+                # dynamic support reaction and then subtracting total inertia.
+                if mass[axis] and axis + 1 not in node.get("fixed", ()):
+                    terms.append((tag, axis, mass[axis]))
+
+        inertia = [0.0] * 3
+        scale = 0.0
+        if terms:
+            field = self.fields.get("nodeAcceleration")
+            if field is None:
+                raise FileNotFoundError("Acceleration is not captured")
+            row = field.row_for_step(step)
+            with field.path.open("rb") as data, field.index_path.open("rb") as index:
+                if field.index_at(index, row) != (step, time):
+                    raise ValueError("Acceleration frame does not match")
+                values = field.values_at(data, row)
+            if len(values) != field.layout.width:
+                raise ValueError("Incomplete acceleration row")
+            for tag, axis, mass in terms:
+                entity = field.entities.get(tag)
+                if entity is None or entity["width"] <= axis:
+                    raise ValueError("Missing nodal acceleration")
+                term = mass * values[entity["offset"] + axis]
+                inertia[axis] += term
+                scale += abs(term)
+        return inertia, scale
 
     def reactions(self):
         with self.condition:
