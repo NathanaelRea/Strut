@@ -5,12 +5,12 @@
 // plot is built only when its inputs change; the playhead moves a single cursor dot, so live runs
 // and scrubbing never rebuild it. When nothing was recorded the card still shows the backbone and
 // offers to capture the quantity on the next run. Everything here reads the app's public APIs only.
+import { backbone, engineeringPoints } from "../../state/material-curve.js";
 import * as ui from "../../ui/index.js";
 
 import { onWidth, px, svg } from "./diagram-common.js";
 
 type Pt = { strain: number; stress: number };
-type Marker = Pt & { label: string; tone: "yield" | "peak" | "crush" | "tension" };
 type Series = {
   key: string;
   field: string;
@@ -37,113 +37,7 @@ const W_MIN = 220,
   T = 20,
   B = 34;
 
-function num(v: unknown): number | null {
-  return typeof v === "number" && Number.isFinite(v) ? v : null;
-}
 const positionKey = (y: number, z: number) => [y, z].map((v) => Number(v.toPrecision(7))).join(",");
-
-/** Engineering points the material's own parameters pin down. No value is invented; a point is
- * emitted only when every parameter it needs was reported, so the markers never guess. */
-function backbone(m): { points: [number, number][]; note: string } | null {
-  if (!m) return null;
-  if (m.cyclicTest?.length) {
-    return {
-      points: m.cyclicTest,
-      note: String(m.type).startsWith("Steel")
-        ? "Strut cyclic test · ±1, 2, 4 × yield strain"
-        : "Strut cyclic test · compression and unloading",
-    };
-  }
-  const t = String(m.type ?? "");
-  if (/^Steel0[12]$/.test(t)) {
-    const E = num(m.E ?? m.E0),
-      fy = num(m.fy ?? m.Fy),
-      b = num(m.b) ?? 0;
-    if (!E || !fy) return null;
-    const ey = fy / E,
-      e = 5 * ey,
-      f = fy + b * E * (e - ey);
-    return {
-      points: [
-        [-e, -f],
-        [-ey, -fy],
-        [ey, fy],
-        [e, f],
-      ],
-      note: "Bilinear backbone",
-    };
-  }
-  if (/^Concrete0[12]$/.test(t)) {
-    const fc = num(m.fc ?? m.fpc),
-      ec = num(m.epsc ?? m.epsc0),
-      fcu = num(m.fcu ?? m.fpcu),
-      ecu = num(m.epscu ?? m.epsU);
-    if (fc == null || !ec) return null;
-    const pts: [number, number][] = [];
-    // Hognestad parabola to the peak, then straight to crushing (compression negative).
-    for (let i = 0; i <= 16; i++) {
-      const e = (ec * i) / 16,
-        r = e / ec;
-      pts.push([e, fc * (2 * r - r * r)]);
-    }
-    if (fcu != null && ecu && Math.abs(ecu) > Math.abs(ec)) pts.push([ecu, fcu]);
-    const ft = num(m.ft),
-      Ets = num(m.Ets);
-    if (ft && Ets) {
-      const Ec = num(m.Ec) ?? (2 * fc) / ec,
-        et = ft / Ec;
-      pts.push([et, ft], [et + ft / Ets, 0]);
-    }
-    pts.sort((a, b) => a[0] - b[0]);
-    return { points: pts, note: ft ? "Envelope with tension softening" : "Compression envelope" };
-  }
-  if (/^Elastic(Material)?$/.test(t)) {
-    const Ep = num(m.Epos ?? m.E),
-      En = num(m.Eneg) ?? Ep;
-    if (!Ep) return null;
-    return {
-      points: [
-        [-1, -En],
-        [0, 0],
-        [1, Ep],
-      ],
-      note: Ep === En ? "Linear elastic" : "Bilinear elastic",
-    };
-  }
-  return null;
-}
-
-function engineeringPoints(m): Marker[] {
-  const t = String(m?.type ?? "");
-  const out: Marker[] = [];
-  if (/^Steel0[12]$/.test(t)) {
-    const E = num(m.E ?? m.E0),
-      fy = num(m.fy ?? m.Fy);
-    if (E && fy) {
-      const ey = fy / E;
-      out.push(
-        { strain: ey, stress: fy, label: "fy", tone: "yield" },
-        { strain: -ey, stress: -fy, label: "fy", tone: "yield" },
-      );
-    }
-    return out;
-  }
-  if (/^Concrete0[12]$/.test(t)) {
-    const fc = num(m.fc ?? m.fpc),
-      ec = num(m.epsc ?? m.epsc0);
-    if (fc != null && ec) out.push({ strain: ec, stress: fc, label: "fc", tone: "peak" });
-    const fcu = num(m.fcu ?? m.fpcu),
-      ecu = num(m.epscu ?? m.epsU);
-    if (fcu != null && ecu) out.push({ strain: ecu, stress: fcu, label: "fcu", tone: "crush" });
-    const ft = num(m.ft);
-    if (ft != null && fc != null && ec) {
-      const Ec = num(m.Ec) ?? (2 * fc) / ec;
-      if (Ec) out.push({ strain: ft / Ec, stress: ft, label: "ft", tone: "tension" });
-    }
-    return out;
-  }
-  return out;
-}
 
 export function createMaterialResponse(app) {
   const el = ui.h("div", { class: "insp-matresp", hidden: true });
@@ -184,7 +78,12 @@ export function createMaterialResponse(app) {
   let geom: { x: (v: number) => number; y: (v: number) => number } | null = null;
   let cursor: SVGElement | null = null;
   let mapPending = false;
-  const sectionsAsked = new Set<string>();
+  let loading = false;
+  let failure = "";
+  // Remember the physical fibre rather than a position in the response list.
+  const choices = new Map<string, string>();
+  let domain = "";
+  const choiceKey = () => JSON.stringify([ctx.elementTag, ctx.materialTag]);
 
   const unitsNow = () => app.getState().view.units;
   const digitsNow = () => app.getState().view.digits;
@@ -199,7 +98,8 @@ export function createMaterialResponse(app) {
     geom = null;
     cursor = null;
     mapPending = false;
-    sectionsAsked.clear();
+    loading = false;
+    failure = "";
   }
 
   // Which recorded series carry the open material. Trusses expose their one material directly;
@@ -237,7 +137,7 @@ export function createMaterialResponse(app) {
           key: p.xField + ":" + y + "," + z,
           field: p.xField,
           label: "IP " + point,
-          location: "(" + ui.formatNumber(y, { digits: 3 }) + ", " + ui.formatNumber(z, { digits: 3 }) + ")",
+          location: "y " + ui.formatNumber(y, { digits: 3 }) + ", z " + ui.formatNumber(z, { digits: 3 }),
           pair,
           radius: Math.hypot(y, z),
         });
@@ -255,35 +155,66 @@ export function createMaterialResponse(app) {
     if (!ctx) return;
     const fibre = !/truss/i.test(ctx.elementType);
     // Ensure the section fibres are loaded so fibre series can be matched to their material.
-    if (fibre && !ctx.sectionFibres.length)
-      for (const tag of ctx.sectionTags)
-        if (!sectionsAsked.has(tag)) {
-          sectionsAsked.add(tag);
-          void app.loadSection(tag); // re-renders the card through the inspector's own subscription
-        }
-    const pairs = (await app.loadResponsePairs(ctx.elementTag, true))?.data?.pairs;
+    if (fibre && !ctx.sectionFibres.length && ctx.sectionTags.length) {
+      const sections = await Promise.all(ctx.sectionTags.map((tag) => app.loadSection(tag)));
+      if (my !== token || !ctx) return;
+      // Populated sections trigger a fresh context through the Inspector.
+      // A failed or unsupported request must not leave a perpetual spinner.
+      if (!sections.some((section) => section?.data?.fibers?.length)) {
+        loading = false;
+        failure = "Fibre geometry unavailable. Recorded fibres cannot be matched to this material.";
+        render();
+        return;
+      }
+    }
+    const cached = app.responsePairs(ctx.elementTag)?.data?.pairs;
+    const available = cached?.some((p) =>
+      fibre ? p.xField.startsWith("fiberStressStrain.") : p.xField === "materialStressStrain",
+    );
+    const pairs = available ? cached : (await app.loadResponsePairs(ctx.elementTag, true))?.data?.pairs;
     if (my !== token || !ctx) return;
-    if (!pairs) {
-      renderStatus();
-      return;
-    }
-    series = buildSeries(pairs);
+    series = pairs ? buildSeries(pairs) : [];
     if (!series.length) {
-      renderStatus();
-      renderControls();
+      loading = false;
+      if (!pairs) failure = "Could not load recorded response channels.";
+      render();
       return;
     }
-    if (chosen >= series.length) chosen = 0;
+    const key = choices.get(choiceKey());
+    chosen = Math.max(
+      0,
+      series.findIndex((item) => item.key === key),
+    );
     await loadChosen(my);
   }
+
   async function loadChosen(my: number) {
     const sr = series[chosen];
     if (!sr || !ctx) return;
+    // The state cache is scoped to this run and domain. Paint a matching
+    // history immediately, even while a longer live history is being read.
+    const cached = app.responseHistory(ctx.elementTag, sr.pair)?.data;
+    if (!history && cached?.frames.length) {
+      history = cached;
+      loading = false;
+      render();
+      tick(app.getPlayhead());
+    }
+    const manifest = app.getState().fields.manifest.data;
+    const count = manifest?.fields.find((field) => field.id === sr.field)?.count;
+    if (history && count === history.frames.length && app.getState().run.status !== "running") return;
     const res = await app.loadPairHistory(ctx.elementTag, sr.pair, true);
     if (my !== token || !ctx || series[chosen] !== sr) return;
-    history = res?.data?.frames.length ? res.data : null;
+    loading = false;
+    failure = res?.status === "error" ? "Could not refresh the recorded history." : "";
+    if (res?.data?.frames.length) history = res.data;
     render();
     tick(app.getPlayhead());
+  }
+
+  function location(sr: Series) {
+    const length = unitsNow().length;
+    return sr.location + (length && sr.field.startsWith("fiber") ? " " + length : "");
   }
 
   function samples(): Pt[] {
@@ -295,6 +226,20 @@ export function createMaterialResponse(app) {
   function render() {
     renderControls();
     if (!ctx) return;
+    const waiting = !history && (loading || mapPending) && app.getState().view.resultMode !== "envelope";
+    host.setAttribute("aria-busy", String(waiting));
+    if (waiting) {
+      // A reference test has different axes and amplitudes. Never show it
+      // as an intermediate frame while a recorded loop is being resolved.
+      cursor = geom = null;
+      reference.hidden = status.hidden = true;
+      status.replaceChildren();
+      const sr = series[chosen];
+      caption.textContent =
+        ctx.materialType + " · tag " + ctx.materialTag + (sr ? " · " + sr.label + " · " + location(sr) : "");
+      host.textContent = mapPending ? "Matching recorded fibres…" : "Loading recorded response…";
+      return;
+    }
     const base = backbone(ctx.materialProp);
     const recorded = samples();
     const envelope = app.getState().view.resultMode === "envelope";
@@ -386,16 +331,12 @@ export function createMaterialResponse(app) {
       g.append(cursor);
     } else cursor = null;
 
-    const plot = svg(
-      "svg",
-      {
-        class: "insp-matresp-svg",
-        viewBox: `0 0 ${width} ${H}`,
-        width: String(width),
-        height: String(H),
-        role: "img",
-        "aria-label": ariaLabel(curve, recorded.length, stressUnit),
-      },
+    const plot =
+      host.querySelector("svg") ?? svg("svg", { class: "insp-matresp-svg", height: H, role: "img" });
+    plot.setAttribute("width", String(width));
+    plot.setAttribute("viewBox", `0 0 ${width} ${H}`);
+    plot.setAttribute("aria-label", ariaLabel(curve, recorded.length, stressUnit));
+    plot.replaceChildren(
       svg(
         "text",
         {
@@ -419,7 +360,7 @@ export function createMaterialResponse(app) {
       ),
       g,
     );
-    host.replaceChildren(plot);
+    if (plot.parentNode !== host) host.replaceChildren(plot);
     renderCaption(curve, recorded.length, envelope, digits, stressUnit);
     renderStatus();
   }
@@ -448,7 +389,7 @@ export function createMaterialResponse(app) {
     if (curve) bits.push("Reference · " + curve.note);
     if (envelope) bits.push("envelope view · switch to step view to trace the recorded loop");
     else if (recordedCount && sr)
-      bits.push("Recorded · " + sr.label + " · " + sr.location + " · " + recordedCount + " samples");
+      bits.push("Recorded · " + sr.label + " · " + location(sr) + " · " + recordedCount + " samples");
     caption.textContent = bits.join("  ·  ");
     caption.title = stressUnit ? "Stress axis in " + stressUnit + "; strain is dimensionless." : "";
   }
@@ -466,12 +407,17 @@ export function createMaterialResponse(app) {
         label: "Recorded fibre",
         size: "sm",
         value: String(chosen),
-        options: series.map((sr, i) => ({ value: String(i), label: sr.label + " " + sr.location })),
+        options: series.map((sr, i) => ({ value: String(i), label: sr.label + " " + location(sr) })),
         onChange: (v) => {
           chosen = Number(v);
+          choices.set(choiceKey(), series[chosen].key);
           history = null;
-          render();
+          failure = "";
+          loading = true;
+          clearTimeout(timer);
+          timer = undefined;
           void loadChosen(++token);
+          if (!history) render();
         },
       });
       destroySelect = select.destroy;
@@ -487,13 +433,18 @@ export function createMaterialResponse(app) {
       status.hidden = true;
       return;
     }
+    if (failure) {
+      status.hidden = false;
+      status.textContent = failure;
+      return;
+    }
     const recorded = history?.frames.length;
     if (recorded && app.getState().view.resultMode !== "envelope") {
       status.hidden = true;
       return;
     }
     const fibre = !/truss/i.test(ctx.elementType);
-    const field = fibre ? "fiberStressStrain.1" : "materialStressStrain";
+    const field = series[chosen]?.field ?? (fibre ? "fiberStressStrain.1" : "materialStressStrain");
     const run = app.getState().run;
     if (!run.id) {
       status.hidden = false;
@@ -587,7 +538,11 @@ export function createMaterialResponse(app) {
     if (id !== identity) {
       identity = id;
       reset();
-      render();
+      const nextDomain = JSON.stringify([run.id, run.firstFrame, s.model.modelId]);
+      if (domain !== nextDomain) {
+        domain = nextDomain;
+        choices.clear();
+      }
       refresh();
     } else {
       render();
@@ -608,16 +563,24 @@ export function createMaterialResponse(app) {
       update(ctx);
       return;
     }
-    const count = s.fields.manifest.data?.fields.find((f) =>
-      /^(fiberStressStrain\.|materialStressStrain)/.test(f.id),
-    )?.count;
-    if (!s.run.id || !count) {
-      renderStatus();
+    const manifest = s.fields.manifest;
+    const truss = /truss/i.test(ctx.elementType);
+    const hasSamples = manifest.data?.fields.some(
+      (f) => f.count && (truss ? f.id === "materialStressStrain" : f.id.startsWith("fiberStressStrain.")),
+    );
+    if (!s.run.id || !hasSamples) {
+      loading = !!s.run.id && !manifest.data && manifest.status !== "error" && s.run.count > s.run.firstFrame;
+      render();
+      tick(app.getPlayhead());
       return;
     }
     const my = token;
     const read = () => {
-      if (ctx && my === token) void (series.length ? loadChosen(my) : loadSeries(my));
+      if (!ctx || my !== token) return;
+      loading = !history;
+      failure = "";
+      void (series.length ? loadChosen(my) : loadSeries(my));
+      if (loading) render();
     };
     if (history && s.run.status === "running") {
       timer ??= setTimeout(() => {
@@ -636,6 +599,7 @@ export function createMaterialResponse(app) {
         s.run.id,
         s.run.firstFrame,
         s.run.status,
+        s.fields.manifest.status,
         s.fields.manifest.data?.status,
         s.fields.manifest.data?.fields
           .filter((f) => /^(fiberStressStrain\.|materialStressStrain)/.test(f.id))

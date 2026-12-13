@@ -357,8 +357,7 @@ export function createDesignCard(app) {
       onClick
         ? {
             type: "button",
-            class: "insp-chip" + (selected ? " is-open" : ""),
-            "aria-expanded": String(selected),
+            class: "insp-chip",
             onClick,
           }
         : { class: "insp-chip is-static" },
@@ -367,13 +366,18 @@ export function createDesignCard(app) {
       prop?.type ? ui.h("span", { class: "insp-chip-type" }, prop.type) : null,
       meta ? ui.h("span", { class: "insp-chip-meta" }, meta) : null,
     );
-    ui.setTip(
-      b,
+    const label =
       `${GROUP_LABEL[ref.group]} ${ref.tag}${prop?.type ? " · " + prop.type : ""}` +
-        (ref.count > 1 ? ` · used at ${ref.count} integration points` : "") +
-        (ref.group === "transforms" ? "" : selected ? " · click to hide" : " · click for details"),
-    );
-    return b;
+      (ref.count > 1 ? ` · used at ${ref.count} integration points` : "");
+    function setOpen(active: boolean) {
+      if (onClick) {
+        b.classList.toggle("is-open", active);
+        b.setAttribute("aria-expanded", String(active));
+      }
+      ui.setTip(b, label + (!onClick ? "" : active ? " · click to hide" : " · click for details"));
+    }
+    setOpen(selected);
+    return { el: b, setOpen };
   }
 
   function build(s, detail, raw: HTMLElement | null) {
@@ -429,38 +433,49 @@ export function createDesignCard(app) {
     for (const k of ELEMENT_KEYS)
       if (typeof props[k] === "number")
         facts.push({ label: k, value: props[k], unit: unitOf(k, s.view.units), title: NAMES[k] ?? k });
-    if (refs.length)
-      parts.push(
-        ui.h(
-          "div",
-          { class: "insp-chips" },
-          refs.map((r) => {
-            const id = r.group + ":" + r.tag;
-            return chip(
-              r,
-              find(r),
-              id === open,
-              r.group === "transforms"
-                ? undefined
-                : () => {
-                    open = open === id ? null : id;
-                    userOpened = true;
-
-                    update(app.getState(), detail, raw, true);
-                  },
-            );
-          }),
-        ),
-      );
-    if (open) {
-      const r = refs.find((x) => x.group + ":" + x.tag === open);
-      if (r)
-        parts.push(
-          r.group === "sections" ? sectionDetail(s, r, find(r)) : materialDetail(s, r, find(r), detail),
-        );
-    } else dropFibre();
-    if (!open || !open.startsWith("materials:")) response.update(null);
-    if (!open || !open.startsWith("sections:")) dropFibre();
+    function detailView() {
+      const r = openable.find((x) => x.group + ":" + x.tag === open);
+      if (r?.group !== "materials") response.update(null);
+      if (r?.group !== "sections") dropFibre();
+      if (!r) return null;
+      const current = app.getState();
+      return r.group === "sections"
+        ? sectionDetail(current, r, find(r))
+        : materialDetail(current, r, find(r), detail);
+    }
+    if (refs.length) {
+      // Swap only the requested detail. The trigger keeps focus, and the
+      // scroll position stays anchored to the same row of controls.
+      const chips = ui.h("div", { class: "insp-chips" });
+      const buttons = refs.map((r) => {
+        const id = r.group + ":" + r.tag;
+        const action = r.group === "transforms" ? undefined : () => switchDetail(id);
+        return { id, ...chip(r, find(r), id === open, action) };
+      });
+      function switchDetail(id: string) {
+        open = open === id ? null : id;
+        userOpened = true;
+        for (const button of buttons) button.setOpen(button.id === open);
+        const old = el.querySelector(":scope > .insp-detail");
+        const next = detailView();
+        if (!next) {
+          old?.remove();
+          return;
+        }
+        if (old) old.replaceWith(next);
+        else chips.after(next);
+        const body = el.closest<HTMLElement>(".insp-body");
+        if (body) {
+          const top = chips.getBoundingClientRect().top - body.getBoundingClientRect().top;
+          const chart = next.querySelector(".insp-matresp-plot, .insp-fibre-canvas, .insp-fibre-placeholder");
+          const bottom = (chart ?? next).getBoundingClientRect().bottom;
+          if (bottom > body.getBoundingClientRect().bottom) body.scrollTop += Math.max(0, top - 4);
+        }
+      }
+      chips.append(...buttons.map((b) => b.el));
+      parts.push(chips);
+    }
+    parts.push(detailView());
     if (facts.length) parts.push(tiles(facts.slice(0, 6), s.view.digits));
     if (raw) {
       const d = ui.h(
@@ -477,7 +492,7 @@ export function createDesignCard(app) {
     return parts;
   }
 
-  function update(s, detail, raw: HTMLElement | null, force = false) {
+  function update(s, detail, raw: HTMLElement | null) {
     const next = [
       detail,
       s.model.properties.data,
@@ -486,7 +501,7 @@ export function createDesignCard(app) {
       s.view.units,
       raw ? raw.textContent : null,
     ];
-    if (!force && key && next.every((v, i) => v === key[i])) return;
+    if (key && next.every((v, i) => v === key[i])) return;
     if (openedFor !== s.selection.primary?.tag) userOpened = false;
     openedFor = s.selection.primary?.tag;
     key = next;

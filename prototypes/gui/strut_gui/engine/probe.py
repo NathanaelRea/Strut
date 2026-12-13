@@ -13,6 +13,7 @@ import sys
 import traceback
 from contextlib import suppress
 from functools import wraps
+from operator import index as integer_index
 from pathlib import Path
 from time import sleep
 from types import ModuleType
@@ -160,6 +161,7 @@ class Probe:
         self.series = {}
         self.regions = {}
         self.recipes = {}
+        self.coupons = {}
         self.section = None
         self.section_bases = {}
         self.springs = {}
@@ -249,6 +251,8 @@ class Probe:
 
     def metadata(self):
         with self.file("metadata", "txt", self.domain).open("w") as stream:
+            for tag, args in self.coupons.items():
+                self.row(stream, "coupon", tag, *args)
             for tag, recipes in self.recipes.items():
                 for name, args in recipes:
                     self.row(stream, "fiber", tag, name, *args)
@@ -502,6 +506,15 @@ class Probe:
             self.wiped()
         elif name == "wipeAnalysis":
             self.algorithm = self.test = ()
+        elif (
+            name == "uniaxialMaterial"
+            and len(args) >= 2
+            and args[0]
+            in ("Hysteretic", "Steel01", "Steel02", "Concrete01", "Concrete02")
+        ):
+            kind, tag, *params = args
+            with suppress(TypeError, ValueError, OverflowError):
+                self.coupons[integer_index(tag)] = (kind, *map(float, params))
         elif name in {"algorithm", "test"}:
             setattr(self, name, args)
         elif name == "analysis":
@@ -605,6 +618,7 @@ def main():
             "loadConst",
             "pattern",
             "region",
+            "uniaxialMaterial",
             "section",
             "patch",
             "layer",

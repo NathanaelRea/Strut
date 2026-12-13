@@ -2,7 +2,15 @@ import { loadMember } from "../../state/member.js";
 import { DIAGRAM_SIGN } from "../../state/engineering.js";
 import { nodeIndex } from "../../state/derived.js";
 import * as ui from "../../ui/index.js";
-import { diagramHead, onWidth, px, quantityPicker, stampText, svg } from "./diagram-common.js";
+import {
+  diagramHead,
+  onWidth,
+  px,
+  quantityPicker,
+  svg,
+  updateSampleStamp,
+  type DiagramStep,
+} from "./diagram-common.js";
 
 type Station = {
   s: number;
@@ -133,9 +141,9 @@ export function memberDiagram({ app, g, element, rows, envelope, held, picked })
     cursorS: number | null = null,
     dead = false,
     inflight = false,
-    missing = false,
     shownAt = -1,
-    wanted: { data: ArrayLike<number>; at: number } | null = null;
+    wanted: { fallback: Model; at: number } | null = null;
+  let step: DiagramStep;
   let geom: {
     x: (s: number) => number;
     y: (v: number) => number;
@@ -537,7 +545,7 @@ export function memberDiagram({ app, g, element, rows, envelope, held, picked })
   async function pump() {
     inflight = true;
     while (wanted && !dead) {
-      const { data, at } = wanted;
+      const { fallback, at } = wanted;
       wanted = null;
       let d = null;
       try {
@@ -546,11 +554,10 @@ export function memberDiagram({ app, g, element, rows, envelope, held, picked })
         d = null;
       }
       if (dead) return;
-      if (missing) continue;
+      if (step.target !== at && (shownAt === step.target || (!wanted && step.state !== "loading"))) continue;
       shownAt = at;
-      model = d && !d.min ? prepare(d, length) : fromEnds(rows, data, length);
-      root.classList.remove("is-held");
-      stamp.textContent = stampText(app, at);
+      model = d && !d.min ? prepare(d, length) : fallback;
+      updateSampleStamp(app, root, stamp, shownAt, step);
       render();
     }
     inflight = false;
@@ -579,19 +586,18 @@ export function memberDiagram({ app, g, element, rows, envelope, held, picked })
 
   return {
     el: root,
+    setStep(next: DiagramStep) {
+      if (envelope || dead) return;
+      step = next;
+      updateSampleStamp(app, root, stamp, shownAt, step);
+    },
     update(data: ArrayLike<number> | null, at: number) {
       if (envelope || dead) return;
-      missing = !data;
-      if (!data) {
+      if (!data || at === shownAt) {
         wanted = null;
-        // Hold the last consistent diagram rather than blanking it.
-        if (model) {
-          root.classList.add("is-held");
-          stamp.textContent = stampText(app, shownAt, "Sample held") + " · no sample at this step";
-        } else stamp.textContent = "No sample at this step";
         return;
       }
-      wanted = { data, at };
+      wanted = { fallback: fromEnds(rows, data, length), at };
       if (!inflight) void pump();
     },
     destroy() {

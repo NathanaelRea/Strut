@@ -123,3 +123,35 @@ export function onWidth(el: HTMLElement, callback: (width: number) => void) {
 export function stampText(app, at: number, prefix = "Sample") {
   return prefix + " · " + (app.frameAddress(at)?.label ?? "frame " + at);
 }
+
+export type DiagramStep = {
+  requested: number;
+  shown: number;
+  target: number;
+  state: "loading" | "missing" | "thinned";
+};
+
+export function updateSampleStamp(app, root: HTMLElement, stamp: HTMLElement, at: number, step: DiagramStep) {
+  const hasSample = at >= 0;
+  const current = hasSample && at === step.shown && at === step.requested;
+
+  const reason =
+    step.requested !== step.shown
+      ? "waiting for " + (app.frameAddress(step.requested)?.label ?? "frame " + step.requested)
+      : step.state === "thinned"
+        ? "thinned history"
+        : step.state === "missing"
+          ? "no sample at this step"
+          : "loading this step";
+  root.classList.toggle("is-held", hasSample && !current);
+  const text = current
+    ? stampText(app, at)
+    : hasSample
+      ? stampText(app, at, "Sample held") + " · " + reason
+      : step.state === "loading"
+        ? "Waiting for sample · " + reason
+        : step.state === "thinned"
+          ? "No sample at this step · thinned history"
+          : "No sample at this step";
+  if (stamp.textContent !== text) stamp.textContent = text;
+}

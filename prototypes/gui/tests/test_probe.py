@@ -18,10 +18,139 @@ from strut_gui.domain import (
     Log,
     Model,
 )
+from strut_gui.engine import DispatchEngine
 from strut_gui.engine.strut_cli import ProbeEngine, StrutCLI
+from strut_gui.engine.strut_py import StrutPython, find_python
 
 
 class ProbeTest(unittest.TestCase):
+    def test_python_material_preview_across_batches(self):
+        interpreter = find_python(None)
+        if interpreter is None:
+            self.skipTest("Strut Python is unavailable")
+        try:
+            tcl = ProbeEngine(StrutCLI(find_strut()))
+        except SystemExit as exc:
+            self.skipTest(str(exc))
+        engine = DispatchEngine(tcl, {".py": ProbeEngine(StrutPython(interpreter))})
+        with TemporaryDirectory() as directory:
+            script = Path(directory) / "coupons.py"
+            script.write_text("""import openseespy.opensees as ops
+ops.model("basic", "-ndm", 1, "-ndf", 1)
+ops.node(1, 0)
+for tag in range(1, 66):
+    ops.uniaxialMaterial("Steel01", tag, 300 + tag, 200000, 0.01)
+ops.uniaxialMaterial("Concrete01", 66, -30., -.002, -10., -.005)
+""")
+            materials = engine.model_properties(engine.inspect(script))["materials"]
+        self.assertEqual(len(materials), 66)
+        for row in materials:
+            tag = int(row["tag"])
+            first = row["cyclicTest"][24]
+            self.assertAlmostEqual(
+                first[0], (300 + tag) / 200000 if tag <= 65 else -0.001
+            )
+            self.assertNotIn("_testArgs", row)
+
+    def test_hysteretic_tcl_coupon(self):
+        self.check_hysteretic_coupon(".tcl")
+
+    def test_hysteretic_python_coupon(self):
+        self.check_hysteretic_coupon(".py")
+
+    def check_hysteretic_coupon(self, suffix):
+        try:
+            tcl = ProbeEngine(StrutCLI(find_strut()))
+        except SystemExit as exc:
+            self.skipTest(str(exc))
+        definitions = [
+            (10, 0.01, 12, 0.03, -8, -0.01, -9, -0.025, 0.4, 0.6, 0.02, 0.01),
+            (
+                10,
+                0.01,
+                12,
+                0.03,
+                11,
+                0.04,
+                -8,
+                -0.01,
+                -9,
+                -0.025,
+                -7,
+                -0.05,
+                0.4,
+                0.6,
+                0.02,
+                0.01,
+            ),
+        ]
+        definitions = [
+            params for base in definitions for params in (base, (*base, 0.1))
+        ]
+        if suffix == ".py":
+            interpreter = find_python(None)
+            if interpreter is None:
+                self.skipTest("Strut Python is unavailable")
+            python = ProbeEngine(StrutPython(interpreter))
+            engine = DispatchEngine(tcl, {".py": python})
+            source = [
+                "import openseespy.opensees as ops",
+                "ops.model('basic', '-ndm', 1, '-ndf', 1)",
+                "ops.node(1, 0)",
+                *(
+                    f"ops.uniaxialMaterial('Hysteretic', {tag}, *{args!r})"
+                    for tag, args in enumerate(definitions, 1)
+                ),
+            ]
+        else:
+            engine = tcl
+            source = [
+                "model BasicBuilder -ndm 1 -ndf 1",
+                "node 1 0",
+                *(
+                    f"uniaxialMaterial Hysteretic {tag} {' '.join(map(str, args))}"
+                    for tag, args in enumerate(definitions, 1)
+                ),
+            ]
+
+        with TemporaryDirectory() as directory:
+            script = Path(directory) / f"hysteretic{suffix}"
+            script.write_text("\n".join(source) + "\n")
+            model = engine.inspect(script)
+            materials = engine.model_properties(model)["materials"]
+        self.assertEqual(len(materials), 4)
+        for index, material in enumerate(materials):
+            with self.subTest(material=index):
+                self.assertEqual(material["type"], "HystereticMaterial")
+                self.assertNotIn("_testArgs", material)
+                self.assertEqual(material["pinchX"], 0.4)
+                self.assertEqual(material["pinchY"], 0.6)
+                self.assertEqual(material["damage1"], 0.02)
+                self.assertEqual(material["damage2"], 0.01)
+                self.assertEqual(material["beta"], 0.1 if index % 2 else 0)
+                positive = [(0.01, 10), (0.03, 12)]
+                negative = [(-0.01, -8), (-0.025, -9)]
+                if index >= 2:
+                    positive.append((0.04, 11))
+                    negative.append((-0.05, -7))
+                self.assertEqual(material["backbonePositive"], positive)
+                self.assertEqual(material["backboneNegative"], negative)
+                curve = material["cyclicTest"]
+                self.assertEqual(len(curve), 24 * (2 * len(positive) + 1) + 1)
+                self.assertEqual(curve[0], (0, 0))
+                for step, (strain, stress) in enumerate(
+                    (
+                        point
+                        for pair in zip(positive, negative, strict=True)
+                        for point in pair
+                    ),
+                    1,
+                ):
+                    self.assertAlmostEqual(curve[24 * step][0], strain)
+                    self.assertAlmostEqual(curve[24 * step][1], stress)
+                self.assertAlmostEqual(curve[-1][0], 0)
+                self.assertNotEqual(curve[-1][1], 0)
+
     def test_moment_frames_with_legacy_entry_and_sourced_files(self):
         try:
             engine = ProbeEngine(StrutCLI(find_strut()))

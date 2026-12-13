@@ -279,7 +279,10 @@ Use the previous and next selection arrows in the header to revisit a member
 or a whole selection. **Backspace** goes back and **Shift+Backspace** goes
 forward outside text fields. A new selection starts a new branch.
 
-Expand **Sections** in the model tree to preview a fibre section directly.
+Expand **Materials** or **Sections** in the model tree to preview a definition.
+The preview leaves the selected member and its assignments unchanged.
+**Select linked elements** highlights known assignments in the model.
+Open **Raw definition** for the full parameter list and cyclic samples.
 In Inspector, **Enlarge** expands the section drawing. Hover over a fibre
 to read the local coordinates.
 
@@ -287,9 +290,12 @@ Select a member to inspect forces along its local axis. The diagram identifies
 which stations are recorded and when the interior can be inferred from loading.
 Open **Member** for larger diagrams and **Numbers** for the station table.
 Select a shell to view a component on its face. Section and material buttons
-open the fibre drawing, layer stack or material properties. For Tcl models,
-the inspector runs separate cyclic tests for up to 64 distinct supported
-Steel01, Steel02, Concrete01 and Concrete02 definitions. Steel cycles reach
+open the fibre drawing, layer stack or material properties. Inspector remembers
+the recorded fibre for each material and element within the current run domain.
+When the Strut CLI is available, Tcl and Python models can show separate
+cyclic tests for Steel01, Steel02, Concrete01, Concrete02 and Hysteretic.
+Hysteretic cycles alternate through the specified positive and negative
+backbone points and return to zero strain. Steel cycles reach
 one, two and four times nominal yield strain. Concrete unloads to zero strain
 after half the peak strain, peak strain and ultimate strain. These paths are
 references. Only recorded stress and strain describe the element's actual

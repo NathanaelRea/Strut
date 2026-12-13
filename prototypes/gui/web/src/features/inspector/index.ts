@@ -169,6 +169,7 @@ function mount(root, app) {
   // Last engine details per pick, shown (marked stale) while a reload is in flight, so a run
   // start or model rebuild does not blank the panel.
   const retained = new Map();
+  let retainedScript, retainedDomain;
   const detailOf = (kind, tag, res) => {
     const id = kind + ":" + tag;
     if (res?.status === "ready" && res.data) {
@@ -995,6 +996,12 @@ function mount(root, app) {
     body.hidden = bar.hidden = !!node;
   }
   function render(s) {
+    // Equal tags from different scripts or domains do not share definitions.
+    if (retainedScript !== s.script || retainedDomain !== s.run.firstFrame) {
+      retained.clear();
+      retainedScript = s.script;
+      retainedDomain = s.run.firstFrame;
+    }
     const g = displayGeometry(s);
     const sel = s.selection;
     const count = sel.nodes.size + sel.elements.size;

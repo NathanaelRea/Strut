@@ -63,6 +63,7 @@ _COUPON_COUNTS = {
     "Steel02": (3, 6, 10, 11),
     "Concrete01": (4,),
     "Concrete02": (7,),
+    "Hysteretic": (12, 13, 16, 17),
 }
 
 
@@ -85,7 +86,16 @@ def _coupon_definition(fields):
 
 def _coupon_strains(recipe):
     kind, a, b = recipe[:3]
-    if kind.startswith("Steel"):
+    if kind == "Hysteretic":
+        positive, negative, _ = _hysteretic_parameters(recipe)
+        e = positive[0][0]
+        targets = [
+            strain
+            for pair in zip(positive, negative, strict=True)
+            for strain, _ in pair
+        ]
+        targets.append(0)
+    elif kind.startswith("Steel"):
         e = abs(a / b)
         targets = [e, -e, 2 * e, -2 * e, 4 * e, -4 * e, 0]
     else:
@@ -100,9 +110,19 @@ def _coupon_strains(recipe):
     return points if all(map(math.isfinite, points)) else []
 
 
+def _hysteretic_parameters(recipe):
+    params = recipe[1:]
+    side = 6 if len(params) >= 16 else 4
+    positive = list(zip(params[1:side:2], params[:side:2], strict=True))
+    negative = list(
+        zip(params[side + 1 : 2 * side : 2], params[side : 2 * side : 2], strict=True)
+    )
+    return positive, negative, params[2 * side :]
+
+
 @lru_cache(maxsize=8)
 def _coupon_cycles(binary, recipes):
-    # Bound both the amount of work per model and the lifetime of the child.
+    # Each batch runs in a separate, time-bounded child.
     script = ["model TestUniaxial 1"]
     paths = {}
     for tag, recipe in enumerate(recipes, 1):
@@ -154,8 +174,11 @@ def _coupon_cycles(binary, recipes):
 def _tested_properties(binary, properties):
     materials = properties["materials"]
     recipes = [_coupon_definition(m.get("_testArgs")) for m in materials]
-    unique = tuple(dict.fromkeys(r for r in recipes if r))[:64]
-    results = _coupon_cycles(binary, unique) if unique else {}
+    unique = tuple(dict.fromkeys(r for r in recipes if r))
+    results = {}
+    if binary:
+        for start in range(0, len(unique), 64):
+            results.update(_coupon_cycles(binary, unique[start : start + 64]))
     rows = []
     for m, r in zip(materials, recipes, strict=True):
         row = dict(m)
@@ -265,9 +288,8 @@ class ProbeEngine:
         return self.probe.estimate_steps(script)
 
     def model_properties(self, model):
-        if isinstance(self.probe, StrutCLI):
-            return _tested_properties(self.binary, model.properties)
-        return model.properties
+        binary = self.binary if isinstance(self.probe, StrutCLI) else None
+        return _tested_properties(binary, model.properties)
 
     def inspection_signature(self):
         return adapter_signature(self)
@@ -984,12 +1006,25 @@ def read_model(workdir, data):
         ],
     }
     for m in properties["materials"]:
-        if (
-            m["kind"] == "uniaxial"
-            and m["tag"] in coupons
-            and coupons[m["tag"]][0] == m["type"]
-        ):
-            m["_testArgs"] = coupons[m["tag"]]
+        fields = coupons.get(m["tag"])
+        if m["kind"] != "uniaxial" or not fields:
+            continue
+        kind = "Hysteretic" if m["type"] == "HystereticMaterial" else m["type"]
+        if fields[0] != kind:
+            continue
+        m["_testArgs"] = fields
+        if kind == "Hysteretic" and (recipe := _coupon_definition(fields)):
+            positive, negative, controls = _hysteretic_parameters(recipe)
+            pinch_x, pinch_y, damage1, damage2, *beta = controls
+            m.update(
+                backbonePositive=positive,
+                backboneNegative=negative,
+                pinchX=pinch_x,
+                pinchY=pinch_y,
+                damage1=damage1,
+                damage2=damage2,
+                beta=beta[0] if beta else 0.0,
+            )
     fibers = {}
     for row in source.get("sections", []):
         section = property_row(row)

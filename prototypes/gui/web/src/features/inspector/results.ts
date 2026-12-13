@@ -2,6 +2,7 @@ import { isLive } from "../../state/app.js";
 import { elementIndex } from "../../state/derived.js";
 import * as ui from "../../ui/index.js";
 import { plotResult } from "./discovery.js";
+import type { DiagramStep } from "./diagram-common.js";
 import { faceDiagram } from "./diagram-face.js";
 import { memberDiagram } from "./diagram-member.js";
 
@@ -23,6 +24,7 @@ export function capturedResults(app) {
     staleTimer = 0;
   // Last text per result cell, so a rebuilt panel starts from what it showed rather than blank.
   const shown = new Map<string, string>();
+  const displayed = new Map<string, number>();
   // Collapse state survives rebuilds. Element end forces start folded: the Member panel draws them.
   const folded = new Map<string, boolean>([
     ["memberForce", true],
@@ -34,54 +36,90 @@ export function capturedResults(app) {
   const held = new Map<string, number[]>();
   let diagrams = [];
   let context = "";
-  // Follow the most recent recorded sample. Exact paused frames never borrow results.
+  // While moving, use the nearest published sample at or before the displayed frame.
   function tick(head) {
     const s = app.getState();
     const moving = s.playback.mode === "playing" || (s.playback.mode === "follow-live" && isLive(s));
-    const at = head.shownFrame >= s.run.firstFrame ? head.shownFrame : head.frame;
+    const at = head.shownFrame;
     const token = version;
     for (const item of cells) {
       const { field, rows, status, tag, chart } = item;
       const info = s.fields.manifest.data?.fields.find((f) => f.id === field);
       if (!info || at < s.run.firstFrame) continue;
+      const { firstFrame } = s.run;
       const interval = info.option.interval;
-      const target = moving
-        ? s.run.firstFrame +
-          interval * Math.min(info.count - 1, Math.floor((at - s.run.firstFrame) / interval))
-        : at;
-      if (target < s.run.firstFrame || (item.at === target && item.moving === moving)) continue;
-      if (item.pending && moving) continue;
-      item.at = target;
-      item.moving = moving;
+      const ordinal = (at - firstFrame) / interval;
+      const desiredOrdinal = Math.floor(ordinal);
+      const targetOrdinal = moving && info.count ? Math.min(desiredOrdinal, info.count - 1) : desiredOrdinal;
+      const target = moving ? firstFrame + interval * targetOrdinal : at;
+      const sampled = moving || Number.isInteger(ordinal);
+      const published = sampled && targetOrdinal < info.count;
+      const manifest = s.fields.manifest.data;
+      const request = item.request?.target === target ? item.request : null;
+      const settled = request?.data;
+      const failed = request?.manifest === manifest && settled === null;
+      const canArrive = isLive(s) && !info.historyStopped;
+      const missing = !sampled || ((!published || failed) && !canArrive);
+      const step: DiagramStep = {
+        requested: head.frame,
+        shown: at,
+        target,
+        state:
+          !sampled || (targetOrdinal === desiredOrdinal && target !== at)
+            ? "thinned"
+            : missing || (targetOrdinal < desiredOrdinal && !canArrive)
+              ? "missing"
+              : "loading",
+      };
+      chart?.setStep(step);
+      const markRows = () => {
+        for (const row of rows) {
+          const current = item.displayed === target && at === head.frame && target === at;
+          row.cell.classList.toggle("is-stale", !current && shown.has(row.key));
+          row.cell.title = current
+            ? (app.frameAddress(target)?.label ?? "")
+            : item.displayed == null
+              ? ""
+              : "Showing sample at " + (app.frameAddress(item.displayed)?.label ?? "frame " + item.displayed);
+        }
+      };
+      markRows();
       const draw = (data) => {
-        if (token !== version || item.at !== target) return;
-        item.pending = false;
-        if (!data && moving) return;
         status.hidden = !!data;
         if (!data) status.replaceChildren(unavailable(field, tag));
+        item.displayed = data ? target : undefined;
+        if (data) displayed.set(field, target);
+        else displayed.delete(field);
         for (const row of rows) {
           const text = data ? row.format(row.sign * data[row.offset]) : "–";
           row.cell.textContent = text;
-          row.cell.classList.remove("is-stale");
-          row.cell.title = app.frameAddress(target)?.label ?? "";
-          shown.set(row.key, text);
+          if (data) shown.set(row.key, text);
+          else shown.delete(row.key);
         }
         chart?.update(data, target);
+        markRows();
       };
-      const cached = app.fieldCache.get(field, target);
-      if (cached) draw(cached);
-      else {
-        item.pending = true;
-        if (!moving)
-          for (const row of rows) {
-            row.cell.classList.add("is-stale");
-            row.cell.title = "Showing the previous sample while this step loads";
-          }
-        void app.fieldCache.ensure(field, target).then((data) => {
-          draw(data);
-          if (token === version && moving && item.at === target) tick(app.getPlayhead());
-        });
+      if (missing) {
+        if (!moving && item.missingAt !== target) draw(null);
+        item.missingAt = target;
+        continue;
       }
+      item.missingAt = undefined;
+      if (item.displayed === target) continue;
+      const cached = published && (settled || app.fieldCache.get(field, target));
+      if (cached) {
+        draw(cached);
+        continue;
+      }
+      if (!published || failed || request?.pending || (moving && item.request?.pending)) continue;
+      const next = { target, manifest, pending: true, data: undefined };
+      item.request = next;
+      void app.fieldCache.ensure(field, target).then((data) => {
+        if (token !== version || item.request !== next) return;
+        next.pending = false;
+        next.data = data;
+        tick(app.getPlayhead());
+      });
     }
   }
 
@@ -134,6 +172,7 @@ export function capturedResults(app) {
     if (context !== identity) {
       context = identity;
       shown.clear();
+      displayed.clear();
       held.clear();
       retire();
       el.replaceChildren();
@@ -257,7 +296,15 @@ export function capturedResults(app) {
         built.push(chart);
         out.append(chart.el);
       }
-      if (!envelope) cells.push({ field, rows: live, status, tag: node ? undefined : p.tag, chart });
+      if (!envelope)
+        cells.push({
+          field,
+          rows: live,
+          status,
+          tag: node ? undefined : p.tag,
+          chart,
+          displayed: displayed.get(field),
+        });
       const note =
         field === "memberForce"
           ? ui.h(

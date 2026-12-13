@@ -117,7 +117,7 @@ class DispatchEngine:
         return self.for_script(script).inspect(script, count, cancel)
 
     def model_properties(self, model):
-        # Only Tcl snapshots carry the numeric recipes for isolated tests.
+        # Replay the numeric recipes from either probe with the Strut CLI.
         return self.default.model_properties(model)
 
     def layouts(self, model, capture):

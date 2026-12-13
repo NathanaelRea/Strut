@@ -5,11 +5,13 @@ namespace eval ::strut_gui {
         variable coupons
         if {$code != 0} return
         lassign $cmd _ kind tag
-        if {$kind in {Steel01 Steel02 Concrete01 Concrete02} && [string is integer -strict $tag]} {
+        if {$kind in {Steel01 Steel02 Concrete01 Concrete02 Hysteretic} && [string is integer -strict $tag]} {
+            set params {}
             foreach v [lrange $cmd 3 end] {
-                if {![string is double -strict $v]} return
+                if {[catch {expr {double($v)}} number]} return
+                lappend params $number
             }
-            dict set coupons $tag [list $kind {*}[lrange $cmd 3 end]]
+            dict set coupons [expr {int($tag)}] [list $kind {*}$params]
         }
     }
     variable armed 0

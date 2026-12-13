@@ -116,8 +116,8 @@
   color: var(--muted);
   text-align: center;
 }
-.insp-diag.is-held .insp-diag-plot {
-  opacity: 0.62;
+.insp-diag.is-held small {
+  color: var(--st-warning);
 }
 .insp-diag.is-held small::before {
   content: "◷ ";
@@ -407,6 +407,7 @@
 }
 .insp-matresp-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--sp-2);
@@ -417,6 +418,7 @@
   color: var(--fg-2);
 }
 .insp-matresp-controls {
+  max-width: 100%;
   display: flex;
   align-items: center;
   gap: var(--sp-1);
@@ -504,3 +506,11 @@
 }
 
 .insp-matresp-ref.is-primary { stroke: var(--accent); stroke-dasharray: none; opacity: 1; }
+
+.insp-matresp-plot[aria-busy="true"] {
+  display: grid;
+  place-items: center;
+  height: 168px;
+  font-size: var(--fs-sm);
+  color: var(--muted);
+}

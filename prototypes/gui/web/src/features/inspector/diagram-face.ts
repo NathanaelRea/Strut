@@ -6,7 +6,8 @@ import {
   px,
   quantityPicker,
   signedRamp,
-  stampText,
+  updateSampleStamp,
+  type DiagramStep,
   svg,
   switcher,
 } from "./diagram-common.js";
@@ -389,6 +390,7 @@ export function faceDiagram({ app, g, element, rows, field, envelope, held, pick
   }
 
   let shownAt = -1;
+  let step: DiagramStep;
   let lastData: Map<LiveRow, number> | null = null;
   function paint() {
     if (dead) return;
@@ -440,20 +442,17 @@ export function faceDiagram({ app, g, element, rows, field, envelope, held, pick
 
   return {
     el: root,
-    update(data: ArrayLike<number> | null, at: number) {
+    setStep(next: DiagramStep) {
       if (envelope || dead) return;
-      if (!data) {
-        if (lastData) {
-          root.classList.add("is-held");
-          stamp.textContent = stampText(app, shownAt, "Sample held") + " · no sample at this step";
-        } else stamp.textContent = "No sample at this step";
-        return;
-      }
+      step = next;
+      updateSampleStamp(app, root, stamp, shownAt, step);
+    },
+    update(data: ArrayLike<number> | null, at: number) {
+      if (envelope || dead || !data) return;
       // Keep only this element's values so a recycled cache buffer never repaints a stale frame.
       shownAt = at;
       lastData = new Map(rows.map((r: LiveRow) => [r, data[r.offset]]));
-      root.classList.remove("is-held");
-      stamp.textContent = stampText(app, at);
+      updateSampleStamp(app, root, stamp, shownAt, step);
       paint();
     },
     destroy() {

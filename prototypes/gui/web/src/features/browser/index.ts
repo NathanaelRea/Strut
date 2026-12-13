@@ -6,6 +6,7 @@ import type { Element, Geometry, ModelSummary, Group, Level } from "../../contra
 // viewport, the inspector and the tables follow.
 import * as ui from "../../ui/index.js";
 import { cleanProfile, createFibreView } from "../../ui/fibre.js";
+import { definitionSummary } from "./definitions.js";
 import { displayGeometry } from "../../state/app.js";
 import { bounds, typeCounts, nodeIndex, elementIndex, nodeElements } from "../../state/derived.js";
 import {
@@ -836,7 +837,8 @@ function mount(root, app) {
   }
 
   // ---- Details of a section, material or transformation picked in the tree.
-  const detailGrid = ui.createPropertyGrid({ sections: [], labelWidth: "45%" });
+  const definitionBody = ui.h("div", { class: "browser-definition-body" });
+  const sectionPreview = ui.h("div", { class: "browser-section-preview", hidden: true });
   const detailClose = ui.createIconButton({
     icon: "x",
     label: "Close",
@@ -848,9 +850,11 @@ function mount(root, app) {
       "div",
       { class: "browser-details-head" },
       ui.h("span", { class: "browser-details-title" }),
+      ui.h("span", { class: "browser-preview-label" }, "Definition preview"),
       detailClose.el,
     ),
-    detailGrid.el,
+    definitionBody,
+    sectionPreview,
   );
   function propRows(p) {
     const rows: { label: string; value: unknown; kind?: string }[] = [
@@ -878,6 +882,8 @@ function mount(root, app) {
     previewId++;
     preview?.destroy();
     preview = null;
+    sectionPreview.replaceChildren();
+    sectionPreview.hidden = true;
   }
   async function showSection(prop) {
     const request = previewId;
@@ -900,23 +906,75 @@ function mount(root, app) {
       if (preview) preview.update(props);
       else {
         preview = createFibreView(props);
-        detailGrid.el.before(preview.el);
+        sectionPreview.replaceChildren(preview.el);
       }
     };
+    sectionPreview.hidden = false;
     if (profile) draw(null);
+    else sectionPreview.textContent = "Loading section…";
     const result = await app.loadSection(tag);
     if (request !== previewId || app.currentModel().geometry !== geometry) return;
     if (result?.data?.fibers?.length) draw(result.data);
+    else if (!profile) sectionPreview.textContent = "Fibre geometry unavailable.";
+  }
+  let definition = null;
+  function definitionLinks(node, g: Geometry) {
+    if (!g || node.group === "transforms") return;
+    const material = node.group === "materials";
+    const tag = String(node.prop.tag);
+    const profiles = new Set(
+      Object.entries(g.profiles ?? {})
+        .filter(([, p]) => material && p.materials?.some((id) => String(id) === tag))
+        .map(([key]) => key),
+    );
+    const linked = g.elements.filter((e) =>
+      material
+        ? String(e.material) === tag || profiles.has(String(e.profile))
+        : String(e.section) === tag || String(e.profile) === tag,
+    );
+    if (!linked.length) return;
+    definitionBody.append(
+      ui.createButton({
+        label: "Select " + ui.formatInt(linked.length) + " linked element" + (linked.length === 1 ? "" : "s"),
+        size: "sm",
+        variant: "quiet",
+        onClick() {
+          showDetails(null);
+          app.setSelection(linked.map(({ id }) => ({ kind: "element", tag: id })));
+          fitSelection(app);
+        },
+      }).el,
+    );
   }
   function showDetails(node) {
+    definition = node ? { ...node, units: app.getState().view.units } : null;
     clearPreview();
+    definitionBody.replaceChildren();
+    details.querySelector(".browser-definition-raw")?.remove();
     details.hidden = !node;
     if (!node) return;
     details.scrollTop = 0;
+    const { view } = app.getState();
     if (node.group === "sections") void showSection(node.prop);
     const what = { sections: "Section", materials: "Material", transforms: "Transformation" }[node.group];
     details.querySelector(".browser-details-title").textContent = `${what} ${node.prop.tag}`;
-    detailGrid.update({ sections: [{ id: "prop", title: node.prop.type, rows: propRows(node.prop) }] });
+    definitionBody.append(definitionSummary(node.group, node.prop, view.units, view.digits));
+    definitionLinks(node, app.currentModel().geometry);
+    const raw = ui.h(
+      "details",
+      { class: "browser-definition-raw" },
+      ui.h("summary", null, "Raw definition"),
+      ui.createButton({
+        label: "Copy raw definition",
+        size: "sm",
+        onClick: () => void ui.copyText(JSON.stringify(node.prop, null, 2)),
+      }).el,
+    );
+    raw.addEventListener("toggle", () => {
+      if (raw.open && !raw.querySelector("pre"))
+        raw.append(ui.h("pre", null, JSON.stringify(node.prop, null, 2)));
+    });
+    details.append(raw);
   }
 
   // ---- Vital signs.
@@ -1293,6 +1351,12 @@ function mount(root, app) {
       app,
       (s) => [s.view.units, s.view.digits, s.model.summary, s.run.summary, s.layout.browser],
       (s) => {
+        if (definition && (ctx.digits !== s.view.digits || definition.units !== s.view.units)) {
+          definition.units = s.view.units;
+          definitionBody.firstElementChild?.replaceWith(
+            definitionSummary(definition.group, definition.prop, s.view.units, s.view.digits),
+          );
+        }
         ctx.digits = s.view.digits;
         ctx.summary = s.run.geometry && s.run.geometry === ctx.g ? s.run.summary : s.model.summary;
         if (ctx.g) {
@@ -1314,6 +1378,7 @@ function mount(root, app) {
         }
         lastSel = sel;
         ctx.sel = sel;
+        if (definition) showDetails(null);
         if (!ctx.g) return;
         const p = sel.primary;
         findHint.textContent = "";
@@ -1516,7 +1581,6 @@ function mount(root, app) {
     for (const fn of cleanups.reverse()) fn();
     vitals.destroy();
     clearPreview();
-    detailGrid.destroy();
     root.replaceChildren();
   };
 }

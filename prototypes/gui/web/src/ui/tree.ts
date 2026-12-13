@@ -228,20 +228,24 @@ export function createTree<Item extends TreeNode = TreeNode>(props: TreeProps<It
       toggle(i);
       return;
     }
-    if (e.button === 0 && flat[i].node.children?.length && p.expandOnClick?.(flat[i].node)) {
-      el.focus({ preventScroll: true });
-      cursor = i;
-      return;
-    }
+    if (e.button === 0 && flat[i].node.children?.length && p.expandOnClick?.(flat[i].node)) return;
     if (e.button === 2 && selected.has(flat[i].node.id)) return;
     if (e.button === 0 || e.button === 2) clickSelect(i, e);
   });
-  d.on(el, "click", (e) => {
+  // Focus or hover may repaint a virtual row before click. Resolve the
+  // branch on press, just like the disclosure arrow. Ignore double presses.
+  d.on(el, "mousedown", (e) => {
+    if (e.button !== 0) return;
     const target = e.target as Element;
     if (e.detail > 1 || target.closest(".ui-tree-action, [data-twisty]")) return;
     const row = target.closest<HTMLElement>(".ui-tree-row");
     const i = row ? list.indexOf(row) : -1;
-    if (i >= 0 && flat[i].node.children?.length && p.expandOnClick?.(flat[i].node)) toggle(i);
+    if (i >= 0 && flat[i].node.children?.length && p.expandOnClick?.(flat[i].node)) {
+      e.preventDefault();
+      el.focus({ preventScroll: true });
+      cursor = i;
+      toggle(i);
+    }
   });
   let hoverRow = null;
   d.on(el, "pointermove", (e) => {
