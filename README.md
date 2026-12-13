@@ -1,8 +1,10 @@
 # Strut
 
-**98× faster than OpenSees** on a [162,624-DOF tower benchmark](#performance) using eight threads.
+**Nonlinear structural analysis, 100x faster than OpenSees.**
 
-Strut is a nonlinear structural analysis engine for OpenSees models. Run it from the command line or Python. The optional GUI shows forces, drift and displacement as the analysis runs.
+On a [162,624-DOF tower benchmark](#performance), Strut took 10.7 seconds on eight threads versus 1,047.8 seconds in OpenSees (98×). Speedups vary by model.
+
+Run Strut from the command line or Python. The optional GUI shows forces, drift and displacement as the analysis runs.
 
 <img src="docs/images/gui/tower-systems.png" alt="Close-up of a megatall tower in Strut, with the core, outriggers and belt trusses coloured by structural system">
 
@@ -13,7 +15,7 @@ Install the engine and GUI together with `uv tool install strut-fea` on Linux x8
 ```bash
 strut model.tcl       # Run an OpenSees script without the GUI
 strut gui model.tcl   # Open the same script in the GUI
-strut gui model.py    # Open an existing OpenSeesPy script
+strut gui             # Choose a Tcl or Python model in the GUI file picker
 ```
 
 [Standalone CLI](https://github.com/NathanaelRea/Strut/releases) · [Build from source](gui/README.md#run-from-source)
