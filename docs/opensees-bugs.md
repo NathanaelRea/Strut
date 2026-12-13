@@ -200,7 +200,7 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Source:** `material/nD/soil/PressureDependMultiYield02.cpp:830–836` and `:2085–2097`.
 - **Effect:** with a zero strain increment, such as a hold step, roundoff around 1e-16 can make `(trialStress - currentStress)` look like a load reversal. That resets the active yield surface to the elastic one. The result depends on roundoff. Perturbing the loads by one ULP, or switching between RCM and Plain numbering, changes the OpenSees path.
 - **Strut:** reprojects stress and tests for reversal before checking for a zero increment. When the reconstructed stress lies on the unloading side, the trial surface resets to zero even though the committed strain is unchanged.
-- **Tests:** the material-point regression replays a stationary Gauss point from `strut_parity_pdmy02_quad9up_compliant_column` and checks its stage-entry tangent. The column uses a tighter Newton convergence test through plastic gravity and shaking because roundoff can still change the Newton path among integration points. The strict `strut_parity_geo_pdmy02_column_plastic_gravity` case also exercises stage entry. BandGeneral uses eight logical lanes for the reduction so the stress carried into the reversal test is independent of the CPU SIMD width. Both `strut_parity_geo_pdmy02_plastic_hold_bifurcation` and `strut_parity_geo_pdmy02_single_brick` check every global recorder row at strict tolerances. Both strictly replay the recorded OpenSees integration-point stress on its prescribed nodal displacement history.
+- **Tests:** the material-point regression replays a stationary Gauss point from `strut_parity_pdmy02_quad9up_compliant_column` and checks its stage-entry tangent. The column uses a tighter Newton convergence test through plastic gravity and shaking because roundoff can still change the Newton path among integration points. The strict `strut_parity_geo_pdmy02_column_plastic_gravity` and `strut_parity_geo_pdmy02_column_plastic_gravity_loose` cases exercise stage entry with tight Newton and loose KrylovNewton tests respectively. BandGeneral uses eight logical lanes for the reduction so the stress carried into the reversal test is independent of the CPU SIMD width. Both `strut_parity_geo_pdmy02_plastic_hold_bifurcation` and `strut_parity_geo_pdmy02_single_brick` check every global recorder row at strict tolerances. Both strictly replay the recorded OpenSees integration-point stress on its prescribed nodal displacement history.
 
 ## ArcLength1 adds a scalar to a vector before a dot product
 
@@ -1382,6 +1382,20 @@ case uses the 3D combination. The pinned reference also reports that
 `updateMaterialStage` has no effect for a soil material installed only
 through this element. The strict `elem_zero_length_nd_material_pimy`
 case compares the default stage.
+
+## A patterned SP can restrain another DOF on a Transformation slave
+
+- **Source** `analysis/dof_grp/TransformationDOF_Group.cpp:1013–1030` counts the independent DOFs preceding an SP's physical DOF and writes `-1` into that position in the reduced equation list. When the SP is on an MP-dependent DOF, that position can belong to the next independent DOF.
+- **Effect** Adding vertical SPs to both top nodes of the cyclic PM4Sand calibration restrains the tied node's pore-pressure DOF even after the script removes its drainage fixity. The retained top node's pressure DOF enters the solve, but the tied node's pressure stays zero.
+- **Strut** Applies the same equation exclusion when a transient Transformation stage adds a patterned SP to an MP-dependent DOF.
+- **Tests** `test_transformation_pattern_sp_on_slave_restrains_next_independent_dof` checks that the affected DOF becomes free once the patterned SP is removed. `doc_pm4sand_cyc_cal` exercises the vertical SP and drainage release together.
+
+## Transformation applies a retained displacement change twice at a tied node
+
+- **Source** `analysis/dof_grp/TransformationDOF_Group.h:44–45` enables incremental SP and MP handling. In `analysis/dof_grp/TransformationDOF_Group.cpp:480–558,1034–1093`, the load application copies the current retained SP values to the slave. Newmark's first correction then adds the change from the previous retained value to a slave component without its own SP.
+- **Effect** At a cyclic calibration step that increases the retained node's horizontal displacement from zero to `5e-6`, the tied node reaches `1e-5`. The horizontal strain and stress reflect both nodal displacements.
+- **Strut** Applies the retained SP value in the Newmark predictor and then adds the retained increment to the unprescribed slave component during the correction.
+- **Tests** `test_transformation_adds_retained_sp_increment_after_the_slave_predictor` checks two successive increments. `doc_pm4sand_cyc_cal` records both top nodes' horizontal displacements and the resulting SSPquadUP strains and stresses.
 
 ## PM4Sand's elastic-strain accessor returns total strain
 
@@ -4000,3 +4014,10 @@ In `SRC/material/yieldSurface/yieldSurfaceBC/YieldSurface_BC2D.cpp:869–874`, `
 - **Effect** On the Megatall GUI model, pinned Tcl 3.8.0 returns three negative eigenvalues (approximately −25.19, −9.98 and −4.46) for `eigen 6` before gravity with `system SparseSYM`. Changing only the system to `UmfPack` gives six positive values (0.585428, 0.590960, 4.190463, 4.246991, 4.609064 and 18.703628).
 - **Strut** The sparse generalized modal solve agrees with the UmfPack reference to within 1e-8 relative error on all six modes. It does not reproduce the SparseSYM result. This comparison covers the initial tangent only.
 - **Case** Manual comparison on the model generated by `scripts.megatall_gui` with eight transient steps. Replace the first gravity analysis command and everything following it with `puts [eigen 6]`. No automated parity case was disabled or changed.
+
+### Missing thermal histories can crash the Tcl driver
+
+- **Source** In `SRC/domain/pattern/PathTimeSeriesThermal.cpp:60–79`, the file constructor warns when opening the history fails and leaves the path unset. At lines 259–263, `getFactors` returns `0.0` from a function returning a vector reference when the path is null.
+- **Effect** Gallery thermal Example 4 reaches gravity, warns about the missing beam and column temperature histories, then exits with SIGSEGV on the pinned Linux Tcl 3.8.0 build.
+- **Strut** The reference check requires the missing beam history diagnostic and an incomplete run. No numerical comparison is possible without the three histories.
+- **Case** `gallery_thermalexamples_thermalexample4_files_example4`.

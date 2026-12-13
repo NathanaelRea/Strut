@@ -3,11 +3,15 @@
   "entry_tcl": "tests/fixtures/opensees/OpenSeesExamplesAdvanced/opensees_example_6_generic_2d_frame_n_story_n_bay_reinforced_concrete_section_steel_w_section/Ex6.genericFrame2D.analyze.Static.Cycle.tcl",
   "tcl_source_version": "3.7.1",
   "enabled": false,
-  "expected_parity_error": "__strut_domains/2/Data/DFree.out step count mismatch: 780 != 328",
+  "expected_parity_error": "__strut_domains/2/Data/DFree.out mismatch at step 24",
   "source_files": [
     "Ex6.genericFrame2D.build.InelasticFiberRCSection.tcl",
     "Ex6.genericFrame2D.analyze.Static.Cycle.tcl"
   ],
   "replay_tcl": "live",
-  "disabled_reason": "Strut records 328 of the 780 cyclic steps in OpenSees. Changing OpenSees from BandGeneral to FullGeneral also changes analyze statuses and produces a 0.0504 peak displacement difference."
+  "disabled_reason": "Both engines commit 780 cyclic steps. Base displacement differs at step 22 and free displacement at step 24. OpenSees makes one additional analyze call.",
+  "additional_parity_errors": [
+    "__strut_domains/2/Data/DBase.out mismatch at step 22",
+    "__strut_query_analyze.out step count mismatch: 781 != 780"
+  ]
 }

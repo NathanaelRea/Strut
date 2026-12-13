@@ -1,4 +1,5 @@
 from std.collections import List
+from std.ffi import external_call
 from std.math import asin, cos, exp, log, sin, sqrt
 from std.os import abort
 from simd_math import pow_nonneg
@@ -227,6 +228,14 @@ struct PressureDependMultiYieldDef(Copyable, Movable):
             self._set_surfaces(len(self.surfaces) - 1, curve)
 
     def modulus_factor(self, pressure: Float64) -> Float64:
+        if self.variant_02.enabled and not self.variant_03:
+            # PressureDependMultiYield02 uses the scalar libm power, which
+            # can round differently from the SIMD power at identical stress.
+            var ratio = (pressure - self.residual_pressure) / (
+                -self.reference_pressure - self.residual_pressure
+            )
+            var factor = external_call["pow", Float64](ratio, self.pressure_exponent)
+            return 1.0e-10 if factor < 1.0e-10 else factor
         var ratio = (self.residual_pressure - pressure) / (
             self.reference_pressure + self.residual_pressure
         )
@@ -875,11 +884,19 @@ struct PressureDependMultiYieldState(Copyable, Movable):
                 volume_term = 9.0 * bulk * bulk * normal.mean * normal.mean / denominator
                 shear_term = 4.0 * shear * shear / denominator
         var matrix = SoilTangent(fill=0.0)
+        var pdmy02 = material.variant_02.enabled and not material.variant_03
         for i in range(6):
             for j in range(6):
                 var value = -shear_term * normal.deviator[i] * normal.deviator[j]
                 if i == j:
-                    value += shear if i >= 3 else 2.0 * shear
+                    if pdmy02:
+                        # The reference adds shear to the plastic term before
+                        # applying a second shear contribution to normal terms.
+                        value += shear
+                        if i < 3:
+                            value += shear
+                    else:
+                        value += shear if i >= 3 else 2.0 * shear
                 if i < 3 and j < 3:
                     value += bulk - 2.0 * shear / 3.0 - volume_term
                 if dimensions == 2 and ((i < 3) != (j < 3)):

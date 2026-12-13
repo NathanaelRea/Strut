@@ -140,6 +140,7 @@ struct OpenSeesSession:
     var recorder_changed: Bool
     var known_series: Set[Int]
     var changed_process_series: Set[Int]
+    var released_fixities: List[Tuple[Int, Int]]
     var failed_increment: Optional[Float64]
     var failed_iterations: Int
     var settings_changed: Bool
@@ -227,6 +228,7 @@ struct OpenSeesSession:
         self.recorder_changed = False
         self.known_series = Set[Int]()
         self.changed_process_series = Set[Int]()
+        self.released_fixities = []
         self.failed_increment = None
         self.failed_iterations = 0
         self.settings_changed = True
@@ -378,6 +380,20 @@ struct OpenSeesSession:
         if not self.opened:
             finish_static_analysis(self.builder)
         var stage = self.builder.input.stages[0]
+        if (
+            len(self.released_fixities) > 0
+            or len(stage.analysis.supplemental.pattern_displacements) > 0
+        ):
+            require(
+                transient
+                and stage.analysis.constraints_tag == ConstraintHandlerTag.Transformation
+                and tag == IntegratorTypeTag.Newmark
+                and not variable_step,
+                "pattern SPs and released fixities require fixed-step Newmark with Transformation",
+            )
+            stage.analysis.supplemental.released_fixities = self.released_fixities.copy()
+            stage.analysis.type = "transient_nonlinear"
+            stage.analysis.type_tag = AnalysisTypeTag.TransientNonlinear
         stage.analysis.supplemental.static_sensitivity_parameters = sensitivity_parameters^
         self.builder.input.stages.clear()
         if (
@@ -453,6 +469,7 @@ struct OpenSeesSession:
             if (
                 len(stage.analysis.supplemental.support_motions) > 0
                 or len(stage.pattern.sp_constraints) > 0
+                or len(stage.analysis.supplemental.pattern_displacements) > 0
                 or self.open_penalty_overlay
                 or self.open_lagrange_overlay
             ):
@@ -774,10 +791,10 @@ struct OpenSeesSession:
         self.builder.input.elements = input.elements.copy()
         self.builder.input.materials = input.materials.copy()
         self.builder.input.sections = input.sections.copy()
-        if len(self.builder.elements_state.local_wide_flange_elements) > 0:
-            self.builder.input.fiber_patches = input.fiber_patches.copy()
-            self.builder.input.fiber_layers = input.fiber_layers.copy()
-            self.builder.input.fibers = input.fibers.copy()
+        # Live XML recorders may need section geometry after the first analysis.
+        self.builder.input.fiber_patches = input.fiber_patches.copy()
+        self.builder.input.fiber_layers = input.fiber_layers.copy()
+        self.builder.input.fibers = input.fibers.copy()
         self.builder.input.analysis = analysis_settings
         self.builder.input.pattern = current_pattern^
         self.builder.input.loads = current_loads^
@@ -981,6 +998,7 @@ struct OpenSeesSession:
         self.recorder_changed = False
         self.known_series.clear()
         self.changed_process_series.clear()
+        self.released_fixities.clear()
         self.settings_changed = True
         self.time = 0.0
 
@@ -2063,6 +2081,23 @@ struct OpenSeesSession:
             elif kind in ["mp", "MPconstraint"]:
                 require(not self.opened, "remove mp requires a new domain after analyze")
                 return dispatch_builder(self.builder, self.commands, command, args, host)
+            elif kind in ["sp", "SPconstraint"]:
+                require(n == 4, "remove sp expects node and DOF")
+                var key = (args.integer(2), args.integer(3))
+                if self.opened:
+                    require(
+                        self.open_constraints == "Transformation"
+                        and self.builder.analysis_state.transient_analysis,
+                        "remove sp after the session opened requires transient Transformation",
+                    )
+                    if key in self.builder.fixed_node_dofs:
+                        self.released_fixities.append(key)
+                    self.settings_changed = True
+                    self.system_changed = True
+                return patterns(self.builder, self.commands, command, args, host)
+            elif kind == "timeSeries":
+                require(n == 3, "remove timeSeries expects a tag")
+                return patterns(self.builder, self.commands, command, args, host)
             elif kind == "parameter":
                 return patterns(self.builder, self.commands, command, args, host)
             elif kind in ["node", "element", "ele"]:
@@ -2234,7 +2269,16 @@ struct OpenSeesSession:
                 and (
                     command
                     in ["load", "eleLoad", "groundMotion", "imposedMotion", "imposedSupportMotion"]
-                    or (command == "sp" and self.builder.input.analysis.tcl_static_plain_handler)
+                    or (
+                        command == "sp"
+                        and (
+                            self.builder.input.analysis.tcl_static_plain_handler
+                            or (
+                                self.open_constraints == "Transformation"
+                                and self.builder.analysis_state.transient_analysis
+                            )
+                        )
+                    )
                 )
             ),
             command + " after the session opened",

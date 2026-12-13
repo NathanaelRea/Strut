@@ -110,6 +110,8 @@ def _use_linear_transient_driver(
                 analysis_type_tag == AnalysisTypeTag.TransientNonlinear
                 and supports_linear_transient_fast_path
                 and len(analysis.supplemental.support_motions) == 0
+                and len(analysis.supplemental.pattern_displacements) == 0
+                and len(analysis.supplemental.released_fixities) == 0
                 and analysis.constraints_tag != ConstraintHandlerTag.Penalty
                 and len(analysis.supplemental.modal_damping) == 0
             )

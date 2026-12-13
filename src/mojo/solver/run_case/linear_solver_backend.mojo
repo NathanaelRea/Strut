@@ -1,3 +1,4 @@
+from solver.band_lapack import BandLAPACK
 from solver.rocking_numeric import RockingUMFPACK
 from solver.huge_pages import copy_huge, reserve_huge, resize_huge
 from solver.simd_contiguous import FLOAT64_REDUCTION_WIDTH
@@ -493,6 +494,8 @@ struct LinearSolverBackend(ElementMatrixSink, Movable):
     var copy_offsets: List[Int]
     var band_general_half_bandwidth: Int
     var band_general_values: List[Float64]
+    var use_band_lapack: Bool
+    var band_lapack: BandLAPACK
     var band_general_dense_fallback: Bool
     # Banded LU with partial pivoting (used when the no-pivot band LU would
     # need a row interchange): the eliminated rows in the layout of
@@ -589,6 +592,8 @@ struct LinearSolverBackend(ElementMatrixSink, Movable):
         self.copy_offsets = []
         self.band_general_half_bandwidth = 0
         self.band_general_values = []
+        self.use_band_lapack = False
+        self.band_lapack = BandLAPACK()
         self.band_general_dense_fallback = False
         self.band_general_pivoted = False
         self.band_general_expect_pivot = False
@@ -3813,7 +3818,21 @@ def _factorize_loaded_unmeasured(
         for i in range(backend.free_count):
             backend.diagonal[i] = 1.0 / backend.diagonal[i]
     elif backend.system_tag == AnalysisSystemTag.BandGeneral:
-        if not _try_factorize_band_general_loaded(backend):
+        if backend.use_band_lapack:
+            try:
+                var status = backend.band_lapack.factorize(
+                    backend.band_general_values,
+                    backend.free_count,
+                    backend.band_general_half_bandwidth,
+                )
+                if status != 0:
+                    backend.dense_failed_pivot = status - 1
+                    if status != 1:
+                        return False
+                    backend.lapack_rhs_unchanged = True
+            except:
+                return False
+        elif not _try_factorize_band_general_loaded(backend):
             if backend.dense_failed_pivot != 0:
                 return False
             backend.lapack_rhs_unchanged = True
@@ -3940,7 +3959,7 @@ def _note_factor_structure(mut backend: LinearSolverBackend):
         if backend.band_general_dense_fallback:
             stats.kernel = LinearKernel.DenseLU
             stats.factor_nnz = n * n
-        elif backend.band_general_pivoted:
+        elif backend.band_general_pivoted or backend.use_band_lapack:
             stats.kernel = LinearKernel.BandLUPivoted
             stats.factor_nnz = n * _band_lu_layout(n, half_bw).width
         else:
@@ -4052,7 +4071,13 @@ def _solve(mut backend: LinearSolverBackend, rhs: List[Float64], mut solution_ou
         for i in range(backend.free_count):
             solution_out[i] = backend.diagonal[i] * rhs[i]
     elif backend.system_tag == AnalysisSystemTag.BandGeneral:
-        if backend.band_general_dense_fallback:
+        if backend.use_band_lapack:
+            try:
+                if not backend.band_lapack.solve(rhs, solution_out):
+                    abort("BandGeneral LAPACK solve failed")
+            except error:
+                abort(String(error))
+        elif backend.band_general_dense_fallback:
             _solve_dense_unsymmetric(backend, rhs, solution_out)
         elif backend.band_general_pivoted:
             _solve_band_general_pivoted(backend, rhs, solution_out)

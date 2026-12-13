@@ -96,6 +96,7 @@ struct TransientSparseMatrices(Movable):
     var support_mass_rayleigh: List[Float64]
     var regional_damping: List[Float64]
     var has_trial_element_rayleigh: Bool
+    var has_committed_element_rayleigh: Bool
     var element_rayleigh: List[Tuple[Int, SIMD[DType.float64, 4]]]
     var element_rayleigh_fixed: List[Float64]
     var element_rayleigh_support_fixed: List[Float64]
@@ -115,6 +116,8 @@ struct TransientSparseMatrices(Movable):
     # Scratch. `factorize_effective` may swap it with the backend's copy of
     # the last factored matrix, so it is formed again before every use.
     var source_ordered_elements: List[Int]
+    var local_quad_up_newmark: Bool
+    var local_quad_up_dashpots: List[Tuple[Int, Int, Float64]]
     var k_effective: List[Float64]
     # M a from the last `newmark_residual`, for integrators that reweight it.
     var inertia_force: List[Float64]
@@ -172,6 +175,7 @@ struct TransientSparseMatrices(Movable):
         self.support_mass_rayleigh = []
         self.regional_damping = []
         self.has_trial_element_rayleigh = False
+        self.has_committed_element_rayleigh = False
         self.element_rayleigh = []
         self.element_rayleigh_fixed = []
         self.element_rayleigh_support_fixed = []
@@ -188,6 +192,8 @@ struct TransientSparseMatrices(Movable):
         self.k_link_rayleigh = []
         self.frozen_damping = []
         self.source_ordered_elements = []
+        self.local_quad_up_newmark = False
+        self.local_quad_up_dashpots = []
         self.k_effective = []
         self.inertia_force = []
         self.alpha_m = 0.0

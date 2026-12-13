@@ -150,6 +150,7 @@ def main() raises:
     _test_compact_fallback_kinds()
     _test_compact_section_caching()
     _test_force_beam_compatibility_retry()
+    _test_force_beam_uses_accepted_section_response()
 
 
 def _check_compact_trial(point: FiberPointResponse, generic: UniMaterialState) raises:
@@ -780,3 +781,63 @@ def _test_force_beam_compatibility_retry() raises:
             reference_basic = basic^
             reference_force = force^
             reference_tangent = tangent^
+
+
+def _test_force_beam_uses_accepted_section_response() raises:
+    var concrete = lower_concrete[True, True](-4.0, -0.002, -0.8, -0.006, (0.1, 0.5, 280.0))
+    var materials: List[UniMaterialDef] = [concrete]
+    var fibers: List[FiberCell] = [FiberCell(-1.0, 0.0, 1.0, 0), FiberCell(1.0, 0.0, 1.0, 0)]
+    var loads: List[ElementLoadInput] = []
+    var indices: List[Int] = []
+    var states: List[UniMaterialState] = []
+    comptime num_points = 3
+    var count = force_beam_column2d_fiber_state_count(num_points)
+    var section = _build_fiber_section2d_def(0, len(fibers), 0.0, fibers, materials)
+    var offset = fiber_section2d_runtime_alloc_instances(section, num_points)
+    var basic = List[Float64](length=count, fill=0.0)
+    var tangent: List[List[Float64]] = []
+    var force: List[Float64] = []
+    var scratch = ForceBeamColumn2dScratch()
+
+    for extension in [0.0, -0.0001]:
+        var displacement: List[Float64] = [0.0, 0.0, 0.0, extension, 0.0, 0.0]
+        force_beam_column2d_global_tangent_and_internal(
+            0,
+            0.0,
+            0.0,
+            1.0,
+            0.0,
+            displacement,
+            loads,
+            indices,
+            indices,
+            0.0,
+            section,
+            fibers,
+            materials,
+            states,
+            indices,
+            offset,
+            num_points * len(fibers),
+            "Linear",
+            "Lobatto",
+            num_points,
+            basic,
+            0,
+            count,
+            scratch,
+            tangent,
+            force,
+            iterations=(1, 1.0),
+        )
+        assert_false(scratch.compatibility_failed)
+        if extension == 0.0:
+            # Simulate temporary material responses left by a rejected compatibility scheme.
+            # A Concrete02 evaluation at zero strain retains this compressive response.
+            for point in range(num_points):
+                var result = fiber_section2d_set_trial_from_offset(
+                    section, states, offset + point * len(fibers), len(fibers), -0.001, 0.0
+                )
+                assert_true(abs(result.axial_force + 6.0) < 1.0e-12)
+
+    assert_true(abs(force[3] + 0.78) < 1.0e-12)

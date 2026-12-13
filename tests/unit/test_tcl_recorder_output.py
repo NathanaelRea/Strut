@@ -155,7 +155,9 @@ def _assert_xml_recorder(reference, actual, columns, expected_metadata):
 
 
 @pytest.mark.parametrize("flags", [[], ["--input-tcl"], ["--interactive-tcl"]])
-@pytest.mark.parametrize("kind", ["node-and-beam", "shell", "truss"])
+@pytest.mark.parametrize(
+    "kind", ["node-and-beam", "shell", "truss", "force-beam-3d", "fiber-3d"]
+)
 def test_tcl_xml_recorder_matches_opensees(tmp_path, flags, kind):
     pinned = opensees_executable()
     if not pinned.is_file():
@@ -200,6 +202,88 @@ recorder Element -file badFiber.out -time -ele 1 material 1 fiber 5 stress
             ),
             "fiber.xml": (5, ["UnknownStress"] * 5),
             "inner.xml": (5, ["UnknownStress"] * 5),
+        }
+    elif kind == "force-beam-3d":
+        model = """model Basic -ndm 3 -ndf 6
+node 1 0 0 0
+node 2 2 0 0
+fix 1 1 1 1 1 1 1
+section Elastic 1 1000 2 3 4 500 6
+geomTransf Linear 1 0 0 1
+element forceBeamColumn 1 1 2 1 Lobatto 1 4
+pattern Plain 1 Linear {load 2 1 2 3 4 5 6}
+system BandGeneral
+numberer Plain
+constraints Plain
+test NormDispIncr 1e-12 10
+algorithm Newton
+integrator LoadControl 0.5
+analysis Static
+recorder Element -xml force.xml -time -ele 1 force
+recorder Element -xml local.xml -ele 1 localForce
+recorder Element -xml basic.xml -ele 1 basicForce
+recorder Element -xml deformation.xml -time -ele 1 basicDeformation
+"""
+        files = {
+            "force.xml": (
+                13,
+                ["time"]
+                + [
+                    f"{c}_{i}"
+                    for i in (1, 2)
+                    for c in ("Px", "Py", "Pz", "Mx", "My", "Mz")
+                ],
+            ),
+            "local.xml": (
+                12,
+                [
+                    f"{c}_{i}"
+                    for i in (1, 2)
+                    for c in ("N", "Vy", "Vz", "T", "My", "Mz")
+                ],
+            ),
+            "basic.xml": (6, ["N", "Mz_1", "Mz_2", "My_1", "My_2", "T"]),
+            "deformation.xml": (
+                7,
+                [
+                    "time",
+                    "eps",
+                    "thetaZ_1",
+                    "thetaZ_2",
+                    "thetaY_1",
+                    "thetaY_2",
+                    "thetaX",
+                ],
+            ),
+        }
+    elif kind == "fiber-3d":
+        model = """model Basic -ndm 3 -ndf 6
+node 1 0 0 0
+node 2 2 0 0
+fix 1 1 1 1 1 1 1
+uniaxialMaterial Steel02 1 50 20000 0.01
+uniaxialMaterial Fatigue 2 1
+section Fiber 5 -GJ 500 {patch rect 2 3 2 -1 -1 1 1}
+geomTransf Linear 1 0 0 1
+element forceBeamColumn 1 1 2 1 Lobatto 5 3
+pattern Plain 1 Linear {load 2 1 2 3 4 5 6}
+system BandGeneral
+numberer Plain
+constraints Plain
+test NormDispIncr 1e-12 10
+algorithm Newton
+integrator LoadControl 0.5
+analysis Static
+analyze 1
+recorder Element -xml section.xml -time -ele 1 section 1 forceAndDeformation
+recorder Element -xml fiber.xml -time -ele 1 section 1 fiber 3 stressStrain
+"""
+        files = {
+            "section.xml": (
+                9,
+                ["time", "eps", "kappaZ", "kappaY", "theta", "P", "Mz", "My", "T"],
+            ),
+            "fiber.xml": (3, ["time", "sig11", "eps11"]),
         }
     elif kind == "truss":
         model = """model Basic -ndm 2 -ndf 2

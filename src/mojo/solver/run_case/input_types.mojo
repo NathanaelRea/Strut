@@ -1694,6 +1694,14 @@ struct SupportMotionInput(ImplicitlyCopyable, Movable):
     var factor: Float64
 
 
+@fieldwise_init
+struct PatternDisplacementInput(ImplicitlyCopyable, Movable):
+    var node: Int
+    var dof: Int
+    var time_series: Int
+    var value: Float64
+
+
 struct StaticSensitivityParameter(ImplicitlyCopyable, Movable):
     var tag: Int
     var beam_section_properties: List[Tuple[Int, String]]
@@ -1723,6 +1731,8 @@ struct AnalysisConstraintsInput(ImplicitlyCopyable, Movable):
     var support_motions: List[SupportMotionInput]
     var impose_support_displacements: Bool
     var support_displacement_count: Int
+    var pattern_displacements: List[PatternDisplacementInput]
+    var released_fixities: List[Tuple[Int, Int]]
     var static_sensitivity_parameters: List[StaticSensitivityParameter]
 
     def __init__(out self):
@@ -1732,6 +1742,8 @@ struct AnalysisConstraintsInput(ImplicitlyCopyable, Movable):
         self.support_motions = []
         self.impose_support_displacements = False
         self.support_displacement_count = -1
+        self.pattern_displacements = []
+        self.released_fixities = []
         self.static_sensitivity_parameters = []
 
     def __init__(out self, *, copy: Self):
@@ -1741,6 +1753,8 @@ struct AnalysisConstraintsInput(ImplicitlyCopyable, Movable):
         self.support_motions = copy.support_motions.copy()
         self.impose_support_displacements = copy.impose_support_displacements
         self.support_displacement_count = copy.support_displacement_count
+        self.pattern_displacements = copy.pattern_displacements.copy()
+        self.released_fixities = copy.released_fixities.copy()
         self.static_sensitivity_parameters = copy.static_sensitivity_parameters.copy()
 
 

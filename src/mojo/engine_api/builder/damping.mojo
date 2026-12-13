@@ -125,7 +125,12 @@ def add_damping_region(
                 and not element.do_rayleigh
             ):
                 continue
-            if supports_element_rayleigh(element.type):
+            if supports_element_rayleigh(element.type) or (
+                element.type == "forceBeamColumn3d"
+                and alpha == damping.alpha_m
+                and beta == damping.beta_k
+                and initial == damping.beta_k_init
+            ):
                 _update_element_factors(
                     damping, id, SIMD[DType.float64, 4](alpha, beta, initial, committed)
                 )

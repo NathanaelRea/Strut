@@ -631,6 +631,9 @@ def _force_beam_column2d_exact_elastic_state(
     var q2 = k_inv[7] * rhs0 + k_inv[8] * rhs1 + k_inv[9] * rhs2
     var eps0_offset = force_basic_q_offset + 3
     var kappa_offset = eps0_offset + num_int_pts
+    var section_history_offset = force_basic_q_offset + _force_beam_column2d_section_history_offset(
+        num_int_pts
+    )
 
     for ip in range(num_int_pts):
         var xi = xis[ip]
@@ -644,13 +647,18 @@ def _force_beam_column2d_exact_elastic_state(
         force_basic_q_state[kappa_offset + ip] = kappa
 
         var ip_state_offset = elem_state_offset + ip * fibers_per_section
-        _ = _fiber_section2d_set_trial_from_offset(
+        var response = _fiber_section2d_set_trial_from_offset(
             sec_def,
             uniaxial_states,
             ip_state_offset,
             fibers_per_section,
             eps0,
             kappa,
+        )
+        _save_force_beam_column2d_section_response(
+            force_basic_q_state,
+            section_history_offset + 5 * ip,
+            FiberSection2dBatchResult(response, True, sec_f00, sec_f01, sec_f11),
         )
 
     force_basic_q_state[force_basic_q_offset] = q0
@@ -731,8 +739,23 @@ def _force_beam_column2d_initial_basic_tangent(
 
 
 def force_beam_column2d_fiber_state_count(num_points: Int) -> Int:
-    # Forces, section deformations, previous basic displacement, tangent, initialized.
+    return _force_beam_column2d_section_history_offset(num_points) + 5 * num_points
+
+
+def _force_beam_column2d_section_history_offset(num_points: Int) -> Int:
+    # Basic force, section deformations, basic displacement, tangent and initialization flag.
     return 3 + 2 * num_points + 3 + 7 + 1
+
+
+@always_inline
+def _save_force_beam_column2d_section_response(
+    mut history: List[Float64], offset: Int, result: FiberSection2dBatchResult
+):
+    history[offset] = result.response.axial_force
+    history[offset + 1] = result.response.moment_z
+    history[offset + 2] = result.f00
+    history[offset + 3] = result.f01
+    history[offset + 4] = result.f11
 
 
 def force_beam_column2d_basic_displacement(
@@ -907,6 +930,7 @@ def _force_beam_column2d_try_increment(
     use_initial_section_flexibility: Int,
     iterations: Tuple[Int, Float64],
     thermal: ThermalProfile2d,
+    read_accepted_sections: Bool,
     mut runtime_metrics: RuntimeProfileMetrics,
 ) -> Tuple[
     Bool,
@@ -926,6 +950,9 @@ def _force_beam_column2d_try_increment(
     var q2 = force_basic_q_state[force_basic_q_offset + 2]
     var eps0_offset = force_basic_q_offset + 3
     var kappa_offset = eps0_offset + num_int_pts
+    var section_history_offset = force_basic_q_offset + _force_beam_column2d_section_history_offset(
+        num_int_pts
+    )
     ref xis = scratch.integration_cache.xis
     ref weights = scratch.integration_cache.weights
     ref section_load_axial = scratch.section_load_axial
@@ -959,6 +986,7 @@ def _force_beam_column2d_try_increment(
     )
 
     scratch.section_batch_points.resize(num_int_pts, FiberSection2dBatchPoint())
+    scratch.section_batch_results.resize(num_int_pts, FiberSection2dBatchResult())
     for ip in range(num_int_pts):
         ref point = scratch.section_batch_points[ip]
         point.section_state_offset = elem_state_offset + ip * fibers_per_section
@@ -966,23 +994,37 @@ def _force_beam_column2d_try_increment(
         point.eps0 = force_basic_q_state[eps0_offset + ip]
         point.kappa = force_basic_q_state[kappa_offset + ip]
         point.flags = FIBER_SECTION2D_BATCH_FLAG_PREDICTOR
-    var t_predictor_eval_start = 0
-    if runtime_metrics.enabled:
-        t_predictor_eval_start = Int(perf_counter_ns())
-    if not _evaluate_force_beam_column2d_section_batch(
-        sec_def,
-        hinges,
-        uniaxial_defs,
-        uniaxial_states,
-        elem_state_ids,
-        elem_state_offset,
-        scratch,
-        thermal,
-    ):
-        return (False, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
-    if runtime_metrics.enabled:
-        runtime_metrics.predictor_section_eval_ns += Int(perf_counter_ns()) - t_predictor_eval_start
-        runtime_metrics.section_evaluations += len(scratch.section_batch_points)
+        if read_accepted_sections:
+            var offset = section_history_offset + 5 * ip
+            ref result = scratch.section_batch_results[ip]
+            result.response.axial_force = force_basic_q_state[offset]
+            result.response.moment_z = force_basic_q_state[offset + 1]
+            result.f00 = force_basic_q_state[offset + 2]
+            result.f01 = force_basic_q_state[offset + 3]
+            result.f11 = force_basic_q_state[offset + 4]
+            result.flexibility_valid = True
+    # OpenSees copies the accepted response into each scheme. Reapplying the
+    # accepted deformation can give different stresses after a failed trial.
+    if not read_accepted_sections:
+        var t_predictor_eval_start = 0
+        if runtime_metrics.enabled:
+            t_predictor_eval_start = Int(perf_counter_ns())
+        if not _evaluate_force_beam_column2d_section_batch(
+            sec_def,
+            hinges,
+            uniaxial_defs,
+            uniaxial_states,
+            elem_state_ids,
+            elem_state_offset,
+            scratch,
+            thermal,
+        ):
+            return (False, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+        if runtime_metrics.enabled:
+            runtime_metrics.predictor_section_eval_ns += (
+                Int(perf_counter_ns()) - t_predictor_eval_start
+            )
+            runtime_metrics.section_evaluations += len(scratch.section_batch_points)
     # Use the basic tangent from the last accepted element update for
     # SeTrial = Se + kv * dvTrial, including between local subdivisions.
     var tangent_offset = kappa_offset + num_int_pts + 3
@@ -1180,6 +1222,11 @@ def _force_beam_column2d_try_increment(
                 ref point = scratch.section_batch_points[ip]
                 force_basic_q_state[eps0_offset + ip] = point.eps0
                 force_basic_q_state[kappa_offset + ip] = point.kappa
+                _save_force_beam_column2d_section_response(
+                    force_basic_q_state,
+                    section_history_offset + 5 * ip,
+                    scratch.section_batch_results[ip],
+                )
             if runtime_metrics.enabled:
                 runtime_metrics.local_commit_revert_ns += Int(perf_counter_ns()) - t_commit_start
             return (True, q0, q1, q2, k00, k01, k02, k10, k11, k12, k22)
@@ -1767,6 +1814,11 @@ def force_beam_column2d_global_tangent_and_internal(
     var max_subdivisions = 4
     var num_subdivide = 1
     var cutback_factor = 10.0
+    var read_accepted_sections = (
+        force_basic_q_state[initialized_offset] != 0.0
+        and not scratch.update_after_revert
+        and thermal.count == 0
+    )
 
     if all_materials_elastic and not converged and not scratch.update_after_revert:
         var solved = _force_beam_column2d_exact_elastic_state(
@@ -1838,6 +1890,7 @@ def force_beam_column2d_global_tangent_and_internal(
                 use_initial,
                 iterations,
                 thermal,
+                read_accepted_sections,
                 runtime_metrics,
             )
             if not solved[0]:
@@ -1886,11 +1939,13 @@ def force_beam_column2d_global_tangent_and_internal(
                     use_initial,
                     iterations,
                     thermal,
+                    read_accepted_sections,
                     runtime_metrics,
                 )
                 if not solved[0]:
                     continue
 
+                read_accepted_sections = thermal.count == 0
                 accepted_basic_0 = target_v0
                 accepted_basic_1 = target_v1
                 accepted_basic_2 = target_v2

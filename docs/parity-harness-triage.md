@@ -10,17 +10,17 @@ kernel. Run a disabled case explicitly with
 `STRUT_MOJO_ASSERT=safe uv run run_tests.py --case NAME`. The failures below
 are retained at the original tolerances.
 
-The full Tcl and JSON selection includes 1,049 passing numerical cases, 20
-known numerical mismatches and 42 reference rejection checks. Of the
-1,049 cases, 9 use response metrics and 1,040 use step comparisons.
+The full Tcl and JSON selection includes 1,050 passing numerical cases, 19
+known numerical mismatches and 45 reference rejection checks. Of the
+1,050 cases, 9 use response metrics and 1,041 use step comparisons.
 Static output now defaults to checking every recorded step. Response
 cases also check each sample after the strict prefix against the same
 normalized limit as peaks and reversal points.
-Another 12 inputs are outside the default selection,
+Another nine inputs are outside the default selection,
 including the benchmark-only tower and a separate generator fixture.
 PRs defer 26 more cases to the full run.
 
-The Ex3 cantilever earthquake, loose PDMY02 gravity column, thermal gallery
+The Ex3 cantilever earthquake, thermal gallery
 example 3, RW-A15 wall, ten Ex5/Ex6 dynamic and cyclic frame examples,
 centrifuge, effective-stress column and slope, excavation, sloping ground
 and viscous damper run as strict expected failures. Each manifest pins
@@ -36,20 +36,33 @@ STRUT_FORCE_CASE=1 uv run scripts/run_case.py tests/validation/NAME/direct_tcl_c
 
 ### Interpreting the full run
 
-The bounds-checked run after the motion and sensitivity fixes returned 3,033 passes
-and 77 expected failures across the unit, JSON and parity suites. Of the
-77, 42 check Tcl reference rejections, 20 track the numerical differences
-above, nine track OpenSeesPy documentation examples and six cover one
-staged cantilever discrepancy. The two Python reference rejections are
-ordinary assertions and count among the passes. All three two-rank tests
-passed in the separate MPICH job.
+The reference rejection checks cover inputs that the pinned distribution
+cannot run. The two Python reference rejections are ordinary assertions
+and count among the passes. The nine remaining Python documentation
+discrepancies are separate from the Tcl numerical failures.
 
 The largest cluster of numerical failures is the Ex5/Ex6 frame family.
-Start with the section flexibility and residual at the last accepted
-force-beam iteration. The effective-stress column also provides a shared
-Tcl and Python reproduction of a discrepancy during plastic gravity.
+The effective-stress column also provides a shared Tcl and Python
+reproduction for the transition from gravity to shaking.
 
 ### Results that changed
+
+- Staged DisplacementControl with Newton now returns a failed step
+  without switching algorithms or trying a smaller increment. All six ElasticPP aggregator cantilevers stop
+  at the same 33 or 66 committed steps as OpenSees, at base moment 990.
+  The plane-block thread test also checks all nine rows when live Tcl
+  continues into transient analysis after a failed ModifiedNewton reversal.
+- The loose PDMY02 column checks ten elastic and 40 plastic gravity steps
+  with the original KrylovNewton test and time step reduction. The solver
+  assembles each nine-node element's effective tangent and resisting force
+  before scattering, then applies the penalty constraints in reference order.
+- Ex6 cyclic now records all 780 rows. The 2D force beam retains section forces
+  and flexibility from the accepted iteration across compatibility retries.
+  Base displacement still differs at step 22 and free displacement at step 24.
+  OpenSees makes one additional analysis call.
+- The published steel-frame driver, ShadowTruss launcher and thermal
+  Example 4 now check the specific reference diagnostics for missing inputs.
+  The steel-frame variant with the bundled helper still checks the FORM report.
 
 - Both OpenSeesPyDoc truss scripts pass unchanged with the MPICH launcher
   from the two-rank job. The partitioned static model gives the same node 4
@@ -189,18 +202,12 @@ can give a different adaptive history.
 
 ### Where strict agreement still breaks
 
-- **Staged cantilevers.** Six beam section aggregator checks agree through
-  base moment 990. Staged Tcl commits one more step to 1000 before
-  reporting nonconvergence. The tests compare every shared row and verify
-  the extra endpoint before reporting the expected failure.
-
 - **Frames.** Reusing the accepted tangent changes the Ex5 uniform sine
   response slightly, but the first reported node 41 mismatch remains at
   step 66. Ex3 still has a free-end section moment mismatch at step 98.
   Compare section flexibility and the work residual at the last accepted
   iteration before investigating the time integrator. The cyclic Ex5 base
-  displacement first differs at step 22. In the latest Ex6 cyclic run,
-  Strut recorded 328 rows and OpenSees recorded 780.
+  displacement first differs at step 22. Ex6 cyclic has the same base displacement mismatch at step 22.
   All nine Ex7 and Ex8 dynamic cases still have strict differences.
   The four Ex7 cases use a 2e-5 response limit and the five Ex8 cases
   use 1e-4. In the uniform earthquake scripts, the free displacement
@@ -210,9 +217,12 @@ can give a different adaptive history.
   Removing committed-stiffness Rayleigh damping in both solvers still
   leaves a displacement mismatch. Check the first committed force-beam
   state and residual before that second solve.
-- **Soil.** The loose column and the effective-stress column first disagree
-  at step 11. The effective-stress slope first differs at step 23. Two fresh runs
-  produced identical recorder files for each engine. Excavation differs at step 17,
+- **Soil.** The effective-stress column now passes gravity. Its vertical acceleration
+  differs at shaking sample 2 and vertical displacement at sample 83.
+  Scalar PDMY02 power and sequential shear additions match the reference
+  arithmetic but moved two other first mismatches earlier. The slope now
+  differs at step 21 (previously 23) and excavation at step 9 (previously 17).
+  The remaining cases include
   sloping ground at step 41 and centrifuge at step 1. The dependent
   total-stress column differs at step 737 and fails its separate envelope
   comparison. Those two cases each write about 8 GiB of outputs across
@@ -235,11 +245,18 @@ can give a different adaptive history.
   0.35903906786393491. All 40,960 displacements pass with a maximum
   difference of 2.1924e-11. With the baseline UMFPACK library, RCM and DGELS
   for KrylovNewton, acceleration first differs at step 3,518 and the
-  maximum difference is 2.7223e-4. The SCBF model now reaches transient setup in live replay.
-  The rigid-hinge gravity solve still fails at the published iteration limit,
-  and the 3D beam and fiber XML recorders remain unsupported.
+  maximum difference is 2.7223e-4.
   Thermal gallery Example 3 records 941 rows in both engines.
   Reactions first differ at row 647 and midspan displacement at row 652.
+- **SCBF.** Live replay opens the 3D beam XML recorders after gravity and
+  enters the rigid-hinge transient analysis. The full case exceeded 300
+  seconds during that first variant. The previous gravity convergence
+  discrepancy remains open. The model requests `-iter 10 1e-8`, while
+  Strut's 3D fiber beam compatibility solver uses 10 and 1e-12 internally.
+  A separate 30-step test compares displacement, velocity and acceleration
+  for two yielding beams with committed-stiffness damping on only one.
+  The XML tests compare forces, basic deformations, section forces and
+  deformations, and indexed fiber stress and strain in all three Tcl modes.
 - **Unstable references.** ConcreteSakaiKawashima happened to pass with
   the default allocator. Repeating the pinned script with
   `MALLOC_PERTURB_=1`, `85`, `165` and `254` produced three distinct
@@ -247,7 +264,7 @@ can give a different adaptive history.
   live parity disabled. The reliability steel frame reaches FORM if
   the bundled DiscretizeMember helper is resolved, then fails on the
   missing gradient for random variable 801.
-- **Unavailable inputs and commands.** Eleven gallery scripts now check
+- **Unavailable inputs and commands.** Twelve gallery scripts now check
   specific reference failures. These tests do not measure solver parity.
   ShellTwist exits before analysis. Thermal example 4 lacks the temperature
   files and the reference process crashed.
@@ -267,9 +284,8 @@ can give a different adaptive history.
   element loads and updating the force beams after rollback changes
   the failed-step retry to 34 iterations. Check the separate trial
   and committed basic forces through the next attempt.
-  The PM4Sand calibration reaches the new vertical constraints after
-  gravity loading. Strut cannot yet add those SP constraints to the
-  open analysis.
+  The PM4Sand calibration completes 187,723 calls. Displacements, pore
+  pressures and strains match. The first stress mismatch is at step 22,357.
   The pile's first mismatch is the bending reaction at node 261,
   call 1047, with an absolute difference of 1.63e-9. OpenSees's
   `DispBeamColumn3d::getResistingForce` and `LinearCrdTransf3d`
