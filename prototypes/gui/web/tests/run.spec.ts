@@ -225,3 +225,36 @@ test("a filtered node profile retains its frame and changes coordinate axes", as
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
 });
+
+test("wide fibre histories and envelopes warn without blocking launch", async ({ page }) => {
+  await page.goto("/?api=mock&renderer=canvas2d");
+  const result = await page.evaluate(async () => {
+    const { createMockApi }: typeof import("../src/api/mock.js") = await import("/src/api/mock.js" as string);
+    const api = createMockApi({ latency: 0 });
+    const path = "tests/fixtures/stress/huge_frame.tcl";
+    const plans = [];
+    for (const history of [true, false]) {
+      const capture = {
+        preset: "quick" as const,
+        quantities: { fiberStressStrain: { history, envelope: !history } },
+      };
+      const plan = await api.planRun(path, 1, capture, 2);
+      const row = plan.quantities.find((q) => q.id === "fiberStressStrain")!;
+      const id = await api.startRun(path, 1, capture, 2);
+      await api.cancelRun(id);
+      plans.push({
+        width: row.recorderValuesPerStep,
+        warning: row.warning,
+        fits: plan.fits,
+        refusal: plan.refusal,
+      });
+    }
+    return plans;
+  });
+  for (const plan of result) {
+    expect(plan.width).toBeGreaterThan(290304);
+    expect(plan.warning).toBeTruthy();
+    expect(plan.fits).toBe(true);
+    expect(plan.refusal).toBeUndefined();
+  }
+});

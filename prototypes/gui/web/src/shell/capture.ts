@@ -320,7 +320,7 @@ export function buildCaptureSheet(app: App, launch, getThreads) {
           );
         }
         const firstBeam =
-          q.refusal && !q.suggestedScope && q.id === "fiberStressStrain"
+          (q.warning || q.refusal) && !q.suggestedScope && q.id === "fiberStressStrain"
             ? state.model.geometry?.elements.find((e) => /forcebeamcolumn|dispbeamcolumn/i.test(e.type))
             : null;
         const suggestion =
@@ -331,6 +331,16 @@ export function buildCaptureSheet(app: App, launch, getThreads) {
               "div",
               { class: "capture-warning" },
               q.refusal || q.warning || q.availabilityReason,
+              q.warning &&
+                q.id === "fiberStressStrain" &&
+                ui.h(
+                  "small",
+                  null,
+                  ui.formatInt(q.recorderValuesPerStep) +
+                    " native values per step · " +
+                    bytes(q.values * 4) +
+                    " of stress and strain data per step",
+                ),
               suggestion
                 ? ui.createButton({
                     label: firstBeam ? "Limit to element " + firstBeam.id : "Apply suggested scope",

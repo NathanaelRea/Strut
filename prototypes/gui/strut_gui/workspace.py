@@ -51,7 +51,6 @@ from .domain import (
     Script,
     Status,
     TclError,
-    fiber_refusal,
     fiber_warning,
     section_profile_key,
 )
@@ -68,6 +67,7 @@ MAX_COMPRESSED = 24 * 1024**2
 MAX_MODEL = 128 * 1024**2
 CACHE_VERSION = 4
 CAPTURE_LAYOUT_CACHE_SIZE = 16
+CAPTURE_RESERVE = 128 * 1024 * 1024
 CHECK_TAG_LIMIT = 100
 CUT_REPLAY_BYTES = 16 * 1024**2
 CUT_REPLAY_ELEMENTS = 8192
@@ -118,7 +118,10 @@ def archive_file(directory, name):
 
 
 class Run:
-    def __init__(self, run_id, script, workdir, threads=None):
+    def __init__(
+        self, run_id, script, workdir, threads=None, *, reserve_bytes=CAPTURE_RESERVE
+    ):
+        self.reserve_bytes = reserve_bytes
         self.run_id = run_id
         self.pinned = False
         self.saved = False
@@ -195,7 +198,7 @@ class Run:
                 if manifest["run"]["bytes"] == size:
                     break
                 manifest["run"]["bytes"] = size
-            if size > budget:
+            if budget is not None and size > budget:
                 raise ValueError(
                     f"Saving this run needs {size} bytes and only {max(0, budget)} bytes are available in retention"
                 )
@@ -547,8 +550,10 @@ class Run:
         reason = None
         if now - self.last_disk_check > 0.25:
             self.last_disk_check = now
-            if shutil.disk_usage(self.workdir).free < CAPTURE_RESERVE:
-                reason = "Results volume fell below the 128 MiB reserve"
+            if shutil.disk_usage(self.workdir).free < self.reserve_bytes:
+                reason = (
+                    f"Results volume fell below the {self.reserve_bytes:,}-byte reserve"
+                )
         if reason:
             candidates = [
                 result
@@ -2425,9 +2430,11 @@ class Workspace:
         cache.mkdir(parents=True, exist_ok=True)
         self.inspection_cache = InspectionCache(cache / "model-inspection-v1")
         self.temp = TemporaryDirectory(prefix="server-", dir=cache)
-        self.retention_budget = max(
-            0, int(os.environ.get("STRUT_GUI_RETENTION_BYTES", str(20 * 1024**3)))
+        self.reserve_bytes = max(
+            0, int(os.environ.get("STRUT_GUI_RESERVE_BYTES", str(CAPTURE_RESERVE)))
         )
+        budget = os.environ.get("STRUT_GUI_RETENTION_BYTES")
+        self.retention_budget = None if budget is None else max(0, int(budget))
         default_saved = (
             Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
             / "strut-gui"
@@ -3059,11 +3066,11 @@ class Workspace:
             else legacy_bytes + sum(totals)
         )
         fiber = next(row for row in rows if row["id"] == "fiberStressStrain")
-        refusal = fiber_refusal(fiber["recorderValuesPerStep"])
-        if refusal:
-            fiber["refusal"] = refusal
-        elif warning := fiber_warning(
-            fiber["recorderValuesPerStep"], steps, fiber["totalBytes"]
+        if warning := fiber_warning(
+            fiber["recorderValuesPerStep"],
+            steps,
+            fiber["totalBytes"],
+            fiber["per100StepsBytes"],
         ):
             fiber["warning"] = warning
 
@@ -3092,13 +3099,12 @@ class Workspace:
                 "per100StepsBytes": 1200 * len(model.geometry.nodeIds)
                 + sum(row["per100StepsBytes"] for row in rows),
                 "freeBytes": free,
-                "reserveBytes": CAPTURE_RESERVE,
-                **({"refusal": refusal} if refusal else {}),
+                "reserveBytes": self.reserve_bytes,
                 "fits": False
-                if refusal or free < CAPTURE_RESERVE
+                if free < self.reserve_bytes
                 else None
                 if total is None
-                else total <= max(0, free - CAPTURE_RESERVE),
+                else total <= max(0, free - self.reserve_bytes),
                 "time": time_estimate,
             },
             options,
@@ -3178,9 +3184,7 @@ class Workspace:
         else:
             selection = plan["capture"]
             if plan["fits"] is False:
-                raise ValueError(
-                    plan.get("refusal") or "Capture plan exceeds free disk space"
-                )
+                raise ValueError("Capture plan exceeds free disk space")
         run_id = uuid4().hex
         workdir = Path(self.temp.name) / run_id
 
@@ -3212,8 +3216,8 @@ class Workspace:
             with self.lock:
                 run.finalize_fields()
                 run.disk_bytes = result_size(run.workdir)
-                available = self.retention_budget - self.retained_bytes(exclude=run)
-                if run.disk_bytes > available:
+                available = self.remaining_budget(run)
+                if available is not None and run.disk_bytes > available:
                     saved = sum(
                         entry.disk_bytes for entry in self.runs.values() if entry.saved
                     )
@@ -3225,7 +3229,7 @@ class Workspace:
                     try:
                         run.archive(
                             self.saved_runs / run_id,
-                            self.retention_budget - self.retained_bytes(exclude=run),
+                            self.remaining_budget(run),
                             self.outputs(run),
                         )
                     except (OSError, ValueError) as exc:
@@ -3274,7 +3278,9 @@ class Workspace:
             if candidate and candidate["runId"] != confirm_evict:
                 raise RunEvictionRequired(retention, expected_bytes)
             workdir.mkdir()
-            run = Run(run_id, script, workdir, threads)
+            run = Run(
+                run_id, script, workdir, threads, reserve_bytes=self.reserve_bytes
+            )
             run.units = units
             run.capture_plan = plan
             adapter = (
@@ -3326,10 +3332,18 @@ class Workspace:
             if run is not exclude
         )
 
+    def remaining_budget(self, run):
+        if self.retention_budget is None:
+            return None
+        return self.retention_budget - self.retained_bytes(exclude=run)
+
     def retention(self, expected=0):
         used = self.retained_bytes()
         saved = sum(run.disk_bytes for run in self.runs.values() if run.saved)
-        overflow = used + expected > self.retention_budget
+        overflow = (
+            self.retention_budget is not None
+            and used + expected > self.retention_budget
+        )
         victim = next(
             (
                 run
@@ -3350,9 +3364,7 @@ class Workspace:
             "savedBytes": saved,
             "refusal": refusal,
             "lastEvicted": self.last_evicted,
-            "wouldEvict": victim.info()
-            if victim and used + expected > self.retention_budget
-            else None,
+            "wouldEvict": victim.info() if victim and overflow else None,
         }
 
     def list_runs(self):
@@ -3437,7 +3449,7 @@ class Workspace:
             if pinned and not run.saved and run.status != "running":
                 run.archive(
                     self.saved_runs / run_id,
-                    self.retention_budget - self.retained_bytes(exclude=run),
+                    self.remaining_budget(run),
                     self.outputs(run),
                 )
             elif not pinned and run.saved:
@@ -3672,7 +3684,6 @@ def model_checks(model):
     return errors
 
 
-CAPTURE_RESERVE = 128 * 1024 * 1024
 ROW_INDEX = Struct("<Id")
 NODE_QUANTITIES = {
     "nodeDisplacement",
@@ -3735,11 +3746,9 @@ def capture_default_limit(plan, element_count, retention_budget):
     time = plan["time"]
     extra = time["extraRangeMs"]
     duration = extra if extra is not None else time["knownRecorderRangeMs"]
-    if plan.get("refusal"):
-        return plan["refusal"]
     if plan["fits"] is False:
         return f"{preset} recording would exceed available disk space."
-    if total is not None and total > retention_budget:
+    if retention_budget is not None and total is not None and total > retention_budget:
         return f"{preset} recording would exceed the run retention budget."
     if total is not None and total > 128 * 2**20:
         return f"{preset} recording would use about {total / 2**20:,.0f} MiB."
@@ -3878,8 +3887,6 @@ def estimate_time(timings, baseline, version, steps, model, rows):
     for row in rows:
         calibration = basis.get(row["id"])
         raw = row["recorderValuesPerStep"]
-        if row["id"] == "fiberStressStrain" and raw > 4 * 72_576:
-            calibration = None
         row["solverOverheadNsPerValue"] = (
             calibration[0] if calibration and raw else None
         )

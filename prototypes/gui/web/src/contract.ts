@@ -6,7 +6,7 @@ export type Meta = {
   pythonInterpreter?: string | null;
   threads?: { default: number; max: number };
   savedRunsDirectory?: string;
-  retention?: { budgetBytes: number; sessionOnly: boolean; savedRunsDirectory?: string };
+  retention?: { budgetBytes: number | null; sessionOnly: boolean; savedRunsDirectory?: string };
 };
 export type Script = {
   path: string;
@@ -120,7 +120,7 @@ export type RunInfo = {
   engine?: { name: string; version: string };
 };
 export type Retention = {
-  budgetBytes: number;
+  budgetBytes: number | null;
   usedBytes: number;
   savedBytes?: number;
   refusal?: string | null;

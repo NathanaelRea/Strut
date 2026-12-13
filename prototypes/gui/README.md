@@ -218,7 +218,7 @@ override this behavior across scripts. The browser remembers your choice.
 Choose **Configure run…** from the same menu for a one-off configuration,
 the expected step count, recording scope and solver threads. Estimates load
 in the background. You can start while an estimate is pending. The service
-checks the actual request for storage and recorder limits and asks for
+checks the actual request against available storage and asks for
 confirmation before removing a stored run.
 
 Follow live displays completed frames while the solver advances. When a
@@ -729,7 +729,7 @@ type Plan = {
   recommended: {preset: "quick" | "standard", reason: string},
   quantities: {
     id: string, label: string, available: boolean, availableEntities: number,
-    availabilityReason: string | null, refusal?: string,
+    availabilityReason: string | null, warning?: string,
     entities: number, values: number, recorderValuesPerStep: number,
     option: Required<CaptureOption> | null, bytesPerStep: number,
     envelopeBytes: number, totalBytes: number | null,
@@ -737,7 +737,7 @@ type Plan = {
   }[],
   stepCount: number | null, stepSource: "history" | "literals" | "synthetic" | "unknown" | "user",
   legacyFrameBytes: number | null, totalBytes: number | null,
-  freeBytes: number, reserveBytes: number, fits: boolean | null, refusal?: string,
+  freeBytes: number, reserveBytes: number, fits: boolean | null,
   time: {
     source: "history" | "cost-model" | "unknown", rangeMs: [number, number] | null,
     includesCapture: boolean, baselineRangeMs: [number, number] | null,
@@ -777,16 +777,14 @@ be toggled independently. It contains `rz` in planar three-DOF models and
 `rx, ry, rz` in spatial six-DOF models, for nodes with those DOFs. The
 translation stream retains its 3N layout.
 
-The planner warns about fibre recordings above 60 seconds of estimated
-recorder work or 128 MiB of predicted results. You can still launch them
-when storage permits. Fibre history and envelope plans are refused above
-290,304 native values per step. The per-step ceiling is four times
-the largest calibrated case and also applies when the step count is unknown.
-Both history and envelope capture pay the native response cost on each step.
-A refused plan has `fits: false` and `refusal` on the plan and fibre row.
-Starting it returns HTTP 400. Reduce the scope to one beam or a smaller element
-range, or disable the fibre quantity. The native recorder path stalled on the
-tower at 27.36 million values per step.
+Fibre recording has no fixed width limit. The planner warns if the estimated
+recorder work reaches 50 ms per step, exceeds 60 seconds in total, or storage
+exceeds 128 MiB. With an unknown step count it estimates history storage per
+100 steps. You can start the run with the original scope, or narrow it to
+reduce overhead. Warnings apply to envelope-only requests too. Each fibre at
+each integration point emits six native values, of which the GUI retains
+stress and strain. The native recorder previously stalled on a tower at
+27.36 million values per step. Try a short run first for very wide recordings.
 
 `POST /api/runs {path, threads?, capture?, steps?}` accepts the same capture. A launch without a capture uses the last explicit
 capture for the script, then the recommendation. Its
@@ -799,7 +797,7 @@ analysis path. The Tcl scanner also understands literal `set` constants. Retry b
 sourced analysis, changed topology and nonliteral counts can make the
 estimate incomplete. `null` indicates unknown. In either request, pass a
 positive safe integer `steps` to override the estimate. The plan reports
-`stepSource: "user"` and uses that count for size, disk fit, recorder limits
+`stepSource: "user"` and uses that count for size, disk fit, recorder warnings
 and timing. Historical timings scale by the ratio of requested to observed
 steps. The script still executes its own analysis commands.
 
@@ -816,7 +814,9 @@ material metadata that Strut writes but the adapter strips.
 The run emits `{kind: "capture-stopped", field, reason, historyOnly, seq, ms}` for
 missing or invalid recorder data and when the disk guard drops history.
 It sacrifices the largest remaining optional history by bytes per step
-when free space drops below 128 MiB. The expected step count only informs
+when free space drops below the configured reserve (128 MiB by default).
+Set `STRUT_GUI_RESERVE_BYTES` before starting the service to adjust the reserve
+for planning and recording. The expected step count only informs
 the estimate. Existing rows remain readable
 and envelopes continue if requested. The Tcl session cannot remove a
 single recorder after analysis starts. The adapter drains its FIFO and drops
@@ -996,9 +996,10 @@ Unpinned runs and recorder files live in the session cache. Pinned runs are
 saved in the directory exposed by `/api/meta.savedRunsDirectory`
 (`savedRunsDisplay` is the same path shortened for display: relative to the
 server's working directory when inside it, else with `~` for the home directory).
-`/api/meta.retention` exposes the budget. It defaults to
-20 GiB. Free space is checked separately. Set
-`STRUT_GUI_RETENTION_BYTES` to override it. `GET /api/runs` keeps its
+By default, retention has no fixed quota. The service checks free disk space
+and the results drive reserve. Set `STRUT_GUI_RETENTION_BYTES` to impose a
+separate quota across runs. `/api/meta.retention.budgetBytes` is null when
+no quota is set. `GET /api/runs` keeps its
 `runs` array and adds `retention: {budgetBytes, usedBytes, wouldEvict, lastEvicted}`.
 Each run has `pinned`, `saved` and `bytes`. A plan reports the oldest eligible
 `wouldEvict` before launch. The list can account for projected bytes using
@@ -1053,9 +1054,9 @@ nanoseconds per scalar written by the solver, with the time column excluded.
 
 Where the spread crosses zero, the plan uses zero added overhead as the lower bound. Displacement
 shares the v1 recorder. Its v2 history still has a storage cost. Fibre
-cost is unknown when the raw row exceeds four times the calibrated width.
-This prevents reporting a whole-tower number from the smaller frame-grid
-fibre trial. `knownRecorderRangeMs` is the sum of measured contributions
+estimates above the calibrated width of 72,576 native values per step
+extrapolate from the smaller frame-grid trial. They can substantially
+underestimate large-model costs. `knownRecorderRangeMs` is the sum of measured contributions
 and may materially underestimate end-to-end overhead. `extraRangeMs`
 is null if a contribution is unknown. Matched recorded run and baseline
 timings take precedence when both exist.

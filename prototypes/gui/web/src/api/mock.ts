@@ -747,14 +747,14 @@ export function createMockApi({
   latency = 5,
   durationMs = 20000,
   unavailable = [],
-  budgetBytes = 20 * 2 ** 30,
+  budgetBytes = null,
   savedRuns = new Map(),
   towerMemberLoads = false,
 }: {
   latency?: number;
   durationMs?: number;
   unavailable?: (keyof Api)[];
-  budgetBytes?: number;
+  budgetBytes?: number | null;
   savedRuns?: Map<string, MockRun>;
   towerMemberLoads?: boolean;
 } = {}): Api {
@@ -996,7 +996,7 @@ export function createMockApi({
     const usedBytes = [...runs.values()].reduce((sum, item) => sum + item.bytes, 0);
     const victim = [...runs.values()].find((item) => item.status !== "running" && !item.pinned);
     const savedBytes = [...runs.values()].reduce((sum, item) => sum + (item.saved ? item.bytes : 0), 0);
-    const overflow = usedBytes + expected > budgetBytes;
+    const overflow = budgetBytes != null && usedBytes + expected > budgetBytes;
     const refusal =
       overflow && (!victim || usedBytes - victim.bytes + expected > budgetBytes)
         ? `Run needs ${expected} bytes. Saved runs occupy ${savedBytes} bytes against the ${budgetBytes}-byte budget.`
@@ -1588,7 +1588,7 @@ export function createMockApi({
         ? mockPlan(r.model, capture ?? captures.get(path), threads, previous(path), steps)
         : null;
       if (plan?.fits === false)
-        throw Object.assign(new Error(plan.refusal ?? "Capture plan exceeds free disk space"), {
+        throw Object.assign(new Error("Capture plan exceeds free disk space"), {
           status: 400,
         });
       const storage = retention(plan?.totalBytes),
@@ -2671,7 +2671,6 @@ function mockPlan(
   const standard = mockEstimate(model, STANDARD_MOCK_CAPTURE, threads, previous, steps);
   function limit(plan: Omit<Plan, "recommended">) {
     const duration = plan.time.extraRangeMs ?? plan.time.knownRecorderRangeMs;
-    if (plan.refusal) return plan.refusal;
     if (plan.fits === false) return "More detailed recording would exceed available space.";
     if (plan.totalBytes > 128 * 2 ** 20) return "More detailed recording would use over 128 MiB.";
     if (duration?.[1] > 20000) return "More detailed recording could add over 20 seconds.";
@@ -2723,15 +2722,12 @@ function mockEstimate(
         : 420;
     const expectedMs = ns == null ? null : (recorderValuesPerStep * stepCount * ns) / 1e6;
     const totalBytes = envelopeBytes + (option ? bytesPerStep * Math.ceil(stepCount / option.interval) : 0);
-    const refusal =
-      id === "fiberStressStrain" && recorderValuesPerStep > 290304
-        ? "Fibre capture exceeds the recorder budget. Limit capture to one member or a small element range."
+    const fibreMs = (recorderValuesPerStep * 207.9) / 1e6;
+    const warning =
+      id === "fiberStressStrain" &&
+      (fibreMs >= 50 || fibreMs * stepCount > 60_000 || totalBytes > 128 * 2 ** 20)
+        ? "Large fibre recording. Narrow the scope to save time and storage."
         : undefined;
-    const beam = engineeringModel(model)
-      .elements.values()
-      .find((entry) => entry.integrated);
-    const suggestedScope: Capture["quantities"][string] =
-      refusal && beam ? { elements: [[beam.id, beam.id]] } : undefined;
     return {
       id,
       label,
@@ -2748,14 +2744,7 @@ function mockEstimate(
       recorderValuesPerStep,
       bytesPerStep,
       envelopeBytes,
-      refusal,
-      warning:
-        id === "fiberStressStrain" &&
-        !refusal &&
-        (recorderValuesPerStep * stepCount * 207.9 > 60e9 || totalBytes > 128 * 2 ** 20)
-          ? "Large fibre recording. Narrow the scope to save time and storage."
-          : undefined,
-      suggestedScope,
+      warning,
       totalBytes,
       solverOverheadNsPerValue: values ? ns : null,
       solverOverheadRangeMs: values && expectedMs !== null ? [expectedMs * 0.8, expectedMs * 1.3] : null,
@@ -2780,19 +2769,17 @@ function mockEstimate(
   const rangeMs = timed
     ? [wallMs * 0.8, wallMs * 1.25]
     : baselineRangeMs.map((value, i) => value + (includesCapture ? knownRecorderRangeMs[i] : 0));
-  const refusal = quantities.find((row) => row.refusal)?.refusal;
   return {
     capture,
     threads: threads ?? null,
     quantities,
     stepCount,
-    refusal,
     stepSource: steps != null ? "user" : previous ? "history" : "synthetic",
     legacyFrameBytes,
     totalBytes,
     reserveBytes,
     freeBytes,
-    fits: totalBytes <= freeBytes - reserveBytes && !quantities.some((row) => row.refusal),
+    fits: totalBytes <= freeBytes - reserveBytes,
     time: {
       source: timed ? "history" : "cost-model",
       rangeMs,

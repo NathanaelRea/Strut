@@ -251,7 +251,10 @@ export function createHistory(app, { onRerun, onChange }) {
             "Runs stay until deleted or the disk budget is exceeded. The oldest unpinned run goes first.",
         location && "Saved runs in " + location + ".",
         refusal && refusal + " Delete a saved run or make it session only to free space.",
-        policy && ui.formatBytes(policy.usedBytes) + " of " + ui.formatBytes(policy.budgetBytes) + " used.",
+        policy &&
+          (policy.budgetBytes == null
+            ? ui.formatBytes(policy.usedBytes) + " used."
+            : ui.formatBytes(policy.usedBytes) + " of " + ui.formatBytes(policy.budgetBytes) + " used."),
         victim && "Next run would evict " + identify(victim) + ".",
         evicted &&
           "Evicted " + (Array.isArray(evicted) ? evicted.map(identify).join(", ") : identify(evicted)) + ".",

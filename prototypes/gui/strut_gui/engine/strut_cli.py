@@ -44,7 +44,6 @@ from ..domain import (
     ModelDetails,
     Progress,
     TclError,
-    fiber_refusal,
     section_profile_key,
 )
 from .monitor import AnalysisTrace, analysis_monitor
@@ -564,9 +563,6 @@ class _RunReader:
                     commands = []
                     specifications = []
                     recorders = recorder_layouts(details, self.capture)
-                    raw_fibres = sum(rec.raw_width for rec in recorders if rec.fiber)
-                    if reason := fiber_refusal(raw_fibres):
-                        raise ValueError(reason)
                     self.emit(CaptureLayouts([rec.layout for rec in recorders]))
                     self.displacement = False
                     for index, rec in enumerate(recorders):

@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from strut_gui.domain import fiber_refusal, fiber_warning
+from strut_gui.domain import FieldLayout, fiber_warning
 from strut_gui.engine.fake import Fake
 from strut_gui.engine.output_files import OutputFiles
 from strut_gui.engine.strut_cli import resolve_tcl, scan_tcl
@@ -31,6 +31,7 @@ class CapturePlanCacheTest(unittest.TestCase):
             )
         )
         os.environ.pop("STRUT_GUI_RETENTION_BYTES", None)
+        os.environ.pop("STRUT_GUI_RESERVE_BYTES", None)
         self.disk = self.enterContext(
             patch(
                 "strut_gui.workspace.shutil.disk_usage",
@@ -54,8 +55,9 @@ class CapturePlanCacheTest(unittest.TestCase):
         self.inspect = self.enterContext(
             patch.object(self.workspace, "inspect", return_value=("model", model))
         )
+        self.engine_layouts = self.engine.layouts
         self.layouts = self.enterContext(
-            patch.object(self.engine, "layouts", wraps=self.engine.layouts)
+            patch.object(self.engine, "layouts", wraps=self.engine_layouts)
         )
 
     def plan(self, capture=None, steps=None):
@@ -101,6 +103,35 @@ class CapturePlanCacheTest(unittest.TestCase):
             )
             self.assertEqual(self.plan()[0]["capture"], {"preset": "full"})
 
+    def test_free_space_reserve_applies_to_plan_and_running_recorder(self):
+        self.disk.return_value = SimpleNamespace(free=CAPTURE_RESERVE - 1)
+        self.assertFalse(self.plan(steps=1)[0]["fits"])
+        with patch.dict(os.environ, {"STRUT_GUI_RESERVE_BYTES": "4096"}):
+            workspace = Workspace(
+                self.engine,
+                [self.script.parent],
+                OutputFiles(),
+                {".tcl": ("tcl", scan_tcl, resolve_tcl)},
+                saved_runs=self.workspace.saved_runs,
+            )
+            self.addCleanup(workspace.close)
+        with patch.object(self.engine, "run", return_value=1):
+            run_id = workspace.start(str(self.script), 1, {"preset": "quick"}, steps=1)
+        run = workspace.runs[run_id]
+        self.assertEqual(run.capture_plan["reserveBytes"], 4096)
+        self.assertEqual(run.reserve_bytes, 4096)
+
+    def test_default_retention_follows_disk_space_without_a_fixed_quota(self):
+        self.disk.return_value = SimpleNamespace(free=64 * 1024**3)
+        full, _, _ = self.plan({"preset": "full"}, steps=100)
+        steps = (24 * 1024**3 // full["totalBytes"]) * 100
+        plan, _, _ = self.plan({"preset": "full"}, steps=steps)
+        self.assertGreater(plan["totalBytes"], 20 * 1024**3)
+        self.assertTrue(plan["fits"])
+        self.assertIsNone(plan["retention"]["budgetBytes"])
+        self.assertIsNone(plan["retention"]["refusal"])
+        self.assertIsNone(plan["wouldEvict"])
+
     def test_configured_retention_limit_still_refuses_explicit_full(self):
         path = str(self.script)
         with patch.dict(os.environ, {"STRUT_GUI_RETENTION_BYTES": "1"}):
@@ -120,11 +151,43 @@ class CapturePlanCacheTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "1-byte budget"):
             workspace.start(path, 1, {"preset": "full"})
 
-    def test_recorder_cost_warns_without_refusing_safe_widths(self):
-        self.assertTrue(fiber_warning(100_000, 10_000, 0))
-        self.assertTrue(fiber_warning(1, 1, 129 * 1024**2))
-        self.assertIsNone(fiber_refusal(100_000))
-        self.assertTrue(fiber_refusal(290_305))
+    def test_fibre_warning_reports_time_and_storage_costs(self):
+        self.assertIn("recorder time", fiber_warning(100_000, 10_000, 0, 0))
+        self.assertIn("129 MiB of storage", fiber_warning(1, 1, 129 * 1024**2, 0))
+        self.assertIn(
+            "129 MiB of storage per 100 steps",
+            fiber_warning(100_000, None, None, 129 * 1024**2),
+        )
+        self.assertIsNone(fiber_warning(1, 1, 0, 0))
+
+    def test_wide_fibre_recording_warns_and_can_start(self):
+        quantity = "fiberStressStrain"
+        capture = {"preset": "none", "quantities": {quantity: {}}}
+
+        def layouts(model, options):
+            layouts = self.engine_layouts(model, options)
+            if quantity in options:
+                layouts.append(
+                    FieldLayout(
+                        quantity, quantity, 100_000, [{"id": 1}], options[quantity]
+                    )
+                )
+            return layouts
+
+        self.layouts.side_effect = layouts
+        with patch.object(self.engine, "estimate_steps", return_value=None):
+            unknown, _, _ = self.plan(capture)
+        self.assertIsNone(unknown["fits"])
+        self.assertNotIn("refusal", unknown)
+        fibre = next(row for row in unknown["quantities"] if row["id"] == quantity)
+        self.assertGreater(fibre["recorderValuesPerStep"], 290_304)
+        self.assertIn("ms of recorder time per step", fibre["warning"])
+        self.assertIn("Total steps are unknown", fibre["warning"])
+        self.assertNotIn("refusal", fibre)
+
+        with patch.object(self.engine, "run", return_value=1):
+            run_id = self.workspace.start(str(self.script), 1, capture, steps=10)
+        self.assertTrue(self.workspace.runs[run_id].capture_plan["fits"])
 
     def test_preview_reuses_displayed_model_but_launch_validates_inputs(self):
         model = self.inspect.return_value[1]

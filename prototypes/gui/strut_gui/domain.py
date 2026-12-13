@@ -311,24 +311,27 @@ class CaptureMetadata:
     definitions: dict
 
 
-FIBER_MAX_NATIVE_VALUES = 290_304
 FIBER_ESTIMATED_NS_PER_VALUE = 207.9
 
 
-def fiber_refusal(raw_values):
-    if raw_values > FIBER_MAX_NATIVE_VALUES:
-        return (
-            "Fibre recording exceeds the native recorder limit of 290,304 values per step. "
-            "Select a smaller element range or turn off fibre recording."
-        )
-    return None
-
-
-def fiber_warning(raw_values, steps, total_bytes):
-    slow = (
-        steps is not None and raw_values * steps * FIBER_ESTIMATED_NS_PER_VALUE > 60e9
+def fiber_warning(raw_values, steps, total_bytes, per_100_steps_bytes):
+    step_ms = raw_values * FIBER_ESTIMATED_NS_PER_VALUE / 1e6
+    duration_ms = step_ms * steps if steps is not None else None
+    estimated_bytes = total_bytes if total_bytes is not None else per_100_steps_bytes
+    costs = []
+    if duration_ms is not None and duration_ms > 60_000:
+        costs.append(f"about {duration_ms / 1000:,.0f} s of recorder time")
+    elif step_ms >= 50:
+        costs.append(f"about {step_ms:,.0f} ms of recorder time per step")
+    if estimated_bytes > 128 * 1024**2:
+        storage = f"about {estimated_bytes / 1024**2:,.0f} MiB of storage"
+        if total_bytes is None:
+            storage += " per 100 steps"
+        costs.append(storage)
+    if not costs:
+        return None
+    detail = " and ".join(costs)
+    unknown = " Total steps are unknown." if steps is None else ""
+    return (
+        f"Fibre recording may add {detail}.{unknown} Narrow the scope to reduce cost."
     )
-    large = total_bytes is not None and total_bytes > 128 * 1024**2
-    if slow or large:
-        return "Large fibre recording. Narrow the scope to save time and storage."
-    return None
