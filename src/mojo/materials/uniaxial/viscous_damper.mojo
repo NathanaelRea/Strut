@@ -1,7 +1,7 @@
 from std.math import sqrt
 
 from materials.uniaxial.core import _abs, _sign, UniMaterialDefinition, UniMaterialPointState
-from simd_math import pow_nonneg
+from std.ffi import external_call
 
 
 struct _VDStepResult(Defaultable, ImplicitlyCopyable, Movable):
@@ -24,7 +24,7 @@ def _vd_f(K: Float64, C: Float64, Alpha: Float64, v: Float64, fd: Float64) -> Fl
     var abs_fd = _abs(fd)
     var rate = 0.0
     if abs_fd > 0.0:
-        rate = pow_nonneg(abs_fd / C, 1.0 / Alpha)
+        rate = external_call["pow", Float64](abs_fd / C, 1.0 / Alpha)
     return (v - _sign(fd) * rate) * K
 
 
@@ -111,6 +111,7 @@ def _vd_dormand_prince[
         )
         * h
     )
+    var end_velocity = vel1 if oil else dv + vel0
     var k6 = (
         _damper_force_derivative[oil](
             K,
@@ -118,7 +119,7 @@ def _vd_dormand_prince[
             Alpha,
             relief,
             ratio,
-            vel1,
+            end_velocity,
             y0
             + (9017.0 / 3168.0) * k1
             + (-355.0 / 33.0) * k2
@@ -136,7 +137,7 @@ def _vd_dormand_prince[
         + (-2187.0 / 6784.0) * k5
         + (11.0 / 84.0) * k6
     )
-    var k7 = _damper_force_derivative[oil](K, C, Alpha, relief, ratio, vel1, yt) * h
+    var k7 = _damper_force_derivative[oil](K, C, Alpha, relief, ratio, end_velocity, yt) * h
     var error = (
         (71.0 / 57600.0) * k1
         + (-71.0 / 16695.0) * k3
@@ -257,7 +258,7 @@ def _viscous_damper_set_trial(
         Vel = strain_rate
         acc = (Vel - state.vd_vel_t) / dt
 
-    var smin = pow_nonneg(0.5, MaxHalf)
+    var smin = external_call["pow", Float64](0.5, MaxHalf)
     var s = 1.0
     var stot = 0.0
     var fd0 = state.sig_t

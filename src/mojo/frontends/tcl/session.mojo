@@ -447,6 +447,8 @@ struct _TclSessionScript:
                     group.category = "quad_strain"
                 elif rec.type_tag == RecorderTypeTag.QuadState:
                     group.category = "quad_state"
+                elif rec.type_tag == RecorderTypeTag.SfiWallResponse:
+                    group.category = "sfi_wall_response"
                 elif rec.type_tag == RecorderTypeTag.ElementForce:
                     group.category = "element_force"
                     group.lower_force = self.session.builder.dimension == 1

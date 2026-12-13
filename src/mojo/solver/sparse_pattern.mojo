@@ -218,6 +218,7 @@ struct ElementScatterMap(Movable):
     var slots: List[Int32]
     var unit_terms: Bool
     var elem_unit_terms: List[Bool]
+    var elem_column_order: List[Bool]
 
     def __init__(out self):
         self.elem_count = 0
@@ -229,6 +230,7 @@ struct ElementScatterMap(Movable):
         self.slots = []
         self.unit_terms = True
         self.elem_unit_terms = []
+        self.elem_column_order = []
 
 
 struct NullMatrixSink(ElementMatrixSink, Movable):
@@ -502,6 +504,21 @@ struct SparseAssembler(ElementMatrixSink, Movable):
         var t_count = self.scatter.dof_term_start[dof0 + dof_count] - t_base
         var slot_base = self.scatter.elem_slot_start[elem_index] - t_base * t_count - t_base
         if self.scatter.elem_unit_terms[elem_index]:
+            if (
+                len(self.scatter.elem_column_order) > 0
+                and self.scatter.elem_column_order[elem_index]
+            ):
+                for b in range(dof_count):
+                    var tb = self.scatter.dof_term_start[dof0 + b]
+                    if tb == self.scatter.dof_term_start[dof0 + b + 1]:
+                        continue
+                    for a in range(dof_count):
+                        var ta = self.scatter.dof_term_start[dof0 + a]
+                        if ta != self.scatter.dof_term_start[dof0 + a + 1]:
+                            self.values[
+                                Int(self.scatter.slots[slot_base + ta * t_count + tb])
+                            ] += k_elem[a][b]
+                return
             for a in range(dof_count):
                 var ta = self.scatter.dof_term_start[dof0 + a]
                 if ta == self.scatter.dof_term_start[dof0 + a + 1]:
@@ -628,6 +645,22 @@ struct SparseAssembler(ElementMatrixSink, Movable):
         var values = self.values.unsafe_ptr()
         var terms = self.scatter.dof_term_start.unsafe_ptr().unsafe_offset(dof0)
         if self.scatter.elem_unit_terms[elem_index]:
+            if (
+                len(self.scatter.elem_column_order) > 0
+                and self.scatter.elem_column_order[elem_index]
+            ):
+                for b in range(dof_count):
+                    var tb = terms[unsafe_offset=b]
+                    if tb == terms[unsafe_offset=b + 1]:
+                        continue
+                    for a in range(dof_count):
+                        var ta = terms[unsafe_offset=a]
+                        if ta != terms[unsafe_offset=a + 1]:
+                            var slot = slots[unsafe_offset=(ta - t_base) * t_count + tb - t_base]
+                            values[unsafe_offset=Int(slot)] += matrix[
+                                unsafe_offset=a * dof_count + b
+                            ]
+                return
             if t_count == dof_count:
                 # Every local DOF is active. The row-major slots and matrix
                 # entries have the same layout, including repeated equations.
@@ -717,6 +750,7 @@ def build_sparse_assembler(
     mass_diag_secondary: List[Float64],
     mut pattern: SparsePattern,
     lump_columns: Bool = False,
+    band_general_column_order: Bool = False,
 ) -> SparseAssembler:
     """Build the shared reduced pattern and the element scatter map.
 
@@ -765,6 +799,24 @@ def build_sparse_assembler(
                     unit = False
                     break
             scatter.elem_unit_terms[e] = unit
+
+    if band_general_column_order and use_mpc:
+        # BandGenLinSOE::addA visits local columns first. Only repeated unit
+        # equations can accumulate multiple contributions in a different order.
+        var equation_owner: List[Int] = []
+        equation_owner.resize(free_count, -1)
+        scatter.elem_column_order.resize(elem_count, False)
+        for e in range(elem_count):
+            if not scatter.elem_unit_terms[e]:
+                continue
+            var t0 = scatter.dof_term_start[elem_dof_offsets[e]]
+            var t1 = scatter.dof_term_start[elem_dof_offsets[e + 1]]
+            for term in range(t0, t1):
+                var equation = scatter.term_free[term]
+                if equation_owner[equation] == e:
+                    scatter.elem_column_order[e] = True
+                    break
+                equation_owner[equation] = e
 
     # Coupling groups: elements first, then MPC-expanded mass rows.
     var group_start: List[Int] = []

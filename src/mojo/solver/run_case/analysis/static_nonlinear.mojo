@@ -716,6 +716,7 @@ def run_static_nonlinear_load_control(
             no_mass,
             sparse_pattern,
             lump_columns=analysis.diagonal_lumped(),
+            band_general_column_order=analysis.system_tag == AnalysisSystemTag.BandGeneral,
         )
         if use_penalty:
             penalty.prepare(
@@ -2061,6 +2062,7 @@ def run_static_nonlinear_displacement_control(
             no_mass,
             sparse_pattern,
             lump_columns=analysis.diagonal_lumped(),
+            band_general_column_order=analysis.system_tag == AnalysisSystemTag.BandGeneral,
         )
         if use_penalty:
             penalty.prepare(

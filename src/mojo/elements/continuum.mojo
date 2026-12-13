@@ -231,6 +231,8 @@ comptime BRICK20_CORNER_EDGES: Array[Int, 24] = [
     15,
     14,
 ]
+comptime BRICK_EDGE_START: Array[Int, 12] = [0, 3, 4, 7, 1, 0, 5, 4, 0, 1, 2, 3]
+comptime BRICK_EDGE_END: Array[Int, 12] = [1, 2, 5, 6, 2, 3, 6, 7, 4, 5, 6, 7]
 comptime GAUSS_2 = 0.5773502691896258
 comptime GAUSS_3 = 0.7745966692414834
 
@@ -404,6 +406,7 @@ def _point(
     t: Float64,
     weight: Float64,
     membrane: Bool = False,
+    standard_brick: Bool = False,
 ) -> ContinuumPoint:
     var shape: List[ContinuumVector] = []
     var jacobian = Jacobian(fill=0.0)
@@ -412,17 +415,35 @@ def _point(
         var value: ContinuumVector
         if tri6:
             value = tri6_shape(r, s, a)
+        elif standard_brick:
+            var rx = 1.0 + Float64(materialize[BRICK_R]()[a]) * r
+            var sy = 1.0 + Float64(materialize[BRICK_S]()[a]) * s
+            var tz = 1.0 + Float64(materialize[BRICK_T]()[a]) * t
+            value = ContinuumVector(
+                0.125 * rx * sy * tz,
+                0.125 * sy * tz * Float64(materialize[BRICK_R]()[a]),
+                0.125 * rx * tz * Float64(materialize[BRICK_S]()[a]),
+                0.125 * rx * sy * Float64(materialize[BRICK_T]()[a]),
+            )
         elif dim == 3:
             value = _brick_shape(r, s, t, a, len(coords))
         else:
             value = _quadrilateral_shape(r, s, a, len(coords))
         shape.append(value)
-        for i in range(dim):
+        for i in range(0 if standard_brick else dim):
             var position = coords[a][axes[i]]
             if not tri6:
                 position -= coords[0][axes[i]]
             for j in range(dim):
                 jacobian[3 * i + j] += position * value[j + 1]
+    if standard_brick:
+        # shp3d forms the Jacobian from four edge differences in each direction.
+        for i in range(3):
+            for j in range(3):
+                for edge in range(4 * j, 4 * j + 4):
+                    var first = materialize[BRICK_EDGE_START]()[edge]
+                    var last = materialize[BRICK_EDGE_END]()[edge]
+                    jacobian[3 * i + j] += (coords[last][i] - coords[first][i]) * shape[last][j + 1]
     if membrane:
         # FourNodeQuad3d uses the second node's global x coordinate in J[0,1].
         jacobian[1] += 0.25 * (1.0 + r) * (coords[1][axes[0]] - coords[1][0])
@@ -442,8 +463,13 @@ def _point(
     var det = jacobian[0] * inverse[0] + jacobian[1] * inverse[3] + jacobian[2] * inverse[6]
     if det == 0.0:
         abort("singular continuum element Jacobian")
-    for i in range(9):
-        inverse[i] /= det
+    if standard_brick:
+        var reciprocal = 1.0 / det
+        for i in range(9):
+            inverse[i] *= reciprocal
+    else:
+        for i in range(9):
+            inverse[i] /= det
     for a in range(len(shape)):
         var value = shape[a]
         for i in range(dim):
@@ -451,7 +477,7 @@ def _point(
             for j in range(dim):
                 shape[a][i + 1] += value[j + 1] * inverse[3 * j + i]
     return ContinuumPoint(
-        weight * (det if tri6 else abs(det)),
+        weight * (det if tri6 or standard_brick else abs(det)),
         shape^,
         jacobian^,
         inverse^,
@@ -498,6 +524,7 @@ def _points(
     axes: Array[Int, 3],
     dim: Int,
     thickness: Float64,
+    standard_brick: Bool = False,
 ) -> List[ContinuumPoint]:
     if kind == "20_8_BrickUP" or kind == "20NodeBrick":
         return brick20_integration_points(coords, 27, kind)
@@ -563,7 +590,14 @@ def _points(
                 for k in range(order):
                     var quadrature_weight = weights[i] * weights[j] * weights[k]
                     var point = _point(
-                        coords, axes, dim, gauss[i], gauss[j], gauss[k], quadrature_weight
+                        coords,
+                        axes,
+                        dim,
+                        gauss[i],
+                        gauss[j],
+                        gauss[k],
+                        quadrature_weight,
+                        standard_brick=standard_brick,
                     )
                     if kind == "brickUP" or kind == "bbarBrickUP":
                         point.weight = quadrature_weight * point.determinant
@@ -618,6 +652,25 @@ def _add_energy(
             if value != 0.0:
                 for b in range(width):
                     K[a * width + b] += value * cb[i * width + b]
+
+
+def _add_standard_brick_tangent(
+    mut stiffness: List[Float64],
+    strain: List[Float64],
+    tangent: ContinuumTangent,
+    weight: Float64,
+):
+    # Brick forms (B' * (D * dV)) * B at each Gauss point.
+    for row in range(24):
+        var left = Array[Float64, 6](fill=0.0)
+        for i in range(6):
+            for j in range(6):
+                left[i] += strain[24 * j + row] * (weight * tangent[6 * j + i])
+        for col in range(24):
+            var value = 0.0
+            for i in range(6):
+                value += left[i] * strain[24 * i + col]
+            stiffness[24 * row + col] += value
 
 
 def _condensation(K: List[Float64], retained: Int, internal: Int) -> List[Float64]:
@@ -845,6 +898,7 @@ struct ContinuumElement(Copyable, Movable):
     var gradient_beam: Optional[GradientBeam]
     var inelastic_ys_beam: Optional[InelasticYSBeam2d]
     var warping_beam3d: Optional[WarpingBeam3d]
+    var brick_body_force: List[List[Float64]]
 
     def isotropic_elastic_parameters(self) -> Tuple[Float64, Float64]:
         var mu = self.tangent[21]
@@ -987,6 +1041,7 @@ struct ContinuumElement(Copyable, Movable):
             for j in range(self.components):
                 probe.stiffness[self.components * i + j] = probe.tangent[6 * i + j]
         probe.body_force = _zeros(self.components)
+        probe.brick_body_force.clear()
         probe.stabilization.clear()
         probe.mass.clear()
         probe.lumped_mass.clear()
@@ -1499,9 +1554,10 @@ struct ContinuumElement(Copyable, Movable):
         ref soil = self.soil.value()
         var plane = self.components == 3
         var dimensions = 2 if plane else 3
+        var standard_brick = len(self.brick_body_force) != 0
         var force = self.body_force.copy()
         for a in range(self.dofs):
-            force[a] = -force[a]
+            force[a] = 0.0 if standard_brick else -force[a]
             if len(self.stabilization) > 0:
                 for b in range(self.dofs):
                     force[a] += self.stabilization[a * self.dofs + b] * u[b]
@@ -1514,10 +1570,23 @@ struct ContinuumElement(Copyable, Movable):
         for p in range(len(self.strains)):
             ref B = self.strains[p]
             var strain = SoilVector(fill=0.0)
-            for j in range(self.components):
-                var component = 3 if plane and j == 2 else j
-                for a in range(self.dofs):
-                    strain[component] += B[j * self.dofs + a] * u[a]
+            if standard_brick:
+                # The Brick update groups the two shear terms at each node.
+                for a in range(0, 24, 3):
+                    var x = u[a]
+                    var y = u[a + 1]
+                    var z = u[a + 2]
+                    strain[0] += B[a] * x
+                    strain[1] += B[24 + a + 1] * y
+                    strain[2] += B[48 + a + 2] * z
+                    strain[3] += B[72 + a] * x + B[72 + a + 1] * y
+                    strain[4] += B[96 + a + 1] * y + B[96 + a + 2] * z
+                    strain[5] += B[120 + a] * x + B[120 + a + 2] * z
+            else:
+                for j in range(self.components):
+                    var component = 3 if plane and j == 2 else j
+                    for a in range(self.dofs):
+                        strain[component] += B[j * self.dofs + a] * u[a]
             if len(self.initial_nd_offsets) > 0:
                 for i in range(6):
                     strain[i] += self.initial_nd_offsets[p].strain[i]
@@ -1562,19 +1631,33 @@ struct ContinuumElement(Copyable, Movable):
                 stress[i] += pressure
             soil.porous.add_tangent(tangent)
             var weight = self.weights[p]
-            for j in range(self.components):
-                var component = 3 if plane and j == 2 else j
-                for a in range(self.dofs):
-                    force[a] += weight * B[j * self.dofs + a] * stress[component]
-            if form_tangent:
-                _add_energy(
-                    self.stiffness,
-                    B,
-                    continuum_soil_tangent(tangent, self.components),
-                    self.dofs,
-                    self.components,
-                    weight,
-                )
+            if standard_brick:
+                for j in range(6):
+                    stress[j] *= weight
+                for a in range(24):
+                    var contribution = 0.0
+                    for j in range(6):
+                        contribution += B[j * 24 + a] * stress[j]
+                    force[a] += contribution
+                    force[a] -= self.brick_body_force[p][a]
+                if form_tangent:
+                    _add_standard_brick_tangent(
+                        self.stiffness, B, continuum_soil_tangent(tangent, 6), weight
+                    )
+            else:
+                for j in range(self.components):
+                    var component = 3 if plane and j == 2 else j
+                    for a in range(self.dofs):
+                        force[a] += weight * B[j * self.dofs + a] * stress[component]
+                if form_tangent:
+                    _add_energy(
+                        self.stiffness,
+                        B,
+                        continuum_soil_tangent(tangent, self.components),
+                        self.dofs,
+                        self.components,
+                        weight,
+                    )
         self.trial_force = force.copy()
         return force^
 
@@ -2029,7 +2112,13 @@ def prepare_continuum(
     var force = _zeros(dofs)
     var strains: List[List[Float64]] = []
     var weights: List[Float64] = []
-    var points = _points(kind, coords, axes, dim, dimensions)
+    # PDMY02 can switch yield surfaces on roundoff during a hold. Keep
+    # Brick's operation order throughout this path, including the Jacobian.
+    var standard_brick = False
+    if kind == "stdBrick" and soil and soil.value().pdmy:
+        standard_brick = soil.value().pdmy.value().variant_02.enabled
+    var points = _points(kind, coords, axes, dim, dimensions, standard_brick)
+    var brick_body_force: List[List[Float64]] = []
     var projected = _project_quad_volume(points) if mixed_quad else List[ContinuumVector]()
     var average: List[ContinuumVector] = []
     average.resize(count, ContinuumVector(0.0))
@@ -2051,6 +2140,7 @@ def prepare_continuum(
     var ssp_linear = _ssp_brick_linear_jacobian(coords) if ssp_brick else ContinuumVector(0.0)
     for i in range(0 if ssp_brick else len(points)):
         ref point = points[i]
+        var point_body_force = _zeros(dofs) if standard_brick else List[Float64]()
         for a in range(count):
             var nodal_weight = point.shape[a][0] * point.weight
             if ssp_quad:
@@ -2070,12 +2160,16 @@ def prepare_continuum(
             for d in range(dim):
                 var row = a * ndf + axes[d]
                 force[row] += nodal_weight * body[d]
+                if len(point_body_force) > 0:
+                    point_body_force[row] = point.weight * body[d] * point.shape[a][0]
                 if len(mass) > 0:
                     for b in range(count):
                         var col = b * ndf + axes[d]
                         mass[row * dofs + col] += nodal_weight * point.shape[b][0] * density
                 elif not consistent:
                     lumped[row] += nodal_weight * density
+        if len(point_body_force) > 0:
+            brick_body_force.append(point_body_force^)
     if ssp_brick:
         # OpenSees scales the odd Jacobian moments by the signed hourglass
         # coefficients (1/8) and multiplies the result by the center Jacobian.
@@ -2130,7 +2224,10 @@ def prepare_continuum(
                 for d in range(2):
                     _strain_column(B, width, dofs + 2 * mode + d, d, gradient, components)
         var weight = volume if ssp else point.weight
-        _add_energy(K, B, tangent, width, components, weight)
+        if standard_brick:
+            _add_standard_brick_tangent(K, B, tangent, weight)
+        else:
+            _add_energy(K, B, tangent, width, components, weight)
         strains.append(B^)
         weights.append(weight)
 
@@ -2244,6 +2341,7 @@ def prepare_continuum(
         None,
         None,
         None,
+        brick_body_force^,
     )
 
 
@@ -2326,6 +2424,7 @@ def prepare_constitutive_point(
         None,
         None,
         None,
+        [],
     )
 
 
@@ -2552,6 +2651,7 @@ def _unloaded_continuum(
         None,
         None,
         None,
+        [],
     )
 
 
@@ -2618,6 +2718,7 @@ def prepare_joint_element(dofs: Int, var joint: BeamColumnJoint) -> ContinuumEle
         None,
         None,
         None,
+        [],
     )
 
 
@@ -2684,6 +2785,7 @@ def prepare_joint2d_element(dofs: Int, var joint: Joint2D) -> ContinuumElement:
         None,
         None,
         None,
+        [],
     )
 
 

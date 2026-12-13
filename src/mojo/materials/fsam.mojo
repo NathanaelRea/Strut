@@ -23,6 +23,14 @@ def shear_direction(angle: Float64) -> PanelVector:
     return PanelVector(-s, s, cos(2.0 * angle), 0.0)
 
 
+def _normal_strain(strain: PanelVector, angle: Float64) -> Float64:
+    return (
+        0.5 * (strain[0] + strain[1])
+        + 0.5 * (strain[0] - strain[1]) * cos(2.0 * angle)
+        + 0.5 * strain[2] * sin(2.0 * angle)
+    )
+
+
 @fieldwise_init
 struct FSAMInput(ImplicitlyCopyable, Movable):
     var density: Float64
@@ -147,8 +155,11 @@ struct FSAMState(ImplicitlyCopyable, Movable):
             effective[2] = 1e-20
         var difference = effective[0] - effective[1]
         self.principal_angle = 0.5 * atan(effective[2] / difference)
-        self.trial.material_strain[0] = effective[0]
-        self.trial.material_strain[1] = (normal_direction(-0.5 * FSAM_PI) * effective).reduce_add()
+        # The two normal-strain terms cancel for transverse strains below the
+        # precision of the axial strain. SteelMPF uses the exact zero to
+        # initialize its reversal history.
+        self.trial.material_strain[0] = _normal_strain(effective, 0.0)
+        self.trial.material_strain[1] = _normal_strain(effective, -0.5 * FSAM_PI)
         if self.crack_count == 0:
             var radius = 0.5 * effective[2] / sin(2.0 * self.principal_angle)
             var mean = 0.5 * (effective[0] + effective[1])
@@ -157,13 +168,13 @@ struct FSAMState(ImplicitlyCopyable, Movable):
         else:
             for i in range(1, self.crack_count + 1):
                 var angle = self.cracks[i].angle
-                self.trial.material_strain[2 * i + 2] = (
-                    normal_direction(angle) * effective
-                ).reduce_add()
-                self.trial.material_strain[2 * i + 3] = (
-                    normal_direction(perpendicular(angle)) * effective
-                ).reduce_add()
-                self.trial_cracks[i].slip = (shear_direction(angle) * effective).reduce_add()
+                self.trial.material_strain[2 * i + 2] = _normal_strain(effective, angle)
+                self.trial.material_strain[2 * i + 3] = _normal_strain(
+                    effective, perpendicular(angle)
+                )
+                self.trial_cracks[i].slip = -difference * sin(2.0 * angle) + effective[2] * cos(
+                    2.0 * angle
+                )
 
     def _softening(
         self, strain: Float64, stress: Float64, min_strain: Float64
@@ -244,7 +255,16 @@ struct FSAMState(ImplicitlyCopyable, Movable):
                     cos_second * cos_second - shear[2] * shear[2]
                 )
 
-        self.trial.concrete_stress += softened_1 * n1 + softened_2 * n2 + slip_stress * shear
+        var mean_stress = 0.5 * (softened_1 + softened_2)
+        var half_difference = 0.5 * (softened_1 - softened_2)
+        var normal_stress = half_difference * shear[2]
+        var shear_stress = half_difference * shear[1]
+        self.trial.concrete_stress += PanelVector(
+            mean_stress + normal_stress - slip_stress * shear[1],
+            mean_stress - normal_stress + slip_stress * shear[1],
+            shear_stress + slip_stress * shear[2],
+            0.0,
+        )
         for row in range(3):
             self.trial.tangent[row] += (
                 n1[row] * d1
@@ -262,8 +282,12 @@ struct FSAMState(ImplicitlyCopyable, Movable):
 
         var rho_x = self.params.steel_x_ratio
         var rho_y = self.params.steel_y_ratio
-        self.trial.steel_stress[0] = rho_x * self.trial.material_stress[0]
-        self.trial.steel_stress[1] = rho_y * self.trial.material_stress[1]
+        var steel_x = rho_x * self.trial.material_stress[0]
+        var steel_y = rho_y * self.trial.material_stress[1]
+        var mean_steel = 0.5 * (steel_x + steel_y)
+        var half_difference = 0.5 * (steel_x - steel_y)
+        self.trial.steel_stress[0] = mean_steel + half_difference
+        self.trial.steel_stress[1] = mean_steel - half_difference
         self.trial.tangent[0][0] += rho_x * tangent[0]
         self.trial.tangent[1][1] += rho_y * tangent[1]
         var dowel = (

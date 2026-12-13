@@ -1,6 +1,6 @@
 # OpenSees parity coverage
 
-The index covers 182 converter families and 706 validation entries.
+The index covers 182 converter families and 708 validation entries.
 
 The inventory follows the Tcl converter dispatch and folds legacy JSON type names into their Tcl families. The direct Tcl index uses the harness compatibility rewrites and manifest setup. The index includes enabled and disabled validation manifests and legacy JSON inputs that reference an audited family. The audit excludes shell and joint elements and sections used exclusively by shells. Existing multi-element soil cases appear as evidence for the types they use.
 
@@ -88,7 +88,7 @@ its separate NGA-West2 service, which requires registration and login.
 | `ElastomericX` |  | 385, 386 |
 | `enhancedQuad` |  | 104, 387 |
 | `flatSliderBearing` |  | 363, 388, 389 |
-| `forceBeamColumn` | `forceBeamColumn2d`, `forceBeamColumn3d`, `nonlinearBeamColumn` | 38, 39, 40, 41, 42, 46, 48, 49, 50, 51, 52, 55, 57, 59, 62, 68, 71, 73, 95, 97, 98, 101, 102, 127, 128, 129, 130, 131, 132, 134, 135, 136, 137, 138, 139, 140, 141, 142, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 208, 209, 210, 212, 222, 223, 230, 231, 232, 233, 234, 243, 244, 246, 248, 250, 251, 256, 391, 392, 434, 549, 551, 604, 605, 690, 691 |
+| `forceBeamColumn` | `forceBeamColumn2d`, `forceBeamColumn3d`, `nonlinearBeamColumn` | 38, 39, 40, 41, 42, 46, 48, 49, 50, 51, 52, 55, 57, 59, 62, 68, 71, 73, 95, 97, 98, 101, 102, 127, 128, 129, 130, 131, 132, 134, 135, 136, 137, 138, 139, 140, 141, 142, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 208, 209, 210, 212, 222, 223, 230, 231, 232, 233, 234, 243, 244, 246, 248, 250, 251, 256, 391, 392, 434, 549, 551, 604, 605, 690, 691, 708, 709 |
 | `forceBeamColumnCBDI` |  | 254, 390 |
 | `FourNodeTetrahedron` |  | 393 |
 | `HDR` |  | 394, 395 |
@@ -144,7 +144,7 @@ its separate NGA-West2 service, which requires registration and login.
 | `BilinearOilDamper` |  | 637, 638 |
 | `BoucWen` |  | 639 |
 | `Concrete01` |  | 1, 68, 71, 202, 208, 209, 210, 211, 222, 223, 229, 230, 231, 232, 233, 234, 237, 243, 244, 246, 248, 250, 251, 434, 591 |
-| `Concrete02` |  | 2, 62, 129, 130, 131, 132, 134, 136, 137, 138, 139, 140, 141, 142, 144, 146, 147, 148, 149, 150, 151, 153, 156, 157, 158, 159, 160, 161, 162, 164, 167, 168, 169, 170, 171, 172, 173, 175, 176, 177, 178, 179, 180, 181, 182, 191, 192, 193, 194, 195, 196, 197, 198, 199, 283, 284, 292, 294, 295, 296, 297, 298, 299, 324, 338, 343, 344, 345, 346, 434, 490, 680, 685, 698 |
+| `Concrete02` |  | 2, 62, 129, 130, 131, 132, 134, 136, 137, 138, 139, 140, 141, 142, 144, 146, 147, 148, 149, 150, 151, 153, 156, 157, 158, 159, 160, 161, 162, 164, 167, 168, 169, 170, 171, 172, 173, 175, 176, 177, 178, 179, 180, 181, 182, 191, 192, 193, 194, 195, 196, 197, 198, 199, 283, 284, 292, 294, 295, 296, 297, 298, 299, 324, 338, 343, 344, 345, 346, 434, 490, 680, 685, 698, 708, 709 |
 | `Concrete04` |  | 640, 641 |
 | `Concrete06` |  | 642 |
 | `Concrete07` |  | 643 |
@@ -188,7 +188,7 @@ its separate NGA-West2 service, which requires registration and login.
 | `Series` |  | 672 |
 | `Steel01` |  | 38, 39, 45, 62, 71, 127, 128, 135, 145, 155, 166, 184, 185, 186, 187, 188, 202, 208, 209, 210, 211, 222, 223, 225, 229, 230, 231, 232, 233, 234, 237, 243, 244, 246, 248, 250, 251, 253, 285, 287, 288, 289, 293, 325, 326, 375, 376, 391, 392, 396, 397, 398, 399, 400, 401, 402, 403, 404, 409, 410, 411, 412, 413, 414, 415, 416, 419, 420, 421, 422, 423, 424, 425, 426, 429, 430, 431, 432, 433, 434, 436, 445, 446, 469, 591, 606, 607, 608, 609, 613, 614, 617, 618, 620, 621, 622, 624, 625, 626, 627, 630, 646, 683 |
 | `Steel01Thermal` |  | 75, 76, 77, 78, 79, 464 |
-| `Steel02` |  | 62, 68, 73, 110, 129, 130, 131, 132, 134, 136, 137, 138, 139, 140, 141, 142, 144, 146, 147, 148, 149, 150, 151, 153, 156, 157, 158, 159, 160, 161, 162, 164, 167, 168, 169, 170, 171, 172, 173, 175, 176, 177, 178, 179, 180, 181, 182, 191, 192, 193, 194, 195, 196, 197, 198, 199, 212, 220, 281, 290, 291, 292, 294, 295, 296, 297, 298, 299, 307, 308, 309, 322, 324, 336, 337, 338, 339, 340, 341, 342, 343, 344, 345, 346, 358, 361, 367, 375, 376, 409, 410, 411, 412, 413, 414, 415, 416, 419, 420, 421, 422, 423, 424, 425, 426, 429, 430, 431, 432, 433, 434, 453, 454, 455, 456, 457, 458, 459, 469, 470, 471, 490, 508, 532, 604, 657, 658, 672, 680, 681, 682, 690, 691, 696, 698, 700 |
+| `Steel02` |  | 62, 68, 73, 110, 129, 130, 131, 132, 134, 136, 137, 138, 139, 140, 141, 142, 144, 146, 147, 148, 149, 150, 151, 153, 156, 157, 158, 159, 160, 161, 162, 164, 167, 168, 169, 170, 171, 172, 173, 175, 176, 177, 178, 179, 180, 181, 182, 191, 192, 193, 194, 195, 196, 197, 198, 199, 212, 220, 281, 290, 291, 292, 294, 295, 296, 297, 298, 299, 307, 308, 309, 322, 324, 336, 337, 338, 339, 340, 341, 342, 343, 344, 345, 346, 358, 361, 367, 375, 376, 409, 410, 411, 412, 413, 414, 415, 416, 419, 420, 421, 422, 423, 424, 425, 426, 429, 430, 431, 432, 433, 434, 453, 454, 455, 456, 457, 458, 459, 469, 470, 471, 490, 508, 532, 604, 657, 658, 672, 680, 681, 682, 690, 691, 696, 698, 700, 708 |
 | `Steel02Fatigue` |  | 673 |
 | `Steel4` |  | 674 |
 | `SteelBRB` |  | 675 |
@@ -247,7 +247,7 @@ its separate NGA-West2 service, which requires registration and login.
 | `Aggregator` | `AggregatorSection2d`, `AggregatorSection3d` | 57, 62, 71, 97, 98, 101, 102, 115, 127, 128, 135, 145, 155, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 190, 192, 194, 196, 198, 199, 201, 206, 212, 251, 361, 490 |
 | `Elastic` | `ElasticSection2d`, `ElasticSection3d` | 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 42, 46, 48, 49, 50, 51, 52, 55, 57, 58, 59, 93, 94, 95, 97, 98, 100, 101, 102, 103, 110, 115, 136, 137, 138, 139, 140, 141, 142, 144, 145, 152, 163, 200, 201, 220, 228, 234, 254, 256, 362, 372, 373, 374, 375, 376, 379, 380, 390, 407, 408, 417, 418, 427, 428, 429, 430 |
 | `Elliptical2` | `Elliptical` | 517 |
-| `Fiber` | `fiberSec`, `FiberSection2d`, `FiberSection3d` | 3, 4, 5, 7, 38, 39, 40, 41, 57, 62, 68, 71, 73, 95, 97, 98, 102, 129, 130, 131, 132, 134, 136, 137, 138, 139, 140, 141, 142, 144, 146, 147, 148, 149, 150, 151, 153, 154, 156, 157, 158, 159, 160, 161, 162, 164, 165, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 189, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 202, 208, 209, 210, 211, 212, 222, 223, 229, 230, 231, 232, 233, 234, 237, 243, 244, 246, 248, 250, 256, 274, 283, 284, 286, 292, 294, 295, 296, 297, 298, 299, 324, 338, 343, 344, 345, 346, 369, 375, 376, 391, 392, 409, 410, 411, 412, 413, 414, 415, 416, 419, 420, 421, 422, 423, 424, 425, 426, 429, 430, 431, 432, 433, 434, 490, 680, 683, 690, 691, 707 |
+| `Fiber` | `fiberSec`, `FiberSection2d`, `FiberSection3d` | 3, 4, 5, 7, 38, 39, 40, 41, 57, 62, 68, 71, 73, 95, 97, 98, 102, 129, 130, 131, 132, 134, 136, 137, 138, 139, 140, 141, 142, 144, 146, 147, 148, 149, 150, 151, 153, 154, 156, 157, 158, 159, 160, 161, 162, 164, 165, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 189, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 202, 208, 209, 210, 211, 212, 222, 223, 229, 230, 231, 232, 233, 234, 237, 243, 244, 246, 248, 250, 256, 274, 283, 284, 286, 292, 294, 295, 296, 297, 298, 299, 324, 338, 343, 344, 345, 346, 369, 375, 376, 391, 392, 409, 410, 411, 412, 413, 414, 415, 416, 419, 420, 421, 422, 423, 424, 425, 426, 429, 430, 431, 432, 433, 434, 490, 680, 683, 690, 691, 707, 708, 709 |
 | `FiberThermal` |  | 75, 76, 464 |
 | `Iso2spring` |  | 523 |
 | `NDFiber` |  | 548, 549, 550, 551 |
@@ -829,8 +829,8 @@ its separate NGA-West2 service, which requires registration and login.
 | 553 | [strut_parity_geo_pdmy02_column_plastic_gravity_loose](../tests/validation/strut_parity_geo_pdmy02_column_plastic_gravity_loose/direct_tcl_case.json) | 2D, Transient, Outside default suite, Step | node_displacement, node_velocity, quad_strain, quad_stress (9_4_QuadUP) | Newmark, Nonlinear or wrapped nD law declared |
 | 554 | [strut_parity_geo_pdmy02_direct_shear_brick](../tests/validation/strut_parity_geo_pdmy02_direct_shear_brick/direct_tcl_case.json) | 3D, Static, Reversing displacement, Step | node_displacement, quad_strain, quad_stress (stdBrick) | DisplacementControl, LoadControl, Plain, Nonlinear or wrapped nD law declared |
 | 555 | [strut_parity_geo_pdmy02_direct_shear_sspquad](../tests/validation/strut_parity_geo_pdmy02_direct_shear_sspquad/direct_tcl_case.json) | 2D, Static, Reversing displacement, Step | node_displacement, quad_strain, quad_stress (SSPquad) | DisplacementControl, LoadControl, Plain, Nonlinear or wrapped nD law declared, PlaneStrain |
-| 556 | [strut_parity_geo_pdmy02_plastic_hold_bifurcation](../tests/validation/strut_parity_geo_pdmy02_plastic_hold_bifurcation/direct_tcl_case.json) | 3D, Static, Outside default suite, Step | node_displacement, quad_strain, quad_stress (SSPbrickUP) | DisplacementControl, LoadControl, Plain, Nonlinear or wrapped nD law declared |
-| 557 | [strut_parity_geo_pdmy02_single_brick](../tests/validation/strut_parity_geo_pdmy02_single_brick/direct_tcl_case.json) | 3D, Static, Outside default suite, Reversing displacement, Step | node_displacement, quad_strain, quad_stress (stdBrick) | DisplacementControl, LoadControl, Plain, Nonlinear or wrapped nD law declared |
+| 556 | [strut_parity_geo_pdmy02_plastic_hold_bifurcation](../tests/validation/strut_parity_geo_pdmy02_plastic_hold_bifurcation/direct_tcl_case.json) | 3D, Static, Step | node_displacement, quad_strain, quad_stress (SSPbrickUP) | DisplacementControl, LoadControl, Plain, Nonlinear or wrapped nD law declared |
+| 557 | [strut_parity_geo_pdmy02_single_brick](../tests/validation/strut_parity_geo_pdmy02_single_brick/direct_tcl_case.json) | 3D, Static, Reversing displacement, Step | node_displacement, quad_strain, quad_stress (stdBrick) | DisplacementControl, LoadControl, Plain, Nonlinear or wrapped nD law declared |
 | 558 | [strut_parity_geo_pdmy02_single_quad](../tests/validation/strut_parity_geo_pdmy02_single_quad/direct_tcl_case.json) | 2D, Static, Reversing displacement, Step | node_displacement, quad_strain, quad_stress (quad) | DisplacementControl, LoadControl, Plain, Nonlinear or wrapped nD law declared, PlaneStrain |
 | 559 | [strut_parity_geo_pdmy02_single_sspbrickup](../tests/validation/strut_parity_geo_pdmy02_single_sspbrickup/direct_tcl_case.json) | 3D, Static, Reversing displacement, Step | node_displacement, quad_strain, quad_stress (SSPbrickUP) | DisplacementControl, LoadControl, Plain, Nonlinear or wrapped nD law declared |
 | 560 | [strut_parity_geo_pdmy02_single_sspquad](../tests/validation/strut_parity_geo_pdmy02_single_sspquad/direct_tcl_case.json) | 2D, Static, Outside default suite, Reversing displacement, Step | node_displacement, quad_strain, quad_stress (SSPquad) | DisplacementControl, LoadControl, Plain, Nonlinear or wrapped nD law declared, PlaneStrain |
@@ -981,6 +981,8 @@ its separate NGA-West2 service, which requires registration and login.
 | 705 | [strut_shell_element_shelldkgt](../tests/validation/strut_shell_element_shelldkgt/direct_tcl_case.json) | 3D, Static, Transient, Step | node_displacement, node_reaction | LoadControl, Newmark, Plain, Nonlinear or wrapped nD law declared |
 | 706 | [strut_shell_element_shellnldkgq](../tests/validation/strut_shell_element_shellnldkgq/direct_tcl_case.json) | 3D, Static, Transient, Step | node_displacement, node_reaction | LoadControl, Newmark, Plain, Nonlinear or wrapped nD law declared |
 | 707 | [truss_braced_columns_rayleigh_damping](../tests/validation/truss_braced_columns_rayleigh_damping/truss_braced_columns_rayleigh_damping.json) | 3D, transient_nonlinear | node_displacement, node_reaction | Linear, Lobatto |
+| 708 | [strut_parity_analysis_force_beam_3d_newmark_restart](../tests/validation/strut_parity_analysis_force_beam_3d_newmark_restart/direct_tcl_case.json) | 3D, Static, Transient, Step | node_displacement, section_force (forceBeamColumn) | Linear, Lobatto, Nonlinear uniaxial law declared |
+| 709 | [strut_parity_elem_force_beam_3d_accepted_section_force](../tests/validation/strut_parity_elem_force_beam_3d_accepted_section_force/direct_tcl_case.json) | 3D, Static, Step | basic_force, section_deformation, section_force (forceBeamColumn) | Linear, Lobatto, Nonlinear uniaxial law declared |
 
 ## Coverage limits
 

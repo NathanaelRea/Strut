@@ -100,7 +100,7 @@ wheel's time limit before Strut parity can be evaluated.
 | `hello.py` | `doc_hello` | Passing. |
 | `hello2.py` | `doc_hello2` | Passing in a single process. |
 | `MomentCurvature.py` | `doc_momentcurvature` | Passing. |
-| `nonlinear_mdof.py` | `doc_nonlinear_mdof` | Opt-in. 35,001 steps and over 5 MB of recorder histories. Strut xfail. The 35,001-step transient solve returns -3; OpenSeesPy completes. |
+| `nonlinear_mdof.py` | `doc_nonlinear_mdof` | Opt-in. 35,001 steps and over 5 MB of recorder histories. Passes all recorder comparisons. |
 | `NonlinearTruss.py` | `doc_nonlineartruss` | Passing. |
 | `obstacle-bg.py` | `doc_obstacle_bg` | Opt-in. PFEM remeshing and VTK output exceeded the 60-second default limit. Strut xfail. BgPVD recorder, PFEM analysis, mesh, and remesh are unsupported. |
 | `opensees_constants.py` | — | Helper or constants module. |

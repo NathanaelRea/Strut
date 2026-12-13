@@ -1588,11 +1588,10 @@ def run_transient_nonlinear(
             break
 
     var has_bearings_using_trial_velocity = False
-    var has_force_beam_column2d = False
+    var has_incremental_element = False
     for element in typed_elements:
-        has_force_beam_column2d = (
-            has_force_beam_column2d or element.type_tag == ElementTypeTag.ForceBeamColumn2d
-        )
+        if element.type_tag in [ElementTypeTag.ForceBeamColumn2d, ElementTypeTag.ZeroLength]:
+            has_incremental_element = True
         if element.friction.kind != 0 or len(element.rubber_bearing) != 0:
             has_bearings_using_trial_velocity = True
         if len(element.n4_biaxial) != 0 and element.has_viscous_material:
@@ -1626,7 +1625,7 @@ def run_transient_nonlinear(
         or one_correction
         or needs_trial_velocity
         or has_soil_materials
-        or has_force_beam_column2d
+        or has_incremental_element
         or (ndm == 3 and ndf == 6)
     )
     var parallel_numbering = uses_single_rank_graph_numberer(analysis.numberer_tag)
@@ -2306,6 +2305,11 @@ def run_transient_nonlinear(
         var read_committed_rocking = session.enabled and standard_newmark and not initial_tangent
         if read_committed_rocking:
             shell_cache.continuum.reuse_committed_rocking_at_driver_start(u)
+        # Rayleigh setup reads the accepted beam tangent. Newmark advances
+        # time and applies the next load before updating the element again.
+        var read_committed_frame3d = standard_newmark and not initial_tangent
+        if read_committed_frame3d:
+            force_beam_column3d_scratch.set_reuse_trial_state(True)
         assemble_global_stiffness_and_internal_native_soa(
             model.assembly,
             domain.assembly,
@@ -2328,6 +2332,8 @@ def run_transient_nonlinear(
         )
         if read_committed_rocking:
             shell_cache.continuum.use_committed_rocking_tangent(False)
+        if read_committed_frame3d:
+            force_beam_column3d_scratch.set_reuse_trial_state(False)
         mats.assembler.capture_element_rayleigh = False
         if initial_tangent:
             _add_element_rayleigh_tangents(

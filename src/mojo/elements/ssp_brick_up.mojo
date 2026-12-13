@@ -35,7 +35,7 @@ def _triple(a: SpatialVector, b: SpatialVector, c: SpatialVector) -> Float64:
     return _det(_Matrix3(a[0], b[0], c[0], a[1], b[1], c[1], a[2], b[2], c[2]))
 
 
-def _jacobian_polynomial(nodes: BrickCoordinates) -> StaticTuple[Float64, 20]:
+def _coordinate_modes(nodes: BrickCoordinates) -> StaticTuple[SpatialVector, 7]:
     var modes = StaticTuple[SpatialVector, 7](fill=SpatialVector(fill=0.0))
     for i in range(8):
         var sign = _node_signs(i)
@@ -46,6 +46,10 @@ def _jacobian_polynomial(nodes: BrickCoordinates) -> StaticTuple[Float64, 20]:
         for j in range(7):
             for axis in range(3):
                 modes[j][axis] += 0.125 * monomials[j] * nodes[i][axis]
+    return modes
+
+
+def _jacobian_polynomial(modes: StaticTuple[SpatialVector, 7]) -> StaticTuple[Float64, 20]:
     var r = modes[0]
     var s = modes[1]
     var t = modes[2]
@@ -138,6 +142,47 @@ def _hourglass_values(sign: SpatialVector) -> StaticTuple[Float64, 4]:
     )
 
 
+def _cross(a: SpatialVector, b: SpatialVector) -> SpatialVector:
+    return SpatialVector(
+        a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]
+    )
+
+
+def _modified_gradient(
+    modes: StaticTuple[SpatialVector, 7], sign: SpatialVector, volume: Float64
+) -> SpatialVector:
+    # GetStab integrates the cofactors of the Jacobian against each shape derivative.
+    var r = modes[0]
+    var s = modes[1]
+    var t = modes[2]
+    var st = modes[3]
+    var rt = modes[4]
+    var rs = modes[5]
+    var first = _cross(s, t)
+    var second = _cross(t, r)
+    var third = _cross(r, s)
+    var first_correction = _cross(rs, rt)
+    var second_correction = _cross(st, rs)
+    var third_correction = _cross(rt, st)
+    var result = SpatialVector(fill=0.0)
+    var hourglass = _hourglass_values(sign)
+    var x = 0.125 * sign[0]
+    var y = 0.125 * sign[1]
+    var z = 0.125 * sign[2]
+    for i in range(3):
+        var base = first[i] * x + second[i] * y + third[i] * z
+        var correction = (
+            first_correction[i] * x
+            + second_correction[i] * y
+            + third_correction[i] * z
+            + (_cross(rt, r)[i] + _cross(s, st)[i]) * hourglass[0]
+            + (_cross(rs, s)[i] + _cross(t, rt)[i]) * hourglass[1]
+            + (_cross(r, rs)[i] + _cross(st, t)[i]) * hourglass[2]
+        )
+        result[i] = (8.0 * base + (8.0 / 3.0) * correction) / volume
+    return result
+
+
 def _elastic_mode_entry(
     left: SpatialVector,
     right: SpatialVector,
@@ -225,9 +270,6 @@ struct SSPBrickUPGeometry(Copyable, Movable):
                     var t = gauss[iz]
                     var point = _BrickPoint(nodes, r, s, t)
                     var weight = point.det * weights[ix] * weights[iy] * weights[iz]
-                    for node in range(8):
-                        for dim in range(3):
-                            self.gradient[node][dim] += weight * point.gradient[node][dim]
                     var bending = StaticTuple[SpatialVector, 4](
                         _transform_gradient(SpatialVector(s, r, 0.0), one_point.inverse),
                         _transform_gradient(SpatialVector(0.0, t, s), one_point.inverse),
@@ -271,7 +313,8 @@ struct SSPBrickUPGeometry(Copyable, Movable):
                                 off_diagonal,
                                 shear,
                             )
-        var jac = _jacobian_polynomial(nodes)
+        var modes = _coordinate_modes(nodes)
+        var jac = _jacobian_polynomial(modes)
         self.volume = 8.0 * (jac[0] + (jac[7] + jac[8] + jac[9]) / 3.0)
         # Preserve the published element's higher-order Jacobian moments in the
         # shear-only block for the cubic hourglass mode.
@@ -329,8 +372,7 @@ struct SSPBrickUPGeometry(Copyable, Movable):
             for mode in range(4):
                 for dim in range(3):
                     hourglass_projection[mode][dim] += coord[mode] * nodes[node][dim]
-            for dim in range(3):
-                self.gradient[node][dim] /= self.volume
+            self.gradient[node] = _modified_gradient(modes, sign, self.volume)
 
         var gamma: List[Float64] = []
         gamma.resize(8 * 4, 0.0)
@@ -383,34 +425,35 @@ struct SSPBrickUPGeometry(Copyable, Movable):
         mut matrix: List[Float64],
     ):
         for row in range(32):
-            for i in range(6):
-                force[row] += self.volume * self.strain_matrix[32 * i + row] * stress[i]
+            var stabilization_force = 0.0
             for col in range(32):
-                force[row] += self.stabilization[row * 32 + col] * displacement[col]
+                stabilization_force += self.stabilization[row * 32 + col] * displacement[col]
+            var stress_force = 0.0
+            for i in range(6):
+                stress_force += self.strain_matrix[32 * i + row] * stress[i]
+            force[row] += stabilization_force + self.volume * stress_force
         if not form_tangent:
             return
 
-        # Vectorize across columns. Keep the 36 products in the original
-        # (i, j) order for each matrix entry.
+        # OpenSees adds B' * (C * (B * volume)) to the stabilization matrix.
         comptime width = 4
         comptime Columns = SIMD[DType.float64, width]
         matrix.resize(32 * 32, 0.0)
         var output = matrix.unsafe_ptr()
         var stabilization = self.stabilization.unsafe_ptr()
         var strain = self.strain_matrix.unsafe_ptr()
-        for row in range(32):
-            var left = Array[Float64, 36](fill=0.0)
-
+        for col in range(0, 32, width):
+            var weighted_strain = Array[Columns, 6](fill=Columns(0.0))
+            comptime for i in range(6):
+                weighted_strain[i] = self.volume * strain.unsafe_load[width=width](32 * i + col)
+            var tangent_strain = Array[Columns, 6](fill=Columns(0.0))
             comptime for i in range(6):
                 comptime for j in range(6):
-                    left[6 * i + j] = strain[unsafe_offset=32 * i + row] * tangent[6 * i + j]
-            for col in range(0, 32, width):
+                    tangent_strain[i] += tangent[6 * i + j] * weighted_strain[j]
+            for row in range(32):
                 var value = Columns(0.0)
 
                 comptime for i in range(6):
-                    comptime for j in range(6):
-                        value += left[6 * i + j] * strain.unsafe_load[width=width](32 * j + col)
+                    value += strain[unsafe_offset=32 * i + row] * tangent_strain[i]
                 var index = 32 * row + col
-                output.unsafe_store(
-                    index, stabilization.unsafe_load[width=width](index) + self.volume * value
-                )
+                output.unsafe_store(index, stabilization.unsafe_load[width=width](index) + value)

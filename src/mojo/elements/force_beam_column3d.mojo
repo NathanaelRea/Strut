@@ -52,6 +52,8 @@ from sections import (
 from std.utils import StaticTuple
 
 
+comptime Beam3dVec3 = StaticTuple[Float64, 3]
+comptime Beam3dSecFlex = StaticTuple[Float64, 6]
 comptime Beam3dMat3 = StaticTuple[Float64, 9]
 comptime Beam3dVec10 = StaticTuple[Float64, 10]
 comptime Beam3dMat5 = StaticTuple[Float64, 25]
@@ -61,8 +63,30 @@ comptime Beam3dVec12 = StaticTuple[Float64, 12]
 
 
 def force_beam_column3d_fiber_state_count(num_points: Int) -> Int:
-    # Basic forces, section deformations, previous basic displacement, tangent, initialized.
+    # Append section resultants and the symmetric section flexibility to the basic state.
+    return _force_beam_column3d_section_history_offset(num_points) + 9 * num_points
+
+
+def _force_beam_column3d_section_history_offset(num_points: Int) -> Int:
     return 5 + 3 * num_points + 6 + 25 + 1
+
+
+def force_beam_column3d_section_force(
+    history: List[Float64], offset: Int, num_points: Int, point: Int
+) -> Beam3dVec3:
+    var section = offset + _force_beam_column3d_section_history_offset(num_points) + 9 * point
+    return Beam3dVec3(history[section], history[section + 1], history[section + 2])
+
+
+struct ForceBeamColumn3dSectionTrial(ImplicitlyCopyable, Movable):
+    var deformation: Beam3dVec3
+    var force: Beam3dVec3
+    var flexibility: Beam3dSecFlex
+
+    def __init__(out self):
+        self.deformation = Beam3dVec3(fill=0.0)
+        self.force = Beam3dVec3(fill=0.0)
+        self.flexibility = Beam3dSecFlex(fill=0.0)
 
 
 struct ForceBeamColumn3dScratch(Copyable, Movable):
@@ -99,36 +123,7 @@ struct ForceBeamColumn3dScratch(Copyable, Movable):
     var section_load_my_pool: List[Float64]
     var section_load_mz_pool: List[Float64]
     var fixed_end_cache: List[Beam3dVec10]
-    var section_vs_eps0: List[Float64]
-    var section_vs_ky: List[Float64]
-    var section_vs_kz: List[Float64]
-    var section_ssr_axial: List[Float64]
-    var section_ssr_my: List[Float64]
-    var section_ssr_mz: List[Float64]
-    var section_fs11: List[Float64]
-    var section_fs12: List[Float64]
-    var section_fs13: List[Float64]
-    var section_fs22: List[Float64]
-    var section_fs23: List[Float64]
-    var section_fs33: List[Float64]
-    var section_vs_subdivide_eps0: List[Float64]
-    var section_vs_subdivide_ky: List[Float64]
-    var section_vs_subdivide_kz: List[Float64]
-    var section_ssr_subdivide_axial: List[Float64]
-    var section_ssr_subdivide_my: List[Float64]
-    var section_ssr_subdivide_mz: List[Float64]
-    var section_fs_subdivide11: List[Float64]
-    var section_fs_subdivide12: List[Float64]
-    var section_fs_subdivide13: List[Float64]
-    var section_fs_subdivide22: List[Float64]
-    var section_fs_subdivide23: List[Float64]
-    var section_fs_subdivide33: List[Float64]
-    var section_init_fs11: List[Float64]
-    var section_init_fs12: List[Float64]
-    var section_init_fs13: List[Float64]
-    var section_init_fs22: List[Float64]
-    var section_init_fs23: List[Float64]
-    var section_init_fs33: List[Float64]
+    var section_trials: List[ForceBeamColumn3dSectionTrial]
 
     def __init__(out self):
         self.reuse_trial_state = False
@@ -164,36 +159,7 @@ struct ForceBeamColumn3dScratch(Copyable, Movable):
         self.section_load_my_pool = []
         self.section_load_mz_pool = []
         self.fixed_end_cache = []
-        self.section_vs_eps0 = []
-        self.section_vs_ky = []
-        self.section_vs_kz = []
-        self.section_ssr_axial = []
-        self.section_ssr_my = []
-        self.section_ssr_mz = []
-        self.section_fs11 = []
-        self.section_fs12 = []
-        self.section_fs13 = []
-        self.section_fs22 = []
-        self.section_fs23 = []
-        self.section_fs33 = []
-        self.section_vs_subdivide_eps0 = []
-        self.section_vs_subdivide_ky = []
-        self.section_vs_subdivide_kz = []
-        self.section_ssr_subdivide_axial = []
-        self.section_ssr_subdivide_my = []
-        self.section_ssr_subdivide_mz = []
-        self.section_fs_subdivide11 = []
-        self.section_fs_subdivide12 = []
-        self.section_fs_subdivide13 = []
-        self.section_fs_subdivide22 = []
-        self.section_fs_subdivide23 = []
-        self.section_fs_subdivide33 = []
-        self.section_init_fs11 = []
-        self.section_init_fs12 = []
-        self.section_init_fs13 = []
-        self.section_init_fs22 = []
-        self.section_init_fs23 = []
-        self.section_init_fs33 = []
+        self.section_trials = []
 
     def corotational_trial(mut self, elem_index: Int, u: List[Float64]) -> Corotational3dState:
         if elem_index < 0:
@@ -1042,70 +1008,6 @@ def _accum_basic_flexibility_ip(
     f_basic[24] += wf22 * b_mj2
 
 
-def _ensure_force_beam_column3d_section_history_capacity(
-    mut scratch: ForceBeamColumn3dScratch, num_int_pts: Int
-):
-    if len(scratch.section_vs_eps0) >= num_int_pts:
-        return
-    scratch.section_vs_eps0.resize(num_int_pts, 0.0)
-    scratch.section_vs_ky.resize(num_int_pts, 0.0)
-    scratch.section_vs_kz.resize(num_int_pts, 0.0)
-    scratch.section_ssr_axial.resize(num_int_pts, 0.0)
-    scratch.section_ssr_my.resize(num_int_pts, 0.0)
-    scratch.section_ssr_mz.resize(num_int_pts, 0.0)
-    scratch.section_fs11.resize(num_int_pts, 0.0)
-    scratch.section_fs12.resize(num_int_pts, 0.0)
-    scratch.section_fs13.resize(num_int_pts, 0.0)
-    scratch.section_fs22.resize(num_int_pts, 0.0)
-    scratch.section_fs23.resize(num_int_pts, 0.0)
-    scratch.section_fs33.resize(num_int_pts, 0.0)
-    scratch.section_vs_subdivide_eps0.resize(num_int_pts, 0.0)
-    scratch.section_vs_subdivide_ky.resize(num_int_pts, 0.0)
-    scratch.section_vs_subdivide_kz.resize(num_int_pts, 0.0)
-    scratch.section_ssr_subdivide_axial.resize(num_int_pts, 0.0)
-    scratch.section_ssr_subdivide_my.resize(num_int_pts, 0.0)
-    scratch.section_ssr_subdivide_mz.resize(num_int_pts, 0.0)
-    scratch.section_fs_subdivide11.resize(num_int_pts, 0.0)
-    scratch.section_fs_subdivide12.resize(num_int_pts, 0.0)
-    scratch.section_fs_subdivide13.resize(num_int_pts, 0.0)
-    scratch.section_fs_subdivide22.resize(num_int_pts, 0.0)
-    scratch.section_fs_subdivide23.resize(num_int_pts, 0.0)
-    scratch.section_fs_subdivide33.resize(num_int_pts, 0.0)
-    scratch.section_init_fs11.resize(num_int_pts, 0.0)
-    scratch.section_init_fs12.resize(num_int_pts, 0.0)
-    scratch.section_init_fs13.resize(num_int_pts, 0.0)
-    scratch.section_init_fs22.resize(num_int_pts, 0.0)
-    scratch.section_init_fs23.resize(num_int_pts, 0.0)
-    scratch.section_init_fs33.resize(num_int_pts, 0.0)
-
-
-def _restore_force_beam_column3d_predictor_state(
-    mut force_basic_q_state: List[Float64],
-    force_basic_q_offset: Int,
-    num_int_pts: Int,
-    q0: Float64,
-    q1: Float64,
-    q2: Float64,
-    q3: Float64,
-    q4: Float64,
-    section_eps0: List[Float64],
-    section_ky: List[Float64],
-    section_kz: List[Float64],
-):
-    force_basic_q_state[force_basic_q_offset] = q0
-    force_basic_q_state[force_basic_q_offset + 1] = q1
-    force_basic_q_state[force_basic_q_offset + 2] = q2
-    force_basic_q_state[force_basic_q_offset + 3] = q3
-    force_basic_q_state[force_basic_q_offset + 4] = q4
-    var eps0_offset = force_basic_q_offset + 5
-    var ky_offset = eps0_offset + num_int_pts
-    var kz_offset = ky_offset + num_int_pts
-    for ip in range(num_int_pts):
-        force_basic_q_state[eps0_offset + ip] = section_eps0[ip]
-        force_basic_q_state[ky_offset + ip] = section_ky[ip]
-        force_basic_q_state[kz_offset + ip] = section_kz[ip]
-
-
 def _force_beam_column3d_try_increment[
     has_shear: Bool
 ](
@@ -1131,6 +1033,7 @@ def _force_beam_column3d_try_increment[
     shear: FiberBeamShear3D,
     use_initial_section_flexibility: Int,
     thermal: ThermalProfile2d,
+    has_accepted_tangent: Bool,
 ) -> Tuple[Bool, Float64, Float64, Float64, Float64, Float64]:
     var q0 = force_basic_q_state[force_basic_q_offset]
     var q1 = force_basic_q_state[force_basic_q_offset + 1]
@@ -1143,6 +1046,11 @@ def _force_beam_column3d_try_increment[
 
     var elem_tol = 1.0e-12
     var max_elem_iters = 10
+    var basic_state_offset = kz_offset + num_int_pts
+    var tangent_offset = basic_state_offset + 6
+    var section_history_offset = force_basic_q_offset + _force_beam_column3d_section_history_offset(
+        num_int_pts
+    )
 
     var target_v0 = base_v0 + dv_trial0
     var target_v1 = base_v1 + dv_trial1
@@ -1150,112 +1058,68 @@ def _force_beam_column3d_try_increment[
     var target_v3 = base_v3 + dv_trial3
     var target_v4 = base_v4 + dv_trial4
 
-    _ensure_force_beam_column3d_section_history_capacity(scratch, num_int_pts)
-    var need_init_flex = use_initial_section_flexibility != 0
+    scratch.section_trials.resize(num_int_pts, ForceBeamColumn3dSectionTrial())
+    var initial_flexibility = Beam3dSecFlex(fill=0.0)
+    if use_initial_section_flexibility != 0:
+        var flex = _fiber_section3d_response_flexibility(sec_def.initial_response)
+        if not flex[0]:
+            return (False, 0.0, 0.0, 0.0, 0.0, 0.0)
+        initial_flexibility = Beam3dSecFlex(flex[1], flex[2], flex[3], flex[4], flex[5], flex[6])
 
     var predictor_f = Beam3dMat5(fill=0.0)
     for ip in range(num_int_pts):
+        ref trial = scratch.section_trials[ip]
         var eps0 = force_basic_q_state[eps0_offset + ip]
         var kappa_y = force_basic_q_state[ky_offset + ip]
         var kappa_z = force_basic_q_state[kz_offset + ip]
-        scratch.section_vs_eps0[ip] = eps0
-        scratch.section_vs_ky[ip] = kappa_y
-        scratch.section_vs_kz[ip] = kappa_z
-
-        var resp_trial = fiber_section3d_set_trial_instance(
-            sec_def, elem_inst_base + ip, eps0, kappa_y, kappa_z, thermal
-        )
-        scratch.section_ssr_axial[ip] = resp_trial.axial_force
-        scratch.section_ssr_my[ip] = resp_trial.moment_y
-        scratch.section_ssr_mz[ip] = resp_trial.moment_z
-        var sec_flex = _fiber_section3d_response_flexibility(resp_trial)
-        if not sec_flex[0]:
-            return (False, 0.0, 0.0, 0.0, 0.0, 0.0)
-        var sf11 = sec_flex[1]
-        var sf12 = sec_flex[2]
-        var sf13 = sec_flex[3]
-        var sf22 = sec_flex[4]
-        var sf23 = sec_flex[5]
-        var sf33 = sec_flex[6]
-        scratch.section_fs11[ip] = sf11
-        scratch.section_fs12[ip] = sf12
-        scratch.section_fs13[ip] = sf13
-        scratch.section_fs22[ip] = sf22
-        scratch.section_fs23[ip] = sf23
-        scratch.section_fs33[ip] = sf33
-
-        scratch.section_vs_subdivide_eps0[ip] = eps0
-        scratch.section_vs_subdivide_ky[ip] = kappa_y
-        scratch.section_vs_subdivide_kz[ip] = kappa_z
-        scratch.section_ssr_subdivide_axial[ip] = resp_trial.axial_force
-        scratch.section_ssr_subdivide_my[ip] = resp_trial.moment_y
-        scratch.section_ssr_subdivide_mz[ip] = resp_trial.moment_z
-        scratch.section_fs_subdivide11[ip] = sf11
-        scratch.section_fs_subdivide12[ip] = sf12
-        scratch.section_fs_subdivide13[ip] = sf13
-        scratch.section_fs_subdivide22[ip] = sf22
-        scratch.section_fs_subdivide23[ip] = sf23
-        scratch.section_fs_subdivide33[ip] = sf33
-
-        if need_init_flex:
-            var init_resp = fiber_section3d_set_trial_instance(
-                sec_def, elem_inst_base + ip, 0.0, 0.0, 0.0
+        trial.deformation = Beam3dVec3(eps0, kappa_y, kappa_z)
+        if has_accepted_tangent:
+            var offset = section_history_offset + 9 * ip
+            for i in range(3):
+                trial.force[i] = force_basic_q_state[offset + i]
+            for i in range(6):
+                trial.flexibility[i] = force_basic_q_state[offset + 3 + i]
+        else:
+            var response = fiber_section3d_set_trial_instance(
+                sec_def, elem_inst_base + ip, eps0, kappa_y, kappa_z, thermal
             )
-            var init_flex = _fiber_section3d_response_flexibility(init_resp)
-            if not init_flex[0]:
+            var flex = _fiber_section3d_response_flexibility(response)
+            if not flex[0]:
                 return (False, 0.0, 0.0, 0.0, 0.0, 0.0)
-            scratch.section_init_fs11[ip] = init_flex[1]
-            scratch.section_init_fs12[ip] = init_flex[2]
-            scratch.section_init_fs13[ip] = init_flex[3]
-            scratch.section_init_fs22[ip] = init_flex[4]
-            scratch.section_init_fs23[ip] = init_flex[5]
-            scratch.section_init_fs33[ip] = init_flex[6]
+            trial.force = Beam3dVec3(response.axial_force, response.moment_y, response.moment_z)
+            trial.flexibility = Beam3dSecFlex(flex[1], flex[2], flex[3], flex[4], flex[5], flex[6])
+            var xi = scratch.integration_cache.xis[ip]
+            var wL = scratch.integration_cache.weights[ip] * L
+            _accum_basic_flexibility_ip(
+                predictor_f, wL, xi - 1.0, xi, flex[1], flex[2], flex[3], flex[4], flex[5], flex[6]
+            )
 
-        var xi = scratch.integration_cache.xis[ip]
-        var wL = scratch.integration_cache.weights[ip] * L
-        _accum_basic_flexibility_ip(
-            predictor_f, wL, xi - 1.0, xi, sf11, sf12, sf13, sf22, sf23, sf33
-        )
+    # The force predictor uses the tangent accepted by the previous update
+    # or subdivision. Section iterations can still use initial flexibility.
+    if has_accepted_tangent:
+        for i in range(25):
+            scratch.k_basic_flat[i] = force_basic_q_state[tangent_offset + i]
+    else:
+        comptime if has_shear:
+            shear.add_flexibility(predictor_f)
+        if not _invert_5x5_flat_into(predictor_f, scratch.k_basic_flat):
+            return (False, 0.0, 0.0, 0.0, 0.0, 0.0)
 
-    comptime if has_shear:
-        shear.add_flexibility(predictor_f)
-    var predictor_f_copy = predictor_f
-    if _invert_5x5_flat_into(predictor_f_copy, scratch.k_basic_flat):
-        q0 += (
-            scratch.k_basic_flat[0] * dv_trial0
-            + scratch.k_basic_flat[1] * dv_trial1
-            + scratch.k_basic_flat[2] * dv_trial2
-            + scratch.k_basic_flat[3] * dv_trial3
-            + scratch.k_basic_flat[4] * dv_trial4
+    var dq = Beam3dVec5(fill=0.0)
+    for i in range(5):
+        var row = 5 * i
+        dq[i] = (
+            scratch.k_basic_flat[row] * dv_trial0
+            + scratch.k_basic_flat[row + 1] * dv_trial1
+            + scratch.k_basic_flat[row + 2] * dv_trial2
+            + scratch.k_basic_flat[row + 3] * dv_trial3
+            + scratch.k_basic_flat[row + 4] * dv_trial4
         )
-        q1 += (
-            scratch.k_basic_flat[5] * dv_trial0
-            + scratch.k_basic_flat[6] * dv_trial1
-            + scratch.k_basic_flat[7] * dv_trial2
-            + scratch.k_basic_flat[8] * dv_trial3
-            + scratch.k_basic_flat[9] * dv_trial4
-        )
-        q2 += (
-            scratch.k_basic_flat[10] * dv_trial0
-            + scratch.k_basic_flat[11] * dv_trial1
-            + scratch.k_basic_flat[12] * dv_trial2
-            + scratch.k_basic_flat[13] * dv_trial3
-            + scratch.k_basic_flat[14] * dv_trial4
-        )
-        q3 += (
-            scratch.k_basic_flat[15] * dv_trial0
-            + scratch.k_basic_flat[16] * dv_trial1
-            + scratch.k_basic_flat[17] * dv_trial2
-            + scratch.k_basic_flat[18] * dv_trial3
-            + scratch.k_basic_flat[19] * dv_trial4
-        )
-        q4 += (
-            scratch.k_basic_flat[20] * dv_trial0
-            + scratch.k_basic_flat[21] * dv_trial1
-            + scratch.k_basic_flat[22] * dv_trial2
-            + scratch.k_basic_flat[23] * dv_trial3
-            + scratch.k_basic_flat[24] * dv_trial4
-        )
+    q0 += dq[0]
+    q1 += dq[1]
+    q2 += dq[2]
+    q3 += dq[3]
+    q4 += dq[4]
 
     var num_elem_iters = max_elem_iters
     if use_initial_section_flexibility == 1:
@@ -1289,46 +1153,25 @@ def _force_beam_column3d_try_increment[
                     moment_y_target += scratch.section_load_my[ip]
                     moment_z_target += scratch.section_load_mz[ip]
 
-            var dss0 = axial_target - scratch.section_ssr_subdivide_axial[ip]
-            var dss1 = moment_y_target - scratch.section_ssr_subdivide_my[ip]
-            var dss2 = moment_z_target - scratch.section_ssr_subdivide_mz[ip]
+            ref trial = scratch.section_trials[ip]
+            var dss0 = axial_target - trial.force[0]
+            var dss1 = moment_y_target - trial.force[1]
+            var dss2 = moment_z_target - trial.force[2]
+            var flex = initial_flexibility if use_initial_flex else trial.flexibility
+            var dvs0 = flex[0] * dss0 + flex[1] * dss1 + flex[2] * dss2
+            var dvs1 = flex[1] * dss0 + flex[3] * dss1 + flex[4] * dss2
+            var dvs2 = flex[2] * dss0 + flex[4] * dss1 + flex[5] * dss2
 
-            var solve_f11: Float64
-            var solve_f12: Float64
-            var solve_f13: Float64
-            var solve_f22: Float64
-            var solve_f23: Float64
-            var solve_f33: Float64
-            if use_initial_flex:
-                solve_f11 = scratch.section_init_fs11[ip]
-                solve_f12 = scratch.section_init_fs12[ip]
-                solve_f13 = scratch.section_init_fs13[ip]
-                solve_f22 = scratch.section_init_fs22[ip]
-                solve_f23 = scratch.section_init_fs23[ip]
-                solve_f33 = scratch.section_init_fs33[ip]
-            else:
-                solve_f11 = scratch.section_fs_subdivide11[ip]
-                solve_f12 = scratch.section_fs_subdivide12[ip]
-                solve_f13 = scratch.section_fs_subdivide13[ip]
-                solve_f22 = scratch.section_fs_subdivide22[ip]
-                solve_f23 = scratch.section_fs_subdivide23[ip]
-                solve_f33 = scratch.section_fs_subdivide33[ip]
-            var dvs0 = solve_f11 * dss0 + solve_f12 * dss1 + solve_f13 * dss2
-            var dvs1 = solve_f12 * dss0 + solve_f22 * dss1 + solve_f23 * dss2
-            var dvs2 = solve_f13 * dss0 + solve_f23 * dss1 + solve_f33 * dss2
-
-            var sec_vs0 = scratch.section_vs_subdivide_eps0[ip] + dvs0
-            var sec_vs1 = scratch.section_vs_subdivide_ky[ip] + dvs1
-            var sec_vs2 = scratch.section_vs_subdivide_kz[ip] + dvs2
+            var sec_vs0 = trial.deformation[0] + dvs0
+            var sec_vs1 = trial.deformation[1] + dvs1
+            var sec_vs2 = trial.deformation[2] + dvs2
             var resp_trial = fiber_section3d_set_trial_instance(
                 sec_def, elem_inst_base + ip, sec_vs0, sec_vs1, sec_vs2, thermal
             )
-            scratch.section_vs_subdivide_eps0[ip] = sec_vs0
-            scratch.section_vs_subdivide_ky[ip] = sec_vs1
-            scratch.section_vs_subdivide_kz[ip] = sec_vs2
-            scratch.section_ssr_subdivide_axial[ip] = resp_trial.axial_force
-            scratch.section_ssr_subdivide_my[ip] = resp_trial.moment_y
-            scratch.section_ssr_subdivide_mz[ip] = resp_trial.moment_z
+            trial.deformation = Beam3dVec3(sec_vs0, sec_vs1, sec_vs2)
+            trial.force = Beam3dVec3(
+                resp_trial.axial_force, resp_trial.moment_y, resp_trial.moment_z
+            )
             var sec_flex = _fiber_section3d_response_flexibility(resp_trial)
             if not sec_flex[0]:
                 return (False, 0.0, 0.0, 0.0, 0.0, 0.0)
@@ -1338,12 +1181,7 @@ def _force_beam_column3d_try_increment[
             var sf22 = sec_flex[4]
             var sf23 = sec_flex[5]
             var sf33 = sec_flex[6]
-            scratch.section_fs_subdivide11[ip] = sf11
-            scratch.section_fs_subdivide12[ip] = sf12
-            scratch.section_fs_subdivide13[ip] = sf13
-            scratch.section_fs_subdivide22[ip] = sf22
-            scratch.section_fs_subdivide23[ip] = sf23
-            scratch.section_fs_subdivide33[ip] = sf33
+            trial.flexibility = Beam3dSecFlex(sf11, sf12, sf13, sf22, sf23, sf33)
 
             var dss_res0 = axial_target - resp_trial.axial_force
             var dss_res1 = moment_y_target - resp_trial.moment_y
@@ -1435,22 +1273,18 @@ def _force_beam_column3d_try_increment[
             force_basic_q_state[force_basic_q_offset + 2] = q2
             force_basic_q_state[force_basic_q_offset + 3] = q3
             force_basic_q_state[force_basic_q_offset + 4] = q4
+            for i in range(25):
+                force_basic_q_state[tangent_offset + i] = scratch.k_basic_flat[i]
             for ip in range(num_int_pts):
-                force_basic_q_state[eps0_offset + ip] = scratch.section_vs_subdivide_eps0[ip]
-                force_basic_q_state[ky_offset + ip] = scratch.section_vs_subdivide_ky[ip]
-                force_basic_q_state[kz_offset + ip] = scratch.section_vs_subdivide_kz[ip]
-                scratch.section_vs_eps0[ip] = scratch.section_vs_subdivide_eps0[ip]
-                scratch.section_vs_ky[ip] = scratch.section_vs_subdivide_ky[ip]
-                scratch.section_vs_kz[ip] = scratch.section_vs_subdivide_kz[ip]
-                scratch.section_ssr_axial[ip] = scratch.section_ssr_subdivide_axial[ip]
-                scratch.section_ssr_my[ip] = scratch.section_ssr_subdivide_my[ip]
-                scratch.section_ssr_mz[ip] = scratch.section_ssr_subdivide_mz[ip]
-                scratch.section_fs11[ip] = scratch.section_fs_subdivide11[ip]
-                scratch.section_fs12[ip] = scratch.section_fs_subdivide12[ip]
-                scratch.section_fs13[ip] = scratch.section_fs_subdivide13[ip]
-                scratch.section_fs22[ip] = scratch.section_fs_subdivide22[ip]
-                scratch.section_fs23[ip] = scratch.section_fs_subdivide23[ip]
-                scratch.section_fs33[ip] = scratch.section_fs_subdivide33[ip]
+                ref trial = scratch.section_trials[ip]
+                force_basic_q_state[eps0_offset + ip] = trial.deformation[0]
+                force_basic_q_state[ky_offset + ip] = trial.deformation[1]
+                force_basic_q_state[kz_offset + ip] = trial.deformation[2]
+                var offset = section_history_offset + 9 * ip
+                for i in range(3):
+                    force_basic_q_state[offset + i] = trial.force[i]
+                for i in range(6):
+                    force_basic_q_state[offset + 3 + i] = trial.flexibility[i]
             return (True, q0, q1, q2, q3, q4)
     return (False, 0.0, 0.0, 0.0, 0.0, 0.0)
 
@@ -3269,7 +3103,6 @@ def _force_beam_column3d_fiber_with_section[
     var accepted_basic_2 = force_basic_q_state[basic_state_offset + 2]
     var accepted_basic_3 = force_basic_q_state[basic_state_offset + 3]
     var accepted_basic_4 = force_basic_q_state[basic_state_offset + 4]
-    _ensure_force_beam_column3d_section_history_capacity(scratch, num_int_pts)
     var shear = FiberBeamShear3D(0.0, 0.0, 0.0, 0.0)
 
     comptime if has_shear:
@@ -3302,11 +3135,6 @@ def _force_beam_column3d_fiber_with_section[
         accepted_basic_2 += previous_vy
         accepted_basic_3 += previous_vz
         accepted_basic_4 += previous_vz
-    for ip in range(num_int_pts):
-        scratch.section_vs_eps0[ip] = force_basic_q_state[eps0_offset + ip]
-        scratch.section_vs_ky[ip] = force_basic_q_state[ky_offset + ip]
-        scratch.section_vs_kz[ip] = force_basic_q_state[kz_offset + ip]
-
     var tolerance = 1.0e-12
     var cutback_factor = 10.0
     var max_subdivisions = 4
@@ -3348,6 +3176,7 @@ def _force_beam_column3d_fiber_with_section[
     var attempt_3 = remaining_3
     var attempt_4 = remaining_4
     var num_subdivide = 1
+    var has_accepted_tangent = initialized != 0.0
 
     while not converged:
         if num_subdivide > max_subdivisions:
@@ -3359,19 +3188,6 @@ def _force_beam_column3d_fiber_with_section[
         var target_v4 = accepted_basic_4 + attempt_4
         var scheme_success = False
         for use_initial in range(3):
-            _restore_force_beam_column3d_predictor_state(
-                force_basic_q_state,
-                force_basic_q_offset,
-                num_int_pts,
-                accepted_q0,
-                accepted_q1,
-                accepted_q2,
-                accepted_q3,
-                accepted_q4,
-                scratch.section_vs_eps0,
-                scratch.section_vs_ky,
-                scratch.section_vs_kz,
-            )
             var solved = _force_beam_column3d_try_increment[has_shear](
                 L,
                 sec_def,
@@ -3395,6 +3211,7 @@ def _force_beam_column3d_fiber_with_section[
                 shear,
                 use_initial,
                 thermal,
+                has_accepted_tangent,
             )
             if not solved[0]:
                 continue
@@ -3408,10 +3225,7 @@ def _force_beam_column3d_fiber_with_section[
             accepted_q2 = solved[3]
             accepted_q3 = solved[4]
             accepted_q4 = solved[5]
-            for ip in range(num_int_pts):
-                scratch.section_vs_eps0[ip] = force_basic_q_state[eps0_offset + ip]
-                scratch.section_vs_ky[ip] = force_basic_q_state[ky_offset + ip]
-                scratch.section_vs_kz[ip] = force_basic_q_state[kz_offset + ip]
+            has_accepted_tangent = True
             remaining_0 = v_basic_0 - accepted_basic_0
             remaining_1 = v_basic_1 - accepted_basic_1
             remaining_2 = v_basic_2 - accepted_basic_2
@@ -3444,19 +3258,6 @@ def _force_beam_column3d_fiber_with_section[
         num_subdivide += 1
 
     if not converged:
-        _restore_force_beam_column3d_predictor_state(
-            force_basic_q_state,
-            force_basic_q_offset,
-            num_int_pts,
-            accepted_q0,
-            accepted_q1,
-            accepted_q2,
-            accepted_q3,
-            accepted_q4,
-            scratch.section_vs_eps0,
-            scratch.section_vs_ky,
-            scratch.section_vs_kz,
-        )
         abort("forceBeamColumn3d element compatibility did not converge")
     if not read_cached_tangent:
         force_basic_q_state[basic_state_offset] = accepted_basic_0
@@ -3465,8 +3266,6 @@ def _force_beam_column3d_fiber_with_section[
         force_basic_q_state[basic_state_offset + 3] = accepted_basic_3
         force_basic_q_state[basic_state_offset + 4] = accepted_basic_4
         force_basic_q_state[basic_state_offset + 5] = torsion_basic
-        for i in range(25):
-            force_basic_q_state[tangent_offset + i] = scratch.k_basic_flat[i]
         force_basic_q_state[initialized_offset] = -1.0 if has_elem_loads else 1.0
     var q0 = accepted_q0
     var q1 = accepted_q1

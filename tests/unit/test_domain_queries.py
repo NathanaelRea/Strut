@@ -76,9 +76,11 @@ def test_python_domain_queries():
 
 
 @pytest.mark.parametrize("mode", ["--input-tcl", "--interactive-tcl"])
-def test_load_and_parameter_queries(tmp_path, mode):
+@pytest.mark.parametrize("bounds", ["", " 0", " 0 1"])
+def test_load_and_parameter_queries(tmp_path, mode, bounds):
     script = tmp_path / "parameters-and-loads.tcl"
-    script.write_text("""model basic -ndm 2 -ndf 3
+    script.write_text(
+        """model basic -ndm 2 -ndf 3
 node 1 0 0
 node 2 2 0
 fix 1 1 1 1
@@ -128,7 +130,8 @@ algorithm Linear
 analysis Static
 analyze 1
 if {[getNDF 2] != 3 || [getParamValue 3] != -4.5} {error "post-analysis query"}
-""")
+""".replace("-beamUniform 2 3", "-beamUniform 2 3" + bounds)
+    )
     subprocess.run(
         [find_solver(ROOT), mode, script, "--output", tmp_path / "out"], check=True
     )
