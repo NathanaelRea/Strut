@@ -633,8 +633,9 @@ recorded displacement through a static single-step penalty stage. It
 verifies the applied displacement and checks each selected force or
 supported tangent recorder at each step, with a limit of 3e-10 times the
 peak magnitude of the whole reference recorder. The optional `steps` limits
-replay to an initial rate-independent segment. The cyclic SFI_MVLEM_3D fixture replays its 85 static steps. Its
-six transient steps still contribute to global response parity. Replay
+replay to an initial rate-independent segment. The cyclic SFI_MVLEM_3D fixture
+replays its 85 static steps. Global step comparisons cover all 91 steps,
+including six transient steps. Replay
 requires a self-contained element model that can start from its original
 material definitions. It can reuse the retained node's displacement channels
 for equalDOF ties and carry material stage changes into fixed-length stages.

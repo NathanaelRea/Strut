@@ -113,7 +113,15 @@ def handle[
         if form == "-beamUniform":
             class_tag = 5 if s.dimension == 3 else 3
             var count = 2 if s.dimension == 3 else 1
-            require(count <= n - start <= count + 1, "beamUniform argument form")
+            # Both interpreters construct Beam2dUniformLoad for explicit
+            # full-span bounds. A missing b/L defaults to 1.
+            var full_span = (
+                s.dimension == 2
+                and n - start in [3, 4]
+                and args.number(start + 2) <= 0.0
+                and (n - start == 3 or args.number(start + 3) >= 1.0)
+            )
+            require(full_span or count <= n - start <= count + 1, "beamUniform argument form")
             var wy = args.number(start)
             var wz = args.number(start + 1) if s.dimension == 3 else 0.0
             var wx = optional_number(args, n, start + count, 0.0)

@@ -101,6 +101,7 @@ struct FiberSection3dDef(Defaultable, ImplicitlyCopyable, Movable):
     var all_def_indices: List[Int]
     var fiber_state_slots: List[Int]
     var fiber_state_families: List[Int]
+    var initial_response: FiberSection3dResponse
 
     # Precomputed O(1) elastic fiber contributions
     var elastic_k11: Float64
@@ -293,6 +294,7 @@ struct FiberSection3dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.all_def_indices = []
         self.fiber_state_slots = []
         self.fiber_state_families = []
+        self.initial_response = FiberSection3dResponse()
         self.elastic_k11 = 0.0
         self.elastic_k12 = 0.0
         self.elastic_k13 = 0.0
@@ -465,6 +467,7 @@ struct FiberSection3dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.all_def_indices = copy.all_def_indices.copy()
         self.fiber_state_slots = copy.fiber_state_slots.copy()
         self.fiber_state_families = copy.fiber_state_families.copy()
+        self.initial_response = copy.initial_response
         self.elastic_k11 = copy.elastic_k11
         self.elastic_k12 = copy.elastic_k12
         self.elastic_k13 = copy.elastic_k13
@@ -814,6 +817,15 @@ def _build_fiber_section3d_def(
         var mat_def = uniaxial_defs[def_index]
         var y_rel = cell.y - y_bar
         var z_rel = cell.z - z_bar
+        var initial_axial = uni_mat_initial_tangent(mat_def) * cell.area
+        var initial_y = z_rel * initial_axial
+        var initial_z = -y_rel * initial_axial
+        sec_def.initial_response.k11 += initial_axial
+        sec_def.initial_response.k12 += initial_y
+        sec_def.initial_response.k13 += initial_z
+        sec_def.initial_response.k22 += initial_y * z_rel
+        sec_def.initial_response.k23 += initial_z * z_rel
+        sec_def.initial_response.k33 += initial_z * -y_rel
         if uni_mat_is_elastic(mat_def):
             var modulus = uni_mat_initial_tangent(mat_def)
             if elastic_count == 0:

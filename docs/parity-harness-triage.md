@@ -10,12 +10,12 @@ kernel. Run a disabled case explicitly with
 `STRUT_MOJO_ASSERT=safe uv run run_tests.py --case NAME`. The failures below
 are retained at the original tolerances.
 
-The full selection contains 1,035 numerical cases and 42 reference
-rejection checks. Of the numerical cases, 14 use response metrics and
-the rest use step comparisons. Static output now defaults to checking
+The full selection contains 1,038 numerical cases and 42 reference
+rejection checks. Of the numerical cases, 11 use response metrics and
+1,027 use step comparisons. Static output now defaults to checking
 every recorded step. Response cases also check each sample after the strict
 prefix against the same normalized limit as peaks and reversal points.
-Another 40 inputs are outside the default selection,
+Another 39 inputs are outside the default selection,
 including the benchmark-only tower and a separate generator fixture.
 PRs defer 26 more cases to the full run.
 
@@ -60,6 +60,35 @@ PRs defer 26 more cases to the full run.
   beam and SteelFrame2D documentation examples now pass. The former needs
   the committed fiber tangent on the first thermal correction. The latter
   reuses the same Plain constraints after `wipeAnalysis`.
+- The opt-in OpenSeesPy nonlinear MDOF example now passes all 35,001
+  steps. Newmark adds each velocity and acceleration correction for
+  zero-length elements. Reconstructing them from the total displacement
+  lost small corrections at yield.
+- Both 3D SFI walls now pass all 91 rows at the default step tolerances.
+  Under axial preload, FSAM computes transverse strain by adding the mean
+  and deviatoric terms. The sum rounds to exactly zero in the first five
+  steel samples. Using the transverse strain directly instead left tiny
+  nonzero values that changed the SteelMPF reversal history. The cyclic
+  case retains the separate 85-step element replay.
+- A loaded 3D force beam now retains the section forces and flexibilities
+  from its accepted compatibility iteration. The section recorder previously
+  interpolated the basic forces after the final correction. In the four-fiber
+  compression regression, both engines record an axial section force of
+  -6.91247676856547. Interpolation gives -6.91250076190682.
+- Thermal Example 5 now accepts the explicit zero start coordinate of its
+  uniform loads. The pinned Tcl run finished with 1,081 rows. Strut wrote
+  1,100. The first displacement and reaction differences occur at row 137.
+- The six-step Newmark restart regression checks a loaded 3D force beam
+  with frozen distributed gravity loads and alternating time steps. Reading
+  the accepted tangent at startup removes a difference at the second step.
+- Both PDMY02 holds now pass strict global and material replay checks.
+  SSPbrickUP uses analytical shape gradients and the reference integration
+  order for all 18 rows. The 108-row stdBrick case also needs the reference
+  Jacobian, force and stiffness accumulation order. When tied degrees of
+  freedom share an equation, BandGeneral adds entries column by column.
+  The [reversal test](opensees-bugs.md) remains sensitive to roundoff.
+  Moving the SSPbrickUP load of -25 one representable value toward zero
+  changes four reference surface IDs from 12, 12, 12, 12 to 12, 0, 0, 0.
 
 ### RockingBC dependencies
 
@@ -87,16 +116,8 @@ can give a different adaptive history.
   rechecking the same files at strict step tolerances still finds differences.
   The five Ex7 cases use a 2e-5 limit. The six Ex8 cases retain a 1e-4
   limit because previous runs reached 7.50e-5.
-- **Soil.** The two PDMY02 hold cases first differ at step 9. Their largest
-  normalized errors were 6.70e-4 and 4.90e-4. Both still need the 1e-3
-  limit. The loose column and the effective-stress column first disagree
-  at step 11. Matching SSPbrickUP and 9_4_QuadUP accumulation order alone did
-  not restore strict parity. In the SSPbrickUP hold, the pinned reference
-  stayed on surface 12 for four commits at a load of -25. Moving that load
-  one representable value toward zero gave surfaces 12, 0, 0, 0. The
-  stdBrick case also has nonzero strain corrections during equilibrium
-  iterations. Trace its Jacobian and strain accumulation before changing
-  the material reversal criterion. The slope differs at step 22, excavation at step 17
+- **Soil.** The loose column and the effective-stress column first disagree
+  at step 11. The slope differs at step 22, excavation at step 17
   and centrifuge at step 1. For the dependent total-stress column even
   the envelope comparison fails. The penalty pore-pressure case still
   fails at time 500. The smaller penalty and Transformation variants are
@@ -104,14 +125,17 @@ can give a different adaptive history.
 - **Shells and walls.** J2 thermal free forces differ
   by 9.11e-8 at step 25. OpenSees changes the same class of
   residual by 5.95e-8 when only its equation numberer changes. The force-only
-  absolute tolerance is now 2e-7. The cyclic SFI wall reached 1.81e-5 and
-  uses a 5e-5 response limit. The high-drift SFI wall misses at step 9, and the
-  RW-A15 specimen records 31 versus 3,530 rows. Compare the first rejected
-  displacement increment and rollback in the wall materials. The five-story
-  driver also hits an unsupported Curvature recorder in Strut.
-- **Other solvers.** The viscous damper still differs at step 1,501.
-  Compare the massless-DOF condensation with the reference shift-invert
-  solve. The SCBF modal matrix fails the positive-definiteness check.
+  absolute tolerance is now 2e-7. The 2D RW-A15 specimen records 31 versus
+  3,530 rows. The five-story driver now accepts the Curvature recorder and
+  reaches dynamics, but its gravity response and first period differ. The
+  [2D wall tangent](opensees-bugs.md#sfi_mvlem-accumulates-the-current-tangent-across-calls)
+  accumulates across calls in OpenSees.
+- **Other solvers.** The planar partial eigensolve now factors the full
+  free stiffness and solves for the mass-weighted flexibility. The viscous
+  damper period is 0.7000001804328131 and both engines use an alphaM of
+  0.35903906786393491. All 40,960 displacements pass with a maximum
+  difference of 2.193e-11. Acceleration first differs at step 3,332
+  and the maximum difference is 3.027e-4. The SCBF modal matrix fails the positive-definiteness check.
   The Drucker triaxial static solve does not converge. Thermal gallery
   example 3 records 941 versus 1,010 rows. Trace the first failed heating
   step using the published convergence test.
@@ -126,16 +150,18 @@ can give a different adaptive history.
   specific reference failures. These tests do not measure solver parity.
   ShellTwist exits before analysis. The XML shell example only queries an
   eigenvalue and Strut rejects the XML recorder. Thermal example 4 lacks
-  the temperature files and the reference process crashed. Example 5
-  exceeded a 12-second reference probe, which does not establish a hang.
+  the temperature files and the reference process crashed.
   The external ShadowTruss executables and PeerDatabase records remain
   unavailable. The full TripleFrictionPendulumX transient remains outside
   the default run because of reference instability.
 - **Python.** The two sensitivity examples still need parameter propagation
   to fiber copies. Example3b completes the KrylovNewton retry after accelerating
   the linear system correction before projecting it onto the displacement
-  constraint. Column forces first differ at step 36. Trace the accepted section
-  flexibility and deformation after rollback. The first pile reaction
+  constraint. Column forces first differ at step 36. In a reduced probe, switching
+  to KrylovNewton after 25 accepted steps takes 66 iterations in OpenSeesPy.
+  Requesting 50 steps and retrying after failure at step 26 takes 63.
+  Strut takes 52 in both runs. Check the extra element update in
+  `Domain::revertToLastCommit` after restoring section state. The first pile reaction
   mismatch moved from call 1047 to 1049 after correcting beam integration.
   The difference is 1.64e-9. Inspect cancellation of the opposing beam
   end moments during the local-to-global transformation. The pinned reaction was

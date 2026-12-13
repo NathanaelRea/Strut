@@ -2,6 +2,7 @@ from materials.uniaxial.catalogue import planar_initial_modulus
 from std.math import atan2, cos, hypot, sin, sqrt
 from engine_api.case_builder import CaseBuilder, require_builder
 from solver.run_case.input_types import SectionInput
+from solver.run_case.profile_ldlt import factor_profile_ldlt, solve_profile_ldlt
 from solver.eigen import jacobi_symmetric_eigen
 
 
@@ -184,7 +185,66 @@ def hinge_stiffness(
     return multiply(multiply(transpose, inverse(flexibility)), basic)
 
 
-def planar_modes(self: CaseBuilder, modes: Int, largest: Bool) raises -> List[Float64]:
+def _lowest_planar_modes(
+    stiffness: List[List[Float64]],
+    mass: List[Float64],
+    fixed: List[Bool],
+    massful: List[Int],
+    modes: Int,
+) -> List[Float64]:
+    # The default OpenSees eigen analysis applies K^-1 M with ProfileSPD.
+    # Keep the massless equations in the factorization. Condensing them and
+    # diagonalizing K directly loses the low modes of very stiff frames.
+    var free: List[Int] = []
+    var first: List[Int] = []
+    var starts: List[Int] = []
+    var packed: List[Float64] = []
+    var active: List[Int] = []
+    for i in range(len(fixed)):
+        if fixed[i]:
+            continue
+        if mass[i] > 0.0:
+            active.append(len(free))
+        free.append(i)
+        starts.append(len(packed))
+        var top = 0
+        while top + 1 < len(free) and stiffness[free[top]][i] == 0.0:
+            top += 1
+        first.append(top)
+        for j in range(top, len(free)):
+            packed.append(stiffness[free[j]][i])
+    var diagonal: List[Float64] = []
+    if not factor_profile_ldlt(first, starts, packed, diagonal):
+        return []
+    var n = len(active)
+    var flexibility = zero_matrix(n, n)
+    var rhs = List[Float64](length=len(free), fill=0.0)
+    var column: List[Float64] = []
+    var scale = 0.0
+    for j in range(n):
+        rhs[active[j]] = 1.0
+        solve_profile_ldlt(first, starts, packed, diagonal, rhs, column)
+        rhs[active[j]] = 0.0
+        for i in range(j + 1):
+            var value = column[active[i]] * sqrt(mass[massful[i]] * mass[massful[j]])
+            flexibility[i][j] = value
+            flexibility[j][i] = value
+            scale = max(scale, abs(value))
+    var values: List[Float64] = []
+    var vectors: List[List[Float64]] = []
+    jacobi_symmetric_eigen(flexibility, values, vectors, max(32, 16 * n * n), scale * 1.0e-15)
+    sort(values)
+    var result: List[Float64] = []
+    for i in range(n - 1, n - modes - 1, -1):
+        if values[i] <= scale * 1.0e-15:
+            return []
+        result.append(1.0 / values[i])
+    return result^
+
+
+def planar_modes(
+    self: CaseBuilder, modes: Int, largest: Bool, arpack: Bool = True
+) raises -> List[Float64]:
     var ndf = self.dofs
     require_builder(((self.dimension == 1 and ndf == 1) or (self.dimension == 2 and ndf in [2, 3])))
     var ids: List[Int] = []
@@ -403,6 +463,10 @@ def planar_modes(self: CaseBuilder, modes: Int, largest: Bool) raises -> List[Fl
                 massless.append(i)
     var n = len(massful)
     require_builder(n >= modes)
+    if arpack and not largest and len(massless) > 0 and modes < n:
+        var lowest = _lowest_planar_modes(stiffness, mass, fixed, massful, modes)
+        if len(lowest) == modes:
+            return lowest^
     var effective = zero_matrix(n, n)
     for i in range(n):
         for j in range(n):

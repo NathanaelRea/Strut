@@ -113,7 +113,7 @@ def solve_eigen(
         )
     var values = engine_modes(
         self, modes, standard, largest, arpack
-    ) if use_engine else planar_modes(self, modes, largest)
+    ) if use_engine else planar_modes(self, modes, largest, arpack)
     require_builder(len(values) == modes)
     self.analysis_state.eigen_modes = modes
     self.analysis_state.eigen_standard = standard

@@ -186,7 +186,7 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Source:** `material/nD/soil/PressureDependMultiYield02.cpp:830–836` and `:2085–2097`.
 - **Effect:** with a zero strain increment, such as a hold step, roundoff around 1e-16 can make `(trialStress - currentStress)` look like a load reversal. That resets the active yield surface to the elastic one. The result depends on roundoff. Perturbing the loads by one ULP, or switching between RCM and Plain numbering, changes the OpenSees path.
 - **Strut:** reprojects stress and tests for reversal before checking for a zero increment. When the reconstructed stress lies on the unloading side, the trial surface resets to zero even though the committed strain is unchanged.
-- **Tests:** the material-point regression replays a stationary Gauss point from `strut_parity_pdmy02_quad9up_compliant_column` and checks its stage-entry tangent. The column uses a tighter Newton convergence test through plastic gravity and shaking because roundoff can still change the Newton path among integration points. The strict `strut_parity_geo_pdmy02_column_plastic_gravity` case also exercises stage entry. BandGeneral uses eight logical lanes for the reduction so the stress carried into the reversal test is independent of the CPU SIMD width. The `strut_parity_geo_pdmy02_plastic_hold_bifurcation` and `strut_parity_geo_pdmy02_single_brick` cases compare the global response after the hold and strictly replay the recorded OpenSees integration-point stress on its prescribed nodal displacement history.
+- **Tests:** the material-point regression replays a stationary Gauss point from `strut_parity_pdmy02_quad9up_compliant_column` and checks its stage-entry tangent. The column uses a tighter Newton convergence test through plastic gravity and shaking because roundoff can still change the Newton path among integration points. The strict `strut_parity_geo_pdmy02_column_plastic_gravity` case also exercises stage entry. BandGeneral uses eight logical lanes for the reduction so the stress carried into the reversal test is independent of the CPU SIMD width. Both `strut_parity_geo_pdmy02_plastic_hold_bifurcation` and `strut_parity_geo_pdmy02_single_brick` check every global recorder row at strict tolerances. Both strictly replay the recorded OpenSees integration-point stress on its prescribed nodal displacement history.
 
 ## ArcLength1 adds a scalar to a vector before a dot product
 
@@ -456,6 +456,18 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut:** The recorder uses converged panel stresses until the reaction calculation refreshes them. A nonlinear transient read before that refresh uses the reference's inertia projection and Rayleigh terms. The first reaction recorder refreshes the wall response and invalidates the affected entries in the step's element-force cache, so later ordinary and envelope recorders see the refreshed response.
 - **Tests:** `strut_parity_elem_sfi_mvlem_3d_cyclic` records global force on both sides of the nodal reaction recorder.
 
+## SFI_MVLEM accumulates the current tangent across calls
+
+Each current-tangent call adds to the existing element matrix, including at unchanged displacement. Forming the initial tangent clears the matrix and overwrites the panels' trial tangents. After `initialize` with `GimmeMCK`, three successive `printA -ret` queries at zero displacement on a two-panel wall produced transverse panel diagonals of 303,188.4, 454,782.6 and 606,376.8 in the pinned Tcl 3.8.0 binary. See `element/mvlem/SFI_MVLEM.cpp:1178–1181,1394–1399,1541–1598`, `material/nD/FSAM.cpp:904–943` and `tcl/commands.cpp:2366–2370`.
+
+Strut's 2D wall currently forms a fresh tangent from its panels. The accumulation and its interaction with retries and Rayleigh damping remain an open parity difference in `opensees_wall_sfi_mvlem_rw_a15_p10_s78` and `opensees_wall_sfi_mvlem_five_story`.
+
+## FSAM strain cancellation changes the SteelMPF reversal history
+
+The strain transformation can round a tiny transverse displacement strain to exactly zero under axial preload. SteelMPF counts the first loading excursion differently for exact zero and a nonzero strain, so algebraically simplifying the transformation can change subsequent steel stresses. See `material/nD/FSAM.cpp:1339–1349,1635–1645,2002–2012` and `material/uniaxial/SteelMPF.cpp:419–455`.
+
+Strut's FSAM uses the reference's strain and stress transformations in their original arithmetic order. `test_sfi_wall_recorders_preserve_zero_steel_strain_during_preload` checks the five zero transverse steel responses in the `strut_parity_elem_sfi_mvlem_3d_cyclic` preload.
+
 ## ASDShellT3 SecStif uses the time-series factor for force only
 
 - **Source:** `damping/SecStifDamping.cpp:112–156` and `domain/domain/Domain.cpp:2154–2178`.
@@ -468,7 +480,7 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Source:** `material/nD/FSAM.cpp:802–817,1183–1199`, `element/mvlem/SFI_MVLEM_3D.cpp:893–915,1633–1655`, and `analysis/integrator/DisplacementControl.cpp:223–253`.
 - **Effect:** FSAM revert restores the constituent materials, the interlock history, and the second-crack criterion. Its exposed trial strain, stress, and tangent keep their last values until the next update. DisplacementControl forms its predictor tangent before updating the element. Re-evaluating an already committed strain can change the interlock tangent at the friction limit.
 - **Strut:** FSAM restores the same history fields while retaining its last response. The SFI_MVLEM_3D displacement-control predictor reads the existing trial response. Subsequent corrections update the panels.
-- **Tests:** `tests/mojo/sfi_mvlem_response.mojo` checks the state after revert. `strut_parity_elem_sfi_mvlem_3d_high_drift` uses UmfPack and compares the full higher-drift cyclic and transient histories. OpenSees BandGeneral and FullGeneral follow a different post-cracking path from UmfPack and ProfileSPD on this model.
+- **Tests:** `tests/mojo/sfi_mvlem_response.mojo` checks the state after revert. `strut_parity_elem_sfi_mvlem_3d_high_drift` uses UmfPack and compares the full higher-drift cyclic and transient histories. Under the pinned Haswell kernel, OpenSees UmfPack, BandGeneral and FullGeneral agree at the first post-cracking step. ProfileSPD differs in the third displacement component at node 3 by about `3.38e-9` at that step.
 
 ## MultiYieldSurfaceClay forces one increment
 

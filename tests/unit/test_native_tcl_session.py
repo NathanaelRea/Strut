@@ -236,6 +236,35 @@ puts [eigen {solver_option} {len(expected)}]
     )
 
 
+def test_lowest_mode_with_stiff_beam_and_massless_rotations(driver, tmp_path):
+    # Pinned Tcl 3.8.0 uses a ProfileSPD shift-invert solve. Condensation
+    # before diagonalization loses the low sway mode's significant digits.
+    source = tmp_path / "stiff.tcl"
+    source.write_text("""model basic -ndm 2 -ndf 3
+node 1 0 0
+node 2 5000 0
+node 3 0 3000
+node 4 5000 3000
+fix 1 1 1 1
+fix 2 1 1 1
+equalDOF 3 4 2 3
+mass 3 0.05 0 0
+mass 4 0.05 0 0
+geomTransf Linear 1
+element elasticBeamColumn 1 1 3 1e12 200 46000000 1
+element elasticBeamColumn 2 2 4 1e12 200 46000000 1
+element elasticBeamColumn 3 3 4 1e12 200 4.6e19 1
+puts [eigen 1]
+""")
+    result = subprocess.run(
+        [driver, "--interactive-tcl", source, "--output", tmp_path / "native"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert float(result.stdout) == pytest.approx(81.77780151778349, rel=1e-12)
+
+
 def test_elastic_beam_2d_recorder_aliases(driver, tmp_path):
     source = tmp_path / "beam.tcl"
     source.write_text(
@@ -430,3 +459,27 @@ recorder Node -file sentinel.out -time -timeSeries 0 -node 2 -dof 1 disp""",
     ):
         rows = (tmp_path / f"{name}.out").read_text().splitlines()
         assert [float(row.split()[1]) for row in rows] == pytest.approx(expected)
+
+
+def test_sfi_wall_recorders_preserve_zero_steel_strain_during_preload(driver, tmp_path):
+    fixture = ROOT / "tests/fixtures/strut_parity/elem_sfi_mvlem_3d_cyclic.tcl"
+    source = tmp_path / "wall.tcl"
+    preload, _, _ = fixture.read_text().partition("loadConst -time 0.0")
+    source.write_text(preload)
+    output = tmp_path / "native"
+    subprocess.run(
+        [
+            driver,
+            "--interactive-tcl",
+            source,
+            "--output",
+            output,
+            "--replay-mode",
+            "live",
+        ],
+        cwd=tmp_path,
+        check=True,
+    )
+    (steel_x,) = output.glob("__strut_domains/*/steelx.out")
+    rows = [tuple(map(float, row.split())) for row in steel_x.read_text().splitlines()]
+    assert rows == [(0.0, 0.0)] * 5

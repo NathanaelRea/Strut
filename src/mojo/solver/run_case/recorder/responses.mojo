@@ -48,7 +48,10 @@ from elements.force_beam_column2d import (
     force_beam_column2d_fiber_state_count,
     force_beam_column2d_basic_displacement,
 )
-from elements.force_beam_column3d import force_beam_column3d_fiber_state_count
+from elements.force_beam_column3d import (
+    force_beam_column3d_fiber_state_count,
+    force_beam_column3d_section_force,
+)
 from elements.mixed_beam_column_geometry import mixed_moment_lever
 from solver.assembly.frame_mass import add_frame_recorded_excitation
 from elements.elastic_timoshenko import add_timoshenko_uniform_load
@@ -3106,7 +3109,6 @@ def _beam_column3d_section_response(
                 elem.integration, num_int_pts, section_no - 1
             )
             var q_offset = force_basic_offsets[elem_index]
-            var q0 = force_basic_q[q_offset]
             var q1 = force_basic_q[q_offset + 1]
             var q2 = force_basic_q[q_offset + 2]
             var q3 = force_basic_q[q_offset + 3]
@@ -3200,22 +3202,16 @@ def _beam_column3d_section_response(
                         .torsional_rigidity
                     )
                 return [stress[0], stress[1], stress[2], torsional_rigidity * twist]
-            var load_response = beam3d_section_load_response(
-                element_loads,
-                elem_load_offsets,
-                elem_load_pool,
-                elem_index,
-                load_scale,
-                xi * L,
-                L,
+            var section_force = force_beam_column3d_section_force(
+                force_basic_q, q_offset, num_int_pts, section_no - 1
             )
             return _expand_torsion_response(
                 sec,
                 elem.type_tag,
                 [
-                    q0 + load_response[0],
-                    (xi - 1.0) * q1 + xi * q2 + load_response[2],
-                    (xi - 1.0) * q3 + xi * q4 + load_response[1],
+                    section_force[0],
+                    section_force[2],
+                    section_force[1],
                     sec.beam_shear_modulus(elem.type_tag) * sec.J * twist,
                 ],
                 False,

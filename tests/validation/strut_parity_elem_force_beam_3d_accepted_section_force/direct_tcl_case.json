@@ -1,0 +1,8 @@
+{
+  "name": "strut_parity_elem_force_beam_3d_accepted_section_force",
+  "entry_tcl": "tests/fixtures/strut_parity/force_beam_3d_accepted_section_force.tcl",
+  "tcl_source_version": "3.8.0",
+  "enabled": true,
+  "parity_mode": "step",
+  "replay_tcl": "live"
+}

@@ -232,10 +232,6 @@ EXAMPLE_XFAIL = {
         "unsupported model after the session opened",
         "The effective-stress example reissues model with three DOFs after gravity analysis.",
     ),
-    "doc_nonlinear_mdof": (
-        "call 30 (analyze).return: expected 0, got -3",
-        "The 35,001-step transient solve returns -3; OpenSeesPy completes.",
-    ),
     "doc_obstacle_bg": (
         "recorder requires -file",
         "BgPVD recorder, PFEM analysis, mesh, and remesh are unsupported.",

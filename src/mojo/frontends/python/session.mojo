@@ -556,8 +556,6 @@ struct PythonSession(Movable):
                     values.append(args.values[i].copy())
                 i += 1
             return self.session.dispatch(command, ValueArgs(values^))
-        if command == "eleLoad" and self.session.builder.dimension == 2:
-            return self.element_load_2d(args)
         if command == "eleResponse":
             return self.element_response(args)
         if command == "eleForce" and n >= 2:
@@ -596,24 +594,6 @@ struct PythonSession(Movable):
                 "numberer", ValueArgs([CommandValue("numberer"), CommandValue("RCM")])
             )
         return reply^
-
-    def element_load_2d(mut self, args: ValueArgs) raises -> Reply:
-        for i in range(2, args.count() - 1):
-            if args.token(i) == "-type" and args.token(i + 1) == "-beamUniform":
-                var count = args.count() - i - 2
-                # OpenSees constructs the ordinary uniform load for aL <= 0 and
-                # bL >= 1 when there are no separate loads at the second end.
-                if (
-                    count in [3, 4]
-                    and args.number(i + 4) <= 0.0
-                    and (count == 3 or args.number(i + 5) >= 1.0)
-                ):
-                    var values: List[CommandValue] = []
-                    for j in range(i + 4):
-                        values.append(args.values[j].copy())
-                    return self.session.dispatch("eleLoad", ValueArgs(values^))
-                break
-        return self.session.dispatch("eleLoad", args)
 
     def node_query(self, command: String, args: ValueArgs) raises -> Reply:
         var n = args.count()
