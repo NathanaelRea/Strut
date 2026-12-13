@@ -331,7 +331,7 @@ function mount(root, app) {
       app.setLayout({ browser: { ...app.getState().layout.browser, vitals: collapsed } }),
   });
   const modelName = ui.h("strong", { class: "browser-model-name" });
-  const vitalsEl = ui.h("div", { class: "browser-vitals" }, modelName, vitals.el);
+  const vitalsEl = ui.h("div", { class: "browser-vitals" }, vitals.el);
   const findHint = ui.h("div", { class: "browser-find-hint", "aria-live": "polite" });
   const find = ui.createSearchField({
     placeholder: "Find node or element",
@@ -342,7 +342,7 @@ function mount(root, app) {
     onChange: (v) => commitFind(v),
     onClear: () => previewFind(""),
   });
-  const findEl = ui.h("div", { class: "browser-find" }, find.el, findHint);
+  const findEl = ui.h("div", { class: "browser-find" }, find.el);
   const visText = ui.h("span", { class: "browser-vis-text" });
   const visBtn = ui.createButton({
     label: "Show all",
@@ -359,9 +359,9 @@ function mount(root, app) {
     visBtn.el,
   );
   const treeHost = ui.h("div", { class: "browser-tree" });
-  const details = ui.h("div", { class: "browser-details", hidden: true });
+  const details = ui.h("section", { class: "browser-details", "aria-label": "Definition preview" });
   const stateHost = ui.h("div", { class: "browser-state" });
-  const checksEl = ui.h("details", { class: "browser-checks" });
+  const checksEl = ui.h("div", { class: "browser-checks" });
   const health = createHealthPanel(app, {
     locate: (item) => {
       const picks = checkPicks(item);
@@ -371,7 +371,46 @@ function mount(root, app) {
     },
   });
   checksEl.append(health.summary, health.body);
-  root.append(vitalsEl, checksEl, findEl, visEl, treeHost, details, stateHost);
+  const status = ui.h("div", { class: "browser-status" }, visEl, findHint, modelName);
+  const navigation = ui.h("div", { class: "browser-navigation" }, findEl, treeHost, status);
+  const split = ui.createSplitPane({
+    direction: "vertical",
+    fixed: "end",
+    start: navigation,
+    end: details,
+    label: "Resize definition preview",
+    size: 328,
+    min: 60,
+    minOther: 164,
+    max: 0.55,
+  });
+  cleanups.push(() => split.destroy());
+
+  const pages = { tree: split.el, overview: vitalsEl, health: checksEl };
+  type Page = keyof typeof pages;
+  const switcher = ui.createSegmented<Page>({
+    label: "Model view",
+    value: "tree",
+    size: "sm",
+    options: [
+      { value: "tree", label: "Tree" },
+      { value: "overview", label: "Overview" },
+      { value: "health", label: "Health" },
+    ],
+    onChange: displayPage,
+  });
+  function displayPage(page: Page) {
+    // Keep inactive views sized so the split and virtual tree retain their scroll geometry.
+    for (const [key, panel] of Object.entries(pages)) panel.inert = key !== page;
+  }
+  function openPage(page: Page) {
+    if (!pages[page].inert) return;
+    switcher.update({ value: page });
+    displayPage(page);
+  }
+  displayPage("tree");
+  const workspace = ui.h("div", { class: "browser-workspace" }, switcher.el, ...Object.values(pages));
+  root.append(workspace, stateHost);
 
   let roots = [];
   let echo = null; // tree ids the user just clicked, kept highlighted after the state round trip
@@ -837,6 +876,7 @@ function mount(root, app) {
   }
 
   // ---- Details of a section, material or transformation picked in the tree.
+  const definitionHeading = ui.h("div", { class: "browser-definition-heading" });
   const definitionBody = ui.h("div", { class: "browser-definition-body" });
   const sectionPreview = ui.h("div", { class: "browser-section-preview", hidden: true });
   const detailClose = ui.createIconButton({
@@ -845,6 +885,11 @@ function mount(root, app) {
     size: "sm",
     onClick: () => showDetails(null),
   });
+  const empty = ui.h(
+    "div",
+    { class: "browser-details-empty" },
+    "Select a material, section or transformation in the tree.",
+  );
   details.append(
     ui.h(
       "div",
@@ -853,8 +898,10 @@ function mount(root, app) {
       ui.h("span", { class: "browser-preview-label" }, "Definition preview"),
       detailClose.el,
     ),
-    definitionBody,
+    empty,
+    definitionHeading,
     sectionPreview,
+    definitionBody,
   );
   function propRows(p) {
     const rows: { label: string; value: unknown; kind?: string }[] = [
@@ -877,6 +924,11 @@ function mount(root, app) {
       .map((r) => `${r.label}\t${r.value}`)
       .join("\n");
   let preview: ReturnType<typeof createFibreView> | null = null;
+  // Leave room for the preview title, section type and fibre controls.
+  const drawingHeight = () => Math.max(140, Math.min(240, details.clientHeight - 94));
+  const resizePreview = new ResizeObserver(() => preview?.update({ maxHeight: drawingHeight() }));
+  resizePreview.observe(details);
+  cleanups.push(() => resizePreview.disconnect());
   let previewId = 0;
   function clearPreview() {
     previewId++;
@@ -895,6 +947,7 @@ function mount(root, app) {
       const { model, view } = app.getState();
       const props = {
         section,
+        maxHeight: drawingHeight(),
         profile,
         digits: view.digits,
         lengthUnit: view.units.length,
@@ -933,31 +986,40 @@ function mount(root, app) {
         : String(e.section) === tag || String(e.profile) === tag,
     );
     if (!linked.length) return;
-    definitionBody.append(
-      ui.createButton({
-        label: "Select " + ui.formatInt(linked.length) + " linked element" + (linked.length === 1 ? "" : "s"),
-        size: "sm",
-        variant: "quiet",
-        onClick() {
-          showDetails(null);
-          app.setSelection(linked.map(({ id }) => ({ kind: "element", tag: id })));
-          fitSelection(app);
-        },
-      }).el,
-    );
+    const count = ui.formatInt(linked.length);
+    const label = "Select " + count + " linked element" + (linked.length === 1 ? "" : "s");
+    const button = ui.createButton({
+      label: count + " linked",
+      icon: "box-select",
+      size: "sm",
+      variant: "quiet",
+      onClick() {
+        showDetails(null);
+        selectPicks(linked.map(({ id }) => ({ kind: "element", tag: id })));
+        fitSelection(app);
+      },
+    });
+    button.el.setAttribute("aria-label", label);
+    ui.setTip(button.el, label);
+    definitionHeading.append(button.el);
   }
   function showDetails(node) {
     definition = node ? { ...node, units: app.getState().view.units } : null;
     clearPreview();
+    definitionHeading.replaceChildren();
     definitionBody.replaceChildren();
     details.querySelector(".browser-definition-raw")?.remove();
-    details.hidden = !node;
-    if (!node) return;
     details.scrollTop = 0;
+    empty.hidden = !!node;
+    detailClose.el.hidden = !node;
+    const title = details.querySelector(".browser-details-title");
+    title.textContent = "";
+    if (!node) return;
     const { view } = app.getState();
     if (node.group === "sections") void showSection(node.prop);
     const what = { sections: "Section", materials: "Material", transforms: "Transformation" }[node.group];
-    details.querySelector(".browser-details-title").textContent = `${what} ${node.prop.tag}`;
+    title.textContent = `${what} ${node.prop.tag}`;
+    definitionHeading.append(ui.h("h3", null, node.prop.type));
     definitionBody.append(definitionSummary(node.group, node.prop, view.units, view.digits));
     definitionLinks(node, app.currentModel().geometry);
     const raw = ui.h(
@@ -976,6 +1038,8 @@ function mount(root, app) {
     });
     details.append(raw);
   }
+
+  showDetails(null);
 
   // ---- Vital signs.
   function text(value, unit, copy, tip) {
@@ -1045,7 +1109,7 @@ function mount(root, app) {
             }))),
     ];
     const dims = g.ndm === 3 ? "3D" : g.ndm === 2 ? "2D" : "1D";
-    const collapsed = s.layout.browser?.vitals ?? true;
+    const collapsed = s.layout.browser?.vitals ?? false;
     vitals.update({
       digits: s.view.digits,
       sections: [
@@ -1057,7 +1121,7 @@ function mount(root, app) {
   // ---- Panel states.
   function showState(kind, s) {
     const content = kind === "ready";
-    checksEl.hidden = vitalsEl.hidden = findEl.hidden = treeHost.hidden = !content;
+    workspace.hidden = !content;
     if (!content) {
       visEl.hidden = true;
       showDetails(null);
@@ -1109,8 +1173,7 @@ function mount(root, app) {
   }
 
   // ---- Model health: engine checks folded into the preflight report, computed after first paint.
-  let healthTimer = null,
-    healthOpenedFor = null;
+  let healthTimer = null;
   function paintHealth(s, g) {
     const info = checkList(s, g);
     const engine =
@@ -1123,11 +1186,6 @@ function mount(root, app) {
     const report = cachedHealth(g, key);
     if (report) {
       health.paint(report, s);
-      // Open the panel once per model when it has something to fix.
-      if (healthOpenedFor !== g) {
-        healthOpenedFor = g;
-        checksEl.open = health.hasProblems();
-      }
       return;
     }
     health.paint(latestHealth(g), s, true);
@@ -1217,7 +1275,6 @@ function mount(root, app) {
       },
     ];
     roots = [
-      ...selectionGroup(s.selection, g),
       ...organization,
       st.nodes,
       st.elements,
@@ -1225,6 +1282,7 @@ function mount(root, app) {
       st.supports,
       st.constraints,
       st.masses,
+      ...selectionGroup(s.selection, g),
     ];
     lastStruct = st;
     lastProps = s.model.properties;
@@ -1382,11 +1440,12 @@ function mount(root, app) {
         if (!ctx.g) return;
         const p = sel.primary;
         findHint.textContent = "";
-        roots = [...selectionGroup(sel, ctx.g), ...roots.filter((r) => r.id !== "g:selection")];
+        roots = [...roots.filter((r) => r.id !== "g:selection"), ...selectionGroup(sel, ctx.g)];
         tree.update({ roots });
         syncTree(sel);
         // A single item picked elsewhere is revealed: at most one bucket of rows opens for it.
-        if (!internal && p && sel.nodes.size + sel.elements.size === 1) {
+        if (internal) return;
+        if (p && sel.nodes.size + sel.elements.size === 1) {
           autoReveal(p);
           return;
         }
@@ -1461,6 +1520,7 @@ function mount(root, app) {
       })),
       onRun: ({ id }) => {
         app.runCommand("focus.browser");
+        openPage("tree");
         tree.expand(group ? "g:groups" : "g:levels", true);
         const item = byId.get(id),
           rowId = (group ? "group:" : "level:") + id;
@@ -1532,6 +1592,7 @@ function mount(root, app) {
     run: () => {
       if (app.getState().commands.has("focus.browser")) void app.runCommand("focus.browser");
       requestAnimationFrame(() => {
+        openPage("tree");
         find.focus();
         find.input.select();
       });
@@ -1548,6 +1609,7 @@ function mount(root, app) {
       const p = app.getState().selection.primary;
       if (p && ctx.g)
         requestAnimationFrame(() => {
+          openPage("tree");
           reveal(p);
           tree.focus();
         });
@@ -1568,7 +1630,7 @@ function mount(root, app) {
       }
       checkCursor = (checkCursor + 1) % list.length;
       const item = list[checkCursor];
-      checksEl.open = true;
+      openPage("health");
       const row = health.rowFor(item.id);
       row?.scrollIntoView({ block: "nearest" });
       jump(item);

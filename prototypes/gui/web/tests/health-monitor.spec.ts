@@ -334,10 +334,10 @@ test("failed call navigation reaches a call that committed no frames", async ({ 
 test("the model health panel summarises preflight checks and locates findings", async ({ page }) => {
   await page.goto("/?api=mock&bench=1&renderer=canvas2d");
   await page.locator(".shell-recent").first().click();
+  await page.getByRole("radio", { name: "Health", exact: true }).click();
   const panel = page.locator(".browser-checks");
   await expect(panel.locator(".browser-health-summary")).toContainText("Model health");
   await expect(panel.locator(".browser-health-head")).not.toHaveText("checking…");
-  if (!(await panel.evaluate((el: HTMLDetailsElement) => el.open))) await panel.locator("summary").click();
   await expect(panel.locator(".browser-health-cat").first()).toBeVisible();
   const passed = panel.locator(".browser-health-passed");
   if (await passed.count()) {

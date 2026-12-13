@@ -86,6 +86,6 @@ test("a preview is separate from the assignment until linked elements are select
   await expect(browser.getByText("Definition preview")).toBeVisible();
   await expect(page.locator(".inspector .insp-chip.is-open")).toContainText("72 fibres");
   await browser.getByRole("button", { name: /Select .* linked element/ }).click();
-  await expect(browser.locator(".browser-details")).toBeHidden();
+  await expect(browser.locator(".browser-details-empty")).toBeVisible();
   await expect(page.locator(".inspector .insp-chip.is-open")).toContainText("48 fibres");
 });

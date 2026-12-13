@@ -1,4 +1,4 @@
-// Model health panel: a preflight summary at the top of the Model browser. Findings are grouped
+// Model health panel: a preflight summary in the Model browser. Findings are grouped
 // by category with a filter strip; each one that names nodes or elements selects and frames
 // them on click. Tributary mass by level and an equilibrium check (after a run) sit below.
 import type { Geometry } from "../../contract.js";
@@ -66,7 +66,7 @@ export function createHealthPanel(app, { locate }: { locate: Locate }) {
     showPassed = false,
     report: HealthReport | null = null,
     sig = "";
-  const summary = ui.h("summary", { class: "browser-health-summary" });
+  const summary = ui.h("div", { class: "browser-health-summary" });
   const strip = ui.h("div", {
     class: "browser-health-strip",
     role: "toolbar",
@@ -308,6 +308,5 @@ export function createHealthPanel(app, { locate }: { locate: Locate }) {
           i.level !== "ok" && (i.nodes?.length || i.elements?.length) && (!filter || i.category === filter),
       ),
     rowFor: (id: string) => listEl.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`),
-    hasProblems: () => !!report && report.counts.error + report.counts.warn > 0,
   };
 }

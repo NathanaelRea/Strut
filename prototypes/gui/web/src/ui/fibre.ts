@@ -206,7 +206,9 @@ export function createFibreView(props) {
       yspan = ymax - ymin || 1;
     const pad = { l: 38, r: 16, t: 14, b: 34 };
     const W = width;
-    const cap = large ? Math.max(360, Math.min(720, Math.round(window.innerHeight * 0.7))) : 240;
+    const cap = large
+      ? Math.max(360, Math.min(720, Math.round(window.innerHeight * 0.7)))
+      : (p.maxHeight ?? 240);
     const H = Math.round(Math.min(cap, Math.max(140, ((W - pad.l - pad.r) * yspan) / zspan + pad.t + pad.b)));
     const scale = Math.min((W - pad.l - pad.r) / zspan, (H - pad.t - pad.b) / yspan);
     const ox = pad.l + (W - pad.l - pad.r - zspan * scale) / 2,

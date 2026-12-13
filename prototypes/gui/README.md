@@ -12,7 +12,13 @@ Browse the [screenshot gallery](../../docs/images/gui/README.md) for model, anal
 
 ## Inspecting and comparing runs
 
-Use the model browser's **Checks** before running. Click a finding to locate
+In the Model browser, use **Tree** to find nodes and elements. Select a
+material, section or transformation to preview its definition below the tree.
+Drag the divider to resize the preview, or focus it and use the arrow keys.
+Clearing the preview leaves the tree in place.
+
+Open **Overview** for model details or **Health** for preflight checks.
+Click a finding to locate
 the affected nodes and elements. The report uses available model metadata.
 A clean report cannot establish that an analysis is stable or complete.
 

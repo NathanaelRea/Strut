@@ -153,7 +153,6 @@ export function definitionSummary(group: DefinitionGroup, prop: Property, units:
   return ui.h(
     "div",
     { class: "browser-definition-summary" },
-    ui.h("h3", null, prop.type),
     group === "materials" ? materialPlot(prop, stress) : null,
     rows.length
       ? ui.h(
