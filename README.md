@@ -2,22 +2,27 @@
 
 **98× faster than OpenSees** on a [162,624-DOF tower benchmark](#performance) using eight threads.
 
-Nonlinear structural analysis for OpenSees Tcl and Python models. Run scripts from the command line or watch forces, drift and displacement update live in the GUI.
+Strut is a nonlinear structural analysis engine for OpenSees models. Run it from the command line or Python. The optional GUI shows forces, drift and displacement as the analysis runs.
 
 <img src="docs/images/gui/tower-systems.png" alt="Close-up of a megatall tower in Strut, with the core, outriggers and belt trusses coloured by structural system">
 
 ## Quick start
 
+Install the engine and GUI together with `uv tool install strut-fea` on Linux x86-64 or WSL2 with AVX2.
+
 ```bash
-uv tool install strut-fea
-strut gui model.tcl
+strut model.tcl       # Run an OpenSees script without the GUI
+strut gui model.tcl   # Open the same script in the GUI
+strut gui model.py    # Open an existing OpenSeesPy script
 ```
 
-Open the local URL printed in the terminal. You can also open a Python script with `strut gui model.py`. Use trusted scripts only. Inspecting a model executes its code.
-
-The wheel includes the engine and GUI for Linux x86-64 or WSL2 with AVX2. The [standalone CLI](https://github.com/NathanaelRea/Strut/releases) ships separately. [Build from source](gui/README.md#run-from-source)
+[Standalone CLI](https://github.com/NathanaelRea/Strut/releases) · [Build from source](gui/README.md#run-from-source)
 
 ## GUI
+
+Open the local URL printed by `strut gui`. The GUI runs your Tcl and OpenSeesPy scripts unchanged. It calls the Strut CLI directly for Tcl and routes OpenSeesPy imports to Strut’s Python API. Both use the same multithreaded solver.
+
+Only open trusted scripts. Inspecting a model executes its code.
 
 Find the storey with the largest drift, then scrub through the load history to see when it happened. The model, shear, overturning moment and displacement plots follow the same step.
 
@@ -29,7 +34,9 @@ Select a member to inspect end forces or trace a recorded fibre’s stress–str
 
 Strut’s [Mojo](https://www.modular.com/mojo) solver handles static, transient and modal analysis. It parallelizes element calculations without requiring you to partition the model.
 
-Run `strut model.tcl` to write recorder output to `model/`, or choose a directory with `--output`. For Python, install `strut-fea` in your project and change one import.
+For Tcl, replace `OpenSees model.tcl` with `strut model.tcl`. Recorder output goes to `model/` by default. Use `--output` to choose another directory.
+
+To run Python scripts outside the GUI, install `strut-fea` in your project and change one import.
 
 ```diff
 - import openseespy.opensees as ops
