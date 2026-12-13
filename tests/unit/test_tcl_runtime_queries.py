@@ -7,7 +7,6 @@ import pytest
 from scripts.centrifuge_recon.verify import opensees_executable
 from scripts.solver_runner import find_solver
 
-
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -100,6 +99,122 @@ report afterWipe [findNodeWithID 0]
             float(expected.pop(key)), abs=1e-14
         )
     assert actual == expected
+
+
+def test_reissue_basic_builder_after_analysis(tmp_path):
+    script = tmp_path / "model.tcl"
+    script.write_text("""
+model BasicBuilder -ndm 2 -ndf 2
+node 1 0 0
+node 2 1 0
+fix 1 1 1
+fix 2 0 1
+uniaxialMaterial Elastic 1 100
+element truss 1 1 2 1 1
+timeSeries Linear 1
+pattern Plain 1 1 {load 2 2 0}
+proc setupAnalysis {} {
+    constraints Plain
+    numberer Plain
+    system BandGeneral
+    algorithm Linear
+    integrator LoadControl 1
+    analysis Static
+}
+setupAnalysis
+if {[analyze 1] != 0} {error "first analysis failed"}
+wipeAnalysis
+model BasicBuilder -ndm 2 -ndf 3
+puts "state=[getTime],[nodeDisp 2 1],[getNDF],[getNDF 2]"
+setupAnalysis
+if {[analyze 1] != 0} {error "second analysis failed"}
+puts "state=[getTime],[nodeDisp 2 1],[getNDF],[getNDF 2]"
+""")
+    run = subprocess.run(
+        [
+            find_solver(ROOT),
+            "--interactive-tcl",
+            script,
+            "--replay-mode",
+            "live",
+            "--output",
+            tmp_path / "output",
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        check=True,
+        text=True,
+    )
+    states = [
+        [float(value) for value in line.removeprefix("state=").split(",")]
+        for line in run.stdout.splitlines()
+        if line.startswith("state=")
+    ]
+    assert len(states) == 2
+    assert states[0] == pytest.approx([1, 0.02, 3, 2])
+    assert states[1] == pytest.approx([2, 0.04, 3, 2])
+
+
+def test_reuse_plain_constraints_after_static_analysis(tmp_path):
+    script = tmp_path / "plain.tcl"
+    script.write_text("""
+model BasicBuilder -ndm 2 -ndf 2
+node 1 0 0
+node 2 1 0
+node 3 1 0
+fix 1 1 1
+fix 2 0 1
+fix 3 0 1
+equalDOF 2 3 1
+mass 3 1 0
+uniaxialMaterial Elastic 1 100
+element truss 1 1 2 1 1
+timeSeries Linear 1
+pattern Plain 1 1 {load 2 2 0}
+proc setupAnalysis {} {
+    constraints Plain
+    numberer RCM
+    system BandGeneral
+    algorithm Linear
+}
+setupAnalysis
+integrator LoadControl 1
+analysis Static
+if {[analyze 1] != 0} {error "gravity failed"}
+puts "state=[getTime],[nodeDisp 2 1],[nodeDisp 3 1]"
+loadConst -time 0
+timeSeries Constant 2
+pattern Plain 2 2 {load 3 10 0}
+wipeAnalysis
+setupAnalysis
+integrator Newmark 0.5 0.25
+analysis Transient
+if {[analyze 2 0.1] != 0} {error "transient analysis failed"}
+puts "state=[getTime],[nodeDisp 2 1],[nodeDisp 3 1]"
+""")
+    run = subprocess.run(
+        [
+            find_solver(ROOT),
+            "--interactive-tcl",
+            script,
+            "--replay-mode",
+            "live",
+            "--output",
+            tmp_path / "output",
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        check=True,
+        text=True,
+    )
+    states = [
+        [float(value) for value in line.removeprefix("state=").split(",")]
+        for line in run.stdout.splitlines()
+        if line.startswith("state=")
+    ]
+    assert len(states) == 2
+    assert states[0] == pytest.approx([1, 0.02, 0.02])
+    assert states[1] == pytest.approx([0.2, 0.104, 0.104])
 
 
 @pytest.mark.parametrize("mode", ["--input-tcl", "--interactive-tcl"])
