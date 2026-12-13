@@ -1,6 +1,8 @@
 # Strut
 
-Nonlinear structural analysis for OpenSees Tcl and Python models. Run a model from the command line or open it in the local GUI to inspect results as the solver steps through the analysis.
+**98× faster than OpenSees** on a [162,624-DOF tower benchmark](#performance) using eight threads.
+
+Nonlinear structural analysis for OpenSees Tcl and Python models. Run scripts from the command line or watch forces, drift and displacement update live in the GUI.
 
 <img src="docs/images/gui/tower-systems.png" alt="Close-up of a megatall tower in Strut, with the core, outriggers and belt trusses coloured by structural system">
 
@@ -42,9 +44,6 @@ Strut is experimental. Validate results against a known solution before relying 
 
 On a 162,624-DOF tower, 10 gravity steps and 0.6 seconds of shaking took **10.7 seconds** on eight threads versus **1,047.8 seconds** in OpenSees. At tight tolerances, the tower and both frame models [matched OpenSees within 10 parts per million](benchmark/README.md#do-the-large-models-match-opensees).
 
-<details>
-<summary>Benchmark results and method</summary>
-
 <!-- Regenerate after editing the table below: uv run scripts/docs/plot_readme_benchmark.py -->
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-benchmark-dark.svg">
@@ -61,8 +60,6 @@ On a 162,624-DOF tower, 10 gravity steps and 0.6 seconds of shaking took **10.7 
 Median of three runs with recorders enabled. Strut was measured at `d5fd4466` and OpenSees on 2026-12-06. The tower uses [UmfPack in OpenSees](docs/performance-log.md#2026-12-06--opensees-with-umfpack-as-a-stronger-mega-tall-baseline).
 
 [Run the benchmarks](benchmark/README.md#runner) · [Full report](docs/benchmark-opensees-examples.md) · [History](https://nathanaelrea.github.io/Strut/) · [Performance log](docs/performance-log.md)
-
-</details>
 
 <details>
 <summary>Optional numerical libraries for RockingBC</summary>
