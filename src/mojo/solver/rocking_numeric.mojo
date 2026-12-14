@@ -46,6 +46,24 @@ def has_rocking_lapack() -> Bool:
         return False
 
 
+def _select_frame_lapack() -> Bool:
+    # Installing an unrelated system BLAS must not change frame arithmetic.
+    # Select LAPACK and ordered fiber summation together, once per process.
+    return getenv("STRUT_LAPACK_LIBRARY") != "" and has_rocking_lapack()
+
+
+comptime _frame_lapack = _Global[
+    StorageType=Bool, name="StrutFrameLAPACK", init_fn=_select_frame_lapack
+]
+
+
+def use_frame_lapack() -> Bool:
+    try:
+        return _frame_lapack.get_or_create_ptr()[]
+    except:
+        return False
+
+
 def has_rocking_umfpack() -> Bool:
     try:
         return Bool(_umfpack.get_or_create_ptr()[])

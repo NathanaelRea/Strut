@@ -56,7 +56,7 @@ from materials import (
     uniaxial_set_trial_strain,
 )
 from solver.profile import RuntimeProfileMetrics
-from solver.rocking_numeric import invert_small_lapack, solve_small_lapack
+from solver.rocking_numeric import use_frame_lapack, invert_small_lapack, solve_small_lapack
 from solver.run_case.input_types import ElementLoadInput, SectionInput
 from sections.thermal_profile2d import ThermalProfile2d
 from sections import (
@@ -810,6 +810,8 @@ def _force_beam_column2d_solve_flexibility[
 ) -> Tuple[Bool, Float64, Float64, Float64, Float64, Float64, Float64, Float64, Float64, Float64]:
     # OpenSees inverts the initial flexibility and solves the trial
     # flexibility against an identity matrix. Their LAPACK arithmetic differs.
+    if not use_frame_lapack():
+        return _invert_3x3_values(f00, f01, f02, f10, f11, f12, f20, f21, f22)
     var flexibility = Array[Float64, 9](uninitialized=True)
     flexibility[0] = f00
     flexibility[1] = f10

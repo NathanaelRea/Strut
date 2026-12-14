@@ -40,6 +40,7 @@ from sections.fiber2d import (
     FiberCell,
     _build_fiber_section2d_def,
     _fiber_section2d_runtime_apply_steel01,
+    _ordered_section_flexibility,
     fiber_section2d_commit_from_offset,
     fiber_section2d_revert_trial_from_offset,
     fiber_section2d_runtime_alloc_instances,
@@ -63,6 +64,21 @@ from tag_types import UniMaterialTypeTag
 
 
 def main() raises:
+    # DGETRF/DGETRI in the pinned OpenBLAS. The pivoted block's two
+    # coupling terms differ by one ulp despite a symmetric tangent.
+    var pivoted = _ordered_section_flexibility(2.0, 7.0, 5.0)
+    assert_true(pivoted[0])
+    assert_equal(pivoted[1], -0.1282051282051282)
+    assert_equal(pivoted[2], 0.17948717948717946)
+    assert_equal(pivoted[3], 0.1794871794871795)
+    assert_equal(pivoted[4], -0.05128205128205128)
+    var regular = _ordered_section_flexibility(11.0, 3.0, 8.0)
+    assert_true(regular[0])
+    assert_equal(regular[1], 0.10126582278481013)
+    assert_equal(regular[4], 0.13924050632911392)
+    assert_false(_ordered_section_flexibility(0.0, 0.0, 1.0)[0])
+    assert_false(_ordered_section_flexibility(2.0, 4.0, 8.0)[0])
+
     _test_concrete02_without_tension()
     _test_source_ordered_steel01()
     assert_equal(fiber_history_parse_cache_size("98304K\n"), 96 * 1024 * 1024)

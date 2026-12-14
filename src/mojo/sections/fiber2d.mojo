@@ -24,9 +24,8 @@ from sections.patch_cells import (
     quad_cell_geometry,
 )
 from solver.huge_pages import resize_huge
-from solver.rocking_numeric import invert_small_lapack
 from std.algorithm import vectorize
-from std.collections import Array, List
+from std.collections import List
 from std.math import acos, cos, sin
 from std.memory import ArcPointer
 from std.os import abort
@@ -106,12 +105,29 @@ struct FiberRecorderSite(ImplicitlyCopyable, Movable):
     var cell_index: Int
     var area: Float64
     var material_slot: Int
+    var lever: Float64
 
     def __init__(out self, y: Float64, cell_index: Int, area: Float64):
         self.y = y
         self.cell_index = cell_index
         self.area = area
         self.material_slot = 0
+        self.lever = 0.0
+
+
+struct OrderedFiberFamily:
+    comptime ELASTIC = 0
+    comptime STEEL02 = 1
+    comptime CONCRETE02 = 2
+    comptime RUNTIME = 3
+    comptime FLAT = 4
+    comptime OTHER = 5
+
+
+@fieldwise_init
+struct OrderedFiberRun(ImplicitlyCopyable, Movable):
+    var family: Int
+    var stop: Int
 
 
 struct IndexedFiberCell(Defaultable, ImplicitlyCopyable, Movable):
@@ -165,6 +181,7 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
     var nd_section: Optional[NDFiberSection]
     var recorder_sites: Optional[ArcPointer[List[FiberRecorderSite]]]
     var reference_order: Bool
+    var ordered_runs: Optional[ArcPointer[List[OrderedFiberRun]]]
     var elastic_rigidity: Optional[Tuple[Float64, Float64]]
     var y_bar: Float64
     var elastic_count: Int
@@ -331,6 +348,7 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.nd_section = None
         self.recorder_sites = None
         self.reference_order = False
+        self.ordered_runs = None
         self.elastic_rigidity = None
         self.y_bar = 0.0
         self.elastic_count = 0
@@ -487,6 +505,7 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.nd_section = None
         self.recorder_sites = None
         self.reference_order = False
+        self.ordered_runs = None
         self.elastic_rigidity = None
         self.y_bar = y_bar
         self.elastic_count = 0
@@ -643,6 +662,7 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.nd_section = copy.nd_section
         self.recorder_sites = copy.recorder_sites
         self.reference_order = copy.reference_order
+        self.ordered_runs = copy.ordered_runs
         self.elastic_rigidity = copy.elastic_rigidity
         self.y_bar = copy.y_bar
         self.elastic_count = copy.elastic_count
@@ -1508,7 +1528,9 @@ def _fiber_section2d_batch_accumulate_nonlinear_response(
 
 
 @always_inline
-def _fiber_section2d_apply_steel01_family_from_offset(
+def _fiber_section2d_apply_steel01_family_from_offset[
+    accumulate: Bool = True
+](
     mut sec_def: FiberSection2dDef,
     local_offset: Int,
     eps0: Float64,
@@ -1525,21 +1547,24 @@ def _fiber_section2d_apply_steel01_family_from_offset(
     for j in range(len(sec_def.steel01_nonlinear_indices)):
         var i = sec_def.steel01_nonlinear_indices[j]
         var y_rel = sec_def.nonlinear_y_rel[i]
-        var area = sec_def.nonlinear_area[i]
         var state_index = nonlinear_state_offset + i
         var mat_def = sec_def.nonlinear_mat_defs[i]
         _fiber_section2d_runtime_apply_steel01(mat_def, sec_def, state_index, eps0 - y_rel * kappa)
-        var fs = sec_def.runtime_sig_t[state_index] * area
-        var ks = sec_def.runtime_tangent_t[state_index] * area
-        axial_force += fs
-        moment_z += -fs * y_rel
-        k11 += ks
-        k12 += -ks * y_rel
-        k22 += ks * y_rel * y_rel
+        comptime if accumulate:
+            var area = sec_def.nonlinear_area[i]
+            var fs = sec_def.runtime_sig_t[state_index] * area
+            var ks = sec_def.runtime_tangent_t[state_index] * area
+            axial_force += fs
+            moment_z += -fs * y_rel
+            k11 += ks
+            k12 += -ks * y_rel
+            k22 += ks * y_rel * y_rel
 
 
 @always_inline
-def _fiber_section2d_apply_concrete01_family_from_offset(
+def _fiber_section2d_apply_concrete01_family_from_offset[
+    accumulate: Bool = True
+](
     mut sec_def: FiberSection2dDef,
     local_offset: Int,
     eps0: Float64,
@@ -1556,19 +1581,20 @@ def _fiber_section2d_apply_concrete01_family_from_offset(
     for j in range(len(sec_def.concrete01_nonlinear_indices)):
         var i = sec_def.concrete01_nonlinear_indices[j]
         var y_rel = sec_def.nonlinear_y_rel[i]
-        var area = sec_def.nonlinear_area[i]
         var state_index = nonlinear_state_offset + i
         var mat_def = sec_def.nonlinear_mat_defs[i]
         _fiber_section2d_runtime_apply_concrete01(
             mat_def, sec_def, state_index, eps0 - y_rel * kappa
         )
-        var fs = sec_def.runtime_sig_t[state_index] * area
-        var ks = sec_def.runtime_tangent_t[state_index] * area
-        axial_force += fs
-        moment_z += -fs * y_rel
-        k11 += ks
-        k12 += -ks * y_rel
-        k22 += ks * y_rel * y_rel
+        comptime if accumulate:
+            var area = sec_def.nonlinear_area[i]
+            var fs = sec_def.runtime_sig_t[state_index] * area
+            var ks = sec_def.runtime_tangent_t[state_index] * area
+            axial_force += fs
+            moment_z += -fs * y_rel
+            k11 += ks
+            k12 += -ks * y_rel
+            k22 += ks * y_rel * y_rel
 
 
 @always_inline
@@ -1866,7 +1892,7 @@ def _fiber_section2d_accumulate_concrete02_response_simd[
 
 @always_inline
 def _fiber_section2d_runtime_apply_concrete02_range_simd_mixed[
-    width: Int
+    width: Int, accumulate: Bool = True
 ](
     mut sec_def: FiberSection2dDef,
     slot_start: Int,
@@ -1885,7 +1911,6 @@ def _fiber_section2d_runtime_apply_concrete02_range_simd_mixed[
     var i = 0
     while i < count:
         var y_vec = load_float64_contiguous_simd[width](sec_def.concrete02_y_rel, i)
-        var area_vec = load_float64_contiguous_simd[width](sec_def.concrete02_area, i)
         var strain = SIMD[DType.float64, width](eps0) - y_vec * SIMD[DType.float64, width](kappa)
         var slot = slot_start + i
 
@@ -1933,15 +1958,17 @@ def _fiber_section2d_runtime_apply_concrete02_range_simd_mixed[
         _fiber_section2d_store_concrete02_trial_state_simd[width](
             sec_def, slot, strain, step[0], step[1], step[2], step[3]
         )
-        _fiber_section2d_accumulate_concrete02_response_simd[width](
-            y_vec, area_vec, step[0], step[1], axial_force, moment_z, k11, k12, k22
-        )
+        comptime if accumulate:
+            var area_vec = load_float64_contiguous_simd[width](sec_def.concrete02_area, i)
+            _fiber_section2d_accumulate_concrete02_response_simd[width](
+                y_vec, area_vec, step[0], step[1], axial_force, moment_z, k11, k12, k22
+            )
         i += width
 
 
 @always_inline
 def _fiber_section2d_runtime_apply_concrete02_range_simd_homogeneous[
-    width: Int
+    width: Int, accumulate: Bool = True
 ](
     mut sec_def: FiberSection2dDef,
     family_offset: Int,
@@ -1979,7 +2006,6 @@ def _fiber_section2d_runtime_apply_concrete02_range_simd_homogeneous[
     while i < count:
         var family_index = family_offset + i
         var y_vec = load_float64_contiguous_simd[width](sec_def.concrete02_y_rel, family_index)
-        var area_vec = load_float64_contiguous_simd[width](sec_def.concrete02_area, family_index)
         var strain = SIMD[DType.float64, width](eps0) - y_vec * SIMD[DType.float64, width](kappa)
         var slot = slot_start + i
 
@@ -2015,15 +2041,19 @@ def _fiber_section2d_runtime_apply_concrete02_range_simd_homogeneous[
         _fiber_section2d_store_concrete02_trial_state_simd[width](
             sec_def, slot, strain, step[0], step[1], step[2], step[3]
         )
-        _fiber_section2d_accumulate_concrete02_response_simd[width](
-            y_vec, area_vec, step[0], step[1], axial_force, moment_z, k11, k12, k22
-        )
+        comptime if accumulate:
+            var area_vec = load_float64_contiguous_simd[width](
+                sec_def.concrete02_area, family_index
+            )
+            _fiber_section2d_accumulate_concrete02_response_simd[width](
+                y_vec, area_vec, step[0], step[1], axial_force, moment_z, k11, k12, k22
+            )
         i += width
 
 
 @always_inline
 def _fiber_section2d_runtime_apply_concrete02_range_simd[
-    width: Int
+    width: Int, accumulate: Bool = True
 ](
     mut sec_def: FiberSection2dDef,
     slot_start: Int,
@@ -2038,7 +2068,7 @@ def _fiber_section2d_runtime_apply_concrete02_range_simd[
 ):
     if sec_def.concrete02_single_definition:
         var mat_def = sec_def.concrete02_single_mat_def
-        _fiber_section2d_runtime_apply_concrete02_range_simd_homogeneous[width](
+        _fiber_section2d_runtime_apply_concrete02_range_simd_homogeneous[width, accumulate](
             sec_def,
             0,
             slot_start,
@@ -2056,7 +2086,7 @@ def _fiber_section2d_runtime_apply_concrete02_range_simd[
     if len(sec_def.concrete02_group_offsets) > 0:
         for i in range(len(sec_def.concrete02_group_offsets)):
             var mat_def = sec_def.concrete02_group_mat_defs[i]
-            _fiber_section2d_runtime_apply_concrete02_range_simd_homogeneous[width](
+            _fiber_section2d_runtime_apply_concrete02_range_simd_homogeneous[width, accumulate](
                 sec_def,
                 sec_def.concrete02_group_offsets[i],
                 slot_start + sec_def.concrete02_group_offsets[i],
@@ -2071,7 +2101,7 @@ def _fiber_section2d_runtime_apply_concrete02_range_simd[
                 k22,
             )
         return
-    _fiber_section2d_runtime_apply_concrete02_range_simd_mixed[width](
+    _fiber_section2d_runtime_apply_concrete02_range_simd_mixed[width, accumulate](
         sec_def, slot_start, count, eps0, kappa, axial_force, moment_z, k11, k12, k22
     )
 
@@ -2432,7 +2462,7 @@ def _fiber_section2d_apply_steel02_range[
 
 @always_inline
 def _fiber_section2d_apply_concrete02_range[
-    width: Int
+    width: Int, accumulate: Bool = True
 ](
     mut sec_def: FiberSection2dDef,
     local_offset: Int,
@@ -2445,7 +2475,7 @@ def _fiber_section2d_apply_concrete02_range[
     mut k22: Float64,
 ):
     var slot_start = (local_offset // sec_def.fiber_count) * sec_def.concrete02_instance_stride
-    _fiber_section2d_runtime_apply_concrete02_range_simd[width](
+    _fiber_section2d_runtime_apply_concrete02_range_simd[width, accumulate](
         sec_def,
         slot_start,
         sec_def.concrete02_padded_count,
@@ -3028,7 +3058,7 @@ def fiber_section2d_batch_eval_same_def(
             continue
         var det = resp.k11 * resp.k22 - resp.k12 * resp.k12
         if sec_def.reference_order and thermal.count == 0 and det != 0.0:
-            var inverse = _ordered_section_flexibility(resp.k11, resp.k12, resp.k22, det)
+            var inverse = _ordered_section_flexibility(resp.k11, resp.k12, resp.k22)
             results[i] = FiberSection2dBatchResult(
                 resp, inverse[0], inverse[1], inverse[2], inverse[4]
             )
@@ -3681,6 +3711,7 @@ def _condense_fiber_cells_by_y(
     fiber_offset: Int,
     retain_recorder_sites: Bool = False,
     reference_order: Bool = False,
+    y_bar: Float64 = 0.0,
 ) -> List[FiberRecorderSite]:
     """Merge the fibers of one 2D section that share a material and a y coordinate.
 
@@ -3713,7 +3744,7 @@ def _condense_fiber_cells_by_y(
             y_max = y
     # Patch generators interpolate corner coordinates, so fibers of one row can
     # differ by a few ulps. The tolerance is far below any modeling resolution.
-    var merge_tolerance = 0.0 if reference_order else 1.0e-10 * (y_max - y_min)
+    var merge_tolerance = 1.0e-10 * (y_max - y_min)
 
     # Bottom-up merge sort by (material, y), stable so equal keys keep input order.
     var sorted_cells: List[IndexedFiberCell] = []
@@ -3761,6 +3792,7 @@ def _condense_fiber_cells_by_y(
     while group_start < count:
         var group_def = sorted_cells[group_start].cell.def_index
         var group_y = sorted_cells[group_start].cell.y
+        var group_y_rel = group_y - y_bar
         var area = 0.0
         var area_y = 0.0
         var area_z = 0.0
@@ -3768,7 +3800,13 @@ def _condense_fiber_cells_by_y(
         while (
             group_end < count
             and sorted_cells[group_end].cell.def_index == group_def
-            and sorted_cells[group_end].cell.y - group_y <= merge_tolerance
+            and (
+                fiber_same_bits(
+                    sorted_cells[group_end].cell.y - y_bar, group_y_rel
+                ) if reference_order else sorted_cells[group_end].cell.y
+                - group_y
+                <= merge_tolerance
+            )
         ):
             ref indexed_cell = sorted_cells[group_end]
             ref cell = indexed_cell.cell
@@ -4261,7 +4299,10 @@ def append_fiber_section2d_from_input(
         qz_sum,
     )
 
-    var recorder_sites = _condense_fiber_cells_by_y(fibers, fiber_offset, True, reference_order)
+    var y_bar = qz_sum / area_sum if area_sum > 0.0 else 0.0
+    var recorder_sites = _condense_fiber_cells_by_y(
+        fibers, fiber_offset, True, reference_order, y_bar
+    )
     if sec.wide_flange and len(fibers) > fiber_offset:
         var profile = sec.wide_flange.value()
         var material = fibers[fiber_offset].def_index
@@ -4277,8 +4318,6 @@ def append_fiber_section2d_from_input(
         abort("FiberSection2d produced no fibers")
     if area_sum <= 0.0:
         abort("FiberSection2d total area must be > 0")
-    var y_bar = qz_sum / area_sum
-
     var definition = _build_fiber_section2d_def(
         fiber_offset, fiber_count, y_bar, fibers, uniaxial_defs
     )
@@ -4295,21 +4334,47 @@ def append_fiber_section2d_from_input(
             else:
                 cell_to_slot[i] = nonlinear
                 nonlinear += 1
+        var other_by_nonlinear = List[Int](length=nonlinear, fill=-1)
+        for i in range(len(definition.other_nonlinear_indices)):
+            other_by_nonlinear[definition.other_nonlinear_indices[i]] = i
+        var runs: List[OrderedFiberRun] = []
         var k11 = 0.0
         var k12 = 0.0
         var k22 = 0.0
         for i in range(len(recorder_sites)):
             ref site = recorder_sites[i]
-            site.material_slot = cell_to_slot[site.cell_index]
+            var slot = cell_to_slot[site.cell_index]
+            var family = OrderedFiberFamily.RUNTIME
+            if slot < 0:
+                family = OrderedFiberFamily.ELASTIC
+                slot = -slot - 1
+            elif definition.steel02_family_position_by_nonlinear_index[slot] >= 0:
+                family = OrderedFiberFamily.STEEL02
+                slot = definition.steel02_family_position_by_nonlinear_index[slot]
+            elif definition.concrete02_family_position_by_nonlinear_index[slot] >= 0:
+                family = OrderedFiberFamily.CONCRETE02
+                slot = definition.concrete02_family_position_by_nonlinear_index[slot]
+            elif definition.flat_index_by_nonlinear_index[slot] >= 0:
+                family = OrderedFiberFamily.FLAT
+                slot = definition.flat_index_by_nonlinear_index[slot]
+            elif other_by_nonlinear[slot] >= 0:
+                family = OrderedFiberFamily.OTHER
+                slot = other_by_nonlinear[slot]
+            site.material_slot = slot
+            site.lever = -(site.y - y_bar)
+            if len(runs) == 0 or runs[len(runs) - 1].family != family:
+                runs.append(OrderedFiberRun(family, i + 1))
+            else:
+                runs[len(runs) - 1].stop = i + 1
             var material = fibers[fiber_offset + site.cell_index].def_index
             var axial = uni_mat_initial_tangent(uniaxial_defs[material]) * site.area
-            var lever = -(site.y - y_bar)
+            var lever = site.lever
             var coupling = axial * lever
             k11 += axial
             k12 += coupling
             k22 += coupling * lever
-        var det = k11 * k22 - k12 * k12
-        var initial = _ordered_section_flexibility(k11, k12, k22, det)
+        definition.ordered_runs = ArcPointer(runs^)
+        var initial = _ordered_section_flexibility(k11, k12, k22)
         definition.initial_flex_valid = initial[0]
         definition.initial_f00 = initial[1]
         definition.initial_f01 = initial[2]
@@ -4762,40 +4827,59 @@ def _fiber_section2d_evaluate_trial(
     thermal: ThermalProfile2d,
     cooling_predictor: Bool = False,
 ) -> FiberSection2dResponse:
-    var elastic_resp = _fiber_section2d_elastic_response_simd[FLOAT64_REDUCTION_WIDTH](
-        sec_def.elastic_y_rel,
-        sec_def.elastic_area,
-        sec_def.elastic_modulus,
-        sec_def.elastic_count,
-        eps0,
-        kappa,
-    )
-    var axial_force = elastic_resp[0]
-    var moment_z = elastic_resp[1]
-    var k11 = elastic_resp[2]
-    var k12 = elastic_resp[3]
-    var k22 = elastic_resp[4]
+    var ordered = sec_def.reference_order and thermal.count == 0
+    var axial_force = 0.0
+    var moment_z = 0.0
+    var k11 = 0.0
+    var k12 = 0.0
+    var k22 = 0.0
 
-    if sec_def.reference_order and thermal.count == 0:
-        # Steel02 evaluates its transition using libm pow in OpenSees.
-        for i in sec_def.steel02_nonlinear_indices:
-            var slot = _fiber_section2d_runtime_steel02_slot(sec_def, local_offset, i)
-            var strain = eps0 - sec_def.nonlinear_y_rel[i] * kappa
-            var material = sec_def.nonlinear_mat_defs[i]
-            _fiber_section2d_runtime_apply_steel02(material, sec_def, slot, strain)
+    if ordered:
+        # Use OpenSees's libm pow and traverse each material's contiguous
+        # history, skipping the padded lanes used by the SIMD kernel.
+        var base = (local_offset // sec_def.fiber_count) * sec_def.steel02_instance_stride
+        for group in range(len(sec_def.steel02_group_offsets)):
+            var group_start = sec_def.steel02_group_offsets[group]
+            var group_end = group_start + sec_def.steel02_group_counts[group]
+            var material = sec_def.steel02_group_mat_defs[group]
+            for i in range(group_start, group_end):
+                var strain = eps0 - sec_def.steel02_y_rel[i] * kappa
+                _fiber_section2d_runtime_apply_steel02(material, sec_def, base + i, strain)
+        _fiber_section2d_apply_concrete02_range[FLOAT64_REDUCTION_WIDTH, False](
+            sec_def, local_offset, eps0, kappa, axial_force, moment_z, k11, k12, k22
+        )
+        _fiber_section2d_apply_steel01_family_from_offset[False](
+            sec_def, local_offset, eps0, kappa, axial_force, moment_z, k11, k12, k22
+        )
+        _fiber_section2d_apply_concrete01_family_from_offset[False](
+            sec_def, local_offset, eps0, kappa, axial_force, moment_z, k11, k12, k22
+        )
     else:
+        var elastic_resp = _fiber_section2d_elastic_response_simd[FLOAT64_REDUCTION_WIDTH](
+            sec_def.elastic_y_rel,
+            sec_def.elastic_area,
+            sec_def.elastic_modulus,
+            sec_def.elastic_count,
+            eps0,
+            kappa,
+        )
+        axial_force = elastic_resp[0]
+        moment_z = elastic_resp[1]
+        k11 = elastic_resp[2]
+        k12 = elastic_resp[3]
+        k22 = elastic_resp[4]
         _fiber_section2d_apply_steel02_range[FLOAT64_REDUCTION_WIDTH](
             sec_def, local_offset, eps0, kappa, axial_force, moment_z, k11, k12, k22
         )
-    _fiber_section2d_apply_concrete02_range[FLOAT64_REDUCTION_WIDTH](
-        sec_def, local_offset, eps0, kappa, axial_force, moment_z, k11, k12, k22
-    )
-    _fiber_section2d_apply_steel01_family_from_offset(
-        sec_def, local_offset, eps0, kappa, axial_force, moment_z, k11, k12, k22
-    )
-    _fiber_section2d_apply_concrete01_family_from_offset(
-        sec_def, local_offset, eps0, kappa, axial_force, moment_z, k11, k12, k22
-    )
+        _fiber_section2d_apply_concrete02_range[FLOAT64_REDUCTION_WIDTH](
+            sec_def, local_offset, eps0, kappa, axial_force, moment_z, k11, k12, k22
+        )
+        _fiber_section2d_apply_steel01_family_from_offset(
+            sec_def, local_offset, eps0, kappa, axial_force, moment_z, k11, k12, k22
+        )
+        _fiber_section2d_apply_concrete01_family_from_offset(
+            sec_def, local_offset, eps0, kappa, axial_force, moment_z, k11, k12, k22
+        )
     _fiber_section2d_apply_other_nonlinear_fallback_from_offset(
         sec_def,
         local_offset,
@@ -4810,30 +4894,66 @@ def _fiber_section2d_evaluate_trial(
         cooling_predictor,
     )
 
-    if sec_def.reference_order and thermal.count == 0:
+    if ordered:
         return _fiber_section2d_ordered_response(sec_def, local_offset, eps0, kappa)
     return FiberSection2dResponse(axial_force, moment_z, k11, k12, k22)
 
 
 def _ordered_section_flexibility(
-    k00: Float64, k01: Float64, k11: Float64, determinant: Float64
+    k00: Float64, k01: Float64, k11: Float64
 ) -> Tuple[Bool, Float64, Float64, Float64, Float64]:
-    # SectionForceDeformation::getSectionFlexibility calls Matrix::Invert on
-    # both columns, whose off-diagonal terms can round differently.
-    var tangent = Array[Float64, 4](uninitialized=True)
-    tangent[0] = k00
-    tangent[1] = k01
-    tangent[2] = k01
-    tangent[3] = k11
-    try:
-        var valid = invert_small_lapack[2](tangent)
-        return (valid, tangent[0], tangent[2], tangent[1], tangent[3])
-    except:
-        if abs(determinant) <= 1.0e-40:
-            return (False, 0.0, 0.0, 0.0, 0.0)
-        var inv_det = 1.0 / determinant
-        var coupling = -k01 * inv_det
-        return (True, k11 * inv_det, coupling, coupling, k00 * inv_det)
+    # SectionForceDeformation::getSectionFlexibility uses DGETRF then
+    # DGETRI. Keep their operation order for the two columns, including
+    # the pivot swap, without crossing the FFI for each integration point.
+    var pivot = abs(k01) > abs(k00)
+    var a = k01 if pivot else k00
+    var b = k00 if pivot else k01
+    var c = k11 if pivot else k01
+    var d = k01 if pivot else k11
+    if a == 0.0:
+        return (False, 0.0, 0.0, 0.0, 0.0)
+    var x = 1.0 / a
+    var lower = b * x if abs(a) >= 2.2250738585072014e-308 else b / a
+    var diagonal = d - lower * c
+    if diagonal == 0.0:
+        return (False, 0.0, 0.0, 0.0, 0.0)
+    var y = 1.0 / diagonal
+    var upper = -(c * x) * y
+    var first = x - lower * upper
+    var second = -lower * y
+    if pivot:
+        return (True, upper, first, y, second)
+    return (True, first, upper, second, y)
+
+
+@always_inline
+def _fiber_section2d_ordered_add(
+    mut response: FiberSection2dResponse, site: FiberRecorderSite, stress: Float64, tangent: Float64
+):
+    var force = stress * site.area
+    var axial = tangent * site.area
+    var coupling = axial * site.lever
+    response.axial_force += force
+    response.moment_z += force * site.lever
+    response.k11 += axial
+    response.k12 += coupling
+    response.k22 += coupling * site.lever
+
+
+@always_inline
+def _fiber_section2d_ordered_runtime_run(
+    mut response: FiberSection2dResponse,
+    sites: List[FiberRecorderSite],
+    start: Int,
+    stop: Int,
+    base: Int,
+    stresses: List[Float64],
+    tangents: List[Float64],
+):
+    for i in range(start, stop):
+        ref site = sites[i]
+        var index = base + site.material_slot
+        _fiber_section2d_ordered_add(response, site, stresses[index], tangents[index])
 
 
 def _fiber_section2d_ordered_response(
@@ -4843,63 +4963,81 @@ def _fiber_section2d_ordered_response(
     kappa: Float64,
     committed: Bool = False,
 ) -> FiberSection2dResponse:
-    # FiberSection2d adds each original fiber in input order. Co-located
-    # fibers share material history while retaining their own force contribution.
+    # OpenSees sums every original fiber in input order. Consecutive runs
+    # select the history bank once without changing any additions.
     var response = FiberSection2dResponse()
     var inst = local_offset // section.fiber_count
     ref sites = section.recorder_sites.value()[]
-    for site in sites:
-        var lever = -(site.y - section.y_bar)
-        var slot = site.material_slot
-        var stress: Float64
-        var tangent: Float64
-        if slot < 0:
-            tangent = section.elastic_modulus[-slot - 1]
-            stress = tangent * (eps0 + lever * kappa)
-        elif section.steel02_family_position_by_nonlinear_index[slot] >= 0:
-            var index = _fiber_section2d_runtime_steel02_slot(section, local_offset, slot)
-            stress = section.runtime_s2_sig_c[index] if committed else section.runtime_s2_sig_t[
-                index
-            ]
-            tangent = section.runtime_s2_tangent_c[
-                index
-            ] if committed else section.runtime_s2_tangent_t[index]
-        elif section.concrete02_family_position_by_nonlinear_index[slot] >= 0:
-            var index = _fiber_section2d_runtime_concrete02_slot(section, local_offset, slot)
-            stress = section.runtime_c2_sig_c[index] if committed else section.runtime_c2_sig_t[
-                index
-            ]
-            tangent = section.runtime_c2_tangent_c[
-                index
-            ] if committed else section.runtime_c2_tangent_t[index]
-        elif section.flat_index_by_nonlinear_index[slot] >= 0:
-            var index = section.flat_index_by_nonlinear_index[slot]
-            if committed:
-                stress = section.flat_history.committed_value(inst, index, FlatFiberStress)
-                tangent = section.flat_history.committed_value(inst, index, FlatFiberTangent)
-            else:
-                stress = section.flat_history.banked_trial_value(inst, index, FlatFiberStress)
-                tangent = section.flat_history.banked_trial_value(inst, index, FlatFiberTangent)
+    ref runs = section.ordered_runs.value()[]
+    var start = 0
+    for run in runs:
+        if run.family == OrderedFiberFamily.ELASTIC:
+            for i in range(start, run.stop):
+                ref site = sites[i]
+                var tangent = section.elastic_modulus[site.material_slot]
+                var stress = tangent * (eps0 + site.lever * kappa)
+                _fiber_section2d_ordered_add(response, site, stress, tangent)
+        elif run.family == OrderedFiberFamily.STEEL02:
+            ref stresses = section.runtime_s2_sig_c if committed else section.runtime_s2_sig_t
+            ref tangents = (
+                section.runtime_s2_tangent_c if committed else section.runtime_s2_tangent_t
+            )
+            _fiber_section2d_ordered_runtime_run(
+                response,
+                sites,
+                start,
+                run.stop,
+                inst * section.steel02_instance_stride,
+                stresses,
+                tangents,
+            )
+        elif run.family == OrderedFiberFamily.CONCRETE02:
+            ref stresses = section.runtime_c2_sig_c if committed else section.runtime_c2_sig_t
+            ref tangents = (
+                section.runtime_c2_tangent_c if committed else section.runtime_c2_tangent_t
+            )
+            _fiber_section2d_ordered_runtime_run(
+                response,
+                sites,
+                start,
+                run.stop,
+                inst * section.concrete02_instance_stride,
+                stresses,
+                tangents,
+            )
+        elif run.family == OrderedFiberFamily.RUNTIME:
+            ref stresses = section.runtime_sig_c if committed else section.runtime_sig_t
+            ref tangents = section.runtime_tangent_c if committed else section.runtime_tangent_t
+            _fiber_section2d_ordered_runtime_run(
+                response,
+                sites,
+                start,
+                run.stop,
+                local_offset + section.elastic_count,
+                stresses,
+                tangents,
+            )
+        elif run.family == OrderedFiberFamily.FLAT:
+            for i in range(start, run.stop):
+                ref site = sites[i]
+                var slot = site.material_slot
+                var stress: Float64
+                var tangent: Float64
+                if committed:
+                    stress = section.flat_history.committed_value(inst, slot, FlatFiberStress)
+                    tangent = section.flat_history.committed_value(inst, slot, FlatFiberTangent)
+                else:
+                    stress = section.flat_history.banked_trial_value(inst, slot, FlatFiberStress)
+                    tangent = section.flat_history.banked_trial_value(inst, slot, FlatFiberTangent)
+                _fiber_section2d_ordered_add(response, site, stress, tangent)
         else:
-            var index = local_offset + section.elastic_count + slot
-            stress = section.runtime_sig_c[index] if committed else section.runtime_sig_t[index]
-            tangent = section.runtime_tangent_c[index] if committed else section.runtime_tangent_t[
-                index
-            ]
-            for other in range(len(section.other_nonlinear_indices)):
-                if section.other_nonlinear_indices[other] == slot:
-                    var value = section.runtime_other_states.response(inst, other, committed)
-                    stress = value.stress
-                    tangent = value.tangent
-                    break
-        var force = stress * site.area
-        var axial = tangent * site.area
-        var coupling = axial * lever
-        response.axial_force += force
-        response.moment_z += force * lever
-        response.k11 += axial
-        response.k12 += coupling
-        response.k22 += coupling * lever
+            for i in range(start, run.stop):
+                ref site = sites[i]
+                var value = section.runtime_other_states.response(
+                    inst, site.material_slot, committed
+                )
+                _fiber_section2d_ordered_add(response, site, value.stress, value.tangent)
+        start = run.stop
     return response
 
 

@@ -31,6 +31,8 @@ def test_strut_parity_env_prepends_reference_openblas(
     env = {"LD_LIBRARY_PATH": "/system-libs"}
     with ExitStack() as cleanup:
         strut_env = run_case._strut_parity_env(REPO_ROOT, tmp_path, env, cleanup)
+        assert strut_env["STRUT_LAPACK_LIBRARY"] == str(openblas)
+        assert "STRUT_LAPACK_LIBRARY" not in env
         shim_path, *extra, tail = strut_env["LD_LIBRARY_PATH"].split(":")
         assert extra == ([str(library_dir())] if with_superlu else [])
         shim = Path(shim_path)

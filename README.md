@@ -77,6 +77,13 @@ Median of three runs with recorders enabled. Strut was measured at `d5fd4466` an
 <details>
 <summary>Optional numerical libraries</summary>
 
+Frame analyses use Strut's native solvers by default. For comparisons with
+OpenSees, set `STRUT_LAPACK_LIBRARY` to the path of its LAPACK or OpenBLAS
+shared library before starting Strut. This selects LAPACK for the supported
+frame solves and preserves the original order of 2D fiber contributions.
+It costs more time and memory than combining fibers at the same depth.
+Roundoff can change the convergence history of nonlinear models.
+
 The standalone CLI and Python wheel can use system OpenBLAS for RockingBC
 contact solves, system UMFPACK for RockingBC models using `system UmfPack`,
 and system ARPACK for the default generalized RockingBC eigenproblem.

@@ -10,7 +10,7 @@ from solver.assembly.context import (
 from solver.run_case.analysis_context import AnalysisDomain, AnalysisModel, AnalysisStepBase
 from tag_types import ConstraintHandlerTag
 from solver.reorder import uses_single_rank_graph_numberer, single_rank_equations
-from solver.rocking_numeric import has_rocking_umfpack
+from solver.rocking_numeric import has_rocking_umfpack, use_frame_lapack
 from solver.superlu import has_superlu
 from solver.run_case.joint2d_transform import (
     Joint2DStep,
@@ -574,10 +574,15 @@ def run_static_nonlinear_load_control(
         and analysis.numberer_tag == NumbererTag.RCM else analysis.numberer_tag
     )
     var reference_band = analysis.system_tag == AnalysisSystemTag.BandGeneral and (
-        has_force_beam_column2d
-        or ElementTypeTag.DispBeamColumn2d in model.assembly.elem_type_tags
-        or ElementTypeTag.ForceBeamColumn3d in model.assembly.elem_type_tags
-        or ElementTypeTag.SFIMVLEM in model.assembly.elem_type_tags
+        ElementTypeTag.SFIMVLEM in model.assembly.elem_type_tags
+        or (
+            use_frame_lapack()
+            and (
+                has_force_beam_column2d
+                or ElementTypeTag.DispBeamColumn2d in model.assembly.elem_type_tags
+                or ElementTypeTag.ForceBeamColumn3d in model.assembly.elem_type_tags
+            )
+        )
     )
     # Preserve the selected equation ordering and pivot strategy through
     # softening, when the corotational beam can lose positive definiteness.
@@ -2125,7 +2130,8 @@ def run_static_nonlinear_displacement_control(
         and analysis.numberer_tag == NumbererTag.RCM else analysis.numberer_tag
     )
     var reference_band = analysis.system_tag == AnalysisSystemTag.BandGeneral and (
-        has_force_beam_column2d or ElementTypeTag.SFIMVLEM in model.assembly.elem_type_tags
+        (has_force_beam_column2d and use_frame_lapack())
+        or ElementTypeTag.SFIMVLEM in model.assembly.elem_type_tags
     )
     # The penalty FE graph includes the diaphragm constraint edges.
     var parallel_numbering = uses_single_rank_graph_numberer(

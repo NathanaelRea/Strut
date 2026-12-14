@@ -41,8 +41,16 @@ uv run python tests/validation/openseespy_oracle.py elastic_truss --backend stru
 uv run pytest -q -rs tests/validation/test_openseespy_parity.py
 ```
 
-Set `STRUT_LAPACK_LIBRARY` to use a particular LP64 LAPACK shared library for
-Strut's optional LAPACK routines. The Python parity suite uses the Netlib
+Set `STRUT_LAPACK_LIBRARY` before starting Strut to use a particular LP64
+LAPACK shared library. For frame models this also selects OpenSees's order
+of operations for the supported beam and band solves. In particular, the
+2D force and P-Delta displacement beams sum individual fiber contributions
+in input order. The native path combines fibers at the same depth and uses
+SIMD reductions. The two paths can diverge after yielding.
+
+The Tcl parity harness sets this variable to the pinned OpenBLAS library.
+The default benchmarks use the native frame path. The Python documentation
+parity suite uses the Netlib
 3.9 BLAS and LAPACK shared libraries to match OpenSeesPy. Set the library
 search path to include the corresponding Netlib BLAS directory when running
 an independent comparison.

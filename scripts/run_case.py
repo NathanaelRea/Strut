@@ -48,7 +48,9 @@ def _strut_parity_env(repo_root, case_root, env, cleanup):
     if not openblas.is_file():
         return env
 
-    # RockingBC is ULP-sensitive, so Strut and the reference must share a LAPACK build.
+    # Select the reference frame arithmetic and share the same LAPACK build
+    # for dynamic dependencies such as ARPACK.
+    env = {"STRUT_LAPACK_LIBRARY": str(openblas), **env}
     generated = case_root / "generated"
     generated.mkdir(parents=True, exist_ok=True)
     shim = cleanup.enter_context(TemporaryDirectory(prefix="openblas-", dir=generated))

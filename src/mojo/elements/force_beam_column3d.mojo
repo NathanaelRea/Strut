@@ -17,7 +17,7 @@ from elements.mixed_beam_column_elastic import mixed_elastic_bending
 from elements.fiber_beam_shear_3d import FiberBeamShear3D
 from elements.force_beam_column_cbdi import CbdiSettings, cbdi_elastic_basic_state
 from solver.huge_pages import reserve_huge
-from solver.rocking_numeric import invert_small_lapack, solve_small_lapack
+from solver.rocking_numeric import use_frame_lapack, invert_small_lapack, solve_small_lapack
 from std.collections import List
 from std.math import sqrt
 from std.os import abort
@@ -3287,6 +3287,14 @@ def _force_beam_column3d_fiber_with_section[
     if converged:
         for i in range(25):
             scratch.k_basic_flat[i] = force_basic_q_state[tangent_offset + i]
+    # Resolve the numerical backend once, outside compatibility iterations.
+    var reference_lapack = (
+        not converged
+        and not has_shear
+        and thermal.count == 0
+        and (geom_transf == "Linear" or geom_transf == "Corotational" or geom_transf == "PDelta")
+        and use_frame_lapack()
+    )
     var attempt_0 = remaining_0
     var attempt_1 = remaining_1
     var attempt_2 = remaining_2
@@ -3336,9 +3344,7 @@ def _force_beam_column3d_fiber_with_section[
                 thermal,
                 has_accepted_tangent,
                 initialize_corotational_sections,
-                geom_transf in ["Linear", "Corotational", "PDelta"]
-                and not has_shear
-                and thermal.count == 0,
+                reference_lapack,
                 iterations,
             )
             if not solved[0]:

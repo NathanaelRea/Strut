@@ -2,6 +2,7 @@ from std.utils import StaticTuple
 from solver.assembly.context import AssemblyModel, AutoConstraintGroup, LagrangeGroup
 from sections.shell_rebar_bank import ShellRebarBank
 from solver.frequency_damping import FrequencyDampingHistory
+from solver.rocking_numeric import use_frame_lapack
 from .material_namespaces import lower_material_definitions, lower_material_namespaces
 from elements.tfp_state import TFPHistory
 from elements.fp_ptv_state import FPPTVHistory
@@ -2202,8 +2203,11 @@ def load_case_state_from_input(
             )
         sec.id = i
         sections[i] = sec
+    # The LAPACK force-beam solve depends on the exact summation order of
+    # both coupling terms. The native solver uses a symmetric inverse and
+    # can combine fibers at the same depth before reducing their forces.
     var planar_force_sections = List[Bool](length=len(sections), fill=False)
-    if ndm == 2:
+    if ndm == 2 and use_frame_lapack():
         for element in typed_elements:
             if (
                 (

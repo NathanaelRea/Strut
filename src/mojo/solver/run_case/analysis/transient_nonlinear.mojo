@@ -2,7 +2,7 @@ from elements.sfi_mvlem import sfi_mvlem_2d_form_tangent
 from elements.beam2d import beam2d_corotational_global_tangent_and_internal
 from solver.band_lapack import has_band_lapack
 from solver.superlu import has_superlu
-from solver.rocking_numeric import has_rocking_umfpack
+from solver.rocking_numeric import has_rocking_umfpack, use_frame_lapack
 from solver.huge_pages import resize_huge
 from solver.run_case.analysis.transient_state import HHTEndpointHistory
 from solver.analysis_failure import analysis_failure
@@ -2154,9 +2154,13 @@ def run_transient_nonlinear(
         or has_incremental_element
         or (ndm == 3 and ndf == 6)
     )
-    var force_beam_band = analysis.system_tag == AnalysisSystemTag.BandGeneral and (
-        ElementTypeTag.ForceBeamColumn2d in model.assembly.elem_type_tags
-        or ElementTypeTag.ForceBeamColumn3d in model.assembly.elem_type_tags
+    var force_beam_band = (
+        analysis.system_tag == AnalysisSystemTag.BandGeneral
+        and use_frame_lapack()
+        and (
+            ElementTypeTag.ForceBeamColumn2d in model.assembly.elem_type_tags
+            or ElementTypeTag.ForceBeamColumn3d in model.assembly.elem_type_tags
+        )
     )
     var rate_umfpack = has_rate_material and analysis.system_tag == AnalysisSystemTag.UmfPack
     var parallel_numbering = uses_single_rank_graph_numberer(
