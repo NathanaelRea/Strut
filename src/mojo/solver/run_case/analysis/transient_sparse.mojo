@@ -116,8 +116,14 @@ struct TransientSparseMatrices(Movable):
     # Scratch. `factorize_effective` may swap it with the backend's copy of
     # the last factored matrix, so it is formed again before every use.
     var source_ordered_elements: List[Int]
-    var local_quad_up_newmark: Bool
-    var local_quad_up_dashpots: List[Tuple[Int, Int, Float64]]
+    var force_beam_committed_tangent: List[Float64]
+    var local_quad_newmark: Bool
+    var local_quad_full_rates: Bool
+    var local_standard_quad_up: Bool
+    var local_quad_excitation: List[Tuple[Int, Float64]]
+    var local_quad_dashpots: List[Tuple[Int, Int, Float64]]
+    var local_quad_nodal_mass: List[Float64]
+    var local_quad_equations: List[Int]
     var k_effective: List[Float64]
     # M a from the last `newmark_residual`, for integrators that reweight it.
     var inertia_force: List[Float64]
@@ -132,6 +138,7 @@ struct TransientSparseMatrices(Movable):
     var use_k_comm_damp: Bool
     var has_c_zero_length: Bool
     var has_effective_damping: Bool
+    var nodal_inertia_only: Bool
 
     @inline(.never)
     def __deinit__(deinit self):
@@ -192,8 +199,14 @@ struct TransientSparseMatrices(Movable):
         self.k_link_rayleigh = []
         self.frozen_damping = []
         self.source_ordered_elements = []
-        self.local_quad_up_newmark = False
-        self.local_quad_up_dashpots = []
+        self.force_beam_committed_tangent = []
+        self.local_quad_newmark = False
+        self.local_quad_full_rates = False
+        self.local_standard_quad_up = False
+        self.local_quad_excitation = []
+        self.local_quad_dashpots = []
+        self.local_quad_nodal_mass = []
+        self.local_quad_equations = []
         self.k_effective = []
         self.inertia_force = []
         self.alpha_m = 0.0
@@ -206,6 +219,7 @@ struct TransientSparseMatrices(Movable):
         self.use_k_comm_damp = False
         self.has_c_zero_length = False
         self.has_effective_damping = False
+        self.nodal_inertia_only = False
         self.inertia_force.resize(self.pattern.n, 0.0)
 
     @always_inline
@@ -275,6 +289,17 @@ struct TransientSparseMatrices(Movable):
         mut residual: List[Float64],
     ):
         var n = self.pattern.n
+        if self.nodal_inertia_only:
+            # Node::getUnbalancedLoadIncInertia adds mass-proportional
+            # damping to the nodal load before it reaches the global RHS.
+            for i in range(n):
+                var mass = self.mass[self.pattern.diag_slot[i]]
+                var inertia = mass * a[i]
+                self.inertia_force[i] = inertia
+                var nodal = P_ext[i] - inertia
+                nodal -= mass * (self.alpha_m * v[i])
+                residual[i] = nodal - (F_int[free[i]] + F_damper[i])
+            return
         var threads = 0
         var workers = element_worker_count(n, self.pattern.nnz(), 131072, threads)
         var out_ptr = unsafe_untrack(residual.unsafe_ptr())

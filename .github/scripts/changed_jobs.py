@@ -65,6 +65,7 @@ PATH_JOBS = {
     "scripts/mojo_target.py": SOLVER,
     "scripts/setup_reference_data.py": SOLVER,
     "scripts/setup_opensees.py": SOLVER,
+    "scripts/setup_superlu.py": Jobs.BACKEND,
     "scripts/opensees/": SOLVER_CI,
     "scripts/release/": GUI_FULL,
     "scripts/smoke_test_wheel.py": GUI_FULL,

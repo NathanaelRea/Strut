@@ -183,3 +183,25 @@ if {$status == 0} {
             "analysis status: -3",
         ]
         assert success.read_bytes() == previous
+
+
+@pytest.mark.parametrize("discard", [False, True])
+def test_normalized_group_survives_reference_cache_reuse(tmp_path, discard):
+    raw = tmp_path / "both.out"
+    raw.write_text("0.1 1 2\n0.2 3 4\n")
+    data = {
+        "recorders": [
+            {
+                "type": "node_displacement",
+                "nodes": [tag],
+                "raw_path": raw.name,
+                "include_time": True,
+            }
+            for tag in (1, 2)
+        ]
+    }
+    _normalize_reference_outputs(data, tmp_path, discard_grouped=discard)
+    assert raw.exists() != discard
+    _normalize_reference_outputs(data, tmp_path)
+    assert (tmp_path / "node_displacement_node1.out").read_text() == "1\n3\n"
+    assert (tmp_path / "node_displacement_node2.out").read_text() == "2\n4\n"

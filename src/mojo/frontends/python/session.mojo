@@ -460,8 +460,9 @@ struct PythonSession(Movable):
             return Reply()
         var n = args.count()
         if command == "wipe":
-            var ndm = self.session.builder.dimension
-            var ndf = self.session.builder.dofs
+            var (ndm, ndf) = self.session.interpreter_dimensions.or_else(
+                (self.session.builder.dimension, self.session.builder.dofs)
+            )
             var recorder_tag = self.session.recorder_tag
             var commit_tag = self.commit_tag
             var timer_baseline = self.process_timer.baseline_ns
@@ -530,7 +531,7 @@ struct PythonSession(Movable):
         if command == "loadConst":
             var reply: Reply
             if self.session.opened:
-                reply = self.session.dispatch(command, args)
+                reply = self.session.dispatch(command, args, PythonHost())
             else:
                 expect(n == 1 or (n == 3 and args.word(1) == "-time"), "loadConst arguments")
                 if n == 3:
@@ -544,6 +545,17 @@ struct PythonSession(Movable):
         if command == "analysis":
             return self.configure_analysis(args)
         if command == "algorithm" and args.token(1) == "KrylovNewton":
+            ref analysis = self.session.builder.analysis_state
+            if not (
+                analysis.has_test
+                or analysis.static_analysis
+                or analysis.transient_analysis
+                or analysis.eigen_initialized_transient
+            ):
+                # OPS_Algorithm returns success when OPS_KrylovNewton cannot
+                # create an accelerator because no convergence test exists.
+                PythonHost().write_diagnostic("ERROR: No ConvergenceTest yet specified\n")
+                return Reply()
             # OpenSees consumes unknown flags one token at a time. In particular,
             # the published Example3b's "-initial" does not set either tangent.
             var values: List[CommandValue] = []
@@ -591,26 +603,20 @@ struct PythonSession(Movable):
             )
         if self.session.builder.analysis_state.numberer == "":
             _ = self.session.dispatch(
-                "numberer", ValueArgs([CommandValue("numberer"), CommandValue("RCM")])
+                "numberer",
+                ValueArgs([CommandValue("numberer"), CommandValue("RCM")]),
+                PythonHost(),
             )
         return reply^
 
     def node_query(self, command: String, args: ValueArgs) raises -> Reply:
         var n = args.count()
         ref builder = self.session.builder
-        if n == 1 and command == "getNDM":
-            return Reply(
-                List[Int](
-                    length=1,
-                    fill=0 if self.session.recovered_builder_dimensions else builder.dimension,
-                )
+        if n == 1 and command in ["getNDM", "getNDF"]:
+            var (ndm, ndf) = self.session.interpreter_dimensions.or_else(
+                (builder.dimension, builder.dofs)
             )
-        if n == 1 and command == "getNDF":
-            return Reply(
-                List[Int](
-                    length=1, fill=0 if self.session.recovered_builder_dimensions else builder.dofs
-                )
-            )
+            return Reply(List[Int](length=1, fill=ndm if command == "getNDM" else ndf))
         var tag = args.integer(1)
         expect(tag in builder.nodes, "unknown node " + String(tag))
         var node = builder.nodes[tag]

@@ -1,12 +1,14 @@
 from elements.sfi_mvlem import sfi_mvlem_2d_form_tangent
 from elements.beam2d import beam2d_corotational_global_tangent_and_internal
 from solver.band_lapack import has_band_lapack
-from solver.rocking_numeric import has_rocking_umfpack
+from solver.superlu import has_superlu
+from solver.rocking_numeric import has_rocking_umfpack, use_frame_lapack
 from solver.huge_pages import resize_huge
 from solver.run_case.analysis.transient_state import HHTEndpointHistory
 from solver.analysis_failure import analysis_failure
 from tag_types import GeomTransfTag
 from solver.run_case.recorder import RecorderMode, RecorderSampler, records_each_algorithm_update
+from solver.assembly.stiffness_internal_shared import _elem_dir
 from solver.assembly.context import (
     ActiveElementLoadState,
     AssemblyModel,
@@ -69,6 +71,7 @@ from materials import (
     UniMaterialState,
 )
 from std.math import sqrt
+from std.utils import StaticTuple
 from std.os import abort, getenv
 from sections import (
     LayeredShellSectionDef,
@@ -82,6 +85,10 @@ from solver.assembly.frame3d_scratch import (
     reset_frame3d_assembly_scratch,
 )
 from solver.assembly.surface_cache import SurfaceAssemblyCache
+from elements.quad_up import QuadUPVector
+from solver.assembly.frame2d_scratch import Frame2dAssemblyScratch
+from solver.assembly.stiffness_internal_frame2d import _assemble_frame2d_native_soa_indices
+from solver.assembly.stiffness_internal_frame3d import _assemble_frame3d_native_soa_indices
 from solver.run_case.linear_solver_backend import (
     collect_linear_solver_stats,
     LinearSolverBackend,
@@ -162,7 +169,7 @@ from solver.run_case.input_types import (
     SolverAttemptInput,
     PrescribedPressureInput,
 )
-from solver.run_case.load_state import StageLoads
+from solver.run_case.load_state import StageLoads, uniform_excitation_acceleration
 from solver.run_case.nonlinear_bfgs import BFGSHistory, bfgs_update_count, is_bfgs
 from solver.run_case.nonlinear_broyden import BroydenHistory, default_broyden_count
 from solver.run_case.nonlinear_solver_chain import resolve_solver_chain
@@ -416,6 +423,7 @@ def _transient_residual(
     free: List[Int],
     free_count: Int,
     t: Float64,
+    material_dt: Float64,
     has_zero_length_dampers: Bool,
     mut v_full: List[Float64],
     mut R_f: List[Float64],
@@ -456,9 +464,13 @@ def _transient_residual(
     ref mpc_dof_pool = model.mpc_dof_pool
     if not use_incremental_newmark:
         _build_trial_state_newmark_simd(u_f, u_n, v_n, a_n, a0, a2, a3, gamma, dt, a_trial, v_trial)
-    if len(assembly_state.clients) or len(shell_cache.continuum.rocking_entries):
+    if (
+        mats.local_quad_full_rates
+        or len(assembly_state.clients)
+        or len(shell_cache.continuum.rocking_entries)
+    ):
         assembly_state.client_accel.resize(len(u), 0.0)
-        if len(shell_cache.continuum.rocking_entries):
+        if mats.local_quad_full_rates or len(shell_cache.continuum.rocking_entries):
             copy_float64_contiguous(assembly_state.client_accel, nodal_acceleration, len(u))
             mats.supports.apply(v_full, assembly_state.client_accel)
         _scatter_free_vector_to_full(free, a_trial, assembly_state.client_accel)
@@ -508,7 +520,7 @@ def _transient_residual(
             force_only_sink,
             F_int_full,
             v_full,
-            dt,
+            material_dt,
             domain_time=t,
             record_events=False,
         )
@@ -539,7 +551,7 @@ def _transient_residual(
             mats.assembler,
             output,
             v_full,
-            dt,
+            material_dt,
             domain_time=t,
             record_events=False,
         )
@@ -587,7 +599,7 @@ def _transient_residual(
             force_beam_column2d_scratch,
             force_beam_column3d_scratch,
             v_full,
-            dt,
+            material_dt,
             domain_time=t,
         )
     var controlled_v = assembly_state.adapter_trial_free_kinematics(free, v_trial, False)
@@ -638,7 +650,16 @@ def _transient_residual(
         F_zero_length_damp_f,
     )
     ref raw_force = (Pointer(to=F_int_full) if assemble_tangent else Pointer(to=F_int_probe))[]
-    if has_transformation_mpc:
+    if has_transformation_mpc and len(force_beam_column2d_scratch.newmark_force):
+        _collapse_frame_forces(
+            assembly_model,
+            force_beam_column2d_scratch.newmark_force,
+            mpc_row_offsets,
+            mpc_dof_pool,
+            mpc_coeff_pool,
+            mpc_force_work,
+        )
+    elif has_transformation_mpc:
         _collapse_vector_by_mpc_into(
             raw_force, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool, mpc_force_work
         )
@@ -656,13 +677,34 @@ def _transient_residual(
             u,
         )
     mats.ssp_quad_up_rayleigh.update(mats.assembler, shell_cache, elem_dof_offsets, elem_free_pool)
-    if mats.local_quad_up_newmark:
-        _assemble_quad_up_newmark(
+    if mats.local_quad_newmark:
+        _assemble_quad_newmark(
+            assembly_model,
+            assembly_state,
             shell_cache,
             elem_dof_offsets,
-            elem_free_pool,
+            elem_dof_pool,
+            free,
             u_f,
             effective_v,
+            effective_a,
+            v_full,
+            assembly_state.client_accel,
+            P_ext_f,
+            0.0,
+            0.0,
+            mats,
+            R_f,
+            False,
+        )
+    elif len(mats.force_beam_committed_tangent):
+        _assemble_force_beam_newmark(
+            elem_dof_offsets,
+            elem_dof_pool,
+            elem_free_pool,
+            force_beam_column2d_scratch,
+            effective_v,
+            v_full,
             effective_a,
             P_ext_f,
             0.0,
@@ -1133,13 +1175,33 @@ def _assemble_lumped_rocking_newmark(
         residual[i] += load[i] - inertia
 
 
-def _assemble_quad_up_newmark(
-    cache: SurfaceAssemblyCache,
-    offsets: List[Int],
-    equations: List[Int],
-    u: List[Float64],
-    v: List[Float64],
-    a: List[Float64],
+def _collapse_frame_forces(
+    model: AssemblyModel,
+    forces: List[Float64],
+    row_offsets: List[Int],
+    dofs: List[Int],
+    coefficients: List[Float64],
+    mut work: List[Float64],
+):
+    # TransformationFE contributes each element directly to the retained
+    # equations. Grouping the two ends of a stiff beam by node first loses
+    # the small unbalanced moment when both rotations share an equation.
+    zero_values(work, model.node_count * model.ndf)
+    for e in range(len(model.typed_elements)):
+        for i in range(6):
+            var dof = model.elem_dof_pool[model.elem_dof_offsets[e] + i]
+            for j in range(row_offsets[dof], row_offsets[dof + 1]):
+                work[dofs[j]] += coefficients[j] * forces[6 * e + i]
+
+
+def _assemble_force_beam_newmark(
+    elem_dof_offsets: List[Int],
+    elem_dof_pool: List[Int],
+    elem_free_pool: List[Int],
+    scratch: ForceBeamColumn2dScratch,
+    velocity: List[Float64],
+    nodal_velocity: List[Float64],
+    acceleration: List[Float64],
     load: List[Float64],
     mass_scale: Float64,
     damping_scale: Float64,
@@ -1147,49 +1209,322 @@ def _assemble_quad_up_newmark(
     mut residual: List[Float64],
     form_matrix: Bool,
 ):
-    # NineFourNodeQuadUP adds every inertia term to its resisting force,
-    # followed by every damping term. Newmark adds K, C, and M to the same
-    # element tangent before the equation system scatters the local columns.
+    # TransientIntegrator adds nodal tangent rows first, then the complete
+    # tangent of each element. The residual uses the reverse contribution order.
+    zero_values(residual, len(residual))
+    if form_matrix:
+        zero_values(mats.k_effective, mats.pattern.value_count())
+        for i in range(len(residual)):
+            var slot = mats.pattern.diag_slot[i]
+            var mass = mats.mass[slot]
+            mats.k_effective[slot] = damping_scale * (mats.alpha_m * mass) + mass_scale * mass
+    for e in mats.source_ordered_elements:
+        var offset = elem_dof_offsets[e]
+        for i in range(6):
+            var row = elem_free_pool[offset + i]
+            if row < 0:
+                continue
+            var damping_force = 0.0
+            for j in range(6):
+                var col = elem_free_pool[offset + j]
+                var local = e * 36 + i * 6 + j
+                var damping = mats.beta_k_comm * mats.force_beam_committed_tangent[local]
+                var rate = velocity[col] if col >= 0 else nodal_velocity[elem_dof_pool[offset + j]]
+                damping_force += damping * rate
+                if form_matrix and col >= 0:
+                    var slot = mats.pattern.require_slot(row, col)
+                    mats.k_effective[slot] += (
+                        scratch.newmark_tangent[local] + damping_scale * damping
+                    )
+            residual[row] -= scratch.newmark_force[e * 6 + i] + damping_force
+    for i in range(len(residual)):
+        var mass = mats.mass[mats.pattern.diag_slot[i]]
+        var inertia = mass * acceleration[i]
+        mats.inertia_force[i] = inertia
+        var unbalanced = load[i] - inertia
+        if mats.alpha_m != 0.0:
+            unbalanced -= mass * (mats.alpha_m * velocity[i])
+        residual[i] += unbalanced
+
+
+def _is_soil_link(model: AssemblyModel, element: Int) -> Bool:
+    ref elem = model.typed_elements[element]
+    var offset = model.elem_uniaxial_offsets[element]
+    var count = model.elem_uniaxial_counts[element]
+    for m in range(count):
+        var state_id = model.elem_uniaxial_state_ids[offset + m]
+        ref definition = model.uniaxial_defs[model.uniaxial_state_defs[state_id]]
+        if uni_mat_needs_trial_rate(definition):
+            return False
+    if elem.type == "truss":
+        return model.ndm == 2 and elem.rho == 0.0 and not elem.truss_aux
+    if (
+        elem.type != "zeroLength"
+        or elem.has_orient_x
+        or elem.has_orient_y
+        or elem.damp_material_count != 0
+        or elem.damping_tag >= 0
+        or elem.vertical_gate
+    ):
+        return False
+    var directions = Set[Int]()
+    for m in range(count):
+        var direction = _elem_dir(elem, m)
+        if direction < 1 or direction > 2 or direction in directions:
+            return False
+        directions.add(direction)
+    return True
+
+
+def _assemble_soil_link_newmark(
+    model: AssemblyModel,
+    analysis: AssemblyState,
+    element: Int,
+    mut mats: TransientSparseMatrices,
+    mut residual: List[Float64],
+    form_matrix: Bool,
+):
+    ref elem = model.typed_elements[element]
+    ref equations = mats.local_quad_equations
+    var offset = model.elem_dof_offsets[element]
+    var nodes_width = elem.dof_count // 2
+    var state_offset = model.elem_uniaxial_offsets[element]
+    if elem.type == "zeroLength":
+        for m in range(model.elem_uniaxial_counts[element]):
+            var direction = _elem_dir(elem, m) - 1
+            var first = equations[offset + direction]
+            var last = equations[offset + nodes_width + direction]
+            ref state = analysis.uniaxial_states[model.elem_uniaxial_state_ids[state_offset + m]]
+            if first >= 0:
+                residual[first] += state.sig_t
+                if form_matrix:
+                    mats.k_effective[mats.pattern.diag_slot[first]] += state.tangent_t
+            if last >= 0:
+                residual[last] -= state.sig_t
+                if form_matrix:
+                    mats.k_effective[mats.pattern.diag_slot[last]] += state.tangent_t
+            if form_matrix and first >= 0 and last >= 0:
+                mats.k_effective[mats.pattern.require_slot(first, last)] -= state.tangent_t
+                mats.k_effective[mats.pattern.require_slot(last, first)] -= state.tangent_t
+        return
+
+    ref first = model.typed_nodes[elem.node_index_1]
+    ref last = model.typed_nodes[elem.node_index_2]
+    var dx = last.x - first.x + elem.truss_reference_shift[0]
+    var dy = last.y - first.y + elem.truss_reference_shift[1]
+    var length = sqrt(dx * dx + dy * dy)
+    var directions = SIMD[DType.float64, 4](dx / length, dy / length, -dx / length, -dy / length)
+    ref state = analysis.uniaxial_states[model.elem_uniaxial_state_ids[state_offset]]
+    var force = state.sig_t * elem.area
+    var stiffness = state.tangent_t * elem.area / length
+    var dofs = StaticTuple[Int, 4](
+        equations[offset],
+        equations[offset + 1],
+        equations[offset + nodes_width],
+        equations[offset + nodes_width + 1],
+    )
+    for i in range(4):
+        var row = dofs[i]
+        if row < 0:
+            continue
+        residual[row] += directions[i] * force
+        if form_matrix:
+            for j in range(4):
+                var col = dofs[j]
+                if col >= 0:
+                    mats.k_effective[mats.pattern.require_slot(row, col)] += (
+                        directions[i] * directions[j] * stiffness
+                    )
+
+
+def _assemble_quad_newmark(
+    model: AssemblyModel,
+    state: AssemblyState,
+    cache: SurfaceAssemblyCache,
+    offsets: List[Int],
+    element_dofs: List[Int],
+    free_dofs: List[Int],
+    u: List[Float64],
+    v: List[Float64],
+    a: List[Float64],
+    full_v: List[Float64],
+    full_a: List[Float64],
+    load: List[Float64],
+    mass_scale: Float64,
+    damping_scale: Float64,
+    mut mats: TransientSparseMatrices,
+    mut residual: List[Float64],
+    form_matrix: Bool,
+):
+    # Combine mass, damping and stiffness before scattering each element.
+    # In the residual, the quadrilaterals assemble their element forces before
+    # the equation system combines the contributions of equalDOF nodes.
+    ref equations = mats.local_quad_equations
     zero_values(residual, len(load))
     if form_matrix:
         zero_values(mats.k_effective, mats.nnz())
+        # Newmark scatters each nodal tangent before the element tangents.
+        for i in range(len(load)):
+            var mass = mats.local_quad_nodal_mass[i]
+            var damping = mass * mats.alpha_m
+            mats.k_effective[mats.pattern.diag_slot[i]] = (
+                damping_scale * damping + mass_scale * mass
+            )
     for element in mats.source_ordered_elements:
         var up_index = cache.up_quad_index[element]
+        var quad_index = cache.quad_index[element]
+        if quad_index >= 0:
+            ref quad = cache.quads[quad_index]
+            var offset = offsets[element]
+            for i in range(8):
+                var row = equations[offset + i]
+                if row < 0:
+                    continue
+                var quake_load = 0.0
+                for direction, acceleration in mats.local_quad_excitation:
+                    if i % 2 == direction:
+                        quake_load -= quad.mass[i] * acceleration
+                var force = quad.local_force[i] - quake_load
+                var damping_force = 0.0
+                if quad.mass[i] != 0.0:
+                    force += quad.mass[i] * a[row]
+                for j in range(8):
+                    var col = equations[offset + j]
+                    if col < 0:
+                        continue
+                    var index = 8 * i + j
+                    var damping = mats.beta_k * quad.local_tangent[index]
+                    if mats.local_standard_quad_up:
+                        damping += mats.beta_k_init * quad.local_initial_tangent[index]
+                    if i == j:
+                        damping = mats.alpha_m * quad.mass[i] + damping
+                    damping_force += damping * v[col]
+                residual[row] -= force + damping_force
+            if form_matrix:
+                for j in range(8):
+                    var col = equations[offset + j]
+                    if col < 0:
+                        continue
+                    for i in range(8):
+                        var row = equations[offset + i]
+                        if row < 0:
+                            continue
+                        var index = 8 * i + j
+                        var tangent = quad.local_tangent[index]
+                        var damping = mats.beta_k * tangent
+                        if mats.local_standard_quad_up:
+                            damping += mats.beta_k_init * quad.local_initial_tangent[index]
+                        if i == j:
+                            damping = mats.alpha_m * quad.mass[i] + damping
+                        var value = tangent + damping_scale * damping
+                        if i == j:
+                            value += mass_scale * quad.mass[i]
+                        mats.k_effective[mats.pattern.require_slot(row, col)] += value
+            continue
+        var brick_index = cache.up_brick_index[element]
+        if brick_index >= 0:
+            ref entry = cache.up_bricks[brick_index]
+            var offset = offsets[element]
+            for i in range(32):
+                var row = equations[offset + i]
+                var force = entry.local_force[i]
+                for j in range(32):
+                    var col = equations[offset + j]
+                    force += entry.mass[32 * i + j] * a[col]
+                for j in range(32):
+                    var col = equations[offset + j]
+                    var damping = entry.newmark_damping(32 * i + j, mats.alpha_m, mats.beta_k)
+                    force += damping * v[col]
+                residual[row] -= force
+            if form_matrix:
+                for j in range(32):
+                    var col = equations[offset + j]
+                    for i in range(32):
+                        var row = equations[offset + i]
+                        var index = 32 * i + j
+                        var damping = entry.newmark_damping(index, mats.alpha_m, mats.beta_k)
+                        var value = entry.local_tangent[index] + damping_scale * damping
+                        value += mass_scale * entry.mass[index]
+                        mats.k_effective[mats.pattern.require_slot(row, col)] += value
+            continue
         if up_index < 0:
-            var (first, second, coefficient) = mats.local_quad_up_dashpots[element]
-            var force = coefficient * (v[second] - v[first])
-            residual[first] += force
-            residual[second] -= force
+            if mats.local_standard_quad_up:
+                _assemble_soil_link_newmark(model, state, element, mats, residual, form_matrix)
+                continue
+            var (first, second, coefficient) = mats.local_quad_dashpots[element]
+            var first_velocity = v[first] if first >= 0 else 0.0
+            var second_velocity = v[second] if second >= 0 else 0.0
+            var force = coefficient * (second_velocity - first_velocity)
+            if first >= 0:
+                residual[first] += force
+            if second >= 0:
+                residual[second] -= force
             if form_matrix:
                 var damping = damping_scale * coefficient
-                mats.k_effective[mats.pattern.diag_slot[first]] += damping
-                mats.k_effective[mats.pattern.diag_slot[second]] += damping
-                mats.k_effective[mats.pattern.require_slot(first, second)] -= damping
-                mats.k_effective[mats.pattern.require_slot(second, first)] -= damping
+                if first >= 0:
+                    mats.k_effective[mats.pattern.diag_slot[first]] += damping
+                if second >= 0:
+                    mats.k_effective[mats.pattern.diag_slot[second]] += damping
+                if first >= 0 and second >= 0:
+                    mats.k_effective[mats.pattern.require_slot(first, second)] -= damping
+                    mats.k_effective[mats.pattern.require_slot(second, first)] -= damping
             continue
         ref entry = cache.up_quads[up_index]
         var offset = offsets[element]
         var size = entry.dofs
+        # The u-p element adds inertia and damping, including imposed rates,
+        # before Transformation projects its residual into the equation system.
+        ref kinematic_dofs = (
+            Pointer(to=element_dofs) if mats.local_quad_full_rates else Pointer(to=equations)
+        )[]
+        ref velocity = (Pointer(to=full_v) if mats.local_quad_full_rates else Pointer(to=v))[]
+        ref acceleration = (Pointer(to=full_a) if mats.local_quad_full_rates else Pointer(to=a))[]
         for i in range(size):
             var row = equations[offset + i]
-            var force = entry.local_force[i]
+            if row < 0:
+                continue
+            var quake_load = 0.0
+            for direction, acceleration in mats.local_quad_excitation:
+                for j in range(direction, size, 3):
+                    quake_load -= entry.mass[i * size + j] * acceleration
+            var force = entry.local_force[i] - quake_load
             for j in range(size):
-                force += entry.mass[i * size + j] * a[equations[offset + j]]
+                force += entry.mass[i * size + j] * acceleration[kinematic_dofs[offset + j]]
             for j in range(size):
-                force += entry.damping[i * size + j] * v[equations[offset + j]]
+                var index = i * size + j
+                var damping = entry.newmark_damping(
+                    index, mats.alpha_m, mats.beta_k, mats.beta_k_init
+                )
+                force += damping * velocity[kinematic_dofs[offset + j]]
             residual[row] -= force
         if form_matrix:
             for j in range(size):
                 var col = equations[offset + j]
+                if col < 0:
+                    continue
                 for i in range(size):
                     var row = equations[offset + i]
+                    if row < 0:
+                        continue
                     var index = i * size + j
-                    var value = entry.local_tangent[index] + damping_scale * entry.damping[index]
+                    var damping = entry.newmark_damping(
+                        index, mats.alpha_m, mats.beta_k, mats.beta_k_init
+                    )
+                    var value = entry.local_tangent[index] + damping_scale * damping
                     value += mass_scale * entry.mass[index]
                     mats.k_effective[mats.pattern.require_slot(row, col)] += value
     mats.penalty.subtract_force(u, residual, multiply_mp_before_subtraction=True)
     for i in range(len(load)):
-        residual[i] += load[i]
+        # The node combines its load and inertia before Newmark scatters it.
+        var mass = mats.local_quad_nodal_mass[i]
+        var nodal_load = load[i]
+        for direction, acceleration in mats.local_quad_excitation:
+            if free_dofs[i] % model.ndf == direction:
+                nodal_load -= mass * acceleration
+        var nodal_force = nodal_load - mass * a[i]
+        if mats.alpha_m != 0.0:
+            nodal_force += mass * (-mats.alpha_m * v[i])
+        residual[i] += nodal_force
     if form_matrix:
         mats.penalty.add_tangent_to(mats.pattern, mats.k_effective)
 
@@ -1775,11 +2110,14 @@ def run_transient_nonlinear(
         if has_rate_material and has_trial_material_damping:
             break
 
+    var has_thermal_pendulum = False
     var has_bearings_using_trial_velocity = False
     var has_incremental_element = False
     for element in typed_elements:
         if element.type_tag in [ElementTypeTag.ForceBeamColumn2d, ElementTypeTag.ZeroLength]:
             has_incremental_element = True
+        if element.type == "TripleFrictionPendulumX":
+            has_thermal_pendulum = True
         if element.friction.kind != 0 or len(element.rubber_bearing) != 0:
             has_bearings_using_trial_velocity = True
         if len(element.n4_biaxial) != 0 and element.has_viscous_material:
@@ -1816,17 +2154,54 @@ def run_transient_nonlinear(
         or has_incremental_element
         or (ndm == 3 and ndf == 6)
     )
+    var force_beam_band = (
+        analysis.system_tag == AnalysisSystemTag.BandGeneral
+        and use_frame_lapack()
+        and (
+            ElementTypeTag.ForceBeamColumn2d in model.assembly.elem_type_tags
+            or ElementTypeTag.ForceBeamColumn3d in model.assembly.elem_type_tags
+        )
+    )
     var rate_umfpack = has_rate_material and analysis.system_tag == AnalysisSystemTag.UmfPack
     var parallel_numbering = uses_single_rank_graph_numberer(
         analysis.numberer_tag, include_rcm=use_penalty and len(penalty_mp_rows.blocks) > 0
     )
     var use_opensees_numbering = parallel_numbering or (
-        (has_coupled_elements or has_soil_materials or has_rocking or rate_umfpack)
+        (
+            has_coupled_elements
+            or has_soil_materials
+            or has_rocking
+            or rate_umfpack
+            or force_beam_band
+        )
         and analysis.numberer_tag == NumbererTag.RCM
     )
     var has_prescribed_pressures = len(prescribed_pressures) > 0
     var patterned_dofs = Set[Int]()
     var blocked_dofs = Set[Int]()
+    var support_kinematics = SupportKinematics(
+        analysis.supplemental.support_motions,
+        typed_nodes,
+        id_to_index,
+        ndf,
+        time_series,
+        not use_penalty and analysis.supplemental.impose_support_displacements,
+        analysis.supplemental.support_displacement_count,
+    )
+    # At handler setup, Transformation numbers all SP constraints,
+    # including imposed motions on previously free support DOFs.
+    if not use_penalty and analysis.supplemental.impose_support_displacements:
+        for i in range(len(support_kinematics.dofs)):
+            var index = support_kinematics.dofs[i]
+            if (
+                not constrained[index]
+                and not mpc_slave_dof[index]
+                and (
+                    analysis.supplemental.support_displacement_count < 0
+                    or i < analysis.supplemental.support_displacement_count
+                )
+            ):
+                blocked_dofs.add(index)
     var slave_sp_dofs = Set[Int]()
     var slave_sp_nodes = Set[Int]()
     for sp in analysis.supplemental.pattern_displacements:
@@ -1939,12 +2314,25 @@ def run_transient_nonlinear(
             var extra_edges: List[Int] = []
             if use_penalty:
                 extra_edges = penalty_mp_rows.reordering_edges()
+            # The Transformation handler numbers only the active elements.
+            # The saved Lagrange overlay serves the preceding gravity stage.
+            var include_lagrange = (
+                model.assembly.lagrange_overlay_node_start < 0
+                or analysis.constraints_tag == ConstraintHandlerTag.Lagrange
+            )
             if parallel_numbering:
                 node_order = single_rank_node_order(
-                    analysis.numberer_tag, typed_elements, node_count, extra_edges, ndf
+                    analysis.numberer_tag,
+                    typed_elements,
+                    node_count,
+                    extra_edges,
+                    ndf,
+                    include_lagrange=include_lagrange,
                 )
             else:
-                node_order = opensees_rcm_node_order(typed_elements, node_count, extra_edges, ndf)
+                node_order = opensees_rcm_node_order(
+                    typed_elements, node_count, extra_edges, ndf, include_lagrange=include_lagrange
+                )
         else:
             for i in range(node_count):
                 node_order.append(i)
@@ -2040,11 +2428,60 @@ def run_transient_nonlinear(
         lump_columns=analysis.diagonal_lumped(),
     )
     var mats = TransientSparseMatrices(pattern^, assembler^)
-    mats.local_quad_up_newmark = (
+    var local_quad_up = len(shell_cache.up_quads) > 0 and use_penalty
+    var local_four_node_quad = (
+        len(shell_cache.quads) > 0
+        and analysis.constraints_tag == ConstraintHandlerTag.Transformation
+        and len(nodal_masses) == 0
+        and len(patterned_dofs) == 0
+        and len(released) == 0
+        and not loads.has_uniform_excitation()
+    )
+    var local_ssp_quad_up = (
         len(shell_cache.up_quads) > 0
-        and standard_newmark
+        and len(shell_cache.up_quads) == len(typed_elements)
+        and analysis.constraints_tag == ConstraintHandlerTag.Transformation
+        and analysis.system_tag == AnalysisSystemTag.FullGeneral
+        and len(nodal_masses) == 0
+        and not loads.has_uniform_excitation()
+    )
+    var translational_excitation = True
+    for motion in loads.excitations:
+        translational_excitation = translational_excitation and 1 <= motion.direction <= ndm
+    var local_standard_quad_up = (
+        len(shell_cache.up_quads) > 0
+        and analysis.constraints_tag == ConstraintHandlerTag.Transformation
+        and analysis.system_tag == AnalysisSystemTag.ProfileSPD
+        and translational_excitation
+        and not loads.has_pattern_elements()
+        and len(loads.constant_elements) == 0
+        and not has_patterned_displacements
+        and len(released) == 0
+        and rayleigh_alpha_m == 0.0
+        and rayleigh_beta_k == 0.0
+    )
+    var local_ssp_brick_up = (
+        len(shell_cache.up_bricks) > 0
         and use_penalty
-        and analysis.system_tag in [AnalysisSystemTag.BandGeneral, AnalysisSystemTag.ProfileSPD]
+        and analysis.system_tag in [AnalysisSystemTag.SuperLU, AnalysisSystemTag.BandGeneral]
+        and not loads.has_uniform_excitation()
+        and not loads.has_pattern_elements()
+        and len(loads.constant_elements) == 0
+    )
+    mats.local_quad_newmark = (
+        (
+            local_quad_up
+            or local_four_node_quad
+            or local_ssp_quad_up
+            or local_ssp_brick_up
+            or local_standard_quad_up
+        )
+        and standard_newmark
+        and (
+            local_ssp_quad_up
+            or local_ssp_brick_up
+            or analysis.system_tag in [AnalysisSystemTag.BandGeneral, AnalysisSystemTag.ProfileSPD]
+        )
         and len(attempts) == 1
         and primary_algorithm_tag
         in [
@@ -2052,21 +2489,60 @@ def run_transient_nonlinear(
             AnalysisAlgorithmTag.KrylovNewton,
         ]
         and not has_modal_damping
-        and not has_prescribed_pressures
+        and (local_standard_quad_up or not has_prescribed_pressures)
         and len(analysis.supplemental.support_motions) == 0
-        and rayleigh_alpha_m == 0.0
-        and rayleigh_beta_k == 0.0
-        and rayleigh_beta_k_init == 0.0
+        and (local_standard_quad_up or rayleigh_beta_k_init == 0.0)
         and rayleigh_beta_k_comm == 0.0
         and not rayleigh.has_regional_damping()
     )
-    if mats.local_quad_up_newmark:
-        mats.local_quad_up_dashpots.resize(len(typed_elements), (0, 0, 0.0))
+    if mats.local_quad_newmark:
+        mats.local_quad_equations = elem_free_pool.copy()
+        if (
+            local_four_node_quad or local_ssp_quad_up or local_standard_quad_up
+        ) and has_transformation_mpc:
+            for i in range(len(elem_dof_pool)):
+                var dof = elem_dof_pool[i]
+                if not mpc_slave_dof[dof]:
+                    continue
+                var term = mpc_row_offsets[dof]
+                if mpc_row_offsets[dof + 1] != term + 1 or mpc_coeff_pool[term] != 1.0:
+                    mats.local_quad_newmark = False
+                    break
+                mats.local_quad_equations[i] = free_index[mpc_dof_pool[term]]
+    if mats.local_quad_newmark:
+        mats.local_quad_dashpots.resize(len(typed_elements), (0, 0, 0.0))
         for e in range(len(typed_elements)):
             var up_index = shell_cache.up_quad_index[e]
-            if up_index >= 0 and shell_cache.up_quads[up_index].nodes == 9:
+            if up_index >= 0 and (
+                (local_quad_up and shell_cache.up_quads[up_index].nodes == 9)
+                or (local_ssp_quad_up and shell_cache.up_quads[up_index].stabilized)
+                or (local_standard_quad_up and shell_cache.up_quads[up_index].standard_four_node)
+            ):
+                continue
+            var brick_index = shell_cache.up_brick_index[e]
+            if (
+                local_ssp_brick_up
+                and brick_index >= 0
+                and shell_cache.up_bricks[brick_index].geometry
+            ):
+                continue
+            var quad_index = shell_cache.quad_index[e]
+            if (local_four_node_quad or local_standard_quad_up) and quad_index >= 0:
+                if (
+                    rayleigh_beta_k_init != 0.0
+                    and shell_cache.quads[quad_index].soil_definition < 0
+                ):
+                    mats.local_quad_newmark = False
+                    break
                 continue
             ref elem = typed_elements[e]
+            if local_standard_quad_up:
+                if not _is_soil_link(model.assembly, e) or (
+                    rayleigh_beta_k_init != 0.0 and elem.do_rayleigh
+                ):
+                    mats.local_quad_newmark = False
+                    break
+                continue
             if (
                 elem.type != "zeroLength"
                 or elem.material_count != 1
@@ -2075,7 +2551,7 @@ def run_transient_nonlinear(
                 or elem.has_orient_x
                 or elem.has_orient_y
             ):
-                mats.local_quad_up_newmark = False
+                mats.local_quad_newmark = False
                 break
             var state_id = elem_uniaxial_state_ids[elem_uniaxial_offsets[e]]
             ref material = uniaxial_defs[uniaxial_state_defs[state_id]]
@@ -2083,46 +2559,122 @@ def run_transient_nonlinear(
             if material.mat_type != UniMaterialTypeTag.Viscous or not (
                 1 <= elem.dir_1 <= node_dofs
             ):
-                mats.local_quad_up_newmark = False
+                mats.local_quad_newmark = False
                 break
             var offset = elem_dof_offsets[e] + elem.dir_1 - 1
             # The element pool pads both nodes to the model width, including
             # the unused pressure slot of a two-DOF dashpot node.
-            var first = elem_free_pool[offset]
-            var second = elem_free_pool[offset + elem.dof_count // 2]
-            if first < 0 or second < 0:
-                mats.local_quad_up_newmark = False
-                break
-            mats.local_quad_up_dashpots[e] = (first, second, material.p0)
-        for mass in M_total:
-            if mass != 0.0:
-                mats.local_quad_up_newmark = False
-                break
+            var first = mats.local_quad_equations[offset]
+            var second = mats.local_quad_equations[offset + elem.dof_count // 2]
+            mats.local_quad_dashpots[e] = (first, second, material.p0)
+    mats.local_quad_full_rates = mats.local_quad_newmark and (
+        local_ssp_quad_up or local_standard_quad_up
+    )
+    var local_ssp_quad_newmark = mats.local_quad_newmark and local_ssp_quad_up
+    mats.local_standard_quad_up = mats.local_quad_newmark and local_standard_quad_up
+    if mats.local_quad_newmark:
+        mats.local_quad_nodal_mass.resize(free_count, 0.0)
+        if local_quad_up or local_ssp_brick_up:
+            for i in range(free_count):
+                mats.local_quad_nodal_mass[i] = M_total[free[i]]
+        elif local_standard_quad_up:
+            for mass in nodal_masses:
+                var dof = node_dof_index(id_to_index[mass.node], mass.dof, ndf)
+                if mpc_slave_dof[dof]:
+                    dof = mpc_dof_pool[mpc_row_offsets[dof]]
+                var equation = free_index[dof]
+                if equation >= 0:
+                    mats.local_quad_nodal_mass[equation] += mass.value
     for i in range(len(shell_cache.up_quads)):
         ref entry = shell_cache.up_quads[i]
-        if mats.local_quad_up_newmark:
+        if mats.local_quad_newmark:
             entry.local_tangent.resize(entry.dofs * entry.dofs, 0.0)
         else:
             entry.local_tangent.clear()
-    if mats.local_quad_up_newmark or (
-        len(shell_cache.continuum.rocking_entries) > 0
-        and standard_newmark
+    for i in range(len(shell_cache.quads)):
+        ref entry = shell_cache.quads[i]
+        if mats.local_quad_newmark:
+            entry.local_tangent.resize(64, 0.0)
+            if mats.local_standard_quad_up and rayleigh_beta_k_init != 0.0:
+                entry.save_initial_soil_tangent()
+        else:
+            entry.local_tangent.clear()
+    for i in range(len(shell_cache.up_bricks)):
+        ref entry = shell_cache.up_bricks[i]
+        if mats.local_quad_newmark:
+            entry.local_tangent.resize(32 * 32, 0.0)
+        else:
+            entry.local_tangent.clear()
+    var local_frame_newmark = (
+        standard_newmark
+        and len(frame2d_elem_indices) > 0
+        and len(frame2d_elem_indices) == len(typed_elements)
         and not analysis.diagonal_lumped()
         and not use_penalty
+        and analysis.constraints_tag
+        in [ConstraintHandlerTag.Plain, ConstraintHandlerTag.Transformation]
         and not has_transformation_mpc
         and not has_modal_damping
-        and len(analysis.supplemental.support_motions) == 0
+        and len(analysis.supplemental.pattern_displacements) == 0
+        and len(analysis.supplemental.released_fixities) == 0
         and len(domain.assembly.clients) == 0
-        and len(loads.constant_elements) == 0
-        and not loads.has_pattern_elements()
-        and rayleigh_alpha_m == 0.0
+        and rayleigh_beta_k == 0.0
         and rayleigh_beta_k_init == 0.0
-        and rayleigh_beta_k_comm == 0.0
+        and rayleigh_beta_k_comm != 0.0
         and not rayleigh.has_regional_damping()
+    )
+    if local_frame_newmark:
+        for element in typed_elements:
+            if (
+                element.type_tag != ElementTypeTag.ForceBeamColumn2d
+                or element.rho != 0.0
+                or element.damping_tag >= 0
+                or element.exclude_frame_rayleigh
+                or element.thermal_beam
+                or element.geom_tag != GeomTransfTag.Linear
+                or (
+                    typed_sections_by_id[element.section].type != "FiberSection2d"
+                    and not element.uses_elastic_force_compatibility(
+                        typed_sections_by_id[element.section]
+                    )
+                )
+            ):
+                local_frame_newmark = False
+                break
+    var native_superlu = (
+        analysis.system_tag == AnalysisSystemTag.SuperLU
+        and (local_frame_newmark or ElementTypeTag.SSPBrickUP in model.assembly.elem_type_tags)
+        and not analysis.superlu_prefer_symmetric
+        and analysis.superlu_perm_spec <= 3
+        and has_superlu()
+    )
+    if analysis.system_tag == AnalysisSystemTag.SuperLU and not native_superlu:
+        # The sparse fallback uses a different factorization and assembly path.
+        local_frame_newmark = False
+    if (
+        local_frame_newmark
+        or mats.local_quad_newmark
+        or (
+            len(shell_cache.continuum.rocking_entries) > 0
+            and standard_newmark
+            and not analysis.diagonal_lumped()
+            and not use_penalty
+            and not has_transformation_mpc
+            and not has_modal_damping
+            and len(analysis.supplemental.support_motions) == 0
+            and len(domain.assembly.clients) == 0
+            and len(loads.constant_elements) == 0
+            and not loads.has_pattern_elements()
+            and rayleigh_alpha_m == 0.0
+            and rayleigh_beta_k_init == 0.0
+            and rayleigh_beta_k_comm == 0.0
+            and not rayleigh.has_regional_damping()
+        )
     ):
         for e in range(len(typed_elements)):
             if (
-                not mats.local_quad_up_newmark
+                not mats.local_quad_newmark
+                and not local_frame_newmark
                 and not typed_elements[e].rocking_bc
                 and (
                     elem_type_tags[e] != ElementTypeTag.ElasticBeamColumn2d
@@ -2143,6 +2695,16 @@ def run_transient_nonlinear(
                 mats.source_ordered_elements[index] = mats.source_ordered_elements[index - 1]
                 index -= 1
             mats.source_ordered_elements[index] = e
+    var transformed_pm4sand_elements: List[Int] = []
+    if local_ssp_quad_newmark:
+        for e in mats.source_ordered_elements:
+            if len(shell_cache.up_quads[shell_cache.up_quad_index[e]].pm4sand) == 0:
+                continue
+            for i in range(elem_dof_offsets[e], elem_dof_offsets[e + 1]):
+                var dof = elem_dof_pool[i]
+                if constrained[dof] or mpc_slave_dof[dof] or dof in patterned_dofs:
+                    transformed_pm4sand_elements.append(e)
+                    break
     if rayleigh_beta_k != 0.0 or rayleigh_beta_k_init != 0.0 or rayleigh_beta_k_comm != 0.0:
         for e in range(len(typed_elements)):
             if typed_elements[e].exclude_frame_rayleigh:
@@ -2280,16 +2842,7 @@ def run_transient_nonlinear(
     var impose_support_displacements = not use_penalty and (
         analysis.supplemental.impose_support_displacements or has_patterned_displacements
     )
-    if len(analysis.supplemental.support_motions) > 0:
-        mats.supports = SupportKinematics(
-            analysis.supplemental.support_motions,
-            typed_nodes,
-            id_to_index,
-            ndf,
-            time_series,
-            not use_penalty and analysis.supplemental.impose_support_displacements,
-            analysis.supplemental.support_displacement_count,
-        )
+    mats.supports = support_kinematics^
     for sp in analysis.supplemental.pattern_displacements:
         var index = node_dof_index(id_to_index[sp.node], sp.dof, ndf)
         if not mpc_slave_dof[index]:
@@ -2577,17 +3130,29 @@ def run_transient_nonlinear(
     var need_comm_damp_tangent = need_link_rayleigh_filter and rayleigh_beta_k_comm != 0.0
     var backend = LinearSolverBackend()
     backend.use_band_lapack = (
-        mats.local_quad_up_newmark
+        (mats.local_quad_newmark or force_beam_band)
         and analysis.system_tag == AnalysisSystemTag.BandGeneral
         and has_band_lapack()
     )
+    if backend.use_band_lapack and has_transformation_mpc and not use_expanded_pattern:
+        mats.assembler.prepare_element_assembly_order(
+            model.assembly.spatial_frame_assembly_order(), elem_dof_offsets
+        )
+    backend.use_superlu = native_superlu
     backend.use_rocking_umfpack = (has_rocking or rate_umfpack) and has_rocking_umfpack()
+    # SSPquadUP pressure corrections retain the reference LAPACK summation order.
+    backend.dense_netlib_lu = local_ssp_quad_newmark
     if not uses_explicit_diagonal:
         initialize_structure(backend, analysis, free_count)
         # OpenSees' profile LDLᵀ factorization accepts negative pivots beyond the
         # first equation. The coupled pressure mass and permeability are negative.
         backend.profile_uses_ldlt = has_coupled_elements or has_soil_materials
-        initialize_symbolic_from_pattern(backend, mats.pattern, domain.assembly.sparse_stage_cache)
+        var truss_width = model.assembly.truss_equation_half_width(
+            free_index, has_transformation_mpc, mpc_row_offsets, mpc_dof_pool
+        ) if backend.use_band_lapack else 0
+        initialize_symbolic_from_pattern(
+            backend, mats.pattern, domain.assembly.sparse_stage_cache, truss_width
+        )
         backend.band_general_expect_pivot = session.band_general_expect_pivot
 
     if primary_factor_once and modified_tangent_formed[0]:
@@ -2605,6 +3170,43 @@ def run_transient_nonlinear(
     mats.use_k_comm_damp = need_comm_damp_tangent
     mats.has_c_zero_length = has_linear_material_damping
     mats.has_effective_damping = has_effective_damping
+    mats.nodal_inertia_only = (
+        standard_newmark
+        and has_rate_material
+        and model.assembly.ndm == 2
+        and model.assembly.ndf == 3
+        and not has_modal_damping
+        and not use_penalty
+        and not has_linear_material_damping
+        and rayleigh_beta_k == 0.0
+        and rayleigh_beta_k_init == 0.0
+        and rayleigh_beta_k_comm == 0.0
+        and not rayleigh.has_regional_damping()
+        and len(mats.modal_damping) == 0
+    )
+    if mats.nodal_inertia_only:
+        for e in range(len(typed_elements)):
+            if (
+                typed_elements[e].rho != 0.0
+                or typed_elements[e].dof_count != 6
+                or (
+                    elem_type_tags[e] == ElementTypeTag.TwoNodeLink
+                    and typed_elements[e].type != "twoNodeLink"
+                )
+                or elem_type_tags[e]
+                not in [
+                    ElementTypeTag.ElasticBeamColumn2d,
+                    ElementTypeTag.TwoNodeLink,
+                ]
+            ):
+                mats.nodal_inertia_only = False
+                break
+    if mats.nodal_inertia_only and has_transformation_mpc:
+        # An eccentric constraint can couple translation and rotation in Tᵀ M T.
+        for i in range(mats.pattern.nnz()):
+            if mats.mass[i] != 0.0 and i != mats.pattern.diag_slot[mats.pattern.col_index[i]]:
+                mats.nodal_inertia_only = False
+                break
     if has_trial_material_damping:
         zero_values(mats.c_trial_material, mats.nnz())
     zero_values(mats.k_tangent, mats.nnz())
@@ -2633,12 +3235,56 @@ def run_transient_nonlinear(
     profile.open(PROFILE_FRAME_ASSEMBLE_STIFFNESS)
     var has_element_loads = loads.has_pattern_elements()
     var active_element_load_state = loads.elements_at(0.0, loads.plain_factor(0.0))
+    var transformed_force_beams: List[Int] = []
+    var transformed_spatial_force_beams: List[Int] = []
+    if standard_newmark and analysis.constraints_tag == ConstraintHandlerTag.Transformation:
+        for e in frame2d_elem_indices:
+            if elem_type_tags[e] != ElementTypeTag.ForceBeamColumn2d:
+                continue
+            for local in range(elem_dof_offsets[e], elem_dof_offsets[e + 1]):
+                var dof = elem_dof_pool[local]
+                if constrained[dof] or mpc_slave_dof[dof]:
+                    transformed_force_beams.append(e)
+                    break
+        if has_element_loads or active_element_load_state.element_loads:
+            for e in model.assembly.frame3d_elem_indices:
+                if elem_type_tags[e] != ElementTypeTag.ForceBeamColumn3d:
+                    continue
+                ref section = typed_sections_by_id[typed_elements[e].section]
+                if (
+                    elem_geom_tags[e] != GeomTransfTag.Linear
+                    or typed_elements[e].thermal_beam
+                    or section.type != "FiberSection3d"
+                    or section.nd_fiber
+                    or section.mixed_fiber
+                ):
+                    continue
+                for local in range(elem_dof_offsets[e], elem_dof_offsets[e + 1]):
+                    var dof = elem_dof_pool[local]
+                    if constrained[dof] or mpc_slave_dof[dof]:
+                        transformed_spatial_force_beams.append(e)
+                        break
+    var transformation_beam_sweep = Frame2dAssemblyScratch()
+    var transformation_spatial_beam_sweep = Frame3dAssemblyScratch()
+    var active_transformed_force_beams: List[Int] = []
+    var active_transformed_spatial_force_beams: List[Int] = []
+    var support_step_increment: List[Float64] = []
+    if (
+        len(transformed_force_beams) > 0
+        and impose_support_displacements
+        and len(mats.supports.dofs) > 0
+    ):
+        support_step_increment.resize(total_dofs, 0.0)
     var refresh_step_element_load_cache = (
         not loads.has_uniform_excitation() and loads.has_reference_series() and has_element_loads
     )
     profile.open(PROFILE_FRAME_UNIAXIAL_COPY_RESET)
     reset_force_beam_column2d_scratch(force_beam_column2d_scratch)
     reset_frame3d_assembly_scratch(force_beam_column3d_scratch)
+    if local_frame_newmark or (mats.nodal_inertia_only and has_transformation_mpc):
+        force_beam_column2d_scratch.newmark_force.resize(len(typed_elements) * 6, 0.0)
+    if local_frame_newmark:
+        force_beam_column2d_scratch.newmark_tangent.resize(len(typed_elements) * 36, 0.0)
     profile.close(PROFILE_FRAME_UNIAXIAL_COPY_RESET)
     if need_acceleration_initial:
         zero_values(acceleration_initial, mats.nnz())
@@ -2776,6 +3422,8 @@ def run_transient_nonlinear(
             elem_uniaxial_offsets,
             elem_uniaxial_state_ids,
         )
+        if local_frame_newmark:
+            mats.force_beam_committed_tangent = force_beam_column2d_scratch.newmark_tangent.copy()
         copy_values(mats.k_comm, mats.assembler.values)
         mats.support_k_comm = mats.assembler.support_values.copy()
         _restore_asd_committed_rayleigh(
@@ -3208,10 +3856,19 @@ def run_transient_nonlinear(
 
         var committed_time = t
         t += dt if standard_newmark else integration.time_fraction * dt
+        # Domain::update publishes currentTime - committedTime as ops_Dt.
+        # Keep the requested dt for Newmark coefficients, but integrate rate
+        # materials over the actual increment of the domain clock.
+        var material_dt = (
+            t - committed_time if standard_newmark
+            and (has_rate_material or has_thermal_pendulum) else dt
+        )
         domain.set_asd_t3_damping_step(t, dt, time_series, time_series_values, time_series_times)
         shell_cache.update_asd_base_motion(t, time_series, time_series_values, time_series_times)
 
         if len(mats.supports.dofs) > 0:
+            if support_step_increment:
+                copy_float64_contiguous(support_step_increment, u, total_dofs)
             if not use_penalty:
                 mats.supports.save_committed_rates(v, a)
             mats.supports.update(t, time_series, time_series_values, time_series_times)
@@ -3237,6 +3894,8 @@ def run_transient_nonlinear(
                         slave.predict(
                             u, mpc_row_offsets[slave.dof], mpc_dof_pool, mpc_coeff_pool, free_index
                         )
+            for i in range(len(support_step_increment)):
+                support_step_increment[i] = u[i] - support_step_increment[i]
         if use_penalty:
             var factor = loads.reference_factor(t)
             mats.penalty.update_targets(
@@ -3248,26 +3907,35 @@ def run_transient_nonlinear(
                 add_shell_excitation_mass(mats.updating_shell_masses, excitation_mass, 1.0)
             loads.prepare_excitation(has_coupled_elements, F_ext_step)
             profile.open(PROFILE_FRAME_TIME_SERIES_EVAL)
-            loads.add_excitation_at(
-                t,
-                (
-                    Pointer(to=excitation_mass).as_imm() if len(excitation_mass)
-                    > 0 else Pointer(to=M_total).as_imm()
-                )[],
-                ndf,
-                has_transformation_mpc,
-                mpc_row_offsets,
-                mpc_dof_pool,
-                mpc_coeff_pool,
-                F_ext_step,
-                shell_cache.frame_masses,
-            )
+            if mats.local_standard_quad_up:
+                mats.local_quad_excitation.clear()
+                for motion in loads.excitations:
+                    var acceleration = uniform_excitation_acceleration(
+                        motion, t, time_series, time_series_values, time_series_times
+                    )
+                    mats.local_quad_excitation.append((motion.direction - 1, acceleration))
+            else:
+                loads.add_excitation_at(
+                    t,
+                    (
+                        Pointer(to=excitation_mass).as_imm() if len(excitation_mass)
+                        > 0 else Pointer(to=M_total).as_imm()
+                    )[],
+                    ndf,
+                    has_transformation_mpc,
+                    mpc_row_offsets,
+                    mpc_dof_pool,
+                    mpc_coeff_pool,
+                    F_ext_step,
+                    shell_cache.frame_masses,
+                )
             if len(loads.extra_plain) > 0:
                 loads.add_extra_plain_nodal(t, F_ext_step)
                 if has_element_loads:
                     active_element_load_state = loads.elements_at(t, 0.0)
                     invalidate_force_beam_column2d_load_cache(force_beam_column2d_scratch)
                     invalidate_frame3d_assembly_load_cache(force_beam_column3d_scratch)
+                    invalidate_frame3d_assembly_load_cache(transformation_spatial_beam_sweep)
             profile.close(PROFILE_FRAME_TIME_SERIES_EVAL)
         else:
             if loads.has_reference_series():
@@ -3282,8 +3950,9 @@ def run_transient_nonlinear(
         if refresh_step_element_load_cache:
             invalidate_force_beam_column2d_load_cache(force_beam_column2d_scratch)
             invalidate_frame3d_assembly_load_cache(force_beam_column3d_scratch)
+            invalidate_frame3d_assembly_load_cache(transformation_spatial_beam_sweep)
         _gather_from_free_simd(free, F_ext_step, P_ext_f)
-        if has_prescribed_loads:
+        if has_prescribed_loads and not mats.local_quad_full_rates:
             for i in range(free_count):
                 P_ext_f[i] += pressure_load[free[i]]
 
@@ -3299,7 +3968,7 @@ def run_transient_nonlinear(
         var attempt_broyden_count = primary_broyden_count
         var attempt_krylov_max_dim = primary_krylov_max_dim
         for attempt in range(retry_attempt_count):
-            force_beam_column3d_scratch.begin_transient_attempt()
+            force_beam_column3d_scratch.begin_attempt()
             if attempt > 0:
                 domain.revert_surface_and_transformation()
                 domain.restore_reduced_step_displacement(step_base, u_f, free_count)
@@ -3329,6 +3998,78 @@ def run_transient_nonlinear(
                 attempt_krylov_max_dim = default_krylov_max_dim(attempts[attempt].krylov_max_dim)
                 reaction_internal_current = False
                 reaction_probe_current = False
+
+            if transformed_force_beams:
+                active_transformed_force_beams.clear()
+                ref load_offsets = active_element_load_state.elem_load_offsets
+                for e in transformed_force_beams:
+                    if load_offsets[e] < load_offsets[e + 1]:
+                        active_transformed_force_beams.append(e)
+                    elif support_step_increment:
+                        for i in range(elem_dof_offsets[e], elem_dof_offsets[e + 1]):
+                            if support_step_increment[elem_dof_pool[i]] != 0.0:
+                                active_transformed_force_beams.append(e)
+                                break
+                if active_transformed_force_beams:
+                    # The constraint handler and Domain::update both read the
+                    # same nodal increment during the Newmark predictor.
+                    if support_step_increment:
+                        copy_values(
+                            force_beam_column2d_scratch.pending_displacement_increment,
+                            support_step_increment,
+                        )
+                    var update_sink = NullMatrixSink()
+                    _assemble_frame2d_native_soa_indices(
+                        model.assembly,
+                        domain.assembly,
+                        profile,
+                        active_element_load_state,
+                        active_transformed_force_beams,
+                        elem_dof_offsets,
+                        elem_dof_pool,
+                        1.0,
+                        u,
+                        force_beam_column2d_scratch,
+                        transformation_beam_sweep,
+                        assembly_scratch.dof_map6,
+                        assembly_scratch.u_elem6,
+                        k_flat_scratch,
+                        update_sink,
+                        F_int,
+                        record_events=False,
+                    )
+                    if support_step_increment:
+                        copy_values(
+                            force_beam_column2d_scratch.pending_displacement_increment,
+                            support_step_increment,
+                        )
+
+            if transformed_spatial_force_beams:
+                active_transformed_spatial_force_beams.clear()
+                ref load_offsets = active_element_load_state.elem_load_offsets
+                for e in transformed_spatial_force_beams:
+                    if load_offsets[e] < load_offsets[e + 1]:
+                        active_transformed_spatial_force_beams.append(e)
+                if active_transformed_spatial_force_beams:
+                    # The Transformation handler updates loaded spatial force
+                    # beams before the regular Domain::update sweep.
+                    transformation_spatial_beam_sweep.begin_attempt()
+                    var update_sink = NullMatrixSink()
+                    _assemble_frame3d_native_soa_indices(
+                        model.assembly,
+                        domain.assembly,
+                        profile,
+                        active_element_load_state,
+                        active_transformed_spatial_force_beams,
+                        elem_dof_offsets,
+                        elem_dof_pool,
+                        1.0,
+                        u,
+                        transformation_spatial_beam_sweep,
+                        update_sink,
+                        F_int,
+                        record_events=False,
+                    )
 
             shell_cache.continuum.update_beam_gt(u)
             var test_options = attempts[attempt].test_options
@@ -3415,9 +4156,9 @@ def run_transient_nonlinear(
                             v_trial[eq] = mats.supports.velocity[i]
                         if mats.supports.accelerations[i] >= 0:
                             a_trial[eq] = mats.supports.acceleration[i]
-                if len(domain.assembly.clients) or has_rocking:
+                if mats.local_quad_full_rates or len(domain.assembly.clients) or has_rocking:
                     domain.assembly.client_accel.resize(len(u), 0.0)
-                    if has_rocking:
+                    if mats.local_quad_full_rates or has_rocking:
                         copy_float64_contiguous(domain.assembly.client_accel, a, len(u))
                         mats.supports.apply(v, domain.assembly.client_accel)
                     _scatter_free_vector_to_full(free, a_trial, domain.assembly.client_accel)
@@ -3431,7 +4172,7 @@ def run_transient_nonlinear(
                             mpc_coeff_pool,
                             len(mats.supports.dofs) > 0,
                         )
-                if needs_trial_velocity:
+                if needs_trial_velocity or mats.local_quad_full_rates:
                     _scatter_free_vector_to_full(free, v_trial, v)
                     if has_transformation_mpc:
                         _enforce_mpc_values(
@@ -3483,6 +4224,16 @@ def run_transient_nonlinear(
                     not need_tangent_matrix
                     or attempt_algorithm_mode == NonlinearAlgorithmMode.ModifiedNewtonInitial
                 )
+                if iteration == 0:
+                    # Transformation enforces SPs and updates its transformed elements
+                    # before Domain::update evaluates the Newmark predictor again.
+                    for e in transformed_pm4sand_elements:
+                        ref entry = shell_cache.up_quads[shell_cache.up_quad_index[e]]
+                        var local_u = QuadUPVector(fill=0.0)
+                        var offset = elem_dof_offsets[e]
+                        for i in range(entry.dofs):
+                            local_u[i] = u[elem_dof_pool[offset + i]]
+                        entry.update_pm4sand_trial(local_u)
                 profile.open(PROFILE_FRAME_ASSEMBLE_STIFFNESS)
                 if runtime_metrics.enabled and not assembled_at_trial:
                     runtime_metrics.transient_iteration_sweeps += 1
@@ -3507,7 +4258,7 @@ def run_transient_nonlinear(
                         force_only_sink,
                         F_int,
                         v,
-                        dt,
+                        material_dt,
                         domain_time=t,
                     )
                 else:
@@ -3531,7 +4282,7 @@ def run_transient_nonlinear(
                         mats.assembler,
                         F_int,
                         v,
-                        dt,
+                        material_dt,
                         domain_time=t,
                     )
                     mats.assembler.capture_element_rayleigh = False
@@ -3552,7 +4303,17 @@ def run_transient_nonlinear(
                     or shell_cache.asd_update_failed(uniaxial_states)
                 ):
                     break
-                if has_transformation_mpc:
+                if has_transformation_mpc and len(force_beam_column2d_scratch.newmark_force):
+                    _collapse_frame_forces(
+                        model.assembly,
+                        force_beam_column2d_scratch.newmark_force,
+                        mpc_row_offsets,
+                        mpc_dof_pool,
+                        mpc_coeff_pool,
+                        mpc_force_work,
+                    )
+                    swap(F_int, mpc_force_work)
+                elif has_transformation_mpc:
                     profile.open(PROFILE_FRAME_CONSTRAINTS)
                     _collapse_vector_by_mpc_reusing(
                         F_int,
@@ -3777,21 +4538,50 @@ def run_transient_nonlinear(
                 mats.ssp_quad_up_rayleigh.update(
                     mats.assembler, shell_cache, elem_dof_offsets, elem_free_pool
                 )
-                var source_ordered = len(mats.source_ordered_elements) > 0
-                if mats.local_quad_up_newmark:
-                    _assemble_quad_up_newmark(
+                var form_source_frame_tangent = (
+                    local_frame_newmark
+                    and attempt_algorithm_mode != NonlinearAlgorithmMode.ModifiedNewtonInitial
+                    and acceleration_tangent != NewtonTangent.Initial
+                    and not is_weighted_newton(attempt_algorithm_tag)
+                )
+                var source_ordered = len(mats.source_ordered_elements) > 0 and (
+                    not local_frame_newmark or form_source_frame_tangent
+                )
+                if mats.local_quad_newmark:
+                    _assemble_quad_newmark(
+                        model.assembly,
+                        domain.assembly,
                         shell_cache,
                         elem_dof_offsets,
-                        elem_free_pool,
+                        elem_dof_pool,
+                        free,
                         u_f,
                         v_trial,
                         a_trial,
+                        v,
+                        domain.assembly.client_accel,
                         P_ext_f,
                         tangent_a,
                         tangent_v,
                         mats,
                         R_f,
                         True,
+                    )
+                elif local_frame_newmark:
+                    _assemble_force_beam_newmark(
+                        elem_dof_offsets,
+                        elem_dof_pool,
+                        elem_free_pool,
+                        force_beam_column2d_scratch,
+                        v_trial,
+                        v,
+                        a_trial,
+                        P_ext_f,
+                        tangent_a,
+                        tangent_v,
+                        mats,
+                        R_f,
+                        form_source_frame_tangent,
                     )
                 elif source_ordered:
                     _assemble_lumped_rocking_newmark(
@@ -4036,7 +4826,7 @@ def run_transient_nonlinear(
                                 tangent_u,
                             ):
                                 break
-                        elif mats.local_quad_up_newmark:
+                        elif mats.local_quad_newmark or form_source_frame_tangent:
                             if not try_factorize_pattern(
                                 backend, mats.pattern, mats.k_effective, runtime_metrics
                             ):
@@ -4260,6 +5050,7 @@ def run_transient_nonlinear(
                         free,
                         free_count,
                         t,
+                        material_dt,
                         has_zero_length_dampers,
                         v,
                         R_f,
@@ -4368,6 +5159,7 @@ def run_transient_nonlinear(
                             free,
                             free_count,
                             t,
+                            material_dt,
                             has_zero_length_dampers,
                             v,
                             R_f,
@@ -4609,7 +5401,7 @@ def run_transient_nonlinear(
                         sink,
                         F_int,
                         v,
-                        dt,
+                        material_dt,
                         domain_time=t,
                     )
 
@@ -4708,6 +5500,11 @@ def run_transient_nonlinear(
                         elem_free_pool,
                         mats.element_rayleigh_committed,
                         mats.element_rayleigh_support_committed,
+                    )
+                if local_frame_newmark:
+                    copy_values(
+                        mats.force_beam_committed_tangent,
+                        force_beam_column2d_scratch.newmark_tangent,
                     )
                 copy_values(mats.k_comm, mats.assembler.values)
                 mats.support_k_comm = mats.assembler.support_values.copy()

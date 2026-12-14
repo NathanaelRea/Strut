@@ -4,7 +4,7 @@ from std.os import abort
 
 from elements.axial_equilibrium import axial_equilibrium_beam, axial_equilibrium_section_base
 from elements.beam_loads import beam2d_basic_fixed_end_and_reactions, beam2d_thermal_load
-from elements.beam_integration import beam_integration_rule
+from elements.beam_integration import beam_integration_rule, tabulated_legendre_rule
 from elements.nd_beam_column import (
     nd_disp_beam_response,
     integrate_planar_beam_section,
@@ -25,6 +25,8 @@ from elements.utils import (
 from materials import UniMaterialDef, UniMaterialState
 from solver.run_case.input_types import ElementLoadInput
 from sections.thermal_profile2d import ThermalProfile2d
+from materials.uniaxial.steel01_thermal import steel01_thermal_properties
+from tag_types import UniMaterialTypeTag
 from sections.fiber2d import fiber_section2d_trial_resultants
 from sections import (
     FiberCell,
@@ -78,6 +80,46 @@ def _fiber_section2d_set_trial_from_offset(
     )
 
 
+def _steel_thermal_predictor(
+    mut section: FiberSection2dDef,
+    offset: Int,
+    profile: ThermalProfile2d,
+) -> Tuple[FiberSection2dResponse, Float64, Float64]:
+    # FiberSection2dThermal::getTemperatureStress uses the previous fiber
+    # tangents and the increment in free elongation. Its result is an
+    # element load, separate from the last converged section forces.
+    var base = offset - section.runtime_state_offset_base
+    if len(section.thermal_elongation) < section.runtime_state_count:
+        section.thermal_elongation.resize(section.runtime_state_count, 0.0)
+    var axial = 0.0
+    var moment = 0.0
+    var k11 = 0.0
+    var k12 = 0.0
+    var k22 = 0.0
+    var load = 0.0
+    var couple = 0.0
+    for i in range(section.fiber_count):
+        ref state = section.runtime_other_states.generic[base + i]
+        var area = section.nonlinear_area[i]
+        var y = section.nonlinear_y_rel[i]
+        var temperature = profile.temperature_at(y + section.y_bar)
+        var elongation = steel01_thermal_properties(
+            section.nonlinear_mat_defs[i], temperature
+        ).elongation
+        var delta = elongation - section.thermal_elongation[base + i]
+        section.thermal_elongation[base + i] = elongation
+        var stiffness = state.tangent_c * area
+        var force = state.sig_c * area
+        axial += force
+        moment -= force * y
+        k11 += stiffness
+        k12 -= stiffness * y
+        k22 += stiffness * y * y
+        load += stiffness * delta
+        couple -= stiffness * delta * y
+    return (FiberSection2dResponse(axial, moment, k11, k12, k22), load, couple)
+
+
 def planar_integrated_fiber_basic(
     mut section: FiberSection2dDef,
     mut uniaxial_states: List[UniMaterialState],
@@ -86,6 +128,7 @@ def planar_integrated_fiber_basic(
     xi: List[Float64],
     weights: List[Float64],
     basic: SectionVector,
+    mut thermal_load: SectionVector,
     initial: Bool = False,
     geometric: Bool = False,
     thermal: ThermalProfile2d = ThermalProfile2d(),
@@ -98,9 +141,28 @@ def planar_integrated_fiber_basic(
         )
     var result = NDSectionResponse()
     var count = section.fiber_count
+    var split_thermal_load = (
+        cooling_predictor
+        and thermal.count > 0
+        and not geometric
+        and count > 0
+        and len(section.other_nonlinear_indices) == count
+    )
+    if split_thermal_load:
+        for mat in section.nonlinear_mat_defs:
+            if mat.mat_type != UniMaterialTypeTag.Steel01Thermal:
+                split_thermal_load = False
+                break
     for i in range(len(xi)):
         var kin = planar_section_kinematics(xi[i], length, 0.0, 0.0, basic, geometric)
         ref e = kin[1]
+        var left = 6.0 * xi[i] - 4.0
+        var right = 6.0 * xi[i] - 2.0
+        var inv_length = 1.0 / length
+        if not geometric:
+            # DispBeamColumn2dThermal::update scales the sum of rotations.
+            e[0] = inv_length * basic[0]
+            e[1] = inv_length * (left * basic[1] + right * basic[2])
         var stiffness = SectionMatrix(fill=0.0)
         var force = SectionVector(fill=0.0)
         if initial:
@@ -117,6 +179,17 @@ def planar_integrated_fiber_basic(
             )
             force[0] = resultants[0]
             force[1] = resultants[1]
+        elif split_thermal_load:
+            var predictor = _steel_thermal_predictor(section, offset + i * count, thermal)
+            force[0] = predictor[0].axial_force
+            force[1] = predictor[0].moment_z
+            stiffness[0] = predictor[0].k11
+            stiffness[1] = predictor[0].k12
+            stiffness[7] = predictor[0].k22
+            thermal_load[0] += predictor[1] * weights[i]
+            var couple = predictor[2] * weights[i]
+            thermal_load[1] += left * couple
+            thermal_load[2] += right * couple
         else:
             var point = fiber_section2d_set_trial_from_offset(
                 section,
@@ -134,9 +207,29 @@ def planar_integrated_fiber_basic(
             stiffness[1] = point.k12
             stiffness[7] = point.k22
         stiffness[6] = stiffness[1]
-        integrate_planar_beam_section(
-            result, kin[0], force, stiffness, 2, length * weights[i], xi[i], geometric
-        )
+        if geometric:
+            integrate_planar_beam_section(
+                result, kin[0], force, stiffness, 2, length * weights[i], xi[i], geometric
+            )
+        else:
+            # Scale the section tangent before applying the two rotation
+            # factors. Keep the same order for the basic resisting moments.
+            var w = weights[i] * inv_length
+            var coupling = stiffness[1] * w
+            var bending = stiffness[7] * w
+            result.tangent[0] += stiffness[0] * w
+            result.tangent[1] += left * coupling
+            result.tangent[2] += right * coupling
+            result.tangent[6] += left * coupling
+            result.tangent[7] += left * (left * bending)
+            result.tangent[8] += left * (right * bending)
+            result.tangent[12] += right * coupling
+            result.tangent[13] += right * (left * bending)
+            result.tangent[14] += right * (right * bending)
+            var moment = force[1] * weights[i]
+            result.force[0] += force[0] * weights[i]
+            result.force[1] += left * moment
+            result.force[2] += right * moment
     return result^
 
 
@@ -235,7 +328,14 @@ def disp_beam_column2d_global_tangent_and_internal(
         abort("dispBeamColumn2d element state count mismatch")
     var xis: List[Float64] = []
     var weights: List[Float64] = []
-    beam_integration_rule(integration, num_int_pts, xis, weights)
+    if (
+        geom_transf in ["Corotational", "PDelta"]
+        and integration == "Legendre"
+        and num_int_pts <= 10
+    ):
+        tabulated_legendre_rule(num_int_pts, xis, weights)
+    else:
+        beam_integration_rule(integration, num_int_pts, xis, weights)
     if len(sec_def.axial_equilibrium) != 0:
         var instance = axial_equilibrium_section_base(sec_def, elem_state_offset)
         if (
@@ -270,7 +370,12 @@ def disp_beam_column2d_global_tangent_and_internal(
     var thermal = beam2d_thermal_load(
         element_loads, elem_load_offsets, elem_load_pool, elem_index, load_scale
     )
-    if integrated_shear or geometric or sec_def.nd_section or geom_transf == "Corotational":
+    if (
+        integrated_shear
+        or geometric
+        or sec_def.nd_section
+        or geom_transf in ["Corotational", "PDelta"]
+    ):
         var displacement = force_beam_column2d_basic_displacement(
             L, u_local, geom_transf == "Corotational"
         )
@@ -282,6 +387,15 @@ def disp_beam_column2d_global_tangent_and_internal(
             0.0,
             0.0,
         ]
+        var fixed_end = beam2d_basic_fixed_end_and_reactions(
+            element_loads,
+            elem_load_offsets,
+            elem_load_pool,
+            elem_index,
+            load_scale,
+            L,
+        )
+        var thermal_load = SectionVector(fill=0.0)
         var result = (
             planar_integrated_fiber_basic(
                 sec_def,
@@ -291,6 +405,7 @@ def disp_beam_column2d_global_tangent_and_internal(
                 xis,
                 weights,
                 basic,
+                thermal_load,
                 initial,
                 geometric,
                 thermal=thermal,
@@ -302,18 +417,23 @@ def disp_beam_column2d_global_tangent_and_internal(
                 sec_def.nd_section.value(), elem_state_offset, L, xis, weights, basic
             )
         )
-        var fixed_end = beam2d_basic_fixed_end_and_reactions(
-            element_loads,
-            elem_load_offsets,
-            elem_load_pool,
-            elem_index,
-            load_scale,
-            L,
-        )
+        # DispBeamColumn2dThermal::getTangentStiff uses the full section
+        # forces. Only getResistingForce subtracts the thermal increment.
         comptime for j in range(3):
             result.force[j] += fixed_end[j]
+            if geom_transf != "Corotational":
+                result.force[j] -= thermal_load[j]
         nd_beam2d_basic_to_global(
-            L, c, s, u_local, geom_transf, result, fixed_end, k_global_out, f_global_out
+            L,
+            c,
+            s,
+            u_local,
+            geom_transf,
+            result,
+            fixed_end,
+            k_global_out,
+            f_global_out,
+            thermal_load=(thermal_load[0], thermal_load[1], thermal_load[2]),
         )
         return
     var has_element_loads = (

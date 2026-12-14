@@ -69,6 +69,8 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
     var mass: List[Float64]
     var solid_mass: List[Float64]
     var damping: List[Float64]
+    var local_force: BrickUPVector
+    var local_tangent: List[Float64]
 
     def __init__(
         out self,
@@ -144,6 +146,8 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
         self.damping = []
         self.damping.resize(self.dofs * self.dofs, 0.0)
         self.mass = []
+        self.local_force = BrickUPVector(fill=0.0)
+        self.local_tangent = []
         if elem.type != "SSPbrickUP":
             var coords: List[ContinuumVector] = []
             for i in range(elem.node_count):
@@ -167,8 +171,8 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
                 var mass = material.rho * geometry.mass_weights[i]
                 self.solid_mass[32 * row + row] = mass
                 self.row_mass[row] = mass
-                self.external_force[row] = material.rho * geometry.body_weights[i] * self.body[axis]
-                var coupling = -0.125 * volume * geometry.gradient[i][axis]
+                self.external_force[row] = material.rho * self.body[axis] * geometry.body_weights[i]
+                var coupling = -(geometry.gradient[i][axis] * 0.125) * volume
                 for j in range(8):
                     var pressure = 4 * j + 3
                     self.damping[32 * row + pressure] = coupling
@@ -177,16 +181,21 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
         var porosity = elem.up_void_ratio / (1.0 + elem.up_void_ratio)
         var compressibility = -0.015625 * volume * porosity / elem.up_bulk
         for i in range(8):
+            var row_sum = 0.0
+            var row = 32 * (4 * i + 3)
             for j in range(8):
                 var stabilization = 0.0
                 for point in geometry.permeability_gradients:
+                    var product = 0.0
                     for axis in range(3):
-                        stabilization += (
-                            point.det * point.gradient[i][axis] * point.gradient[j][axis]
-                        )
-                self.mass[32 * (4 * i + 3) + 4 * j + 3] = (
-                    compressibility - elem.up_stabilization * stabilization
-                )
+                        product += point.gradient[i][axis] * point.gradient[j][axis]
+                    stabilization += product * (point.det * elem.up_stabilization)
+                if elem.up_lumped_mass:
+                    row_sum += stabilization
+                else:
+                    self.mass[row + 4 * j + 3] = compressibility - stabilization
+            if elem.up_lumped_mass:
+                self.mass[row + 4 * i + 3] = 8.0 * compressibility - row_sum
         self._form_fluid_terms()
 
     def _form_standard_matrices(mut self, bulk: Float64, lumped: Bool, solid_density: Float64):
@@ -281,25 +290,21 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
         for i in range(8):
             var row = 4 * i + 3
             self.external_force[row] = 0.0
+            var volume_density = geometry.volume * self.density
             for axis in range(3):
                 self.external_force[row] -= (
-                    geometry.volume
-                    * self.density
-                    * geometry.gradient[i][axis]
-                    * self.permeability[axis]
-                    * self.body[axis]
-                )
+                    volume_density * geometry.gradient[i][axis] * self.permeability[axis]
+                ) * self.body[axis]
             for j in range(8):
                 var coefficient = 0.0
                 for point in geometry.permeability_gradients:
+                    var product = 0.0
                     for axis in range(3):
-                        coefficient -= (
-                            point.det
-                            * point.gradient[i][axis]
-                            * self.permeability[axis]
-                            * point.gradient[j][axis]
+                        product += point.gradient[i][axis] * (
+                            self.permeability[axis] * (point.gradient[j][axis] * point.det)
                         )
-                self.damping[32 * row + 4 * j + 3] = coefficient
+                    coefficient += product
+                self.damping[32 * row + 4 * j + 3] = -coefficient
 
     def update_permeability(mut self, axis: String, value: Float64):
         if value < 0.0:
@@ -316,6 +321,14 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
         else:
             abort("permeability axis must be x, y, or z")
         self._form_fluid_terms()
+
+    @always_inline
+    def newmark_damping(self, index: Int, alpha_m: Float64, beta_k: Float64) -> Float64:
+        return (
+            alpha_m * self.solid_mass[index]
+            + beta_k * self.local_tangent[index]
+            + self.damping[index]
+        )
 
     def evaluate(
         mut self,
@@ -364,6 +377,11 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
             stress[i] += pressure
         self.porous.add_tangent(tangent)
         geometry.add_solid_response(stress, tangent, u, form_tangent, force, matrix)
+        if self.local_tangent:
+            self.local_force = force
+            if form_tangent:
+                for i in range(len(matrix)):
+                    self.local_tangent[i] = matrix[i]
 
     def record(
         self,

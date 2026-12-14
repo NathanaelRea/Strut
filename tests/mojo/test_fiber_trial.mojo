@@ -1,5 +1,7 @@
 from elements.force_beam_column2d import (
     ForceBeamColumn2dScratch,
+    _force_beam_column2d_corotational_basic_to_global,
+    force_beam_column2d_basic_displacement,
     force_beam_column2d_fiber_state_count,
     force_beam_column2d_global_tangent_and_internal,
 )
@@ -37,6 +39,8 @@ from sections.fiber_flat_history import (
 from sections.fiber2d import (
     FiberCell,
     _build_fiber_section2d_def,
+    _fiber_section2d_runtime_apply_steel01,
+    _ordered_section_flexibility,
     fiber_section2d_commit_from_offset,
     fiber_section2d_revert_trial_from_offset,
     fiber_section2d_runtime_alloc_instances,
@@ -60,7 +64,23 @@ from tag_types import UniMaterialTypeTag
 
 
 def main() raises:
+    # DGETRF/DGETRI in the pinned OpenBLAS. The pivoted block's two
+    # coupling terms differ by one ulp despite a symmetric tangent.
+    var pivoted = _ordered_section_flexibility(2.0, 7.0, 5.0)
+    assert_true(pivoted[0])
+    assert_equal(pivoted[1], -0.1282051282051282)
+    assert_equal(pivoted[2], 0.17948717948717946)
+    assert_equal(pivoted[3], 0.1794871794871795)
+    assert_equal(pivoted[4], -0.05128205128205128)
+    var regular = _ordered_section_flexibility(11.0, 3.0, 8.0)
+    assert_true(regular[0])
+    assert_equal(regular[1], 0.10126582278481013)
+    assert_equal(regular[4], 0.13924050632911392)
+    assert_false(_ordered_section_flexibility(0.0, 0.0, 1.0)[0])
+    assert_false(_ordered_section_flexibility(2.0, 4.0, 8.0)[0])
+
     _test_concrete02_without_tension()
+    _test_source_ordered_steel01()
     assert_equal(fiber_history_parse_cache_size("98304K\n"), 96 * 1024 * 1024)
     assert_equal(fiber_history_parse_cache_size("32M"), 32 * 1024 * 1024)
     assert_equal(fiber_history_parse_cache_size(""), 32 * 1024 * 1024)
@@ -151,6 +171,7 @@ def main() raises:
     _test_compact_section_caching()
     _test_force_beam_compatibility_retry()
     _test_force_beam_uses_accepted_section_response()
+    _test_force_beam_corotational_transform()
 
 
 def _check_compact_trial(point: FiberPointResponse, generic: UniMaterialState) raises:
@@ -841,3 +862,86 @@ def _test_force_beam_uses_accepted_section_response() raises:
                 assert_true(abs(result.axial_force + 6.0) < 1.0e-12)
 
     assert_true(abs(force[3] + 0.78) < 1.0e-12)
+
+
+def _test_force_beam_corotational_transform() raises:
+    # Local input and pinned OpenSeesPy output from the SteelFrame pushover.
+    var u: List[Float64] = [
+        -0.16247317580338355,
+        -6.252995061449836,
+        -0.030595840961127205,
+        -0.24163019064329905,
+        -11.164310384290989,
+        -0.012714904209633048,
+    ]
+    var basic = force_beam_column2d_basic_displacement(180.0, u, True)
+    assert_true(fiber_same_bits(basic[0], -0.01213719061220786))
+    assert_true(fiber_same_bits(basic[1], -0.0033055285740173877))
+    assert_true(fiber_same_bits(basic[2], 0.01457540817747677))
+
+    u = [0.0, 0.0, 0.0, 179.948241591871 - 180.0, -6.265703312536699, 0.0]
+    var tangent: List[List[Float64]] = []
+    var force: List[Float64] = []
+    _force_beam_column2d_corotational_basic_to_global(
+        180.0,
+        0.0,
+        1.0,
+        u,
+        91.8392530313931,
+        8446.965734514528,
+        6246.667512083305,
+        1641.5597145185889,
+        -1345.061894791346,
+        -672.5309473956721,
+        -1345.0618947913456,
+        32685.623393497837,
+        16342.81169674893,
+        -672.5309473956721,
+        16342.811696748928,
+        485291.29383831227,
+        (0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+        tangent,
+        force,
+    )
+    assert_true(fiber_same_bits(tangent[1][1], 1640.4039921831488))
+    assert_true(fiber_same_bits(tangent[4][1], -1640.4039921831488))
+
+
+def _test_source_ordered_steel01() raises:
+    var steel = UniMaterialDef(
+        UniMaterialTypeTag.Steel01,
+        50.0,
+        29000.0,
+        0.01,
+        0.0,
+        1.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+    )
+    var fibers: List[FiberCell] = [FiberCell(0.0, 0.0, 1.0, 0)]
+    var materials: List[UniMaterialDef] = [steel]
+    var section = _build_fiber_section2d_def(0, 1, 0.0, fibers, materials)
+    var offset = fiber_section2d_runtime_alloc_instances(section, 1)
+    section.reference_order = True
+    var states: List[UniMaterialState] = []
+    # OpenSees 3.8.0 testUniaxialMaterial commits each setStrain call.
+    var strain: List[Float64] = [0.00047, 0.00176, 0.00221, 0.00199, -0.0015, -0.003, -0.0028]
+    var stress: List[Float64] = [
+        13.629999999999999,
+        50.0104,
+        50.1409,
+        43.7609,
+        -49.935,
+        -50.37,
+        -44.56999999999999,
+    ]
+    var tangent: List[Float64] = [29000.0, 290.0, 290.0, 29000.0, 290.0, 290.0, 29000.0]
+    for i in range(len(strain)):
+        _fiber_section2d_runtime_apply_steel01(steel, section, 0, strain[i])
+        assert_equal(section.runtime_sig_t[0], stress[i])
+        assert_equal(section.runtime_tangent_t[0], tangent[i])
+        fiber_section2d_commit_from_offset(section, states, offset, 1)

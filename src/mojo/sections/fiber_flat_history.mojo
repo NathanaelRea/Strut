@@ -134,7 +134,7 @@ def _fiber_strain[
     var y = sites.y.unsafe_ptr().unsafe_load[width=lanes, alignment=1](i)
     comptime if is_3d:
         var z = sites.z.unsafe_ptr().unsafe_load[width=lanes, alignment=1](i)
-        return Value(deformation[0]) + z * Value(deformation[1]) - y * Value(deformation[2])
+        return Value(deformation[0]) - y * Value(deformation[2]) + z * Value(deformation[1])
     else:
         return Value(deformation[0]) - y * Value(deformation[2])
 

@@ -8,6 +8,7 @@ from elements.rocking_bc_distribution import (
     RockingSample,
     redistribute_rocking_interval,
 )
+from std.collections import Array
 from std.math import sqrt
 from materials.drucker_prager import (
     DruckerPragerDefinition,
@@ -28,6 +29,7 @@ from elements.continuum import (
     prepare_continuum,
 )
 from materials.multi_yield import SoilTangent, SoilTensor, SoilVector
+from materials.pm4sand import pm4sand_definition
 from materials.pressure_depend_multi_yield import (
     PressureDependMultiYieldDef,
     PressureDependMultiYieldState,
@@ -36,6 +38,7 @@ from materials.pressure_depend_multi_yield_02 import PressureDependMultiYield02P
 from elements.quad4 import QuadPoint, QuadVector, quad4_plane_tangent
 from std.testing import assert_almost_equal, assert_equal, assert_false, assert_true
 from elements.quad_up import QuadUPVector
+from elements.ssp_brick_up import BrickCoordinates, SpatialVector, SSPBrickUPGeometry
 from solver.assembly.quad_up_cache import QuadUPAssemblyEntry
 from solver.run_case.input_types import ElementInput, MaterialInput, NodeInput
 
@@ -137,7 +140,10 @@ def main() raises:
     test_quad4_plane_response()
     test_drucker_prager_history()
     test_sspbrick_warped_mass()
+    test_sspbrick_up_warped_stabilization()
     test_pdmy02_stationary_stage_entry()
+    test_pdmy02_rejected_trial_preserves_damage()
+    test_ssp_quad_up_pm4sand_response()
     test_nine_four_quad_up_body_force_accumulation()
     for kind in [
         "stdBrick",
@@ -224,8 +230,35 @@ def test_sspbrick_warped_mass() raises:
         assert_almost_equal(element.body_force[3 * a], 6.12, atol=1.0e-12)
 
 
-def test_pdmy02_stationary_stage_entry() raises:
-    var material = PressureDependMultiYieldDef(
+def test_sspbrick_up_warped_stabilization() raises:
+    # A distorted brick exercises the coupled hourglass and enhanced modes.
+    var coordinates = BrickCoordinates(
+        SpatialVector(0.11, 0.22, 0.33),
+        SpatialVector(1.13, 0.27, 0.25),
+        SpatialVector(1.23, 1.17, 0.27),
+        SpatialVector(-0.07, 1.19, 0.35),
+        SpatialVector(0.21, 0.15, 1.57),
+        SpatialVector(1.25, 0.20, 1.25),
+        SpatialVector(1.03, 1.19, 1.31),
+        SpatialVector(-0.25, 1.19, 1.22),
+    )
+    var tangent = SoilTangent(fill=0.0)
+    var shear = 1.3e5
+    var lame = 2.6e5 - 2.0 * shear / 3.0
+    tangent[0] = 2.0 * shear + lame
+    tangent[1] = lame
+    tangent[21] = shear
+    var geometry = SSPBrickUPGeometry(coordinates, tangent)
+    # OpenSees 3.8.0 SSPbrickUP::GetStab, including the u-p DOF stride here.
+    assert_almost_equal(geometry.volume, 1.1725228333333333, atol=1.0e-15)
+    assert_almost_equal(geometry.gradient[4][1], -0.28221198819582327, atol=1.0e-15)
+    assert_almost_equal(geometry.stabilization[0], 24658.84834854977, atol=2.0e-11)
+    assert_almost_equal(geometry.stabilization[2 * 32 + 13], 2569.8875333019273, atol=4.0e-12)
+    assert_almost_equal(geometry.stabilization[17 * 32 + 2], 158.33333894926227, atol=4.0e-12)
+
+
+def _pdmy02_test_material() -> PressureDependMultiYieldDef:
+    return PressureDependMultiYieldDef(
         60000.0,
         160000.0,
         31.0,
@@ -251,6 +284,10 @@ def test_pdmy02_stationary_stage_entry() raises:
         1.0,
         PressureDependMultiYield02Parameters(True, 5.0, 0.0, 0.27, 1.0, 0.0),
     )
+
+
+def test_pdmy02_stationary_stage_entry() raises:
+    var material = _pdmy02_test_material()
     var state = PressureDependMultiYieldState(material)
     # The committed tensors come from element 8, integration point 2,
     # at the end of elastic gravity in the compliant 9_4_QuadUP column.
@@ -277,6 +314,28 @@ def test_pdmy02_stationary_stage_entry() raises:
     assert_equal(state._active_t, 0)
     assert_almost_equal(tangent[0], 9569.398272598639, atol=1.0e-9)
     assert_almost_equal(tangent[21], 2392.3495681496597, atol=1.0e-9)
+
+
+def test_pdmy02_rejected_trial_preserves_damage() raises:
+    var material = _pdmy02_test_material()
+    var state = PressureDependMultiYieldState(material)
+    var confined = SoilVector(-0.0001, -0.0001, -0.0001, 0.0, 0.0, 0.0)
+    state.set_trial_strain(material, 0, confined)
+    state.commit(0)
+
+    # Seed the values written by a rejected contraction trial. The next
+    # trial restores the committed phase-zone strain and keeps the damage.
+    state._history02_t.damage = 0.75
+    state._history02_t.max_dilative_strain = 0.01
+    state.set_trial_strain(material, 1, confined)
+    assert_equal(state._history02_t.damage, 0.75)
+    assert_equal(state._history02_t.max_dilative_strain, 0.0)
+
+    state._history02_t.damage = 0.5
+    state._history02_t.max_dilative_strain = 0.02
+    state.revert()
+    assert_equal(state._history02_t.damage, 0.5)
+    assert_equal(state._history02_t.max_dilative_strain, 0.0)
 
 
 def test_rocking_open_interval_preserves_committed_toe_offset() raises:
@@ -446,6 +505,52 @@ def test_rocking_retry_after_restored_state_probe() raises:
         assert_equal(element.trial_width[i], no_probe.trial_width[i])
     for i in range(len(stiffness)):
         assert_equal(stiffness[i], unprobed_stiffness[i])
+
+
+def test_ssp_quad_up_pm4sand_response() raises:
+    var nodes: List[NodeInput] = [
+        NodeInput(1, 0.0, 0.0, 0.0, False),
+        NodeInput(2, 1.0, 0.0, 0.0, False),
+        NodeInput(3, 1.0, 1.0, 0.0, False),
+        NodeInput(4, 0.0, 1.0, 0.0, False),
+    ]
+    var element = ElementInput()
+    element.type = "SSPquadUP"
+    element.node_count = 4
+    element.dof_count = 12
+    element.thickness = 1.0
+    element.up_bulk = 2.2e6
+    var material = MaterialInput()
+    material.type = "PM4Sand"
+    material.rho = 1.42
+    var parameters = Array[Float64, 28](fill=-1.0)
+    parameters[0] = 0.5
+    parameters[1] = 476.0
+    parameters[2] = 0.53
+    parameters[3] = material.rho
+    parameters[4] = 101.325
+    parameters[15] = 1.0 / 3.0
+    parameters[24] = 5.0
+    parameters[25] = 0.0
+    parameters[26] = 1.0e-8
+    parameters[27] = 1.0e-8
+    material.pm4sand = pm4sand_definition(parameters)
+    var cache = QuadUPAssemblyEntry(0, element, nodes, [0, 1, 2, 3], 0, material, [], [])
+    var u = QuadUPVector(fill=0.0)
+    var force = QuadUPVector(fill=0.0)
+    var tangent: List[Float64] = []
+    cache.evaluate([], [], u, True, force, tangent)
+    # OpenSees uses the material's initial tangent in the hourglass matrix.
+    assert_equal(tangent[0], 64307.6)
+
+    u[6] = 7.0000000000001e-05
+    u[7] = -0.0010503369663932064
+    u[9] = 7.5000000000001e-05
+    u[10] = u[7]
+
+    # OpenSees 3.8.0 at step 164 of the PM4Sand cyclic calibration.
+    # Grouping contributions by node changes this shear strain.
+    assert_equal(cache.point_strain(0, u)[3], 7.2500000000001e-05)
 
 
 def test_nine_four_quad_up_body_force_accumulation() raises:

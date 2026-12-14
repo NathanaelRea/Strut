@@ -1,7 +1,12 @@
-from solver.generalized_eigen import dense_generalized_modes, sorted_eigen_indices
-from solver.rocking_arpack import has_rocking_arpack, solve_rocking_arpack
+from solver.generalized_eigen import (
+    dense_generalized_modes,
+    full_gen_lapack_modes,
+    has_full_gen_lapack,
+    sorted_eigen_indices,
+)
+from solver.rocking_arpack import has_band_arpack, has_rocking_arpack, solve_rocking_arpack
 from solver.reorder import single_rank_equations
-from tag_types import NumbererTag
+from tag_types import AnalysisSystemTag, NumbererTag
 from std.collections import Dict
 from elements import ForceBeamColumn2dScratch, reset_force_beam_column2d_scratch
 from solver.run_case.recorder import RecorderTarget, recorder_filename
@@ -28,6 +33,7 @@ from solver.profile import AnalysisProfile
 from solver.run_case.input_types import RecorderInput
 from solver.assembly.context import ActiveElementLoadState, AssemblyScratch
 from solver.run_case.session import SessionModes
+from solver.run_case.linear_solver_backend import _detect_band_half_width_from_elem_free_map
 
 from solver.run_case.helpers import (
     _append_output,
@@ -150,6 +156,9 @@ def _assemble_sparse_modal_matrices(
     var force_beam_column3d_scratch = Frame3dAssemblyScratch()
     reset_force_beam_column2d_scratch(force_beam_column2d_scratch)
     reset_frame3d_assembly_scratch(force_beam_column3d_scratch)
+    force_beam_column3d_scratch.main.corotational_states = (
+        domain.frame3d_scratch.main.corotational_states.copy()
+    )
     # ForceBeamColumn2d::getTangentStiff reads the stored basic tangent.
     force_beam_column2d_scratch.reuse_trial_state = True
     var assembly_scratch = AssemblyScratch()
@@ -449,6 +458,9 @@ def run_modal_eigen(
     stage_constrained: Optional[Pointer[List[Bool], ImmUntrackedOrigin]] = None,
     rocking_arpack: Bool = False,
     arpack_selection: Bool = True,
+    full_gen_lapack: Bool = False,
+    system_tag: Int = AnalysisSystemTag.Unknown,
+    numberer_tag: Int = NumbererTag.Plain,
 ) raises -> List[Float64]:
     ref id_to_index = model.assembly.id_to_index
     var ndf = model.assembly.ndf
@@ -485,7 +497,31 @@ def run_modal_eigen(
     )
     var sparse_modes = SparseEigenModes()
     var solved_modes: List[List[Float64]] = []
-    var use_reference_arpack = (
+    var planar_force_frame = (
+        ndm == 2
+        and not has_transformation_mpc
+        and len(model.assembly.frame2d_elem_indices) == len(model.assembly.typed_elements)
+        and ElementTypeTag.ForceBeamColumn2d in model.assembly.elem_type_tags
+    )
+    var spatial_force_frame = (
+        ndm == 3 and ElementTypeTag.ForceBeamColumn3d in model.assembly.elem_type_tags
+    )
+    var band_arpack = (
+        arpack_selection
+        and system_tag == AnalysisSystemTag.BandGeneral
+        and (planar_force_frame or spatial_force_frame)
+        and not standard
+        and not largest
+        and not stage_free
+        and modal_num_modes < free_count
+        and has_band_arpack()
+    )
+    if band_arpack:
+        for element in model.assembly.typed_elements:
+            if element.rho != 0.0:
+                band_arpack = False
+                break
+    var use_rocking_arpack = (
         rocking_arpack
         and not standard
         and not largest
@@ -495,9 +531,12 @@ def run_modal_eigen(
         and len(shell_cache.continuum.rocking_entries) > 0
         and has_rocking_arpack()
     )
+    var use_reference_arpack = use_rocking_arpack or band_arpack
+    var use_full_gen_lapack = full_gen_lapack and not standard and has_full_gen_lapack()
     var use_sparse = False
     if (
         not use_reference_arpack
+        and not use_full_gen_lapack
         and not standard
         and not largest
         and sparse_eigen_applies(free_count, modal_num_modes)
@@ -522,18 +561,21 @@ def run_modal_eigen(
         for i in range(modal_num_modes):
             order.append(i)
     else:
-        if use_reference_arpack:
+        if use_rocking_arpack:
             shell_cache.continuum.use_committed_rocking_tangent(True)
         var K = assemble_global_stiffness_typed[
-            use_cached_frame2d_tangent=True, use_sfi_mvlem_current_tangent=True
+            use_cached_frame2d_tangent=True,
+            use_sfi_mvlem_current_tangent=True,
+            use_corot_truss_tangent=True,
         ](
             model.assembly,
             domain.assembly,
             u,
             active_element_loads,
             1.0,
+            corotational_states=domain.frame3d_scratch.main.corotational_states,
         )
-        if use_reference_arpack:
+        if use_rocking_arpack:
             shell_cache.continuum.use_committed_rocking_tangent(False)
         if has_transformation_mpc:
             K = _collapse_matrix_by_mpc(K, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool)
@@ -593,6 +635,7 @@ def run_modal_eigen(
                 M_ff,
             )
             var has_mass = False
+            var mass_is_diagonal = True
             for i in range(free_count):
                 M_f[i] = M_ff[i][i]
                 if M_f[i] > max_mass:
@@ -600,19 +643,29 @@ def run_modal_eigen(
                 for j in range(free_count):
                     if M_ff[i][j] != 0.0:
                         has_mass = True
+                        if band_arpack and mass_is_diagonal and i != j:
+                            # Symmetric slave masses can leave roundoff after projection.
+                            # Scale it by the Cauchy bound for the two mass coordinates.
+                            var roundoff = 2.220446049250313e-16 * sqrt(abs(M_ff[i][i]))
+                            roundoff *= sqrt(abs(M_ff[j][j]))
+                            mass_is_diagonal = abs(M_ff[i][j]) <= roundoff
             if not has_mass:
                 raise Error("modal_eigen requires masses on free dofs")
-            if use_reference_arpack:
-                var graph_order = single_rank_equations(
-                    NumbererTag.ParallelRCM,
-                    model.assembly.typed_nodes,
-                    model.assembly.typed_elements,
-                    ndf,
-                    model.free_index,
-                    False,
-                    [],
-                )
-                var numbering = graph_order[0].copy()
+            if use_reference_arpack or use_full_gen_lapack:
+                var numbering = free.copy()
+                var numbers = free_index.copy()
+                if use_rocking_arpack or numberer_tag == NumbererTag.RCM:
+                    var graph_order = single_rank_equations(
+                        NumbererTag.ParallelRCM if use_rocking_arpack else numberer_tag,
+                        model.assembly.typed_nodes,
+                        model.assembly.typed_elements,
+                        ndf,
+                        free_index,
+                        False,
+                        [],
+                    )
+                    numbering = graph_order[0].copy()
+                    numbers = graph_order[1].copy()
                 var k_ordered = _zero_dense_matrix(free_count, free_count)
                 var m_ordered = _zero_dense_matrix(free_count, free_count)
                 for i in range(free_count):
@@ -621,16 +674,45 @@ def run_modal_eigen(
                         var col = free_index[numbering[j]]
                         k_ordered[i][j] = K_ff[row][col]
                         m_ordered[i][j] = M_ff[row][col]
-                var modes = solve_rocking_arpack(k_ordered, m_ordered, modal_num_modes)
-                eigvals_raw = modes[0].copy()
-                order = []
-                for k in range(modal_num_modes):
-                    order.append(k)
-                    var shape = List[Float64](length=free_count, fill=0.0)
-                    for i in range(free_count):
-                        shape[free_index[numbering[i]]] = modes[1][k][i]
-                    solved_modes.append(shape^)
-            elif not reciprocal_eigenvalues:
+                try:
+                    var modes: Tuple[List[Float64], List[List[Float64]]]
+                    if use_full_gen_lapack:
+                        modes = full_gen_lapack_modes(k_ordered, m_ordered, modal_num_modes)
+                    elif band_arpack:
+                        var width = _detect_band_half_width_from_elem_free_map(
+                            model.assembly.elem_dof_offsets,
+                            build_elem_free_pool(model.assembly.elem_dof_pool, numbers),
+                        )
+                        width = max(
+                            width,
+                            model.assembly.truss_equation_half_width(
+                                numbers, has_transformation_mpc, mpc_row_offsets, mpc_dof_pool
+                            ),
+                        )
+                        if has_transformation_mpc:
+                            # Condensed slave rows can couple retained equations
+                            # outside the original elements' equation spans.
+                            for i in range(free_count):
+                                for j in range(free_count):
+                                    if k_ordered[i][j] != 0.0:
+                                        width = max(width, abs(i - j))
+                        modes = solve_rocking_arpack[banded=True](
+                            k_ordered, m_ordered, modal_num_modes, width, mass_is_diagonal
+                        )
+                    else:
+                        modes = solve_rocking_arpack(k_ordered, m_ordered, modal_num_modes)
+                    eigvals_raw = modes[0].copy()
+                    order = []
+                    for k in range(modal_num_modes):
+                        order.append(k)
+                        var shape = List[Float64](length=free_count, fill=0.0)
+                        for i in range(free_count):
+                            shape[free_index[numbering[i]]] = modes[1][k][i]
+                        solved_modes.append(shape^)
+                except error:
+                    if not band_arpack and not use_full_gen_lapack:
+                        raise error^
+            if len(solved_modes) == 0 and not reciprocal_eigenvalues:
                 var msmall = 1.0e-10
                 var mass_floor = max_mass * 1.0e-12
                 if mass_floor <= 0.0:
@@ -641,7 +723,7 @@ def run_modal_eigen(
                     if M_f[i] <= 0.0:
                         M_f[i] = mass_floor
                     M_ff[i][i] = M_f[i]
-            if not use_reference_arpack:
+            if len(solved_modes) == 0:
                 try:
                     if reciprocal_eigenvalues:
                         factor = _cholesky_factor_dense_spd(K_ff)

@@ -1,3 +1,4 @@
+from std.ffi import external_call
 from std.math import sqrt
 from std.os import abort
 from std.utils import StaticTuple
@@ -34,12 +35,23 @@ def steel01_thermal_properties(
         var proportional = StaticTuple[Float64, 12](
             1.0, 0.807, 0.613, 0.42, 0.36, 0.18, 0.075, 0.05, 0.0375, 0.025, 0.0125, 0.0
         )
+        # Steel01Thermal specifies the reductions per 100-degree interval.
+        # Multiply by the temperature change before dividing by 100.
+        var modulus_loss = StaticTuple[Float64, 11](
+            0.1, 0.1, 0.1, 0.1, 0.29, 0.18, 0.04, 0.0225, 0.0675 - 0.045, 0.045 - 0.0225, 0.0225
+        )
+        var yield_loss = StaticTuple[Float64, 11](
+            0.0, 0.0, 0.0, 0.22, 0.31, 0.24, 0.12, 0.05, 0.02, 0.02, 0.02
+        )
         var interval = Int(temperature / 100.0) - 1
-        var fraction = (temperature - Float64(interval + 1) * 100.0) / 100.0
-        modulus_factor = modulus[interval] + fraction * (modulus[interval + 1] - modulus[interval])
-        yield_factor = strength[interval] + fraction * (strength[interval + 1] - strength[interval])
-        proportional_factor = proportional[interval] + fraction * (
-            proportional[interval + 1] - proportional[interval]
+        if temperature == Float64(interval + 1) * 100.0:
+            interval -= 1
+        var delta = temperature - Float64(interval + 1) * 100.0
+        modulus_factor = modulus[interval] - delta * modulus_loss[interval] / 100.0
+        yield_factor = strength[interval] - delta * yield_loss[interval] / 100.0
+        proportional_factor = (
+            proportional[interval]
+            - delta * (proportional[interval] - proportional[interval + 1]) / 100.0
         )
 
     var elongation = 1.52466e-20
@@ -75,12 +87,18 @@ struct _Steel01ThermalEnvelope(Copyable, Movable):
         self.a = span * (span + self.c / self.modulus)
 
     def sample(self, index: Int) -> Tuple[Float64, Float64]:
-        var strain = self.proportional_strain + Float64(index) * self.increment
+        # Steel01Thermal constructs a 500-segment envelope. Its segment
+        # slope is sensitive to rounding of the two end strains.
+        var strain = (
+            self.proportional_strain + Float64(index) * (0.02 - self.proportional_strain) / 500.0
+        )
         var distance = 0.02 - strain
         var stress = (
             self.proportional_stress
             - self.c
-            + self.b / sqrt(self.a) * sqrt(self.a - distance * distance)
+            + self.b
+            / sqrt(self.a)
+            * external_call["pow", Float64](self.a - distance * distance, Float64(0.5))
         )
         return (strain, stress)
 
@@ -98,16 +116,22 @@ struct _Steel01ThermalEnvelope(Copyable, Movable):
         var b = self.sample(high)
         var plastic_a = a[0] - a[1] / self.modulus
         var plastic_b = b[0] - b[1] / self.modulus
-        return a[0] + (plastic_strain - plastic_a) * (b[0] - a[0]) / (plastic_b - plastic_a)
+        return a[0] + (plastic_strain - plastic_a) / (plastic_b - plastic_a) * (b[0] - a[0])
 
     def stress_and_tangent(self, strain: Float64) -> Tuple[Float64, Float64]:
         var segment = 0
         if strain >= self.proportional_strain and strain <= 0.02:
             segment = min(Int((strain - self.proportional_strain) / self.increment), 499)
+            # The reference scans downward, choosing the lower segment
+            # when the strain lies exactly on a shared endpoint.
+            if segment > 0 and self.sample(segment)[0] >= strain:
+                segment -= 1
+            elif segment < 499 and self.sample(segment + 1)[0] < strain:
+                segment += 1
         var a = self.sample(segment)
         var b = self.sample(segment + 1)
         var tangent = (b[1] - a[1]) / (b[0] - a[0])
-        return (a[1] + tangent * (strain - a[0]), abs(tangent))
+        return (a[1] + (b[1] - a[1]) * (strain - a[0]) / (b[0] - a[0]), abs(tangent))
 
 
 def steel01_thermal_set_trial(

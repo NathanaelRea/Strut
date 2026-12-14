@@ -41,6 +41,20 @@ uv run python tests/validation/openseespy_oracle.py elastic_truss --backend stru
 uv run pytest -q -rs tests/validation/test_openseespy_parity.py
 ```
 
+Set `STRUT_LAPACK_LIBRARY` before starting Strut to use a particular LP64
+LAPACK shared library. For frame models this also selects OpenSees's order
+of operations for the supported beam and band solves. In particular, the
+2D force and P-Delta displacement beams sum individual fiber contributions
+in input order. The native path combines fibers at the same depth and uses
+SIMD reductions. The two paths can diverge after yielding.
+
+The Tcl parity harness sets this variable to the pinned OpenBLAS library.
+The default benchmarks use the native frame path. The Python documentation
+parity suite uses the Netlib
+3.9 BLAS and LAPACK shared libraries to match OpenSeesPy. Set the library
+search path to include the corresponding Netlib BLAS directory when running
+an independent comparison.
+
 Use `--backend openseespy.opensees --compare` to check a regenerated case.
 Record behavior that only the wheel shows in
 [openseespy-bugs.md](openseespy-bugs.md).
@@ -658,6 +672,9 @@ and element forces through file recorders.
 
 - `source_url` identifies the published model. Use a versioned URL when the upstream source has a pinned tag or commit.
 - `reference` records the publication or model citation when available.
+- `reference_zero_fill` selects zero-filled allocations in the pinned
+  OpenSees process for examples that read uninitialized material history.
+  It leaves the native process and comparison tolerances unchanged.
 - `enabled` controls inclusion in the default suite. Use `disabled_reason` to record the features or parity checks that block a disabled case.
 - `tcl_source_version` identifies the Tcl dialect used by a published script
   when it needs an upgrade. `tcl_upgrade_note` records the rewrites that apply
@@ -740,8 +757,10 @@ upgrade under `3.7.1` so both existing dialects pick it up automatically.
   number and parameter name. The pinned binary uses
   OpenBLAS `DGELS` for the KrylovNewton least-squares step, and swapping
   that routine alone reproduces the difference from the 3.7.1 reference
-  build. The case is disabled because late-lift shear stresses exceed the
-  existing parity tolerance. For `PressureIndependMultiYield`, the OPS
+  build. The enabled case also needs the pinned SuperLU build and
+  `STRUT_SUPERLU_REUSE_TREE=1`, selected by the Tcl parity runner. This
+  reproduces the reference's inaccurate solve after element removal.
+  Ordinary runs compute a fresh elimination tree after a resize. For `PressureIndependMultiYield`, the OPS
   parser requires friction angle, reference pressure, and pressure exponent.
   The legacy Tcl parser defaults them to 0, 100, and 0. [Quad parameter routing](https://github.com/OpenSees/OpenSees/blob/v3.8.0/SRC/element/fourNodeQuad/FourNodeQuad.cpp) · [KrylovNewton](https://github.com/OpenSees/OpenSees/blob/v3.8.0/SRC/analysis/algorithm/equiSolnAlgo/KrylovNewton.cpp) · [Tcl material parser](https://github.com/OpenSees/OpenSees/blob/v3.8.0/SRC/material/nD/TclModelBuilderNDMaterialCommand.cpp)
 

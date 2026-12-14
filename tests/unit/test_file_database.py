@@ -55,7 +55,8 @@ def _legacy_header(prefix):
     prefix.with_suffix(".IDs.15.12").write_bytes(header[:-8])
 
 
-def test_native_file_database_persistence(tmp_path):
+@pytest.mark.parametrize("previous_3d_model", [False, True])
+def test_native_file_database_persistence(tmp_path, previous_3d_model):
     from openseespy import opensees as reference
 
     from strut import opensees as actual
@@ -94,8 +95,16 @@ def test_native_file_database_persistence(tmp_path):
     for ops, prefix in [(actual, original), (reference, written)]:
         ops.wipe()
         try:
+            if previous_3d_model:
+                ops.model("basic", "-ndm", 3, "-ndf", 6)
+                ops.wipe()
             ops.database("File", str(prefix))
             assert ops.restore(12) is None
+            if previous_3d_model:
+                assert ops.getNDM() == [3]
+                assert ops.getNDF() == [6]
+                assert ops.getNDM(2) == [2]
+                assert ops.getNDF(2) == [2]
             assert ops.getTime() == pytest.approx(0.5)
             assert ops.getNodeTags() == [1, 2]
             assert ops.getEleTags() == [1]

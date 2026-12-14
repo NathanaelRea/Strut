@@ -175,7 +175,7 @@ jobs:
         with:
           reference: "true"
       - name: Install SuiteSparse AMD
-        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libamd3
+        run: .github/scripts/install_runtime_numerics.sh --amd-only
       - run: uv run pytest -q -n 4 --dist=loadfile -m self_compiling_mojo tests/unit --durations=15
 
   tests:

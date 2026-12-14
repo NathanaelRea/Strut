@@ -12,9 +12,10 @@ from .commands.file_database_model import (
 )
 from .commands.analysis import empty_analysis_response, read_analyze_time
 from .commands.mass import read_mass
+from .commands.loads import handle as loads
 from .commands.model import is_basic_model
 from engine_api.builder.mass import add_mass
-from engine_api.builder.modal import rocking_arpack_configured, solve_eigen
+from engine_api.builder.modal import configure_modal_solver, solve_eigen
 from std.collections import Set
 from std.math import isfinite, sqrt
 from std.pathlib import Path
@@ -137,6 +138,7 @@ struct OpenSeesSession:
     var integrator_changed: Bool
     var pattern_changed: Bool
     var frozen_loads: Bool
+    var frozen_plain_pattern: Int
     var recorder_changed: Bool
     var known_series: Set[Int]
     var changed_process_series: Set[Int]
@@ -150,7 +152,7 @@ struct OpenSeesSession:
     var database_tags: FileDatabaseTags
     var database_registered: Bool
     var restored_database: Bool
-    var recovered_builder_dimensions: Bool
+    var interpreter_dimensions: Optional[Tuple[Int, Int]]
     var elements: Dict[Int, String]
     var reactions: Dict[Int, List[Float64]]
     var committed_node_edits: Dict[Int, List[Float64]]
@@ -183,7 +185,7 @@ struct OpenSeesSession:
         self.database_tags = FileDatabaseTags()
         self.database_registered = False
         self.restored_database = False
-        self.recovered_builder_dimensions = False
+        self.interpreter_dimensions = None
         self.commands = CommandState(scoped_patterns)
         self.preanalysis_recording = RecorderSeed()
         self.preanalysis_equations = {}
@@ -225,6 +227,7 @@ struct OpenSeesSession:
         self.integrator_changed = True
         self.pattern_changed = False
         self.frozen_loads = False
+        self.frozen_plain_pattern = -1
         self.recorder_changed = False
         self.known_series = Set[Int]()
         self.changed_process_series = Set[Int]()
@@ -352,11 +355,15 @@ struct OpenSeesSession:
             return response.status
         var sensitivity_parameters: List[StaticSensitivityParameter] = []
         if self.sensitivity_mode != 0:
-            sensitivity_parameters = self.planar_fiber_sensitivity_parameters()
+            sensitivity_parameters = self.planar_fiber_sensitivity_parameters(
+                tag == IntegratorTypeTag.DisplacementControl
+            )
             if len(sensitivity_parameters) > 0:
                 require(
-                    not transient and tag == IntegratorTypeTag.LoadControl,
-                    "planar fiber sensitivity requires static LoadControl",
+                    not transient
+                    and tag
+                    in [IntegratorTypeTag.LoadControl, IntegratorTypeTag.DisplacementControl],
+                    "planar fiber sensitivity requires static analysis",
                 )
                 require(
                     self.sensitivity_mode == 1,
@@ -428,7 +435,7 @@ struct OpenSeesSession:
             "session prescribed displacements",
         )
         if self.opened:
-            if (
+            var equivalent_handler = (
                 stage.analysis.constraints != self.open_constraints
                 and (
                     self.can_use_equivalent_constraints(stage.analysis.constraints)
@@ -444,11 +451,23 @@ struct OpenSeesSession:
                     or stage.analysis.supplemental.impose_support_displacements
                 )
                 and len(stage.prescribed_pressures) == 0
-            ):
+            )
+            # Newmark uses the requested Transformation handler to update
+            # loaded elements even if the open domain uses the same equations.
+            var preserve_transformation = (
+                equivalent_handler
+                and transient
+                and tag == IntegratorTypeTag.Newmark
+                and stage.analysis.integrator_form == "D"
+                and stage.analysis.constraints_tag == ConstraintHandlerTag.Transformation
+                and self.open_constraints == "Plain"
+            )
+            if equivalent_handler and not preserve_transformation:
                 stage.analysis.constraints = self.open_constraints
                 stage.analysis.constraints_tag = constraint_handler_tag(self.open_constraints)
             require(
                 stage.analysis.constraints == self.open_constraints
+                or preserve_transformation
                 or (
                     not self.open_lagrange_overlay
                     and stage.analysis.constraints_tag == ConstraintHandlerTag.Penalty
@@ -937,6 +956,36 @@ struct OpenSeesSession:
         if self.opened:
             self.solver.set_time(time)
 
+    def add_frozen_nodal_load[
+        A: CommandArgs, H: CommandHost
+    ](mut self, args: A, host: H, pattern: Int, factor: Float64) raises -> Reply:
+        expect(args.count() >= 3, "load expects a node and values")
+        var node = args.integer(1)
+        expect(node in self.builder.nodes, "load node not found")
+        require(
+            args.count() == 2 + self.builder.nodes[node].ndf, "load options in frozen Plain pattern"
+        )
+        var start = len(self.builder.input.loads)
+        var previous_pattern = self.builder.patterns_state.active_plain_tag
+        var stage = StageInput()
+        self.builder.patterns_state.active_plain_tag = pattern
+        try:
+            _ = loads(self.builder, True, "load", args, host)
+            for i in range(start, len(self.builder.input.loads)):
+                var load = self.builder.input.loads[i]
+                load.value *= factor
+                stage.loads.append(load)
+        finally:
+            self.builder.patterns_state.active_plain_tag = previous_pattern
+            while len(self.builder.input.loads) > start:
+                _ = self.builder.input.loads.pop()
+        if len(stage.loads):
+            var command = SessionCommand("addFrozenNodalLoads")
+            command.stage = stage^
+            _ = self.solver.request(command^)
+            self.settings_changed = True
+        return Reply()
+
     def load_const(mut self, time: Optional[Float64]) raises:
         require(self.opened, "loadConst before analyze")
         self.solver.load_const(time)
@@ -958,7 +1007,7 @@ struct OpenSeesSession:
         self.database_path = ""
         self.database_tags = FileDatabaseTags()
         self.restored_database = False
-        self.recovered_builder_dimensions = False
+        self.interpreter_dimensions = None
         self.solver.wipe()
         self.iga_patches.clear()
         self.object_classes.clear()
@@ -995,6 +1044,7 @@ struct OpenSeesSession:
         self.integrator_changed = True
         self.pattern_changed = False
         self.frozen_loads = False
+        self.frozen_plain_pattern = -1
         self.recorder_changed = False
         self.known_series.clear()
         self.changed_process_series.clear()
@@ -1008,6 +1058,7 @@ struct OpenSeesSession:
         var standard = False
         var largest = False
         var sorts_ascending = False
+        var full_gen_lapack = False
         for i in range(1, n - 1):
             var option = args.word(i).lower()
             if option in [
@@ -1047,12 +1098,13 @@ struct OpenSeesSession:
             largest = largest or option == "-findlargest"
             if option in ["-genbandarpack", "-genbandarpackeigen"]:
                 sorts_ascending = False
-            sorts_ascending = sorts_ascending or option in [
-                "-fullgenlapack",
-                "-fullgenlapackeigen",
-                "-symmbandlapack",
-                "-symmbandlapackeigen",
-            ]
+                full_gen_lapack = False
+            elif option in ["-fullgenlapack", "-fullgenlapackeigen"]:
+                sorts_ascending = True
+                full_gen_lapack = True
+            elif option in ["-symmbandlapack", "-symmbandlapackeigen"]:
+                sorts_ascending = True
+                full_gen_lapack = False
         var count = args.integer(n - 1)
         expect(count > 0, "eigen requires a positive mode count")
         if standard and not sorts_ascending and not python:
@@ -1061,17 +1113,27 @@ struct OpenSeesSession:
         var eigenvalues: List[Float64]
         if not self.opened:
             eigenvalues = solve_eigen(
-                self.builder, count, standard, largest and not sorts_ascending, not sorts_ascending
+                self.builder,
+                count,
+                standard,
+                largest and not sorts_ascending,
+                not sorts_ascending,
+                full_gen_lapack,
             )
             self.modes_ready = False
         else:
             eigenvalues = self.solve_session_modes(
-                count, standard, largest and not sorts_ascending, not sorts_ascending
+                count,
+                standard,
+                largest and not sorts_ascending,
+                not sorts_ascending,
+                full_gen_lapack,
             )
             self.builder.analysis_state.eigen_modes = len(eigenvalues)
             self.builder.analysis_state.eigen_standard = standard
             self.builder.analysis_state.eigen_largest = largest and not sorts_ascending
             self.builder.analysis_state.eigen_arpack = not sorts_ascending
+            self.builder.analysis_state.eigen_full_gen_lapack = full_gen_lapack
             if self.builder.analysis_state.transient_analysis:
                 self.builder.analysis_state.transient_handler_initialized = True
             if (
@@ -1087,7 +1149,12 @@ struct OpenSeesSession:
         return Reply(eigenvalues^)
 
     def solve_session_modes(
-        mut self, count: Int, standard: Bool, largest: Bool, arpack: Bool = True
+        mut self,
+        count: Int,
+        standard: Bool,
+        largest: Bool,
+        arpack: Bool,
+        full_gen_lapack: Bool,
     ) raises -> List[Float64]:
         var stage = StageInput()
         stage.analysis.type = "modal_eigen"
@@ -1097,7 +1164,8 @@ struct OpenSeesSession:
         stage.analysis.standard_eigen = standard
         stage.analysis.largest_eigen = largest
         stage.analysis.arpack_selection = arpack
-        stage.analysis.rocking_arpack = rocking_arpack_configured(self.builder, arpack)
+        stage.analysis.full_gen_lapack = full_gen_lapack
+        configure_modal_solver(self.builder, stage.analysis, arpack)
         stage.analysis.tcl_static_plain_handler = (
             self.builder.input.analysis.tcl_static_plain_handler
         )
@@ -1392,6 +1460,7 @@ struct OpenSeesSession:
             self.modal_standard,
             self.builder.analysis_state.eigen_largest,
             self.builder.analysis_state.eigen_arpack,
+            self.builder.analysis_state.eigen_full_gen_lapack,
         )
         self.can_repeat = False
 
@@ -1452,19 +1521,27 @@ struct OpenSeesSession:
             has_beam = True
         return has_beam
 
-    def planar_fiber_sensitivity_parameters(self) raises -> List[StaticSensitivityParameter]:
+    def planar_fiber_sensitivity_parameters(
+        self, force_based: Bool = False
+    ) raises -> List[StaticSensitivityParameter]:
         ref state = self.builder.analysis_state
+        var beam_type = "forceBeamColumn2d" if force_based else "dispBeamColumn2d"
+        if force_based:
+            for beam in self.builder.input.elements:
+                if beam.id not in state.removed_elements and beam.type != beam_type:
+                    return []
         var has_wide_flange = False
         for tag in state.solid_parameters.keys():
             for element, property in state.solid_parameters[tag]:
                 if property.startswith("wideFlange."):
                     for beam in self.builder.input.elements:
-                        if beam.id == element and beam.type == "dispBeamColumn2d":
+                        if beam.id == element and beam.type == beam_type:
                             has_wide_flange = True
                             break
         var parameters: List[StaticSensitivityParameter] = []
         if not has_wide_flange and not (
-            len(state.solid_parameters) == 0
+            not force_based
+            and len(state.solid_parameters) == 0
             and (len(state.node_parameters) > 0 or len(state.load_parameters) > 0)
             and self.has_wide_flange_displacement_beams()
         ):
@@ -1482,6 +1559,9 @@ struct OpenSeesSession:
                         name not in ["lpI", "lpJ", "lp"],
                         "planar fiber sensitivity integration length parameter",
                     )
+                    if force_based and name == "b":
+                        # FiberSection2d passes b to Steel01 and the wide-flange integration.
+                        parameter.beam_material_properties.append((element, name.copy()))
                     if name in ["d", "db", "tf", "tw", "bf", "b"]:
                         parameter.beam_section_properties.append((element, name^))
                     else:
@@ -1572,10 +1652,17 @@ struct OpenSeesSession:
                 host.python_semantics() or self.reliability_enabled,
                 "sensitivityAlgorithm requires reliability",
             )
+            ref integrator = self.builder.analysis_state.integrator
+            var force_based = (
+                Bool(integrator)
+                and integrator.value().integrator_tag == IntegratorTypeTag.DisplacementControl
+            )
+            var fiber_sensitivity = len(self.planar_fiber_sensitivity_parameters(force_based)) > 0
             require(
-                self.builder.analysis_state.integrator
+                integrator
                 and (
-                    self.builder.analysis_state.integrator.value().integrator_type == "LoadControl"
+                    integrator.value().integrator_tag == IntegratorTypeTag.LoadControl
+                    or (force_based and fiber_sensitivity)
                     or (
                         not host.python_semantics()
                         and args.token(1) == "-computeByCommand"
@@ -1586,7 +1673,7 @@ struct OpenSeesSession:
             )
             var mode = args.word(1)
             require(mode in ["-computeAtEachStep", "-computeByCommand"], "sensitivity mode")
-            if len(self.planar_fiber_sensitivity_parameters()) > 0:
+            if fiber_sensitivity:
                 require(
                     mode == "-computeAtEachStep",
                     "planar fiber sensitivity requires -computeAtEachStep",
@@ -1672,17 +1759,18 @@ struct OpenSeesSession:
                 or parameter in self.builder.analysis_state.permeability_parameters,
                 "sensitivity parameter not found",
             )
-            if not self.sensitivities_ready:
-                return Reply(0.0)
-            if len(self.planar_fiber_sensitivity_parameters()) > 0:
+            if self.opened:
                 var response = self.solver.query(
                     SessionQuery("sensPlanarFiberNodeDisp", node, String(parameter), False, dof)
                 )
-                return Reply(response.values[0])
-            if parameter not in solid_parameters:
+                if len(response.values) > 0:
+                    return Reply(response.values[0])
+            if not self.sensitivities_ready or parameter not in solid_parameters:
                 return Reply(0.0)
             var targets = String("")
             for element, property in solid_parameters[parameter]:
+                if property.startswith("wideFlange."):
+                    return Reply(0.0)
                 targets += String(element) + " " + property + "\n"
             var result = self.solver.query(SessionQuery("sensNodeDisp", node, targets^, False, dof))
             return Reply(result.values[0])
@@ -1898,6 +1986,11 @@ struct OpenSeesSession:
             self.reactions.clear()
             if self.opened:
                 var forces = self.solver.reactions()
+                if (
+                    host.python_semantics()
+                    and self.frozen_plain_pattern in self.builder.patterns_state.load_queries
+                ):
+                    apply_element_load_queries(self.builder, self.time)
                 var tags: List[Int] = []
                 for tag in self.builder.nodes.keys():
                     tags.append(tag)
@@ -2055,6 +2148,8 @@ struct OpenSeesSession:
             if n == 3:
                 time = args.number(2)
             self.load_const(time)
+            if host.python_semantics() and self.builder.patterns_state.active_plain_tag >= 0:
+                self.frozen_plain_pattern = self.builder.patterns_state.active_plain_tag
             freeze_plain_pattern_sps(self.builder)
             self.builder.input.pattern = PatternInput()
             self.builder.input.loads.clear()
@@ -2298,7 +2393,9 @@ struct OpenSeesSession:
                 "time-series tag reassigned",
             )
 
-    def static_sensitivity[A: CommandArgs](self, command: String, args: A) raises -> Reply:
+    def static_sensitivity[
+        A: CommandArgs
+    ](mut self, command: String, args: A, python: Bool) raises -> Reply:
         var velocity = command in ["sensNodeVel", "sensNodeAccel"]
         var pressure = command == "sensNodePressure"
         expect(args.count() >= (4 if velocity else 3), command + " argument count")
@@ -2319,7 +2416,24 @@ struct OpenSeesSession:
                 node in self.builder.patterns_state.pattern_tags,
                 "unknown sensitivity load pattern",
             )
+            if python and self.sensitivity_mode == 0:
+                if self.opened:
+                    var result = self.solver.query(
+                        SessionQuery("sensPlanarFiberLambda", parameter, "", False, 1)
+                    )
+                    return Reply(result.values[0])
+                return Reply(0.0)
             if structural and self.opened and state.integrator:
+                if (
+                    self.sensitivities_ready
+                    and state.integrator.value().integrator_tag
+                    == IntegratorTypeTag.DisplacementControl
+                    and len(self.planar_fiber_sensitivity_parameters(True)) > 0
+                ):
+                    var result = self.solver.query(
+                        SessionQuery("sensPlanarFiberLambda", parameter, "", False, 1)
+                    )
+                    return Reply(result.values[0])
                 expect(
                     state.integrator.value().integrator_tag == IntegratorTypeTag.LoadControl,
                     "load factor sensitivity requires LoadControl",
@@ -2361,8 +2475,12 @@ struct OpenSeesSession:
             return Reply()
         var prefix = self.database_path.copy()
         var domain = restore_file_domain(prefix, commit)
-        var inferred = self.builder.dimension == 0
-        var restored = apply_database_domain(domain, self.builder.dimension, self.builder.dofs)
+        # Restore the solver layout from the saved nodes. Python's model
+        # defaults survive wipe and are independent of that layout.
+        var defaults = self.interpreter_dimensions.or_else(
+            (self.builder.dimension, self.builder.dofs)
+        )
+        var restored = apply_database_domain(domain, 0, 0)
         var analysis = self.builder.input.analysis
         var state = AnalysisState()
         swap(state, self.builder.analysis_state)
@@ -2370,7 +2488,7 @@ struct OpenSeesSession:
         self.close_domain()
         self.database_path = prefix^
         self.restored_database = True
-        self.recovered_builder_dimensions = inferred
+        self.interpreter_dimensions = defaults
         swap(self.builder, restored.builder)
         self.builder.input.analysis = analysis
         self.builder.analysis_state = state^
@@ -2651,7 +2769,14 @@ struct OpenSeesSession:
                     self.builder.elements_state.element_tags.remove(tag)
                     return Reply()
         if command in ["sensNodeVel", "sensNodeAccel", "sensNodePressure", "sensLambda"]:
-            return self.static_sensitivity(command, args)
+            return self.static_sensitivity(command, args, host.python_semantics())
+        if command == "load" and self.opened and host.python_semantics():
+            var tag = self.frozen_plain_pattern
+            if tag in self.builder.patterns_state.load_queries:
+                ref pattern = self.builder.patterns_state.load_queries[tag]
+                if pattern.frozen:
+                    var factor = pattern.applied_factor
+                    return self.add_frozen_nodal_load(args, host, tag, factor)
         if command == "updateMaterials" and self.opened:
             var updates = update_truss_materials(self.builder, args, host.python_semantics(), True)
             if len(updates):
@@ -2718,7 +2843,7 @@ struct OpenSeesSession:
                 self.pending_transformation = True
             return Reply()
         if command == "model":
-            self.recovered_builder_dimensions = False
+            self.interpreter_dimensions = None
         if command == "element" and args.count() >= 2:
             var kind = args.word(1)
             if args.count() == 6 and kind.lower() in ["truss", "corottruss"]:
@@ -2754,6 +2879,18 @@ struct OpenSeesSession:
         var transient_before = self.builder.analysis_state.transient_analysis
         var variable_before = self.builder.analysis_state.variable_transient_analysis
         var reply = dispatch_builder(self.builder, self.commands, command, args, host)
+        if (
+            command in ["integrator", "wipeAnalysis"]
+            and host.python_semantics()
+            and self.sensitivity_mode != 0
+        ):
+            # OpenSeesPy activates sensitivities on the integrator instance.
+            self.sensitivity_mode = 0
+            self.sensitivities_ready = False
+            self.settings_changed = True
+            self.integrator_changed = True
+        if command == "pattern":
+            self.frozen_plain_pattern = -1
         if command in ["constraints", "wipeAnalysis"]:
             self.pending_transformation = False
         elif (

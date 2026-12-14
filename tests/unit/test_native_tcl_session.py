@@ -1,5 +1,6 @@
 import os
 import subprocess
+from math import sqrt
 from pathlib import Path
 
 import pytest
@@ -94,6 +95,38 @@ nodeDisp 2 2
 @pytest.fixture(scope="module")
 def driver():
     return find_solver(ROOT)
+
+
+def test_force_beam_3d_failed_update_reverts_static_step(driver, tmp_path):
+    source = tmp_path / "case.tcl"
+    source.write_text("""model basic -ndm 3 -ndf 6
+node 1 0 0 0
+node 2 1 0 0
+fix 1 1 1 1 1 1 1
+fix 2 0 1 1 1 1 1
+uniaxialMaterial Steel01 1 .8 20 .1
+section Fiber 1 -GJ 10 {patch rect 1 2 2 -.5 -.5 .5 .5}
+geomTransf Linear 1 0 0 1
+element forceBeamColumn 1 1 2 1 Lobatto 1 3 -iter 1 0
+timeSeries Linear 1
+pattern Plain 1 1 {load 2 4 0 0 0 0 0}
+constraints Plain
+numberer Plain
+system BandGeneral
+algorithm Newton
+test NormUnbalance 1e-11 30
+integrator LoadControl 1
+analysis Static
+if {[analyze 1] != -3} {error "expected algorithm failure"}
+if {[getTime] != 0 || [nodeDisp 2 1] != 0} {error "failed step was committed"}
+""")
+    result = subprocess.run(
+        [driver, "--interactive-tcl", source],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_displacement_control_applies_small_live_increment(driver, tmp_path):
@@ -233,6 +266,92 @@ puts [eigen {solver_option} {len(expected)}]
     )
     assert [float(value) for value in result.stdout.split()] == pytest.approx(
         expected, rel=1e-10
+    )
+
+
+def test_band_arpack_eccentric_diaphragm_mass(driver, tmp_path):
+    source = tmp_path / "eccentric_diaphragm.tcl"
+    source.write_text("""model basic -ndm 3 -ndf 6
+node 1 0 0 0
+node 2 0 120 0
+node 3 20 120 35
+fix 1 1 1 1 1 1 1
+fix 2 0 1 0 1 0 1
+fix 3 0 1 0 1 0 1
+mass 2 1 0 2 0 0.5 0
+mass 3 0.1 0 0.1 0 0.1 0
+rigidDiaphragm 2 3 2
+
+uniaxialMaterial Elastic 1 29000
+section Fiber 1 -GJ 1.0e6 {
+    patch rect 1 4 4 -8 -5 8 5
+}
+geomTransf Linear 1 0 0 1
+element forceBeamColumn 1 1 2 1 Lobatto 1 5
+constraints Transformation
+numberer RCM
+system BandGeneral
+test NormDispIncr 1.e-12 3
+algorithm Newton
+integrator LoadControl 1
+analysis Static
+puts [eigen 2]
+""")
+    result = subprocess.run(
+        [
+            driver,
+            "--interactive-tcl",
+            source,
+            "--replay-mode",
+            "live",
+            "--output",
+            tmp_path / "native",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert [float(value) for value in result.stdout.split()] == pytest.approx(
+        [50.34451871067346, 122.2536006698551], rel=1e-10
+    )
+
+
+def test_spatial_corotational_eigen_preserves_rotation_history(driver, tmp_path):
+    source = tmp_path / "corotational_modes.tcl"
+    source.write_text("""model BasicBuilder -ndm 3 -ndf 6
+node 1 0.0 0.0 0.0
+node 2 3.0 4.0 0.0
+fix 1 1 1 1 1 1 1
+mass 2 1.0 1.0 1.0 0.2 0.2 0.2
+geomTransf Corotational 1 0.0 0.0 1.0
+element elasticBeamColumn 1 1 2 2.0 13000.0 4500.0 0.45 0.30 0.50 1
+system BandGeneral
+constraints Plain
+numberer Plain
+test NormDispIncr 1.0e-12 60 0
+algorithm Newton
+integrator LoadControl 0.2
+analysis Static
+foreach {tag fx fy fz mx my mz} {
+    1  25.0  15.0 -40.0  45.0   2.0 -10.0
+    2 -20.0  35.0  24.0  15.0 -58.0   1.0
+    3   5.0 -22.0  12.0 -95.0   5.0  17.0
+} {
+    pattern Plain $tag Linear {load 2 $fx $fy $fz $mx $my $mz}
+    if {[analyze 5] != 0} {error "load stage $tag failed"}
+    if {$tag < 3} {loadConst -time 0}
+}
+puts [eigen -fullGenLapack 3]
+""")
+    result = subprocess.run(
+        [driver, "--interactive-tcl", source, "--output", tmp_path / "native"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    # OpenSees 3.8.0 linearizes about the three accumulated nodal rotations.
+    assert [float(value) for value in result.stdout.split()] == pytest.approx(
+        [97.107301083938, 157.9518342173615, 2024.4879431845252], rel=1e-10
     )
 
 
@@ -464,6 +583,14 @@ recorder Node -file sentinel.out -time -timeSeries 0 -node 2 -dof 1 disp""",
 def test_sfi_wall_recorders_preserve_zero_steel_strain_during_preload(driver, tmp_path):
     fixture = ROOT / "tests/fixtures/strut_parity/elem_sfi_mvlem_3d_cyclic.tcl"
     source = tmp_path / "wall.tcl"
+    # The axial preload produces collinear Krylov vectors. Use the same
+    # DGELS implementation as the pinned reference for this exact-zero check.
+    from scripts.setup_opensees import env_prefix
+
+    env = os.environ.copy()
+    blas = env_prefix() / "lib" / "libopenblas.so.0"
+    if blas.is_file():
+        env["STRUT_LAPACK_LIBRARY"] = str(blas)
     preload, _, _ = fixture.read_text().partition("loadConst -time 0.0")
     source.write_text(preload)
     output = tmp_path / "native"
@@ -478,6 +605,7 @@ def test_sfi_wall_recorders_preserve_zero_steel_strain_during_preload(driver, tm
             "live",
         ],
         cwd=tmp_path,
+        env=env,
         check=True,
     )
     (steel_x,) = output.glob("__strut_domains/*/steelx.out")
@@ -759,3 +887,103 @@ analyze 4 .1
     baseline, current, committed = histories
     assert current == pytest.approx(baseline, rel=0.0, abs=1e-12)
     assert committed == pytest.approx(baseline, rel=0.0, abs=1e-12)
+
+
+def test_oriented_zero_length_projects_relative_rotation(driver, tmp_path):
+    source = tmp_path / "hinge.tcl"
+    source.write_text("""\
+model basic -ndm 3 -ndf 6
+node 1 0 0 0
+node 2 0 0 0
+node 3 0 0 0
+fix 1 1 1 1 0 0 1
+fix 2 1 1 1 0 0 1
+fix 3 1 1 1 1 1 1
+uniaxialMaterial Elastic 1 1e8
+uniaxialMaterial Elastic 2 15571.02
+element zeroLength 1 1 2 -mat 1 2 -dir 4 5 -orient -1 1 0 -1 -1 0
+element zeroLength 2 3 1 -mat 1 1 -dir 4 5
+element zeroLength 3 3 2 -mat 1 1 -dir 4 5
+timeSeries Constant 1
+pattern Plain 1 1 {
+    load 1 0 0 0 -75.7238687 -75.72386872 0
+    load 2 0 0 0 -0.3515608375 -0.3515608575 0
+}
+constraints Plain
+numberer Plain
+system BandGeneral
+test NormDispIncr 1e-12 4
+algorithm Newton
+integrator LoadControl 1
+analysis Static
+recorder Node -file angles.out -precision 17 -node 1 2 -dof 4 5 disp
+recorder Element -file deformation.out -precision 17 -ele 1 deformation
+recorder Element -file torsion.out -precision 17 -ele 1 material 1 stressStrain
+if {[analyze 1] != 0} {error "hinge analysis failed"}
+""")
+    output = tmp_path / "results"
+    subprocess.run(
+        [driver, "--input-tcl", source, "--output", output],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    rx1, ry1, rx2, ry2 = map(float, (output / "angles.out").read_text().split())
+    torsional_stress, torsional_strain = map(
+        float, (output / "torsion.out").read_text().split()
+    )
+    deformation = float((output / "deformation.out").read_text().split()[0])
+    c = 1.0 / sqrt(2.0)
+    # Both terms nearly cancel. Project the nodal rotation difference before adding them.
+    expected_strain = -(rx2 - rx1) * c + (ry2 - ry1) * c
+    assert torsional_strain == deformation == expected_strain
+    assert torsional_stress == 1e8 * expected_strain
+
+
+def test_corot_truss_modal_stiffness_after_axial_loading(driver, tmp_path):
+    source = tmp_path / "truss.tcl"
+    source.write_text("""\
+model basic -ndm 2 -ndf 2
+node 1 0 0
+node 2 1 0 -mass 1 1
+node 3 1 0
+fix 1 1 1
+fix 3 1 1
+uniaxialMaterial Elastic 1 100
+uniaxialMaterial Elastic 2 10
+element corotTruss 1 1 2 1 1
+element zeroLength 2 3 2 -mat 2 -dir 2
+timeSeries Linear 1
+pattern Plain 1 1 {load 2 100 0}
+constraints Plain
+numberer Plain
+system BandGeneral
+test NormDispIncr 1e-12 6
+algorithm Newton
+integrator LoadControl 1
+analysis Static
+if {[analyze 1] != 0} {error "truss analysis failed"}
+puts "E [eigen -fullGenLapack 2]"
+""")
+    result = subprocess.run(
+        [
+            driver,
+            "--interactive-tcl",
+            source,
+            "--output",
+            tmp_path,
+            "--replay-mode",
+            "live",
+        ],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    eigenvalues = next(
+        line.split()[1:] for line in result.stdout.splitlines() if line.startswith("E ")
+    )
+    assert tuple(map(float, eigenvalues)) == pytest.approx(
+        (60.0, 100.0), rel=0.0, abs=1e-12
+    )

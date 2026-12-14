@@ -164,8 +164,16 @@ def beam_spatial_deformation(
             scratch.corotational_states[elem_index] if elem_index >= 0
             and elem_index < len(scratch.corotational_states) else Corotational3dState()
         )
+        if elem.type == "forceBeamColumn3d":
+            state.initialize_reference_axes(reference)
         state.update(displacement)
-        var trial = Corotational3dTrial(reference, length, displacement, state)
+        var trial = Corotational3dTrial(
+            reference,
+            length,
+            displacement,
+            state,
+            SIMD[DType.float64, 4](last.x - first.x, last.y - first.y, last.z - first.z, 0.0),
+        )
         var values: List[Float64] = []
         for i in range(6):
             values.append(trial.basic[i])

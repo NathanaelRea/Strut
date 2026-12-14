@@ -96,6 +96,64 @@ struct AssemblyModel(Movable):
                 return pair[0]
         return element
 
+    def spatial_frame_assembly_order(self) -> List[Int]:
+        # Keep the parallel element evaluations. The reference SOE accumulates
+        # each completed element tangent in ascending tag order.
+        var order: List[Int] = []
+        if (
+            self.ndm != 3
+            or len(self.frame3d_elem_indices) == 0
+            or len(self.truss_elem_indices) == 0
+            or len(self.frame3d_elem_indices)
+            + len(self.truss_elem_indices)
+            + len(self.zero_length_elem_indices)
+            != len(self.typed_elements)
+        ):
+            return order^
+
+        def before(a: Int, b: Int) {imm} -> Bool:
+            return self.typed_elements[a].id < self.typed_elements[b].id
+
+        for e in range(len(self.typed_elements)):
+            order.append(e)
+        sort(order, before)
+        return order^
+
+    def truss_equation_half_width(
+        self,
+        free_index: List[Int],
+        use_mpc: Bool,
+        mpc_row_offsets: List[Int],
+        mpc_dof_pool: List[Int],
+    ) -> Int:
+        # OpenSees includes the rotational DOFs of spatial truss end nodes in
+        # the SOE graph even though their element tangent entries are zero.
+        if self.ndm != 3 or self.ndf < 6:
+            return 0
+        var width = 0
+        for element in self.truss_elem_indices:
+            var start = self.elem_node_offsets[element]
+            var end = self.elem_node_offsets[element + 1]
+            var first = len(free_index)
+            var last = -1
+            for slot in range(start, end):
+                var node = self.elem_node_pool[slot]
+                for dof in range(1, self.typed_nodes[node].ndf + 1):
+                    var index = self.node_response_dof(node, dof)
+                    if use_mpc:
+                        for j in range(mpc_row_offsets[index], mpc_row_offsets[index + 1]):
+                            var equation = free_index[mpc_dof_pool[j]]
+                            if equation >= 0:
+                                first = min(first, equation)
+                                last = max(last, equation)
+                    else:
+                        var equation = free_index[index]
+                        if equation >= 0:
+                            first = min(first, equation)
+                            last = max(last, equation)
+            width = max(width, last - first)
+        return width
+
     def node_response_dof(self, node: Int, dof: Int) -> Int:
         if dof > 6 and node in self.joint3d_auxiliary and dof <= 9:
             return self.joint3d_auxiliary.get(node, -1) * self.ndf + dof - 7
@@ -291,6 +349,7 @@ struct AssemblyState(Movable):
     var shell_cache: SurfaceAssemblyCache
     var force_basic_q: List[Float64]
     var sparse_stage_cache: SparseStageStorage
+    var superlu_elimination_tree: List[Int32]
 
     def __init__(out self):
         self.uniaxial_states = []
@@ -314,6 +373,7 @@ struct AssemblyState(Movable):
         self.shell_cache = SurfaceAssemblyCache()
         self.force_basic_q = []
         self.sparse_stage_cache = SparseStageStorage()
+        self.superlu_elimination_tree = []
 
     def initialize_sfi_mvlem_tangent(mut self, model: AssemblyModel, element: Int):
         var tangent = List[List[Float64]]()

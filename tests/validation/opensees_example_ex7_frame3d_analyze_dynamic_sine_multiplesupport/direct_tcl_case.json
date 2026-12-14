@@ -7,9 +7,5 @@
     "Ex7.Frame3D.build.RCsec.tcl",
     "Ex7.Frame3D.analyze.Dynamic.sine.multipleSupport.tcl"
   ],
-  "parity_mode": "response",
-  "response_tolerance": 2e-5,
-  "parity_tolerance_reason": "The limit covers every sample and reversal. With Lagrange gravity constraints, the Haswell run reached 3.018e-06 (PlasticRotation1_ele1111.out, running maximum).",
-  "strict_until_step": 10,
-  "parity_mode_reason": "With the original Lagrange handler, the strict comparison reports a node 141 mismatch at step 35. Response checks cover all recorded histories, including fiber stress and strain."
+  "parity_mode": "step"
 }

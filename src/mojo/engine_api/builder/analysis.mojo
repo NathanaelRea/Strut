@@ -45,6 +45,7 @@ def analyze(
     require_builder(steps > 0)
     var attempt = self.analysis_state.algorithm
     var stage = StageInput()
+    stage.reset_superlu_order = self.analysis_state.superlu_replaced
     require_builder(Bool(self.analysis_state.integrator))
     stage.analysis = self.analysis_state.integrator.value()
     stage.analysis.creep_enabled = self.analysis_state.creep_enabled
@@ -151,23 +152,30 @@ def analyze(
         stage.analysis.penalty_mp = self.analysis_state.penalty_mp
     if len(self.patterns_state.imposed_motions) > 0:
         require_builder(self.analysis_state.transient_analysis)
+        # The Transformation handler only enforces displacements from SPs it saw at setup.
+        var first_late = len(self.patterns_state.imposed_motions)
+        if self.patterns_state.first_late_imposed_motion:
+            first_late = self.patterns_state.first_late_imposed_motion.value()
         if stage.analysis.constraints_tag != ConstraintHandlerTag.Penalty:
             require_builder(
                 stage.analysis.constraints_tag
                 in [ConstraintHandlerTag.Plain, ConstraintHandlerTag.Transformation]
             )
             require_builder(self.dimension != 2 or self.analysis_state.has_constraints)
-            for motion in self.patterns_state.imposed_motions:
+            for index in range(len(self.patterns_state.imposed_motions)):
+                if (
+                    stage.analysis.constraints_tag == ConstraintHandlerTag.Transformation
+                    and index < first_late
+                ):
+                    # The imposed-motion SP itself removes this equation.
+                    continue
+                ref motion = self.patterns_state.imposed_motions[index]
                 var node = self.nodes[motion.node]
                 var fixed = List[Int]()
                 for i in range(node.constraint_count):
                     fixed.append(node.constraint_dof(i))
                 require_builder(motion.dof in fixed)
         stage.analysis.supplemental.support_motions = self.patterns_state.imposed_motions.copy()
-        # The Transformation handler only enforces displacements from SPs it saw at setup.
-        var first_late = len(self.patterns_state.imposed_motions)
-        if self.patterns_state.first_late_imposed_motion:
-            first_late = self.patterns_state.first_late_imposed_motion.value()
         if stage.analysis.constraints_tag == ConstraintHandlerTag.Transformation:
             stage.analysis.supplemental.impose_support_displacements = first_late > 0
             stage.analysis.supplemental.support_displacement_count = first_late
@@ -309,6 +317,7 @@ def analyze(
         self.analysis_state.modified_newton_system_changed = False
         self.analysis_state.modified_newton_system_resized = False
     append_analysis_stage(self, stage^)
+    self.analysis_state.superlu_replaced = False
     if self.analysis_state.transient_analysis:
         self.analysis_state.transient_handler_initialized = True
     self.analysis_state.pending_samples.clear()
@@ -369,6 +378,7 @@ def can_merge_analysis_stage(
     if (
         not same_loads
         or stage.reset_modified_newton_system
+        or stage.reset_superlu_order
         or (
             stage.analysis.algorithm_tag == AnalysisAlgorithmTag.ModifiedNewton
             and stage.analysis_solver_chain_pool[
@@ -529,12 +539,14 @@ def wipe_analysis(mut self: CaseBuilder):
     state.load_control_has_run = False
     state.static_path_has_run = False
     state.has_system = False
+    state.superlu_replaced = False
     state.system = defaults.system
     state.system_options.clear()
     state.has_constraints = False
     state.penalty_sp = 0.0
     state.penalty_mp = 0.0
     state.numberer = ""
+    state.pending_tcl_numberer = None
     state.transient_analysis = False
     state.variable_transient_analysis = False
     state.eigen_initialized_transient = False
@@ -658,6 +670,7 @@ def set_system(mut self: CaseBuilder, kind: String, var options: List[String]) r
         _ = Int(options[i + 1])
         i += 2
     self.analysis_state.has_system = True
+    self.analysis_state.superlu_replaced = kind == "SuperLU"
     self.analysis_state.modified_newton_system_changed = True
     self.analysis_state.system = kind
     self.analysis_state.system_options = options^

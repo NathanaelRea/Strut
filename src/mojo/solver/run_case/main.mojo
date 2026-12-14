@@ -1021,6 +1021,17 @@ def run_case_input(
                     replay_time = command.time.or_else(replay_time)
                     step_result.acknowledge()
                     continue
+                if op == "addFrozenNodalLoads":
+                    var delta = loads.stage_nodal(
+                        command.stage.value().loads, has_transformation_mpc
+                    )
+                    for i in range(total_dofs):
+                        loads.constant_nodal[i] += delta[i]
+                        frozen_nodal[i] += delta[i]
+                    step_result.displacement_reference.clear()
+                    step_result.path_reference.clear()
+                    step_result.acknowledge()
+                    continue
                 if op == "loadConst":
                     step_result.path_reference.clear()
                     loads.fold(committed_pattern_scale, replay_time)
@@ -1063,6 +1074,7 @@ def run_case_input(
                     continue
                 if op == "repeat":
                     stage = session_stage
+                    stage.reset_superlu_order = False
                     stage.analysis.steps = command.steps
                     stage.analysis.start_time = command.time.or_else(replay_time)
                     stage.resume_load_control = command.resume
@@ -1405,6 +1417,13 @@ def run_case_input(
                         String(update.parameter[byte=16:]),
                         update.value,
                     )
+                    if 0 <= section < len(fiber_section_index_by_id):
+                        var slot = fiber_section_index_by_id[section]
+                        if slot >= 0 and fiber_section_defs[slot].elastic_rigidity:
+                            ref sec = typed_sections_by_id[section]
+                            fiber_section_defs[slot].set_elastic_rigidity(
+                                sec.E * sec.A, sec.E * sec.I
+                            )
                     continue
                 if update.parameter.startswith("sensitivitySolid."):
                     var property = String(update.parameter[byte=17:])
@@ -1488,6 +1507,14 @@ def run_case_input(
             var stage_analysis_solver_chain_pool = stage.analysis_solver_chain_pool.copy()
             var stage_analysis = stage.analysis
             if (
+                stage.reset_superlu_order
+                or stage_analysis.system_tag != AnalysisSystemTag.SuperLU
+                or stage_analysis.type_tag != AnalysisTypeTag.StaticNonlinear
+                or stage_analysis.integrator_tag
+                not in [IntegratorTypeTag.Unknown, IntegratorTypeTag.LoadControl]
+            ):
+                state.domain.assembly.superlu_elimination_tree.clear()
+            if (
                 not session
                 and not stage_analysis.has_start_time
                 and stage_analysis.type_tag
@@ -1544,9 +1571,21 @@ def run_case_input(
             )
             if stage_is_lagrange_overlay and stage_type_tag != AnalysisTypeTag.StaticNonlinear:
                 abort("Lagrange overlay requires a nonlinear static stage")
+            # A Newmark stage may select Transformation after Plain
+            # when both handlers operate on the same fixed-DOF layout.
+            var equivalent_newmark_constraints = (
+                state.constraints_handler == "Plain"
+                and stage_analysis.constraints_tag == ConstraintHandlerTag.Transformation
+                and stage_type_tag
+                in [AnalysisTypeTag.TransientLinear, AnalysisTypeTag.TransientNonlinear]
+                and uses_default_newmark(stage_analysis)
+                and not has_transformation_mpc
+                and len(state.model.penalty_mp_rows.blocks) == 0
+            )
             if (
                 not stage_is_penalty
                 and not stage_is_lagrange_overlay
+                and not equivalent_newmark_constraints
                 and stage_analysis.constraints != state.constraints_handler
             ):
                 abort("staged analysis requires compatible constraints handlers")
@@ -2020,6 +2059,9 @@ def run_case_input(
                     largest=stage_analysis.largest_eigen,
                     rocking_arpack=stage_analysis.rocking_arpack,
                     arpack_selection=stage_analysis.arpack_selection,
+                    full_gen_lapack=stage_analysis.full_gen_lapack,
+                    system_tag=stage_analysis.system_tag,
+                    numberer_tag=stage_analysis.numberer_tag,
                     stage_free=Optional(
                         Pointer(to=reduced_quad_domain.free)
                         .as_imm()

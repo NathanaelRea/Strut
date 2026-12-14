@@ -110,25 +110,46 @@ def test_planar_fiber_sensitivity_without_section_or_material_parameters(ops, ta
     np.testing.assert_allclose(history(ops), expected, rtol=1e-8, atol=1e-12)
 
 
-def test_planar_fiber_sensitivity_rejects_integrator_change(capsys, ops):
-    ops.wipe()
-    try:
-        _configure_cantilever(ops, (("d",),))
-        ops.sensitivityAlgorithm("-computeAtEachStep")
-        ops.integrator("DisplacementControl", 3, 2, 0.001)
+@pytest.mark.parametrize("initial_step", [False, True])
+def test_planar_fiber_sensitivity_is_active_on_one_integrator(
+    capsys, ops, initial_step
+):
+    pinned = pytest.importorskip("openseespy.opensees")
 
-        with pytest.raises(ops.OpenSeesError):
-            ops.analyze(1)
-        assert (
-            "planar fiber sensitivity requires static LoadControl"
-            in capsys.readouterr().err
-        )
+    def history(module):
+        module.wipe()
+        try:
+            _configure_cantilever(module, (("d",),))
+            module.sensitivityAlgorithm("-computeAtEachStep")
+            if initial_step:
+                assert module.analyze(1) == 0
+            previous = module.sensNodeDisp(3, 2, 1)
 
-        ops.integrator("LoadControl", 0.1)
-        assert ops.analyze(1) == 0
-        assert ops.sensNodeDisp(3, 2, 1) < 0.0
-    finally:
-        ops.wipe()
+            module.integrator("DisplacementControl", 3, 2, 0.001)
+            assert module.analyze(1) == 0
+            assert module.sensNodeDisp(3, 2, 1) == previous
+            assert module.sensLambda(1, 1) == 0.0
+
+            if module is ops:
+                with pytest.raises(ops.OpenSeesError):
+                    ops.sensitivityAlgorithm("-computeAtEachStep")
+                assert (
+                    "solid sensitivity analysis requires LoadControl"
+                    in capsys.readouterr().err
+                )
+
+            module.integrator("LoadControl", 0.1)
+            assert module.analyze(1) == 0
+            assert module.sensNodeDisp(3, 2, 1) == previous
+            module.sensitivityAlgorithm("-computeAtEachStep")
+            assert module.analyze(1) == 0
+            resumed = module.sensNodeDisp(3, 2, 1)
+            assert resumed < previous
+            return previous, resumed
+        finally:
+            module.wipe()
+
+    np.testing.assert_allclose(history(ops), history(pinned), rtol=1e-8, atol=1e-12)
 
 
 def test_planar_fiber_sensitivity_combines_section_and_material_targets(ops):

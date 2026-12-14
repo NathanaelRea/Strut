@@ -534,6 +534,8 @@ struct SessionProgress(Movable):
     var last_soe_solution: List[Float64]
     var planar_fiber_history: Dict[Int, Dict[Int, List[SIMD[DType.float64, 2]]]]
     var planar_fiber_displacements: Dict[Int, List[Float64]]
+    var planar_fiber_load_factors: Dict[Int, Float64]
+    var reset_planar_fiber_load_factors: Bool
     var equation_numbers: List[Int]
     var equation_count: Int
     var equation_constraints: Int
@@ -595,6 +597,8 @@ struct SessionProgress(Movable):
         self.last_soe_solution = []
         self.planar_fiber_history = {}
         self.planar_fiber_displacements = {}
+        self.planar_fiber_load_factors = {}
+        self.reset_planar_fiber_load_factors = True
         self.equation_numbers = []
         self.equation_count = -1
         self.equation_constraints = ConstraintHandlerTag.Plain
@@ -743,6 +747,7 @@ struct SessionProgress(Movable):
         self.displacement_increment = None
         self.displacement_iterations = 0
         self.displacement_reference.clear()
+        self.reset_planar_fiber_load_factors = True
         self.path_increment = 0.0
         self.min_unbal_state = None
         self.eq_path_step.clear()
@@ -1197,12 +1202,14 @@ struct SessionProgress(Movable):
                 if Float64(request.tag) in equations:
                     result.append(Float64(model.assembly.typed_nodes[node].id))
             return SessionResponse(values=result^)
+        if op == "sensPlanarFiberLambda":
+            return SessionResponse(values=[self.planar_fiber_load_factors.get(request.tag, 0.0)])
         if op == "sensPlanarFiberNodeDisp":
             var node_index = model.assembly.id_to_index[request.tag]
             var dof = node_index * model.assembly.ndf + request.section - 1
             var parameter = Int(request.element_response)
             if parameter not in self.planar_fiber_displacements:
-                return SessionResponse(values=[0.0])
+                return SessionResponse()
             return SessionResponse(values=[self.planar_fiber_displacements[parameter][dof]])
         if op == "sensNodeDisp":
             var node_index = model.assembly.id_to_index[request.tag]

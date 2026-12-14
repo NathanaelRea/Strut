@@ -1,5 +1,6 @@
 from solver.band_lapack import BandLAPACK
 from solver.rocking_numeric import RockingUMFPACK
+from solver.superlu import SuperLUFactors
 from solver.huge_pages import copy_huge, reserve_huge, resize_huge
 from solver.simd_contiguous import FLOAT64_REDUCTION_WIDTH
 from std.algorithm import vectorize
@@ -462,6 +463,8 @@ struct LinearSolverBackend(ElementMatrixSink, Movable):
     var superlu_np_row: Int
     var superlu_np_col: Int
     var superlu_perm_spec: Int
+    var use_superlu: Bool
+    var superlu: SuperLUFactors
     var use_rocking_umfpack: Bool
     var rocking_umfpack: RockingUMFPACK
     var umfpack_factor_once: Bool
@@ -475,6 +478,7 @@ struct LinearSolverBackend(ElementMatrixSink, Movable):
     var lu_pivots: List[Int]
     var lapack_rhs_unchanged: Bool
     var dense_failed_pivot: Int
+    var dense_netlib_lu: Bool
     # Scratch for the solves. The pivoted BandGeneral elimination also keeps
     # the current column here; every solve writes an entry before it reads it.
     var solve_work: List[Float64]
@@ -562,6 +566,8 @@ struct LinearSolverBackend(ElementMatrixSink, Movable):
         self.superlu_np_row = -1
         self.superlu_np_col = -1
         self.superlu_perm_spec = -1
+        self.use_superlu = False
+        self.superlu = SuperLUFactors()
         self.use_rocking_umfpack = False
         self.rocking_umfpack = RockingUMFPACK()
         self.umfpack_factor_once = False
@@ -575,6 +581,7 @@ struct LinearSolverBackend(ElementMatrixSink, Movable):
         self.lu_pivots = []
         self.lapack_rhs_unchanged = False
         self.dense_failed_pivot = -1
+        self.dense_netlib_lu = False
         self.solve_work = []
         self.sparse_symbolic_ready = False
         self.sparse_col_start = []
@@ -840,9 +847,15 @@ def _try_factorize_dense_unsymmetric_loaded(
         if abs(diag) <= minimum_pivot:
             backend.dense_failed_pivot = col
             return False
+        # The reference DGETF2 scales the pivot column by one reciprocal.
+        var inverse_pivot = 1.0 / diag if backend.dense_netlib_lu else 0.0
         for row in range(col + 1, n):
             var row_col_slot = _dense_flat_index(n, row, col)
-            var factor = factors[row_col_slot] / diag
+            var factor = (
+                factors[row_col_slot]
+                * inverse_pivot if backend.dense_netlib_lu else factors[row_col_slot]
+                / diag
+            )
             factors[row_col_slot] = factor
             if factor == 0.0:
                 continue
@@ -859,6 +872,9 @@ def _solve_dense_unsymmetric(
     var n = backend.free_count
     if len(solution_out) != n:
         solution_out.resize(n, 0.0)
+    if backend.dense_netlib_lu:
+        _solve_dense_netlib_lu(backend, rhs, solution_out)
+        return
     ref factors = backend.dense_factors_flat
     for i in range(n):
         var s = rhs[backend.lu_pivots[i]]
@@ -871,6 +887,27 @@ def _solve_dense_unsymmetric(
         for j in range(i + 1, n):
             s -= factors[_dense_flat_index(n, i, j)] * solution_out[j]
         solution_out[i] = s / factors[_dense_flat_index(n, i, i)]
+
+
+def _solve_dense_netlib_lu(
+    backend: LinearSolverBackend, rhs: List[Float64], mut solution_out: List[Float64]
+):
+    var n = backend.free_count
+    ref factors = backend.dense_factors_flat
+    for row in range(n):
+        solution_out[row] = rhs[backend.lu_pivots[row]]
+    # DGETRS applies each column to every remaining row in DTRSM.
+    for col in range(n):
+        var value = solution_out[col]
+        if value != 0.0:
+            for row in range(col + 1, n):
+                solution_out[row] -= value * factors[_dense_flat_index(n, row, col)]
+    for col in range(n - 1, -1, -1):
+        if solution_out[col] != 0.0:
+            var value = solution_out[col] / factors[_dense_flat_index(n, col, col)]
+            solution_out[col] = value
+            for row in range(col):
+                solution_out[row] -= value * factors[_dense_flat_index(n, row, col)]
 
 
 def _solve_spd(
@@ -2596,6 +2633,7 @@ def initialize_symbolic_from_element_free_map(
     mut backend: LinearSolverBackend,
     elem_free_offsets: List[Int],
     elem_free_pool: List[Int],
+    minimum_band_half_width: Int = 0,
 ):
     if not backend.initialized:
         abort("linear solver backend not initialized")
@@ -2606,8 +2644,9 @@ def initialize_symbolic_from_element_free_map(
     backend.reuse.reset()
 
     if backend.system_tag == AnalysisSystemTag.BandGeneral:
-        backend.band_general_half_bandwidth = _detect_band_half_width_from_elem_free_map(
-            elem_free_offsets, elem_free_pool
+        backend.band_general_half_bandwidth = max(
+            minimum_band_half_width,
+            _detect_band_half_width_from_elem_free_map(elem_free_offsets, elem_free_pool),
         )
         _ensure_banded_general_storage(
             backend, backend.free_count, backend.band_general_half_bandwidth
@@ -2658,6 +2697,7 @@ def initialize_symbolic_from_element_dof_map(
     elem_dof_offsets: List[Int],
     elem_dof_pool: List[Int],
     free_index: List[Int],
+    minimum_band_half_width: Int = 0,
 ):
     var elem_free_pool: List[Int] = []
     elem_free_pool.resize(len(elem_dof_pool), -1)
@@ -2665,7 +2705,9 @@ def initialize_symbolic_from_element_dof_map(
         var dof = elem_dof_pool[i]
         if dof >= 0 and dof < len(free_index):
             elem_free_pool[i] = free_index[dof]
-    initialize_symbolic_from_element_free_map(backend, elem_dof_offsets, elem_free_pool)
+    initialize_symbolic_from_element_free_map(
+        backend, elem_dof_offsets, elem_free_pool, minimum_band_half_width
+    )
 
 
 def _force_refactor_every_solve(backend: LinearSolverBackend) -> Bool:
@@ -3845,7 +3887,19 @@ def _factorize_loaded_unmeasured(
         if not _factorize_profile_spd_loaded(backend):
             return False
     elif backend.system_tag == AnalysisSystemTag.SuperLU:
-        if not _try_factorize_sparse_ldlt(backend) and not _factorize_sparse_unsymmetric_loaded(
+        if backend.use_superlu:
+            try:
+                if not backend.superlu.factorize(
+                    backend.free_count,
+                    backend.sparse_col_start,
+                    backend.sparse_row_indices,
+                    backend.sparse_values,
+                    backend.superlu_perm_spec,
+                ):
+                    return False
+            except:
+                return False
+        elif not _try_factorize_sparse_ldlt(backend) and not _factorize_sparse_unsymmetric_loaded(
             backend
         ):
             return False
@@ -4051,6 +4105,19 @@ def _solve(mut backend: LinearSolverBackend, rhs: List[Float64], mut solution_ou
         solution_out.resize(len(rhs), 0.0)
         for i in range(len(rhs)):
             solution_out[i] = rhs[i]
+        return
+
+    if (
+        backend.use_superlu
+        and not backend.gpu_required
+        and backend.system_tag == AnalysisSystemTag.SuperLU
+    ):
+        _ensure_vector_storage(solution_out, backend.free_count)
+        try:
+            if not backend.superlu.solve(rhs, solution_out):
+                abort("SuperLU solve failed")
+        except error:
+            abort(String(error))
         return
 
     if (
@@ -4300,7 +4367,10 @@ def _can_reuse_sparse_stage(backend: LinearSolverBackend, pattern: SparsePattern
 
 
 def initialize_symbolic_from_pattern(
-    mut backend: LinearSolverBackend, pattern: SparsePattern, mut stage_cache: SparseStageStorage
+    mut backend: LinearSolverBackend,
+    pattern: SparsePattern,
+    mut stage_cache: SparseStageStorage,
+    minimum_band_half_width: Int = 0,
 ):
     """Build the backend's symbolic storage from the shared reduced pattern.
 
@@ -4338,7 +4408,7 @@ def initialize_symbolic_from_pattern(
         backend.pattern_transpose.clear()
 
     if tag == AnalysisSystemTag.BandGeneral:
-        var half_bw = 0
+        var half_bw = minimum_band_half_width
         for i in range(n):
             for s in range(pattern.row_start[i], pattern.row_start[i + 1]):
                 var diff = pattern.col_index[s] - i

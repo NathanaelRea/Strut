@@ -10,6 +10,8 @@ from solver.assembly.frame_mass import add_frame_recorded_excitation, lumped_bea
 from solver.assembly.stiffness_internal_links import (
     _two_node_link_tgl,
     _two_node_link_tlb,
+    _zero_length_projection,
+    _zero_length_relative_dofs,
     _zero_length_row,
     link_global_matrix,
 )
@@ -334,12 +336,11 @@ def zero_length_rayleigh_response(
             elem.orient_y_3,
             False,
         )
-        var offset = assembly.elem_dof_offsets[index]
+        var half = elem.dof_count // 2
+        var relative_velocity = _zero_length_relative_dofs(elem, velocity)
         for i in range(elem.damp_material_count):
-            var row = _zero_length_row(_elem_dir(elem, i), assembly.ndm, elem.dof_count // 2, axes)
-            var speed = 0.0
-            for j in range(elem.dof_count):
-                speed += row[j] * velocity[assembly.elem_dof_pool[offset + j]]
+            var row = _zero_length_row(_elem_dir(elem, i), assembly.ndm, half, axes)
+            var speed = _zero_length_projection(row, relative_velocity, half)
             var force = speed * assembly.typed_materials_by_id[_elem_damp_material(elem, i)].E
             for j in range(elem.dof_count):
                 values[j] += row[j] * force

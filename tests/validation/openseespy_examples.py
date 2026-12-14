@@ -202,7 +202,6 @@ EXAMPLE_HEAVY = {
     "doc_dambreak3d": "3D PFEM remeshing and VTK output exceeded the 60-second default limit.",
     "doc_elasticobstacle": "PFEM remeshing and VTK output exceeded the 60-second default limit.",
     "doc_obstacle_bg": "PFEM remeshing and VTK output exceeded the 60-second default limit.",
-    "doc_freefieldeffective": "Effective-stress site response exceeded the 60-second default limit.",
     "doc_rcshearwall": "The native fiber wall analysis exceeded the 60-second default limit.",
 }
 
@@ -210,6 +209,7 @@ EXAMPLE_HEAVY = {
 # repeats over 27,000 calls, the MDOF driver records 35,001 steps and the
 # SDOF parameter sweep generates about 749,000 calls.
 LIVE_EXAMPLES = {
+    "doc_freefieldeffective",
     "doc_example4a",
     "doc_example4b",
     "doc_example4c",
@@ -237,53 +237,13 @@ EXAMPLE_XFAIL = {
         "recorder requires -file",
         "PVD recorder, PFEM analysis, mesh, and remesh are unsupported.",
     ),
-    "doc_example3": (
-        "Data-3-inelastic/FCol.out mismatch at step 191",
-        "The cantilever column force differs at step 191.",
-    ),
-    "doc_example3b": (
-        "Data-3-inelastic/FCol.out mismatch at step 36",
-        "The KrylovNewton retry succeeds, but column forces diverge at step 36 and displacement and base reactions at step 51.",
-    ),
-    "doc_example4a": (
-        "call 14457 (nodeDisp).return:",
-        "Portal frame displacement differs at call 14457.",
-    ),
-    "doc_example4b": (
-        "call 19775 (nodeDisp).return:",
-        "Portal frame displacement differs at call 19775 with imposed support accelerations.",
-    ),
-    "doc_example4c": (
-        "call 6188 (nodeDisp).return:",
-        "Portal frame displacement differs at call 6188 with imposed support displacements.",
-    ),
-    "doc_example4d": (
-        "Data-4-inelasticFiber/FCol.out mismatch at step 11",
-        "Portal frame column forces differ on the first transient step.",
-    ),
-    "doc_freefieldeffective": (
-        "Gdisplacement.txt mismatch at step 13",
-        "The effective-stress column first differs during plastic gravity at step 13.",
-    ),
     "doc_obstacle_bg": (
         "recorder requires -file",
         "BgPVD recorder, PFEM analysis, mesh, and remesh are unsupported.",
     ),
-    "doc_pile": (
-        "call 1047 (nodeReaction).return[4]",
-        "The bending reaction at node 261 differs by 1.63e-9, outside the existing tolerance.",
-    ),
-    "doc_pm4sand_cyc_cal": (
-        "call 66730 (eleResponse).return[0]",
-        "The cyclic calibration runs to completion, but stress differs at step 22357.",
-    ),
     "doc_rcshearwall": (
         "unsupported nDMaterial PlaneStressUserMaterial",
         "The PlaneStressUserMaterial factory is unsupported.",
-    ),
-    "doc_steelframesensitivity2d_v1": (
-        "unsupported addToParameter element property",
-        "The frame attaches material sensitivities to Steel01 fiber copies across forceBeamColumn elements.",
     ),
 }
 

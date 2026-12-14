@@ -985,6 +985,9 @@ struct RecorderSampler[mode: Int](Movable):
                             and (
                                 typed_sections_by_id[elem.section].type == "FiberSection2d"
                                 or typed_sections_by_id[elem.section].hinge_radau.is_defined()
+                                or elem.uses_elastic_force_compatibility(
+                                    typed_sections_by_id[elem.section]
+                                )
                             )
                         )
                         var values: List[Float64]

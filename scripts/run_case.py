@@ -42,17 +42,25 @@ def _strut_parity_env(repo_root, case_root, env, cleanup):
         return env
 
     from run_benchmarks import _opensees_binary
+    from setup_superlu import library_dir
 
     openblas = _opensees_binary(repo_root).parent.parent / "lib" / "libopenblas.so.0"
     if not openblas.is_file():
         return env
 
-    # RockingBC is ULP-sensitive, so Strut and the reference must share a LAPACK build.
+    # Select the reference frame arithmetic and share the same LAPACK build
+    # for dynamic dependencies such as ARPACK.
+    env = {"STRUT_LAPACK_LIBRARY": str(openblas), **env}
     generated = case_root / "generated"
     generated.mkdir(parents=True, exist_ok=True)
     shim = cleanup.enter_context(TemporaryDirectory(prefix="openblas-", dir=generated))
     for soname in ("libopenblas.so.0", "libblas.so.3", "liblapack.so.3"):
         (Path(shim) / soname).symlink_to(openblas)
+    # The pinned engine builds SuperLU with its internal BLAS kernels.
+    superlu = library_dir()
+    if (superlu / "libsuperlu.so.6").is_file():
+        shim = os.pathsep.join((shim, str(superlu)))
+        env = {**env, "STRUT_SUPERLU_REUSE_TREE": "1"}
     library_path = env.get("LD_LIBRARY_PATH")
     if library_path:
         shim = os.pathsep.join((shim, library_path))
@@ -416,6 +424,7 @@ def _normalize_reference_outputs(
     *,
     strut_dir: Path | None = None,
     native: bool = False,
+    discard_grouped: bool = False,
 ):
     if isinstance(case_data, Path):
         data = json.loads(case_data.read_text(encoding="utf-8"))
@@ -581,6 +590,16 @@ def _normalize_reference_outputs(
             if payload:
                 payload += "\n"
             (reference_dir / rel_name).write_text(payload, encoding="utf-8")
+
+        # Keep the normalized histories used for comparison and cache reuse.
+        # The two large soil cases otherwise retain a second 4 GiB copy.
+        if (
+            discard_grouped
+            and len(targets) > 1
+            and source.resolve().parent == reference_dir.resolve()
+            and source.name not in targets
+        ):
+            source.unlink()
 
 
 def _merge_direct_tcl_manifest_metadata(
@@ -787,6 +806,16 @@ def _run_case(cleanup: ExitStack) -> None:
 
     if refresh_reference:
         ensure_clean_dir(case_root / "reference")
+        reference_env = env
+        if manifest_data.get("reference_zero_fill"):
+            # The bearing and concrete references read unwritten state. glibc
+            # fills fresh allocations with the complement of perturb, except
+            # for blocks served from the thread cache.
+            reference_env = {
+                **env,
+                "MALLOC_PERTURB_": "255",
+                "GLIBC_TUNABLES": "glibc.malloc.tcache_count=0:glibc.malloc.perturb=255",
+            }
         run(
             [
                 str(repo_root / "scripts" / "run_opensees.sh"),
@@ -795,7 +824,7 @@ def _run_case(cleanup: ExitStack) -> None:
                 "--output",
                 str(case_root / "reference"),
             ],
-            env=env,
+            env=reference_env,
             verbose=verbose,
         )
 
@@ -845,9 +874,15 @@ def _run_case(cleanup: ExitStack) -> None:
         case_data = _merge_direct_tcl_manifest_metadata(
             json.loads(recorder_metadata.read_text()), manifest_path
         )
-        _normalize_reference_outputs(case_data, case_root / "strut", native=True)
+        discard_grouped = os.getenv("STRUT_DISCARD_GROUPED_RAW") == "1"
         _normalize_reference_outputs(
-            case_data, case_root / "reference", strut_dir=case_root / "strut"
+            case_data, case_root / "strut", native=True, discard_grouped=discard_grouped
+        )
+        _normalize_reference_outputs(
+            case_data,
+            case_root / "reference",
+            strut_dir=case_root / "strut",
+            discard_grouped=discard_grouped,
         )
     ref_hash_file.write_text(current_hash + "\n", encoding="utf-8")
 

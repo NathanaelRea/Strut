@@ -155,3 +155,85 @@ def test_python_plain_pattern_factor():
         assert got == pytest.approx(expected)
     for got, expected in zip(run(native), reference, strict=True):
         assert got == pytest.approx(expected)
+
+
+_TRANSIENT_SP = """\
+model Basic -ndm 1 -ndf 1
+node 1 0
+node 2 0 -mass 1
+node 3 0 -mass 1
+fix 1 1
+uniaxialMaterial Elastic 1 10
+element zeroLength 1 1 2 -mat 1 -dir 1
+element zeroLength 2 1 3 -mat 1 -dir 1
+timeSeries Linear 2 -factor 2
+pattern Plain 2 2 {sp 2 1 0.2}
+constraints Transformation
+test NormDispIncr 1e-10 10
+algorithm Newton
+numberer Plain
+system FullGeneral
+integrator Newmark 0.5 0.25
+analysis Transient
+recorder Node -file prescribed.out -precision 16 -time -node 2 -dof 1 disp
+analyze 2 0.5
+"""
+
+
+@pytest.mark.parametrize("mode", ["--input-tcl", "--interactive-tcl"])
+@pytest.mark.parametrize(
+    "commands",
+    [
+        """loadConst -time 0.0
+analyze 2 0.5
+remove loadPattern 2
+analyze 2 0.5
+""",
+        """remove timeSeries 2
+timeSeries Constant 2 -factor 3
+analyze 2 0.5
+remove loadPattern 2
+pattern Plain 3 2 {sp 2 1 0.2}
+analyze 2 0.5
+""",
+    ],
+    ids=["freeze-and-release", "reuse-series-tag"],
+)
+def test_prescribed_displacement_history(tmp_path, mode, commands):
+    pinned = opensees_executable()
+    if not pinned.is_file():
+        pytest.skip("Pinned OpenSees unavailable")
+    script = tmp_path / "prescribed.tcl"
+    script.write_text(_TRANSIENT_SP + commands)
+    subprocess.run([pinned, script], cwd=tmp_path, capture_output=True, check=True)
+    output = tmp_path / "native"
+    subprocess.run(
+        [find_solver(ROOT), mode, script, "--output", output],
+        cwd=tmp_path,
+        capture_output=True,
+        check=True,
+    )
+
+    def history(folder):
+        return [float(v) for v in (folder / "prescribed.out").read_text().split()]
+
+    expected = history(tmp_path)
+    assert len(expected) == 12
+    assert history(output) == pytest.approx(expected, rel=1e-10, abs=1e-12)
+
+
+@pytest.mark.parametrize("mode", ["--input-tcl", "--interactive-tcl"])
+def test_removed_series_unavailable_to_new_patterns(tmp_path, mode):
+    script = tmp_path / "removed.tcl"
+    script.write_text(
+        _TRANSIENT_SP + "remove timeSeries 2\npattern Plain 3 2 {sp 3 1 0.1}\n"
+    )
+    result = subprocess.run(
+        [find_solver(ROOT), mode, script, "--output", tmp_path / "native"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "unknown Plain time series 2" in result.stderr

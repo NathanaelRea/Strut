@@ -1,6 +1,8 @@
 from std.collections import List
+from solver.rocking_numeric import has_rocking_lapack
 from std.math import sqrt
 from elements.bearing_state import (
+    condense_pendulum_tangent,
     BearingShear,
     BearingShearMatrix,
     PendulumSegment,
@@ -17,6 +19,8 @@ def _norm(vector: BearingShear) -> Float64:
 
 
 def _inverse(matrix: BearingShearMatrix) -> BearingShearMatrix:
+    if matrix[0][1] == 0.0 and matrix[1][0] == 0.0 and matrix[0][0] != 0.0 and matrix[1][1] != 0.0:
+        return [[1.0 / matrix[0][0], 0.0], [0.0, 1.0 / matrix[1][1]]]
     var reciprocal = 1.0 / (matrix[0][0] * matrix[1][1] - matrix[0][1] * matrix[1][0])
     return [
         [matrix[1][1] * reciprocal, -matrix[0][1] * reciprocal],
@@ -101,7 +105,9 @@ def _update_shear(
     hardening: PendulumSurfaces,
     gaps: PendulumSurfaces,
     tolerance: Float64,
+    thermal: Bool,
 ) -> Bool:
+    var condense = thermal and has_rocking_lapack()
     var correction = increment.copy()
     for iteration in range(1, 21):
         var delta = _multiply(trial.tangent, correction)
@@ -120,7 +126,7 @@ def _update_shear(
                 elastic,
                 hardening[i],
                 gaps[i],
-                0.01 * tolerance,
+                (0.0001 if thermal else 0.01) * tolerance,
             ):
                 return False
             var inverse = _inverse(trial.segments[i].tangent)
@@ -132,7 +138,8 @@ def _update_shear(
         for i in range(2):
             correction[i] = start[i] + increment[i] - total[i]
         # Three biaxial segments carry the same force in series.
-        trial.tangent = _inverse(compliance)
+        if not condense or not condense_pendulum_tangent(trial):
+            trial.tangent = _inverse(compliance)
         if not (_norm(correction) > tolerance):
             return iteration < 20
     return False
@@ -208,7 +215,15 @@ def update_triple_pendulum_shear(
         for i in range(3):
             history.trial.friction[i] += friction_change[i]
         var converged = _update_shear(
-            history.trial, base, start, increment, history.elastic, hardening, gaps, tolerance
+            history.trial,
+            base,
+            start,
+            increment,
+            history.elastic,
+            hardening,
+            gaps,
+            tolerance,
+            Bool(parameters.sliding),
         )
         if not converged and substeps < 128:
             start = previous.copy()
@@ -246,14 +261,9 @@ def update_triple_pendulum_shear(
             var d1 = history.committed.segments[0].displacement[axis]
             var d3 = history.committed.segments[1].displacement[axis]
             var d5 = history.committed.segments[2].displacement[axis]
-            thermal.position_trial[0][axis] = 0.5 * (
-                d1 + d3 + d5 - factors[1] * d3 - factors[2] * d5
-            )
-            thermal.position_trial[1][axis] = (
-                factors[1] * history.trial.segments[1].displacement[axis]
-            )
-            thermal.position_trial[2][axis] = (
-                factors[2] * history.trial.segments[2].displacement[axis]
-            )
+            thermal.position_trial[0][axis] = d1 + d3 + d5 - (factors[1] * d3 + factors[2] * d5)
+            thermal.position_trial[1][axis] = history.trial.segments[1].displacement[axis]
+            thermal.position_trial[2][axis] = history.trial.segments[2].displacement[axis]
+        thermal.motion_scale = factors.copy()
         thermal.trial_dt = dt
         thermal.outer_velocity_updated = accepted > 0

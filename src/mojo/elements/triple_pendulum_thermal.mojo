@@ -1,3 +1,4 @@
+from std.ffi import external_call
 from std.math import exp, pow, sqrt
 
 comptime SurfaceValues = Array[Float64, 3]
@@ -24,25 +25,39 @@ struct SlidingSurfaceParameters(Copyable, Movable):
 def initial_factor(p: SlidingSurfaceParameters) -> Float64:
     var factor = 0.5 if p.velocity_dependent else 1.0
     if p.temperature_dependent:
-        factor *= 0.789 * (pow(0.7, p.ambient / 50.0) + 0.4)
+        factor *= 0.789 * (external_call["pow", Float64](Float64(0.7), p.ambient / 50.0) + 0.4)
     return factor
 
 
 def _finite_kernel(
     p: SlidingSurfaceParameters, thickness: Float64, depth: Float64, tau: Float64
 ) -> Float64:
-    # The two erfc contributions in dTdt_FINITE cancel algebraically.
-    var scale = 4.0 * p.diffusivity * tau
+    # Keep both terms of the finite-slab heat kernel. Their erfc terms
+    # cancel analytically but affect the friction history in finite precision.
+    var root = sqrt(p.diffusivity * tau)
+    var decay = external_call["pow", Float64](tau, Float64(-1.5))
+    var scale = 2.0 * root
+    var inv_pi = 1.0 / sqrt(3.14159)
     var total = 0.0
     for n in range(101):
         var z1 = 2.0 * Float64(n) * thickness + depth
         var z2 = 2.0 * Float64(n + 1) * thickness - depth
-        var increment = exp(-z1 * z1 / scale) + exp(-z2 * z2 / scale)
+        var c1 = external_call["erfc", Float64](z1 / scale)
+        var c2 = external_call["erfc", Float64](z2 / scale)
+        var e1 = external_call["exp", Float64](-z1 / scale * z1 / scale)
+        var e2 = external_call["exp", Float64](-z2 / scale * z2 / scale)
         var previous = total
-        total += increment
-        if increment <= 0.001 * previous:
+        total += sqrt(p.diffusivity) / (p.conductivity * sqrt(tau)) * (
+            inv_pi * e1 - z1 / scale * c1 + inv_pi * e2 - z2 / scale * c2
+        ) + scale / p.conductivity * (
+            c1 * z1 / (4.0 * sqrt(p.diffusivity)) * decay
+            + c2 * z2 / (4.0 * sqrt(p.diffusivity)) * decay
+        )
+        if previous > 0.0 and (total - previous) / previous * 100.0 <= 0.1:
             break
-    return total * sqrt(p.diffusivity / (3.14159 * tau)) / p.conductivity
+        if total == 0.0:
+            break
+    return total
 
 
 struct SlidingSurfaceHistory(Copyable, Movable):
@@ -53,6 +68,7 @@ struct SlidingSurfaceHistory(Copyable, Movable):
     var coefficient: SurfaceValues
     var previous_coefficient: SurfaceValues
     var old_coefficient: SurfaceValues
+    var motion_scale: SurfaceValues
     var position: SurfaceMotion
     var position_trial: SurfaceMotion
     var oldest_position: SurfaceMotion
@@ -70,6 +86,7 @@ struct SlidingSurfaceHistory(Copyable, Movable):
         self.coefficient = SurfaceValues(fill=0.0)
         self.previous_coefficient = SurfaceValues(fill=0.0)
         self.old_coefficient = SurfaceValues(fill=0.0)
+        self.motion_scale = SurfaceValues(fill=1.0)
         self.position = SurfaceMotion(fill=[0.0, 0.0])
         self.position_trial = self.position.copy()
         self.oldest_position = self.position.copy()
@@ -84,11 +101,13 @@ struct SlidingSurfaceHistory(Copyable, Movable):
             if self.trial_dt != 0.0 and (i == 0 or self.outer_velocity_updated):
                 var dx = self.position_trial[i][0] - self.oldest_position[i][0]
                 var dy = self.position_trial[i][1] - self.oldest_position[i][1]
-                self.velocity_components[i] = [
-                    dx / (2.0 * self.trial_dt),
-                    dy / (2.0 * self.trial_dt),
-                ]
-                self.velocity[i] = sqrt(dx * dx + dy * dy) / (2.0 * abs(self.trial_dt))
+                # The three-point difference acts on segment motion before
+                # the radii convert it to sliding-surface motion.
+                var rate = 1.0 / (2.0 * self.trial_dt)
+                var vx = dx * rate
+                var vy = dy * rate
+                self.velocity_components[i] = [vx * self.motion_scale[i], vy * self.motion_scale[i]]
+                self.velocity[i] = self.motion_scale[i] * sqrt(vx * vx + vy * vy)
         self.oldest_position = self.position.copy()
         self.position = self.position_trial.copy()
         self.old_coefficient = self.previous_coefficient.copy()
@@ -142,40 +161,48 @@ struct SlidingSurfaceHistory(Copyable, Movable):
         ]
         for i in range(3):
             var radius = p.diameters[i] / 2.0
-            var pressure = normal / (3.14159 * radius * radius)
-            var movement = sqrt(self.position[i][0] ** 2 + self.position[i][1] ** 2)
+            var pressure = normal / (3.14159 * (radius * radius))
+            var movement = self.motion_scale[i] * sqrt(
+                self.position[i][0] ** 2 + self.position[i][1] ** 2
+            )
             if movement < radius * sqrt(22.0 / 28.0):
                 self.flux[n][i] = self.old_coefficient[i] * pressure * self.velocity[i]
-            var surface = p.ambient
-            var depth = p.ambient
+            var surface = 0.0
+            var depth = 0.0
             if n > 1 and movement > 1e-11:
                 for j in range(n + 1):
                     var tau = self.time[j]
                     if tau <= 0.0:
                         continue
-                    var qdt = self.flux[n - j][i] * dt
+                    var flux = self.flux[n - j][i]
                     if i == 0 or p.half_space:
                         var increment = (
-                            sqrt(p.diffusivity * 7.0 / 22.0) * qdt / (p.conductivity * sqrt(tau))
+                            sqrt(p.diffusivity * 7.0 / 22.0)
+                            * flux
+                            * dt
+                            / (p.conductivity * sqrt(tau))
                         )
                         surface += increment
                         depth += increment * exp(-p.thickness[i] ** 2 / (4.0 * p.diffusivity * tau))
                     else:
-                        surface += qdt * _finite_kernel(p, p.thickness[i], 0.0, tau)
-                        depth += qdt * _finite_kernel(p, p.thickness[i], p.thickness[i], tau)
+                        surface += flux * _finite_kernel(p, p.thickness[i], 0.0, tau) * dt
+                        depth += flux * _finite_kernel(p, p.thickness[i], p.thickness[i], tau) * dt
+            surface += p.ambient
             self.temperature[i] = surface
-            self.depth_temperature[i] = depth
+            self.depth_temperature[i] = p.ambient + depth
             if p.pressure_dependent:
                 self.factors[0][i] = pow(
                     0.7, 0.02 * pressure_units[p.units - 1] * (pressure - p.reference_pressure[i])
                 )
             if p.velocity_dependent:
-                self.factors[2][i] = 1.0 - 0.5 * exp(
+                self.factors[2][i] = 1.0 - 0.5 * external_call["exp", Float64](
                     -p.rate * velocity_units[p.units - 1] * self.velocity[i]
                 )
             if p.temperature_dependent:
                 if p.temperature_model == 1.0:
-                    self.factors[1][i] = 0.789 * (pow(0.7, surface / 50.0) + 0.4)
+                    self.factors[1][i] = 0.789 * (
+                        external_call["pow", Float64](Float64(0.7), surface / 50.0) + 0.4
+                    )
                 elif p.temperature_model == 2.0:
                     self.factors[1][i] = 0.9696 * pow(0.7, surface * 0.0289) + 0.2099
                 elif p.temperature_model == 3.0:
@@ -189,7 +216,7 @@ struct SlidingSurfaceHistory(Copyable, Movable):
         if kind == "compDisplacement":
             for component in range(2):
                 for i in range(3):
-                    values.append(self.position_trial[i][component])
+                    values.append(self.position_trial[i][component] * self.motion_scale[i])
             for component in range(2):
                 for i in range(3):
                     values.append(self.velocity_components[i][component])

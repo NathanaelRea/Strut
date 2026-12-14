@@ -692,3 +692,85 @@ def test_krylov_preserves_small_viscous_damper_correction():
     assert ops.analyze(1, 0.1) == 0
     # OpenSeesPy 3.8.0 applies the second correction even at this load scale.
     assert ops.nodeAccel(2, 1) == pytest.approx(8.2435275428277e-9, rel=1e-10, abs=0.0)
+
+
+def test_displacement_control_after_adding_load_to_frozen_pattern():
+    ops.wipe()
+    ops.model("basic", "-ndm", 1, "-ndf", 1)
+    ops.node(1, 0.0)
+    ops.node(2, 1.0)
+    ops.fix(1, 1)
+    ops.uniaxialMaterial("Elastic", 1, 10.0)
+    ops.element("truss", 1, 1, 2, 1.0, 1)
+    ops.timeSeries("Linear", 1)
+    ops.pattern("Plain", 1, 1)
+
+    def configure_static():
+        ops.system("BandGeneral")
+        ops.numberer("Plain")
+        ops.constraints("Plain")
+        ops.test("NormDispIncr", 1e-12, 5)
+        ops.algorithm("Newton")
+
+    configure_static()
+    ops.integrator("LoadControl", 1.0)
+    ops.analysis("Static")
+    assert ops.analyze(1) == 0
+    ops.loadConst("-time", 0.0)
+    ops.wipeAnalysis()
+    ops.load(2, 1.0)
+    ops.loadConst("-time", 0.0)
+    assert ops.nodeUnbalance(2, 1) == 0.0
+    ops.reactions()
+    assert ops.nodeUnbalance(2, 1) == 1.0
+    assert ops.nodeReaction(2, 1) == -1.0
+
+    configure_static()
+    ops.integrator("DisplacementControl", 2, 1, 0.1)
+    ops.analysis("Static")
+    for step, time in enumerate([1.0, 3.0, 6.0, 10.0], start=1):
+        assert ops.analyze(1) == 0
+        assert ops.getTime() == pytest.approx(time, abs=1e-12)
+        assert ops.nodeDisp(2, 1) == pytest.approx(0.1 * step, abs=1e-12)
+        assert ops.getLoadFactor(1) == 1.0
+        assert ops.nodeUnbalance(2, 1) == 1.0
+
+
+def test_displacement_control_preserves_one_step_with_rounded_displacement():
+    ops.wipe()
+    ops.model("basic", "-ndm", 2, "-ndf", 3)
+    ops.node(1, 0.0, 0.0)
+    ops.node(2, 1.0, 0.0)
+    ops.fix(1, 1, 1, 1)
+    ops.fix(2, 0, 1, 1)
+    ops.section("Elastic", 1, 3.0, 1.0, 1.0)
+    ops.geomTransf("Linear", 1)
+    ops.beamIntegration("Lobatto", 1, 1, 5)
+    ops.element("forceBeamColumn", 1, 1, 2, 1, 1)
+    ops.timeSeries("Linear", 1)
+    ops.pattern("Plain", 1, 1)
+
+    def configure_static():
+        ops.constraints("Transformation")
+        ops.numberer("Plain")
+        ops.system("BandGeneral")
+        ops.test("NormDispIncr", 1e-8, 5)
+        ops.algorithm("Newton")
+
+    configure_static()
+    ops.integrator("LoadControl", 1.0)
+    ops.analysis("Static")
+    assert ops.analyze(1) == 0
+    ops.loadConst("-time", 0.0)
+    ops.wipeAnalysis()
+    ops.load(2, 1.0, 0.0, 0.0)
+    ops.loadConst("-time", 0.0)
+    ops.reactions()
+
+    configure_static()
+    ops.integrator("DisplacementControl", 2, 1, 100.0)
+    ops.analysis("Static")
+    assert ops.analyze(1) == 0
+    assert ops.nodeDisp(2, 1) == pytest.approx(100.0)
+    # OpenSees commits once even if the displacement rounds one ULP away.
+    assert ops.getTime() == pytest.approx(599.0)

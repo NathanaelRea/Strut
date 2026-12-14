@@ -2,11 +2,9 @@
   "name": "opensees_example_ex5_frame2d_analyze_dynamic_sine_uniform",
   "entry_tcl": "tests/fixtures/opensees/OpenSeesExamplesAdvanced/opensees_example_5_2d_frame_3_story_3_bay_reinforced_concrete_section_steel_w_section/Ex5.Frame2D.analyze.Dynamic.sine.Uniform.tcl",
   "tcl_source_version": "3.7.1",
-  "enabled": false,
+  "enabled": true,
   "source_files": [
     "Ex5.Frame2D.build.InelasticFiberRCSection.tcl",
     "Ex5.Frame2D.analyze.Dynamic.sine.Uniform.tcl"
-  ],
-  "disabled_reason": "Node 41, DOF 1 differs at step 66. OpenSees records 1.756273e-02 and Strut records 1.756271e-02, an absolute difference of 2.070e-08.",
-  "expected_parity_error": "node 41 mismatch at step 66"
+  ]
 }

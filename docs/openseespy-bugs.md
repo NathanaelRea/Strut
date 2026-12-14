@@ -64,6 +64,13 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Tests:** `doc_example3b` exercises the standalone flag on its pushover retry.
 - **Builder test** `test_python_krylov_newton_ignores_bare_initial_flag`.
 
+## KrylovNewton needs a convergence test when it is selected
+
+- **Source** `interpreter/OpenSeesCommands.cpp:1886–1923, 2606–2614`.
+- **Effect** If the analysis has no convergence test, the KrylovNewton factory prints an error and returns no algorithm. The Python command still returns success and retains the current algorithm.
+- **Strut** Preserves the current algorithm and reports the same diagnostic. A test installed by a preceding analysis also satisfies the factory.
+- **Cases** Example4a–4d select KrylovNewton after `wipeAnalysis()` and issue their first `test` afterward. The pinned setup runs Newton.
+
 ## NewtonLineSearch dereferences a null option for a bare number
 
 - **Source:** The pinned Tcl parser in `tcl/commands.cpp:4154–4224` skips an unrecognized word, including a positional tolerance, and keeps the default line-search tolerance of 0.8. The wheel's `OPS_NewtonLineSearch` in `interpreter/OpenSeesCommands.cpp:2864–2935` calls `strcmp` on the result of `OPS_GetString` without checking for null. The Python argument reader in `interpreter/PythonModule.cpp:233–252` returns null for a numeric object.

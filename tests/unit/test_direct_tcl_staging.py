@@ -13,7 +13,16 @@ import run_case
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux dynamic linker only")
-def test_strut_parity_env_prepends_reference_openblas(tmp_path, monkeypatch):
+@pytest.mark.parametrize("with_superlu", [False, True])
+def test_strut_parity_env_prepends_reference_openblas(
+    tmp_path, monkeypatch, with_superlu
+):
+    from setup_superlu import library_dir
+
+    monkeypatch.setenv("STRUT_CACHE_DIR", str(tmp_path / "cache"))
+    if with_superlu:
+        library_dir().mkdir(parents=True)
+        (library_dir() / "libsuperlu.so.6").touch()
     binary = tmp_path / "prefix" / "bin" / "OpenSees"
     monkeypatch.setenv("OPENSEES_BIN", str(binary))
     openblas = binary.parent.parent / "lib" / "libopenblas.so.0"
@@ -22,7 +31,10 @@ def test_strut_parity_env_prepends_reference_openblas(tmp_path, monkeypatch):
     env = {"LD_LIBRARY_PATH": "/system-libs"}
     with ExitStack() as cleanup:
         strut_env = run_case._strut_parity_env(REPO_ROOT, tmp_path, env, cleanup)
-        shim_path, tail = strut_env["LD_LIBRARY_PATH"].split(":")
+        assert strut_env["STRUT_LAPACK_LIBRARY"] == str(openblas)
+        assert "STRUT_LAPACK_LIBRARY" not in env
+        shim_path, *extra, tail = strut_env["LD_LIBRARY_PATH"].split(":")
+        assert extra == ([str(library_dir())] if with_superlu else [])
         shim = Path(shim_path)
         assert tail == env["LD_LIBRARY_PATH"] == "/system-libs"
         assert {link.name: link.readlink() for link in shim.iterdir()} == dict.fromkeys(

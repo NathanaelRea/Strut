@@ -1,7 +1,25 @@
 from std.collections import Array
 from materials.pm4silt import PM4SiltProperties
 from materials.stress_density import StressDensityParameters, StressDensityState
-from std.math import abs, asin, exp, floor, log, pow, sin, sqrt
+from std.ffi import external_call
+from std.math import abs, asin, floor, sin, sqrt
+
+
+# Use the scalar libm routines and operation order used by OpenSees. The
+# adaptive integration can amplify rounding through its reversal history.
+def exp(value: Float64) -> Float64:
+    return external_call["exp", Float64](value)
+
+
+def log(value: Float64) -> Float64:
+    return external_call["log", Float64](value)
+
+
+def pow(base: Float64, exponent: Float64) -> Float64:
+    if exponent == 2.0:
+        return base * base
+    return external_call["pow", Float64](base, exponent)
+
 
 # PM4Sand uses xx, yy, xy in a compression-positive convention.
 # The fourth SIMD lane is padding and stays zero.
@@ -152,7 +170,7 @@ struct PM4SandFlow(ImplicitlyCopyable, Movable):
     var normal: PM4SandTensor
     var direction: PM4SandTensor
     var bounding_distance: PM4SandTensor
-    var dilation_distance: PM4SandTensor
+    var dilation_backstress: PM4SandTensor
     var hardening: Float64
     var plastic_modulus: Float64
     var dilatancy: Float64
@@ -191,7 +209,7 @@ def pm4sand_flow(
         md = ratios[1]
     var n = pm4sand_yield_normal(stress, alpha)
     var b = (PM4SAND_ROOT_HALF * (mb - props.yield_ratio)) * n - alpha
-    var ad = (PM4SAND_ROOT_HALF * (md - props.yield_ratio)) * n - alpha
+    var dilation_backstress = (PM4SAND_ROOT_HALF * (md - props.yield_ratio)) * n
     var zn = _dot(fabric, n)
     var zrev = _dot(history.fabric_at_reversal, n)
     var zmax = props.fabric_limit
@@ -224,13 +242,13 @@ def pm4sand_flow(
             / (1.0 + 2.0 * zpeak / zmax * max(bounding_normal, 0.0) * sqrt(1.0 - peak_2))
         )
         if _dot(alpha - history.previous_reversal, n) <= 0.0:
-            hardening *= (apparent + cg1) / (actual + cg1)
+            hardening = hardening * (apparent + cg1) / (actual + cg1)
     var kp = (2.0 / 3.0) * hardening * p * bounding_normal
     var czin = max(1.0 - exp(-2.0 * abs((zrev - zn) / zmax)), 0.0)
     var rotation = max(1.0 + 2.0 * max(-zn, 0.0) / (sqrt(2.0) * zmax) * (1.0 - czin), 1.0)
     var rotated = (PM4SAND_ROOT_HALF * (md / rotation - props.yield_ratio)) * n - alpha
     var rotated_normal = _dot(rotated, n)
-    var dilation_normal = _dot(ad, n)
+    var dilation_normal = _dot(dilation_backstress - alpha, n)
     var d: Float64
     if rotated_normal <= 0.0:
         var cpzp = 1.0
@@ -294,7 +312,9 @@ def pm4sand_flow(
         d = min(adc * pow(reversal_normal + cin, 2.0), 1.5 * props.dilation_scale)
         d = d * dilation_normal / (dilation_normal + 0.16)
         d *= min(1.0, max(0.0, (p - 2.0 * history.pressure_min) / (16.0 * history.pressure_min)))
-    return PM4SandFlow(n, (1.0 / 3.0 * d) * PM4SAND_IDENTITY + n, b, ad, hardening, kp, d, mb, md)
+    return PM4SandFlow(
+        n, (1.0 / 3.0 * d) * PM4SAND_IDENTITY + n, b, dilation_backstress, hardening, kp, d, mb, md
+    )
 
 
 comptime _ZERO = PM4SandTensor(0.0)
@@ -553,8 +573,9 @@ struct PM4SandState(ImplicitlyCopyable, Movable):
                 pressure_factor = pow(
                     pressure / atmospheric, self.definition.silt.value().pressure_exponent
                 )
-            shear *= (
-                pressure_factor
+            shear = (
+                shear
+                * pressure_factor
                 * ratio_factor
                 * (1.0 + z)
                 / (1.0 + z * self.definition.modulus_degradation)
@@ -639,6 +660,8 @@ struct PM4SandState(ImplicitlyCopyable, Movable):
         fabric_alpha: PM4SandTensor,
         fabric_base: PM4SandTensor,
         bound_modulus: Bool = False,
+        trial_backstress_increment: PM4SandTensor = _ZERO,
+        trial_fabric_increment: PM4SandTensor = _ZERO,
     ) -> PM4SandIncrement:
         var flow = self._flow(point, density, self.shear)
         var ratio = pm4sand_deviator(point.stress) / pressure
@@ -666,14 +689,17 @@ struct PM4SandState(ImplicitlyCopyable, Movable):
             (self.bulk * flow.dilatancy) * PM4SAND_IDENTITY + flow.normal * (2.0 * self.shear)
         ) * -max(multiplier, 0.0)
         var fabric = stale_fabric
-        if _dot(flow.dilation_distance + (point.alpha - fabric_alpha), flow.normal) < 0.0:
+        var dilation_distance = flow.dilation_backstress - fabric_alpha - trial_backstress_increment
+        if _dot(dilation_distance, flow.normal) < 0.0:
             var limit = self.definition.flow.fabric_limit
             var scale = (
                 -self.definition.fabric_rate
                 / (1.0 + max(self.history.fabric_accumulated / 2.0 / limit - 1.0, 0.0))
                 * max(multiplier, 0.0)
             )
-            fabric = (limit * flow.normal + fabric_base) * (scale if flow.dilatancy < 0.0 else 0.0)
+            fabric = (limit * flow.normal + fabric_base + trial_fabric_increment) * (
+                scale if flow.dilatancy < 0.0 else 0.0
+            )
         var alpha = flow.bounding_distance * ((2.0 / 3.0) * multiplier * flow.hardening)
         return PM4SandIncrement(
             PM4SandPoint(stress, alpha, fabric, multiplier * (_TO_STRAIN * flow.direction)),
@@ -788,8 +814,10 @@ struct PM4SandState(ImplicitlyCopyable, Movable):
                 predictor_pressure,
                 first.point.elastic_strain,
                 stale_fabric2,
-                predictor.alpha,
-                predictor.fabric,
+                point.alpha,
+                point.fabric,
+                trial_backstress_increment=first.point.alpha,
+                trial_fabric_increment=first.point.fabric,
             )
             stale_fabric2 = second.point.fabric
             self.multiplier = second.multiplier

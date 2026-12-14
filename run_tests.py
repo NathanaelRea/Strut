@@ -228,7 +228,10 @@ def main() -> int:
         # Pinned test inputs and the OpenSees reference binary. Both live in a
         # shared per-user cache and are instant no-ops once installed.
         install_source_examples = _source_examples_requested(repo_root, args)
-        for script in ("setup_reference_data.py", "setup_opensees.py"):
+        setup_scripts = ["setup_reference_data.py", "setup_opensees.py"]
+        if not benchmark_requested:
+            setup_scripts.append("setup_superlu.py")
+        for script in setup_scripts:
             fixture_setup = script == "setup_reference_data.py"
             setup_env = env
             if fixture_setup and install_source_examples:

@@ -199,13 +199,18 @@ def _concrete02_compr_envlp_precomputed_ec0_simd[
     var sig = fc * rat * (SIMD[DType.float64, width](2.0) - rat)
     var tangent = ec0 * (SIMD[DType.float64, width](1.0) - rat)
 
+    # A group still on the ascending branch needs neither the softening
+    # slope nor the residual-stress blend. Keep the crush check independent
+    # for materials whose limiting strains are supplied out of order.
+    var peak_mask = strain.ge(epsc0)
+    var crush_mask = strain.le(epscu)
+    if all(peak_mask & ~crush_mask):
+        return (sig, tangent)
     var softening_sig = (fcu - fc) * (strain - epsc0) / (epscu - epsc0) + fc
     var softening_tangent = (fcu - fc) / (epscu - epsc0)
-    var peak_mask = strain.ge(epsc0)
     sig = peak_mask.select(sig, softening_sig)
     tangent = peak_mask.select(tangent, softening_tangent)
 
-    var crush_mask = strain.le(epscu)
     sig = crush_mask.select(fcu, sig)
     tangent = crush_mask.select(SIMD[DType.float64, width](1.0e-10), tangent)
     return (sig, tangent)
@@ -298,6 +303,8 @@ def _concrete02_eval_simd_step[
         var compr_env = _concrete02_compr_envlp_precomputed_ec0_simd[width](
             fc, epsc0, fcu, epscu, ec0, strain
         )
+        if all(compression_mask):
+            return (compr_env[0], compr_env[1], strain, dept_c)
         sig_t = compression_mask.select(compr_env[0], sig_t)
         tangent_t = compression_mask.select(compr_env[1], tangent_t)
         ecmin_t = compression_mask.select(strain, ecmin_t)
@@ -328,6 +335,8 @@ def _concrete02_eval_simd_step[
         var reload_high_mask = reload_mask & sig_trial.ge(sigmax)
         sig_trial = reload_high_mask.select(sigmax, sig_trial)
         tangent_trial = reload_high_mask.select(half * er, tangent_trial)
+        if all(reload_mask):
+            return (sig_trial, tangent_trial, ecmin_c, dept_c)
         sig_t = reload_mask.select(sig_trial, sig_t)
         tangent_t = reload_mask.select(tangent_trial, tangent_t)
     done_mask = done_mask | reload_mask

@@ -159,6 +159,162 @@ def _fill_lobatto(num_int_pts: Int, mut x: List[Float64], mut w: List[Float64]):
     _sort_points(x, w)
 
 
+def _tabulated_lobatto(points: Int, mut x: List[Float64], mut w: List[Float64]):
+    if points == 2:
+        x = [-1.0, 1.0]
+        w = [1.0, 1.0]
+        return
+
+    if points == 3:
+        x = [-1.0, 0.0, 1.0]
+        w = [0.333333333333333, 1.33333333333333, 0.333333333333334]
+        return
+
+    if points == 4:
+        x = [-1.0, -0.447213595499958, 0.447213595499958, 1.0]
+        w = [
+            0.166666666666667,
+            0.833333333333333,
+            0.833333333333334,
+            0.166666666666666,
+        ]
+        return
+
+    if points == 5:
+        x = [-1.0, -0.654653670707977, 0.0, 0.654653670707977, 1.0]
+        w = [0.1, 0.544444444444445, 0.711111111111111, 0.544444444444444, 0.1]
+        return
+
+    if points == 6:
+        x = [
+            -1.0,
+            -0.765055323929465,
+            -0.285231516480645,
+            0.285231516480645,
+            0.765055323929465,
+            1.0,
+        ]
+        w = [
+            0.0666666666666666,
+            0.378474956297848,
+            0.554858377035486,
+            0.554858377035487,
+            0.378474956297848,
+            0.0666666666666668,
+        ]
+        return
+
+    if points == 7:
+        x = [
+            -1.0,
+            -0.830223896278567,
+            -0.468848793470714,
+            0.0,
+            0.468848793470714,
+            0.830223896278567,
+            1.0,
+        ]
+        w = [
+            0.0476190476190473,
+            0.276826047361566,
+            0.431745381209863,
+            0.487619047619048,
+            0.431745381209863,
+            0.276826047361567,
+            0.047619047619048,
+        ]
+        return
+
+    if points == 8:
+        x = [
+            -1.0,
+            -0.871740148509606,
+            -0.591700181433143,
+            -0.209299217902479,
+            0.209299217902479,
+            0.591700181433143,
+            0.871740148509607,
+            1.0,
+        ]
+        w = [
+            0.0357142857142856,
+            0.210704227143506,
+            0.341122692483505,
+            0.412458794658704,
+            0.412458794658703,
+            0.341122692483505,
+            0.210704227143506,
+            0.0357142857142862,
+        ]
+        return
+
+    if points == 9:
+        x = [
+            -1.0,
+            -0.899757995411461,
+            -0.677186279510738,
+            -0.363117463826178,
+            0.0,
+            0.363117463826178,
+            0.677186279510738,
+            0.899757995411461,
+            1.0,
+        ]
+        w = [
+            0.0277777777777778,
+            0.165495361560806,
+            0.274538712500162,
+            0.346428510973046,
+            0.371519274376417,
+            0.346428510973047,
+            0.274538712500161,
+            0.165495361560806,
+            0.0277777777777781,
+        ]
+        return
+
+    if points == 10:
+        x = [
+            -1.0,
+            -0.919533908166459,
+            -0.738773865105505,
+            -0.477924949810445,
+            -0.165278957666387,
+            0.165278957666387,
+            0.477924949810445,
+            0.738773865105505,
+            0.919533908166459,
+            1.0,
+        ]
+        w = [
+            0.0222222222222225,
+            0.13330599085107,
+            0.224889342063126,
+            0.292042683679684,
+            0.327539761183898,
+            0.327539761183897,
+            0.292042683679685,
+            0.224889342063126,
+            0.13330599085107,
+            0.0222222222222225,
+        ]
+        return
+
+    abort("tabulated Lobatto integration requires 2 to 10 points")
+
+
+def tabulated_lobatto_cache_ensure(mut cache: BeamIntegrationCache, points: Int):
+    if cache.is_valid and cache.integration == "LobattoTabulated" and cache.num_int_pts == points:
+        return
+    _tabulated_lobatto(points, cache.xis, cache.weights)
+    for i in range(points):
+        cache.xis[i] = 0.5 * (cache.xis[i] + 1.0)
+        cache.weights[i] *= 0.5
+    cache.integration = "LobattoTabulated"
+    cache.num_int_pts = points
+    cache.is_valid = True
+
+
 def _tabulated_legendre(num_int_pts: Int, mut x: List[Float64], mut w: List[Float64]):
     # OpenSees uses rounded tabulated nodes and weights through order ten.
     if num_int_pts == 1:
@@ -301,15 +457,19 @@ def _tabulated_legendre(num_int_pts: Int, mut x: List[Float64], mut w: List[Floa
     abort("tabulated Legendre integration requires 1 to 10 points")
 
 
+def tabulated_legendre_rule(points: Int, mut xis: List[Float64], mut weights: List[Float64]):
+    _tabulated_legendre(points, xis, weights)
+    for i in range(points):
+        xis[i] = 0.5 * (xis[i] + 1.0)
+        weights[i] *= 0.5
+
+
 def tabulated_legendre_cache_ensure(mut cache: BeamIntegrationCache, points: Int):
     # Keep the tabulated rule distinct from the computed Gauss rule when
     # the assembly scratch is reused for elements of different formulations.
     if cache.is_valid and cache.integration == "LegendreTabulated" and cache.num_int_pts == points:
         return
-    _tabulated_legendre(points, cache.xis, cache.weights)
-    for i in range(points):
-        cache.xis[i] = 0.5 * (cache.xis[i] + 1.0)
-        cache.weights[i] *= 0.5
+    tabulated_legendre_rule(points, cache.xis, cache.weights)
     cache.integration = "LegendreTabulated"
     cache.num_int_pts = points
     cache.is_valid = True

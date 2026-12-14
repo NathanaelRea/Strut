@@ -2,7 +2,7 @@ from std.math import sqrt
 from std.os import abort
 from std.utils import StaticTuple
 
-from elements.quad4 import PlaneMatrix
+from elements.quad4 import PlaneMatrix, QuadPoint, quad4_points
 from materials.multi_yield import SoilVector
 
 
@@ -94,13 +94,28 @@ struct QuadUPPoint(ImplicitlyCopyable, Movable):
             self.dx[i] = (xi_derivative * y_eta - self.dy[i] * y_xi) / jacobian
             self.dy[i] = (self.dy[i] * x_xi - xi_derivative * x_eta) / jacobian
 
-    def strain(self, nodes: Int, u: QuadUPVector) -> SoilVector:
+    def __init__(out self, point: QuadPoint):
+        self.shape = QuadUPShape(fill=0.0)
+        self.dx = QuadUPShape(fill=0.0)
+        self.dy = QuadUPShape(fill=0.0)
+        for i in range(4):
+            self.shape[i] = point.shape[i]
+            self.dx[i] = point.dx[i]
+            self.dy[i] = point.dy[i]
+        self.weight = point.weight
+
+    def strain[ordered_shear: Bool = False](self, nodes: Int, u: QuadUPVector) -> SoilVector:
         var strain = SoilVector(fill=0.0)
         for i in range(nodes):
             var row = quad_up_displacement_dof(i)
             strain[0] += self.dx[i] * u[row]
             strain[1] += self.dy[i] * u[row + 1]
-            strain[3] += self.dx[i] * u[row + 1] + self.dy[i] * u[row]
+            comptime if ordered_shear:
+                # SSPquadUP multiplies the membrane matrix by each displacement DOF in order.
+                strain[3] += self.dy[i] * u[row]
+                strain[3] += self.dx[i] * u[row + 1]
+            else:
+                strain[3] += self.dx[i] * u[row + 1] + self.dy[i] * u[row]
         return strain
 
     def add_stiffness(
@@ -149,4 +164,15 @@ def quad_up_points(
             else:
                 weight *= 64.0 / 81.0
         result.append(QuadUPPoint(nodes, r[i], s[i], weight, x, y))
+    return result^
+
+
+def four_node_quad_up_points(
+    thickness: Float64, x: QuadUPShape, y: QuadUPShape
+) -> List[QuadUPPoint]:
+    var x_coords: List[Float64] = [x[0], x[1], x[2], x[3]]
+    var y_coords: List[Float64] = [y[0], y[1], y[2], y[3]]
+    var result: List[QuadUPPoint] = []
+    for point in quad4_points(x_coords, y_coords, thickness):
+        result.append(QuadUPPoint(point))
     return result^

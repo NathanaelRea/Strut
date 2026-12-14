@@ -217,6 +217,15 @@ def _vequivalent(a: _V) -> Float64:
 
 
 @always_inline
+def _surface_normal(offset: _V) -> _V:
+    var length = sqrt(_vdot(offset, offset))
+    if length == 0.0:
+        # OpenSees Vector::operator/= uses this value for a zero divisor.
+        return _V(1.0e200)
+    return offset / _V(length)
+
+
+@always_inline
 def _vyield(row: _V, deviator: _V) -> Float64:
     var offset = deviator + row * -1.0
     var size = row[_SIZE]
@@ -413,8 +422,7 @@ struct PressureIndependMultiYieldState(Copyable, Movable):
         var prediction = _vdeviator(stress + shear_increment * elastic)
         if self._active_t > 0:
             var active = self._rows[count + self._active_t]
-            var normal = stress + active * -1.0
-            normal = normal * (1.0 / sqrt(_vdot(normal, normal)))
+            var normal = _surface_normal(stress + active * -1.0)
             if _vdot(prediction + stress * -1.0, normal) < 0.0:
                 self._last_changed_surface = self._active_t - 1
                 var active_offset = active + stress * -1.0
@@ -471,7 +479,7 @@ struct PressureIndependMultiYieldState(Copyable, Movable):
             var offset = stress + surface * -1.0
             var contact = _vdeviator(surface + offset * (size / _vequivalent(offset)))
             var contact_offset = contact + surface * -1.0
-            var normal = contact_offset * (1.0 / sqrt(_vdot(contact_offset, contact_offset)))
+            var normal = _surface_normal(contact_offset)
             var difference = stress + contact * -1.0
             var loading = _vdot(normal, difference) / (elastic + surface_modulus)
             var crossing_factor = 1.0
@@ -551,11 +559,14 @@ struct PressureIndependMultiYieldState(Copyable, Movable):
         )
         self._last_changed_surface = max(self._last_changed_surface, self._active_t)
 
-    def initial_tangent(self) -> SoilTangent:
+    def _form_tangent[plastic: Bool](self, coefficient: Float64, offset: _V) -> SoilTangent:
         var tangent = SoilTangent(fill=0.0)
         comptime for i in range(6):
             comptime for j in range(6):
                 var value = 0.0
+                comptime if plastic:
+                    # OpenSees adds the elastic terms to the plastic correction in order.
+                    value = -coefficient * offset[i] * offset[j]
                 comptime if i == j:
                     value += self.shear
                     comptime if i < 3:
@@ -565,23 +576,23 @@ struct PressureIndependMultiYieldState(Copyable, Movable):
                 tangent[6 * i + j] = value
         return tangent
 
+    def initial_tangent(self) -> SoilTangent:
+        return self._form_tangent[False](0.0, _V(0.0))
+
     def tangent(mut self, material: PressureIndependMultiYieldDef, stage: Int) -> SoilTangent:
         if material.clay:
             return self.clay_tangent
         if stage == 1 and not self._plastic_initialized:
             self._initialize_plasticity(material)
-        var tangent = self.initial_tangent()
-        if stage == 1 and self._active_t > 0:
-            var surface = self._rows[self._surface_count + self._active_t]
-            var size = surface[_SIZE]
-            var offset = _load(self.stress_t.deviator) + surface * -1.0
-            var coeff = (
-                6.0 * self.shear * self.shear / (2.0 * self.shear + surface[_MODULUS]) / size / size
-            )
-            comptime for i in range(6):
-                comptime for j in range(6):
-                    tangent[6 * i + j] -= coeff * offset[i] * offset[j]
-        return tangent
+        if stage != 1 or self._active_t <= 0:
+            return self.initial_tangent()
+        var surface = self._rows[self._surface_count + self._active_t]
+        var size = surface[_SIZE]
+        var offset = _load(self.stress_t.deviator) + surface * -1.0
+        var coefficient = (
+            6.0 * self.shear * self.shear / (2.0 * self.shear + surface[_MODULUS]) / size / size
+        )
+        return self._form_tangent[True](coefficient, offset)
 
     def commit(mut self, stage: Int):
         self.stress_c = self.stress_t

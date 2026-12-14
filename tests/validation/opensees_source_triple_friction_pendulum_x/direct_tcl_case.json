@@ -3,8 +3,12 @@
   "source_example_opt_in": true,
   "entry_tcl": "tests/fixtures/opensees/upstream/OpenSeesSource/EXAMPLES/ExampleScripts/TripleFrictionPendulumX.tcl",
   "source_url": "https://github.com/OpenSees/OpenSees/blob/6e55293513192aa05c7e1205e66a5a1a1ed088c4/EXAMPLES/ExampleScripts/TripleFrictionPendulumX.tcl",
-  "enabled": false,
+  "enabled": true,
   "replay_tcl": "live",
   "parity_mode": "step",
-  "disabled_reason": "The published sinusoidal transient is unstable in the pinned reference. The gravity variant checks the ten static steps."
+  "tcl_prelude": [
+    "set strut_triple_pendulum_start_time 0.01"
+  ],
+  "reference_zero_fill": true,
+  "notes": "Both runs start the domain clock at 0.01 before constructing the bearing to avoid the reference's invalid initial time index. The driver resets time after gravity and retains all 6,250 published transient steps. The reference allocator zero-fills the unwritten inner slider history."
 }

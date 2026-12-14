@@ -221,7 +221,7 @@ def assemble_global_stiffness_banded_frame2d_typed(
             u_elem[3] = u[d3]
             u_elem[4] = u[d4]
             u_elem[5] = u[d5]
-            if sec.type == "ElasticSection2d":
+            if sec.type == "ElasticSection2d" and not elem.uses_elastic_force_compatibility(sec):
                 if (
                     sec.cbdi.enabled()
                     or sec.elastic_force
@@ -624,7 +624,9 @@ def assemble_global_stiffness_banded_frame2d_soa(
         u_elem[3] = u[d3]
         u_elem[4] = u[d4]
         u_elem[5] = u[d5]
-        if sec.type == "ElasticSection2d":
+        if sec.type == "ElasticSection2d" and not assembly_model.typed_elements[
+            e
+        ].uses_elastic_force_compatibility(sec):
             if (
                 sec.cbdi.enabled()
                 or sec.elastic_force

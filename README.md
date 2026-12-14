@@ -81,17 +81,40 @@ Median of three runs with recorders enabled. Strut was measured at `d5fd4466` an
 [Run the benchmarks](benchmark/README.md#runner) · [Full report](docs/benchmark-opensees-examples.md) · [History](https://nathanaelrea.github.io/Strut/) · [Performance log](docs/performance-log.md)
 
 <details>
-<summary>Optional numerical libraries for RockingBC</summary>
+<summary>Optional numerical libraries</summary>
+
+Frame analyses use Strut's native solvers by default. For comparisons with
+OpenSees, set `STRUT_LAPACK_LIBRARY` to the path of its LAPACK or OpenBLAS
+shared library before starting Strut. This selects LAPACK for the supported
+frame solves and preserves the original order of 2D fiber contributions.
+It costs more time and memory than combining fibers at the same depth.
+Roundoff can change the convergence history of nonlinear models.
 
 The standalone CLI and Python wheel can use system OpenBLAS for RockingBC
 contact solves, system UMFPACK for RockingBC models using `system UmfPack`,
 and system ARPACK for the default generalized RockingBC eigenproblem.
+Static load control with transformed multipoint constraints can use system
+SuperLU for `SparseGeneral` to preserve the reference pivoting and reactions.
 On Ubuntu 24.04 or 26.04, install `libopenblas0-pthread`, `libumfpack6`, and
-`libarpack2t64`. On Ubuntu 22.04, install `libopenblas0-pthread`,
-`libumfpack5`, and `libarpack2`. Strut uses its native solvers when a
+`libarpack2t64`. Ubuntu 24.04 also provides `libsuperlu6`. Strut currently
+supports sequential SuperLU 5 and 6. On Ubuntu 22.04, install `libopenblas0-pthread`,
+`libumfpack5`, `libsuperlu5`, and `libarpack2`. Strut uses its native solvers when a
 system library is unavailable. The pinned OpenSees reference's RockingBC
 force and contact histories are sensitive to the numerical library and
 its selected BLAS kernel.
+
+Set `STRUT_SUPERLU_REUSE_TREE=1` to reproduce the reference's symbolic ordering
+when equations are removed during native static LoadControl analysis with the
+same SparseGeneral system. Reusing the older elimination tree can produce an
+inaccurate linear solution. By default Strut computes fresh symbolic ordering
+after a resize.
+
+For parity tests, `uv run run_tests.py` also builds sequential SuperLU 6.0.1
+with its internal BLAS kernels in the user cache. This requires a C compiler
+and Make on the first run. To run Tcl parity directly with pytest, prepare
+the same library with `uv run scripts/setup_superlu.py`. The Tcl and
+OpenSeesPy documentation comparisons select the BLAS and LAPACK libraries
+of their respective reference distributions for the Strut subprocess.
 
 </details>
 

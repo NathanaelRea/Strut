@@ -4067,6 +4067,8 @@ def _dump_AnalysisInput(mut out: String, value: AnalysisInput):
     out += String(value.rocking_arpack, "\n")
     out += "arpack_selection\n"
     out += String(value.arpack_selection, "\n")
+    out += "full_gen_lapack\n"
+    out += String(value.full_gen_lapack, "\n")
     out += "force_beam_mode\n"
     out += String(value.force_beam_mode.byte_length(), ":", value.force_beam_mode, "\n")
     out += "force_beam_mode_tag\n"
@@ -4652,6 +4654,8 @@ def _dump_StageInput(mut out: String, value: StageInput):
     out += String(value.resume_modified_newton, "\n")
     out += "reset_modified_newton_system\n"
     out += String(value.reset_modified_newton_system, "\n")
+    out += "reset_superlu_order\n"
+    out += String(value.reset_superlu_order, "\n")
     out += "refresh_static_reference\n"
     out += String(value.refresh_static_reference, "\n")
     out += "material_stages\n"
@@ -5220,6 +5224,8 @@ def _equal_AnalysisInput(left: AnalysisInput, right: AnalysisInput) -> Bool:
     if left.rocking_arpack != right.rocking_arpack:
         return False
     if left.arpack_selection != right.arpack_selection:
+        return False
+    if left.full_gen_lapack != right.full_gen_lapack:
         return False
     if left.force_beam_mode != right.force_beam_mode:
         return False

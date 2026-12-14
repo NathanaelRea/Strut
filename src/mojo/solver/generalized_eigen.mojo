@@ -1,6 +1,8 @@
+from std.ffi import _Global, OwnedDLHandle, external_call
 from std.math import isfinite, sqrt
 from solver.eigen import jacobi_symmetric_eigen
 from solver.profile import RuntimeProfileMetrics
+from solver.rocking_numeric import lapack_handle
 from solver.run_case.input_types import AnalysisInput
 from solver.run_case.linear_solver_backend import (
     LinearSolverBackend,
@@ -10,6 +12,121 @@ from solver.run_case.linear_solver_backend import (
     try_factorize_loaded,
 )
 from tag_types import AnalysisSystemTag
+
+
+comptime _full_gen_lapack = _Global[
+    StorageType=Optional[OwnedDLHandle],
+    name="StrutFullGenLAPACK",
+    init_fn=lapack_handle,
+]
+
+
+def has_full_gen_lapack() -> Bool:
+    try:
+        return Bool(_full_gen_lapack.get_or_create_ptr()[])
+    except:
+        return False
+
+
+def full_gen_lapack_modes(
+    stiffness: List[List[Float64]], mass: List[List[Float64]], count: Int
+) raises -> Tuple[List[Float64], List[List[Float64]]]:
+    # FullGenEigenSolver solves K phi = lambda M phi, including massless equations.
+    var size = len(stiffness)
+    var n = Int32(size)
+    var stiffness_flat = List[Float64](length=size * size, fill=0.0)
+    var mass_flat = List[Float64](length=size * size, fill=0.0)
+    for col in range(size):
+        for row in range(size):
+            stiffness_flat[col * size + row] = stiffness[row][col]
+            mass_flat[col * size + row] = mass[row][col]
+    var alpha_real = List[Float64](length=size, fill=0.0)
+    var alpha_imaginary = List[Float64](length=size, fill=0.0)
+    var beta = List[Float64](length=size, fill=0.0)
+    var vectors = List[Float64](length=size * size, fill=0.0)
+    var workspace = List[Float64](length=72 * size, fill=0.0)
+    var workspace_length = Int32(len(workspace))
+    var unused_left = 0.0
+    var left_rows = Int32(1)
+    var status = Int32(0)
+    ref library = _full_gen_lapack.get_or_create_ptr()[].value()
+    library.call["dggev_", NoneType](
+        "N".as_c_string_span().ptr(),
+        "V".as_c_string_span().ptr(),
+        Pointer(to=n).as_imm(),
+        stiffness_flat.unsafe_ptr(),
+        Pointer(to=n).as_imm(),
+        mass_flat.unsafe_ptr(),
+        Pointer(to=n).as_imm(),
+        alpha_real.unsafe_ptr(),
+        alpha_imaginary.unsafe_ptr(),
+        beta.unsafe_ptr(),
+        Pointer(to=unused_left),
+        Pointer(to=left_rows),
+        vectors.unsafe_ptr(),
+        Pointer(to=n).as_imm(),
+        workspace.unsafe_ptr(),
+        Pointer(to=workspace_length),
+        Pointer(to=status),
+        Int(1),
+        Int(1),
+    )
+    if status != 0:
+        raise Error("fullGenLapack eigensolve failed")
+
+    var values = List[Float64](length=size, fill=Float64.MAX_FINITE)
+    for i in range(size):
+        var ar = alpha_real[i]
+        var ai = alpha_imaginary[i]
+        var magnitude = sqrt(ar * ar + ai * ai)
+        if magnitude * 2.220446049250313e-16 < abs(beta[i]):
+            values[i] = (ar if ai == 0.0 else -magnitude) / beta[i]
+    var order = List[Int](length=size, fill=0)
+    for i in range(size):
+        order[i] = i
+    var gap = size
+    var changed = True
+    while changed or gap > 1:
+        changed = False
+        gap = (gap + 1) // 2
+        for i in range(size - gap):
+            if values[order[i + gap]] < values[order[i]]:
+                var prior = order[i]
+                order[i] = order[i + gap]
+                order[i + gap] = prior
+                changed = True
+    var eigenvalues: List[Float64] = []
+    var mode_shapes: List[List[Float64]] = []
+    var weighted = List[Float64](length=size, fill=0.0)
+    for k in range(count):
+        var mode = order[k]
+        if values[mode] == Float64.MAX_FINITE:
+            var message = String(
+                "FullGenEigenSolver::solve() - the eigenvalue ",
+                k + 1,
+                " is numerically undetermined or infinite\n",
+            )
+            _ = external_call["write", Int](
+                Int32(2), message.as_c_string_span().ptr(), message.byte_length()
+            )
+        var shape = List[Float64](length=size, fill=0.0)
+        for i in range(size):
+            shape[i] = vectors[mode * size + i]
+            weighted[i] = 0.0
+        # FullGenEigenSolver uses the row component in its normalization loop.
+        for col in range(size):
+            for row in range(size):
+                weighted[row] += mass[row][col] * shape[row]
+        var norm_squared = 0.0
+        for i in range(size):
+            norm_squared += shape[i] * weighted[i]
+        if norm_squared >= 0.0:
+            var inverse_norm = 1.0 / sqrt(norm_squared)
+            for i in range(size):
+                shape[i] *= inverse_norm
+        eigenvalues.append(values[mode])
+        mode_shapes.append(shape^)
+    return (eigenvalues^, mode_shapes^)
 
 
 def dense_generalized_modes(

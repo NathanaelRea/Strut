@@ -21,6 +21,7 @@ from elements.quad_up import (
     QuadUPVector,
     quad_up_displacement_dof,
     quad_up_points,
+    four_node_quad_up_points,
 )
 from materials.fluid_solid_porous import FluidSolidPorousPoints
 from materials.soil_material_points import SoilMaterialPoints
@@ -51,6 +52,7 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
     var dofs: Int
     var solid_points: List[QuadUPPoint]
     var pressure_points: List[QuadUPPoint]
+    var standard_four_node: Bool
     var fluid_density: Float64
     var solid_density: Float64
     var body_x: Float64
@@ -107,6 +109,7 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
         self.manzari = []
         self.stabilized = elem.type == "SSPquadUP"
         self.mixed = elem.type == "bbarQuadUP"
+        self.standard_four_node = elem.type == "quadUP"
         self.mixed_points = []
         self.stabilization = []
         self.nodes = elem.node_count
@@ -129,6 +132,10 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
             var center = QuadUPPoint(4, 0.0, 0.0, 4.0 * elem.thickness, x, y)
             self.solid_points = [center]
             self.pressure_points = [center]
+        elif self.standard_four_node:
+            # FourNodeQuadUP uses the same bilinear map as FourNodeQuad.
+            self.solid_points = four_node_quad_up_points(elem.thickness, x, y)
+            self.pressure_points = self.solid_points.copy()
         else:
             self.solid_points = quad_up_points(self.nodes, self.nodes, elem.thickness, x, y)
             self.pressure_points = quad_up_points(4, 4, elem.thickness, x, y)
@@ -191,7 +198,9 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
         if self.stabilized:
             var center = self.solid_points[0]
             var initial = self.elastic_tangent
-            if self.pimy_definition >= 0:
+            if len(self.pm4sand) > 0:
+                initial = pm4sand_plane_tangent(self.pm4sand[0], initial=True)
+            elif self.pimy_definition >= 0:
                 initial = quad4_plane_tangent(self.pimy[0].initial_tangent())
             elif self.pdmy_definition >= 0:
                 initial = quad4_plane_tangent(
@@ -229,7 +238,7 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
                 for i in range(self.nodes):
                     var row = quad_up_displacement_dof(i)
                     var weighted_shape = point.weight * material.rho * point.shape[i]
-                    if self.nodes != 9:
+                    if self.nodes != 9 and not self.standard_four_node:
                         self.external_force[row] += weighted_shape * elem.quad_body_x
                         self.external_force[row + 1] += weighted_shape * elem.quad_body_y
                     for j in range(self.nodes):
@@ -240,7 +249,11 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
                         self.solid_row_mass[row] += mass
                         self.solid_row_mass[row + 1] += mass
             self.mass = self.solid_mass.copy()
-            var coupling_points = quad_up_points(self.nodes, 4, elem.thickness, x, y)
+            var coupling_points = (
+                self.solid_points.copy() if self.standard_four_node else quad_up_points(
+                    self.nodes, 4, elem.thickness, x, y
+                )
+            )
             var inverse_bulk = 1.0 / elem.up_bulk
             for q in range(4):
                 var p = self.pressure_points[q]
@@ -249,7 +262,7 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
                     var row = 3 * i + 2
                     for j in range(4):
                         var col = 3 * j + 2
-                        if self.nodes == 9:
+                        if self.nodes == 9 or self.standard_four_node:
                             self.mass[row * self.dofs + col] += (
                                 -p.weight * inverse_bulk * p.shape[i] * p.shape[j]
                             )
@@ -276,8 +289,14 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
                 self.edge_y[i] = -0.5 * elem.thickness * (x[j] - x[i])
             self._form_edge_force()
             self._form_body_force()
+        elif self.standard_four_node:
+            self.edge_pressure = StaticTuple[Float64, 4](fill=elem.quad_pressure)
+            for i in range(4):
+                var j = (i + 1) % 4
+                self.edge_x[i] = 0.5 * elem.thickness * (y[j] - y[i])
+                self.edge_y[i] = -0.5 * elem.thickness * (x[j] - x[i])
+            self._form_edge_force()
         elif elem.quad_pressure != 0.0:
-            # OpenSees integrates the constant edge traction using the edge length.
             for i in range(4):
                 var j = (i + 1) % 4
                 var fx = 0.5 * elem.thickness * elem.quad_pressure * (y[j] - y[i])
@@ -307,7 +326,7 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
             self._form_fluid_terms()
 
     def _form_body_force(mut self):
-        if self.nodes == 9:
+        if self.nodes == 9 or self.standard_four_node:
             return
         for i in range(4):
             self.external_force[3 * i] = (
@@ -378,6 +397,29 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
             abort("permeability axis must be x or y")
         self._form_fluid_terms()
 
+    @always_inline
+    def newmark_damping(
+        self, index: Int, alpha_m: Float64, beta_k: Float64, beta_k_init: Float64 = 0.0
+    ) -> Float64:
+        # NineFourNodeQuadUP::getDamp adds current stiffness and solid mass
+        # damping before the displacement-pressure and permeability terms.
+        var value = beta_k * self.local_tangent[index]
+        if beta_k_init != 0.0:
+            value += beta_k_init * self.initial_stiffness[index]
+        value += alpha_m * self.solid_mass[index]
+        value += self.damping[index]
+        return value
+
+    @always_inline
+    def _set_pm4sand_trial(mut self, point: Int, strain: SoilVector):
+        self.pm4sand[point].set_trial(
+            PM4SandTensor(strain[0], strain[1], strain[3], 0.0), self.stage == 0
+        )
+
+    def update_pm4sand_trial(mut self, u: QuadUPVector):
+        for point in range(len(self.pm4sand)):
+            self._set_pm4sand_trial(point, self.material_strain(point, u))
+
     def evaluate(
         mut self,
         pimy_definitions: List[PressureIndependMultiYieldDef],
@@ -388,7 +430,9 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
         mut matrix: List[Float64],
     ):
         for i in range(self.dofs):
-            force[i] = -self.external_force[i] - self.side_force[i]
+            force[i] = -self.external_force[i]
+            if not self.standard_four_node:
+                force[i] -= self.side_force[i]
         if form_tangent:
             matrix.resize(self.dofs * self.dofs, 0.0)
             for i in range(len(matrix)):
@@ -409,10 +453,8 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
             var stress = SoilVector(fill=0.0)
             var soil_tangent = SoilTangent(fill=0.0)
             if len(self.pm4sand) != 0:
+                self._set_pm4sand_trial(i, strain)
                 ref state = self.pm4sand[i]
-                state.set_trial(
-                    PM4SandTensor(strain[0], strain[1], strain[3], 0.0), self.stage == 0
-                )
                 var t = state.stress()
                 stress[0] = t[0]
                 stress[1] = t[1]
@@ -483,14 +525,17 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
                 var row = quad_up_displacement_dof(j)
                 force[row] += point.weight * (point.dx[j] * stress[0] + point.dy[j] * stress[3])
                 force[row + 1] += point.weight * (point.dy[j] * stress[1] + point.dx[j] * stress[3])
-                if self.nodes == 9:
-                    # NineFourNodeQuadUP combines stress and gravity at each point.
+                if self.nodes == 9 or self.standard_four_node:
+                    # The standard u-p elements combine stress and gravity at each point.
                     var density_shape = point.shape[j] * self.solid_density
                     force[row] -= point.weight * (density_shape * body_x)
                     force[row + 1] -= point.weight * (density_shape * body_y)
             if form_tangent:
                 point.add_stiffness(self.nodes, self.dofs, tangent, matrix)
 
+        if self.standard_four_node:
+            for i in range(self.dofs):
+                force[i] -= self.side_force[i]
         if len(self.local_tangent) != 0:
             self.local_force = force
             if form_tangent:
@@ -505,6 +550,8 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
     def point_strain(self, point: Int, u: QuadUPVector) -> SoilVector:
         if self.mixed:
             return self.mixed_points[point].strain(u)
+        if self.stabilized:
+            return self.solid_points[point].strain[True](self.nodes, u)
         return self.solid_points[point].strain(self.nodes, u)
 
     def material_strain(self, point: Int, u: QuadUPVector) -> SoilVector:
