@@ -4,7 +4,7 @@ The TypeScript workspace opens Tcl and OpenSeesPy scripts, previews their models
 configures recording, and displays live and saved analysis results. The local
 Python service talks to the Strut CLI and the selected Python interpreter.
 
-Install the [Strut wheel](../README.md#quick-start) and run `strut gui model.tcl`
+[Install Strut](../README.md#install) and run `strut gui model.tcl`
 or `strut gui model.py`. Open the local URL printed in the terminal. To browse
 a directory first, use `strut gui --root DIR`. Stop the server with Ctrl+C.
 

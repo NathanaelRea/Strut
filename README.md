@@ -8,9 +8,15 @@ Run Strut from the command line or Python. The optional GUI shows forces, drift 
 
 <img src="docs/images/gui/tower-systems.png" alt="Close-up of a megatall tower in Strut, with the core, outriggers and belt trusses coloured by structural system">
 
-## Quick start
+## Install
 
-Install the engine and GUI together with `uv tool install strut-fea` on Linux x86-64 or WSL2 with AVX2.
+Install the engine and GUI on Linux x86-64 with AVX2, or follow the [Windows setup guide](docs/windows.md).
+
+```bash
+uv tool install strut-fea
+```
+
+## Quick start
 
 ```bash
 strut model.tcl       # Run an OpenSees script without the GUI
