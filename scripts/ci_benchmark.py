@@ -250,6 +250,7 @@ LOCK_PATH = FIXTURES_ROOT / "reference-data.lock.json"
 # so only the named value files count.
 RECORD_SUFFIXES = {".at2", ".dt2", ".acc", ".txt", ".th"}
 RECORD_TCL_NAMES = {"A10000.tcl"}
+RECORD_VELOCITY_NAMES = {"velocityHistory.out", "yerbaNSvelocity.out"}
 
 
 def _missing_records(lock_path: Path = LOCK_PATH) -> list[Path]:
@@ -257,7 +258,10 @@ def _missing_records(lock_path: Path = LOCK_PATH) -> list[Path]:
     paths = []
     for entry in lock.get("files", []):
         rel = Path(entry["path"])
-        if rel.suffix.lower() in RECORD_SUFFIXES or rel.name in RECORD_TCL_NAMES:
+        if (
+            rel.suffix.lower() in RECORD_SUFFIXES
+            or rel.name in RECORD_TCL_NAMES | RECORD_VELOCITY_NAMES
+        ):
             path = lock_path.parent / rel
             if not path.exists():
                 paths.append(path)
@@ -274,6 +278,16 @@ def _write_synthetic_record(path: Path) -> None:
 
     suffix = path.suffix.lower()
     seed = zlib.crc32(path.name.encode("utf-8"))
+    if path.name in RECORD_VELOCITY_NAMES:
+        params = sgm.MotionParams(seed=seed, dt=0.005, npts=7990)
+        acceleration = sgm.generate_acceleration(params)
+        velocity, _ = sgm.integrate(acceleration, params.dt)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            "".join(f"{value * (sgm.G_CM_PER_S2 / 100):.7e}\n" for value in velocity),
+            encoding="ascii",
+        )
+        return
     if suffix in {".txt", ".th"}:
         # One value per line, no header (tabasFN.txt, TakY.th, NR228.txt).
         params = sgm.MotionParams(seed=seed, dt=0.01, npts=3000)
@@ -717,7 +731,13 @@ def _measure(
                     side.usage.append(run.usage)
 
 
-def _classify(result: Result, work: Path, rtol: float, atol: float) -> None:
+def _classify(
+    result: Result,
+    work: Path,
+    baseline: Path,
+    candidate: Path,
+    args: argparse.Namespace,
+) -> None:
     base_err, cand_err = result.base.error, result.cand.error
     if base_err and cand_err:
         result.status, result.detail = "SKIP", f"fails on both: {base_err}"
@@ -726,8 +746,16 @@ def _classify(result: Result, work: Path, rtol: float, atol: float) -> None:
     elif base_err:
         result.status, result.detail = "NEW", f"baseline fails: {base_err}"
     else:
-        ok, worst, detail = ab_compare._compare_outputs(
-            work / "base", work / "cand", rtol, atol
+        ok, worst, detail = ab_compare._compare_solver_outputs(
+            work / "base",
+            work / "cand",
+            args.rtol,
+            args.atol,
+            baseline=baseline,
+            candidate=candidate,
+            input_args=result.entry["args"],
+            timeout=args.timeout,
+            env=dict(os.environ, STRUT_THREADS=str(result.entry["threads"])),
         )
         result.max_rel_diff = worst
         result.status, result.detail = ("OK", "") if ok else ("DIFF", detail)
@@ -1024,7 +1052,7 @@ def cmd_compare(args: argparse.Namespace) -> int:
                 args.timeout,
                 not perf_reason and entry["timed"],
             )
-            _classify(result, work, args.rtol, args.atol)
+            _classify(result, work, baseline, candidate, args)
             _timing_stats(result, args.time_min_ms)
             if not args.no_regression_gate and _is_regression(result, args):
                 first = result.delta_pct
@@ -1039,7 +1067,7 @@ def cmd_compare(args: argparse.Namespace) -> int:
                     args.timeout,
                     not perf_reason,
                 )
-                _classify(result, work, args.rtol, args.atol)
+                _classify(result, work, baseline, candidate, args)
                 _timing_stats(result, args.time_min_ms)
                 result.regressed = _is_regression(result, args)
                 confirmed = result.delta_pct

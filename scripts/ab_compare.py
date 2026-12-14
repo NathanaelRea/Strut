@@ -21,6 +21,8 @@ import math
 import shutil
 import sys
 import tempfile
+from collections import Counter
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -31,6 +33,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import bench_metrics
 import direct_tcl_support
+import run_case
 import run_strut_case
 
 VALIDATION_ROOT = REPO_ROOT / "tests" / "validation"
@@ -230,30 +233,180 @@ def _json_ready(entry: dict) -> dict:
 
 def _load_rows(path: Path) -> list[list[float]]:
     rows = []
-    for line in path.read_text().splitlines():
+    for row_index, line in enumerate(path.read_text(encoding="utf-8").splitlines()):
         line = line.strip()
         if not line:
             continue
         parts = line.replace(",", " ").split()
-        rows.append([float(p) for p in parts])
+        try:
+            row = [float(p) for p in parts]
+        except ValueError as error:
+            raise ValueError(f"{path.name}: invalid numeric row {row_index}") from error
+        if not all(map(math.isfinite, row)):
+            raise ValueError(f"{path.name}: non-finite value in row {row_index}")
+        rows.append(row)
     return rows
 
 
+def _split_recorder_groups(
+    base_dir: Path,
+    cand_dir: Path,
+    base_files: set[str],
+    cand_files: set[str],
+    base_recorders: list[dict],
+    cand_recorders: list[dict],
+) -> dict[str, tuple[list[str], bool, bool]]:
+    """Match a Tcl recorder stream to the old per-target files in declaration order."""
+
+    def by_path(recorders: list[dict]) -> dict[str, list[dict]]:
+        groups: dict[str, list[dict]] = {}
+        for recorder in recorders:
+            if raw := recorder.get("raw_path"):
+                path = Path(raw)
+                if not path.is_absolute() and ".." not in path.parts:
+                    groups.setdefault(path.as_posix(), []).append(recorder)
+        return groups
+
+    legacy = by_path(base_recorders)
+    current = by_path(cand_recorders)
+    for raw in legacy.keys() | current.keys():
+        if (base_dir / raw).is_file():
+            base_files.add(raw)
+        if (cand_dir / raw).is_file():
+            cand_files.add(raw)
+
+    mappings = {}
+    # The old recorder names lost their directory. A shared target therefore
+    # cannot identify which of multiple declarations produced its data.
+    owners: Counter[str] = Counter()
+    for raw, group in legacy.items():
+        try:
+            targets = [
+                name
+                for recorder in group
+                for name in run_case._normalized_recorder_outputs(recorder)
+            ]
+        except SystemExit:
+            continue
+        owners.update(targets)
+        # The legacy solver names its own channels (some section responses
+        # changed category). The current solver defines the stream layout.
+        stream = current.get(raw, [])
+        layouts = {
+            (rec["include_time"], rec["type"].startswith("envelope_")) for rec in stream
+        }
+        if (
+            len(targets) == len(group) == len(stream)
+            and len(layouts) == 1
+            and all(
+                old.get(key) == new.get(key)
+                for old, new in zip(group, stream)
+                for key in ("nodes", "elements", "i_node", "j_node", "dofs")
+            )
+            and not any(rec.get("xml") for rec in stream)
+        ):
+            mappings[raw] = (targets, *layouts.pop())
+
+    return {
+        raw: mapping
+        for raw, mapping in mappings.items()
+        if raw in cand_files - base_files
+        and all(
+            target in base_files - cand_files and owners[target] == 1
+            for target in mapping[0]
+        )
+    }
+
+
+def _split_combined_rows(
+    raw: str,
+    combined_rows: list[list[float]],
+    split_rows: list[list[list[float]]],
+    include_time: bool,
+    envelope: bool,
+) -> list[list[list[float]]]:
+    widths = []
+    for rows in split_rows:
+        if len(rows) != len(combined_rows):
+            raise ValueError(f"{raw}: row count {len(rows)} != {len(combined_rows)}")
+        width = len(rows[0]) if rows else 0
+        if any(len(row) != width for row in rows):
+            raise ValueError(f"{raw}: variable width in legacy recorder rows")
+        widths.append(width)
+
+    # The old solver wrote response values without timestamps. Current Tcl
+    # streams prefix a time column, or pair each envelope value with its time.
+    offset = int(include_time and not envelope)
+    stride = 2 if include_time and envelope else 1
+    expected_width = offset + stride * sum(widths)
+    columns = []
+    for width in widths:
+        end = offset + stride * width
+        columns.append(slice(offset + stride - 1, end, stride))
+        offset = end
+    for row_index, row in enumerate(combined_rows):
+        if len(row) != expected_width:
+            raise ValueError(
+                f"{raw}: row {row_index} width {len(row)} != {expected_width}"
+            )
+    return [[row[column] for row in combined_rows] for column in columns]
+
+
 def _compare_outputs(
-    base_dir: Path, cand_dir: Path, rtol: float, atol: float
+    base_dir: Path,
+    cand_dir: Path,
+    rtol: float,
+    atol: float,
+    *,
+    base_recorders: list[dict] | None = None,
+    candidate_recorders: list[dict] | None = None,
 ) -> tuple[bool, float, str]:
-    base_files = sorted(p.name for p in base_dir.glob("*.out"))
-    cand_files = sorted(p.name for p in cand_dir.glob("*.out"))
-    if base_files != cand_files:
-        missing = sorted(set(base_files) ^ set(cand_files))
-        return False, math.inf, f"output file sets differ: {missing[:3]}"
+    base_files = {p.name for p in base_dir.glob("*.out")}
+    cand_files = {p.name for p in cand_dir.glob("*.out")}
+    groups = _split_recorder_groups(
+        base_dir,
+        cand_dir,
+        base_files,
+        cand_files,
+        base_recorders or [],
+        candidate_recorders or [],
+    )
+    shared = base_files & cand_files
+    mapped = {target for targets, *_ in groups.values() for target in targets}
+    unmatched = (base_files - shared - mapped) | (cand_files - shared - groups.keys())
+
+    def pairs() -> Iterator[tuple[str, list[list[float]], list[list[float]]]]:
+        for name in sorted(shared):
+            yield name, _load_rows(base_dir / name), _load_rows(cand_dir / name)
+        for raw, (targets, include_time, envelope) in groups.items():
+            base_rows = [_load_rows(base_dir / name) for name in targets]
+            cand_rows = _split_combined_rows(
+                raw, _load_rows(cand_dir / raw), base_rows, include_time, envelope
+            )
+            yield from zip(targets, base_rows, cand_rows, strict=True)
+
+    try:
+        ok, worst, detail = _compare_rows(pairs(), rtol, atol)
+    except (OSError, ValueError) as error:
+        ok, worst, detail = False, math.inf, str(error)
+    if unmatched:
+        message = f"output file sets differ: {sorted(unmatched)[:3]}"
+        if not ok:
+            message += f"; {detail}"
+        return False, math.inf, message
+    return ok, worst, detail
+
+
+def _compare_rows(
+    pairs: Iterator[tuple[str, list[list[float]], list[list[float]]]],
+    rtol: float,
+    atol: float,
+) -> tuple[bool, float, str]:
     worst = 0.0
     detail = ""
     first_failure = ""
     ok = True
-    for name in base_files:
-        base_rows = _load_rows(base_dir / name)
-        cand_rows = _load_rows(cand_dir / name)
+    for name, base_rows, cand_rows in pairs:
         if len(base_rows) != len(cand_rows):
             return (
                 False,
@@ -281,6 +434,48 @@ def _compare_outputs(
                         first_failure = f"{name} row {row_index}: {base_value:.9e} vs {cand_value:.9e}"
                     ok = False
     return ok, worst, detail if ok else f"first failure {first_failure}; worst {detail}"
+
+
+def _compare_solver_outputs(
+    base_dir: Path,
+    cand_dir: Path,
+    rtol: float,
+    atol: float,
+    *,
+    baseline: Path,
+    candidate: Path,
+    input_args: list[str],
+    timeout: float,
+    env: dict[str, str] | None = None,
+) -> tuple[bool, float, str]:
+    def recorders(binary: Path) -> list[dict]:
+        # Parse only on a layout mismatch, outside the timed runs.
+        with tempfile.TemporaryDirectory(prefix="recorders_") as directory:
+            metadata = Path(directory) / "recorders.json"
+            process = bench_metrics.run_child(
+                [str(binary), *input_args, "--dump-recorders", str(metadata)],
+                timeout=timeout,
+                env=env,
+            )
+            if process.timed_out or process.returncode:
+                return []
+            try:
+                return json.loads(metadata.read_text(encoding="utf-8"))["recorders"]
+            except (OSError, ValueError, TypeError, KeyError):
+                return []
+
+    if input_args[:1] == ["--input-tcl"] and {
+        p.name for p in base_dir.glob("*.out")
+    } != {p.name for p in cand_dir.glob("*.out")}:
+        return _compare_outputs(
+            base_dir,
+            cand_dir,
+            rtol,
+            atol,
+            base_recorders=recorders(baseline),
+            candidate_recorders=recorders(candidate),
+        )
+    return _compare_outputs(base_dir, cand_dir, rtol, atol)
 
 
 def main() -> int:
@@ -391,8 +586,15 @@ def main() -> int:
             elif cand.get("error"):
                 entry.update(status="CAND-FAIL", detail=str(cand["error"])[:120])
             else:
-                ok, worst, detail = _compare_outputs(
-                    base_out, cand_out, args.rtol, args.atol
+                ok, worst, detail = _compare_solver_outputs(
+                    base_out,
+                    cand_out,
+                    args.rtol,
+                    args.atol,
+                    baseline=baseline,
+                    candidate=candidate,
+                    input_args=input_args,
+                    timeout=args.timeout,
                 )
                 entry.update(
                     status="OK" if ok else "DIFF", max_rel_diff=worst, detail=detail
