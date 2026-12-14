@@ -43,22 +43,26 @@ Close and reopen Ubuntu so it picks up the `uv` command, then install Strut.
 uv tool install strut-fea
 ```
 
-## 3. Open the GUI
+## 3. Copy your model into Ubuntu and open it
 
-In **Ubuntu**, start Strut.
+For [faster file access](https://learn.microsoft.com/en-us/windows/wsl/filesystems), keep your projects in your **Ubuntu home folder (`~`)**. Avoid running models directly from `/mnt/c`, which is your Windows `C:` drive.
 
-```bash
-strut gui
-```
-
-Copy the local URL it prints into your Windows browser. Keep Ubuntu open while you use the GUI. To stop Strut, press Ctrl+C in Ubuntu.
-
-To browse model files on your Windows `C:` drive, look under `/mnt/c` in Ubuntu. You can start the GUI in a specific folder with `--root`. Replace `YourName` with the name of your Windows user folder.
+In **Ubuntu**, create a `models` folder and open it in Windows File Explorer.
 
 ```bash
-strut gui --root "/mnt/c/Users/YourName/Documents"
+mkdir -p ~/models
+cd ~/models
+explorer.exe .
 ```
 
-To see the current Ubuntu folder in Windows File Explorer, run `explorer.exe .` in Ubuntu.
+In File Explorer, copy your entire project folder from Windows and paste it into the `models` window. Keep the folder structure so scripts can still find helper files and records using relative paths. The Windows original and the Ubuntu copy are separate. Copy any edits you want to carry between them.
+
+Back in **Ubuntu**, start Strut. Open the local URL it prints in your Windows browser, then select the copied project folder and its Tcl or Python model in the file picker.
+
+```bash
+strut gui --root ~/models
+```
+
+Keep Ubuntu open while you use the GUI. To stop Strut, press Ctrl+C in Ubuntu.
 
 See the [Strut GUI guide](../gui/README.md) for more ways to work with models. The [Strut playground](https://github.com/NathanaelRea/strut-playground) has example models and side-by-side comparisons with OpenSees.
