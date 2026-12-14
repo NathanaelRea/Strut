@@ -3201,6 +3201,12 @@ def run_transient_nonlinear(
             ):
                 mats.nodal_inertia_only = False
                 break
+    if mats.nodal_inertia_only and has_transformation_mpc:
+        # An eccentric constraint can couple translation and rotation in Tᵀ M T.
+        for i in range(mats.pattern.nnz()):
+            if mats.mass[i] != 0.0 and i != mats.pattern.diag_slot[mats.pattern.col_index[i]]:
+                mats.nodal_inertia_only = False
+                break
     if has_trial_material_damping:
         zero_values(mats.c_trial_material, mats.nnz())
     zero_values(mats.k_tangent, mats.nnz())

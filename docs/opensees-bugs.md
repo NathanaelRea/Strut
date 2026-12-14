@@ -11,6 +11,13 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut** Uses the same component in the normalization loop for explicit `eigen -fullGenLapack` requests when LAPACK is available.
 - **Cases** Example3 and Example4 use explicit FullGenLapack with nodal diagonal mass, where this loop gives the usual normalization.
 
+## FullGenLapack divides by a zero modal mass
+
+- **Source** `system_of_eqn/eigenSOE/FullGenEigenSolver.cpp:193–259` and `tcl/commands.cpp:5833–5861`.
+- **Effect** OpenSees returns `DBL_MAX` and warns when a requested eigenvalue is numerically undetermined or infinite. Its normalization divides by the square root of zero for a zero-mass mode, giving nonfinite components. The Tcl command can overrun its result buffer when it formats `DBL_MAX` in fixed-point notation.
+- **Strut** Returns the same eigenvalue sentinel, diagnostic, and normalized components. The Tcl formatter has space for the fixed-point representation.
+- **Tests** `test_full_gen_lapack_returns_infinite_mode_for_zero_mass` checks both eigenvalues and the warning for a system with one massless equation. The pinned Tcl executable returned `1.0` and `DBL_MAX` with mode shapes `[1, 0]` and `[NaN, Inf]` before crashing on this model.
+
 ## Drift recorder ignores the `-load` alias for `-time`
 
 - **Source:** `recorder/TclRecorderCommands.cpp:313`, `:1134–1142`, and `:1623–1643`.

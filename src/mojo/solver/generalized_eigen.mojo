@@ -1,4 +1,4 @@
-from std.ffi import _Global, OwnedDLHandle
+from std.ffi import _Global, OwnedDLHandle, external_call
 from std.math import isfinite, sqrt
 from solver.eigen import jacobi_symmetric_eigen
 from solver.profile import RuntimeProfileMetrics
@@ -100,8 +100,15 @@ def full_gen_lapack_modes(
     var weighted = List[Float64](length=size, fill=0.0)
     for k in range(count):
         var mode = order[k]
-        if values[mode] == Float64.MAX_FINITE or not isfinite(values[mode]):
-            raise Error("fullGenLapack returned an infinite eigenvalue")
+        if values[mode] == Float64.MAX_FINITE:
+            var message = String(
+                "FullGenEigenSolver::solve() - the eigenvalue ",
+                k + 1,
+                " is numerically undetermined or infinite\n",
+            )
+            _ = external_call["write", Int](
+                Int32(2), message.as_c_string_span().ptr(), message.byte_length()
+            )
         var shape = List[Float64](length=size, fill=0.0)
         for i in range(size):
             shape[i] = vectors[mode * size + i]
@@ -113,7 +120,7 @@ def full_gen_lapack_modes(
         var norm_squared = 0.0
         for i in range(size):
             norm_squared += shape[i] * weighted[i]
-        if norm_squared > 0.0:
+        if norm_squared >= 0.0:
             var inverse_norm = 1.0 / sqrt(norm_squared)
             for i in range(size):
                 shape[i] *= inverse_norm
