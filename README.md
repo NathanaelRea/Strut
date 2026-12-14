@@ -10,7 +10,7 @@ Run Strut from the command line or Python. The optional GUI shows forces, drift 
 
 ## Install
 
-Install the engine and GUI on Linux x86-64 with AVX2. On Windows, run the same command inside [WSL 2](https://learn.microsoft.com/en-us/windows/wsl/install).
+Install the engine and GUI on Linux x86-64 with AVX2, or follow the [Windows setup guide](docs/windows.md).
 
 ```bash
 uv tool install strut-fea
