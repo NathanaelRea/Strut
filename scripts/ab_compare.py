@@ -352,6 +352,14 @@ def _split_combined_rows(
     return [[row[column] for row in combined_rows] for column in columns]
 
 
+def _output_files(directory: Path) -> set[str]:
+    return {
+        path.relative_to(directory).as_posix()
+        for path in directory.rglob("*.out")
+        if path.is_file()
+    }
+
+
 def _compare_outputs(
     base_dir: Path,
     cand_dir: Path,
@@ -361,8 +369,8 @@ def _compare_outputs(
     base_recorders: list[dict] | None = None,
     candidate_recorders: list[dict] | None = None,
 ) -> tuple[bool, float, str]:
-    base_files = {p.name for p in base_dir.glob("*.out")}
-    cand_files = {p.name for p in cand_dir.glob("*.out")}
+    base_files = _output_files(base_dir)
+    cand_files = _output_files(cand_dir)
     groups = _split_recorder_groups(
         base_dir,
         cand_dir,
@@ -464,9 +472,9 @@ def _compare_solver_outputs(
             except (OSError, ValueError, TypeError, KeyError):
                 return []
 
-    if input_args[:1] == ["--input-tcl"] and {
-        p.name for p in base_dir.glob("*.out")
-    } != {p.name for p in cand_dir.glob("*.out")}:
+    if input_args[:1] == ["--input-tcl"] and _output_files(base_dir) != _output_files(
+        cand_dir
+    ):
         return _compare_outputs(
             base_dir,
             cand_dir,

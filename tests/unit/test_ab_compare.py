@@ -210,8 +210,53 @@ def test_changed_section_category_uses_legacy_name_and_reports_extra_stream(tmp_
         )
 
     assert compare() == (True, 0.0, "")
-    (cand / "extra.out").touch()
+    (cand / "history" / "extra.out").touch()
     combined.write_text("0.1 1 2 3\n0.2 4 5 7\n")
     ok, _, detail = compare()
     assert not ok
-    assert "extra.out" in detail and "force_ele2.out row 1" in detail
+    assert "history/extra.out" in detail and "force_ele2.out row 1" in detail
+
+
+def test_matching_nested_output_paths_are_compared(tmp_path):
+    base, cand = tmp_path / "base", tmp_path / "candidate"
+    for directory in (base, cand):
+        (directory / "history").mkdir(parents=True)
+        (directory / "force.out").write_text("3\n")
+        (directory / "history" / "force.out").write_text("5\n")
+
+    assert ab_compare._compare_outputs(base, cand, 1e-6, 1e-9) == (True, 0.0, "")
+    (cand / "history" / "force.out").write_text("6\n")
+    ok, _, detail = ab_compare._compare_outputs(base, cand, 1e-6, 1e-9)
+    assert not ok
+    assert "history/force.out row 0" in detail
+
+
+def test_nested_output_path_mismatch_triggers_tcl_metadata(tmp_path, monkeypatch):
+    base, cand = tmp_path / "base", tmp_path / "candidate"
+    base.mkdir()
+    (cand / "history").mkdir(parents=True)
+    (cand / "history" / "extra.out").touch()
+    metadata_requests = []
+
+    def dump_metadata(command, *, timeout, env):
+        metadata_requests.append(command[0])
+        Path(command[-1]).write_text('{"recorders": []}')
+        return SimpleNamespace(timed_out=False, returncode=0)
+
+    monkeypatch.setattr(ab_compare.bench_metrics, "run_child", dump_metadata)
+    ok, _, detail = ab_compare._compare_solver_outputs(
+        base,
+        cand,
+        1e-6,
+        1e-9,
+        baseline=tmp_path / "baseline_solver",
+        candidate=tmp_path / "candidate_solver",
+        input_args=["--input-tcl", "model.tcl"],
+        timeout=10,
+    )
+    assert not ok
+    assert "history/extra.out" in detail
+    assert metadata_requests == [
+        str(tmp_path / "baseline_solver"),
+        str(tmp_path / "candidate_solver"),
+    ]
