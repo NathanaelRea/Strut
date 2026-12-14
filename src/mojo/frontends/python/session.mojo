@@ -460,8 +460,9 @@ struct PythonSession(Movable):
             return Reply()
         var n = args.count()
         if command == "wipe":
-            var ndm = self.session.builder.dimension
-            var ndf = self.session.builder.dofs
+            var (ndm, ndf) = self.session.interpreter_dimensions.or_else(
+                (self.session.builder.dimension, self.session.builder.dofs)
+            )
             var recorder_tag = self.session.recorder_tag
             var commit_tag = self.commit_tag
             var timer_baseline = self.process_timer.baseline_ns
@@ -611,19 +612,11 @@ struct PythonSession(Movable):
     def node_query(self, command: String, args: ValueArgs) raises -> Reply:
         var n = args.count()
         ref builder = self.session.builder
-        if n == 1 and command == "getNDM":
-            return Reply(
-                List[Int](
-                    length=1,
-                    fill=0 if self.session.recovered_builder_dimensions else builder.dimension,
-                )
+        if n == 1 and command in ["getNDM", "getNDF"]:
+            var (ndm, ndf) = self.session.interpreter_dimensions.or_else(
+                (builder.dimension, builder.dofs)
             )
-        if n == 1 and command == "getNDF":
-            return Reply(
-                List[Int](
-                    length=1, fill=0 if self.session.recovered_builder_dimensions else builder.dofs
-                )
-            )
+            return Reply(List[Int](length=1, fill=ndm if command == "getNDM" else ndf))
         var tag = args.integer(1)
         expect(tag in builder.nodes, "unknown node " + String(tag))
         var node = builder.nodes[tag]

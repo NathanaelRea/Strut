@@ -152,7 +152,7 @@ struct OpenSeesSession:
     var database_tags: FileDatabaseTags
     var database_registered: Bool
     var restored_database: Bool
-    var recovered_builder_dimensions: Bool
+    var interpreter_dimensions: Optional[Tuple[Int, Int]]
     var elements: Dict[Int, String]
     var reactions: Dict[Int, List[Float64]]
     var committed_node_edits: Dict[Int, List[Float64]]
@@ -185,7 +185,7 @@ struct OpenSeesSession:
         self.database_tags = FileDatabaseTags()
         self.database_registered = False
         self.restored_database = False
-        self.recovered_builder_dimensions = False
+        self.interpreter_dimensions = None
         self.commands = CommandState(scoped_patterns)
         self.preanalysis_recording = RecorderSeed()
         self.preanalysis_equations = {}
@@ -1007,7 +1007,7 @@ struct OpenSeesSession:
         self.database_path = ""
         self.database_tags = FileDatabaseTags()
         self.restored_database = False
-        self.recovered_builder_dimensions = False
+        self.interpreter_dimensions = None
         self.solver.wipe()
         self.iga_patches.clear()
         self.object_classes.clear()
@@ -2475,8 +2475,12 @@ struct OpenSeesSession:
             return Reply()
         var prefix = self.database_path.copy()
         var domain = restore_file_domain(prefix, commit)
-        var inferred = self.builder.dimension == 0
-        var restored = apply_database_domain(domain, self.builder.dimension, self.builder.dofs)
+        # Restore the solver layout from the saved nodes. Python's model
+        # defaults survive wipe and are independent of that layout.
+        var defaults = self.interpreter_dimensions.or_else(
+            (self.builder.dimension, self.builder.dofs)
+        )
+        var restored = apply_database_domain(domain, 0, 0)
         var analysis = self.builder.input.analysis
         var state = AnalysisState()
         swap(state, self.builder.analysis_state)
@@ -2484,7 +2488,7 @@ struct OpenSeesSession:
         self.close_domain()
         self.database_path = prefix^
         self.restored_database = True
-        self.recovered_builder_dimensions = inferred
+        self.interpreter_dimensions = defaults
         swap(self.builder, restored.builder)
         self.builder.input.analysis = analysis
         self.builder.analysis_state = state^
@@ -2839,7 +2843,7 @@ struct OpenSeesSession:
                 self.pending_transformation = True
             return Reply()
         if command == "model":
-            self.recovered_builder_dimensions = False
+            self.interpreter_dimensions = None
         if command == "element" and args.count() >= 2:
             var kind = args.word(1)
             if args.count() == 6 and kind.lower() in ["truss", "corottruss"]:

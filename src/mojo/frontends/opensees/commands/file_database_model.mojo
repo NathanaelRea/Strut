@@ -170,12 +170,7 @@ def apply_database_domain(domain: SavedDomain, dimension: Int, dofs: Int) raises
     var states = Dict[Int, List[Float64]]()
     for node in domain.nodes:
         require(node.tag not in builder.nodes, "FileDatastore duplicate node tag")
-        # Node::recvSelf reads the saved coordinate width independently of
-        # the interpreter's current model dimensions, which survive wipe.
-        var model_dimension = builder.dimension
-        builder.dimension = len(node.coordinates)
         add_node(builder, node.tag, node.coordinates, node.ndf)
-        builder.dimension = model_dimension
         var row = List[Float64]()
         for i in range(node.ndf):
             row.append(node.displacement[i] if len(node.displacement) else 0.0)
