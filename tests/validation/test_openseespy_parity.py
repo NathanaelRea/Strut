@@ -66,6 +66,8 @@ def strut_backend():
 @pytest.fixture(scope="session")
 def python_numerics(tmp_path_factory):
     """Use the same BLAS and LAPACK for both sides of the live comparisons."""
+    from setup_superlu import library_dir
+
     if sys.platform != "linux" or CPU_ENV.get("STRUT_LAPACK_LIBRARY"):
         return CPU_ENV
     try:
@@ -81,6 +83,11 @@ def python_numerics(tmp_path_factory):
     for name in names:
         (shim / name).symlink_to(lib / name)
     paths = [str(shim)]
+    # The runner may only offer SuperLU 7. Use the same supported ABI
+    # as Tcl parity, without opting into its elimination-tree reuse.
+    superlu = library_dir()
+    if (superlu / "libsuperlu.so.6").is_file():
+        paths.append(str(superlu))
     if CPU_ENV.get("LD_LIBRARY_PATH"):
         paths.append(CPU_ENV["LD_LIBRARY_PATH"])
     return {

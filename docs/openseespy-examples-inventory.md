@@ -17,6 +17,7 @@ or constants. The separate Strut corpus checks all 78 cases without expected fai
 
 ```sh
 uv run scripts/setup_reference_data.py install --fixtures-only
+uv run scripts/setup_superlu.py
 STRUT_MOJO_ASSERT=safe uv run python scripts/build_mojo_solver.py --python
 STRUT_MOJO_ASSERT=safe uv run pytest -q -rxXs tests/validation/test_openseespy_parity.py
 STRUT_MOJO_ASSERT=safe uv run pytest -q -rxXs \
@@ -130,7 +131,7 @@ The effective-stress column now runs by default and matches the pinned wheel.
 | `paralleltri31.py` | `doc_paralleltri31` | Passing in a single process. |
 | `paralleltruss.py` | `doc_paralleltruss` | Passing on two MPI ranks. The first ten steps use load control. The second ten use parallel displacement control on the shared node. |
 | `paralleltruss2.py` | `doc_paralleltruss2` | Passing on two MPI ranks. Independent UmfPack models use different elastic moduli and return different displacements. |
-| `pile.py` | `doc_pile` | Passing. SparseGeneral with system SuperLU reproduces the pile reactions at all 85 nodes. |
+| `pile.py` | `doc_pile` | Passing. SparseGeneral with the pinned SuperLU reproduces the pile reactions at all 85 nodes. |
 | `plot_nonlinear_mdof_graphs.py` | — | Helper or constants module. |
 | `PM4Sand_Cyc_Cal.py` | `doc_pm4sand_cyc_cal` | Passing. |
 | `PortalFrame2d.py` | `doc_portalframe2d` | Passing. |

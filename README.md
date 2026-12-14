@@ -82,8 +82,9 @@ contact solves, system UMFPACK for RockingBC models using `system UmfPack`,
 and system ARPACK for the default generalized RockingBC eigenproblem.
 Static load control with transformed multipoint constraints can use system
 SuperLU for `SparseGeneral` to preserve the reference pivoting and reactions.
-On Ubuntu 24.04 or 26.04, install `libopenblas0-pthread`, `libumfpack6`, `libsuperlu6`, and
-`libarpack2t64`. On Ubuntu 22.04, install `libopenblas0-pthread`,
+On Ubuntu 24.04 or 26.04, install `libopenblas0-pthread`, `libumfpack6`, and
+`libarpack2t64`. Ubuntu 24.04 also provides `libsuperlu6`. Strut currently
+supports sequential SuperLU 5 and 6. On Ubuntu 22.04, install `libopenblas0-pthread`,
 `libumfpack5`, `libsuperlu5`, and `libarpack2`. Strut uses its native solvers when a
 system library is unavailable. The pinned OpenSees reference's RockingBC
 force and contact histories are sensitive to the numerical library and
