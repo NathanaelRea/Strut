@@ -709,6 +709,7 @@ def main():
     from opensees_source_python import source_examples
     from openseespy_examples import (
         EXAMPLE_HEAVY,
+        EXAMPLE_TIMEOUTS,
         LIVE_EXAMPLES,
         REFERENCE_ERRORS,
         examples,
@@ -734,7 +735,7 @@ def main():
             args.case,
             args.backend,
             actual,
-            timeout=180 if heavy else 60,
+            timeout=EXAMPLE_TIMEOUTS.get(args.case, 180 if heavy else 60),
             mpi_launcher=mpi_launcher,
         )
         if args.compare and (
@@ -750,7 +751,7 @@ def main():
                 args.case,
                 REFERENCE_BACKEND,
                 baseline,
-                timeout=180,
+                timeout=EXAMPLE_TIMEOUTS.get(args.case, 180),
                 mpi_launcher=mpi_launcher,
             )
         elif args.compare:

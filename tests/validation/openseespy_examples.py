@@ -205,6 +205,8 @@ EXAMPLE_HEAVY = {
     "doc_rcshearwall": "The native fiber wall analysis exceeded the 60-second default limit.",
 }
 
+EXAMPLE_TIMEOUTS = {"doc_freefieldeffective": 360}
+
 # Capture large traces directly from the pinned wheel. Each portal driver
 # repeats over 27,000 calls, the MDOF driver records 35,001 steps and the
 # SDOF parameter sweep generates about 749,000 calls.
