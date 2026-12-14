@@ -69,7 +69,14 @@ def bind_wide_flange_parameter(
         var profile = section.wide_flange.value()
         var material = builder.input.materials[_material_index(builder, profile.material)].copy()
         var current: Float64
-        if material.type != "Hardening":
+        var steel01 = (
+            beam.type == "forceBeamColumn2d"
+            and material.type == "Steel01"
+            and not material.direct_uniaxial_def.steel01_isotropic()
+            and not hinge_parameter
+            and property < 2
+        )
+        if material.type != "Hardening" and not steel01:
             return None
         if dimension >= 0:
             current = profile.dimensions[dimension]
@@ -77,9 +84,13 @@ def bind_wide_flange_parameter(
             ref hinge = builder.elements_state.inline_hinge_integrations[element]
             current = hinge.right if name == "lpJ" else hinge.left
         elif name == "E":
-            current = material.direct_uniaxial_def.p0
+            current = (
+                material.direct_uniaxial_def.p1 if steel01 else material.direct_uniaxial_def.p0
+            )
         elif property == 1:
-            current = material.direct_uniaxial_def.p1
+            current = (
+                material.direct_uniaxial_def.p0 if steel01 else material.direct_uniaxial_def.p1
+            )
         elif property == 2:
             current = material.direct_uniaxial_def.p2
         else:
@@ -114,6 +125,16 @@ def update_wide_flange_parameter(
             continue
         var section_index = _section_index(builder, builder.input.elements[index].section)
         var profile = builder.input.sections[section_index].wide_flange.value()
+        ref material = builder.input.materials[_material_index(builder, profile.material)]
+        if material.type == "Steel01":
+            if name == "E":
+                require_builder(value > 0.0)
+                material.E = value
+                material.direct_uniaxial_def.p1 = value
+            elif _hardening_property(name) == 1:
+                material.direct_uniaxial_def.p0 = value
+            elif name == "b":
+                material.direct_uniaxial_def.p2 = value
         var dimension = _dimension_index(name)
         if dimension >= 0:
             profile.dimensions[dimension] = value
@@ -135,8 +156,7 @@ def update_wide_flange_parameter(
                 hinge.left = value
             if name != "lpI":
                 hinge.right = value
-        else:
-            ref material = builder.input.materials[_material_index(builder, profile.material)]
+        elif material.type == "Hardening":
             if name == "E":
                 require_builder(value > 0.0)
                 material.E = value

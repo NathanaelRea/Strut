@@ -188,6 +188,7 @@ def _frame3d_element_tangent_and_force[
             f_elem12,
             bending_y=sec.bending_y,
             bending_z=sec.bending_z,
+            elastic_beam=True,
         )
     elif sec.type == "ElasticSection3d":
         if elem_type == ElementTypeTag.ForceBeamColumn3d:
@@ -306,6 +307,7 @@ def _frame3d_element_tangent_and_force[
                 scratch,
                 k_elem12,
                 f_elem12,
+                iterations=elem.force_beam_iterations,
             )
         else:
             beam_column3d_fiber_global_tangent_and_internal(
@@ -639,6 +641,7 @@ def _assemble_frame3d_native_soa_indices[
     mut assembly_state: AssemblyState,
     mut profile: AnalysisProfile,
     active_loads: ActiveElementLoadState,
+    frame3d_elem_indices: List[Int],
     elem_free_offsets: List[Int],
     elem_free_pool: List[Int],
     load_scale: Float64,
@@ -648,7 +651,6 @@ def _assemble_frame3d_native_soa_indices[
     mut F_int: List[Float64],
     record_events: Bool = True,
 ) raises:
-    ref frame3d_elem_indices = assembly_model.frame3d_elem_indices
     ref elements = assembly_model.typed_elements
     ref node_x = assembly_model.node_x
     ref node_y = assembly_model.node_y
@@ -1043,6 +1045,7 @@ def _assemble_frame3d_soa_indices(
                 f_elem12,
                 bending_y=sec.bending_y,
                 bending_z=sec.bending_z,
+                elastic_beam=True,
             )
         else:
             if sec.type == "ElasticSection3d":
@@ -1176,6 +1179,7 @@ def _assemble_frame3d_soa_indices(
                         force_beam_column3d_scratch.main,
                         k_elem12,
                         f_elem12,
+                        iterations=elem.force_beam_iterations,
                     )
                 else:
                     beam_column3d_fiber_global_tangent_and_internal(
@@ -1396,6 +1400,7 @@ def _assemble_frame3d_element[
             f_elem12,
             bending_y=sec.bending_y,
             bending_z=sec.bending_z,
+            elastic_beam=True,
         )
     else:
         if sec.type == "ElasticSection3d":
@@ -1514,6 +1519,7 @@ def _assemble_frame3d_element[
                     force_beam_column3d_scratch.main,
                     k_elem12,
                     f_elem12,
+                    iterations=elem.force_beam_iterations,
                 )
             else:
                 beam_column3d_fiber_global_tangent_and_internal(

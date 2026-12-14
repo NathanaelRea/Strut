@@ -3,6 +3,9 @@ from std.math import sqrt
 from std.os import abort
 from std.utils import StaticTuple
 
+from dense_linalg import lu_factorize_into, lu_solve_into
+from solver.rocking_numeric import invert_small_lapack
+
 from materials.multi_yield import SoilTangent, SoilVector
 
 
@@ -25,14 +28,24 @@ def _node_signs(node: Int) -> SpatialVector:
 
 def _det(matrix: _Matrix3) -> Float64:
     return (
-        matrix[0] * (matrix[4] * matrix[8] - matrix[5] * matrix[7])
-        + matrix[1] * (matrix[5] * matrix[6] - matrix[3] * matrix[8])
-        + matrix[2] * (matrix[3] * matrix[7] - matrix[4] * matrix[6])
+        matrix[0] * matrix[4] * matrix[8]
+        + matrix[1] * matrix[5] * matrix[6]
+        + matrix[2] * matrix[3] * matrix[7]
+        - matrix[2] * matrix[4] * matrix[6]
+        - matrix[1] * matrix[3] * matrix[8]
+        - matrix[0] * matrix[5] * matrix[7]
     )
 
 
-def _triple(a: SpatialVector, b: SpatialVector, c: SpatialVector) -> Float64:
-    return _det(_Matrix3(a[0], b[0], c[0], a[1], b[1], c[1], a[2], b[2], c[2]))
+def _cross(a: SpatialVector, b: SpatialVector) -> SpatialVector:
+    return SpatialVector(
+        a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]
+    )
+
+
+def _triple(a: SpatialVector, b: SpatialVector, c: SpatialVector, scale: Float64 = 1.0) -> Float64:
+    var bc = _cross(b, c)
+    return scale * a[0] * bc[0] + scale * a[1] * bc[1] + scale * a[2] * bc[2]
 
 
 def _coordinate_modes(nodes: BrickCoordinates) -> StaticTuple[SpatialVector, 7]:
@@ -65,35 +78,54 @@ def _jacobian_polynomial(modes: StaticTuple[SpatialVector, 7]) -> StaticTuple[Fl
         _triple(rst, s, t) + _triple(st, rt, s) + _triple(st, t, rs),
         _triple(r, rst, t) + _triple(st, rt, r) + _triple(t, rt, rs),
         _triple(r, s, rst) + _triple(st, r, rs) + _triple(s, rt, rs),
-        -_triple(r, rt, rs),
-        -_triple(st, s, rs),
-        -_triple(st, rt, t),
+        _triple(r, rt, rs, -1.0),
+        _triple(st, s, rs, -1.0),
+        _triple(st, rt, t, -1.0),
         _triple(s, st, rst),
-        -_triple(t, st, rst),
+        _triple(t, st, rst, -1.0),
         _triple(t, rt, rst),
-        -_triple(r, rt, rst),
+        _triple(r, rt, rst, -1.0),
         _triple(r, rs, rst),
-        -_triple(s, rs, rst),
-        2.0 * _triple(st, rt, rs),
+        _triple(s, rs, rst, -1.0),
+        _triple(st, rt, rs, 2.0),
         _triple(rst, rt, rs),
         _triple(st, rst, rs),
         _triple(st, rt, rst),
     )
 
 
-def _inverse(matrix: _Matrix3, determinant: Float64) -> _Matrix3:
-    var inverse = _Matrix3(fill=0.0)
-    for i in range(3):
-        var r1 = (i + 1) % 3
-        var r2 = (i + 2) % 3
-        for j in range(3):
-            var c1 = (j + 1) % 3
-            var c2 = (j + 2) % 3
-            inverse[3 * j + i] = (
-                matrix[3 * r1 + c1] * matrix[3 * r2 + c2]
-                - matrix[3 * r1 + c2] * matrix[3 * r2 + c1]
-            ) / determinant
-    return inverse
+def _inverse[order: Int](matrix: Array[Float64, order * order]) -> Array[Float64, order * order]:
+    var inverted = Array[Float64, order * order](fill=0.0)
+    for row in range(order):
+        for col in range(order):
+            inverted[col * order + row] = matrix[row * order + col]
+    try:
+        if not invert_small_lapack[order](inverted):
+            abort("SSPbrickUP requires a nonsingular matrix")
+        var result = Array[Float64, order * order](fill=0.0)
+        for row in range(order):
+            for col in range(order):
+                result[row * order + col] = inverted[col * order + row]
+        return result^
+    except:
+        var factors: List[List[Float64]] = []
+        for row in range(order):
+            var values = List[Float64](length=order, fill=0.0)
+            for col in range(order):
+                values[col] = matrix[row * order + col]
+            factors.append(values^)
+        var pivots: List[Int] = []
+        lu_factorize_into(factors, pivots)
+        var right = List[Float64](length=order, fill=0.0)
+        var work: List[Float64] = []
+        var solved: List[Float64] = []
+        for col in range(order):
+            right[col] = 1.0
+            lu_solve_into(factors, pivots, right, work, solved)
+            right[col] = 0.0
+            for row in range(order):
+                inverted[row * order + col] = solved[row]
+        return inverted^
 
 
 def _transform_gradient(local_derivative: SpatialVector, inverse: _Matrix3) -> SpatialVector:
@@ -127,7 +159,13 @@ struct _BrickPoint(ImplicitlyCopyable, Movable):
         self.det = _det(jacobian)
         if self.det <= 0.0:
             abort("SSPbrickUP requires a positive Jacobian")
-        self.inverse = _inverse(jacobian, self.det)
+        var matrix = Array[Float64, 9](fill=0.0)
+        for i in range(9):
+            matrix[i] = jacobian[i]
+        var inverse = _inverse[3](matrix)
+        self.inverse = _Matrix3(fill=0.0)
+        for i in range(9):
+            self.inverse[i] = inverse[i]
         self.gradient = BrickCoordinates(fill=SpatialVector(fill=0.0))
         for node in range(8):
             self.gradient[node] = _transform_gradient(local_derivatives[node], self.inverse)
@@ -142,10 +180,10 @@ def _hourglass_values(sign: SpatialVector) -> StaticTuple[Float64, 4]:
     )
 
 
-def _cross(a: SpatialVector, b: SpatialVector) -> SpatialVector:
-    return SpatialVector(
-        a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]
-    )
+def _gradient_cross_sum(
+    a: SpatialVector, b: SpatialVector, c: SpatialVector, d: SpatialVector, x: Int, y: Int
+) -> Float64:
+    return a[x] * b[y] - a[y] * b[x] + c[x] * d[y] - c[y] * d[x]
 
 
 def _modified_gradient(
@@ -171,62 +209,212 @@ def _modified_gradient(
     var z = 0.125 * sign[2]
     for i in range(3):
         var base = first[i] * x + second[i] * y + third[i] * z
+        var a = (i + 1) % 3
+        var b = (i + 2) % 3
         var correction = (
             first_correction[i] * x
             + second_correction[i] * y
             + third_correction[i] * z
-            + (_cross(rt, r)[i] + _cross(s, st)[i]) * hourglass[0]
-            + (_cross(rs, s)[i] + _cross(t, rt)[i]) * hourglass[1]
-            + (_cross(r, rs)[i] + _cross(st, t)[i]) * hourglass[2]
+            + _gradient_cross_sum(rt, r, s, st, a, b) * hourglass[0]
+            + _gradient_cross_sum(rs, s, t, rt, a, b) * hourglass[1]
+            + _gradient_cross_sum(r, rs, st, t, a, b) * hourglass[2]
         )
         result[i] = (8.0 * base + (8.0 / 3.0) * correction) / volume
     return result
 
 
-def _elastic_mode_entry(
-    left: SpatialVector,
-    right: SpatialVector,
-    row: Int,
-    col: Int,
-    diagonal: Float64,
-    off_diagonal: Float64,
-    shear: Float64,
-) -> Float64:
-    if row == col:
-        var value = diagonal * left[row] * right[row]
-        for axis in range(3):
-            if axis != row:
-                value += shear * left[axis] * right[axis]
-        return value
-    return off_diagonal * left[row] * right[col] + shear * left[col] * right[row]
+@always_inline
+def _paired_product(inv: _Matrix3, i: Int, j: Int, row: Int, col: Int) -> Float64:
+    return inv[3 * i + row] * inv[3 * j + col] + inv[3 * j + row] * inv[3 * i + col]
 
 
-def _condense_enhanced_modes(
-    mut stiffness: List[Float64], mut enhanced: List[Float64], coupling: List[Float64]
-):
-    # K_stab is the Schur complement of the nine enhanced strain modes.
-    for row in range(9):
-        for col in range(row + 1):
-            var value = enhanced[9 * row + col]
-            for k in range(col):
-                value -= enhanced[9 * row + k] * enhanced[9 * col + k]
-            if row == col:
-                if value <= 0.0:
-                    abort("SSPbrickUP enhanced strain matrix is singular")
-                enhanced[9 * row + col] = sqrt(value)
-            else:
-                enhanced[9 * row + col] = value / enhanced[9 * col + col]
-    var transformed = coupling.copy()
-    for row in range(9):
-        for col in range(12):
-            var value = transformed[12 * row + col]
-            for k in range(row):
-                value -= enhanced[9 * row + k] * transformed[12 * k + col]
-            transformed[12 * row + col] = value / enhanced[9 * row + row]
+def _hourglass_moments(jac: StaticTuple[Float64, 20], inv: _Matrix3) -> Array[_Matrix3, 10]:
+    # Analytical integrals of the hourglass gradients times det(J).
+    # The subscripts in GetStab identify the contributing Jacobian coefficients.
+    var j0789 = 8.0 * (jac[0] / 3.0 + jac[7] / 5.0 + jac[8] / 9.0 + jac[9] / 9.0)
+    var j0879 = 8.0 * (jac[0] / 3.0 + jac[8] / 5.0 + jac[7] / 9.0 + jac[9] / 9.0)
+    var j0978 = 8.0 * (jac[0] / 3.0 + jac[9] / 5.0 + jac[7] / 9.0 + jac[8] / 9.0)
+    var j417 = 8.0 * (jac[4] / 9.0 + jac[17] / 27.0)
+    var j518 = 8.0 * (jac[5] / 9.0 + jac[18] / 27.0)
+    var j619 = 8.0 * (jac[6] / 9.0 + jac[19] / 27.0)
+    var j11215 = 8.0 * (jac[1] / 9.0 + jac[12] / 15.0 + jac[15] / 27.0)
+    var j11512 = 8.0 * (jac[1] / 9.0 + jac[15] / 15.0 + jac[12] / 27.0)
+    var j21114 = 8.0 * (jac[2] / 9.0 + jac[11] / 15.0 + jac[14] / 27.0)
+    var j21411 = 8.0 * (jac[2] / 9.0 + jac[14] / 15.0 + jac[11] / 27.0)
+    var j31013 = 8.0 * (jac[3] / 9.0 + jac[10] / 15.0 + jac[13] / 27.0)
+    var j31310 = 8.0 * (jac[3] / 9.0 + jac[13] / 15.0 + jac[10] / 27.0)
+    var j789 = 8.0 * (jac[0] / 9.0 + jac[7] / 15.0 + jac[8] / 15.0 + jac[9] / 27.0)
+    var j897 = 8.0 * (jac[0] / 9.0 + jac[8] / 15.0 + jac[9] / 15.0 + jac[7] / 27.0)
+    var j798 = 8.0 * (jac[0] / 9.0 + jac[7] / 15.0 + jac[9] / 15.0 + jac[8] / 27.0)
+    var j174 = 8.0 * (jac[4] / 27.0 + 64.0 * jac[17] / 45.0)
+    var j185 = 8.0 * (jac[5] / 27.0 + 64.0 * jac[18] / 45.0)
+    var j196 = 8.0 * (jac[6] / 27.0 + 64.0 * jac[19] / 45.0)
+    var j16 = 8.0 * jac[16] / 27.0
+    var moments = Array[_Matrix3, 10](fill=_Matrix3(fill=0.0))
+    for row in range(3):
+        for col in range(3):
+            var xx = inv[row]
+            var xy = inv[col]
+            var yx = inv[3 + row]
+            var yy = inv[3 + col]
+            var zx = inv[6 + row]
+            var zy = inv[6 + col]
+            var index = 3 * row + col
+            var xy_pair = _paired_product(inv, 0, 1, row, col)
+            var yz_pair = _paired_product(inv, 1, 2, row, col)
+            var xz_pair = _paired_product(inv, 0, 2, row, col)
+            moments[0][index] = j0879 * xx * xy + j0789 * yx * yy + j619 * xy_pair
+            moments[1][index] = j0978 * yx * yy + j0879 * zx * zy + j417 * yz_pair
+            moments[2][index] = j0978 * xx * xy + j0789 * zx * zy + j518 * xz_pair
+            moments[3][index] = (
+                j897 * xx * xy
+                + j798 * yx * yy
+                + j789 * zx * zy
+                + j185 * xz_pair
+                + j196 * xy_pair
+                + j174 * yz_pair
+            )
+            moments[4][index] = j0879 * xx * zy + j417 * xx * yy + j518 * yx * yy + j619 * yx * zy
+            moments[5][index] = j0789 * yx * zy + j417 * xx * xy + j518 * yx * xy + j619 * xx * zy
+            moments[6][index] = j0978 * yx * xy + j417 * zx * xy + j518 * yx * zy + j619 * zx * zy
+            moments[7][index] = (
+                j31013 * xx * xy
+                + j31310 * yx * yy
+                + j21411 * zx * yy
+                + j11512 * zx * xy
+                + j16 * xy_pair
+            )
+            moments[8][index] = (
+                j21114 * xx * yy
+                + j31013 * xx * zy
+                + j11215 * yx * yy
+                + j11512 * zx * zy
+                + j16 * yz_pair
+            )
+            moments[9][index] = (
+                j21114 * xx * xy
+                + j11215 * yx * xy
+                + j31310 * yx * zy
+                + j21411 * zx * zy
+                + j16 * xz_pair
+            )
+    return moments^
+
+
+def _hourglass_energy(
+    jac: StaticTuple[Float64, 20], inv: _Matrix3, tangent: SoilTangent
+) -> Array[Float64, 144]:
+    var diagonal = tangent[0]
+    var off_diagonal = tangent[1]
+    var shear = tangent[21]
+    var moments = _hourglass_moments(jac, inv)
+    var block_index = StaticTuple[Int, 16](0, 4, 5, 7, 4, 1, 6, 8, 5, 6, 2, 9, 7, 8, 9, 3)
+    var result = Array[Float64, 144](fill=0.0)
+    for first in range(4):
+        for second in range(first, 4):
+            ref moment = moments[block_index[4 * first + second]]
+            for row in range(3):
+                for col in range(row if first == second else 0, 3):
+                    var coefficient = moment[3 * row + col]
+                    var value: Float64
+                    if row == col:
+                        var p = 1 if row != 1 else 0
+                        var q = 2 if row != 2 else 0
+                        value = shear * (moment[4 * p] + moment[4 * q])
+                        if second != 3:
+                            value = diagonal * coefficient + value
+                    elif second == 3:
+                        value = shear * coefficient
+                    elif first == second:
+                        value = (off_diagonal + shear) * coefficient
+                    else:
+                        value = off_diagonal * coefficient + shear * moment[3 * col + row]
+                    var i = 3 * first + row
+                    var j = 3 * second + col
+                    result[12 * i + j] = value
+                    result[12 * j + i] = value
+    return result^
+
+
+def _enhanced_energy(inv: _Matrix3, tangent: SoilTangent) -> Array[_Matrix3, 9]:
+    var diagonal = tangent[0]
+    var off_diagonal = tangent[1]
+    var shear = tangent[21]
+    var result = Array[_Matrix3, 9](fill=_Matrix3(fill=0.0))
+    for first in range(3):
+        for second in range(first, 3):
+            for row in range(3):
+                for col in range(row if first == second else 0, 3):
+                    var left = inv[3 * first + row]
+                    var right = inv[3 * second + col]
+                    var value: Float64
+                    if row == col:
+                        var p = 1 if row == 0 else 0
+                        var q = 1 if row == 2 else 2
+                        value = diagonal * left * right + shear * _paired_diagonal(
+                            inv, first, second, p, q
+                        )
+                    elif first == second:
+                        value = (off_diagonal + shear) * left * right
+                    else:
+                        value = (
+                            off_diagonal * left * right
+                            + shear * inv[3 * first + col] * inv[3 * second + row]
+                        )
+                    result[3 * first + second][3 * row + col] = value
+                    result[3 * second + first][3 * col + row] = value
+    return result^
+
+
+@always_inline
+def _paired_diagonal(inv: _Matrix3, first: Int, second: Int, p: Int, q: Int) -> Float64:
+    return inv[3 * first + p] * inv[3 * second + p] + inv[3 * first + q] * inv[3 * second + q]
+
+
+def _condensed_hourglass(
+    jac: StaticTuple[Float64, 20], inverse: _Matrix3, tangent: SoilTangent
+) -> Array[Float64, 144]:
+    var stiffness = _hourglass_energy(jac, inverse, tangent)
+    var energy = _enhanced_energy(inverse, tangent)
+    var j0789 = 8.0 * (jac[0] / 3.0 + jac[7] / 5.0 + jac[8] / 9.0 + jac[9] / 9.0)
+    var j0879 = 8.0 * (jac[0] / 3.0 + jac[8] / 5.0 + jac[7] / 9.0 + jac[9] / 9.0)
+    var j0978 = 8.0 * (jac[0] / 3.0 + jac[9] / 5.0 + jac[7] / 9.0 + jac[8] / 9.0)
+    var j417 = 8.0 * (jac[4] / 9.0 + jac[17] / 27.0)
+    var j518 = 8.0 * (jac[5] / 9.0 + jac[18] / 27.0)
+    var j619 = 8.0 * (jac[6] / 9.0 + jac[19] / 27.0)
+    var weights = _Matrix3(j0789, j619, j518, j619, j0879, j417, j518, j417, j0978)
+    var enhanced = Array[Float64, 81](fill=0.0)
+    var coupling = Array[Float64, 108](fill=0.0)
+    var pairs = StaticTuple[Int, 6](1, 0, 2, 1, 2, 0)
+    for first in range(3):
+        for second in range(3):
+            var l = pairs[2 * second]
+            var r = pairs[2 * second + 1]
+            if first == r:
+                swap(l, r)
+            for row in range(3):
+                for col in range(3):
+                    var index = 3 * row + col
+                    var i = 3 * first + row
+                    var k = 3 * first + second
+                    enhanced[9 * i + 3 * second + col] = energy[k][index] * weights[k]
+                    coupling[12 * i + 3 * second + col] = (
+                        energy[3 * first + l][index] * weights[3 * first + r]
+                        + energy[3 * first + r][index] * weights[3 * first + l]
+                    )
+    var flexibility = _inverse[9](enhanced)
+    var weighted = Array[Float64, 108](fill=0.0)
+    for row in range(12):
+        for col in range(9):
+            for i in range(9):
+                weighted[9 * row + col] += coupling[12 * i + row] * flexibility[9 * i + col]
     for row in range(12):
         for col in range(12):
-            for k in range(9):
-                stiffness[12 * row + col] -= transformed[12 * k + row] * transformed[12 * k + col]
+            var correction = 0.0
+            for i in range(9):
+                correction += weighted[9 * row + i] * coupling[12 * i + col]
+            stiffness[12 * row + col] -= correction
+    return stiffness^
 
 
 struct SSPBrickUPGeometry(Copyable, Movable):
@@ -249,140 +437,49 @@ struct SSPBrickUPGeometry(Copyable, Movable):
         self.stabilization.resize(1024, 0.0)
         self.strain_matrix.resize(6 * 32, 0.0)
         var one_point = _BrickPoint(nodes, 0.0, 0.0, 0.0)
-        var diagonal = initial_tangent[0]
-        var off_diagonal = initial_tangent[1]
-        var shear = initial_tangent[21]
-        var hourglass: List[Float64] = []
-        var enhanced: List[Float64] = []
-        var coupling: List[Float64] = []
-        hourglass.resize(12 * 12, 0.0)
-        enhanced.resize(9 * 9, 0.0)
-        coupling.resize(9 * 12, 0.0)
-
-        var g = sqrt(3.0 / 5.0)
-        var gauss = SpatialVector(-g, 0.0, g)
-        var weights = SpatialVector(5.0 / 9.0, 8.0 / 9.0, 5.0 / 9.0)
-        for ix in range(3):
-            for iy in range(3):
-                for iz in range(3):
-                    var r = gauss[ix]
-                    var s = gauss[iy]
-                    var t = gauss[iz]
-                    var point = _BrickPoint(nodes, r, s, t)
-                    var weight = point.det * weights[ix] * weights[iy] * weights[iz]
-                    var bending = StaticTuple[SpatialVector, 4](
-                        _transform_gradient(SpatialVector(s, r, 0.0), one_point.inverse),
-                        _transform_gradient(SpatialVector(0.0, t, s), one_point.inverse),
-                        _transform_gradient(SpatialVector(t, 0.0, r), one_point.inverse),
-                        _transform_gradient(SpatialVector(s * t, r * t, r * s), one_point.inverse),
-                    )
-                    var modes = StaticTuple[SpatialVector, 3](
-                        _transform_gradient(SpatialVector(r, 0.0, 0.0), one_point.inverse),
-                        _transform_gradient(SpatialVector(0.0, s, 0.0), one_point.inverse),
-                        _transform_gradient(SpatialVector(0.0, 0.0, t), one_point.inverse),
-                    )
-                    for row in range(12):
-                        for col in range(12):
-                            var normal = row < 9 and col < 9
-                            hourglass[12 * row + col] += weight * _elastic_mode_entry(
-                                bending[row // 3],
-                                bending[col // 3],
-                                row % 3,
-                                col % 3,
-                                diagonal if normal else 0.0,
-                                off_diagonal if normal else 0.0,
-                                shear,
-                            )
-                    for row in range(9):
-                        for col in range(9):
-                            enhanced[9 * row + col] += weight * _elastic_mode_entry(
-                                modes[row // 3],
-                                modes[col // 3],
-                                row % 3,
-                                col % 3,
-                                diagonal,
-                                off_diagonal,
-                                shear,
-                            )
-                            coupling[12 * row + col] += weight * _elastic_mode_entry(
-                                modes[row // 3],
-                                bending[col // 3],
-                                row % 3,
-                                col % 3,
-                                diagonal,
-                                off_diagonal,
-                                shear,
-                            )
         var modes = _coordinate_modes(nodes)
         var jac = _jacobian_polynomial(modes)
         self.volume = 8.0 * (jac[0] + (jac[7] + jac[8] + jac[9]) / 3.0)
-        # Preserve the published element's higher-order Jacobian moments in the
-        # shear-only block for the cubic hourglass mode.
-        var cross_pairs = StaticTuple[Int, 6](1, 2, 0, 2, 0, 1)
-        for k in range(3):
-            var a = cross_pairs[2 * k]
-            var b = cross_pairs[2 * k + 1]
-            var left = SpatialVector(
-                one_point.inverse[3 * a], one_point.inverse[3 * a + 1], one_point.inverse[3 * a + 2]
-            )
-            var right = SpatialVector(
-                one_point.inverse[3 * b], one_point.inverse[3 * b + 1], one_point.inverse[3 * b + 2]
-            )
-            var correction = 8.0 * 63.0 * jac[17 + k] / 45.0
-            for i in range(3):
-                for j in range(3):
-                    hourglass[12 * (9 + i) + 9 + j] += correction * (
-                        _elastic_mode_entry(left, right, i, j, 0.0, 0.0, shear)
-                        + _elastic_mode_entry(right, left, i, j, 0.0, 0.0, shear)
-                    )
-        _condense_enhanced_modes(hourglass, enhanced, coupling)
-
-        var hourglass_projection = StaticTuple[SpatialVector, 4](fill=SpatialVector(fill=0.0))
+        var hourglass = _condensed_hourglass(jac, one_point.inverse, initial_tangent)
         for node in range(8):
             var sign = _node_signs(node)
             var coord = _hourglass_values(sign)
             var rx = 0.125 * sign[0]
             var sy = 0.125 * sign[1]
             var tz = 0.125 * sign[2]
-            var correction = (
-                (jac[1] * rx + jac[2] * sy + jac[3] * tz + jac[7] + jac[8] + jac[9]) / 3.0
-                + (
-                    jac[4] * coord[1]
-                    + jac[5] * coord[2]
-                    + jac[6] * coord[0]
-                    + (jac[10] + jac[13]) * tz
-                    + (jac[11] + jac[14]) * sy
-                    + (jac[12] + jac[15]) * rx
-                )
-                / 9.0
-                + (
-                    jac[16] * coord[3]
-                    + jac[17] * coord[1]
-                    + jac[18] * coord[2]
-                    + jac[19] * coord[0]
-                )
-                / 27.0
-            )
-            self.mass_weights[node] = jac[0] + correction
-            self.body_weights[node] = jac[0] * (1.0 + correction)
-            var p = 1.0 / sqrt(3.0)
+            var linear = (jac[1] * rx + jac[2] * sy + jac[3] * tz + jac[7] + jac[8] + jac[9]) / 3.0
+            var quadratic = (
+                jac[4] * coord[1]
+                + jac[5] * coord[2]
+                + jac[6] * coord[0]
+                + jac[10] * tz
+                + jac[11] * sy
+                + jac[12] * rx
+                + jac[13] * tz
+                + jac[14] * sy
+                + jac[15] * rx
+            ) / 9.0
+            var cubic = (
+                jac[16] * coord[3] + jac[17] * coord[1] + jac[18] * coord[2] + jac[19] * coord[0]
+            ) / 27.0
+            self.mass_weights[node] = jac[0] + linear + quadratic + cubic
+            self.body_weights[node] = jac[0] * (1.0 + linear + quadratic + cubic)
+            var p = (8.0 / sqrt(3.0)) * 0.125
             self.permeability_gradients.append(
                 _BrickPoint(nodes, p * sign[0], p * sign[1], p * sign[2])
             )
-            for mode in range(4):
-                for dim in range(3):
-                    hourglass_projection[mode][dim] += coord[mode] * nodes[node][dim]
             self.gradient[node] = _modified_gradient(modes, sign, self.volume)
-
-        var gamma: List[Float64] = []
-        gamma.resize(8 * 4, 0.0)
+        var gamma = Array[Float64, 8 * 4](fill=0.0)
         for node in range(8):
             var d = self.gradient[node]
-            var modes = _hourglass_values(_node_signs(node))
-            for k in range(4):
-                gamma[4 * node + k] = modes[k]
-                for dim in range(3):
-                    gamma[4 * node + k] -= d[dim] * hourglass_projection[k][dim]
+            for other in range(8):
+                var projection = (
+                    d[0] * nodes[other][0] + d[1] * nodes[other][1] + d[2] * nodes[other][2]
+                )
+                var value = (1.0 if node == other else 0.0) - projection
+                var hourglass_mode = _hourglass_values(_node_signs(other))
+                for k in range(4):
+                    gamma[4 * node + k] += value * hourglass_mode[k]
             var col = 4 * node
             self.strain_matrix[col] = d[0]
             self.strain_matrix[32 + col + 1] = d[1]
@@ -394,18 +491,22 @@ struct SSPBrickUPGeometry(Copyable, Movable):
             self.strain_matrix[160 + col] = d[2]
             self.strain_matrix[160 + col + 2] = d[0]
 
+        # Preserve the two products in Mben' * (hourglass * Mben).
+        var weighted = Array[Float64, 12 * 24](fill=0.0)
+        for row in range(12):
+            for node in range(8):
+                for axis in range(3):
+                    var value = 0.0
+                    for mode in range(4):
+                        value += hourglass[12 * row + 3 * mode + axis] * gamma[4 * node + mode]
+                    weighted[24 * row + 3 * node + axis] = value
         for i in range(8):
             for j in range(8):
                 for a in range(3):
                     for b in range(3):
                         var value = 0.0
-                        for k in range(4):
-                            for l in range(4):
-                                value += (
-                                    gamma[4 * i + k]
-                                    * hourglass[12 * (3 * k + a) + 3 * l + b]
-                                    * gamma[4 * j + l]
-                                )
+                        for mode in range(4):
+                            value += gamma[4 * i + mode] * weighted[24 * (3 * mode + a) + 3 * j + b]
                         self.stabilization[32 * (4 * i + a) + 4 * j + b] = value
 
     def strain(self, displacement: BrickUPVector) -> SoilVector:

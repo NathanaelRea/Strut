@@ -89,6 +89,10 @@ def _retag_generated_series(mut self: CaseBuilder, old: Int, new: Int) raises:
         for j in range(len(stage.additional_plain_patterns)):
             if stage.additional_plain_patterns[j].time_series == old:
                 stage.additional_plain_patterns[j].time_series = new
+        ref displacements = stage.analysis.supplemental.pattern_displacements
+        for j in range(len(displacements)):
+            if displacements[j].time_series == old:
+                displacements[j].time_series = new
         for j in range(len(stage.analysis.supplemental.support_motions)):
             _retag_motion(stage.analysis.supplemental.support_motions[j], old, new)
 
@@ -289,7 +293,10 @@ def finish_series(mut self: CaseBuilder) raises:
 
 
 def freeze_plain_pattern_sps(mut self: CaseBuilder):
-    if not self.input.analysis.tcl_static_plain_handler:
+    if not self.input.analysis.tcl_static_plain_handler and not (
+        self.analysis_state.transient_analysis
+        and self.input.analysis.constraints == "Transformation"
+    ):
         return
     if len(self.input.pattern.sp_constraints) > 0:
         self.patterns_state.frozen_plain_sps[
@@ -335,10 +342,19 @@ def stage_plain_patterns(self: CaseBuilder, mut stage: StageInput) raises:
         stage.pattern.type = "None"
         stage.pattern.type_tag = PatternTypeTag.`None`
     if len(self.patterns_state.frozen_plain_sps) > 0:
-        if not stage.analysis.tcl_static_plain_handler:
-            raise Error("frozen Plain pattern SP constraints require Tcl Static with Plain")
         for tag in self.patterns_state.frozen_plain_sps.keys():
-            stage.pattern.sp_constraints.extend(self.patterns_state.frozen_plain_sps[tag].copy())
+            ref frozen = self.patterns_state.frozen_plain_sps[tag]
+            if transform_displacements:
+                # A support without a driving series holds its last committed
+                # displacement even when loadConst resets the domain time.
+                for sp in frozen:
+                    stage.analysis.supplemental.pattern_displacements.append(
+                        PatternDisplacementInput(sp.node, sp.dof, -1, 0.0)
+                    )
+            elif stage.analysis.tcl_static_plain_handler:
+                stage.pattern.sp_constraints.extend(frozen.copy())
+            else:
+                raise Error("unsupported constraint handler for frozen Plain pattern SPs")
     if reference_index >= 0:
         _add_supplemental_plain(
             self, stage, self.input.pattern, self.input.loads, self.input.element_loads

@@ -263,7 +263,11 @@ node 2 2 0 0
 fix 1 1 1 1 1 1 1
 uniaxialMaterial Steel02 1 50 20000 0.01
 uniaxialMaterial Fatigue 2 1
-section Fiber 5 -GJ 500 {patch rect 2 3 2 -1 -1 1 1}
+uniaxialMaterial Elastic 3 40000
+section Fiber 5 -GJ 500 {
+    patch rect 2 3 2 -1 -1 1 1
+    fiber 1.5 .3 .1 3
+}
 geomTransf Linear 1 0 0 1
 element forceBeamColumn 1 1 2 1 Lobatto 5 3
 pattern Plain 1 Linear {load 2 1 2 3 4 5 6}
@@ -277,6 +281,7 @@ analysis Static
 analyze 1
 recorder Element -xml section.xml -time -ele 1 section 1 forceAndDeformation
 recorder Element -xml fiber.xml -time -ele 1 section 1 fiber 3 stressStrain
+recorder Element -xml direct.xml -time -ele 1 section 1 fiber 0 stressStrain
 """
         files = {
             "section.xml": (
@@ -284,6 +289,7 @@ recorder Element -xml fiber.xml -time -ele 1 section 1 fiber 3 stressStrain
                 ["time", "eps", "kappaZ", "kappaY", "theta", "P", "Mz", "My", "T"],
             ),
             "fiber.xml": (3, ["time", "sig11", "eps11"]),
+            "direct.xml": (3, ["time", "sig11", "eps11"]),
         }
     elif kind == "truss":
         model = """model Basic -ndm 2 -ndf 2

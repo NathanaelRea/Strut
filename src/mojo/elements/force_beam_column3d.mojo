@@ -17,6 +17,7 @@ from elements.mixed_beam_column_elastic import mixed_elastic_bending
 from elements.fiber_beam_shear_3d import FiberBeamShear3D
 from elements.force_beam_column_cbdi import CbdiSettings, cbdi_elastic_basic_state
 from solver.huge_pages import reserve_huge
+from solver.rocking_numeric import invert_small_lapack, solve_small_lapack
 from std.collections import List
 from std.math import sqrt
 from std.os import abort
@@ -34,6 +35,7 @@ from elements.beam_integration import (
     BeamIntegrationCache,
     beam_integration_cache_ensure,
     beam_integration_rule,
+    tabulated_lobatto_cache_ensure,
 )
 from elements.utils import (
     _beam3d_local_axes_from_vecxz,
@@ -53,8 +55,8 @@ from std.utils import StaticTuple
 
 
 comptime Beam3dVec3 = StaticTuple[Float64, 3]
-comptime Beam3dSecFlex = StaticTuple[Float64, 6]
 comptime Beam3dMat3 = StaticTuple[Float64, 9]
+comptime _SECTION_HISTORY_SIZE = 12
 comptime Beam3dVec10 = StaticTuple[Float64, 10]
 comptime Beam3dMat5 = StaticTuple[Float64, 25]
 comptime Beam3dVec5 = StaticTuple[Float64, 5]
@@ -63,8 +65,10 @@ comptime Beam3dVec12 = StaticTuple[Float64, 12]
 
 
 def force_beam_column3d_fiber_state_count(num_points: Int) -> Int:
-    # Append section resultants and the symmetric section flexibility to the basic state.
-    return _force_beam_column3d_section_history_offset(num_points) + 9 * num_points
+    # Append section resultants and flexibility to the basic state.
+    return (
+        _force_beam_column3d_section_history_offset(num_points) + _SECTION_HISTORY_SIZE * num_points
+    )
 
 
 def _force_beam_column3d_section_history_offset(num_points: Int) -> Int:
@@ -74,19 +78,23 @@ def _force_beam_column3d_section_history_offset(num_points: Int) -> Int:
 def force_beam_column3d_section_force(
     history: List[Float64], offset: Int, num_points: Int, point: Int
 ) -> Beam3dVec3:
-    var section = offset + _force_beam_column3d_section_history_offset(num_points) + 9 * point
+    var section = (
+        offset
+        + _force_beam_column3d_section_history_offset(num_points)
+        + _SECTION_HISTORY_SIZE * point
+    )
     return Beam3dVec3(history[section], history[section + 1], history[section + 2])
 
 
 struct ForceBeamColumn3dSectionTrial(ImplicitlyCopyable, Movable):
     var deformation: Beam3dVec3
     var force: Beam3dVec3
-    var flexibility: Beam3dSecFlex
+    var flexibility: Beam3dMat3
 
     def __init__(out self):
         self.deformation = Beam3dVec3(fill=0.0)
         self.force = Beam3dVec3(fill=0.0)
-        self.flexibility = Beam3dSecFlex(fill=0.0)
+        self.flexibility = Beam3dMat3(fill=0.0)
 
 
 struct ForceBeamColumn3dScratch(Copyable, Movable):
@@ -165,15 +173,22 @@ struct ForceBeamColumn3dScratch(Copyable, Movable):
         self.fixed_end_cache = []
         self.section_trials = []
 
-    def corotational_trial(mut self, elem_index: Int, u: List[Float64]) -> Corotational3dState:
+    def corotational_trial(
+        mut self, elem_index: Int, u: List[Float64], absolute_axes: Bool = False
+    ) -> Corotational3dState:
         if elem_index < 0:
             var state = Corotational3dState()
+            if absolute_axes:
+                state.initialize_reference_axes(self.R)
             state.update(u)
             return state
         while len(self.corotational_states) <= elem_index:
             self.corotational_states.append(Corotational3dState())
-        self.corotational_states[elem_index].update(u)
-        return self.corotational_states[elem_index]
+        ref state = self.corotational_states[elem_index]
+        if absolute_axes:
+            state.initialize_reference_axes(self.R)
+        state.update(u)
+        return state
 
 
 def reset_force_beam_column3d_scratch(mut scratch: ForceBeamColumn3dScratch):
@@ -849,6 +864,15 @@ def _ensure_force_beam_column3d_geometry_cache(
     scratch.geometry_valid[elem_index] = True
 
 
+def _force_beam_column3d_quadrature(
+    mut cache: BeamIntegrationCache, integration: String, points: Int
+):
+    if integration == "Lobatto" and points <= 10:
+        tabulated_lobatto_cache_ensure(cache, points)
+    else:
+        beam_integration_cache_ensure(cache, integration, points)
+
+
 def _ensure_force_beam_column3d_load_cache(
     elem_index: Int,
     integration: String,
@@ -876,7 +900,7 @@ def _ensure_force_beam_column3d_load_cache(
         scratch.load_valid[elem_index] = True
         return
 
-    beam_integration_cache_ensure(scratch.integration_cache, integration, num_int_pts)
+    _force_beam_column3d_quadrature(scratch.integration_cache, integration, num_int_pts)
     var L = scratch.cached_length[elem_index]
     var offset = scratch.section_load_offsets[elem_index]
     if offset < 0 or scratch.section_load_counts[elem_index] < num_int_pts:
@@ -922,10 +946,51 @@ def _ensure_force_beam_column3d_load_cache(
     scratch.load_valid[elem_index] = True
 
 
-@always_inline
 def _fiber_section3d_response_flexibility(
     resp: FiberSection3dResponse,
-) -> Tuple[Bool, Float64, Float64, Float64, Float64, Float64, Float64]:
+    reference_lapack: Bool,
+) -> Tuple[Bool, Beam3dMat3]:
+    if reference_lapack:
+        # FiberSection3d inverts [P, Mz, My, T] as a four-column matrix.
+        # Torsion is independent, so its diagonal can be omitted from
+        # the returned flexibilities while preserving the LAPACK block size.
+        var matrix: Array[Float64, 16] = [
+            resp.k11,
+            resp.k13,
+            resp.k12,
+            0.0,
+            resp.k13,
+            resp.k33,
+            resp.k23,
+            0.0,
+            resp.k12,
+            resp.k23,
+            resp.k22,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+        ]
+        try:
+            var valid = invert_small_lapack[4](matrix)
+            return (
+                valid,
+                Beam3dMat3(
+                    matrix[0],
+                    matrix[8],
+                    matrix[4],
+                    matrix[2],
+                    matrix[10],
+                    matrix[6],
+                    matrix[1],
+                    matrix[9],
+                    matrix[5],
+                ),
+            )
+        except:
+            pass
+
     var inv_sec = _invert_3x3_values(
         resp.k11,
         resp.k12,
@@ -937,17 +1002,46 @@ def _fiber_section3d_response_flexibility(
         resp.k23,
         resp.k33,
     )
-    if not inv_sec[0]:
-        return (False, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
     return (
-        True,
-        inv_sec[1],
-        inv_sec[2],
-        inv_sec[3],
-        inv_sec[5],
-        inv_sec[6],
-        inv_sec[9],
+        inv_sec[0],
+        Beam3dMat3(
+            inv_sec[1],
+            inv_sec[2],
+            inv_sec[3],
+            inv_sec[2],
+            inv_sec[5],
+            inv_sec[6],
+            inv_sec[3],
+            inv_sec[6],
+            inv_sec[9],
+        ),
     )
+
+
+def _invert_basic_flexibility(
+    mut flexibility: Beam3dMat5, mut stiffness: Beam3dMat5, reference_lapack: Bool
+) -> Bool:
+    if reference_lapack:
+        # ForceBeamColumn3d solves the six basic columns together. The
+        # uncoupled torsion column is represented separately in Strut.
+        var matrix = Array[Float64, 36](fill=0.0)
+        var inverse = Array[Float64, 36](fill=0.0)
+        for col in range(5):
+            inverse[6 * col + col] = 1.0
+            for row in range(5):
+                matrix[6 * col + row] = flexibility[5 * row + col]
+        matrix[35] = 1.0
+        inverse[35] = 1.0
+        try:
+            if not solve_small_lapack[6](matrix, inverse):
+                return False
+            for col in range(5):
+                for row in range(5):
+                    stiffness[5 * row + col] = inverse[6 * col + row]
+            return True
+        except:
+            pass
+    return _invert_5x5_flat_into(flexibility, stiffness)
 
 
 @always_inline
@@ -956,62 +1050,50 @@ def _accum_basic_flexibility_ip(
     wL: Float64,
     b_mi: Float64,
     b_mj: Float64,
-    sec_f11: Float64,
-    sec_f12: Float64,
-    sec_f13: Float64,
-    sec_f22: Float64,
-    sec_f23: Float64,
-    sec_f33: Float64,
+    flexibility: Beam3dMat3,
 ):
-    var wf11 = wL * sec_f11
-    var wf12 = wL * sec_f12
-    var wf13 = wL * sec_f13
-    var wf22 = wL * sec_f22
-    var wf23 = wL * sec_f23
-    var wf33 = wL * sec_f33
-    # ForceBeamColumn3d::update forms (fs * wtL) * b before multiplying
-    # by b transposed. With the two products rounded independently, even
-    # paired entries in the integrated matrix can differ in their last bits.
-    var wf13_mi = b_mi * wf13
-    var wf13_mj = b_mj * wf13
-    var wf12_mi = b_mi * wf12
-    var wf12_mj = b_mj * wf12
-    var wf23_mi = b_mi * wf23
-    var wf23_mj = b_mj * wf23
-    var wf33_mi = b_mi * wf33
-    var wf33_mj = b_mj * wf33
-    var wf22_mi = b_mi * wf22
-    var wf22_mj = b_mj * wf22
+    # Preserve distinct off-diagonal values from the section inversion.
+    # Internally the section rows are P, My, Mz, and the basic rows are
+    # P, MzI, MzJ, MyI, MyJ.
+    var wf11 = wL * flexibility[0]
+    var wf12 = wL * flexibility[1]
+    var wf13 = wL * flexibility[2]
+    var wf21 = wL * flexibility[3]
+    var wf22 = wL * flexibility[4]
+    var wf23 = wL * flexibility[5]
+    var wf31 = wL * flexibility[6]
+    var wf32 = wL * flexibility[7]
+    var wf33 = wL * flexibility[8]
 
     f_basic[0] += wf11
-    f_basic[1] += wf13_mi
-    f_basic[2] += wf13_mj
-    f_basic[3] += wf12_mi
-    f_basic[4] += wf12_mj
+    f_basic[1] += b_mi * wf13
+    f_basic[2] += b_mj * wf13
+    f_basic[3] += b_mi * wf12
+    f_basic[4] += b_mj * wf12
 
-    f_basic[5] += wf13_mi
-    f_basic[6] += b_mi * wf33_mi
-    f_basic[7] += b_mi * wf33_mj
-    f_basic[8] += b_mi * wf23_mi
-    f_basic[9] += b_mi * wf23_mj
+    f_basic[5] += b_mi * wf31
+    f_basic[6] += b_mi * (b_mi * wf33)
+    f_basic[7] += b_mi * (b_mj * wf33)
+    f_basic[8] += b_mi * (b_mi * wf32)
+    f_basic[9] += b_mi * (b_mj * wf32)
 
-    f_basic[10] += wf13_mj
-    f_basic[11] += b_mj * wf33_mi
-    f_basic[12] += b_mj * wf33_mj
-    f_basic[13] += b_mj * wf23_mi
-    f_basic[14] += b_mj * wf23_mj
+    f_basic[10] += b_mj * wf31
+    f_basic[11] += b_mj * (b_mi * wf33)
+    f_basic[12] += b_mj * (b_mj * wf33)
+    f_basic[13] += b_mj * (b_mi * wf32)
+    f_basic[14] += b_mj * (b_mj * wf32)
 
-    f_basic[15] += wf12_mi
-    f_basic[16] += b_mi * wf23_mi
-    f_basic[17] += b_mi * wf23_mj
-    f_basic[18] += b_mi * wf22_mi
-    f_basic[19] += b_mi * wf22_mj
+    f_basic[15] += b_mi * wf21
+    f_basic[16] += b_mi * (b_mi * wf23)
+    f_basic[17] += b_mi * (b_mj * wf23)
+    f_basic[18] += b_mi * (b_mi * wf22)
+    f_basic[19] += b_mi * (b_mj * wf22)
 
-    f_basic[20] += wf12_mj
-    f_basic[21] += b_mj * wf23_mi
-    f_basic[22] += b_mj * wf23_mj
-    f_basic[23] += b_mj * wf22_mi
-    f_basic[24] += b_mj * wf22_mj
+    f_basic[20] += b_mj * wf21
+    f_basic[21] += b_mj * (b_mi * wf23)
+    f_basic[22] += b_mj * (b_mj * wf23)
+    f_basic[23] += b_mj * (b_mi * wf22)
+    f_basic[24] += b_mj * (b_mj * wf22)
 
 
 def _force_beam_column3d_try_increment[
@@ -1040,6 +1122,9 @@ def _force_beam_column3d_try_increment[
     use_initial_section_flexibility: Int,
     thermal: ThermalProfile2d,
     has_accepted_tangent: Bool,
+    initialize_corotational_sections: Bool,
+    reference_lapack: Bool,
+    iterations: Tuple[Int, Float64],
 ) -> Tuple[Bool, Float64, Float64, Float64, Float64, Float64]:
     var q0 = force_basic_q_state[force_basic_q_offset]
     var q1 = force_basic_q_state[force_basic_q_offset + 1]
@@ -1050,8 +1135,8 @@ def _force_beam_column3d_try_increment[
     var ky_offset = eps0_offset + num_int_pts
     var kz_offset = ky_offset + num_int_pts
 
-    var elem_tol = 1.0e-12
-    var max_elem_iters = 10
+    var elem_tol = iterations[1]
+    var max_elem_iters = iterations[0]
     var basic_state_offset = kz_offset + num_int_pts
     var tangent_offset = basic_state_offset + 6
     var section_history_offset = force_basic_q_offset + _force_beam_column3d_section_history_offset(
@@ -1065,12 +1150,12 @@ def _force_beam_column3d_try_increment[
     var target_v4 = base_v4 + dv_trial4
 
     scratch.section_trials.resize(num_int_pts, ForceBeamColumn3dSectionTrial())
-    var initial_flexibility = Beam3dSecFlex(fill=0.0)
+    var initial_flexibility = Beam3dMat3(fill=0.0)
     if use_initial_section_flexibility != 0:
-        var flex = _fiber_section3d_response_flexibility(sec_def.initial_response)
+        var flex = _fiber_section3d_response_flexibility(sec_def.initial_response, reference_lapack)
         if not flex[0]:
             return (False, 0.0, 0.0, 0.0, 0.0, 0.0)
-        initial_flexibility = Beam3dSecFlex(flex[1], flex[2], flex[3], flex[4], flex[5], flex[6])
+        initial_flexibility = flex[1]
 
     var predictor_f = Beam3dMat5(fill=0.0)
     for ip in range(num_int_pts):
@@ -1080,35 +1165,37 @@ def _force_beam_column3d_try_increment[
         var kappa_z = force_basic_q_state[kz_offset + ip]
         trial.deformation = Beam3dVec3(eps0, kappa_y, kappa_z)
         if has_accepted_tangent:
-            var offset = section_history_offset + 9 * ip
+            var offset = section_history_offset + _SECTION_HISTORY_SIZE * ip
             for i in range(3):
                 trial.force[i] = force_basic_q_state[offset + i]
-            for i in range(6):
+            for i in range(9):
                 trial.flexibility[i] = force_basic_q_state[offset + 3 + i]
         else:
             var response = fiber_section3d_set_trial_instance(
                 sec_def, elem_inst_base + ip, eps0, kappa_y, kappa_z, thermal
             )
-            var flex = _fiber_section3d_response_flexibility(response)
+            var flex = _fiber_section3d_response_flexibility(response, reference_lapack)
             if not flex[0]:
                 return (False, 0.0, 0.0, 0.0, 0.0, 0.0)
             trial.force = Beam3dVec3(response.axial_force, response.moment_y, response.moment_z)
-            trial.flexibility = Beam3dSecFlex(flex[1], flex[2], flex[3], flex[4], flex[5], flex[6])
-            var xi = scratch.integration_cache.xis[ip]
-            var wL = scratch.integration_cache.weights[ip] * L
-            _accum_basic_flexibility_ip(
-                predictor_f, wL, xi - 1.0, xi, flex[1], flex[2], flex[3], flex[4], flex[5], flex[6]
-            )
+            trial.flexibility = flex[1]
+            if not initialize_corotational_sections:
+                var xi = scratch.integration_cache.xis[ip]
+                var wL = scratch.integration_cache.weights[ip] * L
+                _accum_basic_flexibility_ip(predictor_f, wL, xi - 1.0, xi, flex[1])
 
     # The force predictor uses the tangent accepted by the previous update
     # or subdivision. Section iterations can still use initial flexibility.
     if has_accepted_tangent:
         for i in range(25):
             scratch.k_basic_flat[i] = force_basic_q_state[tangent_offset + i]
+    elif initialize_corotational_sections:
+        # The first ForceBeamColumn3d compatibility predictor starts with zero kv.
+        _zero_static_tuple(scratch.k_basic_flat)
     else:
         comptime if has_shear:
             shear.add_flexibility(predictor_f)
-        if not _invert_5x5_flat_into(predictor_f, scratch.k_basic_flat):
+        if not _invert_basic_flexibility(predictor_f, scratch.k_basic_flat, reference_lapack):
             return (False, 0.0, 0.0, 0.0, 0.0, 0.0)
 
     var dq = Beam3dVec5(fill=0.0)
@@ -1167,12 +1254,18 @@ def _force_beam_column3d_try_increment[
             # The section stores My before Mz here. OpenSees multiplies
             # the flexibility by the force difference in P, Mz, My order.
             var dvs0 = flex[0] * dss0 + flex[2] * dss2 + flex[1] * dss1
-            var dvs1 = flex[1] * dss0 + flex[4] * dss2 + flex[3] * dss1
-            var dvs2 = flex[2] * dss0 + flex[5] * dss2 + flex[4] * dss1
+            var dvs1 = flex[3] * dss0 + flex[5] * dss2 + flex[4] * dss1
+            var dvs2 = flex[6] * dss0 + flex[8] * dss2 + flex[7] * dss1
 
-            var sec_vs0 = trial.deformation[0] + dvs0
-            var sec_vs1 = trial.deformation[1] + dvs1
-            var sec_vs2 = trial.deformation[2] + dvs2
+            # During the initial update OpenSees holds vs fixed while it forms
+            # the section response and first compatible basic tangent.
+            var sec_vs0 = trial.deformation[0]
+            var sec_vs1 = trial.deformation[1]
+            var sec_vs2 = trial.deformation[2]
+            if not initialize_corotational_sections:
+                sec_vs0 += dvs0
+                sec_vs1 += dvs1
+                sec_vs2 += dvs2
             var resp_trial = fiber_section3d_set_trial_instance(
                 sec_def, elem_inst_base + ip, sec_vs0, sec_vs1, sec_vs2, thermal
             )
@@ -1180,23 +1273,18 @@ def _force_beam_column3d_try_increment[
             trial.force = Beam3dVec3(
                 resp_trial.axial_force, resp_trial.moment_y, resp_trial.moment_z
             )
-            var sec_flex = _fiber_section3d_response_flexibility(resp_trial)
+            var sec_flex = _fiber_section3d_response_flexibility(resp_trial, reference_lapack)
             if not sec_flex[0]:
                 return (False, 0.0, 0.0, 0.0, 0.0, 0.0)
-            var sf11 = sec_flex[1]
-            var sf12 = sec_flex[2]
-            var sf13 = sec_flex[3]
-            var sf22 = sec_flex[4]
-            var sf23 = sec_flex[5]
-            var sf33 = sec_flex[6]
-            trial.flexibility = Beam3dSecFlex(sf11, sf12, sf13, sf22, sf23, sf33)
+            trial.flexibility = sec_flex[1]
+            ref sf = trial.flexibility
 
             var dss_res0 = axial_target - resp_trial.axial_force
             var dss_res1 = moment_y_target - resp_trial.moment_y
             var dss_res2 = moment_z_target - resp_trial.moment_z
-            var dvs_res0 = sf11 * dss_res0 + sf13 * dss_res2 + sf12 * dss_res1
-            var dvs_res1 = sf12 * dss_res0 + sf23 * dss_res2 + sf22 * dss_res1
-            var dvs_res2 = sf13 * dss_res0 + sf33 * dss_res2 + sf23 * dss_res1
+            var dvs_res0 = sf[0] * dss_res0 + sf[2] * dss_res2 + sf[1] * dss_res1
+            var dvs_res1 = sf[3] * dss_res0 + sf[5] * dss_res2 + sf[4] * dss_res1
+            var dvs_res2 = sf[6] * dss_res0 + sf[8] * dss_res2 + sf[7] * dss_res1
 
             var dei0 = (sec_vs0 + dvs_res0) * wL
             var dei1 = (sec_vs1 + dvs_res1) * wL
@@ -1207,9 +1295,7 @@ def _force_beam_column3d_try_increment[
             v_from_3 += b_mi * dei1
             v_from_4 += b_mj * dei1
 
-            _accum_basic_flexibility_ip(
-                scratch.f_basic_flat, wL, b_mi, b_mj, sf11, sf12, sf13, sf22, sf23, sf33
-            )
+            _accum_basic_flexibility_ip(scratch.f_basic_flat, wL, b_mi, b_mj, sf)
 
         comptime if has_shear:
             shear.add_flexibility(scratch.f_basic_flat)
@@ -1220,7 +1306,9 @@ def _force_beam_column3d_try_increment[
             v_from_3 += vz
             v_from_4 += vz
         scratch.f_basic_copy_flat = scratch.f_basic_flat
-        if not _invert_5x5_flat_into(scratch.f_basic_copy_flat, scratch.k_basic_flat):
+        if not _invert_basic_flexibility(
+            scratch.f_basic_copy_flat, scratch.k_basic_flat, reference_lapack
+        ):
             return (False, 0.0, 0.0, 0.0, 0.0, 0.0)
 
         var residual_0 = target_v0 - v_from_0
@@ -1288,10 +1376,10 @@ def _force_beam_column3d_try_increment[
                 force_basic_q_state[eps0_offset + ip] = trial.deformation[0]
                 force_basic_q_state[ky_offset + ip] = trial.deformation[1]
                 force_basic_q_state[kz_offset + ip] = trial.deformation[2]
-                var offset = section_history_offset + 9 * ip
+                var offset = section_history_offset + _SECTION_HISTORY_SIZE * ip
                 for i in range(3):
                     force_basic_q_state[offset + i] = trial.force[i]
-                for i in range(6):
+                for i in range(9):
                     force_basic_q_state[offset + 3 + i] = trial.flexibility[i]
             return (True, q0, q1, q2, q3, q4)
     return (False, 0.0, 0.0, 0.0, 0.0, 0.0)
@@ -1588,6 +1676,7 @@ def force_beam_column3d_global_tangent_and_internal(
     cbdi: CbdiSettings = CbdiSettings(0, 0.0),
     bending_y: Optional[Tuple[Float64, Float64, Float64]] = None,
     bending_z: Optional[Tuple[Float64, Float64, Float64]] = None,
+    elastic_beam: Bool = False,
 ):
     var scratch = ForceBeamColumn3dScratch()
     force_beam_column3d_global_tangent_and_internal(
@@ -1624,6 +1713,7 @@ def force_beam_column3d_global_tangent_and_internal(
         cbdi,
         bending_y=bending_y,
         bending_z=bending_z,
+        elastic_beam=elastic_beam,
     )
 
 
@@ -1665,6 +1755,7 @@ def force_beam_column3d_global_tangent_and_internal(
     bending_y: Optional[Tuple[Float64, Float64, Float64]] = None,
     bending_z: Optional[Tuple[Float64, Float64, Float64]] = None,
     section_load_quadrature: Bool = False,
+    elastic_beam: Bool = False,
 ):
     _ensure_force_beam_column3d_geometry_cache(
         elem_index, x1, y1, z1, x2, y2, z2, has_vecxz, vecxz_x, vecxz_y, vecxz_z, scratch
@@ -1770,8 +1861,14 @@ def force_beam_column3d_global_tangent_and_internal(
     var torsion_basic: Float64
     var corotational = Optional[Corotational3dTrial]()
     if geom_transf == "Corotational":
-        var state = scratch.corotational_trial(elem_index, u_elem_global)
-        corotational = Corotational3dTrial(scratch.R, L, u_elem_global, state)
+        var state = scratch.corotational_trial(elem_index, u_elem_global, absolute_axes=True)
+        corotational = Corotational3dTrial(
+            scratch.R,
+            L,
+            u_elem_global,
+            state,
+            SIMD[DType.float64, 4](x2 - x1, y2 - y1, z2 - z1, 0.0),
+        )
         ref basic = corotational.value().basic
         v_basic_0 = basic[0]
         v_basic_1 = basic[1]
@@ -1788,9 +1885,11 @@ def force_beam_column3d_global_tangent_and_internal(
             v_basic_4,
             torsion_basic,
         ) = _force_beam_column3d_basic_state(scratch.u_local, inv_L)
-    var axial_k = E * A * inv_L
-    var flex_z = E * Iz * inv_L
-    var flex_y = E * Iy * inv_L
+    # ElasticBeam3d multiplies E by the inverse length before the section properties.
+    var e_over_l = E * inv_L
+    var axial_k = A * e_over_l if elastic_beam else E * A * inv_L
+    var flex_z = Iz * e_over_l if elastic_beam else E * Iz * inv_L
+    var flex_y = Iy * e_over_l if elastic_beam else E * Iy * inv_L
     var torsion_k = 0.0
     if G > 0.0 and J > 0.0:
         torsion_k = G * J * inv_L
@@ -2542,6 +2641,7 @@ def force_beam_column3d_fiber_global_tangent_and_internal[
     mut k_global_out: List[List[Float64]],
     mut f_global_out: List[Float64],
     record_thermal_state: Bool = False,
+    iterations: Tuple[Int, Float64] = (10, 1.0e-12),
 ):
     if sec_def.added_shear_flexibility_y != 0.0 or sec_def.added_shear_flexibility_z != 0.0:
         _force_beam_column3d_fiber_with_section[True, use_cached_tangent, read_only_response](
@@ -2580,6 +2680,7 @@ def force_beam_column3d_fiber_global_tangent_and_internal[
             k_global_out,
             f_global_out,
             record_thermal_state,
+            iterations,
         )
     else:
         _force_beam_column3d_fiber_with_section[False, use_cached_tangent, read_only_response](
@@ -2618,6 +2719,7 @@ def force_beam_column3d_fiber_global_tangent_and_internal[
             k_global_out,
             f_global_out,
             record_thermal_state,
+            iterations,
         )
 
 
@@ -2659,6 +2761,7 @@ def _force_beam_column3d_fiber_with_section[
     mut k_global_out: List[List[Float64]],
     mut f_global_out: List[Float64],
     record_thermal_state: Bool,
+    iterations: Tuple[Int, Float64],
 ):
     var fibers_per_section = sec_def.fiber_count
     var has_mixed_points = len(sec_def.mixed_points) != 0
@@ -2729,7 +2832,7 @@ def _force_beam_column3d_fiber_with_section[
         )
     _beam3d_transform_u_global_to_local_static(scratch.R, u_elem_global, scratch.u_local)
 
-    beam_integration_cache_ensure(scratch.integration_cache, integration, num_int_pts)
+    _force_beam_column3d_quadrature(scratch.integration_cache, integration, num_int_pts)
     var has_elem_loads: Bool
     var section_load_offset = -1
     var fe5 = 0.0
@@ -2793,10 +2896,17 @@ def _force_beam_column3d_fiber_with_section[
             state = (
                 scratch.response_rotation.value() if scratch.response_rotation else Corotational3dState()
             )
+            state.initialize_reference_axes(scratch.R)
             state.update(u_elem_global)
         else:
-            state = scratch.corotational_trial(elem_index, u_elem_global)
-        corotational = Corotational3dTrial(scratch.R, L, u_elem_global, state)
+            state = scratch.corotational_trial(elem_index, u_elem_global, absolute_axes=True)
+        corotational = Corotational3dTrial(
+            scratch.R,
+            L,
+            u_elem_global,
+            state,
+            SIMD[DType.float64, 4](x2 - x1, y2 - y1, z2 - z1, 0.0),
+        )
         ref basic = corotational.value().basic
         v_basic_0 = basic[0]
         v_basic_1 = basic[1]
@@ -3143,7 +3253,6 @@ def _force_beam_column3d_fiber_with_section[
         accepted_basic_2 += previous_vy
         accepted_basic_3 += previous_vz
         accepted_basic_4 += previous_vz
-    var tolerance = 1.0e-12
     var cutback_factor = 10.0
     var max_subdivisions = 4
     var remaining_0 = v_basic_0 - accepted_basic_0
@@ -3185,6 +3294,12 @@ def _force_beam_column3d_fiber_with_section[
     var attempt_4 = remaining_4
     var num_subdivide = 1
     var has_accepted_tangent = initialized != 0.0
+    var initialize_corotational_sections = (
+        not has_accepted_tangent
+        and geom_transf == "Corotational"
+        and not has_shear
+        and thermal.count == 0
+    )
 
     while not converged:
         if num_subdivide > max_subdivisions:
@@ -3220,6 +3335,11 @@ def _force_beam_column3d_fiber_with_section[
                 use_initial,
                 thermal,
                 has_accepted_tangent,
+                initialize_corotational_sections,
+                geom_transf in ["Linear", "Corotational", "PDelta"]
+                and not has_shear
+                and thermal.count == 0,
+                iterations,
             )
             if not solved[0]:
                 continue
@@ -3234,16 +3354,21 @@ def _force_beam_column3d_fiber_with_section[
             accepted_q3 = solved[4]
             accepted_q4 = solved[5]
             has_accepted_tangent = True
-            remaining_0 = v_basic_0 - accepted_basic_0
-            remaining_1 = v_basic_1 - accepted_basic_1
-            remaining_2 = v_basic_2 - accepted_basic_2
-            remaining_3 = v_basic_3 - accepted_basic_3
-            remaining_4 = v_basic_4 - accepted_basic_4
-            var remaining_norm = max(
-                max(abs(remaining_0), abs(remaining_1)),
-                max(max(abs(remaining_2), abs(remaining_3)), abs(remaining_4)),
+            # OpenSees checks the remaining displacement against machine
+            # epsilon independently of the user's compatibility work tolerance.
+            remaining_0 -= attempt_0
+            remaining_1 -= attempt_1
+            remaining_2 -= attempt_2
+            remaining_3 -= attempt_3
+            remaining_4 -= attempt_4
+            var remaining_norm = sqrt(
+                remaining_0 * remaining_0
+                + remaining_1 * remaining_1
+                + remaining_2 * remaining_2
+                + remaining_3 * remaining_3
+                + remaining_4 * remaining_4
             )
-            if remaining_norm <= tolerance:
+            if remaining_norm <= 2.220446049250313e-16:
                 converged = True
             else:
                 attempt_0 = remaining_0
@@ -3268,7 +3393,7 @@ def _force_beam_column3d_fiber_with_section[
     if not converged:
         if not scratch.recover_failure:
             abort("forceBeamColumn3d element compatibility did not converge")
-        # The transient driver discards this assembly and reverts the trial.
+        # The analysis driver discards this assembly and reverts the trial.
         scratch.compatibility_failed = True
     if not read_cached_tangent:
         force_basic_q_state[basic_state_offset] = accepted_basic_0

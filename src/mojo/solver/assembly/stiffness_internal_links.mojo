@@ -295,6 +295,24 @@ def _zero_length_row(dir: Int, ndm: Int, ndf: Int, trans: LinkOrientation) -> _L
     abort("unsupported zeroLength ndm/ndf combination")
 
 
+def _zero_length_relative_dofs(elem: ElementInput, values: List[Float64]) -> _LinkVector:
+    var relative = _LinkVector(fill=0.0)
+    if len(values) != 0:
+        var half = elem.dof_count // 2
+        for i in range(half):
+            relative[i] = values[_elem_dof(elem, half + i)] - values[_elem_dof(elem, i)]
+    return relative^
+
+
+def _zero_length_projection(row: _LinkVector, relative: _LinkVector, ndf: Int) -> Float64:
+    # ZeroLength updates the material from the relative nodal motion before
+    # projecting it onto the oriented spring axis.
+    var result = 0.0
+    for i in range(ndf):
+        result += -relative[i] * row[i]
+    return result
+
+
 def _two_node_link_tgl(ndm: Int, ndf: Int, trans: LinkOrientation) -> _LinkMatrix:
     var tgl = _LinkMatrix(fill=_LinkVector(fill=0.0))
     if ndm == 1 and ndf == 1:
@@ -860,15 +878,17 @@ def _assemble_zero_length_element(
         elem.orient_y_3,
         False,
     )
+    var relative = _zero_length_relative_dofs(elem, u)
     var dof_map = Array[Int, 12](fill=0)
-    var ug = _LinkVector(fill=0.0)
     for i in range(elem.dof_count):
         dof_map[i] = _elem_dof(elem, i)
-        ug[i] = u[dof_map[i]]
     var offset = elem_uniaxial_offsets[e]
     var count = elem_uniaxial_counts[e]
     var gate_active = True
     if elem.vertical_gate:
+        var ug = _LinkVector(fill=0.0)
+        for i in range(elem.dof_count):
+            ug[i] = u[dof_map[i]]
         gate_active = _evaluate_vertical_gate(
             elem,
             u,
@@ -877,9 +897,7 @@ def _assemble_zero_length_element(
         )
     for m in range(count):
         var row = _zero_length_row(_elem_dir(elem, m), ndm, ndf, trans)
-        var strain = 0.0
-        for i in range(elem.dof_count):
-            strain += row[i] * ug[i]
+        var strain = _zero_length_projection(row, relative, ndf)
         var state_index = elem_uniaxial_state_ids[offset + m]
         var def_index = uniaxial_state_defs[state_index]
         ref mat_def = uniaxial_defs[def_index]
@@ -969,38 +987,36 @@ def _assemble_zero_length_element_native[
         elem.orient_y_3,
         False,
     )
+    var relative = _zero_length_relative_dofs(elem, u)
     var dof_map = Array[Int, 12](fill=0)
-    var ug = _LinkVector(fill=0.0)
     for i in range(elem.dof_count):
         dof_map[i] = _elem_dof(elem, i)
-        ug[i] = u[dof_map[i]]
     var offset = elem_uniaxial_offsets[e]
     var count = elem_uniaxial_counts[e]
     var gate_active = True
     if elem.vertical_gate and not initial_tangent:
+        var ug = _LinkVector(fill=0.0)
+        for i in range(elem.dof_count):
+            ug[i] = u[dof_map[i]]
         gate_active = _evaluate_vertical_gate(
             elem,
             u,
             ug,
             uniaxial_states[elem_uniaxial_state_ids[offset]],
         )
+    var relative_velocity = _zero_length_relative_dofs(elem, v)
     var assemble_tangent = backend.accepts_element_matrices()
     var k_global = _LinkFlatMatrix(fill=0.0)
     for m in range(count):
         var row = _zero_length_row(_elem_dir(elem, m), ndm, ndf, trans)
-        var strain = 0.0
-        for i in range(elem.dof_count):
-            strain += row[i] * ug[i]
+        var strain = _zero_length_projection(row, relative, ndf)
         var state_index = elem_uniaxial_state_ids[offset + m]
         var def_index = uniaxial_state_defs[state_index]
         ref mat_def = uniaxial_defs[def_index]
         ref state = uniaxial_states[state_index]
         if uni_mat_needs_trial_rate(mat_def):
             if not reuse_rate_response and not (reuse_asd_response and has_asd_concrete_1d(state)):
-                var rate = 0.0
-                if len(v) != 0:
-                    for i in range(elem.dof_count):
-                        rate += row[i] * v[dof_map[i]]
+                var rate = _zero_length_projection(row, relative_velocity, ndf)
                 var trial_dt = (
                     material_domain_step.value() if material_domain_step
                     and (
@@ -1640,6 +1656,7 @@ def _assemble_two_node_link_element_native[
     elem_free_pool: List[Int],
     mut backend: S,
     mut F_int: List[Float64],
+    mut newmark_force: List[Float64],
     mut sfi_mvlem_tangents: Dict[Int, List[List[Float64]]],
     v: List[Float64] = List[Float64](),
     dt: Float64 = 0.0,
@@ -2120,6 +2137,8 @@ def _assemble_two_node_link_element_native[
             k_global[i * elem.dof_count + j] = kij
     for i in range(elem.dof_count):
         F_int[dof_map[i]] += p_global[i]
+        if len(newmark_force) != 0:
+            newmark_force[e * 6 + i] = p_global[i]
     if assemble_tangent:
         backend.add_element_matrix_borrowed(
             e,

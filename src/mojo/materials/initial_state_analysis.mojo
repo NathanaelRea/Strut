@@ -3,9 +3,11 @@ from materials.multi_yield import SoilVector, _add_scaled
 
 struct InitialStateAnalysisPoint(ImplicitlyCopyable, Movable):
     var offset: SoilVector
+    var trial_strain: SoilVector
 
     def __init__(out self):
         self.offset = SoilVector(fill=0.0)
+        self.trial_strain = SoilVector(fill=0.0)
 
     def material_strain(self, element_strain: SoilVector) -> SoilVector:
         return _add_scaled(element_strain, self.offset, 1.0)

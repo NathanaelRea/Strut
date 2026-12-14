@@ -6,4 +6,4 @@ set -euo pipefail
 baseline=(-o APT::Architecture-Variants=)
 sudo apt-get "${baseline[@]}" update -q
 sudo apt-get "${baseline[@]}" install -y -q --no-install-recommends --reinstall \
-  libamd3 libumfpack6 libopenblas0-pthread libarpack2t64
+  libamd3 libumfpack6 libsuperlu6 libopenblas0-pthread libarpack2t64

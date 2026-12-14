@@ -60,6 +60,7 @@ struct AnalysisState:
     var eigen_standard: Bool
     var eigen_largest: Bool
     var eigen_arpack: Bool
+    var eigen_full_gen_lapack: Bool
     var eigen_initialized_transient: Bool
     var transient_handler_initialized: Bool
     var modal_damping_matrix: Bool
@@ -68,12 +69,14 @@ struct AnalysisState:
     var previous_pattern_tag: Int
     var steps: Int
     var has_system: Bool
+    var superlu_replaced: Bool
     var system: String
     var system_options: List[String]
     var has_constraints: Bool
     var penalty_sp: Float64
     var penalty_mp: Float64
     var numberer: String
+    var pending_tcl_numberer: Optional[String]
     var transient_analysis: Bool
     var variable_transient_analysis: Bool
     var adaptive_time_unresolved: Bool
@@ -137,6 +140,7 @@ struct AnalysisState:
         self.eigen_standard = False
         self.eigen_largest = False
         self.eigen_arpack = True
+        self.eigen_full_gen_lapack = False
         self.eigen_initialized_transient = False
         self.transient_handler_initialized = False
         self.modal_damping_matrix = True
@@ -145,12 +149,14 @@ struct AnalysisState:
         self.previous_pattern_tag = -1
         self.steps = 0
         self.has_system = False
+        self.superlu_replaced = False
         self.system = "BandGeneral"
         self.system_options = []
         self.has_constraints = False
         self.penalty_sp = 0.0
         self.penalty_mp = 0.0
         self.numberer = ""
+        self.pending_tcl_numberer = None
         self.transient_analysis = False
         self.variable_transient_analysis = False
         self.adaptive_time_unresolved = False

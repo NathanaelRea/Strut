@@ -115,6 +115,8 @@ struct QuadAssemblyEntry(Copyable, Movable):
     var soil_definition: Int
     var pressure_dependent_definition: Int
     var preserve_linear_soil_stress: Bool
+    var reuse_committed_strain_rate: Bool
+    var has_committed_strain_rate: Bool
     var stage: Int
     var soil_points: SoilMaterialPoints
     var porous: FluidSolidPorousPoints
@@ -124,6 +126,9 @@ struct QuadAssemblyEntry(Copyable, Movable):
     var pressure_unit: QuadVector
     var elastic_properties: Array[Float64, 2]
     var mass: QuadVector
+    var local_force: QuadVector
+    var local_tangent: List[Float64]
+    var local_initial_tangent: QuadMatrix
 
     def __init__(
         out self,
@@ -161,6 +166,8 @@ struct QuadAssemblyEntry(Copyable, Movable):
         self.soil_definition = material.pimy_index
         self.pressure_dependent_definition = material.pdmy_index
         self.preserve_linear_soil_stress = False
+        self.reuse_committed_strain_rate = False
+        self.has_committed_strain_rate = False
         self.stage = 1 if material.manzari else 0
         self.pm4sand = []
         self.manzari = []
@@ -178,6 +185,9 @@ struct QuadAssemblyEntry(Copyable, Movable):
         self.pressure_unit = QuadVector(fill=0.0)
         self.elastic_properties = [material.E, material.nu]
         self.mass = QuadVector(fill=0.0)
+        self.local_force = QuadVector(fill=0.0)
+        self.local_tangent = []
+        self.local_initial_tangent = QuadMatrix(fill=0.0)
         self.soil = []
         self.pressure_dependent_soil = []
         self.initial_state_points = []
@@ -224,6 +234,12 @@ struct QuadAssemblyEntry(Copyable, Movable):
                 self.mass[2 * i] += mass
                 self.mass[2 * i + 1] += mass
 
+    def save_initial_soil_tangent(mut self):
+        self.local_initial_tangent = QuadMatrix(fill=0.0)
+        for i in range(len(self.soil)):
+            var tangent = quad4_plane_tangent(self.soil[i].initial_tangent())
+            self.points[i].add_stiffness(tangent, self.local_initial_tangent)
+
     def update_sensitivity_density(mut self, density: Float64):
         self.mass = QuadVector(fill=0.0)
         for point in self.points:
@@ -252,6 +268,7 @@ struct QuadAssemblyEntry(Copyable, Movable):
         mut matrix: QuadMatrix,
     ):
         var tangent = self.elastic_tangent
+        var reuse_strain_rate = self.reuse_committed_strain_rate and self.has_committed_strain_rate
         # Unrolled: a runtime-indexed StaticTuple loop stalls on store forwarding (see quad4.mojo).
         comptime for i in range(8):
             force[i] = -self.pressure_force[i]
@@ -259,7 +276,11 @@ struct QuadAssemblyEntry(Copyable, Movable):
             var point = self.points[i]
             var strain = point.strain(u)
             if len(self.initial_state_points) != 0:
-                strain = self.initial_state_points[i].material_strain(strain)
+                ref wrapper = self.initial_state_points[i]
+                comptime for j in range(6):
+                    strain[j] += wrapper.offset[j]
+                if not reuse_strain_rate:
+                    wrapper.trial_strain = strain
             var stress = strain
             if len(self.pm4sand) != 0:
                 ref state = self.pm4sand[i]
@@ -288,6 +309,12 @@ struct QuadAssemblyEntry(Copyable, Movable):
                 ref definition = pressure_dependent_definitions[self.pressure_dependent_definition]
                 ref state = self.pressure_dependent_soil[i]
                 var assembled_stress = state.stress_t
+                if reuse_strain_rate:
+                    # The material clears its strain increment on commit. LoadControl
+                    # can ask for stress again before the element receives a new strain.
+                    strain = state.strain_c.vector()
+                    for j in range(3, 6):
+                        strain[j] *= 2.0
                 state.set_trial_strain(definition, self.stage, strain)
                 if self.preserve_linear_soil_stress:
                     # FourNodeQuad::update sets the new strain, and Linear
@@ -316,6 +343,11 @@ struct QuadAssemblyEntry(Copyable, Movable):
             point.add_force(stress, self.body_x, self.body_y, force)
             if form_tangent:
                 point.add_stiffness(tangent, matrix)
+        if self.local_tangent:
+            self.local_force = force
+            if form_tangent:
+                for i in range(len(matrix)):
+                    self.local_tangent[i] = matrix[i]
 
     def record(
         self,
@@ -426,6 +458,7 @@ struct QuadAssemblyEntry(Copyable, Movable):
             self.soil[i].commit(self.stage)
         for i in range(len(self.pressure_dependent_soil)):
             self.pressure_dependent_soil[i].commit(self.stage)
+        self.has_committed_strain_rate = True
 
 
 struct SurfaceAssemblyCache(Movable):
@@ -467,6 +500,7 @@ struct SurfaceAssemblyCache(Movable):
     var asd_contacts: List[ASDZeroLengthContact]
     var asd_contact_index: List[Int]
     var contact_friction: Bool
+    var reuse_static_beam_contact_trial: Bool
     var quad_index: List[Int]
     var pml_elements: List[PMLElement]
     var pml_index: List[Int]
@@ -529,6 +563,7 @@ struct SurfaceAssemblyCache(Movable):
         self.asd_contacts = []
         self.asd_contact_index = []
         self.contact_friction = True
+        self.reuse_static_beam_contact_trial = False
         self.quad_index = []
         self.pml_elements = []
         self.pml_index = []
@@ -1234,7 +1269,7 @@ struct SurfaceAssemblyCache(Movable):
                 u, self.contact_friction, form_tangent, tangent
             )
         return self.contacts[self.contact_index[element]].evaluate(
-            u, self.contact_friction, form_tangent, tangent
+            u, self.contact_friction, form_tangent, tangent, self.reuse_static_beam_contact_trial
         )
 
     def evaluate_up(
@@ -1523,14 +1558,13 @@ struct SurfaceAssemblyCache(Movable):
             self.up_quads[i].capture_initial_state()
         for i in range(len(self.quads)):
             ref quad = self.quads[i]
+            quad.has_committed_strain_rate = False
             for gp in range(len(quad.initial_state_points)):
-                var strain = quad.soil[gp].strain_c if quad.soil_definition >= 0 else (
-                    quad.pressure_dependent_soil[gp].strain_c.vector()
-                )
-                if quad.pressure_dependent_definition >= 0:
-                    for j in range(3, 6):
-                        strain[j] *= 2.0
-                quad.initial_state_points[gp].capture(strain)
+                ref wrapper = quad.initial_state_points[gp]
+                # OpenSees captures the last strain passed to the wrapper. A
+                # constitutive model can reconstruct a different committed strain.
+                var material_strain = wrapper.trial_strain
+                wrapper.capture(material_strain)
 
     def commit(mut self, time: Optional[Float64] = None, velocity: List[Float64] = []):
         for i in range(len(self.quad_beam_contacts)):

@@ -293,6 +293,18 @@ def _patch_direct_tcl_compatibility(
                 text,
             )
             text = re.sub(r"(?m)^playback [^\n]*$", "", text)
+    if original_tcl.name == "SCBF_3D.tcl":
+        # Keep the original loop over the three connection models. Record
+        # the column and midspan vertical deflections before shaking.
+        text = text.replace(
+            "\tanalyze $NstepGravity;",
+            "    if {[info exists strut_scbf_gravity_only]} {\n"
+            '        recorder Node -precision 16 -file "gravity_$GP_Model.out" -time -node 3 4 5 -dof 2 disp\n'
+            "        record\n"
+            "    }\n"
+            "    analyze $NstepGravity;\n"
+            "    if {[info exists strut_scbf_gravity_only]} {continue}\n",
+        )
     if original_tcl.parts[-2:] == ("Concrete2x2x2D", "RCFrame5.tcl"):
         text = "file mkdir out\n" + text
 
@@ -567,8 +579,8 @@ def _patch_direct_tcl_compatibility(
                 "    }",
             )
         if original_tcl.name == "TripleFrictionPendulumX.tcl":
-            # The gravity case starts at a positive domain time, as in the
-            # element parity fixture, and stops before the transient stage.
+            # Both cases initialize the clock before creating the bearing.
+            # Only the gravity case stops before the sinusoidal excitation.
             text = text.replace(
                 "\nelement TripleFrictionPendulumX ",
                 "\nif {[info exists strut_triple_pendulum_start_time]} {\n"
@@ -577,7 +589,7 @@ def _patch_direct_tcl_compatibility(
             )
             text = text.replace(
                 "\nanalyze 10\n",
-                "\nif {[info exists strut_triple_pendulum_start_time]} {\n"
+                "\nif {[info exists strut_triple_pendulum_gravity_only]} {\n"
                 "    recorder Node -precision 16 -file gravity_disp.out -time -node 2 -dof 1 2 3 4 5 6 disp\n"
                 "    recorder Element -precision 16 -file gravity_force.out -time -ele 1 force\n"
                 '    if {[analyze 10] != 0} {error "bearing gravity analysis failed"}\n'
@@ -898,6 +910,13 @@ def _patch_direct_tcl_compatibility(
             # when the compression plateau leaves a near-zero tangent.
             text = text.replace("fix 1 1 1 1", "fix 1 1 1 1\nfix 2 0 1 1", 1)
     if "STAIRlabGallery" in original_tcl.parts:
+        if original_tcl.parts[-2:] == ("ShellTwist", "twist-beam.tcl"):
+            # The gallery's model export exits before the published load steps.
+            text = text.replace(
+                "print -json\n\nexit\n",
+                "if {![info exists strut_shell_twist_analysis]} {print -json; exit}\n",
+                1,
+            )
         if original_tcl.name == "test_BeamsAndSections2D.tcl":
             # OpenSees 3.7.1's default ARPACK backend requires mass.
             text = text.replace(

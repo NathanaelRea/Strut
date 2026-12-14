@@ -22,15 +22,20 @@ def _norm(u: Point2d) -> Float64:
 
 
 def _shape(x: Float64) -> Shape:
-    var x2 = x * x
-    var x3 = x2 * x
-    return Shape(1.0 - 3.0 * x2 + 2.0 * x3, x - 2.0 * x2 + x3, 3.0 * x2 - 2.0 * x3, -x2 + x3)
+    return Shape(
+        1.0 - 3.0 * x * x + 2.0 * x * x * x,
+        x - 2.0 * x * x + x * x * x,
+        3.0 * x * x - 2.0 * x * x * x,
+        -x * x + x * x * x,
+    )
 
 
 def _shape_derivative(x: Float64) -> Shape:
-    var x2 = x * x
     return Shape(
-        -6.0 * x + 6.0 * x2, 1.0 - 4.0 * x + 3.0 * x2, 6.0 * x - 6.0 * x2, -2.0 * x + 3.0 * x2
+        -6.0 * x + 6.0 * x * x,
+        1.0 - 4.0 * x + 3.0 * x * x,
+        6.0 * x - 6.0 * x * x,
+        -2.0 * x + 3.0 * x * x,
     )
 
 
@@ -76,6 +81,8 @@ struct BeamContact2D(ImplicitlyCopyable, Movable):
     var releasing: Bool
     var last_force: ContactVector
     var removed: Bool
+    var has_committed_trial: Bool
+    var update_when_applying_load: Bool
 
     def __init__(out self, *, copy: Self):
         self.element = copy.element
@@ -114,6 +121,8 @@ struct BeamContact2D(ImplicitlyCopyable, Movable):
         self.releasing = copy.releasing
         self.last_force = copy.last_force.copy()
         self.removed = copy.removed
+        self.has_committed_trial = copy.has_committed_trial
+        self.update_when_applying_load = copy.update_when_applying_load
 
     def __init__(
         out self,
@@ -168,15 +177,17 @@ struct BeamContact2D(ImplicitlyCopyable, Movable):
         self.releasing = False
         self.last_force = ContactVector(fill=0.0)
         self.removed = False
+        self.has_committed_trial = False
+        self.update_when_applying_load = False
         self.reset()
         self.penalty_tension *= self.length
 
     def _curve(self, shape: Shape, a_tangent: Point2d, b_tangent: Point2d) -> Point2d:
         return (
             self.a * shape[0]
-            + a_tangent * (self.length * shape[1])
+            + a_tangent * self.length * shape[1]
             + self.b * shape[2]
-            + b_tangent * (self.length * shape[3])
+            + b_tangent * self.length * shape[3]
         )
 
     def _update_projection(mut self):
@@ -197,14 +208,13 @@ struct BeamContact2D(ImplicitlyCopyable, Movable):
         var tangent = self._curve(self.derivative, self.a_tangent, self.b_tangent)
         var curvature = self._curve(_shape_curvature(xi), self.a_tangent, self.b_tangent)
         var unit_tangent = tangent / _norm(tangent)
-        var tangent_derivative = (curvature - _dot(unit_tangent, curvature) * unit_tangent) / _norm(
-            tangent
+        var tangent_derivative = (1.0 / _norm(tangent)) * (
+            curvature - _dot(unit_tangent, curvature) * unit_tangent
         )
         var transverse = _perpendicular(unit_tangent)
         self.surface_offset = self.radius * _dot(self.normal, transverse)
-        self.surface_tangent = (
-            tangent - self.surface_offset * _dot(tangent_derivative, transverse) * unit_tangent
-        )
+        var transverse_derivative = -_dot(tangent_derivative, transverse) * unit_tangent
+        self.surface_tangent = tangent + self.surface_offset * transverse_derivative
 
         var a_perp = _perpendicular(self.a_tangent)
         var b_perp = _perpendicular(self.b_tangent)
@@ -231,6 +241,7 @@ struct BeamContact2D(ImplicitlyCopyable, Movable):
         )
 
     def reset(mut self):
+        self.has_committed_trial = False
         self.a = self.initial_a
         self.b = self.initial_b
         self.secondary = self.initial_secondary
@@ -261,35 +272,47 @@ struct BeamContact2D(ImplicitlyCopyable, Movable):
         friction_enabled: Bool,
         form_tangent: Bool,
         mut tangent: List[Float64],
+        reuse_trial: Bool = False,
     ) -> ContactVector:
-        self.a = self.initial_a + Point2d(u[self.dofs[0]], u[self.dofs[1]])
-        self.b = self.initial_b + Point2d(u[self.dofs[3]], u[self.dofs[4]])
-        self.secondary = self.initial_secondary + Point2d(u[self.dofs[6]], u[self.dofs[7]])
-        self.trial_a_rotation = u[self.dofs[2]]
-        self.trial_b_rotation = u[self.dofs[5]]
-        var a = self.a_tangent + (self.trial_a_rotation - self.a_rotation) * _perpendicular(
-            self.a_tangent
+        var update_trial = (
+            not reuse_trial
+            or not self.has_committed_trial
+            or self.update_when_applying_load
+            or Bool(self.penalty)
         )
-        var b = self.b_tangent + (self.trial_b_rotation - self.b_rotation) * _perpendicular(
-            self.b_tangent
-        )
-        var offset = self.secondary - self._curve(self.shape, a, b)
-        self.gap = _dot(self.normal, offset) - self.radius
+        var offset = Point2d(0.0)
+        if update_trial:
+            self.a = self.initial_a + Point2d(u[self.dofs[0]], u[self.dofs[1]])
+            self.b = self.initial_b + Point2d(u[self.dofs[3]], u[self.dofs[4]])
+            self.secondary = self.initial_secondary + Point2d(u[self.dofs[6]], u[self.dofs[7]])
+            self.trial_a_rotation = u[self.dofs[2]]
+            self.trial_b_rotation = u[self.dofs[5]]
+            var a = self.a_tangent + (self.trial_a_rotation - self.a_rotation) * _perpendicular(
+                self.a_tangent
+            )
+            var b = self.b_tangent + (self.trial_b_rotation - self.b_rotation) * _perpendicular(
+                self.b_tangent
+            )
+            offset = self.secondary - self._curve(self.shape, a, b)
+            self.gap = _dot(self.normal, offset) - self.radius
 
-        if self.penalty:
-            return self._evaluate_penalty(offset, friction_enabled, form_tangent, tangent)
-        self.multiplier = u[self.dofs[8]]
+            if self.penalty:
+                return self._evaluate_penalty(offset, friction_enabled, form_tangent, tangent)
+            self.multiplier = u[self.dofs[8]]
         var force = ContactVector(fill=0.0)
         if form_tangent:
             tangent.resize(100, 0.0)
             tangent[99] = 1.0
         if self.active:
-            var centerline_tangent = self._curve(self.derivative, self.a_tangent, self.b_tangent)
-            var slip = _dot(
-                self.surface_tangent,
-                offset - self.surface_offset * _perpendicular(centerline_tangent),
-            )
-            self.material.evaluate(slip, self.multiplier, friction_enabled)
+            if update_trial:
+                var centerline_tangent = self._curve(
+                    self.derivative, self.a_tangent, self.b_tangent
+                )
+                var slip = _dot(
+                    self.surface_tangent,
+                    offset - self.surface_offset * _perpendicular(centerline_tangent),
+                )
+                self.material.evaluate(slip, self.multiplier, friction_enabled)
             for i in range(8):
                 force[i] = (
                     -self.multiplier * self.normal_gradient[i]
@@ -303,13 +326,13 @@ struct BeamContact2D(ImplicitlyCopyable, Movable):
                     )
                     for j in range(8):
                         tangent[10 * i + j] = (
-                            self.material.shear_tangent
-                            * self.slip_gradient[i]
+                            self.slip_gradient[i]
                             * self.slip_gradient[j]
+                            * self.material.shear_tangent
                         )
             force[8] = -self.gap
         else:
-            if self.releasing:
+            if self.releasing and update_trial:
                 self.material.evaluate(0.0, self.multiplier, friction_enabled)
             force[8] = self.multiplier
             if form_tangent:
@@ -363,6 +386,7 @@ struct BeamContact2D(ImplicitlyCopyable, Movable):
         return force^
 
     def commit(mut self):
+        self.has_committed_trial = True
         self.a_tangent += (self.trial_a_rotation - self.a_rotation) * _perpendicular(self.a_tangent)
         self.b_tangent += (self.trial_b_rotation - self.b_rotation) * _perpendicular(self.b_tangent)
         self.a_rotation = self.trial_a_rotation

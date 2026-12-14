@@ -101,6 +101,8 @@ from solver.assembly.stiffness_internal_bearings import (
 from solver.assembly.stiffness_internal_links import (
     matrix_link_response,
     _catenary_response,
+    _zero_length_projection,
+    _zero_length_relative_dofs,
     _zero_length_row,
     _two_node_link_tgl,
     _two_node_link_tlb,
@@ -501,6 +503,7 @@ def _corotational_elastic_beam3d_force(
         force,
         bending_y=sec.bending_y,
         bending_z=sec.bending_z,
+        elastic_beam=True,
     )
     if local:
         var dx = node2.x - node1.x
@@ -778,6 +781,7 @@ def _beam_column3d_element_force_global(
                 sec.J,
                 k_global,
                 f_elem,
+                elastic_beam=elem.type_tag == ElementTypeTag.ElasticBeamColumn3d,
             )
     elif sec.type == "FiberSection3d":
         var sec_index = fiber_section3d_index_by_id[sec_id]
@@ -1314,17 +1318,13 @@ def _zero_length_element_force_global(
         elem.orient_y_3,
         False,
     )
-    var dof_map = _elem_dof_map(elem)
-    var ug: List[Float64] = []
-    if not use_bilin_trial:
-        ug = _gather_element_u(dof_map, u)
     var f_elem: List[Float64] = []
     f_elem.resize(elem.dof_count, 0.0)
     var offset = elem_uniaxial_offsets[elem_index]
     var count = elem_uniaxial_counts[elem_index]
     if elem.vertical_gate:
         var gate, tolerance = elem.vertical_gate.value()
-        if u[dof_map[4]] - u[gate] < tolerance:
+        if u[_elem_dof(elem, 4)] - u[gate] < tolerance:
             for m in range(count):
                 var row = _zero_length_row(_elem_dir(elem, m), ndm, ndf, trans)
                 var force = uniaxial_states[elem_uniaxial_state_ids[offset + m]].sig_t
@@ -1332,6 +1332,7 @@ def _zero_length_element_force_global(
                     f_elem[i] += row[i] * force
         return f_elem^
     if elem.type == "CoupledZeroLength":
+        var ug = _gather_element_u(_elem_dof_map(elem), u)
         var first = _elem_dir(elem, 0) - 1
         var second = _elem_dir(elem, 1) - 1
         var index = elem_uniaxial_state_ids[offset]
@@ -1346,15 +1347,18 @@ def _zero_length_element_force_global(
         f_elem[second] = -force[1]
         f_elem[second + ndf] = force[1]
         return f_elem^
+    var relative = _LinkVector(fill=0.0)
+    if not use_bilin_trial:
+        relative = _zero_length_relative_dofs(elem, u)
+    var relative_velocity = _LinkVector(fill=0.0)
+    if len(velocity) == len(u):
+        relative_velocity = _zero_length_relative_dofs(elem, velocity)
     for m in range(count):
         var row = _zero_length_row(_elem_dir(elem, m), ndm, ndf, trans)
         var state_index = elem_uniaxial_state_ids[offset + m]
         ref state = uniaxial_states[state_index]
         var mat_def = uniaxial_defs[uniaxial_state_defs[state_index]]
-        var rate = 0.0
-        if len(velocity) == len(u):
-            for i in range(elem.dof_count):
-                rate += row[i] * velocity[dof_map[i]]
+        var rate = _zero_length_projection(row, relative_velocity, ndf)
         var force = state.sig_t
         if len(state.liquefied_spring) > 0:
             force = state.liquefied_spring[0].reported_stress(
@@ -1369,9 +1373,7 @@ def _zero_length_element_force_global(
             # Viscous assemblies apply this force through the damping matrix.
             force = mat_def.p0 * rate
         elif not use_bilin_trial and mat_def.mat_type != UniMaterialTypeTag.PySimple3:
-            var strain = 0.0
-            for i in range(elem.dof_count):
-                strain += row[i] * ug[i]
+            var strain = _zero_length_projection(row, relative, ndf)
             if mat_def.mat_type == UniMaterialTypeTag.PySimple2:
                 uniaxial_set_trial_strain_rate(mat_def, state, strain, rate, 0.0)
             else:
@@ -1428,20 +1430,18 @@ def _zero_length_basic_force_for_recorder(
         elem.orient_y_3,
         False,
     )
-    var dof_map = _elem_dof_map(elem)
-    var ug = _gather_element_u(dof_map, u)
+    var relative = _zero_length_relative_dofs(elem, u)
+    var relative_velocity = _LinkVector(fill=0.0)
+    if len(velocity) == len(u):
+        relative_velocity = _zero_length_relative_dofs(elem, velocity)
     var q_basic: List[Float64] = []
     var count = elem_uniaxial_counts[elem_index]
     q_basic.resize(count, 0.0)
     var offset = elem_uniaxial_offsets[elem_index]
     for m in range(count):
         var row = _zero_length_row(_elem_dir(elem, m), ndm, ndf, trans)
-        var strain = 0.0
-        var rate = 0.0
-        for i in range(elem.dof_count):
-            strain += row[i] * ug[i]
-            if len(velocity) == len(u):
-                rate += row[i] * velocity[dof_map[i]]
+        var strain = _zero_length_projection(row, relative, ndf)
+        var rate = _zero_length_projection(row, relative_velocity, ndf)
         var state_index = elem_uniaxial_state_ids[offset + m]
         var def_index = uniaxial_state_defs[state_index]
         var mat_def = uniaxial_defs[def_index]
@@ -1508,8 +1508,7 @@ def _zero_length_deformation_for_recorder(
         elem.orient_y_3,
         False,
     )
-    var dof_map = _elem_dof_map(elem)
-    var ug = _gather_element_u(dof_map, u)
+    var relative = _zero_length_relative_dofs(elem, u)
     var deformation: List[Float64] = []
     deformation.resize(elem.dir_count, 0.0)
     for m in range(elem.dir_count):
@@ -1527,8 +1526,7 @@ def _zero_length_deformation_for_recorder(
             deformation[m] = state.eps_t
             continue
         var row = _zero_length_row(_elem_dir(elem, m), ndm, ndf, trans)
-        for i in range(elem.dof_count):
-            deformation[m] += row[i] * ug[i]
+        deformation[m] = _zero_length_projection(row, relative, ndf)
     return deformation^
 
 
@@ -1893,7 +1891,8 @@ def force_beam_column2d_uses_elastic_matrix(
     elem_index: Int, elem: ElementInput, section: SectionInput, load_offsets: List[Int]
 ) -> Bool:
     return section.type == "ElasticSection2d" and not (
-        section.cbdi.enabled()
+        elem.uses_elastic_force_compatibility(section)
+        or section.cbdi.enabled()
         or section.elastic_force
         or section.mixed_elastic
         or section.shear_rigidity_y != 0.0
@@ -1951,7 +1950,11 @@ def _force_beam_column2d_element_force_global(
     local_elastic_force: Bool = False,
 ) raises -> List[Float64]:
     ref sec = sections_by_id[elem.section]
-    if sec.type == "FiberSection2d" or elem.thermal_beam:
+    if (
+        sec.type == "FiberSection2d"
+        or elem.thermal_beam
+        or elem.uses_elastic_force_compatibility(sec)
+    ):
         # The compatibility update belongs to the analysis step, including for
         # live eleResponse queries between steps.
         return _force_beam_column2d_end_forces_from_basic_state(
@@ -2696,7 +2699,9 @@ def _force_beam_column2d_section_response_from_basic_state(
 
     if want_deformation:
         return [eps0, kappa]
-    if sec.type == "FiberSection2d" and not sec.hinge_radau.is_defined():
+    if (
+        sec.type == "FiberSection2d" and not sec.hinge_radau.is_defined()
+    ) or elem.uses_elastic_force_compatibility(sec):
         # The compatibility update can converge before the actual section
         # resultants exactly equal the forces interpolated from the basic state.
         ref definition = fiber_section_defs[fiber_section_index_by_id[elem.section]]
@@ -4535,6 +4540,7 @@ def _planar_integrated_beam_record(
         return values^
     var v = _beam2d_deformation_for_recorder(elem, nodes, ndf, u)
     var deformation: SectionVector = [v[0], v[1], v[2], 0.0, 0.0, 0.0]
+    var thermal_load = SectionVector(fill=0.0)
     var result = planar_integrated_elastic_basic(
         length,
         xi,
@@ -4552,6 +4558,7 @@ def _planar_integrated_beam_record(
         xi,
         weights,
         deformation,
+        thermal_load,
         geometric=sec.integrated_nonlinear,
     )
     if response == "basicStiffness":
@@ -4586,6 +4593,7 @@ def _planar_integrated_beam_record(
                 xi,
                 weights,
                 zero,
+                thermal_load,
                 initial=True,
                 geometric=sec.integrated_nonlinear,
             )
@@ -5622,11 +5630,13 @@ def _element_local_force_for_recorder(
                 elem_load_pool,
                 1.0,
                 local_elastic_force=sections_by_id[elem.section].elastic_force
-                or sections_by_id[elem.section].mixed_elastic,
+                or sections_by_id[elem.section].mixed_elastic
+                or elem.uses_elastic_force_compatibility(sections_by_id[elem.section]),
             )
             if (
                 sections_by_id[elem.section].elastic_force
                 or sections_by_id[elem.section].mixed_elastic
+                or elem.uses_elastic_force_compatibility(sections_by_id[elem.section])
             ):
                 return f_global^
         else:

@@ -15,7 +15,22 @@ def quad_cell_centroid(
     y3: Float64,
     z3: Float64,
 ) -> Tuple[Float64, Float64]:
-    """Area centroid of one quadrilateral cell, vertices in order around it.
+    var geometry = quad_cell_geometry(y0, z0, y1, z1, y2, z2, y3, z3)
+    return (geometry[1], geometry[2])
+
+
+@always_inline
+def quad_cell_geometry(
+    y0: Float64,
+    z0: Float64,
+    y1: Float64,
+    z1: Float64,
+    y2: Float64,
+    z2: Float64,
+    y3: Float64,
+    z3: Float64,
+) -> Tuple[Float64, Float64, Float64]:
+    """Signed area and centroid of a quadrilateral cell, in input vertex order.
 
     OpenSees puts each fiber of a `patch quad` at its cell's area centroid
     (QuadCell::getCentroidPosition), which is not the image of the cell's
@@ -44,7 +59,44 @@ def quad_cell_centroid(
         var integral = y[i] * z[i] + (y[i] * dz + z[i] * dy) / 2.0 + dy * dz / 3.0
         cy -= dy * integral
         cz += dz * integral
-    return (cy / area, cz / area)
+    return (area, cy / area, cz / area)
+
+
+def quad_patch_cell_geometry(
+    y: Array[Float64, 4],
+    z: Array[Float64, 4],
+    xi0: Float64,
+    xi1: Float64,
+    eta0: Float64,
+    eta1: Float64,
+) -> Tuple[Float64, Float64, Float64]:
+    # QuadPatch maps the natural coordinates directly using its four shape weights.
+    var xis: Array[Float64, 4] = [xi0, xi1, xi1, xi0]
+    var etas: Array[Float64, 4] = [eta0, eta0, eta1, eta1]
+    var cell_y = Array[Float64, 4](fill=0.0)
+    var cell_z = Array[Float64, 4](fill=0.0)
+    for corner in range(4):
+        var xi = xis[corner]
+        var eta = etas[corner]
+        var weights: Array[Float64, 4] = [
+            (1.0 - xi) * (1.0 - eta) / 4.0,
+            (1.0 + xi) * (1.0 - eta) / 4.0,
+            (1.0 + xi) * (1.0 + eta) / 4.0,
+            (1.0 - xi) * (1.0 + eta) / 4.0,
+        ]
+        for vertex in range(4):
+            cell_y[corner] += weights[vertex] * y[vertex]
+            cell_z[corner] += weights[vertex] * z[vertex]
+    return quad_cell_geometry(
+        cell_y[0],
+        cell_z[0],
+        cell_y[1],
+        cell_z[1],
+        cell_y[2],
+        cell_z[2],
+        cell_y[3],
+        cell_z[3],
+    )
 
 
 @always_inline

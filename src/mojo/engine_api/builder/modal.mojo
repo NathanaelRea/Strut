@@ -4,12 +4,14 @@ from engine_api.builder.analysis import finish_static_analysis
 from engine_api.builder.model import finish
 from engine_api.builder.patterns_state import SeriesDefinition
 from solver.run_case.input_types import (
+    AnalysisInput,
     SolverAttemptInput,
     StageInput,
     analysis_system_tag,
     numberer_tag,
 )
 from solver.run_case.main import run_case_input
+from solver.generalized_eigen import has_full_gen_lapack
 from solver.run_case.precheck import precheck_typed_case
 from solver.run_case.session import SessionProgress
 from strut_io import CaseSourceInfo
@@ -31,7 +33,19 @@ def rocking_arpack_configured(self: CaseBuilder, arpack: Bool) -> Bool:
     )
 
 
-def modal_stage(modes: Int, standard: Bool, largest: Bool, arpack: Bool) -> StageInput:
+def configure_modal_solver(self: CaseBuilder, mut analysis: AnalysisInput, arpack: Bool):
+    analysis.rocking_arpack = rocking_arpack_configured(self, arpack)
+    if arpack and analysis_system_tag(self.analysis_state.system) == AnalysisSystemTag.BandGeneral:
+        analysis.system = self.analysis_state.system
+        analysis.system_tag = AnalysisSystemTag.BandGeneral
+        analysis.numberer_tag = numberer_tag(self.analysis_state.numberer)
+    elif analysis.full_gen_lapack:
+        analysis.numberer_tag = numberer_tag(self.analysis_state.numberer)
+
+
+def modal_stage(
+    modes: Int, standard: Bool, largest: Bool, arpack: Bool, full_gen_lapack: Bool
+) -> StageInput:
     var stage = StageInput()
     stage.analysis.type = "modal_eigen"
     stage.analysis.type_tag = AnalysisTypeTag.ModalEigen
@@ -39,6 +53,7 @@ def modal_stage(modes: Int, standard: Bool, largest: Bool, arpack: Bool) -> Stag
     stage.analysis.standard_eigen = standard
     stage.analysis.largest_eigen = largest
     stage.analysis.arpack_selection = arpack
+    stage.analysis.full_gen_lapack = full_gen_lapack
     stage.analysis.solver_chain_count = 1
     var attempt = SolverAttemptInput()
     attempt.algorithm = "Newton"
@@ -49,20 +64,26 @@ def modal_stage(modes: Int, standard: Bool, largest: Bool, arpack: Bool) -> Stag
 
 def append_final_modal_stage(mut self: CaseBuilder):
     if len(self.input.stages) == 0 and self.analysis_state.eigen_modes > 0:
-        self.input.stages.append(
-            modal_stage(
-                self.analysis_state.eigen_modes,
-                self.analysis_state.eigen_standard,
-                self.analysis_state.eigen_largest,
-                self.analysis_state.eigen_arpack,
-            )
+        var stage = modal_stage(
+            self.analysis_state.eigen_modes,
+            self.analysis_state.eigen_standard,
+            self.analysis_state.eigen_largest,
+            self.analysis_state.eigen_arpack,
+            self.analysis_state.eigen_full_gen_lapack,
         )
+        configure_modal_solver(self, stage.analysis, self.analysis_state.eigen_arpack)
+        self.input.stages.append(stage^)
 
 
 def solve_eigen(
-    mut self: CaseBuilder, modes: Int, standard: Bool, largest: Bool, arpack: Bool = True
+    mut self: CaseBuilder,
+    modes: Int,
+    standard: Bool,
+    largest: Bool,
+    arpack: Bool = True,
+    full_gen_lapack: Bool = False,
 ) raises -> List[Float64]:
-    var use_engine = standard or self.dimension == 3
+    var use_engine = standard or self.dimension == 3 or (full_gen_lapack and has_full_gen_lapack())
     if self.input.analysis.tcl_static_plain_handler and len(self.input.stages) > 0:
         ref prior = self.input.stages[len(self.input.stages) - 1]
         use_engine = use_engine or len(prior.pattern.sp_constraints) > 0
@@ -114,19 +135,25 @@ def solve_eigen(
             )
         )
     var values = engine_modes(
-        self, modes, standard, largest, arpack
+        self, modes, standard, largest, arpack, full_gen_lapack
     ) if use_engine else planar_modes(self, modes, largest, arpack)
     require_builder(len(values) == modes)
     self.analysis_state.eigen_modes = modes
     self.analysis_state.eigen_standard = standard
     self.analysis_state.eigen_largest = largest
     self.analysis_state.eigen_arpack = arpack
+    self.analysis_state.eigen_full_gen_lapack = full_gen_lapack
     self.analysis_state.eigen_initialized_transient = not self.analysis_state.static_analysis
     return values^
 
 
 def engine_modes(
-    self: CaseBuilder, modes: Int, standard: Bool, largest: Bool, arpack: Bool = True
+    self: CaseBuilder,
+    modes: Int,
+    standard: Bool,
+    largest: Bool,
+    arpack: Bool,
+    full_gen_lapack: Bool,
 ) raises -> List[Float64]:
     require_builder(len(self.nodes) > 0)
     var snapshot = CaseBuilder()
@@ -163,9 +190,9 @@ def engine_modes(
     snapshot.input.equation_constraints = self.input.equation_constraints.copy()
     snapshot.input.dampings = self.input.dampings.copy()
     snapshot.input.stages = self.input.stages.copy()
-    var modal = modal_stage(modes, standard, largest, arpack)
+    var modal = modal_stage(modes, standard, largest, arpack, full_gen_lapack)
     modal.analysis.tcl_static_plain_handler = self.input.analysis.tcl_static_plain_handler
-    modal.analysis.rocking_arpack = rocking_arpack_configured(self, arpack)
+    configure_modal_solver(self, modal.analysis, arpack)
     snapshot.input.stages.append(modal^)
     finish_static_analysis(snapshot)
     var input = finish(snapshot, True)

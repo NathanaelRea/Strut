@@ -1,6 +1,6 @@
+from std.ffi import external_call
 from std.math import sqrt
-from materials.multi_yield import SoilTensor, SoilVector, _add_scaled, _dot, _equivalent, _scaled
-from simd_math import pow_nonneg
+from materials.multi_yield import SoilTensor, SoilVector, _add_scaled, _deviator, _dot, _equivalent
 
 
 # OpenSees PressureDependMultiYield02 phase transformation law (see COPYRIGHT.md).
@@ -132,15 +132,15 @@ struct PressureDependMultiYield02History(ImplicitlyCopyable, Movable):
         var contact_height = abs(contact.mean) + residual_pressure
         var previous_ratio = _equivalent(previous.deviator) / previous_height
         var trial_ratio = _equivalent(trial.deviator) / trial_height
-        var phase = _equivalent(contact.deviator) / (contact_height * phase_ratio)
+        var contact_ratio = _equivalent(contact.deviator) / contact_height
+        var phase = contact_ratio / phase_ratio
         var reversed = _dot(rate.deviator, committed_pivot_rate) < 0.0
-        var damage = pow_nonneg(
-            max(
-                0.0,
-                (max_compression - committed_stress.mean) / (max_compression - residual_pressure),
-            ),
-            0.25,
+        var damage_ratio = (max_compression - committed_stress.mean) / (
+            max_compression - residual_pressure
         )
+        var damage = 0.0
+        if damage_ratio > 0.0:
+            damage = external_call["pow", Float64](damage_ratio, 0.25)
         if (
             phase >= 1.0
             and trial_ratio >= previous_ratio
@@ -149,7 +149,7 @@ struct PressureDependMultiYield02History(ImplicitlyCopyable, Movable):
             self.dilate(material, strain, rate, sub_increment, reversed, damage)
             if self.on_zone == 1:
                 return 0.0
-            var pressure_scale = pow_nonneg(
+            var pressure_scale = external_call["pow", Float64](
                 contact_height / atmospheric_pressure, -material.dilate3
             )
             var distance = phase - 1.0
@@ -157,25 +157,30 @@ struct PressureDependMultiYield02History(ImplicitlyCopyable, Movable):
                 pressure_scale
                 * distance
                 * distance
-                * (dilate1 + pow_nonneg(self.dilative_strain, dilate2))
+                * (dilate1 + external_call["pow", Float64](self.dilative_strain, dilate2))
             )
             return min(5.0e4, abs(potential))
 
         var angle = 1.0
         if previous_ratio != 0.0:
-            var change = _add_scaled(
-                _scaled(trial.deviator, 1.0 / trial_height),
-                previous.deviator,
-                -1.0 / previous_height,
-            )
-            var magnitude = sqrt(_dot(change, change))
-            if magnitude != 0.0:
-                angle = _dot(previous.deviator, change) / (
-                    magnitude * sqrt(_dot(previous.deviator, previous.deviator))
+            # The reference projects the normalized stress change to get its
+            # deviatoric length and uses the original change in the numerator.
+            var change = SoilVector(fill=0.0)
+            for i in range(6):
+                change[i] = (
+                    trial.deviator[i] / trial_height - previous.deviator[i] / previous_height
                 )
+            var deviator = _deviator(change)
+            var magnitude = sqrt(_dot(deviator, deviator))
+            if magnitude != 0.0:
+                angle = _dot(previous.deviator, change) / magnitude
+                angle /= sqrt(_dot(previous.deviator, previous.deviator))
         var distance = phase * angle - 1.0
         var pressure_scale = max(
-            0.1, pow_nonneg(contact_height / atmospheric_pressure, material.contraction3)
+            0.1,
+            external_call["pow", Float64](
+                contact_height / atmospheric_pressure, material.contraction3
+            ),
         )
         var potential = (
             distance

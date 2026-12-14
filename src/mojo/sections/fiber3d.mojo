@@ -19,11 +19,11 @@ from solver.threads import element_worker_count
 from sections.patch_cells import (
     circ_cell_area_and_centroid,
     circ_layer_effective_angles,
-    quad_cell_centroid,
+    quad_patch_cell_geometry,
 )
 from solver.huge_pages import reserve_huge, resize_huge
 from solver.parallel import strut_parallelize, unsafe_untrack
-from std.collections import List
+from std.collections import Array, List
 from std.math import acos, cos, sin
 from std.memory import bitcast
 from std.os import abort, getenv
@@ -2634,6 +2634,37 @@ def _append_rect_patch_cells(
             qz_sum += area * y
 
 
+def _append_mapped_quadr_patch_cells(
+    def_index: Int,
+    ny: Int,
+    nz: Int,
+    y: Array[Float64, 4],
+    z: Array[Float64, 4],
+    mut fibers: List[FiberCell],
+    mut area_sum: Float64,
+    mut qy_sum: Float64,
+    mut qz_sum: Float64,
+):
+    if ny <= 0 or nz <= 0:
+        abort("FiberSection3d patch quadr requires num_subdiv_y and num_subdiv_z > 0")
+    var delta_xi = 2.0 / Float64(ny)
+    var delta_eta = 2.0 / Float64(nz)
+    for iz in range(nz):
+        var eta0 = -1.0 + delta_eta * Float64(iz)
+        var eta1 = -1.0 + delta_eta * Float64(iz + 1)
+        for iy in range(ny):
+            var xi0 = -1.0 + delta_xi * Float64(iy)
+            var xi1 = -1.0 + delta_xi * Float64(iy + 1)
+            var (signed_area, yc, zc) = quad_patch_cell_geometry(y, z, xi0, xi1, eta0, eta1)
+            var area = abs(signed_area)
+            if area == 0.0:
+                abort("FiberSection3d patch quadr generated zero-area cell")
+            fibers.append(FiberCell(yc, zc, area, def_index))
+            area_sum += area
+            qy_sum += area * zc
+            qz_sum += area * yc
+
+
 def _append_quadr_patch_cells(
     patch: PythonObject,
     uniaxial_def_by_id: List[Int],
@@ -2646,95 +2677,19 @@ def _append_quadr_patch_cells(
     var def_index = _resolve_uniaxial_def_index(mat_id, uniaxial_def_by_id)
     var ny = Int(patch["num_subdiv_y"])
     var nz = Int(patch["num_subdiv_z"])
-    if ny <= 0 or nz <= 0:
-        abort("FiberSection3d patch quadr requires num_subdiv_y and num_subdiv_z > 0")
-
-    var y_i = Float64(patch["y_i"])
-    var z_i = Float64(patch["z_i"])
-    var y_j = Float64(patch["y_j"])
-    var z_j = Float64(patch["z_j"])
-    var y_k = Float64(patch["y_k"])
-    var z_k = Float64(patch["z_k"])
-    var y_l = Float64(patch["y_l"])
-    var z_l = Float64(patch["z_l"])
-
-    for iz in range(nz):
-        var v0 = Float64(iz) / Float64(nz)
-        var v1 = Float64(iz + 1) / Float64(nz)
-        for iy in range(ny):
-            var u0 = Float64(iy) / Float64(ny)
-            var u1 = Float64(iy + 1) / Float64(ny)
-
-            var y00 = (
-                (1.0 - u0) * (1.0 - v0) * y_i
-                + u0 * (1.0 - v0) * y_j
-                + u0 * v0 * y_k
-                + (1.0 - u0) * v0 * y_l
-            )
-            var z00 = (
-                (1.0 - u0) * (1.0 - v0) * z_i
-                + u0 * (1.0 - v0) * z_j
-                + u0 * v0 * z_k
-                + (1.0 - u0) * v0 * z_l
-            )
-            var y10 = (
-                (1.0 - u1) * (1.0 - v0) * y_i
-                + u1 * (1.0 - v0) * y_j
-                + u1 * v0 * y_k
-                + (1.0 - u1) * v0 * y_l
-            )
-            var z10 = (
-                (1.0 - u1) * (1.0 - v0) * z_i
-                + u1 * (1.0 - v0) * z_j
-                + u1 * v0 * z_k
-                + (1.0 - u1) * v0 * z_l
-            )
-            var y11 = (
-                (1.0 - u1) * (1.0 - v1) * y_i
-                + u1 * (1.0 - v1) * y_j
-                + u1 * v1 * y_k
-                + (1.0 - u1) * v1 * y_l
-            )
-            var z11 = (
-                (1.0 - u1) * (1.0 - v1) * z_i
-                + u1 * (1.0 - v1) * z_j
-                + u1 * v1 * z_k
-                + (1.0 - u1) * v1 * z_l
-            )
-            var y01 = (
-                (1.0 - u0) * (1.0 - v1) * y_i
-                + u0 * (1.0 - v1) * y_j
-                + u0 * v1 * y_k
-                + (1.0 - u0) * v1 * y_l
-            )
-            var z01 = (
-                (1.0 - u0) * (1.0 - v1) * z_i
-                + u0 * (1.0 - v1) * z_j
-                + u0 * v1 * z_k
-                + (1.0 - u0) * v1 * z_l
-            )
-
-            var twice_area = (
-                y00 * z10
-                + y10 * z11
-                + y11 * z01
-                + y01 * z00
-                - z00 * y10
-                - z10 * y11
-                - z11 * y01
-                - z01 * y00
-            )
-            var area = abs(twice_area) * 0.5
-            if area <= 0.0:
-                abort("FiberSection3d patch quadr generated zero-area cell")
-
-            var centroid = quad_cell_centroid(y00, z00, y10, z10, y11, z11, y01, z01)
-            var yc = centroid[0]
-            var zc = centroid[1]
-            fibers.append(FiberCell(yc, zc, area, def_index))
-            area_sum += area
-            qy_sum += area * zc
-            qz_sum += area * yc
+    var y: Array[Float64, 4] = [
+        Float64(patch["y_i"]),
+        Float64(patch["y_j"]),
+        Float64(patch["y_k"]),
+        Float64(patch["y_l"]),
+    ]
+    var z: Array[Float64, 4] = [
+        Float64(patch["z_i"]),
+        Float64(patch["z_j"]),
+        Float64(patch["z_k"]),
+        Float64(patch["z_l"]),
+    ]
+    _append_mapped_quadr_patch_cells(def_index, ny, nz, y, z, fibers, area_sum, qy_sum, qz_sum)
 
 
 def _append_straight_layer_cells(
@@ -2975,95 +2930,9 @@ def _append_quadr_patch_cells_input(
     var def_index = _resolve_uniaxial_def_index(mat_id, uniaxial_def_by_id)
     var ny = patch.num_subdiv_y
     var nz = patch.num_subdiv_z
-    if ny <= 0 or nz <= 0:
-        abort("FiberSection3d patch quadr requires num_subdiv_y and num_subdiv_z > 0")
-
-    var y_i = patch.y_i
-    var z_i = patch.z_i
-    var y_j = patch.y_j
-    var z_j = patch.z_j
-    var y_k = patch.y_k
-    var z_k = patch.z_k
-    var y_l = patch.y_l
-    var z_l = patch.z_l
-
-    for iz in range(nz):
-        var v0 = Float64(iz) / Float64(nz)
-        var v1 = Float64(iz + 1) / Float64(nz)
-        for iy in range(ny):
-            var u0 = Float64(iy) / Float64(ny)
-            var u1 = Float64(iy + 1) / Float64(ny)
-
-            var y00 = (
-                (1.0 - u0) * (1.0 - v0) * y_i
-                + u0 * (1.0 - v0) * y_j
-                + u0 * v0 * y_k
-                + (1.0 - u0) * v0 * y_l
-            )
-            var z00 = (
-                (1.0 - u0) * (1.0 - v0) * z_i
-                + u0 * (1.0 - v0) * z_j
-                + u0 * v0 * z_k
-                + (1.0 - u0) * v0 * z_l
-            )
-            var y10 = (
-                (1.0 - u1) * (1.0 - v0) * y_i
-                + u1 * (1.0 - v0) * y_j
-                + u1 * v0 * y_k
-                + (1.0 - u1) * v0 * y_l
-            )
-            var z10 = (
-                (1.0 - u1) * (1.0 - v0) * z_i
-                + u1 * (1.0 - v0) * z_j
-                + u1 * v0 * z_k
-                + (1.0 - u1) * v0 * z_l
-            )
-            var y11 = (
-                (1.0 - u1) * (1.0 - v1) * y_i
-                + u1 * (1.0 - v1) * y_j
-                + u1 * v1 * y_k
-                + (1.0 - u1) * v1 * y_l
-            )
-            var z11 = (
-                (1.0 - u1) * (1.0 - v1) * z_i
-                + u1 * (1.0 - v1) * z_j
-                + u1 * v1 * z_k
-                + (1.0 - u1) * v1 * z_l
-            )
-            var y01 = (
-                (1.0 - u0) * (1.0 - v1) * y_i
-                + u0 * (1.0 - v1) * y_j
-                + u0 * v1 * y_k
-                + (1.0 - u0) * v1 * y_l
-            )
-            var z01 = (
-                (1.0 - u0) * (1.0 - v1) * z_i
-                + u0 * (1.0 - v1) * z_j
-                + u0 * v1 * z_k
-                + (1.0 - u0) * v1 * z_l
-            )
-
-            var twice_area = (
-                y00 * z10
-                + y10 * z11
-                + y11 * z01
-                + y01 * z00
-                - z00 * y10
-                - z10 * y11
-                - z11 * y01
-                - z01 * y00
-            )
-            var area = abs(twice_area) * 0.5
-            if area <= 0.0:
-                abort("FiberSection3d patch quadr generated zero-area cell")
-
-            var centroid = quad_cell_centroid(y00, z00, y10, z10, y11, z11, y01, z01)
-            var yc = centroid[0]
-            var zc = centroid[1]
-            fibers.append(FiberCell(yc, zc, area, def_index))
-            area_sum += area
-            qy_sum += area * zc
-            qz_sum += area * yc
+    var y: Array[Float64, 4] = [patch.y_i, patch.y_j, patch.y_k, patch.y_l]
+    var z: Array[Float64, 4] = [patch.z_i, patch.z_j, patch.z_k, patch.z_l]
+    _append_mapped_quadr_patch_cells(def_index, ny, nz, y, z, fibers, area_sum, qy_sum, qz_sum)
 
 
 def _append_straight_layer_cells_input(
@@ -3238,20 +3107,19 @@ def _append_fiber_patch_and_layer_cells(
             abort("unsupported FiberSection3d layer type: " + layer.type)
 
 
-def collect_nd_fiber_geometry(
+def _append_fiber_geometry(
     sec: SectionInput,
     fiber_patches: List[FiberPatchInput],
     fiber_layers: List[FiberLayerInput],
     section_fibers: List[FiberInput],
-    material_count: Int,
-) -> Tuple[List[FiberCell], Float64, Float64]:
-    var fibers: List[FiberCell] = []
-    var uniaxial_def_by_id: List[Int] = []
-    for i in range(material_count):
-        uniaxial_def_by_id.append(i)
-    var area_sum = 0.0
-    var qy_sum = 0.0
-    var qz_sum = 0.0
+    uniaxial_def_by_id: List[Int],
+    mut fibers: List[FiberCell],
+    mut area_sum: Float64,
+    mut qy_sum: Float64,
+    mut qz_sum: Float64,
+):
+    # TclModelBuilderSectionCommand copies explicit fibers before expanding
+    # patches and layers. Indexed recorder data and metadata share this order.
     _append_direct_fibers_input(
         section_fibers,
         sec.fiber_offset,
@@ -3266,6 +3134,33 @@ def collect_nd_fiber_geometry(
         sec,
         fiber_patches,
         fiber_layers,
+        uniaxial_def_by_id,
+        fibers,
+        area_sum,
+        qy_sum,
+        qz_sum,
+    )
+
+
+def collect_nd_fiber_geometry(
+    sec: SectionInput,
+    fiber_patches: List[FiberPatchInput],
+    fiber_layers: List[FiberLayerInput],
+    section_fibers: List[FiberInput],
+    material_count: Int,
+) -> Tuple[List[FiberCell], Float64, Float64]:
+    var fibers: List[FiberCell] = []
+    var uniaxial_def_by_id: List[Int] = []
+    for i in range(material_count):
+        uniaxial_def_by_id.append(i)
+    var area_sum = 0.0
+    var qy_sum = 0.0
+    var qz_sum = 0.0
+    _append_fiber_geometry(
+        sec,
+        fiber_patches,
+        fiber_layers,
+        section_fibers,
         uniaxial_def_by_id,
         fibers,
         area_sum,
@@ -3297,21 +3192,11 @@ def append_fiber_section3d_from_input(
     var qy_sum = 0.0
     var qz_sum = 0.0
 
-    _append_fiber_patch_and_layer_cells(
+    _append_fiber_geometry(
         sec,
         fiber_patches,
         fiber_layers,
-        uniaxial_def_by_id,
-        fibers,
-        area_sum,
-        qy_sum,
-        qz_sum,
-    )
-
-    _append_direct_fibers_input(
         section_fibers,
-        sec.fiber_offset,
-        sec.fiber_count,
         uniaxial_def_by_id,
         fibers,
         area_sum,
@@ -3995,7 +3880,7 @@ def _fiber_section3d_evaluate_indexed_trial[
                 else:
                     ref mat_def = sec_def.other_mat_defs[material_slot]
                     ref state = sec_def.runtime_other_states.generic[other_slot]
-                    var strain = eps0 + z_rel * kappa_y - y_rel * kappa_z
+                    var strain = eps0 - y_rel * kappa_z + z_rel * kappa_y
                     fiber_uniaxial_thermal_trial(
                         mat_def, state, strain, y_rel + sec_def.y_bar, thermal
                     )
@@ -4012,7 +3897,7 @@ def _fiber_section3d_evaluate_indexed_trial[
                 k12 += ks * z_rel
                 k13 += -ks * y_rel
                 k22 += ks * z_rel * z_rel
-                k23 += -ks * z_rel * y_rel
+                k23 += (-y_rel * ks) * z_rel
                 k33 += ks * y_rel * y_rel
         else:
             _fiber_section3d_apply_compact_fallback(
@@ -4082,7 +3967,7 @@ def _fiber_section3d_eval_uniform_compact[
         var y_rel = sec_def.other_y_rel[i]
         var z_rel = sec_def.other_z_rel[i]
         var area = sec_def.other_area[i]
-        var strain = eps0 + z_rel * kappa_y - y_rel * kappa_z
+        var strain = eps0 - y_rel * kappa_z + z_rel * kappa_y
         var response = sec_def.runtime_other_states.set_compact_trial[kind](base + i, i, strain)
         var fs = response[0] * area
         var ks = response[1] * area
@@ -4093,7 +3978,7 @@ def _fiber_section3d_eval_uniform_compact[
         s12 += ks * z_rel
         s13 += -ks * y_rel
         s22 += ks * z_rel * z_rel
-        s23 += -ks * z_rel * y_rel
+        s23 += (-y_rel * ks) * z_rel
         s33 += ks * y_rel * y_rel
     axial_force = af
     moment_y = my
@@ -4265,7 +4150,7 @@ def _fiber_section3d_apply_compact_fallback(
             stress = response[0]
             tangent = response[1]
         else:
-            var strain = eps0 + z_rel * kappa_y - y_rel * kappa_z
+            var strain = eps0 - y_rel * kappa_z + z_rel * kappa_y
             var response = sec_def.runtime_other_states.set_trial_mixed(
                 inst, material_slot, strain, y_rel + sec_def.y_bar, thermal
             )
@@ -4281,7 +4166,7 @@ def _fiber_section3d_apply_compact_fallback(
         k12 += ks * z_rel
         k13 += -ks * y_rel
         k22 += ks * z_rel * z_rel
-        k23 += -ks * z_rel * y_rel
+        k23 += (-y_rel * ks) * z_rel
         k33 += ks * y_rel * y_rel
 
 

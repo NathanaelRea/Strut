@@ -1,6 +1,7 @@
 import json
 import os
 import subprocess
+from contextlib import ExitStack
 from pathlib import Path
 
 import pytest
@@ -284,6 +285,11 @@ def test_parity_case(case_path: Path, tmp_path: Path):
 
     command = ["scripts/run_case.py", str(case_path)]
     env = {**os.environ, "STRUT_FORCE_CASE": "1"}
+    if os.getenv("GITHUB_ACTIONS") == "true" and case_path.parent.name in {
+        "opensees_example_total_stress_depend",
+        "opensees_example_total_stress_depend_envelope",
+    }:
+        env["STRUT_DISCARD_GROUPED_RAW"] = "1"
     if case_path.name == "direct_tcl_case.json":
         manifest = _load_case_data(case_path)
         if manifest.get("expected_reference_error"):
@@ -336,8 +342,10 @@ def _check_live_frame_example(case_path: Path, work: Path):
     from scripts.ab_compare import _resolved_input
     from scripts.compare_case import _compare_output_dirs
     from scripts.run_case import (
+        _PARITY_BLAS_DEFAULTS,
         _merge_direct_tcl_manifest_metadata,
         _normalize_reference_outputs,
+        _strut_parity_env,
     )
     from scripts.solver_runner import find_solver
 
@@ -348,22 +356,30 @@ def _check_live_frame_example(case_path: Path, work: Path):
         _load_case_data(case_dir / "generated/recorders.json"), case_path
     )
     _, (_, entry) = _resolved_input(case_path, work)
-    solver = find_solver(_repo_root())
+    repo_root = _repo_root()
+    solver = find_solver(repo_root)
     modes = [("live", ["--interactive-tcl"])]
     if (
         case_dir.name
         == "opensees_example_ex8_genericframe3d_analyze_dynamic_sine_uniform"
     ):
         modes.append(("positional", []))
-    for mode, flags in modes:
-        output = work / mode
-        output.mkdir()
-        subprocess.run(
-            [solver, *flags, entry, "--output", output], cwd=output, check=True
+    with ExitStack() as cleanup:
+        env = _strut_parity_env(
+            repo_root, work, {**_PARITY_BLAS_DEFAULTS, **os.environ}, cleanup
         )
-        _normalize_reference_outputs(data, output, native=True)
-        failures = _compare_output_dirs(data, case_dir / "reference", output)
-        assert not failures, "\n".join([f"{case_dir.name} ({mode})", *failures])
+        for mode, flags in modes:
+            output = work / mode
+            output.mkdir()
+            subprocess.run(
+                [solver, *flags, entry, "--output", output],
+                cwd=output,
+                env=env,
+                check=True,
+            )
+            _normalize_reference_outputs(data, output, native=True)
+            failures = _compare_output_dirs(data, case_dir / "reference", output)
+            assert not failures, "\n".join([f"{case_dir.name} ({mode})", *failures])
 
 
 @pytest.mark.requires_pinned_fixtures(

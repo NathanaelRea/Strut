@@ -64,6 +64,7 @@ from solver.assembly.stiffness_internal_surface import (
     _assemble_surface_soa_indices,
 )
 from solver.dof import node_dof_index
+from elements.corotational3d import Corotational3dState
 from solver.profile import (
     AnalysisProfile,
     PROFILE_FRAME_ASSEMBLE_FIBER,
@@ -88,12 +89,14 @@ from tag_types import BeamIntegrationTag, ElementTypeTag, GeomTransfTag, UniMate
 def assemble_global_stiffness_typed[
     use_cached_frame2d_tangent: Bool = False,
     use_sfi_mvlem_current_tangent: Bool = False,
+    use_corot_truss_tangent: Bool = False,
 ](
     assembly_model: AssemblyModel,
     mut assembly_state: AssemblyState,
     u: List[Float64],
     active_loads: ActiveElementLoadState = ActiveElementLoadState(),
     load_scale: Float64 = 0.0,
+    corotational_states: List[Corotational3dState] = List[Corotational3dState](),
 ) raises -> List[List[Float64]]:
     var node_count = assembly_model.node_count
     var ndf = assembly_model.ndf
@@ -109,6 +112,7 @@ def assemble_global_stiffness_typed[
         use_cached_frame3d_tangent=True,
         use_cached_frame2d_tangent=use_cached_frame2d_tangent,
         use_sfi_mvlem_current_tangent=use_sfi_mvlem_current_tangent,
+        use_corot_truss_tangent=use_corot_truss_tangent,
     ](
         assembly_model,
         assembly_state,
@@ -117,6 +121,7 @@ def assemble_global_stiffness_typed[
         u,
         K,
         F_int,
+        corotational_states=corotational_states,
     )
     return K^
 
@@ -1225,6 +1230,7 @@ def assemble_global_stiffness_and_internal_native_soa[
         shell_cache.update_j2_time(domain_time.value() if domain_time else load_scale, dt)
     _zero_vector(F_int)
     backend.configure_copies(assembly_model.generic_copies, elem_free_offsets)
+    backend.begin_element_assembly()
     backend.zero_matrix()
     shell_cache.set_material_time(
         domain_time.value() if domain_time else shell_cache.material_committed_time
@@ -1287,6 +1293,7 @@ def assemble_global_stiffness_and_internal_native_soa[
         assembly_state,
         profile,
         active_loads,
+        assembly_model.frame3d_elem_indices,
         elem_free_offsets,
         elem_free_pool,
         load_scale,
@@ -1631,6 +1638,7 @@ def assemble_global_stiffness_and_internal_native_soa[
             elem_free_pool,
             backend,
             F_int,
+            force_beam_column2d_scratch.newmark_force,
             assembly_state.sfi_mvlem_tangents,
             v_effective,
             material_domain_step.value() if elements[e].triple_pendulum.sliding
@@ -2030,6 +2038,7 @@ def assemble_global_stiffness_and_internal_native_soa[
         force_beam_column3d_scratch,
         F_int,
     )
+    backend.finish_element_assembly(elem_free_offsets, elem_free_pool)
     backend.configure_copies([], [])
 
 
@@ -2037,6 +2046,7 @@ def assemble_global_stiffness_and_internal[
     use_cached_frame3d_tangent: Bool = False,
     use_cached_frame2d_tangent: Bool = False,
     use_sfi_mvlem_current_tangent: Bool = False,
+    use_corot_truss_tangent: Bool = False,
 ](
     assembly_model: AssemblyModel,
     mut assembly_state: AssemblyState,
@@ -2045,13 +2055,17 @@ def assemble_global_stiffness_and_internal[
     u: List[Float64],
     mut K: List[List[Float64]],
     mut F_int: List[Float64],
+    corotational_states: List[Corotational3dState] = List[Corotational3dState](),
 ) raises:
     var elem_dof_offsets: List[Int] = []
     var elem_dof_pool: List[Int] = []
     _build_elem_dof_soa(assembly_model.typed_elements, elem_dof_offsets, elem_dof_pool)
     var assembly_scratch = AssemblyScratch()
     _assemble_global_stiffness_and_internal_filtered[
-        use_cached_frame3d_tangent, use_cached_frame2d_tangent, use_sfi_mvlem_current_tangent
+        use_cached_frame3d_tangent,
+        use_cached_frame2d_tangent,
+        use_sfi_mvlem_current_tangent,
+        use_corot_truss_tangent,
     ](
         assembly_model,
         assembly_state,
@@ -2064,6 +2078,7 @@ def assemble_global_stiffness_and_internal[
         0,
         K,
         F_int,
+        corotational_states=corotational_states,
     )
 
 
@@ -2080,6 +2095,7 @@ def _assemble_global_stiffness_and_internal_filtered[
     use_cached_frame3d_tangent: Bool = False,
     use_cached_frame2d_tangent: Bool = False,
     use_sfi_mvlem_current_tangent: Bool = False,
+    use_corot_truss_tangent: Bool = False,
 ](
     assembly_model: AssemblyModel,
     mut assembly_state: AssemblyState,
@@ -2092,6 +2108,7 @@ def _assemble_global_stiffness_and_internal_filtered[
     filter_mode: Int,
     mut K: List[List[Float64]],
     mut F_int: List[Float64],
+    corotational_states: List[Corotational3dState] = List[Corotational3dState](),
 ) raises:
     ref nodes = assembly_model.typed_nodes
     ref elements = assembly_model.typed_elements
@@ -2136,6 +2153,8 @@ def _assemble_global_stiffness_and_internal_filtered[
         assembly_scratch.u_elem6.resize(6, 0.0)
     var force_beam_column2d_scratch = ForceBeamColumn2dScratch()
     var force_beam_column3d_scratch = Frame3dAssemblyScratch()
+    # A modal sweep reads the already updated element transformations.
+    force_beam_column3d_scratch.main.corotational_states = corotational_states.copy()
 
     force_beam_column2d_scratch.reuse_trial_state = use_cached_frame2d_tangent
     var copy_matrices: Dict[Int, List[Float64]] = {}
@@ -2238,7 +2257,34 @@ def _assemble_global_stiffness_and_internal_filtered[
             ref state = uniaxial_states[state_index]
             var A = elem.area
 
-            if ndf == 2:
+            if use_corot_truss_tangent and ndm == 2 and elem.type == "corotTruss":
+                var width = elem.dof_count
+                var dof_offset = elem_dof_offsets[e]
+                var tangent = List[Float64](length=width * width, fill=0.0)
+                _assemble_corot_truss(
+                    ndm,
+                    width,
+                    dof_offset,
+                    elem_dof_pool,
+                    TrussVector(node2.x - node1.x, node2.y - node1.y, 0.0, 0.0),
+                    u,
+                    List[Float64](),
+                    0.0,
+                    A,
+                    mat_def,
+                    state,
+                    tangent,
+                    F_int,
+                    elem,
+                    nodes,
+                    ndf,
+                    reuse_material_response=True,
+                )
+                for i in range(width):
+                    var row = elem_dof_pool[dof_offset + i]
+                    for j in range(width):
+                        K[row][elem_dof_pool[dof_offset + j]] += tangent[i * width + j]
+            elif ndf == 2:
                 var dx = node2.x - node1.x + shift[0]
                 var dy = node2.y - node1.y + shift[1]
                 var L = hypot(dx, dy)
@@ -2761,6 +2807,7 @@ def assemble_link_stiffness_native[
             continue
         if not _assembly_filter_accepts_element(elements[e], filter_mode):
             continue
+        var unused_newmark_force: List[Float64] = []
         _assemble_two_node_link_element_native(
             e,
             elements[e],
@@ -2778,6 +2825,7 @@ def assemble_link_stiffness_native[
             elem_free_pool,
             sink,
             F_scratch,
+            unused_newmark_force,
             assembly_state.sfi_mvlem_tangents,
             update_bearing=False,
             reuse_rate_response=True,

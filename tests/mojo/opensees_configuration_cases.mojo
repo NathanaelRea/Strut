@@ -245,6 +245,13 @@ def test_python_wipe_keeps_model_dimensions() raises:
     assert_equal(coordinates.value[List[Float64]][1], 2.0)
 
 
+def test_python_krylov_newton_without_test_keeps_algorithm() raises:
+    var python = PythonSession()
+    _ = python.dispatch("algorithm", value_args("algorithm Linear"))
+    _ = python.dispatch("algorithm", value_args("algorithm KrylovNewton -maxDim 5"))
+    assert_true(python.session.builder.analysis_state.linear_algorithm)
+
+
 def test_python_krylov_newton_ignores_bare_initial_flag() raises:
     # OPS_KrylovNewton skips -initial and still accepts its recognized options.
     var python = PythonSession()

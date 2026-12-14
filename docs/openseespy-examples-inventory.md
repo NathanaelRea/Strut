@@ -8,9 +8,9 @@ Wheel behavior that the cases reproduce is recorded in
 [openseespy-bugs.md](openseespy-bugs.md).
 [Upstream example directory](https://github.com/zhuminjie/OpenSeesPyDoc/tree/ce0d8f1ded3c722119c44d5b3a2073c9dce47828/pyExamples)
 
-The default suite includes 30 examples expected to pass and nine strict expected failures.
+All 40 documentation examples in the default suite pass.
 Two additional scripts require two MPI ranks. Two more check specific
-errors from the pinned reference. Seven cases are opt-in and five files are imported helpers
+errors from the pinned reference. Six cases are opt-in and five files are imported helpers
 or constants. The separate Strut corpus checks all 78 cases without expected failures.
 
 ## Running the examples
@@ -27,7 +27,7 @@ uv run --group mpi-test --extra mpi bash .github/scripts/test_mpi_parity.sh
 `run_tests.py --all` sets the same `STRUT_RUN_ALL_CASES` switch as the Tcl
 suite. Opt-in cases record a fresh OpenSeesPy reference in a temporary
 directory, with a 180-second limit for the native run. The default run
-compares 32 examples against stored references and captures seven directly from the pinned wheel. The four Example4 drivers
+compares 32 examples against stored references and captures eight directly from the pinned wheel. The free-field site response has a 180-second native timeout. The four Example4 drivers
 each make over 27,000 calls. The nonlinear MDOF driver records 35,001 steps. The SDOF sweep makes about 749,000 calls.
 
 ## Harness adaptations
@@ -53,6 +53,10 @@ each make over 27,000 calls. The nonlinear MDOF driver records 35,001 steps. The
   ops_vis display and animation calls are stubbed, including the rendering-only
   ODB and diagram title extrema. The quad example uses opsvis 0.94.9 to
   compute stress and interpolation data with rendering disabled.
+- For these comparisons the Strut subprocess uses the same Netlib BLAS and
+  LAPACK builds as the pinned wheel. The temporary library path exposes
+  only the two numerical libraries. Roundoff differences in the reference
+  solver change later convergence decisions in nonlinear examples.
 - The free-field script uses the retired `np.int` and `np.float` aliases.
   The harness extracts scalar or single-entry arrays before applying Python's
   integer and float conversions. The SDOF script finds the published local
@@ -64,11 +68,23 @@ each make over 27,000 calls. The nonlinear MDOF driver records 35,001 steps. The
 
 ## Examples
 
-Paths are relative to `pyExamples/`. A strict xfail identifies the first
-confirmed Strut discrepancy. In the latest opt-in run, the pinned wheel
-exceeded 180 seconds for all five PFEM drivers and the RC shear wall.
-Only the effective-stress column reached comparison. It reproduced the
-known gravity mismatch at step 13.
+Paths are relative to `pyExamples/`. All five PFEM scripts advanced without a failed
+analysis step during the 180-second opt-in window. Each targets 1 second of
+simulated time and writes a VTK collection and its data files. On the dev host,
+the pinned wheel completed the published 2D dam break in about 581 wall seconds,
+with 1,225 successful analysis and remesh calls and 2,452 `.vtu` files. The
+elastic obstacle completed in about 747 wall seconds, with 1,207 successful
+analysis and remesh calls and 3,624 `.vtu` files. The 2D background-mesh dam
+break and obstacle each completed 1,000 successful analysis and remesh calls.
+The dam break took about 476 wall seconds and wrote 3,003 `.vtu` files. The
+obstacle took about 592 wall seconds and wrote 4,004 `.vtu` files.
+The 3D dam break completed in about 9,515 wall seconds. It reached one
+simulated second after 1,000 successful analysis and remesh calls and
+wrote 63 `.vtu` files. These timings and counts describe the pinned wheel.
+The RC shear wall reached its analysis, where the public wheel's restricted
+PSUMAT stub caused gravity and all 24 observed pushover calls to return `-3`.
+The displacement and reaction recorders stayed empty during the opt-in window.
+The effective-stress column now runs by default and matches the pinned wheel.
 
 | Published file | Case | Status |
 | --- | --- | --- |
@@ -76,9 +92,9 @@ known gravity mismatch at step 13.
 | `beamThermal.py` | `doc_beamthermal` | Passing. The first LoadControl correction uses the committed fiber tangent and the change in thermal elongation. |
 | `Canti2DEQ.py` | `doc_canti2deq` | Passing. |
 | `CantileverSensitivity2D_v1.py` | `doc_cantileversensitivity2d_v1` | Passing. All six sensitivity histories agree over 500 steps for the corotational dispBeamColumn with Hardening fibers. |
-| `dambreak-bg.py` | `doc_dambreak_bg` | Opt-in. PFEM remeshing and VTK output exceeded the 60-second default limit. Strut xfail. BgPVD recorder, PFEM analysis, mesh, and remesh are unsupported. |
-| `dambreak.py` | `doc_dambreak` | Opt-in. PFEM remeshing and VTK output exceeded the 60-second default limit. Strut xfail. PVD recorder, PFEM analysis, mesh, and remesh are unsupported. |
-| `dambreak3D.py` | `doc_dambreak3d` | Opt-in. 3D PFEM remeshing and VTK output exceeded the 60-second default limit. Strut xfail. BgPVD recorder, PFEM analysis, mesh, and remesh are unsupported. |
+| `dambreak-bg.py` | `doc_dambreak_bg` | Opt-in. The wheel reached 0.336 simulated seconds in 180 wall seconds and completed the extended run. Strut needs BgPVD output, PFEM analysis, particle and background meshing, and live remeshing. |
+| `dambreak.py` | `doc_dambreak` | Opt-in. The wheel reached 0.495 simulated seconds in 180 wall seconds and completed the extended run. Strut needs PVD output, PFEM analysis, triangle angle refinement, and live remeshing. |
+| `dambreak3D.py` | `doc_dambreak3d` | Opt-in. The wheel completed all 1,000 steps in the extended run. Strut needs BgPVD output, PFEM analysis, 3D particle and background meshing, and live remeshing. |
 | `demo_cantilever_3el_3d.py` | `doc_demo_cantilever_3el_3d` | Passing. |
 | `demo_plot_fiber_section.py` | `doc_demo_plot_fiber_section` | Passing. |
 | `demo_portal_frame.py` | `doc_demo_portal_frame` | Passing. |
@@ -88,45 +104,45 @@ known gravity mismatch at step 13.
 | `EarthquakeExamples/Example2a/Example2a.py` | `doc_example2a` | Passing. |
 | `EarthquakeExamples/Example2b/Example2b.py` | `doc_example2b` | Passing. |
 | `EarthquakeExamples/Example2c/Example2c.py` | `doc_example2c` | Passing. |
-| `EarthquakeExamples/Example3/Example3.py` | `doc_example3` | Strict xfail. Column force differs at step 191. |
-| `EarthquakeExamples/Example3/Example3b.py` | `doc_example3b` | Strict xfail. The KrylovNewton retry succeeds, but column forces diverge at step 36 and displacement and base reactions at step 51. |
+| `EarthquakeExamples/Example3/Example3.py` | `doc_example3` | Passing. |
+| `EarthquakeExamples/Example3/Example3b.py` | `doc_example3b` | Passing. |
 | `EarthquakeExamples/Example3/InelasticFiberSection.py` | `doc_inelasticfibersection` | Passing. |
-| `EarthquakeExamples/Example4/Example4a.py` | `doc_example4a` | Strict xfail. Displacement differs at call 14457. |
-| `EarthquakeExamples/Example4/Example4b.py` | `doc_example4b` | Strict xfail. Displacement differs at call 19775 with imposed support accelerations. |
-| `EarthquakeExamples/Example4/Example4c.py` | `doc_example4c` | Strict xfail. Displacement differs at call 6188 with imposed support displacements. |
-| `EarthquakeExamples/Example4/Example4d.py` | `doc_example4d` | Strict xfail. Column force differs on the first transient step. |
+| `EarthquakeExamples/Example4/Example4a.py` | `doc_example4a` | Passing. |
+| `EarthquakeExamples/Example4/Example4b.py` | `doc_example4b` | Passing. |
+| `EarthquakeExamples/Example4/Example4c.py` | `doc_example4c` | Passing. |
+| `EarthquakeExamples/Example4/Example4d.py` | `doc_example4d` | Passing. |
 | `EarthquakeExamples/Example4/InelasticFiberSectionPortal2Dframe.py` | `doc_inelasticfibersectionportal2dframe` | Passing. |
 | `EarthquakeExamples/Example4/ReadRecord.py` | — | Helper or constants module. |
 | `EarthquakeExamples/ExampleFRP.py` | `doc_examplefrp` | Reference rejection. The 3.8.0 binary rejects the withdrawn FRPConfinedConcrete material. |
 | `eigenvalue_mass_units_bridge_example.py` | `doc_eigenvalue_mass_units_bridge_example` | Passing. |
-| `ElasticObstacle.py` | `doc_elasticobstacle` | Opt-in. PFEM remeshing and VTK output exceeded the 60-second default limit. Strut xfail. PVD recorder, PFEM analysis, mesh, and remesh are unsupported. |
+| `ElasticObstacle.py` | `doc_elasticobstacle` | Opt-in. The wheel reached 0.387 simulated seconds in 180 wall seconds and completed the extended run. Strut needs PVD output, PFEM analysis, triangle area refinement, and live remeshing. |
 | `ElasticTruss.py` | `doc_elastictruss` | Passing. |
 | `example_name_spaced_nonlinear_sdof.py` | `doc_example_name_spaced_nonlinear_sdof` | Passing. Live comparison of the full parameter sweep. |
 | `example_RotD_Spectra_Generation.py` | `doc_example_rotd_spectra_generation` | Reference rejection. The wildcard import shadows Python filter and the wheel rejects the Rayleigh array. After those fixes, the published loop would trace over 171 million calls. |
-| `freeFieldEffective.py` | `doc_freefieldeffective` | Opt-in. Effective-stress site response exceeded the 60-second default limit. Strict xfail. Both engines finish the analysis. Gravity displacement, strain and stress first differ at step 13. |
+| `freeFieldEffective.py` | `doc_freefieldeffective` | Passing. |
 | `hello.py` | `doc_hello` | Passing. |
 | `hello2.py` | `doc_hello2` | Passing in a single process. |
 | `MomentCurvature.py` | `doc_momentcurvature` | Passing. |
 | `nonlinear_mdof.py` | `doc_nonlinear_mdof` | Passing. Live comparison of 35,001 steps. |
 | `NonlinearTruss.py` | `doc_nonlineartruss` | Passing. |
-| `obstacle-bg.py` | `doc_obstacle_bg` | Opt-in. PFEM remeshing and VTK output exceeded the 60-second default limit. Strut xfail. BgPVD recorder, PFEM analysis, mesh, and remesh are unsupported. |
+| `obstacle-bg.py` | `doc_obstacle_bg` | Opt-in. The wheel reached 0.342 simulated seconds in 180 wall seconds and completed the extended run. Strut needs BgPVD output, PFEM analysis, particle and background meshing, and live remeshing. |
 | `opensees_constants.py` | — | Helper or constants module. |
 | `paralleltri31.py` | `doc_paralleltri31` | Passing in a single process. |
 | `paralleltruss.py` | `doc_paralleltruss` | Passing on two MPI ranks. The first ten steps use load control. The second ten use parallel displacement control on the shared node. |
 | `paralleltruss2.py` | `doc_paralleltruss2` | Passing on two MPI ranks. Independent UmfPack models use different elastic moduli and return different displacements. |
-| `pile.py` | `doc_pile` | Strict xfail. The bending reaction at node 261 differs by 1.63e-9, outside the existing tolerance. |
+| `pile.py` | `doc_pile` | Passing. SparseGeneral with system SuperLU reproduces the pile reactions at all 85 nodes. |
 | `plot_nonlinear_mdof_graphs.py` | — | Helper or constants module. |
-| `PM4Sand_Cyc_Cal.py` | `doc_pm4sand_cyc_cal` | Strict xfail. Both engines complete 187,723 calls. Displacement, pore pressure and strain histories pass. Stress first differs at step 22,357 (call 66,730). |
+| `PM4Sand_Cyc_Cal.py` | `doc_pm4sand_cyc_cal` | Passing. |
 | `PortalFrame2d.py` | `doc_portalframe2d` | Passing. |
 | `RCFrameEarthquake.py` | `doc_rcframeearthquake` | Passing through gravity loading, modal analysis, and the earthquake history. |
 | `RCFrameGravity.py` | `doc_rcframegravity` | Passing. |
 | `RCFramePushOver.py` | `doc_rcframepushover` | Passing. |
-| `RCshearwall.py` | `doc_rcshearwall` | Opt-in. The native fiber wall analysis exceeded the 60-second default limit. Strut xfail. The PlaneStressUserMaterial factory is unsupported. |
+| `RCshearwall.py` | `doc_rcshearwall` | Opt-in. The public wheel registers `PlaneStressUserMaterial` and prints the restricted-source diagnostic from `SRC/material/nD/PlaneStressUserMaterial.cpp:37–58`. Gravity and the observed pushover steps fail. `RCshearwall_TestOutput.txt` supplies the published plot's comparison data. |
 | `ReadGMFile.py` | — | Helper or constants module. |
 | `ReadRecord.py` | — | Helper or constants module. |
 | `responseSpectrumAnalysisExample.py` | `doc_responsespectrumanalysisexample` | Passing with direct and Path response spectra. |
 | `SteelFrame2D.py` | `doc_steelframe2d` | Passing. The pushover reinstates `Plain` with `equalDOF` constraints after `wipeAnalysis`. |
-| `SteelFrameSensitivity2D_v1.py` | `doc_steelframesensitivity2d_v1` | Strict xfail. The example requires parameter targets and sensitivity history for Steel01 fiber copies across forceBeamColumn elements. |
+| `SteelFrameSensitivity2D_v1.py` | `doc_steelframesensitivity2d_v1` | Passing. |
 
 ## Missing commands and argument forms
 
@@ -138,8 +154,6 @@ one row. The counts give the number of examples each group would move forward.
 | ---: | --- | --- |
 | 5 | PFEM forms of `mesh` | `dambreak`, `dambreak-bg`, `dambreak3D`, `ElasticObstacle`, `obstacle-bg` |
 | 5 | PFEM analysis, `remesh`, and PVD/BgPVD recorders | `dambreak`, `dambreak-bg`, `dambreak3D`, `ElasticObstacle`, `obstacle-bg` |
-| 1 | Steel01 fiber parameter propagation and sensitivity histories for forceBeamColumn | `SteelFrameSensitivity2D_v1` |
-| 1 | `nDMaterial('PlaneStressUserMaterial', ...)` | `RCshearwall` |
 
 ## Historical Tcl verification
 

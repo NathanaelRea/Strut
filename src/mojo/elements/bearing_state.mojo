@@ -1,3 +1,4 @@
+from solver.rocking_numeric import invert_small_lapack, has_rocking_lapack
 from elements.tfp_state import TFPHistory
 from elements.fp_ptv_state import FPPTVHistory
 from std.collections import List
@@ -154,6 +155,33 @@ struct PendulumShearState(Copyable, Movable):
         )
 
 
+def condense_pendulum_tangent(mut trial: PendulumShearState) -> Bool:
+    # StiffnessForm eliminates the two internal slider nodes. Adding
+    # compliances in series changes the rounding of the displacement
+    # increments that feed the thermal history.
+    ref first = trial.segments[0].tangent
+    ref middle = trial.segments[1].tangent
+    ref last = trial.segments[2].tangent
+    var ktt = Array[Float64, 16](fill=0.0)
+    for i in range(2):
+        for j in range(2):
+            ktt[4 * j + i] = first[i][j] + middle[i][j]
+            ktt[4 * j + 2 + i] = -middle[i][j]
+            ktt[4 * (j + 2) + i] = -middle[i][j]
+            ktt[4 * (j + 2) + 2 + i] = middle[i][j] + last[i][j]
+    try:
+        if not invert_small_lapack[4](ktt):
+            return False
+    except:
+        return False
+    for i in range(2):
+        var a = last[i][0] * ktt[10] + last[i][1] * ktt[11]
+        var b = last[i][0] * ktt[14] + last[i][1] * ktt[15]
+        for j in range(2):
+            trial.tangent[i][j] = last[i][j] - (a * last[0][j] + b * last[1][j])
+    return True
+
+
 struct TriplePendulumHistory(Copyable, Movable):
     var trial: PendulumShearState
     var committed: PendulumShearState
@@ -167,18 +195,19 @@ struct TriplePendulumHistory(Copyable, Movable):
 
     def __init__(out self, parameters: TriplePendulumParameters, friction: List[FrictionModel]):
         self.friction_intervals = Array[Int, 3](fill=0)
-        self.elastic = (
-            3.0
-            * friction_response(
-                friction[0], parameters.weight, 0.0, self.friction_intervals[0]
-            ).coefficient
-            / parameters.yield_displacement
-        )
+        var friction_at_rest = friction_response(
+            friction[0], parameters.weight, 0.0, self.friction_intervals[0]
+        ).coefficient
         self.thermal = []
         if parameters.sliding:
-            self.elastic *= initial_factor(parameters.sliding.value())
+            friction_at_rest *= initial_factor(parameters.sliding.value())
             self.thermal.append(SlidingSurfaceHistory())
+        self.elastic = 3.0 * friction_at_rest / parameters.yield_displacement
         self.committed = PendulumShearState(self.elastic)
+        # Initialize the condensed tangent once. An incomplete subdivision
+        # can leave individual segments ahead of the last complete tangent.
+        if parameters.sliding and has_rocking_lapack():
+            _ = condense_pendulum_tangent(self.committed)
         self.trial = self.committed.copy()
         self.normal = parameters.weight
         self.committed_normal = parameters.weight

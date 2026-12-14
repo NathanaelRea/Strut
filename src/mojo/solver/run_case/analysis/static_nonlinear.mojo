@@ -1,3 +1,4 @@
+from materials.uniaxial.ops import fsam_set_trial_strain
 from tag_types import NumbererTag
 from solver.run_case.recorder import RecorderMode, RecorderSampler, records_each_algorithm_update
 from solver.assembly.context import (
@@ -10,6 +11,7 @@ from solver.run_case.analysis_context import AnalysisDomain, AnalysisModel, Anal
 from tag_types import ConstraintHandlerTag
 from solver.reorder import uses_single_rank_graph_numberer, single_rank_equations
 from solver.rocking_numeric import has_rocking_umfpack
+from solver.superlu import has_superlu
 from solver.run_case.joint2d_transform import (
     Joint2DStep,
     project_joint2d_arms,
@@ -29,6 +31,7 @@ from solver.run_case.nonlinear_acceleration import (
 from solver.run_case.nonlinear_line_search import LineSearch
 from solver.run_case.analysis.static_step_size import adapt_static_increment
 from solver.run_case.analysis.planar_fiber_sensitivity import compute_planar_fiber_sensitivities
+from solver.run_case.analysis.force_beam_sensitivity import compute_force_beam_sensitivities
 from solver.run_case.session import SessionProgress
 from solver.run_case.nonlinear_convergence import (
     ConvergenceTestState,
@@ -86,6 +89,7 @@ from solver.assembly import (
     assemble_internal_forces_typed_soa,
 )
 from solver.analysis_failure import analysis_failure
+from solver.band_lapack import has_band_lapack
 from solver.banded import (
     banded_matrix,
     estimate_bandwidth_typed,
@@ -553,6 +557,7 @@ def run_static_nonlinear_load_control(
     )
     var use_full_constraint_layout = use_penalty or use_lagrange_overlay
     var has_transformation_mpc = base_has_transformation_mpc and not use_full_constraint_layout
+    var capture_frame_increment = has_force_beam_column2d and not has_transformation_mpc
     ref joint_arms = shell_cache.continuum.joint2d_arms
     var use_joint_constraint = (
         len(joint_arms) > 0 or len(shell_cache.continuum.joint3d_arms) > 0
@@ -568,10 +573,36 @@ def run_static_nonlinear_load_control(
         NumbererTag.ParallelRCM if rocking
         and analysis.numberer_tag == NumbererTag.RCM else analysis.numberer_tag
     )
+    var reference_band = analysis.system_tag == AnalysisSystemTag.BandGeneral and (
+        has_force_beam_column2d
+        or ElementTypeTag.DispBeamColumn2d in model.assembly.elem_type_tags
+        or ElementTypeTag.ForceBeamColumn3d in model.assembly.elem_type_tags
+        or ElementTypeTag.SFIMVLEM in model.assembly.elem_type_tags
+    )
+    # Preserve the selected equation ordering and pivot strategy through
+    # softening, when the corotational beam can lose positive definiteness.
+    var displacement_beam_umfpack = (
+        analysis.system_tag == AnalysisSystemTag.UmfPack
+        and ElementTypeTag.DispBeamColumn2d in model.assembly.elem_type_tags
+        and has_rocking_umfpack()
+    )
+    # Tied DOFs and soil reactions can involve cancellation of large
+    # opposing forces. Preserve SuperLU's pivoting even on symmetric systems.
+    var reference_superlu = (
+        (has_transformation_mpc or len(shell_cache.quads) > 0)
+        and analysis.system_tag == AnalysisSystemTag.SuperLU
+        and not analysis.superlu_prefer_symmetric
+        and analysis.superlu_perm_spec <= 3
+        and has_superlu()
+    )
     # The penalty FE graph includes the diaphragm constraint edges.
     var parallel_numbering = uses_single_rank_graph_numberer(
         numberer,
-        include_rcm=use_lagrange_overlay or (use_penalty and len(penalty_mp_rows.blocks) > 0),
+        include_rcm=reference_band
+        or displacement_beam_umfpack
+        or reference_superlu
+        or use_lagrange_overlay
+        or (use_penalty and len(penalty_mp_rows.blocks) > 0),
     )
     if use_penalty:
         if analysis.penalty_sp <= 0.0 or analysis.penalty_mp <= 0.0:
@@ -647,6 +678,7 @@ def run_static_nonlinear_load_control(
     # Multiplier rows can require row swaps even when the system is nonsingular.
     var use_banded_loadcontrol = (
         not needs_persistent_tangent
+        and not reference_band
         and not session.enabled
         and not harmonic
         and analysis.system_tag == AnalysisSystemTag.BandGeneral
@@ -670,7 +702,11 @@ def run_static_nonlinear_load_control(
             runtime_metrics.active_nnz = 0
             runtime_metrics.active_profile_size = 0
     var backend = LinearSolverBackend()
-    backend.use_rocking_umfpack = rocking and has_rocking_umfpack()
+    backend.use_superlu = reference_superlu
+    # Only parity reproduces the reference's stale ordering after a resize.
+    var retain_superlu_tree = reference_superlu and getenv("STRUT_SUPERLU_REUSE_TREE") == "1"
+    backend.use_rocking_umfpack = displacement_beam_umfpack or (rocking and has_rocking_umfpack())
+    backend.use_band_lapack = reference_band and has_band_lapack()
     # Thermal shells count the sweeps that form a tangent, so they keep it.
     var tangent_sweeps_counted = model.assembly.state_counts_tangent_sweeps()
     var native_direct_backend_available = (
@@ -752,6 +788,10 @@ def run_static_nonlinear_load_control(
                 time_series,
             )
         elem_free_pool_sparse = build_elem_free_pool(elem_dof_pool, free_index)
+        if backend.use_band_lapack and has_transformation_mpc and not use_penalty:
+            sparse_assembler.prepare_element_assembly_order(
+                model.assembly.spatial_frame_assembly_order(), elem_dof_offsets
+            )
         if harmonic:
             # HarmonicSteadyState adds -omega² M only to the elemental
             # tangent. The residual and separate nodal masses stay static.
@@ -788,17 +828,23 @@ def run_static_nonlinear_load_control(
     var u_f: List[Float64] = []
     if not use_banded_loadcontrol:
         initialize_structure(backend, analysis, free_count)
+        var truss_width = model.assembly.truss_equation_half_width(
+            free_index, has_transformation_mpc, mpc_row_offsets, mpc_dof_pool
+        ) if backend.use_band_lapack else 0
         if needs_sparse_global_matrix:
             initialize_symbolic_from_pattern(
-                backend, sparse_pattern, domain.assembly.sparse_stage_cache
+                backend, sparse_pattern, domain.assembly.sparse_stage_cache, truss_width
             )
         else:
             initialize_symbolic_from_element_dof_map(
-                backend, elem_dof_offsets, elem_dof_pool, free_index
+                backend, elem_dof_offsets, elem_dof_pool, free_index, truss_width
             )
         backend.band_general_expect_pivot = session.band_general_expect_pivot
         if primary_factor_once and modified_tangent_formed[0]:
             session.restore_modified_newton_backend(backend)
+        if retain_superlu_tree:
+            backend.superlu.retain_elimination_tree = True
+            backend.superlu.elimination_tree = domain.assembly.superlu_elimination_tree.copy()
         lu_rhs.resize(free_count, 0.0)
         u_f.resize(free_count, 0.0)
     var K_ff_banded: List[List[Float64]] = []
@@ -890,6 +936,38 @@ def run_static_nonlinear_load_control(
     ) and _has_recorder_type(recorders, RecorderTypeTag.NodeReaction)
     var step_limit = steps
     var step = 0
+    for i in range(len(shell_cache.contacts)):
+        ref contact = shell_cache.contacts[i]
+        contact.update_when_applying_load = False
+        if analysis.constraints_tag == ConstraintHandlerTag.Transformation:
+            for dof in contact.dofs:
+                if constrained[dof] or (has_transformation_mpc and mpc_slave_dof[dof]):
+                    contact.update_when_applying_load = True
+                    break
+    var quads_with_committed_strain_rate: List[Int] = []
+    for e in quad_elem_indices:
+        var quad_index = shell_cache.quad_index[e]
+        if quad_index < 0:
+            continue
+        ref quad = shell_cache.quads[quad_index]
+        if (
+            quad.stage != 1
+            or len(quad.initial_state_points) == 0
+            or quad.pressure_dependent_definition < 0
+            or not shell_cache.pdmy_definitions[
+                quad.pressure_dependent_definition
+            ].variant_02.enabled
+        ):
+            continue
+        var handler_updates_quad = False
+        if analysis.constraints_tag == ConstraintHandlerTag.Transformation:
+            for j in range(elem_dof_offsets[e], elem_dof_offsets[e + 1]):
+                var dof = elem_dof_pool[j]
+                if constrained[dof] or (has_transformation_mpc and mpc_slave_dof[dof]):
+                    handler_updates_quad = True
+                    break
+        if not handler_updates_quad:
+            quads_with_committed_strain_rate.append(quad_index)
     while step < step_limit:
         _write_run_progress_throttled(
             progress_path,
@@ -976,6 +1054,8 @@ def run_static_nonlinear_load_control(
         var completed_updates = 0
         var F_int_reaction: List[Float64] = []
         for attempt in range(retry_attempt_count):
+            force_beam_column2d_scratch.pending_displacement_increment.clear()
+            force_beam_column3d_scratch.begin_attempt()
             F_int_reaction.clear()
             if attempt > 0:
                 domain.restore_step_base_in_place(step_base, total_dofs)
@@ -1116,16 +1196,27 @@ def run_static_nonlinear_load_control(
                 )
                 if reuse_loaded_beam_state:
                     force_beam_column2d_scratch.reuse_trial_state = reuse_trial_state
-                    # The condensed 3D gravity assembly evaluates the force state
-                    # with its transformed displacements.
+                    # Plain equalDOF constraints condense equations without
+                    # refreshing element forces during LoadControl::newStep.
                     force_beam_column3d_scratch.set_reuse_trial_state(
-                        reuse_trial_state and not has_transformation_mpc
+                        reuse_trial_state
+                        and (
+                            not has_transformation_mpc
+                            or analysis.tcl_static_plain_handler
+                            or analysis.constraints_tag == ConstraintHandlerTag.Plain
+                        )
                     )
                 if iter_idx == 0:
                     # LoadControl::newStep applies the handler without a domain update.
                     shell_cache.set_cyclic_soil_trial_mode(False, True)
                     shell_cache.continuum.use_drucker_prager_trial(len(prescribed_dofs) == 0)
                     domain.assembly.reuse_td_concrete_response = len(prescribed_dofs) == 0
+                shell_cache.reuse_static_beam_contact_trial = (
+                    iter_idx == 0 and len(prescribed_dofs) == 0
+                )
+                if iter_idx == 0 and len(prescribed_dofs) == 0:
+                    for quad_index in quads_with_committed_strain_rate:
+                        shell_cache.quads[quad_index].reuse_committed_strain_rate = True
                 if use_native_tangent_assembly:
                     assemble_global_stiffness_and_internal_native_soa(
                         model.assembly,
@@ -1234,16 +1325,21 @@ def run_static_nonlinear_load_control(
                     shell_cache.set_cyclic_soil_trial_mode(False, False)
                     shell_cache.continuum.use_drucker_prager_trial(False)
                     domain.assembly.reuse_td_concrete_response = False
+                    for quad_index in quads_with_committed_strain_rate:
+                        shell_cache.quads[quad_index].reuse_committed_strain_rate = False
                 if reuse_loaded_beam_state:
                     force_beam_column2d_scratch.reuse_trial_state = False
                     force_beam_column3d_scratch.set_reuse_trial_state(False)
-                if bearing_update_failed(
-                    bearing_state_ids, uniaxial_states
-                ) or shell_cache.asd_update_failed(uniaxial_states):
+                if (
+                    bearing_update_failed(bearing_state_ids, uniaxial_states)
+                    or shell_cache.asd_update_failed(uniaxial_states)
+                    or force_beam_column3d_scratch.compatibility_failed()
+                ):
                     break
                 if use_penalty and refresh_tangent:
                     for slot in range(len(penalty.stiffness)):
                         sparse_assembler.values[slot] += penalty.stiffness[slot]
+                shell_cache.reuse_static_beam_contact_trial = False
                 profile.close(PROFILE_FRAME_ASSEMBLE_STIFFNESS)
                 profile.open(PROFILE_FRAME_KFF_EXTRACT)
                 if use_banded_loadcontrol:
@@ -1482,6 +1578,8 @@ def run_static_nonlinear_load_control(
                     var du = u_f[i]
                     var value = u[idx] + du
                     u[idx] = value
+                if capture_frame_increment:
+                    force_beam_column2d_scratch.set_static_increment(free, u_f, total_dofs)
                 if has_transformation_mpc:
                     if use_joint_constraint:
                         joint_step.prepare_increment(
@@ -1532,9 +1630,11 @@ def run_static_nonlinear_load_control(
                     )
                     if use_penalty:
                         penalty.subtract_force(u, F_f, free)
-                    if bearing_update_failed(
-                        bearing_state_ids, uniaxial_states
-                    ) or shell_cache.asd_update_failed(uniaxial_states):
+                    if (
+                        bearing_update_failed(bearing_state_ids, uniaxial_states)
+                        or shell_cache.asd_update_failed(uniaxial_states)
+                        or force_beam_column3d_scratch.compatibility_failed()
+                    ):
                         break
                     var search = LineSearch(
                         attempt_line_search,
@@ -1551,6 +1651,10 @@ def run_static_nonlinear_load_control(
                             break
                         for i in range(free_count):
                             u[free[i]] += delta_eta * u_f[i]
+                        if capture_frame_increment:
+                            force_beam_column2d_scratch.set_static_increment(
+                                free, u_f, total_dofs, delta_eta
+                            )
                         if has_transformation_mpc:
                             if use_joint_constraint:
                                 joint_step.prepare_increment(
@@ -1587,9 +1691,11 @@ def run_static_nonlinear_load_control(
                             domain_step=load_control_time - committed_time,
                             domain_time=load_control_time,
                         )
-                        if bearing_update_failed(
-                            bearing_state_ids, uniaxial_states
-                        ) or shell_cache.asd_update_failed(uniaxial_states):
+                        if (
+                            bearing_update_failed(bearing_state_ids, uniaxial_states)
+                            or shell_cache.asd_update_failed(uniaxial_states)
+                            or force_beam_column3d_scratch.compatibility_failed()
+                        ):
                             break
                         if use_penalty:
                             penalty.subtract_force(u, F_f, free)
@@ -1598,9 +1704,11 @@ def run_static_nonlinear_load_control(
                         search.evaluate(u_f, F_f, free_count)
                     for i in range(free_count):
                         u_f[i] *= search.solution_eta
-                if bearing_update_failed(
-                    bearing_state_ids, uniaxial_states
-                ) or shell_cache.asd_update_failed(uniaxial_states):
+                if (
+                    bearing_update_failed(bearing_state_ids, uniaxial_states)
+                    or shell_cache.asd_update_failed(uniaxial_states)
+                    or force_beam_column3d_scratch.compatibility_failed()
+                ):
                     break
                 if attempt_algorithm_tag == AnalysisAlgorithmTag.Broyden:
                     broyden_history.record_step(u_f, free_count)
@@ -1721,9 +1829,11 @@ def run_static_nonlinear_load_control(
                         shell_cache.quads[i].preserve_linear_soil_stress = False
             if evaluation > 0:
                 break
-            if bearing_update_failed(
-                bearing_state_ids, uniaxial_states
-            ) or shell_cache.asd_update_failed(uniaxial_states):
+            if (
+                bearing_update_failed(bearing_state_ids, uniaxial_states)
+                or shell_cache.asd_update_failed(uniaxial_states)
+                or force_beam_column3d_scratch.compatibility_failed()
+            ):
                 converged = False
                 break
             profile.open(PROFILE_FRAME_UNIAXIAL_COMMIT_ALL)
@@ -1814,6 +1924,8 @@ def run_static_nonlinear_load_control(
             )
             step_limit += more_steps
     collect_linear_solver_stats(backend, runtime_metrics)
+    if retain_superlu_tree:
+        swap(backend.superlu.elimination_tree, domain.assembly.superlu_elimination_tree)
     session.band_general_expect_pivot = backend.band_general_expect_pivot
     if primary_factor_once:
         session.modified_newton_tangent_formed = modified_tangent_formed[0]
@@ -1931,7 +2043,12 @@ def run_static_nonlinear_displacement_control(
             if (
                 sec_id >= 0
                 and sec_id < len(typed_sections_by_id)
-                and typed_sections_by_id[sec_id].type == "FiberSection2d"
+                and (
+                    typed_sections_by_id[sec_id].type == "FiberSection2d"
+                    or typed_elements[i].uses_elastic_force_compatibility(
+                        typed_sections_by_id[sec_id]
+                    )
+                )
             ):
                 has_fiber_beam_column2d = True
                 revert_force_beam_indices.append(i)
@@ -2007,10 +2124,15 @@ def run_static_nonlinear_displacement_control(
         NumbererTag.ParallelRCM if rocking
         and analysis.numberer_tag == NumbererTag.RCM else analysis.numberer_tag
     )
+    var reference_band = analysis.system_tag == AnalysisSystemTag.BandGeneral and (
+        has_force_beam_column2d or ElementTypeTag.SFIMVLEM in model.assembly.elem_type_tags
+    )
     # The penalty FE graph includes the diaphragm constraint edges.
     var parallel_numbering = uses_single_rank_graph_numberer(
         numberer,
-        include_rcm=use_lagrange_overlay or (use_penalty and len(penalty_mp_rows.blocks) > 0),
+        include_rcm=reference_band
+        or use_lagrange_overlay
+        or (use_penalty and len(penalty_mp_rows.blocks) > 0),
     )
     if parallel_numbering:
         var extra: List[Int] = []
@@ -2044,6 +2166,7 @@ def run_static_nonlinear_displacement_control(
 
     var backend = LinearSolverBackend()
     backend.use_rocking_umfpack = rocking and has_rocking_umfpack()
+    backend.use_band_lapack = reference_band and has_band_lapack()
     # Thermal shells count the sweeps that form a tangent, so they keep it.
     var tangent_sweeps_counted = model.assembly.state_counts_tangent_sweeps()
     var native_direct_backend_available = (
@@ -2278,6 +2401,20 @@ def run_static_nonlinear_displacement_control(
             current_du_step = session.displacement_increment.value()
             du_last_iters = session.displacement_iterations
 
+    var reference_displacement_increment = rocking or (
+        (
+            len(revert_force_beam_indices) > 0
+            or ElementTypeTag.SFIMVLEM in model.assembly.elem_type_tags
+        )
+        and not has_explicit_targets
+        and len(control_row) == 0
+    )
+    var capture_frame_increment = (
+        len(revert_force_beam_indices) > 0
+        and reference_displacement_increment
+        and not has_transformation_mpc
+        and not path_active
+    )
     var uniform_excitation = loads.has_uniform_excitation()
     var excitation_load: List[Float64] = []
     var load_factor = analysis.start_time
@@ -2289,14 +2426,17 @@ def run_static_nonlinear_displacement_control(
         )
         for i in range(free_count):
             F_pattern_free[i] = initial_pattern[free[i]]
+    var has_constant_nodal_load = False
     for i in range(free_count):
-        if abs(F_pattern_free[i]) > 0.0:
-            has_pattern_reference_load = True
+        has_pattern_reference_load = has_pattern_reference_load or F_pattern_free[i] != 0.0
+        has_constant_nodal_load = has_constant_nodal_load or F_const_free[i] != 0.0
+        if has_pattern_reference_load and has_constant_nodal_load:
             break
     if path_active and not has_pattern_reference_load:
         abort(integrator_name + " reference load is zero")
     if (
         not has_pattern_reference_load
+        and not (session.enabled and has_constant_nodal_load)
         and not uniform_excitation
         and len(loads.pattern_elements) == 0
         and not has_fiber_beam_column2d
@@ -2517,7 +2657,9 @@ def run_static_nonlinear_displacement_control(
         var pending_live_increment = (
             session.enabled and not path_active and not has_explicit_targets
         )
-        var prescribed_increment = rocking and not path_active and not has_explicit_targets
+        var prescribed_increment = (
+            reference_displacement_increment and not path_active and not has_explicit_targets
+        )
         while True:
             var remaining = hs.length if hs_active else target - u[control_idx]
             # Each live increment takes a predictor before checking whether
@@ -2558,6 +2700,8 @@ def run_static_nonlinear_displacement_control(
                 if not continuation_active:
                     current_retry_attempt_count = bulk_retry_attempt_count
                 for attempt in range(current_retry_attempt_count):
+                    force_beam_column2d_scratch.pending_displacement_increment.clear()
+                    force_beam_column3d_scratch.begin_attempt()
                     failure_status = -3
                     if attempt > 0 or cutback_idx > 0:
                         domain.restore_step_base(step_base)
@@ -2737,6 +2881,30 @@ def run_static_nonlinear_displacement_control(
                         # OpenSees newStep takes the committed tangent. A fresh
                         # domain reference first updates the elements at the committed strain.
                         if is_predictor:
+                            # DisplacementControl::domainChanged applies the unit
+                            # load before forming the predictor. Transformation
+                            # updates only elements on constrained nodes. A new
+                            # FSAM trial at unchanged slip restores the interlock
+                            # stiffness after a crack reached the friction limit.
+                            if (
+                                establish_reference
+                                and analysis.constraints_tag == ConstraintHandlerTag.Transformation
+                                and ElementTypeTag.SFIMVLEM in model.assembly.elem_type_tags
+                            ):
+                                for e in range(len(typed_elements)):
+                                    if typed_elements[e].type_tag != ElementTypeTag.SFIMVLEM:
+                                        continue
+                                    for k in range(elem_dof_offsets[e], elem_dof_offsets[e + 1]):
+                                        if not constrained[elem_dof_pool[k]]:
+                                            continue
+                                        for j in range(len(typed_elements[e].wall.fibers)):
+                                            var slot = elem_uniaxial_offsets[e] + j
+                                            ref material = uniaxial_states[
+                                                elem_uniaxial_state_ids[slot]
+                                            ]
+                                            var strain = material.fsam[0].trial.strain
+                                            fsam_set_trial_strain(material, strain)
+                                        break
                             # DisplacementControl::newStep forms its tangent before
                             # calling updateDomain. Retain the ASD stress and tangent
                             # evaluated at the preceding accepted time increment.
@@ -2868,9 +3036,11 @@ def run_static_nonlinear_displacement_control(
                         if reuse_loaded_beam_state:
                             force_beam_column2d_scratch.reuse_trial_state = False
                             force_beam_column3d_scratch.set_reuse_trial_state(False)
-                        if bearing_update_failed(
-                            bearing_state_ids, uniaxial_states
-                        ) or shell_cache.asd_update_failed(uniaxial_states):
+                        if (
+                            bearing_update_failed(bearing_state_ids, uniaxial_states)
+                            or shell_cache.asd_update_failed(uniaxial_states)
+                            or force_beam_column3d_scratch.compatibility_failed()
+                        ):
                             if iter_idx <= 1:
                                 failure_status = -2
                             break
@@ -3024,8 +3194,8 @@ def run_static_nonlinear_displacement_control(
                         rhs_aug[free_count] = (
                             0.0 if path_active
                             or (
-                                rocking and not is_predictor
-                            ) else attempt_du if rocking else attempt_target
+                                reference_displacement_increment and not is_predictor
+                            ) else attempt_du if reference_displacement_increment else attempt_target
                             - u[control_idx]
                         )
 
@@ -3195,12 +3365,11 @@ def run_static_nonlinear_displacement_control(
                                 if establish_reference:
                                     # domainChanged() forms the reference from
                                     # the unbalance at the committed time plus one.
-                                    var unit_load_scale = load_scale_derivative * (
-                                        load_factor + 1.0
-                                    )
+                                    var unit_load_time = load_factor + 1.0
+                                    var unit_load_scale = load_scale_derivative * unit_load_time
                                     if uniform_excitation:
                                         loads.static_excitation_at(
-                                            load_factor + 1.0,
+                                            unit_load_time,
                                             has_transformation_mpc,
                                             mpc_coeff_pool,
                                             excitation_load,
@@ -3237,7 +3406,7 @@ def run_static_nonlinear_displacement_control(
                                             aug_load_column_free[i] -= reference_reactions[free[i]]
                                     if use_penalty:
                                         penalty.update_targets(
-                                            load_factor + 1.0,
+                                            unit_load_time,
                                             unit_load_scale,
                                             time_series,
                                             no_series_data,
@@ -3249,6 +3418,12 @@ def run_static_nonlinear_displacement_control(
                                     _copy_nonlinear_vector(
                                         session.displacement_reference, aug_load_column_free
                                     )
+                                    if (
+                                        reference_displacement_increment
+                                        and len(revert_force_beam_indices) > 0
+                                    ):
+                                        # domainChanged writes back the rounded pseudo-time.
+                                        load_factor = unit_load_time - 1.0
                                     establish_reference = False
                                 for i in range(free_count):
                                     R_f[i] = 0.0
@@ -3269,7 +3444,7 @@ def run_static_nonlinear_displacement_control(
                                         sol_aug,
                                         aug_rhs_solve,
                                         aug_load_solve,
-                                        rocking,
+                                        reference_displacement_increment,
                                         is_predictor,
                                     )
                                 )
@@ -3289,6 +3464,7 @@ def run_static_nonlinear_displacement_control(
                                 control_row,
                                 rhs_aug[free_count],
                                 sol_aug,
+                                reference_displacement_increment,
                             ):
                                 break
                         if iteration_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton:
@@ -3309,7 +3485,7 @@ def run_static_nonlinear_displacement_control(
                                     control_row,
                                     rhs_aug[free_count],
                                     sol_aug,
-                                    rocking,
+                                    reference_displacement_increment,
                                 ):
                                     break
                         if iteration_algorithm_tag == AnalysisAlgorithmTag.Broyden:
@@ -3340,6 +3516,7 @@ def run_static_nonlinear_displacement_control(
                                     control_row,
                                     rhs_aug[free_count],
                                     sol_aug,
+                                    reference_displacement_increment,
                                 ):
                                     break
                         elif bfgs and not is_predictor:
@@ -3357,10 +3534,15 @@ def run_static_nonlinear_displacement_control(
                                     control_row,
                                     rhs_aug[free_count],
                                     sol_aug,
+                                    reference_displacement_increment,
                                 ):
                                     break
 
-                        if not rocking and not path_active and len(control_row) == 0:
+                        if (
+                            not reference_displacement_increment
+                            and not path_active
+                            and len(control_row) == 0
+                        ):
                             # A slaved control DOF is met through control_row
                             # in the augmented solve instead.
                             sol_aug[control_free] = rhs_aug[free_count]
@@ -3374,7 +3556,11 @@ def run_static_nonlinear_displacement_control(
                             var du = sol_aug[i] * update_eta
                             var value = u[idx] + du
                             u[idx] = value
-                        if not path_active and not rocking:
+                        if capture_frame_increment:
+                            force_beam_column2d_scratch.set_static_increment(
+                                free, sol_aug, total_dofs, update_eta
+                            )
+                        if not path_active and not reference_displacement_increment:
                             u[control_idx] = attempt_target
                         load_factor += sol_aug[free_count] * update_eta
                         if adaptive_du and not path_active:
@@ -3432,9 +3618,11 @@ def run_static_nonlinear_displacement_control(
                                 domain_step=load_factor - lambda_base,
                                 domain_time=load_factor,
                             )
-                            if bearing_update_failed(
-                                bearing_state_ids, uniaxial_states
-                            ) or shell_cache.asd_update_failed(uniaxial_states):
+                            if (
+                                bearing_update_failed(bearing_state_ids, uniaxial_states)
+                                or shell_cache.asd_update_failed(uniaxial_states)
+                                or force_beam_column3d_scratch.compatibility_failed()
+                            ):
                                 break
                             if force_beam_column2d_scratch.compatibility_failed:
                                 break
@@ -3512,6 +3700,10 @@ def run_static_nonlinear_displacement_control(
                                     else:
                                         for i in range(free_count):
                                             u[free[i]] += delta_eta * sol_aug[i]
+                                        if capture_frame_increment:
+                                            force_beam_column2d_scratch.set_static_increment(
+                                                free, sol_aug, total_dofs, delta_eta
+                                            )
                                         load_factor += delta_eta * sol_aug[free_count]
                                     if has_transformation_mpc:
                                         if use_joint_constraint:
@@ -3555,9 +3747,11 @@ def run_static_nonlinear_displacement_control(
                                         domain_step=load_factor - lambda_base,
                                         domain_time=load_factor,
                                     )
-                                    if bearing_update_failed(
-                                        bearing_state_ids, uniaxial_states
-                                    ) or shell_cache.asd_update_failed(uniaxial_states):
+                                    if (
+                                        bearing_update_failed(bearing_state_ids, uniaxial_states)
+                                        or shell_cache.asd_update_failed(uniaxial_states)
+                                        or force_beam_column3d_scratch.compatibility_failed()
+                                    ):
                                         break
                                     if use_penalty:
                                         penalty.update_targets(
@@ -3582,9 +3776,11 @@ def run_static_nonlinear_displacement_control(
                                     search.evaluate(sol_aug, updated_rhs_aug, search_size)
                                 for i in range(search_size):
                                     sol_aug[i] *= search.solution_eta
-                        if bearing_update_failed(
-                            bearing_state_ids, uniaxial_states
-                        ) or shell_cache.asd_update_failed(uniaxial_states):
+                        if (
+                            bearing_update_failed(bearing_state_ids, uniaxial_states)
+                            or shell_cache.asd_update_failed(uniaxial_states)
+                            or force_beam_column3d_scratch.compatibility_failed()
+                        ):
                             break
                         if force_beam_column2d_scratch.compatibility_failed:
                             break
@@ -3730,6 +3926,7 @@ def run_static_nonlinear_displacement_control(
                 attempt_ok = not (
                     bearing_update_failed(bearing_state_ids, uniaxial_states)
                     or shell_cache.asd_update_failed(uniaxial_states)
+                    or force_beam_column3d_scratch.compatibility_failed()
                 )
 
             if not attempt_ok:
@@ -3781,6 +3978,49 @@ def run_static_nonlinear_displacement_control(
                     )
                 raise analysis_failure("static_nonlinear did not converge (DisplacementControl)")
 
+            if len(analysis.supplemental.static_sensitivity_parameters) > 0:
+                if path_active or not native_direct_backend_available or control_free < 0:
+                    raise Error(
+                        "force-beam sensitivity requires DisplacementControl with fixed supports"
+                    )
+                force_beam_column2d_scratch.reuse_trial_state = True
+                assemble_global_stiffness_and_internal_native_soa(
+                    model.assembly,
+                    domain.assembly,
+                    profile,
+                    active_element_load_state,
+                    elem_dof_offsets,
+                    elem_free_pool_native,
+                    frame2d_elem_indices,
+                    quad_elem_indices,
+                    1.0,
+                    u,
+                    force_beam_column2d_scratch,
+                    force_beam_column3d_scratch,
+                    assembly_scratch,
+                    backend,
+                    F_int,
+                    domain_time=load_factor,
+                )
+                force_beam_column2d_scratch.reuse_trial_state = False
+                if not refactor_loaded_if_needed(backend, True, runtime_metrics, True):
+                    raise Error("force-beam sensitivity could not factor the converged tangent")
+                compute_force_beam_sensitivities(
+                    model,
+                    domain,
+                    analysis.supplemental.static_sensitivity_parameters,
+                    free,
+                    control_free,
+                    aug_load_column_free,
+                    -aug_load_solve[control_free],
+                    backend,
+                    session.planar_fiber_history,
+                    session.planar_fiber_displacements,
+                    session.planar_fiber_load_factors,
+                    session.reset_planar_fiber_load_factors,
+                )
+                session.reset_planar_fiber_load_factors = False
+
             profile.open(PROFILE_FRAME_UNIAXIAL_COMMIT_ALL)
             if committed_rayleigh:
                 shell_cache.shell.refresh_nldkgt_commit_sections(
@@ -3802,7 +4042,11 @@ def run_static_nonlinear_displacement_control(
                 if hs_active:
                     path_previous_increment = load_factor - lambda_base
                 break
-            if zero_increment:
+            # A live DisplacementControl step commits once. Only an explicit
+            # target or cutback needs another solve for a displacement remainder.
+            if zero_increment or (
+                session.enabled and not has_explicit_targets and max_cutbacks == 0
+            ):
                 break
 
         if session.failed:

@@ -19,7 +19,7 @@ runs:
           ~/.cache/strut/opensees
           ~/.cache/strut/reference/blobs
           ~/.cache/strut/tools
-        key: strut-reference-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/opensees/opensees-linux-64.lock', 'tests/fixtures/opensees/reference-data.lock.json') }}
+        key: strut-reference-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/setup_superlu.py', 'scripts/opensees/opensees-linux-64.lock', 'tests/fixtures/opensees/reference-data.lock.json') }}
     - if: inputs.reference == 'true'
       shell: bash
       run: .github/scripts/setup_reference.sh

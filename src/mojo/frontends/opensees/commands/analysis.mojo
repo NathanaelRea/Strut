@@ -120,6 +120,12 @@ def handle[
         elif not lumped_option:
             for i in range(2, n):
                 options.append(args.token(i))
+        if kind == "SuperLU" and host.python_semantics():
+            # Tcl commands.cpp starts SuperLU with natural columns. The
+            # Python factory defaults to minimum degree on A^T A.
+            if "-permSpec" not in options and "permSpec" not in options:
+                options.append("-permSpec")
+                options.append("1")
         set_system(s, kind, options^)
     elif command == "numberer":
         expect(n >= 2, "numberer expects a type")
@@ -130,12 +136,15 @@ def handle[
             require(kind in ["RCM", "Plain", "AMD"], "numberer " + kind)
         if kind == "AMD":
             require_amd_library()
-        s.analysis_state.numberer = kind^
-        # OpenSeesPy gives a numberer to the current analysis, which resizes its
-        # SOE. Tcl keeps a numberer or handler for the next analysis object, and
-        # OpenSeesPy refuses a handler once an analysis exists.
         if host.python_semantics():
+            s.analysis_state.numberer = kind^
             s.analysis_state.modified_newton_system_resized = True
+        elif s.analysis_state.static_analysis or s.analysis_state.transient_analysis:
+            # Tcl's specifyNumberer keeps the active analysis bound to its
+            # original numberer until the analysis object is replaced.
+            s.analysis_state.pending_tcl_numberer = kind^
+        else:
+            s.analysis_state.numberer = kind^
     elif command == "constraints":
         expect(n >= 2, "constraints expects a handler")
         var kind = args.word(1)
@@ -267,14 +276,18 @@ def handle[
             return Reply()
         # A new analysis object resizes the SOE before its first step. Tcl keeps
         # an analysis of the same kind, while OpenSeesPy always replaces it.
-        if (
+        var next_analysis_object = (
             host.python_semantics()
             or (kind == "Static") != s.analysis_state.static_analysis
             or variable != s.analysis_state.variable_transient_analysis
-        ):
+        )
+        if next_analysis_object:
             s.analysis_state.modified_newton_system_resized = True
             s.analysis_state.transient_handler_initialized = False
             s.patterns_state.first_late_imposed_motion = None
+            if s.analysis_state.pending_tcl_numberer:
+                s.analysis_state.numberer = s.analysis_state.pending_tcl_numberer.value().copy()
+                s.analysis_state.pending_tcl_numberer = None
         s.analysis_state.preserve_newmark_on_initial_state_reset = False
         s.analysis_state.static_analysis = kind == "Static"
         s.analysis_state.tcl_static_analysis = kind == "Static" and not host.python_semantics()
@@ -382,6 +395,7 @@ def handle[
         var standard = False
         var largest = False
         var lapack = False
+        var full_gen_lapack = False
         for i in range(1, n - 1):
             var flag = args.word(i).lower()
             while flag.startswith("-"):
@@ -391,14 +405,18 @@ def handle[
                 standard = flag == "standard"
             elif flag == "findlargest":
                 largest = True
-            elif flag in [
-                "fullgenlapack",
-                "fullgenlapackeigen",
-                "symmbandlapack",
-                "symmbandlapackeigen",
-            ]:
+            elif flag in ["fullgenlapack", "fullgenlapackeigen"]:
                 lapack = True
-        var values = solve_eigen(s, modes, standard, largest and not lapack, not lapack)
+                full_gen_lapack = True
+            elif flag in ["symmbandlapack", "symmbandlapackeigen"]:
+                lapack = True
+                full_gen_lapack = False
+            elif flag in ["genbandarpack", "genbandarpackeigen"]:
+                lapack = False
+                full_gen_lapack = False
+        var values = solve_eigen(
+            s, modes, standard, largest and not lapack, not lapack, full_gen_lapack
+        )
         return Reply(values^)
     elif command in ["modalDamping", "modalDampingQ"]:
         expect(n >= 2, command + " expects damping ratios")

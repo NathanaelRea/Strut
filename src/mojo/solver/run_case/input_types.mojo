@@ -1615,6 +1615,26 @@ struct ElementInput(Copyable, Movable):
         self.variable_dofs = None
         self.extra_dofs = Array[Int, 8](fill=-1)
 
+    def uses_elastic_force_compatibility(self, section: SectionInput) -> Bool:
+        return (
+            self.type_tag == ElementTypeTag.ForceBeamColumn2d
+            and section.type == "ElasticSection2d"
+            and self.geom_tag == GeomTransfTag.Linear
+            and self.integration == "Lobatto"
+            and 2 <= self.num_int_pts <= 10
+            and not self.cbdi.enabled()
+            and not section.elastic_force
+            and not section.mixed_elastic
+            and not section.mixed_geom_nonlinear
+            and section.mixed_point_count == 0
+            and not section.hinge_radau.is_defined()
+            and not section.bending_z
+            and section.shear_rigidity_y == 0.0
+            and section.E > 0.0
+            and section.A > 0.0
+            and section.I > 0.0
+        )
+
     def brick_up_midside_dof(self, index: Int) -> Int:
         var midside = index - 32
         var node = self.solid_extra_nodes.value()[4 + midside // 3]
@@ -1785,6 +1805,7 @@ struct AnalysisInput(ImplicitlyCopyable, Movable):
     var largest_eigen: Bool
     var rocking_arpack: Bool
     var arpack_selection: Bool
+    var full_gen_lapack: Bool
     var force_beam_mode: String
     var force_beam_mode_tag: Int
     var system: String
@@ -1878,6 +1899,7 @@ struct AnalysisInput(ImplicitlyCopyable, Movable):
         self.largest_eigen = False
         self.rocking_arpack = False
         self.arpack_selection = True
+        self.full_gen_lapack = False
         self.force_beam_mode = "auto"
         self.force_beam_mode_tag = ForceBeamModeTag.Auto
         self.system = "BandGeneral"
@@ -2287,6 +2309,7 @@ struct StageInput(ImplicitlyCopyable, Movable):
     var resume_static_path: Bool
     var resume_modified_newton: Bool
     var reset_modified_newton_system: Bool
+    var reset_superlu_order: Bool
     var refresh_static_reference: Bool
     var material_stages: List[MaterialStageInput]
     var bounding_cam_clay_stage: Optional[Int]
@@ -2335,6 +2358,7 @@ struct StageInput(ImplicitlyCopyable, Movable):
         self.resume_static_path = False
         self.resume_modified_newton = False
         self.reset_modified_newton_system = False
+        self.reset_superlu_order = False
         self.refresh_static_reference = False
         self.material_stages = []
         self.bounding_cam_clay_stage = None
@@ -2378,6 +2402,7 @@ struct StageInput(ImplicitlyCopyable, Movable):
         self.resume_static_path = copy.resume_static_path
         self.resume_modified_newton = copy.resume_modified_newton
         self.reset_modified_newton_system = copy.reset_modified_newton_system
+        self.reset_superlu_order = copy.reset_superlu_order
         self.refresh_static_reference = copy.refresh_static_reference
         self.material_stages = copy.material_stages.copy()
         self.bounding_cam_clay_stage = copy.bounding_cam_clay_stage
@@ -5645,6 +5670,7 @@ def parse_stage_input_from_native(
     stage.reset_modified_newton_system = _json_get_bool(
         doc, stage_index, "reset_modified_newton_system", False
     )
+    stage.reset_superlu_order = _json_get_bool(doc, stage_index, "reset_superlu_order", False)
     stage.refresh_static_reference = _json_get_bool(
         doc, stage_index, "refresh_static_reference", False
     )

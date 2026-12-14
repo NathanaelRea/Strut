@@ -4,6 +4,13 @@ Strut matches the pinned OpenSees 3.8.0 behavior, including behavior that looks 
 
 Each entry gives the source location, the effect, what Strut does, and where it shows up in tests. "Reproduced" means Strut copies the behavior. "Disabled" means the parity case is switched off and its `disabled_reason` has the measured difference.
 
+## FullGenLapack normalizes coupled mass with mass row sums
+
+- **Source** `system_of_eqn/eigenSOE/FullGenEigenSolver.cpp:214–253`.
+- **Effect** The normalization loop multiplies every entry in a mass matrix row by that row's eigenvector component. For coupled mass matrices the resulting vector can have a different mass norm from `phi^T M phi`.
+- **Strut** Uses the same component in the normalization loop for explicit `eigen -fullGenLapack` requests when LAPACK is available.
+- **Cases** Example3 and Example4 use explicit FullGenLapack with nodal diagonal mass, where this loop gives the usual normalization.
+
 ## Drift recorder ignores the `-load` alias for `-time`
 
 - **Source:** `recorder/TclRecorderCommands.cpp:313`, `:1134–1142`, and `:1623–1643`.
@@ -201,6 +208,13 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Effect:** with a zero strain increment, such as a hold step, roundoff around 1e-16 can make `(trialStress - currentStress)` look like a load reversal. That resets the active yield surface to the elastic one. The result depends on roundoff. Perturbing the loads by one ULP, or switching between RCM and Plain numbering, changes the OpenSees path.
 - **Strut:** reprojects stress and tests for reversal before checking for a zero increment. When the reconstructed stress lies on the unloading side, the trial surface resets to zero even though the committed strain is unchanged.
 - **Tests:** the material-point regression replays a stationary Gauss point from `strut_parity_pdmy02_quad9up_compliant_column` and checks its stage-entry tangent. The column uses a tighter Newton convergence test through plastic gravity and shaking because roundoff can still change the Newton path among integration points. The strict `strut_parity_geo_pdmy02_column_plastic_gravity` and `strut_parity_geo_pdmy02_column_plastic_gravity_loose` cases exercise stage entry with tight Newton and loose KrylovNewton tests respectively. BandGeneral uses eight logical lanes for the reduction so the stress carried into the reversal test is independent of the CPU SIMD width. Both `strut_parity_geo_pdmy02_plastic_hold_bifurcation` and `strut_parity_geo_pdmy02_single_brick` check every global recorder row at strict tolerances. Both strictly replay the recorded OpenSees integration-point stress on its prescribed nodal displacement history.
+
+## PressureDependMultiYield02 and 03 retain damage from discarded trials
+
+- **Source** `material/nD/soil/PressureDependMultiYield02.cpp:819–829,942–945,2235–2264,2354–2356` and `material/nD/soil/PressureDependMultiYield03.cpp:872–886,998–1001,2377–2406,2496–2498`.
+- **Effect** The plastic stress calculation restores the committed phase transformation zone history while preserving the most recently evaluated damage. A contraction trial can change damage before a later dilation trial uses it to accumulate maximum dilative strain. `revertToLastCommit` also leaves the damage available to the next trial.
+- **Strut** Retains trial damage when restoring the other phase transformation zone variables.
+- **Tests** `test_pdmy02_rejected_trial_preserves_damage` checks trial replacement and an explicit revert. `opensees_example_effective_stress_column` exercises the resulting stress change during the shaking phase.
 
 ## ArcLength1 adds a scalar to a vector before a dot product
 
@@ -958,7 +972,7 @@ Strut does not accept these commands.
 - `PlateBearingConnectionThermal` has a disabled Tcl factory in `SRC/material/uniaxial/TclModelBuilderUniaxialMaterialCommand.cpp:820–827` and `SRC/runtime/commands/modeling/uniaxialMaterial.cpp:248–255`. Pinned OpenSees 3.8.0 Tcl returns an error and OpenSeesPy 3.8.0 reports an unknown material.
 - `RambergOsgoodSteel` (also `RambergOsgood`) was withdrawn in May 2024 because it gave unreliable results. The factory returns null in `SRC/material/uniaxial/RambergOsgoodSteel.cpp:51–63`.
 - `fTruss` is a FEAP interface demo gated by `OPSDEF_ELEMENT_FEAP` in `SRC/element/TclElementCommands.cpp:1824–1832`.
-- `PlaneStressUserMaterial` needs the restricted PSUMAT source. Public builds use the stub in `SRC/material/nD/PlaneStressUserMaterial.cpp:38–58`.
+- `PlaneStressUserMaterial` needs the restricted PSUMAT source. Public builds use the stub in `SRC/material/nD/PlaneStressUserMaterial.cpp:38–58`. The pinned OpenSeesPy 3.8.0.0 wheel accepts the material and `PlateFromPlaneStress` calls from `doc_rcshearwall`, but both print `PSUMAT - NOT DEFINED IN THIS VERSION, SOURCE CODE RESTRICTED`. Strut excludes this restricted material.
 - `Brick8N` is a legacy UC Davis element with no Tcl registration. See `SRC/doc/BrickCommands.tex:7`.
 - `Brick27N` is a legacy UC Davis element with no Tcl registration. See `EXAMPLES/ExampleScripts/PureShearTest_27NodeElement.ops:80`.
 - `ElasticCrossAnisotropic` is a legacy UC Davis material with no Tcl registration. See `SRC/material/nD/ElasticCrossAnisotropic.cpp`.
@@ -1608,6 +1622,26 @@ selection reaches the built element.
 - **Tests:** `opensees_example_ex3_canti2d_analyze_dynamic_eq_uniform` remains
   disabled with a worst normalized response error of 0.0335244 against the
   pinned reference.
+
+## Transformation updates affected force beams twice at the Newmark predictor
+
+- **Source** `SRC/analysis/model/AnalysisModel.cpp:591–610` applies constraints
+  before updating the domain. `SRC/analysis/handler/TransformationConstraintHandler.cpp:460–477`
+  also updates elements connected to a constrained node while applying the constraints.
+  `SRC/domain/node/Node.cpp:720–747` stores the nodal displacement increment.
+- **Effect** `ForceBeamColumn2d::update` runs the compatibility solve with element
+  loads even when the displacement increment is zero. A prescribed support move
+  passes the same nonzero increment to both updates. The second update can change
+  the section trial history, tangent and first Newton residual.
+- **Strut** Repeats compatibility for transformed planar force beams with active
+  element loads or imposed nodal movement and for loaded linear spatial fiber
+  beams. Both planar updates read the same trial increment before Newmark
+  forms the residual and tangent.
+- **Cases** `strut_parity_analysis_force_beam_2d_newmark_transformation` and
+  `strut_parity_analysis_force_beam_3d_newmark_transformation` record section
+  forces and displacements for four steps following a gravity preload.
+  The Ex5 through Ex8 dynamic frame examples exercise element loads, and Python
+  Examples 4b and 4c exercise imposed support movement.
 
 ## MultiYieldSurfaceClay ignores the optional factory arguments
 
@@ -2500,7 +2534,7 @@ ConcreteL01 has the same uninitialized standalone wall variables as ConcreteZ01.
 - **Source** `material/uniaxial/ConcreteSakaiKawashima.cpp:44–67,101–195` and `material/uniaxial/c14-SK-M.f:172–198,398–417`.
 - **Effect** The constructor initializes trial history but leaves committed strain, stress, tangent and branch fields uninitialized. The first strain trial immediately reads those fields. The commit function never writes the committed strain or stress. With `30000 -30 -0.002`, pinned Tcl 3.8.0 reports stress `-5.9405940594` and tangent `29114.792667` at strain `-0.0002` under ordinary allocation. The same probe under `MALLOC_PERTURB_=1` reports zero stress and tangent.
 - **Strut** Uses explicit zero initialization for the undefined committed inputs. This selects the Mander compression envelope, zero tensile response, and the preceding committed tangent at zero strain. Explicit reversion restores zero to the reported strain and keeps the most recently evaluated stress, following the pinned wrapper.
-- **Tests** A pinned `testUniaxial` probe reproduced different 26-step histories at allocator fills 0, 1, 85, and 255. GDB zeroed the uninitialized slots in the pinned binary at the first trial before collecting the expectations for `test_concrete_sakai_kawashima_zero_initialized_history` and the 184-step truss comparison.
+- **Tests** A pinned `testUniaxial` probe reproduced different 26-step histories at allocator fills 0, 1, 85, and 255. GDB zeroed the uninitialized slots in the pinned binary at the first trial before collecting the expectations for `test_concrete_sakai_kawashima_zero_initialized_history` and the 184-step truss comparison. The live truss regression now disables the glibc thread cache and sets the allocation perturbation byte to 255 for OpenSees only. This zero-fills newly allocated blocks. The same 184 rows matched with each of four different parent allocator settings.
 
 ## SPSW02 can ignore an optional curvature argument
 
@@ -2693,6 +2727,13 @@ The single-tag form in `SRC/tcl/commands.cpp::getEleClassTags` and `SRC/interpre
 - **Effect** OpenSees constructs the reference vector at a domain change by applying the current load factor plus one and assembling unbalance. It assumes the previous state was in equilibrium. A residual surviving a material commit can enter the reference vector and reverse its sign. The pinned Tcl DuctileFracture truss with a unit reference load reached a load factor of roughly `3.9e14` and drifted from its prescribed displacement.
 - **Strut** Uses the incremental load vector and solves the displacement constraint directly.
 - **Tests** `strut_parity_material_ductile_fracture` uses a reference load of 1000 at the control DOF. The fixture keeps both fracture events and all 272 prescribed steps.
+
+## DisplacementControl rounds domain time when it builds the reference load
+
+- **Source** `analysis/integrator/DisplacementControl.cpp:514–524`.
+- **Effect** The integrator adds one to domain time to form the reference load, then subtracts one and writes the result back. This can round a small nonzero load factor whenever the script recreates the integrator.
+- **Strut** Native planar force-beam displacement control follows the same arithmetic when it rebuilds the reference load.
+- **Affected cases** `opensees_example_ex5_frame2d_analyze_static_cycle` and `opensees_example_ex6_genericframe2d_analyze_static_cycle`.
 
 ## DisplacementControl can use a near-zero UniformExcitation reference
 
@@ -3332,8 +3373,8 @@ compare the range filter, repeated coordinate blocks and appended output.
 
 - **Source:** `analysis/algorithm/equiSolnAlgo/accelerator/KrylovAccelerator.cpp:218–274`.
 - **Effect:** The accelerator treats only negative `DGELS` status values as errors. With a zero diagonal in the triangular factor, LAPACK leaves the transformed right-hand side in place and returns a positive status. KrylovNewton still uses those entries to form the correction.
-- **Strut:** the Householder path preserves the transformed right-hand side and applies the same correction when the triangular factor has a zero diagonal.
-- **Tests:** `test_analysis_counters_tcl` compares the full KrylovNewton correction-norm traces in a nonlinear truss solve at the default subspace dimension and at `-maxDim 1`.
+- **Strut** Uses the returned right-hand side for every nonnegative DGELS status, including nearly singular factors. The Householder fallback also preserves the transformed right-hand side for a zero diagonal.
+- **Tests** `test_analysis_counters_tcl` compares correction-norm traces at the default subspace dimension and at `-maxDim 1`. Example3b reaches a nearly singular subspace on its KrylovNewton retry after 25 displacement-control steps.
 
 ## Force-based beam displacement queries inherit coordinate transformation quirks
 
@@ -3914,7 +3955,7 @@ deformation would need the tangent at assignment time.
 
 - **Source** The published driver follows its gravity analysis with a sinusoidal transient stage at `EXAMPLES/ExampleScripts/TripleFrictionPendulumX.tcl:121–191`.
 - **Effect** The full run can fail during transient analysis or process teardown. Its exit status is unstable across pinned-reference runs.
-- **Strut** The validation harness uses the published gravity model and ten load steps. Both engines start with domain time 0.01, as in the existing element parity fixture, and compare stepwise displacements and bearing forces before the transient stage.
+- **Strut** Both engines start with domain time 0.01, as in the element parity fixture. The gravity case compares ten load steps. The full case keeps the published time reset and all 6,250 transient steps. The reference process uses zero-filled allocations for the uninitialized slider history. With the unmodified clock, 30 pinned runs stopped at time 20.608 and aborted at teardown on the development host.
 - **Cases** `opensees_source_triple_friction_pendulum_x` and `opensees_source_triple_friction_pendulum_x_gravity`.
 
 ## The pinned MPI builds fail on the published Mumps examples
@@ -4021,3 +4062,39 @@ In `SRC/material/yieldSurface/yieldSurfaceBC/YieldSurface_BC2D.cpp:869–874`, `
 - **Effect** Gallery thermal Example 4 reaches gravity, warns about the missing beam and column temperature histories, then exits with SIGSEGV on the pinned Linux Tcl 3.8.0 build.
 - **Strut** The reference check requires the missing beam history diagnostic and an incomplete run. No numerical comparison is possible without the three histories.
 - **Case** `gallery_thermalexamples_thermalexample4_files_example4`.
+
+## A wide-flange beam parameter named b activates two properties
+
+- **Source** `SRC/material/section/FiberSection2d.cpp:1264–1274` forwards an unscoped parameter to each fiber material and the section integration. `SRC/material/uniaxial/Steel01.cpp:601–604` registers `b` as a hardening ratio. `SRC/material/section/integration/WideFlangeSectionIntegration.cpp:457–459` also registers it as flange width.
+- **Effect** A force beam using a Steel01 wide-flange section can report the flange width as the initial value of `b`. Its sensitivity includes the effects of both the material hardening ratio and flange width. The pinned Tcl executable and Python wheel both return 11.04 for an example with hardening ratio 0.01 and flange width 11.04.
+- **Strut** Binds both properties for `b` and uses the flange width as the reported parameter value.
+- **Tests** `doc_steelframesensitivity2d_v1` checks the load factor sensitivity after each displacement increment.
+
+## DisplacementControl can take its reference force from a frozen pattern
+
+- **Source** `SRC/domain/pattern/LoadPattern.cpp:282–295,405–433` keeps the frozen load factor when a nodal load is added. `SRC/analysis/integrator/DisplacementControl.cpp:514–524` applies the domain loads at the current time plus one and takes the resulting residual as the reference vector.
+- **Effect** A load added to a frozen pattern can yield a nonzero reference vector. The displacement constraint then drives the response and advances the pseudo-time while each physical load remains at the frozen factor. With a single stiffness of 10, a unit frozen load, and displacement increments of 0.1, the pinned wheel returns pseudo-times 1, 3, 6, and 10 while applying a nodal load of 1 throughout.
+- **Strut** Adds the nodal load at the frozen factor and computes the displacement-control reference from the updated residual.
+- **Tests** `test_displacement_control_after_adding_load_to_frozen_pattern` checks the one-element case. `doc_steelframesensitivity2d_v1` adds the pushover forces after freezing its empty gravity pattern.
+
+## DisplacementControl stores nodal sensitivity before correcting the load gradient
+
+- **Source** `SRC/analysis/integrator/DisplacementControl.cpp:902–909,1089–1119` forms a sensitivity residual using the previous load-factor gradient. It solves the final nodal sensitivity with that same residual after computing the new gradient.
+- **Effect** The nodal sensitivity can contain a nonzero component at the displacement-control DOF. The saved load-factor sensitivity and nodal sensitivity therefore use different values for the current load-factor gradient.
+- **Strut** Commits the nodal and material histories using the original residual and returns the corrected load-factor gradient.
+- **Tests** `doc_steelframesensitivity2d_v1` exercises the load-factor gradient and its effect on the later material history.
+
+## Transformation updates elements twice at the Newmark predictor
+
+- **Source** `SRC/analysis/handler/TransformationConstraintHandler.cpp:460–479` updates transformed elements when applying the constraints. `SRC/analysis/model/AnalysisModel.cpp:591–613` then updates all elements at the same predictor displacement.
+- **Effect** PM4Sand can carry moduli from the first trial into the second, so the same predictor strain can produce a different stress on the second evaluation. The cyclic calibration first shows the effect in the committed stress at analysis time 153.
+- **Strut** Runs the initial transformed-element material trial before evaluating the Newmark predictor for stabilized displacement-pressure quadrilaterals with PM4Sand.
+- **Case** `doc_pm4sand_cyc_cal` exercises both trial evaluations during cyclic loading.
+
+
+## SparseGeneral retains the elimination tree when its equations shrink
+
+- **Source** `SRC/system_of_eqn/linearSOE/sparseGEN/SuperLU.cpp:253–260,281–332` sets `SamePattern` after factorization and resets `DOFACT` after preprocessing a resized system. `OTHER/SuperLU_5.1.1/SRC/sp_preorder.c:92–187` reuses the previous tree and skips its postorder when called with `SamePattern`.
+- **Effect** At the second excavation lift, OpenSees retains the first lift's elimination tree after the system shrinks from 986 to 963 equations. The first linear solution after the shrink has a componentwise relative residual of 0.07036. Fresh symbolic ordering for the same matrix and right-hand side reduces this residual to 1.88e-9 and changes one correction component by 0.4484.
+- **Strut** By default Strut constructs a fresh tree when dimensions change. `STRUT_SUPERLU_REUSE_TREE=1` permits retention across native static LoadControl stages for the same SparseGeneral system when each parent in the retained prefix follows its child and lies within the smaller system. The parity harness sets the option with the pinned SuperLU library to reproduce the reference result. A new `system` or `wipeAnalysis` starts a fresh tree.
+- **Cases** `opensees_example_excavation` checks all ten excavation lifts. `test_superlu_retains_valid_elimination_tree_after_shrink` checks the default ordering, parity retention and fallback for an out-of-range parent.

@@ -62,6 +62,12 @@ trait ElementMatrixSink:
     def accepts_element_matrices(self) -> Bool:
         ...
 
+    def begin_element_assembly(mut self):
+        pass
+
+    def finish_element_assembly(mut self, elem_dof_offsets: List[Int], elem_free_pool: List[Int]):
+        pass
+
     def configure_copies(mut self, pairs: List[Tuple[Int, Int]], offsets: List[Int]):
         ...
 
@@ -311,6 +317,8 @@ struct SparseAssembler(ElementMatrixSink, Movable):
     var capture_element_rayleigh: Bool
     var tangent_scratch_owner: List[Int]
     var tangent_scratch: List[List[Float64]]
+    var element_assembly_order: List[Int]
+    var buffer_element_assembly: Bool
 
     def __init__(out self, var scatter: ElementScatterMap, nnz: Int):
         self.scatter = scatter^
@@ -331,6 +339,8 @@ struct SparseAssembler(ElementMatrixSink, Movable):
         self.capture_element_rayleigh = False
         self.tangent_scratch_owner = []
         self.tangent_scratch = []
+        self.element_assembly_order = []
+        self.buffer_element_assembly = False
 
     def exclude_frame_from_damping(mut self, e: Int, width: Int):
         if len(self.frame_damping_index) == 0:
@@ -373,6 +383,42 @@ struct SparseAssembler(ElementMatrixSink, Movable):
             self.tangent_scratch.append(List[Float64]())
             if self.tangent_scratch_owner[e] == e:
                 self.tangent_scratch[e].resize(size * size, 0.0)
+
+    def prepare_individual_tangent_scratch(mut self, elem_dof_offsets: List[Int]):
+        for e in range(len(elem_dof_offsets) - 1):
+            var width = elem_dof_offsets[e + 1] - elem_dof_offsets[e]
+            self.tangent_scratch_owner.append(e)
+            self.tangent_scratch.append(List[Float64](length=width * width, fill=0.0))
+
+    def prepare_element_assembly_order(mut self, var order: List[Int], elem_dof_offsets: List[Int]):
+        if len(order) > 0:
+            self.prepare_individual_tangent_scratch(elem_dof_offsets)
+            self.element_assembly_order = order^
+
+    def begin_element_assembly(mut self):
+        self.buffer_element_assembly = len(self.element_assembly_order) > 0
+        if self.buffer_element_assembly:
+            for e in self.element_assembly_order:
+                ref matrix = self.tangent_scratch[e]
+                for i in range(len(matrix)):
+                    matrix[i] = 0.0
+
+    def finish_element_assembly(mut self, elem_dof_offsets: List[Int], elem_free_pool: List[Int]):
+        if self.buffer_element_assembly:
+            self.buffer_element_assembly = False
+            var capture = self.capture_tangent_scratch
+            self.capture_tangent_scratch = False
+            var scratch: List[List[Float64]] = []
+            swap(self.tangent_scratch, scratch)
+            for i in range(len(self.element_assembly_order)):
+                var e = self.element_assembly_order[i]
+                var offset = elem_dof_offsets[e]
+                var width = elem_dof_offsets[e + 1] - offset
+                self._add_element_matrix_borrowed(
+                    e, elem_free_pool, offset, width, scratch[e].unsafe_ptr(), width * width
+                )
+            swap(self.tangent_scratch, scratch)
+            self.capture_tangent_scratch = capture
 
     def assemble_tangent_scratch(mut self, elem_dof_offsets: List[Int], elem_free_pool: List[Int]):
         self.capture_tangent_scratch = False
@@ -466,6 +512,11 @@ struct SparseAssembler(ElementMatrixSink, Movable):
         k_elem: List[List[Float64]],
     ):
         self._check(elem_index, dof_count)
+        if self.buffer_element_assembly:
+            for row in range(dof_count):
+                for col in range(dof_count):
+                    self.tangent_scratch[elem_index][row * dof_count + col] += k_elem[row][col]
+            return
         if len(self.frame_damping_index) != 0:
             var storage = self.frame_damping_index[elem_index]
             if storage >= 0:
@@ -605,6 +656,10 @@ struct SparseAssembler(ElementMatrixSink, Movable):
         self._check(elem_index, dof_count)
         if matrix_size < dof_count * dof_count:
             abort("sparse assembler flat element matrix size mismatch")
+        if self.buffer_element_assembly:
+            for i in range(dof_count * dof_count):
+                self.tangent_scratch[elem_index][i] += matrix[unsafe_offset=i]
+            return
         if len(self.frame_damping_index) != 0:
             var storage = self.frame_damping_index[elem_index]
             if storage >= 0:

@@ -25,6 +25,8 @@ def _elem_node_index(elem: ElementInput, idx: Int) -> Int:
         return elem.node_index_1
     if idx == 1:
         return elem.node_index_2
+    if elem.type == "SFI_MVLEM":
+        return elem.wall_internal_node_start + idx - 2
     if idx == 2:
         return elem.node_index_3
     if idx == 3:
@@ -36,7 +38,9 @@ def _elem_node_index(elem: ElementInput, idx: Int) -> Int:
     return elem.extra_node_indices[idx - 4]
 
 
-def build_node_adjacency_typed(elements: List[ElementInput], node_count: Int) -> List[List[Int]]:
+def build_node_adjacency_typed(
+    elements: List[ElementInput], node_count: Int, include_lagrange: Bool = True
+) -> List[List[Int]]:
     var adjacency: List[List[Int]] = []
     for _ in range(node_count):
         var row: List[Int] = []
@@ -45,8 +49,10 @@ def build_node_adjacency_typed(elements: List[ElementInput], node_count: Int) ->
 
     for e in range(len(elements)):
         var elem = elements[e].copy()
+        if not include_lagrange and elem.type == "LagrangeConstraint":
+            continue
         var node_len = elem.node_count
-        if elem.type == "SFI_MVLEM_3D":
+        if elem.type in ["SFI_MVLEM", "SFI_MVLEM_3D"]:
             node_len += len(elem.wall.fibers)
         if node_len < 2:
             continue
@@ -70,21 +76,40 @@ def build_node_adjacency_typed(elements: List[ElementInput], node_count: Int) ->
 
 
 def opensees_rcm_node_order(
-    elements: List[ElementInput], node_count: Int, extra_dofs: List[Int], ndf: Int
+    elements: List[ElementInput],
+    node_count: Int,
+    extra_dofs: List[Int],
+    ndf: Int,
+    node_tags: List[Int] = [],
+    include_lagrange: Bool = True,
 ) -> List[Int]:
-    var adjacency = build_node_adjacency_typed(elements, node_count)
+    var adjacency = build_node_adjacency_typed(elements, node_count, include_lagrange)
     for i in range(0, len(extra_dofs), 2):
         var retained = extra_dofs[i] // ndf
         var constrained = extra_dofs[i + 1] // ndf
         _append_unique(adjacency[retained], constrained)
         _append_unique(adjacency[constrained], retained)
-    for i in range(node_count):
-        sort(adjacency[i])
+    # OpenSees builds DOF groups in node-tag order. SFI_MVLEM adds its
+    # negative-tag panel nodes after the model's external nodes in Strut.
+    var vertices: List[Int] = []
+    if len(node_tags):
+
+        def before(a: Int, b: Int) {imm} -> Bool:
+            return node_tags[a] < node_tags[b]
+
+        for i in range(node_count):
+            vertices.append(i)
+            sort(adjacency[i], before)
+        sort(vertices, before)
+    else:
+        for i in range(node_count):
+            sort(adjacency[i])
     var order: List[Int] = []
     var seen: List[Bool] = []
     seen.resize(node_count, False)
     var head = 0
-    for node in range(node_count):
+    for i in range(node_count):
+        var node = vertices[i] if len(vertices) else i
         if seen[node]:
             continue
         order.append(node)
@@ -115,12 +140,19 @@ def uses_single_rank_graph_numberer(tag: Int, include_rcm: Bool = False) -> Bool
 
 
 def single_rank_node_order(
-    tag: Int, elements: List[ElementInput], count: Int, extra_edges: List[Int], ndf: Int
+    tag: Int,
+    elements: List[ElementInput],
+    count: Int,
+    extra_edges: List[Int],
+    ndf: Int,
+    include_lagrange: Bool = True,
 ) -> List[Int]:
     if tag in [NumbererTag.RCM, NumbererTag.ParallelRCM]:
-        return opensees_rcm_node_order(elements, count, extra_edges, ndf)
+        return opensees_rcm_node_order(
+            elements, count, extra_edges, ndf, include_lagrange=include_lagrange
+        )
     if tag == NumbererTag.AMD:
-        var adjacency = build_node_adjacency_typed(elements, count)
+        var adjacency = build_node_adjacency_typed(elements, count, include_lagrange)
         for i in range(0, len(extra_edges), 2):
             var retained = extra_edges[i] // ndf
             var constrained = extra_edges[i + 1] // ndf
@@ -151,7 +183,20 @@ def single_rank_equations(
 ) -> Tuple[List[Int], List[Int]]:
     var free: List[Int] = []
     var numbers = List[Int](length=len(nodes) * ndf, fill=-1)
-    var order = single_rank_node_order(tag, elements, len(nodes), extra_edges, ndf)
+    var order: List[Int]
+    var needs_tag_sort = False
+    if tag == NumbererTag.RCM:
+        for i in range(1, len(nodes)):
+            if nodes[i].id < nodes[i - 1].id:
+                needs_tag_sort = True
+                break
+    if needs_tag_sort:
+        var node_tags: List[Int] = []
+        for node in nodes:
+            node_tags.append(node.id)
+        order = opensees_rcm_node_order(elements, len(nodes), extra_edges, ndf, node_tags)
+    else:
+        order = single_rank_node_order(tag, elements, len(nodes), extra_edges, ndf)
     for node in order:
         for component in range(nodes[node].ndf):
             var dof = node * ndf + component

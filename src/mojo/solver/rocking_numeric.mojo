@@ -1,9 +1,12 @@
-from std.ffi import _Global, OwnedDLHandle
+from std.ffi import _Global, OwnedDLHandle, RTLD
+from std.os import getenv
 
 
-def find_library(names: List[String]) -> Optional[OwnedDLHandle]:
+def find_library(names: List[String], *, local: Bool = False) -> Optional[OwnedDLHandle]:
     for name in names:
         try:
+            if local:
+                return Optional(OwnedDLHandle(name, flags=RTLD.NOW | RTLD.LOCAL))
             return Optional(OwnedDLHandle(name))
         except:
             continue
@@ -11,6 +14,9 @@ def find_library(names: List[String]) -> Optional[OwnedDLHandle]:
 
 
 def lapack_handle() -> Optional[OwnedDLHandle]:
+    var library = getenv("STRUT_LAPACK_LIBRARY")
+    if library != "":
+        return find_library([library])
     return find_library(
         ["libopenblas.so.0", "libopenblaso.so.0", "libopenblas.so", "libopenblas.dylib"]
     )
@@ -71,6 +77,61 @@ def solve_condensed_lapack(
         Pointer(to=ldb),
         Pointer(to=status),
     )
+
+
+def solve_small_lapack[
+    order: Int
+](
+    mut matrix: Array[Float64, order * order], mut right: Array[Float64, order * order]
+) raises -> Bool:
+    var n = Int32(order)
+    var status = Int32(0)
+    var pivots = Array[Int32, order](fill=0)
+    if not has_rocking_lapack():
+        raise Error("LAPACK unavailable")
+    ref library = _lapack.get_or_create_ptr()[].value()
+    library.call["dgesv_", NoneType](
+        Pointer(to=n).as_imm(),
+        Pointer(to=n).as_imm(),
+        matrix.unsafe_ptr(),
+        Pointer(to=n).as_imm(),
+        pivots.unsafe_ptr(),
+        right.unsafe_ptr(),
+        Pointer(to=n).as_imm(),
+        Pointer(to=status),
+    )
+    return status == 0
+
+
+def invert_small_lapack[order: Int](mut matrix: Array[Float64, order * order]) raises -> Bool:
+    var n = Int32(order)
+    var status = Int32(0)
+    var pivots = Array[Int32, order](fill=0)
+    if not has_rocking_lapack():
+        raise Error("LAPACK unavailable")
+    ref library = _lapack.get_or_create_ptr()[].value()
+    library.call["dgetrf_", NoneType](
+        Pointer(to=n).as_imm(),
+        Pointer(to=n).as_imm(),
+        matrix.unsafe_ptr(),
+        Pointer(to=n).as_imm(),
+        pivots.unsafe_ptr(),
+        Pointer(to=status),
+    )
+    if status != 0:
+        return False
+    var work_length = Int32(order * order)
+    var work = Array[Float64, order * order](uninitialized=True)
+    library.call["dgetri_", NoneType](
+        Pointer(to=n).as_imm(),
+        matrix.unsafe_ptr(),
+        Pointer(to=n).as_imm(),
+        pivots.unsafe_ptr(),
+        work.unsafe_ptr(),
+        Pointer(to=work_length).as_imm(),
+        Pointer(to=status),
+    )
+    return status == 0
 
 
 # OpenSees's UmfPack system specifies symmetric ordering and maximal pivots.

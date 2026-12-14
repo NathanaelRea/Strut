@@ -108,7 +108,8 @@ from materials import (
     uni_mat_initial_tangent,
     uni_mat_is_elastic,
 )
-from materials.fsam import FSAMParameters, FSAMState
+from materials.fsam import FSAMParameters, FSAMState, PanelVector
+from materials.uniaxial.ops import fsam_set_trial_strain
 from materials.uniaxial.core import UniMaterialLeafState, concrete02_is_definition
 from materials.uniaxial.fatigue import FatigueParameters
 from materials.uniaxial.parallel import (
@@ -2201,6 +2202,24 @@ def load_case_state_from_input(
             )
         sec.id = i
         sections[i] = sec
+    var planar_force_sections = List[Bool](length=len(sections), fill=False)
+    if ndm == 2:
+        for element in typed_elements:
+            if (
+                (
+                    element.type_tag == ElementTypeTag.ForceBeamColumn2d
+                    or (
+                        element.type_tag == ElementTypeTag.DispBeamColumn2d
+                        and element.geom_transf == "PDelta"
+                    )
+                )
+                and not element.thermal_beam
+                and 0 <= element.section < len(section_index_by_raw_id)
+            ):
+                var sec_id = section_index_by_raw_id[element.section]
+                if sec_id >= 0:
+                    planar_force_sections[sec_id] = True
+
     var typed_sections_by_id: List[SectionInput] = []
     typed_sections_by_id.resize(len(sections), SectionInput())
     for i in range(len(sections)):
@@ -2286,6 +2305,7 @@ def load_case_state_from_input(
                 uniaxial_defs,
                 fiber_section_defs,
                 fiber_section_cells,
+                reference_order=planar_force_sections[sid],
             )
             fiber_section_index_by_id[sid] = len(fiber_section_defs) - 1
             ref fiber = fiber_section_defs[fiber_section_index_by_id[sid]]
@@ -5194,6 +5214,10 @@ def load_case_state_from_input(
                 panel_state.components = children^
                 panel_state.fsam.append(FSAMState(panel_params))
                 panel_state.fsam_components = definitions.components
+                if elem.type == "SFI_MVLEM":
+                    # Domain::addElement calls update() even at zero displacement.
+                    # FSAM perturbs zero shear, so the first residual is nonzero.
+                    fsam_set_trial_strain(panel_state, PanelVector(0.0))
                 elem_uniaxial_state_ids.append(len(uniaxial_states))
                 uniaxial_states.append(panel_state^)
                 uniaxial_state_defs.append(-1)
@@ -5428,7 +5452,21 @@ def load_case_state_from_input(
             var has_material_hinges = (
                 sec.hinge_radau.is_defined() and sec.type != "ElasticSection2d"
             )
-            if sec.type == "FiberSection2d" or sec.hinge_radau.is_defined():
+            var elastic_compatibility = elem.uses_elastic_force_compatibility(sec)
+            if elastic_compatibility:
+                _ensure_id_slot(fiber_section_index_by_id, sec_id)
+                if fiber_section_index_by_id[sec_id] < 0:
+                    # ElasticSection2d has exact diagonal flexibility and no material history.
+                    var definition = FiberSection2dDef()
+                    definition.reference_order = True
+                    definition.set_elastic_rigidity(sec.E * sec.A, sec.E * sec.I)
+                    fiber_section_index_by_id[sec_id] = len(fiber_section_defs)
+                    fiber_section_defs.append(definition^)
+            if (
+                elastic_compatibility
+                or sec.type == "FiberSection2d"
+                or sec.hinge_radau.is_defined()
+            ):
                 force_basic_counts[e] = force_beam_column2d_fiber_state_count(elem.num_int_pts)
                 if sec.mixed_fiber or sec.mixed_point_count > 0:
                     force_basic_counts[e] += mixed_beam_history_size(3, elem.num_int_pts)

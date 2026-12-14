@@ -1,6 +1,8 @@
 import importlib
 import json
 import os
+import sys
+from importlib.metadata import PackageNotFoundError, distribution
 from subprocess import TimeoutExpired
 
 import pytest
@@ -8,8 +10,8 @@ from opensees_source_python import (
     FULL_BEARING_CASE,
     INVENTORY,
     MPI_LAUNCHER_ENV,
-    SOURCE_MPI_CASE,
     SOURCE_FIXTURE,
+    SOURCE_MPI_CASE,
     SOURCE_ROOT,
     SOURCE_UNBENCHMARKABLE,
     source_examples,
@@ -17,11 +19,11 @@ from opensees_source_python import (
 from openseespy_examples import (
     DOCS_ROOT,
     EXAMPLE_HEAVY,
-    MPI_EXAMPLES,
-    REFERENCE_ERRORS,
     EXAMPLE_XFAIL,
     HELPERS,
     LIVE_EXAMPLES,
+    MPI_EXAMPLES,
+    REFERENCE_ERRORS,
     default_examples,
     examples,
     stored_examples,
@@ -59,6 +61,33 @@ def strut_backend():
     except (ImportError, OSError) as exc:
         pytest.skip(f"{STRUT_BACKEND} is not importable: {exc}")
     return STRUT_BACKEND
+
+
+@pytest.fixture(scope="session")
+def python_numerics(tmp_path_factory):
+    """Use the same BLAS and LAPACK for both sides of the live comparisons."""
+    if sys.platform != "linux" or CPU_ENV.get("STRUT_LAPACK_LIBRARY"):
+        return CPU_ENV
+    try:
+        lib = distribution("openseespylinux").locate_file("openseespylinux/lib")
+    except PackageNotFoundError:
+        return CPU_ENV
+    names = ("libblas.so.3", "liblapack.so.3")
+    if not all((lib / name).is_file() for name in names):
+        return CPU_ENV
+    # Mirror the Tcl parity harness. Only share the two numerical libraries,
+    # leaving the engine and its other runtime dependencies isolated.
+    shim = tmp_path_factory.mktemp("netlib")
+    for name in names:
+        (shim / name).symlink_to(lib / name)
+    paths = [str(shim)]
+    if CPU_ENV.get("LD_LIBRARY_PATH"):
+        paths.append(CPU_ENV["LD_LIBRARY_PATH"])
+    return {
+        **CPU_ENV,
+        "LD_LIBRARY_PATH": os.pathsep.join(paths),
+        "STRUT_LAPACK_LIBRARY": str(shim / "liblapack.so.3"),
+    }
 
 
 def test_openseespy_reference_inventory():
@@ -206,7 +235,7 @@ def example_params():
 
 
 @pytest.mark.parametrize("case", list(example_params()))
-def test_openseespy_docs_examples(case, strut_backend, tmp_path):
+def test_openseespy_docs_examples(case, strut_backend, tmp_path, python_numerics):
     if case in EXAMPLE_HEAVY or case in LIVE_EXAMPLES:
         require_reference_backend()
         baseline = tmp_path / "baseline"
@@ -224,7 +253,15 @@ def test_openseespy_docs_examples(case, strut_backend, tmp_path):
     actual_path = tmp_path / "actual"
     actual_path.mkdir()
     try:
-        actual = capture(case, strut_backend, actual_path, env=CPU_ENV)
+        actual = capture(
+            case,
+            strut_backend,
+            actual_path,
+            env=python_numerics,
+            timeout=180
+            if case in EXAMPLE_HEAVY or case == "doc_freefieldeffective"
+            else 60,
+        )
     except RuntimeError as exc:
         message = str(exc)
     else:

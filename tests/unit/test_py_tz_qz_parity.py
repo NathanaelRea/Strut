@@ -210,3 +210,22 @@ def test_py_simple1_pile_spring_tangent(py_tz_qz_engines):
         13,
     )
     assert values[-1, 1] == 57068.20152664168
+
+
+def test_tz_simple1_pile_tip_initial_tangent(py_tz_qz_engines):
+    _, driver = py_tz_qz_engines
+    values = _response(
+        [
+            str(driver),
+            "TzSimple1",
+            "1",
+            "2",
+            "47216.43920117327",
+            "0.00625",
+            "0",
+            "0",
+            "0",
+        ],
+        1,
+    )
+    assert values[0, 1] == 6329323.454783898

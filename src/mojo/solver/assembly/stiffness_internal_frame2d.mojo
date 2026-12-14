@@ -5,13 +5,13 @@ from solver.assembly.context import (
 )
 from elements.elastic_timoshenko import add_timoshenko_uniform_load
 from elements.elastic_timoshenko import elastic_timoshenko_2d
-from elements.beam2d import beam2d_pdelta_global_internal_force_array
+from elements.beam2d import beam2d_global_internal_force_array
 from elements.force_beam_column2d import force_beam_column2d_initial_global_stiffness
 from elements.force_beam_column2d import (
     elastic_beam_column2d_global_tangent_and_internal,
     force_beam_column2d_has_element_load,
 )
-from std.collections import List
+from std.collections import Array, List
 from std.os import abort
 from std.time import perf_counter_ns
 
@@ -63,9 +63,10 @@ from solver.run_case.input_types import (
     ElementLoadInput,
     NodeInput,
     SectionInput,
+    beam_integration_tag,
 )
 from sections import FiberCell, FiberSection2dDef
-from tag_types import ElementTypeTag, GeomTransfTag
+from tag_types import BeamIntegrationTag, ElementTypeTag, GeomTransfTag
 
 
 @fieldwise_init
@@ -89,6 +90,7 @@ struct _Frame2dComputeContext(ImplicitlyCopyable):
     var load_scale: Float64
     var sections_by_id: Pointer[List[SectionInput], ImmUntrackedOrigin]
     var u: Pointer[List[Float64], ImmUntrackedOrigin]
+    var displacement_increment: Pointer[List[Float64], ImmUntrackedOrigin]
     var uniaxial_defs: Pointer[List[UniMaterialDef], ImmUntrackedOrigin]
     var uniaxial_states: Pointer[List[UniMaterialState], MutUntrackedOrigin]
     var elem_uniaxial_offsets: Pointer[List[Int], ImmUntrackedOrigin]
@@ -103,6 +105,20 @@ struct _Frame2dComputeContext(ImplicitlyCopyable):
     var workers: Pointer[Frame2dWorker, MutUntrackedOrigin]
     var tangent: Bool
     var cooling_predictor: Bool
+
+
+def _uses_tabulated_elastic_disp_stiffness(
+    elem_type: Int, geom: Int, integration: Int, points: Int, sec: SectionInput
+) -> Bool:
+    return (
+        elem_type == ElementTypeTag.DispBeamColumn2d
+        and geom == GeomTransfTag.Linear
+        and integration == BeamIntegrationTag.Legendre
+        and 1 <= points <= 10
+        and sec.type == "ElasticSection2d"
+        and not sec.bending_z
+        and sec.shear_rigidity_y == 0.0
+    )
 
 
 def _evaluate_frame2d_fiber(
@@ -126,6 +142,12 @@ def _evaluate_frame2d_fiber(
     var geom_name = _geom_transf_name_from_tag(ctx.elem_geom_tags[][e])
     var integration_name = _beam_integration_name_from_tag(ctx.elem_integration_tags[][e])
     if elem_type == ElementTypeTag.ForceBeamColumn2d:
+        if sec_def.reference_order and ctx.displacement_increment[]:
+            var increment = Array[Float64, 6](uninitialized=True)
+            var first = ctx.elem_dof_offsets[][e]
+            for i in range(6):
+                increment[i] = ctx.displacement_increment[][ctx.elem_dof_pool[][first + i]]
+            scratch.element_displacement_increment = Optional(increment^)
         force_beam_column2d_global_tangent_and_internal(
             e,
             x1,
@@ -156,6 +178,7 @@ def _evaluate_frame2d_fiber(
             sec.hinge_radau,
             ctx.elements[][e].force_beam_iterations,
         )
+        scratch.element_displacement_increment = None
     else:
         disp_beam_column2d_global_tangent_and_internal(
             e,
@@ -309,6 +332,7 @@ def _assemble_frame2d_native_soa_indices[
             ].kernel.update_after_revert = force_beam_column2d_scratch.update_after_revert
             sweep.workers[worker].kernel.compatibility_failed = False
     var tangent = backend.accepts_element_matrices()
+    var capture_newmark = len(force_beam_column2d_scratch.newmark_force) > 0
     var ctx = _Frame2dComputeContext(
         unsafe_untrack(Pointer(to=assembly_model.typed_elements)),
         unsafe_untrack(Pointer(to=frame2d_elem_indices)),
@@ -329,6 +353,9 @@ def _assemble_frame2d_native_soa_indices[
         load_scale,
         unsafe_untrack(Pointer(to=sections_by_id)),
         unsafe_untrack(Pointer(to=u)),
+        unsafe_untrack(
+            Pointer(to=force_beam_column2d_scratch.pending_displacement_increment).as_imm()
+        ),
         unsafe_untrack(Pointer(to=uniaxial_defs)),
         unsafe_untrack(Pointer(to=uniaxial_states)),
         unsafe_untrack(Pointer(to=elem_uniaxial_offsets)),
@@ -341,7 +368,7 @@ def _assemble_frame2d_native_soa_indices[
         unsafe_untrack(Pointer(to=fiber_section_cells)),
         unsafe_untrack(Pointer(to=fiber_section_index_by_id)),
         unsafe_untrack(sweep.workers.unsafe_ptr()),
-        tangent,
+        tangent or capture_newmark,
         assembly_state.reuse_td_concrete_response,
     )
     var batch_start = 0
@@ -375,9 +402,16 @@ def _assemble_frame2d_native_soa_indices[
                         slot * FRAME2D_DOFS * FRAME2D_DOFS,
                     )
                 for a in range(FRAME2D_DOFS):
-                    F_int[elem_dof_pool[elem_dof_offsets[e] + a]] += sweep.work.forces[
-                        slot * FRAME2D_DOFS + a
-                    ]
+                    var force = sweep.work.forces[slot * FRAME2D_DOFS + a]
+                    F_int[elem_dof_pool[elem_dof_offsets[e] + a]] += force
+                    if capture_newmark:
+                        force_beam_column2d_scratch.newmark_force[e * FRAME2D_DOFS + a] = force
+                if capture_newmark:
+                    comptime MATRIX_SIZE = FRAME2D_DOFS * FRAME2D_DOFS
+                    for a in range(MATRIX_SIZE):
+                        force_beam_column2d_scratch.newmark_tangent[
+                            e * MATRIX_SIZE + a
+                        ] = sweep.work.matrices[slot * MATRIX_SIZE + a]
                 if runtime_metrics.enabled:
                     _profile_metrics_note_element_timing(
                         runtime_metrics, elem_type_tags[e], per_element_ns
@@ -434,11 +468,17 @@ def _assemble_frame2d_native_soa_indices[
             if not initial_tangent:
                 for a in range(6):
                     F_int[dof_map6[a]] += force[a]
+                    if capture_newmark:
+                        force_beam_column2d_scratch.newmark_force[e * 6 + a] = force[a]
             continue
+        var tabulated_elastic_disp = _uses_tabulated_elastic_disp_stiffness(
+            elem_type, elem_geom_tags[e], elem_integration_tags[e], elem_num_int_pts[e], sec
+        )
         if initial_tangent:
             var initial: List[List[Float64]] = []
             if (
-                sec.elastic_force
+                tabulated_elastic_disp
+                or sec.elastic_force
                 or sec.mixed_elastic
                 or sec.cbdi.include_shear
                 or (
@@ -460,7 +500,7 @@ def _assemble_frame2d_native_soa_indices[
                     _beam_integration_name_from_tag(elem_integration_tags[e]),
                     elem_num_int_pts[e],
                     sec,
-                    True,
+                    not tabulated_elastic_disp,
                     element_loads,
                     elem_load_offsets,
                     elem_load_pool,
@@ -471,7 +511,10 @@ def _assemble_frame2d_native_soa_indices[
                 )
                 backend.add_element_matrix(e, elem_free_pool, free_offset, 6, initial)
                 continue
-            if elem_type == ElementTypeTag.ElasticBeamColumn2d or sec.type == "ElasticSection2d":
+            if elem_type == ElementTypeTag.ElasticBeamColumn2d or (
+                sec.type == "ElasticSection2d"
+                and not assembly_model.typed_elements[e].uses_elastic_force_compatibility(sec)
+            ):
                 initial = beam_global_stiffness(sec.E, sec.A, sec.I, x1, y1, x2, y2, sec.bending_z)
                 backend.add_element_matrix(e, elem_free_pool, free_offset, 6, initial)
                 continue
@@ -549,38 +592,45 @@ def _assemble_frame2d_native_soa_indices[
                 backend.add_element_matrix(e, elem_free_pool, free_offset, 6, k_global)
                 for a in range(6):
                     F_int[dof_map6[a]] += f_elem[a] - f_load_global[a]
+                    if capture_newmark:
+                        force_beam_column2d_scratch.newmark_force[e * 6 + a] = (
+                            f_elem[a] - f_load_global[a]
+                        )
             else:
+                for i in range(6):
+                    u_elem6[i] = u[dof_map6[i]]
                 if elem_geom_tags[e] == GeomTransfTag.Linear:
                     beam2d_global_stiffness_flat(
                         sec.E, sec.A, sec.I, x1, y1, x2, y2, k_flat, sec.bending_z
                     )
                 elif elem_geom_tags[e] == GeomTransfTag.PDelta:
-                    for i in range(6):
-                        u_elem6[i] = u[dof_map6[i]]
                     beam2d_pdelta_global_stiffness_flat(
                         sec.E, sec.A, sec.I, x1, y1, x2, y2, u_elem6, k_flat, sec.bending_z
                     )
                 else:
                     abort("unsupported geomTransf tag")
                 backend.add_element_matrix_flat(e, elem_free_pool, free_offset, 6, k_flat)
-                if elem_geom_tags[e] == GeomTransfTag.PDelta:
-                    # Basic forces first, as ElasticBeam2d does: K*u cancels large
-                    # terms on nearly released, axially rigid members.
-                    var f_elem = beam2d_pdelta_global_internal_force_array(
-                        sec.E, sec.A, sec.I, x1, y1, x2, y2, u_elem6, sec.bending_z
-                    )
-                    for a in range(6):
-                        f_elem[a] -= f_load_global[a]
-                        F_int[dof_map6[a]] += f_elem[a]
-                    if len(force_beam_column2d_scratch.recorder_force_slots) > 0:
-                        var slot = force_beam_column2d_scratch.recorder_force_slots[e]
-                        if slot >= 0:
-                            force_beam_column2d_scratch.recorder_forces[slot] = f_elem^
-                else:
-                    for a in range(6):
-                        F_int[dof_map6[a]] += (
-                            _dot_row_simd(k_flat, dof_map6, u, 6, a * 6) - f_load_global[a]
-                        )
+                var f_elem = beam2d_global_internal_force_array(
+                    sec.E,
+                    sec.A,
+                    sec.I,
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    u_elem6,
+                    sec.bending_z,
+                    pdelta=elem_geom_tags[e] == GeomTransfTag.PDelta,
+                )
+                for a in range(6):
+                    f_elem[a] -= f_load_global[a]
+                    F_int[dof_map6[a]] += f_elem[a]
+                    if capture_newmark:
+                        force_beam_column2d_scratch.newmark_force[e * 6 + a] = f_elem[a]
+                if len(force_beam_column2d_scratch.recorder_force_slots) > 0:
+                    var slot = force_beam_column2d_scratch.recorder_force_slots[e]
+                    if slot >= 0:
+                        force_beam_column2d_scratch.recorder_forces[slot] = f_elem^
             if runtime_metrics.enabled:
                 _profile_metrics_note_element_timing(
                     runtime_metrics,
@@ -593,9 +643,12 @@ def _assemble_frame2d_native_soa_indices[
             u_elem6[i] = u[dof_map6[i]]
         var k_global: List[List[Float64]] = []
         var f_global: List[Float64] = []
-        if sec.type == "ElasticSection2d":
+        if sec.type == "ElasticSection2d" and not assembly_model.typed_elements[
+            e
+        ].uses_elastic_force_compatibility(sec):
             if (
-                sec.cbdi.enabled()
+                tabulated_elastic_disp
+                or sec.cbdi.enabled()
                 or sec.elastic_force
                 or sec.mixed_elastic
                 or sec.shear_rigidity_y != 0.0
@@ -729,6 +782,12 @@ def _assemble_frame2d_native_soa_indices[
         )
         for a in range(6):
             F_int[dof_map6[a]] += output.force[a]
+            if capture_newmark:
+                force_beam_column2d_scratch.newmark_force[e * 6 + a] = output.force[a]
+                for b in range(6):
+                    force_beam_column2d_scratch.newmark_tangent[e * 36 + a * 6 + b] = output.matrix[
+                        a
+                    ][b]
         _profile_scope_close(
             do_profile,
             events,
@@ -755,6 +814,9 @@ def _assemble_frame2d_native_soa_indices[
             if sweep.workers[worker].kernel.compatibility_failed:
                 force_beam_column2d_scratch.compatibility_failed = True
                 break
+
+    if not initial_tangent:
+        force_beam_column2d_scratch.pending_displacement_increment.clear()
 
 
 def update_reverted_force_beams_2d(
@@ -954,9 +1016,14 @@ def _assemble_frame2d_soa_indices(
             u_elem6[i] = u[dof_map6[i]]
         var k_global: List[List[Float64]] = []
         var f_global: List[Float64] = []
-        if sec.type == "ElasticSection2d":
+        if sec.type == "ElasticSection2d" and not assembly_model.typed_elements[
+            e
+        ].uses_elastic_force_compatibility(sec):
             if (
-                sec.cbdi.enabled()
+                _uses_tabulated_elastic_disp_stiffness(
+                    elem_type, elem_geom_tags[e], elem_integration_tags[e], elem_num_int_pts[e], sec
+                )
+                or sec.cbdi.enabled()
                 or sec.elastic_force
                 or sec.mixed_elastic
                 or sec.shear_rigidity_y != 0.0
@@ -1305,9 +1372,16 @@ def _assemble_frame2d_element(
         u_elem6[i] = u[dof_map6[i]]
     var k_global: List[List[Float64]] = []
     var f_global: List[Float64] = []
-    if sec.type == "ElasticSection2d":
+    if sec.type == "ElasticSection2d" and not elem.uses_elastic_force_compatibility(sec):
         if (
-            sec.cbdi.enabled()
+            _uses_tabulated_elastic_disp_stiffness(
+                elem_type,
+                elem.geom_tag,
+                beam_integration_tag(elem.integration),
+                elem.num_int_pts,
+                sec,
+            )
+            or sec.cbdi.enabled()
             or sec.elastic_force
             or sec.mixed_elastic
             or sec.shear_rigidity_y != 0.0

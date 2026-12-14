@@ -6,9 +6,10 @@ SparseSYM load all match a single-threaded run bit for bit.
 
 from std.memory import bitcast
 from std.os import getenv, setenv, unsetenv
-from std.testing import assert_equal, assert_true, TestSuite
+from std.testing import assert_equal, assert_false, assert_true, TestSuite
 
 from solver.assembly.context import SparseStageStorage
+from solver.superlu import SuperLUFactors, has_superlu
 from solver.profile import RuntimeProfileMetrics
 from solver.run_case.analysis.transient_sparse import TransientSparseMatrices
 from solver.run_case.input_types import AnalysisInput
@@ -276,6 +277,81 @@ def test_effective_matrix_and_sparse_load_match_at_every_thread_count() raises:
             _same_bits(backend.sparse_values, loaded)
             _same_bits(x, solution)
     _restore_threads(previous)
+
+
+def test_superlu_reuses_factors_and_recovers_from_singular_matrix() raises:
+    if not has_superlu():
+        return
+    var factors = SuperLUFactors()
+    var cols: List[Int] = [0, 2, 4]
+    var rows: List[Int] = [0, 1, 0, 1]
+    var x: List[Float64] = [0.0, 0.0]
+    for order in range(4):
+        assert_true(factors.factorize(2, cols, rows, [1.0, 3.0, 2.0, 4.0], order))
+        assert_true(factors.solve([5.0, 11.0], x))
+        assert_true(abs(x[0] - 1.0) < 1e-13 and abs(x[1] - 2.0) < 1e-13)
+        assert_true(factors.solve([4.0, 10.0], x))
+        assert_true(abs(x[0] - 2.0) < 1e-13 and abs(x[1] - 1.0) < 1e-13)
+        assert_false(factors.factorize(2, cols, rows, [1.0, 2.0, 2.0, 4.0], order))
+
+
+def test_superlu_retains_valid_elimination_tree_after_shrink() raises:
+    if not has_superlu():
+        return
+    var factors = SuperLUFactors()
+    var old_columns: List[Int] = [0, 4, 8, 12, 16]
+    var old_rows: List[Int] = [0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3]
+    var old_values: List[Float64] = [
+        6.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        6.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        6.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        6.0,
+    ]
+    assert_true(factors.factorize(4, old_columns, old_rows, old_values, 0))
+    var columns: List[Int] = [0, 2, 3, 5]
+    var rows: List[Int] = [0, 2, 1, 0, 2]
+    var values: List[Float64] = [4.0, 2.0, 3.0, 1.0, 5.0]
+    var rhs: List[Float64] = [7.0, 6.0, 17.0]
+    var x: List[Float64] = [0.0, 0.0, 0.0]
+    assert_true(factors.factorize(3, columns, rows, values, 0))
+    assert_equal(len(factors.elimination_tree), 3)
+    assert_equal(Int(factors.perm_c[0]), 1)
+    assert_equal(Int(factors.perm_c[1]), 0)
+    assert_true(factors.solve(rhs, x))
+    for i in range(3):
+        assert_true(abs(x[i] - Float64(i + 1)) < 1e-13)
+
+    factors.retain_elimination_tree = True
+    assert_true(factors.factorize(4, old_columns, old_rows, old_values, 0))
+    assert_true(factors.factorize(3, columns, rows, values, 0))
+    assert_equal(len(factors.elimination_tree), 4)
+    for i in range(3):
+        assert_equal(Int(factors.perm_c[i]), i)
+    assert_true(factors.solve(rhs, x))
+    for i in range(3):
+        assert_true(abs(x[i] - Float64(i + 1)) < 1e-13)
+
+    # A parent in the old range can be outside the smaller system.
+    factors.elimination_tree[1] = 4
+    assert_true(factors.factorize(3, columns, rows, values, 0))
+    assert_equal(len(factors.elimination_tree), 3)
+    assert_equal(Int(factors.perm_c[0]), 1)
+    assert_equal(Int(factors.perm_c[1]), 0)
+    assert_true(factors.solve(rhs, x))
+    for i in range(3):
+        assert_true(abs(x[i] - Float64(i + 1)) < 1e-13)
 
 
 def main() raises:

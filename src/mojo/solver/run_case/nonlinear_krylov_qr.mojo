@@ -48,19 +48,9 @@ def _lapack_least_squares(
             Pointer(to=workspace_size),
             Pointer(to=status),
         )
-        if status < 0:
-            return False
-        # Collinear correction vectors are common during axial loading.
-        # Preserve the scalar QR path for numerically rank-deficient systems,
-        # where BLAS rounding can turn a zero pivot into an enormous update.
-        var largest = 0.0
-        for j in range(Int(columns)):
-            largest = max(largest, abs(matrix[j * (Int(rows) + 1)]))
-        var threshold = largest * Float64(rows) * 2.220446049250313e-16
-        for j in range(Int(columns)):
-            if abs(matrix[j * (Int(rows) + 1)]) <= threshold:
-                return False
-        return True
+        # KrylovAccelerator applies the returned vector for nonnegative
+        # INFO, including the transformed right-hand side of a singular solve.
+        return status >= 0
     except:
         return False
 

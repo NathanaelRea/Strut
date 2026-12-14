@@ -84,7 +84,7 @@ struct Frame3dAssemblyScratch(Movable):
             self.matrices.resize(slots * FRAME3D_MATRIX_SIZE, 0.0)
             self.forces.resize(slots * FRAME3D_DOFS, 0.0)
 
-    def begin_transient_attempt(mut self):
+    def begin_attempt(mut self):
         self.main.recover_failure = True
         self.main.compatibility_failed = False
         for i in range(len(self.workers)):

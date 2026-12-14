@@ -1,6 +1,6 @@
 from std.collections import List
 from std.ffi import external_call
-from std.math import asin, cos, exp, log, sin, sqrt
+from std.math import asin, cos, log, sin, sqrt
 from std.os import abort
 from simd_math import pow_nonneg
 from materials.pressure_depend_multi_yield_03 import PressureDependMultiYield03Parameters
@@ -272,7 +272,10 @@ struct PressureDependMultiYieldDef(Copyable, Movable):
         var p = abs(-pressure / self.atmospheric_pressure)
         if self.vol_limit3 == 0.0:
             return self.vol_limit1 - self.vol_limit2 * log(p)
-        return self.vol_limit1 - self.vol_limit2 * pow_nonneg(p, self.vol_limit3)
+        var pressure_power = external_call["pow", Float64](p, self.vol_limit3) if (
+            self.variant_02.enabled
+        ) else pow_nonneg(p, self.vol_limit3)
+        return self.vol_limit1 - self.vol_limit2 * pressure_power
 
 
 struct _PhaseHistory(ImplicitlyCopyable, Movable):
@@ -579,6 +582,13 @@ struct PressureDependMultiYieldState(Copyable, Movable):
         subdivisions = max(subdivisions, Int(increment.octahedral_strain() / octahedral_limit))
         return max(subdivisions, Int(increment.mean / 1.0e-5))
 
+    def _restore_phase_history(mut self):
+        self._history_t = self._history_c
+        # OpenSees PDMY02 and PDMY03 carry damage across trial evaluations and reverts.
+        var damage = self._history02_t.damage
+        self._history02_t = self._history02_c
+        self._history02_t.damage = damage
+
     def set_trial_strain(
         mut self, material: PressureDependMultiYieldDef, stage: Int, engineering_strain: SoilVector
     ):
@@ -601,8 +611,7 @@ struct PressureDependMultiYieldState(Copyable, Movable):
         for i in range(1, len(self._surfaces_c)):
             self._surfaces_t[i] = self._surfaces_c[i]
         self._active_t = self._active_c
-        self._history_t = self._history_c
-        self._history02_t = self._history02_c
+        self._restore_phase_history()
         self._rate02 = increment
         var committed_stress = self.stress_c
         # OpenSees tests for a reversal before testing whether the
@@ -723,7 +732,9 @@ struct PressureDependMultiYieldState(Copyable, Movable):
                 return 0.0
             return min(
                 5.0e4,
-                phase * material.dilate1 * exp(material.dilate2 * self._history_t.dilative_strain),
+                phase
+                * material.dilate1
+                * external_call["exp", Float64](material.dilate2 * self._history_t.dilative_strain),
             )
 
         var potential = contract
@@ -746,7 +757,6 @@ struct PressureDependMultiYieldState(Copyable, Movable):
         var crossed = False
         var failure = len(self._surfaces_t) - 1
         var shear = material.shear * self._factor
-        var bulk = material.bulk * self._factor
         while True:
             var surface = self._surfaces_t[self._active_t]
             var height = self.stress_t.mean - material.residual_pressure
@@ -765,17 +775,17 @@ struct PressureDependMultiYieldState(Copyable, Movable):
                 self.stress_t = self._history_t.locked_stress
                 return True
             var normal_work = 2.0 * shear * _dot(normal.deviator, normal.deviator)
-            var denominator = (
-                normal_work + 9.0 * bulk * normal.mean * potential + surface.modulus * self._factor
-            )
+            var bulk_work = 9.0 * material.bulk * self._factor
+            var volume_multiplier = bulk_work * normal.mean
+            var volumetric_work = volume_multiplier * potential
+            var denominator = normal_work + volumetric_work + surface.modulus * self._factor
             var limiting_modulus = surface.modulus
             if self._active_t == failure:
                 limiting_modulus = self._surfaces_t[self._active_t - 1].modulus
             var limit = limiting_modulus * self._factor / 2.0
             if denominator < limit:
                 if material.variant_02.enabled:
-                    var multiplier = 9.0 * bulk * normal.mean
-                    potential = (multiplier * potential + limit - denominator) / multiplier
+                    potential = (volumetric_work + limit - denominator) / volume_multiplier
                 denominator = limit
             var loading = max(
                 0.0,
@@ -786,7 +796,8 @@ struct PressureDependMultiYieldState(Copyable, Movable):
                 var previous_modulus = self._surfaces_t[self._active_t - 1].modulus
                 loading *= (previous_modulus - surface.modulus) / previous_modulus
             var trial_pressure = self.stress_t.mean
-            var pressure = trial_pressure - 3.0 * bulk * potential * loading
+            var pressure_increment = potential * 3.0 * material.bulk * self._factor * loading
+            var pressure = trial_pressure - pressure_increment
             var correction = -2.0 * shear * loading
             if pressure > 0.0 and pressure != trial_pressure:
                 correction *= trial_pressure / (trial_pressure - pressure)
@@ -883,22 +894,21 @@ struct PressureDependMultiYieldState(Copyable, Movable):
                 )
                 volume_term = 9.0 * bulk * bulk * normal.mean * normal.mean / denominator
                 shear_term = 4.0 * shear * shear / denominator
+        var normal_term = bulk - 2.0 * shear / 3.0 - volume_term
+        if not material.variant_03 and (initial or stage == 2):
+            # The elastic tangent forms the reference Lamé coefficient before scaling it.
+            normal_term = (material.bulk - 2.0 * material.shear / 3.0) * factor
         var matrix = SoilTangent(fill=0.0)
-        var pdmy02 = material.variant_02.enabled and not material.variant_03
         for i in range(6):
             for j in range(6):
                 var value = -shear_term * normal.deviator[i] * normal.deviator[j]
                 if i == j:
-                    if pdmy02:
-                        # The reference adds shear to the plastic term before
-                        # applying a second shear contribution to normal terms.
+                    # OpenSees adds each shear contribution to the plastic term in order.
+                    value += shear
+                    if i < 3:
                         value += shear
-                        if i < 3:
-                            value += shear
-                    else:
-                        value += shear if i >= 3 else 2.0 * shear
                 if i < 3 and j < 3:
-                    value += bulk - 2.0 * shear / 3.0 - volume_term
+                    value += normal_term
                 if dimensions == 2 and ((i < 3) != (j < 3)):
                     value = 0.0
                 matrix[6 * i + j] = value
@@ -920,8 +930,7 @@ struct PressureDependMultiYieldState(Copyable, Movable):
         self.stress_t = self.stress_c
         self.strain_t = self.strain_c
         self._active_t = self._active_c
-        self._history_t = self._history_c
-        self._history02_t = self._history02_c
+        self._restore_phase_history()
         self._updated02_t = self._updated02_c
         self._rate02 = SoilTensor()
         for i in range(1, len(self._surfaces_c)):

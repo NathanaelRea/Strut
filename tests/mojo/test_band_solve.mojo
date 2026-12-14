@@ -33,6 +33,35 @@ from solver.sparse_pattern import ElementScatterMap, SparseAssembler, SparsePatt
 from tag_types import AnalysisSystemTag
 
 
+def test_full_general_matches_ssp_quad_up_pressure_correction() raises:
+    # The first step after releasing drainage in the pinned cyclic calibration.
+    var pressure_diagonal = -1.1276118285123966e-05
+    var pressure_coupling = -2.5180785123966944e-08
+    var pressure_stabilization = 1.1225756714876034e-05
+    var matrix: List[List[Float64]] = [
+        [48948.5976608911, 0.0, 0.0, 0.0],
+        [0.0, pressure_diagonal, pressure_coupling, pressure_stabilization],
+        [0.0, pressure_coupling, pressure_diagonal, pressure_coupling],
+        [0.0, pressure_stabilization, pressure_coupling, pressure_diagonal],
+    ]
+    var pressure_force = -2.626050420168063e-06
+    var rhs: List[Float64] = [0.0, pressure_force, pressure_force, pressure_force]
+    var expected: List[Float64] = [
+        0.0,
+        52.14393449687758,
+        -8.863900118660277e-15,
+        52.14393449687758,
+    ]
+    var analysis = AnalysisInput()
+    analysis.system_tag = AnalysisSystemTag.FullGeneral
+    var backend = LinearSolverBackend()
+    backend.dense_netlib_lu = True
+    initialize_structure(backend, analysis, len(rhs))
+    var metrics = RuntimeProfileMetrics()
+    factorize(backend, matrix, metrics)
+    _assert_same_bits(_solution(backend, rhs), expected)
+
+
 def _band_backend(n: Int) raises -> LinearSolverBackend:
     var analysis = AnalysisInput()
     analysis.system_tag = AnalysisSystemTag.BandGeneral

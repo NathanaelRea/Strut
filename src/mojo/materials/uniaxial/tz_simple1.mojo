@@ -1,3 +1,4 @@
+from std.ffi import external_call
 from std.os import abort
 
 from materials.uniaxial.py_tz_qz_state import _abs, PyTzQzState
@@ -7,6 +8,12 @@ comptime _TZ_TOLERANCE: Float64 = 1.0e-12
 comptime _TZ_MAX_ITERATIONS: Int = 20
 
 
+@always_inline
+def _tz_pow(value: Float64, exponent: Float64) -> Float64:
+    # The TzSimple materials evaluate the near-field and series terms with scalar pow.
+    return external_call["pow", Float64](value, exponent)
+
+
 struct _TzParams(Copyable, Movable):
     var tz_type: Int
     var tult: Float64
@@ -14,6 +21,7 @@ struct _TzParams(Copyable, Movable):
     var dashpot: Float64
     var zref: Float64
     var np: Float64
+    var zref_power: Float64
     var far_tang: Float64
 
     def __init__(
@@ -52,6 +60,7 @@ struct _TzParams(Copyable, Movable):
         self.dashpot = dashpot
         self.zref = zref
         self.np = np
+        self.zref_power = _tz_pow(zref, np)
         self.far_tang = far_tang
 
 
@@ -59,8 +68,8 @@ def tz_simple1_initial_tangent(
     p0: Float64, p1: Float64, p2: Float64, p3: Float64, revised: Bool = False
 ) -> Float64:
     var p = _TzParams(p0, p1, p2, p3, revised)
-    var nf_tang = p.np * p.tult * (p.zref**p.np) * (p.zref ** (-p.np - 1.0))
-    return (1.0 / nf_tang + 1.0 / p.far_tang) ** -1.0
+    var nf_tang = p.np * p.tult * p.zref_power * _tz_pow(p.zref, -p.np - 1.0)
+    return _tz_pow(1.0 / nf_tang + 1.0 / p.far_tang, -1.0)
 
 
 def tz_simple1_init_state(
@@ -83,11 +92,11 @@ def tz_simple1_init_state(
     s.t_nf_yinr = 0.0
     s.t_nf_p = 0.0
     s.t_nf_y = 0.0
-    s.t_nf_tang = p.np * p.tult * (p.zref**p.np) * (p.zref ** (-p.np - 1.0))
+    s.t_nf_tang = p.np * p.tult * p.zref_power * _tz_pow(p.zref, -p.np - 1.0)
     s.t_p_raw = 0.0
     s.commit()
 
-    return (1.0 / s.t_nf_tang + 1.0 / s.t_far_tang) ** -1.0
+    return _tz_pow(1.0 / s.t_nf_tang + 1.0 / s.t_far_tang, -1.0)
 
 
 def _tz_get_near_field(
@@ -119,25 +128,25 @@ def _tz_get_near_field(
         s.t_nf_yinr = s.c_nf_y
 
     if dz_total > 0.0:
-        s.t_nf_p = p.tult - (p.tult - s.t_nf_pinr) * (p.zref**p.np) * (
-            (p.zref + s.t_nf_y - s.t_nf_yinr) ** (-p.np)
+        s.t_nf_p = p.tult - (p.tult - s.t_nf_pinr) * p.zref_power * _tz_pow(
+            p.zref + s.t_nf_y - s.t_nf_yinr, -p.np
         )
         s.t_nf_tang = (
             p.np
             * (p.tult - s.t_nf_pinr)
-            * (p.zref**p.np)
-            * ((p.zref + s.t_nf_y - s.t_nf_yinr) ** (-p.np - 1.0))
+            * p.zref_power
+            * _tz_pow(p.zref + s.t_nf_y - s.t_nf_yinr, -p.np - 1.0)
         )
 
     if dz_total < 0.0:
-        s.t_nf_p = -p.tult + (p.tult + s.t_nf_pinr) * (p.zref**p.np) * (
-            (p.zref - s.t_nf_y + s.t_nf_yinr) ** (-p.np)
+        s.t_nf_p = -p.tult + (p.tult + s.t_nf_pinr) * p.zref_power * _tz_pow(
+            p.zref - s.t_nf_y + s.t_nf_yinr, -p.np
         )
         s.t_nf_tang = (
             p.np
             * (p.tult + s.t_nf_pinr)
-            * (p.zref**p.np)
-            * ((p.zref - s.t_nf_y + s.t_nf_yinr) ** (-p.np - 1.0))
+            * p.zref_power
+            * _tz_pow(p.zref - s.t_nf_y + s.t_nf_yinr, -p.np - 1.0)
         )
 
     if _abs(s.t_nf_p) >= p.tult:
@@ -209,7 +218,7 @@ def tz_simple1_set_trial(
             var t_unbalance2 = tt - s.t_far_p
             var zres_far = (tt - s.t_far_p) / s.t_far_tang
 
-            ttangent = (1.0 / s.t_nf_tang + 1.0 / s.t_far_tang) ** -1.0
+            ttangent = _tz_pow(1.0 / s.t_nf_tang + 1.0 / s.t_far_tang, -1.0)
 
             var dv = tz - (s.t_nf_y + zres_nf) - (s.t_far_y + zres_far)
             dt = ttangent * dv

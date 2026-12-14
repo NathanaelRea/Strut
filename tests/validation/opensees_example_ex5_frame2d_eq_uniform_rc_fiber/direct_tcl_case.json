@@ -2,12 +2,10 @@
   "name": "opensees_example_ex5_frame2d_eq_uniform_rc_fiber",
   "entry_tcl": "tests/fixtures/opensees/OpenSeesExamplesAdvanced/opensees_example_5_2d_frame_3_story_3_bay_reinforced_concrete_section_steel_w_section/Ex5.Frame2D.analyze.Dynamic.EQ.Uniform.tcl",
   "tcl_source_version": "3.7.1",
-  "enabled": false,
+  "enabled": true,
   "benchmark_size": "large",
   "source_files": [
     "Ex5.Frame2D.build.InelasticFiberRCSection.tcl",
     "Ex5.Frame2D.analyze.Dynamic.EQ.Uniform.tcl"
-  ],
-  "disabled_reason": "Node 41, DOF 1 differs at step 291. OpenSees records -1.400698e-02 and Strut records -1.400700e-02, an absolute difference of 1.621e-08.",
-  "expected_parity_error": "node 41 mismatch at step 291"
+  ]
 }
