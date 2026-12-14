@@ -186,6 +186,9 @@ def test_missing_pinned_records_get_synthetic_stand_ins(tmp_path: Path):
             {"path": "Ex/BM68elc.acc"},
             {"path": "Ex/tabasFN.txt"},
             {"path": "Ex/A10000.tcl"},
+            {"path": "Ex/yerbaNSvelocity.out"},
+            {"path": "Ex/velocityHistory.out"},
+            {"path": "Ex/stress.out"},
             {"path": "Ex/Model.tcl"},
             {"path": "Ex/run.m"},
         ]
@@ -194,11 +197,25 @@ def test_missing_pinned_records_get_synthetic_stand_ins(tmp_path: Path):
     lock_path.write_text(json.dumps(lock), encoding="utf-8")
     written = ci_benchmark.write_missing_synthetic_records(lock_path)
     names = sorted(path.name for path in written)
-    assert names == ["A10000.tcl", "BM68elc.acc", "H-e12140.dt2", "tabasFN.txt"]
+    assert names == [
+        "A10000.tcl",
+        "BM68elc.acc",
+        "H-e12140.dt2",
+        "tabasFN.txt",
+        "velocityHistory.out",
+        "yerbaNSvelocity.out",
+    ]
     assert (tmp_path / "GM" / "present.at2").read_text(encoding="ascii") == "real\n"
     assert "NPTS=" in (tmp_path / "GM" / "H-e12140.dt2").read_text(encoding="ascii")
     values = (tmp_path / "Ex" / "tabasFN.txt").read_text(encoding="ascii").split()
     assert len(values) == 3000 and all(float(v) == float(v) for v in values)
+    velocity = [
+        float(line)
+        for line in (tmp_path / "Ex" / "yerbaNSvelocity.out").read_text().splitlines()
+    ]
+    assert len(velocity) == 7990 and velocity[0] == 0
+    assert max(map(abs, velocity)) > 0
+    assert abs(velocity[-1]) < 1e-6
     # Seeded: a second run writes the same bytes.
     first = (tmp_path / "Ex" / "BM68elc.acc").read_bytes()
     (tmp_path / "Ex" / "BM68elc.acc").unlink()
