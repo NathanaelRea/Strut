@@ -19,6 +19,7 @@ from opensees_source_python import (
 from openseespy_examples import (
     DOCS_ROOT,
     EXAMPLE_HEAVY,
+    EXAMPLE_TIMEOUTS,
     EXAMPLE_XFAIL,
     HELPERS,
     LIVE_EXAMPLES,
@@ -249,7 +250,11 @@ def test_openseespy_docs_examples(case, strut_backend, tmp_path, python_numerics
         baseline.mkdir()
         try:
             expected = capture(
-                case, REFERENCE_BACKEND, baseline, timeout=180, env=CPU_ENV
+                case,
+                REFERENCE_BACKEND,
+                baseline,
+                timeout=EXAMPLE_TIMEOUTS.get(case, 180),
+                env=CPU_ENV,
             )
         except TimeoutExpired:
             if case in LIVE_EXAMPLES:
@@ -265,9 +270,7 @@ def test_openseespy_docs_examples(case, strut_backend, tmp_path, python_numerics
             strut_backend,
             actual_path,
             env=python_numerics,
-            timeout=180
-            if case in EXAMPLE_HEAVY or case == "doc_freefieldeffective"
-            else 60,
+            timeout=EXAMPLE_TIMEOUTS.get(case, 180 if case in EXAMPLE_HEAVY else 60),
         )
     except RuntimeError as exc:
         message = str(exc)
