@@ -4,6 +4,8 @@ Strut matches the pinned OpenSees 3.8.0 behavior, including behavior that looks 
 
 Each entry gives the source location, the effect, what Strut does, and where it shows up in tests. "Reproduced" means Strut copies the behavior. "Disabled" means the parity case is switched off and its `disabled_reason` has the measured difference.
 
+The [independent verification probes](research/verification-probes.md) give runnable checks for JankowskiImpact, BWBN, Hardening, nested Parallel sections and TriSurfaceLoad. The [verification proposal](research/independent-verification.md) explains how to assess other entries while preserving compatibility.
+
 ## FullGenLapack normalizes coupled mass with mass row sums
 
 - **Source** `system_of_eqn/eigenSOE/FullGenEigenSolver.cpp:214–253`.
