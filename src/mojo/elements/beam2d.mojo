@@ -7,14 +7,11 @@ from solver.run_case.input_types import ElementLoadInput
 from tag_types import ElementLoadTypeTag
 from elements.beam_loads import beam_temperature_basic
 
-from elements.utils import _zero_matrix
-
 
 def _beam2d_transform_u_global_to_local(
-    c: Float64, s: Float64, u_global: List[Float64]
-) -> List[Float64]:
-    var u_local: List[Float64] = []
-    u_local.resize(6, 0.0)
+    c: Float64, s: Float64, u_global: Array[Float64, 6]
+) -> Array[Float64, 6]:
+    var u_local = Array[Float64, 6](fill=0.0)
     u_local[0] = c * u_global[0] + s * u_global[1]
     u_local[1] = -s * u_global[0] + c * u_global[1]
     u_local[2] = u_global[2]
@@ -153,16 +150,6 @@ def _beam2d_matrix_from_array(k: Array[Float64, 36]) -> List[List[Float64]]:
             row.append(k[i * 6 + j])
         out.append(row^)
     return out^
-
-
-def _beam2d_transform_stiffness_local_to_global(
-    c: Float64, s: Float64, k_local: List[List[Float64]]
-) -> List[List[Float64]]:
-    var flat = Array[Float64, 36](fill=0.0)
-    for i in range(6):
-        for j in range(6):
-            flat[i * 6 + j] = k_local[i][j]
-    return _beam2d_matrix_from_array(_beam2d_rotate_stiffness_array(c, s, flat))
 
 
 def _beam2d_global_stiffness_array(
@@ -499,7 +486,7 @@ def beam2d_pdelta_global_internal_force(
     return result^
 
 
-def beam2d_corotational_global_tangent_and_internal(
+def beam2d_corotational_global_tangent_and_internal_array(
     E: Float64,
     A: Float64,
     I: Float64,
@@ -507,9 +494,9 @@ def beam2d_corotational_global_tangent_and_internal(
     y1: Float64,
     x2: Float64,
     y2: Float64,
-    u_elem_global: List[Float64],
-    mut k_global: List[List[Float64]],
-    mut f_global: List[Float64],
+    u_elem_global: Array[Float64, 6],
+    mut k_global: Array[Float64, 36],
+    mut f_global: Array[Float64, 6],
     bending_factors: Optional[Tuple[Float64, Float64, Float64]] = None,
 ):
     var dx = x2 - x1
@@ -554,7 +541,7 @@ def beam2d_corotational_global_tangent_and_internal(
     var pb1 = kb11 * ub1 + kb12 * ub2
     var pb2 = kb12 * ub1 + kb22 * ub2
 
-    var Tbl: List[List[Float64]] = [
+    var Tbl: Array[Array[Float64, 6], 3] = [
         [-cos_alpha, -sin_alpha, 0.0, cos_alpha, sin_alpha, 0.0],
         [
             -sin_alpha / Ln,
@@ -574,26 +561,26 @@ def beam2d_corotational_global_tangent_and_internal(
         ],
     ]
 
-    var kl = _zero_matrix(6, 6)
-    var kb: List[List[Float64]] = [
+    var kl = Array[Float64, 36](fill=0.0)
+    var kb: Array[Array[Float64, 3], 3] = [
         [kb00, 0.0, 0.0],
         [0.0, kb11, kb12],
         [0.0, kb12, kb22],
     ]
-    var intermediate = _zero_matrix(3, 6)
+    var intermediate = Array[Array[Float64, 6], 3](fill=Array[Float64, 6](fill=0.0))
     for j in range(6):
         for k in range(3):
             for i in range(3):
                 intermediate[i][j] += kb[i][k] * Tbl[k][j]
         for i in range(6):
             for k in range(3):
-                kl[i][j] += Tbl[k][i] * intermediate[k][j]
+                kl[6 * i + j] += Tbl[k][i] * intermediate[k][j]
 
     var s2 = sin_alpha * sin_alpha
     var c2 = cos_alpha * cos_alpha
     var cs = sin_alpha * cos_alpha
 
-    var kg0 = _zero_matrix(6, 6)
+    var kg0 = Array[Array[Float64, 6], 6](fill=Array[Float64, 6](fill=0.0))
     kg0[0][0] = s2
     kg0[3][3] = s2
     kg0[0][1] = -cs
@@ -612,7 +599,7 @@ def beam2d_corotational_global_tangent_and_internal(
     kg0[1][4] = -c2
     kg0[4][1] = -c2
 
-    var kg12 = _zero_matrix(6, 6)
+    var kg12 = Array[Array[Float64, 6], 6](fill=Array[Float64, 6](fill=0.0))
     kg12[0][0] = -2.0 * cs
     kg12[3][3] = -2.0 * cs
     kg12[0][1] = c2 - s2
@@ -635,15 +622,41 @@ def beam2d_corotational_global_tangent_and_internal(
     var scale12 = (pb1 + pb2) / (Ln * Ln)
     for i in range(6):
         for j in range(6):
-            kl[i][j] += kg0[i][j] * scale0 + kg12[i][j] * scale12
+            kl[6 * i + j] += kg0[i][j] * scale0 + kg12[i][j] * scale12
 
-    var pl: List[Float64] = []
-    pl.resize(6, 0.0)
+    var pl = Array[Float64, 6](fill=0.0)
     for i in range(6):
         pl[i] = Tbl[0][i] * pb0 + Tbl[1][i] * pb1 + Tbl[2][i] * pb2
 
-    k_global = _beam2d_transform_stiffness_local_to_global(c, s, kl)
-    f_global = _beam2d_transform_force_local_to_global(c, s, pl)
+    k_global = _beam2d_rotate_stiffness_array(c, s, kl)
+    f_global = _beam2d_transform_force_local_to_global_array(c, s, pl)
+
+
+def beam2d_corotational_global_tangent_and_internal(
+    E: Float64,
+    A: Float64,
+    I: Float64,
+    x1: Float64,
+    y1: Float64,
+    x2: Float64,
+    y2: Float64,
+    u_elem_global: List[Float64],
+    mut k_global: List[List[Float64]],
+    mut f_global: List[Float64],
+    bending_factors: Optional[Tuple[Float64, Float64, Float64]] = None,
+):
+    var u = Array[Float64, 6](fill=0.0)
+    for i in range(6):
+        u[i] = u_elem_global[i]
+    var stiffness = Array[Float64, 36](fill=0.0)
+    var force = Array[Float64, 6](fill=0.0)
+    beam2d_corotational_global_tangent_and_internal_array(
+        E, A, I, x1, y1, x2, y2, u, stiffness, force, bending_factors
+    )
+    k_global = _beam2d_matrix_from_array(stiffness)
+    f_global.resize(6, 0.0)
+    for i in range(6):
+        f_global[i] = force[i]
 
 
 def beam2d_corotational_global_stiffness(

@@ -1,5 +1,5 @@
 from elements.sfi_mvlem import sfi_mvlem_2d_form_tangent
-from elements.beam2d import beam2d_corotational_global_tangent_and_internal
+from elements.beam2d import beam2d_corotational_global_tangent_and_internal_array
 from solver.band_lapack import has_band_lapack
 from solver.superlu import has_superlu
 from solver.rocking_numeric import has_rocking_umfpack, use_frame_lapack
@@ -1118,27 +1118,26 @@ def _assemble_lumped_rocking_newmark(
         residual[i] = 0.0
     for e in mats.source_ordered_elements:
         var offset = model.elem_dof_offsets[e]
-        var tangent: List[List[Float64]] = []
-        var force: List[Float64] = []
+        var tangent = Array[Float64, 36](fill=0.0)
+        var force = Array[Float64, 6](fill=0.0)
         var damping = 0.0
         if model.typed_elements[e].rocking_bc:
             ref cache = state.shell_cache.continuum
             ref element = cache.entries[cache.index_by_element[e]].element.rocking_bc.value()
-            force = element.to_global(element.trial.local_force)
+            var global_force = element.trial_global_force()
             for i in range(6):
-                var row = List[Float64](length=6, fill=0.0)
-                for j in range(6):
-                    row[j] = element.trial_stiffness[6 * i + j]
-                tangent.append(row^)
+                force[i] = global_force[i]
+            for i in range(36):
+                tangent[i] = element.trial_stiffness[i]
         else:
-            var local = List[Float64](length=6, fill=0.0)
+            var local = Array[Float64, 6](fill=0.0)
             for i in range(6):
                 local[i] = u[model.elem_dof_pool[offset + i]]
             var node_offset = model.elem_node_offsets[e]
             var first = model.elem_node_pool[node_offset]
             var second = model.elem_node_pool[node_offset + 1]
             ref section = model.typed_sections_by_id[model.elem_section_ids[e]]
-            beam2d_corotational_global_tangent_and_internal(
+            beam2d_corotational_global_tangent_and_internal_array(
                 section.E,
                 section.A,
                 section.I,
@@ -1162,11 +1161,12 @@ def _assemble_lumped_rocking_newmark(
                 var col = elem_free_pool[offset + j]
                 if col < 0:
                     continue
-                var damping_term = damping * tangent[i][j]
+                var stiffness = tangent[6 * i + j]
+                var damping_term = damping * stiffness
                 damping_force += damping_term * v[col]
                 if form_matrix:
                     var slot = mats.pattern.require_slot(row, col)
-                    mats.k_effective[slot] += tangent[i][j] + coefficient_damping * damping_term
+                    mats.k_effective[slot] += stiffness + coefficient_damping * damping_term
             residual[row] -= force[i] + damping_force
     for i in range(len(residual)):
         var mass = mats.mass[mats.pattern.diag_slot[i]]

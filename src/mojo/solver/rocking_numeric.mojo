@@ -72,15 +72,19 @@ def has_rocking_umfpack() -> Bool:
 
 
 def solve_condensed_lapack(
-    matrix: List[List[Float64]], cols: Int32, mut right: List[Float64]
+    matrix: List[List[Float64]],
+    cols: Int32,
+    mut right: List[Float64],
+    mut data: List[Float64],
+    mut pivots: List[Int32],
 ) raises:
     var n = Int32(len(matrix))
     var nrhs = cols
     var lda = n
     var ldb = n
     var status = Int32(0)
-    var data = List[Float64](length=Int(n * n), fill=0.0)
-    var pivots = List[Int32](length=Int(n), fill=0)
+    data.resize(Int(n * n), 0.0)
+    pivots.resize(Int(n), 0)
     for j in range(Int(n)):
         for i in range(Int(n)):
             data[j * Int(n) + i] = matrix[i][j]
