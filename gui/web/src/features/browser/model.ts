@@ -231,7 +231,11 @@ export function parseFind(text) {
   if (!m || !/\d/.test(m[2])) return null;
   const kind = m[1] ? (m[1][0].toLowerCase() === "n" ? "node" : "element") : null;
   const tags = [];
-  for (const part of m[2].split(/[\s,]+/).filter(Boolean)) {
+  // Spaces round a range dash belong to the range: "1 - 5" is "1-5".
+  for (const part of m[2]
+    .replace(/(\d)\s*([-–])\s*(?=\d)/g, "$1$2")
+    .split(/[\s,]+/)
+    .filter(Boolean)) {
     const r = /^(\d+)\s*[-–]\s*(\d+)$/.exec(part);
     if (r) {
       const a = Number(r[1]),

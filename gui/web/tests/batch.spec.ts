@@ -29,6 +29,18 @@ test("value lists, stepped ranges and counted ranges parse; mistakes explain the
   expect(() => parseValues("0:1:0")).toThrow(/Step cannot be 0/);
   expect(() => parseValues("0:1:-1")).toThrow(/away from Stop/);
   expect(() => parseValues("0:1000:1")).toThrow(/At most 500/);
+  expect(() => parseValues(",, ;")).toThrow(/at least one/);
+});
+
+test("values and generated ranges must stay finite", () => {
+  expect(() => parseValues("1e999")).toThrow(/"1e999" is out of range/);
+  expect(() => parseValues("1, -1e999")).toThrow(/out of range/);
+  expect(() => parseValues("0:1e999 x3")).toThrow(/Stop: "1e999" is out of range/);
+  expect(() => parseValues("0:1:1e999")).toThrow(/Step: "1e999" is out of range/);
+  expect(parseValues("0:1e308 x3")).toEqual([0, 5e307, 1e308]);
+  expect(() => parseValues("-1e308:1e308 x3")).toThrow(/out of range/);
+  expect(() => parseValues("-1e308:1e308:1e307")).toThrow(/At most 500/);
+  expect(parseValues("0:1.7976931348623157e308 x2").every(Number.isFinite)).toBe(true);
 });
 
 test("sweeps expand as a grid or zipped by position", () => {
@@ -270,8 +282,20 @@ test("a parameter sweep queues one run per value, shows progress and steps throu
   await openBatch(page);
   const dialog = page.getByRole("dialog", { name: "Batch runs" });
   await expect(dialog.getByLabel("Template script path")).toHaveValue(path);
-  await expect(dialog.getByLabel("Values for E")).toBeVisible();
-  await dialog.getByLabel("Values for E").fill("1, 2");
+  const valuesE = dialog.getByLabel("Values for E");
+  await expect(valuesE).toBeVisible();
+  const previewE = dialog.locator(".batch-token[data-token=E] .batch-token-preview");
+  for (const bad of ["1e999", ",,", "-1e308:1e308 x3"]) {
+    await valuesE.fill(bad);
+    await expect(previewE).toHaveClass(/is-error/);
+    await expect(valuesE).toHaveAttribute("aria-invalid", "true");
+  }
+  await valuesE.fill("");
+  // Typing key by key repaints the composer on every input; focus must stay in the field.
+  await valuesE.pressSequentially("1, 2");
+  await expect(valuesE).toHaveValue("1, 2");
+  await expect(valuesE).toBeFocused();
+  await expect(previewE).toHaveText("1, 2");
   await dialog.getByLabel("Values for scale").fill("0.5:1 x2");
   await expect(dialog.locator(".batch-summary")).toHaveText("4 runs will be queued");
   await dialog.getByRole("radio", { name: "Pair by position" }).click();
@@ -321,7 +345,12 @@ test("cancelling a batch stops the active run and skips queued scripts", async (
   await page.keyboard.insertText("Batch runs");
   await page.keyboard.press("Enter");
   const dialog = page.getByRole("dialog", { name: "Batch runs" });
-  for (let i = 0; i < 3; i++) await dialog.getByRole("button", { name: "Add open script" }).click();
+  const path = await page.evaluate(() => window.__gui.app.getState().script.path);
+  const paths = dialog.getByLabel("Script paths, one per line");
+  await paths.pressSequentially(path);
+  await expect(paths).toHaveValue(path);
+  await expect(paths).toBeFocused();
+  for (let i = 0; i < 2; i++) await dialog.getByRole("button", { name: "Add open script" }).click();
   await dialog.getByRole("button", { name: "Queue 3 runs" }).click();
   await expect(dialog.locator(".batch-job")).toHaveCount(3);
   await dialog.getByRole("button", { name: "Cancel batch" }).click();

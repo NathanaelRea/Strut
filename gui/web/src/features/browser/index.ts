@@ -334,13 +334,21 @@ function mount(root, app) {
   const vitalsEl = ui.h("div", { class: "browser-vitals" }, vitals.el);
   const findHint = ui.h("div", { class: "browser-find-hint", "aria-live": "polite" });
   const find = ui.createSearchField({
-    placeholder: "Find node or element",
+    placeholder: "Find node or element by tag",
     width: "100%",
     shortcut: "Mod+F",
     label: "Find node or element by tag",
     onInput: (v) => previewFind(v),
     onChange: (v) => commitFind(v),
     onClear: () => previewFind(""),
+  });
+  // The search field consumes Escape while it has text. A second Escape
+  // returns to keyboard navigation and restores single-key shortcuts.
+  d.on(find.input, "keydown", (event) => {
+    if (event.key === "Escape" && !event.defaultPrevented && !event.isComposing) {
+      event.preventDefault();
+      tree.focus();
+    }
   });
   const findEl = ui.h("div", { class: "browser-find" }, find.el);
   const visText = ui.h("span", { class: "browser-vis-text" });
@@ -429,7 +437,7 @@ function mount(root, app) {
       hovered = key;
       app.setHover(pick);
     },
-    onSelect: (ids, node) => onTreeSelect(ids, node),
+    onSelect: (ids, node, { navigated }) => onTreeSelect(ids, node, navigated),
     expandOnClick: (node) => !node.orgGroup && !node.level && !node.tags && !node.check && !pickOf(node.id),
     onActivate: (node) => activate(node),
     onToggle: (n) => {
@@ -440,6 +448,8 @@ function mount(root, app) {
   });
   treeHost.append(tree.el);
   cleanups.push(() => tree.destroy());
+  // A run of arrow steps through the tree is one history entry: Previous returns to where it began.
+  tree.el.addEventListener("focusout", () => (navRun = false));
 
   // ---- Trailing actions and visibility.
   function trailing(n) {
@@ -553,12 +563,16 @@ function mount(root, app) {
     ...(c.nodes ?? []).map((tag) => ({ kind: "node", tag })),
     ...(c.elements ?? []).map((tag) => ({ kind: "element", tag })),
   ];
-  function onTreeSelect(ids, node) {
+  function onTreeSelect(ids, node, navigated = false) {
+    if (!navigated) navRun = false;
     if (node?.orgGroup || node?.level) {
       const item = node.orgGroup ?? node.level,
         kind = node.orgGroup ? "element" : "node";
       echo = [node.id];
-      selectPicks(Array.from(app.groupMembership(item)[kind + "s"], (tag) => ({ kind, tag })));
+      selectPicks(
+        Array.from(app.groupMembership(item)[kind + "s"], (tag) => ({ kind, tag })),
+        navigated,
+      );
       tree.expand("g:selection", false);
       groupCursor = node.orgGroup?.id;
       groupSelection = app.getState().selection.elements;
@@ -578,7 +592,7 @@ function mount(root, app) {
     showDetails(prop);
     if (!picks.length) return;
     echo = ids.filter((id) => !pickOf(id));
-    selectPicks(picks);
+    selectPicks(picks, navigated);
     if (node?.check) fitSelection(app);
   }
   function sourceLabel({ path, line }) {
@@ -609,19 +623,24 @@ function mount(root, app) {
   // Selections made here are not echoed back as reveals.
   let internal = false,
     groupCursor = null,
-    groupSelection = null;
-  function selectPicks(picks) {
+    groupSelection = null,
+    navRun = false; // the current selection came from a run of arrow steps, already in history
+  function selectPicks(picks, navigated = false) {
+    const before = app.getState().selection;
     internal = true;
     try {
-      app.setSelection(picks);
+      app.setSelection(picks, "replace", { history: navigated && navRun ? "amend" : "push" });
     } finally {
       internal = false;
     }
+    navRun = navigated && (navRun || app.getState().selection !== before);
   }
   // Groups opened only to reveal an outside selection close again when the next one moves on.
   let autoOpened = new Set<string>();
-  function autoReveal(pick) {
+  function autoReveal(pick, align = "nearest") {
     if (largeGroup(pick, ctx.g)) {
+      for (const id of [...autoOpened].reverse()) tree.expand(id, false);
+      autoOpened.clear();
       tree.expand("g:selection", true);
       tree.scrollTo((pick.kind === "node" ? "N:" : "E:") + pick.tag, "nearest");
       return;
@@ -640,7 +659,7 @@ function mount(root, app) {
     }
     autoOpened = next;
     syncTree(app.getState().selection);
-    tree.scrollTo(pick.kind === "node" ? ID.node(pick.tag) : ID.element(pick.tag), "nearest");
+    tree.scrollTo(pick.kind === "node" ? ID.node(pick.tag) : ID.element(pick.tag), align);
   }
 
   /** Expand the groups that hold a pick, then select and scroll to its row. */
@@ -843,6 +862,13 @@ function mount(root, app) {
   }
 
   // ---- Find by tag.
+  function findExamples(g) {
+    const node = g.nodeIds[0],
+      element = g.elements[0]?.id;
+    return [node != null && `n ${node}`, element != null && `e ${element}`].filter(Boolean).join(" or ");
+  }
+  // The query that made the current selection, until the selection or the text moves on.
+  let committed = null;
   function previewFind(text) {
     const g = ctx.g;
     findHint.textContent = "";
@@ -854,7 +880,8 @@ function mount(root, app) {
     const q = parseFind(text);
     if (!q) {
       find.update({ count: "?" });
-      findHint.textContent = "Type a tag: 1656, n 1656 or e 4068";
+      const ex = findExamples(g);
+      findHint.textContent = ex ? `Type a tag or range: ${ex}` : "Type a node or element tag";
       return;
     }
     const r = resolveFind(g, q);
@@ -863,8 +890,13 @@ function mount(root, app) {
     if (!n) {
       findHint.textContent = `No ${q.kind ?? "node or element"} ${q.tags.length === 1 ? q.tags[0] : "with these tags"}`;
       findHint.classList.add("is-error");
-    } else if (r.ambiguous)
-      findHint.textContent = `Also an ${r.kind === "node" ? "element" : "node"}: type ${r.kind === "node" ? "e" : "n"} ${q.tags[0]}`;
+    } else if (r.ambiguous) {
+      const other = r.kind === "node" ? "element" : "node";
+      findHint.textContent =
+        q.tags.length === 1
+          ? `Also ${other === "node" ? "a" : "an"} ${other}: type ${other[0]} ${q.tags[0]}`
+          : `Also ${other}s: type ${other[0]} ${text.trim()}`;
+    }
   }
   function commitFind(text) {
     const g = ctx.g;
@@ -879,8 +911,10 @@ function mount(root, app) {
       previewFind(text);
       return;
     }
+    committed = null;
     selectPicks(r.picks);
-    reveal(r.picks[0]);
+    committed = { text, selection: app.getState().selection };
+    autoReveal(r.picks[0], "center");
     const fitted = fitSelection(app);
     findHint.classList.remove("is-error");
     const what =
@@ -1331,13 +1365,20 @@ function mount(root, app) {
           );
           return;
         }
-        if (ctx.g !== g) autoOpened = new Set();
+        if (ctx.g !== g) {
+          autoOpened = new Set();
+          const examples = findExamples(g);
+          find.update({
+            placeholder: examples ? `Find by tag, e.g. ${examples}` : "Find node or element by tag",
+          });
+        }
         // Another script starts from the default tree and an empty find field.
         if ((s.script?.path ?? null) !== lastPath) {
           if (lastPath !== undefined) {
             tree.update({ expanded: DEFAULT_EXPANDED });
             find.update({ value: "", count: null });
             findHint.textContent = "";
+            committed = null;
             showDetails(null);
           }
           lastPath = s.script?.path ?? null;
@@ -1454,7 +1495,16 @@ function mount(root, app) {
         if (definition) showDetails(null);
         if (!ctx.g) return;
         const p = sel.primary;
-        findHint.textContent = "";
+        if (!internal) navRun = false;
+        // A query whose selection has gone is stale; text the user is still editing stays.
+        if (committed && committed.selection !== sel) {
+          if (find.value() === committed.text) {
+            find.input.value = ""; // the field keeps a focused input's text through update()
+            find.update({ value: "", count: null });
+          }
+          committed = null;
+          previewFind(find.value());
+        } else if (!committed) previewFind(find.value());
         roots = [...roots.filter((r) => r.id !== "g:selection"), ...selectionGroup(sel, ctx.g)];
         tree.update({ roots });
         syncTree(sel);

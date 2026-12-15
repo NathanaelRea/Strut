@@ -30,7 +30,8 @@ export interface TreeProps<Item> {
   hovered?: TreeKey;
   trailing?: (node: Item) => TreeAction[];
   tooltip?: (node: Item) => string;
-  onSelect?: (ids: TreeKey[], node: Item) => void;
+  /** navigated: the selection followed the keyboard cursor (arrows, Page, Home, End). */
+  onSelect?: (ids: TreeKey[], node: Item, info: { navigated: boolean }) => void;
   onActivate?: (node: Item) => void;
   expandOnClick?: (node: Item) => boolean;
   onToggle?: (node: Item, expanded: boolean) => void;
@@ -53,7 +54,7 @@ import { formatInt } from "./format.js";
  *              multi = true, label, linked = false, hovered: id | null,
  *              trailing(node) -> [{ id, icon, label, pressed?, always? }],   // always: shown without hover
  *              tooltip(node) -> string | null,   // defaults to node.title; shown on the label
- *              onSelect(ids: id[], node), onActivate(node), onToggle(node, expanded), onHover(node | null),
+ *              onSelect(ids: id[], node, { navigated }), onActivate(node), onToggle(node, expanded), onHover(node | null),
  *              onAction(actionId, node), onContextMenu(node, event), onFocusChange(node) })
  * Node: { id, label, icon?, count?, detail?, title?, children?: Node[], muted?, tone?: "warning"|"failed"|... }
  * linked: the rows stand for model items, so the selection and the shared hover carry the
@@ -170,8 +171,8 @@ export function createTree<Item extends TreeNode = TreeNode>(props: TreeProps<It
     p.onFocusChange?.(flat[cursor].node);
   }
 
-  function emitSelect(node) {
-    p.onSelect?.([...selected], node);
+  function emitSelect(node, navigated = false) {
+    p.onSelect?.([...selected], node, { navigated });
   }
 
   function selectRange(a, b) {
@@ -354,7 +355,7 @@ export function createTree<Item extends TreeNode = TreeNode>(props: TreeProps<It
       selected = new Set([flat[to].node.id]);
       anchor = to;
       setCursor(to);
-      emitSelect(flat[to].node);
+      emitSelect(flat[to].node, true);
     }
   });
 

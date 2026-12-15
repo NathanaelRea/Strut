@@ -59,13 +59,19 @@ export function createVirtualList(props: VirtualListProps = {}) {
     last = l;
     const need = Math.max(0, l - f + 1);
     while (pool.length < need) pool.push(make());
-    // Keep rows whose index is still visible; reassign the rest.
+    // Retained rows form one ordered interval. Insert recycled rows around it
+    // so the DOM follows visual order without moving a focused, retained row.
+    let firstKept = l + 1;
     const free = [];
     byIndex.clear();
     for (const r of pool) {
-      if (r.index >= f && r.index <= l && !byIndex.has(r.index)) byIndex.set(r.index, r);
-      else free.push(r);
+      if (r.index >= f && r.index <= l && !byIndex.has(r.index)) {
+        byIndex.set(r.index, r);
+        firstKept = Math.min(firstKept, r.index);
+      } else free.push(r);
     }
+    free.reverse();
+    let before = byIndex.get(firstKept)?.el ?? sizer.firstChild;
     for (let i = f; i <= l; i++) {
       let r = byIndex.get(i);
       const fresh = !r;
@@ -75,7 +81,9 @@ export function createVirtualList(props: VirtualListProps = {}) {
         byIndex.set(i, r);
         r.el.style.transform = `translateY(${i * rh}px)`;
         r.el.hidden = false;
+        if (r.el !== before) sizer.insertBefore(r.el, before);
       }
+      before = r.el.nextSibling;
       if (fresh || force) p.renderRow(r.el, i);
     }
     for (const r of free) {

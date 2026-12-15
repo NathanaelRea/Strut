@@ -484,8 +484,15 @@
   .shell-toolbar .shell-crumb .ui-icon {
     display: none;
   }
+  .shell-toolbar.ui-toolbar {
+    gap: var(--sp-1);
+  }
+  /* The brand is hidden, so the separator after it has nothing to separate. */
+  .shell-toolbar > .shell-brand + .ui-toolbar-sep {
+    display: none;
+  }
   .shell-toolbar > .shell-crumb {
-    min-width: 0;
+    min-width: min(104px, 22vw);
     padding-inline: var(--sp-1);
   }
   .shell-toolbar .shell-crumb-name {

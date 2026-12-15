@@ -1,7 +1,7 @@
 import type { App } from "../panels.js";
 import { dirty } from "./edits.js";
 import * as ui from "../ui/index.js";
-import { isLive } from "../state/app.js";
+import { isLive, backgroundRun } from "../state/app.js";
 import { watch, clock, splitPath } from "./util.js";
 
 // Top toolbar: product mark, open script, run controls, run status, command search, settings.
@@ -293,7 +293,8 @@ export function buildToolbar(app: App, shell) {
     items: [
       brand,
       { type: "separator" },
-      navigation,
+      // Last to overflow: Backspace and Shift+Backspace still step through selections.
+      { node: navigation, priority: 3 },
       crumb,
       { node: openBtn, priority: 2 },
       { type: "separator" },
@@ -348,7 +349,8 @@ export function buildToolbar(app: App, shell) {
 
   let timer = 0;
   const tick = () => {
-    elapsed.textContent = clock(app.elapsed());
+    const bg = backgroundRun(app.getState());
+    elapsed.textContent = clock(bg ? Date.now() - bg.startedAt : app.elapsed());
   };
   let lastTag = "";
   cleanups.push(
@@ -363,19 +365,38 @@ export function buildToolbar(app: App, shell) {
         s.layout.runPreset,
         !!s.capture.last.get(s.script?.path)?.data?.capture,
         s.launching,
+        s.activeRun,
       ],
       (s) => {
-        const live = isLive(s),
-          status = s.run.status;
+        const status = s.run.status,
+          bg = backgroundRun(s),
+          // An older run on display does not end the one still executing: keep its controls here.
+          live = isLive(s) || !!bg,
+          cancelling = !!s.activeRun?.cancelling;
         run.setState({
           live: live || s.launching,
-          hidden: !s.script,
+          hidden: !s.script || !!bg,
           disabled: !s.script || live || s.launching,
         });
         cancelBtn.el.hidden = !live;
+        cancelBtn.update({
+          label: cancelling ? "Cancelling…" : "Cancel",
+          disabled: cancelling || !s.activeRun,
+          title: s.activeRun?.error
+            ? "Could not cancel: " + s.activeRun.error
+            : bg
+              ? `Cancel run ${bg.number ?? ""} in the background; frames so far are kept`
+              : "Cancel the run; frames so far are kept",
+        });
+        cancelBtn.el.classList.add("run-cancel");
         let tag = null;
         // While live the busy Run button already says "Running"; only the clock shows here.
-        if (s.launching && !live) tag = { status: "pending", text: "Starting…" };
+        if (bg)
+          tag = {
+            status: "background",
+            text: `Show live run ${bg.number ?? ""}`,
+          };
+        else if (s.launching && !live) tag = { status: "pending", text: "Starting…" };
         else if (live) tag = null;
         else if (status === "failed")
           tag = {
@@ -396,13 +417,25 @@ export function buildToolbar(app: App, shell) {
                   icon: "warning",
                   onClick: () => app.runCommand("console.calls"),
                 }).el
-              : tag
-                ? ui.createTag(tag).el
-                : "",
+              : tag?.status === "background"
+                ? ui.createButton({
+                    variant: "quiet",
+                    label: tag.text,
+                    icon: "eye",
+                    title: "Show the run in progress",
+                    onClick: () => {
+                      const id = app.getState().activeRun?.id;
+                      if (id) app.displayRun(id);
+                    },
+                  }).el
+                : tag
+                  ? ui.createTag(tag).el
+                  : "",
           );
         }
         runState.hidden = !s.script;
-        runState.classList.toggle("is-live", live);
+        // is-live hides the status text; a background run keeps its label visible.
+        runState.classList.toggle("is-live", live && !bg);
         if (live && !timer) timer = window.setInterval(tick, 100);
         if (!live && timer) {
           clearInterval(timer);

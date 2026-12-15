@@ -73,3 +73,67 @@ test("model headings expand on click and selection respects a manually hidden In
   await page.getByRole("treeitem", { name: /^2 6/ }).click();
   await expect(inspector).toBeHidden();
 });
+
+test("Escape clears a tag search, returns to the tree, then clears selection", async ({ page }) => {
+  await page.goto("/?api=mock&renderer=canvas2d");
+  await page.getByText("frame3d_pushover.tcl").click();
+  const tree = page.getByRole("tree", { name: "Model" });
+  await expect(tree).toBeVisible();
+  await page.keyboard.press("Control+f");
+  const search = page.getByLabel("Find node or element by tag");
+  await expect(search).toBeFocused();
+  await search.fill("12");
+  await search.press("Enter");
+  await expect(tree.getByRole("treeitem", { selected: true })).toHaveCount(1);
+  await page.keyboard.press("Escape");
+  await expect(search).toHaveValue("");
+  await expect(search).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(tree).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(tree.getByRole("treeitem", { selected: true })).toHaveCount(0);
+});
+
+test("a new search closes only groups opened by the previous search", async ({ page }) => {
+  await page.goto("/?api=mock&renderer=canvas2d");
+  await page.getByText("frame3d_pushover.tcl").click();
+  const tree = page.getByRole("tree", { name: "Model" });
+  const nodes = tree.getByRole("treeitem", { name: /^Nodes / });
+  const search = page.getByLabel("Find node or element by tag");
+  const find = async (query: string) => {
+    await search.fill(query);
+    await search.press("Enter");
+  };
+  await find("n 1");
+  await expect(nodes).toHaveAttribute("aria-expanded", "true");
+  await find("e 1");
+  await expect(nodes).toHaveAttribute("aria-expanded", "false");
+  await nodes.click();
+  await find("n 1");
+  await find("e 1");
+  await tree.press("Home");
+  await expect(nodes).toHaveAttribute("aria-expanded", "true");
+});
+
+test("a large element group closes the node group opened by Find", async ({ page }) => {
+  await page.route("**/api/models/inspect", async (route) => {
+    const response = await route.fetch();
+    const model = await response.json();
+    const g = model.geometry;
+    g.elements = Array.from({ length: 201 }, (_, i) => ({ ...g.elements[0], id: i + 1 }));
+    await route.fulfill({ json: model });
+  });
+  await page.goto("/?bench=1&renderer=canvas2d");
+  await page.locator(".shell-recent").first().click();
+  const nodes = page.getByRole("treeitem", { name: /^Nodes / });
+  const search = page.getByLabel("Find node or element by tag");
+  await expect(nodes).toBeVisible();
+  const tag = await page.evaluate(() => window.__gui.app.getState().model.geometry.nodeIds[0]);
+  await search.fill("n " + tag);
+  await search.press("Enter");
+  await expect(nodes).toHaveAttribute("aria-expanded", "true");
+  await search.fill("e 1");
+  await search.press("Enter");
+  await page.getByRole("tree", { name: "Model" }).press("Home");
+  await expect(nodes).toHaveAttribute("aria-expanded", "false");
+});

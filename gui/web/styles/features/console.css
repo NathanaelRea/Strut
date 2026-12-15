@@ -53,6 +53,8 @@
   color: var(--muted);
   font-size: var(--fs-xs);
 }
+/* History has its own status column. Keep space for rows in a short dock. */
+.con:has(.con-history:not([hidden])) :is(.con-head, .con-banner),
 .con .con-head-notes[hidden] {
   display: none;
 }

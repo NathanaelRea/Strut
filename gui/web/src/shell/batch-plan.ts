@@ -28,11 +28,17 @@ export function templateTokens(text: string): string[] {
 function toNumber(text: string, what: string): number {
   const t = text.trim();
   if (!NUMBER.test(t)) throw new Error(`${what}: "${t}" is not a number`);
-  return Number(t);
+  const v = Number(t);
+  if (!Number.isFinite(v)) throw new Error(`${what}: "${t}" is out of range`);
+  return v;
 }
 
-// Round away binary noise from repeated addition (0.1 + 0.2) without changing real digits.
-const tidy = (v: number) => Number(v.toPrecision(12));
+// Round away binary noise and catch overflow in the range arithmetic.
+function tidy(value: number): number {
+  const rounded = Number(value.toPrecision(12));
+  if (!Number.isFinite(rounded)) throw new Error("A generated value is out of range");
+  return rounded;
+}
 
 /** Parse one value specification; throws an Error whose message names the problem. */
 export function parseValues(spec: string): number[] {
@@ -47,7 +53,8 @@ export function parseValues(spec: string): number[] {
       if (count < 1) throw new Error("Count must be at least 1");
       if (count > MAX_BATCH_JOBS) throw new Error(`At most ${MAX_BATCH_JOBS} values`);
       if (count === 1) return [start];
-      return Array.from({ length: count }, (_, i) => tidy(start + ((stop - start) * i) / (count - 1)));
+      // Scale by the fraction, not by i first, so wide ranges such as 0:1e308 do not overflow.
+      return Array.from({ length: count }, (_, i) => tidy(start + (stop - start) * (i / (count - 1))));
     }
     const step = range[3] == null ? 1 : toNumber(range[3], "Step");
     if (step === 0) throw new Error("Step cannot be 0");
@@ -57,6 +64,7 @@ export function parseValues(spec: string): number[] {
     return Array.from({ length: n }, (_, i) => tidy(start + step * i));
   }
   const parts = text.split(/[\s,;]+/).filter(Boolean);
+  if (!parts.length) throw new Error("Enter at least one value");
   if (parts.length > MAX_BATCH_JOBS) throw new Error(`At most ${MAX_BATCH_JOBS} values`);
   return parts.map((p) => toNumber(p, "Value"));
 }

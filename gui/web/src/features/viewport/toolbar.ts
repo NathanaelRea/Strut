@@ -44,6 +44,7 @@ export function createViewportToolbar(app, ctx) {
 
   const solids = ui.createToggleButton({
     label: "Solid model",
+    title: "Solid model",
     icon: "cube",
     onChange: (on) => setView({ solids: on }),
   });
