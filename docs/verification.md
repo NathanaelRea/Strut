@@ -2,6 +2,8 @@
 
 Use [run_verification.py](../scripts/run_verification.py) to ask whether a response satisfies a mathematical claim. Each engine is evaluated from its own observations. No saved OpenSees output, parity threshold or expected bug value enters a verdict. The [compatibility suite](harness.md) still targets released OpenSees 3.8.0 behavior.
 
+The [pilot results](verification-results.md) summarize 13 fixed cases and 12 seeded histories on both engines, including the measured slopes and two reduced Hardening failures.
+
 ## Run the pilot
 
 From the repository root on Linux x86-64, prepare the engines you want to test. For Strut, build the CPU CLI and then the Python extension. For OpenSees, install the [locked Tcl binary](setup.md). The uv development environment supplies OpenSeesPy 3.8.0.0.
