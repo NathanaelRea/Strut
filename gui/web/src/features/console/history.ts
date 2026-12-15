@@ -267,8 +267,8 @@ export function createHistory(app, { onRerun, onChange }) {
         return {
           ...row,
           outcome: active.cancelling ? "cancelling" : r.runId === displayed ? row.outcome : "running",
-          frames: r.runId === displayed ? row.frames : Math.max(active.count, r.frames ?? 0),
-          wallMs: Date.now() - (r.runId === displayed ? s.run.startedAt : active.startedAt),
+          frames: Math.max(active.count, row.frames ?? 0, r.frames ?? 0),
+          wallMs: Date.now() - active.startedAt,
         };
       });
       clearTimeout(clockTimer);

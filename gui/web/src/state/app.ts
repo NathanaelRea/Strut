@@ -1981,12 +1981,15 @@ export function createApp(
         const background = state.activeRun.id;
         stopBackgroundWatch?.();
         let failed = false;
-        set({ activeRun: { ...state.activeRun, count: state.run.count, startedAt: state.run.startedAt } });
-        const finish = () => {
+        // A quick return to the live run can precede the next metadata response.
+        const count = Math.max(state.activeRun.count, state.run.count);
+        patch("activeRun", { count });
+        const finish = async () => {
           if (state.activeRun?.id === background) set({ activeRun: null });
           stopBackgroundWatch?.();
           stopBackgroundWatch = null;
-          void app.loadRuns();
+          await pending.get("runs");
+          await app.loadRuns();
         };
         stopBackgroundWatch = api.watchRun(background, {
           onEvents(status, batch) {
@@ -1995,7 +1998,7 @@ export function createApp(
             const record = runRecords.get(background) ?? {};
             const outcome = status === "completed" && failed ? "completed-with-failures" : status;
             runRecords.set(background, { ...record, outcome });
-            finish();
+            void finish();
           },
           onMeta(meta) {
             if (state.activeRun?.id === background && meta.count > state.activeRun.count)

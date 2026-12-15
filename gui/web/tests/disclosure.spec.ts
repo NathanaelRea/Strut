@@ -114,3 +114,26 @@ test("a new search closes only groups opened by the previous search", async ({ p
   await tree.press("Home");
   await expect(nodes).toHaveAttribute("aria-expanded", "true");
 });
+
+test("a large element group closes the node group opened by Find", async ({ page }) => {
+  await page.route("**/api/models/inspect", async (route) => {
+    const response = await route.fetch();
+    const model = await response.json();
+    const g = model.geometry;
+    g.elements = Array.from({ length: 201 }, (_, i) => ({ ...g.elements[0], id: i + 1 }));
+    await route.fulfill({ json: model });
+  });
+  await page.goto("/?bench=1&renderer=canvas2d");
+  await page.locator(".shell-recent").first().click();
+  const nodes = page.getByRole("treeitem", { name: /^Nodes / });
+  const search = page.getByLabel("Find node or element by tag");
+  await expect(nodes).toBeVisible();
+  const tag = await page.evaluate(() => window.__gui.app.getState().model.geometry.nodeIds[0]);
+  await search.fill("n " + tag);
+  await search.press("Enter");
+  await expect(nodes).toHaveAttribute("aria-expanded", "true");
+  await search.fill("e 1");
+  await search.press("Enter");
+  await page.getByRole("tree", { name: "Model" }).press("Home");
+  await expect(nodes).toHaveAttribute("aria-expanded", "false");
+});

@@ -639,6 +639,8 @@ function mount(root, app) {
   let autoOpened = new Set<string>();
   function autoReveal(pick, align = "nearest") {
     if (largeGroup(pick, ctx.g)) {
+      for (const id of [...autoOpened].reverse()) tree.expand(id, false);
+      autoOpened.clear();
       tree.expand("g:selection", true);
       tree.scrollTo((pick.kind === "node" ? "N:" : "E:") + pick.tag, "nearest");
       return;

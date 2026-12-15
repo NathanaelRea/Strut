@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
+import { expect, test, type BrowserModules } from "./browser-modules.js";
 
 const state = (page: Page) =>
   page.evaluate(() => {
@@ -98,6 +99,22 @@ test("an older run on display keeps the live run visible, cancellable and counte
   await expect.poll(frames).toBeGreaterThan(before);
   const counted = (await state(page)).active.count;
   expect(counted).toBeGreaterThan(5);
+  // Switch twice before either new watcher has delivered its first metadata.
+  const handoff = await page.evaluate(
+    ({ live, first }) => {
+      const app = window.__gui.app;
+      app.displayRun(live);
+      const current = [...document.querySelectorAll(".con-history [role=row]")].find((el) =>
+        el.textContent.includes(live),
+      );
+      const shown = Number(current.querySelectorAll("[role=gridcell]")[7].textContent);
+      app.displayRun(first);
+      return { shown, retained: app.getState().activeRun.count };
+    },
+    { live, first },
+  );
+  expect(handoff.shown).toBeGreaterThanOrEqual(counted);
+  expect(handoff.retained).toBeGreaterThanOrEqual(counted);
 
   await cancelButton(page).click();
 
@@ -111,4 +128,45 @@ test("an older run on display keeps the live run visible, cancellable and counte
   // The background run can be shown again with its frames intact.
   await row.dblclick();
   await expect.poll(async () => (await state(page)).count).toBeGreaterThanOrEqual(counted);
+});
+
+test("background cancellation refreshes History after a stale request finishes", async ({ page }) => {
+  await page.goto("/?api=mock&renderer=canvas2d");
+  const status = await page.evaluate(async () => {
+    const { createApp, createMockApi }: BrowserModules = await import("/__playwright_modules.js" as string);
+    const api = createMockApi({ latency: 0 });
+    const app = createApp(api, {
+      scheduler: { request: requestAnimationFrame.bind(window), cancel: cancelAnimationFrame.bind(window) },
+    });
+    await app.init();
+    await app.openScript(app.getState().scripts.data[0].path);
+    const first = await app.run();
+    await app.cancel();
+    const waitForEnd = async () => {
+      while (app.getState().activeRun) await new Promise((resolve) => setTimeout(resolve, 10));
+    };
+    await waitForEnd();
+    const live = await app.run();
+    app.displayRun(first);
+    await app.loadRuns();
+    const read = api.runHistory;
+    let release: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const stale = await read();
+    api.runHistory = async () => {
+      api.runHistory = read;
+      await gate;
+      return stale;
+    };
+    const pending = app.loadRuns();
+    await app.cancel();
+    await waitForEnd();
+    release();
+    await pending;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const row = app.getState().runHistory.data.find((r) => r.runId === live);
+    app.destroy();
+    return row.status;
+  });
+  expect(status).toBe("cancelled");
 });
