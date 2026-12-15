@@ -9,6 +9,8 @@ from frontends.opensees.command_table import (
 from frontends.opensees.reply import Reply
 from tag_types import AnalysisAlgorithmTag, IntegratorTypeTag
 from frontends.opensees.commands.stochastic_process import definition_commands
+from frontends.opensees.commands.domain_queries import domain_query
+from frontends.opensees.commands.parameters import is_plain_parameter
 from frontends.opensees.commands.log_file import configure_log, write_diagnostic
 from .files import (
     FILE_PATH_HELPERS,
@@ -722,6 +724,12 @@ def _release_command(context: Raw):
     registration.unsafe_free()
 
 
+def _update_random_parameter(mut state: TclReliability, parameter: Int, value: Float64) raises:
+    for variable in state.random_parameters.keys():
+        if state.random_parameters[variable] == parameter:
+            state.variables[variable].value = value
+
+
 def _builder_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> Int32:
     var registration = context.unsafe_bitcast[_RegisteredCommand]()
     var state = registration[].state.unsafe_bitcast[_TclSessionScript]()
@@ -730,6 +738,23 @@ def _builder_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
     try:
         state[].session.prepare_command(spec)
         var args = TclArgs(interp, words, Int(count))
+        if state[].reliability.enabled:
+            # Sampling issues these queries for every point. They only read the
+            # builder's parameter tables. Keep Tcl dispatch so command traces
+            # and user-defined wrappers still observe each call.
+            if command == "getParamValue" or command == "getParamTags":
+                var reply = domain_query(state[].session.builder, command, args, False)
+                render_query_reply(interp, spec, reply)
+                return 0
+            if command == "updateParameter" and not state[].session.opened and count == 3:
+                var parameter = args.integer(1)
+                if is_plain_parameter(state[].session.builder, parameter):
+                    var value = args.number(2)
+                    state[].session.builder.analysis_state.parameter_values[parameter] = value
+                    state[].session.settings_changed = True
+                    _update_random_parameter(state[].reliability, parameter, value)
+                    result(interp, "")
+                    return 0
         if command in ["analysis", "algorithm"]:
             # Match staged Tcl when a hash follows the analysis or algorithm type.
             for i in range(2, args.count()):
@@ -872,10 +897,7 @@ def _builder_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
         if command == "wipe":
             state[].session.reliability_enabled = state[].reliability.enabled
         if command == "updateParameter" and state[].reliability.enabled:
-            var parameter = args.integer(1)
-            for variable in state[].reliability.random_parameters.keys():
-                if state[].reliability.random_parameters[variable] == parameter:
-                    state[].reliability.variables[variable].value = args.number(2)
+            _update_random_parameter(state[].reliability, args.integer(1), args.number(2))
         if command == "model":
             if not state[].runtime.model_declared:
                 _register(

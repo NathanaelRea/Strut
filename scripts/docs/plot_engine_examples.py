@@ -5,6 +5,7 @@ a compact teaser for the README. Every number quoted in
 docs/engine-comparisons.md comes from this script's printed output.
 """
 
+import argparse
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -854,13 +855,20 @@ def draw_megatall():
     bars = fig.add_axes((0.45, 0.2, 0.5, 0.58))
     chart(bars)
     bars.grid(axis="y", visible=False)
-    names = list(megatall.PUBLISHED_SECONDS)
-    seconds = np.array([megatall.PUBLISHED_SECONDS[n] for n in names])
+    times = megatall.published_seconds()
+    names = list(times)
+    seconds = np.array(list(times.values()))
     y = np.arange(len(names))[::-1]
     bars.barh(y, seconds, height=0.55, color=[T.opensees, T.strut, T.strut])
     for yi, sec in zip(y, seconds):
         note(
-            bars, sec + 25, yi, f"{sec:,.1f} s", va="center", color=T.ink, fontsize=8.5
+            bars,
+            sec + 25,
+            yi,
+            f"{sec:,.1f} s" if sec >= 10 else f"{sec:.2f} s",
+            va="center",
+            color=T.ink,
+            fontsize=8.5,
         )
     bars.set_yticks(y, names, color=T.ink, fontsize=8.5)
     bars.set_xlabel("Wall time (s)", color=T.muted, fontsize=8.5)
@@ -962,6 +970,14 @@ def timings():
 
 
 def main():
+    global T
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--megatall-only",
+        action="store_true",
+        help="Refresh the tower from the published benchmark report.",
+    )
+    args = parser.parse_args()
     plt.rcParams.update(
         {
             "font.family": ["Inter", "DejaVu Sans"],
@@ -973,6 +989,10 @@ def main():
         }
     )
     OUTPUT.mkdir(parents=True, exist_ok=True)
+    if args.megatall_only:
+        for T in (LIGHT, DARK):
+            save(draw_megatall(), "megatall")
+        return
     frames = [
         frame.data(VALIDATION / "opensees_example_mrf_dynamic_concentrated" / e)
         for e in ("reference", "strut")
@@ -1001,7 +1021,6 @@ def main():
     shell_stats(*shells)
     timings()
 
-    global T
     for theme in (LIGHT, DARK):
         T = theme
         save(draw_frame(*frames), "frame")

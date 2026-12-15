@@ -213,6 +213,12 @@ struct ElementScatterMap(Movable):
     1.0 (no MPC expansion), which enables a multiply-free scatter.
     `elem_unit_terms[e]` says the same for one element, so a model with a few
     constrained nodes still scatters its unconstrained elements that way.
+    `term_local_dof[t]` is the element-local DOF index that owns term `t`.
+    `elem_flat_terms[e]` is True when no local DOF of a constrained element
+    repeats an equation among its own terms. The scatter may then walk the
+    element's term pairs row-major without changing the order in which any
+    pattern slot accumulates its contributions. Both lists are empty on a
+    scatter map that was not built by `build_sparse_assembler`.
     """
 
     var elem_count: Int
@@ -225,6 +231,8 @@ struct ElementScatterMap(Movable):
     var unit_terms: Bool
     var elem_unit_terms: List[Bool]
     var elem_column_order: List[Bool]
+    var term_local_dof: List[Int32]
+    var elem_flat_terms: List[Bool]
 
     def __init__(out self):
         self.elem_count = 0
@@ -237,6 +245,8 @@ struct ElementScatterMap(Movable):
         self.unit_terms = True
         self.elem_unit_terms = []
         self.elem_column_order = []
+        self.term_local_dof = []
+        self.elem_flat_terms = []
 
 
 struct NullMatrixSink(ElementMatrixSink, Movable):
@@ -738,6 +748,25 @@ struct SparseAssembler(ElementMatrixSink, Movable):
 
         # Constrained element: expand each local DOF into its reduced terms.
         var coeff = self.scatter.term_coeff.unsafe_ptr()
+        if (
+            elem_index < len(self.scatter.elem_flat_terms)
+            and self.scatter.elem_flat_terms[elem_index]
+        ):
+            # Term pairs in row-major order. A slot's contributions arrive in
+            # the same order as in the DOF-pair loop below because no DOF
+            # repeats an equation, and each product keeps its association.
+            var term_coeff = coeff.unsafe_offset(t_base)
+            var term_dof = self.scatter.term_local_dof.unsafe_ptr().unsafe_offset(t_base)
+            for p in range(t_count):
+                var ca = term_coeff[unsafe_offset=p]
+                var row_values = matrix.unsafe_offset(Int(term_dof[unsafe_offset=p]) * dof_count)
+                var row_slots = slots.unsafe_offset(p * t_count)
+                for q in range(t_count):
+                    var ca_value = ca * row_values[unsafe_offset=Int(term_dof[unsafe_offset=q])]
+                    values[unsafe_offset=Int(row_slots[unsafe_offset=q])] += (
+                        ca_value * term_coeff[unsafe_offset=q]
+                    )
+            return
         for a in range(dof_count):
             var ta0 = terms[unsafe_offset=a]
             var ta1 = terms[unsafe_offset=a + 1]
@@ -759,6 +788,27 @@ struct SparseAssembler(ElementMatrixSink, Movable):
                         values[unsafe_offset=Int(row_slots[unsafe_offset=tb])] += (
                             ca_value * coeff[unsafe_offset=tb]
                         )
+
+
+def _build_flat_terms(mut scatter: ElementScatterMap, elem_dof_offsets: List[Int]):
+    """Fill `term_local_dof` and `elem_flat_terms` for the constrained elements."""
+    var elem_count = len(elem_dof_offsets) - 1
+    resize_huge(scatter.term_local_dof, len(scatter.term_free), Int32(0))
+    scatter.elem_flat_terms.resize(elem_count, False)
+    for e in range(elem_count):
+        if scatter.elem_unit_terms[e]:
+            continue
+        var dof0 = elem_dof_offsets[e]
+        var flat = True
+        for p in range(dof0, elem_dof_offsets[e + 1]):
+            var t0 = scatter.dof_term_start[p]
+            var t1 = scatter.dof_term_start[p + 1]
+            for t in range(t0, t1):
+                scatter.term_local_dof[t] = Int32(p - dof0)
+                for other in range(t0, t):
+                    if scatter.term_free[other] == scatter.term_free[t]:
+                        flat = False
+        scatter.elem_flat_terms[e] = flat
 
 
 @always_inline
@@ -854,6 +904,7 @@ def build_sparse_assembler(
                     unit = False
                     break
             scatter.elem_unit_terms[e] = unit
+        _build_flat_terms(scatter, elem_dof_offsets)
 
     if band_general_column_order and use_mpc:
         # BandGenLinSOE::addA visits local columns first. Only repeated unit
@@ -1188,9 +1239,9 @@ def link_filtered_values(
     link_all: List[Float64],
     link_rayleigh: List[Float64],
 ):
-    """dst = K - K_link_all + K_link_rayleigh (slot-wise)."""
+    """dst = K - K_link_all + K_link_rayleigh. An empty addend means +0.0."""
     var count = len(k_values)
-    if len(link_all) < count or len(link_rayleigh) < count:
+    if len(link_all) < count or (len(link_rayleigh) != 0 and len(link_rayleigh) < count):
         abort("link-filtered values need a value for every slot")
     _resize_uninit(dst, count)
     comptime width = simd_width_of[DType.float64]()
@@ -1204,6 +1255,11 @@ def link_filtered_values(
     def filter_block(worker: Int) {imm}:
         var s = bulk_begin(count, worker, workers, width)
         var end = bulk_begin(count, worker + 1, workers, width)
+        if len(link_rayleigh) == 0:
+            while s < end:
+                out[unsafe_offset=s] = (k[unsafe_offset=s] - removed[unsafe_offset=s]) + 0.0
+                s += 1
+            return
         while s + width <= end:
             var value = k.unsafe_load[width=width](s) - removed.unsafe_load[width=width](s)
             out.unsafe_store(s, value + added.unsafe_load[width=width](s))

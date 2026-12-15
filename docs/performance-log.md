@@ -32,6 +32,98 @@ Results that were taken while other jobs were running are marked "under load". T
 
 ## Log
 
+### 2026-12-15 · Full Strut rerun at `b3938d62`
+
+Strut completed all 1,080 default validation cases on one and eight threads.
+The same 53 cases met the one-second publication threshold in both runs.
+Their eight-thread total fell from 268.2 to 180.0 s (32.9% less time), and
+their one-thread total fell from 305.6 to 215.8 s. Against the same 579.5 s
+OpenSees baseline, the eight-thread speedup rose from 2.2× to 3.2×.
+
+The rerun also covered MegaTall, both 3D frames and the six engine examples.
+All comparisons reuse the earlier OpenSees 3.8.0 measurements on the same
+machine. The [full report](benchmark-opensees-examples.md) gives the new
+three-run medians with recorders enabled.
+
+### 2026-12-15 · CPU validation cases on PR #134
+
+Median of three process wall times per build on a Ryzen 7 9800X3D with eight
+Strut threads, one OpenBLAS thread, live Tcl, recorders on and no warmup.
+The validation benchmark runner alternated the first build with `5437fe74`.
+The second build added only RockingBC, beam and session changes. Its three
+full RockingBC runs took 69.57, 69.73 and 69.58 s. All four cases also ran
+on the final build with byte-identical outputs compared with the baseline.
+The full rerun above measures the combined effect on the published suite.
+
+| Change | Case | Before | After | Speedup | Status |
+| --- | --- | ---: | ---: | ---: | --- |
+| Cache heat kernels by surface and stored time, clearing on rewind | TripleFrictionPendulumX | 18.253 s | 0.200 s | 91.1× | kept |
+| Handle plain parameter updates and queries directly in the Tcl callback | Madsen 5.9 | 15.992 s | 10.987 s | 1.46× | kept |
+| Same Tcl dispatch change | CalRel manual 4 | 1.548 s | 1.038 s | 1.49× | kept |
+| Reuse contact buffers within each Newton solve and avoid copying the Jacobian | RockingBC full | 135.525 s | 100.736 s | 1.35× | kept |
+| Reuse work across evaluations, use fixed-size beam matrices and read force ratios while the solver waits | RockingBC full | 100.736 s | 69.578 s | 1.45× | kept |
+
+Together the RockingBC changes gave 1.95× on 1,136,332 calls to `analyze`.
+Voluntary context switches fell from 6.28 million in the first build to
+2.27 million in the second. In a 35 s sample of the second build, `perf`
+attributed 19.9% of user cycles to `RockingBC.trial_state`, 15.6% to
+OpenBLAS, 8.9% to Tcl and 7.2% to UMFPACK. A 10× speedup over the original
+would require about 13.6 s including recorder output and adaptive retries.
+
+Both upstream RockingBC cases still differ from OpenSees 3.8.0. The short
+case first differs at force-ratio query 1,948. The full case records
+1,131,733 rows versus 1,131,689 in OpenSees and differs in the final contact
+distributions and query counts. Both cases' Strut outputs match the
+pre-change Strut files byte for byte.
+
+### 2026-12-15 · Published wall times at `bdf3648d`
+
+The [README](../README.md#performance) and [full report](benchmark-opensees-examples.md)
+now use the same OpenSees 3.8.0 UmfPack baseline for MegaTall. Strut used
+SparseSYM. Each entry is the median process wall time of three runs with
+recorders enabled and no warmup on a Ryzen 7 9800X3D. The solver was built
+with Mojo 1.2.0 and assertions off.
+
+| Workload | OpenSees | Strut, 1 thread | Strut, 8 threads |
+| --- | ---: | ---: | ---: |
+| MegaTall, 10 gravity and 30 earthquake steps | 1,093.908 s | 26.472 s | 9.686 s |
+| Force-based 3D frame | 5.629 s | 0.617 s | 0.258 s |
+| Displacement-based 3D frame with P-Delta | 5.851 s | 0.602 s | 0.237 s |
+| 53 published validation cases | 579.5 s | 305.6 s | 268.2 s |
+| Same 23 cases as the previous report | 92.54 s | 22.20 s | 16.95 s |
+
+All 1,080 default validation cases completed on both engines. The report
+includes the 53 that took at least one second on any measured configuration.
+The full RockingBC example alone accounts for 133.25 s of the eight-thread
+total. The previous report's 23 cases took 16.0 s on eight threads at
+`d5fd4466`. These separate runs span multiple solver changes, so the difference
+cannot be attributed to #134 alone.
+
+### 2026-12-15 · Constrained assembly and sparse Newmark updates on CPU
+
+The local CI benchmark compared [PR #134](https://github.com/NathanaelRea/Strut/pull/134)
+at `45ace13a` with its merge base `60dfa4ac` on a Ryzen 7 9800X3D.
+MegaTall Model 1 ran 10 gravity and 30 transient steps with SparseSYM and
+eight threads. The harness alternated binaries for 12 timed runs per build
+after one warmup each.
+
+| Change | Result | Status |
+| --- | --- | --- |
+| Walk precomputed reduced term pairs for constrained elements when each local DOF maps to distinct equations. Skip zero entries in the sparse Newmark mass terms, skip the empty Rayleigh link filter assembly, and swap the committed tangent buffer into place. | Median MegaTall analysis time 8.647 → 7.870 s (−9.0%, paired 95% CI −9.4% to −8.3%). The solver's total case timer fell from 9.645 to 8.861 s (−8.1%). Userspace instructions fell 5.2% and recorder outputs matched exactly. | kept |
+
+The local CI suite used five alternating runs per binary on each of its
+13 timed cases. None met the harness's significance threshold. The
+geometric mean change in analysis time was −0.2% (95% CI −0.7% to +0.4%).
+Recorder outputs matched on all 13 timed cases and 859 output-only cases.
+
+For the [README](../README.md#performance), `run_benchmarks.py --engine strut --strut-single-thread --warmup 1 --repeat 3`
+measured process wall time at `45ace13a` with all 371 recorders enabled.
+The three runs took 25.587, 25.768 and 25.650 s on one thread (median 25.65 s)
+and 9.247, 9.373 and 9.026 s on eight threads (median 9.25 s).
+That revision of the README used the [December 6 OpenSees UmfPack result](#2026-12-06--opensees-with-umfpack-as-a-stronger-mega-tall-baseline).
+The full report then used the original SparseSYM result.
+Speedups use unrounded Strut times.
+
 ### 2026-12-14 · Irregular ProfileSPD solves and regional reaction recorders
 
 Compared with Strut `60dfa4ac` on a Ryzen 7 9800X3D, Mojo 1.2.0, assertions

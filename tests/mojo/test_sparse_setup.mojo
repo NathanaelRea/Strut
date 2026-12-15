@@ -174,6 +174,38 @@ def test_pattern_and_slots_match_at_every_thread_count() raises:
     _restore_threads(previous)
 
 
+def test_flat_constrained_scatter_matches_dof_pair_scatter() raises:
+    # Top-layer cells hold a constrained x DOF and the neighbour it follows,
+    # so one slot accumulates several term pairs and their order shows up in
+    # the low bits.
+    var mesh = _Mesh(4, 3, 2)
+    var pattern = SparsePattern()
+    var assembler = mesh.build(pattern)
+    var elem_count = len(mesh.elem_dof_offsets) - 1
+    var flat_count = 0
+    for e in range(elem_count):
+        if assembler.scatter.elem_flat_terms[e]:
+            assert_false(assembler.scatter.elem_unit_terms[e])
+            flat_count += 1
+    assert_true(flat_count > 0)
+    var matrix = List[Float64](capacity=24 * 24)
+    for i in range(24 * 24):
+        matrix.append(_fraction(i, 5))
+    for e in range(elem_count):
+        assembler.add_element_matrix_flat(
+            e, mesh.elem_dof_pool, mesh.elem_dof_offsets[e], 24, matrix
+        )
+    var flat_values = assembler.values.copy()
+    # Without the flags every constrained element takes the DOF-pair loop.
+    assembler.scatter.elem_flat_terms.clear()
+    assembler.zero_matrix()
+    for e in range(elem_count):
+        assembler.add_element_matrix_flat(
+            e, mesh.elem_dof_pool, mesh.elem_dof_offsets[e], 24, matrix
+        )
+    _same_bits(flat_values, assembler.values)
+
+
 def test_value_helpers_match_at_every_thread_count() raises:
     # Above the parallel minimum, and odd, so blocks and SIMD tails both end
     # off a boundary.
@@ -193,6 +225,10 @@ def test_value_helpers_match_at_every_thread_count() raises:
         var filtered = List[Float64](length=5, fill=-1.0)
         link_filtered_values(filtered, k, link_all, link_rayleigh)
         _same_bits(filtered, expected)
+        link_filtered_values(filtered, k, link_all, [])
+        var full: List[Float64] = []
+        link_filtered_values(full, k, link_all, List[Float64](length=count, fill=0.0))
+        _same_bits(filtered, full)
         var copied = List[Float64](length=count + 9, fill=-1.0)
         copy_values(copied, k)
         _same_bits(copied, k)
@@ -235,6 +271,52 @@ def _sparse_sym_backend(pattern: SparsePattern) raises -> LinearSolverBackend:
     var stage = SparseStageStorage()
     initialize_symbolic_from_pattern(backend, pattern, stage)
     return backend^
+
+
+def test_sparse_mass_matches_full_newmark() raises:
+    var n = 90_001
+    var pattern = _tridiagonal(n)
+    var mats = TransientSparseMatrices(pattern.copy(), SparseAssembler(ElementScatterMap(), 0))
+    mats.mass = List[Float64](length=pattern.nnz(), fill=0.0)
+    mats.mass_rayleigh = mats.mass.copy()
+    mats.k_tangent = _symmetric_values(pattern, 2)
+    mats.alpha_m = -0.25
+    mats.beta_k = 0.125
+    mats.has_effective_damping = True
+    var free = List[Int](capacity=n)
+    var v = List[Float64](capacity=n)
+    var a = List[Float64](capacity=n)
+    for i in range(n):
+        free.append(i)
+        v.append(_fraction(i, 7))
+        a.append(-_fraction(i, 3))
+        if i % 3 == 0:
+            mats.mass[pattern.diag_slot[i]] = _fraction(i, 9)
+        if i % 5 == 0:
+            mats.mass_rayleigh[pattern.row_start[i]] = _fraction(i, 4)
+    mats.mass[1] = -0.0
+    var zeros = List[Float64](length=n, fill=0.0)
+    var residual = zeros.copy()
+    mats.newmark_residual(zeros, zeros, free, zeros, v, a, residual)
+    var expected = residual.copy()
+    var inertia = mats.inertia_force.copy()
+    mats.form_effective(3.0 / 7.0, 2.0 / 9.0, False)
+    var effective = mats.k_effective.copy()
+    mats.prepare_sparse_mass()
+    assert_true(mats.sparse_mass)
+    assert_equal(mats.mass_slots[1], 1)
+    var previous = getenv("STRUT_THREADS")
+    for threads in [1, 3, 8]:
+        _use_threads(threads)
+        mats.newmark_residual(zeros, zeros, free, zeros, v, a, residual)
+        _same_bits(residual, expected)
+        _same_bits(mats.inertia_force, inertia)
+        mats.form_effective(3.0 / 7.0, 2.0 / 9.0, False)
+        _same_bits(mats.k_effective, effective)
+    _restore_threads(previous)
+    mats.mass = mats.k_tangent.copy()
+    mats.prepare_sparse_mass()
+    assert_false(mats.sparse_mass)
 
 
 def test_effective_matrix_and_sparse_load_match_at_every_thread_count() raises:

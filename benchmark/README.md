@@ -532,25 +532,35 @@ them.
 
 **MegaTall building.** The headline benchmark uses 10 gravity steps and the
 first 30 earthquake steps, covering 0.6 s of shaking. Both engines use the
-same reconstructed model, synthetic ground motion and solver settings.
+same reconstructed model and synthetic ground motion. Strut uses the model's
+SparseSYM solver. The README and full report use UmfPack for OpenSees because
+[it was faster on this model](../docs/performance-log.md#2026-12-06--opensees-with-umfpack-as-a-stronger-mega-tall-baseline).
 The 500-step earthquake run was retired because OpenSees needs about eight
 hours with recorders. See the [measured results](../docs/benchmark-opensees-examples.md#megatall_model1_40steps).
 
 Each of the 116 reaction recorders triggers a whole-domain reaction calculation
-per step in OpenSees. With recorders enabled, OpenSees takes about twice its
-previous compute-only time of 839 s. Strut's time rose by about 2 s.
+per step in OpenSees. Both engines run with recorders enabled.
 See `SRC/recorder/NodeRecorder.cpp`, lines 547–552, in the OpenSees source.
 
 ```bash
 uv run scripts/build_megatall_benchmark_case.py
-STRUT_THREADS=8 uv run scripts/run_benchmarks.py --engine both --strut-single-thread --no-archive \
+STRUT_THREADS=8 uv run scripts/run_benchmarks.py --engine strut --strut-single-thread --no-archive \
     --cases benchmark/.tmp/megatall_model1_40steps/megatall_model1_40steps.json \
     --repeat 3 --warmup 0 \
     --output-root benchmark/results-megatall-40steps
 ```
 
-For a Strut-only run, use `--engine strut`. The resource runner reports peak
-memory for a single Strut configuration:
+For the OpenSees baseline, run the same 40 steps with UmfPack.
+Allow about an hour for three runs on a Ryzen 7 9800X3D.
+
+```bash
+uv run scripts/build_megatall_benchmark_case.py --system UmfPack
+uv run scripts/run_benchmarks.py --engine opensees --no-archive --repeat 3 \
+    --cases benchmark/.tmp/megatall_model1_40steps_umfpack/megatall_model1_40steps_umfpack.json \
+    --output-root benchmark/results-umfpack
+```
+
+The resource runner reports peak memory for a single Strut configuration:
 
 ```bash
 STRUT_THREADS=8 uv run scripts/measure_megatall_resources.py \
@@ -816,7 +826,8 @@ uv run scripts/plot_markdown_benchmarks.py --output docs/benchmark-opensees-exam
 uv run scripts/plot_markdown_benchmarks.py --mp --output docs/benchmark-opensees-examples.md
 uv run scripts/plot_markdown_benchmarks.py --results benchmark/results-validation/summary.json \
     --large-results benchmark/results-megatall-40steps/summary.json \
-    --large-results benchmark/results-synthetic/summary.json
+    --large-results benchmark/results-synthetic/summary.json \
+    --umfpack-results benchmark/results-umfpack/summary.json
 ```
 
 Benchmark PDFs use a log-scale y-axis for both recent-case and archive charts.
@@ -825,12 +836,26 @@ It counts cases that finish in under 1 s on every measured engine and leaves
 them out of the charts, tables, and validation suite total. Cases with no
 timings stay listed. The slowdown table sorts published cases by extra Strut
 time. Pass `--preserve-large-models` to reuse the large-model timings from a
-previous wall-time report, including the hand-maintained MegaTall subsection
-“Solver JSON as Python.” Regenerating without that flag drops the subsection,
-so copy it into the new report when updating the large-model summaries.
+previous wall-time report. When refreshing the standard 40-step MegaTall
+case, the generator also keeps the existing “Solver JSON as Python” subsection.
 Pass `--mp` to include OpenSeesMP.
-After updating the headline table in the root README, run
-`uv run scripts/docs/plot_readme_benchmark.py` to refresh its chart.
+
+To refresh the README, full report and both themes of the tower charts together,
+run the [default validation suite](#case-selection), [both tower configurations](#large-models)
+and the two synthetic 3D frames above. Use the same Strut revision, thread count
+and repeat count across runs. From the repository root, run
+
+```bash
+scripts/docs/update_benchmarks.sh
+```
+
+The updater reads the four `summary.json` files from the output directories
+above. It rewrites only the two marked benchmark sections in the README.
+The headline rounds the measured speedup to the nearest multiple of 5×,
+with halfway values rounded up. The table and chart keep one decimal place
+for speedups. To redraw only the README charts from the current table, run
+`uv run scripts/docs/plot_readme_benchmark.py`.
+
 When the summary came from a `--strut-single-thread` run, the charts show `opensees`, `strut` (one thread) and `strut-<threads>`.
 `--large-results` takes the summary of a separate run and gives each of its cases its own chart under "Large models".
 `--note "..."` prints a sentence under the header; use it to say what else the machine was doing during the run.

@@ -12,6 +12,7 @@ from test_retry_probe import main as run_retry_probe
 from test_shell_layered_batch import main as run_shell_layered_batch
 from test_shell_rebar_bank import main as run_rebar_bank
 from test_tcl_reply_format import main as run_tcl_reply_format
+from test_triple_pendulum_thermal import main as run_triple_pendulum_thermal
 from test_uniaxial_catalogue import main as run_catalogue
 from test_uniaxial_commit_dispatch import main as run_commit_dispatch
 
@@ -43,5 +44,7 @@ def main() raises:
         run_hinge_expression()
     elif suite == "retry_probe":
         run_retry_probe()
+    elif suite == "triple_pendulum_thermal":
+        run_triple_pendulum_thermal()
     else:
         raise Error("unknown Mojo suite or incorrect number of arguments")

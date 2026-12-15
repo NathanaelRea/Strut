@@ -60,9 +60,16 @@ def _finite_kernel(
     return total
 
 
+@fieldwise_init
+struct ThermalKernel(Copyable, Movable):
+    var surface: Float64
+    var depth: Float64
+
+
 struct SlidingSurfaceHistory(Copyable, Movable):
     var time: List[Float64]
     var flux: List[SurfaceValues]
+    var kernels: Array[List[ThermalKernel], 3]
     var temperature: SurfaceValues
     var depth_temperature: SurfaceValues
     var coefficient: SurfaceValues
@@ -81,6 +88,7 @@ struct SlidingSurfaceHistory(Copyable, Movable):
     def __init__(out self):
         self.time = []
         self.flux = []
+        self.kernels = [List[ThermalKernel](), List[ThermalKernel](), List[ThermalKernel]()]
         self.temperature = SurfaceValues(fill=0.0)
         self.depth_temperature = SurfaceValues(fill=0.0)
         self.coefficient = SurfaceValues(fill=0.0)
@@ -127,6 +135,8 @@ struct SlidingSurfaceHistory(Copyable, Movable):
             self.time.resize(1, time)
             self.time[0] = time
             self.flux.resize(1, SurfaceValues(fill=0.0))
+            for i in range(3):
+                self.kernels[i].clear()
             self.factors = Array[SurfaceValues, 3](fill=SurfaceValues(fill=1.0))
             self.coefficient = reference.copy()
             return
@@ -170,23 +180,44 @@ struct SlidingSurfaceHistory(Copyable, Movable):
             var surface = 0.0
             var depth = 0.0
             if n > 1 and movement > 1e-11:
-                for j in range(n + 1):
+                var half_space = i == 0 or p.half_space
+                var thickness = p.thickness[i]
+                ref kernels = self.kernels[i]
+                # The convolution uses stored absolute times as tau. Only
+                # the current step width and the flux index change each step.
+                for j in range(len(kernels), n + 1):
                     var tau = self.time[j]
                     if tau <= 0.0:
+                        kernels.append(ThermalKernel(0.0, 0.0))
                         continue
+                    if half_space:
+                        kernels.append(
+                            ThermalKernel(
+                                p.conductivity * sqrt(tau),
+                                exp(-(thickness**2) / (4.0 * p.diffusivity * tau)),
+                            )
+                        )
+                    else:
+                        kernels.append(
+                            ThermalKernel(
+                                _finite_kernel(p, thickness, 0.0, tau),
+                                _finite_kernel(p, thickness, thickness, tau),
+                            )
+                        )
+                for j in range(n + 1):
+                    if self.time[j] <= 0.0:
+                        continue
+                    ref kernel = kernels[j]
                     var flux = self.flux[n - j][i]
-                    if i == 0 or p.half_space:
+                    if half_space:
                         var increment = (
-                            sqrt(p.diffusivity * 7.0 / 22.0)
-                            * flux
-                            * dt
-                            / (p.conductivity * sqrt(tau))
+                            sqrt(p.diffusivity * 7.0 / 22.0) * flux * dt / kernel.surface
                         )
                         surface += increment
-                        depth += increment * exp(-p.thickness[i] ** 2 / (4.0 * p.diffusivity * tau))
+                        depth += increment * kernel.depth
                     else:
-                        surface += flux * _finite_kernel(p, p.thickness[i], 0.0, tau) * dt
-                        depth += flux * _finite_kernel(p, p.thickness[i], p.thickness[i], tau) * dt
+                        surface += flux * kernel.surface * dt
+                        depth += flux * kernel.depth * dt
             surface += p.ambient
             self.temperature[i] = surface
             self.depth_temperature[i] = p.ambient + depth

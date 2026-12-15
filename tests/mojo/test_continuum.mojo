@@ -1,4 +1,4 @@
-from elements.rocking_bc import RockingBC, RockingBCParameters
+from elements.rocking_bc import RockingBC, RockingBCParameters, RockingTrialScratch, _rocking_trial
 from elements.rocking_bc_distribution import (
     ELASTIC,
     OPEN,
@@ -420,16 +420,18 @@ def test_rocking_sliding_force_and_width_gradient() raises:
     var contact_widths: List[Float64] = [0.00011, 0.00006, -0.00018]
     var contact_displacement: List[Float64] = [0.0, 0.003, -0.0002, -0.000015, -0.00003, -0.01]
     # Values from the pinned contact integration and sliding derivative formulas.
-    var sliding = element.trial_state(contact_widths, contact_displacement, 77.32277236788602, 2)
-    assert_equal(sliding.slip_width_gradient[1], 1.0863920813804044)
-    assert_equal(sliding.slip_width_gradient[2], 1.2406346655978773)
+    var trial = _rocking_trial(parameters.points)
+    var scratch = RockingTrialScratch(parameters.points - 1)
+    element.trial_state(contact_widths, contact_displacement, 77.32277236788602, 2, trial, scratch)
+    assert_equal(trial.slip_width_gradient[1], 1.0863920813804044)
+    assert_equal(trial.slip_width_gradient[2], 1.2406346655978773)
 
     var committed_shear_damping = 0.001
     element.committed.raw_damping_force[2] = committed_shear_damping
     var widths: List[Float64] = [0.001, 0.001, 0.001]
     var local = List[Float64](length=6, fill=0.0)
     # update() uses beta_Dt = -1 for a dynamic update at the committed time.
-    var trial = element.trial_state(widths, local, -1.0)
+    element.trial_state(widths, local, -1.0, -1, trial, scratch)
     assert_equal(trial.sliding_mode, 2)
     assert_equal(trial.slip, committed_shear_damping / element.k1)
     assert_almost_equal(trial.local_force[2], 0.0, atol=1.0e-12)

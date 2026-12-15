@@ -136,27 +136,27 @@ The end rotation reaches 4π. At M and at 2M the free end returns to the clamped
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/examples/megatall-dark.png">
-  <img alt="Wireframe of the 606 m mega-tall building model and a bar chart of 40-step wall times with recorders: OpenSees 1765.7 s, Strut 27.7 s on one thread and 10.7 s on eight threads." src="images/examples/megatall.png">
+  <img alt="Wireframe of the 606 m tower and a comparison of 40-step wall times for OpenSees and Strut on one and eight threads. The linked report gives the values." src="images/examples/megatall.png">
 </picture>
 
 Source: Model 1 of the [OpenSees mega-tall building benchmark](https://opensees.berkeley.edu/wiki/index.php/Mega-Tall_Building_Benchmark_Models). Strut rebuilds it locally with the [mega-tall model generator](../scripts/megatall_recon/README.md). The model has 27,220 nodes, 50,350 elements and 162,624 free DOFs.
 
-The [40-step benchmark](benchmark-opensees-examples.md#megatall_model1_40steps) covers 10 gravity steps and 30 earthquake steps. Median wall times over three runs with recorders enabled were 1765.7 s for OpenSees, 27.7 s for Strut on one thread and 10.7 s on eight threads. The agreement check is in [Do the large models match OpenSees?](../benchmark/README.md#do-the-large-models-match-opensees). In a 30-step run at a tight tolerance, the worst story-displacement, drift and reaction difference is 4 × 10⁻⁶ of the peak.
+The [benchmark report](benchmark-opensees-examples.md#megatall_model1_40steps) gives median wall times over three runs of 10 gravity steps and 30 earthquake steps. OpenSees uses UmfPack and Strut uses SparseSYM, both with recorders enabled. In a separate [30-step agreement check](../benchmark/README.md#do-the-large-models-match-opensees) at a tight tolerance, the worst story-displacement, drift and reaction difference is 4 × 10⁻⁶ of the peak.
 
 ## Runtime
 
-Each time is the median of three runs after one warmup, with the range in brackets. The clock covers process launch, Tcl interpretation, analysis and recorder output. Each engine uses one CPU thread. Fixture preparation, compilation and plotting are not timed. The runs used OpenSees 3.8.0 and Strut at `d5fd4466` on a Ryzen 7 9800X3D under Linux.
+Each time is the median of three runs after one warmup, with the range in brackets. The clock covers process launch, Tcl interpretation, analysis and recorder output. Each engine uses one CPU thread. Fixture preparation, compilation and plotting are not timed. The runs used OpenSees 3.8.0 and Strut at `b3938d62` on a Ryzen 7 9800X3D under Linux.
 
 | Model | OpenSees (s) | Strut (s) |
 | --- | ---: | ---: |
-| Steel frame, full record | 2.412 [2.407–2.414] | 0.920 [0.920–0.926] |
-| Pile, full load ramp | 0.301 [0.300–0.304] | 0.158 [0.157–0.159] |
-| RW2 wall, full cyclic protocol | 14.299 [14.245–14.335] | 19.714 [19.566–19.824] |
-| 3D RC frame, 400 steps | 42.816 [42.732–42.920] | 5.365 [5.359–5.415] |
-| Consolidation, 800 steps | 0.636 [0.634–0.640] | 0.197 [0.195–0.199] |
-| Shell strip, 40 steps | 0.144 [0.143–0.144] | 0.059 [0.059–0.061] |
+| Steel frame, full record | 2.422 [2.408–2.455] | 0.872 [0.869–0.875] |
+| Pile, full load ramp | 0.298 [0.298–0.300] | 0.215 [0.213–0.216] |
+| RW2 wall, full cyclic protocol | 14.264 [14.208–14.278] | 19.580 [19.576–19.631] |
+| 3D RC frame, 400 steps | 42.672 [42.645–42.743] | 4.843 [4.792–4.851] |
+| Consolidation, 800 steps | 0.638 [0.636–0.639] | 0.239 [0.239–0.240] |
+| Shell strip, 40 steps | 0.145 [0.144–0.145] | 0.060 [0.060–0.060] |
 
-Strut was faster on five models. OpenSees was faster on the RW2 wall, by 5.4 s. The frame, pile and consolidation keep their fixture recorders and were timed with the wall-time mode of `run_benchmarks.py`. The wall, 3D frame and shell record only the responses plotted here and were timed by their runners.
+Strut was faster on five models. OpenSees was faster on the RW2 wall, by 5.3 s. The frame, pile and consolidation keep their fixture recorders and were timed with the wall-time mode of `run_benchmarks.py`. The wall, 3D frame and shell record only the responses plotted here and were timed by their runners.
 
 ## Reproduce
 

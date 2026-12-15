@@ -28,6 +28,18 @@ from engine_api.builder.parameters import (
 from ..args import CommandArgs, element_response_index, expect, require
 
 
+def is_plain_parameter(builder: CaseBuilder, tag: Int) -> Bool:
+    ref state = builder.analysis_state
+    return (
+        tag in state.parameter_values
+        and tag not in state.node_parameters
+        and tag not in state.load_parameters
+        and tag not in state.solid_parameters
+        and tag not in state.permeability_parameters
+        and tag not in builder.stochastic.parameters
+    )
+
+
 def define_truss_parameter(mut s: CaseBuilder, tag: Int, id: Int, name: String) raises -> Bool:
     for element in s.input.elements:
         if element.id != id or element.type != "truss":

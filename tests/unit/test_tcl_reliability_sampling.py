@@ -115,3 +115,65 @@ close $fp
         tmp_path / "native",
     )
     assert actual == expected
+
+
+def test_tcl_importance_sampling_observes_parameter_commands_and_traces(tmp_path):
+    script = tmp_path / "sampling.tcl"
+    script.write_text(
+        """model basic -ndm 2
+reliability
+randomVariable 1 normal -mean 2 -stdv 1
+parameter 11 randomVariable 1
+performanceFunction 1 {$par(11)}
+functionEvaluator Tcl
+probabilityTransformation AllIndependent
+randomNumberGenerator CStdLib
+
+set updates 0
+proc countUpdate {command operation} {incr ::updates}
+trace add execution updateParameter enter countUpdate
+
+set reads 0
+set sampled {}
+rename getParamValue strutOriginalGetParamValue
+proc getParamValue {tag} {
+    incr ::reads
+    lappend ::sampled [string trim [strutOriginalGetParamValue $tag]]
+    return 12.5
+}
+
+set writes 0
+proc countWrite {array index operation} {incr ::writes}
+trace add variable par write countWrite
+
+runImportanceSamplingAnalysis samples.out -type saveGvalues -maxNum 2
+puts "COUNTS $updates $reads $writes"
+puts "SAMPLED $sampled"
+"""
+    )
+    completed = subprocess.run(
+        [
+            find_solver(ROOT),
+            "--interactive-tcl",
+            script,
+            "--output",
+            tmp_path / "output",
+            "--replay-mode",
+            "live",
+        ],
+        cwd=tmp_path,
+        check=True,
+        text=True,
+        capture_output=True,
+    )
+    assert "COUNTS 3 2 2" in completed.stdout.splitlines()
+    sampled = next(
+        line for line in completed.stdout.splitlines() if line.startswith("SAMPLED ")
+    )
+    assert len({float(value) for value in sampled.split()[1:]}) == 2
+    assert [
+        float(value) for value in (tmp_path / "samples.out").read_text().split()
+    ] == [
+        12.5,
+        12.5,
+    ]
