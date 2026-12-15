@@ -8,7 +8,7 @@ from solver.run_case.analysis.transient_state import HHTEndpointHistory
 from solver.analysis_failure import analysis_failure
 from tag_types import GeomTransfTag
 from solver.run_case.recorder import RecorderMode, RecorderSampler, records_each_algorithm_update
-from solver.assembly.stiffness_internal_shared import _elem_dir
+from solver.assembly.stiffness_internal_shared import _assembly_filter_accepts_element, _elem_dir
 from solver.assembly.context import (
     ActiveElementLoadState,
     AssemblyModel,
@@ -1887,17 +1887,21 @@ def _assemble_link_filter_pair(
     swap(mats.assembler.values, mats.k_link_all)
     var support_link_all = mats.assembler.support_values.copy()
     swap(mats.assembler.values, mats.k_link_rayleigh)
-    assemble_link_stiffness_native(
-        assembly_model,
-        assembly_state,
-        u,
-        elem_dof_offsets,
-        elem_free_pool,
-        True,
-        mats.assembler,
-        F_link_scratch,
-        skip_participating_sfi_mvlem=True,
-    )
+    if len(mats.assembler.values) == 0:
+        # Still reset the support and element Rayleigh scratch.
+        mats.assembler.zero_matrix()
+    else:
+        assemble_link_stiffness_native(
+            assembly_model,
+            assembly_state,
+            u,
+            elem_dof_offsets,
+            elem_free_pool,
+            True,
+            mats.assembler,
+            F_link_scratch,
+            skip_participating_sfi_mvlem=True,
+        )
     swap(mats.assembler.values, mats.k_link_rayleigh)
     for i in range(len(support_link_all)):
         support_link_all[i] = mats.assembler.support_values[i] - support_link_all[i]
@@ -3212,7 +3216,12 @@ def run_transient_nonlinear(
     zero_values(mats.k_tangent, mats.nnz())
     if need_link_rayleigh_filter:
         zero_values(mats.k_link_all, mats.nnz())
-        zero_values(mats.k_link_rayleigh, mats.nnz())
+        # An empty second filter has a zero tangent. Avoid clearing and
+        # streaming a full matrix of zeros on every committed sweep.
+        for e in range(len(typed_elements)):
+            if _assembly_filter_accepts_element(typed_elements[e], 2):
+                zero_values(mats.k_link_rayleigh, mats.nnz())
+                break
     if need_current_damp_tangent:
         zero_values(mats.k_damp, mats.nnz())
     if mats.use_current_k_damp:
@@ -3684,6 +3693,8 @@ def run_transient_nonlinear(
                 1.0 - integration.mass_weight,
                 integration.endpoint_residual,
             )
+    # Both mass arrays are final here unless a shell updates its mass.
+    mats.prepare_sparse_mass()
     var krylov_history = KrylovHistory()
     var bfgs_history = BFGSHistory()
     var linear_correction: List[Float64] = []
@@ -5506,7 +5517,9 @@ def run_transient_nonlinear(
                         mats.force_beam_committed_tangent,
                         force_beam_column2d_scratch.newmark_tangent,
                     )
-                copy_values(mats.k_comm, mats.assembler.values)
+                # This sweep is complete. With committed damping enabled the
+                # next iteration always assembles a fresh tangent.
+                swap(mats.k_comm, mats.assembler.values)
                 mats.support_k_comm = mats.assembler.support_values.copy()
                 mats.ssp_quad_up_rayleigh.capture_committed(
                     mats.assembler, shell_cache, elem_dof_offsets, elem_free_pool

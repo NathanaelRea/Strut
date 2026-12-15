@@ -17,10 +17,15 @@ on the fly from the arrays exactly as the dense drivers formed `C_ff[i][j]`:
 and the effective Newmark matrix is
 
     K_eff = k_tangent (+ k_zero_length_damp) (+ a1 * C) + a0 * mass.
+
+Most slots of `mass` and `mass_rayleigh` hold +0.0. `prepare_sparse_mass` lists
+the others, so the residual and K_eff skip both arrays: a listed slot uses its
+stored values, and every other slot uses the same products formed with +0.0.
 """
 
 from std.collections import Array, List
 from std.sys import simd_width_of
+from std.memory import bitcast
 from elements.shell4 import SHELL4_MATRIX_SIZE
 
 from solver.run_case.analysis.penalty import PenaltyConstraints
@@ -54,6 +59,20 @@ def _load_slots[width: Int](values: List[Float64], slot: Int) -> SIMD[DType.floa
         return values[slot]
     else:
         return values.unsafe_ptr().unsafe_load[width=width](slot)
+
+
+@always_inline
+def _not_plus_zero(value: Float64) -> Bool:
+    """True unless `value` is +0.0. A -0.0 or a NaN counts as a value."""
+    return bitcast[DType.uint64](value) != 0
+
+
+def _all_finite(values: List[Float64], count: Int) -> Bool:
+    # x - x is +0.0 for a finite x and NaN otherwise.
+    var spread = 0.0
+    for i in range(count):
+        spread += values[i] - values[i]
+    return spread == 0.0
 
 
 struct TransientSparseMatrices(Movable):
@@ -139,6 +158,19 @@ struct TransientSparseMatrices(Movable):
     var has_c_zero_length: Bool
     var has_effective_damping: Bool
     var nodal_inertia_only: Bool
+    # Slots whose mass or Rayleigh mass is not +0.0, in slot order, from
+    # `prepare_sparse_mass`. `mass_row_start` splits the CSR part by row; the
+    # other three lists hold each listed slot's column and two values.
+    var sparse_mass: Bool
+    var sparse_mass_lists_rayleigh: Bool
+    var mass_slots: List[Int]
+    var mass_row_start: List[Int]
+    var mass_entry_col: List[Int]
+    var mass_entry_value: List[Float64]
+    var mass_entry_rayleigh: List[Float64]
+    # 0.0 the compiler cannot fold, so a product with it is formed at run time
+    # exactly as the product with a stored +0.0 is.
+    var plus_zero: Float64
 
     @inline(.never)
     def __deinit__(deinit self):
@@ -220,7 +252,96 @@ struct TransientSparseMatrices(Movable):
         self.has_c_zero_length = False
         self.has_effective_damping = False
         self.nodal_inertia_only = False
+        self.sparse_mass = False
+        self.sparse_mass_lists_rayleigh = False
+        self.mass_slots = []
+        self.mass_row_start = []
+        self.mass_entry_col = []
+        self.mass_entry_value = []
+        self.mass_entry_rayleigh = []
+        self.plus_zero = 0.0
         self.inertia_force.resize(self.pattern.n, 0.0)
+
+    def prepare_sparse_mass(mut self):
+        """List the slots whose mass or Rayleigh mass is not +0.0.
+
+        Call it once `mass` and `mass_rayleigh` are final. It leaves the sparse
+        path off when the masses change during the analysis, or when more
+        than a quarter of the slots would be listed."""
+        self.sparse_mass = False
+        self.mass_slots.clear()
+        self.mass_row_start.clear()
+        self.mass_entry_col.clear()
+        self.mass_entry_value.clear()
+        self.mass_entry_rayleigh.clear()
+        var count = len(self.mass)
+        var has_rayleigh = len(self.mass_rayleigh) == count
+        if (
+            count != self.pattern.value_count()
+            or len(self.updating_shell_masses) > 0
+            or not (has_rayleigh or len(self.mass_rayleigh) == 0)
+        ):
+            return
+        var n = self.pattern.n
+        var limit = count // 4
+        self.mass_row_start.resize(n + 1, 0)
+        for i in range(n):
+            self.mass_row_start[i] = len(self.mass_slots)
+            for s in range(self.pattern.row_start[i], self.pattern.row_start[i + 1]):
+                var rayleigh = self.mass_rayleigh[s] if has_rayleigh else 0.0
+                if _not_plus_zero(self.mass[s]) or _not_plus_zero(rayleigh):
+                    self.mass_slots.append(s)
+                    self.mass_entry_col.append(self.pattern.col_index[s])
+                    self.mass_entry_value.append(self.mass[s])
+                    self.mass_entry_rayleigh.append(rayleigh)
+            if len(self.mass_slots) > limit:
+                break
+        self.mass_row_start[n] = len(self.mass_slots)
+        # Slots past the CSR rows belong to no row, so only K_eff reads them.
+        for s in range(self.pattern.nnz(), count):
+            var rayleigh = self.mass_rayleigh[s] if has_rayleigh else 0.0
+            if _not_plus_zero(self.mass[s]) or _not_plus_zero(rayleigh):
+                self.mass_slots.append(s)
+        if len(self.mass_slots) > limit:
+            self.mass_slots.clear()
+            self.mass_row_start.clear()
+            self.mass_entry_col.clear()
+            self.mass_entry_value.clear()
+            self.mass_entry_rayleigh.clear()
+            return
+        self.sparse_mass = True
+        self.sparse_mass_lists_rayleigh = has_rayleigh
+
+    @always_inline
+    def _sparse_mass_usable(self) -> Bool:
+        return (
+            self.sparse_mass
+            and len(self.updating_shell_masses) == 0
+            and len(self.mass) == self.pattern.value_count()
+            and (
+                self.alpha_m == 0.0
+                or (self.sparse_mass_lists_rayleigh and len(self.mass_rayleigh) == len(self.mass))
+            )
+        )
+
+    @always_inline
+    def _rayleigh_mass_term(self, mass: Float64) -> Float64:
+        """The mass-proportional term that starts C, for one Rayleigh mass."""
+        if self.alpha_m != 0.0:
+            return self.alpha_m * mass
+        return 0.0
+
+    def _first_mass_slot(self, slot: Int) -> Int:
+        """Index of the first listed slot at or after `slot`."""
+        var low = 0
+        var high = len(self.mass_slots)
+        while low < high:
+            var middle = (low + high) // 2
+            if self.mass_slots[middle] < slot:
+                low = middle + 1
+            else:
+                high = middle
+        return low
 
     @always_inline
     def nnz(self) -> Int:
@@ -239,6 +360,20 @@ struct TransientSparseMatrices(Movable):
         var c = SIMD[DType.float64, width](0.0)
         if self.alpha_m != 0.0:
             c = self.alpha_m * _load_slots[width](self.mass_rayleigh, s)
+        return self._damping_after_mass[width](c, s, use_trial_stiffness, include_modal)
+
+    @always_inline
+    def _damping_after_mass[
+        width: Int
+    ](
+        self,
+        mass_term: SIMD[DType.float64, width],
+        s: Int,
+        use_trial_stiffness: Bool,
+        include_modal: Bool,
+    ) -> SIMD[DType.float64, width]:
+        """C at slot `s`, given its mass-proportional term."""
+        var c = mass_term
         if self.beta_k != 0.0:
             if use_trial_stiffness and self.use_current_k_damp:
                 c += self.beta_k * _load_slots[width](self.k_current_damp, s)
@@ -304,20 +439,45 @@ struct TransientSparseMatrices(Movable):
         var workers = element_worker_count(n, self.pattern.nnz(), 131072, threads)
         var out_ptr = unsafe_untrack(residual.unsafe_ptr())
         var inertia_ptr = unsafe_untrack(self.inertia_force.unsafe_ptr())
+        # A skipped slot adds mass * a = ±0.0 to a sum that is never -0.0, so
+        # skipping it changes nothing while every acceleration is finite.
+        var sparse = self._sparse_mass_usable() and _all_finite(a, n)
 
         def assemble(worker: Int) {imm}:
             var has_damping = self.has_effective_damping
             var has_correction = len(self.inertia_mass_correction) > 0
+            var unlisted_mass_term = self._rayleigh_mass_term(self.plus_zero)
             for i in range(n * worker // workers, n * (worker + 1) // workers):
                 var damping = 0.0
                 var inertia = 0.0
                 var begin = self.pattern.row_start[i]
                 var end = self.pattern.row_start[i + 1]
-                for s in range(begin, end):
-                    var col = self.pattern.col_index[s]
+                if sparse:
+                    var first = self.mass_row_start[i]
+                    var last = self.mass_row_start[i + 1]
                     if has_damping:
-                        damping += self.damping_value(s, True) * v[col]
-                    inertia += self.mass[s] * a[col]
+                        var entry = first
+                        var listed = self.mass_slots[entry] if entry < last else end
+                        for s in range(begin, end):
+                            var mass_term = unlisted_mass_term
+                            if s == listed:
+                                mass_term = self._rayleigh_mass_term(
+                                    self.mass_entry_rayleigh[entry]
+                                )
+                                entry += 1
+                                listed = self.mass_slots[entry] if entry < last else end
+                            damping += (
+                                self._damping_after_mass[1](mass_term, s, True, True)
+                                * v[self.pattern.col_index[s]]
+                            )
+                    for entry in range(first, last):
+                        inertia += self.mass_entry_value[entry] * a[self.mass_entry_col[entry]]
+                else:
+                    for s in range(begin, end):
+                        var col = self.pattern.col_index[s]
+                        if has_damping:
+                            damping += self.damping_value(s, True) * v[col]
+                        inertia += self.mass[s] * a[col]
                 # Corrections follow every main mass contribution to this row.
                 if has_correction:
                     for s in range(begin, end):
@@ -398,11 +558,41 @@ struct TransientSparseMatrices(Movable):
         include_zero_length_damp: Bool,
         stiffness_scale: Float64,
     ) -> SIMD[DType.float64, width]:
+        var rayleigh_term = SIMD[DType.float64, width](0.0)
+        if self.has_effective_damping and self.alpha_m != 0.0:
+            rayleigh_term = self.alpha_m * _load_slots[width](self.mass_rayleigh, s)
+        return self._effective_after_mass[width](
+            s,
+            rayleigh_term,
+            mass_scale * _load_slots[width](self.mass, s),
+            mass_scale,
+            damping_scale,
+            include_zero_length_damp,
+            stiffness_scale,
+        )
+
+    @always_inline
+    def _effective_after_mass[
+        width: Int
+    ](
+        self,
+        s: Int,
+        rayleigh_term: SIMD[DType.float64, width],
+        mass_term: SIMD[DType.float64, width],
+        mass_scale: Float64,
+        damping_scale: Float64,
+        include_zero_length_damp: Bool,
+        stiffness_scale: Float64,
+    ) -> SIMD[DType.float64, width]:
+        """K_eff at slot `s`, given `alphaM * mass_rayleigh` and
+        `mass_scale * mass` there."""
         var value = stiffness_scale * _load_slots[width](self.k_tangent, s)
         if include_zero_length_damp:
             value += stiffness_scale * _load_slots[width](self.k_zero_length_damp, s)
         if self.has_effective_damping:
-            value += damping_scale * self._damping_slots[width](s, False, self.modal_damping_matrix)
+            value += damping_scale * self._damping_after_mass[width](
+                rayleigh_term, s, False, self.modal_damping_matrix
+            )
         if damping_scale != 0.0 and len(self.c_trial_material) != 0:
             value += damping_scale * _load_slots[width](self.c_trial_material, s)
         if len(self.lysmer_tangent_damping) > 0:
@@ -413,7 +603,7 @@ struct TransientSparseMatrices(Movable):
         if len(self.m_matrix_link_tangent) != 0:
             value += mass_scale * _load_slots[width](self.m_matrix_link_tangent, s)
             value += damping_scale * _load_slots[width](self.c_matrix_link_tangent, s)
-        value += mass_scale * _load_slots[width](self.mass, s)
+        value += mass_term
         if len(self.penalty.stiffness) > 0:
             value += _load_slots[width](self.penalty.stiffness, s)
         return value
@@ -470,7 +660,9 @@ struct TransientSparseMatrices(Movable):
     ):
         """Form K_eff slot-wise into `k_effective`, on blocks of slots for
         large models. Each slot is formed on its own, so neither the blocks
-        nor the SIMD width change it."""
+        nor the SIMD width change it. With `prepare_sparse_mass`, every slot
+        is first formed with +0.0 for both masses, without reading them, and
+        the listed slots are then formed again from their stored values."""
         var nnz = self.pattern.value_count()
         if len(self.k_effective) != nnz:
             resize_huge(self.k_effective, nnz, 0.0)
@@ -479,10 +671,53 @@ struct TransientSparseMatrices(Movable):
         comptime width = simd_width_of[DType.float64]()
         var effective = unsafe_untrack(self.k_effective.unsafe_ptr())
         var workers = bulk_workers(nnz)
+        var sparse = self._sparse_mass_usable()
+        var unlisted_rayleigh_term = self._rayleigh_mass_term(self.plus_zero)
+        var unlisted_mass_term = a0 * self.plus_zero
 
         def form(worker: Int) {imm}:
             var s = bulk_begin(nnz, worker, workers, width)
             var end = bulk_begin(nnz, worker + 1, workers, width)
+            if sparse:
+                var entry = self._first_mass_slot(s)
+                while s + width <= end:
+                    effective.unsafe_store(
+                        s,
+                        self._effective_after_mass[width](
+                            s,
+                            SIMD[DType.float64, width](unlisted_rayleigh_term),
+                            SIMD[DType.float64, width](unlisted_mass_term),
+                            a0,
+                            a1,
+                            include_zero_length_damp,
+                            stiffness_scale,
+                        ),
+                    )
+                    s += width
+                while s < end:
+                    effective.unsafe_store(
+                        s,
+                        self._effective_after_mass[1](
+                            s,
+                            unlisted_rayleigh_term,
+                            unlisted_mass_term,
+                            a0,
+                            a1,
+                            include_zero_length_damp,
+                            stiffness_scale,
+                        ),
+                    )
+                    s += 1
+                while entry < len(self.mass_slots) and self.mass_slots[entry] < end:
+                    var slot = self.mass_slots[entry]
+                    effective.unsafe_store(
+                        slot,
+                        self._effective_slots[1](
+                            slot, a0, a1, include_zero_length_damp, stiffness_scale
+                        ),
+                    )
+                    entry += 1
+                return
             while s + width <= end:
                 effective.unsafe_store(
                     s,
