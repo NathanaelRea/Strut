@@ -9,6 +9,19 @@ def _cell(claim, case):
         verdict = f"**{verdict}**"
     if "actual" in claim and len(claim["actual"]) == 1:
         return f"{verdict} ({claim['actual'][0]:.8g} vs {claim['expected'][0]:.8g})"
+    if "observed_orders" in claim:
+        return (
+            verdict
+            + " (orders "
+            + ", ".join(f"{v:.4g}" for v in claim["observed_orders"])
+            + ")"
+        )
+    if (
+        claim["verdict"] == "contradicted"
+        and "max_error" in claim
+        and "worst_entry" not in claim
+    ):
+        return f"{verdict} (max error {claim['max_error']:.6g})"
     if "worst_entry" in claim:
         row, col = claim["worst_entry"]["output"], claim["worst_entry"]["input"]
         component = claim["columns"][col]["components"][row]
@@ -32,7 +45,8 @@ def markdown(report):
         "",
         (
             "See [report.json](report.json) for the input history, numerical uncertainty, "
-            "diagnostics and raw observations. A dash indicates no claim for that engine."
+            "diagnostics and raw observations. See [coverage.md](coverage.md) for the "
+            "family and property matrix. A dash indicates no claim for that engine."
         ),
         "",
         "| Case | Claim | " + " | ".join(engines) + " |",

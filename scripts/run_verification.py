@@ -17,31 +17,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "tests"), str(ROOT)]
 
-from verification.audit import CASES, MASS, audit_case, audit_mass
+from verification import catalogue
+from verification.audit import MASS, audit_case, audit_mass
+from verification.coverage import coverage_markdown, inventory_gaps, property_matrix
+from verification.properties import Experiment
 from verification.runner import MODULES, ProbeError, Runner, sha256
 from verification.search import audit_sample, generate
+from verification.suites import FIXED, SUITES, audit_experiment, experiments
 from verification.summary import markdown
-
-
-def inventory_gaps(inventory, records):
-    """Only credit the primary family actually probed, never constituent objects."""
-    observed = {
-        (r["case"]["kind"], r["case"]["family"])
-        for r in records
-        if "execution" not in r["claims"]
-    }
-    gaps = {}
-    for kind, groups in inventory.items():
-        eligible = [row["names"] for row in groups if "excluded_reason" not in row]
-        missing = [
-            names for names in eligible if not any((kind, n) in observed for n in names)
-        ]
-        gaps[kind] = {
-            "eligible": len(eligible),
-            "probed": len(eligible) - len(missing),
-            "unprobed": missing,
-        }
-    return gaps
 
 
 def input_record(case):
@@ -62,11 +45,19 @@ def run_one(runner, case):
     try:
         if case is None:
             claims = audit_mass(runner)
+        elif isinstance(case, Experiment):
+            claims = audit_experiment(case, runner)
         elif case.name.startswith("sample-"):
             claims = audit_sample(case, runner)
         else:
             claims = audit_case(case, runner)
-    except (ProbeError, OSError, ValueError, metadata.PackageNotFoundError) as exc:
+    except (
+        ProbeError,
+        OSError,
+        ValueError,
+        ArithmeticError,
+        metadata.PackageNotFoundError,
+    ) as exc:
         claims = {"execution": {"verdict": "execution_error", "reason": str(exc)}}
     canonical = json.dumps(description, sort_keys=True, allow_nan=False).encode()
     return {
@@ -86,9 +77,17 @@ def report_case(engine, record):
         print(f"  {claims['execution']['reason']}", file=sys.stderr)
     for label, check in claims.items():
         if check["verdict"] == "contradicted" and "actual" in check:
-            print(f"  {label} observed {check['actual']} versus {check['expected']}")
+            index = max(
+                range(len(check["actual"])),
+                key=lambda i: abs(check["actual"][i] - check["expected"][i]),
+            )
+            print(
+                f"  {label}[{index}] observed {check['actual'][index]:.9g} versus {check['expected'][index]:.9g}"
+            )
     if "reduced" in claims.get("trial_replacement", {}):
-        original = len(record["case"]["prefix"]) // 2
+        description = record["case"]
+        history = description if "prefix" in description else description["parameters"]
+        original = len(history["prefix"]) // 2
         reduced = len(claims["trial_replacement"]["reduced"]["case"]["prefix"]) // 2
         print(f"  Reproduced with {reduced} of {original} trial/commit pairs")
 
@@ -105,7 +104,7 @@ def provenance():
         *sorted((ROOT / "tests/verification").glob("*.py")),
     ]
     return {
-        "schema": 1,
+        "schema": 2,
         "strut_revision": head,
         "platform": platform.platform(),
         "python": sys.version,
@@ -124,7 +123,7 @@ def main(argv=None):
     parser.add_argument("--engine", choices=[*MODULES, "both"], default="both")
     parser.add_argument(
         "--case",
-        choices=[*CASES, MASS],
+        choices=list(FIXED),
         action="append",
         help="Repeat for multiple fixed cases. Defaults to all unless sampling.",
     )
@@ -135,6 +134,29 @@ def main(argv=None):
     parser.add_argument(
         "--inventory", type=Path, help="Include gaps against command_coverage.py JSON."
     )
+    parser.add_argument(
+        "--suite",
+        choices=list(SUITES),
+        action="append",
+        help="Select a suite. Repeat to combine suites.",
+    )
+    parser.add_argument(
+        "--random",
+        type=int,
+        default=0,
+        metavar="N",
+        help="Generate N random experiments per selected mechanics suite.",
+    )
+    parser.add_argument(
+        "--with-fixed",
+        action="store_true",
+        help="Also include fixed cases when drawing generated samples.",
+    )
+    parser.add_argument(
+        "--catalogue",
+        action="store_true",
+        help="Generate trial histories for eligible fixture-backed materials. Requires --inventory.",
+    )
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument(
         "--samples", type=int, default=0, help="Number of generated uniaxial histories."
@@ -144,28 +166,62 @@ def main(argv=None):
     )
     args = parser.parse_args(argv)
     if args.list:
-        for case in [*CASES.values(), None]:
-            info = input_record(case)
-            print(f"{info['name']:21} {info['kind']:18} {info['family']}")
+        for suite in args.suite or SUITES:
+            for case in SUITES[suite]:
+                info = input_record(case)
+                print(
+                    f"{suite:12} {info['name']:40} {info['kind']:18} {info['family']}"
+                )
         return 0
-    if args.samples < 0:
-        parser.error("--samples must be nonnegative")
+    if args.samples < 0 or args.random < 0:
+        parser.error("Sample counts must be nonnegative")
+    if args.random and args.suite and set(args.suite) == {"pilot"}:
+        parser.error("Use --samples for the pilot history generator")
+    if args.catalogue and not args.inventory:
+        parser.error("--catalogue requires --inventory")
     inventory = None
     if args.inventory:
         try:
             inventory = json.loads(args.inventory.read_text())
             inventory_gaps(inventory, [])
+            if args.catalogue and "uniaxialMaterial" not in inventory:
+                raise ValueError("Missing uniaxialMaterial inventory")
         except (ValueError, KeyError, TypeError, AttributeError, OSError) as exc:
             parser.error(f"Invalid inventory: {exc}")
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
     output = args.output or ROOT / "build/verification" / stamp
     if output.exists() and (not output.is_dir() or any(output.iterdir())):
         parser.error(f"Evidence directory must be empty: {output}")
-    output.mkdir(parents=True, exist_ok=True)
-    names = args.case or ([] if args.samples else [*CASES, MASS])
-    cases = [CASES.get(n) for n in dict.fromkeys(names)]
+    generated = args.samples or args.random or args.catalogue
+    suites = args.suite or (
+        [] if args.case and not (args.random or args.with_fixed) else list(SUITES)
+    )
+    cases = list(
+        experiments(
+            suites,
+            args.case or [],
+            args.seed,
+            args.random,
+            include_fixed=args.with_fixed
+            or not generated
+            or bool(args.suite and not args.random),
+        )
+    )
     cases.extend(generate(args.seed, args.samples))
-    report = {**provenance(), "seed": args.seed, "samples": args.samples, "engines": {}}
+    if args.catalogue:
+        selected = list(catalogue.generate(args.seed, inventory))
+        if not selected:
+            parser.error("Inventory has no eligible material seeds")
+        cases.extend(selected)
+    output.mkdir(parents=True, exist_ok=True)
+    report = {
+        **provenance(),
+        "seed": args.seed,
+        "samples": args.samples,
+        "random_per_suite": args.random,
+        "catalogue": args.catalogue,
+        "engines": {},
+    }
     if args.inventory:
         report["inventory_sha256"] = sha256(args.inventory)
     engines = list(MODULES) if args.engine == "both" else [args.engine]
@@ -182,6 +238,7 @@ def main(argv=None):
             "binaries": runner.binaries,
             "environment": runner.environment,
             "cases": rows,
+            "property_matrix": property_matrix(rows, inventory),
         }
         if inventory is not None:
             result["coverage"] = inventory_gaps(inventory, rows)
@@ -189,6 +246,9 @@ def main(argv=None):
     report["totals"] = dict(totals)
     path = output / "report.json"
     path.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
+    (output / "coverage.md").write_text(
+        coverage_markdown(report["engines"]), encoding="utf-8"
+    )
     (output / "summary.md").write_text(markdown(report), encoding="utf-8")
     print("  ".join(f"{key}={value}" for key, value in sorted(totals.items())))
     print(f"Evidence in {path}")

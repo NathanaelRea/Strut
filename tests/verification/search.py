@@ -61,11 +61,11 @@ def control(case: Case) -> Case:
     return replace(case, prefix=tuple(prefix))
 
 
-def reduce_pairs(case: Case, preserves) -> Case:
+def reduce_pairs(case: Case, preserves, *, keep=0) -> Case:
     """Delete whole pairs until no single deletion preserves the given witness."""
-    width = len(case.prefix) // 2
+    width = len(case.prefix) // 2 - keep
     while width:
-        for start in range(0, len(case.prefix) - 2 * width + 1, 2):
+        for start in range(2 * keep, len(case.prefix) - 2 * width + 1, 2):
             candidate = replace(
                 case, prefix=case.prefix[:start] + case.prefix[start + 2 * width :]
             )
@@ -90,7 +90,7 @@ def replacement(case: Case, runner: Runner) -> dict:
     return {"control": asdict(reference), **compare(*responses)}
 
 
-def _signature(check: dict, case: Case):
+def _signature(check: dict, case: Case, *, bilinear: bool):
     if check["verdict"] != "contradicted":
         return None
     # Preserve the signed discrepancy, affected components and final branch
@@ -100,6 +100,8 @@ def _signature(check: dict, case: Case):
     for a, b in zip(check["actual"], check["expected"]):
         tol = check["atol"] + check["rtol"] * abs(b)
         signs.append(1 if a - b > tol else -1 if b - a > tol else 0)
+    if not bilinear:
+        return signs
     return signs, [
         arm[1] > 0.5 * modulus for arm in (check["actual"], check["expected"])
     ]
@@ -107,28 +109,36 @@ def _signature(check: dict, case: Case):
 
 def audit_sample(case: Case, runner: Runner) -> dict:
     claims = audit_case(case, runner)
+    claims["trial_replacement"] = audit_replacement(case, runner, bilinear=True)
+    return claims
+
+
+def audit_replacement(case: Case, runner: Runner, *, bilinear=False, keep=0) -> dict:
     check = replacement(case, runner)
-    claims["trial_replacement"] = check
-    signature = _signature(check, case)
+    signature = _signature(check, case, bilinear=bilinear)
     if signature is not None:
 
         def preserves(candidate):
-            return _signature(replacement(candidate, runner), candidate) == signature
+            return (
+                _signature(replacement(candidate, runner), candidate, bilinear=bilinear)
+                == signature
+            )
 
-        minimal = reduce_pairs(case, preserves)
+        minimal = reduce_pairs(case, preserves, keep=keep)
         first = len(runner.observations)
         final = replacement(minimal, runner)
-        if _signature(final, minimal) == signature:
+        if _signature(final, minimal, bilinear=bilinear) == signature:
             check["reduced"] = {
                 "case": asdict(minimal),
                 "comparison": final,
                 "first_observation": first,
                 "trial_deck": deck_path(script_for(minimal, minimal.x)),
                 "control_deck": deck_path(script_for(control(minimal), minimal.x)),
-                "checks": audit_case(minimal, runner),
             }
+            if bilinear:
+                check["reduced"]["checks"] = audit_case(minimal, runner)
         else:
             check.update(
                 verdict="inconclusive", reason="Reduced witness did not reproduce."
             )
-    return claims
+    return check

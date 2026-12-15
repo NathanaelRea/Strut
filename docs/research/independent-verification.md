@@ -1,12 +1,12 @@
 # Independent mathematical verification for Strut and OpenSees
 
-The [runnable pilot](../verification.md) implements the initial tangent, state and equation checks from phases 0 and 1 below. The remaining phases describe future work.
+The [runnable suite](../verification.md) now includes tangent and trial-state checks, analytical structural tests, randomized material histories and a manufactured solution. See [measured results and current limits](../verification-mechanics.md) for the implementation status. The roadmap below preserves the original research proposal.
 
 **Recommendation.** Start with a CPU-only runner that asks three questions of each engine separately. Does the reported tangent differentiate the response actually returned? Does the result depend on a trial that was never accepted? Does an independent equation or physical constraint predict the same response? All three checks belong in the first release.
 
 The [reproducible experiments](verification-probes.md) show why. In both engines the JankowskiImpact tangent has the opposite sign to the derivative, a superseded Hardening trial changes a later stress, and grouping parallel springs changes their stiffness by 50% even though both assembled tangents match their force slopes. An initial surface-mass eigenvalue check favors Strut. At first yield a stable centered slope is meaningless as a classical derivative. These small counterexamples cover different failure modes before investing in a general framework.
 
-Keep [3.8.0 parity](../harness.md) authoritative for **compatibility**. Leave the solver, parity tolerances, references, and suspected-bug behavior unchanged. The work here is a proposal and pilot, with a [review of established V&V methods and package practice](mechanics-verification-sources.md). It makes no experimental validation claims.
+Keep [3.8.0 parity](../harness.md) authoritative for **compatibility**. Leave the solver, parity tolerances, references, and suspected-bug behavior unchanged. The original proposal includes a [review of established V&V methods and package practice](mechanics-verification-sources.md). It makes no experimental validation claims.
 
 ## Decide exactly what failed
 

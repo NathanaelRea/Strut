@@ -1,5 +1,7 @@
 # Independent verification results
 
+For the extended suites and catalogue, see [independent mechanics results](verification-mechanics.md).
+
 The pilot found four discrepancies shared by Strut and OpenSees 3.8.0. Two involved reported tangents, one involved trial history, and one involved grouping parallel springs. A fifth check, the initial eigenvalue of a system with surface mass, failed only in OpenSees.
 
 **A correct tangent can coexist with an incorrect force.** Grouping the first two of four parallel springs changed the stiffness from 600 to 900 in both engines. Both tangents matched their measured force slopes. The independent check caught the discrepancy because regrouping leaves the sum of the spring energies unchanged.
@@ -67,10 +69,10 @@ puts "ROW [stressUniaxialTest] [tangUniaxialTest]"
 
 The run used [Strut and verifier revision 703a2ae9](https://github.com/NathanaelRea/Strut/commit/703a2ae9ac5e9359f5fa673503e45a42b5440132), the locked OpenSees 3.8.0 Tcl binary and OpenSeesPy 3.8.0.0 on Linux x86-64 with Python 3.12.15 and NumPy 2.4.2. The runner limited OpenBLAS and OpenMP to one thread each and selected the Haswell OpenBLAS kernel.
 
-Follow the [build and installation instructions](verification.md#run-the-pilot), then run both commands from the repository root.
+Follow the [build and installation instructions](verification.md#run-the-pilot), then run both commands from the repository root. At the original revision, omit `--suite pilot` because the pilot was the only fixed suite.
 
 ```sh
-uv run scripts/run_verification.py
+uv run scripts/run_verification.py --suite pilot
 uv run scripts/run_verification.py --samples 12 --seed 42
 ```
 
