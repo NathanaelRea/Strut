@@ -4,7 +4,7 @@
 
 Measured 2026-12-15 on AMD Ryzen 7 9800X3D 8-Core Processor (8 cores), OpenSees 3.8.0, Mojo 1.2.0 (2016d0cd).
 
-Strut revision `bdf3648d`.
+Strut revision `b3938d62`.
 
 Times are median wall times from process startup through input processing, analysis and recorder output. JSON-authored cases use JSON in Strut and emitted Tcl in OpenSees.
 
@@ -14,10 +14,10 @@ OpenSees ran with `OPENBLAS_NUM_THREADS=1` and `OMP_NUM_THREADS=1`.
 
 | Model | Free DOFs | opensees | strut | strut-8 |
 | --- | ---: | ---: | ---: | ---: |
-| `megatall_model1_40steps` | 162,624 | 1093.9 s | 26.5 s (**41.3x faster**) | 9.69 s (**112.9x faster**) |
-| `rc_frame3d_force_5x5x8` | 1,728 | 5.63 s | 0.617 s (**9.1x faster**) | 0.258 s (**21.9x faster**) |
-| `rc_frame3d_disp_pdelta_5x5x8` | 1,728 | 5.85 s | 0.602 s (**9.7x faster**) | 0.237 s (**24.7x faster**) |
-| Validation suite, 53 comparable cases |  | 579.5 s | 305.6 s (**1.9x faster**) | 268.2 s (**2.2x faster**) |
+| `megatall_model1_40steps` | 162,624 | 1093.9 s | 26.6 s (**41.1x faster**) | 9.79 s (**111.7x faster**) |
+| `rc_frame3d_force_5x5x8` | 1,728 | 5.63 s | 0.604 s (**9.3x faster**) | 0.243 s (**23.2x faster**) |
+| `rc_frame3d_disp_pdelta_5x5x8` | 1,728 | 5.85 s | 0.608 s (**9.6x faster**) | 0.249 s (**23.5x faster**) |
+| Validation suite, 53 comparable cases |  | 579.5 s | 215.8 s (**2.7x faster**) | 180.0 s (**3.2x faster**) |
 
 ## Large models
 
@@ -36,11 +36,11 @@ config:
 ---
 xychart-beta
     title "megatall_model1_40steps"
-    x-axis ["opensees", "strut (41.3x faster)", "strut-8 (112.9x faster)"]
+    x-axis ["opensees", "strut (41.1x faster)", "strut-8 (111.7x faster)"]
     y-axis "Wall time (s)" 0 --> 1203
     bar [1093.908, 0, 0]
-    bar [0, 26.472, 0]
-    bar [0, 0, 9.686]
+    bar [0, 26.609, 0]
+    bar [0, 0, 9.794]
     bar [0, 0, 0]
 ```
 
@@ -112,11 +112,11 @@ config:
 ---
 xychart-beta
     title "rc_frame3d_force_5x5x8"
-    x-axis ["opensees", "strut (9.1x faster)", "strut-8 (21.9x faster)"]
+    x-axis ["opensees", "strut (9.3x faster)", "strut-8 (23.2x faster)"]
     y-axis "Wall time (s)" 0 --> 6.19
     bar [5.629, 0, 0]
-    bar [0, 0.617, 0]
-    bar [0, 0, 0.258]
+    bar [0, 0.604, 0]
+    bar [0, 0, 0.243]
     bar [0, 0, 0]
 ```
 
@@ -135,11 +135,11 @@ config:
 ---
 xychart-beta
     title "rc_frame3d_disp_pdelta_5x5x8"
-    x-axis ["opensees", "strut (9.7x faster)", "strut-8 (24.7x faster)"]
+    x-axis ["opensees", "strut (9.6x faster)", "strut-8 (23.5x faster)"]
     y-axis "Wall time (s)" 0 --> 6.44
     bar [5.851, 0, 0]
-    bar [0, 0.602, 0]
-    bar [0, 0, 0.237]
+    bar [0, 0.608, 0]
+    bar [0, 0, 0.249]
     bar [0, 0, 0]
 ```
 
@@ -166,38 +166,38 @@ xychart-beta
     x-axis ["​", "1", "​​", "​​​", "​​​​", "2", "​​​​​", "​​​​​​", "​​​​​​​", "3", "​​​​​​​​", "​​​​​​​​​", "​​​​​​​​​​", "4", "​​​​​​​​​​​", "​​​​​​​​​​​​", "​​​​​​​​​​​​​", "5", "​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​", "6", "​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​​", "7", "​​​​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​​​​​", "8", "​​​​​​​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​​​​​​​​", "9", "​​​​​​​​​​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​​​​​​​​​​​", "10", "​​​​​​​​​​​​​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​", "11", "​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​", "12", "​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​", "13", "​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​", "14", "​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​", "15", "​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​", "16", "​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​", "17", "​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​", "18", "​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​", "19", "​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​", "20", "​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​", "21", "​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​", "22", "​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​", "23", "​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​", "24", "​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​", "25", "​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​"]
     y-axis "Wall time (s)" 0 --> 24.6
     bar "opensees" [22.354, 0, 0, 0, 8.196, 0, 0, 0, 7.967, 0, 0, 0, 6.449, 0, 0, 0, 6.051, 0, 0, 0, 4.791, 0, 0, 0, 3.460, 0, 0, 0, 3.332, 0, 0, 0, 3.068, 0, 0, 0, 3.015, 0, 0, 0, 2.881, 0, 0, 0, 2.577, 0, 0, 0, 2.521, 0, 0, 0, 2.448, 0, 0, 0, 2.270, 0, 0, 0, 2.200, 0, 0, 0, 2.182, 0, 0, 0, 2.173, 0, 0, 0, 2.164, 0, 0, 0, 2.109, 0, 0, 0, 1.836, 0, 0, 0, 1.505, 0, 0, 0, 1.485, 0, 0, 0, 1.478, 0, 0, 0, 1.463, 0, 0]
-    bar "strut" [0, 6.127, 0, 0, 0, 1.463, 0, 0, 0, 2.081, 0, 0, 0, 0.365, 0, 0, 0, 0.304, 0, 0, 0, 0.264, 0, 0, 0, 0.507, 0, 0, 0, 0.485, 0, 0, 0, 0.563, 0, 0, 0, 0.545, 0, 0, 0, 0.525, 0, 0, 0, 0.397, 0, 0, 0, 0.399, 0, 0, 0, 0.173, 0, 0, 0, 0.144, 0, 0, 0, 0.431, 0, 0, 0, 0.135, 0, 0, 0, 0.415, 0, 0, 0, 0.139, 0, 0, 0, 0.136, 0, 0, 0, 0.103, 0, 0, 0, 0.113, 0, 0, 0, 0.100, 0, 0, 0, 0.112, 0, 0, 0, 0.100, 0]
-    bar "strut-8" [0, 0, 4.661, 0, 0, 0, 0.570, 0, 0, 0, 1.431, 0, 0, 0, 0.218, 0, 0, 0, 0.144, 0, 0, 0, 0.129, 0, 0, 0, 0.208, 0, 0, 0, 0.194, 0, 0, 0, 0.246, 0, 0, 0, 0.329, 0, 0, 0, 0.239, 0, 0, 0, 0.166, 0, 0, 0, 0.184, 0, 0, 0, 0.104, 0, 0, 0, 0.074, 0, 0, 0, 0.213, 0, 0, 0, 0.071, 0, 0, 0, 0.201, 0, 0, 0, 0.075, 0, 0, 0, 0.072, 0, 0, 0, 0.043, 0, 0, 0, 0.073, 0, 0, 0, 0.059, 0, 0, 0, 0.077, 0, 0, 0, 0.061]
+    bar "strut" [0, 6.152, 0, 0, 0, 1.436, 0, 0, 0, 2.089, 0, 0, 0, 0.355, 0, 0, 0, 0.299, 0, 0, 0, 0.259, 0, 0, 0, 0.507, 0, 0, 0, 0.489, 0, 0, 0, 0.566, 0, 0, 0, 0.556, 0, 0, 0, 0.532, 0, 0, 0, 0.402, 0, 0, 0, 0.400, 0, 0, 0, 0.169, 0, 0, 0, 0.137, 0, 0, 0, 0.432, 0, 0, 0, 0.132, 0, 0, 0, 0.415, 0, 0, 0, 0.137, 0, 0, 0, 0.133, 0, 0, 0, 0.101, 0, 0, 0, 0.111, 0, 0, 0, 0.098, 0, 0, 0, 0.109, 0, 0, 0, 0.098, 0]
+    bar "strut-8" [0, 0, 4.640, 0, 0, 0, 0.567, 0, 0, 0, 1.456, 0, 0, 0, 0.157, 0, 0, 0, 0.138, 0, 0, 0, 0.123, 0, 0, 0, 0.198, 0, 0, 0, 0.192, 0, 0, 0, 0.248, 0, 0, 0, 0.312, 0, 0, 0, 0.238, 0, 0, 0, 0.169, 0, 0, 0, 0.174, 0, 0, 0, 0.096, 0, 0, 0, 0.073, 0, 0, 0, 0.212, 0, 0, 0, 0.073, 0, 0, 0, 0.200, 0, 0, 0, 0.073, 0, 0, 0, 0.072, 0, 0, 0, 0.043, 0, 0, 0, 0.071, 0, 0, 0, 0.059, 0, 0, 0, 0.071, 0, 0, 0, 0.062]
     bar [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
 ```
 
 | # | Case | opensees | strut | strut-8 | Strut is |
 | --- | --- | ---: | ---: | ---: | ---: |
-| 1 | `ex8_genericframe3d_analyze_static_cycle` | 22.4 s | 6.13 s | 4.66 s | 4.8x faster |
-| 2 | `ex8_genericframe3d_analyze_dynamic_sine_uniform` | 8.20 s | 1.46 s | 0.570 s | 14.4x faster |
-| 3 | `ex8_genericframe3d_analyze_static_push` | 7.97 s | 2.08 s | 1.43 s | 5.6x faster |
-| 4 | `ex5_frame2d_analyze_static_cycle` | 6.45 s | 0.365 s | 0.218 s | 29.5x faster |
-| 5 | `ex6_genericframe2d_analyze_static_cycle` | 6.05 s | 0.304 s | 0.144 s | 42.1x faster |
-| 6 | `ex5_frame2d_analyze_dynamic_sine_uniform` | 4.79 s | 0.264 s | 0.129 s | 37.2x faster |
-| 7 | `ex7_frame3d_analyze_dynamic_eq_bidirect` | 3.46 s | 0.507 s | 0.208 s | 16.7x faster |
-| 8 | `ex7_frame3d_analyze_dynamic_eq_uniform` | 3.33 s | 0.485 s | 0.194 s | 17.1x faster |
-| 9 | `ex8_genericframe3d_analyze_dynamic_eq_bidirect` | 3.07 s | 0.563 s | 0.246 s | 12.5x faster |
-| 10 | `ex7_frame3d_analyze_static_cycle` | 3.01 s | 0.545 s | 0.329 s | 9.2x faster |
-| 11 | `ex8_genericframe3d_analyze_dynamic_eq_uniform` | 2.88 s | 0.525 s | 0.239 s | 12.0x faster |
-| 12 | `ex7_frame3d_analyze_dynamic_sine_multiplesupport` | 2.58 s | 0.397 s | 0.166 s | 15.5x faster |
-| 13 | `ex7_frame3d_analyze_dynamic_eq_multiplesupport` | 2.52 s | 0.399 s | 0.184 s | 13.7x faster |
-| 14 | `ex5_frame2d_analyze_static_push` | 2.45 s | 0.173 s | 0.104 s | 23.4x faster |
-| 15 | `ex6_genericframe2d_analyze_dynamic_eq_uniform` | 2.27 s | 0.144 s | 0.074 s | 30.6x faster |
-| 16 | `ex8_genericframe3d_analyze_dynamic_eq_multiplesupport` | 2.20 s | 0.431 s | 0.213 s | 10.3x faster |
-| 17 | `ex5_frame2d_eq_uniform_rc_fiber` | 2.18 s | 0.135 s | 0.071 s | 30.9x faster |
-| 18 | `ex8_genericframe3d_analyze_dynamic_sine_multiplesupport` | 2.17 s | 0.415 s | 0.201 s | 10.8x faster |
-| 19 | `ex6_genericframe2d_analyze_dynamic_eq_bidirect` | 2.16 s | 0.139 s | 0.075 s | 28.7x faster |
-| 20 | `ex5_frame2d_analyze_dynamic_eq_bidirect` | 2.11 s | 0.136 s | 0.072 s | 29.2x faster |
-| 21 | `ex6_genericframe2d_analyze_static_push` | 1.84 s | 0.103 s | 0.043 s | 42.5x faster |
-| 22 | `ex6_genericframe2d_analyze_dynamic_eq_multiplesupport` | 1.51 s | 0.113 s | 0.073 s | 20.7x faster |
-| 23 | `ex5_frame2d_analyze_dynamic_sine_multiplesupport` | 1.49 s | 0.100 s | 0.059 s | 25.0x faster |
-| 24 | `ex5_frame2d_analyze_dynamic_eq_multiplesupport` | 1.48 s | 0.112 s | 0.077 s | 19.2x faster |
-| 25 | `ex6_genericframe2d_analyze_dynamic_sine_multiplesupport` | 1.46 s | 0.100 s | 0.061 s | 24.0x faster |
+| 1 | `ex8_genericframe3d_analyze_static_cycle` | 22.4 s | 6.15 s | 4.64 s | 4.8x faster |
+| 2 | `ex8_genericframe3d_analyze_dynamic_sine_uniform` | 8.20 s | 1.44 s | 0.567 s | 14.5x faster |
+| 3 | `ex8_genericframe3d_analyze_static_push` | 7.97 s | 2.09 s | 1.46 s | 5.5x faster |
+| 4 | `ex5_frame2d_analyze_static_cycle` | 6.45 s | 0.355 s | 0.157 s | 41.0x faster |
+| 5 | `ex6_genericframe2d_analyze_static_cycle` | 6.05 s | 0.299 s | 0.138 s | 43.7x faster |
+| 6 | `ex5_frame2d_analyze_dynamic_sine_uniform` | 4.79 s | 0.259 s | 0.123 s | 39.0x faster |
+| 7 | `ex7_frame3d_analyze_dynamic_eq_bidirect` | 3.46 s | 0.507 s | 0.198 s | 17.4x faster |
+| 8 | `ex7_frame3d_analyze_dynamic_eq_uniform` | 3.33 s | 0.489 s | 0.192 s | 17.4x faster |
+| 9 | `ex8_genericframe3d_analyze_dynamic_eq_bidirect` | 3.07 s | 0.566 s | 0.248 s | 12.4x faster |
+| 10 | `ex7_frame3d_analyze_static_cycle` | 3.01 s | 0.556 s | 0.312 s | 9.7x faster |
+| 11 | `ex8_genericframe3d_analyze_dynamic_eq_uniform` | 2.88 s | 0.532 s | 0.238 s | 12.1x faster |
+| 12 | `ex7_frame3d_analyze_dynamic_sine_multiplesupport` | 2.58 s | 0.402 s | 0.169 s | 15.2x faster |
+| 13 | `ex7_frame3d_analyze_dynamic_eq_multiplesupport` | 2.52 s | 0.400 s | 0.174 s | 14.5x faster |
+| 14 | `ex5_frame2d_analyze_static_push` | 2.45 s | 0.169 s | 0.096 s | 25.6x faster |
+| 15 | `ex6_genericframe2d_analyze_dynamic_eq_uniform` | 2.27 s | 0.137 s | 0.073 s | 31.3x faster |
+| 16 | `ex8_genericframe3d_analyze_dynamic_eq_multiplesupport` | 2.20 s | 0.432 s | 0.212 s | 10.4x faster |
+| 17 | `ex5_frame2d_eq_uniform_rc_fiber` | 2.18 s | 0.132 s | 0.073 s | 29.9x faster |
+| 18 | `ex8_genericframe3d_analyze_dynamic_sine_multiplesupport` | 2.17 s | 0.415 s | 0.200 s | 10.9x faster |
+| 19 | `ex6_genericframe2d_analyze_dynamic_eq_bidirect` | 2.16 s | 0.137 s | 0.073 s | 29.5x faster |
+| 20 | `ex5_frame2d_analyze_dynamic_eq_bidirect` | 2.11 s | 0.133 s | 0.072 s | 29.2x faster |
+| 21 | `ex6_genericframe2d_analyze_static_push` | 1.84 s | 0.101 s | 0.043 s | 42.5x faster |
+| 22 | `ex6_genericframe2d_analyze_dynamic_eq_multiplesupport` | 1.51 s | 0.111 s | 0.071 s | 21.3x faster |
+| 23 | `ex5_frame2d_analyze_dynamic_sine_multiplesupport` | 1.49 s | 0.098 s | 0.059 s | 25.0x faster |
+| 24 | `ex5_frame2d_analyze_dynamic_eq_multiplesupport` | 1.48 s | 0.109 s | 0.071 s | 20.9x faster |
+| 25 | `ex6_genericframe2d_analyze_dynamic_sine_multiplesupport` | 1.46 s | 0.098 s | 0.062 s | 23.6x faster |
 
 ### Practical and geotechnical examples
 
@@ -217,22 +217,22 @@ xychart-beta
     x-axis ["​", "1", "​​", "​​​", "​​​​", "2", "​​​​​", "​​​​​​", "​​​​​​​", "3", "​​​​​​​​", "​​​​​​​​​", "​​​​​​​​​​", "4", "​​​​​​​​​​​", "​​​​​​​​​​​​", "​​​​​​​​​​​​​", "5", "​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​", "6", "​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​​", "7", "​​​​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​​​​​", "8", "​​​​​​​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​​​​​​​​", "9", "​​​​​​​​​​​​​​​​​​​​​​​​​​"]
     y-axis "Wall time (s)" 0 --> 45.4
     bar "opensees" [41.292, 0, 0, 0, 32.518, 0, 0, 0, 32.456, 0, 0, 0, 31.638, 0, 0, 0, 11.192, 0, 0, 0, 10.639, 0, 0, 0, 10.276, 0, 0, 0, 2.401, 0, 0, 0, 1.183, 0, 0]
-    bar "strut" [0, 32.561, 0, 0, 0, 12.714, 0, 0, 0, 12.543, 0, 0, 0, 18.391, 0, 0, 0, 9.244, 0, 0, 0, 1.913, 0, 0, 0, 2.088, 0, 0, 0, 0.878, 0, 0, 0, 0.597, 0]
-    bar "strut-8" [0, 0, 28.854, 0, 0, 0, 9.551, 0, 0, 0, 9.578, 0, 0, 0, 7.541, 0, 0, 0, 1.976, 0, 0, 0, 1.248, 0, 0, 0, 1.236, 0, 0, 0, 0.872, 0, 0, 0, 0.592]
+    bar "strut" [0, 31.473, 0, 0, 0, 12.505, 0, 0, 0, 12.582, 0, 0, 0, 18.192, 0, 0, 0, 9.278, 0, 0, 0, 1.920, 0, 0, 0, 2.098, 0, 0, 0, 0.872, 0, 0, 0, 0.593, 0]
+    bar "strut-8" [0, 0, 28.365, 0, 0, 0, 9.457, 0, 0, 0, 9.593, 0, 0, 0, 7.554, 0, 0, 0, 1.971, 0, 0, 0, 1.258, 0, 0, 0, 1.251, 0, 0, 0, 0.873, 0, 0, 0, 0.593]
     bar [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
 ```
 
 | # | Case | opensees | strut | strut-8 | Strut is |
 | --- | --- | ---: | ---: | ---: | ---: |
-| 1 | `effective_stress_slope` | 41.3 s | 32.6 s | 28.9 s | 1.4x faster |
-| 2 | `total_stress_depend` | 32.5 s | 12.7 s | 9.55 s | 3.4x faster |
-| 3 | `total_stress_depend_envelope` | 32.5 s | 12.5 s | 9.58 s | 3.4x faster |
-| 4 | `effective_stress_column` | 31.6 s | 18.4 s | 7.54 s | 4.2x faster |
-| 5 | `excavation` | 11.2 s | 9.24 s | 1.98 s | 5.7x faster |
-| 6 | `total_stress_single` | 10.6 s | 1.91 s | 1.25 s | 8.5x faster |
-| 7 | `total_stress_independ` | 10.3 s | 2.09 s | 1.24 s | 8.3x faster |
-| 8 | `mrf_dynamic_concentrated` | 2.40 s | 0.878 s | 0.872 s | 2.8x faster |
-| 9 | `mrf_panel_zone_pushover` | 1.18 s | 0.597 s | 0.592 s | 2.0x faster |
+| 1 | `effective_stress_slope` | 41.3 s | 31.5 s | 28.4 s | 1.5x faster |
+| 2 | `total_stress_depend` | 32.5 s | 12.5 s | 9.46 s | 3.4x faster |
+| 3 | `total_stress_depend_envelope` | 32.5 s | 12.6 s | 9.59 s | 3.4x faster |
+| 4 | `effective_stress_column` | 31.6 s | 18.2 s | 7.55 s | 4.2x faster |
+| 5 | `excavation` | 11.2 s | 9.28 s | 1.97 s | 5.7x faster |
+| 6 | `total_stress_single` | 10.6 s | 1.92 s | 1.26 s | 8.5x faster |
+| 7 | `total_stress_independ` | 10.3 s | 2.10 s | 1.25 s | 8.2x faster |
+| 8 | `mrf_dynamic_concentrated` | 2.40 s | 0.872 s | 0.873 s | 2.8x faster |
+| 9 | `mrf_panel_zone_pushover` | 1.18 s | 0.593 s | 0.593 s | 2.0x faster |
 
 ### OpenSees source examples and verification
 
@@ -252,24 +252,24 @@ xychart-beta
     x-axis ["​", "1", "​​", "​​​", "​​​​", "2", "​​​​​", "​​​​​​", "​​​​​​​", "3", "​​​​​​​​", "​​​​​​​​​", "​​​​​​​​​​", "4", "​​​​​​​​​​​", "​​​​​​​​​​​​", "​​​​​​​​​​​​​", "5", "​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​", "6", "​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​​", "7", "​​​​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​​​​​", "8", "​​​​​​​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​​​​​​​​", "9", "​​​​​​​​​​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​​​​​​​​​​​", "10", "​​​​​​​​​​​​​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​", "​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​", "11", "​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​​"]
     y-axis "Wall time (s)" 0 --> 181
     bar "opensees" [164.529, 0, 0, 0, 35.561, 0, 0, 0, 21.694, 0, 0, 0, 12.487, 0, 0, 0, 11.887, 0, 0, 0, 6.327, 0, 0, 0, 3.033, 0, 0, 0, 2.876, 0, 0, 0, 2.831, 0, 0, 0, 1.274, 0, 0, 0, 1.017, 0, 0]
-    bar "strut" [0, 133.815, 0, 0, 0, 18.131, 0, 0, 0, 2.574, 0, 0, 0, 0.791, 0, 0, 0, 10.221, 0, 0, 0, 2.112, 0, 0, 0, 3.710, 0, 0, 0, 16.077, 0, 0, 0, 0.831, 0, 0, 0, 0.085, 0, 0, 0, 0.073, 0]
-    bar "strut-8" [0, 0, 133.253, 0, 0, 0, 18.171, 0, 0, 0, 2.652, 0, 0, 0, 0.796, 0, 0, 0, 10.259, 0, 0, 0, 2.123, 0, 0, 0, 3.698, 0, 0, 0, 16.017, 0, 0, 0, 0.830, 0, 0, 0, 0.066, 0, 0, 0, 0.073]
+    bar "strut" [0, 69.849, 0, 0, 0, 0.189, 0, 0, 0, 2.207, 0, 0, 0, 0.768, 0, 0, 0, 10.126, 0, 0, 0, 1.528, 0, 0, 0, 3.755, 0, 0, 0, 11.003, 0, 0, 0, 0.837, 0, 0, 0, 0.092, 0, 0, 0, 0.075, 0]
+    bar "strut-8" [0, 0, 70.035, 0, 0, 0, 0.193, 0, 0, 0, 2.343, 0, 0, 0, 0.789, 0, 0, 0, 10.119, 0, 0, 0, 1.522, 0, 0, 0, 3.812, 0, 0, 0, 10.935, 0, 0, 0, 0.837, 0, 0, 0, 0.072, 0, 0, 0, 0.075]
     bar [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
 ```
 
 | # | Case | opensees | strut | strut-8 | Strut is |
 | --- | --- | ---: | ---: | ---: | ---: |
-| 1 | `opensees_source_rocking_bc_full` | 164.5 s | 133.8 s | 133.3 s | 1.2x faster |
-| 2 | `opensees_source_triple_friction_pendulum_x` | 35.6 s | 18.1 s | 18.2 s | 2.0x faster |
-| 3 | `opensees_source_reliability_calrel_manual_8` | 21.7 s | 2.57 s | 2.65 s | 8.2x faster |
-| 4 | `opensees_source_dynamic_shell` | 12.5 s | 0.791 s | 0.796 s | 15.7x faster |
-| 5 | `opensees_source_smallmp_example` | 11.9 s | 10.2 s | 10.3 s | 1.2x faster |
-| 6 | `opensees_source_reliability_calrel_manual_7` | 6.33 s | 2.11 s | 2.12 s | 3.0x faster |
-| 7 | `opensees_source_verification_sdof_transient` | 3.03 s | 3.71 s | 3.70 s | 1.2x slower |
-| 8 | `opensees_source_reliability_madsen_eg_5_9` | 2.88 s | 16.1 s | 16.0 s | 5.6x slower |
-| 9 | `opensees_source_arc_length_02` | 2.83 s | 0.831 s | 0.830 s | 3.4x faster |
-| 10 | `opensees_source_reliability_steelframe_bundled_helper` | 1.27 s | 0.085 s | 0.066 s | 19.3x faster |
-| 11 | `opensees_source_dynamic_shell_2` | 1.02 s | 0.073 s | 0.073 s | 13.9x faster |
+| 1 | `opensees_source_rocking_bc_full` | 164.5 s | 69.8 s | 70.0 s | 2.3x faster |
+| 2 | `opensees_source_triple_friction_pendulum_x` | 35.6 s | 0.189 s | 0.193 s | 184.4x faster |
+| 3 | `opensees_source_reliability_calrel_manual_8` | 21.7 s | 2.21 s | 2.34 s | 9.3x faster |
+| 4 | `opensees_source_dynamic_shell` | 12.5 s | 0.768 s | 0.789 s | 15.8x faster |
+| 5 | `opensees_source_smallmp_example` | 11.9 s | 10.1 s | 10.1 s | 1.2x faster |
+| 6 | `opensees_source_reliability_calrel_manual_7` | 6.33 s | 1.53 s | 1.52 s | 4.2x faster |
+| 7 | `opensees_source_verification_sdof_transient` | 3.03 s | 3.76 s | 3.81 s | 1.3x slower |
+| 8 | `opensees_source_reliability_madsen_eg_5_9` | 2.88 s | 11.0 s | 10.9 s | 3.8x slower |
+| 9 | `opensees_source_arc_length_02` | 2.83 s | 0.837 s | 0.837 s | 3.4x faster |
+| 10 | `opensees_source_reliability_steelframe_bundled_helper` | 1.27 s | 0.092 s | 0.072 s | 17.7x faster |
+| 11 | `opensees_source_dynamic_shell_2` | 1.02 s | 0.075 s | 0.075 s | 13.6x faster |
 
 #### Under one second
 
@@ -285,16 +285,16 @@ config:
 xychart-beta
     title "OpenSees source examples and verification: under one second"
     x-axis ["​", "1", "​​"]
-    y-axis "Wall time (s)" 0 --> 1.72
+    y-axis "Wall time (s)" 0 --> 1.15
     bar "opensees" [0.246, 0, 0]
-    bar "strut" [0, 1.563, 0]
-    bar "strut-8" [0, 0, 1.555]
+    bar "strut" [0, 1.043, 0]
+    bar "strut-8" [0, 0, 1.033]
     bar [0, 0, 0]
 ```
 
 | # | Case | opensees | strut | strut-8 | Strut is |
 | --- | --- | ---: | ---: | ---: | ---: |
-| 1 | `opensees_source_reliability_calrel_manual_4` | 0.246 s | 1.56 s | 1.55 s | 6.3x slower |
+| 1 | `opensees_source_reliability_calrel_manual_4` | 0.246 s | 1.04 s | 1.03 s | 4.2x slower |
 
 ### STAIRlab gallery
 
@@ -314,17 +314,17 @@ xychart-beta
     x-axis ["​", "1", "​​", "​​​", "​​​​", "2", "​​​​​", "​​​​​​", "​​​​​​​", "3", "​​​​​​​​", "​​​​​​​​​", "​​​​​​​​​​", "4", "​​​​​​​​​​​", "​​​​​​​​​​​​", "​​​​​​​​​​​​​", "5", "​​​​​​​​​​​​​​"]
     y-axis "Wall time (s)" 0 --> 23.1
     bar "opensees" [21.016, 0, 0, 0, 10.233, 0, 0, 0, 3.016, 0, 0, 0, 2.529, 0, 0, 0, 1.025, 0, 0]
-    bar "strut" [0, 1.380, 0, 0, 0, 0.466, 0, 0, 0, 3.646, 0, 0, 0, 0.434, 0, 0, 0, 0.122, 0]
-    bar "strut-8" [0, 0, 0.627, 0, 0, 0, 0.471, 0, 0, 0, 3.671, 0, 0, 0, 0.433, 0, 0, 0, 0.123]
+    bar "strut" [0, 1.383, 0, 0, 0, 0.469, 0, 0, 0, 3.762, 0, 0, 0, 0.435, 0, 0, 0, 0.122, 0]
+    bar "strut-8" [0, 0, 0.629, 0, 0, 0, 0.471, 0, 0, 0, 3.796, 0, 0, 0, 0.432, 0, 0, 0, 0.123]
     bar [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
 ```
 
 | # | Case | opensees | strut | strut-8 | Strut is |
 | --- | --- | ---: | ---: | ---: | ---: |
-| 1 | `gallery_thermalexamples_thermalexample5_files_example5` | 21.0 s | 1.38 s | 0.627 s | 33.5x faster |
-| 2 | `gallery_thermalexamples_thermalexample3_files_example3` | 10.2 s | 0.466 s | 0.471 s | 21.7x faster |
-| 3 | `gallery_validation_basic_test_sdof` | 3.02 s | 3.65 s | 3.67 s | 1.2x slower |
-| 4 | `gallery_shelltwist_twist_beam` | 2.53 s | 0.434 s | 0.433 s | 5.8x faster |
+| 1 | `gallery_thermalexamples_thermalexample5_files_example5` | 21.0 s | 1.38 s | 0.629 s | 33.4x faster |
+| 2 | `gallery_thermalexamples_thermalexample3_files_example3` | 10.2 s | 0.469 s | 0.471 s | 21.7x faster |
+| 3 | `gallery_validation_basic_test_sdof` | 3.02 s | 3.76 s | 3.80 s | 1.3x slower |
+| 4 | `gallery_shelltwist_twist_beam` | 2.53 s | 0.435 s | 0.432 s | 5.8x faster |
 | 5 | `gallery_validation_shell_roof_4x4` | 1.03 s | 0.122 s | 0.123 s | 8.4x faster |
 
 ### Strut validation cases
@@ -343,23 +343,23 @@ config:
 xychart-beta
     title "Strut validation cases: over one second"
     x-axis ["​", "1", "​​", "​​​", "​​​​", "2", "​​​​​"]
-    y-axis "Wall time (s)" 0 --> 2.75
+    y-axis "Wall time (s)" 0 --> 2.79
     bar "opensees" [2.414, 0, 0, 0, 1.969, 0, 0]
-    bar "strut" [0, 2.503, 0, 0, 0, 0.014, 0]
-    bar "strut-8" [0, 0, 2.108, 0, 0, 0, 0.014]
+    bar "strut" [0, 2.536, 0, 0, 0, 0.014, 0]
+    bar "strut-8" [0, 0, 2.125, 0, 0, 0, 0.014]
     bar [0, 0, 0, 0, 0, 0, 0]
 ```
 
 | # | Case | opensees | strut | strut-8 | Strut is |
 | --- | --- | ---: | ---: | ---: | ---: |
-| 1 | `opensees_centrifuge` | 2.41 s | 2.50 s | 2.11 s | 1.1x faster |
-| 2 | `strut_parity_geo_asd_plastic_linear_af_rk45` | 1.97 s | 0.014 s | 0.014 s | 143.8x faster |
+| 1 | `opensees_centrifuge` | 2.41 s | 2.54 s | 2.13 s | 1.1x faster |
+| 2 | `strut_parity_geo_asd_plastic_linear_af_rk45` | 1.97 s | 0.014 s | 0.014 s | 144.1x faster |
 
 ## Cases where Strut takes longer
 
 | Case | opensees | strut | strut-8 | Extra Strut time |
 | --- | ---: | ---: | ---: | ---: |
-| `opensees_source_reliability_madsen_eg_5_9` | 2.88 s | 16.1 s | 16.0 s | 13.1 s |
-| `opensees_source_reliability_calrel_manual_4` | 0.246 s | 1.56 s | 1.55 s | 1.31 s |
-| `opensees_source_verification_sdof_transient` | 3.03 s | 3.71 s | 3.70 s | 665 ms |
-| `gallery_validation_basic_test_sdof` | 3.02 s | 3.65 s | 3.67 s | 655 ms |
+| `opensees_source_reliability_madsen_eg_5_9` | 2.88 s | 11.0 s | 10.9 s | 8.06 s |
+| `opensees_source_reliability_calrel_manual_4` | 0.246 s | 1.04 s | 1.03 s | 787 ms |
+| `gallery_validation_basic_test_sdof` | 3.02 s | 3.76 s | 3.80 s | 779 ms |
+| `opensees_source_verification_sdof_transient` | 3.03 s | 3.76 s | 3.81 s | 779 ms |

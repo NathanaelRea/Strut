@@ -145,18 +145,18 @@ The [benchmark report](benchmark-opensees-examples.md#megatall_model1_40steps) g
 
 ## Runtime
 
-Each time is the median of three runs after one warmup, with the range in brackets. The clock covers process launch, Tcl interpretation, analysis and recorder output. Each engine uses one CPU thread. Fixture preparation, compilation and plotting are not timed. The runs used OpenSees 3.8.0 and Strut at `bdf3648d` on a Ryzen 7 9800X3D under Linux.
+Each time is the median of three runs after one warmup, with the range in brackets. The clock covers process launch, Tcl interpretation, analysis and recorder output. Each engine uses one CPU thread. Fixture preparation, compilation and plotting are not timed. The runs used OpenSees 3.8.0 and Strut at `b3938d62` on a Ryzen 7 9800X3D under Linux.
 
 | Model | OpenSees (s) | Strut (s) |
 | --- | ---: | ---: |
-| Steel frame, full record | 2.422 [2.408–2.455] | 0.878 [0.875–0.879] |
-| Pile, full load ramp | 0.298 [0.298–0.300] | 0.216 [0.215–0.216] |
-| RW2 wall, full cyclic protocol | 14.264 [14.208–14.278] | 19.956 [19.905–19.992] |
-| 3D RC frame, 400 steps | 42.672 [42.645–42.743] | 4.570 [4.558–4.603] |
-| Consolidation, 800 steps | 0.638 [0.636–0.639] | 0.239 [0.238–0.240] |
-| Shell strip, 40 steps | 0.145 [0.144–0.145] | 0.060 [0.060–0.061] |
+| Steel frame, full record | 2.422 [2.408–2.455] | 0.872 [0.869–0.875] |
+| Pile, full load ramp | 0.298 [0.298–0.300] | 0.215 [0.213–0.216] |
+| RW2 wall, full cyclic protocol | 14.264 [14.208–14.278] | 19.580 [19.576–19.631] |
+| 3D RC frame, 400 steps | 42.672 [42.645–42.743] | 4.843 [4.792–4.851] |
+| Consolidation, 800 steps | 0.638 [0.636–0.639] | 0.239 [0.239–0.240] |
+| Shell strip, 40 steps | 0.145 [0.144–0.145] | 0.060 [0.060–0.060] |
 
-Strut was faster on five models. OpenSees was faster on the RW2 wall, by 5.7 s. The frame, pile and consolidation keep their fixture recorders and were timed with the wall-time mode of `run_benchmarks.py`. The wall, 3D frame and shell record only the responses plotted here and were timed by their runners.
+Strut was faster on five models. OpenSees was faster on the RW2 wall, by 5.3 s. The frame, pile and consolidation keep their fixture recorders and were timed with the wall-time mode of `run_benchmarks.py`. The wall, 3D frame and shell record only the responses plotted here and were timed by their runners.
 
 ## Reproduce
 

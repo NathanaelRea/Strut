@@ -32,6 +32,19 @@ Results that were taken while other jobs were running are marked "under load". T
 
 ## Log
 
+### 2026-12-15 · Full Strut rerun at `b3938d62`
+
+Strut completed all 1,080 default validation cases on one and eight threads.
+The same 53 cases met the one-second publication threshold in both runs.
+Their eight-thread total fell from 268.2 to 180.0 s (32.9% less time), and
+their one-thread total fell from 305.6 to 215.8 s. Against the same 579.5 s
+OpenSees baseline, the eight-thread speedup rose from 2.2× to 3.2×.
+
+The rerun also covered MegaTall, both 3D frames and the six engine examples.
+All comparisons reuse the earlier OpenSees 3.8.0 measurements on the same
+machine. The [full report](benchmark-opensees-examples.md) gives the new
+three-run medians with recorders enabled.
+
 ### 2026-12-15 · CPU validation cases on PR #134
 
 Median of three process wall times per build on a Ryzen 7 9800X3D with eight
@@ -40,7 +53,7 @@ The validation benchmark runner alternated the first build with `5437fe74`.
 The second build added only RockingBC, beam and session changes. Its three
 full RockingBC runs took 69.57, 69.73 and 69.58 s. All four cases also ran
 on the final build with byte-identical outputs compared with the baseline.
-These focused runs leave the published suite totals below unchanged.
+The full rerun above measures the combined effect on the published suite.
 
 | Change | Case | Before | After | Speedup | Status |
 | --- | --- | ---: | ---: | ---: | --- |
