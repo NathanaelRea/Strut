@@ -1,0 +1,5 @@
+{
+  "name": "profile_spd_axial_wave",
+  "entry_tcl": "benchmark/profile_spd/model/axial_wave.tcl",
+  "notes": "Strut factors the tridiagonal effective stiffness matrix of a 10,000-element steel bar once for 400 Newmark solves."
+}

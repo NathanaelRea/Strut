@@ -57,8 +57,23 @@ recorder Element -file empty.out -ele 1 section 1 force
 """,
             {"section.out": 1, "empty.out": 0},
         ),
+        (
+            """node 3 0 200
+element elasticBeamColumn 2 2 3 10 1000 1000 1
+recorder Node -file nodes.out -node 2 99 1 2 -dof 1 disp
+recorder Element -file elements.out -ele 2 99 1 2 localForce
+recorder Element -file range.out -eleRange 1 3 localForce
+""",
+            {"nodes.out": 3, "elements.out": 18, "range.out": 12},
+        ),
     ],
-    ids=["time-and-load", "paths-and-column-order", "missing-element", "empty-section"],
+    ids=[
+        "time-and-load",
+        "paths-and-column-order",
+        "missing-element",
+        "empty-section",
+        "multi-selection",
+    ],
 )
 def test_recorder_files_match_opensees(tmp_path, flags, recorders, files):
     opensees = opensees_executable()

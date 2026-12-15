@@ -32,6 +32,58 @@ Results that were taken while other jobs were running are marked "under load". T
 
 ## Log
 
+### 2026-12-14 · ProfileSPD back substitution and recorder setup
+
+Median process wall time with recorders, against Strut `50ed6f95` on a
+Ryzen 7 9800X3D. Both builds use Mojo 1.2.0 with assertions off. Each pair
+ran the same Tcl input in fresh processes, alternating which binary ran
+first after one warmup per binary. Speedup divides the two wall medians.
+All recorder files matched the baseline byte for byte.
+
+| Change | Workload | Threads | Pairs | Before | After | Speedup | Status |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Trim unreachable columns from the end of each ProfileSPD back-substitution row | [Axial wave](../benchmark/profile_spd/model/axial_wave.tcl), staged Tcl | 1 | 5 | 6.873 s | 0.239 s | 28.8× | kept |
+| Same | Axial wave, positional Tcl CLI | 1 | 3 | 7.445 s | 0.251 s | 29.6× | kept |
+| Same | Axial wave, staged Tcl | 8 | 3 | 7.749 s | 0.238 s | 32.5× | kept |
+| Same | OpenSees Example 6.1, mesh refined from 10 × 4 to 120 × 48, staged Tcl | 1 | 3 | 29.428 s | 2.944 s | 10.0× | kept |
+| Also skip impossible joint-center searches and index multi-element recorder selections | Static truss grid, 32 bays × 320 stories, one load step, displacements at all nodes and axial forces in all bars | 1 | 3 | 1.496 s | 0.506 s | 2.96× | kept |
+
+For the wave model, Strut factors a tridiagonal system once and solves it 400 times.
+For 10,000 equations, the old backward sweep checked 49,995,000 candidate
+columns per solve for 9,999 off-diagonal entries. A column whose first
+stored row lies below the current row cannot contribute again as the sweep
+moves up. Trimming that suffix preserves the original ascending order of
+the subtractions and still checks for gaps inside an irregular profile.
+At one thread the 400 solves took 6.652 s before and 0.023 s after.
+The slowest of the five paired wall speedups was 19.65×. Relative to
+OpenSees 3.8.0, the maximum absolute difference divided by each recorder
+column's peak was at most 1.15e-12 across all 400 steps.
+
+The refined [Example 6.1](../tests/fixtures/opensees/OpenSeesSource/EXAMPLES/ExampleScripts/Example6.1.tcl)
+changes only `nx` and `ny`. It retains 10 gravity steps, 1,000 transient
+steps and 1,001 displacement samples. The truss grid uses the topology and
+loads of `truss_grid` in `scripts/python_benchmark_models.py`. Its Tcl input
+processing fell from 1.070 s to 0.172 s. The new joint tag set rejects
+misses cheaply. A hit falls back to the existing scan of the builder's
+element list.
+
+The solve change applies to the double-precision ProfileSPD path that
+stores pivots directly. The separate soil LDLᵀ path already traverses
+stored columns. In a one-thread baseline sample, factorization accounted
+for 70% of cycles on the effective-stress slope and 66% on the centrifuge.
+The mega-tall uses a different sparse solver.
+
+To compare two release binaries on the wave benchmark, run the following
+from the repository root. The comparison script reports best times. For
+the medians above, time individual processes and alternate the order.
+
+```sh
+STRUT_THREADS=1 uv run scripts/ab_compare.py --baseline "$BASELINE" \
+    --candidate build/strut/strut --cases benchmark/profile_spd/direct_tcl_case.json --repeat 3 --phases
+```
+
+### 2026-11-27 · Combined results
+
 Baseline for the 2026-11-27 entries is `main` at b9419ca. Times are analysis time on a Ryzen 7 9800X3D (8 cores, 96 MB L3) unless stated. "1t" and "8t" are `STRUT_THREADS`.
 
 The 2026-11-27 rows were measured one change at a time while another program held about 2.7 cores, so their absolute times run high. The table below is all of those changes together against the baseline, taken afterwards on a quiet machine with `scripts/ab_compare.py` (recorders on, best of 3). Use it for the size of the combined effect, and the rows for which change did what.

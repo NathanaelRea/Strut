@@ -43,6 +43,8 @@ def append_element(mut self: CaseBuilder, var element: ElementInput) raises:
     element.type_tag = element_type_tag(element.type)
     element.geom_tag = geom_transf_tag(element.geom_transf)
     self.elements_state.element_tags.add(element.id)
+    if element.type == "Joint2D" or element.type == "Joint3D":
+        self.elements_state.joint_center_tags.add(element.joint_center)
     self.input.elements.append(element^)
 
 
