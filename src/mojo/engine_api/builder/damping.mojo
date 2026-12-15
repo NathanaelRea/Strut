@@ -1,4 +1,5 @@
 from engine_api.case_builder import CaseBuilder, require_builder
+from std.collections import Set
 from solver.run_case.input_types import (
     DampingInput,
     ElementRayleighCoefficients,
@@ -84,65 +85,110 @@ def add_damping_region(
 ) raises:
     if tag in self.analysis_state.regions:
         raise Error("duplicate region " + String(tag))
+    var (alpha, beta, initial, committed) = coefficients
+    var has_damping = alpha != 0 or beta != 0 or initial != 0 or committed != 0
     var nodes: List[Int] = []
+    var selected_nodes = Set[Int]()
     for node in node_tags:
-        if node in self.nodes and node not in nodes:
+        if node in self.nodes and node not in selected_nodes:
+            selected_nodes.add(node)
             nodes.append(node)
     var elements: List[Int] = []
+    # Preserve request order for -region recorders. Resolve just the requested
+    # tags in one pass over the builder, whose elements need not be tag-sorted.
+    var element_indices: Dict[Int, Int] = {}
     for element in element_tags:
-        if element in self.elements_state.element_tags and element not in elements:
+        if element in self.elements_state.element_tags and element not in element_indices:
+            element_indices[element] = -1
             elements.append(element)
-    if len(elements) > 0 and not element_only and not node_only:
+    var expand_nodes = len(elements) > 0 and not element_only and not node_only
+    if len(elements) > 0 and (expand_nodes or has_damping):
+        var remaining = len(elements)
+        for i in range(len(self.input.elements)):
+            var id = self.input.elements[i].id
+            if element_indices.get(id, 0) == -1:
+                element_indices[id] = i
+                remaining -= 1
+                if remaining == 0:
+                    break
+    if expand_nodes:
         nodes.clear()
+        selected_nodes.clear()
         for id in elements:
-            for element in self.input.elements:
-                if element.id == id:
-                    for node in _element_nodes(element):
-                        if node not in nodes:
-                            nodes.append(node)
+            var index = element_indices[id]
+            if index >= 0:
+                for node in _element_nodes(self.input.elements[index]):
+                    if node not in selected_nodes:
+                        selected_nodes.add(node)
+                        nodes.append(node)
     elif len(element_tags) == 0 and not node_only:
-        for element in self.input.elements:
+        for i in range(len(self.input.elements)):
+            ref element = self.input.elements[i]
             var selected = True
             for node in _element_nodes(element):
-                selected = selected and node in nodes
+                selected = selected and node in selected_nodes
             if selected:
                 elements.append(element.id)
-    var (alpha, beta, initial, committed) = coefficients
-    if alpha == 0 and beta == 0 and initial == 0 and committed == 0:
+                if has_damping:
+                    element_indices[element.id] = i
+    if not has_damping:
         self.analysis_state.regions[tag] = (nodes^, elements^)
         return
     var damping = self.analysis_state.rayleigh
 
+    var node_coefficient_indices: Dict[Int, Int] = {}
+    if len(nodes) > 1:
+        for i in range(len(damping.node_alpha_m)):
+            var id = damping.node_alpha_m[i].tag
+            if id in selected_nodes and id not in node_coefficient_indices:
+                node_coefficient_indices[id] = i
     for node in nodes:
         self.analysis_state.node_rayleigh[node] = alpha
-        _update_coefficient(damping.node_alpha_m, node, alpha)
+        if len(nodes) == 1:
+            _update_coefficient(damping.node_alpha_m, node, alpha)
+        elif node in node_coefficient_indices:
+            damping.node_alpha_m[node_coefficient_indices[node]].coefficient = alpha
+        else:
+            damping.node_alpha_m.append(RayleighCoefficient(node, alpha))
+
+    var element_factor_indices: Dict[Int, Int] = {}
+    if len(elements) > 1:
+        for i in range(len(damping.element_factors)):
+            var id = damping.element_factors[i].tag
+            if id in element_indices and id not in element_factor_indices:
+                element_factor_indices[id] = i
+    var factors = SIMD[DType.float64, 4](alpha, beta, initial, committed)
     for id in elements:
-        for element in self.input.elements:
-            if element.id != id:
-                continue
-            if (
-                element.type in ["truss", "zeroLength", "CoupledZeroLength", "twoNodeLink"]
-                and not element.do_rayleigh
-            ):
-                continue
-            if supports_element_rayleigh(element.type) or (
-                element.type == "forceBeamColumn3d"
-                and alpha == damping.alpha_m
-                and beta == damping.beta_k
-                and initial == damping.beta_k_init
-            ):
-                _update_element_factors(
-                    damping, id, SIMD[DType.float64, 4](alpha, beta, initial, committed)
-                )
-                continue
-            if beta != damping.beta_k or committed != damping.beta_k_comm:
-                raise Error("unsupported region betaK or betaKComm override")
-            if alpha != damping.alpha_m and (element.rho != 0.0 or element.element_mass != 0.0):
-                raise Error("unsupported region alphaM override on element mass")
-            if element.type == "elasticBeamColumn2d":
-                _update_coefficient(damping.element_beta_k_init, id, initial)
-            elif initial != damping.beta_k_init:
-                raise Error("unsupported region betaKInit override outside elasticBeamColumn2d")
+        var index = element_indices[id]
+        if index < 0:
+            continue
+        ref element = self.input.elements[index]
+        if (
+            element.type in ["truss", "zeroLength", "CoupledZeroLength", "twoNodeLink"]
+            and not element.do_rayleigh
+        ):
+            continue
+        if supports_element_rayleigh(element.type) or (
+            element.type == "forceBeamColumn3d"
+            and alpha == damping.alpha_m
+            and beta == damping.beta_k
+            and initial == damping.beta_k_init
+        ):
+            if len(elements) == 1:
+                _update_element_factors(damping, id, factors)
+            elif id in element_factor_indices:
+                damping.element_factors[element_factor_indices[id]].factors = factors
+            else:
+                damping.element_factors.append(ElementRayleighCoefficients(id, factors))
+            continue
+        if beta != damping.beta_k or committed != damping.beta_k_comm:
+            raise Error("unsupported region betaK or betaKComm override")
+        if alpha != damping.alpha_m and (element.rho != 0.0 or element.element_mass != 0.0):
+            raise Error("unsupported region alphaM override on element mass")
+        if element.type == "elasticBeamColumn2d":
+            _update_coefficient(damping.element_beta_k_init, id, initial)
+        elif initial != damping.beta_k_init:
+            raise Error("unsupported region betaKInit override outside elasticBeamColumn2d")
     _omit_global(damping.node_alpha_m, damping.alpha_m)
     _omit_global(damping.element_beta_k_init, damping.beta_k_init)
     damping.has_rayleigh = True

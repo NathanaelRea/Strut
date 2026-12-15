@@ -84,6 +84,41 @@ def test_profile_spd_solves_irregular_skyline() raises:
     _assert_same_bits(_solution(backend, rhs), expected)
 
 
+def test_profile_spd_active_columns_match_suffix_scan() raises:
+    var n = 20
+    var matrix = _banded_matrix(n, 0, 17)
+    # The profiles of columns 9 and 13 cross. Column 18 spans both
+    # and keeps many diagonal-only columns inside the suffix scan.
+    var couplings: List[Tuple[Int, Int, Float64]] = [
+        (2, 9, 0.17),
+        (5, 13, -0.23),
+        (1, 18, 0.31),
+        (5, 18, 0.19),
+    ]
+    for coupling in couplings:
+        var (row, col, value) = coupling
+        matrix[row][col] = value
+        matrix[col][row] = value
+    var analysis = AnalysisInput()
+    analysis.system_tag = AnalysisSystemTag.ProfileSPD
+    var backend = LinearSolverBackend()
+    var reference = LinearSolverBackend()
+    initialize_structure(backend, analysis, n)
+    initialize_structure(reference, analysis, n)
+    var metrics = RuntimeProfileMetrics()
+    factorize(backend, matrix, metrics)
+    factorize(reference, matrix, metrics)
+    assert_equal(len(backend.profile_next_column), n)
+    reference.profile_next_column.clear()
+
+    var rhs = _rhs(n)
+    var solution: List[Float64] = []
+    for trial in range(3):
+        rhs[13] = Float64(trial) / 13.0
+        solve(backend, rhs, solution)
+        _assert_same_bits(solution, _solution(reference, rhs))
+
+
 def _band_backend(n: Int) raises -> LinearSolverBackend:
     var analysis = AnalysisInput()
     analysis.system_tag = AnalysisSystemTag.BandGeneral
