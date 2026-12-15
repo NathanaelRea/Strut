@@ -3,7 +3,8 @@ from solver.run_case.analysis_context import AnalysisModel
 from solver.run_case.input_types import ElementInput, RayleighInput, RecorderInput
 from tag_types import ElementTypeTag, RecorderTypeTag, GeomTransfTag
 from .element_dynamic_force import (
-    _rayleigh_coefficients,
+    _global_rayleigh_coefficients,
+    _skip_rayleigh,
     dynamic_element_force,
     dynamic_force_supported,
 )
@@ -19,12 +20,40 @@ def _is_beam_column(element: ElementInput) -> Bool:
 
 
 def _reaction_damping(
-    element: ElementInput, rayleigh: RayleighInput, flag: Int
+    element: ElementInput, var factors: SIMD[DType.float64, 4]
 ) -> SIMD[DType.float64, 4]:
-    var factors = _rayleigh_coefficients(element, rayleigh, flag == 1)
     if element.rho == 0.0 and _is_beam_column(element):
         factors[0] = 0.0
     return factors
+
+
+def _override_index(tag: Int, tag_to_index: List[Int]) -> Int:
+    return tag_to_index[tag] if 0 <= tag and tag < len(tag_to_index) else -1
+
+
+def _element_overrides(
+    model: AnalysisModel, rayleigh: RayleighInput
+) -> List[SIMD[DType.float64, 4]]:
+    # Resolve all overrides in one pass for both preflight and reaction sampling.
+    # Build from the current assignment, which can change between analyze calls.
+    ref assembly = model.assembly
+    var element_factors: List[SIMD[DType.float64, 4]] = []
+    if len(rayleigh.element_beta_k_init) or len(rayleigh.element_factors):
+        element_factors.resize(
+            len(assembly.typed_elements), _global_rayleigh_coefficients(rayleigh)
+        )
+        for override in rayleigh.element_beta_k_init:
+            var index = _override_index(override.tag, assembly.elem_id_to_index)
+            if index >= 0:
+                element_factors[index][2] = override.coefficient
+        # Full overrides take precedence over betaKInit overrides, and the
+        # first full override for an element wins.
+        for i in range(len(rayleigh.element_factors) - 1, -1, -1):
+            ref override = rayleigh.element_factors[i]
+            var index = _override_index(override.tag, assembly.elem_id_to_index)
+            if index >= 0:
+                element_factors[index] = override.factors
+    return element_factors^
 
 
 def _reaction_force_supported(
@@ -63,10 +92,15 @@ def dynamic_reaction_error(
             damping = damping or recorder.node_reaction_flag == 2
     if not (inertia or damping):
         return ""
-    for element in model.assembly.typed_elements:
+    var element_factors = _element_overrides(model, rayleigh)
+    var global_factors = _global_rayleigh_coefficients(rayleigh)
+    for index in range(len(model.assembly.typed_elements)):
+        ref element = model.assembly.typed_elements[index]
         if not _is_beam_column(element):
             continue
-        var factors = _reaction_damping(element, rayleigh, 2 if damping else 1)
+        var factors = _reaction_damping(
+            element, element_factors[index] if len(element_factors) else global_factors
+        )
         var stiffness = factors[1] != 0.0 or factors[2] != 0.0 or factors[3] != 0.0
         if (
             stiffness
@@ -111,8 +145,8 @@ def nodal_reaction_sample(
     flag: Int,
 ) raises -> List[Float64]:
     var values = List[Float64](length=model.total_dofs, fill=0.0)
+    ref assembly = model.assembly
     if flag == 0 or flag == 1:
-        ref assembly = model.assembly
         for i in range(len(state.auto_constraint_weights)):
             ref group = assembly.auto_groups[i]
             var element = assembly.elem_id_to_index[group.element]
@@ -134,12 +168,17 @@ def nodal_reaction_sample(
 
     # Node::resetReactionForce adds nodal mass-proportional damping for all
     # three flags. The separate nodalRayleighForces output has the opposite sign.
-    for mass in model.nodal_masses:
-        var dof = model.assembly.node_response_dof(model.assembly.id_to_index[mass.node], mass.dof)
-        var alpha = rayleigh.alpha_m
+    var node_alpha: List[Float64] = []
+    if len(model.nodal_masses) and len(rayleigh.node_alpha_m):
+        node_alpha.resize(len(assembly.typed_nodes), rayleigh.alpha_m)
         for override in rayleigh.node_alpha_m:
-            if override.tag == mass.node:
-                alpha = override.coefficient
+            var index = _override_index(override.tag, assembly.id_to_index)
+            if index >= 0:
+                node_alpha[index] = override.coefficient
+    for mass in model.nodal_masses:
+        var node_index = assembly.id_to_index[mass.node]
+        var dof = assembly.node_response_dof(node_index, mass.dof)
+        var alpha = node_alpha[node_index] if len(node_alpha) else rayleigh.alpha_m
         var damping = alpha * velocity[dof]
         values[dof] += mass.value * (
             -damping if flag == -1 else damping + (acceleration[dof] if flag == 1 else 0.0)
@@ -147,18 +186,24 @@ def nodal_reaction_sample(
 
     if flag <= 0:
         return values^
-    ref assembly = model.assembly
+    var global_factors = _global_rayleigh_coefficients(rayleigh)
+    var element_factors = _element_overrides(model, rayleigh)
+    var local: List[Float64] = []
     for index in range(len(assembly.typed_elements)):
         ref element = assembly.typed_elements[index]
         var offset = assembly.elem_dof_offsets[index]
         var width = element.dof_count
-        var factors = _reaction_damping(element, rayleigh, flag)
+        var resolved = element_factors[index] if len(element_factors) else global_factors
+        if _skip_rayleigh(element, flag == 1):
+            resolved = SIMD[DType.float64, 4](0.0)
+        var factors = _reaction_damping(element, resolved)
+        var has_damping = factors.ne(0.0).reduce_or()
         var has_dynamic_force = False
         for i in range(width):
             var dof = assembly.elem_dof_pool[offset + i]
             has_dynamic_force = (
                 has_dynamic_force
-                or (factors.ne(0.0).reduce_or() and velocity[dof] != 0.0)
+                or (has_damping and velocity[dof] != 0.0)
                 or (
                     flag == 1
                     and acceleration[dof] != 0.0
@@ -174,7 +219,8 @@ def nodal_reaction_sample(
                 "unsupported element inertia or damping in dynamic reaction recorder for "
                 + element.type
             )
-        var local = List[Float64](length=width, fill=0.0)
+        local.clear()
+        local.resize(width, 0.0)
         dynamic_element_force(
             model,
             state,
@@ -188,6 +234,7 @@ def nodal_reaction_sample(
             [],
             0.0,
             reaction_flag=flag,
+            reaction_factors=Optional(resolved),
         )
         for i in range(len(local)):
             values[assembly.elem_dof_pool[offset + i]] += local[i]

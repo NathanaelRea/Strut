@@ -528,6 +528,7 @@ struct LinearSolverBackend(ElementMatrixSink, Movable):
     var profile_symbolic_ready: Bool
     var profile_col_start: List[Int]
     var profile_first_row: List[Int]
+    var profile_next_column: List[Int]
     var profile_values: List[Float64]
     var profile_factors: List[Float64]
     var profile_uses_ldlt: Bool
@@ -621,6 +622,7 @@ struct LinearSolverBackend(ElementMatrixSink, Movable):
         self.profile_symbolic_ready = False
         self.profile_col_start = []
         self.profile_first_row = []
+        self.profile_next_column = []
         self.profile_values = []
         self.profile_factors = []
         self.profile_uses_ldlt = False
@@ -1138,6 +1140,20 @@ def _profile_first_row_for_col(A: List[List[Float64]], col: Int) -> Int:
     return col
 
 
+def _prepare_profile_back_substitution(mut backend: LinearSolverBackend):
+    var n = len(backend.profile_first_row)
+    var suffix_first = n
+    var scanned = 0
+    # A suffix scan visits column c at row r < c whenever some column at
+    # or after c reaches row r. Count those visits without scanning the rows.
+    for col in range(n - 1, -1, -1):
+        suffix_first = min(suffix_first, backend.profile_first_row[col])
+        scanned += col - suffix_first
+    var stored = backend.profile_col_start[n] - n
+    # Keep the contiguous scan when most of its visits reach stored entries.
+    backend.profile_next_column.resize(n if scanned - stored > stored else 0, n)
+
+
 def _build_profile_symbolic(mut backend: LinearSolverBackend, A: List[List[Float64]]):
     var n = len(A)
     backend.profile_col_start.resize(n + 1, 0)
@@ -1148,6 +1164,7 @@ def _build_profile_symbolic(mut backend: LinearSolverBackend, A: List[List[Float
         backend.profile_first_row[col] = first_row
         backend.profile_col_start[col + 1] = backend.profile_col_start[col] + (col - first_row + 1)
     backend.profile_values.resize(backend.profile_col_start[n], 0.0)
+    _prepare_profile_back_substitution(backend)
     backend.profile_symbolic_ready = True
     backend.reuse.reset()
 
@@ -1320,6 +1337,28 @@ def _solve_profile_spd(
         for col in range(first, row):
             sum -= values[base + col] * backend.solve_work[col]
         backend.solve_work[row] = sum
+
+    if len(backend.profile_next_column) != 0:
+        ref next_column = backend.profile_next_column
+        for row in range(n - 1, -1, -1):
+            var diagonal = starts[row] + row - first_rows[row]
+            var sum = backend.solve_work[row] / values[diagonal]
+            # Prepend the newly reachable column to the previous row's list.
+            # Remove expired columns permanently and subtract in column order.
+            var previous = row
+            var col = row + 1
+            next_column[row] = col
+            while col < n:
+                var first = first_rows[col]
+                var following = next_column[col]
+                if first <= row:
+                    sum -= values[starts[col] + row - first] * solution_out[col]
+                    previous = col
+                else:
+                    next_column[previous] = following
+                col = following
+            solution_out[row] = sum
+        return
 
     var column_end = n
     for row in range(n - 1, -1, -1):
@@ -2674,6 +2713,7 @@ def initialize_symbolic_from_element_free_map(
             backend.profile_first_row,
         )
         backend.profile_values.resize(backend.profile_col_start[backend.free_count], 0.0)
+        _prepare_profile_back_substitution(backend)
         backend.profile_symbolic_ready = True
         return
 
@@ -2791,6 +2831,7 @@ def initialize_structure(
     backend.profile_symbolic_ready = False
     backend.profile_col_start.clear()
     backend.profile_first_row.clear()
+    backend.profile_next_column.clear()
     backend.profile_values.clear()
     backend.profile_factors.clear()
     backend.pattern_nnz = -1
@@ -4253,6 +4294,7 @@ def clear(mut backend: LinearSolverBackend):
     backend.profile_symbolic_ready = False
     backend.profile_col_start.clear()
     backend.profile_first_row.clear()
+    backend.profile_next_column.clear()
     backend.profile_values.clear()
     backend.profile_factors.clear()
     backend.pattern_nnz = -1
@@ -4454,6 +4496,7 @@ def initialize_symbolic_from_pattern(
             backend.profile_first_row[c] = first
             backend.profile_col_start[c + 1] = backend.profile_col_start[c] + (c - first + 1)
         resize_huge(backend.profile_values, backend.profile_col_start[n], 0.0)
+        _prepare_profile_back_substitution(backend)
         backend.profile_symbolic_ready = True
         for i in range(n):
             for s in range(pattern.row_start[i], pattern.row_start[i + 1]):
