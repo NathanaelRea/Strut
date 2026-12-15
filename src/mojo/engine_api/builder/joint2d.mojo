@@ -43,6 +43,8 @@ def add_joint2d(
 
 
 def has_joint_center(s: CaseBuilder, tag: Int) -> Bool:
+    if tag not in s.elements_state.joint_center_tags:
+        return False
     for element in s.input.elements:
         if element.type == "Joint2D" and element.joint_center == tag:
             return True
@@ -50,6 +52,8 @@ def has_joint_center(s: CaseBuilder, tag: Int) -> Bool:
 
 
 def fix_joint_center(mut s: CaseBuilder, tag: Int, flags: List[Int]) raises -> Bool:
+    if tag not in s.elements_state.joint_center_tags:
+        return False
     for i in range(len(s.input.elements)):
         ref element = s.input.elements[i]
         if element.type in ["Joint2D", "Joint3D"] and element.joint_center == tag:

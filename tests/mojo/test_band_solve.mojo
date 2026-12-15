@@ -62,6 +62,28 @@ def test_full_general_matches_ssp_quad_up_pressure_correction() raises:
     _assert_same_bits(_solution(backend, rhs), expected)
 
 
+def test_profile_spd_solves_irregular_skyline() raises:
+    # The diagonal-only columns create gaps between the coupled columns and
+    # at the right edge of the profile.
+    var matrix: List[List[Float64]] = [
+        [4.0, 0.0, 0.0, 2.0, 0.0, 0.0],
+        [0.0, 4.0, 0.0, 0.0, 2.0, 0.0],
+        [0.0, 0.0, 4.0, 0.0, 0.0, 0.0],
+        [2.0, 0.0, 0.0, 8.0, 0.0, 0.0],
+        [0.0, 2.0, 0.0, 0.0, 8.0, 0.0],
+        [0.0, 0.0, 0.0, 0.0, 0.0, 4.0],
+    ]
+    var rhs: List[Float64] = [12.0, 18.0, 12.0, 34.0, 44.0, 24.0]
+    var expected: List[Float64] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+    var analysis = AnalysisInput()
+    analysis.system_tag = AnalysisSystemTag.ProfileSPD
+    var backend = LinearSolverBackend()
+    initialize_structure(backend, analysis, len(rhs))
+    var metrics = RuntimeProfileMetrics()
+    factorize(backend, matrix, metrics)
+    _assert_same_bits(_solution(backend, rhs), expected)
+
+
 def _band_backend(n: Int) raises -> LinearSolverBackend:
     var analysis = AnalysisInput()
     analysis.system_tag = AnalysisSystemTag.BandGeneral

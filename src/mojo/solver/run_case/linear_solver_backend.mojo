@@ -1321,10 +1321,14 @@ def _solve_profile_spd(
             sum -= values[base + col] * backend.solve_work[col]
         backend.solve_work[row] = sum
 
+    var column_end = n
     for row in range(n - 1, -1, -1):
+        # A column that starts below this row cannot reach any earlier row.
+        while column_end > row + 1 and first_rows[column_end - 1] > row:
+            column_end -= 1
         var diagonal = starts[row] + row - first_rows[row]
         var sum = backend.solve_work[row] / values[diagonal]
-        for col in range(row + 1, n):
+        for col in range(row + 1, column_end):
             var first = first_rows[col]
             if first <= row:
                 sum -= values[starts[col] + row - first] * solution_out[col]

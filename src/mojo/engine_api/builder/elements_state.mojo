@@ -9,6 +9,7 @@ struct ElementsState:
     var pressure_nodes: Dict[Int, Int]
     var declared_element_types: Dict[Int, String]
     var element_tags: Set[Int]
+    var joint_center_tags: Set[Int]
     var joint_damage_models: Dict[Int, Joint2DDamageDef]
     var friction_models: Dict[Int, FrictionModel]
     var axial_section_materials: Dict[Int, Tuple[Float64, Int]]
@@ -24,6 +25,7 @@ struct ElementsState:
         self.pressure_nodes = {}
         self.declared_element_types = {}
         self.element_tags = Set[Int]()
+        self.joint_center_tags = Set[Int]()
         self.joint_damage_models = {}
         self.friction_models = {}
         self.axial_section_materials = {}

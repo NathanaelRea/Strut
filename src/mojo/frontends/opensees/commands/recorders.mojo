@@ -116,6 +116,29 @@ def collect_ids[A: CommandArgs](args: A, var i: Int, n: Int) -> List[Int]:
     return ids^
 
 
+def _find_element_index(s: CaseBuilder, tag: Int) -> Int:
+    for i in range(len(s.input.elements)):
+        if s.input.elements[i].id == tag:
+            return i
+    return -1
+
+
+def _index_selected_elements(s: CaseBuilder, tags: List[Int]) -> Dict[Int, Int]:
+    var indices: Dict[Int, Int] = {}
+    for tag in tags:
+        indices[tag] = -1
+    var remaining = len(indices)
+    for i in range(len(s.input.elements)):
+        var tag = s.input.elements[i].id
+        # Only unresolved selections have a value of -1.
+        if indices.get(tag, 0) == -1:
+            indices[tag] = i
+            remaining -= 1
+            if remaining == 0:
+                break
+    return indices^
+
+
 def _recorder_series_tag(s: CaseBuilder, tag: Int) raises -> Int:
     if tag == 0 or tag == -1:
         return -1
@@ -690,148 +713,146 @@ def handle[
         if material.cap_plasticity:
             cap_materials.append(material.id)
     var all_cap_plasticity = len(cap_materials) > 0
+    var element_indices: Optional[Dict[Int, Int]] = None
+    if len(elements) > 1:
+        element_indices = Optional(_index_selected_elements(s, elements))
     for id in elements:
-        for element in s.input.elements:
-            if element.id == id:
-                selected.append(id)
-                if len(element.beam_section_tags):
-                    beam_section_elements.append(id)
-                all_cap_plasticity = all_cap_plasticity and element.material in cap_materials
-                all_wave_without_response = all_wave_without_response and element.type in [
-                    "AC3D8",
-                    "ASI3D8",
-                    "AV3D4",
-                    "VS3D4",
-                ]
-                kinds.append(element.type)
-                all_contact = all_contact and element.type in ["BeamContact2D", "BeamContact2Dp"]
-                all_beam_contact_3d = all_beam_contact_3d and element.type in [
-                    "BeamContact3D",
-                    "BeamContact3Dp",
-                ]
-                all_penalty_beam_contact = (
-                    all_penalty_beam_contact and element.type == "BeamContact2Dp"
-                )
-                all_simple_contact = all_simple_contact and element.type in [
-                    "SimpleContact2D",
-                    "SimpleContact3D",
-                ]
-                all_surface_contact = all_surface_contact and element.type in [
-                    "zeroLengthContactNTS2D",
-                    "zeroLengthInterface2D",
-                ]
-                all_pile_toe = all_pile_toe and element.type == "PileToe3D"
-                all_asd_contact = all_asd_contact and element.type == "zeroLengthContactASDimplex"
-                all_beam_column_joint = all_beam_column_joint and element.type == "beamColumnJoint"
-                all_joint2d = all_joint2d and element.type == "Joint2D"
-                var remote_kind = "actuator" if element.actuator else element.type
-                remote_response = remote_response_name(remote_kind, response)
-                all_remote_response = all_remote_response and remote_response != ""
-                all_rocking_bc = all_rocking_bc and Bool(element.rocking_bc)
-                all_beam_gt = all_beam_gt and Bool(element.beam_gt)
-                all_wheel_rail = all_wheel_rail and Bool(element.wheel_rail)
-                all_inno3d = all_inno3d and element.type == "Inno3DPnPJoint"
-                all_joint3d = all_joint3d and element.type == "Joint3D"
-                all_vertical_gate = all_vertical_gate and Bool(element.vertical_gate)
-                all_zero_length = all_zero_length and element.type in [
-                    "zeroLength",
-                    "ZeroLengthVG_HG",
-                ]
-                all_zero_length_nd = all_zero_length_nd and element.type == "zeroLengthND"
-                zero_length_nd_has_spring.append(element.material_1 >= 0)
-                all_mvlem = all_mvlem and element.type == "MVLEM"
-                all_mvlem_3d = all_mvlem_3d and element.type == "MVLEM_3D"
-                all_quad_beam_embed = all_quad_beam_embed and element.type == "QuadBeamEmbedContact"
-                all_masonry = all_masonry and element.type in ["MasonPan12", "MasonPan3D"]
-                any_masonry_3d = any_masonry_3d or element.type == "MasonPan3D"
-                all_lehigh = all_lehigh and element.type == "LehighJoint2D"
-                all_axial_equilibrium = all_axial_equilibrium and Bool(element.axial_equilibrium)
-                all_gnl = all_gnl and element.type == "elastic2dGNL"
-                all_component = all_component and element.type == "componentElement2d"
-                all_planar_integrated = all_planar_integrated and element.type in [
-                    "timoshenkoBeamColumn2d",
-                    "dispBeamColumnNL2d",
-                ]
-                all_inelastic_ys = all_inelastic_ys and Bool(element.inelastic_ys_beam)
-                all_gradient = all_gradient and Bool(element.gradient_beam)
-                all_elastic_warping = all_elastic_warping and element.type in [
-                    "elasticForceBeamColumnWarping",
-                    "forceBeamColumnWarping",
-                ]
-                all_sfi = all_sfi and element.type in [
-                    "SFI_MVLEM",
-                    "E_SFI",
-                    "SFI_MVLEM_3D",
-                    "E_SFI_MVLEM_3D",
-                ]
-                all_absorbing = all_absorbing and element.type in [
-                    "ASDAbsorbingBoundary2D",
-                    "ASDAbsorbingBoundary3D",
-                ]
-                any_multi_fp = any_multi_fp or element.type == "MultiFP2d"
-                all_corot_trusses = (
-                    all_corot_trusses and element.type == "corotTruss" and not element.actuator
-                )
-                all_corot_truss2 = (
-                    all_corot_truss2 and element.type == "corotTruss" and Bool(element.truss_aux)
-                )
-                all_truss2 = all_truss2 and element.type == "truss" and Bool(element.truss_aux)
-                all_zero_length_contacts = all_zero_length_contacts and element.type in [
-                    "zeroLengthContact2D",
-                    "zeroLengthContact3D",
-                    "zeroLengthContactNTS2D",
-                    "zeroLengthInterface2D",
-                    "zeroLengthImpact3D",
-                ]
-                all_feap_truss = all_feap_truss and element.type == "fTruss"
-                all_coupled_zero_lengths = (
-                    all_coupled_zero_lengths and element.type == "CoupledZeroLength"
-                )
-                all_two_node_links = all_two_node_links and element.type == "twoNodeLink"
-                link_material_counts.append(element.material_count)
-                all_zero_length_sections = (
-                    all_zero_length_sections and element.type == "zeroLengthSection"
-                )
-                all_section_trusses = (
-                    all_section_trusses
-                    and element.type in ["truss", "corotTruss"]
-                    and element.section >= 0
-                )
-                all_corotational_section_trusses = (
-                    all_corotational_section_trusses
-                    and element.type == "corotTruss"
-                    and element.section >= 0
-                )
-                all_axial = all_axial and element.type in ["truss", "corotTruss"]
-                all_uniaxial_material = all_uniaxial_material and element.type in [
-                    "truss",
-                    "corotTruss",
-                    "zeroLength",
-                    "twoNodeLink",
-                ]
-                all_section_links = all_section_links and element.type == "twoNodeLinkSection"
-                all_multiple_springs = all_multiple_springs and element.spring_count > 0
-                all_tpb = all_tpb and element.type == "TPB1D"
-                all_n4_biaxial = all_n4_biaxial and element.type == "N4BiaxialTruss"
-                all_triple_x = all_triple_x and element.type == "TripleFrictionPendulumX"
-                all_fp_ptv = all_fp_ptv and Bool(element.fp_ptv)
-                all_tfp = all_tfp and Bool(element.tfp)
-                all_bw_mod = all_bw_mod and Bool(element.bouc_wen_mod)
-                all_yamamoto_hdr = all_yamamoto_hdr and Bool(element.yamamoto_hdr)
-                all_matrix_links = all_matrix_links and element.type in [
-                    "linearElasticSpring",
-                    "inerter",
-                ]
-                all_kikuchi = all_kikuchi and Bool(element.kikuchi)
-                all_end_contact = all_end_contact and Bool(element.end_contact)
-                all_rocking = all_rocking and Bool(element.rocking)
-                all_interaction = all_interaction and element.type == "dispBeamColumnInt"
-                all_inertia_truss = all_inertia_truss and element.type == "InertiaTruss"
-                all_fiber_overlay = all_fiber_overlay and element.type in [
-                    "Quad4FiberOverlay",
-                    "Brick8FiberOverlay",
-                ]
-                break
+        var index = element_indices.value().get(id, -1) if element_indices else _find_element_index(
+            s, id
+        )
+        if index < 0:
+            continue
+        ref element = s.input.elements[index]
+        selected.append(id)
+        if len(element.beam_section_tags):
+            beam_section_elements.append(id)
+        all_cap_plasticity = all_cap_plasticity and element.material in cap_materials
+        all_wave_without_response = all_wave_without_response and element.type in [
+            "AC3D8",
+            "ASI3D8",
+            "AV3D4",
+            "VS3D4",
+        ]
+        kinds.append(element.type)
+        all_contact = all_contact and element.type in ["BeamContact2D", "BeamContact2Dp"]
+        all_beam_contact_3d = all_beam_contact_3d and element.type in [
+            "BeamContact3D",
+            "BeamContact3Dp",
+        ]
+        all_penalty_beam_contact = all_penalty_beam_contact and element.type == "BeamContact2Dp"
+        all_simple_contact = all_simple_contact and element.type in [
+            "SimpleContact2D",
+            "SimpleContact3D",
+        ]
+        all_surface_contact = all_surface_contact and element.type in [
+            "zeroLengthContactNTS2D",
+            "zeroLengthInterface2D",
+        ]
+        all_pile_toe = all_pile_toe and element.type == "PileToe3D"
+        all_asd_contact = all_asd_contact and element.type == "zeroLengthContactASDimplex"
+        all_beam_column_joint = all_beam_column_joint and element.type == "beamColumnJoint"
+        all_joint2d = all_joint2d and element.type == "Joint2D"
+        var remote_kind = "actuator" if element.actuator else element.type
+        remote_response = remote_response_name(remote_kind, response)
+        all_remote_response = all_remote_response and remote_response != ""
+        all_rocking_bc = all_rocking_bc and Bool(element.rocking_bc)
+        all_beam_gt = all_beam_gt and Bool(element.beam_gt)
+        all_wheel_rail = all_wheel_rail and Bool(element.wheel_rail)
+        all_inno3d = all_inno3d and element.type == "Inno3DPnPJoint"
+        all_joint3d = all_joint3d and element.type == "Joint3D"
+        all_vertical_gate = all_vertical_gate and Bool(element.vertical_gate)
+        all_zero_length = all_zero_length and element.type in [
+            "zeroLength",
+            "ZeroLengthVG_HG",
+        ]
+        all_zero_length_nd = all_zero_length_nd and element.type == "zeroLengthND"
+        zero_length_nd_has_spring.append(element.material_1 >= 0)
+        all_mvlem = all_mvlem and element.type == "MVLEM"
+        all_mvlem_3d = all_mvlem_3d and element.type == "MVLEM_3D"
+        all_quad_beam_embed = all_quad_beam_embed and element.type == "QuadBeamEmbedContact"
+        all_masonry = all_masonry and element.type in ["MasonPan12", "MasonPan3D"]
+        any_masonry_3d = any_masonry_3d or element.type == "MasonPan3D"
+        all_lehigh = all_lehigh and element.type == "LehighJoint2D"
+        all_axial_equilibrium = all_axial_equilibrium and Bool(element.axial_equilibrium)
+        all_gnl = all_gnl and element.type == "elastic2dGNL"
+        all_component = all_component and element.type == "componentElement2d"
+        all_planar_integrated = all_planar_integrated and element.type in [
+            "timoshenkoBeamColumn2d",
+            "dispBeamColumnNL2d",
+        ]
+        all_inelastic_ys = all_inelastic_ys and Bool(element.inelastic_ys_beam)
+        all_gradient = all_gradient and Bool(element.gradient_beam)
+        all_elastic_warping = all_elastic_warping and element.type in [
+            "elasticForceBeamColumnWarping",
+            "forceBeamColumnWarping",
+        ]
+        all_sfi = all_sfi and element.type in [
+            "SFI_MVLEM",
+            "E_SFI",
+            "SFI_MVLEM_3D",
+            "E_SFI_MVLEM_3D",
+        ]
+        all_absorbing = all_absorbing and element.type in [
+            "ASDAbsorbingBoundary2D",
+            "ASDAbsorbingBoundary3D",
+        ]
+        any_multi_fp = any_multi_fp or element.type == "MultiFP2d"
+        all_corot_trusses = (
+            all_corot_trusses and element.type == "corotTruss" and not element.actuator
+        )
+        all_corot_truss2 = (
+            all_corot_truss2 and element.type == "corotTruss" and Bool(element.truss_aux)
+        )
+        all_truss2 = all_truss2 and element.type == "truss" and Bool(element.truss_aux)
+        all_zero_length_contacts = all_zero_length_contacts and element.type in [
+            "zeroLengthContact2D",
+            "zeroLengthContact3D",
+            "zeroLengthContactNTS2D",
+            "zeroLengthInterface2D",
+            "zeroLengthImpact3D",
+        ]
+        all_feap_truss = all_feap_truss and element.type == "fTruss"
+        all_coupled_zero_lengths = all_coupled_zero_lengths and element.type == "CoupledZeroLength"
+        all_two_node_links = all_two_node_links and element.type == "twoNodeLink"
+        link_material_counts.append(element.material_count)
+        all_zero_length_sections = all_zero_length_sections and element.type == "zeroLengthSection"
+        all_section_trusses = (
+            all_section_trusses and element.type in ["truss", "corotTruss"] and element.section >= 0
+        )
+        all_corotational_section_trusses = (
+            all_corotational_section_trusses
+            and element.type == "corotTruss"
+            and element.section >= 0
+        )
+        all_axial = all_axial and element.type in ["truss", "corotTruss"]
+        all_uniaxial_material = all_uniaxial_material and element.type in [
+            "truss",
+            "corotTruss",
+            "zeroLength",
+            "twoNodeLink",
+        ]
+        all_section_links = all_section_links and element.type == "twoNodeLinkSection"
+        all_multiple_springs = all_multiple_springs and element.spring_count > 0
+        all_tpb = all_tpb and element.type == "TPB1D"
+        all_n4_biaxial = all_n4_biaxial and element.type == "N4BiaxialTruss"
+        all_triple_x = all_triple_x and element.type == "TripleFrictionPendulumX"
+        all_fp_ptv = all_fp_ptv and Bool(element.fp_ptv)
+        all_tfp = all_tfp and Bool(element.tfp)
+        all_bw_mod = all_bw_mod and Bool(element.bouc_wen_mod)
+        all_yamamoto_hdr = all_yamamoto_hdr and Bool(element.yamamoto_hdr)
+        all_matrix_links = all_matrix_links and element.type in [
+            "linearElasticSpring",
+            "inerter",
+        ]
+        all_kikuchi = all_kikuchi and Bool(element.kikuchi)
+        all_end_contact = all_end_contact and Bool(element.end_contact)
+        all_rocking = all_rocking and Bool(element.rocking)
+        all_interaction = all_interaction and element.type == "dispBeamColumnInt"
+        all_inertia_truss = all_inertia_truss and element.type == "InertiaTruss"
+        all_fiber_overlay = all_fiber_overlay and element.type in [
+            "Quad4FiberOverlay",
+            "Brick8FiberOverlay",
+        ]
     if len(selected) > 0 and all_wave_without_response:
         return Reply()
     var text_point_selector = (
