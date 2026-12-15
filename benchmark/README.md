@@ -532,7 +532,9 @@ them.
 
 **MegaTall building.** The headline benchmark uses 10 gravity steps and the
 first 30 earthquake steps, covering 0.6 s of shaking. Both engines use the
-same reconstructed model, synthetic ground motion and solver settings.
+same reconstructed model and synthetic ground motion. The full report uses
+the model's SparseSYM solver for both engines. The [README](../README.md#performance)
+compares Strut with the faster [OpenSees UmfPack run](../docs/performance-log.md#2026-12-06--opensees-with-umfpack-as-a-stronger-mega-tall-baseline).
 The 500-step earthquake run was retired because OpenSees needs about eight
 hours with recorders. See the [measured results](../docs/benchmark-opensees-examples.md#megatall_model1_40steps).
 
@@ -549,7 +551,8 @@ STRUT_THREADS=8 uv run scripts/run_benchmarks.py --engine both --strut-single-th
     --output-root benchmark/results-megatall-40steps
 ```
 
-For a Strut-only run, use `--engine strut`. The resource runner reports peak
+To reproduce the README's Strut timings, use `--engine strut` and `--warmup 1`
+in the command above. The resource runner reports peak
 memory for a single Strut configuration:
 
 ```bash

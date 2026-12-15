@@ -136,12 +136,12 @@ The end rotation reaches 4π. At M and at 2M the free end returns to the clamped
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/examples/megatall-dark.png">
-  <img alt="Wireframe of the 606 m mega-tall building model and a bar chart of 40-step wall times with recorders: OpenSees 1765.7 s, Strut 27.7 s on one thread and 10.7 s on eight threads." src="images/examples/megatall.png">
+  <img alt="Wireframe of the 606 m mega-tall building model and a bar chart of 40-step wall times with recorders: OpenSees 1765.7 s, Strut 25.65 s on one thread and 9.25 s on eight threads." src="images/examples/megatall.png">
 </picture>
 
 Source: Model 1 of the [OpenSees mega-tall building benchmark](https://opensees.berkeley.edu/wiki/index.php/Mega-Tall_Building_Benchmark_Models). Strut rebuilds it locally with the [mega-tall model generator](../scripts/megatall_recon/README.md). The model has 27,220 nodes, 50,350 elements and 162,624 free DOFs.
 
-The [40-step benchmark](benchmark-opensees-examples.md#megatall_model1_40steps) covers 10 gravity steps and 30 earthquake steps. Median wall times over three runs with recorders enabled were 1765.7 s for OpenSees, 27.7 s for Strut on one thread and 10.7 s on eight threads. The agreement check is in [Do the large models match OpenSees?](../benchmark/README.md#do-the-large-models-match-opensees). In a 30-step run at a tight tolerance, the worst story-displacement, drift and reaction difference is 4 × 10⁻⁶ of the peak.
+The [40-step benchmark](benchmark-opensees-examples.md#megatall_model1_40steps) covers 10 gravity steps and 30 earthquake steps. With SparseSYM and recorders enabled, median wall times over three runs were 1765.7 s for OpenSees, 25.65 s for Strut on one thread and 9.25 s on eight threads. The agreement check is in [Do the large models match OpenSees?](../benchmark/README.md#do-the-large-models-match-opensees). In a 30-step run at a tight tolerance, the worst story-displacement, drift and reaction difference is 4 × 10⁻⁶ of the peak.
 
 ## Runtime
 

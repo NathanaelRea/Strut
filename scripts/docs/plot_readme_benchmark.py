@@ -82,8 +82,6 @@ def read_headline(readme: Path) -> tuple[str, list[tuple[str, float, str]]]:
 def _format_seconds(seconds: float) -> str:
     if seconds >= 100:
         return f"{seconds:,.0f} s"
-    if seconds >= 10:
-        return f"{seconds:.1f} s"
     return f"{seconds:.2f} s"
 
 

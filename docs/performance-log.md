@@ -32,6 +32,31 @@ Results that were taken while other jobs were running are marked "under load". T
 
 ## Log
 
+### 2026-12-15 · Constrained assembly and sparse Newmark updates on CPU
+
+The local CI benchmark compared [PR #134](https://github.com/NathanaelRea/Strut/pull/134)
+at `45ace13a` with its merge base `60dfa4ac` on a Ryzen 7 9800X3D.
+MegaTall Model 1 ran 10 gravity and 30 transient steps with SparseSYM and
+eight threads. The harness alternated binaries for 12 timed runs per build
+after one warmup each.
+
+| Change | Result | Status |
+| --- | --- | --- |
+| Walk precomputed reduced term pairs for constrained elements when each local DOF maps to distinct equations. Skip zero entries in the sparse Newmark mass terms, skip the empty Rayleigh link filter assembly, and swap the committed tangent buffer into place. | Median MegaTall analysis time 8.647 → 7.870 s (−9.0%, paired 95% CI −9.4% to −8.3%). The solver's total case timer fell from 9.645 to 8.861 s (−8.1%). Userspace instructions fell 5.2% and recorder outputs matched exactly. | kept |
+
+The local CI suite used five alternating runs per binary on each of its
+13 timed cases. None met the harness's significance threshold. The
+geometric mean change in analysis time was −0.2% (95% CI −0.7% to +0.4%).
+Recorder outputs matched on all 13 timed cases and 859 output-only cases.
+
+For the [README](../README.md#performance), `run_benchmarks.py --engine strut --strut-single-thread --warmup 1 --repeat 3`
+measured process wall time at `45ace13a` with all 371 recorders enabled.
+The three runs took 25.587, 25.768 and 25.650 s on one thread (median 25.65 s)
+and 9.247, 9.373 and 9.026 s on eight threads (median 9.25 s).
+The README compares these times with the [December 6 OpenSees UmfPack result](#2026-12-06--opensees-with-umfpack-as-a-stronger-mega-tall-baseline).
+The [full report](benchmark-opensees-examples.md#megatall_model1_40steps) uses the original SparseSYM result.
+Speedups use unrounded Strut times.
+
 ### 2026-12-14 · ProfileSPD back substitution and recorder setup
 
 Median process wall time with recorders, against Strut `50ed6f95` on a

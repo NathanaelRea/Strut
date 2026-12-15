@@ -860,7 +860,13 @@ def draw_megatall():
     bars.barh(y, seconds, height=0.55, color=[T.opensees, T.strut, T.strut])
     for yi, sec in zip(y, seconds):
         note(
-            bars, sec + 25, yi, f"{sec:,.1f} s", va="center", color=T.ink, fontsize=8.5
+            bars,
+            sec + 25,
+            yi,
+            f"{sec:,.1f} s" if sec >= 100 else f"{sec:.2f} s",
+            va="center",
+            color=T.ink,
+            fontsize=8.5,
         )
     bars.set_yticks(y, names, color=T.ink, fontsize=8.5)
     bars.set_xlabel("Wall time (s)", color=T.muted, fontsize=8.5)
