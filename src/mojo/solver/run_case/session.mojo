@@ -288,8 +288,9 @@ comptime ParkedDriverRef = Pointer[ParkedDriver, MutUntrackedOrigin]
 comptime SessionPark = def(SessionContext, Optional[ParkedDriverRef]) thin
 
 
-def parked_query_supported(operation: String) -> Bool:
+def parked_query_supported(request: SessionQuery) -> Bool:
     # Queries that only read committed driver state.
+    ref operation = request.operation
     return (
         operation == "node"
         or operation == "time"
@@ -297,6 +298,16 @@ def parked_query_supported(operation: String) -> Bool:
         or operation == "testNorm"
         or operation == "numIter"
         or operation == "numFact"
+        or (
+            operation == "element"
+            and request.element_response
+            in [
+                "rock forceratioN",
+                "rock forceratioT",
+                "rock forceratioNmax",
+                "rock forceratioTmax",
+            ]
+        )
     )
 
 
@@ -356,6 +367,17 @@ def answer_parked_query(
     parked: ParkedDriverRef, request: SessionQuery
 ) raises -> Optional[SessionResponse]:
     ref driver = parked[]
+    if request.operation == "element":
+        ref assembly = driver.progress[].model[].assembly
+        ref indices = assembly.elem_id_to_index
+        var tag = request.tag
+        if tag < 0 or tag >= len(indices):
+            return None
+        var index = indices[tag]
+        # Only the RockingBC ratio responses are eligible. Leave other
+        # element queries and unknown tags to the worker.
+        if index < 0 or not assembly.typed_elements[index].rocking_bc:
+            return None
     return driver.progress[].query(
         request,
         driver.time,

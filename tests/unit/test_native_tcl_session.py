@@ -225,6 +225,66 @@ wipe
     assert [float(token) for token in dummy.read_text().split()] == [0, 0]
 
 
+def test_live_rocking_bc_force_ratio_queries(driver, tmp_path):
+    source = tmp_path / "case.tcl"
+    source.write_text("""model basic -ndm 2 -ndf 3
+node 1 0 0
+node 2 0 1.3
+fix 1 1 1 1
+fix 2 1 0 1
+mass 2 0 1 0
+element RockingBC 1 2 1 9 500000 0 -4000 0.7 1 0
+timeSeries Constant 1
+pattern Plain 1 1 { load 2 0 -100 0 }
+constraints Plain
+numberer Plain
+system Diagonal
+test NormDispIncr 1e4 10
+algorithm Newton
+integrator Newmark 0.5 0.25
+analysis Transient
+set responses {forceratioN forceratioT forceratioNmax forceratioTmax}
+foreach response $responses {
+    recorder Element -file ${response}.out -precision 16 -ele 1 $response
+}
+for {set i 0} {$i < 2} {incr i} {
+    if {[analyze 1 0.01] != 0} { error "RockingBC step failed" }
+    foreach response $responses {
+        set values [eleResponse 1 $response]
+        if {[llength $values] != 1} { error "expected a scalar force ratio" }
+        puts "RATIO $response [lindex $values 0]"
+    }
+}
+""")
+    output = tmp_path / "native"
+    result = subprocess.run(
+        [
+            driver,
+            "--interactive-tcl",
+            source,
+            "--output",
+            output,
+            "--replay-mode",
+            "live",
+        ],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    rows = [
+        line.split() for line in result.stdout.splitlines() if line.startswith("RATIO ")
+    ]
+    assert len(rows) == 8
+    for field in ("forceratioN", "forceratioT", "forceratioNmax", "forceratioTmax"):
+        (path,) = output.rglob(f"{field}.out")
+        expected = [float(token) for token in path.read_text().split()]
+        assert len(expected) == 2
+        assert [float(row[2]) for row in rows if row[1] == field] == pytest.approx(
+            expected, abs=1e-12
+        )
+
+
 @pytest.mark.parametrize(
     ("mass_flag", "solver_option", "expected"),
     [

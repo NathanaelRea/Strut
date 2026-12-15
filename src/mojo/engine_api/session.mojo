@@ -243,7 +243,7 @@ struct CaseSession(Movable):
         return state[].parked
 
     def query(mut self, var query: SessionQuery) raises -> SessionResponse:
-        if parked_query_supported(query.operation):
+        if parked_query_supported(query):
             var parked = self._parked()
             if parked:
                 var answer = answer_parked_query(parked.unsafe_value(), query)
