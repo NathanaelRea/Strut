@@ -15,17 +15,25 @@ export const hasFrames = (s) => s.run.count > s.run.firstFrame;
 /** At least two frames, so stepping and playing mean something. */
 export const canPlay = (s) => s.run.count - s.run.firstFrame > 1;
 
-/** Play or pause; playing from the last frame restarts at the first. */
+/** Following a live run forward counts as playing: the play button offers Pause. */
+export const isAdvancing = (s) =>
+  s.playback.mode === "playing" || (s.playback.mode === "follow-live" && isLive(s));
+
+/**
+ * Play or pause. Pausing while following live holds the frame; playing forward from
+ * the live edge resumes following. Otherwise playing from the last frame restarts at the first.
+ */
 export function togglePlay(app) {
-  const { run, playback } = app.getState();
-  if (run.count - run.firstFrame < 2) return;
+  const s = app.getState();
+  const { run, playback } = s;
+  if (!canPlay(s)) return;
+  if (isAdvancing(s)) return app.pause();
   const head = app.getPlayhead();
-  if (playback.mode !== "playing" && playback.speed > 0 && head.frame >= run.count - 1 && !playback.loop)
+  if (playback.speed > 0 && head.frame >= run.count - 1 && !playback.loop) {
+    if (isLive(s)) return app.followLive();
     app.seekFrame(run.firstFrame);
-  else if (playback.mode !== "playing" && playback.speed < 0 && head.frame <= run.firstFrame)
-    app.seekFrame(run.count - 1);
-  if (app.getState().playback.mode === "playing") app.pause();
-  else app.play();
+  } else if (playback.speed < 0 && head.frame <= run.firstFrame) app.seekFrame(run.count - 1);
+  app.play();
 }
 
 /** Last frame; while the run is live, follow it. */

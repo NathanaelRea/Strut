@@ -480,7 +480,10 @@ export function buildBatch(app: App, { api }: { api: BatchApi }) {
 
     function paintComposer() {
       tabs.update({ value: tab });
-      content.replaceChildren(tab === "scripts" ? scriptsPane : sweepPane);
+      // Swap panes only on a tab change: re-inserting the same pane on every keystroke would
+      // blur the field being typed in.
+      const pane = tab === "scripts" ? scriptsPane : sweepPane;
+      if (content.firstChild !== pane || content.childNodes.length !== 1) content.replaceChildren(pane);
       if (tab === "sweep") paintTokens();
       const p = plan();
       summary.textContent = p.error ?? `${p.count} run${p.count === 1 ? "" : "s"} will be queued`;

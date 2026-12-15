@@ -154,6 +154,63 @@ puts "REACTION [nodeReaction 1] [nodeReaction 2]"
     np.testing.assert_allclose(actual_rows, expected_rows, rtol=5e-6, atol=1e-12)
 
 
+def test_reaction_recorders_with_overlapping_rayleigh_regions(tmp_path):
+    pinned = opensees_executable()
+    if not pinned.is_file():
+        pytest.skip("Pinned OpenSees unavailable")
+    model = """\
+model basic -ndm 1 -ndf 1
+node 11 0
+node 23 1
+node 47 2
+fix 11 1
+mass 23 2
+mass 47 3
+uniaxialMaterial Elastic 1 100
+element truss 19 11 23 1 1 -doRayleigh 1
+element truss 81 23 47 1 1
+rayleigh 0.1 0 0 0
+region 1 -ele 19 -rayleigh 0.2 0 0.02 0
+region 2 -eleOnly 19 -rayleigh 0.4 0 0.04 0
+region 3 -nodeOnly 23 47 -rayleigh 0.3 0 0 0
+recorder Node -file inertia.out -time -precision 12 -node 11 23 47 -dof 1 reactionIncInertia
+recorder Node -file damping.out -time -precision 12 -node 11 23 47 -dof 1 rayleighForces
+recorder Node -file nodal.out -time -precision 12 -node 11 23 47 -dof 1 nodalRayleighForces
+pattern Plain 1 Linear {load 47 10}
+system BandGeneral
+numberer Plain
+constraints Plain
+algorithm Newton
+test NormUnbalance 1e-10 10
+integrator Newmark 0.5 0.25
+analysis Transient
+for {set step 0} {$step < 4} {incr step} {
+    if {[analyze 1 0.1] != 0} {error "transient analysis failed"}
+}
+"""
+    for name, command, flags in (
+        ("reference", [pinned], []),
+        ("strut", [find_solver(ROOT), "--interactive-tcl"], ["--output", "."]),
+    ):
+        directory = tmp_path / name
+        directory.mkdir()
+        (directory / "model.tcl").write_text(model)
+        result = subprocess.run(
+            [*command, "model.tcl", *flags],
+            cwd=directory,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert "transient analysis failed" not in result.stderr
+
+    for filename in ("inertia.out", "damping.out", "nodal.out"):
+        expected = np.loadtxt(tmp_path / "reference" / filename, ndmin=2)
+        actual = np.loadtxt(tmp_path / "strut" / filename, ndmin=2)
+        assert expected.shape == (4, 4)
+        np.testing.assert_allclose(actual, expected, rtol=5e-8, atol=1e-10)
+
+
 def test_transient_reaction_recorder_matches_across_frontends(tmp_path):
     pinned = opensees_executable()
     if not pinned.is_file():
@@ -358,6 +415,7 @@ if {[analyze 3 0.1] != 0} {error "retry failed"}
         cwd=tmp_path,
         capture_output=True,
         text=True,
+        check=False,
     )
     assert result.returncode == 1, result.stderr
     assert "dynamic reaction recorder for forceBeamColumn2d" in result.stderr

@@ -41,22 +41,30 @@ def dynamic_force_supported(elem: ElementInput, model: AnalysisModel) -> Bool:
     return False
 
 
-def _rayleigh_coefficients(
-    elem: ElementInput, damping: RayleighInput, require_opt_in: Bool = True
-) -> SIMD[DType.float64, 4]:
-    if (
+def _skip_rayleigh(elem: ElementInput, require_opt_in: Bool) -> Bool:
+    return (
         require_opt_in
         and elem.type_tag
         in [ElementTypeTag.Truss, ElementTypeTag.ZeroLength, ElementTypeTag.TwoNodeLink]
         and not elem.do_rayleigh
-    ):
-        return SIMD[DType.float64, 4](0.0)
-    var factors = SIMD[DType.float64, 4](
+    )
+
+
+def _global_rayleigh_coefficients(damping: RayleighInput) -> SIMD[DType.float64, 4]:
+    return SIMD[DType.float64, 4](
         damping.alpha_m,
         damping.beta_k,
         damping.beta_k_init,
         damping.beta_k_comm,
     )
+
+
+def _rayleigh_coefficients(
+    elem: ElementInput, damping: RayleighInput, require_opt_in: Bool = True
+) -> SIMD[DType.float64, 4]:
+    if _skip_rayleigh(elem, require_opt_in):
+        return SIMD[DType.float64, 4](0.0)
+    var factors = _global_rayleigh_coefficients(damping)
     for override in damping.element_beta_k_init:
         if override.tag == elem.id:
             factors[2] = override.coefficient
@@ -80,6 +88,7 @@ def dynamic_element_force(
     time: Float64,
     beam_response: String = "",
     reaction_flag: Int = 0,
+    reaction_factors: Optional[SIMD[DType.float64, 4]] = None,
 ) raises:
     ref assembly = model.assembly
     ref elem = assembly.typed_elements[element_index]
@@ -96,7 +105,9 @@ def dynamic_element_force(
     var zero_length = elem.type_tag == ElementTypeTag.ZeroLength
     var link = elem.type_tag == ElementTypeTag.TwoNodeLink
     var frame = not (truss or zero_length or link)
-    var factors = _rayleigh_coefficients(elem, damping, reaction_flag != 2)
+    var factors = reaction_factors.value() if reaction_factors else _rayleigh_coefficients(
+        elem, damping, reaction_flag != 2
+    )
     var beta = factors[1] + factors[3]
 
     var local_mass: List[Float64] = []

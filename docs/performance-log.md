@@ -57,6 +57,86 @@ The README compares these times with the [December 6 OpenSees UmfPack result](#2
 The [full report](benchmark-opensees-examples.md#megatall_model1_40steps) uses the original SparseSYM result.
 Speedups use unrounded Strut times.
 
+### 2026-12-14 · Irregular ProfileSPD solves and regional reaction recorders
+
+Compared with Strut `60dfa4ac` on a Ryzen 7 9800X3D, Mojo 1.2.0, assertions
+off. Each timing covers a fresh process from startup through recorder output.
+After one warmup per binary, the binaries alternated which ran first in each
+pair. Speedup divides the two median wall times. The same Tcl input ran in
+both binaries, with the same thread count, solver, tolerances and recorders.
+
+| Workload | Entry point | Threads | Pairs | Before | After | Speedup | Range of paired speedups |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Bar, first free node retagged | Live CLI | 1 | 3 | 4.167 s | 0.256 s | 16.30× | 16.19–16.55× |
+| Bar, first free node retagged | Staged Tcl | 1 | 5 | 4.369 s | 0.280 s | 15.63× | 11.78–16.85× |
+| Bar, first free node retagged | Staged Tcl | 8 | 3 | 4.166 s | 0.239 s | 17.40× | 17.26–18.13× |
+| Damped truss grid | Live CLI | 1 | 3 | 9.190 s | 0.915 s | 10.04× | 9.89–10.17× |
+| Damped truss grid | Staged Tcl | 1 | 5 | 10.102 s | 0.844 s | 11.98× | 8.76–12.45× |
+| Damped truss grid | Staged Tcl | 8 | 3 | 9.019 s | 0.872 s | 10.35× | 10.31–10.70× |
+| Bar, original numbering | Staged Tcl | 1 | 5 | 0.231 s | 0.231 s | 1.00× | 0.96–1.02× |
+
+**Why one node tag matters.** In the [axial wave](../benchmark/profile_spd/model/axial_wave.tcl)
+model, changing the first free node's tag from 2 to 10002 moves its equation
+to the end under Plain numbering. The bar, loading and time step stay the
+same. The last column now reaches the first row. Trimming a suffix of columns
+therefore still visits all 49,995,000 possible off-diagonal positions in
+each of 400 backward solves, although only 19,997 positions are stored.
+
+The symbolic pass counts these visits from the running minimum of the first
+stored row, scanning columns from right to left. When more than half the
+visits would miss, back substitution keeps a linked list of columns that
+can still contribute. Each column enters once and drops out once at most.
+Each stored entry, including a numerical zero, is subtracted in the same
+ascending column order as before. The list costs one integer per equation.
+A regular narrow band keeps the contiguous loop.
+
+**Why recording three supports matters.** The [truss grid](../benchmark/region_reactions/model/truss_grid.tcl)
+uses the connectivity of `truss_grid` in `scripts/python_benchmark_models.py`.
+It has 15,840 free equations and 23,280 bars. The first 200 of 240 floors
+have regional Rayleigh damping. Each of 40 Newmark steps records the roof
+corner displacement and reactions including inertia at three supports.
+The old recorder searched the override lists separately for each mass and
+element, even for a short selection. The builder now indexes selected tags
+while keeping recorder order. The recorder maps overrides to assembly
+indices for the current sample and reuses the resolved factors when
+evaluating each element force.
+
+Both changes were kept. The one-thread staged runs were under variable
+load. Their median phase times show where the time went. The bar's 400
+linear solves fell from 4.138 s to 0.026 s with one factorization in both
+builds. Grid input processing fell from 1.333 s to 0.145 s and analysis
+from 8.530 s to 0.472 s. Both grid runs used 80 solves and two factorizations.
+The live CLI gives a steadier estimate of the whole-process gain.
+
+Every measured run produced byte-identical recorder files to the baseline.
+Against OpenSees 3.8.0, the largest absolute error divided by the peak of
+each output column was at most 1.15e-12 on the retagged bar and 7.31e-15
+on the grid. Both models completed every step.
+
+To reproduce from the repository root, save the release binary from
+`60dfa4ac` as `$BASELINE` and build the candidate. Run the same commands for
+both binaries and time the processes. Omit `--input-tcl` for the live CLI.
+
+```sh
+export STRUT_THREADS=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+mkdir -p build/bench
+sed 's/^set firstFree 2$/set firstFree 10002/' \
+    benchmark/profile_spd/model/axial_wave.tcl > build/bench/retag.tcl
+run=$(mktemp -d build/bench/run.XXXXXX)
+for version in before after; do
+    solver="$BASELINE"
+    if [ "$version" = after ]; then solver=build/strut/strut; fi
+    time "$solver" --input-tcl build/bench/retag.tcl --output "$run/bar-$version"
+    time "$solver" --input-tcl benchmark/region_reactions/model/truss_grid.tcl \
+        --output "$run/grid-$version"
+done
+for model in bar grid; do
+    for file in "$run/$model-before/"*.out; do
+        cmp "$file" "$run/$model-after/${file##*/}"
+    done
+done
+```
+
 ### 2026-12-14 · ProfileSPD back substitution and recorder setup
 
 Median process wall time with recorders, against Strut `50ed6f95` on a

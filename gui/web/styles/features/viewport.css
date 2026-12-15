@@ -31,9 +31,22 @@
 .vp .vp-toolbar [hidden] {
   display: none;
 }
-@container vp-toolbar (max-width: 440px) {
+@container vp-toolbar (max-width: 580px) {
   .vp .vp-views {
     display: none;
+  }
+}
+@container vp-toolbar (max-width: 464px) {
+  .vp .vp-toolbar > .ui-btn--toggle:has(.ui-btn-label) {
+    width: 24px;
+    padding: 0;
+  }
+  .vp .vp-toolbar > .ui-btn--toggle .ui-btn-label {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
   }
 }
 .vp .vp-toolbar[inert] {

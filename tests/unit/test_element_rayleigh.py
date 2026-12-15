@@ -82,6 +82,48 @@ region 7 -ele 1 -rayleigh 0 0 0 .05
     _compare_transient(reference, script, tmp_path)
 
 
+def test_overlapping_rayleigh_regions(tmp_path):
+    reference = opensees_executable()
+    if not reference.is_file():
+        pytest.skip("Pinned OpenSees unavailable")
+    model = MODEL.replace("1 2 -rho 6", "1 2 -rho 6 -doRayleigh 1")
+    script = tmp_path / "regions.tcl"
+    script.write_text(
+        model
+        + """
+rayleigh .04 .008 .002 .001
+region 7 -ele 2 99 1 2 -rayleigh .16 .023 .017 .011
+region 8 -node 2 99 1 2 -rayleigh .18 .021 .019 .013
+region 9 -nodeOnly 2 99 1 2 -rayleigh .04 0 0 0
+recorder Element -file element-region.out -precision 16 -region 7 axialForce
+recorder Element -file node-region-elements.out -precision 16 -region 8 axialForce
+recorder Node -file node-region.out -precision 16 -region 9 -dof 1 disp
+"""
+        + STEPS
+    )
+    for name, command in (
+        ("reference", [reference]),
+        ("native", [find_solver(ROOT), "--interactive-tcl"]),
+    ):
+        directory = tmp_path / name
+        directory.mkdir()
+        flags = ["--output", "."] if name == "native" else []
+        subprocess.run(
+            [*command, script, *flags],
+            cwd=directory,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+
+    for path in ("element-region.out", "node-region-elements.out", "node-region.out"):
+        expected = np.loadtxt(tmp_path / "reference" / path)
+        assert expected.shape == (30, 2)
+        np.testing.assert_allclose(
+            np.loadtxt(tmp_path / "native" / path), expected, atol=1e-8, rtol=1e-8
+        )
+
+
 def _compare_transient(reference, script, tmp_path):
     def rows(argv):
         result = subprocess.run(argv, capture_output=True, text=True, check=True)

@@ -7,3 +7,4 @@ export { profiles } from "../src/features/storeys/profiles.js";
 export { createApp } from "../src/state/app.js";
 export { readMonitor } from "../src/state/monitor.js";
 export { createChart } from "../src/ui/chart.js";
+export { createVirtualList } from "../src/ui/vlist.js";

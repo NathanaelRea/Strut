@@ -1,0 +1,5 @@
+{
+  "name": "region_reactions_truss_grid",
+  "entry_tcl": "benchmark/region_reactions/model/truss_grid.tcl",
+  "notes": "Run 40 Newmark steps on a 32-bay, 240-story elastic truss grid with regional Rayleigh damping, recording base reactions including inertia and a roof displacement."
+}

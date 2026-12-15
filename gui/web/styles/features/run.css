@@ -94,6 +94,22 @@
 .run-status[hidden] {
   display: none;
 }
+/* Narrow windows give the slot's spare width back so Settings and More stay on screen.
+   The status text gives way first; Cancel keeps its full size. */
+@media (max-width: 960px) {
+  .shell-toolbar > .run-status {
+    flex: 0 1 auto;
+    min-width: auto;
+  }
+  .run-status > * {
+    flex: none;
+  }
+  .run-status > .shell-runstate {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+  }
+}
 .run-status .shell-elapsed {
   min-width: 7ch;
   text-align: right;
@@ -110,4 +126,7 @@
 }
 .run-cancel[hidden] {
   display: none;
+}
+.run-status .shell-runstate .ui-btn--quiet {
+  color: inherit;
 }

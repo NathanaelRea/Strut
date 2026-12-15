@@ -108,7 +108,8 @@ export function createFibreView(props) {
       draw();
     }
   });
-  ro.observe(el);
+  // The bar tracks the available width without resizing when draw changes the canvas height.
+  ro.observe(bar);
   const stopTheme = ui.onThemeChange(() => draw());
   const onMove = (e: PointerEvent) => {
     if (!inverse) return;

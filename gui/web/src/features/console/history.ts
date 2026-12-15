@@ -8,6 +8,7 @@ const WORD = {
   completed: "Completed",
   failed: "Failed",
   cancelled: "Cancelled",
+  cancelling: "Cancelling…",
 };
 const clock = (ms) =>
   new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
@@ -33,7 +34,8 @@ export function createHistory(app, { onRerun, onChange }) {
     picked = null,
     rows = [];
   let pendingEviction = null,
-    lastEvicted = null;
+    lastEvicted = null,
+    clockTimer = 0;
   const change = async (action) => {
     try {
       await action();
@@ -130,7 +132,14 @@ export function createHistory(app, { onRerun, onChange }) {
         numeric: true,
         format: (v) => (v == null ? "–" : ui.formatDuration(v)),
       },
-      { key: "frames", title: "Frames", width: 76, numeric: "int", format: (v) => ui.formatInt(v) },
+      {
+        key: "frames",
+        title: "Frames",
+        width: 76,
+        numeric: "int",
+        // A run cancelled before its first frame is kept: say why the row has nothing to show.
+        format: (v, r) => (!v && (r.outcome ?? r.status) === "cancelled" ? "No frames" : ui.formatInt(v)),
+      },
       { key: "path", title: "Path", width: 360 },
       { key: "runId", title: "Run", width: 110 },
     ],
@@ -187,13 +196,42 @@ export function createHistory(app, { onRerun, onChange }) {
     },
   });
   const note = ui.h("div", { class: "con-hist-note" });
-  const el = ui.h("div", { class: "con-history" }, grid.el, note);
+  // Keep the latest empty cancellation visible, with older attempts available on demand.
+  let expanded = false;
+  const attempts = ui.createButton({
+    size: "sm",
+    variant: "quiet",
+    onClick: () => {
+      expanded = !expanded;
+      paintRows();
+      onChange();
+    },
+  });
+  const el = ui.h("div", { class: "con-history" }, grid.el, attempts.el, note);
+
+  function paintRows() {
+    const emptyRuns = rows.filter(
+      (r) =>
+        (r.outcome ?? r.status) === "cancelled" && r.frames === 0 && !r.saved && !r.pinned && !r.parentRunId,
+    );
+    const folded = new Set(emptyRuns.slice(1).filter((r) => r.runId !== displayed));
+    attempts.el.hidden = !folded.size;
+    if (folded.size) {
+      attempts.update({
+        label: `${expanded ? "Hide" : "Show"} ${folded.size} older cancelled ${folded.size === 1 ? "run" : "runs"} without frames`,
+      });
+      attempts.el.setAttribute("aria-expanded", String(expanded));
+    }
+    const visible = expanded || !folded.size ? rows : rows.filter((r) => !folded.has(r));
+    if (!visible.some((r) => r.runId === picked)) picked = null;
+    grid.update({ rows: visible, selected: picked ? [picked] : [] });
+  }
 
   function show(id) {
     if (!app.getState().metaError && id && id !== displayed) app.displayRun(id);
   }
 
-  return {
+  const self = {
     el,
     show,
     pin,
@@ -221,10 +259,24 @@ export function createHistory(app, { onRerun, onChange }) {
           tone: undefined,
         });
       }
-      rows = (res.data ?? []).map((r) =>
-        r.runId === displayed ? { ...r, outcome: s.run.outcome, frames: s.run.count } : r,
-      );
-      grid.update({ rows, selected: picked ? [picked] : [] });
+      // The executing run updates live, also while an older run is displayed.
+      const active = s.activeRun;
+      rows = (res.data ?? []).map((r) => {
+        const row = r.runId === displayed ? { ...r, outcome: s.run.outcome, frames: s.run.count } : r;
+        if (r.runId !== active?.id) return row;
+        return {
+          ...row,
+          outcome: active.cancelling ? "cancelling" : r.runId === displayed ? row.outcome : "running",
+          frames: Math.max(active.count, row.frames ?? 0, r.frames ?? 0),
+          wallMs: Date.now() - active.startedAt,
+        };
+      });
+      clearTimeout(clockTimer);
+      if (active)
+        clockTimer = window.setTimeout(() => {
+          if (!el.hidden) self.paint(app.getState());
+        }, 1000);
+      paintRows();
       const policy = res.retention,
         candidate = policy?.wouldEvict ?? s.capture.plan.data?.retention?.wouldEvict;
       const victim = candidate && rows.some((row) => row.runId === candidate.runId) ? candidate : null;
@@ -262,6 +314,10 @@ export function createHistory(app, { onRerun, onChange }) {
         .filter(Boolean)
         .join(" ");
     },
-    destroy: () => grid.destroy?.(),
+    destroy: () => {
+      clearTimeout(clockTimer);
+      grid.destroy?.();
+    },
   };
+  return self;
 }
