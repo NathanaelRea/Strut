@@ -32,6 +32,37 @@ Results that were taken while other jobs were running are marked "under load". T
 
 ## Log
 
+### 2026-12-15 · CPU validation cases on PR #134
+
+Median of three process wall times per build on a Ryzen 7 9800X3D with eight
+Strut threads, one OpenBLAS thread, live Tcl, recorders on and no warmup.
+The validation benchmark runner alternated the first build with `5437fe74`.
+The second build added only RockingBC, beam and session changes. Its three
+full RockingBC runs took 69.57, 69.73 and 69.58 s. All four cases also ran
+on the final build with byte-identical outputs compared with the baseline.
+These focused runs leave the published suite totals below unchanged.
+
+| Change | Case | Before | After | Speedup | Status |
+| --- | --- | ---: | ---: | ---: | --- |
+| Cache heat kernels by surface and stored time, clearing on rewind | TripleFrictionPendulumX | 18.253 s | 0.200 s | 91.1× | kept |
+| Handle plain parameter updates and queries directly in the Tcl callback | Madsen 5.9 | 15.992 s | 10.987 s | 1.46× | kept |
+| Same Tcl dispatch change | CalRel manual 4 | 1.548 s | 1.038 s | 1.49× | kept |
+| Reuse contact buffers within each Newton solve and avoid copying the Jacobian | RockingBC full | 135.525 s | 100.736 s | 1.35× | kept |
+| Reuse work across evaluations, use fixed-size beam matrices and read force ratios while the solver waits | RockingBC full | 100.736 s | 69.578 s | 1.45× | kept |
+
+Together the RockingBC changes gave 1.95× on 1,136,332 calls to `analyze`.
+Voluntary context switches fell from 6.28 million in the first build to
+2.27 million in the second. In a 35 s sample of the second build, `perf`
+attributed 19.9% of user cycles to `RockingBC.trial_state`, 15.6% to
+OpenBLAS, 8.9% to Tcl and 7.2% to UMFPACK. A 10× speedup over the original
+would require about 13.6 s including recorder output and adaptive retries.
+
+Both upstream RockingBC cases still differ from OpenSees 3.8.0. The short
+case first differs at force-ratio query 1,948. The full case records
+1,131,733 rows versus 1,131,689 in OpenSees and differs in the final contact
+distributions and query counts. Both cases' Strut outputs match the
+pre-change Strut files byte for byte.
+
 ### 2026-12-15 · Published wall times at `bdf3648d`
 
 The [README](../README.md#performance) and [full report](benchmark-opensees-examples.md)
