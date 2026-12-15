@@ -2,18 +2,19 @@ from std.ffi import external_call
 from std.math import isfinite
 from frontends.opensees.commands.log_file import write_diagnostic
 from frontends.opensees.commands.fosm import FosmHost
+from frontends.opensees.commands.parameters import is_plain_parameter
 from frontends.opensees.session import OpenSeesSession
 from .arguments import Raw, eval, result_string
 
 
-def _tcl_eval(interp: Raw, script: String) raises -> String:
+def _eval_checked(interp: Raw, script: String) raises:
     if eval(interp, script) != 0:
         raise Error(result_string(interp))
+
+
+def _tcl_eval(interp: Raw, script: String) raises -> String:
+    _eval_checked(interp, script)
     return result_string(interp)
-
-
-def _set_parameter(interp: Raw, tag: Int, value: Float64) raises:
-    _ = _tcl_eval(interp, "updateParameter " + String(tag) + " " + String(value))
 
 
 def eval_lsf(interp: Raw, var expression: String) raises -> Float64:
@@ -52,9 +53,9 @@ def _run_evaluator(
 ) raises:
     if refresh_namespace:
         _set_namespace(interp)
-    _ = _tcl_eval(interp, "reset")
+    _eval_checked(interp, "reset")
     if script != "":
-        _ = _tcl_eval(interp, script)
+        _eval_checked(interp, script)
         if session:
             var owner = session.value()
             var parameters = owner[].builder.analysis_state.node_parameters.copy()
@@ -85,20 +86,12 @@ struct TclFosmHost(FosmHost):
     def set_parameter(mut self, tag: Int, value: Float64) raises:
         if self.session and not isfinite(value):
             ref builder = self.session.value()[].builder
-            ref state = builder.analysis_state
-            if (
-                tag in state.parameter_values
-                and tag not in state.node_parameters
-                and tag not in state.load_parameters
-                and tag not in state.solid_parameters
-                and tag not in state.permeability_parameters
-                and tag not in builder.stochastic.parameters
-            ):
+            if is_plain_parameter(builder, tag):
                 # RVParameter::update(double) stores the sampled value directly.
                 # Tcl's public updateParameter rejects NaN during argument parsing.
-                state.parameter_values[tag] = value
+                builder.analysis_state.parameter_values[tag] = value
                 return
-        _set_parameter(self.interp, tag, value)
+        _eval_checked(self.interp, "updateParameter " + String(tag) + " " + String(value))
 
     def run_evaluator(mut self) raises:
         _run_evaluator(self.interp, self.script, True, self.session)
