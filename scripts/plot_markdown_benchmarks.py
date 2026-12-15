@@ -40,6 +40,8 @@ WALL_TIME_DESCRIPTION = (
     "analysis and recorder output. JSON-authored cases use JSON in Strut and "
     "emitted Tcl in OpenSees."
 )
+MEGATALL_CASE = "megatall_model1_40steps"
+MEGATALL_PYTHON_HEADING = "#### Solver JSON as Python"
 # (heading, lower bound on the OpenSees time in seconds, has a chart). Every
 # published case has some engine at or above MIN_PUBLISHED_SECONDS, so the
 # last band takes the rest.
@@ -161,7 +163,7 @@ def _axis_setup(max_seconds: float) -> tuple[str, float, str]:
     """Unit label, seconds per unit, and the y-axis upper bound as text."""
     unit, scale = _time_unit(max_seconds)
     top = max_seconds / scale * 1.1
-    digits = max(0, 2 - int(math.floor(math.log10(top)))) if top > 0 else 0
+    digits = max(0, 2 - math.floor(math.log10(top))) if top > 0 else 0
     return unit, scale, f"{top:.{digits}f}"
 
 
@@ -331,7 +333,56 @@ def _large_cases(summary: dict) -> list[tuple[dict, dict[str, float]]]:
     ]
 
 
-def _large_model_lines(summary: dict) -> list[str]:
+def pair_megatall_results(large_summaries: list[dict], umfpack: dict) -> None:
+    """Pair the independently timed engines in memory, leaving raw summaries intact."""
+    towers = [
+        (summary, case)
+        for summary in large_summaries
+        for case in summary["cases"]
+        if case["name"] == MEGATALL_CASE
+    ]
+    if len(towers) != 1 or len(umfpack["cases"]) != 1:
+        raise ValueError("Expected one standard MegaTall case and one UmfPack case")
+    summary, tower = towers[0]
+    reference = umfpack["cases"][0]
+    if (
+        reference["name"] != MEGATALL_CASE + "_umfpack"
+        or umfpack.get("mode") != "wall_time"
+        or umfpack.get("failures")
+        or set(_case_times(reference)) != {"opensees"}
+        or reference.get("dofs") != tower["dofs"]
+        or "strut" not in _case_times(tower)
+        or umfpack["repeat"] != summary["repeat"]
+    ):
+        raise ValueError(
+            "Expected matching MegaTall wall times with OpenSees-only UmfPack results"
+        )
+    tower["opensees"] = reference["opensees"]
+    version = umfpack.get("metadata", {}).get("build", {}).get("opensees_version")
+    if version:
+        summary.setdefault("metadata", {}).setdefault("build", {})[
+            "opensees_version"
+        ] = version
+    tower["notes"] = (
+        "MegaTall Model 1 ran 10 gravity and 30 earthquake steps with recorders enabled. "
+        "OpenSees used UmfPack and Strut used SparseSYM."
+    )
+
+
+def _megatall_python_lines(existing: str) -> list[str]:
+    """Read the hand-maintained subsection under the canonical MegaTall case."""
+    _, _, large_models = existing.partition("\n## Large models\n")
+    large_models = large_models.split("\n## ", 1)[0]
+    _, _, megatall = large_models.partition(f"\n### `{MEGATALL_CASE}`\n")
+    megatall = megatall.split("\n### ", 1)[0]
+    _, heading, body = megatall.partition(f"\n{MEGATALL_PYTHON_HEADING}\n")
+    if not heading:
+        return []
+    subsection = body.split("\n#### ", 1)[0].rstrip("\n")
+    return [MEGATALL_PYTHON_HEADING, *subsection.split("\n"), ""]
+
+
+def _large_model_lines(summary: dict, megatall_python: list[str]) -> list[str]:
     """One chart per case: every large model has its own time scale."""
     runs = _runs_phrase(summary)
     lines: list[str] = []
@@ -349,6 +400,8 @@ def _large_model_lines(summary: dict) -> list[str]:
         if facts:
             lines.extend([" ".join(facts), ""])
         lines.extend([*_single_case_chart(name, times, names), ""])
+        if name == MEGATALL_CASE:
+            lines.extend(megatall_python)
     return lines
 
 
@@ -505,6 +558,25 @@ def _wall_time_lines(summary: dict, *, include_mp: bool) -> list[str]:
     return lines
 
 
+def validation_totals(summary: dict) -> tuple[int, int | None, dict[str, float]]:
+    """Count, peak DOFs and wall-time sums for the published paired cases."""
+    examples = [
+        (case, times)
+        for case, times in _benchmark_cases(summary)[0]
+        if "opensees" in times and "strut" in times
+    ]
+    if not examples:
+        return 0, None, {}
+    totals = {
+        key: sum(times[key] for _, times in examples)
+        for key in ENGINE_KEYS
+        if all(key in times for _, times in examples)
+    }
+    sizes = [case.get("dofs") for case, _ in examples]
+    peak = max(sizes) if all(isinstance(size, int) for size in sizes) else None
+    return len(examples), peak, totals
+
+
 def _summary_lines(
     summary: dict, large_summaries: list[dict], *, include_mp: bool
 ) -> list[str]:
@@ -520,21 +592,12 @@ def _summary_lines(
                     times,
                 )
             )
-    examples = [
-        (case["name"], times, case.get("dofs"))
-        for case, times in _benchmark_cases(summary)[0]
-        if "opensees" in times and "strut" in times
-    ]
-    if examples:
-        totals: dict[str, float] = {}
-        for key in ENGINE_KEYS:
-            if all(key in times for _, times, _ in examples):
-                totals[key] = sum(times[key] for _, times, _ in examples)
-        sizes = [dofs for _, _, dofs in examples if isinstance(dofs, int)]
+    count, peak, totals = validation_totals(summary)
+    if count:
         entries.append(
             (
-                f"Validation suite, {len(examples)} comparable cases",
-                f"up to {max(sizes):,}" if len(sizes) == len(examples) else "",
+                f"Validation suite, {count} comparable cases",
+                f"up to {peak:,}" if peak is not None else "",
                 totals,
             )
         )
@@ -546,7 +609,7 @@ def _summary_lines(
         if any(key in times for _, _, times in entries)
         and (include_mp or key != "openseesmp")
     ]
-    names = _engine_names(summary if examples else large_summaries[0], keys)
+    names = _engine_names(summary if count else large_summaries[0], keys)
     return _table(
         ["Model", "Free DOFs", *[names[key] for key in keys]],
         [
@@ -564,6 +627,7 @@ def write_opensees_examples_markdown(
     large_results_paths: tuple[Path, ...] = (),
     note: str = "",
     preserve_large_models: bool = False,
+    umfpack_results_path: Path | None = None,
 ) -> Path:
     if not results_path.exists():
         raise SystemExit(f"Missing results summary: {results_path}")
@@ -581,7 +645,15 @@ def write_opensees_examples_markdown(
                 f"The published benchmark page uses wall time. "
                 f"Expected a wall-time benchmark summary at {path}."
             )
-    existing = output_path.read_text(encoding="utf-8") if preserve_large_models else ""
+    if umfpack_results_path is not None:
+        pair_megatall_results(
+            large_summaries, plot_benchmarks.load_summary(umfpack_results_path)
+        )
+    existing = (
+        output_path.read_text(encoding="utf-8")
+        if preserve_large_models or (large_summaries and output_path.is_file())
+        else ""
+    )
 
     lines = [
         "# Benchmarks: Strut and OpenSees",
@@ -591,6 +663,8 @@ def write_opensees_examples_markdown(
     ]
     environment = _environment_lines(summary)
     lines.extend(environment)
+    if summary.get("git_rev"):
+        lines.extend([f"Strut revision `{summary['git_rev'][:8]}`.", ""])
     lines.extend([WALL_TIME_DESCRIPTION, ""])
     settings = _opensees_thread_settings(summary)
     if settings:
@@ -604,7 +678,7 @@ def write_opensees_examples_markdown(
     if note:
         lines.extend([note, ""])
     headline = _summary_lines(summary, large_summaries, include_mp=include_mp)
-    if existing:
+    if preserve_large_models and existing:
         if WALL_TIME_DESCRIPTION not in existing:
             raise ValueError(
                 "Use --large-results with fresh wall-time benchmarks to update this report"
@@ -627,12 +701,13 @@ def write_opensees_examples_markdown(
         lines.extend(headline)
 
     large_lines: list[str] = []
+    megatall_python = _megatall_python_lines(existing) if large_summaries else []
     for large_summary in large_summaries:
         large_environment = _environment_lines(large_summary)
         # Only worth repeating when the large run used another machine or build.
         if large_environment[:1] != environment[:1]:
             large_lines.extend(large_environment)
-        large_lines.extend(_large_model_lines(large_summary))
+        large_lines.extend(_large_model_lines(large_summary, megatall_python))
     if large_lines:
         lines.extend(["## Large models", "", *large_lines])
 
@@ -661,6 +736,11 @@ def main() -> None:
             "Summary from a separate large-model run. Every case in it gets its own "
             "chart under 'Large models'. Repeatable."
         ),
+    )
+    parser.add_argument(
+        "--umfpack-results",
+        type=Path,
+        help="Separate OpenSees UmfPack wall times for MegaTall.",
     )
     parser.add_argument(
         "--preserve-large-models",
@@ -705,6 +785,7 @@ def main() -> None:
         large_results_paths=tuple(Path(path) for path in args.large_results),
         note=args.note,
         preserve_large_models=args.preserve_large_models,
+        umfpack_results_path=args.umfpack_results,
     )
 
 

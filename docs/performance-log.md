@@ -32,6 +32,29 @@ Results that were taken while other jobs were running are marked "under load". T
 
 ## Log
 
+### 2026-12-15 · Published wall times at `bdf3648d`
+
+The [README](../README.md#performance) and [full report](benchmark-opensees-examples.md)
+now use the same OpenSees 3.8.0 UmfPack baseline for MegaTall. Strut used
+SparseSYM. Each entry is the median process wall time of three runs with
+recorders enabled and no warmup on a Ryzen 7 9800X3D. The solver was built
+with Mojo 1.2.0 and assertions off.
+
+| Workload | OpenSees | Strut, 1 thread | Strut, 8 threads |
+| --- | ---: | ---: | ---: |
+| MegaTall, 10 gravity and 30 earthquake steps | 1,093.908 s | 26.472 s | 9.686 s |
+| Force-based 3D frame | 5.629 s | 0.617 s | 0.258 s |
+| Displacement-based 3D frame with P-Delta | 5.851 s | 0.602 s | 0.237 s |
+| 53 published validation cases | 579.5 s | 305.6 s | 268.2 s |
+| Same 23 cases as the previous report | 92.54 s | 22.20 s | 16.95 s |
+
+All 1,080 default validation cases completed on both engines. The report
+includes the 53 that took at least one second on any measured configuration.
+The full RockingBC example alone accounts for 133.25 s of the eight-thread
+total. The previous report's 23 cases took 16.0 s on eight threads at
+`d5fd4466`. These separate runs span multiple solver changes, so the difference
+cannot be attributed to #134 alone.
+
 ### 2026-12-15 · Constrained assembly and sparse Newmark updates on CPU
 
 The local CI benchmark compared [PR #134](https://github.com/NathanaelRea/Strut/pull/134)
@@ -53,8 +76,8 @@ For the [README](../README.md#performance), `run_benchmarks.py --engine strut --
 measured process wall time at `45ace13a` with all 371 recorders enabled.
 The three runs took 25.587, 25.768 and 25.650 s on one thread (median 25.65 s)
 and 9.247, 9.373 and 9.026 s on eight threads (median 9.25 s).
-The README compares these times with the [December 6 OpenSees UmfPack result](#2026-12-06--opensees-with-umfpack-as-a-stronger-mega-tall-baseline).
-The [full report](benchmark-opensees-examples.md#megatall_model1_40steps) uses the original SparseSYM result.
+That revision of the README used the [December 6 OpenSees UmfPack result](#2026-12-06--opensees-with-umfpack-as-a-stronger-mega-tall-baseline).
+The full report then used the original SparseSYM result.
 Speedups use unrounded Strut times.
 
 ### 2026-12-14 · Irregular ProfileSPD solves and regional reaction recorders

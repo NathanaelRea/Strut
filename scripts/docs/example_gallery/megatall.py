@@ -10,13 +10,32 @@ from example_gallery import engines
 
 CACHE = engines.GALLERY / "megatall/geometry.npz"
 FREE_DOFS = 162_624
-# Median wall times in seconds with recorders for 10 gravity and 30 earthquake steps,
-# from docs/benchmark-opensees-examples.md (`megatall_model1_40steps`).
-PUBLISHED_SECONDS = {
-    "OpenSees": 1765.7,
-    "Strut, 1 thread": 25.65,
-    "Strut, 8 threads": 9.25,
-}
+
+
+def published_seconds() -> dict[str, float]:
+    """Read the generated report's MegaTall row, including its thread count."""
+    report = engines.ROOT / "docs/benchmark-opensees-examples.md"
+    header = []
+    for line in report.read_text(encoding="utf-8").splitlines():
+        if line.startswith("| Model | Free DOFs |"):
+            header = [cell.strip() for cell in line.strip("|").split("|")]
+        if line.startswith("| `megatall_model1_40steps` |"):
+            row = dict(
+                zip(header, map(str.strip, line.strip("|").split("|")), strict=True)
+            )
+            threaded = next(key for key in row if key.startswith("strut-"))
+            times = {}
+            for key, label in [
+                ("opensees", "OpenSees"),
+                ("strut", "Strut, 1 thread"),
+                (threaded, f"Strut, {threaded.removeprefix('strut-')} threads"),
+            ]:
+                value, unit, *_ = row[key].split()
+                if unit != "s":
+                    raise ValueError(f"Expected seconds for {key} in {report}")
+                times[label] = float(value)
+            return times
+    raise ValueError(f"Missing MegaTall benchmark in {report}")
 
 
 def geometry() -> dict[str, np.ndarray]:

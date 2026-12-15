@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
-"""Draw the headline benchmark chart at the top of README.md.
+r"""Update the README benchmark and its light and dark charts.
 
-The numbers come from the first row of the README's benchmark table, so the
-chart and the table cannot disagree. Edit the table, then run:
+To update the README from wall-time benchmark summaries, run:
 
-    uv run scripts/docs/plot_readme_benchmark.py
+    uv run scripts/docs/plot_readme_benchmark.py --results validation/summary.json \
+        --large-results megatall/summary.json --large-results frames/summary.json \
+        --umfpack-results megatall-umfpack/summary.json
 
-This writes a light and a dark SVG to docs/images/. The README shows the one
-that matches the reader's GitHub theme.
+Without those arguments, regenerate the SVGs from the README's first table row.
 """
 
 import argparse
 import re
+import sys
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
 import matplotlib
@@ -21,7 +23,17 @@ import matplotlib.pyplot as plt
 from matplotlib import font_manager
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+import plot_markdown_benchmarks as benchmark
+
 SUBTITLE = "Wall time with recorders for 10 gravity + 30 earthquake steps."
+
+MODELS = {
+    benchmark.MEGATALL_CASE: "Mega-tall building",
+    "rc_frame3d_force_5x5x8": "3D fiber frame, force-based",
+    "rc_frame3d_disp_pdelta_5x5x8": "3D fiber frame, displacement-based with P-Delta",
+}
+TOWER = benchmark.MEGATALL_CASE
 
 # Series colors per theme, checked for color-vision-deficient separation and
 # contrast against GitHub's page background. Order: OpenSees, Strut on one
@@ -45,16 +57,18 @@ THEMES = {
 
 
 def _seconds(cell: str) -> float:
-    match = re.match(r"\s*([\d.,]+)\s*(ms|s)\b", cell)
+    match = re.match(r"\s*([\d.,]+)\s*(s|ms|µs|ns)\b", cell)
     if not match:
         raise ValueError(f"no time in table cell {cell!r}")
     value = float(match.group(1).replace(",", ""))
-    return value / 1000 if match.group(2) == "ms" else value
+    return value * dict(benchmark.TIME_UNITS)[match.group(2)]
 
 
 def read_headline(readme: Path) -> tuple[str, list[tuple[str, float, str]]]:
     """Model name and (engine label, seconds, speedup) from the first table row."""
-    lines = readme.read_text(encoding="utf-8").splitlines()
+    text = readme.read_text(encoding="utf-8")
+    _, marker, section = text.partition("<!-- readme-benchmark-performance:start -->")
+    lines = (section if marker else text).splitlines()
     start = next(i for i, line in enumerate(lines) if line.startswith("| Model |"))
     header = [cell.strip() for cell in lines[start].strip("|").split("|")]
     row = [cell.strip() for cell in lines[start + 2].strip("|").split("|")]
@@ -68,21 +82,209 @@ def read_headline(readme: Path) -> tuple[str, list[tuple[str, float, str]]]:
     results = []
     for name, cell in zip(engines, row[1:4], strict=True):
         seconds = _seconds(cell)
-        speedup = re.search(r"\*\*([\d.]+x)\*\*", cell)
+        speedup = re.search(r"\*\*([\d.]+x)\*\*|\(([\d.]+x slower|same time)\)", cell)
         results.append(
             (
                 name,
                 seconds,
-                speedup.group(1) if speedup else f"{baseline / seconds:.0f}x",
+                (speedup.group(2) or f"{speedup.group(1)} faster")
+                if speedup
+                else _comparison(baseline, seconds),
             )
         )
     return row[0], results
 
 
-def _format_seconds(seconds: float) -> str:
-    if seconds >= 100:
-        return f"{seconds:,.0f} s"
-    return f"{seconds:.2f} s"
+def _comparison(baseline: float, seconds: float) -> str:
+    if seconds == baseline:
+        return "same time"
+    if seconds < baseline:
+        return f"{baseline / seconds:.1f}x faster"
+    return f"{seconds / baseline:.1f}x slower"
+
+
+def _load_summary(path: Path) -> dict:
+    summary = benchmark.plot_benchmarks.load_summary(path)
+    if not isinstance(summary, dict) or summary.get("mode") != "wall_time":
+        raise ValueError(f"{path} must be a wall-time benchmark summary")
+    if summary.get("failures"):
+        raise ValueError(f"{path} contains benchmark failures")
+    cases = summary.get("cases")
+    if not isinstance(cases, list) or not cases:
+        raise ValueError(f"{path} has no benchmark cases")
+    names = [case.get("name") if isinstance(case, dict) else None for case in cases]
+    if any(not isinstance(name, str) or not name for name in names) or len(
+        set(names)
+    ) != len(names):
+        raise ValueError(f"{path} must contain unique, named benchmark cases")
+    return summary
+
+
+def _require_times(case: dict, times: dict[str, float], keys: list[str]) -> None:
+    if missing := [key for key in keys if key not in times]:
+        raise ValueError(
+            f"{case['name']} is missing valid timings for {', '.join(missing)}"
+        )
+
+
+def _strut_run_settings(summary: dict, revision: str) -> tuple[int, int]:
+    metadata = summary["metadata"]
+    runner = metadata["runner"]
+    actual_revision = summary.get("git_rev") or (metadata.get("git") or {}).get("rev")
+    if actual_revision != revision:
+        raise ValueError(f"expected Strut revision {revision}, found {actual_revision}")
+    threads = runner.get("strut_threads")
+    repeat = runner.get("repeat")
+    if not str(threads).isdigit() or int(threads) < 2:
+        raise ValueError("Strut benchmarks must specify their multi-thread count")
+    if type(repeat) is not int or repeat < 1:
+        raise ValueError("Strut benchmarks must specify a positive repeat count")
+    return int(threads), repeat
+
+
+def _replace_region(readme: str, name: str, content: str) -> str:
+    start = f"<!-- readme-benchmark-{name}:start -->"
+    end = f"<!-- readme-benchmark-{name}:end -->"
+    before, _, rest = readme.partition(start)
+    _, _, after = rest.partition(end)
+    if readme.count(start) != 1 or readme.count(end) != 1 or end not in rest:
+        raise ValueError(
+            f"README must contain one ordered pair of benchmark {name} markers"
+        )
+    return f"{before}{start}\n{content.rstrip()}\n{end}{after}"
+
+
+def _update_readme(
+    readme: Path,
+    validation_path: Path,
+    large_paths: list[Path],
+    umfpack_path: Path,
+) -> tuple[str, list[tuple[str, float, str]]]:
+    validation = _load_summary(validation_path)
+    revision = validation.get("git_rev")
+    if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{7,40}", revision):
+        raise ValueError(f"{validation_path} needs a benchmarked Git revision")
+    threads, repeat = _strut_run_settings(validation, revision)
+    keys = ["opensees", benchmark.SINGLE_THREAD_KEY, "strut"]
+    models = {}
+    large = [_load_summary(path) for path in large_paths]
+    umfpack = _load_summary(umfpack_path)
+    benchmark.pair_megatall_results(large, umfpack)
+    for path, summary in zip(large_paths, large, strict=True):
+        if _strut_run_settings(summary, revision) != (threads, repeat):
+            raise ValueError(
+                f"{path} must match the validation run's thread and repeat counts"
+            )
+        for case in summary["cases"]:
+            name = case["name"]
+            dofs = case.get("dofs")
+            if name not in MODELS or name in models:
+                raise ValueError(
+                    f"unexpected or duplicate large-model case {name} at {path}"
+                )
+            if type(dofs) is not int or dofs <= 0:
+                raise ValueError(f"{name} must specify its free DOFs")
+            times = benchmark._case_times(case)
+            _require_times(case, times, keys)
+            models[name] = (dofs, times)
+    if missing := MODELS.keys() - models.keys():
+        raise ValueError(f"missing large-model cases: {', '.join(sorted(missing))}")
+
+    tower_dofs, tower_times = models[TOWER]
+    if not re.fullmatch(
+        r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", umfpack.get("generated_at", "")
+    ):
+        raise ValueError(
+            f"{umfpack_path} must specify when the OpenSees run was measured"
+        )
+
+    count, _, totals = benchmark.validation_totals(validation)
+    if not count or not all(key in totals for key in keys):
+        raise ValueError(
+            f"{validation_path} needs comparable cases with all three timings"
+        )
+
+    names = benchmark._engine_names(validation, keys)
+    table = benchmark._table(
+        [
+            "Model",
+            "opensees",
+            "strut (1 thread)",
+            f"{names['strut']} ({threads} threads)",
+        ],
+        [
+            [
+                f"{label}, {models[name][0]:,} DOFs",
+                *_readme_time_cells(models[name][1], keys),
+            ]
+            for name, label in MODELS.items()
+        ]
+        + [
+            [
+                f"Validation suite, {count} cases taking at least {benchmark.MIN_PUBLISHED_SECONDS:g} s, total",
+                *_readme_time_cells(totals, keys),
+            ]
+        ],
+    )
+    baseline, single, multi = (tower_times[key] for key in keys)
+    chart_title = f"{MODELS[TOWER]}, {tower_dofs:,} DOFs"
+    speedup = Decimal(str(baseline)) / Decimal(str(multi))
+    headline = 5 * (speedup / 5).quantize(Decimal(1), rounding=ROUND_HALF_UP)
+    title = (
+        "**Nonlinear structural analysis benchmarked against OpenSees on MegaTall.**"
+    )
+    if headline >= 5:
+        title = f"**Nonlinear structural analysis, about {headline:,}× faster than OpenSees on MegaTall.**"
+    base_text, multi_text = (_seconds_in_words(value) for value in (baseline, multi))
+    intro = f"""{title}
+
+On a [{tower_dofs:,}-DOF tower benchmark](#performance), Strut took {multi_text} on {threads} threads versus {base_text} in OpenSees. Speedups vary by model."""
+    alt = (
+        f"{chart_title}, wall time with recorders for 40 steps. "
+        f"OpenSees {_chart_time(baseline, baseline)}, "
+        f"Strut on 1 thread {_chart_time(single, baseline)} ({_comparison(baseline, single)}), "
+        f"Strut on {threads} threads {_chart_time(multi, baseline)} ({_comparison(baseline, multi)})"
+    )
+    date = umfpack["generated_at"][:10]
+    runs = (
+        f"Median wall time over {repeat} runs"
+        if repeat > 1
+        else "Wall time from one run"
+    )
+    table_text = "\n".join(table)
+    performance = f"""On a {tower_dofs:,}-DOF tower, 10 gravity steps and 0.6 seconds of shaking took **{multi_text}** on {threads} threads versus **{base_text}** in OpenSees. At tight tolerances, the tower and both frame models [matched OpenSees within 10 parts per million](benchmark/README.md#do-the-large-models-match-opensees).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-benchmark-dark.svg">
+  <img alt="{alt}" src="docs/images/readme-benchmark-light.svg">
+</picture>
+
+{table_text}
+{runs} with recorders enabled. Strut ran at [`{revision[:8]}`](https://github.com/NathanaelRea/Strut/commit/{revision}). The tower uses SparseSYM in Strut and [UmfPack in OpenSees](benchmark/README.md#large-models), measured on {date}."""
+    original = readme.read_text(encoding="utf-8")
+    updated = _replace_region(original, "intro", intro)
+    updated = _replace_region(updated, "performance", performance)
+    readme.write_text(updated, encoding="utf-8")
+    return read_headline(readme)
+
+
+def _chart_time(seconds: float, baseline: float) -> str:
+    return benchmark._format_time(seconds, max(seconds, baseline))
+
+
+def _seconds_in_words(seconds: float) -> str:
+    number = benchmark._format_time(seconds, 1).removesuffix(" s")
+    whole, dot, fraction = number.partition(".")
+    return f"{int(whole):,}{dot}{fraction} seconds"
+
+
+def _readme_time_cells(times: dict[str, float], keys: list[str]) -> list[str]:
+    cells = benchmark._time_cells(times, keys, ratios=False)
+    for i, key in enumerate(keys[1:], start=1):
+        comparison = _comparison(times["opensees"], times[key])
+        ratio = comparison.removesuffix(" faster")
+        cells[i] += f" (**{ratio}**)" if ratio != comparison else f" ({comparison})"
+    return cells
 
 
 def _font() -> str:
@@ -119,16 +321,18 @@ def draw(
     ax.text(
         baseline - pad,
         0,
-        _format_seconds(baseline),
+        _chart_time(baseline, baseline),
         **{**style, "ha": "right", "color": "#ffffff", "fontweight": "bold"},
     )
     renderer = fig.canvas.get_renderer()
     to_data = ax.transData.inverted()
     for row, (_, seconds, speedup) in enumerate(times[1:], start=1):
-        time_label = ax.text(seconds + pad, row, _format_seconds(seconds), **style)
+        time_label = ax.text(
+            seconds + pad, row, _chart_time(seconds, baseline), **style
+        )
         right_edge = time_label.get_window_extent(renderer).x1
         x = to_data.transform((right_edge, 0))[0] + pad
-        ax.text(x, row, f"{speedup} faster", fontweight="bold", **style)
+        ax.text(x, row, speedup, fontweight="bold", **style)
 
     ax.set_yticks(list(rows), labels, fontsize=12, color=theme["ink"])
     ax.tick_params(axis="y", length=0, pad=10)
@@ -158,18 +362,42 @@ def draw(
     output.write_text(
         "\n".join(line.rstrip() for line in svg.splitlines()) + "\n", encoding="utf-8"
     )
-    print(f"Wrote {output.relative_to(REPO_ROOT)}")
+    print(f"Wrote {output}")
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(
+        description=__doc__.splitlines()[0],
+        epilog="Supply all three results options to update the README.",
+    )
     parser.add_argument("--readme", type=Path, default=REPO_ROOT / "README.md")
     parser.add_argument(
         "--output-dir", type=Path, default=REPO_ROOT / "docs" / "images"
     )
+    parser.add_argument("--results", type=Path, help="Validation wall-time summary")
+    parser.add_argument(
+        "--large-results",
+        action="append",
+        default=[],
+        type=Path,
+        help="Wall-time summary for standard MegaTall or synthetic frames (repeatable)",
+    )
+    parser.add_argument(
+        "--umfpack-results", type=Path, help="OpenSees-only MegaTall UmfPack summary"
+    )
     args = parser.parse_args()
-
-    title, times = read_headline(args.readme)
+    inputs = (args.results, args.large_results, args.umfpack_results)
+    if any(inputs) and not all(inputs):
+        parser.error(
+            "--results, --large-results and --umfpack-results are required together"
+        )
+    try:
+        if all(inputs):
+            title, times = _update_readme(args.readme, *inputs)
+        else:
+            title, times = read_headline(args.readme)
+    except (KeyError, OSError, ValueError) as exc:
+        parser.error(str(exc))
     for name, theme in THEMES.items():
         draw(title, times, theme, args.output_dir / f"readme-benchmark-{name}.svg")
 

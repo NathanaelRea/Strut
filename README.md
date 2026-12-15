@@ -1,8 +1,10 @@
 # 🔥 Strut 🔥
 
-**Nonlinear structural analysis, 113× faster than OpenSees on MegaTall.**
+<!-- readme-benchmark-intro:start -->
+**Nonlinear structural analysis, about 115× faster than OpenSees on MegaTall.**
 
-On a [162,624-DOF tower benchmark](#performance), Strut took 9.25 seconds on eight threads versus 1,047.8 seconds in OpenSees. Speedups vary by model.
+On a [162,624-DOF tower benchmark](#performance), Strut took 9.69 seconds on 8 threads versus 1,093.9 seconds in OpenSees. Speedups vary by model.
+<!-- readme-benchmark-intro:end -->
 
 Run Strut from the command line or Python. The optional GUI shows forces, drift and displacement as the analysis runs.
 
@@ -61,22 +63,23 @@ Strut is experimental. Validate results against a known solution before relying 
 
 ## Performance
 
-On a 162,624-DOF tower, 10 gravity steps and 0.6 seconds of shaking took **9.25 seconds** on eight threads versus **1,047.8 seconds** in OpenSees. At tight tolerances, the tower and both frame models [matched OpenSees within 10 parts per million](benchmark/README.md#do-the-large-models-match-opensees).
+<!-- readme-benchmark-performance:start -->
+On a 162,624-DOF tower, 10 gravity steps and 0.6 seconds of shaking took **9.69 seconds** on 8 threads versus **1,093.9 seconds** in OpenSees. At tight tolerances, the tower and both frame models [matched OpenSees within 10 parts per million](benchmark/README.md#do-the-large-models-match-opensees).
 
-<!-- Regenerate after editing the table below: uv run scripts/docs/plot_readme_benchmark.py -->
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-benchmark-dark.svg">
-  <img alt="Mega-tall building, 162,624 DOFs, wall time with recorders for 40 steps: OpenSees 1047.8 s, Strut on 1 thread 25.65 s (40.9x faster), Strut on 8 threads 9.25 s (113.3x faster)" src="docs/images/readme-benchmark-light.svg">
+  <img alt="Mega-tall building, 162,624 DOFs, wall time with recorders for 40 steps. OpenSees 1093.9 s, Strut on 1 thread 26.5 s (41.3x faster), Strut on 8 threads 9.69 s (112.9x faster)" src="docs/images/readme-benchmark-light.svg">
 </picture>
 
 | Model | opensees | strut (1 thread) | strut-8 (8 threads) |
 | --- | ---: | ---: | ---: |
-| Mega-tall building, 162,624 DOFs | 1047.8 s | 25.65 s (**40.9x**) | 9.25 s (**113.3x**) |
-| 3D fiber frame, force-based, 1,728 DOFs | 5.53 s | 0.686 s (**8.1x**) | 0.243 s (**22.7x**) |
-| 3D fiber frame, displacement-based with P-Delta, 1,728 DOFs | 5.73 s | 0.649 s (**8.8x**) | 0.281 s (**20.4x**) |
-| 23 OpenSees example and validation scripts taking at least 1 s, total | 92.0 s | 20.8 s (**4.4x**) | 16.0 s (**5.7x**) |
+| Mega-tall building, 162,624 DOFs | 1093.9 s | 26.5 s (**41.3x**) | 9.69 s (**112.9x**) |
+| 3D fiber frame, force-based, 1,728 DOFs | 5.63 s | 0.617 s (**9.1x**) | 0.258 s (**21.9x**) |
+| 3D fiber frame, displacement-based with P-Delta, 1,728 DOFs | 5.85 s | 0.602 s (**9.7x**) | 0.237 s (**24.7x**) |
+| Validation suite, 53 cases taking at least 1 s, total | 579.5 s | 305.6 s (**1.9x**) | 268.2 s (**2.2x**) |
 
-Median wall time over three runs with recorders enabled. Strut ran at [`45ace13a`](docs/performance-log.md#2026-12-15--constrained-assembly-and-sparse-newmark-updates-on-cpu) for the tower and `d5fd4466` for the other models. The OpenSees results are from 2026-12-06. The tower uses SparseSYM in Strut and [UmfPack in OpenSees](docs/performance-log.md#2026-12-06--opensees-with-umfpack-as-a-stronger-mega-tall-baseline).
+Median wall time over 3 runs with recorders enabled. Strut ran at [`bdf3648d`](https://github.com/NathanaelRea/Strut/commit/bdf3648d23396bf22ab72f127169f27462cd1345). The tower uses SparseSYM in Strut and [UmfPack in OpenSees](benchmark/README.md#large-models), measured on 2026-12-15.
+<!-- readme-benchmark-performance:end -->
 
 [Run the benchmarks](benchmark/README.md#runner) · [Full report](docs/benchmark-opensees-examples.md) · [History](https://nathanaelrea.github.io/Strut/) · [Performance log](docs/performance-log.md)
 

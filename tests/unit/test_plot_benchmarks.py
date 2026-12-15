@@ -537,3 +537,79 @@ def test_markdown_preserves_large_models_and_updates_the_wall_time_total(tmp_pat
         in headline
     )
     assert previous.split("## Wall time")[0] == following.split("## Wall time")[0]
+
+
+def test_refresh_large_results_keeps_megatall_python_subsection(tmp_path: Path):
+    summary = tmp_path / "summary.json"
+    large = tmp_path / "large.json"
+    output = tmp_path / "benchmarks.md"
+    summary.write_text(json.dumps({"cases": []}), encoding="utf-8")
+    large.write_text(
+        json.dumps(
+            {
+                "cases": [
+                    {
+                        "name": "megatall_model1_40steps",
+                        "opensees": {"median_s": 100},
+                        "strut": {"median_s": 10},
+                    },
+                    {
+                        "name": "other",
+                        "opensees": {"median_s": 50},
+                        "strut": {"median_s": 5},
+                    },
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    python_subsection = (
+        "#### Solver JSON as Python\n\n"
+        "| Engine | Wall time |\n| --- | ---: |\n| Strut Python | 40 s |\n\n"
+        "[Reproduction commands](../benchmark/README.md)\n\n"
+    )
+    output.write_text(
+        "# Previous report\n\n"
+        "## Large models\n\n"
+        "### `megatall_model1_40steps`\n\n"
+        "Stale timings\n\n"
+        f"{python_subsection}"
+        "#### Another subsection\n\n"
+        "Stale subsection\n\n"
+        "### `other`\n\n"
+        "#### Solver JSON as Python\n\n"
+        "An unrelated subsection\n\n",
+        encoding="utf-8",
+    )
+
+    for _ in range(2):
+        plot_benchmarks.write_opensees_examples_markdown(
+            results_path=summary, output_path=output, large_results_paths=(large,)
+        )
+        text = output.read_text(encoding="utf-8")
+        assert "Stale" not in text
+        assert "An unrelated subsection" not in text
+        assert text.count(python_subsection) == 1
+        assert f"{python_subsection}### `other`" in text
+        assert "| `megatall_model1_40steps` |  | 100.0 s | 10.0 s" in text
+
+
+def test_pair_megatall_wall_times():
+    tower = {
+        "name": "megatall_model1_40steps",
+        "dofs": 162624,
+        "strut": {"median_s": 9.2},
+    }
+    reference = {
+        "name": tower["name"] + "_umfpack",
+        "dofs": 162624,
+        "opensees": {"median_s": 1094},
+    }
+    large = [{"cases": [tower], "repeat": 3}]
+    umfpack = {"cases": [reference], "mode": "wall_time", "repeat": 3}
+    plot_benchmarks.pair_megatall_results(large, umfpack)
+    assert tower["opensees"] == reference["opensees"]
+    assert "OpenSees used UmfPack and Strut used SparseSYM" in tower["notes"]
+    reference["dofs"] = 42
+    with pytest.raises(ValueError, match="matching MegaTall"):
+        plot_benchmarks.pair_megatall_results(large, umfpack)
