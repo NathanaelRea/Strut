@@ -13,7 +13,7 @@ import { buildCaptureSheet } from "./capture.js";
 // A panel may handle a key itself while focus is inside it (Ctrl+F finds in that panel, Escape
 // closes its find bar); it calls preventDefault and the global handler then leaves the key alone.
 import * as ui from "../ui/index.js";
-import { isLive, LAYOUT_DEFAULTS } from "../state/app.js";
+import { isLive, runActive, backgroundRun, LAYOUT_DEFAULTS } from "../state/app.js";
 import { buildFrame, type Adapt } from "./frame.js";
 import { buildWorkspace } from "./workspace.js";
 import { buildToolbar } from "./toolbar.js";
@@ -252,6 +252,17 @@ export function mountShell(
     const s = app.getState();
     if (!s.script || isLive(s) || deciding) return;
     const { path, name } = s.script;
+    const bg = backgroundRun(s);
+    if (bg) {
+      // Only one run executes at a time. Say so instead of ignoring the request.
+      ui.showToast({
+        tone: "warning",
+        title: `Run ${bg.number ?? ""} is still running`,
+        message: "Cancel it or wait for it to finish before starting another run.",
+        action: { label: "Show run", onClick: () => app.displayRun(bg.id) },
+      });
+      return;
+    }
     // Model diagnostics remain visible in the browser. The solver decides whether it can run.
     if (!useSaved && app.getState().edit.dirtyFiles?.length) {
       deciding = true;
@@ -406,12 +417,12 @@ export function mountShell(
     rerunning = true;
     try {
       const path = app.getState().script.path;
-      if (isLive(app.getState())) {
+      if (runActive(app.getState())) {
         await app.cancel();
         await new Promise<void>((resolve) => {
           let stop = () => {};
           stop = app.select(
-            (s) => isLive(s),
+            (s) => runActive(s) && !s.activeRun?.error,
             (live) => {
               if (!live) {
                 queueMicrotask(() => stop());
@@ -533,7 +544,7 @@ export function mountShell(
       group: "Run",
       shortcut: "Mod+.",
       icon: "stop",
-      enabled: isLive,
+      enabled: (s) => runActive(s) && !s.activeRun?.cancelling,
       run: () => app.cancel(),
     },
     {

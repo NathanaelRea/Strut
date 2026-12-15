@@ -73,3 +73,44 @@ test("model headings expand on click and selection respects a manually hidden In
   await page.getByRole("treeitem", { name: /^2 6/ }).click();
   await expect(inspector).toBeHidden();
 });
+
+test("Escape clears a tag search, returns to the tree, then clears selection", async ({ page }) => {
+  await page.goto("/?api=mock&renderer=canvas2d");
+  await page.getByText("frame3d_pushover.tcl").click();
+  const tree = page.getByRole("tree", { name: "Model" });
+  await expect(tree).toBeVisible();
+  await page.keyboard.press("Control+f");
+  const search = page.getByLabel("Find node or element by tag");
+  await expect(search).toBeFocused();
+  await search.fill("12");
+  await search.press("Enter");
+  await expect(tree.getByRole("treeitem", { selected: true })).toHaveCount(1);
+  await page.keyboard.press("Escape");
+  await expect(search).toHaveValue("");
+  await expect(search).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(tree).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(tree.getByRole("treeitem", { selected: true })).toHaveCount(0);
+});
+
+test("a new search closes only groups opened by the previous search", async ({ page }) => {
+  await page.goto("/?api=mock&renderer=canvas2d");
+  await page.getByText("frame3d_pushover.tcl").click();
+  const tree = page.getByRole("tree", { name: "Model" });
+  const nodes = tree.getByRole("treeitem", { name: /^Nodes / });
+  const search = page.getByLabel("Find node or element by tag");
+  const find = async (query: string) => {
+    await search.fill(query);
+    await search.press("Enter");
+  };
+  await find("n 1");
+  await expect(nodes).toHaveAttribute("aria-expanded", "true");
+  await find("e 1");
+  await expect(nodes).toHaveAttribute("aria-expanded", "false");
+  await nodes.click();
+  await find("n 1");
+  await find("e 1");
+  await tree.press("Home");
+  await expect(nodes).toHaveAttribute("aria-expanded", "true");
+});

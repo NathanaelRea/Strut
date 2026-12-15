@@ -6,7 +6,7 @@ import * as ui from "../../ui/index.js";
 import { isLive } from "../../state/app.js";
 import { analysisStages, stageAt } from "../../state/adaptive.js";
 import { buildAxis, frameAt, bufferedRanges, FALLBACK_FPS } from "./axis.js";
-import { SPEEDS, COMPONENTS, hasFrames, togglePlay, goEnd } from "./actions.js";
+import { SPEEDS, COMPONENTS, hasFrames, togglePlay, goEnd, isAdvancing } from "./actions.js";
 
 const speedOptions = SPEEDS.map((v) => ({
   value: v,
@@ -159,11 +159,13 @@ export function mountTransport(root, app) {
   });
   const resultMode = ui.createSelect({
     label: "Result mode",
+    title:
+      "Step shows results at the playhead frame. Envelope shows each value's peak over the whole run, so the playhead does not change it.",
     value: "step",
     width: 90,
     options: [
-      { value: "step", label: "Step" },
-      { value: "envelope", label: "Envelope" },
+      { value: "step", label: "Step", detail: "at playhead" },
+      { value: "envelope", label: "Envelope", detail: "whole run" },
     ],
     onChange: (mode) => app.setResultMode(mode),
   });
@@ -556,7 +558,7 @@ export function mountTransport(root, app) {
     prev.update({ disabled: !many });
     next.update({ disabled: !many });
     last.update({ disabled: !many });
-    const playing = s.playback.mode === "playing";
+    const playing = isAdvancing(s);
     play.update({ disabled: !many, icon: playing ? "pause" : "play", label: playing ? "Pause" : "Play" });
     loop.update({ pressed: s.playback.loop, disabled: !many });
     speed.update({

@@ -55,6 +55,17 @@ import { createButton, createIconButton, createKbd } from "./controls.js";
 import { fuzzyFilter } from "./text.js";
 import { createVirtualList } from "./vlist.js";
 
+// Wrap only the ends of the palette's tab order. Quick Open also has filter controls.
+function wrapTab(root: HTMLElement, e: KeyboardEvent) {
+  if (e.key !== "Tab" || e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey) return;
+  const items = [...root.querySelectorAll<HTMLElement>("input, button, [tabindex]")].filter(
+    (n) => n.tabIndex >= 0 && n.getClientRects().length && !n.matches(":disabled") && !n.closest("[inert]"),
+  );
+  if (document.activeElement !== (e.shiftKey ? items[0] : items.at(-1))) return;
+  e.preventDefault();
+  (e.shiftKey ? items.at(-1) : items[0])?.focus();
+}
+
 /**
  * createDialog({ title, body: Node | component, actions: [{ label, variant, onClick(close), autofocus, disabled }],
  *                width = 440, dismissable = true, onClose(reason: "action"|"escape"|"backdrop"|"close") })
@@ -71,7 +82,13 @@ export function createDialog(props: DialogProps = {}) {
     if (!p.dismissable) e.preventDefault();
     reason = "escape";
   });
+  const resize = new ResizeObserver(() => {
+    const field = document.activeElement;
+    if (field instanceof HTMLElement && el.querySelector(".ui-dialog-body")?.contains(field))
+      field.scrollIntoView({ block: "nearest", inline: "nearest" });
+  });
   el.addEventListener("close", () => {
+    resize.disconnect();
     p.onClose?.(reason);
     if (returnFocus?.isConnected) returnFocus.focus({ preventScroll: true });
   });
@@ -126,6 +143,7 @@ export function createDialog(props: DialogProps = {}) {
       if (!el.isConnected) document.body.append(el);
       reason = "close";
       el.showModal();
+      resize.observe(el);
       const af =
         el.querySelector<HTMLElement>("[autofocus]") ??
         el.querySelector<HTMLElement>(
@@ -141,6 +159,7 @@ export function createDialog(props: DialogProps = {}) {
     },
     destroy() {
       if (el.open) el.close();
+      resize.disconnect();
       el.remove();
     },
   };
@@ -364,6 +383,7 @@ export function createCommandPalette<Command extends PaletteCommand = PaletteCom
   d.on(el, "pointerdown", (e) => {
     if (e.target === el) close();
   });
+  d.on(el, "keydown", (e) => wrapTab(el, e));
   d.on(el, "close", () => p.onClose?.());
   let returnFocus = null;
   function close() {

@@ -782,7 +782,15 @@ function mount(root, app) {
   cleanups.push(
     watch(
       app,
-      (s) => [s.capture.plan.data, s.runHistory, s.run.id, s.run.count, s.run.outcome, s.metaError],
+      (s) => [
+        s.capture.plan.data,
+        s.runHistory,
+        s.run.id,
+        s.run.count,
+        s.run.outcome,
+        s.activeRun,
+        s.metaError,
+      ],
       (s) => {
         if (local.view === "history") history.paint(s);
         if (local.view === "history") paintToolbar();

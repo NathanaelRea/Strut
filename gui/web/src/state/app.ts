@@ -57,6 +57,15 @@ const resource = <T = never>(
 const PREFS = "strut.gui.preferences.v1";
 const OPEN_FAILURES = "strut.gui.open-failures.v1";
 const OPEN_FAILURE_LIMIT = 20;
+/** The run the engine is executing, displayed or not. count and startedAt track it in the background. */
+export type ActiveRun = {
+  id: string;
+  number: number | null;
+  startedAt: number;
+  count: number;
+  cancelling: boolean;
+  error: string | null;
+};
 /** Browser retry list. Legacy entries are imported once by the local service. */
 export type OpenFailure = {
   path: string;
@@ -202,6 +211,11 @@ const clamp = (x, a, b) => Math.min(Math.max(x, a), b);
 
 /** Whether the displayed run is starting or running. */
 export const isLive = (s) => s.run.status === "starting" || s.run.status === "running";
+/** Whether any run is executing, including one left running behind an older displayed run. */
+export const runActive = (s) => isLive(s) || !!s.activeRun;
+/** The executing run when an older run is displayed instead. */
+export const backgroundRun = (s): ActiveRun | null =>
+  s.activeRun && s.activeRun.id !== s.run.id ? s.activeRun : null;
 /** Hidden panels must retire rendered results on a domain change, before their next resize. */
 export const resultDomainKey = (s) =>
   s.run.id ? `run:${s.run.id}:${s.run.firstFrame}` : `script:${s.script?.path ?? ""}`;
@@ -287,6 +301,7 @@ export function createApp(
   }
   let state = {
     launching: false,
+    activeRun: null as ActiveRun | null,
     capture: captureResources(resource),
     fields: fieldResources(resource),
     engineering: engineeringResources(),
@@ -382,7 +397,7 @@ export function createApp(
     domainEpoch = 0,
     modeEpoch = 0,
     geometryEpoch = -1;
-  let activeRun, stopWatch, stopBackgroundWatch, geometryRequest, animation, lastTick, playClock;
+  let stopWatch, stopBackgroundWatch, geometryRequest, animation, lastTick, playClock;
   const runRecords = new Map(),
     runNumbers = new Map(),
     sourceRevisions = new Map();
@@ -1029,7 +1044,7 @@ export function createApp(
       lines = lines.slice(-MAX_LOG);
     }
     if (latestDomain != null) domain(latestDomain);
-    if (TERMINAL.includes(status) && activeRun === state.run.id) activeRun = null;
+    if (TERMINAL.includes(status) && state.activeRun?.id === state.run.id) set({ activeRun: null });
     const outcome = status === "completed" && failedCalls.length ? "completed-with-failures" : status;
     if (state.run.id) {
       const record = runRecords.get(state.run.id) ?? {};
@@ -1091,7 +1106,7 @@ export function createApp(
       },
       onEnd: () => {
         if (epoch !== runEpoch) return;
-        if (activeRun === id) activeRun = null;
+        if (state.activeRun?.id === id) set({ activeRun: null });
         stopWatch = null;
         if (isLive(state)) patch("run", { status: "failed", outcome: "failed" });
         const following = state.playback.mode === "follow-live";
@@ -1565,18 +1580,18 @@ export function createApp(
         if (openRequest !== request) return;
         void app.loadScripts();
       }
-      if (activeRun) await app.cancel();
+      if (state.activeRun) await app.cancel();
       if (request !== openRequest) return;
       const epoch = ++openEpoch;
       captureState.cancel();
       evictionExpected = undefined;
       resetRun();
-      activeRun = null;
       stopBackgroundWatch?.();
       stopBackgroundWatch = null;
       const recents = [path, ...state.recents.filter((p) => p !== path)].slice(0, 20);
       set({
         script,
+        activeRun: null,
         launching: false,
         recents,
         capture: {
@@ -1757,7 +1772,7 @@ export function createApp(
 
     /** Start the open script with an optional thread count and capture configuration. Resolves to the accepted run id. */
     async run(options) {
-      if (!state.script || activeRun || isLive(state) || runRequest) return;
+      if (!state.script || runActive(state) || runRequest) return;
       const {
         threads = state.capture.threads,
         useSaved = false,
@@ -1839,6 +1854,9 @@ export function createApp(
         }
         set({
           run,
+          activeRun: id
+            ? { id, number: run.number, startedAt, count: 0, cancelling: false, error: null }
+            : null,
           ...(clearDetails ? { model: { ...state.model, ...details() } } : {}),
           outputs: cleanOutputs(),
           plots: { ...state.plots, data: new Map() },
@@ -1846,7 +1864,6 @@ export function createApp(
         });
         emit(cleanHead(), true);
         if (!id) return;
-        activeRun = id;
         runRecords.set(id, { script, revision: runRevision, usedSaved });
         watch(id);
         void app.loadLastCapture(path, true);
@@ -1860,15 +1877,20 @@ export function createApp(
       }
     },
 
-    /** Cancel the active run. Received results remain available. */
+    /**
+     * Cancel the active run, displayed or in the background. Received results remain available.
+     * activeRun.cancelling stays set until the run ends, so repeated requests are ignored.
+     */
     async cancel() {
-      const id = activeRun;
-      if (!id) return;
+      const id = state.activeRun?.id;
+      if (!id || state.activeRun?.cancelling) return;
+      set({ activeRun: { ...state.activeRun, cancelling: true, error: null } });
       try {
         await api.cancelRun(id);
-        if (activeRun === id) activeRun = null;
       } catch (error) {
-        if (activeRun === id) patch("run", { error: error.message });
+        if (state.activeRun?.id !== id) return;
+        set({ activeRun: { ...state.activeRun, cancelling: false, error: error.message } });
+        if (state.run.id === id) patch("run", { error: error.message });
       }
     },
     /** Read elapsed milliseconds including time since the most recent progress event. */
@@ -1955,10 +1977,17 @@ export function createApp(
     displayRun(id) {
       if (id === state.run.id) return;
       const info = state.runHistory.data?.find((r) => r.runId === id);
-      if (activeRun === state.run.id && activeRun && activeRun !== id) {
-        const background = activeRun;
+      if (state.activeRun && state.activeRun.id === state.run.id) {
+        const background = state.activeRun.id;
         stopBackgroundWatch?.();
         let failed = false;
+        set({ activeRun: { ...state.activeRun, count: state.run.count, startedAt: state.run.startedAt } });
+        const finish = () => {
+          if (state.activeRun?.id === background) set({ activeRun: null });
+          stopBackgroundWatch?.();
+          stopBackgroundWatch = null;
+          void app.loadRuns();
+        };
         stopBackgroundWatch = api.watchRun(background, {
           onEvents(status, batch) {
             failed ||= batch.some((event) => event.kind === "analyze" && event.rc !== 0);
@@ -1966,16 +1995,16 @@ export function createApp(
             const record = runRecords.get(background) ?? {};
             const outcome = status === "completed" && failed ? "completed-with-failures" : status;
             runRecords.set(background, { ...record, outcome });
-            if (activeRun === background) activeRun = null;
-            stopBackgroundWatch?.();
-            stopBackgroundWatch = null;
-            void app.loadRuns();
+            finish();
           },
-          onMeta() {},
+          onMeta(meta) {
+            if (state.activeRun?.id === background && meta.count > state.activeRun.count)
+              set({ activeRun: { ...state.activeRun, count: meta.count } });
+          },
           onError() {},
-          onEnd() {},
+          onEnd: finish,
         });
-      } else if (activeRun === id) {
+      } else if (state.activeRun?.id === id) {
         stopBackgroundWatch?.();
         stopBackgroundWatch = null;
       }
@@ -2429,8 +2458,11 @@ export function createApp(
       app.setView({ hiddenTypes });
     },
 
-    /** Apply a Pick or Pick[] using replace, add, toggle or clear. */
-    setSelection(picks, mode = "replace") {
+    /**
+     * Apply a Pick or Pick[] using replace, add, toggle or clear. history "amend" replaces the
+     * current selection without remembering it, so a run of steps returns to where it began.
+     */
+    setSelection(picks, mode = "replace", { history = "push" }: { history?: "push" | "amend" } = {}) {
       const prior = state.selection;
       const replace = mode === "replace" || mode === "clear";
       const next = {
@@ -2463,7 +2495,10 @@ export function createApp(
       const { back } = state.navigation;
       set({
         selection: next,
-        navigation: { back: prior.primary ? remember(back, prior) : back, forward: [] },
+        navigation: {
+          back: prior.primary && history === "push" ? remember(back, prior) : back,
+          forward: [],
+        },
       });
     },
     navigateSelection(direction: "back" | "forward") {
