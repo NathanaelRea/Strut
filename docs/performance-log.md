@@ -32,6 +32,33 @@ Results that were taken while other jobs were running are marked "under load". T
 
 ## Log
 
+### 2026-12-16 · MegaTall GPU experiments after #135
+
+**Decision deferred.** Keep the [published 7.279 s wall time](../benchmark/README.md#large-models).
+It used 8 assembly and 12 factor workers. The later roughly 7.14 s run
+used 8 and 14 in a different session and timed the GPU guard too. The
+earlier worker sweep already measured 7.181 s with 12 factor workers.
+These results do not establish a new wall-time benchmark.
+
+Model1 on a 9800X3D and RX 9070 XT, under load. Paired results below
+use solver analysis timers, cached calibration and all 371 recorders.
+Each percentage is the median reduction within pairs. The two series
+have different controls and their gains cannot be added.
+
+| Experiment | Result | Status and reason |
+| --- | --- | --- |
+| Reuse clean LDLᵀ subtrees | At 499 earthquake boundaries, 14.16% of lower entries changed but affected 99.765% of symbolic work after propagation. | Rejected for MegaTall. Too little clean work remains. |
+| Launch Steel02 trials immediately after commit | At 8 assembly and 10 factor workers, all 39 predictions hit per short run. Compute-only median rose from 6.163 to 6.273 s. | Rejected. CPU assembly already hid most device work. |
+| Reuse exact Steel02 responses and shell projections, specialize damping and scatter, block forward solve | At 8/10 against #135, analysis fell 3.27% over 10 short pairs and 2.66% over 10 long pairs. Two long pairs regressed. | Open question about individual contributions. The package was measured together. |
+| Expand factor worker search | With the previous package and 8 assembly workers, 14 vs 10 factor workers saved 3.11% on 40 steps and 1.41% on 510 steps over four pairs each. Estimated extra cold calibration was 0.88 s. | Open comparison against the published 12-worker setup. Short one-off runs may lose time. |
+| Reduce GPU scatter width from four columns to two | At 8/10, replay improved but 40-step analysis slowed 1.24% across eight pairs. | Rejected. Only three full runs improved. |
+
+See the [dependency trace](research/megatall-factor-reuse.md),
+[solver experiments](research/megatall-gpu-experiments.md) and
+[scheduling measurements](research/megatall-factor-scheduling.md).
+Before adopting the package, compare #135 and the prototype with the
+same 8/12 split and process timer, then measure calibration separately.
+
 ### 2026-12-15 · Full Strut rerun at `b3938d62`
 
 Strut completed all 1,080 default validation cases on one and eight threads.
