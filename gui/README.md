@@ -247,10 +247,10 @@ calibration as they start on a cache miss. Opening a model, finding a Python
 interpreter and previewing materials use the CPU. To prepare before a run,
 set the same `STRUT_THREADS` as the job and run `strut --check-gpu`.
 
-The [experimental calibration build](../docs/gpu.md#experimental-worker-and-partition-calibration)
-also reports the selected worker count and initial GPU budget. In that
-build, clear **Solver threads** under **Configure run** to return to Auto.
-The GUI in this branch still uses the configured thread count.
+During calibration the run log shows the
+[base worker count and initial GPU budget](../docs/gpu.md#worker-and-partition-calibration).
+Clear **Solver threads** under **Configure run** to restore automatic worker
+selection. With two or more workers, Strut can still compare GPU partitions at a fixed count.
 
 For OpenSeesPy scripts, set `--python PATH` or `STRUT_PYTHON` to an interpreter
 that imports `strut.opensees`. Otherwise the launcher checks its current

@@ -59,13 +59,91 @@ Unguarded, MAX can reserve 90% of free VRAM and crash the desktop.
 
 ## How the work is split
 
-For a large factor with independent branches, Strut selects a contiguous
-prefix of complete subtrees for the GPU. The current estimate budgets up to
-18% of the packed factorization work for that prefix, based on the Radeon
-RX 9070 XT and Ryzen 7 9800X3D. The CPU works on independent branches while
-the GPU factors its panels and transfers the result into the shared host
-factor. When the transfer completes, CPU workers can process the ancestors.
-Smaller factors and trees without a suitable split use the full GPU schedule.
+Strut makes two separate decisions. Material calibration determines which
+section responses to compute on the GPU. [Worker and partition calibration](#worker-and-partition-calibration)
+chooses how to factor the assembled matrix. A model can use GPU materials
+even when CPU factorization wins.
+
+### One earthquake step
+
+This example shows one Newmark iteration with GPU materials and a hybrid
+LDLᵀ factorization. Both devices work on the **same trial state**. The
+arrows show data dependencies, not measured durations.
+
+```mermaid
+sequenceDiagram
+    participant CPU as CPU workers
+    participant GPU as GPU
+    CPU->>CPU: Predict motion and project section strains
+    CPU->>GPU: Eligible beam and shell strains
+    par Trial assembly
+        GPU->>GPU: Evaluate materials and sum section responses
+    and
+        CPU->>CPU: Assemble other elements
+    end
+    GPU-->>CPU: Section forces, moments and tangents
+    CPU->>CPU: Assemble effective stiffness A and residual r
+    CPU->>GPU: All sparse values of A
+    GPU-->>CPU: Row scales for pivot checks
+    par Numeric factorization
+        GPU->>GPU: Factor selected subtrees
+        GPU-->>CPU: Packed factor columns and status
+    and
+        CPU->>CPU: Factor independent branches
+    end
+    CPU->>CPU: Finish shared ancestors as their children complete
+    CPU->>CPU: Solve for the correction and test convergence
+    alt Converged
+        CPU->>CPU: Commit state and advance time
+    else Another iteration needed
+        CPU->>CPU: Update the trial state at the same time
+    end
+```
+
+The row scales must arrive before CPU factorization starts. The return
+copy of the factor can overlap CPU work. The calling thread waits for that
+copy while workers write other columns of the same host buffer. The
+residual and the forward, diagonal and backward solves stay on the CPU.
+
+### Which subtrees can run together?
+
+A panel groups columns of the reordered matrix. A parent needs its
+children's contributions before it can factor its own columns. Strut
+estimates each panel's work from its dimensions and incoming updates,
+then sums those estimates up the elimination tree.
+
+```mermaid
+flowchart BT
+    subgraph device["GPU · contiguous prefix"]
+        A["Panel A"] --> G["Panel G"]
+        B["Panel B"] --> G
+    end
+    subgraph host["CPU"]
+        C["Branch C"] --> P["Parent P"]
+        P --> R["Root"]
+        Q["Branch Q"] --> R
+    end
+    G -->|Copy A, B and G together| P
+```
+
+In this example the GPU can finish A, B and G without CPU input. After
+the copy succeeds, the caller marks G complete. If C has finished, a
+worker can start P immediately, even while Q is running. Only the root
+needs both P and Q. Packing the GPU columns together lets Strut return
+them in one transfer.
+
+For each candidate work budget, Strut scans panels in storage order.
+Among prefixes within budget it prefers the one ending at the largest
+subtree by estimated work. The whole prefix goes to the GPU, so it may
+contain several complete subtrees. **18% is one of four trial budgets.**
+The [MegaTall sweep](../benchmark/README.md#calibration-experiments) shows
+how four budgets produced three distinct cuts. The fastest cut depends
+on the matrix and worker count.
+
+The design draws on [concurrent CPU–GPU sparse LDLᵀ factorization](https://doi.org/10.1016/j.jocs.2024.102312)
+for scheduling independent work and [GPU Accelerated Sparse Cholesky Factorization](https://doi.org/10.1109/SCW63240.2024.00098)
+for dense updates inside sparse factorization. Strut measures its own
+candidate cuts and worker counts on the model's first matrix.
 
 `--explain-backend` counts factorizations that use the GPU, including hybrid
 ones. Set `STRUT_VERBOSE=1` to see how many panels were assigned to the GPU.
@@ -142,7 +220,12 @@ on an idle machine. The source runners keep their cache under
 `gpu/direct` and key it on the compiled solver. The bare native binary
 does not run the Python calibration helper. Without calibration, including
 with `STRUT_GPU_CALIBRATE=0`, automatic placement keeps materials on the CPU.
-Explicit `steel`, `all` and `off` modes also skip calibration.
+Explicit `steel`, `all` and `off` fiber modes also skip calibration.
+Skipping calibration bypasses the model sweep too. For a large parallel
+factor (at least a billion estimated operations), the uncalibrated planner
+treats the GPU as one extra worker and tries a work budget of
+`max(1, floor(100 / (workers + 1)))` percent. Smaller factors and trees
+without a valid cut use full GPU factorization on this path.
 
 Each family is tested against its average slots per launch. At least one
 family must qualify. Where another batch already overlaps assembly, the
@@ -154,22 +237,39 @@ All modes respect the shared 8 million padded slot cap and the eligibility
 checks. Set `STRUT_VERBOSE=1` to see the instances, beams, padded slots and
 material groups for each selected batch.
 
-## Experimental worker and partition calibration
+<a id="experimental-worker-and-partition-calibration"></a>
 
-The [MegaTall calibration experiments](../benchmark/README.md#calibration-experiments)
-used a local solver build. The following describes that prototype. The
-implementation on this branch still calibrates material placement and uses
-the 18% GPU work budget described above.
+## Worker and partition calibration
 
-With `STRUT_THREADS` unset, Strut tests worker counts based on physical cores,
-SMT siblings, process affinity and Linux cgroup v2 CPU quotas. An explicit
-`STRUT_THREADS=N` or GUI worker count fixes the number of workers. Set it before
-launching Strut or importing the Python API. CPU-only jobs keep their existing
-performance-core default.
+The GPU launcher runs worker and partition calibration as part of first-use
+calibration in `auto` mode. The machine cache stores a base CPU worker count,
+an initial GPU work budget and the material crossovers. The solver uses a
+separate cache for factorization plans measured on actual elimination trees.
 
-Machine calibration uses five synthetic sparse matrices. These reproduce
-connectivity patterns and exercise the linear solver. They do not simulate
-nonlinear elements or run complete structural analyses.
+```mermaid
+flowchart TD
+    A["GPU launch in auto mode"] --> B{"Machine cache hit?"}
+    B -->|No| C["Measure CPU teams, hybrid budgets and material crossovers"]
+    B -->|Yes| D["Load machine settings"]
+    C --> E{"Eligible tree?"}
+    D --> E
+    E -->|Yes| H{"Valid tree cache entry?"}
+    E -->|No| I["Use the standard factorization schedule"]
+    H -->|No| F["Time factorization plans on the assembled matrix"]
+    F --> G["Use the selected plan"]
+    H -->|Yes| G
+```
+
+**Machine calibration.** With `STRUT_THREADS` unset, Strut derives candidate
+worker counts from the physical cores and SMT siblings visible in the process
+affinity mask. It tests 0.75, 1, 1.25, 1.5, 1.75 and 2 times that core count,
+rounded and capped by the available logical CPUs and any tighter Linux cgroup
+v2 CPU quota. Set `STRUT_THREADS=N` before launching Strut or importing the
+Python API to test a single worker count. CPU-only jobs default to performance
+cores when `STRUT_THREADS` is unset.
+
+The worker probes use five synthetic sparse lattices that reproduce different
+connectivity patterns.
 
 | Proxy | Grid | DOFs per node | Floor diaphragms |
 | --- | --- | ---: | --- |
@@ -179,56 +279,59 @@ nonlinear elements or run complete structural analyses.
 | Solid | 24 × 20 × 20 | 3 | No |
 | Long bridge | 10 × 7 × 180 | 6 | No |
 
-Strut tests 0.75, 1, 1.25, 1.5, 1.75 and 2 times the physical core count,
-rounded and capped at the available logical CPUs and quota. For each team
-it measures CPU factorization and triangular solves on every matrix, plus
-memory bandwidth copying 128 MiB between two buffers. Each matrix uses
-two warmups, five timed cycles and a residual check. The bandwidth test
-uses one warmup and five timed copies. Each of the six median throughputs
-is divided by the best observed for that workload. Strut chooses the
-smallest team within 2% of the best geometric mean of those relative rates.
+Each candidate team factors and solves all five systems with two warmups,
+five timed cycles and a residual check per system. It also copies 128 MiB
+between two buffers with one warmup and five timed copies. Strut divides each
+median throughput by the best observed for that workload, takes the geometric
+mean of the six relative rates, and chooses the smallest team within a factor
+of 1.02 of the highest score.
 
-That team runs the hybrid probes for each matrix, including transfers
-and synchronization. An unavailable split uses the CPU timing for scoring.
-The initial GPU budget minimizes the worst relative slowdown across the
-five shapes. Material calibration and assembly use the machine team.
-An explicit single worker skips hybrid scheduling.
+The selected team tests GPU budgets of 10%, 18%, 30% and 45% of the estimated
+factorization work on each lattice. The probes include transfers,
+synchronization and triangular solves. If a budget yields no valid hybrid
+split on a lattice, Strut scores it using that lattice's CPU timing. The
+initial budget is tried first on the model tree. It minimizes the worst slowdown relative to the fastest tested
+budget on each lattice. Material calibration and assembly use the base
+worker count. A base count of one skips hybrid probes and per-tree tuning.
 
-**Model-specific factorization.** On the first factorization of an eligible
-tree, Strut maps the four budgets to whole subtrees. It rejects cuts that
-split a CPU task or leave no independent CPU work. There is no separate
-minimum GPU subtree size in FLOPs. The CPU scheduler still groups small
-leaves into tasks. Strut tests each distinct hybrid cut and CPU-only
-factorization with the selected worker count and its nearest lower and
-higher candidates, when available. An explicit worker count stays fixed.
-A full GPU plan needs only one trial team.
+**Tree calibration.** During symbolic analysis of an eligible model, Strut
+maps the four budgets to contiguous prefixes of complete subtrees. A valid
+cut leaves independent CPU work and keeps each coarsened CPU task intact.
+The solver considers each distinct valid hybrid cut and a CPU-only plan.
+If no hybrid cut is valid, it compares full GPU and CPU-only plans. The
+candidate factor worker counts include the base count and its nearest
+measured neighbors of at least two workers, when available. An explicit
+`STRUT_THREADS` fixes the candidate count. The full GPU plan uses the base
+count.
 
-For each combination Strut warms the plan and times three numeric
-factorizations of the same assembled matrix, including row scaling, transfers
-and CPU completion. Trials do not advance the model or write recorder
-output. The fastest median among successful plans with consistent negative
-pivot counts wins. The CPU option requires a successful device reference.
-The requested factorization runs afresh with the winning plan.
+For a tree without a valid cached plan, the first numeric factorization warms
+each candidate and times three numeric factorizations of the same assembled
+matrix, including row scaling, transfers and CPU completion. Strut chooses
+the fastest median among successful plans with consistent negative pivot
+counts. The CPU-only plan is eligible after a device plan succeeds. The solver
+then factors the matrix again with the winning plan. Trial factors leave model
+state and recorder output untouched.
 
-The launcher saves the winning panel and factor worker counts in a `tree-*.cut` file beside
-the calibration JSON. The key covers the machine configuration, solver,
-candidate workers, ordered panel structure and work estimates. The solver
-validates the cached cut against the current graph before reuse. Set
-`STRUT_VERBOSE=1` to see cold trial times and the selected panel and worker counts.
-Remove the corresponding cut file to repeat a model sweep.
-`strut --check-gpu` prepares the machine cache. The actual matrix
-is available only when the model runs.
+The solver saves the winning GPU panel count and factor worker count in a
+`tree-*.cut` file beside the machine calibration JSON. The key covers the
+machine configuration, solver, candidate workers, ordered panel structure and
+work estimates. The solver checks the saved choice against the current tree's
+eligible cuts and worker counts before reuse. Set `STRUT_VERBOSE=1` to see
+trial timings and the selected panel and worker counts. Remove the matching
+cut file to repeat the model sweep. `strut --check-gpu` prepares the machine
+cache, and the model run supplies the assembled matrix for any new tree trials.
 
-The checkout's JSON runner and MegaTall benchmark apply the same calibration
-policy to a directly compiled GPU solver. MegaTall runs a separate model
-warmup before timing either backend. It uses the same base worker count for
-both, allows the GPU backend to tune factor workers, reports machine setup and model warmup separately under `gpu_setup`
-in `summary.json`, and rejects samples that unexpectedly recalibrate.
+The checkout's JSON runner and MegaTall benchmark use the same calibration
+policy. When tree calibration is enabled, MegaTall runs a model warmup before
+timing either backend. Both backends use the same base worker count, and the
+GPU backend can tune its factor worker count independently. The benchmark
+reports machine setup and model warmup separately under `gpu_setup` in
+`summary.json` and rejects timed samples that recalibrate the tree.
 
-The prototype records CPU-selected factorizations separately in
-`calibrated_cpu_factorizations`. A CPU choice leaves GPU material evaluation
-available. In the prototype GUI, clearing **Solver threads** restores automatic
-selection. The run log shows the base worker count and initial GPU budget.
+The runtime metrics count CPU-only factorizations selected by calibration in
+`calibrated_cpu_factorizations`. Those runs can still evaluate materials on the
+GPU. The [MegaTall calibration experiments](../benchmark/README.md#calibration-experiments)
+show the measurements from the original local builds.
 
 ## Layered shell sections
 

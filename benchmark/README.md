@@ -575,7 +575,7 @@ record analysis time and one-minute load from quiet runs, alongside byte
 comparisons of all 371 files at one and eight threads.
 
 **MegaTall with recorders.** On 2026-12-15 we ran a local build with
-[experimental calibration](../docs/gpu.md#experimental-worker-and-partition-calibration)
+[experimental calibration](../docs/gpu.md#worker-and-partition-calibration)
 on a Ryzen 7 9800X3D and Radeon RX 9070 XT. The [README chart](../README.md#performance)
 uses median process wall time from three runs per configuration, including
 input, analysis and output. We alternated which multithreaded backend ran
@@ -608,15 +608,18 @@ HIP_VISIBLE_DEVICES=0 STRUT_GPU_VRAM_BUDGET_GIB=4 \
 
 The runner builds both executables, prepares the GPU before the first sample
 and alternates which backend runs first. It times analysis with recorders off.
-It verifies that all 40 factorizations use the requested backend and compares
-all 40 rows in each of the 371 recorders in separate runs. The new output
+It checks all 40 factorizations against the selected plan, including a
+[CPU factorization chosen by GPU calibration](../docs/gpu.md#worker-and-partition-calibration).
+Separate runs compare all 40 rows in each of the 371 recorders. The new output
 directory receives solver logs and `summary.json`. On NVIDIA, select the
 device with `CUDA_VISIBLE_DEVICES`.
 
 The GPU evaluates eligible Steel02, Concrete01 and Concrete02 fiber groups
 while the CPU assembles other elements. The [placement rules](../docs/gpu.md#beam-fiber-sections)
-keep small groups on the CPU. During LDLᵀ the GPU factors independent subtrees while CPU workers process
-other branches. The GPU transfers the packed prefix to the host before the
+keep small groups on the CPU.
+In the [hybrid schedule](../docs/gpu.md#which-subtrees-can-run-together),
+the GPU factors independent subtrees while CPU workers process other branches.
+The GPU transfers the packed prefix to the host before the
 workers finish the shared ancestors. Both backends solve on the CPU. The
 [schedule](../docs/gpu.md#how-the-work-is-split) uses the same symbolic pattern
 across stages when possible. The approach draws on
@@ -671,7 +674,7 @@ saved 0.910 s in that comparison.
 
 #### Calibration experiments
 
-The following experiments used local builds with [expanded calibration](../docs/gpu.md#experimental-worker-and-partition-calibration).
+The following experiments used local builds with [expanded calibration](../docs/gpu.md#worker-and-partition-calibration).
 The [README wall-time chart](../README.md#performance) uses the manually selected 12 factor workers. The 6.012 s
 result below measures **hybrid analysis only**. The CPU-only baseline used
 eight workers without automatic CPU calibration.
