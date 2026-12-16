@@ -6,6 +6,9 @@ async function open(page: Page) {
   await page.locator(".shell-recent").first().click();
   await expect(page.locator(".shell-crumb-name")).toContainText(".tcl");
 }
+// The toolbar split button; empty plot states in the dock offer their own Run button too.
+const runButton = (page: Page) =>
+  page.getByRole("group", { name: "Run", exact: true }).getByRole("button", { name: "Run", exact: true });
 async function configure(page: Page) {
   await page.getByRole("button", { name: "Run options" }).click();
   await page.getByRole("menuitem", { name: "Configure run…" }).click();
@@ -55,7 +58,7 @@ test("a delayed estimate does not gate a one-click launch with a persisted prese
     timeout: 3000,
   });
   try {
-    await page.getByRole("button", { name: "Run", exact: true }).click();
+    await runButton(page).click();
     expect((await request).postDataJSON().capture).toEqual({ preset: "quick" });
     await expect(page.getByRole("dialog")).toHaveCount(0);
   } finally {
@@ -116,7 +119,7 @@ test("cancel discards step and thread edits before a default launch", async ({ p
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog")).toHaveCount(0);
   const request = page.waitForRequest((r) => r.method() === "POST" && r.url().endsWith("/api/runs"));
-  await page.getByRole("button", { name: "Run", exact: true }).click();
+  await runButton(page).click();
   const params = (await request).postDataJSON();
   expect(params.steps).toBeUndefined();
   expect(String(params.threads)).toEqual(original);
@@ -268,6 +271,8 @@ test("auto threads omit the count until overridden, and clearing the field retur
     const meta = await response.json();
     await route.fulfill({ response, json: { ...meta, threads: { ...meta.threads, auto: true } } });
   });
+  // Start with fresh preferences and keep thread overrides out of the shared settings database.
+  await page.route("**/api/settings", (route) => route.fulfill({ json: {} }));
   const launch = async () => {
     const request = page.waitForRequest((r) => r.method() === "POST" && r.url().endsWith("/api/runs"));
     await page.getByRole("button", { name: "Start run" }).click();
