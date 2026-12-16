@@ -39,6 +39,14 @@ test("a delayed estimate does not gate a one-click launch with a persisted prese
   await menu.press("ArrowDown");
   await page.getByRole("menuitemradio", { name: "Quick" }).click();
   await expect(page.locator(".run-split-preset")).toHaveText("Quick");
+  // Wait for the server to save the preset before reloading the page.
+  await expect
+    .poll(async () => {
+      const values = await (await page.request.get("/api/settings")).json();
+      const prefs = values["strut.gui.preferences.v1"];
+      return prefs ? JSON.parse(prefs).layout?.runPreset : undefined;
+    })
+    .toBe("quick");
   let release!: () => void;
   const gate = new Promise<void>((r) => {
     release = r;
