@@ -289,7 +289,7 @@ the hardware, mesh, and solver.
 | Batched Steel02 and Concrete01 fibers | GPU was 4.44× faster at about 4.56 million fibers over 40 increments. Grouping by material saved about 5% of GPU time. | Local material updates and history writes with GPU-resident state. [Fiber results](gpu/fibers/README.md#rx-9070-xt-results) |
 | Batched Drucker–Prager integration points | GPU was 7.90× faster at about 4.19 million points over 40 increments. | Local return mapping with GPU-resident state. [Drucker–Prager results](gpu/geotech/README.md#local-druckerprager-return-mapping) |
 | MegaTall replay with STRUMPACK | GPU was 1.16× faster than STRUMPACK CPU across the timed calls and took longer than Strut CPU LDLᵀ for factorization and solves. | Reordering, value updates, factorization, and solves on captured matrices. [STRUMPACK results](gpu/multifrontal/README.md#measured-replay) |
-| MegaTall with Strut's hybrid LDLᵀ | Hybrid took 7.712 s versus 7.844 s for the updated CPU and 8.591 s for the original CPU. | Medians of 12 runs covering ten gravity steps and thirty earthquake steps, including CPU assembly and triangular solves. [MegaTall results](#large-models) |
+| MegaTall with Strut's hybrid solver | Hybrid took 7.27 s versus 8.86 s on eight CPU threads, a 17.9% reduction. | Median wall time over three 40-step runs including startup and all 371 recorders, with calibration completed before timing. [MegaTall results](#large-models) |
 
 Strut's `--backend gpu` currently offloads numeric LDLᵀ. The plane-strain
 and material experiments run through their own benchmark programs. The
@@ -574,23 +574,43 @@ to each solver binary with recorders enabled. The
 record analysis time and one-minute load from quiet runs, alongside byte
 comparisons of all 371 files at one and eight threads.
 
-**MegaTall hybrid solver.** Run the same 10 gravity and 30 earthquake steps
+**MegaTall with recorders.** On 2026-12-15 we ran native revision
+[`444b1d7e`](https://github.com/NathanaelRea/Strut/commit/444b1d7e5db40ff3080c35e884e57fce8ee6013c)
+on a Ryzen 7 9800X3D and Radeon RX 9070 XT. The [README chart](../README.md#performance)
+uses median process wall time from three runs per configuration, including
+input, analysis and output. We calibrated before the first trial and
+alternated which eight-thread backend ran first. The experimental hybrid
+solver placed beam fibers and layered shells automatically.
+
+| Native configuration | Wall time | Analysis time |
+| --- | ---: | ---: |
+| 1 CPU thread | 25.895 s | 24.622 s |
+| 8 CPU threads | 8.856 s | 7.591 s |
+| 8 CPU threads + GPU | 7.270 s | 5.948 s |
+
+Each run produced 40 rows in all 371 recorders. The largest scaled difference
+from the first single-thread run was `1.12e-10`. We retained the published
+OpenSees UmfPack reference of 1,093.9 s.
+
+**MegaTall analysis timing.** Run the same 10 gravity and 30 earthquake steps
 with eight CPU threads and with the experimental hybrid solver.
 
 ```bash
 HIP_VISIBLE_DEVICES=0 STRUT_GPU_VRAM_BUDGET_GIB=4 \
     MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_SIZE=2147483648 \
-    uv run benchmark/gpu/run_megatall.py benchmark/.tmp/gpu-run --repeat 12
+    uv run benchmark/gpu/run_megatall.py benchmark/.tmp/gpu-run --threads 8 --repeat 12
 ```
 
-The runner builds both executables and alternates which backend runs first.
+The runner builds both executables, prepares the GPU before the first sample
+and alternates which backend runs first. It times analysis with recorders off.
 It verifies that all 40 factorizations use the requested backend and compares
 all 40 rows in each of the 371 recorders in separate runs. The new output
 directory receives solver logs and `summary.json`. On NVIDIA, select the
 device with `CUDA_VISIBLE_DEVICES`.
 
-The GPU evaluates Steel02 fiber sections while the CPU assembles other
-elements. During LDLᵀ the GPU factors independent subtrees while CPU workers process
+The GPU evaluates eligible Steel02, Concrete01 and Concrete02 fiber groups
+while the CPU assembles other elements. The [placement rules](../docs/gpu.md#beam-fiber-sections)
+keep small groups on the CPU. During LDLᵀ the GPU factors independent subtrees while CPU workers process
 other branches. The GPU transfers the packed prefix to the host before the
 workers finish the shared ancestors. Both backends solve on the CPU. The
 [schedule](../docs/gpu.md#how-the-work-is-split) uses the same symbolic pattern
@@ -626,7 +646,7 @@ to the updated CPU. With 13 workers the reductions were 24.3% and 16.2%.
 The median paired saving against the updated CPU was 1.107 s with eight
 workers and 1.176 s with 13.
 
-The runner defaults to eight workers. To reproduce the tuned result, add
+The runner uses `STRUT_THREADS` or the solver’s default performance-core count. To reproduce the tuned result, add
 `--threads 13` to the benchmark command and choose a fresh output directory.
 For a regular solve on this machine, use `STRUT_THREADS=13` and
 `--backend gpu`. The best setting can vary with the hardware and model.
@@ -643,6 +663,27 @@ Median analysis took 7.348 s on the updated CPU, 7.155 s with GPU
 factorization alone (`STRUT_GPU_STEEL=0`), and 6.245 s with both
 optimizations. Overlapping Steel02 evaluation with the rest of assembly
 saved 0.910 s in that comparison.
+
+**Installed wheel with mixed sections.** A separate test used the generic
+x86-64-v3 wheel, a cached GPU plugin, eight workers and full recorder output.
+The medians of three runs in rotating order were 10.293 s for CPU, 8.530 s for
+hybrid with `STRUT_GPU_FIBERS=steel`, and 8.094 s for hybrid with the default
+`auto` policy. Compare these times within this test because the native builds
+above use a different CPU target. Automatic placement added 3,720 mixed
+Steel02 and Concrete01 instances to reach 88,650 instances. The worst scaled
+recorder error for automatic placement was `1.17e-10`. See the
+[material crossover measurements](gpu/fibers/README.md#section-crossover)
+for how batch size affects placement.
+
+**Calibrated wheel with layered shells.** On the same 40-step case with
+eight workers, the x86-64-v3 wheel took 9.663 s on CPU, 7.989 s with hybrid
+factorization and beam offload, and 7.653 s with automatic placement including
+66,464 shell Gauss points. These are median analysis times from three runs
+in rotating order with all 371 recorders. Median command wall times were
+10.933 s, 9.374 s and 9.028 s respectively. The worst scaled error for
+automatic placement was `1.20e-10`. We ran `strut --check-gpu` before timing
+to exclude compilation and calibration. The checkout benchmark records
+preparation separately under `gpu_setup` in `summary.json`.
 
 To use NESDIS on both engines, pass the shared library from a 64-bit
 CHOLMOD 5.3.4 installation with the Partition module enabled. The Mojo solver
