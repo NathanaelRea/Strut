@@ -129,6 +129,8 @@ struct TransientSparseMatrices(Movable):
     var c_pile_toe_tangent: List[Float64]
     var k_zero_length_damp: List[Float64]
     var k_link_all: List[Float64]
+    # True when the previous committed-link filter cleared every written slot.
+    var link_all_clean: Bool
     var k_link_rayleigh: List[Float64]
     # C, formed once by `freeze_damping` for analyses whose matrices stay fixed.
     var frozen_damping: List[Float64]
@@ -228,6 +230,7 @@ struct TransientSparseMatrices(Movable):
         self.c_pile_toe_tangent = []
         self.k_zero_length_damp = []
         self.k_link_all = []
+        self.link_all_clean = False
         self.k_link_rayleigh = []
         self.frozen_damping = []
         self.source_ordered_elements = []
@@ -650,6 +653,23 @@ struct TransientSparseMatrices(Movable):
             return factorize_pattern_now(backend, self.pattern, self.k_effective, metrics)
         var hash = self.form_effective_hashed(a0, a1, include_zero_length_damp, stiffness_scale)
         return try_factorize_pattern_hashed(backend, self.pattern, self.k_effective, hash, metrics)
+
+    def factorize_assembled_effective(
+        mut self,
+        mut backend: LinearSolverBackend,
+        a0: Float64,
+        a1: Float64,
+        include_zero_length_damp: Bool,
+        mut metrics: RuntimeProfileMetrics,
+        stiffness_scale: Float64,
+    ) -> Bool:
+        """Factor with the freshly assembled tangent, then restore both buffers."""
+        swap(self.k_tangent, self.assembler.values)
+        var success = self.factorize_effective(
+            backend, a0, a1, include_zero_length_damp, metrics, stiffness_scale
+        )
+        swap(self.k_tangent, self.assembler.values)
+        return success
 
     def form_effective(
         mut self,

@@ -104,7 +104,34 @@ def ordered_element_pipeline[
     scatter: S,
     timed: Bool = False,
 ) -> PipelineTimes:
+    """`ordered_element_pipeline_flushed` with nothing to flush."""
+
+    def flush() {imm}:
+        pass
+
+    return ordered_element_pipeline_flushed(plan, length, capacity, evaluate, scatter, flush, timed)
+
+
+def ordered_element_pipeline_flushed[
+    E: def(Int, Int, Int) -> None,
+    S: def(Int, Int, Int) -> None,
+    F: def() -> None,
+](
+    mut plan: ElementWorkPlan,
+    length: Int,
+    capacity: Int,
+    evaluate: E,
+    scatter: S,
+    flush: F,
+    timed: Bool = False,
+) -> PipelineTimes:
     """Compute elements [0, length) in batches of `capacity`; scatter each in order.
+
+    `flush()` runs on this thread after each batch's `scatter`, once the pool
+    has finished the next batch and before it starts another. A `scatter`
+    that only queues its matrices can scatter them there on the idle pool;
+    their result slots are still unchanged. Its time counts as scatter time
+    that nothing overlaps.
 
     `evaluate(index, worker, slot)` computes element `index` with the scratch
     of `worker` into result slot `slot`. `scatter(start, count, first_slot)`
@@ -148,6 +175,7 @@ def ordered_element_pipeline[
             if timed:
                 last_start = Int(perf_counter_ns())
             scatter(start, count, first_slot)
+            flush()
             if timed:
                 times.scatter_ns += Int(perf_counter_ns()) - last_start
             break
@@ -182,7 +210,12 @@ def ordered_element_pipeline[
                 stamp_slots[][1] = Int64(perf_counter_ns())
 
         strut_parallelize_overlapped(run, workers, scatter_batch)
+        var flush_start = 0
         if timed:
+            flush_start = Int(perf_counter_ns())
+        flush()
+        if timed:
+            times.scatter_ns += Int(perf_counter_ns()) - flush_start
             var batch_scatter = Int(stamps[1] - stamps[0])
             times.scatter_ns += batch_scatter
             # With one worker, strut_parallelize_overlapped scatters before the
@@ -192,6 +225,10 @@ def ordered_element_pipeline[
         start = next_start
         half = 1 - half
     return times
+
+
+def _no_scatter_hook[Context: Deinitable](context: Context):
+    pass
 
 
 struct ParallelElementWork(Movable):
@@ -319,11 +356,47 @@ struct ParallelElementWork(Movable):
         length: Int,
         timed: Bool = False,
     ) -> PipelineTimes:
+        """`compute_and_scatter_batched` without batch hooks."""
+        return self.compute_and_scatter_batched[
+            Context,
+            kernel,
+            ScatterContext,
+            add,
+            _no_scatter_hook[ScatterContext],
+            _no_scatter_hook[ScatterContext],
+        ](context, scatter_context, length, timed)
+
+    def compute_and_scatter_batched[
+        Context: Deinitable,
+        kernel: def(
+            Context,
+            Int,
+            Int,
+            Pointer[Float64, MutUntrackedOrigin],
+            Pointer[Float64, MutUntrackedOrigin],
+            Pointer[Float64, MutUntrackedOrigin],
+        ) thin -> None,
+        ScatterContext: Deinitable,
+        add: def(ScatterContext, Int, Int, Int) thin -> None,
+        begin_batch: def(ScatterContext) thin -> None,
+        flush_batch: def(ScatterContext) thin -> None,
+    ](
+        mut self,
+        context: Context,
+        scatter_context: ScatterContext,
+        length: Int,
+        timed: Bool = False,
+    ) -> PipelineTimes:
         """Compute then scatter each batch of [0, length), overlapping them when planned.
 
         `add` receives offsets into the whole result buffers, which hold two
         batches when the sweep is pipelined. With `timed`, the result holds
-        the caller's time in `add`.
+        the caller's time in `add` and `flush_batch`.
+
+        `begin_batch` runs before the `add` calls of a batch and `flush_batch`
+        after them, both on this thread. In a pipelined sweep `flush_batch`
+        waits until the pool has finished the next batch; the batch's results
+        stay in place until it returns.
         """
         if length > len(self.plan.cumulative) - 1:
             abort("parallel element sweep is longer than its plan")
@@ -335,7 +408,9 @@ struct ParallelElementWork(Movable):
                 var scatter_start = 0
                 if timed:
                     scatter_start = Int(perf_counter_ns())
+                begin_batch(scatter_context)
                 self.scatter[ScatterContext, add](scatter_context, start, count)
+                flush_batch(scatter_context)
                 if timed:
                     times.scatter_ns += Int(perf_counter_ns()) - scatter_start
             return times
@@ -359,8 +434,14 @@ struct ParallelElementWork(Movable):
             )
 
         def scatter_batch(start: Int, count: Int, first_slot: Int) {imm}:
+            begin_batch(scatter_context)
             for local_idx in range(count):
                 var slot = first_slot + local_idx
                 add(scatter_context, start + local_idx, slot * matrix_size, slot * force_size)
 
-        return ordered_element_pipeline(self.plan, length, capacity, evaluate, scatter_batch, timed)
+        def flush() {imm}:
+            flush_batch(scatter_context)
+
+        return ordered_element_pipeline_flushed(
+            self.plan, length, capacity, evaluate, scatter_batch, flush, timed
+        )

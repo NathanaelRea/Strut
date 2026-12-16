@@ -10,7 +10,10 @@ from elements.elastic_timoshenko import elastic_timoshenko_3d
 from solver.parallel import strut_parallelize, unsafe_untrack
 from std.atomic import Atomic, Ordering
 from std.collections import List
-from std.os import abort
+from std.os import abort, getenv
+from solver.assembly.steel_plan import Beam, SteelDevice
+from elements.force_beam_column3d import _ensure_force_beam_column3d_geometry_cache
+from elements.beam_integration import beam_integration_cache_ensure
 from std.time import perf_counter_ns
 
 from elements import (
@@ -27,7 +30,10 @@ from solver.assembly.frame3d_scratch import (
     FRAME3D_MATRIX_SIZE,
     Frame3dAssemblyScratch,
 )
-from solver.assembly.parallel_elements import element_work_boundary, ordered_element_pipeline
+from solver.assembly.parallel_elements import (
+    element_work_boundary,
+    ordered_element_pipeline_flushed,
+)
 from solver.assembly.stiffness_internal_shared import (
     _beam_integration_name_from_tag,
     _geom_transf_name_from_tag,
@@ -613,6 +619,9 @@ def _assemble_frame3d_pipelined[
         kernel.evaluate(index, worker, slot)
 
     def scatter(start: Int, count: Int, first_slot: Int) {imm}:
+        # The sink may hold the matrices until `flush`; the forces go now.
+        if tangent:
+            sink[].begin_scatter_batch()
         _frame3d_scatter_batch(
             indices[],
             dof_offsets[],
@@ -629,8 +638,12 @@ def _assemble_frame3d_pipelined[
             f_int[],
         )
 
-    _ = ordered_element_pipeline(
-        scratch.plan, len(frame3d_elem_indices), FRAME3D_BATCH, evaluate, scatter
+    def flush() {imm}:
+        if tangent:
+            sink[].flush_scatter_batch()
+
+    _ = ordered_element_pipeline_flushed(
+        scratch.plan, len(frame3d_elem_indices), FRAME3D_BATCH, evaluate, scatter, flush
     )
 
 
@@ -764,6 +777,8 @@ def _assemble_frame3d_native_soa_indices[
             _frame3d_compute_batch[use_cached_tangent](
                 ctx, force_beam_column3d_scratch, 0, element_count, workers, tangent
             )
+            if tangent:
+                backend.begin_scatter_batch()
             _frame3d_scatter_batch(
                 frame3d_elem_indices,
                 elem_dof_offsets,
@@ -779,6 +794,8 @@ def _assemble_frame3d_native_soa_indices[
                 backend,
                 F_int,
             )
+            if tangent:
+                backend.flush_scatter_batch()
         if runtime_metrics.enabled:
             # Wall time of the sweep split evenly; per-element time is not observable here.
             var per_element_ns = (Int(perf_counter_ns()) - t_sweep_start) // element_count
@@ -1565,3 +1582,152 @@ def _assemble_frame3d_element[
         var Aidx = dof_map12[a]
         _scatter_add_row[12](K, Aidx, k_elem12[a], dof_map12)
         F_int[Aidx] += f_elem12[a]
+
+
+# Below this size, the projection and transfer cost can outweigh the work.
+# The upper bound limits the nine FP64 history planes and status to 608 MB.
+comptime _MIN_STEEL_SLOTS = 500_000
+comptime _MAX_STEEL_SLOTS = 8_000_000
+comptime _MAX_STEEL_STRIDE = 256
+
+
+def prepare_steel(model: AssemblyModel, mut state: AssemblyState) raises:
+    # A group must be entirely covered by displacement frames. Mixing
+    # host and device commits for instances of the same section is unsafe.
+    ref plan = state.steel
+    plan.pending = False
+    ref defs = state.fiber_section3d_defs
+    var stride = 0
+    var total = 0
+    var sizes = List[Int](length=_MAX_STEEL_STRIDE + 1, fill=0)
+    for sec in defs:
+        if (
+            sec.steel02_only_single_def
+            and sec.runtime_defer_s2_c1
+            and not sec.track_fiber_energy
+            and sec.steel02_count == sec.fiber_count
+            and sec.steel02_instance_stride <= _MAX_STEEL_STRIDE
+            and sec.steel02_instance_stride % 8 == 0
+        ):
+            var width = sec.steel02_instance_stride
+            sizes[width] += sec.runtime_instance_count * width
+            if sizes[width] > total:
+                total = sizes[width]
+                stride = width
+    if getenv("STRUT_VERBOSE") == "1":
+        print("GPU Steel candidates", total, "stride", stride)
+    if total < _MIN_STEEL_SLOTS:
+        return
+    var group = List[Int](length=len(defs), fill=-1)
+    var groups: List[Int32] = []
+    var params: List[Float64] = []
+    var geometry: List[Float64] = []
+    var scratch = ForceBeamColumn3dScratch()
+    var used = List[Int](length=len(defs), fill=0)
+    var offsets = List[Int](length=len(defs), fill=0)
+    var seen = List[Bool]()
+    for e in model.frame3d_elem_indices:
+        ref elem = model.typed_elements[e]
+        if (
+            elem.disp_asym_center
+            or elem.type != "dispBeamColumn3d"
+            or (elem.geom_transf != "PDelta" and elem.geom_transf != "Linear")
+        ):
+            continue
+        var sid = model.elem_section_ids[e]
+        if model.typed_sections_by_id[sid].type != "FiberSection3d":
+            continue
+        var g = model.fiber_section3d_index_by_id[sid]
+        ref sec = defs[g]
+        if (
+            not sec.steel02_only_single_def
+            or sec.steel02_count != sec.fiber_count
+            or sec.steel02_instance_stride != stride
+            or not sec.runtime_defer_s2_c1
+            or sec.track_fiber_energy
+            or sec.track_beam_energy
+            or sec.nd_section
+        ):
+            continue
+        if group[g] < 0:
+            group[g] = len(plan.groups)
+            plan.groups.append(g)
+            offsets[g] = len(seen)
+            seen.resize(len(seen) + sec.runtime_instance_count, False)
+            var p = sec.steel02_single_mat_def.params()
+            params.extend([p.p0, p.p1, p.p2, p.p3, p.p4, p.p5, p.p6, p.p7, p.p8, p.p9, p.p10])
+            for i in range(stride):
+                geometry.append(sec.steel02_y_rel[i])
+                geometry.append(sec.steel02_z_rel[i])
+                geometry.append(sec.steel02_area[i])
+        var first = (
+            model.elem_uniaxial_offsets[e] - sec.runtime_state_offset_base
+        ) // sec.fiber_count
+        var count = model.elem_num_int_pts[e]
+        if (
+            first < 0
+            or count <= 0
+            or first + count > sec.runtime_instance_count
+            or model.elem_uniaxial_counts[e] != count * sec.fiber_count
+        ):
+            return
+        var a = model.elem_node_pool[model.elem_node_offsets[e]]
+        var b = model.elem_node_pool[model.elem_node_offsets[e] + 1]
+        _ensure_force_beam_column3d_geometry_cache(
+            e,
+            model.node_x[a],
+            model.node_y[a],
+            model.node_z[a],
+            model.node_x[b],
+            model.node_y[b],
+            model.node_z[b],
+            elem.has_geom_vecxz,
+            elem.geom_vecxz_1,
+            elem.geom_vecxz_2,
+            elem.geom_vecxz_3,
+            scratch,
+        )
+        beam_integration_cache_ensure(
+            scratch.integration_cache,
+            _beam_integration_name_from_tag(model.elem_integration_tags[e]),
+            count,
+        )
+        plan.beams.append(
+            Beam(
+                model.elem_dof_offsets[e],
+                scratch.rotation_cache[e],
+                scratch.cached_inv_length[e],
+                g,
+                first,
+                len(groups),
+                count,
+            )
+        )
+        for i in range(count):
+            var slot = offsets[g] + first + i
+            if seen[slot]:
+                return
+            seen[slot] = True
+            groups.append(Int32(group[g]))
+            plan.xi.append(scratch.integration_cache.xis[i])
+        used[g] += count
+    for g in plan.groups:
+        if used[g] != defs[g].runtime_instance_count:
+            return
+    if len(groups) * stride < _MIN_STEEL_SLOTS or len(groups) * stride > _MAX_STEEL_SLOTS:
+        return
+    if getenv("STRUT_VERBOSE") == "1":
+        print(
+            "GPU Steel instances",
+            len(groups),
+            "beams",
+            len(plan.beams),
+            "sections",
+            len(plan.groups),
+            "slots",
+            len(groups) * stride,
+        )
+    plan.inputs.resize(3 * len(groups), 0.0)
+    plan.device = SteelDevice(len(groups), stride, groups, params, geometry)
+    for g in plan.groups:
+        defs[g].gpu_steel = True

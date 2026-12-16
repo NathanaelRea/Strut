@@ -1,3 +1,4 @@
+from solver.assembly.steel_plan import SteelPlan
 from solver.frequency_damping import FrequencyDampingHistory
 from elements.sfi_mvlem import sfi_mvlem_2d_form_tangent
 from elements.actuator_channel import ActuatorChannel, AdapterChannel, RemoteElementClient
@@ -328,6 +329,7 @@ struct SparseStageStorage(Movable):
 
 
 struct AssemblyState(Movable):
+    var steel: SteelPlan
     var uniaxial_states: List[UniMaterialState]
     var sfi_mvlem_tangents: Dict[Int, List[List[Float64]]]
     var auto_constraint_weights: List[Float64]
@@ -353,6 +355,7 @@ struct AssemblyState(Movable):
 
     def __init__(out self):
         self.uniaxial_states = []
+        self.steel = SteelPlan()
         self.sfi_mvlem_tangents = {}
         self.auto_constraint_weights = []
         self.lagrange_sp = 1.0

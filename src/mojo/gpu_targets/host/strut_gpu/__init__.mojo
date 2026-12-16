@@ -19,9 +19,27 @@ def require_gpu_backend() raises:
     )
 
 
-struct GpuLdlt(Copyable, Movable):
+struct GpuStartup(Movable):
+    @staticmethod
+    def prepare(raw: Pointer[UInt8, MutUntrackedOrigin], lane: Int):
+        _ = raw
+        _ = lane
+
+    def __init__(out self):
+        pass
+
+
+struct GpuLdlt(Movable):
+    var host: List[Float64]
+
     def __init__(
         out self,
+        mut startup: GpuStartup,
+        count: Int,
+        value_count: Int,
+        starts: List[Int],
+        order: List[Int],
+        scale_row: List[Int32],
         panels: List[Int],
         row_ptr: List[Int],
         rows: List[Int32],
@@ -31,10 +49,12 @@ struct GpuLdlt(Copyable, Movable):
         input: List[UInt32],
         scatter: List[UInt32],
     ) raises:
+        self.host = []
         require_gpu_backend()
 
-    def factorize(
-        self, values: List[Float64], scale: List[Float64], mut result: List[Float64]
-    ) raises -> Bool:
+    def begin(self, values: List[Float64], mut scale: List[Float64]) raises:
+        require_gpu_backend()
+
+    def finish(self) raises -> Bool:
         require_gpu_backend()
         return False

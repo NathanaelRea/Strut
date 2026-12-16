@@ -36,6 +36,7 @@ from solver.assembly.stiffness_internal_frame2d import (
 from solver.assembly.stiffness_internal_frame3d import (
     _assemble_frame3d_element,
     _assemble_frame3d_native_soa_indices,
+    prepare_steel,
     _assemble_frame3d_soa_indices,
 )
 from solver.assembly.stiffness_internal_links import (
@@ -1231,6 +1232,11 @@ def assemble_global_stiffness_and_internal_native_soa[
     _zero_vector(F_int)
     backend.configure_copies(assembly_model.generic_copies, elem_free_offsets)
     backend.begin_element_assembly()
+    if assembly_state.steel.pending:
+        prepare_steel(assembly_model, assembly_state)
+    if assembly_state.steel.device:
+        assembly_state.steel.trial(assembly_model.elem_dof_pool, u)
+    var late_frames = Bool(assembly_state.steel.device)
     backend.zero_matrix()
     shell_cache.set_material_time(
         domain_time.value() if domain_time else shell_cache.material_committed_time
@@ -1288,21 +1294,22 @@ def assemble_global_stiffness_and_internal_native_soa[
         record_events=record_events,
     )
 
-    _assemble_frame3d_native_soa_indices[use_cached_tangent=use_cached_frame3d_tangent](
-        assembly_model,
-        assembly_state,
-        profile,
-        active_loads,
-        assembly_model.frame3d_elem_indices,
-        elem_free_offsets,
-        elem_free_pool,
-        load_scale,
-        u,
-        force_beam_column3d_scratch,
-        backend,
-        F_int,
-        record_events=record_events,
-    )
+    if not late_frames:
+        _assemble_frame3d_native_soa_indices[use_cached_tangent=use_cached_frame3d_tangent](
+            assembly_model,
+            assembly_state,
+            profile,
+            active_loads,
+            assembly_model.frame3d_elem_indices,
+            elem_free_offsets,
+            elem_free_pool,
+            load_scale,
+            u,
+            force_beam_column3d_scratch,
+            backend,
+            F_int,
+            record_events=record_events,
+        )
 
     for idx in range(len(truss_elem_indices)):
         var e = truss_elem_indices[idx]
@@ -2028,6 +2035,26 @@ def assemble_global_stiffness_and_internal_native_soa[
         F_int,
         initial_element_tangent,
     )
+    if late_frames:
+        # The GPU evaluates the steel sections during the other element
+        # sweeps. Only this frame sweep needs their assembled responses.
+        assembly_state.steel.finish(assembly_state.fiber_section3d_defs)
+        _assemble_frame3d_native_soa_indices[use_cached_tangent=use_cached_frame3d_tangent](
+            assembly_model,
+            assembly_state,
+            profile,
+            active_loads,
+            assembly_model.frame3d_elem_indices,
+            elem_free_offsets,
+            elem_free_pool,
+            load_scale,
+            u,
+            force_beam_column3d_scratch,
+            backend,
+            F_int,
+            record_events=record_events,
+        )
+
     _add_generic_copy_forces(
         assembly_model,
         assembly_state,

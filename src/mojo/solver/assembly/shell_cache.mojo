@@ -1,6 +1,8 @@
 """Geometry and workspace owned by one loaded model."""
 
 from materials.asd_concrete_3d import asd_characteristic_length
+from solver.parallel import unsafe_untrack, strut_parallelize
+from solver.threads import element_worker_count
 
 from elements.shell_mitc9 import (
     SHELL9_DOFS,
@@ -202,8 +204,20 @@ struct ShellAssemblyCache(Movable):
 
     def commit_layered_states(mut self):
         """Commit every ConcreteS trial state. Rebar states commit with the uniaxial list."""
-        for i in range(len(self.concrete_states)):
-            self.concrete_states[i].commit()
+        var count = len(self.concrete_states)
+        if count:
+            var threads = 0
+            var workers = element_worker_count(count, count, 16384, threads)
+            var states = unsafe_untrack(self.concrete_states.unsafe_ptr())
+
+            def commit_points(w: Int) {imm}:
+                for i in range(count * w // workers, count * (w + 1) // workers):
+                    states[unsafe_offset=i].commit()
+
+            if workers == 1:
+                commit_points(0)
+            else:
+                strut_parallelize(commit_points, workers)
         for i in range(len(self.j2_states)):
             self.j2_states[i].commit()
         for i in range(len(self.nonlinear)):

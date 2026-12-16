@@ -379,6 +379,22 @@ def _scatter_shell[
         ctx.force_out[unsafe_offset=dofs[unsafe_offset=a]] += result[unsafe_offset=a]
 
 
+def _begin_shell_scatter[S: ElementMatrixSink, dense: Bool](ctx: _ShellScatterContext[S]):
+    comptime if dense:
+        pass
+    else:
+        if ctx.tangent:
+            ctx.matrix_sink[].begin_scatter_batch()
+
+
+def _flush_shell_scatter[S: ElementMatrixSink, dense: Bool](ctx: _ShellScatterContext[S]):
+    comptime if dense:
+        pass
+    else:
+        if ctx.tangent:
+            ctx.matrix_sink[].flush_scatter_batch()
+
+
 def _assemble_shell_soa[
     S: ElementMatrixSink, dense: Bool
 ](
@@ -445,32 +461,40 @@ def _assemble_shell_soa[
     var times: PipelineTimes
     if cache.has_alternative_shells:
         if tangent:
-            times = cache.work.compute_and_scatter[
+            times = cache.work.compute_and_scatter_batched[
                 _ShellComputeContext,
                 _compute_shell[True, False],
                 _ShellScatterContext[S],
                 _scatter_shell[S, dense, False],
+                _begin_shell_scatter[S, dense],
+                _flush_shell_scatter[S, dense],
             ](compute, scatter, length, timed)
         else:
-            times = cache.work.compute_and_scatter[
+            times = cache.work.compute_and_scatter_batched[
                 _ShellComputeContext,
                 _compute_shell[False, False],
                 _ShellScatterContext[S],
                 _scatter_shell[S, dense, False],
+                _begin_shell_scatter[S, dense],
+                _flush_shell_scatter[S, dense],
             ](compute, scatter, length, timed)
     elif tangent:
-        times = cache.work.compute_and_scatter[
+        times = cache.work.compute_and_scatter_batched[
             _ShellComputeContext,
             _compute_shell[True, True],
             _ShellScatterContext[S],
             _scatter_shell[S, dense, True],
+            _begin_shell_scatter[S, dense],
+            _flush_shell_scatter[S, dense],
         ](compute, scatter, length, timed)
     else:
-        times = cache.work.compute_and_scatter[
+        times = cache.work.compute_and_scatter_batched[
             _ShellComputeContext,
             _compute_shell[False, True],
             _ShellScatterContext[S],
             _scatter_shell[S, dense, True],
+            _begin_shell_scatter[S, dense],
+            _flush_shell_scatter[S, dense],
         ](compute, scatter, length, timed)
     if timed:
         # Compute is the rest of the sweep: computing, and waiting for workers.

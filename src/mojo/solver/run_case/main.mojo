@@ -324,6 +324,33 @@ def run_case_input(
     ref fiber_section_index_by_id = state.model.assembly.fiber_section_index_by_id
     ref fiber_section3d_defs = state.domain.assembly.fiber_section3d_defs
     # Batch recorders are known up front. A live query can arrive after any commit.
+    # Device histories are private to a complete nonlinear batch. A session,
+    # element recorder or a later change of topology may need host histories.
+    if backend == "gpu" and not session and not state.element_loads:
+        var supported = analysis_type_tag in [
+            AnalysisTypeTag.StaticNonlinear,
+            AnalysisTypeTag.TransientNonlinear,
+            AnalysisTypeTag.Staged,
+        ]
+        for stage in stages:
+            if (
+                stage.analysis.type_tag
+                not in [AnalysisTypeTag.StaticNonlinear, AnalysisTypeTag.TransientNonlinear]
+                or stage.element_loads
+                or stage.constant_element_loads
+                or stage.additional_plain_patterns
+                or stage.has_initial_state_reset
+                or stage.capture_initial_state
+                or stage.removed_nodes
+                or stage.removed_elements
+                or stage.material_stages
+            ):
+                supported = False
+        for recorder in recorders:
+            if recorder.element_count:
+                supported = False
+        state.domain.assembly.steel.pending = supported and getenv("STRUT_GPU_STEEL") != "0"
+
     var track_beam_energy = session
     var track_fiber_energy = session
     for recorder in recorders:
@@ -2165,7 +2192,7 @@ def run_case_input(
                 output_path,
                 "- GPU sparse LDLT factorizations:",
                 gpu_factors,
-                "(CPU assembly and triangular solves)",
+                "(GPU Steel02 sections, CPU assembly and triangular solves)" if state.domain.assembly.steel.device else "(CPU assembly and triangular solves)",
             )
         else:
             print("Backend used for", output_path, "- CPU")

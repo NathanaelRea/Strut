@@ -434,6 +434,7 @@ struct AnalysisDomain(Movable):
     @always_inline
     def _commit_fibers(mut self):
         fiber_section2d_commit_runtime_all(self.assembly.fiber_section_defs)
+        self.assembly.steel.commit(self.assembly.fiber_section3d_defs)
         fiber_section3d_commit_runtime_all(self.assembly.fiber_section3d_defs)
 
     @always_inline

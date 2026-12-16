@@ -289,7 +289,7 @@ the hardware, mesh, and solver.
 | Batched Steel02 and Concrete01 fibers | GPU was 4.44× faster at about 4.56 million fibers over 40 increments. Grouping by material saved about 5% of GPU time. | Local material updates and history writes with GPU-resident state. [Fiber results](gpu/fibers/README.md#rx-9070-xt-results) |
 | Batched Drucker–Prager integration points | GPU was 7.90× faster at about 4.19 million points over 40 increments. | Local return mapping with GPU-resident state. [Drucker–Prager results](gpu/geotech/README.md#local-druckerprager-return-mapping) |
 | MegaTall replay with STRUMPACK | GPU was 1.16× faster than STRUMPACK CPU across the timed calls and took longer than Strut CPU LDLᵀ for factorization and solves. | Reordering, value updates, factorization, and solves on captured matrices. [STRUMPACK results](gpu/multifrontal/README.md#measured-replay) |
-| MegaTall with Strut's GPU LDLᵀ | The GPU analysis took 26.80 s versus 21.65 s on the CPU with the same NESDIS ordering. | Ten gravity steps and thirty earthquake steps, including CPU assembly and triangular solves. [MegaTall results](#large-models) |
+| MegaTall with Strut's hybrid LDLᵀ | Hybrid took 7.712 s versus 7.844 s for the updated CPU and 8.591 s for the original CPU. | Medians of 12 runs covering ten gravity steps and thirty earthquake steps, including CPU assembly and triangular solves. [MegaTall results](#large-models) |
 
 Strut's `--backend gpu` currently offloads numeric LDLᵀ. The plane-strain
 and material experiments run through their own benchmark programs. The
@@ -574,27 +574,75 @@ to each solver binary with recorders enabled. The
 record analysis time and one-minute load from quiet runs, alongside byte
 comparisons of all 371 files at one and eight threads.
 
-**Mega-tall Mojo GPU spike.** Run the same 10 gravity and 30 earthquake steps
-with eight CPU threads and with the experimental Mojo GPU numeric LDLᵀ
-factorization.
+**MegaTall hybrid solver.** Run the same 10 gravity and 30 earthquake steps
+with eight CPU threads and with the experimental hybrid solver.
 
 ```bash
-HIP_VISIBLE_DEVICES=0 STRUT_GPU_VRAM_BUDGET_GIB=6 \
-    uv run benchmark/gpu/run_megatall.py benchmark/.tmp/gpu-run
+HIP_VISIBLE_DEVICES=0 STRUT_GPU_VRAM_BUDGET_GIB=4 \
+    MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_SIZE=2147483648 \
+    uv run benchmark/gpu/run_megatall.py benchmark/.tmp/gpu-run --repeat 12
 ```
 
-The runner builds the CPU and GPU executables, runs compute-only timings,
-checks that all 40 GPU factors ran on-device, and compares all 40 rows of
-the 371 recorders. The new output directory receives solver logs and
-`summary.json`. Use `--repeat` for multiple timing pairs. On NVIDIA, select
-the device with `CUDA_VISIBLE_DEVICES`.
+The runner builds both executables and alternates which backend runs first.
+It verifies that all 40 factorizations use the requested backend and compares
+all 40 rows in each of the 371 recorders in separate runs. The new output
+directory receives solver logs and `summary.json`. On NVIDIA, select the
+device with `CUDA_VISIBLE_DEVICES`.
 
-The spike uploads changing matrix values to a reusable GPU schedule built
-from Strut's symbolic factorization. It downloads the packed factor for the
-CPU triangular solve. The report includes the analysis speedup and an
-upper bound that treats numeric LDLᵀ as free. It also estimates the analysis
-time if every LDLᵀ operation ran at the measured register-resident FP64
-throughput.
+The GPU evaluates Steel02 fiber sections while the CPU assembles other
+elements. During LDLᵀ the GPU factors independent subtrees while CPU workers process
+other branches. The GPU transfers the packed prefix to the host before the
+workers finish the shared ancestors. Both backends solve on the CPU. The
+[schedule](../docs/gpu.md#how-the-work-is-split) uses the same symbolic pattern
+across stages when possible. The approach draws on
+[concurrent CPU–GPU LDLᵀ](https://doi.org/10.1016/j.jocs.2024.102312) and
+[GPU sparse Cholesky update techniques](https://doi.org/10.1109/SCW63240.2024.00098).
+
+The report includes median analysis times, paired wins, panel counts for a
+hybrid run and the speedup if numeric LDLᵀ were free. The register-resident
+FP64 estimate assumes every operation runs on the GPU at the measured peak.
+It excludes transfer costs and concurrent CPU work, so it cannot predict
+hybrid performance.
+
+**Ryzen 7 9800X3D and Radeon RX 9070 XT, default ordering.** On 2026-12-15
+we timed 12 trials each at 8 and 13 workers, rotating through all six run
+orders twice at each setting. To include a previous build, save its CPU executable outside
+the build directory and pass `--baseline-cpu /path/to/saved/strut --repeat 12`.
+For this measurement we waited for low background CPU usage before each
+run. The times exclude parsing, model construction and recorder output.
+
+| Workers | Solver | Median analysis | Median numeric LDLᵀ | Median triangular solves |
+| ---: | --- | ---: | ---: | ---: |
+| 8 | Merged CPU at `a94467de` | 8.072 s | 2.263 s | 0.881 s |
+| 8 | Updated CPU | 7.460 s | 2.249 s | 0.654 s |
+| 8 | Hybrid | 6.384 s | 2.018 s | 0.652 s |
+| 13 | Merged CPU at `a94467de` | 8.124 s | 2.146 s | 0.883 s |
+| 13 | Updated CPU | 7.333 s | 2.133 s | 0.655 s |
+| 13 | Hybrid | 6.149 s | 1.855 s | 0.651 s |
+
+Hybrid finished first in all 24 trials. With eight workers, it reduced
+median analysis time by 20.9% relative to the merged CPU and 14.4% relative
+to the updated CPU. With 13 workers the reductions were 24.3% and 16.2%.
+The median paired saving against the updated CPU was 1.107 s with eight
+workers and 1.176 s with 13.
+
+The runner defaults to eight workers. To reproduce the tuned result, add
+`--threads 13` to the benchmark command and choose a fresh output directory.
+For a regular solve on this machine, use `STRUT_THREADS=13` and
+`--backend gpu`. The best setting can vary with the hardware and model.
+
+The updated CPU and hybrid share parallel forward substitution, batched
+matrix assembly and reduced copying of Newmark matrices. Hybrid also ran
+84,930 section instances (4,076,640 padded Steel02 slots) on the GPU.
+The GPU factored 2,940 of 17,362 panels in each of 40 factorizations.
+Across all 371 recorder files the worst scaled error against the merged
+CPU was `1.17e-10` for hybrid and zero for the updated CPU.
+
+A separate six-trial comparison at 13 workers isolated the GPU work.
+Median analysis took 7.348 s on the updated CPU, 7.155 s with GPU
+factorization alone (`STRUT_GPU_STEEL=0`), and 6.245 s with both
+optimizations. Overlapping Steel02 evaluation with the rest of assembly
+saved 0.910 s in that comparison.
 
 To use NESDIS on both engines, pass the shared library from a 64-bit
 CHOLMOD 5.3.4 installation with the Partition module enabled. The Mojo solver
@@ -605,8 +653,9 @@ uv run benchmark/gpu/run_megatall.py benchmark/.tmp/gpu-nesdis \
     --ordering-library /path/to/libcholmod.so.5
 ```
 
-On the Ryzen 7 9800X3D and Radeon RX 9070 XT, one paired compute-only
-run with CHOLMOD NESDIS gave the following times.
+**Historical GPU-only factorization.** An earlier version on the Ryzen 7
+9800X3D and Radeon RX 9070 XT gave the following times in one paired
+compute-only run with CHOLMOD NESDIS.
 
 | Backend | Full analysis | Numeric LDLᵀ |
 | --- | ---: | ---: |
