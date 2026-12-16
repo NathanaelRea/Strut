@@ -18,6 +18,8 @@ Install the engine and GUI on Linux x86-64 with AVX2, or follow the [Windows set
 uv tool install strut-fea
 ```
 
+For experimental GPU acceleration, see [installing the GPU extra](docs/gpu.md#install-the-optional-gpu-toolchain).
+
 ## Quick start
 
 ```bash

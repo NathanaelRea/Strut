@@ -7,6 +7,42 @@ An unsupported request fails with a backend error. On large models the GPU
 can also evaluate Steel02 fiber sections during assembly. The CPU handles
 the remaining elements, global assembly and triangular solves.
 
+## Install the optional GPU toolchain
+
+The Linux x86-64 wheel includes Strut's GPU source. CPU users can run the
+standard installation without a compiler or GPU driver. For a supported AMD
+GPU with a working HIP runtime and Linux VRAM counters, install the GPU extra
+in the Python environment where you run Strut.
+
+```bash
+python -m pip install 'strut-fea[gpu]'
+strut --check-gpu
+strut model.tcl --backend gpu
+STRUT_BACKEND=gpu python model.py
+STRUT_BACKEND=gpu strut gui model.tcl
+```
+
+Set `STRUT_BACKEND` before importing `strut.opensees`. Explicit CLI options
+override the environment. The interactive Tcl and Python engines accelerate
+sparse factorization and keep Steel02 histories on the CPU for live queries.
+The JSON solver can also run eligible Steel02 sweeps on the GPU.
+
+The first GPU request compiles a shared library for the CPU and accelerator
+detected by Mojo. The launcher checks that the installed solver can load it
+and see a device before caching it under `~/.cache/strut/gpu`. Set
+`STRUT_CACHE_DIR` to change the cache root. The CLI and Python API reuse that
+library in the same environment. Changing the target, kernel sources, pinned
+toolchain or wheel runtime invalidates the cache. A newer GPU must be
+supported by the pinned compiler and installed drivers.
+
+The packaged CLI runs GPU commands under the memory guard. A Python process
+reserves the GPU lock and caps the MAX pool at import until the process
+exits. Run the Python process under the guard as well for active RAM and
+VRAM monitoring. The default job budget is 3 GiB including context overhead.
+The standalone CLI archive does not include the Python build helper.
+
+## Build from a checkout
+
 ```bash
 uv sync --group gpu
 uv run python scripts/build_mojo_solver.py --gpu

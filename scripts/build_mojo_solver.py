@@ -342,6 +342,8 @@ def _build_mojo(
         "--num-threads",
         str(build_threads()),
     ]
+    if not gpu and os.getenv("STRUT_GPU_PLUGIN_BUILD") == "1":
+        target_args.extend(["-D", "STRUT_GPU_PLUGIN=1"])
     if python:
         out_name = "_native.so"
         source_path = src_root / "python_module.mojo"

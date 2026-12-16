@@ -2762,7 +2762,9 @@ def _force_refactor_every_solve(backend: LinearSolverBackend) -> Bool:
 
 def initialize_structure(
     mut backend: LinearSolverBackend, analysis: AnalysisInput, free_count: Int
-):
+) raises:
+    if analysis.gpu_requested and free_count < 256:
+        raise Error("GPU backend requires at least 256 free DOFs")
     backend.system_tag = analysis.system_tag
     # Diagonal inverts in place, and GPU factors are not kept on the host.
     backend.reuse.reset()
@@ -2777,8 +2779,6 @@ def initialize_structure(
     backend.profile_single_precision = analysis.system == "SProfileSPD"
     backend.sparse_ldlt.gpu_requested = analysis.gpu_requested
     backend.gpu_required = analysis.gpu_requested
-    if backend.gpu_required and free_count < 256:
-        abort("GPU backend requires at least 256 free DOFs")
     backend.free_count = free_count
     backend.initialized = True
     backend.factorized = False

@@ -1,4 +1,4 @@
-from std.os import mkdir
+from std.os import getenv, mkdir
 from std.os.path import dirname, realpath
 from std.pathlib import Path
 from std.python import PythonObject
@@ -40,6 +40,15 @@ def arg_value(args: Span[StaticString, ImmStaticOrigin], name: String) -> String
         if String(args[i]) == name:
             return String(args[i + 1])
     return ""
+
+
+def resolve_analysis_backend(explicit_backend: String) raises -> String:
+    if explicit_backend != "":
+        return explicit_backend.copy()
+    var backend = getenv("STRUT_BACKEND")
+    if backend != "" and backend not in ["cpu", "gpu", "auto"]:
+        raise Error("STRUT_BACKEND must be cpu, gpu, or auto")
+    return backend^
 
 
 def py_len(obj: PythonObject) raises -> Int:

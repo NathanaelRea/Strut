@@ -31,7 +31,7 @@ from max.gpu import block_dim, block_idx, thread_idx
 from std.os import abort
 from max.gpu.host import DeviceBuffer, DeviceContext
 from max.gpu.sync import barrier
-from sections.fiber_kernels import _steel02_eval_simd_step
+from sections.steel02_simd import _steel02_eval_simd_step
 from std.collections import List
 from std.memory import AddressSpace, unsafe_stack_allocation
 

@@ -1,9 +1,12 @@
-"""CPU-only stand-in for the device steel sweep."""
-from strut_gpu import require_gpu_backend
+"""Device-resident steel histories behind the same plugin as sparse LDLT."""
+from gpu_plugin_api import STEEL, TRIAL, COLLECT, COMMIT, Sweep
+from solver.parallel import unsafe_untrack
+from strut_gpu import Session, Buffer, invoke
 
 
 struct SteelDevice(Movable):
-    var output: List[Float64]
+    var session: Session
+    var output: Buffer
 
     def __init__(
         out self,
@@ -13,14 +16,24 @@ struct SteelDevice(Movable):
         params: List[Float64],
         geometry: List[Float64],
     ) raises:
-        self.output = []
-        require_gpu_backend()
+        var args = Sweep(
+            count,
+            stride,
+            unsafe_untrack(Pointer(to=groups)),
+            unsafe_untrack(Pointer(to=params)),
+            unsafe_untrack(Pointer(to=geometry)),
+        )
+        var session = Session()
+        _ = invoke(STEEL, session.result, Pointer(to=args).unsafe_bitcast[UInt8]())
+        self.output = Buffer(session.result.data)
+        self.session = session^
 
     def trial(self, deformations: List[Float64]) raises:
-        require_gpu_backend()
+        var values = unsafe_untrack(Pointer(to=deformations))
+        _ = self.session.call(TRIAL, Pointer(to=values).unsafe_bitcast[UInt8]())
 
     def finish(self) raises:
-        require_gpu_backend()
+        _ = self.session.call(COLLECT)
 
     def commit(mut self) raises:
-        require_gpu_backend()
+        _ = self.session.call(COMMIT)

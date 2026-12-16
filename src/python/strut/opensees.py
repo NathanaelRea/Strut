@@ -1,4 +1,4 @@
-"""OpenSeesPy-compatible commands backed by Strut's native CPU solver."""
+"""OpenSeesPy-compatible commands backed by Strut's native solver."""
 
 import atexit as _atexit
 import os as _os
@@ -10,6 +10,11 @@ from ._cpu import check_cpu as _check_cpu
 from ._parallel import connect as _connect
 
 _check_cpu()
+
+if _os.environ.get("STRUT_BACKEND") == "gpu":
+    from ._gpu import prepare as _prepare_gpu
+
+    _prepare_gpu()
 
 # Mojo discovers libpython during import. Point it at the running interpreter
 # so an unactivated virtual environment does not need Python on PATH.

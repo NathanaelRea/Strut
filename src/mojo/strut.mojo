@@ -30,6 +30,7 @@ from strut_io import (
     NativeCaseDocument,
     CaseSourceInfo,
     parse_args,
+    resolve_analysis_backend,
 )
 
 
@@ -81,9 +82,10 @@ def run_cli() raises:
         profile_path,
         compute_only,
         session,
-        backend,
+        backend_option,
         explain_backend,
     ) = parse_args()
+    var backend = resolve_analysis_backend(backend_option)
     var dump_path = arg_value(args, "--dump-case-input")
     var recorder_path = arg_value(args, "--dump-recorders")
     var case_json_path = arg_value(args, "--emit-case-json")
@@ -158,14 +160,8 @@ def run_cli() raises:
         else:
             if write_input_bin_path != "":
                 raise Error("--write-input-bin is unavailable for positional Tcl scripts")
-            if (
-                dump_path != ""
-                or recorder_path != ""
-                or case_json_path != ""
-                or profile_path != ""
-                or backend == "gpu"
-            ):
-                raise Error("use --input-tcl for Tcl input dumps, profiling, or the GPU backend")
+            if dump_path != "" or recorder_path != "" or case_json_path != "" or profile_path != "":
+                raise Error("use --input-tcl for Tcl input dumps or profiling")
             interactive_path = positional
         if output_path == "":
             output_path = default_case_output(positional)
@@ -232,7 +228,7 @@ def run_cli() raises:
         comptime if get_defined_string["STRUT_WITH_TCL", "1"]() == "1":
             try:
                 var exit_code = run_tcl_session_script(
-                    interactive_path, output_path, replay_mode, compute_only
+                    interactive_path, output_path, replay_mode, compute_only, backend
                 )
                 finish_tcl_exit(exit_code)
             except error:

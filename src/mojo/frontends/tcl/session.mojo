@@ -182,6 +182,7 @@ struct _TclSessionScript:
         replay_mode: String,
         compute_only: Bool,
         var scratch: String,
+        backend: String,
     ):
         self.output = output^
         self.scratch = scratch^
@@ -195,7 +196,12 @@ struct _TclSessionScript:
         self.model_metadata = ModelMetadata()
         self.registrations = []
         self.session = OpenSeesSession(
-            source^, self.scratch + "/1", replay_mode != "", compute_only, scoped_patterns=True
+            source^,
+            self.scratch + "/1",
+            replay_mode != "",
+            compute_only,
+            scoped_patterns=True,
+            backend=backend,
         )
         self.domain_replay = replay_mode == "domains"
         self.next_recorder_output = 0
@@ -1159,6 +1165,7 @@ def run_tcl_session_script(
     output_path: String,
     replay_mode: String,
     compute_only: Bool = False,
+    backend: String = "",
 ) raises -> Int:
     var temp_dir = getenv("TMPDIR")
     if temp_dir == "":
@@ -1170,7 +1177,9 @@ def run_tcl_session_script(
         raise Error("could not create a temporary Tcl session directory")
     var scratch = tcl_string(created)
     try:
-        return _run_tcl_session_script(input_path, output_path, replay_mode, compute_only, scratch)
+        return _run_tcl_session_script(
+            input_path, output_path, replay_mode, compute_only, scratch, backend
+        )
     finally:
         var remove_file: def(Raw, Raw, Int32, Raw) thin -> Int32 = _remove_session_file
         # FTW_DEPTH removes children first. FTW_PHYS prevents following symlinks.
@@ -1184,6 +1193,7 @@ def _run_tcl_session_script(
     replay_mode: String,
     compute_only: Bool,
     scratch: String,
+    backend: String,
 ) raises -> Int:
     var script = realpath(input_path)
     var state = _TclSessionScript(
@@ -1192,6 +1202,7 @@ def _run_tcl_session_script(
         replay_mode.copy(),
         compute_only,
         scratch.copy(),
+        backend,
     )
     var interp = create_interpreter()
     var context = Raw(unsafe_from_address=Int(Pointer(to=state)))
