@@ -41,6 +41,7 @@ def build_native(version):
         **os.environ,
         "STRUT_MOJO_ARCH": "x86-64-v3",
         "STRUT_MOJO_ASSERT": "none",
+        "STRUT_GPU_PLUGIN_BUILD": "1",
         "STRUT_PROFILE": "0",
         "STRUT_VERSION": version,
         # The CLI will find the Tcl scripts alongside the packaged executable.
@@ -56,7 +57,15 @@ def prepare_elf(source, target, rpath, *, strip=False):
     if strip:
         run("strip", "--strip-unneeded", target)
     for needed in patchelf("--print-needed", target).splitlines():
-        if needed.startswith("/") and Path(needed).name == TCL_DSO:
+        # On a workstation with MAX installed, Mojo adds GPU bindings even
+        # to a CPU host that references none of their symbols. Only the
+        # locally built plugin should depend on this optional library.
+        if needed == "libAsyncRTMojoBindings.so":
+            symbols = run("nm", "-Du", target, capture_output=True).stdout
+            if " U AsyncRT_" in symbols:
+                raise ValueError(f"{target} references GPU APIs directly")
+            patchelf("--remove-needed", needed, target)
+        elif needed.startswith("/") and Path(needed).name == TCL_DSO:
             patchelf("--replace-needed", needed, TCL_DSO, target)
     patchelf("--set-rpath", rpath, target)
 
@@ -141,6 +150,32 @@ def stage_gui(stage: Path, *, source: Path = GUI_SOURCE) -> Path:
     return package
 
 
+def stage_gpu_sources(package: Path) -> None:
+    """Copy the Mojo sources needed to compile the GPU plugin from the wheel."""
+    source = ROOT / "src/mojo"
+    device = source / "gpu_targets/device"
+    if not (device / "plugin.mojo").is_file():
+        raise FileNotFoundError(device / "plugin.mojo")
+
+    gpu_source = package / "gpu_src"
+    shutil.copytree(device, gpu_source)
+    for name in (
+        "gpu_plugin_api.mojo",
+        "sections/steel02_simd.mojo",
+        "sections/concrete_simd.mojo",
+        "simd_math.mojo",
+        "solver/huge_pages.mojo",
+        "solver/panel_update.mojo",
+    ):
+        target = gpu_source / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source / name, target)
+
+    # The checkout's package initializers import CPU solver code.
+    for name in ("sections", "solver"):
+        (gpu_source / name / "__init__.mojo").write_text("", encoding="utf-8")
+
+
 def make_wheel(stage, bundle, output, version):
     for name in (
         "pyproject.toml",
@@ -156,6 +191,8 @@ def make_wheel(stage, bundle, output, version):
     shutil.copytree(
         PYTHON_SOURCE, package, ignore=shutil.ignore_patterns("__pycache__", "*.so")
     )
+    stage_gpu_sources(package)
+    shutil.copyfile(ROOT / "scripts/gpu_guard.py", package / "_gpu_guard.py")
     prepare_elf(PYTHON_SOURCE / "_native.so", package / "_native.so", "$ORIGIN/lib")
     shutil.copy2(bundle / "strut-native", package / "strut")
     lib = bundle / "lib"

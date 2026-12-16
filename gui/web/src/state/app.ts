@@ -1,4 +1,10 @@
-import { createCaptureState, captureResources, runOptions, type RunPreset } from "./capture.js";
+import {
+  chosenThreads,
+  createCaptureState,
+  captureResources,
+  runOptions,
+  type RunPreset,
+} from "./capture.js";
 import { createFieldState, fieldResources } from "./fields.js";
 import { createEngineeringState, engineeringResources } from "./engineering.js";
 import { createOrganizationState, organizationResources } from "./organization.js";
@@ -1650,7 +1656,7 @@ export function createApp(
         background: true,
         options: runOptions(state.layout.runPreset),
         steps: null,
-        threads: state.layout.threads ?? state.meta?.threads?.default,
+        threads: chosenThreads(state.meta, state.layout),
       });
     },
     /** Change the Tcl edit buffer and recalculate its dirty flag. */

@@ -12,6 +12,7 @@ from std.ffi import external_call
 from std.memory.alloc import unsafe_alloc
 from std.os import getenv
 from std.sys import argv, size_of
+from solver.threads import solver_thread_count
 from std.sys._libc import fclose, FILE_ptr
 from tag_types import UniMaterialTypeTag
 from std.time import perf_counter_ns
@@ -466,7 +467,7 @@ def main() raises:
     if len(args) != 6:
         raise Error("usage: sweep input cpu|gpu_grouped|gpu_tagged|oracle samples workers output")
     var mode = String(args[2])
-    var workers = Int(args[4])
+    var workers = solver_thread_count() if args[4] == "auto" else Int(args[4])
     var samples = Int(args[3])
     var output = String(args[5])
     var file = _open(String(args[1]), False)

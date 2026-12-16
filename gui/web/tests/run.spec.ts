@@ -6,6 +6,9 @@ async function open(page: Page) {
   await page.locator(".shell-recent").first().click();
   await expect(page.locator(".shell-crumb-name")).toContainText(".tcl");
 }
+// The toolbar split button; empty plot states in the dock offer their own Run button too.
+const runButton = (page: Page) =>
+  page.getByRole("group", { name: "Run", exact: true }).getByRole("button", { name: "Run", exact: true });
 async function configure(page: Page) {
   await page.getByRole("button", { name: "Run options" }).click();
   await page.getByRole("menuitem", { name: "Configure run…" }).click();
@@ -36,6 +39,14 @@ test("a delayed estimate does not gate a one-click launch with a persisted prese
   await menu.press("ArrowDown");
   await page.getByRole("menuitemradio", { name: "Quick" }).click();
   await expect(page.locator(".run-split-preset")).toHaveText("Quick");
+  // Wait for the server to save the preset before reloading the page.
+  await expect
+    .poll(async () => {
+      const values = await (await page.request.get("/api/settings")).json();
+      const prefs = values["strut.gui.preferences.v1"];
+      return prefs ? JSON.parse(prefs).layout?.runPreset : undefined;
+    })
+    .toBe("quick");
   let release!: () => void;
   const gate = new Promise<void>((r) => {
     release = r;
@@ -55,7 +66,7 @@ test("a delayed estimate does not gate a one-click launch with a persisted prese
     timeout: 3000,
   });
   try {
-    await page.getByRole("button", { name: "Run", exact: true }).click();
+    await runButton(page).click();
     expect((await request).postDataJSON().capture).toEqual({ preset: "quick" });
     await expect(page.getByRole("dialog")).toHaveCount(0);
   } finally {
@@ -116,7 +127,7 @@ test("cancel discards step and thread edits before a default launch", async ({ p
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog")).toHaveCount(0);
   const request = page.waitForRequest((r) => r.method() === "POST" && r.url().endsWith("/api/runs"));
-  await page.getByRole("button", { name: "Run", exact: true }).click();
+  await runButton(page).click();
   const params = (await request).postDataJSON();
   expect(params.steps).toBeUndefined();
   expect(String(params.threads)).toEqual(original);
@@ -256,4 +267,54 @@ test("wide fibre histories and envelopes warn without blocking launch", async ({
     expect(plan.fits).toBe(true);
     expect(plan.refusal).toBeUndefined();
   }
+});
+
+test("auto threads omit the count until overridden, and clearing the field returns to auto", async ({
+  page,
+}) => {
+  // Two complete 600-step fake analyses precede the third launch.
+  test.setTimeout(90000);
+  await page.route("**/api/meta", async (route) => {
+    const response = await route.fetch();
+    const meta = await response.json();
+    await route.fulfill({ response, json: { ...meta, threads: { ...meta.threads, auto: true } } });
+  });
+  // Start with fresh preferences and keep thread overrides out of the shared settings database.
+  await page.route("**/api/settings", (route) => route.fulfill({ json: {} }));
+  const launch = async () => {
+    const request = page.waitForRequest((r) => r.method() === "POST" && r.url().endsWith("/api/runs"));
+    await page.getByRole("button", { name: "Start run" }).click();
+    return (await request).postDataJSON();
+  };
+  const settled = () =>
+    expect
+      .poll(() => page.evaluate(() => window.__gui!.app.getState().run.status), { timeout: 30000 })
+      .toBe("completed");
+  const threadsField = async () => {
+    await configure(page);
+    await page.locator(".capture-estimate summary").click();
+    return page.getByRole("spinbutton", { name: "Solver threads" });
+  };
+  const plan = page.waitForRequest((r) => r.url().endsWith("/api/runs/plan"));
+  await open(page);
+  let threads = await threadsField();
+  expect("threads" in (await plan).postDataJSON()).toBe(false);
+  await expect(threads).toHaveValue("");
+  await expect(threads).toHaveAttribute("placeholder", "Auto");
+  expect("threads" in (await launch())).toBe(false);
+
+  await settled();
+  threads = await threadsField();
+  await threads.fill("2");
+  await threads.press("Tab");
+  expect((await launch()).threads).toBe(2);
+  expect(await page.evaluate(() => window.__gui!.app.getState().layout.threads)).toBe(2);
+
+  await settled();
+  threads = await threadsField();
+  await expect(threads).toHaveValue("2");
+  await threads.fill("");
+  await threads.press("Tab");
+  expect("threads" in (await launch())).toBe(false);
+  expect(await page.evaluate(() => window.__gui!.app.getState().layout.threads)).toBeUndefined();
 });

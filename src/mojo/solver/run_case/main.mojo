@@ -1,3 +1,4 @@
+from solver.assembly.shell_plan import ShellPlan
 from solver.run_case.analysis.auto_constraints import prepare_auto_constraints
 from solver.run_case.helpers import _collapse_load_keeping_restrained
 from solver.run_case.truss_material_update import apply_truss_material_update
@@ -92,6 +93,11 @@ from tag_types import (
     RecorderTypeTag,
     TimeSeriesTypeTag,
     UniMaterialTypeTag,
+)
+
+comptime _GPU_SYSTEM_ERROR = (
+    "GPU backend requires SparseSYM, SuperLU, or UmfPack in every stage "
+    "(modal eigen analysis uses the CPU)"
 )
 
 
@@ -324,6 +330,36 @@ def run_case_input(
     ref fiber_section_index_by_id = state.model.assembly.fiber_section_index_by_id
     ref fiber_section3d_defs = state.domain.assembly.fiber_section3d_defs
     # Batch recorders are known up front. A live query can arrive after any commit.
+    # Device histories are private to a complete nonlinear batch. A session,
+    # element recorder or a later change of topology may need host histories.
+    if backend == "gpu" and not session and not state.element_loads:
+        var supported = analysis_type_tag in [
+            AnalysisTypeTag.StaticNonlinear,
+            AnalysisTypeTag.TransientNonlinear,
+            AnalysisTypeTag.Staged,
+        ]
+        for stage in stages:
+            if (
+                stage.analysis.type_tag
+                not in [AnalysisTypeTag.StaticNonlinear, AnalysisTypeTag.TransientNonlinear]
+                or stage.element_loads
+                or stage.constant_element_loads
+                or stage.additional_plain_patterns
+                or stage.has_initial_state_reset
+                or stage.capture_initial_state
+                or stage.removed_nodes
+                or stage.removed_elements
+                or stage.material_stages
+            ):
+                supported = False
+        for recorder in recorders:
+            if recorder.element_count:
+                supported = False
+        state.domain.assembly.shell_cache.shell.gpu_shells.pending = (
+            supported and ShellPlan.enabled(4 * len(state.model.assembly.shell_elem_indices))
+        )
+        state.domain.assembly.gpu_fibers.pending = supported and getenv("STRUT_GPU_STEEL") != "0"
+
     var track_beam_energy = session
     var track_fiber_energy = session
     for recorder in recorders:
@@ -750,6 +786,12 @@ def run_case_input(
                     step_result.write_recorder_files(
                         transient_output_files, transient_output_buffers
                     )
+                    if (
+                        step_result.callbacks
+                        and backend == "gpu"
+                        and getenv("STRUT_VERBOSE") == "1"
+                    ):
+                        print("GPU sparse LDLT factorizations:", runtime_metrics.gpu_factorizations)
                     return
                 var answered = step_result.answer_query(
                     command.query,
@@ -1043,6 +1085,16 @@ def run_case_input(
                     replay_time = command.time.or_else(replay_time)
                     step_result.acknowledge()
                     continue
+                if op == "analyze" and backend == "gpu" and command.stage:
+                    # Live domains receive their system and integrator with each analysis.
+                    if not _supports_gpu_factorization(command.stage.unsafe_value().analysis):
+                        step_result.acknowledge(error=_GPU_SYSTEM_ERROR)
+                        continue
+                    try:
+                        require_gpu_backend()
+                    except error:
+                        step_result.acknowledge(error=String(error))
+                        continue
                 if command.recorders and (command.stage or op == "replaceRecorders"):
                     var recorder_input = command.recorders.take()
                     if len(recorder_input.time_series) > 0:
@@ -1088,6 +1140,7 @@ def run_case_input(
                         step_result.acknowledge(error="missing stage")
                         continue
                     stage = command.stage.take()
+                    stage.analysis.gpu_requested = op == "analyze" and backend == "gpu"
                     replaced_system = command.reset_system
                     for i in range(len(stage.material_stages)):
                         ref update = stage.material_stages[i]
@@ -1795,7 +1848,7 @@ def run_case_input(
                     replay_time = 1.0
                     step_result.trace_committed_step(1, replay_time, loads)
                 except error:
-                    if not session:
+                    if not session or stage_analysis.gpu_requested:
                         raise error
                     step_result.fail(0, stage_analysis.start_time)
             elif stage_type_tag == AnalysisTypeTag.StaticNonlinear:
@@ -2156,7 +2209,8 @@ def run_case_input(
     var analysis_us = (t_solve_end - t_solve_start) // 1000
 
     var gpu_factors = runtime_metrics.gpu_factorizations
-    if backend == "gpu" and gpu_factors == 0:
+    var tuned_cpu = runtime_metrics.calibrated_cpu_factorizations
+    if backend == "gpu" and gpu_factors == 0 and tuned_cpu == 0:
         raise Error("GPU backend performed no factorizations for this analysis")
     if explain_backend or backend == "gpu":
         if gpu_factors > 0:
@@ -2165,7 +2219,14 @@ def run_case_input(
                 output_path,
                 "- GPU sparse LDLT factorizations:",
                 gpu_factors,
-                "(CPU assembly and triangular solves)",
+                "(GPU fiber sections, CPU assembly and triangular solves)" if state.domain.assembly.gpu_fibers.batches else "(CPU assembly and triangular solves)",
+            )
+        elif tuned_cpu > 0:
+            print(
+                "Backend used for",
+                output_path,
+                "- GPU backend selected CPU sparse LDLT factorizations:",
+                tuned_cpu,
             )
         else:
             print("Backend used for", output_path, "- CPU")
@@ -2307,6 +2368,7 @@ def run_case_input(
         + ",\n"
     )
     phase_json += '  "gpu_factorizations": ' + String(gpu_factors) + ",\n"
+    phase_json += '  "calibrated_cpu_factorizations": ' + String(tuned_cpu) + ",\n"
     phase_json += '  "section_evaluations": ' + String(runtime_metrics.section_evaluations) + ",\n"
     phase_json += '  "active_bandwidth": ' + String(runtime_metrics.active_bandwidth) + ",\n"
     phase_json += '  "active_nnz": ' + String(runtime_metrics.active_nnz) + ",\n"
@@ -2471,18 +2533,17 @@ def run_typed_case(
         for stage in input.stages:
             supports_gpu = supports_gpu and _supports_gpu_factorization(stage.analysis)
 
-    if backend == "gpu":
+    if backend == "gpu" and not step_result.enabled:
         if not supports_gpu:
-            raise Error(
-                "GPU backend requires SparseSYM, SuperLU, or UmfPack in every stage "
-                "(modal eigen analysis uses the CPU)"
-            )
+            raise Error(_GPU_SYSTEM_ERROR)
         require_gpu_backend()
         input.analysis.gpu_requested = True
         for i in range(len(input.stages)):
             input.stages[i].analysis.gpu_requested = True
 
-    var explain = explain_backend or getenv("STRUT_VERBOSE") == "1" and backend != ""
+    var explain = not step_result.enabled and (
+        explain_backend or getenv("STRUT_VERBOSE") == "1" and backend != ""
+    )
     if explain:
         if backend == "gpu":
             print("Backend requested for", output_path, "- GPU symmetric sparse LDLT")

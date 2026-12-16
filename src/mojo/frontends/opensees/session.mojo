@@ -32,7 +32,7 @@ from engine_api.builder.model import finish
 from engine_api.case_builder import CaseBuilder
 from engine_api.session import CaseSession
 from solver.run_case.session import SessionQuery
-from strut_io import CaseSourceInfo
+from strut_io import CaseSourceInfo, resolve_analysis_backend
 from solver.run_case.input_types import (
     AnalysisInput,
     constraint_handler_tag,
@@ -113,6 +113,7 @@ struct OpenSeesSession:
     var solver: CaseSession
     var source: CaseSourceInfo
     var output: String
+    var backend: String
     var opened: Bool
     var query_test_fresh: Bool
     var query_algorithm_fresh: Bool
@@ -179,6 +180,7 @@ struct OpenSeesSession:
         live: Bool = True,
         compute_only: Bool = False,
         scoped_patterns: Bool = False,
+        backend: String = "",
     ):
         self.builder = CaseBuilder()
         self.database_path = ""
@@ -197,6 +199,7 @@ struct OpenSeesSession:
         self.solver = CaseSession()
         self.source = source^
         self.output = output^
+        self.backend = backend.copy()
         self.opened = False
         self.query_test_fresh = True
         self.query_algorithm_fresh = True
@@ -790,6 +793,7 @@ struct OpenSeesSession:
         var current_element_loads: List[ElementLoadInput],
         configured_plain: Bool,
     ) raises:
+        var backend = resolve_analysis_backend(self.backend)
         refresh_inline_hinge_integrations(self.builder)
         var analysis_settings = self.builder.input.analysis
         for element in self.builder.input.elements:
@@ -832,7 +836,7 @@ struct OpenSeesSession:
             and len(input.equation_constraints) == 0
             and len(input.analysis.supplemental.support_motions) == 0
         )
-        self.solver.open(input^, self.source, self.output.copy())
+        self.solver.open(input^, self.source, self.output.copy(), backend^)
         self.opened = True
         self.apply_sfi_mvlem_initialization()
         if len(self.preanalysis_recording.times):

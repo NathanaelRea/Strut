@@ -315,6 +315,7 @@ struct AnalysisDomain(Movable):
             fiber_section2d_revert_trial_runtime_all(self.assembly.fiber_section_defs)
             comptime if displacement_control:
                 self.frame3d_scratch.revert_corotational()
+            self.assembly.gpu_fibers.revert()
             fiber_section3d_revert_trial_runtime_all(self.assembly.fiber_section3d_defs)
 
     @always_inline
@@ -339,6 +340,7 @@ struct AnalysisDomain(Movable):
     @always_inline
     def revert_fibers(mut self):
         fiber_section2d_revert_trial_runtime_all(self.assembly.fiber_section_defs)
+        self.assembly.gpu_fibers.revert()
         fiber_section3d_revert_trial_runtime_all(self.assembly.fiber_section3d_defs)
 
     @always_inline
@@ -434,6 +436,7 @@ struct AnalysisDomain(Movable):
     @always_inline
     def _commit_fibers(mut self):
         fiber_section2d_commit_runtime_all(self.assembly.fiber_section_defs)
+        self.assembly.gpu_fibers.commit(self.assembly.fiber_section3d_defs)
         fiber_section3d_commit_runtime_all(self.assembly.fiber_section3d_defs)
 
     @always_inline

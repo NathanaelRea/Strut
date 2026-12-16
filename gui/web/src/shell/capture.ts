@@ -28,12 +28,13 @@ const source = {
   user: "User estimate",
   unknown: "Enter an estimate",
 };
-const number = (label, value, change: (value: number) => void, max?: number) =>
+const number = (label, value, change: (value: number) => void, max?: number, placeholder?: string) =>
   ui.h("input", {
     type: "number",
     min: 1,
     step: 1,
     max,
+    placeholder,
     value: value ?? "",
     "aria-label": label,
     onChange: (e) => {
@@ -89,7 +90,8 @@ export function buildCaptureSheet(app: App, launch, getThreads) {
       const summary = app.captureSummary();
       if (run.el.disabled) return;
       discard = null;
-      if (summary.threads != null) app.setLayout({ threads: summary.threads });
+      // null is auto: clear any saved override so later launches let the service calibrate.
+      if (summary.threads !== undefined) app.setLayout({ threads: summary.threads ?? undefined });
       dialog.close();
       launch(summary.options ?? null, summary.steps);
     },
@@ -396,8 +398,13 @@ export function buildCaptureSheet(app: App, launch, getThreads) {
       : "No quantities selected";
     const available = data.quantities.filter((q) => q.available).length;
     recording.note.textContent = recorded + " of " + available + " recorded";
+    const autoThreads = !!state.meta?.threads?.auto && state.capture.threads === null;
     estimate.note.textContent =
-      (data.threads ? data.threads + (data.threads === 1 ? " thread" : " threads") + " · " : "") +
+      (autoThreads
+        ? "Auto threads · "
+        : data.threads
+          ? data.threads + (data.threads === 1 ? " thread" : " threads") + " · "
+          : "") +
       bytes(data.freeBytes) +
       " free";
     ui.clear(
@@ -445,15 +452,16 @@ export function buildCaptureSheet(app: App, launch, getThreads) {
         "Threads",
         number(
           "Solver threads",
-          data.threads,
+          autoThreads ? null : data.threads,
           (n) => {
-            if (n) {
-              app.requestPlan({ threads: n });
-            }
+            if (n) app.requestPlan({ threads: n });
+            // Clearing the field returns to auto when the service calibrates CPU workers.
+            else if (state.meta?.threads?.auto) app.requestPlan({ threads: null });
           },
           state.meta?.threads?.max,
+          state.meta?.threads?.auto ? "Auto" : undefined,
         ),
-        "Solver",
+        autoThreads ? "Calibrated at launch" : state.meta?.threads?.auto ? "Clear for auto" : "Solver",
       ),
     );
     const previous = (state.runHistory.data ?? [])

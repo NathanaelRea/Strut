@@ -10,6 +10,7 @@ import type { App } from "../panels.js";
 import type { Api } from "../contract.js";
 import * as ui from "../ui/index.js";
 import { isLive } from "../state/app.js";
+import { chosenThreads } from "../state/capture.js";
 import {
   expandSweep,
   fileName,
@@ -49,9 +50,8 @@ export function buildBatch(app: App, { api }: { api: BatchApi }) {
   let cursor: string | null = null; // runId of the result in view, for previous/next
 
   const threads = () => {
-    const s = app.getState(),
-      t = s.meta?.threads;
-    return t ? (s.layout.threads ?? t.default) : undefined;
+    const s = app.getState();
+    return chosenThreads(s.meta, s.layout);
   };
   // Unit labels belong to a model, so only a job for the open script carries the ones in view.
   const units = (path: string) => {

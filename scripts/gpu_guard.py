@@ -180,6 +180,7 @@ def run_guarded(args, command: list[str], device: Path, vram_total: int) -> int:
         return 75
 
     env = os.environ.copy()
+    env["_STRUT_GPU_GUARD_PID"] = str(os.getpid())
     # MAX reserves this whole pool at the first allocation; unset, it takes 90% of
     # the free VRAM. Leave room for the ~200 MB device context itself.
     pool = max(256 << 20, vram_limit - vram_start - CONTEXT_OVERHEAD)

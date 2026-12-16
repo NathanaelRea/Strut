@@ -5,7 +5,8 @@ export type Meta = {
   roots: string[];
   engines?: Record<string, { name: string; version: string; binary: string | null; available: boolean }>;
   pythonInterpreter?: string | null;
-  threads?: { default: number; max: number };
+  /** `auto`: the service calibrates CPU workers itself when a launch sends no thread count. */
+  threads?: { default: number; max: number; auto?: boolean };
   savedRunsDirectory?: string;
   retention?: { budgetBytes: number | null; sessionOnly: boolean; savedRunsDirectory?: string };
 };
@@ -506,7 +507,7 @@ export interface Api {
   lastCapture: (path: string) => Promise<{ capture: Capture | null }>;
   planRun: (
     path: string,
-    threads?: number,
+    threads?: number | null,
     capture?: Capture,
     steps?: number,
     modelId?: string,
@@ -605,7 +606,7 @@ export interface Api {
   modeShape: (modelId: string, index: number) => Promise<Float32Array>;
   startRun: (
     path: string,
-    threads?: number,
+    threads?: number | null,
     capture?: Capture,
     steps?: number,
     confirmEvict?: string,

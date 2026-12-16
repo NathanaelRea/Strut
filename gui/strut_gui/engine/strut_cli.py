@@ -153,6 +153,7 @@ def _coupon_cycles(binary, recipes):
             proc = subprocess.run(
                 [binary, "--interactive-tcl", str(source), "--output", directory],
                 cwd=directory,
+                env={**os.environ, "STRUT_BACKEND": "cpu"},
                 capture_output=True,
                 text=True,
                 check=True,
@@ -377,6 +378,8 @@ class ProbeEngine:
         env = os.environ.copy()
         env["MPLBACKEND"] = "Agg"
         env["PYTHONDONTWRITEBYTECODE"] = "1"
+        if inspect and not count:
+            env["STRUT_BACKEND"] = "cpu"
         if threads is not None:
             env["STRUT_THREADS"] = str(threads)
         args, cwd = self.probe.launch(script, workdir, inspect, count, capture)
@@ -537,6 +540,17 @@ class _RunReader:
         elif isinstance(stream, Recorder):
             self.capture_row(stream, line)
         else:
+            # The launcher keeps progress off CLI stdout. The GUI treats
+            # stderr as a failure diagnostic, so relay setup as normal log text.
+            if stream == "stderr" and line.startswith(
+                (
+                    b"Compiling Strut GPU backend ",
+                    b"Calibrating Strut GPU ",
+                    b"Strut GPU selected ",
+                    b"gpu_guard: VRAM ",
+                )
+            ):
+                stream = "stdout"
             self.emit(Log(stream, line.decode(errors="replace").rstrip("\r")))
 
     def event(self, data):

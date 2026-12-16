@@ -1248,5 +1248,39 @@ def test_solve_block_traces_each_rhs_like_solve() raises:
             assert_equal(blocks[k][i], singles[k][i])
 
 
+def test_parallel_forward_chunks_match_serial_bytes() raises:
+    # Floor masters give source fronts both contiguous and scattered target
+    # rows. The three-dimensional lattice also yields heavy ancestor fronts
+    # whose deferred updates are split across multiple row chunks.
+    var matrix = make_lattice(14, 14, 15, 6, True)
+    var solver = SparseLDLT(4)
+    solver.analyze(matrix.n, matrix.col_ptr, matrix.rows)
+    assert_true(solver._parallel_forward)
+    assert_true(len(solver._forward_chunk_node) > 0)
+    assert_true(solver.factorize(matrix.values))
+    var rhs = make_rhs(matrix.n)
+    var expected = rhs.copy()
+    var actual = rhs.copy()
+    for step in range(3):
+        solver._parallel_forward = False
+        solver.solve(rhs, expected)
+        solver._parallel_forward = True
+        solver.solve(rhs, actual)
+        assert_equal(_first_bit_difference(actual, expected), -1)
+        for i in range(step, matrix.n, 5):
+            rhs[i] += 0.125
+
+    # Re-analyzing the same object must release the old forward plan.
+    var small = make_banded(19, 2)
+    solver.analyze(small.n, small.col_ptr, small.rows, mode=SparseFactorMode.Simplicial)
+    assert_true(not solver._parallel_forward)
+    assert_equal(len(solver._forward_stack), 0)
+    assert_true(solver.factorize(small.values))
+    var small_rhs = make_rhs(small.n)
+    var small_result = small_rhs.copy()
+    solver.solve(small_rhs, small_result)
+    assert_true(relative_residual(small, small_result, small_rhs) < 1.0e-10)
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()

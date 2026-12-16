@@ -1,15 +1,16 @@
+import os
 import shutil
 import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Timer
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from solver import requires_solver
-
 from serve import find_strut
+from solver import requires_solver
 from strut_gui.domain import (
     Analyze,
     CaptureMetadata,
@@ -21,8 +22,64 @@ from strut_gui.domain import (
     Model,
 )
 from strut_gui.engine import DispatchEngine
-from strut_gui.engine.strut_cli import ProbeEngine, StrutCLI
+from strut_gui.engine.strut_cli import ProbeEngine, StrutCLI, _coupon_cycles
 from strut_gui.engine.strut_py import StrutPython, find_python
+
+
+class ProbeBackendTest(unittest.TestCase):
+    def test_python_discovery_uses_cpu(self):
+        with (
+            patch.dict(os.environ, {"STRUT_BACKEND": "gpu"}),
+            patch("strut_gui.engine.strut_py.subprocess.run") as run,
+        ):
+            run.return_value.returncode = 0
+            self.assertEqual(find_python(sys.executable), sys.executable)
+            self.assertEqual(run.call_args.kwargs["env"]["STRUT_BACKEND"], "cpu")
+            self.assertEqual(os.environ["STRUT_BACKEND"], "gpu")
+
+    def test_material_preview_uses_cpu(self):
+        with (
+            patch.dict(os.environ, {"STRUT_BACKEND": "gpu"}),
+            patch("strut_gui.engine.strut_cli.subprocess.run") as run,
+        ):
+            run.return_value.stdout = ""
+            _coupon_cycles("test-strut", (("Steel01", 300, 200000, 0.01),))
+            self.assertEqual(run.call_args.kwargs["env"]["STRUT_BACKEND"], "cpu")
+
+    def test_only_ordinary_inspection_overrides_backend(self):
+        with (
+            TemporaryDirectory() as directory,
+            patch.dict(os.environ, {"STRUT_BACKEND": "gpu"}),
+            patch(
+                "strut_gui.engine.strut_cli.subprocess.Popen",
+                side_effect=OSError("stop at launch"),
+            ) as popen,
+        ):
+            workdir = Path(directory)
+            probes = ((StrutCLI(), ".tcl"), (StrutPython(sys.executable), ".py"))
+            for probe, suffix in probes:
+                engine = ProbeEngine(probe)
+                for inspect, count, backend in (
+                    (True, 0, "cpu"),
+                    (True, 2, "gpu"),
+                    (False, 0, "gpu"),
+                ):
+                    with (
+                        self.subTest(probe=probe.name, inspect=inspect, count=count),
+                        self.assertRaisesRegex(OSError, "stop at launch"),
+                    ):
+                        engine._execute(
+                            workdir / f"model{suffix}",
+                            workdir,
+                            lambda event: None,
+                            Event(),
+                            None,
+                            inspect=inspect,
+                            count=count,
+                        )
+                    self.assertEqual(
+                        popen.call_args.kwargs["env"]["STRUT_BACKEND"], backend
+                    )
 
 
 @requires_solver

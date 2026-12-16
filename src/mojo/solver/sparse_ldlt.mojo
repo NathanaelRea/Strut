@@ -20,7 +20,7 @@ the maximum magnitude in the corresponding original matrix row.
 SparseLDLT(0) uses the physical performance-core count. SparseLDLT(1) uses
 the caller thread. Large supernodal factors reuse native workers and scratch
 space created in analyze, and so does the backward solve of a large factor.
-Results do not depend on the thread count. Each instance supports one call
+CPU results do not depend on the thread count. GPU updates can sum in a different order. Each instance supports one call
 at a time.
 """
 
@@ -38,6 +38,7 @@ from std.memory import unsafe_memset_zero
 from std.memory.alloc import unsafe_alloc
 from std.atomic import Atomic, Ordering
 from std.os import abort, getenv
+from std.pathlib import Path
 from solver.cholmod_order import nested_dissection_order
 from solver.sparse_nd import nested_dissection_regions
 from solver.linear_trace import LinearTrace
@@ -47,7 +48,7 @@ from std.sys import CompilationTarget, num_performance_cores
 from std.sys.intrinsics import llvm_intrinsic, masked_load, masked_store
 from std.ffi import external_call
 from std.time import perf_counter_ns
-from strut_gpu import GpuLdlt, gpu_build_enabled, require_gpu_backend
+from strut_gpu import GpuLdlt, GpuStartup, gpu_build_enabled, require_gpu_backend
 
 
 struct SparseOrdering:
@@ -2039,8 +2040,11 @@ struct _WorkerPool(Movable):
             self.slots.unsafe_free()
 
     def start(mut self, threads: Int) raises:
-        if threads <= 1 or len(self.handles) > 0:
+        if threads <= 1 or len(self.handles) >= threads - 1:
             return
+        if len(self.handles) > 0:
+            self._shutdown()
+            self.handles.clear()
         var count = threads - 1
         self.slots = unsafe_alloc[_WorkerSlot](count)
         self.handles.resize(count, UInt(0))
@@ -2080,17 +2084,31 @@ def _dispatch(
 ):
     # Keep the caller-owned work context borrowed until all workers finish.
     var raw_argument = unsafe_untrack(argument)
-    for i in range(workers - 1):
+    _launch_workers(slots, workers - 1, work, raw_argument, 1)
+    work(raw_argument, 0)
+    _join_workers(slots, workers - 1)
+
+
+def _launch_workers(
+    slots: Pointer[_WorkerSlot, MutUntrackedOrigin],
+    count: Int,
+    work: _TaskFn,
+    raw_argument: Pointer[UInt8, MutUntrackedOrigin],
+    first: Int,
+):
+    for i in range(count):
         var slot = slots.unsafe_offset(i)
         # Tasks receive indices relative to the dispatched team.
-        slot[].lane = i + 1
+        slot[].lane = i + first
         slot[].fn_ptr = work
         slot[].argument = raw_argument
         var state = Pointer(to=slot[].signal)
         if _mailbox_replace(state, _READY) == _PARKED:
             _mailbox_wake(state)
-    work(raw_argument, 0)
-    for i in range(workers - 1):
+
+
+def _join_workers(slots: Pointer[_WorkerSlot, MutUntrackedOrigin], count: Int):
+    for i in range(count):
         var state = Pointer(to=(slots.unsafe_offset(i))[].signal)
         var expected = _READY
         if _Mailbox.compare_exchange(state, expected, _JOINING):
@@ -3614,6 +3632,460 @@ def _solve_worker(context: Pointer[UInt8, MutUntrackedOrigin], lane: Int):
                     _mailbox_wake_all(epoch)
 
 
+# The forward solve wakes the workers only when it applies at least this many
+# multiply-adds, this many per DAG node on average, and no path to a root
+# holds three quarters of them.
+comptime _PARALLEL_FORWARD_WORK = 500_000
+comptime _PARALLEL_FORWARD_NODE_WORK = 4_096
+# A panel's deferred updates split by target row once every part has this
+# many multiply-adds on average.
+comptime _FORWARD_CHUNK_WORK = 131_072
+
+
+@always_inline
+def _forward_row_bound(
+    rows: Pointer[Int32, MutUntrackedOrigin], first: Int, end: Int, row: Int
+) -> Int:
+    var lo = first
+    var hi = end
+    var target = Int32(row)
+    while lo < hi:
+        var mid = (lo + hi) // 2
+        if rows[unsafe_offset=mid] < target:
+            lo = mid + 1
+        else:
+            hi = mid
+    return lo
+
+
+def _forward_panel(
+    factor: Pointer[Float64, MutUntrackedOrigin],
+    col_start: Pointer[Int, _],
+    panels: Pointer[Int, _],
+    row_ptr: Pointer[Int, _],
+    rows: Pointer[Int32, MutUntrackedOrigin],
+    y: Pointer[Float64, MutUntrackedOrigin],
+    scratch: Pointer[Float64, MutUntrackedOrigin],
+    s: Int,
+    local: Int,
+):
+    # The serial forward step of one panel, applied to its own entries and
+    # to its first `local` external rows only. The rest belong to panels of
+    # other DAG nodes, which pull them with _forward_pull. The kernel is
+    # chosen from the full row count, as the serial pass chooses it, so
+    # every entry sees the same operations.
+    var start = panels[unsafe_offset=s]
+    var end = panels[unsafe_offset=s + 1]
+    var start_row = row_ptr[unsafe_offset=s]
+    var count = row_ptr[unsafe_offset=s + 1] - start_row
+    for j in range(start, end):
+        var pivot_rhs = y[unsafe_offset=j]
+        var base = col_start[unsafe_offset=j] - j
+        for i in range(j + 1, end):
+            y[unsafe_offset=i] -= factor[unsafe_offset=base + i] * pivot_rhs
+    if local == 0:
+        return
+    _forward_update(
+        factor,
+        col_start,
+        y,
+        scratch,
+        rows.unsafe_offset(start_row),
+        start,
+        end,
+        end,
+        count,
+        rows.unsafe_offset(start_row),
+        local,
+    )
+
+
+def _forward_update(
+    factor: Pointer[Float64, MutUntrackedOrigin],
+    col_start: Pointer[Int, _],
+    y: Pointer[Float64, MutUntrackedOrigin],
+    scratch: Pointer[Float64, MutUntrackedOrigin],
+    index: Pointer[Int32, MutUntrackedOrigin],
+    start: Int,
+    end: Int,
+    offset: Int,
+    count: Int,
+    target: Pointer[Int32, MutUntrackedOrigin],
+    length: Int,
+):
+    # Select the arithmetic from the full source front, as the serial solve
+    # does, even when this destination owns only a subset of its external rows.
+    var direct = (
+        count >= 16
+        and Int(index[unsafe_offset=count - 1]) - Int(index[unsafe_offset=0]) == count - 1
+    )
+    if direct or (count >= 24 and end - start >= 4):
+        var contiguous = (
+            Int(target[unsafe_offset=length - 1]) - Int(target[unsafe_offset=0]) == length - 1
+        )
+        var tail = y.unsafe_offset(Int(target[unsafe_offset=0])) if contiguous else scratch
+        if not contiguous:
+            for i in range(length):
+                tail[unsafe_offset=i] = y[unsafe_offset=Int(target[unsafe_offset=i])]
+        var j = start
+        while j + 4 <= end:
+            _update_columns[4](
+                tail,
+                factor.unsafe_offset(col_start[unsafe_offset=j] - j + offset),
+                factor.unsafe_offset(col_start[unsafe_offset=j + 1] - (j + 1) + offset),
+                factor.unsafe_offset(col_start[unsafe_offset=j + 2] - (j + 2) + offset),
+                factor.unsafe_offset(col_start[unsafe_offset=j + 3] - (j + 3) + offset),
+                length,
+                -y[unsafe_offset=j],
+                -y[unsafe_offset=j + 1],
+                -y[unsafe_offset=j + 2],
+                -y[unsafe_offset=j + 3],
+            )
+            j += 4
+        while j < end:
+            var external = factor.unsafe_offset(col_start[unsafe_offset=j] - j + offset)
+            _update_columns[1](
+                tail,
+                external,
+                external,
+                external,
+                external,
+                length,
+                -y[unsafe_offset=j],
+                0.0,
+                0.0,
+                0.0,
+            )
+            j += 1
+        if not contiguous:
+            for i in range(length):
+                y[unsafe_offset=Int(target[unsafe_offset=i])] = tail[unsafe_offset=i]
+    else:
+        for j in range(start, end):
+            var pivot_rhs = y[unsafe_offset=j]
+            var external = factor.unsafe_offset(col_start[unsafe_offset=j] - j + offset)
+            for i in range(length):
+                y[unsafe_offset=Int(target[unsafe_offset=i])] -= (
+                    external[unsafe_offset=i] * pivot_rhs
+                )
+
+
+def _forward_pull(
+    factor: Pointer[Float64, MutUntrackedOrigin],
+    col_start: Pointer[Int, _],
+    panels: Pointer[Int, _],
+    row_ptr: Pointer[Int, _],
+    rows: Pointer[Int32, MutUntrackedOrigin],
+    updates: Pointer[PanelUpdate, MutUntrackedOrigin],
+    first_update: Int,
+    end_update: Int,
+    y: Pointer[Float64, MutUntrackedOrigin],
+    scratch: Pointer[Float64, MutUntrackedOrigin],
+    lo: Int,
+    hi: Int,
+    whole: Bool,
+):
+    # Apply to rows [lo, hi) of one panel every update its descendants
+    # deferred. The serial pass subtracts from each entry one product per
+    # source column, in ascending column order, with one fused multiply-add
+    # each (or one multiply and subtract for the sources it handles with the
+    # scalar loop). This walks the sources in the same order with the same
+    # kernel per source, so each entry sees the same chain. _schedule_panels
+    # stores a target's sources in descending order.
+    var i = end_update - 1
+    while i >= first_update:
+        var update = updates[unsafe_offset=i]
+        i -= 1
+        var k0 = update.first
+        var k1 = update.split
+        if not whole:
+            k0 = _forward_row_bound(rows, k0, k1, lo)
+            k1 = _forward_row_bound(rows, k0, k1, hi)
+        var length = k1 - k0
+        if length <= 0:
+            continue
+        var source = update.source
+        var start = panels[unsafe_offset=source]
+        var end = panels[unsafe_offset=source + 1]
+        var start_row = row_ptr[unsafe_offset=source]
+        var count = row_ptr[unsafe_offset=source + 1] - start_row
+        _forward_update(
+            factor,
+            col_start,
+            y,
+            scratch,
+            rows.unsafe_offset(start_row),
+            start,
+            end,
+            end + k0 - start_row,
+            count,
+            rows.unsafe_offset(k0),
+            length,
+        )
+
+
+struct _ForwardState:
+    # Forward substitution over the factorization DAG, bottom up. A leaf
+    # subtree runs the serial step on one worker, in ascending panel order,
+    # for the rows inside the subtree. A panel above the leaf subtrees starts
+    # after its children finished, pulls what its descendants owe its rows
+    # and then eliminates its own columns. A node writes only its own
+    # entries of y and reads only those of finished descendants.
+    var factor: Pointer[Float64, MutUntrackedOrigin]
+    var col_start: Pointer[Int, MutUntrackedOrigin]
+    var panels: Pointer[Int, MutUntrackedOrigin]
+    var row_ptr: Pointer[Int, MutUntrackedOrigin]
+    var rows: Pointer[Int32, MutUntrackedOrigin]
+    var updates_ptr: Pointer[Int, MutUntrackedOrigin]
+    var updates: Pointer[PanelUpdate, MutUntrackedOrigin]
+    var y: Pointer[Float64, MutUntrackedOrigin]
+    var scratch: Pointer[Float64, MutUntrackedOrigin]
+    var scratch_stride: Int
+    var post: Pointer[Int, MutUntrackedOrigin]
+    var local: Pointer[Int32, MutUntrackedOrigin]
+    var dag_panel: Pointer[Int, MutUntrackedOrigin]
+    var dag_post_begin: Pointer[Int, MutUntrackedOrigin]
+    var dag_post_end: Pointer[Int, MutUntrackedOrigin]
+    var dag_parent: Pointer[Int, MutUntrackedOrigin]
+    var chunk_ptr: Pointer[Int, MutUntrackedOrigin]
+    var chunk_node: Pointer[Int32, MutUntrackedOrigin]
+    var chunk_cut: Pointer[Int32, MutUntrackedOrigin]
+    var deps: Pointer[Int32, MutUntrackedOrigin]
+    var stack: Pointer[Int32, MutUntrackedOrigin]
+    var num_dag: Int
+    var stack_size: Int
+    var lock: Int32
+    var remaining: Int32
+    var epoch: Int32
+    var waiters: Int32
+    var pad: Array[Int, 8]
+
+    def __init__(
+        out self,
+        factor: Pointer[Float64, MutUntrackedOrigin],
+        col_start: Pointer[Int, MutUntrackedOrigin],
+        panels: Pointer[Int, MutUntrackedOrigin],
+        row_ptr: Pointer[Int, MutUntrackedOrigin],
+        rows: Pointer[Int32, MutUntrackedOrigin],
+        updates_ptr: Pointer[Int, MutUntrackedOrigin],
+        updates: Pointer[PanelUpdate, MutUntrackedOrigin],
+        y: Pointer[Float64, MutUntrackedOrigin],
+        scratch: Pointer[Float64, MutUntrackedOrigin],
+        scratch_stride: Int,
+        post: Pointer[Int, MutUntrackedOrigin],
+        local: Pointer[Int32, MutUntrackedOrigin],
+        dag_panel: Pointer[Int, MutUntrackedOrigin],
+        dag_post_begin: Pointer[Int, MutUntrackedOrigin],
+        dag_post_end: Pointer[Int, MutUntrackedOrigin],
+        dag_parent: Pointer[Int, MutUntrackedOrigin],
+        chunk_ptr: Pointer[Int, MutUntrackedOrigin],
+        chunk_node: Pointer[Int32, MutUntrackedOrigin],
+        chunk_cut: Pointer[Int32, MutUntrackedOrigin],
+        deps: Pointer[Int32, MutUntrackedOrigin],
+        stack: Pointer[Int32, MutUntrackedOrigin],
+        num_dag: Int,
+    ):
+        self.factor = factor
+        self.col_start = col_start
+        self.panels = panels
+        self.row_ptr = row_ptr
+        self.rows = rows
+        self.updates_ptr = updates_ptr
+        self.updates = updates
+        self.y = y
+        self.scratch = scratch
+        self.scratch_stride = scratch_stride
+        self.post = post
+        self.local = local
+        self.dag_panel = dag_panel
+        self.dag_post_begin = dag_post_begin
+        self.dag_post_end = dag_post_end
+        self.dag_parent = dag_parent
+        self.chunk_ptr = chunk_ptr
+        self.chunk_node = chunk_node
+        self.chunk_cut = chunk_cut
+        self.deps = deps
+        self.stack = stack
+        self.num_dag = num_dag
+        self.stack_size = 0
+        self.lock = 0
+        self.remaining = Int32(num_dag)
+        self.epoch = 0
+        self.waiters = 0
+        self.pad = Array[Int, 8](fill=0)
+
+
+def _forward_worker(context: Pointer[UInt8, MutUntrackedOrigin], lane: Int):
+    var state = context.unsafe_bitcast[_ForwardState]()
+    var scratch = state[].scratch.unsafe_offset(lane * state[].scratch_stride)
+    var remaining = Pointer(to=state[].remaining)
+    var epoch = Pointer(to=state[].epoch)
+    var lock = Pointer(to=state[].lock)
+    var num_dag = state[].num_dag
+    while True:
+        if Atomic[Int32].load[ordering=Ordering.ACQUIRE](remaining) <= 0:
+            return
+        var seen = Atomic[Int32].load[ordering=Ordering.ACQUIRE](epoch)
+        var task = -1
+        _spin_lock(lock)
+        if state[].stack_size > 0:
+            state[].stack_size -= 1
+            task = Int(state[].stack[unsafe_offset=state[].stack_size])
+        _spin_unlock(lock)
+        if task < 0:
+            # Brief spin for a published chunk before parking on the futex.
+            var woke = False
+            for _ in range(64):
+                if (
+                    Atomic[Int32].load[ordering=Ordering.ACQUIRE](epoch) != seen
+                    or Atomic[Int32].load[ordering=Ordering.ACQUIRE](remaining) <= 0
+                ):
+                    woke = True
+                    break
+            if woke:
+                continue
+            _ = Atomic[Int32].fetch_add[ordering=Ordering.SEQUENTIAL](
+                Pointer(to=state[].waiters), Int32(1)
+            )
+            if (
+                Atomic[Int32].load[ordering=Ordering.SEQUENTIAL](epoch) == seen
+                and Atomic[Int32].load[ordering=Ordering.ACQUIRE](remaining) > 0
+            ):
+                _mailbox_wait(epoch, seen)
+            _ = Atomic[Int32].fetch_add[ordering=Ordering.SEQUENTIAL](
+                Pointer(to=state[].waiters), Int32(-1)
+            )
+            continue
+        # Stack entries below num_dag are nodes. The rest are row chunks of
+        # a node whose children all finished.
+        var node = task
+        var chunk = -1
+        if task >= num_dag:
+            chunk = task - num_dag
+            node = Int(state[].chunk_node[unsafe_offset=chunk])
+        # Follow the parent up on this worker when this node was its last
+        # unfinished child, so a chain never passes through the stack.
+        while node >= 0:
+            var panel = state[].dag_panel[unsafe_offset=node]
+            var begin = state[].dag_post_begin[unsafe_offset=node]
+            if chunk >= 0:
+                _forward_pull(
+                    state[].factor,
+                    state[].col_start,
+                    state[].panels,
+                    state[].row_ptr,
+                    state[].rows,
+                    state[].updates,
+                    state[].updates_ptr[unsafe_offset=panel],
+                    state[].updates_ptr[unsafe_offset=panel + 1],
+                    state[].y,
+                    scratch,
+                    Int(state[].chunk_cut[unsafe_offset=2 * chunk]),
+                    Int(state[].chunk_cut[unsafe_offset=2 * chunk + 1]),
+                    False,
+                )
+                chunk = -1
+                var pending = Atomic[Int32].fetch_add[ordering=Ordering.ACQUIRE_RELEASE](
+                    state[].deps.unsafe_offset(node), Int32(-1)
+                )
+                if pending != 1:
+                    # Another worker still pulls rows of this panel. The last
+                    # one to finish eliminates its columns.
+                    break
+                _forward_panel(
+                    state[].factor,
+                    state[].col_start,
+                    state[].panels,
+                    state[].row_ptr,
+                    state[].rows,
+                    state[].y,
+                    scratch,
+                    panel,
+                    0,
+                )
+            elif begin >= 0:
+                for k in range(begin, state[].dag_post_end[unsafe_offset=node]):
+                    var s = state[].post[unsafe_offset=k]
+                    _forward_panel(
+                        state[].factor,
+                        state[].col_start,
+                        state[].panels,
+                        state[].row_ptr,
+                        state[].rows,
+                        state[].y,
+                        scratch,
+                        s,
+                        Int(state[].local[unsafe_offset=s]),
+                    )
+            else:
+                var first_chunk = state[].chunk_ptr[unsafe_offset=node]
+                var end_chunk = state[].chunk_ptr[unsafe_offset=node + 1]
+                if end_chunk - first_chunk > 1:
+                    # Publish all chunks but the first and take that one here.
+                    Atomic[Int32].store[ordering=Ordering.RELEASE](
+                        state[].deps.unsafe_offset(node), Int32(end_chunk - first_chunk)
+                    )
+                    _spin_lock(lock)
+                    for c in range(first_chunk + 1, end_chunk):
+                        state[].stack[unsafe_offset=state[].stack_size] = Int32(num_dag + c)
+                        state[].stack_size += 1
+                    _spin_unlock(lock)
+                    _ = Atomic[Int32].fetch_add[ordering=Ordering.SEQUENTIAL](epoch, Int32(1))
+                    if (
+                        Atomic[Int32].load[ordering=Ordering.SEQUENTIAL](
+                            Pointer(to=state[].waiters)
+                        )
+                        > 0
+                    ):
+                        _mailbox_wake_all(epoch)
+                    chunk = first_chunk
+                    continue
+                _forward_pull(
+                    state[].factor,
+                    state[].col_start,
+                    state[].panels,
+                    state[].row_ptr,
+                    state[].rows,
+                    state[].updates,
+                    state[].updates_ptr[unsafe_offset=panel],
+                    state[].updates_ptr[unsafe_offset=panel + 1],
+                    state[].y,
+                    scratch,
+                    0,
+                    0,
+                    True,
+                )
+                _forward_panel(
+                    state[].factor,
+                    state[].col_start,
+                    state[].panels,
+                    state[].row_ptr,
+                    state[].rows,
+                    state[].y,
+                    scratch,
+                    panel,
+                    0,
+                )
+            var parent = state[].dag_parent[unsafe_offset=node]
+            node = -1
+            if parent >= 0:
+                var prev = Atomic[Int32].fetch_add[ordering=Ordering.ACQUIRE_RELEASE](
+                    state[].deps.unsafe_offset(parent), Int32(-1)
+                )
+                if prev == 1:
+                    node = parent
+            var left = Atomic[Int32].fetch_add[ordering=Ordering.ACQUIRE_RELEASE](
+                remaining, Int32(-1)
+            )
+            if left == 1:
+                _ = Atomic[Int32].fetch_add[ordering=Ordering.SEQUENTIAL](epoch, Int32(1))
+                if (
+                    Atomic[Int32].load[ordering=Ordering.SEQUENTIAL](Pointer(to=state[].waiters))
+                    > 0
+                ):
+                    _mailbox_wake_all(epoch)
+
+
 struct SparseLDLT(Movable):
     var _order: List[Int]
     var _parent: List[Int]
@@ -3663,6 +4135,14 @@ struct SparseLDLT(Movable):
     var _dag_children: List[Int32]
     var _solve_stack: List[Int32]
     var _parallel_backward: Bool
+    var _forward_post: List[Int]
+    var _forward_local: List[Int32]
+    var _forward_chunk_ptr: List[Int]
+    var _forward_chunk_node: List[Int32]
+    var _forward_chunk_cut: List[Int32]
+    var _forward_deps: List[Int32]
+    var _forward_stack: List[Int32]
+    var _parallel_forward: Bool
     var _slot_local: List[Int32]
     var _active_panels: List[_ActivePanel]
     var _max_panel: Int
@@ -3677,6 +4157,13 @@ struct SparseLDLT(Movable):
     var _analyzed: Bool
     var _valid: Bool
     var _gpu: Optional[GpuLdlt]
+    var _gpu_end: Int
+    var _gpu_interior: Int
+    var _gpu_roots: List[Int]
+    var _factor_threads: Int
+    var _factor_teams: List[Int]
+    var _gpu_trials: List[Int]
+    var _gpu_tree_path: String
     var gpu_requested: Bool
     var _time_numeric: Bool
     var _trace: LinearTrace
@@ -3732,6 +4219,14 @@ struct SparseLDLT(Movable):
         self._dag_children = []
         self._solve_stack = []
         self._parallel_backward = False
+        self._forward_post = []
+        self._forward_local = []
+        self._forward_chunk_ptr = []
+        self._forward_chunk_node = []
+        self._forward_chunk_cut = []
+        self._forward_deps = []
+        self._forward_stack = []
+        self._parallel_forward = False
         self._slot_local = []
         self._active_panels = []
         self._max_panel = 0
@@ -3746,11 +4241,21 @@ struct SparseLDLT(Movable):
         self._analyzed = False
         self._valid = False
         self._gpu = None
+        self._gpu_end = 0
+        self._gpu_interior = 0
+        self._gpu_roots = []
+        self._factor_threads = 1
+        self._factor_teams = []
+        self._gpu_trials = []
+        self._gpu_tree_path = ""
         self.gpu_requested = False
         self._time_numeric = getenv("STRUT_LDLT_TIMING") == "1"
         self._trace = LinearTrace()
         self._work_block = []
         self._solve_tail_block = []
+
+    def calibrated_cpu(self) -> Bool:
+        return self.gpu_requested and self._gpu_end == 0 and self._gpu_tree_path != ""
 
     def uses_gpu(self) -> Bool:
         return Bool(self._gpu)
@@ -3846,6 +4351,20 @@ struct SparseLDLT(Movable):
         self._negative = 0
         self._mode = mode
         self._clear_parallel_plans()
+        self._gpu = None
+        var startup = GpuStartup()
+        comptime if gpu_build_enabled():
+            # Overlap device initialization with ordering and symbolic work.
+            # Join before the next raising operation or reuse of the pool.
+            if self.gpu_requested and self._threads > 1:
+                self._pool.start(self._threads + 1)
+                _launch_workers(
+                    self._pool.slots,
+                    1,
+                    GpuStartup.prepare,
+                    unsafe_untrack(Pointer(to=startup)).unsafe_bitcast[UInt8](),
+                    0,
+                )
         var graph = _adjacency(n, col_ptr, row_idx)
         var symbolic = _choose_symbolic(
             graph, len(row_idx), ordering, requested_order, dense_multiplier, self._threads
@@ -3871,38 +4390,79 @@ struct SparseLDLT(Movable):
         self._mark = _ints(n)
         self._reach = _ints(n)
         self._active_threads = 1
-        self._gpu = None
+        comptime if gpu_build_enabled():
+            if self.gpu_requested and self._threads > 1:
+                _join_workers(self._pool.slots, 1)
+        self._gpu_end = self.supernode_count() if self.gpu_requested else 0
+        self._gpu_interior = 0
+        self._gpu_roots = []
+        self._factor_threads = 1
+        self._factor_teams = []
+        self._gpu_trials = []
+        self._gpu_tree_path = ""
         if self.gpu_requested:
             require_gpu_backend()
             if mode != SparseFactorMode.Supernodal:
                 raise Error("GPU LDLT requires supernodal factorization")
         if mode == SparseFactorMode.Supernodal:
-            if not self.gpu_requested and n >= 256 and self._flops >= _MIN_PARALLEL_WORK:
+            if n >= 256 and self._flops >= _MIN_PARALLEL_WORK:
                 self._active_threads = self._threads
+            self._factor_threads = self._active_threads
+            self._factor_teams.append(self._factor_threads)
+            comptime if gpu_build_enabled():
+                if (
+                    self.gpu_requested
+                    and self._active_threads > 1
+                    and getenv("STRUT_GPU_TREE_CACHE") != ""
+                ):
+                    # Allocate DAG scratch once for the largest candidate. Only
+                    # factorization varies the number of dispatched workers.
+                    var teams = String(getenv("STRUT_GPU_TREE_WORKERS"))
+                    for item in teams.split(","):
+                        try:
+                            var team = atol(item)
+                            if 2 <= team <= 2 * self._threads and team not in self._factor_teams:
+                                self._factor_teams.append(team)
+                                self._active_threads = max(self._active_threads, team)
+                        except:
+                            pass
             self._schedule_panels()
-            if not self.gpu_requested:
-                self._pool.start(self._active_threads)
-        _resize_zeroed(self._factor, self._col_start[n], self._threads)
+            # In hybrid mode the caller waits for DMA while all numerical
+            # lanes run on workers. Otherwise the caller is lane zero.
+            self._pool.start(self._active_threads + Int(len(self._gpu_roots) > 0))
+        if self._gpu_end == 0:
+            _resize_zeroed(self._factor, self._col_start[n], self._threads)
 
         comptime if gpu_build_enabled():
             if self.gpu_requested:
                 if not self._matrix_input.compact or not self._scatter.compact:
                     raise Error("GPU LDLT requires compact offsets")
-                if len(row_idx) >= 2_147_483_647 or len(self._factor) >= 2_147_483_647:
+                if len(row_idx) >= 2_147_483_647 or self._col_start[n] >= 2_147_483_647:
                     raise Error("GPU LDLT requires signed 32-bit indexing")
-                self._gpu = GpuLdlt(
-                    self._panel_start,
-                    self._panel_row_ptr,
-                    self._panel_rows,
-                    self._col_start,
-                    self._updates_ptr,
-                    self._updates,
-                    self._matrix_input.narrow,
-                    self._scatter.narrow,
-                )
+                if self._gpu_end > 0:
+                    self._install_gpu_plan(startup)
         self._measure_panel_tree()
         self._analyzed = True
         self._trace.pattern(n, col_ptr, row_idx)
+
+    def _install_gpu_plan(mut self, mut startup: GpuStartup) raises:
+        comptime if gpu_build_enabled():
+            self._gpu = GpuLdlt(
+                startup,
+                self._gpu_end,
+                self._matrix_ptr[self._panel_start[self._gpu_end]],
+                self._input_ptr,
+                self._order,
+                self._scale_row,
+                self._panel_start,
+                self._panel_row_ptr,
+                self._panel_rows,
+                self._col_start,
+                self._updates_ptr,
+                self._updates,
+                self._matrix_input.narrow,
+                self._scatter.narrow,
+            )
 
     def _fill_scale_rows(mut self, row_idx: List[Int]):
         """Store the permuted row of every input entry."""
@@ -4047,25 +4607,14 @@ struct SparseLDLT(Movable):
         self._valid = False
         if not self._analyzed or len(values) != len(self._scale_row):
             return False
-        var n = len(self._order)
-        var scale = self._scale.unsafe_ptr()
-        for i in range(n):
-            scale[unsafe_offset=i] = 0.0
-        var starts = self._input_ptr.unsafe_ptr()
-        var rows = self._scale_row.unsafe_ptr()
-        var inverse = self._inverse.unsafe_ptr()
-        var input_values = values.unsafe_ptr()
-        for column in range(n):
-            var i = inverse[unsafe_offset=column]
-            var largest = scale[unsafe_offset=i]
-            for p in range(starts[unsafe_offset=column], starts[unsafe_offset=column + 1]):
-                var magnitude = abs(input_values[unsafe_offset=p])
-                if not isfinite(magnitude):
-                    return False
-                var j = Int(rows[unsafe_offset=p])
-                largest = max(largest, magnitude)
-                scale[unsafe_offset=j] = max(scale[unsafe_offset=j], magnitude)
-            scale[unsafe_offset=i] = largest
+        comptime if gpu_build_enabled():
+            if len(self._gpu_trials) > 0:
+                self._time_gpu_cuts(values)
+                # Trial factors are private scratch. Only the real solve may
+                # contribute a trace, a pivot count or a numeric timing.
+                self._negative = 0
+                if self._time_numeric:
+                    start = Int(perf_counter_ns())
         self._valid = self._factorize_numeric(values)
         if self._time_numeric:
             print(
@@ -4078,16 +4627,47 @@ struct SparseLDLT(Movable):
             self._trace.tangent(values)
         return self._valid
 
+    def _factor_data(mut self) -> Pointer[Float64, MutUntrackedOrigin]:
+        comptime if gpu_build_enabled():
+            if self._gpu:
+                return unsafe_untrack(self._gpu.value().host.unsafe_ptr())
+        return unsafe_untrack(self._factor.unsafe_ptr())
+
     def _factorize_numeric(mut self, values: List[Float64]) -> Bool:
+        # GPU runs compute the same row maxima during upload.
+        if not self._gpu:
+            var n = len(self._order)
+            var scale = self._scale.unsafe_ptr()
+            for i in range(n):
+                scale[unsafe_offset=i] = 0.0
+            var starts = self._input_ptr.unsafe_ptr()
+            var rows = self._scale_row.unsafe_ptr()
+            var inverse = self._inverse.unsafe_ptr()
+            var input_values = values.unsafe_ptr()
+            for column in range(n):
+                var i = inverse[unsafe_offset=column]
+                var largest = scale[unsafe_offset=i]
+                for p in range(starts[unsafe_offset=column], starts[unsafe_offset=column + 1]):
+                    var magnitude = abs(input_values[unsafe_offset=p])
+                    if not isfinite(magnitude):
+                        return False
+                    var j = Int(rows[unsafe_offset=p])
+                    largest = max(largest, magnitude)
+                    scale[unsafe_offset=j] = max(scale[unsafe_offset=j], magnitude)
+                scale[unsafe_offset=i] = largest
         comptime if gpu_build_enabled():
             if self._gpu:
                 try:
-                    if not self._gpu.value().factorize(values, self._scale, self._factor):
+                    self._gpu.value().begin(values, self._scale)
+                    if self._gpu_end < self.supernode_count():
+                        return self._factorize_supernodal(values)
+                    if not self._gpu.value().finish():
                         return False
                 except error:
                     abort("Mojo GPU factorization failed. " + String(error))
+                var data = self._factor_data()
                 for j in range(len(self._order)):
-                    self._negative += Int(self._factor[self._col_start[j]] < 0.0)
+                    self._negative += Int(data[unsafe_offset=self._col_start[j]] < 0.0)
                 return True
         if self._mode == SparseFactorMode.Simplicial:
             return self._factorize_simplicial(values)
@@ -4185,6 +4765,14 @@ struct SparseLDLT(Movable):
         self._dag_children = []
         self._solve_stack = []
         self._parallel_backward = False
+        self._forward_post = []
+        self._forward_local = []
+        self._forward_chunk_ptr = []
+        self._forward_chunk_node = []
+        self._forward_chunk_cut = []
+        self._forward_deps = []
+        self._forward_stack = []
+        self._parallel_forward = False
         self._row_cuts = []
         self._block_ptr = []
         self._block_cuts = []
@@ -4268,6 +4856,7 @@ struct SparseLDLT(Movable):
             if p >= 0:
                 subtree_start[p] = min(subtree_start[p], subtree_start[s])
                 subtree_work[p] += subtree_work[s]
+        # CPU task granularity only. GPU cuts are checked against actual tasks below.
         var leaf_budget = max(200_000, min(8_000_000, total // (self._active_threads * 32)))
         var panel_to_dag = _ints(count, -1)
         for k in range(count):
@@ -4299,6 +4888,14 @@ struct SparseLDLT(Movable):
                 var pu = panel_to_dag[p]
                 self._dag_parent[u] = pu
                 self._dag_deps_init[pu] += Int32(1)
+
+        comptime if gpu_build_enabled():
+            if self.gpu_requested and (
+                total >= 1_000_000_000
+                or getenv("STRUT_GPU_TREE_CACHE") != ""
+                or getenv("STRUT_GPU_TUNED_PREFIX") != ""
+            ):
+                self._plan_gpu_prefix(subtree_work, total)
 
         var dag_depth = _ints(num_dag, 0)
         var max_depth = 0
@@ -4354,6 +4951,200 @@ struct SparseLDLT(Movable):
         self._build_row_cuts()
         self._build_block_cuts()
         self._plan_backward_solve()
+        self._plan_forward_solve()
+
+    def _plan_gpu_prefix(mut self, subtree_work: List[Int], total: Int):
+        # A prefix of complete subtrees has no dependencies on CPU panels.
+        # One contiguous transfer can publish its packed columns. Keep the
+        # full GPU schedule if a coarsened task could straddle the cut.
+        # The launcher supplies a measured work share. For a bare binary
+        # without calibration, count the device as one additional worker.
+        var budget = max(1, 100 // (self._threads + 1))
+        var setting = getenv("STRUT_GPU_TUNED_PREFIX")
+        if setting != "":
+            try:
+                var percent = atol(StringSpan(setting))
+                if 1 <= percent < 100:
+                    budget = percent
+            except:
+                pass
+        var cache = getenv("STRUT_GPU_TREE_CACHE")
+        var budgets = List[Int]()
+        budgets.append(budget)
+        if cache != "":
+            for percent in [10, 18, 30, 45]:
+                budgets.append(percent)
+        for percent in budgets:
+            var best = 0
+            var prefix = 0
+            var cut = 0
+            for s in range(self.supernode_count()):
+                prefix += self._panel_work[s]
+                if prefix > (total // 100) * percent:
+                    break
+                if subtree_work[s] > best:
+                    cut = s + 1
+                    best = subtree_work[s]
+            if cut > 0 and cut not in self._gpu_trials and self._valid_gpu_cut(cut):
+                self._gpu_trials.append(cut)
+        if cache != "":
+            # A tree without a legal hybrid cut can still compare the full
+            # device schedule with host factorization.
+            if len(self._gpu_trials) == 0:
+                self._gpu_trials.append(self.supernode_count())
+            self._gpu_trials.append(0)
+        if len(self._gpu_trials) == 0:
+            return
+        var first = self._gpu_trials[0]
+        if cache != "":
+            # Hash the ordered tree and per-panel work. The directory prefix
+            # identifies the executable, device, affinity and tuning settings.
+            var key = UInt64(self._active_threads)
+            for team in self._factor_teams:
+                key = (key ^ UInt64(team)) * 1099511628211
+            for s in range(self.supernode_count()):
+                key = (key ^ UInt64(self._panel_start[s])) * 1099511628211
+                key = (key ^ UInt64(self._panel_work[s])) * 1099511628211
+                key = (key ^ UInt64(subtree_work[s])) * 1099511628211
+            self._gpu_tree_path = String(cache) + "-" + String(key) + ".cut"
+            try:
+                var saved = Path(self._gpu_tree_path).read_text()
+                # Treat stale or incomplete files as misses. Never install a
+                # cached cut without validating it against the current DAG.
+                for candidate in self._gpu_trials:
+                    for team in self._factor_teams:
+                        if saved == String(candidate) + " " + String(team):
+                            first = candidate
+                            self._factor_threads = team
+                if saved == String(first) + " " + String(self._factor_threads):
+                    self._gpu_trials = []
+            except:
+                pass
+        else:
+            self._gpu_trials = []
+        self._set_gpu_cut(first)
+        if len(self._gpu_trials) == 0:
+            self._report_gpu_cut()
+
+    def _valid_gpu_cut(self, cut: Int) -> Bool:
+        # Check actual coarsened task boundaries, including whole small
+        # leaves. A fixed subtree FLOP floor cannot establish this property.
+        var blocked = _ints(len(self._dag_panel))
+        var independent = 0
+        for u in range(len(self._dag_panel)):
+            if self._dag_panel[u] < cut:
+                blocked[u] = 1
+            elif self._dag_post_begin[u] >= 0:
+                for k in range(self._dag_post_begin[u], self._dag_post_end[u]):
+                    if self._panel_post[k] < cut:
+                        return False
+            if blocked[u]:
+                var parent = self._dag_parent[u]
+                if parent >= 0:
+                    blocked[parent] = 1
+            else:
+                independent += 1
+        return independent > 0
+
+    def _report_gpu_cut(self):
+        if getenv("STRUT_VERBOSE") == "1":
+            print(
+                "GPU LDLT panels:",
+                self._gpu_end,
+                "of",
+                self.supernode_count(),
+                "workers:",
+                self._factor_threads,
+            )
+
+    def _set_gpu_cut(mut self, cut: Int):
+        self._gpu_end = cut
+        self._gpu_roots = []
+        self._gpu_interior = 0
+        for u in range(len(self._dag_panel)):
+            var parent = self._dag_parent[u]
+            if self._dag_panel[u] < cut:
+                if parent >= 0 and self._dag_panel[parent] < cut:
+                    self._gpu_interior += 1
+                else:
+                    self._gpu_roots.append(u)
+
+    def _switch_gpu_cut(mut self, cut: Int) raises:
+        # Every prior factorization has joined the workers and completed DMA.
+        # Free the pinned factor and device allocations before rebuilding.
+        self._gpu = None
+        self._set_gpu_cut(cut)
+        if cut == 0:
+            _resize_zeroed(self._factor, self._col_start[len(self._order)], self._threads)
+            return
+        self._factor = []
+        var startup = GpuStartup()
+        self._install_gpu_plan(startup)
+
+    def _time_gpu_cuts(mut self, values: List[Float64]):
+        var candidates = self._gpu_trials^
+        self._gpu_trials = []
+        var winner = self._gpu_end
+        var winning_team = self._factor_threads
+        var fastest = Int.MAX
+        var expected_negative = -1
+        var message = String("Calibrating Strut GPU for this elimination tree...\n")
+        var message_bytes = message.as_c_string_span()
+        _ = external_call["write", Int](Int32(2), message_bytes.ptr(), message.byte_length())
+        for cut in candidates:
+            if cut != self._gpu_end:
+                try:
+                    self._switch_gpu_cut(cut)
+                except:
+                    continue
+            # CPU placement requires a successful GPU reference. It must
+            # never mask a failed GPU setup or an invalid device factor.
+            if cut == 0 and fastest == Int.MAX:
+                break
+            for team in self._factor_teams:
+                if cut == self.supernode_count() and team != self._threads:
+                    continue
+                self._factor_threads = team
+                # Warm each plan, then time three complete numeric operations on
+                # the same matrix. Do not advance Newton or touch material state.
+                var times = _ints(3)
+                var valid = True
+                for step in range(4):
+                    self._negative = 0
+                    var start = Int(perf_counter_ns())
+                    if not self._factorize_numeric(values):
+                        valid = False
+                        break
+                    var elapsed = Int(perf_counter_ns()) - start
+                    if expected_negative < 0:
+                        expected_negative = self._negative
+                    if self._negative != expected_negative:
+                        valid = False
+                        break
+                    if step > 0:
+                        times[step - 1] = elapsed
+                if not valid:
+                    continue
+                var mid = max(min(times[0], times[1]), min(max(times[0], times[1]), times[2]))
+                if getenv("STRUT_VERBOSE") == "1":
+                    print("GPU LDLT trial panels:", cut, "median ns:", mid, "workers:", team)
+                if mid < fastest:
+                    winner = cut
+                    fastest = mid
+                    winning_team = team
+        self._factor_threads = winning_team
+        if winner != self._gpu_end or (winner > 0 and not self._gpu):
+            try:
+                self._switch_gpu_cut(winner)
+            except error:
+                abort("Cannot restore GPU factorization plan. " + String(error))
+        self._report_gpu_cut()
+        if fastest < Int.MAX:
+            try:
+                Path(self._gpu_tree_path).write_text(String(winner) + " " + String(winning_team))
+            except:
+                if getenv("STRUT_VERBOSE") == "1":
+                    print("Could not cache the GPU tree split")
 
     def _build_block_cuts(mut self):
         # Cut each multi-lane blocked front with external rows into diagonal
@@ -4499,6 +5290,131 @@ struct SparseLDLT(Movable):
         # One gather buffer per worker lane.
         self._solve_tail.resize(self._active_threads * self._max_front, 0.0)
 
+    def _plan_forward_solve(mut self):
+        # Plans for the bottom-up forward solve: the panel order and local
+        # row counts of each leaf subtree, the row chunks of heavy panels
+        # above them, and whether waking the workers pays at all.
+        # Runs after _plan_backward_solve, which builds the children lists
+        # and sizes one gather buffer per lane.
+        var count = self.supernode_count()
+        var num_dag = len(self._dag_panel)
+        var factor_entries = self._col_start[len(self._order)]
+        if (
+            num_dag < 2
+            or factor_entries < _PARALLEL_FORWARD_WORK
+            or factor_entries < num_dag * _PARALLEL_FORWARD_NODE_WORK
+        ):
+            return
+        var panels = self._panel_start.unsafe_ptr()
+        var row_ptr = self._panel_row_ptr.unsafe_ptr()
+        var rows = unsafe_untrack(self._panel_rows.unsafe_ptr())
+        var updates = self._updates.unsafe_ptr()
+
+        # The serial pass visits panels in ascending order, and an entry must
+        # receive its sources in that order. The factorization postorder may
+        # visit sibling subtrees in another order, so sort each leaf subtree.
+        var owner = _ints(count, -1)
+        var cursor = _ints(num_dag)
+        for u in range(num_dag):
+            var begin = self._dag_post_begin[u]
+            if begin >= 0:
+                cursor[u] = begin
+                for k in range(begin, self._dag_post_end[u]):
+                    owner[self._panel_post[k]] = u
+        self._forward_post = self._panel_post.copy()
+        self._forward_local = List[Int32](length=count, fill=Int32(0))
+        var leaf_work = _ints(num_dag)
+        for s in range(count):
+            var u = owner[s]
+            if u < 0:
+                continue
+            self._forward_post[cursor[u]] = s
+            cursor[u] += 1
+            # Ancestors inside the subtree end at its root panel. Later
+            # rows belong to panels above, which pull them.
+            var limit = panels[unsafe_offset=self._dag_panel[u] + 1]
+            var first = row_ptr[unsafe_offset=s]
+            var local = _forward_row_bound(rows, first, row_ptr[unsafe_offset=s + 1], limit) - first
+            self._forward_local[s] = Int32(local)
+            var width = panels[unsafe_offset=s + 1] - panels[unsafe_offset=s]
+            leaf_work[u] += width * (width - 1) // 2 + width * local
+
+        self._forward_chunk_ptr = _ints(num_dag + 1)
+        self._forward_chunk_node = []
+        self._forward_chunk_cut = []
+        var row_work = _ints(self._max_panel)
+        var cost = _ints(num_dag)
+        var total = 0
+        for u in range(num_dag):
+            if self._dag_post_begin[u] >= 0:
+                cost[u] = leaf_work[u]
+                total += leaf_work[u]
+                self._forward_chunk_ptr[u + 1] = len(self._forward_chunk_node)
+                continue
+            var s = self._dag_panel[u]
+            var start = panels[unsafe_offset=s]
+            var width = panels[unsafe_offset=s + 1] - start
+            for r in range(width):
+                row_work[r] = 0
+            var pull = 0
+            for i in range(self._updates_ptr[s], self._updates_ptr[s + 1]):
+                var update = updates[unsafe_offset=i]
+                var rank = (
+                    panels[unsafe_offset=update.source + 1] - panels[unsafe_offset=update.source]
+                )
+                for k in range(update.first, update.split):
+                    row_work[Int(rows[unsafe_offset=k]) - start] += rank
+                pull += rank * (update.split - update.first)
+            var parts = min(self._active_threads, min(width, pull // _FORWARD_CHUNK_WORK))
+            var made = 1
+            if parts > 1:
+                # Cut where the running work passes each equal share.
+                var acc = 0
+                var lo = 0
+                for r in range(width - 1):
+                    acc += row_work[r]
+                    if made < parts and acc * parts >= pull * made:
+                        self._forward_chunk_node.append(Int32(u))
+                        self._forward_chunk_cut.append(Int32(start + lo))
+                        self._forward_chunk_cut.append(Int32(start + r + 1))
+                        lo = r + 1
+                        made += 1
+                if made > 1:
+                    self._forward_chunk_node.append(Int32(u))
+                    self._forward_chunk_cut.append(Int32(start + lo))
+                    self._forward_chunk_cut.append(Int32(start + width))
+            self._forward_chunk_ptr[u + 1] = len(self._forward_chunk_node)
+            var own = width * (width - 1) // 2
+            cost[u] = own + pull // made
+            total += own + pull
+
+        # Work on the longest path from a leaf to a root. Parents follow
+        # their children in DAG order.
+        var path = _ints(num_dag)
+        var critical = 0
+        for u in range(num_dag):
+            path[u] += cost[u]
+            critical = max(critical, path[u])
+            var p = self._dag_parent[u]
+            if p >= 0:
+                path[p] = max(path[p], path[u])
+        self._parallel_forward = (
+            total >= _PARALLEL_FORWARD_WORK
+            and total >= num_dag * _PARALLEL_FORWARD_NODE_WORK
+            and critical * 4 <= total * 3
+        )
+        if self._parallel_forward:
+            self._forward_deps = List[Int32](length=num_dag, fill=Int32(0))
+            self._forward_stack = List[Int32](
+                length=num_dag + len(self._forward_chunk_node), fill=Int32(0)
+            )
+        else:
+            self._forward_post = []
+            self._forward_local = []
+            self._forward_chunk_ptr = []
+            self._forward_chunk_node = []
+            self._forward_chunk_cut = []
+
     def _build_row_cuts(mut self):
         # A row split by height can give one lane most of the work when
         # several source panels begin high in the destination front.
@@ -4598,7 +5514,7 @@ struct SparseLDLT(Movable):
             self._active_threads + 1,
             unsafe_untrack(self._block_ptr.unsafe_ptr()),
             unsafe_untrack(self._block_cuts.unsafe_ptr()),
-            unsafe_untrack(self._factor.unsafe_ptr()),
+            self._factor_data(),
             unsafe_untrack(self._scale.unsafe_ptr()),
             unsafe_untrack(values.unsafe_ptr()),
             unsafe_untrack(self._indices.unsafe_ptr()),
@@ -4617,7 +5533,7 @@ struct SparseLDLT(Movable):
         var num_dag = len(self._dag_panel)
         if num_dag == 0:
             return True
-        for i in range(self._active_threads):
+        for i in range(self._factor_threads):
             self._active_panels[i] = _ActivePanel()
         var deps = unsafe_untrack(self._dag_deps.unsafe_ptr())
         var deps_init = self._dag_deps_init.unsafe_ptr()
@@ -4637,20 +5553,55 @@ struct SparseLDLT(Movable):
             0,
             unsafe_untrack(self._slot_local.unsafe_ptr()),
             unsafe_untrack(self._active_panels.unsafe_ptr()),
-            self._active_threads,
+            self._factor_threads,
             num_dag,
         )
         var dag_ptr = unsafe_untrack(Pointer(to=dag))
+        comptime if gpu_build_enabled():
+            if self._gpu:
+                # GPU children keep their parents blocked until the transfer
+                # completes. Workers drain only the independent host branches.
+                dag.remaining_nodes -= Int32(self._gpu_interior)
         for u in range(num_dag):
+            comptime if gpu_build_enabled():
+                if self._gpu and self._dag_panel[u] < self._gpu_end:
+                    continue
             if deps_init[unsafe_offset=u] == 0:
                 _dag_heap_push_locked(dag_ptr, u)
-        _dispatch(
-            self._pool.slots,
-            self._active_threads,
-            _dag_worker,
-            Pointer(to=dag).unsafe_bitcast[UInt8](),
-        )
-        self._negative = Int(dag.negatives)
+        comptime if gpu_build_enabled():
+            if self._gpu:
+                _launch_workers(
+                    self._pool.slots,
+                    self._factor_threads,
+                    _dag_worker,
+                    dag_ptr.unsafe_bitcast[UInt8](),
+                    0,
+                )
+                try:
+                    if self._gpu.value().finish():
+                        # Release the roots with the same atomic dependency
+                        # counters as CPU workers. No intermediate team join.
+                        for u in self._gpu_roots:
+                            _dag_complete_node(dag_ptr, u)
+                        var data = self._factor_data()
+                        for j in range(self._panel_start[self._gpu_end]):
+                            self._negative += Int(data[unsafe_offset=self._col_start[j]] < 0.0)
+                    else:
+                        Atomic[Int32].store[ordering=Ordering.RELEASE](
+                            Pointer(to=dag_ptr[].failed), Int32(1)
+                        )
+                        _dag_notify(dag_ptr)
+                except error:
+                    abort(String(error))
+                _join_workers(self._pool.slots, self._factor_threads)
+        if not self._gpu:
+            _dispatch(
+                self._pool.slots,
+                self._factor_threads,
+                _dag_worker,
+                Pointer(to=dag).unsafe_bitcast[UInt8](),
+            )
+        self._negative += Int(dag.negatives)
         self._row_block_tasks = Int(dag.row_blocks)
         return dag.failed == 0
 
@@ -4680,12 +5631,16 @@ struct SparseLDLT(Movable):
         var panels = self._panel_start.unsafe_ptr()
         var row_ptr = self._panel_row_ptr.unsafe_ptr()
         var rows = unsafe_untrack(self._panel_rows.unsafe_ptr())
-        var factor = unsafe_untrack(self._factor.unsafe_ptr())
+        var factor = self._factor_data()
         var y = unsafe_untrack(self._work.unsafe_ptr())
         var scratch = unsafe_untrack(self._solve_tail.unsafe_ptr())
         for i in range(n):
             y[unsafe_offset=i] = b[unsafe_offset=order[unsafe_offset=i]]
-        for s in range(self.supernode_count()):
+        var serial_end = self.supernode_count()
+        if self._parallel_forward:
+            self._forward_parallel(y)
+            serial_end = 0
+        for s in range(serial_end):
             var start = panels[unsafe_offset=s]
             var end = panels[unsafe_offset=s + 1]
             var start_row = row_ptr[unsafe_offset=s]
@@ -4758,11 +5713,51 @@ struct SparseLDLT(Movable):
         for i in range(n):
             output[unsafe_offset=order[unsafe_offset=i]] = y[unsafe_offset=i]
 
+    def _forward_parallel(mut self, y: Pointer[Float64, MutUntrackedOrigin]):
+        # Workers take DAG nodes bottom up, starting from the childless ones.
+        var num_dag = len(self._dag_panel)
+        var state = _ForwardState(
+            self._factor_data(),
+            unsafe_untrack(self._col_start.unsafe_ptr()),
+            unsafe_untrack(self._panel_start.unsafe_ptr()),
+            unsafe_untrack(self._panel_row_ptr.unsafe_ptr()),
+            unsafe_untrack(self._panel_rows.unsafe_ptr()),
+            unsafe_untrack(self._updates_ptr.unsafe_ptr()),
+            unsafe_untrack(self._updates.unsafe_ptr()),
+            y,
+            unsafe_untrack(self._solve_tail.unsafe_ptr()),
+            self._max_front,
+            unsafe_untrack(self._forward_post.unsafe_ptr()),
+            unsafe_untrack(self._forward_local.unsafe_ptr()),
+            unsafe_untrack(self._dag_panel.unsafe_ptr()),
+            unsafe_untrack(self._dag_post_begin.unsafe_ptr()),
+            unsafe_untrack(self._dag_post_end.unsafe_ptr()),
+            unsafe_untrack(self._dag_parent.unsafe_ptr()),
+            unsafe_untrack(self._forward_chunk_ptr.unsafe_ptr()),
+            unsafe_untrack(self._forward_chunk_node.unsafe_ptr()),
+            unsafe_untrack(self._forward_chunk_cut.unsafe_ptr()),
+            unsafe_untrack(self._forward_deps.unsafe_ptr()),
+            unsafe_untrack(self._forward_stack.unsafe_ptr()),
+            num_dag,
+        )
+        for u in range(num_dag):
+            var children = self._dag_child_ptr[u + 1] - self._dag_child_ptr[u]
+            state.deps[unsafe_offset=u] = Int32(children)
+            if children == 0:
+                state.stack[unsafe_offset=state.stack_size] = Int32(u)
+                state.stack_size += 1
+        _dispatch(
+            self._pool.slots,
+            min(self._threads, self._active_threads),
+            _forward_worker,
+            Pointer(to=state).unsafe_bitcast[UInt8](),
+        )
+
     def _backward_parallel(mut self, y: Pointer[Float64, MutUntrackedOrigin]):
         # After the serial forward pass, workers take DAG nodes top down.
         var num_dag = len(self._dag_panel)
         var state = _SolveState(
-            unsafe_untrack(self._factor.unsafe_ptr()),
+            self._factor_data(),
             unsafe_untrack(self._col_start.unsafe_ptr()),
             unsafe_untrack(self._panel_start.unsafe_ptr()),
             unsafe_untrack(self._panel_row_ptr.unsafe_ptr()),
@@ -4785,7 +5780,7 @@ struct SparseLDLT(Movable):
                 state.stack_size += 1
         _dispatch(
             self._pool.slots,
-            self._active_threads,
+            min(self._threads, self._active_threads),
             _solve_worker,
             Pointer(to=state).unsafe_bitcast[UInt8](),
         )
@@ -4851,7 +5846,7 @@ struct SparseLDLT(Movable):
         var panels = self._panel_start.unsafe_ptr()
         var row_ptr = self._panel_row_ptr.unsafe_ptr()
         var rows = unsafe_untrack(self._panel_rows.unsafe_ptr())
-        var factor = unsafe_untrack(self._factor.unsafe_ptr())
+        var factor = self._factor_data()
         var y = unsafe_untrack(self._work_block.unsafe_ptr())
         var scratch = unsafe_untrack(self._solve_tail_block.unsafe_ptr())
 

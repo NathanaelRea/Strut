@@ -161,7 +161,7 @@ export function createHttpApi(base = ""): Api {
     scriptTree: (path) => get(`/api/scripts/tree?path=${enc(path)}`, optional),
     lastCapture: (path) => get(`/api/runs/capture?path=${enc(path)}`, optional),
     planRun: (path, threads, capture, steps, modelId) =>
-      post("/api/runs/plan", { path, threads, capture, steps, modelId }, optional),
+      post("/api/runs/plan", { path, threads: threads ?? undefined, capture, steps, modelId }, optional),
     modelMetadata: (id) => get(`${model(id)}/metadata`, optional),
     runMetadata: (id) => get(`${run(id)}/model-metadata`, optional),
     fields: (id) => get(`${run(id)}/fields`, optional),
@@ -214,7 +214,7 @@ export function createHttpApi(base = ""): Api {
         (
           await post<{ runId: string }>("/api/runs", {
             path,
-            threads,
+            threads: threads ?? undefined,
             capture,
             steps,
             confirmEvict,

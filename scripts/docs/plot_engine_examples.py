@@ -852,14 +852,15 @@ def draw_megatall():
         va="center",
         linespacing=1.5,
     )
-    bars = fig.add_axes((0.45, 0.2, 0.5, 0.58))
+    bars = fig.add_axes((0.49, 0.2, 0.46, 0.58))
     chart(bars)
     bars.grid(axis="y", visible=False)
     times = megatall.published_seconds()
     names = list(times)
     seconds = np.array(list(times.values()))
     y = np.arange(len(names))[::-1]
-    bars.barh(y, seconds, height=0.55, color=[T.opensees, T.strut, T.strut])
+    hybrid = "#008578" if T is LIGHT else "#40c9b1"
+    bars.barh(y, seconds, height=0.55, color=[T.opensees, T.strut, T.strut, hybrid])
     for yi, sec in zip(y, seconds):
         note(
             bars,

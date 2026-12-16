@@ -9,8 +9,14 @@ from std.os import getenv, setenv, unsetenv
 from std.testing import assert_equal, assert_false, assert_true, TestSuite
 
 from solver.assembly.context import SparseStageStorage
+from solver.assembly.stiffness_internal_frame3d import _FiberLayout, FiberThresholds
+from sections.fiber3d import FiberSection3dDef
 from solver.superlu import SuperLUFactors, has_superlu
 from solver.profile import RuntimeProfileMetrics
+from solver.run_case.analysis.transient_nonlinear import (
+    _can_filter_committed_links_in_place,
+    _filter_committed_links,
+)
 from solver.run_case.analysis.transient_sparse import TransientSparseMatrices
 from solver.run_case.input_types import AnalysisInput
 from solver.run_case.linear_solver_backend import (
@@ -206,6 +212,35 @@ def test_flat_constrained_scatter_matches_dof_pair_scatter() raises:
     _same_bits(flat_values, assembler.values)
 
 
+def test_parallel_scatter_preserves_slot_order() raises:
+    var mesh = _Mesh(14, 12, 10)
+    var pattern = SparsePattern()
+    var assembler = mesh.build(pattern)
+    var n = len(mesh.elem_dof_offsets) - 1
+    var matrices = List[Float64](capacity=n * 576)
+    for i in range(n * 576):
+        matrices.append(_fraction(i, 7))
+    for e in range(n):
+        assembler.add_element_matrix_flat(
+            e, mesh.elem_dof_pool, mesh.elem_dof_offsets[e], 24, matrices, e * 576
+        )
+    var reference = assembler.values.copy()
+    var previous = getenv("STRUT_THREADS")
+    for threads in [1, 3, 8]:
+        _use_threads(threads)
+        assembler.zero_matrix()
+        for start in range(0, n, 512):
+            assembler.begin_scatter_batch()
+            assert_true(assembler.batch_active)
+            for e in range(start, min(start + 512, n)):
+                assembler.add_element_matrix_flat(
+                    e, mesh.elem_dof_pool, mesh.elem_dof_offsets[e], 24, matrices, e * 576
+                )
+            assembler.flush_scatter_batch()
+        _same_bits(assembler.values, reference)
+    _restore_threads(previous)
+
+
 def test_value_helpers_match_at_every_thread_count() raises:
     # Above the parallel minimum, and odd, so blocks and SIMD tails both end
     # off a boundary.
@@ -271,6 +306,66 @@ def _sparse_sym_backend(pattern: SparsePattern) raises -> LinearSolverBackend:
     var stage = SparseStageStorage()
     initialize_symbolic_from_pattern(backend, pattern, stage)
     return backend^
+
+
+def test_assembled_effective_restores_tangent_buffers() raises:
+    var pattern = _tridiagonal(19)
+    var count = pattern.nnz()
+    var mats = TransientSparseMatrices(pattern.copy(), SparseAssembler(ElementScatterMap(), count))
+    mats.mass = _symmetric_values(pattern, 1)
+    mats.k_tangent = _symmetric_values(pattern, 2)
+    mats.assembler.values = _symmetric_values(pattern, 3)
+    var frozen = mats.k_tangent.copy()
+    var assembled = mats.assembler.values.copy()
+    var backend = _sparse_sym_backend(pattern)
+    var reference = _sparse_sym_backend(pattern)
+    var metrics = RuntimeProfileMetrics()
+    var rhs = List[Float64](length=pattern.n, fill=1.0)
+    var expected: List[Float64] = []
+    var actual: List[Float64] = []
+    assert_true(mats.factorize_assembled_effective(backend, 0.75, 0.5, False, metrics, 1.0))
+    _same_bits(mats.k_tangent, frozen)
+    _same_bits(mats.assembler.values, assembled)
+    solve(backend, rhs, actual)
+    mats.k_tangent = assembled.copy()
+    assert_true(mats.factorize_effective(reference, 0.75, 0.5, False, metrics, 1.0))
+    solve(reference, rhs, expected)
+    _same_bits(actual, expected)
+
+    # A failed factorization must restore the buffers as well.
+    mats.k_tangent = frozen.copy()
+    zero_values(mats.assembler.values, count)
+    var zero = mats.assembler.values.copy()
+    assert_false(mats.factorize_assembled_effective(backend, 0.0, 0.0, False, metrics, 1.0))
+    _same_bits(mats.k_tangent, frozen)
+    _same_bits(mats.assembler.values, zero)
+
+
+def test_committed_link_filter_clears_overlapping_slots() raises:
+    var pattern = _tridiagonal(3)
+    var count = pattern.nnz()
+    var scatter = ElementScatterMap()
+    scatter.elem_count = 2
+    scatter.elem_slot_start = [0, 2, 4]
+    scatter.slots = [Int32(0), Int32(3), Int32(3), Int32(5)]
+    var mats = TransientSparseMatrices(pattern.copy(), SparseAssembler(scatter^, count))
+    mats.use_k_comm_damp = True
+    mats.k_comm_damp = List[Float64](length=count, fill=0.0)
+    for step in range(3):
+        mats.k_comm = _symmetric_values(pattern, step + 1)
+        mats.k_link_all = List[Float64](length=count, fill=0.0)
+        mats.assembler.tracked_elements = [0, 1] if step % 2 == 0 else [1]
+        if step % 2 == 0:
+            mats.k_link_all[0] = 0.5
+        mats.k_link_all[3] = 0.125
+        mats.k_link_all[5] = -0.25
+        var expected: List[Float64] = []
+        link_filtered_values(expected, mats.k_comm, mats.k_link_all, [])
+        assert_true(_can_filter_committed_links_in_place(mats))
+        _filter_committed_links(mats, True)
+        _same_bits(mats.k_comm_damp, expected)
+        _same_bits(mats.k_link_all, List[Float64](length=count, fill=0.0))
+        assert_true(mats.link_all_clean)
 
 
 def test_sparse_mass_matches_full_newmark() raises:
@@ -434,6 +529,38 @@ def test_superlu_retains_valid_elimination_tree_after_shrink() raises:
     assert_true(factors.solve(rhs, x))
     for i in range(3):
         assert_true(abs(x[i] - Float64(i + 1)) < 1e-13)
+
+
+def test_gpu_fiber_placement() raises:
+    var floors = FiberThresholds(2_000_000, 4_000_000, 4_000_000, 250_000)
+    var sec = FiberSection3dDef()
+    sec.steel02_group_padded_counts = [56, 16]
+    sec.concrete01_group_padded_counts = [64]
+    var mixed = _FiberLayout(sec)
+    mixed.instances = 3720
+    mixed.slots = 136 * mixed.instances
+    assert_false(mixed.eligible("auto", False, floors))
+    assert_true(mixed.eligible("auto", True, floors))
+    floors.overlap = 500_000
+    assert_false(mixed.eligible("auto", True, floors))
+    assert_false(mixed.eligible("steel", True, floors))
+    assert_true(mixed.eligible("all", False, floors))
+    sec.steel02_group_padded_counts = []
+    var concrete = _FiberLayout(sec)
+    concrete.instances = 8192
+    concrete.slots = 64 * concrete.instances
+    assert_false(concrete.eligible("auto", True, floors))
+    concrete.instances = 65536
+    concrete.slots = 64 * concrete.instances
+    assert_true(concrete.eligible("auto", False, floors))
+    var measured = FiberThresholds(100_000, 500_000, 8_000_001, 100_000)
+    assert_true(mixed.eligible("auto", False, measured))
+    measured.concrete01 = 8_000_001
+    assert_false(mixed.eligible("auto", True, measured))
+    assert_false(concrete.eligible("auto", True, measured))
+    assert_true(concrete.eligible("all", False, measured))
+    concrete.slots = 8_000_001
+    assert_false(concrete.eligible("all", True, floors))
 
 
 def main() raises:

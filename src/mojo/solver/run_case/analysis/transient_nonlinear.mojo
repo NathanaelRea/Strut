@@ -1809,6 +1809,20 @@ def _form_sfi_mvlem_newmark_tangents(
     mats.assembler.support_values = support^
 
 
+def _can_filter_committed_links_in_place(mats: TransientSparseMatrices) -> Bool:
+    var count = len(mats.k_comm)
+    return (
+        count > 0
+        and len(mats.k_link_rayleigh) == 0
+        and mats.use_k_comm_damp
+        and mats.assembler.constrained_column_offset < 0
+        and not mats.assembler.buffer_element_assembly
+        and len(mats.k_comm_damp) == count
+        and len(mats.k_link_all) == count
+        and len(mats.assembler.scatter.elem_slot_start) == mats.assembler.scatter.elem_count + 1
+    )
+
+
 def _assemble_link_filter_pair(
     assembly_model: AssemblyModel,
     mut assembly_state: AssemblyState,
@@ -1816,6 +1830,7 @@ def _assemble_link_filter_pair(
     u: List[Float64],
     elem_free_pool: List[Int],
     mut F_link_scratch: List[Float64],
+    track_elements: Bool = False,
 ) -> List[Float64]:
     """Assemble the link tangents for Rayleigh damping and return their support adjustment."""
     ref typed_elements = assembly_model.typed_elements
@@ -1823,6 +1838,12 @@ def _assemble_link_filter_pair(
     ref elem_dof_offsets = assembly_model.elem_dof_offsets
     var support_tangent = mats.assembler.support_values.copy()
     swap(mats.assembler.values, mats.k_link_all)
+    # `_filter_committed_links` reads the elements scattered into k_link_all,
+    # and leaves it all +0.0 when it has cleared them again.
+    mats.assembler.values_are_zero = mats.link_all_clean and len(mats.assembler.values) > 0
+    mats.link_all_clean = False
+    mats.assembler.tracked_elements.clear()
+    mats.assembler.track_elements = track_elements
     assemble_link_stiffness_native(
         assembly_model,
         assembly_state,
@@ -1884,6 +1905,8 @@ def _assemble_link_filter_pair(
             6,
             shell_cache.penalty_matrices[shell_cache.penalty_matrix_index[e]],
         )
+    mats.assembler.track_elements = False
+    mats.assembler.values_are_zero = False
     swap(mats.assembler.values, mats.k_link_all)
     var support_link_all = mats.assembler.support_values.copy()
     swap(mats.assembler.values, mats.k_link_rayleigh)
@@ -1907,6 +1930,32 @@ def _assemble_link_filter_pair(
         support_link_all[i] = mats.assembler.support_values[i] - support_link_all[i]
     mats.assembler.support_values = support_tangent^
     return support_link_all^
+
+
+def _filter_committed_links(mut mats: TransientSparseMatrices, tracked: Bool):
+    """Form the committed damping tangent from the freshly assembled link pair.
+
+    For the tracked path, slots outside the scattered elements receive
+    (k - +0.0) + +0.0. The assembled k is accumulated from +0.0, so it
+    cannot be -0.0. Swap the buffers, then update the scattered slots
+    and clear them for the next assembly. While filtering is active,
+    damping reads k_comm_damp and the next commit replaces k_comm.
+    """
+    if not tracked:
+        link_filtered_values(mats.k_comm_damp, mats.k_comm, mats.k_link_all, mats.k_link_rayleigh)
+        return
+    swap(mats.k_comm_damp, mats.k_comm)
+    for i in range(len(mats.assembler.tracked_elements)):
+        var e = mats.assembler.tracked_elements[i]
+        var first = mats.assembler.scatter.elem_slot_start[e]
+        var last = mats.assembler.scatter.elem_slot_start[e + 1]
+        for p in range(first, last):
+            var s = Int(mats.assembler.scatter.slots[p])
+            # A slot shared by two links is formed once: its second visit
+            # subtracts the cleared +0.0 from a value that is not -0.0.
+            mats.k_comm_damp[s] = (mats.k_comm_damp[s] - mats.k_link_all[s]) + 0.0
+            mats.k_link_all[s] = 0.0
+    mats.link_all_clean = True
 
 
 def _apply_rayleigh_support_adjustment(mut tangent: List[Float64], adjustment: List[Float64]):
@@ -3132,6 +3181,20 @@ def run_transient_nonlinear(
         rayleigh_beta_k_init != 0.0 or need_initial_tangent
     )
     var need_comm_damp_tangent = need_link_rayleigh_filter and rayleigh_beta_k_comm != 0.0
+    # This path consumes a freshly assembled tangent only in the direct
+    # Newton factorization. Algorithms that reuse or transform it copy it.
+    var newton_reads_assembly = (
+        standard_newmark
+        and rayleigh_beta_k == 0.0
+        and not has_weighted_newton
+        and not has_sfi_mvlem_newmark
+        and not matrix_only
+        and not uses_explicit_diagonal
+        and not is_kr_alpha
+        and not local_frame_newmark
+        and not mats.local_quad_newmark
+        and len(mats.source_ordered_elements) == 0
+    )
     var backend = LinearSolverBackend()
     backend.use_band_lapack = (
         (mats.local_quad_newmark or force_beam_band)
@@ -4364,11 +4427,23 @@ def run_transient_nonlinear(
                     )
                     or not tangent_initialized
                 )
+                var use_assembled_tangent = (
+                    newton_reads_assembly
+                    and need_tangent_matrix
+                    and attempt_algorithm_mode == NonlinearAlgorithmMode.Newton
+                    and attempt_algorithm_tag
+                    in [AnalysisAlgorithmTag.Newton, AnalysisAlgorithmTag.NewtonLineSearch]
+                    and acceleration_tangent != NewtonTangent.Initial
+                    and not accelerated
+                    and not bfgs
+                    and not broyden
+                    and not express
+                )
                 if attempt_algorithm_mode == NonlinearAlgorithmMode.Newton:
                     if need_tangent_matrix:
                         if acceleration_tangent == NewtonTangent.Initial:
                             copy_values(mats.k_tangent, acceleration_initial)
-                        else:
+                        elif not use_assembled_tangent:
                             copy_values(mats.k_tangent, mats.assembler.values)
                         if is_weighted_newton(attempt_algorithm_tag):
                             var weights = acceleration_options.tangent_weights(iteration)
@@ -4787,6 +4862,16 @@ def run_transient_nonlinear(
                             mats.pattern,
                             mats.k_effective,
                             runtime_metrics,
+                        ):
+                            break
+                    elif use_assembled_tangent:
+                        if not mats.factorize_assembled_effective(
+                            backend,
+                            tangent_a,
+                            tangent_v,
+                            has_zero_length_dampers,
+                            runtime_metrics,
+                            tangent_u,
                         ):
                             break
                     elif not is_kr_alpha:
@@ -5543,6 +5628,7 @@ def run_transient_nonlinear(
                     False,
                 )
                 if need_comm_damp_tangent:
+                    var track_links = _can_filter_committed_links_in_place(mats)
                     var support_adjustment = _assemble_link_filter_pair(
                         model.assembly,
                         domain.assembly,
@@ -5550,13 +5636,9 @@ def run_transient_nonlinear(
                         u,
                         elem_free_pool,
                         F_link_scratch,
+                        track_elements=track_links,
                     )
-                    link_filtered_values(
-                        mats.k_comm_damp,
-                        mats.k_comm,
-                        mats.k_link_all,
-                        mats.k_link_rayleigh,
-                    )
+                    _filter_committed_links(mats, track_links)
                     _apply_rayleigh_support_adjustment(mats.support_k_comm, support_adjustment)
         profile.open(PROFILE_FRAME_UNIAXIAL_COMMIT_ALL)
         if len(mats.updating_shell_masses) > 0:

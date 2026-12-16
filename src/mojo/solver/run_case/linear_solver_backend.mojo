@@ -2762,7 +2762,9 @@ def _force_refactor_every_solve(backend: LinearSolverBackend) -> Bool:
 
 def initialize_structure(
     mut backend: LinearSolverBackend, analysis: AnalysisInput, free_count: Int
-):
+) raises:
+    if analysis.gpu_requested and free_count < 256:
+        raise Error("GPU backend requires at least 256 free DOFs")
     backend.system_tag = analysis.system_tag
     # Diagonal inverts in place, and GPU factors are not kept on the host.
     backend.reuse.reset()
@@ -2777,8 +2779,6 @@ def initialize_structure(
     backend.profile_single_precision = analysis.system == "SProfileSPD"
     backend.sparse_ldlt.gpu_requested = analysis.gpu_requested
     backend.gpu_required = analysis.gpu_requested
-    if backend.gpu_required and free_count < 256:
-        abort("GPU backend requires at least 256 free DOFs")
     backend.free_count = free_count
     backend.initialized = True
     backend.factorized = False
@@ -3895,7 +3895,9 @@ def _factorize_loaded_unmeasured(
     # OpenSees LAPACK wrappers return 1 - INFO. INFO == 1 leaves X = B.
     backend.lapack_rhs_unchanged = False
     if backend.gpu_required:
-        if not _try_factorize_sparse_ldlt(backend) or not backend.sparse_ldlt.uses_gpu():
+        if not _try_factorize_sparse_ldlt(backend) or not (
+            backend.sparse_ldlt.uses_gpu() or backend.sparse_ldlt.calibrated_cpu()
+        ):
             return False
     elif backend.system_tag == AnalysisSystemTag.Diagonal:
         if backend.diagonal_tolerance_checked:
@@ -3980,6 +3982,8 @@ def _factorize_loaded_unmeasured(
     backend.factorized = True
     if backend.sparse_ldlt_active and backend.sparse_ldlt.uses_gpu():
         metrics.gpu_factorizations += 1
+    elif backend.sparse_ldlt_active and backend.sparse_ldlt.calibrated_cpu():
+        metrics.calibrated_cpu_factorizations += 1
     if metrics.enabled:
         metrics.tangent_factorizations += 1
     _update_active_structure_metrics(backend, metrics)
@@ -4311,9 +4315,13 @@ def _pattern_system_is_symmetric(system_tag: Int) -> Bool:
 
 
 struct _SparseStageCache(Movable):
-    """Retain one CPU LDLT workspace for consecutive stages of a model."""
+    """Retain one LDLT workspace for consecutive stages of a model.
+
+    A GPU workspace also keeps its device context, buffers and schedules.
+    """
 
     var factor: Optional[SparseLDLT]
+    var gpu: Bool
     var pattern: SparsePattern
     var slot_map: List[Int]
     var transpose: List[Int]
@@ -4329,12 +4337,19 @@ struct _SparseStageCache(Movable):
         self.col_start = []
         self.rows = []
         self.threads = 0
+        self.gpu = False
+
+    def release_gpu(mut self):
+        """Free a kept device context that the next stage cannot reuse."""
+        if self.gpu:
+            self = _SparseStageCache()
 
     def restore(mut self, mut backend: LinearSolverBackend, pattern: SparsePattern) -> Bool:
         if not self.factor:
             return False
         if (
             self.threads != solver_thread_count()
+            or self.gpu != backend.gpu_required
             or self.pattern.n != pattern.n
             or not _same_indices(self.pattern.row_start, pattern.row_start)
             or not _same_indices(self.pattern.col_index, pattern.col_index)
@@ -4357,12 +4372,15 @@ struct _SparseStageCache(Movable):
         # The new stage still needs its own numeric factorization.
         backend.sparse_ldlt_state = 1
         _report_sparse_ldlt(backend, len(backend.sparse_row_indices))
+        if self.gpu and getenv("STRUT_VERBOSE") == "1":
+            print("sparse LDLT GPU analysis reused from the previous stage")
         return True
 
     def save(mut self, mut backend: LinearSolverBackend, mut pattern: SparsePattern):
         # The backend gives its symbolic structure and factors to the cache.
         backend.reuse.reset()
         self.threads = solver_thread_count()
+        self.gpu = backend.gpu_required
         swap(self.pattern, pattern)
         swap(self.slot_map, backend.pattern_slot_map)
         swap(self.transpose, backend.pattern_transpose)
@@ -4404,8 +4422,8 @@ def _same_indices(a: List[Int], b: List[Int]) -> Bool:
 def _can_reuse_sparse_stage(backend: LinearSolverBackend, pattern: SparsePattern) -> Bool:
     return (
         backend.system_tag == AnalysisSystemTag.SparseSYM
-        and pattern.nnz() >= 524288
-        and not backend.gpu_required
+        # Device setup dominates a GPU stage at any size.
+        and (backend.gpu_required or pattern.nnz() >= 524288)
         and getenv("STRUT_LDLT_NESDIS") == ""
         and getenv("STRUT_LINEAR_TRACE") == ""
         and getenv("STRUT_DUMP_SPARSE_PATTERN") == ""
@@ -4431,9 +4449,12 @@ def initialize_symbolic_from_pattern(
         abort("linear solver backend pattern size mismatch")
     # The same pattern values can load into a different layout now.
     backend.reuse.reset()
-    if stage_cache.pointer and _can_reuse_sparse_stage(backend, pattern):
+    if stage_cache.pointer:
         var cache = stage_cache.pointer.unsafe_value().unsafe_bitcast[_SparseStageCache]()
-        if cache[].restore(backend, pattern):
+        if not _can_reuse_sparse_stage(backend, pattern):
+            # Free the device before this stage builds its own context.
+            cache[].release_gpu()
+        elif cache[].restore(backend, pattern):
             return
     var n = pattern.n
     var nnz = pattern.nnz()

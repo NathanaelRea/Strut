@@ -45,9 +45,44 @@ from solver.parallel import (
     unsafe_untrack,
 )
 from solver.threads import solver_thread_count
+from std.atomic import Atomic, Ordering
 from std.collections import List
 from std.os import abort
 from std.sys import simd_width_of
+
+
+# Deferred batch scatter (`SparseAssembler.begin_scatter_batch`). A batch is
+# split into at most this many slot blocks per worker; workers claim blocks
+# from a counter, so more blocks even out blocks of unequal work.
+comptime SCATTER_BLOCKS_PER_WORKER = 4
+# Each worker of a batch scatter gets at least this many element matrices.
+comptime SCATTER_BATCH_ELEMENTS_PER_WORKER = 32
+# Smaller matrices scatter on the caller as before.
+comptime SCATTER_BATCH_MINIMUM_VALUES = 262_144
+
+
+@fieldwise_init
+struct _SlotBlock(ImplicitlyCopyable):
+    """Slots `s` with `(s - base) >> shift == part`: what one worker of a
+    batch scatter may write. `row_min[t]` and `row_max[t]` bound the slots of
+    term row `t`."""
+
+    var row_min: Pointer[Int32, ImmUntrackedOrigin]
+    var row_max: Pointer[Int32, ImmUntrackedOrigin]
+    var base: Int
+    var shift: Int
+    var part: Int
+
+    @always_inline
+    def owns(self, slot: Int) -> Bool:
+        return ((slot - self.base) >> self.shift) == self.part
+
+    @always_inline
+    def skips_row(self, term: Int) -> Bool:
+        """True when no slot of term row `term` is in this block."""
+        return ((Int(self.row_max[unsafe_offset=term]) - self.base) >> self.shift) < self.part or (
+            (Int(self.row_min[unsafe_offset=term]) - self.base) >> self.shift
+        ) > self.part
 
 
 trait ElementMatrixSink:
@@ -66,6 +101,17 @@ trait ElementMatrixSink:
         pass
 
     def finish_element_assembly(mut self, elem_dof_offsets: List[Int], elem_free_pool: List[Int]):
+        pass
+
+    def begin_scatter_batch(mut self):
+        """Allow the sink to hold the matrices added until `flush_scatter_batch`.
+
+        Their storage must stay unchanged until that call, which must come
+        before anything else reads or writes the sink.
+        """
+        pass
+
+    def flush_scatter_batch(mut self):
         pass
 
     def configure_copies(mut self, pairs: List[Tuple[Int, Int]], offsets: List[Int]):
@@ -227,12 +273,19 @@ struct ElementScatterMap(Movable):
     var term_free: List[Int]
     var term_coeff: List[Float64]
     var elem_slot_start: List[Int]
+    # Slot indices stay fixed once build_slot_ranges has cached row bounds.
     var slots: List[Int32]
     var unit_terms: Bool
     var elem_unit_terms: List[Bool]
     var elem_column_order: List[Bool]
     var term_local_dof: List[Int32]
     var elem_flat_terms: List[Bool]
+    var slot_ranges_ready: Bool
+    """Set by `build_slot_ranges`, which fills the four lists below."""
+    var term_slot_min: List[Int32]
+    var term_slot_max: List[Int32]
+    var elem_slot_min: List[Int32]
+    var elem_slot_max: List[Int32]
 
     def __init__(out self):
         self.elem_count = 0
@@ -247,6 +300,52 @@ struct ElementScatterMap(Movable):
         self.elem_column_order = []
         self.term_local_dof = []
         self.elem_flat_terms = []
+        self.slot_ranges_ready = False
+        self.term_slot_min = []
+        self.term_slot_max = []
+        self.elem_slot_min = []
+        self.elem_slot_max = []
+
+    def build_slot_ranges(mut self):
+        """Record the lowest and highest slot of every term row and element.
+
+        Term row `t` of element `e` is the slots
+        `slots[elem_slot_start[e] + (t - t_base) * T_e + q]` for all `q`. An
+        element without terms gets the empty range [0, -1].
+        """
+        var term_count = self.dof_term_start[len(self.dof_term_start) - 1]
+        resize_huge(self.term_slot_min, term_count, Int32(0))
+        resize_huge(self.term_slot_max, term_count, Int32(-1))
+        self.elem_slot_min.resize(self.elem_count, Int32(0))
+        self.elem_slot_max.resize(self.elem_count, Int32(-1))
+        var slots = self.slots.unsafe_ptr()
+        for e in range(self.elem_count):
+            var t0 = self.dof_term_start[self.elem_dof_start[e]]
+            var count = self.dof_term_start[self.elem_dof_start[e + 1]] - t0
+            if count == 0:
+                continue
+            var row = slots.unsafe_offset(self.elem_slot_start[e])
+            var elem_low = row[unsafe_offset=0]
+            var elem_high = elem_low
+            for p in range(count):
+                var low = row[unsafe_offset=0]
+                var high = low
+                for q in range(1, count):
+                    var slot = row[unsafe_offset=q]
+                    if slot < low:
+                        low = slot
+                    if slot > high:
+                        high = slot
+                self.term_slot_min[t0 + p] = low
+                self.term_slot_max[t0 + p] = high
+                if low < elem_low:
+                    elem_low = low
+                if high > elem_high:
+                    elem_high = high
+                row = row.unsafe_offset(count)
+            self.elem_slot_min[e] = elem_low
+            self.elem_slot_max[e] = elem_high
+        self.slot_ranges_ready = True
 
 
 struct NullMatrixSink(ElementMatrixSink, Movable):
@@ -329,6 +428,17 @@ struct SparseAssembler(ElementMatrixSink, Movable):
     var tangent_scratch: List[List[Float64]]
     var element_assembly_order: List[Int]
     var buffer_element_assembly: Bool
+    # While `track_elements` is set, every element scattered into `values` is
+    # appended to `tracked_elements`, so a caller can visit the slots it wrote.
+    var track_elements: Bool
+    var tracked_elements: List[Int]
+    # Set by a caller that knows every value is already +0.0. The next
+    # `zero_matrix` then leaves `values` alone and clears the flag.
+    var values_are_zero: Bool
+    var batch_active: Bool
+    """Between begin_scatter_batch and flush_scatter_batch, when the batch is deferred."""
+    var batch_elems: List[Int]
+    var batch_matrices: List[Pointer[Float64, ImmUntrackedOrigin]]
 
     def __init__(out self, var scatter: ElementScatterMap, nnz: Int):
         self.scatter = scatter^
@@ -351,6 +461,118 @@ struct SparseAssembler(ElementMatrixSink, Movable):
         self.tangent_scratch = []
         self.element_assembly_order = []
         self.buffer_element_assembly = False
+        self.track_elements = False
+        self.tracked_elements = []
+        self.values_are_zero = False
+        self.batch_active = False
+        self.batch_elems = []
+        self.batch_matrices = []
+
+    def begin_scatter_batch(mut self):
+        """Defer the pattern-value scatter of the matrices added from here on.
+
+        Everything else an added matrix updates (captures, support columns) is
+        still done as it is added. Sinks that buffer whole element matrices or
+        keep constrained columns in `values` scatter immediately as before.
+        """
+        if (
+            self.batch_active
+            or self.buffer_element_assembly
+            or self.constrained_column_offset >= 0
+            or len(self.values) < SCATTER_BATCH_MINIMUM_VALUES
+        ):
+            return
+        if not self.scatter.slot_ranges_ready:
+            self.scatter.build_slot_ranges()
+        self.batch_active = True
+
+    def flush_scatter_batch(mut self):
+        """Scatter the deferred matrices, on several workers when it pays.
+
+        The slot range the batch touches is cut into equal blocks. A worker
+        that claims a block visits the batch in the order the matrices were
+        added and writes only the slots of its block, so every slot receives
+        the same contributions in the same order as in the immediate scatter,
+        whatever the worker count. Call it from the thread that owns the
+        sweep, with no other batch of that thread's pool running.
+        """
+        self._flush_scatter_batch(True)
+
+    def _flush_scatter_batch(mut self, parallel: Bool):
+        if not self.batch_active:
+            return
+        self.batch_active = False
+        var count = len(self.batch_elems)
+        if count == 0:
+            return
+        var elems = unsafe_untrack(self.batch_elems.unsafe_ptr())
+        var matrices = unsafe_untrack(self.batch_matrices.unsafe_ptr())
+        var values = unsafe_untrack(self.values.unsafe_ptr())
+        var dof_start = unsafe_untrack(self.scatter.elem_dof_start.unsafe_ptr())
+        var elem_min = unsafe_untrack(self.scatter.elem_slot_min.unsafe_ptr())
+        var elem_max = unsafe_untrack(self.scatter.elem_slot_max.unsafe_ptr())
+        var row_min = unsafe_untrack(self.scatter.term_slot_min.unsafe_ptr())
+        var row_max = unsafe_untrack(self.scatter.term_slot_max.unsafe_ptr())
+        var scatter = unsafe_untrack(Pointer(to=self.scatter))
+
+        var workers = min(
+            solver_thread_count(), count // SCATTER_BATCH_ELEMENTS_PER_WORKER
+        ) if parallel else 1
+        var low = 0
+        var shift = 0
+        var blocks = 1
+        if workers > 1:
+            low = Int(elem_min[unsafe_offset=elems[unsafe_offset=0]])
+            var high = Int(elem_max[unsafe_offset=elems[unsafe_offset=0]])
+            for i in range(1, count):
+                var e = elems[unsafe_offset=i]
+                low = min(low, Int(elem_min[unsafe_offset=e]))
+                high = max(high, Int(elem_max[unsafe_offset=e]))
+            var limit = workers * SCATTER_BLOCKS_PER_WORKER
+            while ((high - low) >> shift) >= limit:
+                shift += 1
+            blocks = ((high - low) >> shift) + 1
+        if blocks < 2:
+            var everything = _SlotBlock(row_min, row_max, 0, 0, 0)
+            for i in range(count):
+                var e = elems[unsafe_offset=i]
+                _scatter_element_values[False](
+                    scatter[],
+                    e,
+                    dof_start[unsafe_offset=e + 1] - dof_start[unsafe_offset=e],
+                    matrices[unsafe_offset=i],
+                    values,
+                    everything,
+                )
+        else:
+            # Tracked pointer: the counter must live until the join.
+            var claimed = Int64(0)
+            var cursor = Pointer(to=claimed)
+
+            def run(worker: Int) {imm}:
+                var part = Int(Atomic[Int64].fetch_add[ordering=Ordering.RELAXED](cursor, Int64(1)))
+                while part < blocks:
+                    var block = _SlotBlock(row_min, row_max, low, shift, part)
+                    for i in range(count):
+                        var e = elems[unsafe_offset=i]
+                        var first = (Int(elem_min[unsafe_offset=e]) - low) >> shift
+                        var last = (Int(elem_max[unsafe_offset=e]) - low) >> shift
+                        if part < first or part > last:
+                            continue
+                        var dof_count = dof_start[unsafe_offset=e + 1] - dof_start[unsafe_offset=e]
+                        if first == last:
+                            _scatter_element_values[False](
+                                scatter[], e, dof_count, matrices[unsafe_offset=i], values, block
+                            )
+                        else:
+                            _scatter_element_values[True](
+                                scatter[], e, dof_count, matrices[unsafe_offset=i], values, block
+                            )
+                    part = Int(Atomic[Int64].fetch_add[ordering=Ordering.RELAXED](cursor, Int64(1)))
+
+            strut_parallelize(run, min(workers, blocks))
+        self.batch_elems.clear()
+        self.batch_matrices.clear()
 
     def exclude_frame_from_damping(mut self, e: Int, width: Int):
         if len(self.frame_damping_index) == 0:
@@ -470,7 +692,10 @@ struct SparseAssembler(ElementMatrixSink, Movable):
         self.copy_offsets = offsets.copy() if len(pairs) != 0 else List[Int]()
 
     def zero_matrix(mut self):
-        zero_values(self.values, len(self.values))
+        if self.values_are_zero:
+            self.values_are_zero = False
+        else:
+            zero_values(self.values, len(self.values))
         if self.capture_element_rayleigh:
             for i in range(len(self.element_rayleigh_tangents)):
                 ref target = self.element_rayleigh_tangents[i]
@@ -497,6 +722,11 @@ struct SparseAssembler(ElementMatrixSink, Movable):
         dof_count: Int,
         k_elem: List[List[Float64]],
     ):
+        if self.batch_active:
+            # Preserve element order without re-entering the worker pool.
+            # Workers may already be evaluating the following batch.
+            self._flush_scatter_batch(False)
+            self.batch_active = True
         self._add_element_matrix(elem_index, elem_free_pool, free_offset, dof_count, k_elem)
         for i in range(len(self.generic_copies)):
             var pair = self.generic_copies[i]
@@ -527,6 +757,8 @@ struct SparseAssembler(ElementMatrixSink, Movable):
                 for col in range(dof_count):
                     self.tangent_scratch[elem_index][row * dof_count + col] += k_elem[row][col]
             return
+        if self.track_elements:
+            self.tracked_elements.append(elem_index)
         if len(self.frame_damping_index) != 0:
             var storage = self.frame_damping_index[elem_index]
             if storage >= 0:
@@ -670,6 +902,8 @@ struct SparseAssembler(ElementMatrixSink, Movable):
             for i in range(dof_count * dof_count):
                 self.tangent_scratch[elem_index][i] += matrix[unsafe_offset=i]
             return
+        if self.track_elements:
+            self.tracked_elements.append(elem_index)
         if len(self.frame_damping_index) != 0:
             var storage = self.frame_damping_index[elem_index]
             if storage >= 0:
@@ -705,89 +939,146 @@ struct SparseAssembler(ElementMatrixSink, Movable):
                         self.add_support_entry(
                             dof0 + a, col, matrix[unsafe_offset=a * dof_count + b]
                         )
-        var elem_slot = self.scatter.elem_slot_start[elem_index]
-        var slots = self.scatter.slots.unsafe_ptr().unsafe_offset(elem_slot)
-        var values = self.values.unsafe_ptr()
-        var terms = self.scatter.dof_term_start.unsafe_ptr().unsafe_offset(dof0)
-        if self.scatter.elem_unit_terms[elem_index]:
-            if (
-                len(self.scatter.elem_column_order) > 0
-                and self.scatter.elem_column_order[elem_index]
-            ):
-                for b in range(dof_count):
-                    var tb = terms[unsafe_offset=b]
-                    if tb == terms[unsafe_offset=b + 1]:
-                        continue
-                    for a in range(dof_count):
-                        var ta = terms[unsafe_offset=a]
-                        if ta != terms[unsafe_offset=a + 1]:
-                            var slot = slots[unsafe_offset=(ta - t_base) * t_count + tb - t_base]
-                            values[unsafe_offset=Int(slot)] += matrix[
-                                unsafe_offset=a * dof_count + b
-                            ]
-                return
+        if self.batch_active:
+            # The matrix stays in place until flush_scatter_batch.
+            if t_count > 0:
+                self.batch_elems.append(elem_index)
+                self.batch_matrices.append(matrix.as_imm().unsafe_origin_cast[ImmUntrackedOrigin]())
+            return
+        _scatter_element_values[False](
+            self.scatter,
+            elem_index,
+            dof_count,
+            matrix,
+            unsafe_untrack(self.values.unsafe_ptr()),
+            _SlotBlock(
+                Pointer[Int32, ImmUntrackedOrigin].unsafe_dangling(),
+                Pointer[Int32, ImmUntrackedOrigin].unsafe_dangling(),
+                0,
+                0,
+                0,
+            ),
+        )
+
+
+@always_inline
+def _scatter_element_values[
+    filtered: Bool
+](
+    scatter: ElementScatterMap,
+    elem_index: Int,
+    dof_count: Int,
+    matrix: Pointer[Float64, _],
+    values: Pointer[Float64, MutUntrackedOrigin],
+    block: _SlotBlock,
+):
+    """Add one row-major element matrix to the pattern values.
+
+    With `filtered`, only the slots of `block` are written, in the same order
+    as without it. The immediate scatter and both batch paths share this
+    code, so a slot sums its contributions identically in each.
+    """
+    var dof0 = scatter.elem_dof_start[elem_index]
+    var terms = scatter.dof_term_start.unsafe_ptr().unsafe_offset(dof0)
+    var t_base = terms[unsafe_offset=0]
+    var t_count = terms[unsafe_offset=dof_count] - t_base
+    var slots = scatter.slots.unsafe_ptr().unsafe_offset(scatter.elem_slot_start[elem_index])
+    if scatter.elem_unit_terms[elem_index]:
+        if len(scatter.elem_column_order) > 0 and scatter.elem_column_order[elem_index]:
+            for b in range(dof_count):
+                var tb = terms[unsafe_offset=b]
+                if tb == terms[unsafe_offset=b + 1]:
+                    continue
+                for a in range(dof_count):
+                    var ta = terms[unsafe_offset=a]
+                    if ta != terms[unsafe_offset=a + 1]:
+                        var slot = Int(slots[unsafe_offset=(ta - t_base) * t_count + tb - t_base])
+
+                        comptime if filtered:
+                            if not block.owns(slot):
+                                continue
+                        values[unsafe_offset=slot] += matrix[unsafe_offset=a * dof_count + b]
+            return
+
+        comptime if not filtered:
             if t_count == dof_count:
                 # Every local DOF is active. The row-major slots and matrix
                 # entries have the same layout, including repeated equations.
                 for i in range(dof_count * dof_count):
                     values[unsafe_offset=Int(slots[unsafe_offset=i])] += matrix[unsafe_offset=i]
                 return
-            for a in range(dof_count):
-                var ta = terms[unsafe_offset=a]
-                if ta == terms[unsafe_offset=a + 1]:
-                    continue
-                var row_slots = slots.unsafe_offset((ta - t_base) * t_count)
-                var row_values = matrix.unsafe_offset(a * dof_count)
-                for b in range(dof_count):
-                    var tb = terms[unsafe_offset=b]
-                    if tb != terms[unsafe_offset=b + 1]:
-                        values[
-                            unsafe_offset=Int(row_slots[unsafe_offset=tb - t_base])
-                        ] += row_values[unsafe_offset=b]
-            return
-
-        # Constrained element: expand each local DOF into its reduced terms.
-        var coeff = self.scatter.term_coeff.unsafe_ptr()
-        if (
-            elem_index < len(self.scatter.elem_flat_terms)
-            and self.scatter.elem_flat_terms[elem_index]
-        ):
-            # Term pairs in row-major order. A slot's contributions arrive in
-            # the same order as in the DOF-pair loop below because no DOF
-            # repeats an equation, and each product keeps its association.
-            var term_coeff = coeff.unsafe_offset(t_base)
-            var term_dof = self.scatter.term_local_dof.unsafe_ptr().unsafe_offset(t_base)
-            for p in range(t_count):
-                var ca = term_coeff[unsafe_offset=p]
-                var row_values = matrix.unsafe_offset(Int(term_dof[unsafe_offset=p]) * dof_count)
-                var row_slots = slots.unsafe_offset(p * t_count)
-                for q in range(t_count):
-                    var ca_value = ca * row_values[unsafe_offset=Int(term_dof[unsafe_offset=q])]
-                    values[unsafe_offset=Int(row_slots[unsafe_offset=q])] += (
-                        ca_value * term_coeff[unsafe_offset=q]
-                    )
-            return
         for a in range(dof_count):
-            var ta0 = terms[unsafe_offset=a]
-            var ta1 = terms[unsafe_offset=a + 1]
-            if ta0 == ta1:
+            var ta = terms[unsafe_offset=a]
+            if ta == terms[unsafe_offset=a + 1]:
                 continue
+
+            comptime if filtered:
+                if block.skips_row(ta):
+                    continue
+            var row_slots = slots.unsafe_offset((ta - t_base) * t_count)
             var row_values = matrix.unsafe_offset(a * dof_count)
             for b in range(dof_count):
-                var tb0 = terms[unsafe_offset=b]
-                var tb1 = terms[unsafe_offset=b + 1]
-                if tb0 == tb1:
+                var tb = terms[unsafe_offset=b]
+                if tb != terms[unsafe_offset=b + 1]:
+                    var slot = Int(row_slots[unsafe_offset=tb - t_base])
+
+                    comptime if filtered:
+                        if not block.owns(slot):
+                            continue
+                    values[unsafe_offset=slot] += row_values[unsafe_offset=b]
+        return
+
+    # Constrained element: expand each local DOF into its reduced terms.
+    var coeff = scatter.term_coeff.unsafe_ptr()
+    if elem_index < len(scatter.elem_flat_terms) and scatter.elem_flat_terms[elem_index]:
+        # Term pairs in row-major order. A slot's contributions arrive in
+        # the same order as in the DOF-pair loop below because no DOF
+        # repeats an equation, and each product keeps its association.
+        var term_coeff = coeff.unsafe_offset(t_base)
+        var term_dof = scatter.term_local_dof.unsafe_ptr().unsafe_offset(t_base)
+        for p in range(t_count):
+            comptime if filtered:
+                if block.skips_row(t_base + p):
                     continue
-                var value = row_values[unsafe_offset=b]
-                for ta in range(ta0, ta1):
-                    var ca_value = coeff[unsafe_offset=ta] * value
-                    var row_slots = slots.unsafe_offset((ta - t_base) * t_count).unsafe_offset(
-                        -(t_base)
-                    )
-                    for tb in range(tb0, tb1):
-                        values[unsafe_offset=Int(row_slots[unsafe_offset=tb])] += (
-                            ca_value * coeff[unsafe_offset=tb]
-                        )
+            var ca = term_coeff[unsafe_offset=p]
+            var row_values = matrix.unsafe_offset(Int(term_dof[unsafe_offset=p]) * dof_count)
+            var row_slots = slots.unsafe_offset(p * t_count)
+            for q in range(t_count):
+                var slot = Int(row_slots[unsafe_offset=q])
+
+                comptime if filtered:
+                    if not block.owns(slot):
+                        continue
+                var ca_value = ca * row_values[unsafe_offset=Int(term_dof[unsafe_offset=q])]
+                values[unsafe_offset=slot] += ca_value * term_coeff[unsafe_offset=q]
+        return
+    for a in range(dof_count):
+        var ta0 = terms[unsafe_offset=a]
+        var ta1 = terms[unsafe_offset=a + 1]
+        if ta0 == ta1:
+            continue
+        var row_values = matrix.unsafe_offset(a * dof_count)
+        for b in range(dof_count):
+            var tb0 = terms[unsafe_offset=b]
+            var tb1 = terms[unsafe_offset=b + 1]
+            if tb0 == tb1:
+                continue
+            var value = row_values[unsafe_offset=b]
+            for ta in range(ta0, ta1):
+                comptime if filtered:
+                    if block.skips_row(ta):
+                        continue
+                var ca_value = coeff[unsafe_offset=ta] * value
+                var row_slots = slots.unsafe_offset((ta - t_base) * t_count).unsafe_offset(
+                    -(t_base)
+                )
+                for tb in range(tb0, tb1):
+                    var slot = Int(row_slots[unsafe_offset=tb])
+
+                    comptime if filtered:
+                        if not block.owns(slot):
+                            continue
+                    values[unsafe_offset=slot] += ca_value * coeff[unsafe_offset=tb]
 
 
 def _build_flat_terms(mut scatter: ElementScatterMap, elem_dof_offsets: List[Int]):

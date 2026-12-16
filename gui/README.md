@@ -241,6 +241,17 @@ The real engine is `$STRUT_BIN`, else this checkout's `build/strut/strut`, else
 `--root DIR` to add your own scripts to the catalog. The default roots include
 `tests/fixtures/openseespy` when present.
 
+With the [GPU extra](../docs/gpu.md), launch the installed GUI with
+`STRUT_BACKEND=gpu strut gui model.tcl`. The run log shows compilation and
+calibration as they start on a cache miss. Opening a model, finding a Python
+interpreter and previewing materials use the CPU. To prepare before a run,
+set the same `STRUT_THREADS` as the job and run `strut --check-gpu`.
+
+During calibration the run log shows the
+[base worker count and initial GPU budget](../docs/gpu.md#worker-and-partition-calibration).
+Clear **Solver threads** under **Configure run** to restore automatic worker
+selection. With two or more workers, Strut can still compare GPU partitions at a fixed count.
+
 For OpenSeesPy scripts, set `--python PATH` or `STRUT_PYTHON` to an interpreter
 that imports `strut.opensees`. Otherwise the launcher checks its current
 interpreter, then the interpreter associated with the `strut` launcher on

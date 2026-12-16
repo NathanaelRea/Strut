@@ -1,6 +1,8 @@
 """Geometry and workspace owned by one loaded model."""
 
 from materials.asd_concrete_3d import asd_characteristic_length
+from solver.parallel import unsafe_untrack, strut_parallelize
+from solver.threads import element_worker_count
 
 from elements.shell_mitc9 import (
     SHELL9_DOFS,
@@ -49,6 +51,7 @@ from sections.shell_layered import ShellNDLayerState, apply_layered_shell_temper
 from sections.thermal_profile2d import ThermalProfile2d
 from tag_types import ElementLoadTypeTag
 from std.os import abort
+from solver.assembly.shell_plan import ShellPlan
 from materials import UniMaterialDef, UniMaterialState
 from sections import LayeredShellSectionDef, layered_shell_set_trial_from_offset
 from sections.shell_rebar_bank import ShellRebarBank, ShellRebarStates
@@ -114,6 +117,7 @@ struct ShellAssemblyCache(Movable):
     integration point and concrete layer. Workers update their slices in place.
     """
 
+    var gpu_shells: ShellPlan
     var entry_by_element: List[Int]
     var thermal_elements: List[ThermalShellElementState]
     var entries: List[ShellAssemblyEntry]
@@ -139,6 +143,7 @@ struct ShellAssemblyCache(Movable):
     var has_nonlinear_asd_drilling: Bool
 
     def __init__(out self):
+        self.gpu_shells = ShellPlan()
         self.entry_by_element = []
         self.thermal_elements = []
         self.entries = []
@@ -200,10 +205,53 @@ struct ShellAssemblyCache(Movable):
                 Pointer(to=force[0]),
             )
 
+    def prepare_device(
+        mut self,
+        elements: List[Int],
+        sections: List[LayeredShellSectionDef],
+        definitions: List[UniMaterialDef],
+    ) raises:
+        self.gpu_shells.pending = False
+        if (
+            self.has_alternative_shells
+            or self.thermal_elements
+            or not elements
+            or len(elements) != len(self.entries)
+        ):
+            return
+        var ids = List[Int]()
+        for i in range(len(elements)):
+            ref entry = self.entries[i]
+            if (
+                self.entry_by_element[elements[i]] != i
+                or entry.section < 0
+                or entry.dof_count != 24
+                or entry.offset != i * 4 * SHELL4_POINT_SIZE
+            ):
+                return
+            ids.append(entry.section)
+        self.gpu_shells.prepare(ids, sections, definitions)
+        self.rebars.device_owned = self.gpu_shells.active()
+
     def commit_layered_states(mut self):
         """Commit every ConcreteS trial state. Rebar states commit with the uniaxial list."""
-        for i in range(len(self.concrete_states)):
-            self.concrete_states[i].commit()
+        self.gpu_shells.store[True]()
+        if self.gpu_shells.active():
+            return
+        var count = len(self.concrete_states)
+        if count:
+            var threads = 0
+            var workers = element_worker_count(count, count, 16384, threads)
+            var states = unsafe_untrack(self.concrete_states.unsafe_ptr())
+
+            def commit_points(w: Int) {imm}:
+                for i in range(count * w // workers, count * (w + 1) // workers):
+                    states[unsafe_offset=i].commit()
+
+            if workers == 1:
+                commit_points(0)
+            else:
+                strut_parallelize(commit_points, workers)
         for i in range(len(self.j2_states)):
             self.j2_states[i].commit()
         for i in range(len(self.nonlinear)):
@@ -348,6 +396,8 @@ struct ShellAssemblyCache(Movable):
                 )
 
     def revert_trial(mut self):
+        if self.gpu_shells.active():
+            self.gpu_shells.store[False]()
         for i in range(len(self.j2_states)):
             self.j2_states[i].revert_trial()
         for i in range(len(self.nonlinear)):

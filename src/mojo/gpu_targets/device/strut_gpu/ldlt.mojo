@@ -3,20 +3,31 @@
 from max.gpu import WARP_SIZE, block_idx, thread_idx
 from max.gpu.host import DeviceBuffer, DeviceContext, DeviceGraph, DeviceGraphBuilder
 from max.gpu.sync import barrier
+from max.gpu.primitives import warp
+from solver.huge_pages import make_huge_list
 from solver.panel_update import PanelUpdate
 from std.atomic import Atomic, Ordering
 from std.collections import Array, List
 from std.math import fma, isfinite
 from std.memory import AddressSpace, unsafe_stack_allocation
-from std.os import getenv
+from std.os import getenv, abort
 
 comptime _THREADS = 128
 comptime _UPDATE_COLUMNS = 4
 comptime _PIVOTS = 16
 comptime _TILE_ROWS = 32
 comptime _TILE_COLS = 16
+comptime _SCATTER_ROWS = 32
+comptime _SCATTER_SEGMENTS = _THREADS // _SCATTER_ROWS
 
-comptime _ADD_UPDATES = 0
+# A source update uses shared-memory tiles only when it fills them well.
+comptime _DENSE_MIN_PIVOTS = 16
+comptime _DENSE_MIN_COLUMNS = 12
+comptime _DENSE_MIN_ROWS = 64
+# Entries of a _PIVOTS-square tile that each thread of a workgroup owns.
+comptime _TILE_SLOTS = _PIVOTS * _PIVOTS // _THREADS
+
+comptime _SCATTER_UPDATES = 0
 comptime _FACTOR = 1
 comptime _SOLVE_ROWS = 2
 comptime _UPDATE_TAIL = 3
@@ -83,6 +94,40 @@ def _int32_list(values: List[Int]) -> List[Int32]:
     return result^
 
 
+def _row_maxima(
+    n: Int32,
+    starts: Pointer[Int32, MutAnyOrigin],
+    order: Pointer[Int32, MutAnyOrigin],
+    transpose: Pointer[Int32, MutAnyOrigin],
+    indices: Pointer[Int32, MutAnyOrigin],
+    values: Pointer[Float64, MutAnyOrigin],
+    scale: Pointer[Float64, MutAnyOrigin],
+    status: Pointer[Int32, MutAnyOrigin],
+):
+    # Each warp reads one column of the stored lower triangle and the
+    # incident entries from the transpose. Return scales in pivot order.
+    var row = (block_idx.x * _THREADS + thread_idx.x) // WARP_SIZE
+    if row >= Int(n):
+        return
+    var lane = thread_idx.x % WARP_SIZE
+    var col = Int(order[unsafe_offset=row])
+    var largest = Float64(0.0)
+    for i in range(
+        Int(starts[unsafe_offset=col]) + lane, Int(starts[unsafe_offset=col + 1]), WARP_SIZE
+    ):
+        var x = abs(values[unsafe_offset=i])
+        if not isfinite(x):
+            _ = Atomic[Int32].fetch_add[ordering=Ordering.RELAXED](status, 1)
+        largest = max(largest, x)
+    for j in range(
+        Int(transpose[unsafe_offset=row]) + lane, Int(transpose[unsafe_offset=row + 1]), WARP_SIZE
+    ):
+        largest = max(largest, abs(values[unsafe_offset=Int(indices[unsafe_offset=j])]))
+    largest = warp.max(largest)
+    if lane == 0:
+        scale[unsafe_offset=row] = largest
+
+
 def _scatter_values(
     count: Int32,
     input: Pointer[UInt32, MutAnyOrigin],
@@ -97,78 +142,63 @@ def _scatter_values(
         ]
 
 
-@always_inline
-def _find_row(rows: Pointer[Int32, MutAnyOrigin], first: Int, end: Int, row: Int) -> Int:
-    var lo = first
-    var hi = end
-    var first_row = Int(rows[unsafe_offset=first])
-    var last_row = Int(rows[unsafe_offset=end - 1])
-    if row < first_row or row > last_row:
-        return -1
-    if last_row - first_row == end - first - 1:
-        return first + row - first_row
-    while lo < hi:
-        var mid = lo + (hi - lo) // 2
-        if Int(rows[unsafe_offset=mid]) < row:
-            lo = mid + 1
-        else:
-            hi = mid
-    return lo if lo < end and Int(rows[unsafe_offset=lo]) == row else -1
-
-
-def _add_updates(
+def _scatter_updates(
     jobs: Pointer[Int32, MutAnyOrigin],
     offset: Int32,
     panels: Pointer[Int32, MutAnyOrigin],
     rows: Pointer[Int32, MutAnyOrigin],
     columns: Pointer[Int32, MutAnyOrigin],
     updates: Pointer[Int32, MutAnyOrigin],
+    destinations: Pointer[Int32, MutAnyOrigin],
     factor: Pointer[Float64, MutAnyOrigin],
 ):
-    var job = jobs.unsafe_offset(Int(offset) + 5 * block_idx.x)
-    var panel = panels.unsafe_offset(4 * Int(job[unsafe_offset=0]))
-    var end = Int(panel[unsafe_offset=1])
-    var row_start = Int(panel[unsafe_offset=2])
-    var row_offset = Int(job[unsafe_offset=2]) + thread_idx.x
-    if row_offset >= end + Int(panel[unsafe_offset=3]) - row_start:
-        return
-    var row = row_offset if row_offset < end else Int(
-        rows[unsafe_offset=row_start + row_offset - end]
+    # Each lane segment owns one source update, one group of its columns and
+    # a run of its rows. Every lane is a row the source really holds, so no
+    # lane searches for a row or waits on an update that misses it.
+    var lane = thread_idx.x
+    var job = jobs.unsafe_offset(
+        Int(offset) + 3 * (_SCATTER_SEGMENTS * block_idx.x + lane // _SCATTER_ROWS)
     )
+    var update_index = Int(job[unsafe_offset=0])
+    if update_index < 0:
+        return
+    var update = updates.unsafe_offset(update_index)
+    var source = panels.unsafe_offset(4 * Int(update[unsafe_offset=0]))
+    var row = Int(job[unsafe_offset=2]) + lane % _SCATTER_ROWS
+    if row >= Int(source[unsafe_offset=3]):
+        return
+    var first = Int(update[unsafe_offset=1])
+    var split = Int(update[unsafe_offset=2])
     var col_base = Int(job[unsafe_offset=1])
+    var source_end = Int(source[unsafe_offset=1])
+    var external = source_end - Int(source[unsafe_offset=2])
     var value = Array[Float64, _UPDATE_COLUMNS](fill=0.0)
-    var destination = Array[Int, _UPDATE_COLUMNS](fill=-1)
 
+    # Columns past the split reread the last one, which keeps this loop free
+    # of branches. Their sums are never stored.
+    for k in range(Int(source[unsafe_offset=0]), source_end):
+        var diag = Int(columns[unsafe_offset=k])
+        var base = diag + external - k
+        var d = -factor[unsafe_offset=diag]
+        var left = factor[unsafe_offset=base + row]
+
+        comptime for i in range(_UPDATE_COLUMNS):
+            value[i] = fma(
+                d * factor[unsafe_offset=base + min(col_base + i, split - 1)], left, value[i]
+            )
+
+    var map_start = Int(update[unsafe_offset=3])
+    var dest_row = Int(destinations[unsafe_offset=map_start + row - first])
+
+    # Different source panels may share a destination.
     comptime for i in range(_UPDATE_COLUMNS):
         var col = col_base + i
-        if col < end and col <= row_offset:
-            destination[i] = Int(columns[unsafe_offset=col]) + row_offset - col
-            value[i] = factor[unsafe_offset=destination[i]]
-
-    # A workgroup owns these destinations. It can accumulate all incoming
-    # contributions in registers without global floating-point atomics.
-    for u in range(Int(job[unsafe_offset=3]), Int(job[unsafe_offset=4]), 2 + _UPDATE_COLUMNS):
-        var source = panels.unsafe_offset(4 * Int(updates[unsafe_offset=u]))
-        var slot = _find_row(
-            rows, Int(updates[unsafe_offset=u + 1]), Int(source[unsafe_offset=3]), row
-        )
-        if slot < 0:
-            continue
-        var external = Int(source[unsafe_offset=1]) - Int(source[unsafe_offset=2])
-        for k in range(Int(source[unsafe_offset=0]), Int(source[unsafe_offset=1])):
-            var diag = Int(columns[unsafe_offset=k])
-            var base = diag + external - k
-            var d = -factor[unsafe_offset=diag]
-            var left = factor[unsafe_offset=base + slot]
-
-            comptime for i in range(_UPDATE_COLUMNS):
-                var col_slot = Int(updates[unsafe_offset=u + 2 + i])
-                if destination[i] >= 0 and col_slot >= 0:
-                    value[i] = fma(d * factor[unsafe_offset=base + col_slot], left, value[i])
-
-    comptime for i in range(_UPDATE_COLUMNS):
-        if destination[i] >= 0:
-            factor[unsafe_offset=destination[i]] = value[i]
+        if col < split and col <= row:
+            var dest_col = Int(rows[unsafe_offset=col])
+            var entry = Int(columns[unsafe_offset=dest_col]) + dest_row - dest_col
+            _ = Atomic[Float64].fetch_add[ordering=Ordering.RELAXED](
+                factor.unsafe_offset(entry), value[i]
+            )
 
 
 def _add_dense_updates(
@@ -261,6 +291,61 @@ def _factor_pivots(
     var row_end = Int(job[unsafe_offset=2])
     var lane = thread_idx.x
     var shared_pivot = unsafe_stack_allocation[1, Float64, address_space=AddressSpace.SHARED]()
+    var tile = unsafe_stack_allocation[
+        _PIVOTS * _PIVOTS, Float64, address_space=AddressSpace.SHARED
+    ]()
+    var thresholds = unsafe_stack_allocation[_PIVOTS, Float64, address_space=AddressSpace.SHARED]()
+    var tile_rows = row_end - first
+    if tile_rows <= _PIVOTS:
+        # The whole panel fits one tile. Each thread keeps its entries in
+        # registers and publishes only the next pivot column, so a pivot
+        # costs one barrier and no global memory access.
+        var width = end - first
+        var r = lane % _PIVOTS
+        var value = Array[Float64, _TILE_SLOTS](fill=0.0)
+        var entry = Array[Int, _TILE_SLOTS](fill=-1)
+
+        comptime for i in range(_TILE_SLOTS):
+            var c = lane // _PIVOTS + i * (_THREADS // _PIVOTS)
+            if c < width and c <= r and r < tile_rows:
+                entry[i] = Int(columns[unsafe_offset=first + c]) + r - c
+                value[i] = factor[unsafe_offset=entry[i]]
+                if c == 0:
+                    tile[unsafe_offset=r] = value[i]
+        if lane < width:
+            thresholds[unsafe_offset=lane] = max(1e-300, 1e-14 * scale[unsafe_offset=first + lane])
+        barrier()
+
+        for k in range(width):
+            var pivot = tile[unsafe_offset=k * _PIVOTS + k]
+            # Every thread sees the same pivot, so they all stop together.
+            if not isfinite(pivot) or abs(pivot) <= thresholds[unsafe_offset=k]:
+                if lane == 0:
+                    _ = Atomic[Int32].fetch_add[ordering=Ordering.RELAXED](status, 1)
+                break
+            var reciprocal = 1.0 / pivot
+
+            comptime for i in range(_TILE_SLOTS):
+                var c = lane // _PIVOTS + i * (_THREADS // _PIVOTS)
+                if entry[i] >= 0:
+                    if c == k:
+                        if r > k:
+                            value[i] *= reciprocal
+                    elif c > k:
+                        var weight = -pivot * (tile[unsafe_offset=k * _PIVOTS + c] * reciprocal)
+                        value[i] = fma(
+                            weight, tile[unsafe_offset=k * _PIVOTS + r] * reciprocal, value[i]
+                        )
+                        if c == k + 1:
+                            tile[unsafe_offset=c * _PIVOTS + r] = value[i]
+            if k + 1 < width:
+                barrier()
+
+        comptime for i in range(_TILE_SLOTS):
+            if entry[i] >= 0:
+                factor[unsafe_offset=entry[i]] = value[i]
+        return
+
     for col in range(first, end):
         var diag = Int(columns[unsafe_offset=col])
         if lane == 0:
@@ -398,7 +483,7 @@ def _enqueue_factorization(
     rows: DeviceBuffer[DType.int32],
     columns: DeviceBuffer[DType.int32],
     updates: DeviceBuffer[DType.int32],
-    dense_destinations: DeviceBuffer[DType.int32],
+    destinations: DeviceBuffer[DType.int32],
     input: DeviceBuffer[DType.uint32],
     scatter: DeviceBuffer[DType.uint32],
     values: DeviceBuffer[DType.float64],
@@ -407,8 +492,10 @@ def _enqueue_factorization(
     status: DeviceBuffer[DType.int32],
 ) raises:
     """Enqueue one numeric factorization of `values` into `factor`."""
-    factor.enqueue_fill(0.0)
-    status.enqueue_fill(0)
+    # Clear on the recording stream too. Buffer.enqueue_fill would run
+    # on the owning context only once, outside the captured graph.
+    ctx.enqueue_memset(factor, 0.0)
+
     ctx.enqueue_function[_scatter_values](
         Int32(value_count),
         input,
@@ -428,19 +515,20 @@ def _enqueue_factorization(
                 panels,
                 rows,
                 columns,
-                dense_destinations,
+                destinations,
                 factor,
                 grid_dim=batch.blocks,
                 block_dim=_THREADS,
             )
-        elif batch.kind == _ADD_UPDATES:
-            ctx.enqueue_function[_add_updates](
+        elif batch.kind == _SCATTER_UPDATES:
+            ctx.enqueue_function[_scatter_updates](
                 jobs,
                 offset,
                 panels,
                 rows,
                 columns,
                 updates,
+                destinations,
                 factor,
                 grid_dim=batch.blocks,
                 block_dim=_THREADS,
@@ -476,7 +564,25 @@ def _enqueue_factorization(
             )
 
 
-struct GpuLdlt(Copyable, Movable):
+struct GpuStartup(Movable):
+    var context: Optional[DeviceContext]
+    var error: String
+
+    def __init__(out self):
+        self.context = None
+        self.error = ""
+
+    @staticmethod
+    def prepare(raw: Pointer[UInt8, MutUntrackedOrigin], lane: Int):
+        _ = lane
+        var state = raw.unsafe_bitcast[GpuStartup]()
+        try:
+            state[].context = DeviceContext()
+        except error:
+            state[].error = String(error)
+
+
+struct GpuLdlt(Movable):
     var context: DeviceContext
     var batches: List[_Batch]
     var value_count: Int
@@ -485,17 +591,29 @@ struct GpuLdlt(Copyable, Movable):
     var rows: DeviceBuffer[DType.int32]
     var columns: DeviceBuffer[DType.int32]
     var updates: DeviceBuffer[DType.int32]
-    var dense_destinations: DeviceBuffer[DType.int32]
+    var destinations: DeviceBuffer[DType.int32]
     var input: DeviceBuffer[DType.uint32]
     var scatter: DeviceBuffer[DType.uint32]
     var values: DeviceBuffer[DType.float64]
     var scale: DeviceBuffer[DType.float64]
     var factor: DeviceBuffer[DType.float64]
     var status: DeviceBuffer[DType.int32]
+    var starts: DeviceBuffer[DType.int32]
+    var order: DeviceBuffer[DType.int32]
+    var transpose: DeviceBuffer[DType.int32]
+    var indices: DeviceBuffer[DType.int32]
+    var host: List[Float64]
+    var pinned: Optional[DeviceBuffer[DType.float64]]
     var graph: Optional[DeviceGraph]
 
     def __init__(
         out self,
+        mut startup: GpuStartup,
+        count: Int,
+        value_count: Int,
+        starts: List[Int],
+        order: List[Int],
+        scale_row: List[Int32],
         panels: List[Int],
         row_ptr: List[Int],
         rows: List[Int32],
@@ -505,13 +623,16 @@ struct GpuLdlt(Copyable, Movable):
         input: List[UInt32],
         scatter: List[UInt32],
     ) raises:
-        var context = DeviceContext()
-        var count = len(panels) - 1
+        if startup.error != "":
+            raise Error(startup.error)
+        var context = startup.context.take() if startup.context else DeviceContext()
+
         var depths = List[Int](length=count, fill=0)
         var levels = List[_Level]()
         var descriptors = List[Int32](capacity=4 * count)
         var updates = List[Int32]()
-        var dense_destinations = List[Int32]()
+        var destinations = List[Int32]()
+        var mapped = List[Int32](length=len(columns), fill=-1)
         for panel in range(count):
             var first = panels[panel]
             var end = panels[panel + 1]
@@ -550,112 +671,129 @@ struct GpuLdlt(Copyable, Movable):
                                 [p32, stop32, Int32(row), Int32(col), row_end32, Int32(end)]
                             )
 
-            var sparse_incoming = List[PanelUpdate]()
+            var row_start = row_ptr[panel]
+            var end_slot = row_ptr[panel + 1]
+            for slot in range(row_start, end_slot):
+                mapped[Int(rows[slot])] = Int32(end + slot - row_start)
             for i in range(in_first, in_end):
                 var entry = incoming[i]
                 var source_end = panels[entry.source + 1]
                 var source_row_end = row_ptr[entry.source + 1]
-                if (
-                    source_end - panels[entry.source] < 16
-                    or entry.split - entry.first < 12
-                    or source_row_end - entry.first < 64
-                ):
-                    sparse_incoming.append(entry)
-                    continue
-                var map_start = Int32(len(dense_destinations))
-                var cursor = row_ptr[panel]
-                var end_slot = row_ptr[panel + 1]
+
+                # Where each source row lands in this panel's packed columns.
+                var dense = (
+                    source_end - panels[entry.source] >= _DENSE_MIN_PIVOTS
+                    and entry.split - entry.first >= _DENSE_MIN_COLUMNS
+                    and source_row_end - entry.first >= _DENSE_MIN_ROWS
+                )
+                # Schedule at the first level after the source is factored.
+                # This spreads the updates into large separators across levels.
+                var update_depth = depths[entry.source] + 1
+                if len(destinations) + source_row_end - entry.first > 2_147_483_647:
+                    raise Error("GPU LDLT row map exceeds signed 32-bit indexing")
+                var map_start = Int32(len(destinations))
                 for slot in range(entry.first, source_row_end):
                     var label = Int(rows[slot])
-                    if label < end:
-                        dense_destinations.append(Int32(label))
-                    else:
-                        while cursor < end_slot and Int(rows[cursor]) < label:
-                            cursor += 1
-                        if cursor == end_slot or Int(rows[cursor]) != label:
-                            raise Error("Invalid row in GPU LDLT dense update")
-                        dense_destinations.append(Int32(end + cursor - row_ptr[panel]))
-                for col in range(entry.first, entry.split, _TILE_COLS):
-                    for row in range(col, source_row_end, _TILE_ROWS):
-                        level.dense_updates.extend(
-                            [
-                                Int32(entry.source),
-                                Int32(entry.split),
-                                map_start,
-                                Int32(row),
-                                Int32(col),
-                                Int32(entry.first),
-                            ]
-                        )
-
-            for col in range(first, end, _UPDATE_COLUMNS):
-                var update_start = len(updates)
-                for entry in sparse_incoming:
-                    if (
-                        Int(rows[entry.first]) >= col + _UPDATE_COLUMNS
-                        or Int(rows[entry.split - 1]) < col
-                    ):
-                        continue
-                    var slots = Array[Int32, _UPDATE_COLUMNS](fill=-1)
-                    var overlapping = False
-                    for k in range(entry.first, entry.split):
-                        var label = Int(rows[k])
-                        if label >= col + _UPDATE_COLUMNS:
-                            break
-                        if label >= col:
-                            slots[label - col] = Int32(k)
-                            overlapping = True
-                    if overlapping:
-                        updates.append(Int32(entry.source))
-                        updates.append(Int32(entry.first))
-                        for k in range(_UPDATE_COLUMNS):
-                            updates.append(slots[k])
-                if update_start < len(updates):
-                    for row in range(col, row_end, _THREADS):
-                        level.updates.extend(
-                            [
-                                Int32(panel),
-                                Int32(col),
-                                Int32(row),
-                                Int32(update_start),
-                                Int32(len(updates)),
-                            ]
-                        )
+                    destinations.append(Int32(label) if label < end else mapped[label])
+                if dense:
+                    for col in range(entry.first, entry.split, _TILE_COLS):
+                        for row in range(col, source_row_end, _TILE_ROWS):
+                            levels[update_depth].dense_updates.extend(
+                                [
+                                    Int32(entry.source),
+                                    Int32(entry.split),
+                                    map_start,
+                                    Int32(row),
+                                    Int32(col),
+                                    Int32(entry.first),
+                                ]
+                            )
+                    continue
+                var update = Int32(len(updates))
+                updates.extend(
+                    [
+                        Int32(entry.source),
+                        Int32(entry.first),
+                        Int32(entry.split),
+                        map_start,
+                    ]
+                )
+                for col in range(entry.first, entry.split, _UPDATE_COLUMNS):
+                    for row in range(col, source_row_end, _SCATTER_ROWS):
+                        levels[update_depth].updates.extend([update, Int32(col), Int32(row)])
 
         var batches = List[_Batch]()
         var jobs = List[Int32]()
         for depth in range(len(levels)):
             ref level = levels[depth]
             _add_batch(batches, jobs, _DENSE_UPDATES, 6, level.dense_updates)
-            _add_batch(batches, jobs, _ADD_UPDATES, 5, level.updates)
+            # Unused lane segments of the last workgroup carry no update.
+            while (len(level.updates) // 3) % _SCATTER_SEGMENTS != 0:
+                level.updates.extend([Int32(-1), Int32(0), Int32(0)])
+            _add_batch(batches, jobs, _SCATTER_UPDATES, 3 * _SCATTER_SEGMENTS, level.updates)
+            if len(level.rounds) > 0:
+                level.small_panels.extend(level.rounds[0].diagonal.copy())
             _add_batch(batches, jobs, _FACTOR, 3, level.small_panels)
             for i in range(len(level.rounds)):
                 ref round = level.rounds[i]
-                _add_batch(batches, jobs, _FACTOR, 3, round.diagonal)
+                if i > 0:
+                    _add_batch(batches, jobs, _FACTOR, 3, round.diagonal)
                 _add_batch(batches, jobs, _SOLVE_ROWS, 4, round.solve_rows)
                 _add_batch(batches, jobs, _UPDATE_TAIL, 6, round.tail)
 
         self.context = context
         self.batches = batches^
-        self.value_count = len(input)
+        self.value_count = value_count
         self.jobs = _upload(context, jobs)
         self.panels = _upload(context, descriptors)
         self.rows = _upload(context, rows)
         self.columns = _upload(context, _int32_list(columns))
         self.updates = _upload(context, updates)
-        self.dense_destinations = _upload(context, dense_destinations)
-        self.input = context.enqueue_create_buffer[DType.uint32](len(input))
-        self.scatter = context.enqueue_create_buffer[DType.uint32](len(scatter))
+        self.destinations = _upload(context, destinations)
+        self.input = context.enqueue_create_buffer[DType.uint32](value_count)
+        self.scatter = context.enqueue_create_buffer[DType.uint32](value_count)
         self.values = context.enqueue_create_buffer[DType.float64](len(input))
         self.scale = context.enqueue_create_buffer[DType.float64](len(columns) - 1)
-        self.factor = context.enqueue_create_buffer[DType.float64](columns[len(columns) - 1])
+        self.factor = context.enqueue_create_buffer[DType.float64](columns[panels[count]])
         self.status = context.enqueue_create_buffer[DType.int32](1)
-        self.input.enqueue_copy_from(Span(input))
-        self.scatter.enqueue_copy_from(Span(scatter))
+        self.input.enqueue_copy_from(Span(input)[:value_count])
+        self.scatter.enqueue_copy_from(Span(scatter)[:value_count])
+        self.host = make_huge_list(columns[len(columns) - 1], Float64(0))
+        self.pinned = None
+        var n = len(order)
+        # Transpose the lower CSC pattern once. Filling each row backward
+        # turns its exclusive end into the start used by the scaling kernel.
+        var ends = List[Int32](length=n + 1, fill=0)
+        for r in scale_row:
+            ends[Int(r)] += 1
+        for i in range(1, n + 1):
+            ends[i] += ends[i - 1]
+        var indices = List[Int32](length=len(scale_row), fill=0)
+        for i in range(len(scale_row)):
+            var r = Int(scale_row[i])
+            ends[r] -= 1
+            indices[Int(ends[r])] = Int32(i)
+        self.starts = _upload(context, _int32_list(starts))
+        self.order = _upload(context, _int32_list(order))
+        self.transpose = _upload(context, ends)
+        self.indices = _upload(context, indices)
         self.graph = None
         context.synchronize()
         if getenv("STRUT_GPU_GRAPH") != "0":
             self.graph = self._record()
+        # Register just the contiguous prefix used for asynchronous readback.
+        self.pinned = context.wrap_host_memory[DType.float64](
+            self.host.unsafe_ptr(), len(self.factor)
+        )
+
+    def __deinit__(deinit self):
+        # Deregistration is queued. Drain it before releasing the backing list.
+        self.pinned = None
+        try:
+            self.context.synchronize()
+        except:
+            abort("GPU factor host memory release failed")
+        _ = len(self.host)
 
     def _record(self) raises -> DeviceGraph:
         """Capture the launch sequence once; every refactorization replays it."""
@@ -676,7 +814,7 @@ struct GpuLdlt(Copyable, Movable):
             self.rows,
             self.columns,
             self.updates,
-            self.dense_destinations,
+            self.destinations,
             self.input,
             self.scatter,
             self.values,
@@ -685,17 +823,35 @@ struct GpuLdlt(Copyable, Movable):
             self.status,
         )
 
-    def factorize(
-        self, values: List[Float64], scale: List[Float64], mut result: List[Float64]
-    ) raises -> Bool:
+    def begin(self, values: List[Float64], mut scale: List[Float64]) raises:
         self.values.enqueue_copy_from(Span(values))
-        self.scale.enqueue_copy_from(Span(scale))
+        self.status.enqueue_fill(0)
+        self.context.enqueue_function[_row_maxima](
+            Int32(len(scale)),
+            self.starts,
+            self.order,
+            self.transpose,
+            self.indices,
+            self.values,
+            self.scale,
+            self.status,
+            grid_dim=(len(scale) * WARP_SIZE + _THREADS - 1) // _THREADS,
+            block_dim=_THREADS,
+        )
+        self.scale.enqueue_copy_to(Span(scale))
+        self.context.synchronize()
         if self.graph:
             self.graph.value().replay()
         else:
             self._enqueue(self.context)
+
+        # Only the device prefix is copied. Workers can write the disjoint
+        # suffix of the pinned host factor while this transfer is in flight.
+        self.factor.enqueue_copy_to(self.pinned.value())
+
+    def finish(self) raises -> Bool:
         var invalid = List[Int32](length=1, fill=0)
         self.status.enqueue_copy_to(Span(invalid))
-        self.factor.enqueue_copy_to(Span(result))
+
         self.context.synchronize()
         return invalid[0] == 0

@@ -24,8 +24,10 @@ def sparse_case(tmp_path):
     return path
 
 
-def run_backend(case, output, backend):
+def run_backend(case, output, backend, *, env_backend=None):
     env = os.environ.copy()
+    if env_backend is not None:
+        env["STRUT_BACKEND"] = env_backend
     if backend == "gpu":
         env.setdefault("STRUT_MOJO_BIN", str(ROOT / "build/strut/strut"))
     return subprocess.run(
@@ -51,7 +53,7 @@ def run_backend(case, output, backend):
 @pytest.mark.parametrize("backend", ["cpu", "auto"])
 def test_cpu_and_auto_use_cpu(sparse_case, tmp_path, backend):
     output = tmp_path / "output"
-    result = run_backend(sparse_case, output, backend)
+    result = run_backend(sparse_case, output, backend, env_backend="gpu")
     assert result.returncode == 0, result.stderr
     assert f"Backend used for {output} - CPU" in result.stdout
     assert (

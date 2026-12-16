@@ -18,12 +18,14 @@ from plot_constants import (
 )
 
 SINGLE_THREAD_KEY = "strut_single_thread"
-ENGINE_KEYS = ("opensees", "openseesmp", SINGLE_THREAD_KEY, "strut")
+HYBRID_KEY = "strut_hybrid"
+ENGINE_KEYS = ("opensees", "openseesmp", SINGLE_THREAD_KEY, "strut", HYBRID_KEY)
 ENGINE_COLORS = {
     "opensees": OPENSEES_BLUE,
     "openseesmp": OPENSEESMP_GREEN,
     SINGLE_THREAD_KEY: MOJO_ORANGE_SINGLE_THREAD,
     "strut": MOJO_ORANGE,
+    HYBRID_KEY: "#008578",
 }
 EXAMPLE_PREFIX = "opensees_example_"
 # Mermaid draws a short stub for a zero bar. A last, unnamed series in this
@@ -141,6 +143,8 @@ def _engine_names(summary: dict, keys: list[str]) -> dict[str, str]:
     """Chart and table names. The threaded pass is `strut-<threads>` when a
     single-thread pass was measured beside it, and plain `strut` otherwise."""
     names = {"opensees": "opensees", "openseesmp": "openseesmp", "strut": "strut"}
+    if HYBRID_KEY in keys:
+        names[HYBRID_KEY] = "Hybrid (experimental)"
     if SINGLE_THREAD_KEY in keys:
         names[SINGLE_THREAD_KEY] = "strut"
         names["strut"] = f"strut-{_strut_threads(summary) or 'mt'}"
@@ -211,7 +215,7 @@ def _single_case_chart(title: str, times: dict[str, float], names: dict) -> list
     x_labels = []
     for key in keys:
         label = names[key]
-        if key != "opensees" and "opensees" in times:
+        if key not in ("opensees", HYBRID_KEY) and "opensees" in times:
             label += f" ({_ratio(times['opensees'], times[key])})"
         x_labels.append(label)
     series = [
@@ -317,8 +321,15 @@ def _time_cells(times: dict[str, float], keys: list[str], ratios: bool) -> list[
     cells = []
     row_max = max(times.values(), default=None)
     for key in keys:
+        if key == HYBRID_KEY and key not in times:
+            cells.append("—")
+            continue
         text = _format_time(times.get(key), row_max)
-        if ratios and key in (SINGLE_THREAD_KEY, "strut") and "opensees" in times:
+        if (
+            ratios
+            and key in (SINGLE_THREAD_KEY, "strut", HYBRID_KEY)
+            and "opensees" in times
+        ):
             ratio = _ratio(times["opensees"], times.get(key))
             text += f" (**{ratio}**)" if ratio.endswith("faster") else f" ({ratio})"
         cells.append(text)
@@ -399,6 +410,10 @@ def _large_model_lines(summary: dict, megatall_python: list[str]) -> list[str]:
         lines.extend([f"### `{name}`", ""])
         if facts:
             lines.extend([" ".join(facts), ""])
+        if HYBRID_KEY in times:
+            names[HYBRID_KEY] = (
+                f"Hybrid ({_strut_threads(summary)} CPU threads + GPU, experimental)"
+            )
         lines.extend([*_single_case_chart(name, times, names), ""])
         if name == MEGATALL_CASE:
             lines.extend(megatall_python)

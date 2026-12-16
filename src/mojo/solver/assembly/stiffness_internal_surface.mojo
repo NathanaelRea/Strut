@@ -10,11 +10,13 @@ from elements.quad4 import QuadMatrix, QuadVector
 from elements.quad_up import QuadUPVector
 from elements.ssp_brick_up import BrickUPVector
 from elements.shell4 import (
+    SHELL4_DEVICE_TERMS,
     SHELL4_DOFS,
     SHELL4_MATRIX_SIZE,
     SHELL4_SCRATCH_SIZE,
     compact_shell_matrix,
     shell4_dot_row,
+    shell4_layered_from_device_sums,
     shell4_layered_stiffness_and_residual,
 )
 from elements.shell_asd_transform import ASDCorotational, asd_corotational_response
@@ -324,6 +326,48 @@ def _compute_shell[
 
 
 @fieldwise_init
+struct _ShellDeviceComputeContext(ImplicitlyCopyable):
+    var host: _ShellComputeContext
+    # Four Gauss points of `SHELL4_DEVICE_TERMS` sums per cache entry.
+    var sums: Pointer[Float64, MutUntrackedOrigin]
+
+
+@always_inline
+def _compute_shell_device[
+    tangent: Bool
+](
+    ctx: _ShellDeviceComputeContext,
+    idx: Int,
+    _worker: Int,
+    matrix: Pointer[Float64, MutUntrackedOrigin],
+    force: Pointer[Float64, MutUntrackedOrigin],
+    scratch: Pointer[Float64, MutUntrackedOrigin],
+):
+    """`_compute_shell[tangent, True]` with the layer sums of the device."""
+    ref maps = ctx.host.maps
+    var e = maps.indices[unsafe_offset=idx]
+    var dofs = maps.dofs(e)
+    var slot = maps.entry_by_element[unsafe_offset=e]
+    var entry = maps.entries[unsafe_offset=slot]
+    for a in range(SHELL4_DOFS):
+        scratch[unsafe_offset=a] = ctx.host.displacements[unsafe_offset=dofs[unsafe_offset=a]]
+    var section_scratch = scratch.unsafe_offset(SHELL4_DOFS)
+    if entry.section < 0:
+        # A cached elastic matrix has no layers on the device.
+        ctx.host.data.evaluate[tangent, True](entry, scratch, matrix, force, section_scratch)
+        return
+    shell4_layered_from_device_sums[tangent](
+        ctx.host.data.section_defs[unsafe_offset=entry.section],
+        ctx.host.data.geometry.unsafe_offset(entry.offset),
+        ctx.sums.unsafe_offset(4 * SHELL4_DEVICE_TERMS * slot),
+        scratch,
+        matrix,
+        force,
+        section_scratch,
+    )
+
+
+@fieldwise_init
 struct _ShellScatterContext[S: ElementMatrixSink](ImplicitlyCopyable):
     var maps: _ShellElementMaps
     var tangent: Bool
@@ -377,6 +421,22 @@ def _scatter_shell[
             )
     for a in range(dof_count):
         ctx.force_out[unsafe_offset=dofs[unsafe_offset=a]] += result[unsafe_offset=a]
+
+
+def _begin_shell_scatter[S: ElementMatrixSink, dense: Bool](ctx: _ShellScatterContext[S]):
+    comptime if dense:
+        pass
+    else:
+        if ctx.tangent:
+            ctx.matrix_sink[].begin_scatter_batch()
+
+
+def _flush_shell_scatter[S: ElementMatrixSink, dense: Bool](ctx: _ShellScatterContext[S]):
+    comptime if dense:
+        pass
+    else:
+        if ctx.tangent:
+            ctx.matrix_sink[].flush_scatter_batch()
 
 
 def _assemble_shell_soa[
@@ -443,34 +503,64 @@ def _assemble_shell_soa[
     if timed:
         sweep_start = Int(perf_counter_ns())
     var times: PipelineTimes
-    if cache.has_alternative_shells:
+    # Inside the timed sweep, so waiting for the device counts as shell compute.
+    cache.gpu_shells.finish()
+    if cache.gpu_shells.active():
+        var device = _ShellDeviceComputeContext(compute, cache.gpu_shells.output())
         if tangent:
-            times = cache.work.compute_and_scatter[
+            times = cache.work.compute_and_scatter_batched[
+                _ShellDeviceComputeContext,
+                _compute_shell_device[True],
+                _ShellScatterContext[S],
+                _scatter_shell[S, dense, True],
+                _begin_shell_scatter[S, dense],
+                _flush_shell_scatter[S, dense],
+            ](device, scatter, length, timed)
+        else:
+            times = cache.work.compute_and_scatter_batched[
+                _ShellDeviceComputeContext,
+                _compute_shell_device[False],
+                _ShellScatterContext[S],
+                _scatter_shell[S, dense, True],
+                _begin_shell_scatter[S, dense],
+                _flush_shell_scatter[S, dense],
+            ](device, scatter, length, timed)
+    elif cache.has_alternative_shells:
+        if tangent:
+            times = cache.work.compute_and_scatter_batched[
                 _ShellComputeContext,
                 _compute_shell[True, False],
                 _ShellScatterContext[S],
                 _scatter_shell[S, dense, False],
+                _begin_shell_scatter[S, dense],
+                _flush_shell_scatter[S, dense],
             ](compute, scatter, length, timed)
         else:
-            times = cache.work.compute_and_scatter[
+            times = cache.work.compute_and_scatter_batched[
                 _ShellComputeContext,
                 _compute_shell[False, False],
                 _ShellScatterContext[S],
                 _scatter_shell[S, dense, False],
+                _begin_shell_scatter[S, dense],
+                _flush_shell_scatter[S, dense],
             ](compute, scatter, length, timed)
     elif tangent:
-        times = cache.work.compute_and_scatter[
+        times = cache.work.compute_and_scatter_batched[
             _ShellComputeContext,
             _compute_shell[True, True],
             _ShellScatterContext[S],
             _scatter_shell[S, dense, True],
+            _begin_shell_scatter[S, dense],
+            _flush_shell_scatter[S, dense],
         ](compute, scatter, length, timed)
     else:
-        times = cache.work.compute_and_scatter[
+        times = cache.work.compute_and_scatter_batched[
             _ShellComputeContext,
             _compute_shell[False, True],
             _ShellScatterContext[S],
             _scatter_shell[S, dense, True],
+            _begin_shell_scatter[S, dense],
+            _flush_shell_scatter[S, dense],
         ](compute, scatter, length, timed)
     if timed:
         # Compute is the rest of the sweep: computing, and waiting for workers.
@@ -854,6 +944,14 @@ def _assemble_surface_soa_indices(
 ) raises:
     ref shell_elem_indices = assembly_model.shell_elem_indices
     ref shell_cache = assembly_state.shell_cache
+    if shell_cache.shell.gpu_shells.active():
+        shell_cache.shell.gpu_shells.trial(
+            shell_elem_indices,
+            assembly_model.elem_dof_offsets,
+            assembly_model.elem_dof_pool,
+            shell_cache.shell.layered_geometry,
+            u,
+        )
     var unused_sink = NullMatrixSink()
     var unused_free: List[Int] = []
     _assemble_quad_family[NullMatrixSink, True](

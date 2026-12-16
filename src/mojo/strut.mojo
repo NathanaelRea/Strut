@@ -17,6 +17,9 @@ from frontends.tcl.recorder_metadata import StagedRecorderFiles, activate_staged
 from frontends.tcl.session import run_tcl_session_script
 from std.ffi import external_call
 from strut_gpu import require_gpu_backend
+from solver.fiber_calibration import calibrate_gpu
+from solver.hybrid_calibration import calibrate_bandwidth, calibrate_hybrid
+from solver.shell_calibration import calibrate_shells
 from engine_api import submit_case, run_session_stdio, CaseInput
 from solver.run_case.precheck import precheck_case_input_native, precheck_typed_case
 from solver.run_case.recorder_sink import RecorderStageCallback, RecorderStageContext
@@ -30,6 +33,7 @@ from strut_io import (
     NativeCaseDocument,
     CaseSourceInfo,
     parse_args,
+    resolve_analysis_backend,
 )
 
 
@@ -69,6 +73,30 @@ def run_cli() raises:
         if len(args) == 2 and args[1] == "--check-tcl":
             check_tcl()
             return
+    if len(args) == 2:
+        if args[1] == "--calibrate-hybrid":
+            calibrate_hybrid(9, 9, 60, 6, diaphragms=True)
+            return
+        if args[1] == "--calibrate-hybrid-wide":
+            calibrate_hybrid(14, 14, 15, 6, diaphragms=True)
+            return
+        if args[1] == "--calibrate-hybrid-shell":
+            calibrate_hybrid(144, 112, 1, 6)
+            return
+        if args[1] == "--calibrate-hybrid-solid":
+            calibrate_hybrid(24, 20, 20, 3)
+            return
+        if args[1] == "--calibrate-hybrid-bridge":
+            calibrate_hybrid(10, 7, 180, 6)
+            return
+        if args[1] == "--calibrate-bandwidth":
+            calibrate_bandwidth()
+            return
+    if len(args) == 2 and args[1] == "--calibrate-gpu":
+        require_gpu_backend()
+        calibrate_gpu()
+        calibrate_shells()
+        return
     if len(args) == 2 and args[1] == "--check-gpu":
         require_gpu_backend()
         return
@@ -81,9 +109,10 @@ def run_cli() raises:
         profile_path,
         compute_only,
         session,
-        backend,
+        backend_option,
         explain_backend,
     ) = parse_args()
+    var backend = resolve_analysis_backend(backend_option)
     var dump_path = arg_value(args, "--dump-case-input")
     var recorder_path = arg_value(args, "--dump-recorders")
     var case_json_path = arg_value(args, "--emit-case-json")
@@ -158,14 +187,8 @@ def run_cli() raises:
         else:
             if write_input_bin_path != "":
                 raise Error("--write-input-bin is unavailable for positional Tcl scripts")
-            if (
-                dump_path != ""
-                or recorder_path != ""
-                or case_json_path != ""
-                or profile_path != ""
-                or backend == "gpu"
-            ):
-                raise Error("use --input-tcl for Tcl input dumps, profiling, or the GPU backend")
+            if dump_path != "" or recorder_path != "" or case_json_path != "" or profile_path != "":
+                raise Error("use --input-tcl for Tcl input dumps or profiling")
             interactive_path = positional
         if output_path == "":
             output_path = default_case_output(positional)
@@ -232,7 +255,7 @@ def run_cli() raises:
         comptime if get_defined_string["STRUT_WITH_TCL", "1"]() == "1":
             try:
                 var exit_code = run_tcl_session_script(
-                    interactive_path, output_path, replay_mode, compute_only
+                    interactive_path, output_path, replay_mode, compute_only, backend
                 )
                 finish_tcl_exit(exit_code)
             except error:

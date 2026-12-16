@@ -1,4 +1,4 @@
-import { runOptions, runPresets } from "../state/capture.js";
+import { chosenThreads, runOptions, runPresets } from "../state/capture.js";
 import type { App, Panel } from "../panels.js";
 import { confirmRunEdits } from "./edits.js";
 import { buildCaptureSheet } from "./capture.js";
@@ -243,9 +243,8 @@ export function mountShell(
     return app.registerCommand(cmd);
   };
   const threads = () => {
-    const s = app.getState(),
-      t = s.meta?.threads;
-    return t ? (s.layout.threads ?? t.default) : undefined;
+    const s = app.getState();
+    return chosenThreads(s.meta, s.layout);
   };
   let deciding = false;
   async function startRun(useSaved = false, capture = null, retried = false, steps: number | null = null) {

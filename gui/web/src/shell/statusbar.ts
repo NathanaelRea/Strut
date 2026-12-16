@@ -54,7 +54,7 @@ export function buildStatusBar(app: App, { mock, openUnits }) {
   cleanups.push(
     watch(
       app,
-      (s) => [s.meta, s.metaError, s.script?.path],
+      (s) => [s.meta, s.metaError, s.script?.path, s.layout.threads],
       (s) => {
         const e = s.meta?.engine;
         if (e) {
@@ -75,7 +75,12 @@ export function buildStatusBar(app: App, { mock, openUnits }) {
               `Engine: ${name}`,
               python,
               interpreter && "Interpreter: " + interpreter,
-              t && t.max + " threads",
+              t &&
+                (t.auto
+                  ? s.layout.threads != null
+                    ? `Threads: ${s.layout.threads} of ${t.max}`
+                    : `Threads: auto (up to ${t.max})`
+                  : t.max + " threads"),
               e.binary && `Binary: ${e.binary}`,
               s.meta.roots?.length && `Catalog roots: ${s.meta.roots.join(", ")}`,
             ]

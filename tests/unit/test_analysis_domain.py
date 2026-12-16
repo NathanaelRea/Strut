@@ -4,6 +4,8 @@ from pathlib import Path
 
 import pytest
 
+from scripts.mojo_target import mojo_include_args
+
 pytestmark = pytest.mark.self_compiling_mojo
 
 
@@ -18,8 +20,7 @@ def test_analysis_domain_trial_state():
             "contract=off",
             "-D",
             f"ASSERT={os.environ.get('STRUT_MOJO_ASSERT', 'none')}",
-            "-I",
-            str(root / "src/mojo"),
+            *mojo_include_args(),
             str(root / "tests/mojo/test_analysis_domain.mojo"),
         ],
         cwd=root,

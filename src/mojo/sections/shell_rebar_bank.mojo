@@ -270,10 +270,12 @@ struct ShellRebarBank(Movable):
 
     var points: List[ShellRebarPoint]
     # Compact points; generic points live in the uniaxial list.
+    var device_owned: Bool
     var compact_count: Int
 
     def __init__(out self):
         self.points = []
+        self.device_owned = False
         self.compact_count = 0
 
     def stress(self, generic: List[UniMaterialState], index: Int) -> Float64:
@@ -286,7 +288,7 @@ struct ShellRebarBank(Movable):
         return shell_rebar_states(self.points, generic)
 
     def _finish[commit: Bool](mut self):
-        if self.compact_count == 0:
+        if self.device_owned or self.compact_count == 0:
             return
         var count = len(self.points)
         var threads = 0
@@ -317,6 +319,8 @@ struct ShellRebarBank(Movable):
         self._finish[False]()
 
     def save_step(self, mut base: ShellRebarStepBase):
+        if self.device_owned:
+            return
         var count = 0
         for i in range(len(self.points)):
             ref point = self.points[i]
@@ -333,6 +337,8 @@ struct ShellRebarBank(Movable):
         base.saved = True
 
     def restore_step(mut self, base: ShellRebarStepBase):
+        if self.device_owned:
+            return
         if not base.saved:
             abort("shell rebar step base restored without a save")
         var next = 0

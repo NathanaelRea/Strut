@@ -19,6 +19,8 @@ comptime SHELL4_GEOMETRY_SIZE = 4 * SHELL4_POINT_SIZE
 # Section scratch only: strain, stress and tangent of the four Gauss points.
 # The assembler owns the displacement and output buffers.
 comptime SHELL4_SCRATCH_SIZE = 4 * (8 + 8 + 64)
+# Device layer sums of one Gauss point: N, M, then A, B and D row-major.
+comptime SHELL4_DEVICE_TERMS = 33
 comptime _WIDTH = min(8, simd_width_of[DType.float64]())
 
 
@@ -540,3 +542,83 @@ def shell4_layered_stiffness_and_residual[
                         matrix[unsafe_offset=i * 24 + j] += (
                             nx * dx[unsafe_offset=j] + ny * dy[unsafe_offset=j]
                         )
+
+
+def shell4_layered_from_device_sums[
+    tangent: Bool
+](
+    sec_def: LayeredShellSectionDef,
+    geometry: Pointer[Float64, _],
+    sums: Pointer[Float64, _],
+    u: Pointer[Float64, _],
+    matrix: MutPointer[Float64, _],
+    force: MutPointer[Float64, _],
+    scratch: MutPointer[Float64, _],
+):
+    """`shell4_layered_stiffness_and_residual` with the layer sums of the device.
+
+    `sums` holds `SHELL4_DEVICE_TERMS` values for each of the four Gauss
+    points: the ConcreteS and rebar sums of `layered_shell_set_trial_batch`
+    for the strains of `u`, each started from zero (see
+    `gpu_targets/device/strut_shells.mojo`). The section's elastic part, which
+    has all transverse shear, is added here. No host material state is read
+    or written.
+    """
+    var strains = scratch.unsafe_origin_cast[MutUntrackedOrigin]()
+    var stresses = strains.unsafe_offset(32)
+    var tangents = strains.unsafe_offset(64)
+
+    comptime if tangent:
+        _clear_matrix(matrix)
+    for col in range(0, 24, _WIDTH):
+        force.unsafe_store(col, SIMD[DType.float64, _WIDTH](0.0))
+
+    var elastic = Pointer(to=sec_def.elastic_tangent[0])
+    var ktt = sec_def.drill_stiffness
+    for gp in range(4):
+        var point = geometry.unsafe_offset(gp * SHELL4_POINT_SIZE)
+        var strain = strains.unsafe_offset(gp * 8)
+        var stress = stresses.unsafe_offset(gp * 8)
+        var d = tangents.unsafe_offset(gp * 64)
+        var terms = sums.unsafe_offset(gp * SHELL4_DEVICE_TERMS)
+        for row in range(8):
+            strain[unsafe_offset=row] = shell4_dot_row(point.unsafe_offset(row * 24), u)
+        var eps = strain.unsafe_load[width=8]()
+
+        comptime for i in range(8):
+            var row = elastic.unsafe_load[width=8](i * 8)
+            stress[unsafe_offset=i] = (row * eps).reduce_add()
+
+            comptime if tangent:
+                d.unsafe_store(i * 8, row)
+
+        # The signs of `_add_concrete_layer` and `_sum_rebar`.
+        comptime for p in range(3):
+            stress[unsafe_offset=p] += terms[unsafe_offset=p]
+            stress[unsafe_offset=p + 3] += terms[unsafe_offset=3 + p]
+
+            comptime if tangent:
+                comptime for q in range(3):
+                    var coupling = terms[unsafe_offset=15 + 3 * p + q]
+                    d[unsafe_offset=p * 8 + q] += terms[unsafe_offset=6 + 3 * p + q]
+                    d[unsafe_offset=p * 8 + q + 3] -= coupling
+                    d[unsafe_offset=(p + 3) * 8 + q] += coupling
+                    d[unsafe_offset=(p + 3) * 8 + q + 3] -= terms[unsafe_offset=24 + 3 * p + q]
+
+        var drill = point.unsafe_offset(192)
+        var dvol = point[unsafe_offset=216]
+        var tau_drill = ktt * shell4_dot_row(drill, u) * dvol
+        for col in range(0, 24, _WIDTH):
+            var value = SIMD[DType.float64, _WIDTH](0.0)
+
+            comptime for row in range(8):
+                var stress_component = stress[unsafe_offset=row] * dvol
+
+                comptime if 3 <= row and row < 6:
+                    stress_component = -stress_component
+                value += stress_component * point.unsafe_load[width=_WIDTH](row * 24 + col)
+            value += tau_drill * drill.unsafe_load[width=_WIDTH](col)
+            force.unsafe_store(col, force.unsafe_load[width=_WIDTH](col) + value)
+
+        comptime if tangent:
+            _add_gauss_tangent(point, d, matrix, ktt, dvol)

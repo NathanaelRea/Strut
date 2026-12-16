@@ -289,7 +289,7 @@ the hardware, mesh, and solver.
 | Batched Steel02 and Concrete01 fibers | GPU was 4.44× faster at about 4.56 million fibers over 40 increments. Grouping by material saved about 5% of GPU time. | Local material updates and history writes with GPU-resident state. [Fiber results](gpu/fibers/README.md#rx-9070-xt-results) |
 | Batched Drucker–Prager integration points | GPU was 7.90× faster at about 4.19 million points over 40 increments. | Local return mapping with GPU-resident state. [Drucker–Prager results](gpu/geotech/README.md#local-druckerprager-return-mapping) |
 | MegaTall replay with STRUMPACK | GPU was 1.16× faster than STRUMPACK CPU across the timed calls and took longer than Strut CPU LDLᵀ for factorization and solves. | Reordering, value updates, factorization, and solves on captured matrices. [STRUMPACK results](gpu/multifrontal/README.md#measured-replay) |
-| MegaTall with Strut's GPU LDLᵀ | The GPU analysis took 26.80 s versus 21.65 s on the CPU with the same NESDIS ordering. | Ten gravity steps and thirty earthquake steps, including CPU assembly and triangular solves. [MegaTall results](#large-models) |
+| MegaTall with Strut's hybrid solver | Hybrid took 7.28 s versus 8.96 s on eight CPU threads, a 18.8% reduction. | Median wall time over three 40-step runs including startup and all 371 recorders, with calibration completed before timing. [MegaTall results](#large-models) |
 
 Strut's `--backend gpu` currently offloads numeric LDLᵀ. The plane-strain
 and material experiments run through their own benchmark programs. The
@@ -574,27 +574,185 @@ to each solver binary with recorders enabled. The
 record analysis time and one-minute load from quiet runs, alongside byte
 comparisons of all 371 files at one and eight threads.
 
-**Mega-tall Mojo GPU spike.** Run the same 10 gravity and 30 earthquake steps
-with eight CPU threads and with the experimental Mojo GPU numeric LDLᵀ
-factorization.
+**MegaTall with recorders.** On 2026-12-15 we ran a local build with
+[experimental calibration](../docs/gpu.md#worker-and-partition-calibration)
+on a Ryzen 7 9800X3D and Radeon RX 9070 XT. The [README chart](../README.md#performance)
+uses median process wall time from three runs per configuration, including
+input, analysis and output. We alternated which multithreaded backend ran
+first. Calibration and tuning ran before the timed samples.
+
+| Native configuration | Wall time | Analysis time |
+| --- | ---: | ---: |
+| 1 CPU thread | 26.027 s | 24.773 s |
+| 8 CPU threads | 8.960 s | 7.708 s |
+| Hybrid, 8 base workers and 12 factor workers + GPU | 7.279 s | 5.962 s |
+
+Automatic calibration selected eight base workers and ten factor workers.
+A separate 40-step comparison of 10, 12, 14 and 16 factor workers gave
+median wall times of 7.361, 7.181, 7.252 and 7.187 s across four runs
+each. We fixed the factor worker count at 12 for the fresh measurements
+above, keeping the same material placement and 2,940 GPU panels.
+
+Each run produced 40 rows in all 371 recorders. The largest scaled difference
+from the first single-thread run was `1.11e-10`. We retained the published
+OpenSees UmfPack reference of 1,093.9 s.
+
+**MegaTall analysis timing.** Run the same 10 gravity and 30 earthquake steps
+with eight CPU threads and with the experimental hybrid solver.
 
 ```bash
-HIP_VISIBLE_DEVICES=0 STRUT_GPU_VRAM_BUDGET_GIB=6 \
-    uv run benchmark/gpu/run_megatall.py benchmark/.tmp/gpu-run
+HIP_VISIBLE_DEVICES=0 STRUT_GPU_VRAM_BUDGET_GIB=4 \
+    MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_SIZE=2147483648 \
+    uv run benchmark/gpu/run_megatall.py benchmark/.tmp/gpu-run --threads 8 --repeat 12
 ```
 
-The runner builds the CPU and GPU executables, runs compute-only timings,
-checks that all 40 GPU factors ran on-device, and compares all 40 rows of
-the 371 recorders. The new output directory receives solver logs and
-`summary.json`. Use `--repeat` for multiple timing pairs. On NVIDIA, select
-the device with `CUDA_VISIBLE_DEVICES`.
+The runner builds both executables, prepares the GPU before the first sample
+and alternates which backend runs first. It times analysis with recorders off.
+It checks all 40 factorizations against the selected plan, including a
+[CPU factorization chosen by GPU calibration](../docs/gpu.md#worker-and-partition-calibration).
+Separate runs compare all 40 rows in each of the 371 recorders. The new output
+directory receives solver logs and `summary.json`. On NVIDIA, select the
+device with `CUDA_VISIBLE_DEVICES`.
 
-The spike uploads changing matrix values to a reusable GPU schedule built
-from Strut's symbolic factorization. It downloads the packed factor for the
-CPU triangular solve. The report includes the analysis speedup and an
-upper bound that treats numeric LDLᵀ as free. It also estimates the analysis
-time if every LDLᵀ operation ran at the measured register-resident FP64
-throughput.
+The GPU evaluates eligible Steel02, Concrete01 and Concrete02 fiber groups
+while the CPU assembles other elements. The [placement rules](../docs/gpu.md#beam-fiber-sections)
+keep small groups on the CPU.
+In the [hybrid schedule](../docs/gpu.md#which-subtrees-can-run-together),
+the GPU factors independent subtrees while CPU workers process other branches.
+The GPU transfers the packed prefix to the host before the
+workers finish the shared ancestors. Both backends solve on the CPU. The
+[schedule](../docs/gpu.md#how-the-work-is-split) uses the same symbolic pattern
+across stages when possible. The approach draws on
+[concurrent CPU–GPU LDLᵀ](https://doi.org/10.1016/j.jocs.2024.102312) and
+[GPU sparse Cholesky update techniques](https://doi.org/10.1109/SCW63240.2024.00098).
+
+The report includes median analysis times, paired wins, panel counts for a
+hybrid run and the speedup if numeric LDLᵀ were free. The register-resident
+FP64 estimate assumes every operation runs on the GPU at the measured peak.
+It excludes transfer costs and concurrent CPU work, so it cannot predict
+hybrid performance.
+
+**Ryzen 7 9800X3D and Radeon RX 9070 XT, default ordering.** On 2026-12-15
+we timed 12 trials each at 8 and 13 workers, rotating through all six run
+orders twice at each setting. To include a previous build, save its CPU executable outside
+the build directory and pass `--baseline-cpu /path/to/saved/strut --repeat 12`.
+For this measurement we waited for low background CPU usage before each
+run. The times exclude parsing, model construction and recorder output.
+
+| Workers | Solver | Median analysis | Median numeric LDLᵀ | Median triangular solves |
+| ---: | --- | ---: | ---: | ---: |
+| 8 | Merged CPU at `a94467de` | 8.072 s | 2.263 s | 0.881 s |
+| 8 | Updated CPU | 7.460 s | 2.249 s | 0.654 s |
+| 8 | Hybrid | 6.384 s | 2.018 s | 0.652 s |
+| 13 | Merged CPU at `a94467de` | 8.124 s | 2.146 s | 0.883 s |
+| 13 | Updated CPU | 7.333 s | 2.133 s | 0.655 s |
+| 13 | Hybrid | 6.149 s | 1.855 s | 0.651 s |
+
+Hybrid finished first in all 24 trials. With eight workers, it reduced
+median analysis time by 20.9% relative to the merged CPU and 14.4% relative
+to the updated CPU. With 13 workers the reductions were 24.3% and 16.2%.
+The median paired saving against the updated CPU was 1.107 s with eight
+workers and 1.176 s with 13.
+
+The runner uses `STRUT_THREADS` or the solver’s default performance-core count. To reproduce the tuned result, add
+`--threads 13` to the benchmark command and choose a fresh output directory.
+For a regular solve on this machine, use `STRUT_THREADS=13` and
+`--backend gpu`. The best setting can vary with the hardware and model.
+
+The updated CPU and hybrid share parallel forward substitution, batched
+matrix assembly and reduced copying of Newmark matrices. Hybrid also ran
+84,930 section instances (4,076,640 padded Steel02 slots) on the GPU.
+The GPU factored 2,940 of 17,362 panels in each of 40 factorizations.
+Across all 371 recorder files the worst scaled error against the merged
+CPU was `1.17e-10` for hybrid and zero for the updated CPU.
+
+A separate six-trial comparison at 13 workers isolated the GPU work.
+Median analysis took 7.348 s on the updated CPU, 7.155 s with GPU
+factorization alone (`STRUT_GPU_STEEL=0`), and 6.245 s with both
+optimizations. Overlapping Steel02 evaluation with the rest of assembly
+saved 0.910 s in that comparison.
+
+#### Calibration experiments
+
+The following experiments used local builds with [expanded calibration](../docs/gpu.md#worker-and-partition-calibration).
+The [README wall-time chart](../README.md#performance) uses the manually selected 12 factor workers. The 6.012 s
+result below measures **hybrid analysis only**. The CPU-only baseline used
+eight workers without automatic CPU calibration.
+
+**Five-shape calibration on Model1, 40 steps.** On a Ryzen 7 9800X3D and
+RX 9070 XT, cold machine calibration took 16.02 s. A cached launch took
+0.15 s. The machine picked eight workers for assembly, triangular solves
+and material calibration. The model then compared CPU and hybrid
+factorization on the first stiffness matrix. Times below are median
+milliseconds over three factorizations after one warmup, including row
+scaling, transfers and synchronization.
+
+| Factor workers | CPU only | 1,360 GPU panels | 2,940 GPU panels | 7,327 GPU panels |
+| --- | ---: | ---: | ---: | ---: |
+| 6 | 69.41 | 64.89 | 58.51 | 82.87 |
+| 8 | 55.81 | 52.65 | 51.60 | 82.20 |
+| 10 | 56.74 | 52.24 | **48.88** | 81.40 |
+
+The first analysis including the tree sweep took 9.45 s. The benchmark
+ran that warmup separately. In three alternating compute-only pairs, the
+median was 7.775 s on eight CPU workers and 6.012 s with automatic GPU
+placement (22.7% less analysis time). Hybrid won all three pairs. It used
+ten factor workers and 2,940 of 17,362 panels on the GPU, plus GPU fiber
+and shell evaluation. All 371 recorder files agreed with the CPU within
+a worst scaled error of `1.09e-10`. A separate test of the CPU factor
+choice with GPU materials gave `1.05e-10`. These measurements describe
+one machine and one model. See [GPU calibration](../docs/gpu.md) for the
+synthetic workloads, cache keys and override behavior.
+
+**Earlier two-lattice calibration on Model1, 40 steps.** On the Ryzen 7 9800X3D
+and RX 9070 XT, the machine calibration took 6.28 s and selected 13 CPU
+workers. The 10%, 18%, 30% and 45% work budgets yielded three distinct
+valid cuts on this tree. Each cell below is the median of three numeric
+factorizations of the first matrix after warming that cut, including
+transfers and synchronization. Panel counts are out of 17,362 and do
+not represent percentages of work.
+
+| CPU workers | 1,360 GPU panels | 2,940 GPU panels | 7,327 GPU panels |
+| --- | ---: | ---: | ---: |
+| Automatic (13) | 49.45 ms | **45.36 ms** | 82.03 ms |
+| Fixed 8 | **53.20 ms** | 53.48 ms | 83.54 ms |
+| Fixed 13 | 49.19 ms | **45.86 ms** | 81.93 ms |
+
+The two smaller cuts were close at eight workers. The largest cut took
+about 81% longer than the winner in automatic mode. These are samples
+from one sweep per setting. After warming the model separately, three
+rotating compute-only runs per setting reused the cached winners. Median
+analysis took 5.987 s with automatic selection, 6.157 s with eight and
+6.055 s with 13. In a separate recorder check at 13 workers, all 371
+files matched the CPU within a worst scaled error of `1.10e-10`.
+
+In a separate CPU-only sweep with recorders, the median wall times of
+three runs each were 8.975, 8.824, 8.782, 8.763, 8.761 and 9.492 s for
+8, 10, 12, 13, 14 and 16 workers respectively. All 371 files matched
+the eight-worker reference exactly. The CPU-only default is unchanged.
+
+#### Installed wheel with mixed sections
+
+A separate test used the generic
+x86-64-v3 wheel, a cached GPU plugin, eight workers and full recorder output.
+The medians of three runs in rotating order were 10.293 s for CPU, 8.530 s for
+hybrid with `STRUT_GPU_FIBERS=steel`, and 8.094 s for hybrid with the default
+`auto` policy. Compare these times within this test because the native builds
+above use a different CPU target. Automatic placement added 3,720 mixed
+Steel02 and Concrete01 instances to reach 88,650 instances. The worst scaled
+recorder error for automatic placement was `1.17e-10`. See the
+[material crossover measurements](gpu/fibers/README.md#section-crossover)
+for how batch size affects placement.
+
+**Calibrated wheel with layered shells.** On the same 40-step case with
+eight workers, the x86-64-v3 wheel took 9.663 s on CPU, 7.989 s with hybrid
+factorization and beam offload, and 7.653 s with automatic placement including
+66,464 shell Gauss points. These are median analysis times from three runs
+in rotating order with all 371 recorders. Median command wall times were
+10.933 s, 9.374 s and 9.028 s respectively. The worst scaled error for
+automatic placement was `1.20e-10`. We ran `strut --check-gpu` before timing
+to exclude compilation and calibration. The checkout benchmark records
+preparation separately under `gpu_setup` in `summary.json`.
 
 To use NESDIS on both engines, pass the shared library from a 64-bit
 CHOLMOD 5.3.4 installation with the Partition module enabled. The Mojo solver
@@ -605,8 +763,9 @@ uv run benchmark/gpu/run_megatall.py benchmark/.tmp/gpu-nesdis \
     --ordering-library /path/to/libcholmod.so.5
 ```
 
-On the Ryzen 7 9800X3D and Radeon RX 9070 XT, one paired compute-only
-run with CHOLMOD NESDIS gave the following times.
+**Historical GPU-only factorization.** An earlier version on the Ryzen 7
+9800X3D and Radeon RX 9070 XT gave the following times in one paired
+compute-only run with CHOLMOD NESDIS.
 
 | Backend | Full analysis | Numeric LDLᵀ |
 | --- | ---: | ---: |
