@@ -10,7 +10,7 @@ from sections.fiber3d import (
     fiber_section3d_set_trial_instance,
     fiber_section3d_commit_from_offset,
 )
-from strut_steel import SteelDevice
+from strut_fibers import FiberDevice
 from tag_types import UniMaterialTypeTag
 
 
@@ -48,7 +48,7 @@ def main() raises:
         geometry.append(host.steel02_z_rel[j])
         geometry.append(host.steel02_area[j])
     var groups = List[Int32](length=count, fill=0)
-    var gpu = SteelDevice(count, stride, groups, params, geometry)
+    var gpu = FiberDevice(count, stride, groups, params, geometry)
     var inputs = List[Float64](length=3 * count, fill=0.0)
     var states: List[UniMaterialState] = []
     var strains: List[Float64] = [0.0, -0.004, -0.001, 0.004, 0.001, -0.005, 0.003, -0.001]

@@ -34,7 +34,7 @@ def _open() -> Optional[OwnedDLHandle]:
     return None
 
 
-comptime _library = _Global[StorageType=Optional[OwnedDLHandle], name="StrutGpuV1", init_fn=_open]
+comptime _library = _Global[StorageType=Optional[OwnedDLHandle], name="StrutGpuV3", init_fn=_open]
 
 
 def invoke(op: Int, mut result: Result) raises -> Bool:
@@ -54,7 +54,7 @@ def invoke[o: MutOrigin, //](op: Int, mut result: Result, args: Pointer[UInt8, o
                 "Cannot load the Strut GPU plugin. Install strut-fea[gpu] and use the strut"
                 " launcher."
             )
-        var status = lib.value().call["strut_gpu_v1", Int32](op, Pointer(to=result), args)
+        var status = lib.value().call["strut_gpu_v3", Int32](op, Pointer(to=result), args)
         if status < 0:
             raise Error(result.error)
         return status != 0

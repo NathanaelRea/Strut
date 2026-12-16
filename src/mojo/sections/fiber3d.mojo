@@ -219,7 +219,7 @@ struct FiberSection3dDef(Defaultable, ImplicitlyCopyable, Movable):
     # banks because near-zero increments can keep the preceding trial values.
     var runtime_c2_defer_history: Bool
     # Steel02 and Concrete01 can reconstruct the entire trial at commit.
-    var gpu_steel: Bool
+    var gpu_fibers: Bool
     var runtime_defer_s2_c1: Bool
     var runtime_c2_committed_in_trial_bank: List[Bool]
     var runtime_c2_has_trial: List[Bool]
@@ -393,7 +393,7 @@ struct FiberSection3dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.runtime_s2_kon_t = []
         self.runtime_c2_committed_in_trial_bank = []
         self.runtime_c2_defer_history = False
-        self.gpu_steel = False
+        self.gpu_fibers = False
         self.runtime_defer_s2_c1 = False
         self.runtime_c2_has_trial = []
         self.runtime_c2_state_count = 0
@@ -568,7 +568,7 @@ struct FiberSection3dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.runtime_s2_kon_t = copy.runtime_s2_kon_t.copy()
         self.runtime_c2_committed_in_trial_bank = copy.runtime_c2_committed_in_trial_bank.copy()
         self.runtime_c2_defer_history = copy.runtime_c2_defer_history
-        self.gpu_steel = copy.gpu_steel
+        self.gpu_fibers = copy.gpu_fibers
         self.runtime_defer_s2_c1 = copy.runtime_defer_s2_c1
         self.runtime_c2_has_trial = copy.runtime_c2_has_trial.copy()
         self.runtime_c2_state_count = copy.runtime_c2_state_count
@@ -3536,14 +3536,14 @@ def fiber_section3d_set_trial_instance(
     kappa_z: Float64,
     thermal: ThermalProfile2d = ThermalProfile2d(),
 ) -> FiberSection3dResponse:
-    if sec_def.gpu_steel:
+    if sec_def.gpu_fibers:
         if (
             not sec_def.trial_response[inst].matches(
                 SIMD[DType.float64, 4](eps0, kappa_y, kappa_z, 0.0)
             )
             or thermal.count
         ):
-            abort("GPU Steel02 trial does not match the frame deformation")
+            abort("GPU fiber trial does not match the frame deformation")
         return sec_def.trial_response[inst].response
     if len(sec_def.trial_response) == 0 or (
         thermal.count > 0 and not (sec_def.runtime_defer_s2_c1 or sec_def.flat_history.deferred)
@@ -4403,7 +4403,7 @@ def _fiber_section3d_store_runtime[commit: Bool](mut defs: List[FiberSection3dDe
         var instances = sec_def.runtime_instance_count
         if instances <= 0:
             continue
-        if sec_def.gpu_steel:
+        if sec_def.gpu_fibers:
             # The device owns the committed history. Both commit and
             # revert invalidate this sweep's published section responses.
             for inst in range(instances):

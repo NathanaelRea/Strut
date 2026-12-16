@@ -74,7 +74,15 @@ def run_solver(
         # The GPU may also drive the display; see scripts/gpu_guard.py. Host-only
         # builds cannot touch the GPU and just report that they have no GPU target.
         guard = Path(__file__).resolve().parent / "gpu_guard.py"
-        cmd = [sys.executable, str(guard), "--wait", "--", *cmd]
+        cmd = [
+            sys.executable,
+            str(guard),
+            "--wait",
+            "--",
+            sys.executable,
+            str(guard.with_name("run_calibrated_gpu.py")),
+            *cmd,
+        ]
     if compute_only:
         cmd.append("--compute-only")
     if backend:

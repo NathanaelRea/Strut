@@ -9,6 +9,8 @@ from std.os import getenv, setenv, unsetenv
 from std.testing import assert_equal, assert_false, assert_true, TestSuite
 
 from solver.assembly.context import SparseStageStorage
+from solver.assembly.stiffness_internal_frame3d import _FiberLayout, FiberThresholds
+from sections.fiber3d import FiberSection3dDef
 from solver.superlu import SuperLUFactors, has_superlu
 from solver.profile import RuntimeProfileMetrics
 from solver.run_case.analysis.transient_nonlinear import (
@@ -527,6 +529,38 @@ def test_superlu_retains_valid_elimination_tree_after_shrink() raises:
     assert_true(factors.solve(rhs, x))
     for i in range(3):
         assert_true(abs(x[i] - Float64(i + 1)) < 1e-13)
+
+
+def test_gpu_fiber_placement() raises:
+    var floors = FiberThresholds(2_000_000, 4_000_000, 4_000_000, 250_000)
+    var sec = FiberSection3dDef()
+    sec.steel02_group_padded_counts = [56, 16]
+    sec.concrete01_group_padded_counts = [64]
+    var mixed = _FiberLayout(sec)
+    mixed.instances = 3720
+    mixed.slots = 136 * mixed.instances
+    assert_false(mixed.eligible("auto", False, floors))
+    assert_true(mixed.eligible("auto", True, floors))
+    floors.overlap = 500_000
+    assert_false(mixed.eligible("auto", True, floors))
+    assert_false(mixed.eligible("steel", True, floors))
+    assert_true(mixed.eligible("all", False, floors))
+    sec.steel02_group_padded_counts = []
+    var concrete = _FiberLayout(sec)
+    concrete.instances = 8192
+    concrete.slots = 64 * concrete.instances
+    assert_false(concrete.eligible("auto", True, floors))
+    concrete.instances = 65536
+    concrete.slots = 64 * concrete.instances
+    assert_true(concrete.eligible("auto", False, floors))
+    var measured = FiberThresholds(100_000, 500_000, 8_000_001, 100_000)
+    assert_true(mixed.eligible("auto", False, measured))
+    measured.concrete01 = 8_000_001
+    assert_false(mixed.eligible("auto", True, measured))
+    assert_false(concrete.eligible("auto", True, measured))
+    assert_true(concrete.eligible("all", False, measured))
+    concrete.slots = 8_000_001
+    assert_false(concrete.eligible("all", True, floors))
 
 
 def main() raises:

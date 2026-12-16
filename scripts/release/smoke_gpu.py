@@ -4,6 +4,7 @@ Run through scripts/gpu_guard.py with the installed wheel's Python interpreter.
 The directory containing this file also contains the paired Tcl script.
 """
 
+import json
 import os
 import subprocess
 import sys
@@ -53,6 +54,9 @@ def smoke():
         env = dict(
             os.environ, STRUT_BACKEND="gpu", STRUT_VERBOSE="1", STRUT_CACHE_DIR=temp
         )
+        env.update(
+            STRUT_GPU_FIBERS="auto", STRUT_GPU_STEEL="1", STRUT_GPU_CALIBRATE="1"
+        )
         plugin = None
         for command in (
             [cli, source.with_suffix(".tcl")],
@@ -72,9 +76,24 @@ def smoke():
             if "GPU sparse LDLT factorizations: 4" not in result.stdout:
                 raise RuntimeError("Expected four GPU factorizations over two steps")
             (library,) = Path(temp).glob("gpu/*/strut_gpu.so")
-            current = (library, library.stat().st_mtime_ns)
+            (calibration,) = library.parent.glob("calibration-*.json")
+            rows = json.loads(calibration.read_text())["rows"]
+            for family in ("steel02", "concrete01", "concrete02", "shell"):
+                samples = [row for row in rows if row["family"] == family]
+                if len(samples) != (4 if family == "shell" else 5) or any(
+                    row["valid"] != "1" for row in samples
+                ):
+                    raise RuntimeError(f"Incomplete calibration for {family}")
+            current = (
+                library,
+                library.stat().st_mtime_ns,
+                calibration,
+                calibration.stat().st_mtime_ns,
+            )
             if plugin and plugin != current:
-                raise RuntimeError("Python did not reuse the Tcl GPU plugin")
+                raise RuntimeError(
+                    "Python did not reuse the Tcl GPU plugin and calibration"
+                )
             plugin = current
 
 

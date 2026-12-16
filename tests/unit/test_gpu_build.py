@@ -252,8 +252,10 @@ def test_gpu_wheel_source_closure(tmp_path):
     sources = tmp_path / "gpu_src"
     assert (sources / "plugin.mojo").is_file()
     assert (sources / "strut_gpu/ldlt.mojo").is_file()
-    assert (sources / "strut_steel.mojo").is_file()
+    assert (sources / "strut_fibers.mojo").is_file()
+    assert (sources / "strut_shells.mojo").is_file()
     assert (sources / "sections/steel02_simd.mojo").is_file()
+    assert (sources / "sections/concrete_simd.mojo").is_file()
     assert not (sources / "materials").exists()
 
 

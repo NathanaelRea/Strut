@@ -137,12 +137,14 @@ def main() -> None:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--max-fibers", type=int, default=0)
     parser.add_argument("--samples", type=int, default=3)
-    parser.add_argument("--workers", type=int, default=8)
+    parser.add_argument(
+        "--workers", type=int, default=os.getenv("STRUT_THREADS") or None
+    )
     parser.add_argument("--strain-scale", type=float, default=1.0)
     args = parser.parse_args()
     if (
         args.samples <= 0
-        or args.workers <= 0
+        or (args.workers is not None and args.workers <= 0)
         or args.max_fibers < 0
         or args.strain_scale <= 0
     ):
@@ -217,7 +219,7 @@ def main() -> None:
             str(output / f"{data}.bin"),
             mode,
             str(args.samples),
-            str(args.workers),
+            str(args.workers or "auto"),
             str(output / f"{mode}.bin"),
         ]
         if mode != "cpu":

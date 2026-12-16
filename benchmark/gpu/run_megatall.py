@@ -9,6 +9,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from collections import defaultdict
 from pathlib import Path
 from statistics import median
@@ -21,6 +22,11 @@ NUMERIC_TIMES = re.compile(r"LDLT numeric us:\s+(\d+)")
 GPU_STEEL = re.compile(
     r"GPU Steel instances (\d+) beams (\d+) sections (\d+) slots (\d+)"
 )
+GPU_FIBERS = re.compile(
+    r"GPU Fiber instances (\d+) beams (\d+) sections (\d+) slots (\d+) "
+    r"Steel02 groups (\d+) Concrete02 groups (\d+) Concrete01 groups (\d+)"
+)
+GPU_SHELLS = re.compile(r"GPU ShellMITC4 points (\d+) sections (\d+)")
 GPU_PANEL_SPLIT = re.compile(r"GPU LDLT panels: (\d+) of (\d+)")
 SYMBOLIC_FLOPS = re.compile(r"sparse LDLT analysis: .*flops=(\d+)")
 
@@ -31,18 +37,49 @@ def guarded(command: list[str]) -> list[str]:
     return [sys.executable, str(guard), "--wait", "--", *command]
 
 
+def prepare_gpu(threads: int | None) -> dict:
+    """Resolve calibration once, before the first CPU or GPU sample."""
+    env = os.environ.copy()
+    if threads is not None:
+        env["STRUT_THREADS"] = str(threads)
+    start = time.perf_counter()
+    setup = json.loads(
+        subprocess.check_output(
+            guarded(
+                [
+                    sys.executable,
+                    str(ROOT / "scripts/run_calibrated_gpu.py"),
+                    "--prepare",
+                    str(ROOT / "build/strut/strut_gpu"),
+                ]
+            ),
+            env=env,
+            cwd=ROOT,
+        )
+    )
+    setup["wall_s"] = time.perf_counter() - start
+    print(
+        f"GPU preparation took {setup['wall_s']:.3f} s (calibration {setup['calibration']}, excluded from samples)",
+        flush=True,
+    )
+    return setup
+
+
 def run_case(
     output: Path,
     backend: str,
     *,
     compute_only: bool,
-    threads: int = 8,
+    threads: int | None = None,
     ordering: Path | None = None,
     baseline_cpu: Path | None = None,
+    gpu_setup: dict | None = None,
 ) -> dict:
     output.mkdir(parents=True, exist_ok=False)
     env = os.environ.copy()
-    env.update(STRUT_THREADS=str(threads), STRUT_LDLT_TIMING="1", STRUT_VERBOSE="1")
+    env.update(STRUT_LDLT_TIMING="1", STRUT_VERBOSE="1")
+    if threads is not None:
+        env["STRUT_THREADS"] = str(threads)
     env.pop("STRUT_LDLT_NESDIS", None)
     if ordering:
         env["STRUT_LDLT_NESDIS"] = str(ordering)
@@ -63,6 +100,10 @@ def run_case(
     if compute_only:
         command.append("--compute-only")
     if backend == "gpu":
+        if gpu_setup is None:
+            raise ValueError("prepare the GPU before timing")
+        env = {k: v for k, v in env.items() if not k.startswith("STRUT_GPU_MIN_")}
+        env.update(gpu_setup["thresholds"])
         command = guarded(command)
 
     label = backend.upper()
@@ -97,6 +138,22 @@ def run_case(
     timing["symbolic_s"] = phases["linear_symbolic_us"] / 1e6
     timing["solve_s"] = phases["linear_solve_us"] / 1e6
     if backend == "gpu":
+        if shells := GPU_SHELLS.search(log_text):
+            timing["shell_points"], timing["shell_sections"] = map(int, shells.groups())
+        batches = GPU_FIBERS.findall(log_text)
+        if batches:
+            timing["fiber_batches"] = len(batches)
+            fields = (
+                "instances",
+                "beams",
+                "sections",
+                "slots",
+                "steel02_groups",
+                "concrete02_groups",
+                "concrete01_groups",
+            )
+            for field, counts in zip(fields, zip(*batches, strict=True), strict=True):
+                timing[f"fiber_{field}"] = sum(map(int, counts))
         steel = GPU_STEEL.search(log_text)
         if steel:
             instances, beams, sections, slots = map(int, steel.groups())
@@ -174,8 +231,8 @@ def main() -> None:
     parser.add_argument(
         "--threads",
         type=int,
-        default=8,
-        help="worker count for every solver, including the baseline (default 8)",
+        default=os.getenv("STRUT_THREADS") or None,
+        help="worker count for every solver, including the baseline (default STRUT_THREADS or solver default)",
     )
     parser.add_argument(
         "--baseline-cpu",
@@ -191,7 +248,7 @@ def main() -> None:
         help="use the CHOLMOD NESDIS ordering for both runs",
     )
     args = parser.parse_args()
-    if args.threads < 1:
+    if args.threads is not None and args.threads < 1:
         parser.error("--threads must be positive")
     if args.repeat < 1:
         parser.error("--repeat must be positive")
@@ -235,6 +292,7 @@ def main() -> None:
         check=True,
     )
 
+    gpu_setup = prepare_gpu(args.threads)
     samples: dict[str, list[dict]] = {"cpu": [], "gpu": []}
     if baseline:
         samples["baseline"] = []
@@ -253,6 +311,7 @@ def main() -> None:
                     compute_only=True,
                     threads=args.threads,
                     ordering=ordering,
+                    gpu_setup=gpu_setup,
                     baseline_cpu=baseline if name == "baseline" else None,
                 )
             )
@@ -265,6 +324,7 @@ def main() -> None:
     ideal_compute_s = samples["cpu"][0]["symbolic_tflop"] / tflops
     report = {
         "threads": args.threads,
+        "gpu_setup": gpu_setup,
         "ordering": "NESDIS" if ordering else "Strut default",
         "samples": samples,
         "median_analysis_s": {"cpu": cpu_s, "gpu": gpu_s},
@@ -300,7 +360,12 @@ def main() -> None:
             cpu, "cpu", compute_only=False, ordering=ordering, threads=args.threads
         )
         run_case(
-            gpu, "gpu", compute_only=False, ordering=ordering, threads=args.threads
+            gpu,
+            "gpu",
+            compute_only=False,
+            ordering=ordering,
+            threads=args.threads,
+            gpu_setup=gpu_setup,
         )
         report["parity"] = compare_recorders(cpu, gpu)
         if baseline:

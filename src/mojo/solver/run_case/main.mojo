@@ -1,3 +1,4 @@
+from solver.assembly.shell_plan import ShellPlan
 from solver.run_case.analysis.auto_constraints import prepare_auto_constraints
 from solver.run_case.helpers import _collapse_load_keeping_restrained
 from solver.run_case.truss_material_update import apply_truss_material_update
@@ -354,7 +355,10 @@ def run_case_input(
         for recorder in recorders:
             if recorder.element_count:
                 supported = False
-        state.domain.assembly.steel.pending = supported and getenv("STRUT_GPU_STEEL") != "0"
+        state.domain.assembly.shell_cache.shell.gpu_shells.pending = (
+            supported and ShellPlan.enabled(4 * len(state.model.assembly.shell_elem_indices))
+        )
+        state.domain.assembly.gpu_fibers.pending = supported and getenv("STRUT_GPU_STEEL") != "0"
 
     var track_beam_energy = session
     var track_fiber_energy = session
@@ -2214,7 +2218,7 @@ def run_case_input(
                 output_path,
                 "- GPU sparse LDLT factorizations:",
                 gpu_factors,
-                "(GPU Steel02 sections, CPU assembly and triangular solves)" if state.domain.assembly.steel.device else "(CPU assembly and triangular solves)",
+                "(GPU fiber sections, CPU assembly and triangular solves)" if state.domain.assembly.gpu_fibers.batches else "(CPU assembly and triangular solves)",
             )
         else:
             print("Backend used for", output_path, "- CPU")

@@ -162,6 +162,7 @@ def stage_gpu_sources(package: Path) -> None:
     for name in (
         "gpu_plugin_api.mojo",
         "sections/steel02_simd.mojo",
+        "sections/concrete_simd.mojo",
         "simd_math.mojo",
         "solver/huge_pages.mojo",
         "solver/panel_update.mojo",

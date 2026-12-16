@@ -131,6 +131,7 @@ def find_python(setting):
             and subprocess.run(
                 [binary, "-c", "import strut.opensees"],
                 check=False,
+                env={**os.environ, "STRUT_BACKEND": "cpu"},
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             ).returncode

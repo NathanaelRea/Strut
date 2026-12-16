@@ -11,11 +11,13 @@ comptime PREPARE = 1
 comptime ANALYZE = 2
 comptime BEGIN = 3
 comptime FINISH = 4
-comptime STEEL = 5
+comptime FIBERS = 5
 comptime TRIAL = 6
 comptime COLLECT = 7
 comptime COMMIT = 8
 comptime CLOSE = 9
+comptime REVERT = 10
+comptime SHELLS = 11
 
 comptime Raw = Pointer[UInt8, MutUntrackedOrigin]
 comptime Data = Pointer[Float64, MutUntrackedOrigin]
@@ -42,9 +44,19 @@ struct Analysis(Movable):
 struct Sweep(Movable):
     var count: Int
     var stride: Int
+    var family: Int
     var groups: Pointer[List[Int32], ImmUntrackedOrigin]
     var params: Pointer[List[Float64], ImmUntrackedOrigin]
     var geometry: Pointer[List[Float64], ImmUntrackedOrigin]
+
+
+@fieldwise_init
+struct ShellSweep(Movable):
+    var count: Int
+    var groups: Pointer[List[Int32], ImmUntrackedOrigin]
+    var layer_counts: Pointer[List[Int32], ImmUntrackedOrigin]
+    var concrete: Pointer[List[Float64], ImmUntrackedOrigin]
+    var rebar: Pointer[List[Float64], ImmUntrackedOrigin]
 
 
 @fieldwise_init

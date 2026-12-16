@@ -72,6 +72,7 @@ def prepare_auto_constraints(
         uniaxial_revert_trial_all(domain.assembly.uniaxial_states)
         domain.assembly.shell_cache.shell.rebars.revert()
         fiber_section2d_revert_trial_runtime_all(domain.assembly.fiber_section_defs)
+        domain.assembly.gpu_fibers.revert()
         fiber_section3d_revert_trial_runtime_all(domain.assembly.fiber_section3d_defs)
         domain.assembly.shell_cache.revert_trial()
         for e in range(len(elements)):

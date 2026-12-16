@@ -71,3 +71,42 @@ scalar material implementation and agreed within `3.5e-15` for every
 mode. Each error is the maximum absolute difference divided by the peak
 reference magnitude for that field and increment, with a denominator
 floor of one.
+
+## Section crossover
+
+The separate `crossover.mojo` benchmark times one trial and one commit per
+increment for Steel02, Concrete01 and Concrete02. It includes transfers and
+synchronization, excludes setup and checks all nine terms against the CPU.
+An untimed retry checks the response at committed strain with and without
+a revert. The command below runs eight measured increments after two warmups
+on eight host workers. The last argument selects all three material families.
+Append padded slot counts to override the default size sweep.
+
+```bash
+uv run scripts/gpu_guard.py -- uv run mojo --fp-mode contract=off \
+    -I src/mojo -I src/mojo/gpu_targets/device \
+    benchmark/gpu/fibers/crossover.mojo 48 8 2 8 012
+```
+
+A ratio above one favors the GPU. The full solver also pays for projection,
+publication and combining material groups, and can overlap sweeps with
+assembly. Check the end-to-end effect with `STRUT_GPU_FIBERS=off`, `steel`,
+`auto` and `all` on the same GPU backend.
+
+A Ryzen 7 9800X3D with eight workers and an RX 9070 XT gave these CPU/GPU
+time ratios for 48 fibers per section, with 4 warmups and 12 timed increments.
+The host used deferred history. Both paths used FP64 with contraction off.
+
+| Padded slots | Steel02 | Concrete01 | Concrete02 |
+| ---: | ---: | ---: | ---: |
+| 262,128 | 0.91 | 0.43 | 0.41 |
+| 524,256 | 0.88 | 0.60 | 0.55 |
+| 1,048,560 | 0.81 | 0.63 | 0.60 |
+| 2,097,120 | 1.15 | 1.47 | 0.91 |
+| 4,194,288 | 1.47 | 2.84 | 1.64 |
+
+Across widths of 16, 48, 64 and 128, all 60 cases matched all nine CPU
+response terms exactly on this machine. Concrete01 at about 2 million slots
+ranged from 0.95 to 1.98 across widths. The automatic policy therefore uses
+a higher threshold for concrete alone. A smaller mixed section can still
+benefit when the CPU is busy assembling other elements.

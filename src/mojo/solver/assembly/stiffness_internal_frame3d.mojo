@@ -11,7 +11,7 @@ from solver.parallel import strut_parallelize, unsafe_untrack
 from std.atomic import Atomic, Ordering
 from std.collections import List
 from std.os import abort, getenv
-from solver.assembly.steel_plan import Beam, SteelDevice
+from solver.assembly.fiber_plan import Beam, FiberBatch, FiberDevice
 from elements.force_beam_column3d import _ensure_force_beam_column3d_geometry_cache
 from elements.beam_integration import beam_integration_cache_ensure
 from std.time import perf_counter_ns
@@ -1584,48 +1584,246 @@ def _assemble_frame3d_element[
         F_int[Aidx] += f_elem12[a]
 
 
-# Below this size, the projection and transfer cost can outweigh the work.
-# The upper bound limits the nine FP64 history planes and status to 608 MB.
-comptime _MIN_STEEL_SLOTS = 500_000
-comptime _MAX_STEEL_SLOTS = 8_000_000
-comptime _MAX_STEEL_STRIDE = 256
+# The cap is shared by all batches. Steel02 needs 76 bytes per padded slot.
+comptime _MAX_FIBER_SLOTS = 8_000_000
+comptime _MAX_GROUP_STRIDE = 256
 
 
-def prepare_steel(model: AssemblyModel, mut state: AssemblyState) raises:
-    # A group must be entirely covered by displacement frames. Mixing
-    # host and device commits for instances of the same section is unsafe.
-    ref plan = state.steel
-    plan.pending = False
-    ref defs = state.fiber_section3d_defs
-    var stride = 0
-    var total = 0
-    var sizes = List[Int](length=_MAX_STEEL_STRIDE + 1, fill=0)
-    for sec in defs:
+def _fiber_floor(key: String) -> Int:
+    var raw = getenv(key)
+    if not raw:
+        return _MAX_FIBER_SLOTS + 1
+    try:
+        var floor = atol(StringSpan(raw))
+        if floor > 0:
+            return floor
+    except:
+        pass
+    return _MAX_FIBER_SLOTS + 1
+
+
+@fieldwise_init
+struct FiberThresholds(ImplicitlyCopyable, Movable):
+    var steel: Int
+    var concrete01: Int
+    var concrete02: Int
+    var overlap: Int
+
+
+struct _FiberLayout(Movable):
+    """One device sweep per material definition, in CPU reduction order."""
+
+    var widths: List[Int]
+    var steel: Int
+    var concrete02: Int
+    var sections: List[Int]
+    var instances: Int
+    var slots: Int
+
+    def __init__(out self, sec: FiberSection3dDef):
+        self.widths = sec.steel02_group_padded_counts.copy()
+        self.steel = len(self.widths)
+        self.concrete02 = len(sec.concrete02_group_padded_counts)
+        self.widths.extend(sec.concrete02_group_padded_counts.copy())
+        self.widths.extend(sec.concrete01_group_padded_counts.copy())
+        self.sections = []
+        self.instances = 0
+        self.slots = 0
+
+    def matches(self, other: Self) -> Bool:
+        return (
+            self.steel == other.steel
+            and self.concrete02 == other.concrete02
+            and self.widths == other.widths
+        )
+
+    def family(self, part: Int) -> Int:
+        if part < self.steel:
+            return 0
+        return 2 if part < self.steel + self.concrete02 else 1
+
+    def eligible(self, mode: String, active: Bool, floors: FiberThresholds) -> Bool:
+        if self.slots > _MAX_FIBER_SLOTS:
+            return False
+        if mode == "all":
+            return True
+        if mode == "steel":
+            return self.steel == 1 and len(self.widths) == 1
+        var steel_slots = 0
+        var c2_slots = 0
+        for part in range(self.steel):
+            steel_slots += self.instances * self.widths[part]
+        for part in range(self.steel, self.steel + self.concrete02):
+            c2_slots += self.instances * self.widths[part]
+        var c1_slots = self.slots - steel_slots - c2_slots
+        # Never select an unprofitable family just because a different one
+        # was fast. A section's history cannot be split across backends.
         if (
-            sec.steel02_only_single_def
-            and sec.runtime_defer_s2_c1
-            and not sec.track_fiber_energy
-            and sec.steel02_count == sec.fiber_count
-            and sec.steel02_instance_stride <= _MAX_STEEL_STRIDE
-            and sec.steel02_instance_stride % 8 == 0
+            (steel_slots > 0 and floors.steel > _MAX_FIBER_SLOTS)
+            or (c1_slots > 0 and floors.concrete01 > _MAX_FIBER_SLOTS)
+            or (c2_slots > 0 and floors.concrete02 > _MAX_FIBER_SLOTS)
         ):
-            var width = sec.steel02_instance_stride
-            sizes[width] += sec.runtime_instance_count * width
-            if sizes[width] > total:
-                total = sizes[width]
-                stride = width
-    if getenv("STRUT_VERBOSE") == "1":
-        print("GPU Steel candidates", total, "stride", stride)
-    if total < _MIN_STEEL_SLOTS:
+            return False
+        # The mixed-section measurements include overlap with other elements
+        # once a large batch has already moved the frame pass to the end.
+        if active and steel_slots >= floors.overlap:
+            return True
+        # Each definition launches its own sweep. Require at least one
+        # family to cross its measured floor on average per launch.
+        return (
+            steel_slots >= floors.steel * max(1, self.steel)
+            or c1_slots
+            >= floors.concrete01 * max(1, len(self.widths) - self.steel - self.concrete02)
+            or c2_slots >= floors.concrete02 * max(1, self.concrete02)
+        )
+
+    def append_tables(
+        self,
+        part: Int,
+        sec: FiberSection3dDef,
+        mut params: List[Float64],
+        mut geometry: List[Float64],
+    ):
+        if part < self.steel:
+            _append_fiber_group(
+                sec.steel02_group_mat_defs[part],
+                sec.steel02_group_offsets[part],
+                self.widths[part],
+                sec.steel02_y_rel,
+                sec.steel02_z_rel,
+                sec.steel02_area,
+                params,
+                geometry,
+            )
+        elif part < self.steel + self.concrete02:
+            var i = part - self.steel
+            _append_fiber_group(
+                sec.concrete02_group_mat_defs[i],
+                sec.concrete02_group_offsets[i],
+                self.widths[part],
+                sec.concrete02_y_rel,
+                sec.concrete02_z_rel,
+                sec.concrete02_area,
+                params,
+                geometry,
+            )
+        else:
+            var i = part - self.steel - self.concrete02
+            _append_fiber_group(
+                sec.concrete01_group_mat_defs[i],
+                sec.concrete01_group_offsets[i],
+                self.widths[part],
+                sec.concrete01_y_rel,
+                sec.concrete01_z_rel,
+                sec.concrete01_area,
+                params,
+                geometry,
+            )
+
+
+def _append_fiber_group(
+    material: UniMaterialDef,
+    start: Int,
+    width: Int,
+    y: List[Float64],
+    z: List[Float64],
+    areas: List[Float64],
+    mut params: List[Float64],
+    mut geometry: List[Float64],
+):
+    var p = material.params()
+    params.extend([p.p0, p.p1, p.p2, p.p3, p.p4, p.p5, p.p6, p.p7, p.p8, p.p9, p.p10])
+    for i in range(start, start + width):
+        geometry.append(y[i])
+        geometry.append(z[i])
+        geometry.append(areas[i])
+
+
+def prepare_gpu_fibers(model: AssemblyModel, mut state: AssemblyState) raises:
+    state.gpu_fibers.pending = False
+    var mode = getenv("STRUT_GPU_FIBERS")
+    if mode == "off":
         return
+    if mode not in ["", "auto", "all", "steel"]:
+        raise Error("STRUT_GPU_FIBERS must be auto, steel, all or off")
+    var floors = FiberThresholds(
+        _fiber_floor("STRUT_GPU_MIN_STEEL02"),
+        _fiber_floor("STRUT_GPU_MIN_CONCRETE01"),
+        _fiber_floor("STRUT_GPU_MIN_CONCRETE02"),
+        _fiber_floor("STRUT_GPU_MIN_OVERLAP"),
+    )
+    if mode in ["", "auto"] and getenv("STRUT_VERBOSE") == "1":
+        print(
+            "GPU fiber minimum slots: Steel02",
+            floors.steel,
+            "Concrete01",
+            floors.concrete01,
+            "Concrete02",
+            floors.concrete02,
+        )
+    var layouts = List[_FiberLayout]()
+    for g in range(len(state.fiber_section3d_defs)):
+        ref sec = state.fiber_section3d_defs[g]
+        if (
+            sec.runtime_instance_count <= 0
+            or sec.fiber_count <= 0
+            or sec.steel02_count + sec.concrete01_count + sec.concrete02_count != sec.fiber_count
+            or sec.track_fiber_energy
+            or sec.track_beam_energy
+            or sec.nd_section
+            or len(sec.trial_response) != sec.runtime_instance_count
+            or True in sec.runtime_c2_has_trial
+        ):
+            continue
+        var layout = _FiberLayout(sec)
+        var stride = 0
+        for width in layout.widths:
+            if width <= 0 or width > _MAX_GROUP_STRIDE or width % 8 != 0:
+                stride = 0
+                break
+            stride += width
+        if stride == 0:
+            continue
+        var index = 0
+        while index < len(layouts) and not layouts[index].matches(layout):
+            index += 1
+        if index == len(layouts):
+            layouts.append(layout^)
+        layouts[index].sections.append(g)
+        layouts[index].instances += sec.runtime_instance_count
+        layouts[index].slots += stride * sec.runtime_instance_count
+
+    # Reserve complete layouts, largest first. Never split a section's
+    # committed state across CPU and GPU or move it after the first trial.
+    var remaining = _MAX_FIBER_SLOTS
+    while len(layouts) > 0:
+        var largest = 0
+        for i in range(1, len(layouts)):
+            if layouts[i].slots > layouts[largest].slots:
+                largest = i
+        var layout = layouts.pop(largest)
+        if layout.slots <= remaining and layout.eligible(
+            mode, Bool(state.gpu_fibers.batches), floors
+        ):
+            if _prepare_fiber_batch(model, state, layout):
+                remaining -= layout.slots
+
+
+def _prepare_fiber_batch(
+    model: AssemblyModel, mut state: AssemblyState, layout: _FiberLayout
+) raises -> Bool:
+    ref defs = state.fiber_section3d_defs
+    var plan = FiberBatch()
     var group = List[Int](length=len(defs), fill=-1)
     var groups: List[Int32] = []
-    var params: List[Float64] = []
-    var geometry: List[Float64] = []
     var scratch = ForceBeamColumn3dScratch()
-    var used = List[Int](length=len(defs), fill=0)
     var offsets = List[Int](length=len(defs), fill=0)
     var seen = List[Bool]()
+    for g in layout.sections:
+        group[g] = len(plan.groups)
+        plan.groups.append(g)
+        offsets[g] = len(seen)
+        seen.resize(len(seen) + defs[g].runtime_instance_count, False)
     for e in model.frame3d_elem_indices:
         ref elem = model.typed_elements[e]
         if (
@@ -1638,28 +1836,9 @@ def prepare_steel(model: AssemblyModel, mut state: AssemblyState) raises:
         if model.typed_sections_by_id[sid].type != "FiberSection3d":
             continue
         var g = model.fiber_section3d_index_by_id[sid]
-        ref sec = defs[g]
-        if (
-            not sec.steel02_only_single_def
-            or sec.steel02_count != sec.fiber_count
-            or sec.steel02_instance_stride != stride
-            or not sec.runtime_defer_s2_c1
-            or sec.track_fiber_energy
-            or sec.track_beam_energy
-            or sec.nd_section
-        ):
+        if g < 0 or group[g] < 0:
             continue
-        if group[g] < 0:
-            group[g] = len(plan.groups)
-            plan.groups.append(g)
-            offsets[g] = len(seen)
-            seen.resize(len(seen) + sec.runtime_instance_count, False)
-            var p = sec.steel02_single_mat_def.params()
-            params.extend([p.p0, p.p1, p.p2, p.p3, p.p4, p.p5, p.p6, p.p7, p.p8, p.p9, p.p10])
-            for i in range(stride):
-                geometry.append(sec.steel02_y_rel[i])
-                geometry.append(sec.steel02_z_rel[i])
-                geometry.append(sec.steel02_area[i])
+        ref sec = defs[g]
         var first = (
             model.elem_uniaxial_offsets[e] - sec.runtime_state_offset_base
         ) // sec.fiber_count
@@ -1670,7 +1849,7 @@ def prepare_steel(model: AssemblyModel, mut state: AssemblyState) raises:
             or first + count > sec.runtime_instance_count
             or model.elem_uniaxial_counts[e] != count * sec.fiber_count
         ):
-            return
+            return False
         var a = model.elem_node_pool[model.elem_node_offsets[e]]
         var b = model.elem_node_pool[model.elem_node_offsets[e] + 1]
         _ensure_force_beam_column3d_geometry_cache(
@@ -1706,28 +1885,42 @@ def prepare_steel(model: AssemblyModel, mut state: AssemblyState) raises:
         for i in range(count):
             var slot = offsets[g] + first + i
             if seen[slot]:
-                return
+                return False
             seen[slot] = True
             groups.append(Int32(group[g]))
             plan.xi.append(scratch.integration_cache.xis[i])
-        used[g] += count
-    for g in plan.groups:
-        if used[g] != defs[g].runtime_instance_count:
-            return
-    if len(groups) * stride < _MIN_STEEL_SLOTS or len(groups) * stride > _MAX_STEEL_SLOTS:
-        return
+    # No duplicate slots were accepted, so equal cardinality proves complete coverage.
+    if len(groups) != layout.instances:
+        return False
+    plan.inputs.resize(3 * len(groups), 0.0)
+    for part in range(len(layout.widths)):
+        var params = List[Float64]()
+        var geometry = List[Float64]()
+        for g in plan.groups:
+            layout.append_tables(part, defs[g], params, geometry)
+        plan.devices.append(
+            FiberDevice(
+                len(groups), layout.widths[part], groups, params, geometry, layout.family(part)
+            )
+        )
     if getenv("STRUT_VERBOSE") == "1":
         print(
-            "GPU Steel instances",
+            "GPU Fiber instances",
             len(groups),
             "beams",
             len(plan.beams),
             "sections",
             len(plan.groups),
             "slots",
-            len(groups) * stride,
+            layout.slots,
+            "Steel02 groups",
+            layout.steel,
+            "Concrete02 groups",
+            layout.concrete02,
+            "Concrete01 groups",
+            len(layout.widths) - layout.steel - layout.concrete02,
         )
-    plan.inputs.resize(3 * len(groups), 0.0)
-    plan.device = SteelDevice(len(groups), stride, groups, params, geometry)
     for g in plan.groups:
-        defs[g].gpu_steel = True
+        defs[g].gpu_fibers = True
+    state.gpu_fibers.batches.append(plan^)
+    return True

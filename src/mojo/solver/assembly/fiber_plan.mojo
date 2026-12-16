@@ -1,4 +1,4 @@
-"""Batched displacement-frame projections and publication of GPU Steel02 responses."""
+"""Batched displacement-frame projections and publication of GPU fiber responses."""
 
 from std.collections import List
 from std.os import abort
@@ -12,7 +12,7 @@ from elements.force_beam_column3d import (
 from elements.beam_column3d_nonlinear import _section_kinematics_at_xi_static
 from solver.parallel import unsafe_untrack, strut_parallelize
 from solver.threads import solver_thread_count
-from strut_steel import SteelDevice
+from strut_fibers import FiberDevice
 
 
 @fieldwise_init
@@ -26,17 +26,17 @@ struct Beam(ImplicitlyCopyable, Movable):
     var count: Int
 
 
-struct SteelPlan(Movable):
-    var pending: Bool
-    var device: Optional[SteelDevice]
+struct FiberBatch(Movable):
+    """Sections with the same ordered material group widths share a projection."""
+
+    var devices: List[FiberDevice]
     var beams: List[Beam]
     var groups: List[Int]
     var xi: List[Float64]
     var inputs: List[Float64]
 
     def __init__(out self):
-        self.pending = False
-        self.device = None
+        self.devices = []
         self.beams = []
         self.groups = []
         self.xi = []
@@ -66,16 +66,20 @@ struct SteelPlan(Movable):
                     inputs[unsafe_offset=3 * k + 2] = kin[2]
 
         strut_parallelize(project, workers)
-        self.device.value().trial(self.inputs)
+        for i in range(len(self.devices)):
+            self.devices[i].trial(self.inputs)
 
     def finish(mut self, mut defs: List[FiberSection3dDef]) raises:
         var count = len(self.beams)
         var workers = min(count, solver_thread_count())
         var beams = unsafe_untrack(self.beams.unsafe_ptr())
         var inputs = unsafe_untrack(self.inputs.unsafe_ptr())
-        self.device.value().finish()
+        var outputs = List[Pointer[Float64, MutUntrackedOrigin]]()
+        for i in range(len(self.devices)):
+            self.devices[i].finish()
+            outputs.append(unsafe_untrack(self.devices[i].output.unsafe_ptr()))
         var dst = unsafe_untrack(defs.unsafe_ptr())
-        var values = unsafe_untrack(self.device.value().output.unsafe_ptr())
+        var values = outputs[0]
 
         def publish(w: Int) {imm}:
             for j in range(count * w // workers, count * (w + 1) // workers):
@@ -83,6 +87,12 @@ struct SteelPlan(Movable):
                 ref sec = dst[unsafe_offset=b.group]
                 for k in range(b.first, b.first + b.count):
                     var x = values.unsafe_offset(9 * k)
+                    # Fold the nine group results in CPU evaluation order.
+                    # The next trial overwrites every element of the first buffer.
+                    for part in range(1, len(outputs)):
+                        var y = outputs[part].unsafe_offset(9 * k)
+                        comptime for term in range(9):
+                            x[unsafe_offset=term] += y[unsafe_offset=term]
                     var resp = FiberSection3dResponse(
                         x[unsafe_offset=0],
                         x[unsafe_offset=1],
@@ -107,13 +117,42 @@ struct SteelPlan(Movable):
         strut_parallelize(publish, workers)
 
     def commit(mut self, defs: List[FiberSection3dDef]):
-        # Do not initialize from virgin history after a CPU-only commit.
-        self.pending = False
-        if not self.device:
-            return
-        # All device sections are published and invalidated together.
         if defs[self.groups[0]].trial_response[0].valid:
             try:
-                self.device.value().commit()
+                for i in range(len(self.devices)):
+                    self.devices[i].commit()
             except e:
                 abort(String(e))
+
+
+struct FiberPlan(Movable):
+    var pending: Bool
+    var batches: List[FiberBatch]
+
+    def __init__(out self):
+        self.pending = False
+        self.batches = []
+
+    def trial(mut self, pool: List[Int], u: List[Float64]) raises:
+        for i in range(len(self.batches)):
+            self.batches[i].trial(pool, u)
+
+    def finish(mut self, mut defs: List[FiberSection3dDef]) raises:
+        for i in range(len(self.batches)):
+            self.batches[i].finish(defs)
+
+    def commit(mut self, defs: List[FiberSection3dDef]):
+        # Never initialize a device with virgin state after a CPU commit.
+        self.pending = False
+        for i in range(len(self.batches)):
+            self.batches[i].commit(defs)
+
+    def revert(mut self):
+        # Concrete02 zero increments must use the committed response after a retry.
+        try:
+            for i in range(len(self.batches)):
+                ref devices = self.batches[i].devices
+                for j in range(len(devices)):
+                    devices[j].revert()
+        except e:
+            abort(String(e))

@@ -70,6 +70,7 @@ def _reserve_pool():
 
 def prepare(*, cli: bool = False) -> None:
     global _lease
+    from . import _gpu_calibration
     from ._gpu_build import build_plugin
 
     if not Path(__file__).with_name("_gpu_guard.py").is_file():
@@ -92,7 +93,10 @@ def prepare(*, cli: bool = False) -> None:
             )
         _lease = _reserve_pool()
     try:
-        os.environ["STRUT_GPU_LIBRARY"] = str(build_plugin())
+        plugin = build_plugin()
+        os.environ["STRUT_GPU_LIBRARY"] = str(plugin)
+        # Calibration runs the GPU, so it must stay inside the guard or lease.
+        _gpu_calibration.apply(plugin, Path(__file__).resolve().with_name("strut"))
     except BaseException:
         if _lease is not None:
             _lease.close()

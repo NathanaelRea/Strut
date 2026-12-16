@@ -6,30 +6,36 @@ from gpu_plugin_api import (
     ANALYZE,
     BEGIN,
     FINISH,
-    STEEL,
+    FIBERS,
     TRIAL,
     COLLECT,
     COMMIT,
+    REVERT,
+    SHELLS,
     CLOSE,
     Analysis,
     Sweep,
+    ShellSweep,
     Factor,
     Result,
     Raw,
 )
 from strut_gpu import GpuStartup, GpuLdlt, require_gpu_backend
-from strut_steel import SteelDevice
+from strut_fibers import FiberDevice
+from strut_shells import ShellLayerDevice
 
 
 struct _State(Movable):
     var startup: GpuStartup
     var solver: Optional[GpuLdlt]
-    var steel: Optional[SteelDevice]
+    var fibers: Optional[FiberDevice]
+    var shells: Optional[ShellLayerDevice]
 
     def __init__(out self):
         self.startup = GpuStartup()
         self.solver = None
-        self.steel = None
+        self.fibers = None
+        self.shells = None
 
 
 def _dispatch(op: Int, mut result: Result, args: Raw) raises -> Int32:
@@ -80,27 +86,51 @@ def _dispatch(op: Int, mut result: Result, args: Raw) raises -> Int32:
         state.solver.value().begin(f.values[], f.scale[])
     elif op == FINISH:
         return Int32(state.solver.value().finish())
-    elif op == STEEL:
+    elif op == FIBERS:
         ref s = args.unsafe_bitcast[Sweep]()[]
-        state.steel = SteelDevice(s.count, s.stride, s.groups[], s.params[], s.geometry[])
+        state.fibers = FiberDevice(
+            s.count, s.stride, s.groups[], s.params[], s.geometry[], s.family
+        )
         result.data = (
-            state.steel.value().output.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+            state.fibers.value().output.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
         )
+    elif op == SHELLS:
+        ref s = args.unsafe_bitcast[ShellSweep]()[]
+        state.shells = ShellLayerDevice(
+            s.count, s.groups[], s.layer_counts[], s.concrete[], s.rebar[]
+        )
+        result.data = (
+            state.shells.value().output.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+        )
+    # A session owns either a fiber device or a shell device.
     elif op == TRIAL:
-        state.steel.value().trial(
-            args.unsafe_bitcast[Pointer[List[Float64], ImmUntrackedOrigin]]()[][]
-        )
+        ref values = args.unsafe_bitcast[Pointer[List[Float64], ImmUntrackedOrigin]]()[][]
+        if state.shells:
+            state.shells.value().trial(values)
+        else:
+            state.fibers.value().trial(values)
     elif op == COLLECT:
-        state.steel.value().finish()
+        if state.shells:
+            state.shells.value().finish()
+        else:
+            state.fibers.value().finish()
     elif op == COMMIT:
-        state.steel.value().commit()
+        if state.shells:
+            state.shells.value().commit()
+        else:
+            state.fibers.value().commit()
+    elif op == REVERT:
+        if state.shells:
+            state.shells.value().revert()
+        else:
+            state.fibers.value().revert()
     else:
         raise Error("Unknown Strut GPU operation")
     return 1
 
 
 @export
-def strut_gpu_v1(op: Int, result: Pointer[Result, MutUntrackedOrigin], args: Raw) abi("C") -> Int32:
+def strut_gpu_v3(op: Int, result: Pointer[Result, MutUntrackedOrigin], args: Raw) abi("C") -> Int32:
     try:
         return _dispatch(op, result[], args)
     except error:

@@ -4,7 +4,7 @@ The default, `--backend cpu`, and `--backend auto` select the CPU. The experimen
 `--backend gpu` accelerates symmetric sparse LDLᵀ. It needs at least 256 free
 DOFs and `SparseSYM`, `SuperLU`, or `UmfPack` with a symmetric matrix.
 An unsupported request fails with a backend error. On large models the GPU
-can also evaluate Steel02 fiber sections during assembly. The CPU handles
+can also evaluate beam fibers and layered ShellMITC4 sections during assembly. The CPU handles
 the remaining elements, global assembly and triangular solves.
 
 ## Install the optional GPU toolchain
@@ -24,8 +24,8 @@ STRUT_BACKEND=gpu strut gui model.tcl
 
 Set `STRUT_BACKEND` before importing `strut.opensees`. Explicit CLI options
 override the environment. The interactive Tcl and Python engines accelerate
-sparse factorization and keep Steel02 histories on the CPU for live queries.
-The JSON solver can also run eligible Steel02 sweeps on the GPU.
+sparse factorization and keep material histories on the CPU for live queries.
+The JSON solver can also run eligible fiber sweeps on the GPU.
 
 The first GPU request compiles a shared library for the CPU and accelerator
 detected by Mojo. The launcher checks that the installed solver can load it
@@ -79,7 +79,7 @@ same column order as the serial solve. Large row ranges are split across
 workers. Small problems and trees with a long serial dependency chain
 keep the serial forward pass.
 
-## Steel02 fiber sections
+## Beam fiber sections
 
 The GPU can evaluate large groups of displacement-based 3D beams with
 linear or PDelta transformations. The CPU projects displacements into
@@ -88,18 +88,92 @@ the section forces and tangent matrices. The frame sweep runs last so
 that section results can transfer back while the CPU is busy. This can
 change the last bits of sums at shared nodes.
 
-The device holds committed history. Each trial starts from that history.
-A rejected trial can be discarded without copying history back. On commit
-the device replays the accepted deformations and updates history in place.
+A section can contain multiple Steel02, Concrete01 and Concrete02 definitions.
+The planner batches sections with the same ordered group widths. It projects
+each beam once, launches one sweep per material group and adds the nine
+response terms in the same order as the CPU. A section stays on one backend
+for the entire analysis. Every instance of a selected section must be covered.
+Other material types, element recorders, live sessions and unsupported loads
+or stage changes keep affected work on the CPU.
 
-The batch must cover every instance of each selected section. It uses
-the most common eligible padded width by fiber count, with 500,000 to
-8 million total slots. Each slot uses 76 bytes of device history. Mixed
-sections, element recorders, live sessions and unsupported loading or
-stage changes keep fiber evaluation on the CPU. Set `STRUT_GPU_STEEL=0`
-to disable this optimization while retaining GPU factorization. With
-`STRUT_VERBOSE=1` the log reports the number of beams, section instances
-and padded fiber slots actually offloaded.
+The device holds committed history and replays the accepted deformation on
+commit. Concrete02 also retains the last trial stress and tangent for a
+near-zero strain increment. Rejecting a trial restores the committed response
+for that branch. History takes 76 bytes per padded Steel02 slot and 48 per
+concrete slot, plus 32 bytes per Concrete02 instance.
+
+With the GPU backend selected, `STRUT_GPU_FIBERS` controls placement.
+
+- `auto` (default) selects large batches and considers the number of sweeps.
+- `steel` limits offload to single-group Steel02 batches without applying the performance threshold.
+- `all` bypasses the performance threshold for testing.
+- `off` keeps fibers on the CPU while retaining GPU factorization.
+  The older `STRUT_GPU_STEEL=0` also disables all fiber offload.
+
+## First-use calibration
+
+Installation requires no access to a GPU. With `auto`, the first GPU command
+prints a notice to standard error before compiling the plugin and another
+before calibrating. Both steps run automatically without prompting. Later
+commands reuse both caches silently while the configuration stays the same.
+Set `STRUT_THREADS` before launching Strut or importing the Python API.
+Run `strut --check-gpu` with that setting to complete setup ahead of a job.
+
+The checkout's JSON runner and MegaTall benchmark apply the same calibration
+policy to a directly compiled GPU solver. The benchmark prepares the GPU
+once before any CPU or GPU samples and reports setup time and cache status
+separately under `gpu_setup` in `summary.json`.
+
+For each beam material the installed solver compares 48-fiber sections at five sizes
+from about 250,000 to 4 million slots. It times eight trial and commit cycles
+after three warmups, including transfers, and checks all nine response terms
+against the CPU. For shells, it checks 33 response terms at four sizes from
+16,384 to 131,072 Gauss points. Each beam material must achieve at least 1.10× CPU throughput at the
+selected size and every larger sample. Shells require 1.50× because the
+standalone test excludes projection and assembly overhead. A family with no such size stays on
+the CPU. A calibration error keeps material work on the CPU for that run, leaves
+GPU factorization available and retries on the next launch.
+
+A `calibration-*.json` file beside the plugin contains the timings and
+minimum slot counts. A new plugin, solver binary, CPU model, GPU configuration,
+CPU affinity or `STRUT_THREADS` setting gets a separate calibration. To repeat
+a noisy measurement, remove its JSON file and run `strut --check-gpu` again
+on an idle machine. The source runners keep their cache under
+`gpu/direct` and key it on the compiled solver. The bare native binary
+does not run the Python calibration helper. Without calibration, including
+with `STRUT_GPU_CALIBRATE=0`, automatic placement keeps materials on the CPU.
+Explicit `steel`, `all` and `off` modes also skip calibration.
+
+Each family is tested against its average slots per launch. At least one
+family must qualify. Where another batch already overlaps assembly, the
+planner compares measured GPU trial time against CPU trial plus commit time
+for Steel02 because the queued GPU commit can overlap other work. A family
+that never won a full trial and commit keeps its entire section on the CPU.
+
+All modes respect the shared 8 million padded slot cap and the eligibility
+checks. Set `STRUT_VERBOSE=1` to see the instances, beams, padded slots and
+material groups for each selected batch.
+
+## Layered shell sections
+
+The installed GPU backend can also run a complete sweep of fixed-frame
+ShellMITC4 elements with ConcreteS layers and axis-aligned Steel02 rebar.
+The host projects six membrane and curvature strains per Gauss point. The GPU
+returns six force and moment resultants and 27 tangent terms. The CPU adds
+the elastic and drilling contributions and assembles the global matrix.
+
+With `STRUT_GPU_SHELLS=auto` (default), the sweep must reach its
+calibrated crossover in Gauss points. Smaller standalone wins can
+disappear when beam and shell work share the GPU. With no calibration,
+shells stay on the CPU. Set `STRUT_GPU_SHELLS=0` to turn off shell offload
+or `STRUT_GPU_SHELLS=1` to bypass the performance threshold for a comparison.
+Eligibility checks still apply. A mixed set of shell types, inclined bars,
+thermal layers, unsupported loads or stages, live queries, element recorders
+or a shell workspace over 384 MiB keep the sweep on the CPU.
+
+Principal directions use normalized stress components on device. The host
+uses trigonometric functions. Rounding can differ, especially near cracking.
+See the [shell crossover benchmark](../benchmark/gpu/shells/README.md).
 
 ## Verification
 

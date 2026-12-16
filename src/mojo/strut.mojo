@@ -17,6 +17,8 @@ from frontends.tcl.recorder_metadata import StagedRecorderFiles, activate_staged
 from frontends.tcl.session import run_tcl_session_script
 from std.ffi import external_call
 from strut_gpu import require_gpu_backend
+from solver.fiber_calibration import calibrate_gpu
+from solver.shell_calibration import calibrate_shells
 from engine_api import submit_case, run_session_stdio, CaseInput
 from solver.run_case.precheck import precheck_case_input_native, precheck_typed_case
 from solver.run_case.recorder_sink import RecorderStageCallback, RecorderStageContext
@@ -70,6 +72,11 @@ def run_cli() raises:
         if len(args) == 2 and args[1] == "--check-tcl":
             check_tcl()
             return
+    if len(args) == 2 and args[1] == "--calibrate-gpu":
+        require_gpu_backend()
+        calibrate_gpu()
+        calibrate_shells()
+        return
     if len(args) == 2 and args[1] == "--check-gpu":
         require_gpu_backend()
         return
