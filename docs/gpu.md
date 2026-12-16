@@ -154,6 +154,82 @@ All modes respect the shared 8 million padded slot cap and the eligibility
 checks. Set `STRUT_VERBOSE=1` to see the instances, beams, padded slots and
 material groups for each selected batch.
 
+## Experimental worker and partition calibration
+
+The [MegaTall calibration experiments](../benchmark/README.md#calibration-experiments)
+used a local solver build. The following describes that prototype. The
+implementation on this branch still calibrates material placement and uses
+the 18% GPU work budget described above.
+
+With `STRUT_THREADS` unset, Strut tests worker counts based on physical cores,
+SMT siblings, process affinity and Linux cgroup v2 CPU quotas. An explicit
+`STRUT_THREADS=N` or GUI worker count fixes the number of workers. Set it before
+launching Strut or importing the Python API. CPU-only jobs keep their existing
+performance-core default.
+
+Machine calibration uses five synthetic sparse matrices. These reproduce
+connectivity patterns and exercise the linear solver. They do not simulate
+nonlinear elements or run complete structural analyses.
+
+| Proxy | Grid | DOFs per node | Floor diaphragms |
+| --- | --- | ---: | --- |
+| Tall frame | 9 × 9 × 60 | 6 | Yes |
+| Wide frame | 14 × 14 × 15 | 6 | Yes |
+| Thin shell | 144 × 112 × 1 | 6 | No |
+| Solid | 24 × 20 × 20 | 3 | No |
+| Long bridge | 10 × 7 × 180 | 6 | No |
+
+Strut tests 0.75, 1, 1.25, 1.5, 1.75 and 2 times the physical core count,
+rounded and capped at the available logical CPUs and quota. For each team
+it measures CPU factorization and triangular solves on every matrix, plus
+memory bandwidth copying 128 MiB between two buffers. Each matrix uses
+two warmups, five timed cycles and a residual check. The bandwidth test
+uses one warmup and five timed copies. Each of the six median throughputs
+is divided by the best observed for that workload. Strut chooses the
+smallest team within 2% of the best geometric mean of those relative rates.
+
+That team runs the hybrid probes for each matrix, including transfers
+and synchronization. An unavailable split uses the CPU timing for scoring.
+The initial GPU budget minimizes the worst relative slowdown across the
+five shapes. Material calibration and assembly use the machine team.
+An explicit single worker skips hybrid scheduling.
+
+**Model-specific factorization.** On the first factorization of an eligible
+tree, Strut maps the four budgets to whole subtrees. It rejects cuts that
+split a CPU task or leave no independent CPU work. There is no separate
+minimum GPU subtree size in FLOPs. The CPU scheduler still groups small
+leaves into tasks. Strut tests each distinct hybrid cut and CPU-only
+factorization with the selected worker count and its nearest lower and
+higher candidates, when available. An explicit worker count stays fixed.
+A full GPU plan needs only one trial team.
+
+For each combination Strut warms the plan and times three numeric
+factorizations of the same assembled matrix, including row scaling, transfers
+and CPU completion. Trials do not advance the model or write recorder
+output. The fastest median among successful plans with consistent negative
+pivot counts wins. The CPU option requires a successful device reference.
+The requested factorization runs afresh with the winning plan.
+
+The launcher saves the winning panel and factor worker counts in a `tree-*.cut` file beside
+the calibration JSON. The key covers the machine configuration, solver,
+candidate workers, ordered panel structure and work estimates. The solver
+validates the cached cut against the current graph before reuse. Set
+`STRUT_VERBOSE=1` to see cold trial times and the selected panel and worker counts.
+Remove the corresponding cut file to repeat a model sweep.
+`strut --check-gpu` prepares the machine cache. The actual matrix
+is available only when the model runs.
+
+The checkout's JSON runner and MegaTall benchmark apply the same calibration
+policy to a directly compiled GPU solver. MegaTall runs a separate model
+warmup before timing either backend. It uses the same base worker count for
+both, allows the GPU backend to tune factor workers, reports machine setup and model warmup separately under `gpu_setup`
+in `summary.json`, and rejects samples that unexpectedly recalibrate.
+
+The prototype records CPU-selected factorizations separately in
+`calibrated_cpu_factorizations`. A CPU choice leaves GPU material evaluation
+available. In the prototype GUI, clearing **Solver threads** restores automatic
+selection. The run log shows the base worker count and initial GPU budget.
+
 ## Layered shell sections
 
 The installed GPU backend can also run a complete sweep of fixed-frame

@@ -664,7 +664,68 @@ factorization alone (`STRUT_GPU_STEEL=0`), and 6.245 s with both
 optimizations. Overlapping Steel02 evaluation with the rest of assembly
 saved 0.910 s in that comparison.
 
-**Installed wheel with mixed sections.** A separate test used the generic
+#### Calibration experiments
+
+The following experiments used local builds with [expanded calibration](../docs/gpu.md#experimental-worker-and-partition-calibration).
+The [README wall-time chart](../README.md#performance) uses the earlier build. The 6.012 s
+result below measures **hybrid analysis only**. The CPU-only baseline used
+eight workers without automatic CPU calibration.
+
+**Five-shape calibration on Model1, 40 steps.** On a Ryzen 7 9800X3D and
+RX 9070 XT, cold machine calibration took 16.02 s. A cached launch took
+0.15 s. The machine picked eight workers for assembly, triangular solves
+and material calibration. The model then compared CPU and hybrid
+factorization on the first stiffness matrix. Times below are median
+milliseconds over three factorizations after one warmup, including row
+scaling, transfers and synchronization.
+
+| Factor workers | CPU only | 1,360 GPU panels | 2,940 GPU panels | 7,327 GPU panels |
+| --- | ---: | ---: | ---: | ---: |
+| 6 | 69.41 | 64.89 | 58.51 | 82.87 |
+| 8 | 55.81 | 52.65 | 51.60 | 82.20 |
+| 10 | 56.74 | 52.24 | **48.88** | 81.40 |
+
+The first analysis including the tree sweep took 9.45 s. The benchmark
+ran that warmup separately. In three alternating compute-only pairs, the
+median was 7.775 s on eight CPU workers and 6.012 s with automatic GPU
+placement (22.7% less analysis time). Hybrid won all three pairs. It used
+ten factor workers and 2,940 of 17,362 panels on the GPU, plus GPU fiber
+and shell evaluation. All 371 recorder files agreed with the CPU within
+a worst scaled error of `1.09e-10`. A separate test of the CPU factor
+choice with GPU materials gave `1.05e-10`. These measurements describe
+one machine and one model. See [GPU calibration](../docs/gpu.md) for the
+synthetic workloads, cache keys and override behavior.
+
+**Earlier two-lattice calibration on Model1, 40 steps.** On the Ryzen 7 9800X3D
+and RX 9070 XT, the machine calibration took 6.28 s and selected 13 CPU
+workers. The 10%, 18%, 30% and 45% work budgets yielded three distinct
+valid cuts on this tree. Each cell below is the median of three numeric
+factorizations of the first matrix after warming that cut, including
+transfers and synchronization. Panel counts are out of 17,362 and do
+not represent percentages of work.
+
+| CPU workers | 1,360 GPU panels | 2,940 GPU panels | 7,327 GPU panels |
+| --- | ---: | ---: | ---: |
+| Automatic (13) | 49.45 ms | **45.36 ms** | 82.03 ms |
+| Fixed 8 | **53.20 ms** | 53.48 ms | 83.54 ms |
+| Fixed 13 | 49.19 ms | **45.86 ms** | 81.93 ms |
+
+The two smaller cuts were close at eight workers. The largest cut took
+about 81% longer than the winner in automatic mode. These are samples
+from one sweep per setting. After warming the model separately, three
+rotating compute-only runs per setting reused the cached winners. Median
+analysis took 5.987 s with automatic selection, 6.157 s with eight and
+6.055 s with 13. In a separate recorder check at 13 workers, all 371
+files matched the CPU within a worst scaled error of `1.10e-10`.
+
+In a separate CPU-only sweep with recorders, the median wall times of
+three runs each were 8.975, 8.824, 8.782, 8.763, 8.761 and 9.492 s for
+8, 10, 12, 13, 14 and 16 workers respectively. All 371 files matched
+the eight-worker reference exactly. The CPU-only default is unchanged.
+
+#### Installed wheel with mixed sections
+
+A separate test used the generic
 x86-64-v3 wheel, a cached GPU plugin, eight workers and full recorder output.
 The medians of three runs in rotating order were 10.293 s for CPU, 8.530 s for
 hybrid with `STRUT_GPU_FIBERS=steel`, and 8.094 s for hybrid with the default
