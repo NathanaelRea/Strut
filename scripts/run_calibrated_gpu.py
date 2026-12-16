@@ -26,7 +26,19 @@ def main() -> None:
             for f in FLOORS
             if env_name(f) in os.environ
         }
-        print(json.dumps({"calibration": status, "thresholds": floors}))
+        tuning = {
+            name: os.environ[name]
+            for name in (
+                "STRUT_GPU_WORKERS",
+                "STRUT_GPU_TUNED_PREFIX",
+                "STRUT_GPU_TREE_CACHE",
+                "STRUT_GPU_TREE_WORKERS",
+            )
+            if name in os.environ
+        }
+        print(
+            json.dumps({"calibration": status, "thresholds": floors, "tuning": tuning})
+        )
         return
 
     solver = Path(sys.argv[1]).resolve()

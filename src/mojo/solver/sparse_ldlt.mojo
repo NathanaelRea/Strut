@@ -38,6 +38,7 @@ from std.memory import unsafe_memset_zero
 from std.memory.alloc import unsafe_alloc
 from std.atomic import Atomic, Ordering
 from std.os import abort, getenv
+from std.pathlib import Path
 from solver.cholmod_order import nested_dissection_order
 from solver.sparse_nd import nested_dissection_regions
 from solver.linear_trace import LinearTrace
@@ -4159,6 +4160,10 @@ struct SparseLDLT(Movable):
     var _gpu_end: Int
     var _gpu_interior: Int
     var _gpu_roots: List[Int]
+    var _factor_threads: Int
+    var _factor_teams: List[Int]
+    var _gpu_trials: List[Int]
+    var _gpu_tree_path: String
     var gpu_requested: Bool
     var _time_numeric: Bool
     var _trace: LinearTrace
@@ -4239,11 +4244,18 @@ struct SparseLDLT(Movable):
         self._gpu_end = 0
         self._gpu_interior = 0
         self._gpu_roots = []
+        self._factor_threads = 1
+        self._factor_teams = []
+        self._gpu_trials = []
+        self._gpu_tree_path = ""
         self.gpu_requested = False
         self._time_numeric = getenv("STRUT_LDLT_TIMING") == "1"
         self._trace = LinearTrace()
         self._work_block = []
         self._solve_tail_block = []
+
+    def calibrated_cpu(self) -> Bool:
+        return self.gpu_requested and self._gpu_end == 0 and self._gpu_tree_path != ""
 
     def uses_gpu(self) -> Bool:
         return Bool(self._gpu)
@@ -4384,6 +4396,10 @@ struct SparseLDLT(Movable):
         self._gpu_end = self.supernode_count() if self.gpu_requested else 0
         self._gpu_interior = 0
         self._gpu_roots = []
+        self._factor_threads = 1
+        self._factor_teams = []
+        self._gpu_trials = []
+        self._gpu_tree_path = ""
         if self.gpu_requested:
             require_gpu_backend()
             if mode != SparseFactorMode.Supernodal:
@@ -4391,11 +4407,30 @@ struct SparseLDLT(Movable):
         if mode == SparseFactorMode.Supernodal:
             if n >= 256 and self._flops >= _MIN_PARALLEL_WORK:
                 self._active_threads = self._threads
+            self._factor_threads = self._active_threads
+            self._factor_teams.append(self._factor_threads)
+            comptime if gpu_build_enabled():
+                if (
+                    self.gpu_requested
+                    and self._active_threads > 1
+                    and getenv("STRUT_GPU_TREE_CACHE") != ""
+                ):
+                    # Allocate DAG scratch once for the largest candidate. Only
+                    # factorization varies the number of dispatched workers.
+                    var teams = String(getenv("STRUT_GPU_TREE_WORKERS"))
+                    for item in teams.split(","):
+                        try:
+                            var team = atol(item)
+                            if 2 <= team <= 2 * self._threads and team not in self._factor_teams:
+                                self._factor_teams.append(team)
+                                self._active_threads = max(self._active_threads, team)
+                        except:
+                            pass
             self._schedule_panels()
             # In hybrid mode the caller waits for DMA while all numerical
             # lanes run on workers. Otherwise the caller is lane zero.
             self._pool.start(self._active_threads + Int(len(self._gpu_roots) > 0))
-        if not self.gpu_requested:
+        if self._gpu_end == 0:
             _resize_zeroed(self._factor, self._col_start[n], self._threads)
 
         comptime if gpu_build_enabled():
@@ -4404,25 +4439,30 @@ struct SparseLDLT(Movable):
                     raise Error("GPU LDLT requires compact offsets")
                 if len(row_idx) >= 2_147_483_647 or self._col_start[n] >= 2_147_483_647:
                     raise Error("GPU LDLT requires signed 32-bit indexing")
-                self._gpu = GpuLdlt(
-                    startup,
-                    self._gpu_end,
-                    self._matrix_ptr[self._panel_start[self._gpu_end]],
-                    self._input_ptr,
-                    self._order,
-                    self._scale_row,
-                    self._panel_start,
-                    self._panel_row_ptr,
-                    self._panel_rows,
-                    self._col_start,
-                    self._updates_ptr,
-                    self._updates,
-                    self._matrix_input.narrow,
-                    self._scatter.narrow,
-                )
+                if self._gpu_end > 0:
+                    self._install_gpu_plan(startup)
         self._measure_panel_tree()
         self._analyzed = True
         self._trace.pattern(n, col_ptr, row_idx)
+
+    def _install_gpu_plan(mut self, mut startup: GpuStartup) raises:
+        comptime if gpu_build_enabled():
+            self._gpu = GpuLdlt(
+                startup,
+                self._gpu_end,
+                self._matrix_ptr[self._panel_start[self._gpu_end]],
+                self._input_ptr,
+                self._order,
+                self._scale_row,
+                self._panel_start,
+                self._panel_row_ptr,
+                self._panel_rows,
+                self._col_start,
+                self._updates_ptr,
+                self._updates,
+                self._matrix_input.narrow,
+                self._scatter.narrow,
+            )
 
     def _fill_scale_rows(mut self, row_idx: List[Int]):
         """Store the permuted row of every input entry."""
@@ -4567,6 +4607,33 @@ struct SparseLDLT(Movable):
         self._valid = False
         if not self._analyzed or len(values) != len(self._scale_row):
             return False
+        comptime if gpu_build_enabled():
+            if len(self._gpu_trials) > 0:
+                self._time_gpu_cuts(values)
+                # Trial factors are private scratch. Only the real solve may
+                # contribute a trace, a pivot count or a numeric timing.
+                self._negative = 0
+                if self._time_numeric:
+                    start = Int(perf_counter_ns())
+        self._valid = self._factorize_numeric(values)
+        if self._time_numeric:
+            print(
+                "LDLT numeric us:",
+                (Int(perf_counter_ns()) - start) // 1000,
+                "negative pivots:",
+                self._negative,
+            )
+        if self._valid:
+            self._trace.tangent(values)
+        return self._valid
+
+    def _factor_data(mut self) -> Pointer[Float64, MutUntrackedOrigin]:
+        comptime if gpu_build_enabled():
+            if self._gpu:
+                return unsafe_untrack(self._gpu.value().host.unsafe_ptr())
+        return unsafe_untrack(self._factor.unsafe_ptr())
+
+    def _factorize_numeric(mut self, values: List[Float64]) -> Bool:
         # GPU runs compute the same row maxima during upload.
         if not self._gpu:
             var n = len(self._order)
@@ -4588,25 +4655,6 @@ struct SparseLDLT(Movable):
                     largest = max(largest, magnitude)
                     scale[unsafe_offset=j] = max(scale[unsafe_offset=j], magnitude)
                 scale[unsafe_offset=i] = largest
-        self._valid = self._factorize_numeric(values)
-        if self._time_numeric:
-            print(
-                "LDLT numeric us:",
-                (Int(perf_counter_ns()) - start) // 1000,
-                "negative pivots:",
-                self._negative,
-            )
-        if self._valid:
-            self._trace.tangent(values)
-        return self._valid
-
-    def _factor_data(mut self) -> Pointer[Float64, MutUntrackedOrigin]:
-        comptime if gpu_build_enabled():
-            if self._gpu:
-                return unsafe_untrack(self._gpu.value().host.unsafe_ptr())
-        return unsafe_untrack(self._factor.unsafe_ptr())
-
-    def _factorize_numeric(mut self, values: List[Float64]) -> Bool:
         comptime if gpu_build_enabled():
             if self._gpu:
                 try:
@@ -4808,6 +4856,7 @@ struct SparseLDLT(Movable):
             if p >= 0:
                 subtree_start[p] = min(subtree_start[p], subtree_start[s])
                 subtree_work[p] += subtree_work[s]
+        # CPU task granularity only. GPU cuts are checked against actual tasks below.
         var leaf_budget = max(200_000, min(8_000_000, total // (self._active_threads * 32)))
         var panel_to_dag = _ints(count, -1)
         for k in range(count):
@@ -4841,7 +4890,11 @@ struct SparseLDLT(Movable):
                 self._dag_deps_init[pu] += Int32(1)
 
         comptime if gpu_build_enabled():
-            if self.gpu_requested and total >= 1_000_000_000:
+            if self.gpu_requested and (
+                total >= 1_000_000_000
+                or getenv("STRUT_GPU_TREE_CACHE") != ""
+                or getenv("STRUT_GPU_TUNED_PREFIX") != ""
+            ):
                 self._plan_gpu_prefix(subtree_work, total)
 
         var dag_depth = _ints(num_dag, 0)
@@ -4904,20 +4957,78 @@ struct SparseLDLT(Movable):
         # A prefix of complete subtrees has no dependencies on CPU panels.
         # One contiguous transfer can publish its packed columns. Keep the
         # full GPU schedule if a coarsened task could straddle the cut.
-        var best = 0
-        var prefix = 0
-        var cut = 0
-        for s in range(self.supernode_count()):
-            prefix += self._panel_work[s]
-            # On the RX 9070 XT about a sixth of the work overlaps the
-            # independent host branches. Prefer a large complete subtree
-            # over stopping halfway through its sibling's ancestors.
-            if prefix <= (total // 100) * 18 and subtree_work[s] > best:
-                cut = s + 1
-                best = subtree_work[s]
-        # Stay above the leaf coarsening budget so the cut ends at a DAG node.
-        if best <= 8_000_000:
+        # The launcher supplies a measured work share. For a bare binary
+        # without calibration, count the device as one additional worker.
+        var budget = max(1, 100 // (self._threads + 1))
+        var setting = getenv("STRUT_GPU_TUNED_PREFIX")
+        if setting != "":
+            try:
+                var percent = atol(StringSpan(setting))
+                if 1 <= percent < 100:
+                    budget = percent
+            except:
+                pass
+        var cache = getenv("STRUT_GPU_TREE_CACHE")
+        var budgets = List[Int]()
+        budgets.append(budget)
+        if cache != "":
+            for percent in [10, 18, 30, 45]:
+                budgets.append(percent)
+        for percent in budgets:
+            var best = 0
+            var prefix = 0
+            var cut = 0
+            for s in range(self.supernode_count()):
+                prefix += self._panel_work[s]
+                if prefix > (total // 100) * percent:
+                    break
+                if subtree_work[s] > best:
+                    cut = s + 1
+                    best = subtree_work[s]
+            if cut > 0 and cut not in self._gpu_trials and self._valid_gpu_cut(cut):
+                self._gpu_trials.append(cut)
+        if cache != "":
+            # A tree without a legal hybrid cut can still compare the full
+            # device schedule with host factorization.
+            if len(self._gpu_trials) == 0:
+                self._gpu_trials.append(self.supernode_count())
+            self._gpu_trials.append(0)
+        if len(self._gpu_trials) == 0:
             return
+        var first = self._gpu_trials[0]
+        if cache != "":
+            # Hash the ordered tree and per-panel work. The directory prefix
+            # identifies the executable, device, affinity and tuning settings.
+            var key = UInt64(self._active_threads)
+            for team in self._factor_teams:
+                key = (key ^ UInt64(team)) * 1099511628211
+            for s in range(self.supernode_count()):
+                key = (key ^ UInt64(self._panel_start[s])) * 1099511628211
+                key = (key ^ UInt64(self._panel_work[s])) * 1099511628211
+                key = (key ^ UInt64(subtree_work[s])) * 1099511628211
+            self._gpu_tree_path = String(cache) + "-" + String(key) + ".cut"
+            try:
+                var saved = Path(self._gpu_tree_path).read_text()
+                # Treat stale or incomplete files as misses. Never install a
+                # cached cut without validating it against the current DAG.
+                for candidate in self._gpu_trials:
+                    for team in self._factor_teams:
+                        if saved == String(candidate) + " " + String(team):
+                            first = candidate
+                            self._factor_threads = team
+                if saved == String(first) + " " + String(self._factor_threads):
+                    self._gpu_trials = []
+            except:
+                pass
+        else:
+            self._gpu_trials = []
+        self._set_gpu_cut(first)
+        if len(self._gpu_trials) == 0:
+            self._report_gpu_cut()
+
+    def _valid_gpu_cut(self, cut: Int) -> Bool:
+        # Check actual coarsened task boundaries, including whole small
+        # leaves. A fixed subtree FLOP floor cannot establish this property.
         var blocked = _ints(len(self._dag_panel))
         var independent = 0
         for u in range(len(self._dag_panel)):
@@ -4926,24 +5037,114 @@ struct SparseLDLT(Movable):
             elif self._dag_post_begin[u] >= 0:
                 for k in range(self._dag_post_begin[u], self._dag_post_end[u]):
                     if self._panel_post[k] < cut:
-                        return
+                        return False
             if blocked[u]:
                 var parent = self._dag_parent[u]
                 if parent >= 0:
                     blocked[parent] = 1
             else:
                 independent += 1
-        if independent > 0:
-            if getenv("STRUT_VERBOSE") == "1":
-                print("GPU LDLT panels:", cut, "of", self.supernode_count(), "subtree flops:", best)
-            self._gpu_end = cut
-            for u in range(len(self._dag_panel)):
-                var parent = self._dag_parent[u]
-                if self._dag_panel[u] < cut:
-                    if parent >= 0 and self._dag_panel[parent] < cut:
-                        self._gpu_interior += 1
-                    else:
-                        self._gpu_roots.append(u)
+        return independent > 0
+
+    def _report_gpu_cut(self):
+        if getenv("STRUT_VERBOSE") == "1":
+            print(
+                "GPU LDLT panels:",
+                self._gpu_end,
+                "of",
+                self.supernode_count(),
+                "workers:",
+                self._factor_threads,
+            )
+
+    def _set_gpu_cut(mut self, cut: Int):
+        self._gpu_end = cut
+        self._gpu_roots = []
+        self._gpu_interior = 0
+        for u in range(len(self._dag_panel)):
+            var parent = self._dag_parent[u]
+            if self._dag_panel[u] < cut:
+                if parent >= 0 and self._dag_panel[parent] < cut:
+                    self._gpu_interior += 1
+                else:
+                    self._gpu_roots.append(u)
+
+    def _switch_gpu_cut(mut self, cut: Int) raises:
+        # Every prior factorization has joined the workers and completed DMA.
+        # Free the pinned factor and device allocations before rebuilding.
+        self._gpu = None
+        self._set_gpu_cut(cut)
+        if cut == 0:
+            _resize_zeroed(self._factor, self._col_start[len(self._order)], self._threads)
+            return
+        self._factor = []
+        var startup = GpuStartup()
+        self._install_gpu_plan(startup)
+
+    def _time_gpu_cuts(mut self, values: List[Float64]):
+        var candidates = self._gpu_trials^
+        self._gpu_trials = []
+        var winner = self._gpu_end
+        var winning_team = self._factor_threads
+        var fastest = Int.MAX
+        var expected_negative = -1
+        var message = String("Calibrating Strut GPU for this elimination tree...\n")
+        var message_bytes = message.as_c_string_span()
+        _ = external_call["write", Int](Int32(2), message_bytes.ptr(), message.byte_length())
+        for cut in candidates:
+            if cut != self._gpu_end:
+                try:
+                    self._switch_gpu_cut(cut)
+                except:
+                    continue
+            # CPU placement requires a successful GPU reference. It must
+            # never mask a failed GPU setup or an invalid device factor.
+            if cut == 0 and fastest == Int.MAX:
+                break
+            for team in self._factor_teams:
+                if cut == self.supernode_count() and team != self._threads:
+                    continue
+                self._factor_threads = team
+                # Warm each plan, then time three complete numeric operations on
+                # the same matrix. Do not advance Newton or touch material state.
+                var times = _ints(3)
+                var valid = True
+                for step in range(4):
+                    self._negative = 0
+                    var start = Int(perf_counter_ns())
+                    if not self._factorize_numeric(values):
+                        valid = False
+                        break
+                    var elapsed = Int(perf_counter_ns()) - start
+                    if expected_negative < 0:
+                        expected_negative = self._negative
+                    if self._negative != expected_negative:
+                        valid = False
+                        break
+                    if step > 0:
+                        times[step - 1] = elapsed
+                if not valid:
+                    continue
+                var mid = max(min(times[0], times[1]), min(max(times[0], times[1]), times[2]))
+                if getenv("STRUT_VERBOSE") == "1":
+                    print("GPU LDLT trial panels:", cut, "median ns:", mid, "workers:", team)
+                if mid < fastest:
+                    winner = cut
+                    fastest = mid
+                    winning_team = team
+        self._factor_threads = winning_team
+        if winner != self._gpu_end or (winner > 0 and not self._gpu):
+            try:
+                self._switch_gpu_cut(winner)
+            except error:
+                abort("Cannot restore GPU factorization plan. " + String(error))
+        self._report_gpu_cut()
+        if fastest < Int.MAX:
+            try:
+                Path(self._gpu_tree_path).write_text(String(winner) + " " + String(winning_team))
+            except:
+                if getenv("STRUT_VERBOSE") == "1":
+                    print("Could not cache the GPU tree split")
 
     def _build_block_cuts(mut self):
         # Cut each multi-lane blocked front with external rows into diagonal
@@ -5332,7 +5533,7 @@ struct SparseLDLT(Movable):
         var num_dag = len(self._dag_panel)
         if num_dag == 0:
             return True
-        for i in range(self._active_threads):
+        for i in range(self._factor_threads):
             self._active_panels[i] = _ActivePanel()
         var deps = unsafe_untrack(self._dag_deps.unsafe_ptr())
         var deps_init = self._dag_deps_init.unsafe_ptr()
@@ -5352,7 +5553,7 @@ struct SparseLDLT(Movable):
             0,
             unsafe_untrack(self._slot_local.unsafe_ptr()),
             unsafe_untrack(self._active_panels.unsafe_ptr()),
-            self._active_threads,
+            self._factor_threads,
             num_dag,
         )
         var dag_ptr = unsafe_untrack(Pointer(to=dag))
@@ -5371,7 +5572,7 @@ struct SparseLDLT(Movable):
             if self._gpu:
                 _launch_workers(
                     self._pool.slots,
-                    self._active_threads,
+                    self._factor_threads,
                     _dag_worker,
                     dag_ptr.unsafe_bitcast[UInt8](),
                     0,
@@ -5392,11 +5593,11 @@ struct SparseLDLT(Movable):
                         _dag_notify(dag_ptr)
                 except error:
                     abort(String(error))
-                _join_workers(self._pool.slots, self._active_threads)
+                _join_workers(self._pool.slots, self._factor_threads)
         if not self._gpu:
             _dispatch(
                 self._pool.slots,
-                self._active_threads,
+                self._factor_threads,
                 _dag_worker,
                 Pointer(to=dag).unsafe_bitcast[UInt8](),
             )
@@ -5547,7 +5748,7 @@ struct SparseLDLT(Movable):
                 state.stack_size += 1
         _dispatch(
             self._pool.slots,
-            self._active_threads,
+            min(self._threads, self._active_threads),
             _forward_worker,
             Pointer(to=state).unsafe_bitcast[UInt8](),
         )
@@ -5579,7 +5780,7 @@ struct SparseLDLT(Movable):
                 state.stack_size += 1
         _dispatch(
             self._pool.slots,
-            self._active_threads,
+            min(self._threads, self._active_threads),
             _solve_worker,
             Pointer(to=state).unsafe_bitcast[UInt8](),
         )

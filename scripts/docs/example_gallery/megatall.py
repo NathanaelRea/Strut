@@ -35,8 +35,7 @@ def published_seconds() -> dict[str, float]:
                     raise ValueError(f"Expected seconds for {key} in {report}")
                 times[label] = float(value)
             if "Hybrid (experimental)" in row:
-                workers = threaded.removeprefix("strut-")
-                label = f"Hybrid, {workers} CPU threads\n+ GPU (experimental)"
+                label = "Hybrid, CPU + GPU\n(experimental)"
                 times[label] = float(row["Hybrid (experimental)"].split()[0])
             return times
     raise ValueError(f"Missing MegaTall benchmark in {report}")

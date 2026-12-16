@@ -19,14 +19,25 @@ interface PlanSettings {
   background?: boolean;
   options?: Capture;
   capture?: Capture;
-  threads?: number;
+  /** null asks the service to choose (auto calibration). */
+  threads?: number | null;
   steps?: number | null;
+}
+
+/** Thread count for a launch or plan: the layout override, null for auto when the service calibrates, else its default. */
+export function chosenThreads(
+  meta: { threads?: { default: number; auto?: boolean } } | null | undefined,
+  layout: { threads?: number },
+): number | null | undefined {
+  const t = meta?.threads;
+  if (!t) return undefined;
+  return layout.threads ?? (t.auto ? null : t.default);
 }
 
 /** Capture configuration and estimate resources for the currently open script. */
 export const captureResources = (resource: ResourceFactory) => ({
   options: null as Capture | null,
-  threads: undefined as number | undefined,
+  threads: undefined as number | null | undefined,
   steps: null as number | null,
   recommended: null as CaptureRecommendation | null,
   isRecommended: false,

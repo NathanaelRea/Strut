@@ -257,3 +257,51 @@ test("wide fibre histories and envelopes warn without blocking launch", async ({
     expect(plan.refusal).toBeUndefined();
   }
 });
+
+test("auto threads omit the count until overridden, and clearing the field returns to auto", async ({
+  page,
+}) => {
+  // Two complete 600-step fake analyses precede the third launch.
+  test.setTimeout(90000);
+  await page.route("**/api/meta", async (route) => {
+    const response = await route.fetch();
+    const meta = await response.json();
+    await route.fulfill({ response, json: { ...meta, threads: { ...meta.threads, auto: true } } });
+  });
+  const launch = async () => {
+    const request = page.waitForRequest((r) => r.method() === "POST" && r.url().endsWith("/api/runs"));
+    await page.getByRole("button", { name: "Start run" }).click();
+    return (await request).postDataJSON();
+  };
+  const settled = () =>
+    expect
+      .poll(() => page.evaluate(() => window.__gui!.app.getState().run.status), { timeout: 30000 })
+      .toBe("completed");
+  const threadsField = async () => {
+    await configure(page);
+    await page.locator(".capture-estimate summary").click();
+    return page.getByRole("spinbutton", { name: "Solver threads" });
+  };
+  const plan = page.waitForRequest((r) => r.url().endsWith("/api/runs/plan"));
+  await open(page);
+  let threads = await threadsField();
+  expect("threads" in (await plan).postDataJSON()).toBe(false);
+  await expect(threads).toHaveValue("");
+  await expect(threads).toHaveAttribute("placeholder", "Auto");
+  expect("threads" in (await launch())).toBe(false);
+
+  await settled();
+  threads = await threadsField();
+  await threads.fill("2");
+  await threads.press("Tab");
+  expect((await launch()).threads).toBe(2);
+  expect(await page.evaluate(() => window.__gui!.app.getState().layout.threads)).toBe(2);
+
+  await settled();
+  threads = await threadsField();
+  await expect(threads).toHaveValue("2");
+  await threads.fill("");
+  await threads.press("Tab");
+  expect("threads" in (await launch())).toBe(false);
+  expect(await page.evaluate(() => window.__gui!.app.getState().layout.threads)).toBeUndefined();
+});

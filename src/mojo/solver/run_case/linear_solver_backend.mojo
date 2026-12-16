@@ -3895,7 +3895,9 @@ def _factorize_loaded_unmeasured(
     # OpenSees LAPACK wrappers return 1 - INFO. INFO == 1 leaves X = B.
     backend.lapack_rhs_unchanged = False
     if backend.gpu_required:
-        if not _try_factorize_sparse_ldlt(backend) or not backend.sparse_ldlt.uses_gpu():
+        if not _try_factorize_sparse_ldlt(backend) or not (
+            backend.sparse_ldlt.uses_gpu() or backend.sparse_ldlt.calibrated_cpu()
+        ):
             return False
     elif backend.system_tag == AnalysisSystemTag.Diagonal:
         if backend.diagonal_tolerance_checked:
@@ -3980,6 +3982,8 @@ def _factorize_loaded_unmeasured(
     backend.factorized = True
     if backend.sparse_ldlt_active and backend.sparse_ldlt.uses_gpu():
         metrics.gpu_factorizations += 1
+    elif backend.sparse_ldlt_active and backend.sparse_ldlt.calibrated_cpu():
+        metrics.calibrated_cpu_factorizations += 1
     if metrics.enabled:
         metrics.tangent_factorizations += 1
     _update_active_structure_metrics(backend, metrics)

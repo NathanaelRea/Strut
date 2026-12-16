@@ -234,6 +234,7 @@ struct RuntimeProfileMetrics(Movable):
     # Factorizations skipped because the backend kept identical factors.
     var tangent_factorizations_skipped: Int
     var gpu_factorizations: Int
+    var calibrated_cpu_factorizations: Int
     var section_evaluations: Int
     var active_bandwidth: Int
     var active_nnz: Int
@@ -266,6 +267,7 @@ struct RuntimeProfileMetrics(Movable):
         self.tangent_factorizations = 0
         self.tangent_factorizations_skipped = 0
         self.gpu_factorizations = 0
+        self.calibrated_cpu_factorizations = 0
         self.section_evaluations = 0
         self.active_bandwidth = 0
         self.active_nnz = 0

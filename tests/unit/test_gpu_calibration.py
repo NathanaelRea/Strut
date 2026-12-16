@@ -23,7 +23,16 @@ def output(*measurements):
 
 @pytest.fixture
 def machine(tmp_path, monkeypatch):
-    for name in (*ENV, "STRUT_GPU_FIBERS", "STRUT_GPU_STEEL", "STRUT_GPU_CALIBRATE"):
+    for name in (
+        *ENV,
+        "STRUT_GPU_WORKERS",
+        "STRUT_GPU_TUNED_PREFIX",
+        "STRUT_GPU_TREE_CACHE",
+        "STRUT_GPU_TREE_WORKERS",
+        "STRUT_GPU_FIBERS",
+        "STRUT_GPU_STEEL",
+        "STRUT_GPU_CALIBRATE",
+    ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("STRUT_THREADS", "8")
     gpu = tmp_path / "drm" / "card0" / "device"
@@ -38,6 +47,10 @@ def machine(tmp_path, monkeypatch):
         host=host,
         plugin=plugin,
         calls=[],
+        probes=[],
+        bandwidth=[],
+        bandwidth_times={},
+        times={},
         stdout=output(
             ("steel02", 4800, 0.8),
             ("steel02", 48000, 1.5),
@@ -50,10 +63,29 @@ def machine(tmp_path, monkeypatch):
     )
 
     def run(command, *, env, **kwargs):
+        workers = int(env["STRUT_THREADS"])
+        if command[1].startswith("--calibrate-hybrid"):
+            share = int(env["STRUT_GPU_TUNED_PREFIX"])
+            state.probes.append((workers, share))
+            elapsed = state.times.get(
+                (workers, share, command[1]), state.times.get((workers, share), 100)
+            )
+            line = f"hybrid {workers} {share * 10} {elapsed}\n"
+            return subprocess.CompletedProcess(command, 0, stdout=line * 5, stderr="")
+        if command[1] == "--calibrate-bandwidth":
+            state.bandwidth.append(workers)
+            ns = state.bandwidth_times.get(workers, 100)
+            line = f"bandwidth {workers} 102400 {ns}\n"
+            return subprocess.CompletedProcess(command, 0, stdout=line * 5, stderr="")
         state.calls.append((command, env))
         if state.stdout is None:
             raise subprocess.CalledProcessError(1, command, stderr="device lost")
-        return subprocess.CompletedProcess(command, 0, stdout=state.stdout, stderr="")
+        return subprocess.CompletedProcess(
+            command,
+            0,
+            stdout=state.stdout.replace("workers=8", f"workers={workers}"),
+            stderr="",
+        )
 
     monkeypatch.setattr(calibration.subprocess, "run", run)
     state.apply = lambda: calibration.apply(plugin, host)
@@ -143,7 +175,7 @@ def test_malformed_cache_is_measured_again(machine, content):
     machine.apply()
     assert len(machine.calls) == 2
     assert machine.floors() == ["48000", str(NO_WIN), "480000", "65536", str(NO_WIN)]
-    assert calibration._load(cache) is not None
+    assert calibration._load(cache, calibration._machine(machine.host)) is not None
 
 
 @pytest.mark.parametrize(
@@ -213,3 +245,142 @@ def test_direct_solver_calibration_uses_solver_hash(machine, monkeypatch, tmp_pa
     machine.host.write_bytes(b"changed compiled kernels")
     calibration.apply(None, machine.host)
     assert len(machine.calls) == 2
+
+
+def test_automatic_workers_feed_materials_and_cache(machine, monkeypatch):
+    monkeypatch.delenv("STRUT_THREADS")
+    monkeypatch.setattr(calibration, "_candidates", lambda: [4, 6, 8])
+    machine.bandwidth_times = {4: 150, 6: 105, 8: 100}
+    machine.times = {(6, 30): 81}
+    assert machine.apply() == "measured"
+    assert machine.probes[:15] == [(n, 0) for n in (4, 6, 8) for _ in range(5)]
+    assert len(machine.probes) == 35
+    assert {n for n, _ in machine.probes[15:]} == {6}
+    assert machine.bandwidth == [4, 6, 8]
+    (cache,) = machine.caches()
+    data = json.loads(cache.read_text())
+    assert {row["shape"] for row in data["hybrid"]} == {
+        "tall",
+        "wide",
+        "shell",
+        "solid",
+        "bridge",
+    }
+    assert [row["workers"] for row in data["bandwidth"]] == [4, 6, 8]
+    tree = calibration.os.environ["STRUT_GPU_TREE_CACHE"]
+    assert tree.startswith(str(machine.plugin.parent / "tree-"))
+    assert machine.calls[0][1]["STRUT_THREADS"] == "6"
+    assert "STRUT_THREADS" not in calibration.os.environ
+    assert calibration.os.environ["STRUT_GPU_WORKERS"] == "6"
+    assert calibration.os.environ["STRUT_GPU_TREE_WORKERS"] == "6,4,8"
+    assert calibration.os.environ["STRUT_GPU_TUNED_PREFIX"] == "30"
+    monkeypatch.setenv("STRUT_GPU_WORKERS", "99")
+    assert machine.apply() == "cached"
+    assert calibration.os.environ["STRUT_GPU_WORKERS"] == "6"
+    assert calibration.os.environ["STRUT_GPU_TREE_WORKERS"] == "6,4,8"
+    assert len(machine.probes) == 35
+    assert machine.bandwidth == [4, 6, 8]
+    assert calibration.os.environ["STRUT_GPU_TREE_CACHE"] == tree
+    assert len(machine.calls) == 1
+
+
+def test_cpu_shape_can_change_worker_selection(machine, monkeypatch):
+    monkeypatch.delenv("STRUT_THREADS")
+    monkeypatch.setattr(calibration, "_candidates", lambda: [4, 6, 8])
+    machine.times = {(4, 0, "--calibrate-hybrid-bridge"): 200}
+    assert machine.apply() == "measured"
+    assert calibration.os.environ["STRUT_GPU_TREE_WORKERS"] == "6,4,8"
+
+
+def test_explicit_workers_only_tune_split(machine, monkeypatch):
+    monkeypatch.setenv("STRUT_THREADS", "3")
+    machine.times = {(3, 45): 94}
+    assert machine.apply() == "measured"
+    assert {n for n, _ in machine.probes} == {3}
+    assert calibration.os.environ["STRUT_GPU_TUNED_PREFIX"] == "45"
+    assert calibration.os.environ["STRUT_THREADS"] == "3"
+    assert calibration.os.environ["STRUT_GPU_TREE_WORKERS"] == "3"
+    monkeypatch.setenv("STRUT_GPU_CALIBRATE", "0")
+    assert machine.apply() == "skipped"
+    assert "STRUT_GPU_WORKERS" not in calibration.os.environ
+    assert "STRUT_GPU_TUNED_PREFIX" not in calibration.os.environ
+    assert "STRUT_GPU_TREE_CACHE" not in calibration.os.environ
+    assert "STRUT_GPU_TREE_WORKERS" not in calibration.os.environ
+
+
+def test_one_cpu_avoids_gpu_split_probes(machine, monkeypatch):
+    monkeypatch.delenv("STRUT_THREADS")
+    monkeypatch.setattr(calibration.os, "sched_getaffinity", lambda _: {13})
+    assert machine.apply() == "measured"
+    assert machine.probes == [(1, 0)] * 5
+    assert machine.bandwidth == [1]
+    assert calibration.os.environ["STRUT_GPU_TREE_WORKERS"] == "1"
+    assert machine.calls[0][1]["STRUT_THREADS"] == "1"
+
+
+def test_affinity_and_cgroup_limit(machine, monkeypatch):
+    monkeypatch.delenv("STRUT_THREADS")
+    monkeypatch.setattr(calibration.os, "sched_getaffinity", lambda _: set(range(16)))
+
+    def read(path):
+        if path.name == "cgroup":
+            return "0::/parent/leaf"
+        if path.name == "cpu.max":
+            return "610000 100000" if path.parent.name == "parent" else "max 100000"
+        return ""
+
+    monkeypatch.setattr(calibration, "_read", read)
+    assert calibration._candidates() == [6]
+
+    def sibling_list(path):
+        if path.name == "thread_siblings_list":
+            cpu = int(path.parents[1].name[3:]) % 8
+            return f"{cpu},{cpu + 8}"
+        return ""
+
+    monkeypatch.setattr(calibration, "_read", sibling_list)
+    assert calibration._candidates() == [6, 8, 10, 12, 14, 16]
+
+
+def test_failed_probe_keeps_no_tuning(machine, monkeypatch):
+    monkeypatch.setattr(
+        calibration.subprocess,
+        "run",
+        lambda *a, **kw: SimpleNamespace(stdout="hybrid 8 1 5\n"),
+    )
+    assert machine.apply() == "failed"
+    assert "STRUT_GPU_WORKERS" not in calibration.os.environ
+    assert machine.floors() == [str(NO_WIN)] * len(ENV)
+    assert not machine.caches()
+
+
+def test_budget_win_must_transfer_to_wide_lattice(machine):
+    machine.times = {(8, 10): 80, (8, 10, "--calibrate-hybrid-wide"): 160, (8, 18): 85}
+    assert machine.apply() == "measured"
+    assert calibration.os.environ["STRUT_GPU_TUNED_PREFIX"] == "18"
+
+
+@pytest.mark.parametrize("unavailable", [True, False])
+def test_only_skip_infeasible_partition(machine, monkeypatch, unavailable):
+    original = calibration.subprocess.run
+
+    def run(command, *, env, **kwargs):
+        if command[1] == "--calibrate-hybrid" and env["STRUT_GPU_TUNED_PREFIX"] == "45":
+            reason = (
+                "Calibration requires independent CPU and GPU subtrees"
+                if unavailable
+                else "GPU factorization failed"
+            )
+            raise subprocess.CalledProcessError(2, command, stderr=reason + "\n")
+        return original(command, env=env, **kwargs)
+
+    monkeypatch.setattr(calibration.subprocess, "run", run)
+    # The unavailable tall split scores its CPU time (100), so the
+    # small 45% win on the other shapes cannot outweigh it.
+    machine.times = {(8, 45): 49, (8, 30): 50}
+    if unavailable:
+        assert machine.apply() == "measured"
+        assert calibration.os.environ["STRUT_GPU_TUNED_PREFIX"] == "30"
+    else:
+        assert machine.apply() == "failed"
+        assert not machine.caches()

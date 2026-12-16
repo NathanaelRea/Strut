@@ -4,7 +4,7 @@
 
 Measured 2026-12-15 on AMD Ryzen 7 9800X3D 8-Core Processor (8 cores), OpenSees 3.8.0, Mojo 1.2.0 (2016d0cd).
 
-Strut revision `444b1d7e` for MegaTall and `b3938d62` for the other cases.
+MegaTall used a [local Strut calibration prototype](gpu.md#experimental-worker-and-partition-calibration). Other cases used revision `b3938d62`.
 
 Times are median wall times from process startup through input processing, analysis and recorder output. JSON-authored cases use JSON in Strut and emitted Tcl in OpenSees.
 
@@ -14,7 +14,7 @@ OpenSees ran with `OPENBLAS_NUM_THREADS=1` and `OMP_NUM_THREADS=1`.
 
 | Model | Free DOFs | opensees | strut | strut-8 | Hybrid (experimental) |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `megatall_model1_40steps` | 162,624 | 1093.9 s | 25.9 s (**42.2x faster**) | 8.86 s (**123.5x faster**) | 7.27 s (**150.5x faster**) |
+| `megatall_model1_40steps` | 162,624 | 1093.9 s | 26.0 s (**42.0x faster**) | 8.96 s (**122.1x faster**) | 7.28 s (**150.3x faster**) |
 | `rc_frame3d_force_5x5x8` | 1,728 | 5.63 s | 0.604 s (**9.3x faster**) | 0.243 s (**23.2x faster**) | — |
 | `rc_frame3d_disp_pdelta_5x5x8` | 1,728 | 5.85 s | 0.608 s (**9.6x faster**) | 0.249 s (**23.5x faster**) | — |
 | Validation suite, 53 comparable cases |  | 579.5 s | 215.8 s (**2.7x faster**) | 180.0 s (**3.2x faster**) | — |
@@ -23,7 +23,7 @@ OpenSees ran with `OPENBLAS_NUM_THREADS=1` and `OMP_NUM_THREADS=1`.
 
 ### `megatall_model1_40steps`
 
-162,624 free DOFs. Median of 3 runs per engine. MegaTall Model 1 ran 10 gravity and 30 earthquake steps with recorders enabled. OpenSees used UmfPack and Strut used SparseSYM. The [experimental hybrid solver](gpu.md) used 8 CPU threads and a Radeon RX 9070 XT. Calibration ran before timing. Hybrid reduced wall time by 17.9% compared with eight CPU threads. All 371 recorder files matched the single-thread CPU within a worst scaled error of `1.12e-10`.
+162,624 free DOFs. Median of 3 runs per engine. MegaTall Model 1 ran 10 gravity and 30 earthquake steps with recorders enabled. OpenSees used UmfPack and Strut used SparseSYM. The experimental hybrid solver used 8 CPU workers for assembly, 12 for factorization and a Radeon RX 9070 XT. We fixed the factor worker count after a separate sweep. Calibration ran before timing. Hybrid reduced wall time by 18.8% compared with eight CPU threads. All 371 recorder files matched the single-thread CPU within a worst scaled error of `1.11e-10`.
 
 ```mermaid
 ---
@@ -36,12 +36,12 @@ config:
 ---
 xychart-beta
     title "megatall_model1_40steps"
-    x-axis ["opensees", "strut (42.2x faster)", "strut-8 (123.5x faster)", "Hybrid (8 CPU threads + GPU, experimental)"]
+    x-axis ["opensees", "strut (42.0x faster)", "strut-8 (122.1x faster)", "Hybrid (CPU + GPU, experimental)"]
     y-axis "Wall time (s)" 0 --> 1203
     bar [1093.908, 0, 0, 0]
-    bar [0, 25.895, 0, 0]
-    bar [0, 0, 8.856, 0]
-    bar [0, 0, 0, 7.270]
+    bar [0, 26.027, 0, 0]
+    bar [0, 0, 8.960, 0]
+    bar [0, 0, 0, 7.279]
     bar [0, 0, 0, 0]
 ```
 

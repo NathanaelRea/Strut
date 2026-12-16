@@ -2209,7 +2209,8 @@ def run_case_input(
     var analysis_us = (t_solve_end - t_solve_start) // 1000
 
     var gpu_factors = runtime_metrics.gpu_factorizations
-    if backend == "gpu" and gpu_factors == 0:
+    var tuned_cpu = runtime_metrics.calibrated_cpu_factorizations
+    if backend == "gpu" and gpu_factors == 0 and tuned_cpu == 0:
         raise Error("GPU backend performed no factorizations for this analysis")
     if explain_backend or backend == "gpu":
         if gpu_factors > 0:
@@ -2219,6 +2220,13 @@ def run_case_input(
                 "- GPU sparse LDLT factorizations:",
                 gpu_factors,
                 "(GPU fiber sections, CPU assembly and triangular solves)" if state.domain.assembly.gpu_fibers.batches else "(CPU assembly and triangular solves)",
+            )
+        elif tuned_cpu > 0:
+            print(
+                "Backend used for",
+                output_path,
+                "- GPU backend selected CPU sparse LDLT factorizations:",
+                tuned_cpu,
             )
         else:
             print("Backend used for", output_path, "- CPU")
@@ -2360,6 +2368,7 @@ def run_case_input(
         + ",\n"
     )
     phase_json += '  "gpu_factorizations": ' + String(gpu_factors) + ",\n"
+    phase_json += '  "calibrated_cpu_factorizations": ' + String(tuned_cpu) + ",\n"
     phase_json += '  "section_evaluations": ' + String(runtime_metrics.section_evaluations) + ",\n"
     phase_json += '  "active_bandwidth": ' + String(runtime_metrics.active_bandwidth) + ",\n"
     phase_json += '  "active_nnz": ' + String(runtime_metrics.active_nnz) + ",\n"

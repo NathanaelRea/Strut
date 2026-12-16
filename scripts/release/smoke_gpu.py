@@ -77,7 +77,26 @@ def smoke():
                 raise RuntimeError("Expected four GPU factorizations over two steps")
             (library,) = Path(temp).glob("gpu/*/strut_gpu.so")
             (calibration,) = library.parent.glob("calibration-*.json")
-            rows = json.loads(calibration.read_text())["rows"]
+            settings = json.loads(calibration.read_text())
+            rows = settings["rows"]
+            workers = settings["workers"]
+            teams = set(settings["machine"]["candidates"])
+            shapes = {"tall", "wide", "shell", "solid", "bridge"}
+            observed = {
+                (row["workers"], row["shape"])
+                for row in settings["hybrid"]
+                if row["prefix_percent"] == 0
+            }
+            if observed != {(n, shape) for n in teams for shape in shapes}:
+                raise RuntimeError("Missing CPU matrix calibration")
+            if {row["workers"] for row in settings["bandwidth"]} != teams:
+                raise RuntimeError("Missing CPU bandwidth calibration")
+            if workers > 1 and not any(
+                row["prefix_percent"] > 0 for row in settings["hybrid"]
+            ):
+                raise RuntimeError("Expected a measured hybrid schedule")
+            if any(int(row["workers"]) != workers for row in rows):
+                raise RuntimeError("Material calibration used the wrong worker count")
             for family in ("steel02", "concrete01", "concrete02", "shell"):
                 samples = [row for row in rows if row["family"] == family]
                 if len(samples) != (4 if family == "shell" else 5) or any(

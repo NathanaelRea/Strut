@@ -289,7 +289,7 @@ the hardware, mesh, and solver.
 | Batched Steel02 and Concrete01 fibers | GPU was 4.44× faster at about 4.56 million fibers over 40 increments. Grouping by material saved about 5% of GPU time. | Local material updates and history writes with GPU-resident state. [Fiber results](gpu/fibers/README.md#rx-9070-xt-results) |
 | Batched Drucker–Prager integration points | GPU was 7.90× faster at about 4.19 million points over 40 increments. | Local return mapping with GPU-resident state. [Drucker–Prager results](gpu/geotech/README.md#local-druckerprager-return-mapping) |
 | MegaTall replay with STRUMPACK | GPU was 1.16× faster than STRUMPACK CPU across the timed calls and took longer than Strut CPU LDLᵀ for factorization and solves. | Reordering, value updates, factorization, and solves on captured matrices. [STRUMPACK results](gpu/multifrontal/README.md#measured-replay) |
-| MegaTall with Strut's hybrid solver | Hybrid took 7.27 s versus 8.86 s on eight CPU threads, a 17.9% reduction. | Median wall time over three 40-step runs including startup and all 371 recorders, with calibration completed before timing. [MegaTall results](#large-models) |
+| MegaTall with Strut's hybrid solver | Hybrid took 7.28 s versus 8.96 s on eight CPU threads, a 18.8% reduction. | Median wall time over three 40-step runs including startup and all 371 recorders, with calibration completed before timing. [MegaTall results](#large-models) |
 
 Strut's `--backend gpu` currently offloads numeric LDLᵀ. The plane-strain
 and material experiments run through their own benchmark programs. The
@@ -574,22 +574,27 @@ to each solver binary with recorders enabled. The
 record analysis time and one-minute load from quiet runs, alongside byte
 comparisons of all 371 files at one and eight threads.
 
-**MegaTall with recorders.** On 2026-12-15 we ran native revision
-[`444b1d7e`](https://github.com/NathanaelRea/Strut/commit/444b1d7e5db40ff3080c35e884e57fce8ee6013c)
+**MegaTall with recorders.** On 2026-12-15 we ran a local build with
+[experimental calibration](../docs/gpu.md#experimental-worker-and-partition-calibration)
 on a Ryzen 7 9800X3D and Radeon RX 9070 XT. The [README chart](../README.md#performance)
 uses median process wall time from three runs per configuration, including
-input, analysis and output. We calibrated before the first trial and
-alternated which eight-thread backend ran first. The experimental hybrid
-solver placed beam fibers and layered shells automatically.
+input, analysis and output. We alternated which multithreaded backend ran
+first. Calibration and tuning ran before the timed samples.
 
 | Native configuration | Wall time | Analysis time |
 | --- | ---: | ---: |
-| 1 CPU thread | 25.895 s | 24.622 s |
-| 8 CPU threads | 8.856 s | 7.591 s |
-| 8 CPU threads + GPU | 7.270 s | 5.948 s |
+| 1 CPU thread | 26.027 s | 24.773 s |
+| 8 CPU threads | 8.960 s | 7.708 s |
+| Hybrid, 8 base workers and 12 factor workers + GPU | 7.279 s | 5.962 s |
+
+Automatic calibration selected eight base workers and ten factor workers.
+A separate 40-step comparison of 10, 12, 14 and 16 factor workers gave
+median wall times of 7.361, 7.181, 7.252 and 7.187 s across four runs
+each. We fixed the factor worker count at 12 for the fresh measurements
+above, keeping the same material placement and 2,940 GPU panels.
 
 Each run produced 40 rows in all 371 recorders. The largest scaled difference
-from the first single-thread run was `1.12e-10`. We retained the published
+from the first single-thread run was `1.11e-10`. We retained the published
 OpenSees UmfPack reference of 1,093.9 s.
 
 **MegaTall analysis timing.** Run the same 10 gravity and 30 earthquake steps
@@ -667,7 +672,7 @@ saved 0.910 s in that comparison.
 #### Calibration experiments
 
 The following experiments used local builds with [expanded calibration](../docs/gpu.md#experimental-worker-and-partition-calibration).
-The [README wall-time chart](../README.md#performance) uses the earlier build. The 6.012 s
+The [README wall-time chart](../README.md#performance) uses the manually selected 12 factor workers. The 6.012 s
 result below measures **hybrid analysis only**. The CPU-only baseline used
 eight workers without automatic CPU calibration.
 

@@ -545,7 +545,8 @@ class _RunReader:
             if stream == "stderr" and line.startswith(
                 (
                     b"Compiling Strut GPU backend ",
-                    b"Calibrating Strut GPU material sweeps ",
+                    b"Calibrating Strut GPU ",
+                    b"Strut GPU selected ",
                     b"gpu_guard: VRAM ",
                 )
             ):

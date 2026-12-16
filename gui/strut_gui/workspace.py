@@ -2586,6 +2586,19 @@ class Workspace:
         self.telemetry.catalog(self.scripts, self.catalog.records, self.catalog.edges)
 
     def meta(self):
+        threads = {"default": self.max_threads, "max": self.max_threads}
+        if os.getenv("STRUT_BACKEND") == "gpu":
+            explicit = os.getenv("STRUT_THREADS", "")
+            if explicit.isdecimal() and 1 <= int(explicit) <= self.max_threads:
+                threads["default"] = int(explicit)
+            elif (
+                not explicit
+                and os.getenv("STRUT_GPU_CALIBRATE") != "0"
+                and os.getenv("STRUT_GPU_STEEL") != "0"
+                and (os.getenv("STRUT_GPU_FIBERS") or "auto") == "auto"
+            ):
+                # Sending the numeric maximum would override launcher calibration.
+                threads["auto"] = True
         engine = {"name": self.engine.name, "version": self.engine.version()}
         if self.engine.binary is not None:
             engine["binary"] = self.engine.binary
@@ -2600,7 +2613,7 @@ class Workspace:
             "savedRunsDisplay": _display_path(self.saved_runs),
             **(self.engine.metadata() if hasattr(self.engine, "metadata") else {}),
             "roots": [str(root) for root in self.roots],
-            "threads": {"default": self.max_threads, "max": self.max_threads},
+            "threads": threads,
         }
 
     def close(self):

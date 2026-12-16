@@ -78,8 +78,8 @@ def read_headline(readme: Path) -> tuple[str, list[tuple[str, float, str]]]:
         "Strut, 1 thread",
         f"Strut, {threads.group(1)} threads" if threads else "Strut, all threads",
     ]
-    if threads and "Hybrid (experimental)" in header:
-        engines.append(f"Hybrid, {threads.group(1)} CPU threads + GPU\n(experimental)")
+    if "Hybrid (experimental)" in header:
+        engines.append("Hybrid, CPU + GPU\n(experimental)")
     baseline = _seconds(row[1])
     results = []
     for name, cell in zip(engines, row[1 : 1 + len(engines)], strict=True):
@@ -251,7 +251,7 @@ On a [{tower_dofs:,}-DOF tower benchmark](#performance), Strut took {multi_text}
         f"Strut on {threads} threads {_chart_time(multi, baseline)} ({_comparison(baseline, multi)})"
     )
     if hybrid:
-        alt += f", experimental hybrid on {threads} CPU threads + GPU {_chart_time(hybrid, baseline)} ({_comparison(baseline, hybrid)})"
+        alt += f", experimental hybrid on CPU + GPU {_chart_time(hybrid, baseline)} ({_comparison(baseline, hybrid)})"
     date = umfpack["generated_at"][:10]
     runs = (
         f"Median wall time over {repeat} runs"

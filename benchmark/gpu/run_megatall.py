@@ -27,8 +27,15 @@ GPU_FIBERS = re.compile(
     r"Steel02 groups (\d+) Concrete02 groups (\d+) Concrete01 groups (\d+)"
 )
 GPU_SHELLS = re.compile(r"GPU ShellMITC4 points (\d+) sections (\d+)")
-GPU_PANEL_SPLIT = re.compile(r"GPU LDLT panels: (\d+) of (\d+)")
+GPU_TRIAL = re.compile(r"GPU LDLT trial panels: (\d+) median ns: (\d+) workers: (\d+)")
+GPU_PANEL_SPLIT = re.compile(r"GPU LDLT panels: (\d+) of (\d+) workers: (\d+)")
 SYMBOLIC_FLOPS = re.compile(r"sparse LDLT analysis: .*flops=(\d+)")
+GPU_TUNING_VARS = (
+    "STRUT_GPU_WORKERS",
+    "STRUT_GPU_TUNED_PREFIX",
+    "STRUT_GPU_TREE_CACHE",
+    "STRUT_GPU_TREE_WORKERS",
+)
 
 
 def guarded(command: list[str]) -> list[str]:
@@ -42,6 +49,8 @@ def prepare_gpu(threads: int | None) -> dict:
     env = os.environ.copy()
     if threads is not None:
         env["STRUT_THREADS"] = str(threads)
+    for name in GPU_TUNING_VARS:
+        env.pop(name, None)
     start = time.perf_counter()
     setup = json.loads(
         subprocess.check_output(
@@ -74,10 +83,13 @@ def run_case(
     ordering: Path | None = None,
     baseline_cpu: Path | None = None,
     gpu_setup: dict | None = None,
+    warmup: bool = False,
 ) -> dict:
     output.mkdir(parents=True, exist_ok=False)
     env = os.environ.copy()
     env.update(STRUT_LDLT_TIMING="1", STRUT_VERBOSE="1")
+    for name in GPU_TUNING_VARS:
+        env.pop(name, None)
     if threads is not None:
         env["STRUT_THREADS"] = str(threads)
     env.pop("STRUT_LDLT_NESDIS", None)
@@ -104,6 +116,7 @@ def run_case(
             raise ValueError("prepare the GPU before timing")
         env = {k: v for k, v in env.items() if not k.startswith("STRUT_GPU_MIN_")}
         env.update(gpu_setup["thresholds"])
+        env.update(gpu_setup["tuning"])
         command = guarded(command)
 
     label = backend.upper()
@@ -117,6 +130,10 @@ def run_case(
     if result.returncode:
         print("\n".join(log_text.splitlines()[-20:]), file=sys.stderr)
         result.check_returncode()
+    if not warmup and "Calibrating Strut GPU for this elimination tree" in log_text:
+        raise RuntimeError(
+            f"Tree calibration ran during a timed sample. Check the GPU cache and {log_path}"
+        )
     analysis_us = int((output / "analysis_time_us.txt").read_text())
     factors = [int(match) for match in NUMERIC_TIMES.findall(log_text)]
     if len(factors) != 40:
@@ -167,11 +184,25 @@ def run_case(
         if splits:
             if len(splits) != 1:
                 raise RuntimeError(f"inconsistent GPU panel split in {log_path}")
-            device, total = map(int, splits.pop())
-            if not 0 < device < total:
+            device, total, team = map(int, splits.pop())
+            if not 0 <= device <= total or total <= 0 or team <= 0:
                 raise RuntimeError(f"invalid GPU panel split in {log_path}")
-            timing.update(gpu_panels=device, cpu_panels=total - device)
-    expected = len(factors) if backend == "gpu" else 0
+            timing.update(
+                gpu_panels=device, cpu_panels=total - device, factor_workers=team
+            )
+    tuned_cpu = len(factors) if timing.get("gpu_panels") == 0 else 0
+    if phases.get("calibrated_cpu_factorizations", 0) != tuned_cpu:
+        raise RuntimeError(
+            f"Unexpected calibrated CPU factorization count in {log_path}"
+        )
+    if (
+        backend == "gpu"
+        and gpu_setup
+        and "factor_workers" in gpu_setup
+        and any(timing.get(k) != gpu_setup[k] for k in ("factor_workers", "gpu_panels"))
+    ):
+        raise RuntimeError(f"Factorization plan changed after warmup in {log_path}")
+    expected = len(factors) - tuned_cpu if backend == "gpu" else 0
     if phases["gpu_factorizations"] != expected:
         raise RuntimeError(f"expected {expected} GPU factorizations. See {log_path}")
 
@@ -232,7 +263,7 @@ def main() -> None:
         "--threads",
         type=int,
         default=os.getenv("STRUT_THREADS") or None,
-        help="worker count for every solver, including the baseline (default STRUT_THREADS or solver default)",
+        help="worker count for every solver, including the baseline (default STRUT_THREADS, calibrated count, or solver default)",
     )
     parser.add_argument(
         "--baseline-cpu",
@@ -293,6 +324,36 @@ def main() -> None:
     )
 
     gpu_setup = prepare_gpu(args.threads)
+    threads = args.threads
+    if threads is None and (workers := gpu_setup["tuning"].get("STRUT_GPU_WORKERS")):
+        threads = int(workers)
+    if threads is not None:
+        print(f"Running benchmarks with {threads} CPU workers", flush=True)
+    if "STRUT_GPU_TREE_CACHE" in gpu_setup["tuning"]:
+        # The actual elimination tree only exists after symbolic analysis.
+        # Run it once outside the sample set, even on a machine cache hit.
+        warm = output / "gpu-warmup"
+        start = time.perf_counter()
+        plan = run_case(
+            warm,
+            "gpu",
+            compute_only=True,
+            ordering=ordering,
+            threads=threads,
+            gpu_setup=gpu_setup,
+            warmup=True,
+        )
+        gpu_setup["model_warmup_s"] = time.perf_counter() - start
+        gpu_setup["gpu_panels"] = plan.get("gpu_panels")
+        gpu_setup["factor_workers"] = plan.get("factor_workers")
+        gpu_setup["tree_trials"] = [
+            {
+                "gpu_panels": int(cut),
+                "median_factor_s": int(ns) / 1e9,
+                "workers": int(team),
+            }
+            for cut, ns, team in GPU_TRIAL.findall((warm / "solver.log").read_text())
+        ]
     samples: dict[str, list[dict]] = {"cpu": [], "gpu": []}
     if baseline:
         samples["baseline"] = []
@@ -309,7 +370,7 @@ def main() -> None:
                     output / f"{name}-{trial}",
                     "cpu" if name == "baseline" else name,
                     compute_only=True,
-                    threads=args.threads,
+                    threads=threads,
                     ordering=ordering,
                     gpu_setup=gpu_setup,
                     baseline_cpu=baseline if name == "baseline" else None,
@@ -323,7 +384,7 @@ def main() -> None:
     tflops = float(subprocess.check_output(guarded([str(peak_probe)])))
     ideal_compute_s = samples["cpu"][0]["symbolic_tflop"] / tflops
     report = {
-        "threads": args.threads,
+        "threads": threads,
         "gpu_setup": gpu_setup,
         "ordering": "NESDIS" if ordering else "Strut default",
         "samples": samples,
@@ -356,15 +417,13 @@ def main() -> None:
         report["speedup_vs_baseline"] = {"cpu": base_s / cpu_s, "gpu": base_s / gpu_s}
     if not args.timing_only:
         cpu, gpu = output / "cpu-recorders", output / "gpu-recorders"
-        run_case(
-            cpu, "cpu", compute_only=False, ordering=ordering, threads=args.threads
-        )
+        run_case(cpu, "cpu", compute_only=False, ordering=ordering, threads=threads)
         run_case(
             gpu,
             "gpu",
             compute_only=False,
             ordering=ordering,
-            threads=args.threads,
+            threads=threads,
             gpu_setup=gpu_setup,
         )
         report["parity"] = compare_recorders(cpu, gpu)
@@ -374,7 +433,7 @@ def main() -> None:
                 original,
                 "cpu",
                 compute_only=False,
-                threads=args.threads,
+                threads=threads,
                 ordering=ordering,
                 baseline_cpu=baseline,
             )
