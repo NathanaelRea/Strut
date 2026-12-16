@@ -4,7 +4,7 @@
 
 Measured 2026-12-15 on AMD Ryzen 7 9800X3D 8-Core Processor (8 cores), OpenSees 3.8.0, Mojo 1.2.0 (2016d0cd).
 
-Strut revision `b3938d62`.
+Strut revision `331f717a` for MegaTall and `b3938d62` for the other cases.
 
 Times are median wall times from process startup through input processing, analysis and recorder output. JSON-authored cases use JSON in Strut and emitted Tcl in OpenSees.
 
@@ -12,18 +12,18 @@ OpenSees ran with `OPENBLAS_NUM_THREADS=1` and `OMP_NUM_THREADS=1`.
 
 `opensees` is OpenSees, `strut` is Strut on one thread, and `strut-8` is Strut on 8 threads.
 
-| Model | Free DOFs | opensees | strut | strut-8 |
-| --- | ---: | ---: | ---: | ---: |
-| `megatall_model1_40steps` | 162,624 | 1093.9 s | 26.6 s (**41.1x faster**) | 9.79 s (**111.7x faster**) |
-| `rc_frame3d_force_5x5x8` | 1,728 | 5.63 s | 0.604 s (**9.3x faster**) | 0.243 s (**23.2x faster**) |
-| `rc_frame3d_disp_pdelta_5x5x8` | 1,728 | 5.85 s | 0.608 s (**9.6x faster**) | 0.249 s (**23.5x faster**) |
-| Validation suite, 53 comparable cases |  | 579.5 s | 215.8 s (**2.7x faster**) | 180.0 s (**3.2x faster**) |
+| Model | Free DOFs | opensees | strut | strut-8 | Hybrid (experimental) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `megatall_model1_40steps` | 162,624 | 1093.9 s | 25.9 s (**42.2x faster**) | 8.88 s (**123.2x faster**) | 7.84 s (**139.5x faster**) |
+| `rc_frame3d_force_5x5x8` | 1,728 | 5.63 s | 0.604 s (**9.3x faster**) | 0.243 s (**23.2x faster**) | — |
+| `rc_frame3d_disp_pdelta_5x5x8` | 1,728 | 5.85 s | 0.608 s (**9.6x faster**) | 0.249 s (**23.5x faster**) | — |
+| Validation suite, 53 comparable cases |  | 579.5 s | 215.8 s (**2.7x faster**) | 180.0 s (**3.2x faster**) | — |
 
 ## Large models
 
 ### `megatall_model1_40steps`
 
-162,624 free DOFs. Median of 3 runs per engine. MegaTall Model 1 ran 10 gravity and 30 earthquake steps with recorders enabled. OpenSees used UmfPack and Strut used SparseSYM.
+162,624 free DOFs. Median of 3 runs per engine. MegaTall Model 1 ran 10 gravity and 30 earthquake steps with recorders enabled. OpenSees used UmfPack and Strut used SparseSYM. The [experimental hybrid solver](gpu.md) used 8 CPU threads and a Radeon RX 9070 XT.
 
 ```mermaid
 ---
@@ -32,16 +32,17 @@ config:
     height: 320
   themeVariables:
     xyChart:
-      plotColorPalette: '#1f77b4, #a8390f, #FF5A1F, #808080'
+      plotColorPalette: '#1f77b4, #a8390f, #FF5A1F, #008578, #808080'
 ---
 xychart-beta
     title "megatall_model1_40steps"
-    x-axis ["opensees", "strut (41.1x faster)", "strut-8 (111.7x faster)"]
+    x-axis ["opensees", "strut (42.2x faster)", "strut-8 (123.2x faster)", "Hybrid (8 CPU threads + GPU, experimental)"]
     y-axis "Wall time (s)" 0 --> 1203
-    bar [1093.908, 0, 0]
-    bar [0, 26.609, 0]
-    bar [0, 0, 9.794]
-    bar [0, 0, 0]
+    bar [1093.908, 0, 0, 0]
+    bar [0, 25.941, 0, 0]
+    bar [0, 0, 8.877, 0]
+    bar [0, 0, 0, 7.841]
+    bar [0, 0, 0, 0]
 ```
 
 #### Solver JSON as Python

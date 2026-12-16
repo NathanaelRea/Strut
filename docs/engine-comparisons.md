@@ -136,12 +136,12 @@ The end rotation reaches 4π. At M and at 2M the free end returns to the clamped
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/examples/megatall-dark.png">
-  <img alt="Wireframe of the 606 m tower and a comparison of 40-step wall times for OpenSees and Strut on one and eight threads. The linked report gives the values." src="images/examples/megatall.png">
+  <img alt="Wireframe of the 606 m tower and a comparison of 40-step wall times for OpenSees and Strut on one and eight CPU threads, and the experimental hybrid solver on eight CPU threads plus a GPU. The linked report gives the values." src="images/examples/megatall.png">
 </picture>
 
 Source: Model 1 of the [OpenSees mega-tall building benchmark](https://opensees.berkeley.edu/wiki/index.php/Mega-Tall_Building_Benchmark_Models). Strut rebuilds it locally with the [mega-tall model generator](../scripts/megatall_recon/README.md). The model has 27,220 nodes, 50,350 elements and 162,624 free DOFs.
 
-The [benchmark report](benchmark-opensees-examples.md#megatall_model1_40steps) gives median wall times over three runs of 10 gravity steps and 30 earthquake steps. OpenSees uses UmfPack and Strut uses SparseSYM, both with recorders enabled. In a separate [30-step agreement check](../benchmark/README.md#do-the-large-models-match-opensees) at a tight tolerance, the worst story-displacement, drift and reaction difference is 4 × 10⁻⁶ of the peak.
+The [benchmark report](benchmark-opensees-examples.md#megatall_model1_40steps) gives median wall times over three runs of 10 gravity steps and 30 earthquake steps. OpenSees uses UmfPack and Strut uses SparseSYM, both with recorders enabled. The experimental hybrid run used eight CPU threads and a Radeon RX 9070 XT. In a separate [30-step agreement check](../benchmark/README.md#do-the-large-models-match-opensees) at a tight tolerance, the worst story-displacement, drift and reaction difference is 4 × 10⁻⁶ of the peak.
 
 ## Runtime
 

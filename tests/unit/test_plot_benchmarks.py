@@ -613,3 +613,25 @@ def test_pair_megatall_wall_times():
     reference["dofs"] = 42
     with pytest.raises(ValueError, match="matching MegaTall"):
         plot_benchmarks.pair_megatall_results(large, umfpack)
+
+
+def test_hybrid_wall_time_is_only_shown_for_measured_models():
+    tower = {
+        "name": "megatall_model1_40steps",
+        "opensees": {"median_s": 100},
+        "strut_single_thread": {"median_s": 25},
+        "strut": {"median_s": 10},
+        "strut_hybrid": {"median_s": 8},
+    }
+    frame = {"name": "frame", "strut": {"median_s": 2}}
+    summary = {
+        "metadata": {"runner": {"strut_threads": "8"}},
+        "cases": [tower, frame],
+    }
+    table = plot_benchmarks._summary_lines({}, [summary], include_mp=False)
+    assert "Hybrid (experimental)" in table[0]
+    assert "8.00 s (**12.5x faster**)" in table[2]
+    assert table[3].endswith(" — |")
+    plots = "\n".join(plot_benchmarks._large_model_lines(summary, []))
+    assert plots.count("Hybrid (8 CPU threads + GPU, experimental)") == 1
+    assert "bar [0, 0, 0, 8.000]" in plots

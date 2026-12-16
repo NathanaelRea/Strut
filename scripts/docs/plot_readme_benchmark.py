@@ -37,18 +37,18 @@ TOWER = benchmark.MEGATALL_CASE
 
 # Series colors per theme, checked for color-vision-deficient separation and
 # contrast against GitHub's page background. Order: OpenSees, Strut on one
-# thread, Strut on all threads.
+# thread, Strut on all threads, experimental hybrid.
 THEMES = {
     "light": {
         "surface": "#ffffff",
-        "bars": ("#1f77b4", "#a8390f", "#FF5A1F"),
+        "bars": ("#1f77b4", "#a8390f", "#FF5A1F", "#008578"),
         "ink": "#1f2328",
         "muted": "#59636e",
         "grid": "#e6e8eb",
     },
     "dark": {
         "surface": "#0d1117",
-        "bars": ("#3a8bd2", "#a8390f", "#f5581e"),
+        "bars": ("#3a8bd2", "#a8390f", "#f5581e", "#40c9b1"),
         "ink": "#f0f6fc",
         "muted": "#9198a1",
         "grid": "#262c36",
@@ -78,9 +78,11 @@ def read_headline(readme: Path) -> tuple[str, list[tuple[str, float, str]]]:
         "Strut, 1 thread",
         f"Strut, {threads.group(1)} threads" if threads else "Strut, all threads",
     ]
+    if threads and "Hybrid (experimental)" in header:
+        engines.append(f"Hybrid, {threads.group(1)} CPU threads + GPU\n(experimental)")
     baseline = _seconds(row[1])
     results = []
-    for name, cell in zip(engines, row[1:4], strict=True):
+    for name, cell in zip(engines, row[1 : 1 + len(engines)], strict=True):
         seconds = _seconds(cell)
         speedup = re.search(r"\*\*([\d.]+x)\*\*|\(([\d.]+x slower|same time)\)", cell)
         results.append(
@@ -205,24 +207,27 @@ def _update_readme(
         )
 
     names = benchmark._engine_names(validation, keys)
+    hybrid = tower_times.get(benchmark.HYBRID_KEY)
+    table_keys = [*keys, benchmark.HYBRID_KEY] if hybrid else keys
     table = benchmark._table(
         [
             "Model",
             "opensees",
             "strut (1 thread)",
             f"{names['strut']} ({threads} threads)",
+            *(["Hybrid (experimental)"] if hybrid else []),
         ],
         [
             [
                 f"{label}, {models[name][0]:,} DOFs",
-                *_readme_time_cells(models[name][1], keys),
+                *_readme_time_cells(models[name][1], table_keys),
             ]
             for name, label in MODELS.items()
         ]
         + [
             [
                 f"Validation suite, {count} cases taking at least {benchmark.MIN_PUBLISHED_SECONDS:g} s, total",
-                *_readme_time_cells(totals, keys),
+                *_readme_time_cells(totals, table_keys),
             ]
         ],
     )
@@ -245,6 +250,8 @@ On a [{tower_dofs:,}-DOF tower benchmark](#performance), Strut took {multi_text}
         f"Strut on 1 thread {_chart_time(single, baseline)} ({_comparison(baseline, single)}), "
         f"Strut on {threads} threads {_chart_time(multi, baseline)} ({_comparison(baseline, multi)})"
     )
+    if hybrid:
+        alt += f", experimental hybrid on {threads} CPU threads + GPU {_chart_time(hybrid, baseline)} ({_comparison(baseline, hybrid)})"
     date = umfpack["generated_at"][:10]
     runs = (
         f"Median wall time over {repeat} runs"
@@ -281,6 +288,8 @@ def _seconds_in_words(seconds: float) -> str:
 def _readme_time_cells(times: dict[str, float], keys: list[str]) -> list[str]:
     cells = benchmark._time_cells(times, keys, ratios=False)
     for i, key in enumerate(keys[1:], start=1):
+        if key not in times:
+            continue
         comparison = _comparison(times["opensees"], times[key])
         ratio = comparison.removesuffix(" faster")
         cells[i] += f" (**{ratio}**)" if ratio != comparison else f" ({comparison})"
@@ -302,7 +311,8 @@ def draw(
             "svg.hashsalt": "strut",  # stable ids, so unchanged charts diff clean
         }
     )
-    fig, ax = plt.subplots(figsize=(9.0, 3.0), dpi=100)
+    hybrid = len(times) == 4
+    fig, ax = plt.subplots(figsize=(9.0, 3.8 if hybrid else 3.0), dpi=100)
     fig.patch.set_facecolor(theme["surface"])
     ax.set_facecolor(theme["surface"])
 
@@ -324,6 +334,11 @@ def draw(
         _chart_time(baseline, baseline),
         **{**style, "ha": "right", "color": "#ffffff", "fontweight": "bold"},
     )
+    if hybrid:
+        fig.subplots_adjust(left=0.32, right=0.985, top=0.75, bottom=0.11)
+    else:
+        fig.subplots_adjust(left=0.17, right=0.985, top=0.71, bottom=0.12)
+
     renderer = fig.canvas.get_renderer()
     to_data = ax.transData.inverted()
     for row, (_, seconds, speedup) in enumerate(times[1:], start=1):
@@ -331,7 +346,7 @@ def draw(
             seconds + pad, row, _chart_time(seconds, baseline), **style
         )
         right_edge = time_label.get_window_extent(renderer).x1
-        x = to_data.transform((right_edge, 0))[0] + pad
+        x = to_data.transform((right_edge, 0))[0] + 1.6 * pad
         ax.text(x, row, speedup, fontweight="bold", **style)
 
     ax.set_yticks(list(rows), labels, fontsize=12, color=theme["ink"])
@@ -352,8 +367,6 @@ def draw(
         va="top",
     )
     fig.text(0.012, 0.83, SUBTITLE, fontsize=11, color=theme["muted"], va="top")
-    fig.subplots_adjust(left=0.17, right=0.985, top=0.71, bottom=0.12)
-
     output.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(output, facecolor=theme["surface"], metadata={"Date": None})
     plt.close(fig)
