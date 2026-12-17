@@ -66,14 +66,14 @@ Strut is experimental. Validate results against a known solution before relying 
 ## Performance
 
 <!-- readme-benchmark-performance:start -->
-On a 162,624-DOF tower, 10 gravity steps and 0.6 seconds of shaking took **8.96 seconds** on 8 threads versus **1,093.9 seconds** in OpenSees. The [experimental hybrid solver](docs/gpu.md) took **7.28 seconds** with a Radeon RX 9070 XT, 8 CPU workers for assembly and 12 for factorization. At tight tolerances, the tower and both frame models [matched OpenSees within 10 parts per million](benchmark/README.md#do-the-large-models-match-opensees).
+On a 162,624-DOF tower, 10 gravity steps and 0.6 seconds of shaking took **8.96 seconds** on 8 threads versus **1,093.9 seconds** in OpenSees. The experimental CPU + GPU solver [Strut Hybrid](docs/gpu.md) took **7.28 seconds** with a Radeon RX 9070 XT, 8 CPU workers for assembly and 12 for factorization. At tight tolerances, the tower and both frame models [matched OpenSees within 10 parts per million](benchmark/README.md#do-the-large-models-match-opensees).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-benchmark-dark.svg">
-  <img alt="Mega-tall building, 162,624 DOFs, wall time with recorders for 40 steps. OpenSees 1093.9 s, Strut on 1 thread 26.0 s (42.0x faster), Strut on 8 threads 8.96 s (122.1x faster), experimental hybrid CPU + GPU 7.28 s (150.3x faster)" src="docs/images/readme-benchmark-light.svg">
+  <img alt="Mega-tall building, 162,624 DOFs, wall time with recorders for 40 steps. OpenSees 1093.9 s, Strut (1 core) 26.0 s (42.0x faster), Strut (8 cores) 8.96 s (122.1x faster), Strut Hybrid (CPU + GPU, experimental) 7.28 s (150.3x faster)" src="docs/images/readme-benchmark-light.svg">
 </picture>
 
-| Model | opensees | strut (1 thread) | strut-8 (8 threads) | Hybrid (experimental) |
+| Model | opensees | Strut (1 core) | Strut (8 cores) | Strut Hybrid |
 | --- | ---: | ---: | ---: | ---: |
 | Mega-tall building, 162,624 DOFs | 1093.9 s | 26.0 s (**42.0x**) | 8.96 s (**122.1x**) | 7.28 s (**150.3x**) |
 | 3D fiber frame, force-based, 1,728 DOFs | 5.63 s | 0.604 s (**9.3x**) | 0.243 s (**23.2x**) | — |

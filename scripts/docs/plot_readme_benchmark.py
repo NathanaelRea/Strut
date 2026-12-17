@@ -27,6 +27,8 @@ sys.path.insert(0, str(REPO_ROOT / "scripts"))
 import plot_markdown_benchmarks as benchmark
 
 SUBTITLE = "Wall time with recorders for 10 gravity + 30 earthquake steps."
+HYBRID_HEADER = "Strut Hybrid"
+HYBRID_LABEL = f"{HYBRID_HEADER} (CPU + GPU, experimental)"
 
 MODELS = {
     benchmark.MEGATALL_CASE: "Mega-tall building",
@@ -72,14 +74,9 @@ def read_headline(readme: Path) -> tuple[str, list[tuple[str, float, str]]]:
     start = next(i for i, line in enumerate(lines) if line.startswith("| Model |"))
     header = [cell.strip() for cell in lines[start].strip("|").split("|")]
     row = [cell.strip() for cell in lines[start + 2].strip("|").split("|")]
-    threads = re.search(r"\((\d+) threads?\)", header[3])
-    engines = [
-        "OpenSees",
-        "Strut, 1 thread",
-        f"Strut, {threads.group(1)} threads" if threads else "Strut, all threads",
-    ]
-    if "Hybrid (experimental)" in header:
-        engines.append("Hybrid, CPU + GPU\n(experimental)")
+    engines = ["OpenSees", *header[2:4]]
+    if HYBRID_HEADER in header:
+        engines.append(HYBRID_LABEL)
     baseline = _seconds(row[1])
     results = []
     for name, cell in zip(engines, row[1 : 1 + len(engines)], strict=True):
@@ -206,16 +203,15 @@ def _update_readme(
             f"{validation_path} needs comparable cases with all three timings"
         )
 
-    names = benchmark._engine_names(validation, keys)
     hybrid = tower_times.get(benchmark.HYBRID_KEY)
     table_keys = [*keys, benchmark.HYBRID_KEY] if hybrid else keys
     table = benchmark._table(
         [
             "Model",
             "opensees",
-            "strut (1 thread)",
-            f"{names['strut']} ({threads} threads)",
-            *(["Hybrid (experimental)"] if hybrid else []),
+            "Strut (1 core)",
+            f"Strut ({threads} cores)",
+            *([HYBRID_HEADER] if hybrid else []),
         ],
         [
             [
@@ -247,11 +243,11 @@ On a [{tower_dofs:,}-DOF tower benchmark](#performance), Strut took {multi_text}
     alt = (
         f"{chart_title}, wall time with recorders for 40 steps. "
         f"OpenSees {_chart_time(baseline, baseline)}, "
-        f"Strut on 1 thread {_chart_time(single, baseline)} ({_comparison(baseline, single)}), "
-        f"Strut on {threads} threads {_chart_time(multi, baseline)} ({_comparison(baseline, multi)})"
+        f"Strut (1 core) {_chart_time(single, baseline)} ({_comparison(baseline, single)}), "
+        f"Strut ({threads} cores) {_chart_time(multi, baseline)} ({_comparison(baseline, multi)})"
     )
     if hybrid:
-        alt += f", experimental hybrid on CPU + GPU {_chart_time(hybrid, baseline)} ({_comparison(baseline, hybrid)})"
+        alt += f", {HYBRID_LABEL} {_chart_time(hybrid, baseline)} ({_comparison(baseline, hybrid)})"
     date = umfpack["generated_at"][:10]
     runs = (
         f"Median wall time over {repeat} runs"
@@ -316,7 +312,10 @@ def draw(
     fig.patch.set_facecolor(theme["surface"])
     ax.set_facecolor(theme["surface"])
 
-    labels = [name for name, _, _ in times]
+    labels = [
+        name.replace(" (", "\n(", 1) if name == HYBRID_LABEL else name
+        for name, _, _ in times
+    ]
     values = [seconds for _, seconds, _ in times]
     baseline = values[0]
     rows = range(len(values))
