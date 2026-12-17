@@ -638,11 +638,11 @@ def test_hybrid_wall_time_is_only_shown_for_measured_models():
         "cases": [tower, frame],
     }
     table = plot_benchmarks._summary_lines({}, [summary], include_mp=False)
-    assert "Hybrid (experimental)" in table[0]
+    assert "Strut Hybrid (CPU + GPU, experimental)" in table[0]
     assert "8.00 s (**12.5x faster**)" in table[2]
     assert table[3].endswith(" — |")
     plots = "\n".join(plot_benchmarks._large_model_lines(summary, []))
-    assert plots.count("Strut Hybrid (CPU + GPU)") == 1
+    assert plots.count("Strut Hybrid (CPU + GPU, experimental)") == 1
     assert "bar [0, 0, 0, 8.000]" in plots
 
 

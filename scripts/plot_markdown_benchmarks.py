@@ -20,6 +20,12 @@ from plot_constants import (
 
 SINGLE_THREAD_KEY = "strut_single_thread"
 HYBRID_KEY = "strut_hybrid"
+HYBRID_LABEL = "Strut Hybrid (CPU + GPU, experimental)"
+MEGATALL_OPENSEES_SETUP = (
+    "The fastest OpenSees configuration tested on this tower used UmfPack, Plain equation"
+    " numbering and the original grouping for the three retained recorders."
+    " The original Model 1 input used SparseSYM and RCM."
+)
 OPENSEES_8_KEY = "opensees_8_cores"
 ENGINE_KEYS = (
     "opensees",
@@ -153,9 +159,7 @@ def _engine_names(summary: dict, keys: list[str]) -> dict[str, str]:
     single-thread pass was measured beside it, and plain `strut` otherwise."""
     names = {"opensees": "opensees", "openseesmp": "openseesmp", "strut": "strut"}
     if HYBRID_KEY in keys:
-        names[HYBRID_KEY] = (
-            "Strut Hybrid" if OPENSEES_8_KEY in keys else "Hybrid (experimental)"
-        )
+        names[HYBRID_KEY] = HYBRID_LABEL
     if SINGLE_THREAD_KEY in keys:
         names[SINGLE_THREAD_KEY] = "strut"
         names["strut"] = f"strut-{_strut_threads(summary) or 'mt'}"
@@ -449,7 +453,7 @@ def pair_megatall_results(
     )
     if umfpack_8 is not None:
         tower["notes"] += (
-            " OpenSees used Plain equation numbering and the indicated OpenBLAS thread limits."
+            f" {MEGATALL_OPENSEES_SETUP} OpenSees used the indicated OpenBLAS thread limits."
             " CPU speedups use the matching OpenSees core count."
         )
         if HYBRID_KEY in tower:
@@ -486,8 +490,6 @@ def _large_model_lines(summary: dict, megatall_python: list[str]) -> list[str]:
         lines.extend([f"### `{name}`", ""])
         if facts:
             lines.extend([" ".join(facts), ""])
-        if HYBRID_KEY in times:
-            names[HYBRID_KEY] = "Strut Hybrid (CPU + GPU)"
         lines.extend([*_single_case_chart(name, times, names), ""])
         if name == MEGATALL_CASE:
             lines.extend(megatall_python)
@@ -840,6 +842,9 @@ def write_opensees_examples_markdown(
                 names = _engine_names(summary, keys)
                 headers = [cell.strip() for cell in large_rows[0].strip("|").split("|")]
                 keys_by_name = {names[key]: key for key in keys}
+                keys_by_name.update(
+                    {"Strut Hybrid": HYBRID_KEY, "Hybrid (experimental)": HYBRID_KEY}
+                )
                 count, peak, totals = validation_totals(summary)
                 row = [
                     f"Validation suite, {count} comparable cases",

@@ -29,8 +29,7 @@ sys.path.insert(0, str(REPO_ROOT / "scripts"))
 import plot_markdown_benchmarks as benchmark
 
 SUBTITLE = "Wall time with recorders for 10 gravity + 30 earthquake steps."
-HYBRID_HEADER = "Strut Hybrid"
-HYBRID_LABEL = f"{HYBRID_HEADER} (CPU + GPU, experimental)"
+HYBRID_LABEL = benchmark.HYBRID_LABEL
 
 MODELS = {
     benchmark.MEGATALL_CASE: "Mega-tall building",
@@ -78,7 +77,7 @@ def read_headline(readme: Path) -> tuple[str, list[tuple[str, float, str]]]:
     row = [cell.strip() for cell in lines[start + 2].strip("|").split("|")]
     engines = [
         HYBRID_LABEL
-        if name == HYBRID_HEADER
+        if name in ("Strut Hybrid", "Hybrid (experimental)", HYBRID_LABEL)
         else "OpenSees"
         if name == "opensees"
         else name
@@ -253,7 +252,7 @@ def _update_readme(
             "Strut (1 core)",
             *(["OpenSees (8 cores)"] if umfpack_8_path else []),
             f"Strut ({threads} cores)",
-            *([HYBRID_HEADER] if hybrid else []),
+            *([HYBRID_LABEL] if hybrid else []),
         ],
         [
             [
@@ -321,7 +320,7 @@ On a [{tower_dofs:,}-DOF tower benchmark](#performance), Strut took {multi_text}
     table_text = "\n".join(table)
     matched_note = ""
     if umfpack_8_path:
-        matched_note = " CPU speedups use the matching OpenSees core count."
+        matched_note = f" {benchmark.MEGATALL_OPENSEES_SETUP} CPU speedups use the matching OpenSees core count."
         if hybrid:
             matched_note += " Hybrid is compared with eight-core OpenSees."
     performance = f"""On a {tower_dofs:,}-DOF tower, 10 gravity steps and 0.6 seconds of shaking took **{multi_text}**{strut_note} versus **{base_text}** in OpenSees{core_note}. At tight tolerances, the tower and both frame models [matched OpenSees within 10 parts per million](benchmark/README.md#do-the-large-models-match-opensees).

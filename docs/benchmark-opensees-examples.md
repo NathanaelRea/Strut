@@ -12,7 +12,7 @@ Outside MegaTall, OpenSees ran with `OPENBLAS_NUM_THREADS=1` and `OMP_NUM_THREAD
 
 `opensees` is OpenSees, `strut` is Strut on one thread, and `strut-8` is Strut on 8 threads.
 
-| Model | Free DOFs | OpenSees (1 core) | Strut (1 core) | OpenSees (8 cores) | Strut (8 cores) | Strut Hybrid |
+| Model | Free DOFs | OpenSees (1 core) | Strut (1 core) | OpenSees (8 cores) | Strut (8 cores) | Strut Hybrid (CPU + GPU, experimental) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | `megatall_model1_40steps` | 162,624 | 229.7 s | 26.8 s (**8.6x faster**) | 159.4 s | 9.90 s (**16.1x faster**) | 9.63 s (**16.6x faster**) |
 | `rc_frame3d_force_5x5x8` | 1,728 | 5.63 s | 0.604 s (**9.3x faster**) | — | 0.243 s | — |
@@ -23,7 +23,7 @@ Outside MegaTall, OpenSees ran with `OPENBLAS_NUM_THREADS=1` and `OMP_NUM_THREAD
 
 ### `megatall_model1_40steps`
 
-162,624 free DOFs. Both engines ran 10 gravity and 30 earthquake steps using the same [three grouped Tcl recorders](../benchmark/README.md#large-models). OpenSees used UmfPack with Plain numbering and Strut used SparseSYM. CPU speedups compare equal thread limits. Hybrid is compared with eight-core OpenSees and used 8 CPU workers for both assembly and factorization, plus a Radeon RX 9070 XT. Calibration ran before timing. These results supersede the split-recorder comparison. The old conversion made OpenSees recalculate all reactions 116 times per step.
+162,624 free DOFs. Both engines ran 10 gravity and 30 earthquake steps using the same [three grouped Tcl recorders](../benchmark/README.md#large-models). We changed the OpenSees input from Model 1’s SparseSYM and RCM to UmfPack and Plain, the fastest combination we tested on this tower. Strut kept SparseSYM and RCM. CPU speedups compare equal thread limits. Hybrid is compared with eight-core OpenSees and used 8 CPU workers for both assembly and factorization, plus a Radeon RX 9070 XT. Calibration ran before timing. These results supersede the split-recorder comparison. The old conversion made OpenSees recalculate all reactions 116 times per step.
 
 ```mermaid
 ---
@@ -36,7 +36,7 @@ config:
 ---
 xychart-beta
     title "megatall_model1_40steps"
-    x-axis ["OpenSees (1 core)", "Strut (1 core) (8.6x faster)", "OpenSees (8 cores)", "Strut (8 cores) (16.1x faster)", "Strut Hybrid (CPU + GPU) (16.6x faster)"]
+    x-axis ["OpenSees (1 core)", "Strut (1 core) (8.6x faster)", "OpenSees (8 cores)", "Strut (8 cores) (16.1x faster)", "Strut Hybrid (CPU + GPU, experimental) (16.6x faster)"]
     y-axis "Wall time (s)" 0 --> 253
     bar [229.657, 0, 0, 0, 0]
     bar [0, 26.838, 0, 0, 0]

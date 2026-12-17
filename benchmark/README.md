@@ -289,7 +289,7 @@ the hardware, mesh, and solver.
 | Batched Steel02 and Concrete01 fibers | GPU was 4.44× faster at about 4.56 million fibers over 40 increments. Grouping by material saved about 5% of GPU time. | Local material updates and history writes with GPU-resident state. [Fiber results](gpu/fibers/README.md#rx-9070-xt-results) |
 | Batched Drucker–Prager integration points | GPU was 7.90× faster at about 4.19 million points over 40 increments. | Local return mapping with GPU-resident state. [Drucker–Prager results](gpu/geotech/README.md#local-druckerprager-return-mapping) |
 | MegaTall replay with STRUMPACK | GPU was 1.16× faster than STRUMPACK CPU across the timed calls and took longer than Strut CPU LDLᵀ for factorization and solves. | Reordering, value updates, factorization, and solves on captured matrices. [STRUMPACK results](gpu/multifrontal/README.md#measured-replay) |
-| MegaTall with Strut's hybrid solver | Hybrid took 9.63 s versus 9.90 s on eight CPU threads. | Median wall time over three 40-step runs including startup and three grouped recorders, with calibration completed before timing. [MegaTall results](#large-models) |
+| MegaTall with Strut Hybrid (CPU + GPU, experimental) | Hybrid took 9.63 s versus 9.90 s on eight CPU threads. | Median wall time over three 40-step runs including startup and three grouped recorders, with calibration completed before timing. [MegaTall results](#large-models) |
 
 Strut's `--backend gpu` currently offloads numeric LDLᵀ. The plane-strain
 and material experiments run through their own benchmark programs. The
@@ -556,11 +556,17 @@ STRUT_THREADS=8 uv run scripts/run_benchmarks.py --engine strut --strut-single-t
     --output-root benchmark/results-megatall-40steps
 ```
 
-For OpenSees, run the same 40 steps with UmfPack and Plain equation
-numbering in both stages. UmfPack also orders the equations internally.
+**OpenSees tuning.** We used the fastest configuration we tested on this
+tower and machine. The benchmark generator changes the OpenSees input
+from Model 1’s `system SparseSYM` and `numberer RCM` to `system UmfPack`
+and `numberer Plain` in both stages. Strut keeps the original settings.
+The comparison below uses one and eight threads. The best solver and
+numbering can vary with the model and hardware.
+
+UmfPack orders the equations internally.
 On this tower, starting from Plain reduced the work in the first gravity
 factorization from 172.5 to 136.7 billion floating-point operations compared
-with RCM. Strut retains the model's RCM numbering. Both runs keep the same
+with RCM. Both runs keep the same
 integration scheme, convergence tests, tolerances and fallback algorithms.
 
 The core labels refer to the configured CPU thread limits. The runner sets
@@ -618,7 +624,7 @@ We excluded GPU calibration and a preliminary run to select the partition.
 | Strut, 1 core | 26.838 | 26.873 | 26.761 | 26.838 |
 | OpenSees 3.8.0, 8 cores | 159.407 | 159.756 | 159.250 | 159.407 |
 | Strut, 8 cores | 10.094 | 9.898 | 9.776 | 9.898 |
-| Strut Hybrid | 9.659 | 9.626 | 9.584 | 9.626 |
+| Strut Hybrid (CPU + GPU, experimental) | 9.659 | 9.626 | 9.584 | 9.626 |
 
 Each retained output set contained 40 rows and 14,840 response values.
 All six OpenSees runs produced identical recorder files. Strut's one-core
