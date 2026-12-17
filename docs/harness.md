@@ -11,6 +11,8 @@ This document describes the parity and benchmark harness used to compare Strut (
 
 The [parity coverage inventory](parity-coverage.md) lists the validation cases and the behavior they exercise.
 
+See the [verification roadmap](verification-roadmap.md) for how to test both engines against independent predictions and investigate shared errors.
+
 ## OpenSeesPy drop-in parity
 
 The Python scripts in `tests/fixtures/openseespy/` cover static and cyclic

@@ -6,6 +6,8 @@ The [original mechanics run](verification-mechanics.md) covered 40 fixed cases, 
 
 The [solver council pilot](solver-council.md) compares two loading histories in five engines. Run `uv run scripts/run_verification.py --case hardening-two-bars` for the Strut and OpenSees check.
 
+See the [verification roadmap](verification-roadmap.md) for the next investigations and the evidence needed to distinguish an implementation error from a model limitation.
+
 ## Run the pilot
 
 From the repository root on Linux x86-64, prepare the engines you want to test. For Strut, build the CPU CLI and then the Python extension. For OpenSees, install the [locked Tcl binary](setup.md). The uv development environment supplies OpenSeesPy 3.8.0.0.
