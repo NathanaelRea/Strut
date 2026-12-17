@@ -556,11 +556,11 @@ STRUT_THREADS=8 uv run scripts/run_benchmarks.py --engine strut --strut-single-t
     --output-root benchmark/results-megatall-40steps
 ```
 
-**OpenSees tuning.** We used the fastest configuration we tested on this
-tower and machine. The benchmark generator changes the OpenSees input
+**OpenSees tuning.** For standard OpenSees we used the fastest solver and
+numbering we tested on this tower and machine. The benchmark generator changes the OpenSees input
 from Model 1’s `system SparseSYM` and `numberer RCM` to `system UmfPack`
 and `numberer Plain` in both stages. Strut keeps the original settings.
-The comparison below uses one and eight threads. The best solver and
+We timed this executable with one and eight threads. The best solver and
 numbering can vary with the model and hardware.
 
 UmfPack orders the equations internally.
@@ -575,10 +575,9 @@ the serial OpenSees executable with threaded BLAS. The OS schedules the
 threads without CPU pinning. Allow about 20 minutes for six runs on a
 Ryzen 7 9800X3D.
 
-We also tried OpenSeesSP 3.8.0 with eight MPI ranks and one BLAS thread
-per rank. It partitioned the tower but [crashed during Mumps initialization](../docs/opensees-bugs.md#the-pinned-mpi-builds-fail-on-the-published-mumps-examples)
-before completing the first gravity step. We have no distributed timing
-for this model.
+The README uses the faster [patched OpenSeesSP run](#openseessp-on-megatall)
+for the eight-core baseline. The one-thread standard run below supplies its
+reference outputs. The eight-thread standard run is optional.
 
 ```bash
 uv run scripts/build_megatall_benchmark_case.py --system UmfPack
@@ -628,16 +627,60 @@ We excluded GPU calibration and a preliminary run to select the partition.
 | OpenSees 3.8.0, 1 core | 229.954 | 229.608 | 229.657 | 229.657 |
 | Strut, 1 core | 26.838 | 26.873 | 26.761 | 26.838 |
 | OpenSees 3.8.0, 8 cores | 159.407 | 159.756 | 159.250 | 159.407 |
+| OpenSeesSP 3.8.0, patched, 8 ranks | 34.387 | 34.385 | 33.784 | 34.385 |
 | Strut, 8 cores | 10.094 | 9.898 | 9.776 | 9.898 |
 | Strut Hybrid (CPU + GPU, experimental) | 9.659 | 9.626 | 9.584 | 9.626 |
 
 Each retained output set contained 40 rows and 14,840 response values.
-All six OpenSees runs produced identical recorder files. Strut's one-core
+All six standard OpenSees runs produced identical recorder files.
+Two patched SP runs matched every value. In the other run, one drift
+differed by `1e-13` (0.253 parts per million of peak drift). Strut's one-core
 and eight-core outputs also agreed exactly. Compared with single-thread
 Strut, the largest absolute difference divided by the peak for its group
 was `1.45e-6` for OpenSees and `1.38e-11` for Hybrid. Against the previous
 grouped OpenSees run with RCM, one drift changed by `1e-13` at the
 recorded precision. All 40 steps still converged in 50 iterations.
+
+#### OpenSeesSP on MegaTall
+
+We built OpenSeesSP 3.8.0 from source for Linux x86-64. The pinned
+[package crashes during MUMPS initialization](../docs/opensees-bugs.md#the-pinned-mpi-builds-fail-on-the-published-mumps-examples).
+The build script uses matching MUMPS headers and libraries and separates
+the two METIS versions. It also applies a [local source patch](OpenSees/sp-nodal-graph.patch)
+to [preserve transformed nodal mass terms](../docs/opensees-bugs.md#openseessp-can-drop-transformed-nodal-mass-terms).
+This timing requires a custom build.
+
+After generating the standard one-core run above, run these commands from
+the repository root with GCC, Git, curl and uv installed. Each invocation
+needs a fresh results directory.
+
+```bash
+source scripts/opensees_env.sh
+sp=$(benchmark/OpenSees/build_sp.sh benchmark/.tmp/sp)
+uv run python benchmark/OpenSees/run_sp.py --solver "$sp" \
+    --mpiexec "$(strut_opensees_ready_prefix)/bin/mpiexec" \
+    --output-root benchmark/results-sp
+```
+
+Each run launches eight MPI ranks with one BLAS thread per rank. SP uses
+Mumps and RCM in both stages, with `wipeAnalysis` after `loadConst` to
+release the gravity solver before creating the transient solver. The model,
+loading, time steps and convergence tests stay the same. The timer includes
+MPI startup, analysis, output and reconstruction. It excludes the build and
+the comparison against the reference.
+
+SP warns against using DriftRecorder and returned only 21 of 127 drifts
+in our first gravity step. We kept the grouped reaction recorder and saved
+horizontal node displacements at 17 significant digits. The runner restores
+story order and calculates each drift as `(uJ - uI) / abs(zJ - zI)` before
+rounding to the original six significant digits. It checks every row and
+writes `summary.json`. A maximum error above 10 parts per million of any
+recorder group's reference peak fails the run.
+
+To reproduce the failure, build with `OPENSEES_SP_NODAL_GRAPH=0` and use
+a separate output directory. With the library fixes alone, all gravity
+responses matched, but earthquake drift differed by 1.16% of peak and
+story displacement by 0.476%. We excluded these runs from the chart.
 
 **MegaTall analysis timing.** Run the same 10 gravity and 30 earthquake steps
 with eight CPU threads and with the experimental hybrid solver.
@@ -1029,7 +1072,7 @@ uv run scripts/plot_markdown_benchmarks.py --results benchmark/results-validatio
     --large-results benchmark/results-megatall-40steps/summary.json \
     --large-results benchmark/results-synthetic/summary.json \
     --umfpack-results benchmark/results-umfpack/summary.json \
-    --umfpack-8-results benchmark/results-umfpack-8/summary.json \
+    --sp-results benchmark/results-sp/summary.json \
     --hybrid-times benchmark/results-megatall-40steps/hybrid-times.json
 ```
 
@@ -1053,12 +1096,10 @@ scripts/docs/update_benchmarks.sh
 ```
 
 The updater reads five `summary.json` files and the Hybrid wall times from the output directories above. It rewrites only the two marked benchmark sections in the README.
-The headline rounds the measured speedup to the nearest whole number,
-with halfway values rounded up. The table and chart keep one decimal place
-for speedups. To redraw only the README charts from the current table, run
+The SP headline, table and chart show speedups to one decimal place. To redraw only the README charts from the current table, run
 `uv run scripts/docs/plot_readme_benchmark.py`.
 
-The MegaTall chart pairs the CPU times by core count and compares Hybrid with eight-core OpenSees. The summary table omits multi-core speedups for cases without a matching OpenSees timing.
+The MegaTall chart pairs the CPU times by core count and compares Hybrid with eight-core OpenSeesSP. The summary table omits multi-core speedups for cases without a matching OpenSees timing.
 `--large-results` takes the summary of a separate run and gives each of its cases its own chart under "Large models".
 `--note "..."` prints a sentence under the header; use it to say what else the machine was doing during the run.
 

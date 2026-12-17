@@ -728,3 +728,89 @@ def test_matched_megatall_chart_checks_threads_and_hybrid_samples(tmp_path):
         module._large_model_lines(large[0], [])
     )
     assert json.loads(path.read_text()) == tower
+
+
+def test_readme_sp_baseline_applies_only_to_megatall(tmp_path):
+    import runpy
+
+    readme_plot = runpy.run_path(
+        str(REPO_ROOT / "scripts/docs/plot_readme_benchmark.py")
+    )
+    tower = readme_plot["TOWER"]
+    run_metadata = {
+        "mode": "wall_time",
+        "git_rev": "abcdef1",
+        "repeat": 3,
+        "generated_at": "2026-12-17T12:00:00Z",
+        "metadata": {"runner": {"strut_threads": "8", "repeat": 3}},
+    }
+
+    def summary(file, cases, metadata=run_metadata):
+        path = tmp_path / file
+        path.write_text(json.dumps({**metadata, "cases": cases}))
+        return path
+
+    timings = {
+        "dofs": 100,
+        "group_tcl_recorders": True,
+        "opensees": {"median_s": 230},
+        "strut": {"median_s": 10},
+        "strut_single_thread": {"median_s": 20},
+    }
+    large = summary(
+        "large.json", [dict(timings, name=name) for name in readme_plot["MODELS"]]
+    )
+    validation = summary("validation.json", [dict(timings, name="validation")])
+    serial = summary(
+        "umfpack.json",
+        [
+            {
+                "name": tower + "_umfpack",
+                "dofs": 100,
+                "group_tcl_recorders": True,
+                "opensees": {"median_s": 230},
+            }
+        ],
+        {
+            **run_metadata,
+            "metadata": {
+                "runner": {
+                    "opensees_thread_env": {
+                        "OMP_NUM_THREADS": "1",
+                        "OPENBLAS_NUM_THREADS": "1",
+                    }
+                }
+            },
+        },
+    )
+    sp_path = tmp_path / "sp.json"
+    sp_path.write_text(
+        json.dumps({"ranks": 8, "matches_reference": True, "times_s": [333, 330, 320]})
+    )
+    readme = tmp_path / "README.md"
+    readme.write_text(
+        "<!-- readme-benchmark-intro:start -->\n"
+        "<!-- readme-benchmark-intro:end -->\n"
+        "<!-- readme-benchmark-performance:start -->\n"
+        "<!-- readme-benchmark-performance:end -->\n"
+    )
+
+    _, values = readme_plot["_update_readme"](
+        readme, validation, [large], serial, sp_path=sp_path
+    )
+    assert ("OpenSeesSP (8 cores)", 330.0, "") in values
+    assert ("Strut (8 cores)", 10.0, "33.0x faster") in values
+    assert ("Strut (1 core)", 20.0, "11.5x faster") in values
+    text = readme.read_text()
+    assert text.count("(**33.0x**)") == 1
+    assert "patched OpenSeesSP 3.8.0" in text
+    assert "eight MPI ranks" in text
+    assert "#openseessp-on-megatall" in text
+
+    sp_path.write_text(
+        json.dumps({"ranks": 8, "matches_reference": False, "times_s": [333, 330, 320]})
+    )
+    with pytest.raises(ValueError, match="matches the reference"):
+        readme_plot["_update_readme"](
+            readme, validation, [large], serial, sp_path=sp_path
+        )

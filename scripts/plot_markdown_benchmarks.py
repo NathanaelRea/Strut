@@ -27,6 +27,7 @@ MEGATALL_OPENSEES_SETUP = (
     " The original Model 1 input used SparseSYM and RCM."
 )
 OPENSEES_8_KEY = "opensees_8_cores"
+OPENSEESSP_LABEL = "OpenSeesSP (8 cores)"
 ENGINE_KEYS = (
     "opensees",
     "openseesmp",
@@ -168,7 +169,11 @@ def _engine_names(summary: dict, keys: list[str]) -> dict[str, str]:
             {
                 "opensees": "OpenSees (1 core)",
                 SINGLE_THREAD_KEY: "Strut (1 core)",
-                OPENSEES_8_KEY: "OpenSees (8 cores)",
+                OPENSEES_8_KEY: (
+                    OPENSEESSP_LABEL
+                    if summary.get("megatall_openseessp")
+                    else "OpenSees (8 cores)"
+                ),
                 "strut": "Strut (8 cores)",
             }
         )
@@ -380,10 +385,39 @@ def _large_cases(summary: dict) -> list[tuple[dict, dict[str, float]]]:
     ]
 
 
+def load_sp_summary(path: Path) -> dict:
+    """Read three verified wall times from the eight-rank MegaTall run."""
+    summary = plot_benchmarks.load_summary(path)
+    if (
+        not isinstance(summary, dict)
+        or summary.get("matches_reference") is not True
+        or type(summary.get("ranks")) is not int
+        or summary["ranks"] != 8
+    ):
+        raise ValueError(
+            f"{path} must report an eight-rank OpenSeesSP run that matches the reference"
+        )
+    times = summary.get("times_s")
+    if (
+        not isinstance(times, list)
+        or len(times) != 3
+        or any(isinstance(value, bool) or not _is_time(value) for value in times)
+    ):
+        raise ValueError(f"{path} must contain three positive OpenSeesSP wall times")
+    return {"times_s": times, "median_s": median(times)}
+
+
 def pair_megatall_results(
-    large_summaries: list[dict], umfpack: dict, umfpack_8: dict | None = None
+    large_summaries: list[dict],
+    umfpack: dict,
+    umfpack_8: dict | None = None,
+    *,
+    sp_results: dict | None = None,
 ) -> None:
     """Pair the independently timed engines in memory, leaving raw summaries intact."""
+    if umfpack_8 is not None and sp_results is not None:
+        raise ValueError("Choose one eight-core OpenSees baseline")
+    matched = umfpack_8 is not None or sp_results is not None
     towers = [
         (summary, case)
         for summary in large_summaries
@@ -427,15 +461,25 @@ def pair_megatall_results(
                 )
         return reference["opensees"]
 
-    single = open_sees_result(umfpack, 1 if umfpack_8 is not None else None)
-    if umfpack_8 is not None:
+    single = open_sees_result(umfpack, 1 if matched else None)
+    if matched:
         if _strut_threads(summary) != "8" or SINGLE_THREAD_KEY not in _case_times(
             tower
         ):
             raise ValueError(
                 "Matched results require both one-core and eight-core Strut times"
             )
-        tower[OPENSEES_8_KEY] = open_sees_result(umfpack_8, 8)
+        if sp_results is not None:
+            if summary["repeat"] != len(sp_results["times_s"]) or not tower.get(
+                "group_tcl_recorders"
+            ):
+                raise ValueError(
+                    "SP comparison requires a grouped Strut run and matching repeat count"
+                )
+            tower[OPENSEES_8_KEY] = sp_results
+            summary["megatall_openseessp"] = True
+        elif umfpack_8 is not None:
+            tower[OPENSEES_8_KEY] = open_sees_result(umfpack_8, 8)
     tower["opensees"] = single
     version = umfpack.get("metadata", {}).get("build", {}).get("opensees_version")
     if version:
@@ -451,7 +495,19 @@ def pair_megatall_results(
         f"MegaTall Model 1 ran 10 gravity and 30 earthquake steps with {layout}. "
         "OpenSees used UmfPack and Strut used SparseSYM."
     )
-    if umfpack_8 is not None:
+    if sp_results is not None:
+        tower["notes"] = (
+            "MegaTall Model 1 ran 10 gravity and 30 earthquake steps. We tuned the OpenSees input "
+            "for the fastest matching runs we tested. Standard OpenSees used UmfPack and Plain "
+            "on one core. Strut kept SparseSYM and RCM. Both used three grouped recorders."
+            " The eight-core baseline uses patched OpenSeesSP with Mumps and RCM on eight MPI ranks. "
+            "Drift is reconstructed from nodal displacements. See the "
+            "[OpenSeesSP setup](../benchmark/README.md#openseessp-on-megatall). "
+            "Eight-core speedups use OpenSeesSP as the baseline."
+        )
+        if HYBRID_KEY in tower:
+            tower["notes"] += " Strut Hybrid also uses OpenSeesSP as its baseline."
+    elif umfpack_8 is not None:
         tower["notes"] += (
             f" {MEGATALL_OPENSEES_SETUP} OpenSees used the indicated OpenBLAS thread limits."
             " CPU speedups use the matching OpenSees core count."
@@ -701,6 +757,8 @@ def _summary_lines(
         and (include_mp or key != "openseesmp")
     ]
     names = _engine_names(summary if count else large_summaries[0], keys)
+    if any(source.get("megatall_openseessp") for source in large_summaries):
+        names[OPENSEES_8_KEY] = OPENSEESSP_LABEL
     return _table(
         ["Model", "Free DOFs", *[names[key] for key in keys]],
         [
@@ -753,6 +811,7 @@ def write_opensees_examples_markdown(
     umfpack_results_path: Path | None = None,
     umfpack_8_results_path: Path | None = None,
     hybrid_times_path: Path | None = None,
+    sp_results_path: Path | None = None,
 ) -> Path:
     if not results_path.exists():
         raise SystemExit(f"Missing results summary: {results_path}")
@@ -770,8 +829,10 @@ def write_opensees_examples_markdown(
                 f"The published benchmark page uses wall time. "
                 f"Expected a wall-time benchmark summary at {path}."
             )
-    if umfpack_8_results_path is not None and umfpack_results_path is None:
-        raise ValueError("--umfpack-8-results requires --umfpack-results")
+    if (
+        umfpack_8_results_path is not None or sp_results_path is not None
+    ) and umfpack_results_path is None:
+        raise ValueError("An eight-core result requires --umfpack-results")
     if umfpack_results_path is not None:
         pair_megatall_results(
             large_summaries,
@@ -779,6 +840,7 @@ def write_opensees_examples_markdown(
             plot_benchmarks.load_summary(umfpack_8_results_path)
             if umfpack_8_results_path
             else None,
+            sp_results=load_sp_summary(sp_results_path) if sp_results_path else None,
         )
     existing = (
         output_path.read_text(encoding="utf-8")
@@ -830,7 +892,10 @@ def write_opensees_examples_markdown(
         if len(large_rows) > 2:
             if headline and large_rows[0] == headline[0]:
                 headline = [*large_rows, *headline[2:]]
-            elif headline and "OpenSees (8 cores)" in large_rows[0]:
+            elif headline and any(
+                name in large_rows[0]
+                for name in ("OpenSees (8 cores)", OPENSEESSP_LABEL)
+            ):
                 # Preserve the published matched columns when updating validation only.
                 keys = [
                     "opensees",
@@ -843,7 +908,11 @@ def write_opensees_examples_markdown(
                 headers = [cell.strip() for cell in large_rows[0].strip("|").split("|")]
                 keys_by_name = {names[key]: key for key in keys}
                 keys_by_name.update(
-                    {"Strut Hybrid": HYBRID_KEY, "Hybrid (experimental)": HYBRID_KEY}
+                    {
+                        "Strut Hybrid": HYBRID_KEY,
+                        "Hybrid (experimental)": HYBRID_KEY,
+                        OPENSEESSP_LABEL: OPENSEES_8_KEY,
+                    }
                 )
                 count, peak, totals = validation_totals(summary)
                 row = [
@@ -925,10 +994,16 @@ def main() -> None:
         action="store_true",
         help="Include OpenSeesMP bars and table columns.",
     )
-    parser.add_argument(
+    eight_core = parser.add_mutually_exclusive_group()
+    eight_core.add_argument(
         "--umfpack-8-results",
         type=Path,
         help="Eight-core OpenSees MegaTall UmfPack summary",
+    )
+    eight_core.add_argument(
+        "--sp-results",
+        type=Path,
+        help="Verified eight-rank OpenSeesSP MegaTall summary",
     )
     parser.add_argument(
         "--hybrid-times",
@@ -961,6 +1036,7 @@ def main() -> None:
         umfpack_results_path=args.umfpack_results,
         umfpack_8_results_path=args.umfpack_8_results,
         hybrid_times_path=args.hybrid_times,
+        sp_results_path=args.sp_results,
     )
 
 
