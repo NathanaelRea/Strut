@@ -88,7 +88,13 @@ jobs:
         run: |
           pnpm install --frozen-lockfile
           pnpm exec playwright install --with-deps chromium --only-shell
-          pnpm verify
+      - name: Compile and link WebGL shaders
+        working-directory: gui/web
+        run: |
+          sudo apt-get install -y glslang-tools
+          pnpm check:shaders
+      - working-directory: gui/web
+        run: pnpm verify
       - name: Check staged GUI assets
         run: uv run --no-project python -m scripts.release.check_gui --assets-only
       - uses: actions/upload-artifact@v7

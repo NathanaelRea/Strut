@@ -9,7 +9,7 @@ import { drawReactions } from "./reactions.js";
 // colours are uniforms. Picking renders an ID buffer on demand and reads back a
 // few pixels (asynchronously for hover), so its cost does not grow with the model.
 import * as cam from "./camera.js";
-import { MESH_VS, MESH_FS, POINT_VS, POINT_FS, ID_VS, ID_FS, SOLID_VS, SOLID_FS, RAMP_N } from "./glsl.js";
+import { MESH, POINT, ID, SOLID, SOLID_ID, SHADE } from "./glsl.js";
 import { buildInstances, INSTANCE_STRIDE } from "./solids.js";
 import {
   prepareScene,
@@ -33,11 +33,8 @@ const MODE_PERIOD_MS = 1600;
 const LABEL_CAP = 300;
 const SETTLE_MS = 180;
 const LIGHT = normalize([-0.4, 0.55, 0.75]);
-// u_shade modes shared by the mesh and solid shaders (see LOOK in glsl.ts)
-const FLAT = 0,
-  LIT = 1,
-  STUDIO = 2,
-  RECEDE = 3;
+const RAMP_N = 64;
+const { FLAT, LIT, STUDIO, RECEDE } = SHADE;
 // dark outline over shaded and result-coloured surfaces
 const OUTLINE = [0.045, 0.07, 0.1, 1];
 const COMPONENTS = { magnitude: 0, mag: 0, x: 1, ux: 1, y: 2, uy: 2, z: 3, uz: 3, scalar: 4, envelope: 4 };
@@ -186,11 +183,11 @@ export function createWebgl2Renderer(canvas, callbacks: RendererCallbacks = {}) 
       diagram: createDiagram(gl, program, texture),
       categoryIdx: gl.createBuffer(),
       cutIdx: gl.createBuffer(),
-      mesh: program(MESH_VS, MESH_FS),
-      point: program(POINT_VS, POINT_FS),
-      id: program(ID_VS, ID_FS),
-      solid: program(SOLID_VS, SOLID_FS),
-      solidId: program(SOLID_VS, ID_FS),
+      mesh: program(...MESH),
+      point: program(...POINT),
+      id: program(...ID),
+      solid: program(...SOLID),
+      solidId: program(...SOLID_ID),
       solidVao: gl.createVertexArray(),
       tplVerts: gl.createBuffer(),
       tplColors: gl.createBuffer(),
@@ -703,7 +700,7 @@ export function createWebgl2Renderer(canvas, callbacks: RendererCallbacks = {}) 
         gl.uniform1f(m.u.u_useRamp, useRamp ? 1 : 0);
         gl.uniform1f(m.u.u_rampMix, rampMix);
         gl.uniform1f(m.u.u_dim, dim);
-        gl.uniform1f(m.u.u_shade, shade);
+        gl.uniform1i(m.u.u_shade, shade);
       };
       const draw = (mode, range) => {
         if (range && range[1]) (gl.drawElements(mode, range[1], gl.UNSIGNED_INT, range[0] * 4), calls++);
@@ -769,7 +766,7 @@ export function createWebgl2Renderer(canvas, callbacks: RendererCallbacks = {}) 
           gl.uniform1f(S.u.u_override, override ? 1 : 0);
           gl.uniform1f(S.u.u_useRamp, useRamp ? 1 : 0);
           gl.uniform1f(S.u.u_dim, dim);
-          gl.uniform1f(S.u.u_shade, shade);
+          gl.uniform1i(S.u.u_shade, shade);
         };
         if (style !== "wireframe") {
           gl.enable(gl.POLYGON_OFFSET_FILL);
@@ -915,7 +912,7 @@ export function createWebgl2Renderer(canvas, callbacks: RendererCallbacks = {}) 
           gl.uniform1f(S.u.u_override, 1);
           gl.uniform1f(S.u.u_useRamp, 0);
           gl.uniform1f(S.u.u_dim, 1);
-          gl.uniform1f(S.u.u_shade, LIT);
+          gl.uniform1i(S.u.u_shade, LIT);
           gl.enable(gl.POLYGON_OFFSET_FILL);
           gl.polygonOffset(-1, -2);
           calls += drawSolidInst(sub.solid, "tri");
