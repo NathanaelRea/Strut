@@ -16,7 +16,7 @@ from std.collections import List
 from std.math import isfinite
 from solver.threads import solver_thread_count
 from std.time import perf_counter_ns
-from tuning.gpu import GPU_FIBER_LANES
+from tuning.gpu import GPU_FIBER_LANES, gpu_pool_bytes
 from materials import UniMaterialDef
 from sections.fiber2d import FiberCell
 from sections.fiber3d import (
@@ -311,10 +311,16 @@ def measure_fiber_case(
 
 def calibrate_gpu() raises:
     var workers = solver_thread_count()
+    # The calibration device is alone in the pool. Leave space for metadata,
+    # uploads and allocator overhead, including when the guard shrinks the pool.
+    var pool = gpu_pool_bytes()
+    var budget = pool - pool // 4
     # Keep the largest sample within the solver's normal 4M-slot working set.
     # Round down to complete sections. Report the actual sizes to the cache.
     for family in range(3):
         for slots in fiber_calibration_slots():
+            if pool > 0 and slots > budget // 96:
+                continue
             if not measure_fiber_case(
                 family,
                 FIBER_CALIBRATION_SECTION_SIZE,

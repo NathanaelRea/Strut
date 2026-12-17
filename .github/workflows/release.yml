@@ -86,10 +86,7 @@ jobs:
           UV_TOOL_DIR: ${{ runner.temp }}/strut-tools
           UV_TOOL_BIN_DIR: ${{ runner.temp }}/strut-bin
           PYTHON_VERSION: ${{ matrix.python-version }}
-        run: |
-          uv tool install --no-index --managed-python --python "$PYTHON_VERSION" wheelhouse/*.whl
-          env -i "$UV_TOOL_DIR/strut-fea/bin/python" -I scripts/smoke_test_wheel.py "$UV_TOOL_BIN_DIR/strut"
-          sh scripts/release/smoke_cli.sh "$UV_TOOL_BIN_DIR/strut"
+        run: bash .github/scripts/release/smoke_wheel.sh
       - name: Extract and test standalone CLI
         run: .github/scripts/release/smoke_standalone_cli.sh
 

@@ -1,5 +1,7 @@
 """Device dispatch, buffer budgets and kernel geometry."""
 
+from std.os import getenv
+
 comptime GPU_SHELL_BUDGET_BYTES = 384 * 1024 * 1024
 comptime GPU_FIBER_MAX_GROUP_STRIDE = 256
 
@@ -25,3 +27,23 @@ comptime GPU_FIBER_THREADS = 128
 comptime GPU_FIBER_LANES = 8
 
 comptime GPU_SHELL_THREADS = 128
+
+
+def gpu_pool_bytes() -> Int:
+    """Read the VRAM pool set by the guard or the Python GPU lease."""
+    try:
+        var pool = atol(StringSpan(getenv("MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_SIZE")))
+        if pool > 0:
+            return pool
+    except:
+        pass
+    return 0
+
+
+def gpu_material_budget_bytes() -> Optional[Int]:
+    # Budget each material plan independently. Leave at least half the pool
+    # for the sparse solver and allocation overhead when both are resident.
+    var pool = gpu_pool_bytes()
+    if pool > 0:
+        return pool // 4
+    return None

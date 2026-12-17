@@ -34,3 +34,30 @@ def gpu_vram_limit(
 def gpu_pool_bytes(vram_limit_bytes: int, used_bytes: int) -> int:
     """Return the MAX pool bytes after allowing for the device context."""
     return vram_limit_bytes - used_bytes - GPU_CONTEXT_OVERHEAD_BYTES
+
+
+def capped_gpu_pool_bytes(available: int) -> int:
+    """Apply an inherited pool limit without exceeding the guarded allowance."""
+    raw = os.environ.get(GPU_POOL_ENV)
+    if raw is None:
+        return available
+    try:
+        configured = int(raw)
+    except ValueError as exc:
+        raise ValueError(f"{GPU_POOL_ENV} must be a positive byte count") from exc
+    if configured <= 0:
+        raise ValueError(f"{GPU_POOL_ENV} must be a positive byte count")
+    return min(available, configured)
+
+
+def gpu_pool_class() -> int | None:
+    """Bucket pool sizes to avoid recalibrating on minor desktop VRAM changes."""
+    raw = os.environ.get(GPU_POOL_ENV, "")
+    try:
+        pool = int(raw)
+    except ValueError:
+        return None
+    if pool <= 0 or pool >= 1 << 63:
+        return None
+    bucket = 64 << 20
+    return pool // bucket * bucket if pool >= bucket else pool

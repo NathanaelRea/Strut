@@ -12,6 +12,8 @@ import zipfile
 from importlib.metadata import distribution
 from pathlib import Path
 
+from scripts.mojo_target import calibration_module
+
 ROOT = Path(__file__).resolve().parents[2]
 PYTHON_SOURCE = ROOT / "src/python/strut"
 GUI_SOURCE = ROOT / "gui"
@@ -180,6 +182,41 @@ def stage_gpu_sources(package: Path) -> None:
         (gpu_source / name / "__init__.mojo").write_text("", encoding="utf-8")
 
 
+def stage_cpu_sources(package: Path) -> None:
+    """Stage the entry points and packages for local CPU specialization."""
+    source = ROOT / "src/mojo"
+    cpu_source = package / "cpu_src"
+    shutil.copytree(
+        source,
+        cpu_source,
+        ignore=shutil.ignore_patterns(
+            "*.md",
+            "device",
+            "benchmarks_micro.mojo",
+            "material_compare_micro.mojo",
+            "micro_case_input.mojo",
+            "section_path.mojo",
+        ),
+    )
+    calibration_module(source / "tuning/calibration.json", cpu_source)
+    run(
+        "uv",
+        "run",
+        "--locked",
+        "mojo",
+        "precompile",
+        cpu_source / "materials",
+        "-I",
+        cpu_source,
+        "-I",
+        cpu_source / "gpu_targets/host",
+        "-o",
+        cpu_source / "materials.mojoc",
+        cwd=ROOT,
+    )
+    shutil.rmtree(cpu_source / "materials")
+
+
 def make_wheel(stage, bundle, output, version):
     for name in (
         "pyproject.toml",
@@ -195,6 +232,7 @@ def make_wheel(stage, bundle, output, version):
     shutil.copytree(
         PYTHON_SOURCE, package, ignore=shutil.ignore_patterns("__pycache__", "*.so")
     )
+    stage_cpu_sources(package)
     stage_gpu_sources(package)
     shutil.copyfile(ROOT / "scripts/gpu_guard.py", package / "_gpu_guard.py")
     prepare_elf(PYTHON_SOURCE / "_native.so", package / "_native.so", "$ORIGIN/lib")

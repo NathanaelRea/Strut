@@ -4,12 +4,14 @@ import atexit as _atexit
 import os as _os
 import sys as _sys
 
+from . import _optimize
 from ._commands import COMMANDS as _COMMANDS
 from ._commands import SUPPORTED as _SUPPORTED
 from ._cpu import check_cpu as _check_cpu
 from ._parallel import connect as _connect
 
 _check_cpu()
+_optimized = _optimize.prepare(gpu=_os.environ.get("STRUT_BACKEND") == "gpu")
 
 if _os.environ.get("STRUT_BACKEND") == "gpu":
     from ._gpu import prepare as _prepare_gpu
@@ -26,6 +28,11 @@ _use_current_python = (
 if _use_current_python:
     _os.environ["MOJO_PYTHON"] = _sys.executable
 try:
+    if _optimized:
+        try:
+            _optimize.load_extension(_optimized)
+        except (ImportError, OSError) as _error:
+            print(f"Using the bundled Python extension. {_error}", file=_sys.stderr)
     from ._native import call as _call
     from ._native import close as _close
 finally:

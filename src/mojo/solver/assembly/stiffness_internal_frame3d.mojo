@@ -6,6 +6,7 @@ from tuning.assembly import (
 from tuning.gpu import (
     GPU_FIBER_MAX_GROUP_STRIDE,
     GPU_FIBER_LANES,
+    gpu_material_budget_bytes,
 )
 from solver.assembly.pipe_loads import pipe_member_loads
 from elements.pipe_kernel import pipe_update
@@ -1645,9 +1646,19 @@ struct _FiberLayout(Movable):
             return 0
         return 2 if part < self.steel + self.concrete02 else 1
 
+    def device_bytes(self) -> Int:
+        # Conservative across families: Steel02 has the largest slot history
+        # and parameter table. Concrete02 also stores four deformation fields.
+        var stride = 0
+        for width in self.widths:
+            stride += width
+        return (
+            76 * self.slots
+            + 132 * self.instances * len(self.widths)
+            + len(self.sections) * (24 * stride + 128 * len(self.widths))
+        )
+
     def eligible(self, mode: String, active: Bool, floors: FiberThresholds) -> Bool:
-        if self.slots > GPU_FIBER_MAX_SLOTS:
-            return False
         if mode == "all":
             return True
         if mode == "steel":
@@ -1669,15 +1680,18 @@ struct _FiberLayout(Movable):
             return False
         # The mixed-section measurements include overlap with other elements
         # once a large batch has already moved the frame pass to the end.
-        if active and steel_slots >= floors.overlap:
+        if active and floors.overlap <= GPU_FIBER_MAX_SLOTS and steel_slots >= floors.overlap:
             return True
         # Each definition launches its own sweep. Require at least one
         # family to cross its measured floor on average per launch.
         return (
-            steel_slots >= floors.steel * max(1, self.steel)
-            or c1_slots
-            >= floors.concrete01 * max(1, len(self.widths) - self.steel - self.concrete02)
-            or c2_slots >= floors.concrete02 * max(1, self.concrete02)
+            (steel_slots > 0 and steel_slots // self.steel >= floors.steel)
+            or (
+                c1_slots > 0
+                and c1_slots // (len(self.widths) - self.steel - self.concrete02)
+                >= floors.concrete01
+            )
+            or (c2_slots > 0 and c2_slots // self.concrete02 >= floors.concrete02)
         )
 
     def append_tables(
@@ -1798,18 +1812,24 @@ def prepare_gpu_fibers(model: AssemblyModel, mut state: AssemblyState) raises:
 
     # Reserve complete layouts, largest first. Never split a section's
     # committed state across CPU and GPU or move it after the first trial.
-    var remaining = GPU_FIBER_MAX_SLOTS
+    var budget = gpu_material_budget_bytes()
+    var remaining_bytes = budget.or_else(0)
+    var remaining_slots = 2_147_483_647 if budget else GPU_FIBER_MAX_SLOTS
     while len(layouts) > 0:
         var largest = 0
         for i in range(1, len(layouts)):
             if layouts[i].slots > layouts[largest].slots:
                 largest = i
         var layout = layouts.pop(largest)
-        if layout.slots <= remaining and layout.eligible(
-            mode, Bool(state.gpu_fibers.batches), floors
+        var device_bytes = layout.device_bytes()
+        if (
+            layout.slots <= remaining_slots
+            and (not budget or device_bytes <= remaining_bytes)
+            and layout.eligible(mode, Bool(state.gpu_fibers.batches), floors)
+            and _prepare_fiber_batch(model, state, layout)
         ):
-            if _prepare_fiber_batch(model, state, layout):
-                remaining -= layout.slots
+            remaining_slots -= layout.slots
+            remaining_bytes -= device_bytes
 
 
 def _prepare_fiber_batch(

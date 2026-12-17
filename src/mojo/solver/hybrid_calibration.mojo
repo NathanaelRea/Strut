@@ -81,3 +81,37 @@ def calibrate_bandwidth():
         print("bandwidth", workers, traffic, elapsed)
     dest.unsafe_free()
     src.unsafe_free()
+
+
+def calibrate_dispatch():
+    """Measure pool dispatch and the two-worker crossover for memory copies."""
+    comptime capacity = 1 << 21
+    var source = unsafe_alloc[Float64](capacity)
+    var target = unsafe_alloc[Float64](capacity)
+    for i in range(capacity):
+        source[unsafe_offset=i] = Float64(i)
+    for exponent in [1, 16, 17, 18, 19, 20, 21]:
+        var size = 1 << exponent
+        for step in range(HYBRID_CALIBRATION_WARMUP + BANDWIDTH_CALIBRATION_STEPS):
+            for turn in range(2):
+                var team = 1 + ((step + turn) % 2)
+                var length = size // team
+
+                def copy(worker: Int) {imm}:
+                    var offset = worker * length
+                    unsafe_memcpy(
+                        dest=target.unsafe_offset(offset),
+                        src=source.unsafe_offset(offset),
+                        count=length,
+                    )
+
+                var start = perf_counter_ns()
+                strut_parallelize(copy, team)
+                var elapsed = perf_counter_ns() - start
+                if step >= HYBRID_CALIBRATION_WARMUP:
+                    if size == 2:
+                        print("dispatch", team, elapsed)
+                    else:
+                        print("copy", size, team, elapsed)
+    source.unsafe_free()
+    target.unsafe_free()

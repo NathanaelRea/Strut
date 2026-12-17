@@ -8,8 +8,12 @@ import sys
 from pathlib import Path
 
 
-def solver_environment() -> dict[str, str]:
-    env = os.environ.copy()
+def solver_environment(
+    host: Path | None = None, *, gpu: bool = False
+) -> dict[str, str]:
+    from strut._cpu_calibration import defaults, solver_host
+
+    env = {**defaults(host or solver_host(), gpu=gpu), **os.environ}
     if env.get("MOJO_PYTHON") or env.get("MOJO_PYTHON_LIBRARY"):
         return env
 
@@ -95,7 +99,9 @@ def run_solver(
         cmd.append("--explain-backend")
     if verbose:
         print("+", " ".join(cmd))
-    subprocess.run(cmd, env=solver_environment(), check=True)
+    subprocess.run(
+        cmd, env=solver_environment(solver, gpu=backend == "gpu"), check=True
+    )
 
 
 def lower_one_dimensional_case(case_data: dict) -> bool:

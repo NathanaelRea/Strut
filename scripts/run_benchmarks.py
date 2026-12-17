@@ -2718,7 +2718,7 @@ def main() -> None:
         launches.append(("openseesmp", mp_launch, opensees_env))
     if strut_solver is not None:
         strut_launch = [str(strut_solver.resolve())]
-        strut_env = solver_environment()
+        strut_env = solver_environment(strut_solver)
         strut_env["OPENBLAS_CORETYPE"] = env["OPENBLAS_CORETYPE"]
         launches.append(("strut", strut_launch, strut_env))
         if args.strut_single_thread:

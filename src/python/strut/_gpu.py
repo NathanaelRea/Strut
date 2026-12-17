@@ -70,9 +70,7 @@ def _reserve_pool():
         pool = resources.gpu_pool_bytes(limit, used)
         if pool < resources.GPU_MIN_POOL_BYTES:
             raise RuntimeError("Insufficient free VRAM for the Strut GPU backend")
-        os.environ[resources.GPU_POOL_ENV] = str(
-            min(pool, int(os.environ.get(resources.GPU_POOL_ENV, pool)))
-        )
+        os.environ[resources.GPU_POOL_ENV] = str(resources.capped_gpu_pool_bytes(pool))
     except BaseException:
         lock.close()
         raise

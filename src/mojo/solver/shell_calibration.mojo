@@ -12,6 +12,7 @@ from tuning.calibration import (
     SHELL_CALIBRATION_STEPS,
     shell_calibration_points,
 )
+from tuning.gpu import GPU_SHELL_BUDGET_BYTES, gpu_pool_bytes
 from std.collections import Array, List
 from std.math import isfinite
 from solver.threads import solver_thread_count
@@ -339,6 +340,21 @@ def measure_shell_case[
     var sections: List[LayeredShellSectionDef] = []
     for group in range(_GROUPS):
         sections.append(_build_section(group))
+    # This calibration has no sparse factor or fiber plan resident. Bound
+    # standalone samples so a small pool can still measure the lower sizes.
+    var pool = gpu_pool_bytes()
+    var budget = (
+        min(GPU_SHELL_BUDGET_BYTES, pool - pool // 4) if pool > 0 else GPU_SHELL_BUDGET_BYTES
+    )
+    var nc = 0
+    var nr = 0
+    for section in sections:
+        nc = max(nc, len(section.concretes))
+        nr = max(nr, len(section.rebars))
+    if not ShellPlan.fits(count, len(sections), nc, nr, budget):
+        print("Skipping shell calibration sample outside the GPU pool:", count)
+        return True
+
     var model = _Host(sections, definitions, elements, points)
     for group in range(_GROUPS):
         if not model.sections[group].batch:
@@ -349,7 +365,7 @@ def measure_shell_case[
     var rebar_points = len(model.bank.points)
 
     var plan = ShellPlan()
-    plan.prepare(model.groups, model.sections, definitions, points)
+    plan.prepare(model.groups, model.sections, definitions, points, Optional[Int](budget))
     if not plan.active():
         raise Error("shell calibration exceeds the device budget or is unsupported")
     ref gpu = plan.device.value()
@@ -506,3 +522,44 @@ def calibrate_shells() raises:
             count, SHELL_CALIBRATION_WARMUP, SHELL_CALIBRATION_STEPS, workers
         ):
             raise Error("GPU layered shell calibration disagrees with CPU responses")
+
+
+def calibrate_cpu_shells() raises:
+    """Measure the first two-worker crossover with identical serial and parallel trials."""
+    from tuning.assembly import SHELL_LAYERED_BASE_WORK, SHELL_LAYER_WORK
+
+    var definitions = _definitions()
+    for exponent in range(1, 9):
+        var elements = 1 << exponent
+        var count = 4 * elements
+        var sections: List[LayeredShellSectionDef] = []
+        for group in range(_GROUPS):
+            sections.append(_build_section(group))
+        var model = _Host(sections, definitions, elements, 4)
+        var work = 0
+        for i in range(elements):
+            ref section = model.sections[model.groups[i]]
+            work += SHELL_LAYERED_BASE_WORK + SHELL_LAYER_WORK * (
+                len(section.concretes) + len(section.rebars)
+            )
+        var strains = List[Float64](length=8 * count, fill=0.0)
+        var inputs = List[Float64](length=SHELL_STRAINS * count, fill=0.0)
+        var serial = List[Float64](length=SHELL_TERMS * count, fill=0.0)
+        var parallel = serial.copy()
+        for step in range(SHELL_CALIBRATION_WARMUP + SHELL_CALIBRATION_STEPS):
+            _fill_strains(strains, inputs, count, 4, step)
+            # Alternate order to share the cost of the first touch.
+            for turn in range(2):
+                var workers = 1 + ((step + turn) % 2)
+                var start = perf_counter_ns()
+                if workers == 1:
+                    _host_trial[4](model, definitions, strains, serial, workers)
+                else:
+                    _host_trial[4](model, definitions, strains, parallel, workers)
+                var elapsed = perf_counter_ns() - start
+                if step >= SHELL_CALIBRATION_WARMUP:
+                    print("shell", work, workers, elapsed)
+            var worst = 0.0
+            if _compare(parallel.unsafe_ptr(), serial, count, worst) != 0:
+                raise Error("Parallel CPU shell calibration disagrees with serial")
+            model.commit()

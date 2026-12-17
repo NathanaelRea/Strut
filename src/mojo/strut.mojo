@@ -25,8 +25,8 @@ from frontends.tcl.session import run_tcl_session_script
 from std.ffi import external_call
 from strut_gpu import require_gpu_backend
 from solver.fiber_calibration import calibrate_gpu
-from solver.hybrid_calibration import calibrate_bandwidth, calibrate_hybrid
-from solver.shell_calibration import calibrate_shells
+from solver.hybrid_calibration import calibrate_bandwidth, calibrate_hybrid, calibrate_dispatch
+from solver.shell_calibration import calibrate_shells, calibrate_cpu_shells
 from engine_api import submit_case, run_session_stdio, CaseInput
 from solver.run_case.precheck import precheck_case_input_native, precheck_typed_case
 from solver.run_case.recorder_sink import RecorderStageCallback, RecorderStageContext
@@ -95,6 +95,10 @@ def run_cli() raises:
             return
         if args[1] == "--calibrate-hybrid-bridge":
             calibrate_hybrid(HYBRID_BRIDGE)
+            return
+        if args[1] == "--calibrate-cpu-shells":
+            calibrate_cpu_shells()
+            calibrate_dispatch()
             return
         if args[1] == "--calibrate-bandwidth":
             calibrate_bandwidth()

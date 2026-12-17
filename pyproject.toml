@@ -18,10 +18,10 @@ classifiers = [
     "Programming Language :: Python :: 3.14",
     "Topic :: Scientific/Engineering",
 ]
-dependencies = []
+dependencies = ["mojo-compiler==1.2.0", "patchelf==0.19.3.0"]
 
 [project.optional-dependencies]
-gpu = ["max-core==26.7.0", "patchelf==0.19.3.0"]
+gpu = ["max-core==26.7.0"]
 mpi = ["mpi4py>=4.1,<5"]
 
 [project.scripts]
@@ -84,5 +84,14 @@ include = ["strut", "strut.*", "strut_gui", "strut_gui.*"]
 namespaces = false
 
 [tool.setuptools.package-data]
-strut = ["_native.so", "strut", "lib/*.so", "lib/tcl9.0/**/*", "gpu_src/**/*.mojo", "gpu_src/tuning/calibration.json"]
+strut = [
+    "_native.so",
+    "strut",
+    "lib/*.so",
+    "lib/tcl9.0/**/*",
+    "cpu_src/**/*.mojo",
+    "cpu_src/*.mojoc",
+    "gpu_src/**/*.mojo",
+    "gpu_src/tuning/calibration.json",
+]
 strut_gui = ["engine/*.tcl", "web/dist/**/*"]

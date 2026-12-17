@@ -176,7 +176,8 @@ def run_guarded(args, command: list[str], device: Path, vram_total: int) -> int:
     vram_limit = resources.gpu_vram_limit(
         vram_total, vram_start, args.vram_budget_gib, args.min_free_vram_gib
     )
-    if vram_limit <= vram_start:
+    pool = resources.gpu_pool_bytes(vram_limit, vram_start)
+    if pool < resources.GPU_MIN_POOL_BYTES:
         print(
             f"gpu_guard: only {(vram_total - vram_start) / resources.GIB:.1f} GiB of VRAM free",
             file=sys.stderr,
@@ -187,10 +188,11 @@ def run_guarded(args, command: list[str], device: Path, vram_total: int) -> int:
     env[resources.GPU_GUARD_PID_ENV] = str(os.getpid())
     # MAX reserves this whole pool at the first allocation; unset, it takes 90% of
     # the free VRAM. Leave room for the ~200 MB device context itself.
-    pool = max(
-        resources.GPU_MIN_POOL_BYTES, resources.gpu_pool_bytes(vram_limit, vram_start)
-    )
-    env.setdefault(resources.GPU_POOL_ENV, str(pool))
+    try:
+        env[resources.GPU_POOL_ENV] = str(resources.capped_gpu_pool_bytes(pool))
+    except ValueError as exc:
+        print(f"gpu_guard: {exc}", file=sys.stderr)
+        return 2
     child = subprocess.Popen(command, env=env, start_new_session=True)
     peak_vram = vram_start
     low_ram = available

@@ -1,4 +1,4 @@
-"""Check the installed solver and GUI without Mojo or frontend build tools."""
+"""Check the installed solver and GUI without the Mojo SDK or frontend tools."""
 
 import argparse
 import json
@@ -7,7 +7,7 @@ import platform
 import re
 import subprocess
 from contextlib import redirect_stderr
-from importlib.util import find_spec
+from importlib.metadata import packages_distributions
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -119,8 +119,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("launcher", type=Path, nargs="?")
     args = parser.parse_args()
-    if find_spec("mojo") is not None:
-        raise RuntimeError("Run the wheel smoke test in an environment without Mojo")
+    if "mojo" in packages_distributions().get("mojo", []):
+        raise RuntimeError("Run the wheel smoke test without the full Mojo SDK")
 
     import strut.opensees as ops
 

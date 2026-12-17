@@ -1,6 +1,9 @@
 """Sparse solver selection, reuse, ordering and parallel factorization."""
 
+from std.os import getenv
 from std.sys import simd_width_of
+
+from tuning.native import NATIVE_CPU_TUNING, native_hint
 
 # Below this size the dense solver costs milliseconds and its mode-shape
 # signs are the ones existing results were captured with.
@@ -38,6 +41,13 @@ comptime LDLT_TILE_ROWS = 2 * simd_width_of[DType.float64]()
 comptime LDLT_TILE_COLS = 6
 comptime LDLT_WIDE_TILE_COLS = 12
 comptime LDLT_CACHE_ROWS = 192
+comptime LDLT_NATIVE_CACHE_ROWS = (
+    native_hint["STRUT_LDLT_CACHE_ROWS", LDLT_TILE_ROWS, LDLT_CACHE_ROWS, LDLT_CACHE_ROWS]()
+    // LDLT_TILE_ROWS
+    * LDLT_TILE_ROWS
+)
+comptime _NATIVE_WORK_PERCENT = native_hint["STRUT_LDLT_WORK_PERCENT", 25, 400, 100]()
+comptime _NATIVE_WAIT_PERCENT = native_hint["STRUT_LDLT_WAIT_PERCENT", 25, 400, 100]()
 comptime LDLT_MAX_PANEL_COLS = 192
 comptime LDLT_PIVOT_BLOCK = 16
 # A full pivot block solves this many vectors of rows at once. Two strips
@@ -145,3 +155,83 @@ comptime ND_COARSEN_MIN_VERTICES = 160
 comptime ND_LARGE_SPLIT_MIN_VERTICES = 1024
 comptime ND_SPLIT_MIN_VERTICES = 128
 comptime ND_PARALLEL_MIN_VERTICES = 256
+
+
+# Runtime controls are sampled once per SparseLDLT instance. Limit calibration
+# multipliers so an invalid override cannot make a scheduler wait indefinitely.
+struct LDLTRuntimeTuning(ImplicitlyCopyable):
+    var l2_bytes: Int
+    var cache_rows_override: Int
+    var min_parallel_work: Int
+    var work_per_lane: Int
+    var solve_work_per_lane: Int
+    var trailing_work_per_lane: Int
+    var block_min_work: Int
+    var progress_spin_ns: Int
+    var mailbox_poll_ns: Int
+
+    def __init__(
+        out self,
+        l2_bytes: Int = 0,
+        cache_rows_override: Int = 0,
+        work_percent: Int = 100,
+        wait_percent: Int = 100,
+    ):
+        self.l2_bytes = l2_bytes
+        self.cache_rows_override = cache_rows_override
+        self.min_parallel_work = LDLT_MIN_PARALLEL_WORK * work_percent // 100
+        self.work_per_lane = LDLT_WORK_PER_LANE * work_percent // 100
+        self.solve_work_per_lane = LDLT_SOLVE_WORK_PER_LANE * work_percent // 100
+        self.trailing_work_per_lane = LDLT_TRAILING_WORK_PER_LANE * work_percent // 100
+        self.block_min_work = LDLT_BLOCK_MIN_WORK * work_percent // 100
+        self.progress_spin_ns = LDLT_PROGRESS_SPIN_NS * wait_percent // 100
+        self.mailbox_poll_ns = LDLT_MAILBOX_POLL_NS * wait_percent // 100
+
+    @staticmethod
+    def from_environment() -> Self:
+        comptime if NATIVE_CPU_TUNING:
+            return Self()
+        return Self(
+            _ldlt_env_int("STRUT_L2_BYTES", 0, 1, 1 << 30),
+            _ldlt_env_int("STRUT_LDLT_CACHE_ROWS", 0, LDLT_TILE_ROWS, LDLT_CACHE_ROWS),
+            _ldlt_env_int("STRUT_LDLT_WORK_PERCENT", 100, 25, 400),
+            _ldlt_env_int("STRUT_LDLT_WAIT_PERCENT", 100, 25, 400),
+        )
+
+    def cache_rows(self, rank: Int, packed_right_bytes: Int = 0) -> Int:
+        if self.cache_rows_override > 0:
+            return self.cache_rows_override // LDLT_TILE_ROWS * LDLT_TILE_ROWS
+        if self.l2_bytes == 0:
+            return LDLT_CACHE_ROWS
+        # Leave half of the private L2 available for the factor entries and
+        # indices streamed by the microkernel. Account for left tile padding.
+        var bytes_per_tile = 8 * (rank * LDLT_TILE_ROWS + 8)
+        var tiles = (self.l2_bytes // 2 - packed_right_bytes) // bytes_per_tile
+        return max(1, min(LDLT_CACHE_ROWS // LDLT_TILE_ROWS, tiles)) * LDLT_TILE_ROWS
+
+
+def _ldlt_env_int(name: String, fallback: Int, lower: Int, upper: Int) -> Int:
+    var setting = getenv(name)
+    if setting == "":
+        return fallback
+    try:
+        var value = atol(StringSpan(setting))
+        if lower <= value <= upper:
+            return value
+    except:
+        pass
+    return fallback
+
+
+@always_inline
+def ldlt_work[baseline: Int](runtime_value: Int) -> Int:
+    comptime if NATIVE_CPU_TUNING:
+        return baseline * _NATIVE_WORK_PERCENT // 100
+    return runtime_value
+
+
+@always_inline
+def ldlt_wait[baseline: Int](runtime_value: Int) -> Int:
+    comptime if NATIVE_CPU_TUNING:
+        return baseline * _NATIVE_WAIT_PERCENT // 100
+    return runtime_value
