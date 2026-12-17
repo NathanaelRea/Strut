@@ -141,6 +141,7 @@ def test_measures_once_and_replaces_inherited_floors(machine, monkeypatch, capsy
         lambda m, patch: patch.setenv("STRUT_THREADS", "4"),
         lambda m, patch: patch.setenv("HIP_VISIBLE_DEVICES", "strut-test"),
         lambda m, patch: m.host.write_bytes(b"new host"),
+        lambda m, patch: patch.setattr(calibration.tuning, "HYBRID_WORKER_SLACK", 1.03),
         lambda m, patch: (
             m.plugin.parent.parent / "drm/card0/device/device"
         ).write_text("0x7550\n"),
@@ -384,3 +385,10 @@ def test_only_skip_infeasible_partition(machine, monkeypatch, unavailable):
     else:
         assert machine.apply() == "failed"
         assert not machine.caches()
+
+
+def test_wheel_and_checkout_share_calibration_defaults(tmp_path):
+    from scripts.release.bundle_cli import stage_gpu_sources
+
+    stage_gpu_sources(tmp_path)
+    assert calibration._calibration_defaults(tmp_path) == calibration.tuning

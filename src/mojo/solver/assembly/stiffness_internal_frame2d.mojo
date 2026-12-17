@@ -30,10 +30,9 @@ from elements import (
 )
 from materials import UniMaterialDef, UniMaterialState
 from solver.parallel import unsafe_untrack
+from heuristics import FRAME2D_BATCH, FRAME2D_MINIMUM_WORK
 from solver.assembly.frame2d_scratch import (
-    FRAME2D_BATCH,
     FRAME2D_DOFS,
-    FRAME2D_MINIMUM_WORK,
     Frame2dAssemblyScratch,
     Frame2dWorker,
 )

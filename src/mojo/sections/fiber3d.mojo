@@ -1,3 +1,9 @@
+from heuristics import (
+    FIBER_HISTORY_CACHE_FRACTION_NUMERATOR,
+    FIBER_HISTORY_CACHE_FRACTION_DENOMINATOR,
+    DEFAULT_FIBER_HISTORY_CACHE_BYTES,
+    FIBER3D_WORK_PER_WORKER,
+)
 from sections.fiber_compact_history import (
     CompactKind,
     FiberFallbackPoints,
@@ -1009,14 +1015,10 @@ def _build_fiber_section3d_def(
 comptime CONCRETE02_BANKED_SLOT_BYTES = 64
 comptime STEEL02_BANKED_SLOT_BYTES = 2 * (10 * 8 + 4)
 comptime CONCRETE01_BANKED_SLOT_BYTES = 2 * 6 * 8
-comptime FIBER_HISTORY_CACHE_FRACTION_NUMERATOR = 2
-comptime FIBER_HISTORY_CACHE_FRACTION_DENOMINATOR = 3
-comptime DEFAULT_FIBER_HISTORY_CACHE_BYTES = 32 * 1024 * 1024
 comptime FIBER_HISTORY_ENVIRONMENT_KEY = "STRUT_FIBER_DEFER_HISTORY"
 
 
 def fiber_history_should_defer(state_bytes: Int, cache_bytes: Int) -> Bool:
-    # The RC frame sweep crossed over at 64–90 MiB on a 96 MiB L3.
     return (
         state_bytes * FIBER_HISTORY_CACHE_FRACTION_DENOMINATOR
         >= cache_bytes * FIBER_HISTORY_CACHE_FRACTION_NUMERATOR
@@ -4447,7 +4449,7 @@ def _fiber_section3d_store_runtime[commit: Bool](mut defs: List[FiberSection3dDe
                 work -= sec_def.runtime_s2_state_count + sec_def.runtime_c1_state_count
         if work == 0:
             continue
-        var workers = element_worker_count(instances, work, 8192, threads)
+        var workers = element_worker_count(instances, work, FIBER3D_WORK_PER_WORKER, threads)
         var section = unsafe_untrack(Pointer(to=sec_def))
 
         def run(worker: Int) {imm}:

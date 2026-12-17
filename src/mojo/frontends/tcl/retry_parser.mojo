@@ -1,3 +1,5 @@
+from heuristics import TCL_RETRY_BODY_CACHE_LIMIT, TCL_RETRY_BRANCH_CACHE_LIMIT
+
 # Inspect retry branches without evaluating their commands.
 comptime STEP_RETRY_PARSER = """
 namespace eval ::strut_retry {}
@@ -91,7 +93,7 @@ proc ::strut_retry::body {script name actual frame3d level locals} {
     variable body_cache
     set key [list $name $actual $frame3d $script]
     if {![info exists body_cache($key)]} {
-        if {[array size body_cache] >= 4096} {
+        if {[array size body_cache] >= """ + TCL_RETRY_BODY_CACHE_LIMIT + """} {
             array unset body_cache
         }
         set body_cache($key) [walk $script $name $actual $frame3d $level $locals]
@@ -201,7 +203,7 @@ proc ::strut_retry::branch {script line} {
             }
         }
     }
-    if {[array size branch_cache] >= 256} {
+    if {[array size branch_cache] >= """ + TCL_RETRY_BRANCH_CACHE_LIMIT + """} {
         array unset branch_cache
     }
     set branch_cache($key) $branch

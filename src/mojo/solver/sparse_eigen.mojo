@@ -13,6 +13,11 @@ skipped. Eigenvalues within the inertia margin of the last one count as
 copies of it.
 """
 
+from heuristics import (
+    SPARSE_EIGEN_EXTRA_BLOCKS,
+    SPARSE_EIGEN_BLOCK_MAX,
+    SPARSE_EIGEN_MIN_CAPACITY,
+)
 from std.collections import List
 from std.math import fma, sqrt
 
@@ -25,8 +30,6 @@ from solver.sparse_pattern import SparsePattern, build_lower_csc
 from solver.threads import solver_thread_count
 
 
-comptime _BLOCK_MAX = 16
-comptime _MIN_CAPACITY = 24
 # A Ritz pair is accepted when its residual estimate is this small relative
 # to its own value, or reaches the rounding floor of the operator.
 comptime _RESIDUAL_RELATIVE = 1.0e-13
@@ -475,8 +478,10 @@ def _lanczos_modes(
     seed: UInt64,
     mut result: SparseEigenModes,
 ):
-    var block = min(min(target, _BLOCK_MAX), n)
-    var capacity = min(n, max(target + 6 * block, _MIN_CAPACITY))
+    var block = min(min(target, SPARSE_EIGEN_BLOCK_MAX), n)
+    var capacity = min(
+        n, max(target + SPARSE_EIGEN_EXTRA_BLOCKS * block, SPARSE_EIGEN_MIN_CAPACITY)
+    )
     var keep = min(target + block, capacity - block)
     var state = _Lanczos(n, block, capacity)
     var random = _Random(seed)
@@ -627,7 +632,7 @@ def sparse_generalized_eigen(
     var seed: UInt64 = 0x5DEECE66D
     for _ in range(3):
         _lanczos_modes(factor, mass_operator, n, target, seed, result)
-        if not result.converged or result.count < target or wanted <= _BLOCK_MAX:
+        if not result.converged or result.count < target or wanted <= SPARSE_EIGEN_BLOCK_MAX:
             break
         # More modes than the block holds: count the eigenvalues below a
         # shift just under the last one. The shift sits below rather than

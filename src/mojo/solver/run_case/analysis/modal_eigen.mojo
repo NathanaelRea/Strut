@@ -1,3 +1,4 @@
+from heuristics import SPARSE_EIGEN_MIN_DOFS
 from solver.generalized_eigen import (
     dense_generalized_modes,
     full_gen_lapack_modes,
@@ -55,9 +56,6 @@ from solver.sparse_pattern import (
 from tag_types import ElementTypeTag, RecorderTypeTag
 
 
-# Below this size the dense solver costs milliseconds and its mode-shape
-# signs are the ones existing results were captured with.
-comptime SPARSE_EIGEN_MIN_DOFS = 64
 # A mode this far above the first one has too little of `K^-1 M` left for
 # shift-and-invert to resolve its eigenvalue.
 comptime _SPARSE_EIGEN_MAX_SPREAD = 1.0e9

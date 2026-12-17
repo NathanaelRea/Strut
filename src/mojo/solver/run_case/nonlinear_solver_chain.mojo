@@ -1,3 +1,8 @@
+from heuristics import (
+    FALLBACK_MIN_ITERATIONS,
+    FALLBACK_ITERATION_MULTIPLIER,
+    FALLBACK_MIN_TOLERANCE,
+)
 from std.os import abort
 from tag_types import AnalysisAlgorithmTag, NonlinearAlgorithmMode, NonlinearTestTypeTag
 from solver.run_case.input_types import AnalysisInput, SolverAttemptInput
@@ -131,13 +136,13 @@ def _static_fallback(
             auto_algorithm_tag = AnalysisAlgorithmTag.ModifiedNewtonInitial
         auto_test_type = "NormDispIncr"
         auto_test_type_tag = NonlinearTestTypeTag.NormDispIncr
-        if auto_max_iters < 100:
-            auto_max_iters = 100
-        if auto_max_iters < attempts[0].max_iters * 5:
-            auto_max_iters = attempts[0].max_iters * 5
+        if auto_max_iters < FALLBACK_MIN_ITERATIONS:
+            auto_max_iters = FALLBACK_MIN_ITERATIONS
+        if auto_max_iters < attempts[0].max_iters * FALLBACK_ITERATION_MULTIPLIER:
+            auto_max_iters = attempts[0].max_iters * FALLBACK_ITERATION_MULTIPLIER
         auto_tol = attempts[0].tol
-        if not prefer_modified_newton_initial and auto_tol < 1.0e-10:
-            auto_tol = 1.0e-10
+        if not prefer_modified_newton_initial and auto_tol < FALLBACK_MIN_TOLERANCE:
+            auto_tol = FALLBACK_MIN_TOLERANCE
     elif primary_algorithm_mode != NonlinearAlgorithmMode.Newton:
         auto_algorithm = "Newton"
         auto_algorithm_tag = AnalysisAlgorithmTag.Newton

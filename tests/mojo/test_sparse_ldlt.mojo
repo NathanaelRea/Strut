@@ -1,3 +1,4 @@
+from heuristics import LDLT_PIVOT_BLOCK, LDLT_TILE_ROWS
 from std.atomic import Atomic, Ordering
 from std.math import fma, inf, nan
 from std.tempfile import TemporaryDirectory
@@ -20,12 +21,10 @@ from solver.sparse_ldlt import (
     _HUB_AMD_CANDIDATE,
     _MULTILEVEL_CANDIDATE,
     _PACK_WORK,
-    _PIVOT_BLOCK,
     _publish_progress,
     _solve_columns,
     _solve_panel_rows,
     _SymbolicOrder,
-    _TILE_ROWS,
     _update_runs,
     _WorkerPool,
     estimate_sparse_ldlt_ordering,
@@ -861,7 +860,7 @@ def test_register_solve_matches_column_loop() raises:
     # range must give the column loop's bits and leave other entries alone.
     comptime lanes = FLOAT64_SIMD_WIDTH
     var first = 5
-    var width = _PIVOT_BLOCK
+    var width = LDLT_PIVOT_BLOCK
     var height = width + 9 * lanes + 5
     var col_start = List[Int](length=first + width + 1, fill=0)
     for j in range(width):
@@ -931,9 +930,9 @@ def _tile_row_map(rows: Int, overlap: Int) -> List[Int32]:
     # stretches that make whole tiles contiguous, runs of five rows, single
     # rows, and runs of two or three. Extra entries keep the reads of a last
     # partial tile inside the list.
-    var mapped = List[Int32](capacity=rows + 2 * _TILE_ROWS)
+    var mapped = List[Int32](capacity=rows + 2 * LDLT_TILE_ROWS)
     var row = 0
-    for i in range(rows + 2 * _TILE_ROWS):
+    for i in range(rows + 2 * LDLT_TILE_ROWS):
         mapped.append(Int32(row))
         var gap = 0
         if i < overlap - 1:
@@ -942,11 +941,11 @@ def _tile_row_map(rows: Int, overlap: Int) -> List[Int32]:
             gap = 2
         else:
             var e = i - overlap
-            if e >= 3 * _TILE_ROWS and e < 7 * _TILE_ROWS:
+            if e >= 3 * LDLT_TILE_ROWS and e < 7 * LDLT_TILE_ROWS:
                 gap = Int(e % 5 == 4)
-            elif e >= 7 * _TILE_ROWS and e < 9 * _TILE_ROWS:
+            elif e >= 7 * LDLT_TILE_ROWS and e < 9 * LDLT_TILE_ROWS:
                 gap = 1
-            elif e >= 9 * _TILE_ROWS and e < 11 * _TILE_ROWS:
+            elif e >= 9 * LDLT_TILE_ROWS and e < 11 * LDLT_TILE_ROWS:
                 gap = Int(e % 7 == 1 or e % 7 == 3)
         row += 1 + gap
     return mapped^
@@ -965,7 +964,7 @@ def test_tile_paths_match_scalar_update() raises:
     for shape in range(2):
         var rank = shapes[2 * shape]
         var overlap = shapes[2 * shape + 1]
-        var count = overlap + 11 * _TILE_ROWS + 13
+        var count = overlap + 11 * LDLT_TILE_ROWS + 13
         var mapped = _tile_row_map(count, overlap)
         var columns = Int(mapped[overlap - 1]) + 2
         var height = Int(mapped[count - 1]) + 4
@@ -981,7 +980,14 @@ def test_tile_paths_match_scalar_update() raises:
         for t in range(columns):
             col_start[rank + t] = target_start + t * height + t
         var values = _test_values(target_start + columns * height, UInt64(17 + shape))
-        var slices: List[Int] = [0, count, 5, count - 3, overlap + 7, overlap + 8 + 6 * _TILE_ROWS]
+        var slices: List[Int] = [
+            0,
+            count,
+            5,
+            count - 3,
+            overlap + 7,
+            overlap + 8 + 6 * LDLT_TILE_ROWS,
+        ]
         for s in range(len(slices) // 2):
             var first_row = slices[2 * s]
             var end_row = slices[2 * s + 1]

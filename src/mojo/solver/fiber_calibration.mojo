@@ -5,10 +5,17 @@ size gets fresh device state and a matching CPU section. Timings exclude
 allocation and parity checks but include transfers, commit and synchronization.
 """
 
+from heuristics import (
+    FIBER_CALIBRATION_WARMUP,
+    FIBER_CALIBRATION_STEPS,
+    FIBER_CALIBRATION_SECTION_SIZE,
+    fiber_calibration_slots,
+)
 from std.collections import List
 from std.math import isfinite
 from solver.threads import solver_thread_count
 from std.time import perf_counter_ns
+from heuristics import GPU_FIBER_LANES
 from materials import UniMaterialDef
 from sections.fiber2d import FiberCell
 from sections.fiber3d import (
@@ -171,7 +178,7 @@ def measure_fiber_case(
     var defs: List[FiberSection3dDef] = []
     defs.append(_build_fiber_section3d_def(0, fibers, 0.0, 0.0, cells, materials))
     var stride = _family_stride(defs[0], family)
-    if stride < fibers or stride % 8 != 0:
+    if stride < fibers or stride % GPU_FIBER_LANES != 0:
         raise Error("section did not take the compiled SIMD path of its family")
     var count = max(1, target_slots // stride)
     var active = min(workers, count)
@@ -307,6 +314,13 @@ def calibrate_gpu() raises:
     # Keep the largest sample within the solver's normal 4M-slot working set.
     # Round down to complete sections. Report the actual sizes to the cache.
     for family in range(3):
-        for slots in [250_000, 500_000, 1_000_000, 2_000_000, 4_000_000]:
-            if not measure_fiber_case(family, 48, slots, 3, 8, workers):
+        for slots in fiber_calibration_slots():
+            if not measure_fiber_case(
+                family,
+                FIBER_CALIBRATION_SECTION_SIZE,
+                slots,
+                FIBER_CALIBRATION_WARMUP,
+                FIBER_CALIBRATION_STEPS,
+                workers,
+            ):
                 raise Error("GPU fiber calibration disagrees with CPU responses")

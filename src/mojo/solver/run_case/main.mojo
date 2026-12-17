@@ -1,3 +1,4 @@
+from heuristics import GPU_SPARSE_MIN_DOFS
 from solver.assembly.shell_plan import ShellPlan
 from solver.run_case.analysis.auto_constraints import prepare_auto_constraints
 from solver.run_case.helpers import _collapse_load_keeping_restrained
@@ -2551,9 +2552,11 @@ def run_typed_case(
             print("Backend requested for", output_path, "- CPU")
         elif not supports_gpu:
             print("Backend selected for", output_path, "- CPU. Analysis needs a CPU solver.")
-        elif len(input.nodes) * input.model.ndf < 256:
+        elif len(input.nodes) * input.model.ndf < GPU_SPARSE_MIN_DOFS:
             print(
-                "Backend selected for", output_path, "- CPU. Model has fewer than 256 nodal DOFs."
+                "Backend selected for",
+                output_path,
+                "- CPU. Model has fewer than " + String(GPU_SPARSE_MIN_DOFS) + " nodal DOFs.",
             )
         elif backend == "auto":
             print(

@@ -6,9 +6,10 @@ solver arrays are backed by 4 KiB pages unless explicitly advised. Calling
 lets the kernel fault in 2 MiB pages immediately, reducing dTLB misses and page
 faults without altering arithmetic or layout.
 
-All helpers are no-ops below the 4 MiB threshold and on non-Linux targets.
+All helpers are no-ops below the size threshold and on non-Linux targets.
 """
 
+from heuristics import HUGE_PAGE_THRESHOLD_BYTES
 from std.collections import List
 from std.ffi import c_int, external_call
 from std.memory import Pointer
@@ -16,7 +17,6 @@ from std.sys import CompilationTarget, size_of
 
 
 comptime HUGE_PAGE_SIZE = 2 * 1024 * 1024
-comptime HUGE_PAGE_THRESHOLD_BYTES = 4 * 1024 * 1024
 comptime _MADV_HUGEPAGE = 14
 
 

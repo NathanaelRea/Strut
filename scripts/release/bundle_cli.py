@@ -161,6 +161,7 @@ def stage_gpu_sources(package: Path) -> None:
     shutil.copytree(device, gpu_source)
     for name in (
         "gpu_plugin_api.mojo",
+        "heuristics.mojo",
         "sections/steel02_simd.mojo",
         "sections/concrete_simd.mojo",
         "simd_math.mojo",

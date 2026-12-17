@@ -8,15 +8,11 @@ it could hold up a queue that batch needs. The caller's chunk 0 may, and then
 passes `first_worker` past the queues the outer batch keeps busy.
 """
 
+from heuristics import BULK_MIN_ELEMENTS, BULK_ELEMENTS_PER_WORKER
 from solver.threads import solver_thread_count
 from std.memory import unsafe_memcpy, unsafe_memset_zero
 from std.runtime import parallelism_level
 from std.runtime._asyncrt import TaskGroup
-
-# A memory-bound pass over fewer elements stays on the caller, and each worker
-# gets at least `_BULK_CHUNK` of them: waking a worker costs more otherwise.
-comptime _BULK_MINIMUM = 262_144
-comptime _BULK_CHUNK = 65_536
 
 
 @inline(.always)
@@ -90,10 +86,10 @@ def unsafe_untrack[
 def bulk_workers(count: Int, threads: Int = 0) -> Int:
     """Workers for a memory-bound pass over `count` elements, at most
     `threads`, or the solver thread count when it is 0."""
-    if count < _BULK_MINIMUM:
+    if count < BULK_MIN_ELEMENTS:
         return 1
     var limit = threads if threads > 0 else solver_thread_count()
-    return max(1, min(limit, count // _BULK_CHUNK))
+    return max(1, min(limit, count // BULK_ELEMENTS_PER_WORKER))
 
 
 @always_inline

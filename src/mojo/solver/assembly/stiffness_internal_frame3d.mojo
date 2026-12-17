@@ -1,3 +1,10 @@
+from heuristics import (
+    FRAME3D_BASE_WORK,
+    FRAME3D_BATCH,
+    GPU_FIBER_MAX_GROUP_STRIDE,
+    GPU_FIBER_MAX_SLOTS,
+    GPU_FIBER_LANES,
+)
 from solver.assembly.pipe_loads import pipe_member_loads
 from elements.pipe_kernel import pipe_update
 from solver.assembly.context import (
@@ -25,7 +32,6 @@ from elements import (
 )
 from materials import UniMaterialDef, UniMaterialState
 from solver.assembly.frame3d_scratch import (
-    FRAME3D_BATCH,
     FRAME3D_DOFS,
     FRAME3D_MATRIX_SIZE,
     Frame3dAssemblyScratch,
@@ -712,7 +718,7 @@ def _assemble_frame3d_native_soa_indices[
             for e in frame3d_elem_indices:
                 scratch.has_corotational |= elem_geom_tags[e] == GeomTransfTag.Corotational
                 # The material-state count includes all points of a fiber element.
-                scratch.plan.append(16 + elem_uniaxial_counts[e])
+                scratch.plan.append(FRAME3D_BASE_WORK + elem_uniaxial_counts[e])
         if not scratch.has_corotational:
             workers = scratch.plan.worker_count(0, element_count)
 
@@ -1584,22 +1590,17 @@ def _assemble_frame3d_element[
         F_int[Aidx] += f_elem12[a]
 
 
-# The cap is shared by all batches. Steel02 needs 76 bytes per padded slot.
-comptime _MAX_FIBER_SLOTS = 8_000_000
-comptime _MAX_GROUP_STRIDE = 256
-
-
 def _fiber_floor(key: String) -> Int:
     var raw = getenv(key)
     if not raw:
-        return _MAX_FIBER_SLOTS + 1
+        return GPU_FIBER_MAX_SLOTS + 1
     try:
         var floor = atol(StringSpan(raw))
         if floor > 0:
             return floor
     except:
         pass
-    return _MAX_FIBER_SLOTS + 1
+    return GPU_FIBER_MAX_SLOTS + 1
 
 
 @fieldwise_init
@@ -1643,7 +1644,7 @@ struct _FiberLayout(Movable):
         return 2 if part < self.steel + self.concrete02 else 1
 
     def eligible(self, mode: String, active: Bool, floors: FiberThresholds) -> Bool:
-        if self.slots > _MAX_FIBER_SLOTS:
+        if self.slots > GPU_FIBER_MAX_SLOTS:
             return False
         if mode == "all":
             return True
@@ -1659,9 +1660,9 @@ struct _FiberLayout(Movable):
         # Never select an unprofitable family just because a different one
         # was fast. A section's history cannot be split across backends.
         if (
-            (steel_slots > 0 and floors.steel > _MAX_FIBER_SLOTS)
-            or (c1_slots > 0 and floors.concrete01 > _MAX_FIBER_SLOTS)
-            or (c2_slots > 0 and floors.concrete02 > _MAX_FIBER_SLOTS)
+            (steel_slots > 0 and floors.steel > GPU_FIBER_MAX_SLOTS)
+            or (c1_slots > 0 and floors.concrete01 > GPU_FIBER_MAX_SLOTS)
+            or (c2_slots > 0 and floors.concrete02 > GPU_FIBER_MAX_SLOTS)
         ):
             return False
         # The mixed-section measurements include overlap with other elements
@@ -1778,7 +1779,7 @@ def prepare_gpu_fibers(model: AssemblyModel, mut state: AssemblyState) raises:
         var layout = _FiberLayout(sec)
         var stride = 0
         for width in layout.widths:
-            if width <= 0 or width > _MAX_GROUP_STRIDE or width % 8 != 0:
+            if width <= 0 or width > GPU_FIBER_MAX_GROUP_STRIDE or width % GPU_FIBER_LANES != 0:
                 stride = 0
                 break
             stride += width
@@ -1795,7 +1796,7 @@ def prepare_gpu_fibers(model: AssemblyModel, mut state: AssemblyState) raises:
 
     # Reserve complete layouts, largest first. Never split a section's
     # committed state across CPU and GPU or move it after the first trial.
-    var remaining = _MAX_FIBER_SLOTS
+    var remaining = GPU_FIBER_MAX_SLOTS
     while len(layouts) > 0:
         var largest = 0
         for i in range(1, len(layouts)):

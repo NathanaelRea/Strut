@@ -1,3 +1,4 @@
+from heuristics import SESSION_POLL_DELAY_NS
 from std.atomic import Atomic, Ordering
 from std.ffi import external_call
 from std.memory.alloc import unsafe_alloc
@@ -78,7 +79,7 @@ struct _SessionWorker(Movable):
             )
         else:
             var delay = Array[Int, 2](fill=0)
-            delay[1] = 25_000
+            delay[1] = SESSION_POLL_DELAY_NS
             _ = external_call["nanosleep", Int32](Pointer(to=delay[0]), Int(0))
 
     def value(mut self) -> Int32:

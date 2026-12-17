@@ -10,6 +10,7 @@ and `invalidate_frame3d_assembly_load_cache` clear them together with `main`, so
 drivers treat this as one object.
 """
 
+from heuristics import FRAME3D_MINIMUM_WORK
 from std.collections import List
 
 from elements import (
@@ -23,13 +24,6 @@ from solver.assembly.frame2d_scratch import Frame2dAssemblyScratch
 
 comptime FRAME3D_DOFS: Int = 12
 comptime FRAME3D_MATRIX_SIZE: Int = 144
-# Elements computed per parallel batch; bounds the result buffers to about
-# 2.5 MB per batch. A sweep of several batches keeps two, so it can scatter one
-# while the next computes.
-comptime FRAME3D_BATCH: Int = 2048
-# A fiber trial is the unit of work. Elastic elements contribute a small fixed
-# equivalent for their geometry and global response.
-comptime FRAME3D_MINIMUM_WORK: Int = 512
 
 
 struct Frame3dAssemblyScratch(Movable):

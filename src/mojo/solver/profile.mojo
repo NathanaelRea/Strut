@@ -38,11 +38,6 @@ comptime PROFILE_FRAME_UNIAXIAL_COPY_RESET: Int = 26
 comptime PROFILE_ELEMENT_TYPE_CAPACITY: Int = ElementTypeTag.Count
 
 
-# Linear solves and factorizations of smaller systems are counted but not
-# timed: two clock reads would cost a sizable fraction of the work itself.
-comptime LINEAR_TIMING_MIN_EQUATIONS: Int = 16
-
-
 struct LinearKernel:
     """Factorization routine a linear solver backend last used."""
 

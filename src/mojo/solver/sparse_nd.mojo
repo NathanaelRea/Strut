@@ -1,5 +1,25 @@
 """Deterministic weighted multilevel vertex separators for sparse LDLT."""
 
+from heuristics import (
+    ND_HUB_MIN_DEGREE,
+    ND_HUB_MEAN_MULTIPLIER,
+    ND_MATCH_WEIGHT_DIVISOR,
+    ND_LAYER_TRIALS,
+    ND_BALANCE_PARTS,
+    ND_MIN_SIDE_PARTS,
+    ND_MAX_SIDE_PARTS,
+    ND_COARSEN_RETAINED,
+    ND_COARSEN_TOTAL,
+    ND_MATCH_DEGREE_LIMIT,
+    ND_GREEDY_IMBALANCE_PERCENT,
+    ND_GREEDY_SWEEPS,
+    ND_FM_PATIENCE,
+    ND_BFS_TRIALS,
+    ND_COARSEN_MIN_VERTICES,
+    ND_LARGE_SPLIT_MIN_VERTICES,
+    ND_SPLIT_MIN_VERTICES,
+    ND_PARALLEL_MIN_VERTICES,
+)
 from solver.parallel import strut_parallelize, unsafe_untrack
 from std.collections import Dict
 
@@ -120,10 +140,10 @@ def _match(graph: _Graph, max_weight: Int) -> Tuple[List[Int], Int]:
     var n = len(graph.weight)
     var labels = _ints(n, -1)
     # Sort into coarse degree buckets so low-degree vertices get first pick.
-    var head = _ints(65, -1)
+    var head = _ints(ND_MATCH_DEGREE_LIMIT + 1, -1)
     var next = _ints(n)
     for i in range(n - 1, -1, -1):
-        var degree = min(64, graph.ptr[i + 1] - graph.ptr[i])
+        var degree = min(ND_MATCH_DEGREE_LIMIT, graph.ptr[i + 1] - graph.ptr[i])
         next[i] = head[degree]
         head[degree] = i
     var count = 0
@@ -159,9 +179,9 @@ def _refine(graph: _Graph, mut side: List[Int], total: Int) -> Int:
     var size = _ints(3)
     for i in range(n):
         size[side[i]] += graph.weight[i]
-    var limit = max(max(size[0], size[1]), total * 55 // 100)
+    var limit = max(max(size[0], size[1]), total * ND_GREEDY_IMBALANCE_PERCENT // 100)
     var locked = _ints(n, -1)
-    for sweep in range(6):
+    for sweep in range(ND_GREEDY_SWEEPS):
         var changed = False
         for i in range(n):
             if side[i] != 2 or locked[i] == sweep:
@@ -239,13 +259,13 @@ def _fm_pass(graph: _Graph, mut side: List[Int], total: Int, dest: Int) -> Bool:
                 previous[head] = i
             buckets[key] = i
             top = max(top, key)
-    var limit = max(size[dest], total * 3 // 5)
+    var limit = max(size[dest], total * ND_MAX_SIDE_PARTS // ND_BALANCE_PARTS)
     var initial = size[2]
     var best = initial
     var best_prefix = 0
     var journal = List[Int]()
     var since_best = 0
-    while top >= 0 and since_best < 128:
+    while top >= 0 and since_best < ND_FM_PATIENCE:
         var i = buckets[top]
         if i < 0:
             top -= 1
@@ -320,7 +340,7 @@ def _bisect(graph: _Graph, total: Int) -> List[Int]:
     var seen = _ints(n, -1)
     var queue = List[Int](capacity=n)
     var seed = 0
-    for trial in range(8):
+    for trial in range(ND_BFS_TRIALS):
         queue.clear()
         seen[seed] = trial
         queue.append(seed)
@@ -371,7 +391,7 @@ def _layer_cut(
     # Try actual BFS layers as well as the projected multilevel separator.
     var n = len(graph.weight)
     var cost = best_cost
-    var minimum = total * 2 // 5
+    var minimum = total * ND_MIN_SIDE_PARTS // ND_BALANCE_PARTS
     var distance = _ints(n)
     var queue = List[Int](capacity=n)
     var seed = 0
@@ -404,7 +424,10 @@ def _layer_cut(
             left += weight
             level += 1
             level_end = len(queue)
-        if cutoff >= 0 or (left >= total * 2 // 5 and left <= total * 3 // 5):
+        if cutoff >= 0 or (
+            left >= total * ND_MIN_SIDE_PARTS // ND_BALANCE_PARTS
+            and left <= total * ND_MAX_SIDE_PARTS // ND_BALANCE_PARTS
+        ):
             var side = _ints(n, 1)
             for i in range(n):
                 if distance[i] >= 0:
@@ -422,10 +445,10 @@ def _layer_cut(
 
 def _multilevel(graph: _Graph, total: Int) -> List[Int]:
     var n = len(graph.weight)
-    if n <= 160:
+    if n <= ND_COARSEN_MIN_VERTICES:
         return _bisect(graph, total)
-    var matching = _match(graph, max(2, total // 40))
-    if matching[1] * 5 >= n * 4:
+    var matching = _match(graph, max(2, total // ND_MATCH_WEIGHT_DIVISOR))
+    if matching[1] * ND_COARSEN_TOTAL >= n * ND_COARSEN_RETAINED:
         return _bisect(graph, total)
     var coarse = _contract(
         graph.ptr, graph.rows, graph.weight, graph.edges, matching[0], matching[1]
@@ -437,8 +460,8 @@ def _multilevel(graph: _Graph, total: Int) -> List[Int]:
     _ = _fm_pass(graph, side, total, 0)
     _ = _fm_pass(graph, side, total, 1)
     var cost = _refine(graph, side, total)
-    if n < 1024:
-        return _layer_cut(graph, total, side, cost, 4)
+    if n < ND_LARGE_SPLIT_MIN_VERTICES:
+        return _layer_cut(graph, total, side, cost, ND_LAYER_TRIALS)
     return side^
 
 
@@ -460,7 +483,7 @@ struct _Split(Movable):
 def _split(graph: _Graph, vertices: List[Int]) -> _Split:
     var result = _Split()
     var n = len(vertices)
-    if n < 128:
+    if n < ND_SPLIT_MIN_VERTICES:
         return result^
     var total = 0
     for i in range(n):
@@ -470,7 +493,7 @@ def _split(graph: _Graph, vertices: List[Int]) -> _Split:
     for i in range(n):
         if side[i] == 2:
             cost += graph.weight[i]
-    side = _layer_cut(graph, total, side, cost, 4)
+    side = _layer_cut(graph, total, side, cost, ND_LAYER_TRIALS)
     var size = _ints(3)
     for i in range(n):
         size[side[i]] += 1
@@ -602,7 +625,7 @@ def _partition_parallel(
     """`_partition` with the same result. With 2 or 3 threads the subtrees of
     the top split run side by side. With 4 or more, the two halves split side
     by side, then all four quarters."""
-    if threads < 2 or len(vertices) < 256:
+    if threads < 2 or len(vertices) < ND_PARALLEL_MIN_VERTICES:
         _partition(graph, vertices, regions, parents, starts)
         return
     var start = len(parents)
@@ -679,7 +702,7 @@ def nested_dissection_regions(
     partition runs; see `_partition_parallel`."""
     var n = len(ptr) - 1
     # Keep high-degree hubs out of matching and breadth-first walks.
-    var limit = max(64, 8 * (len(rows) // max(1, n)))
+    var limit = max(ND_HUB_MIN_DEGREE, ND_HUB_MEAN_MULTIPLIER * (len(rows) // max(1, n)))
     var compressed = _compress(ptr, rows, limit)
     var count = compressed[1]
     var graph = _contract(ptr, rows, [], [], compressed[0], count)
