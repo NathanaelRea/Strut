@@ -1,0 +1,17 @@
+--- a/SRC/analysis/model/AnalysisModel.cpp
++++ b/SRC/analysis/model/AnalysisModel.cpp
+@@ -337,2 +337,13 @@
+-	myDOFGraph->startAddEdge();
++    myDOFGraph->startAddEdge();
++    // A transformed nodal mass can couple equations even on a rank with
++    // no local element joining them. Reserve these entries before assembly.
++    DOF_GrpIter &groups = this->getDOFs();
++    while ((dofPtr = groups()) != 0) {
++      const ID &ids = dofPtr->getID();
++      for (int i=0; i<ids.Size(); ++i)
++        for (int j=i+1; j<ids.Size(); ++j)
++          if (ids(i)>=START_EQN_NUM && ids(j)>=START_EQN_NUM && ids(i)!=ids(j))
++            myDOFGraph->addEdgeFast(ids(i)-START_EQN_NUM+START_VERTEX_NUM,
++                                    ids(j)-START_EQN_NUM+START_VERTEX_NUM);
++    }
+     while((elePtr = eleIter()) != 0) {

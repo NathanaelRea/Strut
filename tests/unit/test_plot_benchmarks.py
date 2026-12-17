@@ -338,7 +338,10 @@ def test_write_opensees_examples_markdown_adds_single_thread_bar_when_measured(
 
     text = output_path.read_text(encoding="utf-8")
     assert "Measured 2026-03-09 on Test CPU (8 cores), OpenSees 3.7.1." in text
-    assert "OpenSees ran with `OPENBLAS_NUM_THREADS=1` and `OMP_NUM_THREADS=1`." in text
+    assert (
+        "OpenSees ran the validation suite with `OPENBLAS_NUM_THREADS=1` and `OMP_NUM_THREADS=1`."
+        in text
+    )
     assert "Median of 3 runs per engine." in text
     assert (
         "`opensees` is OpenSees, `strut` is Strut on one thread, and "
@@ -610,6 +613,12 @@ def test_pair_megatall_wall_times():
     plot_benchmarks.pair_megatall_results(large, umfpack)
     assert tower["opensees"] == reference["opensees"]
     assert "OpenSees used UmfPack and Strut used SparseSYM" in tower["notes"]
+    tower["group_tcl_recorders"] = True
+    with pytest.raises(ValueError, match="matching MegaTall"):
+        plot_benchmarks.pair_megatall_results(large, umfpack)
+    reference["group_tcl_recorders"] = True
+    plot_benchmarks.pair_megatall_results(large, umfpack)
+    assert "grouped Tcl recorders" in tower["notes"]
     reference["dofs"] = 42
     with pytest.raises(ValueError, match="matching MegaTall"):
         plot_benchmarks.pair_megatall_results(large, umfpack)
@@ -629,9 +638,200 @@ def test_hybrid_wall_time_is_only_shown_for_measured_models():
         "cases": [tower, frame],
     }
     table = plot_benchmarks._summary_lines({}, [summary], include_mp=False)
-    assert "Hybrid (experimental)" in table[0]
+    assert "Strut Hybrid (8 cores + GPU, experimental)" in table[0]
     assert "8.00 s (**12.5x faster**)" in table[2]
     assert table[3].endswith(" — |")
     plots = "\n".join(plot_benchmarks._large_model_lines(summary, []))
-    assert plots.count("Hybrid (8 CPU threads + GPU, experimental)") == 1
+    assert plots.count("Strut Hybrid (8 cores + GPU, experimental)") == 1
     assert "bar [0, 0, 0, 8.000]" in plots
+
+
+def test_megatall_speedups_use_matching_core_counts():
+    times = {
+        "opensees": 240.0,
+        "strut_single_thread": 30.0,
+        "opensees_8_cores": 160.0,
+        "strut": 10.0,
+        "strut_hybrid": 8.0,
+    }
+    keys = list(times)
+    cells = plot_benchmarks._time_cells(times, keys, ratios=True)
+    assert "8.0x faster" in cells[1]
+    assert "16.0x faster" in cells[3]
+    assert "20.0x faster" in cells[4]
+
+    del times["opensees_8_cores"]
+    cells = plot_benchmarks._time_cells(times, keys, ratios=True)
+    assert cells[2] == "—"
+    assert "faster" not in cells[3]
+
+
+def test_matched_megatall_chart_checks_threads_and_hybrid_samples(tmp_path):
+    module = plot_benchmarks
+    tower = {
+        "mode": "wall_time",
+        "repeat": 3,
+        "metadata": {"runner": {"strut_threads": "8"}},
+        "cases": [
+            {
+                "name": module.MEGATALL_CASE,
+                "dofs": 162624,
+                "group_tcl_recorders": True,
+                "strut_single_thread": {"median_s": 30},
+                "strut": {"median_s": 10},
+            }
+        ],
+    }
+    path = tmp_path / "summary.json"
+    path.write_text(json.dumps(tower))
+    hybrid = tmp_path / "hybrid-times.json"
+    for invalid in ([8, 9], [8, 9, -1], [8, 9, float("nan")]):
+        hybrid.write_text(json.dumps(invalid))
+        with pytest.raises(ValueError, match="Hybrid wall time"):
+            module.load_large_summaries([path], hybrid)
+    hybrid.write_text("[9,7,8]")
+    large = module.load_large_summaries([path], hybrid)
+
+    def opensees(threads, seconds):
+        return {
+            "mode": "wall_time",
+            "repeat": 3,
+            "metadata": {
+                "runner": {
+                    "opensees_thread_env": {
+                        "OMP_NUM_THREADS": threads,
+                        "OPENBLAS_NUM_THREADS": threads,
+                    }
+                }
+            },
+            "cases": [
+                {
+                    "name": module.MEGATALL_CASE + "_umfpack",
+                    "dofs": 162624,
+                    "group_tcl_recorders": True,
+                    "opensees": {"median_s": seconds},
+                }
+            ],
+        }
+
+    one, eight = opensees("1", 240), opensees("8", 160)
+    with pytest.raises(ValueError, match="8 threads"):
+        module.pair_megatall_results(large, one, one)
+    module.pair_megatall_results(large, one, eight)
+    table = module._summary_lines({}, large, include_mp=False)
+    assert (
+        "8.0x faster" in table[2]
+        and "16.0x faster" in table[2]
+        and "20.0x faster" in table[2]
+    )
+    assert "bar [0, 0, 0, 0, 8.000]" in "\n".join(
+        module._large_model_lines(large[0], [])
+    )
+    assert json.loads(path.read_text()) == tower
+
+
+@pytest.mark.parametrize(
+    ("serial_seconds", "headline", "one_core"),
+    [(171.2, "about 10×", "8.6×"), (240.0, "12.0×", "12.0×")],
+)
+def test_readme_sp_baseline_applies_only_to_megatall(
+    tmp_path, serial_seconds, headline, one_core
+):
+    import runpy
+
+    readme_plot = runpy.run_path(
+        str(REPO_ROOT / "scripts/docs/plot_readme_benchmark.py")
+    )
+    tower = readme_plot["TOWER"]
+    run_metadata = {
+        "mode": "wall_time",
+        "git_rev": "abcdef1",
+        "repeat": 3,
+        "generated_at": "2026-12-17T12:00:00Z",
+        "metadata": {"runner": {"strut_threads": "8", "repeat": 3}},
+    }
+
+    def summary(file, cases, metadata=run_metadata):
+        path = tmp_path / file
+        path.write_text(json.dumps({**metadata, "cases": cases}))
+        return path
+
+    timings = {
+        "dofs": 100,
+        "group_tcl_recorders": True,
+        "opensees": {"median_s": 230},
+        "strut": {"median_s": 10},
+        "strut_single_thread": {"median_s": 20},
+    }
+    large = summary(
+        "large.json", [dict(timings, name=name) for name in readme_plot["MODELS"]]
+    )
+    validation = summary("validation.json", [dict(timings, name="validation")])
+    serial = summary(
+        "umfpack.json",
+        [
+            {
+                "name": tower + "_umfpack",
+                "dofs": 100,
+                "group_tcl_recorders": True,
+                "opensees": {"median_s": serial_seconds},
+            }
+        ],
+        {
+            **run_metadata,
+            "metadata": {
+                "runner": {
+                    "opensees_thread_env": {
+                        "OMP_NUM_THREADS": "1",
+                        "OPENBLAS_NUM_THREADS": "1",
+                    }
+                }
+            },
+        },
+    )
+    sp_path = tmp_path / "sp.json"
+    sp_path.write_text(
+        json.dumps({"ranks": 8, "matches_reference": True, "times_s": [36, 35, 34]})
+    )
+    readme = tmp_path / "README.md"
+    readme.write_text(
+        "<!-- readme-benchmark-intro:start -->\n"
+        "<!-- readme-benchmark-intro:end -->\n"
+        "<!-- readme-benchmark-performance:start -->\n"
+        "<!-- readme-benchmark-performance:end -->\n"
+    )
+
+    _, values = readme_plot["_update_readme"](
+        readme, validation, [large], serial, sp_path=sp_path
+    )
+    assert ("OpenSeesSP (8 cores, patched)", 35.0, "") in values
+    assert ("Strut (8 cores)", 10.0, "3.5x faster") in values
+    assert ("Strut (1 core)", 20.0, one_core.replace("×", "x") + " faster") in values
+    text = readme.read_text()
+    assert text.count("(**3.5x**)") == 1
+    assert (
+        f"**Nonlinear structural analysis, {headline} faster than OpenSees on one core.**"
+        in text
+    )
+    assert (
+        "On the [MegaTall benchmark](#performance), "
+        f"Strut was {one_core} faster than OpenSees on one core "
+        "and 3.5× faster than patched OpenSeesSP on eight cores. Speedups vary by model."
+    ) in text
+    assert "patched OpenSeesSP 3.8.0" in text
+    assert "eight MPI ranks" in text
+    assert "#openseessp-on-megatall" in text
+    readme.write_text(
+        text.replace(
+            "OpenSeesSP (8 cores, patched)", "OpenSeesSP (patched + optimized)"
+        )
+    )
+    assert readme_plot["read_headline"](readme)[1] == values
+
+    sp_path.write_text(
+        json.dumps({"ranks": 8, "matches_reference": False, "times_s": [36, 35, 34]})
+    )
+    with pytest.raises(ValueError, match="matches the reference"):
+        readme_plot["_update_readme"](
+            readme, validation, [large], serial, sp_path=sp_path
+        )

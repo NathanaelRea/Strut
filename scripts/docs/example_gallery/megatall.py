@@ -7,6 +7,11 @@ import numpy as np
 
 sys.path[:0] = [str(p) for p in Path(__file__).resolve().parents[1:3]]
 from example_gallery import engines
+from plot_markdown_benchmarks import (
+    GENERIC_HYBRID_LABEL,
+    HYBRID_LABEL,
+    OPENSEESSP_LABEL,
+)
 
 CACHE = engines.GALLERY / "megatall/geometry.npz"
 FREE_DOFS = 162_624
@@ -23,20 +28,26 @@ def published_seconds() -> dict[str, float]:
             row = dict(
                 zip(header, map(str.strip, line.strip("|").split("|")), strict=True)
             )
-            threaded = next(key for key in row if key.startswith("strut-"))
             times = {}
-            for key, label in [
-                ("opensees", "OpenSees"),
-                ("strut", "Strut, 1 thread"),
-                (threaded, f"Strut, {threaded.removeprefix('strut-')} threads"),
-            ]:
-                value, unit, *_ = row[key].split()
+            for key, cell in list(row.items())[2:]:
+                if cell == "—":
+                    continue
+                if key in (HYBRID_LABEL, OPENSEESSP_LABEL):
+                    label = key.replace(" (", "\n(", 1)
+                elif key.startswith(("Hybrid", "Strut Hybrid")):
+                    label = GENERIC_HYBRID_LABEL.replace(" (", "\n(", 1)
+                elif key == "opensees":
+                    label = "OpenSees"
+                elif key == "strut":
+                    label = "Strut, 1 core"
+                elif key.startswith("strut-"):
+                    label = f"Strut, {key.removeprefix('strut-')} cores"
+                else:
+                    label = key
+                value, unit, *_ = cell.split()
                 if unit != "s":
                     raise ValueError(f"Expected seconds for {key} in {report}")
                 times[label] = float(value)
-            if "Hybrid (experimental)" in row:
-                label = "Hybrid, CPU + GPU\n(experimental)"
-                times[label] = float(row["Hybrid (experimental)"].split()[0])
             return times
     raise ValueError(f"Missing MegaTall benchmark in {report}")
 

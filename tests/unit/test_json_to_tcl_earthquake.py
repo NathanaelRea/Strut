@@ -701,3 +701,52 @@ def test_json_to_tcl_loads_path_values_relative_to_source_example():
         )
         text = tcl_path.read_text(encoding="utf-8")
     assert "timeSeries Path 2 -dt 0.1 -values {1.0 0.0} -factor 1.0\n" in text
+
+
+def test_json_to_tcl_restores_grouped_model1_recorders():
+    case = _base_uniform_case()
+    case["group_tcl_recorders"] = True
+    case["recorders"] = (
+        [
+            {
+                "type": "node_reaction",
+                "nodes": [node],
+                "dofs": [2],
+                "raw_path": "reaction.txt",
+                "include_time": True,
+            }
+            for node in (1, 2)
+        ]
+        + [
+            {
+                "type": "node_displacement",
+                "nodes": [node],
+                "dofs": [1],
+                "raw_path": "storyx.txt",
+                "include_time": True,
+            }
+            for node in (2, 1)
+        ]
+        + [
+            {
+                "type": "drift",
+                "i_node": i,
+                "j_node": j,
+                "dof": 1,
+                "perp_dirn": 2,
+                "raw_path": "drift1.txt",
+            }
+            for i, j in [(1, 2), (2, 1)]
+        ]
+    )
+
+    commands = [
+        line
+        for line in _run_json_to_tcl(case).splitlines()
+        if line.startswith("recorder ")
+    ]
+    assert commands == [
+        "recorder Node -file reaction.txt -time -node 1 2 -dof 2 reaction",
+        "recorder Node -file storyx.txt -time -node 2 1 -dof 1 disp",
+        "recorder Drift -file drift1.txt -iNode 1 2 -jNode 2 1 -dof 1 -perpDirn 2",
+    ]

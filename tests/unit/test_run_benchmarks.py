@@ -1281,7 +1281,10 @@ def test_write_benchmark_plots_calls_plot_helper(monkeypatch, tmp_path: Path):
 
 
 @pytest.mark.parametrize("engine", ["strut", "both", "all", "opensees"])
-def test_collect_run_metadata_tracks_threads_per_engine(monkeypatch, tmp_path, engine):
+@pytest.mark.parametrize("threads", [1, 8])
+def test_collect_run_metadata_tracks_threads_per_engine(
+    monkeypatch, tmp_path, engine, threads
+):
     monkeypatch.setattr(run_benchmarks, "_opensees_version", lambda repo_root: "3.8.0")
     monkeypatch.setattr(run_benchmarks, "git_rev", lambda repo_root: "deadbeef")
     monkeypatch.setattr(run_benchmarks, "_git_branch", lambda repo_root: "main")
@@ -1296,6 +1299,7 @@ def test_collect_run_metadata_tracks_threads_per_engine(monkeypatch, tmp_path, e
         benchmark_suite=None,
         compute_only=False,
         engine=engine,
+        opensees_threads=threads,
         repeat=2,
         warmup=1,
         profile=None,
@@ -1311,7 +1315,7 @@ def test_collect_run_metadata_tracks_threads_per_engine(monkeypatch, tmp_path, e
 
     runner = metadata["runner"]
     assert runner["opensees_thread_env"] == (
-        {"OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"}
+        {"OPENBLAS_NUM_THREADS": str(threads), "OMP_NUM_THREADS": str(threads)}
         if engine != "strut"
         else {}
     )
@@ -2103,3 +2107,103 @@ def test_compare_benchmarks_shows_resource_use_where_both_have_it():
         "minor page faults=10,000->30,000 (+200.0%)"
     ]
     assert resource_lines({"cases": []}, summary(1.0, 1), "strut") == []
+
+
+def test_grouped_strut_case_uses_generated_live_tcl(monkeypatch, tmp_path):
+    case_json = tmp_path / "case.json"
+    case_json.write_text(
+        json.dumps(
+            {
+                "group_tcl_recorders": True,
+                "model": {"ndf": 1},
+                "nodes": [],
+                "elements": [],
+                "analysis": {"stages": [{"analysis": {"steps": 1}}]},
+                "recorders": [],
+            }
+        )
+    )
+    script = tmp_path / "model.tcl"
+    monkeypatch.setattr(run_benchmarks, "_emit_case_tcl", lambda *args, **kw: script)
+    entry = run_benchmarks._prepare_benchmark_case(
+        run_benchmarks.CaseSpec("case", json_path=case_json),
+        tmp_path,
+        tmp_path / "results",
+        {},
+        False,
+        reference=False,
+        strut=True,
+    )
+    target = tmp_path / "out"
+    assert run_benchmarks._strut_command("strut", entry, target) == [
+        "strut",
+        str(script),
+        "--output",
+        str(target),
+    ]
+
+
+def test_grouped_recorders_validate_shape_then_restore_canonical_files(tmp_path):
+    data = {
+        "analysis": {"stages": [{"analysis": {"steps": 2}}]},
+        "recorders": [
+            {
+                "type": "node_reaction",
+                "nodes": [node],
+                "dofs": [3],
+                "output": "reaction",
+                "raw_path": "reaction.txt",
+                "include_time": True,
+            }
+            for node in (1, 2)
+        ],
+    }
+    source = tmp_path / "reaction.txt"
+    source.write_text("0.1 2 3\n0.2 4\n")
+    with pytest.raises(ValueError, match="2 rows of 3 values"):
+        run_benchmarks._check_grouped_recorders(data, tmp_path)
+    assert not (tmp_path / "reaction_node1.out").exists()
+    source.write_text("0.1 2 3\n0.2 4 5\n")
+    run_benchmarks._check_grouped_recorders(data, tmp_path)
+    assert (tmp_path / "reaction_node1.out").read_text() == "2\n4\n"
+    assert (tmp_path / "reaction_node2.out").read_text() == "3\n5\n"
+
+
+@pytest.mark.parametrize(
+    ("system", "tight", "expected_system", "numberer"),
+    [
+        (None, False, "SparseSYM", "RCM"),
+        ("UmfPack", False, "UmfPack", "Plain"),
+        (None, True, "UmfPack", "RCM"),
+    ],
+)
+def test_megatall_ordering_only_changes_for_umfpack_timing(
+    monkeypatch, system, tight, expected_system, numberer
+):
+    import build_megatall_benchmark_case as builder
+
+    stages = [
+        {
+            "analysis": {
+                "type": kind,
+                "steps": steps,
+                "system": "SparseSYM",
+                "numberer": "RCM",
+                "tol": 0.05,
+            }
+        }
+        for kind, steps in [("static_nonlinear", 10), ("transient_nonlinear", 2000)]
+    ]
+    data = {
+        "analysis": {"stages": stages},
+        "time_series": [],
+        "recorders": [{"raw_path": "reaction.txt"}, {"raw_path": "dispx.txt"}],
+    }
+    monkeypatch.setattr(builder, "load_megatall_case", lambda: data)
+    case = builder.build_case(10, 30, tight, system=system)
+    assert case["group_tcl_recorders"]
+    assert case["recorders"] == [{"raw_path": "reaction.txt"}]
+    for stage in case["analysis"]["stages"]:
+        assert stage["analysis"]["system"] == expected_system
+        assert stage["analysis"]["numberer"] == numberer
+        assert stage["analysis"]["tol"] == (builder.TIGHT_TOLERANCE if tight else 0.05)

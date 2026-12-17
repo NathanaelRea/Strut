@@ -1159,6 +1159,39 @@ def _emit_displacement_control(
     f.end()
 
 
+def _emit_grouped_tcl_recorders(f, recorders):
+    """Restore raw Model1 recorder grouping from canonical per-node entries."""
+    groups = {}
+    for rec in recorders:
+        groups.setdefault(rec["raw_path"], []).append(rec)
+
+    for path, group in groups.items():
+        if not re.fullmatch(r"[A-Za-z0-9_-]+[.]txt", path):
+            raise ValueError(f"invalid grouped recorder filename: {path}")
+        first = group[0]
+        options = ("type", "include_time", "dofs", "dof", "perp_dirn")
+        if any(rec.get(key) != first.get(key) for rec in group for key in options):
+            raise ValueError(f"incompatible recorder settings for {path}")
+        time_flag = "-time " if first.get("include_time") else ""
+        rec_type = first["type"]
+        if rec_type in ("node_reaction", "node_displacement"):
+            nodes = " ".join(str(node) for rec in group for node in rec["nodes"])
+            dofs = " ".join(str(dof) for dof in first["dofs"])
+            response = "reaction" if rec_type == "node_reaction" else "disp"
+            f.write(
+                f"recorder Node -file {path} {time_flag}-node {nodes} -dof {dofs} {response}\n"
+            )
+        elif rec_type == "drift":
+            i_nodes = " ".join(str(rec["i_node"]) for rec in group)
+            j_nodes = " ".join(str(rec["j_node"]) for rec in group)
+            f.write(
+                f"recorder Drift -file {path} {time_flag}-iNode {i_nodes} "
+                f"-jNode {j_nodes} -dof {first['dof']} -perpDirn {first['perp_dirn']}\n"
+            )
+        else:
+            raise ValueError(f"unsupported grouped Tcl recorder: {rec_type}")
+
+
 def _emit_recorders(
     f,
     recorders,
@@ -1168,7 +1201,12 @@ def _emit_recorders(
     ssp_quad_tags,
     shell_section_recorder_tags,
     wall3d_tags,
+    *,
+    group_tcl_recorders=False,
 ):
+    if group_tcl_recorders:
+        _emit_grouped_tcl_recorders(f, recorders)
+        return
     for rec in recorders:
         rec_type = rec["type"]
         # Direct Tcl imports emit canonical recorder files with values only.
@@ -1495,6 +1533,7 @@ def emit_case(json_path, output_path, writer=TclWriter, *, compute_only=False):
         builder_ndf = ndm
 
     recorders = [] if compute_only else data.get("recorders", [])
+    group_tcl_recorders = writer is TclWriter and data.get("group_tcl_recorders", False)
 
     with open_script(output_path, writer) as f:
         f.header()
@@ -4994,6 +5033,7 @@ def emit_case(json_path, output_path, writer=TclWriter, *, compute_only=False):
                     ssp_quad_tags,
                     shell_section_recorder_tags,
                     wall3d_tags,
+                    group_tcl_recorders=group_tcl_recorders,
                 )
                 if not isinstance(stage, dict):
                     raise ValueError("analysis.stages entries must be objects")
@@ -5798,6 +5838,7 @@ def emit_case(json_path, output_path, writer=TclWriter, *, compute_only=False):
             ssp_quad_tags,
             shell_section_recorder_tags,
             wall3d_tags,
+            group_tcl_recorders=group_tcl_recorders,
         )
 
         if analysis_type == "transient_linear" or (

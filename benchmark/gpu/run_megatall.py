@@ -52,20 +52,15 @@ def prepare_gpu(threads: int | None) -> dict:
     for name in GPU_TUNING_VARS:
         env.pop(name, None)
     start = time.perf_counter()
-    setup = json.loads(
-        subprocess.check_output(
-            guarded(
-                [
-                    sys.executable,
-                    str(ROOT / "scripts/run_calibrated_gpu.py"),
-                    "--prepare",
-                    str(ROOT / "build/strut/strut_gpu"),
-                ]
-            ),
-            env=env,
-            cwd=ROOT,
-        )
-    )
+    command = [
+        sys.executable,
+        str(ROOT / "scripts/run_calibrated_gpu.py"),
+        "--prepare",
+        str(ROOT / "build/strut/strut_gpu"),
+    ]
+    if not os.getenv("_STRUT_GPU_GUARD_PID"):
+        command = guarded(command)
+    setup = json.loads(subprocess.check_output(command, env=env, cwd=ROOT))
     setup["wall_s"] = time.perf_counter() - start
     print(
         f"GPU preparation took {setup['wall_s']:.3f} s (calibration {setup['calibration']}, excluded from samples)",

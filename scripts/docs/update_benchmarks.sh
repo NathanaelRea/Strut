@@ -8,6 +8,8 @@ results=(
     --large-results benchmark/results-megatall-40steps/summary.json
     --large-results benchmark/results-synthetic/summary.json
     --umfpack-results benchmark/results-umfpack/summary.json
+    --sp-results benchmark/results-sp/summary.json
+    --hybrid-times benchmark/results-megatall-40steps/hybrid-times.json
 )
 uv run scripts/docs/plot_readme_benchmark.py "${results[@]}"
 uv run scripts/plot_markdown_benchmarks.py "${results[@]}" \

@@ -1,0 +1,97 @@
+import runpy
+from pathlib import Path
+
+import pytest
+
+SP = runpy.run_path(
+    str(Path(__file__).resolve().parents[2] / "benchmark/OpenSees/run_sp.py")
+)
+
+
+def test_prepare_and_reconstruct_grouped_recorders(tmp_path):
+    source = tmp_path / "serial.tcl"
+    source.write_text(
+        "node 7 0 0 4\n"
+        "node 2 0 0 0\n"
+        "node 5 0 0 1\n"
+        "recorder Node -file reaction.txt -time -node 2 -dof 3 reaction\n"
+        "recorder Node -file storyx.txt -time -node 7 2 5 -dof 1 disp\n"
+        "recorder Drift -file drift1.txt -iNode 5 2 -jNode 7 5 -dof 1 -perpDirn 3\n"
+        "numberer Plain\n"
+        "system UmfPack\n"
+        'if {[analyze 10] != 0} {error "analysis failed"}\n'
+        "loadConst -time 0.0\n"
+        "numberer Plain\n"
+        "system UmfPack\n"
+    )
+    output = tmp_path / "sp.tcl"
+    tags, indices, pairs = SP["prepare_model"](source, output)
+    tcl = output.read_text()
+    assert tcl.count("system Mumps\n") == 2
+    assert tcl.count("numberer RCM\n") == 2
+    assert "loadConst -time 0.0\nwipeAnalysis\n" in tcl
+    assert "recorder Node -file reaction.txt -time -node 2 -dof 3 reaction\n" in tcl
+    assert (
+        "recorder Node -file drift_nodes.txt -precision 17 -time -node 2 5 7 -dof 1 disp\n"
+        in tcl
+    )
+    assert len([line for line in tcl.splitlines() if line.startswith("recorder ")]) == 2
+    assert tcl.endswith(f"puts {SP['DONE']}\n")
+    assert tags == [2, 5, 7]
+    (tmp_path / "drift_nodes.txt").write_text(
+        "".join(f"{time} 3 5 2\n" for time in SP["TIMES"])
+    )
+    SP["reconstruct"](tmp_path, tags, indices, pairs)
+    assert (tmp_path / "storyx.txt").read_text().splitlines() == [
+        f"{time:.6g} 2 3 5" for time in SP["TIMES"]
+    ]
+    assert (tmp_path / "drift1.txt").read_text().splitlines() == ["-1 2"] * len(
+        SP["TIMES"]
+    )
+
+
+def test_prepare_rejects_input_without_grouped_recorders(tmp_path):
+    source = tmp_path / "bad.tcl"
+    source.write_text("system UmfPack\n")
+    with pytest.raises(ValueError, match="grouped MegaTall Tcl input"):
+        SP["prepare_model"](source, tmp_path / "sp.tcl")
+
+
+@pytest.mark.parametrize(
+    ("line", "drop_last", "error"),
+    [
+        ("0.1 2 4\n", True, "dimensions"),
+        ("0.1 2\n", False, "dimensions"),
+        ("0.1 nan 4\n", False, "Nonfinite"),
+        ("0.0 2 4\n", False, "recorder time"),
+    ],
+)
+def test_read_rows_rejects_invalid_recorders(tmp_path, line, drop_last, error):
+    output = tmp_path / "output.txt"
+    lines = [f"{time} 2 4\n" for time in SP["TIMES"]]
+    lines[0] = line
+    if drop_last:
+        lines.pop()
+    output.write_text("".join(lines))
+    with pytest.raises(ValueError, match=error):
+        SP["read_rows"](output, 2, True)
+
+
+def test_compare_scales_errors_by_peak_reference_response(tmp_path):
+    reference = {}
+    for name, (columns, timed) in SP["RECORDERS"].items():
+        actual_lines = []
+        expected_rows = []
+        for time in SP["TIMES"]:
+            prefix = [time] if timed else []
+            values = [5.0, *([2.0] * (columns - 1))]
+            actual_lines.append(" ".join(map(str, prefix + values)))
+            values[0] = 4.0
+            expected_rows.append(prefix + values)
+        (tmp_path / name).write_text("\n".join(actual_lines) + "\n")
+        reference[name] = expected_rows
+
+    actual = SP["compare"](tmp_path, reference)
+    assert set(actual) == set(SP["RECORDERS"])
+    assert sum(group["responses"] for group in actual.values()) == 14840
+    assert all(group["peak_normalized_difference"] == 0.25 for group in actual.values())

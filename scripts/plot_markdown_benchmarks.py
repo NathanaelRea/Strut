@@ -8,6 +8,7 @@ import argparse
 import json
 import math
 from pathlib import Path
+from statistics import median
 
 import plot_benchmarks
 from plot_constants import (
@@ -19,9 +20,26 @@ from plot_constants import (
 
 SINGLE_THREAD_KEY = "strut_single_thread"
 HYBRID_KEY = "strut_hybrid"
-ENGINE_KEYS = ("opensees", "openseesmp", SINGLE_THREAD_KEY, "strut", HYBRID_KEY)
+GENERIC_HYBRID_LABEL = "Strut Hybrid (CPU + GPU, experimental)"
+HYBRID_LABEL = "Strut Hybrid (8 cores + GPU, experimental)"
+MEGATALL_OPENSEES_SETUP = (
+    "The fastest OpenSees configuration tested on this tower used UmfPack, Plain equation"
+    " numbering and the original grouping for the three retained recorders."
+    " The original Model 1 input used SparseSYM and RCM."
+)
+OPENSEES_8_KEY = "opensees_8_cores"
+OPENSEESSP_LABEL = "OpenSeesSP (8 cores, patched)"
+ENGINE_KEYS = (
+    "opensees",
+    "openseesmp",
+    SINGLE_THREAD_KEY,
+    OPENSEES_8_KEY,
+    "strut",
+    HYBRID_KEY,
+)
 ENGINE_COLORS = {
     "opensees": OPENSEES_BLUE,
+    OPENSEES_8_KEY: "#38689e",
     "openseesmp": OPENSEESMP_GREEN,
     SINGLE_THREAD_KEY: MOJO_ORANGE_SINGLE_THREAD,
     "strut": MOJO_ORANGE,
@@ -39,8 +57,7 @@ HIDDEN_LABEL_CHAR = chr(0x200B)
 MIN_PUBLISHED_SECONDS = 1.0
 WALL_TIME_DESCRIPTION = (
     "Times are median wall times from process startup through input processing, "
-    "analysis and recorder output. JSON-authored cases use JSON in Strut and "
-    "emitted Tcl in OpenSees."
+    "analysis and recorder output."
 )
 MEGATALL_CASE = "megatall_model1_40steps"
 MEGATALL_PYTHON_HEADING = "#### Solver JSON as Python"
@@ -144,10 +161,25 @@ def _engine_names(summary: dict, keys: list[str]) -> dict[str, str]:
     single-thread pass was measured beside it, and plain `strut` otherwise."""
     names = {"opensees": "opensees", "openseesmp": "openseesmp", "strut": "strut"}
     if HYBRID_KEY in keys:
-        names[HYBRID_KEY] = "Hybrid (experimental)"
+        names[HYBRID_KEY] = (
+            HYBRID_LABEL if _strut_threads(summary) == "8" else GENERIC_HYBRID_LABEL
+        )
     if SINGLE_THREAD_KEY in keys:
         names[SINGLE_THREAD_KEY] = "strut"
         names["strut"] = f"strut-{_strut_threads(summary) or 'mt'}"
+    if OPENSEES_8_KEY in keys:
+        names.update(
+            {
+                "opensees": "OpenSees (1 core)",
+                SINGLE_THREAD_KEY: "Strut (1 core)",
+                OPENSEES_8_KEY: (
+                    OPENSEESSP_LABEL
+                    if summary.get("megatall_openseessp")
+                    else "OpenSees (8 cores)"
+                ),
+                "strut": "Strut (8 cores)",
+            }
+        )
     return names
 
 
@@ -215,8 +247,9 @@ def _single_case_chart(title: str, times: dict[str, float], names: dict) -> list
     x_labels = []
     for key in keys:
         label = names[key]
-        if key not in ("opensees", HYBRID_KEY) and "opensees" in times:
-            label += f" ({_ratio(times['opensees'], times[key])})"
+        baseline = comparison_baseline(key, times, matched=OPENSEES_8_KEY in times)
+        if baseline is not None and (key != HYBRID_KEY or OPENSEES_8_KEY in times):
+            label += f" ({_ratio(baseline, times[key])})"
         x_labels.append(label)
     series = [
         (
@@ -315,22 +348,33 @@ def _table(headers: list[str], rows: list[list[str]], left: int = 1) -> list[str
     ]
 
 
+def comparison_baseline(
+    key: str, times: dict[str, float], *, matched: bool
+) -> float | None:
+    if key in ("opensees", OPENSEES_8_KEY):
+        return None
+    if matched and key in ("strut", HYBRID_KEY):
+        return times.get(OPENSEES_8_KEY)
+    return times.get("opensees")
+
+
 def _time_cells(times: dict[str, float], keys: list[str], ratios: bool) -> list[str]:
     """One cell per engine, all in the unit of the row's largest time. With
     `ratios`, the Strut cells also carry their speedup over OpenSees."""
     cells = []
     row_max = max(times.values(), default=None)
     for key in keys:
-        if key == HYBRID_KEY and key not in times:
+        if key in (HYBRID_KEY, OPENSEES_8_KEY) and key not in times:
             cells.append("—")
             continue
         text = _format_time(times.get(key), row_max)
+        baseline = comparison_baseline(key, times, matched=OPENSEES_8_KEY in keys)
         if (
             ratios
+            and baseline is not None
             and key in (SINGLE_THREAD_KEY, "strut", HYBRID_KEY)
-            and "opensees" in times
         ):
-            ratio = _ratio(times["opensees"], times.get(key))
+            ratio = _ratio(baseline, times.get(key))
             text += f" (**{ratio}**)" if ratio.endswith("faster") else f" ({ratio})"
         cells.append(text)
     return cells
@@ -344,40 +388,137 @@ def _large_cases(summary: dict) -> list[tuple[dict, dict[str, float]]]:
     ]
 
 
-def pair_megatall_results(large_summaries: list[dict], umfpack: dict) -> None:
+def load_sp_summary(path: Path) -> dict:
+    """Read three verified wall times from the eight-rank MegaTall run."""
+    summary = plot_benchmarks.load_summary(path)
+    if (
+        not isinstance(summary, dict)
+        or summary.get("matches_reference") is not True
+        or type(summary.get("ranks")) is not int
+        or summary["ranks"] != 8
+    ):
+        raise ValueError(
+            f"{path} must report an eight-rank OpenSeesSP run that matches the reference"
+        )
+    times = summary.get("times_s")
+    if (
+        not isinstance(times, list)
+        or len(times) != 3
+        or any(isinstance(value, bool) or not _is_time(value) for value in times)
+    ):
+        raise ValueError(f"{path} must contain three positive OpenSeesSP wall times")
+    return {"times_s": times, "median_s": median(times)}
+
+
+def pair_megatall_results(
+    large_summaries: list[dict],
+    umfpack: dict,
+    umfpack_8: dict | None = None,
+    *,
+    sp_results: dict | None = None,
+) -> None:
     """Pair the independently timed engines in memory, leaving raw summaries intact."""
+    if umfpack_8 is not None and sp_results is not None:
+        raise ValueError("Choose one eight-core OpenSees baseline")
+    matched = umfpack_8 is not None or sp_results is not None
     towers = [
         (summary, case)
         for summary in large_summaries
         for case in summary["cases"]
         if case["name"] == MEGATALL_CASE
     ]
-    if len(towers) != 1 or len(umfpack["cases"]) != 1:
-        raise ValueError("Expected one standard MegaTall case and one UmfPack case")
+    if len(towers) != 1:
+        raise ValueError("Expected one standard MegaTall case")
     summary, tower = towers[0]
-    reference = umfpack["cases"][0]
-    if (
-        reference["name"] != MEGATALL_CASE + "_umfpack"
-        or umfpack.get("mode") != "wall_time"
-        or umfpack.get("failures")
-        or set(_case_times(reference)) != {"opensees"}
-        or reference.get("dofs") != tower["dofs"]
-        or "strut" not in _case_times(tower)
-        or umfpack["repeat"] != summary["repeat"]
-    ):
-        raise ValueError(
-            "Expected matching MegaTall wall times with OpenSees-only UmfPack results"
-        )
-    tower["opensees"] = reference["opensees"]
+
+    def open_sees_result(source: dict, threads: int | None = None) -> dict:
+        if len(source["cases"]) != 1:
+            raise ValueError("Expected one MegaTall UmfPack case")
+        reference = source["cases"][0]
+        if (
+            reference["name"] != MEGATALL_CASE + "_umfpack"
+            or source.get("mode") != "wall_time"
+            or source.get("failures")
+            or set(_case_times(reference)) != {"opensees"}
+            or reference.get("dofs") != tower["dofs"]
+            or reference.get("group_tcl_recorders", False)
+            != tower.get("group_tcl_recorders", False)
+            or "strut" not in _case_times(tower)
+            or source["repeat"] != summary["repeat"]
+        ):
+            raise ValueError(
+                "Expected matching MegaTall wall times with OpenSees-only UmfPack results"
+            )
+        if threads is not None:
+            settings = (
+                source.get("metadata", {})
+                .get("runner", {})
+                .get("opensees_thread_env", {})
+            )
+            if any(
+                settings.get(key) != str(threads)
+                for key in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS")
+            ):
+                raise ValueError(
+                    f"Expected OpenSees summary measured with {threads} threads"
+                )
+        return reference["opensees"]
+
+    single = open_sees_result(umfpack, 1 if matched else None)
+    if matched:
+        if _strut_threads(summary) != "8" or SINGLE_THREAD_KEY not in _case_times(
+            tower
+        ):
+            raise ValueError(
+                "Matched results require both one-core and eight-core Strut times"
+            )
+        if sp_results is not None:
+            if summary["repeat"] != len(sp_results["times_s"]) or not tower.get(
+                "group_tcl_recorders"
+            ):
+                raise ValueError(
+                    "SP comparison requires a grouped Strut run and matching repeat count"
+                )
+            tower[OPENSEES_8_KEY] = sp_results
+            summary["megatall_openseessp"] = True
+        elif umfpack_8 is not None:
+            tower[OPENSEES_8_KEY] = open_sees_result(umfpack_8, 8)
+    tower["opensees"] = single
     version = umfpack.get("metadata", {}).get("build", {}).get("opensees_version")
     if version:
         summary.setdefault("metadata", {}).setdefault("build", {})[
             "opensees_version"
         ] = version
+    layout = (
+        "the three original grouped Tcl recorders for base reactions, story displacements and drifts"
+        if tower.get("group_tcl_recorders")
+        else "recorders enabled"
+    )
     tower["notes"] = (
-        "MegaTall Model 1 ran 10 gravity and 30 earthquake steps with recorders enabled. "
+        f"MegaTall Model 1 ran 10 gravity and 30 earthquake steps with {layout}. "
         "OpenSees used UmfPack and Strut used SparseSYM."
     )
+    if sp_results is not None:
+        tower["notes"] = (
+            "MegaTall Model 1 ran 10 gravity and 30 earthquake steps. We tuned the OpenSees input "
+            "for the fastest matching runs we tested. Standard OpenSees used UmfPack and Plain "
+            "on one core. Strut kept SparseSYM and RCM. Both used three grouped recorders."
+            " The eight-core baseline uses patched OpenSeesSP with Mumps and RCM on eight MPI ranks. "
+            "METIS partitioned the model automatically. Drift is reconstructed from nodal displacements. See the "
+            "[OpenSeesSP setup](../benchmark/README.md#openseessp-on-megatall). "
+            "Eight-core speedups use OpenSeesSP as the baseline."
+        )
+        if HYBRID_KEY in tower:
+            tower["notes"] += (
+                " Hybrid uses the same baseline. We calibrated Hybrid before timing."
+            )
+    elif umfpack_8 is not None:
+        tower["notes"] += (
+            f" {MEGATALL_OPENSEES_SETUP} OpenSees used the indicated OpenBLAS thread limits."
+            " CPU speedups use the matching OpenSees core count."
+        )
+        if HYBRID_KEY in tower:
+            tower["notes"] += " Strut Hybrid is compared with eight-core OpenSees."
 
 
 def _megatall_python_lines(existing: str) -> list[str]:
@@ -410,10 +551,6 @@ def _large_model_lines(summary: dict, megatall_python: list[str]) -> list[str]:
         lines.extend([f"### `{name}`", ""])
         if facts:
             lines.extend([" ".join(facts), ""])
-        if HYBRID_KEY in times:
-            names[HYBRID_KEY] = (
-                f"Hybrid ({_strut_threads(summary)} CPU threads + GPU, experimental)"
-            )
         lines.extend([*_single_case_chart(name, times, names), ""])
         if name == MEGATALL_CASE:
             lines.extend(megatall_python)
@@ -625,6 +762,12 @@ def _summary_lines(
         and (include_mp or key != "openseesmp")
     ]
     names = _engine_names(summary if count else large_summaries[0], keys)
+    for source in large_summaries:
+        if any(HYBRID_KEY in case for case in source["cases"]):
+            names[HYBRID_KEY] = _engine_names(source, [HYBRID_KEY])[HYBRID_KEY]
+            break
+    if any(source.get("megatall_openseessp") for source in large_summaries):
+        names[OPENSEES_8_KEY] = OPENSEESSP_LABEL
     return _table(
         ["Model", "Free DOFs", *[names[key] for key in keys]],
         [
@@ -632,6 +775,38 @@ def _summary_lines(
             for model, dofs, times in entries
         ],
     )
+
+
+def load_large_summaries(
+    paths: list[Path], hybrid_times_path: Path | None = None
+) -> list[dict]:
+    """Attach separately timed GPU runs only to matching MegaTall wall times."""
+    summaries = [plot_benchmarks.load_summary(path) for path in paths]
+    if hybrid_times_path is None:
+        return summaries
+    towers = [
+        (summary, case)
+        for summary in summaries
+        for case in summary["cases"]
+        if case["name"] == MEGATALL_CASE
+    ]
+    if len(towers) != 1:
+        raise ValueError("--hybrid-times requires one MegaTall case")
+    summary, tower = towers[0]
+    times = json.loads(hybrid_times_path.read_text())
+    if (
+        summary.get("mode") != "wall_time"
+        or not tower.get("group_tcl_recorders")
+        or not isinstance(times, list)
+        or not times
+        or len(times) != summary.get("repeat")
+        or any(isinstance(t, bool) or not _is_time(t) for t in times)
+    ):
+        raise ValueError(
+            f"Expected one positive Hybrid wall time per grouped MegaTall run in {hybrid_times_path}"
+        )
+    tower[HYBRID_KEY] = {"times_s": times, "median_s": median(times)}
+    return summaries
 
 
 def write_opensees_examples_markdown(
@@ -643,6 +818,9 @@ def write_opensees_examples_markdown(
     note: str = "",
     preserve_large_models: bool = False,
     umfpack_results_path: Path | None = None,
+    umfpack_8_results_path: Path | None = None,
+    hybrid_times_path: Path | None = None,
+    sp_results_path: Path | None = None,
 ) -> Path:
     if not results_path.exists():
         raise SystemExit(f"Missing results summary: {results_path}")
@@ -651,7 +829,7 @@ def write_opensees_examples_markdown(
             raise SystemExit(f"Missing results summary: {path}")
 
     summary = plot_benchmarks.load_summary(results_path)
-    large_summaries = [plot_benchmarks.load_summary(p) for p in large_results_paths]
+    large_summaries = load_large_summaries(large_results_paths, hybrid_times_path)
     for path, source in zip(
         (results_path, *large_results_paths), (summary, *large_summaries)
     ):
@@ -660,9 +838,18 @@ def write_opensees_examples_markdown(
                 f"The published benchmark page uses wall time. "
                 f"Expected a wall-time benchmark summary at {path}."
             )
+    if (
+        umfpack_8_results_path is not None or sp_results_path is not None
+    ) and umfpack_results_path is None:
+        raise ValueError("An eight-core result requires --umfpack-results")
     if umfpack_results_path is not None:
         pair_megatall_results(
-            large_summaries, plot_benchmarks.load_summary(umfpack_results_path)
+            large_summaries,
+            plot_benchmarks.load_summary(umfpack_results_path),
+            plot_benchmarks.load_summary(umfpack_8_results_path)
+            if umfpack_8_results_path
+            else None,
+            sp_results=load_sp_summary(sp_results_path) if sp_results_path else None,
         )
     existing = (
         output_path.read_text(encoding="utf-8")
@@ -680,10 +867,16 @@ def write_opensees_examples_markdown(
     lines.extend(environment)
     if summary.get("git_rev"):
         lines.extend([f"Strut revision `{summary['git_rev'][:8]}`.", ""])
-    lines.extend([WALL_TIME_DESCRIPTION, ""])
+    lines.extend(
+        [
+            WALL_TIME_DESCRIPTION + " Grouped MegaTall cases use Tcl in both engines. "
+            "Other JSON-authored cases use JSON in Strut and emitted Tcl in OpenSees.",
+            "",
+        ]
+    )
     settings = _opensees_thread_settings(summary)
     if settings:
-        lines.extend([f"OpenSees ran with {settings}.", ""])
+        lines.extend([f"OpenSees ran the validation suite with {settings}.", ""])
     # The engine names come from the first summary that timed both Strut passes.
     for source in (summary, *large_summaries):
         keys = {key for case in source.get("cases", []) for key in _case_times(case)}
@@ -708,6 +901,48 @@ def write_opensees_examples_markdown(
         if len(large_rows) > 2:
             if headline and large_rows[0] == headline[0]:
                 headline = [*large_rows, *headline[2:]]
+            elif headline and any(
+                name in large_rows[0]
+                for name in (
+                    "OpenSees (8 cores)",
+                    "OpenSeesSP (8 cores)",
+                    "OpenSeesSP (patched + optimized)",
+                    OPENSEESSP_LABEL,
+                )
+            ):
+                # Preserve the published matched columns when updating validation only.
+                keys = [
+                    "opensees",
+                    SINGLE_THREAD_KEY,
+                    OPENSEES_8_KEY,
+                    "strut",
+                    HYBRID_KEY,
+                ]
+                names = _engine_names(summary, keys)
+                headers = [cell.strip() for cell in large_rows[0].strip("|").split("|")]
+                keys_by_name = {names[key]: key for key in keys}
+                keys_by_name.update(
+                    {
+                        "Strut Hybrid": HYBRID_KEY,
+                        "Hybrid (experimental)": HYBRID_KEY,
+                        "OpenSeesSP (8 cores)": OPENSEES_8_KEY,
+                        "OpenSeesSP (patched + optimized)": OPENSEES_8_KEY,
+                        GENERIC_HYBRID_LABEL: HYBRID_KEY,
+                        HYBRID_LABEL: HYBRID_KEY,
+                        OPENSEESSP_LABEL: OPENSEES_8_KEY,
+                    }
+                )
+                count, peak, totals = validation_totals(summary)
+                row = [
+                    f"Validation suite, {count} comparable cases",
+                    f"up to {peak:,}" if peak is not None else "",
+                    *_time_cells(
+                        totals,
+                        [keys_by_name.get(header, header) for header in headers[2:]],
+                        ratios=True,
+                    ),
+                ]
+                headline = [*large_rows, *(_table(headers, [row])[2:] if count else [])]
             else:
                 headline = [*large_rows, "", *headline]
         lines.extend(headline)
@@ -777,6 +1012,22 @@ def main() -> None:
         action="store_true",
         help="Include OpenSeesMP bars and table columns.",
     )
+    eight_core = parser.add_mutually_exclusive_group()
+    eight_core.add_argument(
+        "--umfpack-8-results",
+        type=Path,
+        help="Eight-core OpenSees MegaTall UmfPack summary",
+    )
+    eight_core.add_argument(
+        "--sp-results",
+        type=Path,
+        help="Verified eight-rank OpenSeesSP MegaTall summary",
+    )
+    parser.add_argument(
+        "--hybrid-times",
+        type=Path,
+        help="JSON array of separately measured MegaTall hybrid wall times",
+    )
     args = parser.parse_args()
     if args.preserve_large_models and args.large_results:
         parser.error("choose --preserve-large-models or --large-results")
@@ -801,6 +1052,9 @@ def main() -> None:
         note=args.note,
         preserve_large_models=args.preserve_large_models,
         umfpack_results_path=args.umfpack_results,
+        umfpack_8_results_path=args.umfpack_8_results,
+        hybrid_times_path=args.hybrid_times,
+        sp_results_path=args.sp_results,
     )
 
 

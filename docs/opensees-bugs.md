@@ -3981,12 +3981,48 @@ deformation would need the tangent at assignment time.
   segfaults at both rank counts and SP reports too few elements to
   partition at two ranks after segfaulting at one rank. The pinned
   serial binary rejects the Mumps system before these solves.
+- **MegaTall probe** With the pinned 3.8.0 OpenSeesSP package on Linux,
+  eight MPI ranks and one BLAS thread per rank, the grouped
+  `megatall_model1_40steps_umfpack` Tcl input with `system Mumps`
+  partitioned successfully. Rank 0 then segfaulted on the first gravity
+  solve in `MumpsParallelSolver::initializeMumps()`
+  (`SRC/system_of_eqn/linearSOE/mumps/MumpsParallelSolver.cpp:75`).
+  Both Plain and RCM failed. With RCM, removing all recorders also failed,
+  including with `-ICNTL7 0`. The separate DriftRecorder warning comes from
+  `SRC/recorder/DriftRecorder.cpp:341,403`. The bundled MUMPS headers
+  and the locked shared library disagree on the size of `DMUMPS_STRUC_C`
+  (8,360 vs 10,928 bytes). The bundled METIS 4 also exports symbols used
+  by METIS 5. [Rebuilding SP](../benchmark/OpenSees/build_sp.sh) with the
+  library's own headers and separate METIS symbols let SmallSP and MegaTall
+  complete their first solve.
 - **Strut** The unchanged example drivers are catalogued without a reference
-  baseline.
+  baseline. The [MegaTall comparison](../benchmark/README.md#openseessp-on-megatall)
+  identifies its custom eight-rank build separately.
 - **Cases** `opensees_source_largesp_example`,
   `opensees_source_parallelmodelmp_examplemp`,
   `opensees_source_parallelmodelmp_examplesp`, and
   `opensees_source_smallsp_example`.
+
+## OpenSeesSP can drop transformed nodal mass terms
+
+- **Source** In OpenSees 3.8.0, `SRC/analysis/model/AnalysisModel.cpp:292–359`
+  builds equation graph edges from local elements. A rank can own a
+  diaphragm's transformed nodal mass without any element coupling the
+  retained equations. `SRC/analysis/integrator/TransientIntegrator.cpp:97–105`
+  adds nodal tangents, but `SRC/system_of_eqn/linearSOE/mumps/MumpsSOE.cpp:357–378`
+  silently skips entries outside the allocated column pattern.
+- **Effect** On the first earthquake step of MegaTall, rank 0 had no
+  slot coupling node 126's horizontal translation and vertical-axis rotation.
+  Summing the seven constrained nodes' mass and damping contributions gave
+  `1.04572633566476e11`, matching the missing coefficient within rounding.
+  The peak-normalized drift error reached 1.16% over 30 earthquake steps.
+- **Strut** No solver changes. The [benchmark patch](../benchmark/OpenSees/sp-nodal-graph.patch)
+  adds graph edges for each DOF group's equations before SP allocates the
+  matrix. The relative Frobenius difference between one- and eight-rank
+  first-step matrices fell from `1.33e-7` to `3.33e-17`.
+- **Case** [MegaTall, 40 steps](../benchmark/README.md#openseessp-on-megatall)
+  exercises this in the rebuilt eight-rank SP executable.
+
 
 ## The PlaneFrame C++ example assigns supports and loads to a missing pattern
 
