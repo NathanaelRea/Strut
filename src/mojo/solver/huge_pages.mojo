@@ -9,7 +9,7 @@ faults without altering arithmetic or layout.
 All helpers are no-ops below the size threshold and on non-Linux targets.
 """
 
-from heuristics import HUGE_PAGE_THRESHOLD_BYTES
+from tuning.memory import HUGE_PAGE_THRESHOLD_BYTES
 from std.collections import List
 from std.ffi import c_int, external_call
 from std.memory import Pointer

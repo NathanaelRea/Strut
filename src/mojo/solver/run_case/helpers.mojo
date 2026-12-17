@@ -1,4 +1,4 @@
-from heuristics import RUN_PROGRESS_MIN_INTERVAL_NS
+from tuning.execution import RUN_PROGRESS_MIN_INTERVAL_NS
 from elements.force_beam_column2d import force_beam_column2d_basic_displacement
 from std.collections import Dict, List
 from std.math import sqrt

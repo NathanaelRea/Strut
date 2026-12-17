@@ -1,5 +1,6 @@
-from heuristics import (
-    LINEAR_TIMING_MIN_EQUATIONS,
+from tuning.execution import LINEAR_TIMING_MIN_EQUATIONS
+from tuning.gpu import GPU_SPARSE_MIN_DOFS
+from tuning.sparse import (
     SPARSE_REUSE_MIN_NNZ,
     SPARSE_LOAD_MIN_VALUES,
     BOUNDED_LU_FILL_FACTOR,
@@ -10,7 +11,6 @@ from heuristics import (
     FACTOR_REUSE_BACKOFF_MIN,
     FACTOR_REUSE_KEEP_LIMIT,
     FACTOR_REUSE_MISS_LIMIT,
-    GPU_SPARSE_MIN_DOFS,
 )
 from solver.band_lapack import BandLAPACK
 from solver.rocking_numeric import RockingUMFPACK

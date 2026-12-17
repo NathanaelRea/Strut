@@ -1,8 +1,6 @@
 """Resident ConcreteS and Steel02 states for complete fixed-frame ShellMITC4 sweeps."""
 
-from heuristics import (
-    GPU_SHELL_BUDGET_BYTES,
-)
+from tuning.gpu import GPU_SHELL_BUDGET_BYTES
 from std.collections import Array, List
 from std.os import abort, getenv
 from elements.shell4 import shell4_dot_row, SHELL4_POINT_SIZE

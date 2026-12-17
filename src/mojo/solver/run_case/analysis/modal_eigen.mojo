@@ -1,4 +1,5 @@
-from heuristics import SPARSE_EIGEN_MIN_DOFS
+from tuning.numerics import SPARSE_EIGEN_MAX_SPREAD
+from tuning.sparse import SPARSE_EIGEN_MIN_DOFS
 from solver.generalized_eigen import (
     dense_generalized_modes,
     full_gen_lapack_modes,
@@ -54,11 +55,6 @@ from solver.sparse_pattern import (
     sparse_values_any_nonzero,
 )
 from tag_types import ElementTypeTag, RecorderTypeTag
-
-
-# A mode this far above the first one has too little of `K^-1 M` left for
-# shift-and-invert to resolve its eigenvalue.
-comptime _SPARSE_EIGEN_MAX_SPREAD = 1.0e9
 
 
 def sparse_eigen_applies(n: Int, num_modes: Int) -> Bool:
@@ -551,7 +547,7 @@ def run_modal_eigen(
         if use_sparse and not reciprocal_eigenvalues:
             use_sparse = sparse_modes.count == modal_num_modes and (
                 sparse_modes.eigenvalues[modal_num_modes - 1]
-                <= _SPARSE_EIGEN_MAX_SPREAD * sparse_modes.eigenvalues[0]
+                <= SPARSE_EIGEN_MAX_SPREAD * sparse_modes.eigenvalues[0]
             )
     if use_sparse:
         eigvals_raw = sparse_modes.eigenvalues.copy()

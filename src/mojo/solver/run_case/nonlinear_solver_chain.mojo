@@ -1,4 +1,4 @@
-from heuristics import (
+from tuning.numerics import (
     FALLBACK_MIN_ITERATIONS,
     FALLBACK_ITERATION_MULTIPLIER,
     FALLBACK_MIN_TOLERANCE,

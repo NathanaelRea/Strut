@@ -1,6 +1,6 @@
 """Deterministic weighted multilevel vertex separators for sparse LDLT."""
 
-from heuristics import (
+from tuning.sparse import (
     ND_HUB_MIN_DEGREE,
     ND_HUB_MEAN_MULTIPLIER,
     ND_MATCH_WEIGHT_DIVISOR,

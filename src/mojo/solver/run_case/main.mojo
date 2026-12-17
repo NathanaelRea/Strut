@@ -1,4 +1,4 @@
-from heuristics import GPU_SPARSE_MIN_DOFS
+from tuning.gpu import GPU_SPARSE_MIN_DOFS
 from solver.assembly.shell_plan import ShellPlan
 from solver.run_case.analysis.auto_constraints import prepare_auto_constraints
 from solver.run_case.helpers import _collapse_load_keeping_restrained

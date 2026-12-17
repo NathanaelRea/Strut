@@ -30,6 +30,7 @@ import {
   type Change,
 } from "./compare-math.js";
 import { autoScale, defaultCamera, drawScene, frameOf, rampCSS, type Camera } from "./compare-scene.js";
+import { COMPARE_REBUILD_MS } from "../../tuning.js";
 
 const { h } = ui;
 type Tab = "viewports" | "histories" | "envelope" | "script";
@@ -1033,7 +1034,7 @@ export function createCompare(app, { prefs, savePrefs }) {
     setTimeout(() => {
       histQueued = false;
       rebuildHistories();
-    }, 50);
+    }, COMPARE_REBUILD_MS);
   }
 
   setTab(tab);

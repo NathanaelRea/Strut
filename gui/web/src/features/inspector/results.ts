@@ -5,6 +5,7 @@ import { plotResult } from "./discovery.js";
 import type { DiagramStep } from "./diagram-common.js";
 import { faceDiagram } from "./diagram-face.js";
 import { memberDiagram } from "./diagram-member.js";
+import { STALE_DIM_MS } from "../../tuning.js";
 
 const labels = {
   memberForce: "Member end forces",
@@ -189,7 +190,7 @@ export function capturedResults(app) {
     // Build off screen and swap once complete; the old content stays (dimmed if this is slow).
     staleTimer = window.setTimeout(() => {
       if (token === version && el.childElementCount) el.classList.add("is-stale");
-    }, 250);
+    }, STALE_DIM_MS);
     const out = document.createDocumentFragment();
     const built = [];
     const node = p.kind === "node",

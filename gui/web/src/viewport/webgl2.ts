@@ -25,13 +25,27 @@ import {
 import { parseColor, readTheme, rampBytes, css, sample } from "./theme.js";
 import { createOverlay, placeLabels, drawChip } from "./overlay.js";
 import { createViewCube } from "./viewcube.js";
+import {
+  GPU_TIMER_POLLS,
+  GPU_TIMER_WAIT_MS,
+  LABEL_AREA_PX,
+  LABEL_CAP,
+  LABEL_LIMIT_MAX,
+  LABEL_LIMIT_MIN,
+  LABEL_REFRESH_MS,
+  LABEL_SETTLE_MS,
+  MODE_PERIOD_MS,
+  PICK_RADIUS_PX,
+  PICK_READBACK_POLLS,
+  PICK_READBACK_SPIN,
+  PICK_READBACK_WAIT_MS,
+  SELECTION_SIMPLIFY_LINES,
+  VIEW_TRANSITION_MS,
+  WHEEL_DELTA_CAP,
+  WHEEL_ZOOM_RATE,
+} from "../tuning.js";
 
 const TEXW = 1024;
-const PICK_R = 6; // css px search radius around the cursor
-const TRANSITION_MS = 260;
-const MODE_PERIOD_MS = 1600;
-const LABEL_CAP = 300;
-const SETTLE_MS = 180;
 const LIGHT = normalize([-0.4, 0.55, 0.75]);
 const RAMP_N = 64;
 const { FLAT, LIT, STUDIO, RECEDE } = SHADE;
@@ -568,7 +582,7 @@ export function createWebgl2Renderer(canvas, callbacks: RendererCallbacks = {}) 
     lastChange = performance.now();
     autoLabels = null;
     clearTimeout(settleTimer);
-    if (opts.nodeLabels || opts.elementLabels) settleTimer = window.setTimeout(settled, SETTLE_MS);
+    if (opts.nodeLabels || opts.elementLabels) settleTimer = window.setTimeout(settled, LABEL_SETTLE_MS);
     invalidate();
   }
   function frameCb() {
@@ -630,7 +644,7 @@ export function createWebgl2Renderer(canvas, callbacks: RendererCallbacks = {}) 
       autoLabels = null;
       if (anim) invalidate();
       else if (opts.nodeLabels || opts.elementLabels)
-        (clearTimeout(settleTimer), (settleTimer = window.setTimeout(settled, SETTLE_MS)));
+        (clearTimeout(settleTimer), (settleTimer = window.setTimeout(settled, LABEL_SETTLE_MS)));
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, canvas.width, canvas.height);
@@ -932,7 +946,7 @@ export function createWebgl2Renderer(canvas, callbacks: RendererCallbacks = {}) 
         if (sub.lines[1]) {
           // a halo in the background colour keeps the highlight legible over any contour
           // big selections (thousands of members) get a lighter treatment to keep the frame cheap
-          const big = sub.lines[1] > 40000;
+          const big = sub.lines[1] > SELECTION_SIMPLIFY_LINES;
           const halo = [];
           const rH = width + 1.5;
           for (let a = 0; a < (big ? 4 : 8); a++)
@@ -1387,8 +1401,8 @@ export function createWebgl2Renderer(canvas, callbacks: RendererCallbacks = {}) 
   /** After the camera settles: label what is on screen and not hidden behind something. */
   async function settled(fromFrame = false) {
     if (!scene || !vis || anim || drag?.moved || !(opts.nodeLabels || opts.elementLabels)) return;
-    if (performance.now() - lastChange < SETTLE_MS - 5) {
-      if (!fromFrame) settleTimer = window.setTimeout(settled, SETTLE_MS);
+    if (performance.now() - lastChange < LABEL_SETTLE_MS - 5) {
+      if (!fromFrame) settleTimer = window.setTimeout(settled, LABEL_SETTLE_MS);
       return;
     }
     const rev = camRev;
@@ -1398,7 +1412,7 @@ export function createWebgl2Renderer(canvas, callbacks: RendererCallbacks = {}) 
     const cand = [];
     const p: [number, number, number] = [0, 0, 0],
       q = [0, 0, 0];
-    const limit = Math.min(90, Math.max(12, Math.floor((W * H) / 5200)));
+    const limit = Math.min(LABEL_LIMIT_MAX, Math.max(LABEL_LIMIT_MIN, Math.floor((W * H) / LABEL_AREA_PX)));
     const count = (opts.nodeLabels ? vis.nodes.length : 0) + (opts.elementLabels ? vis.elementsShown : 0);
     const crowded = () => {
       autoLabels = { rev, items: [], tooMany: true };
@@ -1556,7 +1570,7 @@ export function createWebgl2Renderer(canvas, callbacks: RendererCallbacks = {}) 
   }
 
   function region(x, y) {
-    const r = Math.round(PICK_R * dpr);
+    const r = Math.round(PICK_RADIUS_PX * dpr);
     const px = Math.round(x * dpr),
       py = canvas.height - 1 - Math.round(y * dpr);
     const x0 = Math.max(0, px - r),
@@ -1596,11 +1610,11 @@ export function createWebgl2Renderer(canvas, callbacks: RendererCallbacks = {}) 
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
       gl.flush();
-      for (let i = 0; i < 200; i++) {
+      for (let i = 0; i < PICK_READBACK_POLLS; i++) {
         const st = gl.clientWaitSync(sync, 0, 0);
         if (st === gl.ALREADY_SIGNALED || st === gl.CONDITION_SATISFIED) break;
         if (st === gl.WAIT_FAILED || lost) return null;
-        await new Promise((r) => setTimeout(r, i < 4 ? 0 : 2));
+        await new Promise((r) => setTimeout(r, i < PICK_READBACK_SPIN ? 0 : PICK_READBACK_WAIT_MS));
       }
       gl.deleteSync(sync);
       const out = new Uint8Array(bytes);
@@ -1700,7 +1714,7 @@ export function createWebgl2Renderer(canvas, callbacks: RendererCallbacks = {}) 
   function stopAnim() {
     anim = null;
   }
-  function animateTo(to, dur = TRANSITION_MS) {
+  function animateTo(to, dur = VIEW_TRANSITION_MS) {
     anim = { from: cam.copy(camera), to, t0: performance.now(), dur };
     invalidate();
   }
@@ -1885,7 +1899,7 @@ export function createWebgl2Renderer(canvas, callbacks: RendererCallbacks = {}) 
     stopAnim();
     const [x, y] = local(e);
     const delta = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
-    const f = Math.exp(-Math.sign(delta) * Math.min(Math.abs(delta), 240) * 0.0016);
+    const f = Math.exp(-Math.sign(delta) * Math.min(Math.abs(delta), WHEEL_DELTA_CAP) * WHEEL_ZOOM_RATE);
     let point = null;
     if (
       hoverPick &&
@@ -2177,7 +2191,7 @@ export function createWebgl2Renderer(canvas, callbacks: RendererCallbacks = {}) 
         computeField();
       sceneRev++;
       if ((opts.nodeLabels || opts.elementLabels) && !labelTimer)
-        labelTimer = window.setTimeout(() => ((labelTimer = 0), settled(true)), 400);
+        labelTimer = window.setTimeout(() => ((labelTimer = 0), settled(true)), LABEL_REFRESH_MS);
       invalidate();
     },
     setOptions(o) {
@@ -2376,8 +2390,8 @@ export function createWebgl2Renderer(canvas, callbacks: RendererCallbacks = {}) 
       const t2 = performance.now();
       let gpuMs = null;
       if (q) {
-        for (let i = 0; i < 100 && !gl.getQueryParameter(q, gl.QUERY_RESULT_AVAILABLE); i++)
-          await new Promise((r) => setTimeout(r, 1));
+        for (let i = 0; i < GPU_TIMER_POLLS && !gl.getQueryParameter(q, gl.QUERY_RESULT_AVAILABLE); i++)
+          await new Promise((r) => setTimeout(r, GPU_TIMER_WAIT_MS));
         if (gl.getQueryParameter(q, gl.QUERY_RESULT_AVAILABLE) && !gl.getParameter(timerExt.GPU_DISJOINT_EXT))
           gpuMs = gl.getQueryParameter(q, gl.QUERY_RESULT) / 1e6;
       }

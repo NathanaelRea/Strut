@@ -8,13 +8,9 @@ import * as cam from "./camera.js";
 import { placeSolid } from "./solids.js";
 import { prepareScene } from "./scene.js";
 import { parseColor } from "./theme.js";
+import { CANVAS_FACE_SORT_CAP, CANVAS_PICK_PX, CANVAS_SOLID_TRI_CAP } from "../tuning.js";
 
 const BUCKETS = 16;
-const PICK_PX = 7;
-// painter's-algorithm solids get too slow past this many triangles; lines are drawn instead
-const SOLID_TRI_CAP = 60000;
-// past this many faces, faces are filled translucent by colour bucket without depth sorting
-const FACE_SORT_CAP = 120000;
 const COMPONENTS = { magnitude: 0, mag: 0, x: 1, ux: 1, y: 2, uy: 2, z: 3, uz: 3, scalar: 4, envelope: 4 };
 
 /** @returns {import("./renderer.js").Renderer} */
@@ -200,7 +196,7 @@ export function createCanvas2dRenderer(canvas: HTMLCanvasElement, callbacks: Ren
     const style = opts.style ?? "both";
 
     if (P.length !== 2 * g.n) ((P = new Float32Array(2 * g.n)), (P0 = new Float32Array(2 * g.n)));
-    solidsActive = !!(opts.solids && g.solids) && triangleCount <= SOLID_TRI_CAP;
+    solidsActive = !!(opts.solids && g.solids) && triangleCount <= CANVAS_SOLID_TRI_CAP;
     cam.project(camera, W, H, g.coords, disp, frame.scale, P);
     deformedWorld(disp);
     ctx.lineJoin = "round";
@@ -296,7 +292,7 @@ export function createCanvas2dRenderer(canvas: HTMLCanvasElement, callbacks: Ren
     let count = 0;
     for (let e = 0; e < g.ne; e++) if (!skip(e)) count += s.triStart[e + 1] - s.triStart[e];
     if (!count) return;
-    if (count > FACE_SORT_CAP) {
+    if (count > CANVAS_FACE_SORT_CAP) {
       ctx.globalAlpha = theme.dark ? 0.3 : 0.25;
       const nb = ramp ? BUCKETS : 1;
       for (let b = 0; b < nb; b++) {
@@ -571,7 +567,7 @@ export function createCanvas2dRenderer(canvas: HTMLCanvasElement, callbacks: Ren
     if (!g || P.length !== 2 * g.n) return null;
     const s = g.s;
     let best = -1,
-      bd = PICK_PX * PICK_PX;
+      bd = CANVAS_PICK_PX * CANVAS_PICK_PX;
     for (let i = 0; i < g.n; i++) {
       if (!g.nodeOn[i]) continue;
       const dx = P[2 * i] - x,
@@ -590,7 +586,7 @@ export function createCanvas2dRenderer(canvas: HTMLCanvasElement, callbacks: Ren
       }
     }
     let be = -1;
-    bd = PICK_PX * PICK_PX;
+    bd = CANVAS_PICK_PX * CANVAS_PICK_PX;
     const near = (e, arr, start) => {
       for (let q = start[e]; q < start[e + 1]; q++) {
         const i = arr[2 * q],
@@ -813,7 +809,7 @@ export function createCanvas2dRenderer(canvas: HTMLCanvasElement, callbacks: Ren
 
   return {
     kind: "canvas2d",
-    solidLimitExceeded: () => !!geom?.solids && triangleCount > SOLID_TRI_CAP,
+    solidLimitExceeded: () => !!geom?.solids && triangleCount > CANVAS_SOLID_TRI_CAP,
     stats: () => ({ kind: "canvas2d", prepareMs: 0, uploadMs: 0, firstDrawMs: 0, lastDrawMs, drawCalls: 0 }),
     async measure() {
       cancelAnimationFrame(pending);

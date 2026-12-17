@@ -11,6 +11,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import bench_metrics
+import benchmark_policy
 
 
 @dataclass(frozen=True)
@@ -224,13 +225,13 @@ def main() -> int:
     parser.add_argument(
         "--max-regression-pct",
         type=float,
-        default=5.0,
+        default=benchmark_policy.SUMMARY_MAX_REGRESSION_PCT,
         help="Maximum allowed regression percentage before failing.",
     )
     parser.add_argument(
         "--min-regression-us",
         type=float,
-        default=0.0,
+        default=benchmark_policy.SUMMARY_MIN_REGRESSION_US,
         help="Ignore regressions smaller than this absolute timing delta in microseconds.",
     )
     parser.add_argument(

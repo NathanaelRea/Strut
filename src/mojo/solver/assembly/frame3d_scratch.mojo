@@ -10,7 +10,7 @@ and `invalidate_frame3d_assembly_load_cache` clear them together with `main`, so
 drivers treat this as one object.
 """
 
-from heuristics import FRAME3D_MINIMUM_WORK
+from tuning.assembly import FRAME3D_MINIMUM_WORK
 from std.collections import List
 
 from elements import (

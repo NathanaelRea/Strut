@@ -1,6 +1,7 @@
 // Recent runs from the backend's run list: switch which run is displayed, rerun one.
 import * as ui from "../../ui/index.js";
 import { scriptName } from "./util.js";
+import { CLOCK_TICK_MS } from "../../tuning.js";
 
 const WORD = {
   "completed-with-failures": "Completed with failed calls",
@@ -275,7 +276,7 @@ export function createHistory(app, { onRerun, onChange }) {
       if (active)
         clockTimer = window.setTimeout(() => {
           if (!el.hidden) self.paint(app.getState());
-        }, 1000);
+        }, CLOCK_TICK_MS);
       paintRows();
       const policy = res.retention,
         candidate = policy?.wouldEvict ?? s.capture.plan.data?.retention?.wouldEvict;

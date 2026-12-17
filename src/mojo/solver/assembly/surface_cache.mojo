@@ -1,4 +1,4 @@
-from heuristics import (
+from tuning.assembly import (
     SURFACE_BATCH_MATRIX_ENTRIES,
     SURFACE_BATCH_SIZE,
     SURFACE_MATRIX_WORK_DIVISOR,

@@ -84,7 +84,7 @@ Append padded slot counts to override the default size sweep.
 
 ```bash
 uv run scripts/gpu_guard.py -- uv run mojo --fp-mode contract=off \
-    -I src/mojo -I src/mojo/gpu_targets/device \
+    -I "$(uv run scripts/mojo_target.py)" -I src/mojo -I src/mojo/gpu_targets/device \
     benchmark/gpu/fibers/crossover.mojo 48 8 2 8 012
 ```
 

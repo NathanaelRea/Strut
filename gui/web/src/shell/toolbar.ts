@@ -3,6 +3,7 @@ import { dirty } from "./edits.js";
 import * as ui from "../ui/index.js";
 import { isLive, backgroundRun } from "../state/app.js";
 import { watch, clock, splitPath } from "./util.js";
+import { RUN_CLOCK_MS } from "../tuning.js";
 
 // Top toolbar: product mark, open script, run controls, run status, command search, settings.
 const RUN_PRESETS = [
@@ -436,7 +437,7 @@ export function buildToolbar(app: App, shell) {
         runState.hidden = !s.script;
         // is-live hides the status text; a background run keeps its label visible.
         runState.classList.toggle("is-live", live && !bg);
-        if (live && !timer) timer = window.setInterval(tick, 100);
+        if (live && !timer) timer = window.setInterval(tick, RUN_CLOCK_MS);
         if (!live && timer) {
           clearInterval(timer);
           timer = 0;

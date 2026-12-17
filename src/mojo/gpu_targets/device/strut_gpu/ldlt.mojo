@@ -1,6 +1,6 @@
 """Numeric LDLᵀ on a Mojo device, using the CPU solver's packed supernodes."""
 
-from heuristics import (
+from tuning.gpu import (
     GPU_LDLT_THREADS as _THREADS,
     GPU_LDLT_UPDATE_COLUMNS as _UPDATE_COLUMNS,
     GPU_LDLT_PIVOTS as _PIVOTS,

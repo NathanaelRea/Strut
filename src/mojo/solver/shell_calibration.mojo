@@ -5,7 +5,8 @@ Model1 supplies the two section geometries and the layer count distribution.
 Only the standalone benchmark repeats trials to time individual transfer phases.
 """
 
-from heuristics import (
+from tuning.calibration import (
+    SHELL_CALIBRATION_TOLERANCE,
     SHELL_CALIBRATION_POINTS_PER_WORKER,
     SHELL_CALIBRATION_WARMUP,
     SHELL_CALIBRATION_STEPS,
@@ -34,7 +35,6 @@ from solver.parallel import strut_parallelize, unsafe_untrack
 from solver.threads import element_worker_count
 
 comptime _GROUPS = 2
-comptime _TOLERANCE = 1e-9
 # Layer material codes: ConcreteS, or the index of a Steel02 definition.
 comptime _CONCRETE = -1
 comptime _STEEL_400 = 0
@@ -316,7 +316,7 @@ def _compare(
             var value = output[unsafe_offset=base + k]
             var scale = stress_scale if k < 6 else tangent_scale
             var error = abs(value - expected[base + k]) / scale
-            if not isfinite(value) or not error < _TOLERANCE:
+            if not isfinite(value) or not error < SHELL_CALIBRATION_TOLERANCE:
                 mismatches += 1
             if error > worst:
                 worst = error

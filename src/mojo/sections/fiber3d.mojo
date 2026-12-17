@@ -1,8 +1,8 @@
-from heuristics import (
+from tuning.assembly import FIBER3D_WORK_PER_WORKER
+from tuning.memory import (
     FIBER_HISTORY_CACHE_FRACTION_NUMERATOR,
     FIBER_HISTORY_CACHE_FRACTION_DENOMINATOR,
     DEFAULT_FIBER_HISTORY_CACHE_BYTES,
-    FIBER3D_WORK_PER_WORKER,
 )
 from sections.fiber_compact_history import (
     CompactKind,

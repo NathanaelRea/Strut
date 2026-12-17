@@ -7,6 +7,7 @@ import { isLive } from "../../state/app.js";
 import { analysisStages, stageAt } from "../../state/adaptive.js";
 import { buildAxis, frameAt, bufferedRanges, FALLBACK_FPS } from "./axis.js";
 import { SPEEDS, COMPONENTS, hasFrames, togglePlay, goEnd, isAdvancing } from "./actions.js";
+import { BUFFER_HIDE_MS, PLAYHEAD_BUFFER_SHOW_MS } from "../../tuning.js";
 
 const speedOptions = SPEEDS.map((v) => ({
   value: v,
@@ -393,7 +394,7 @@ export function mountTransport(root, app) {
       if (buffering !== spinning)
         bufferTimer = setTimeout(
           () => frameOut.classList.toggle("is-buffering", (spinning = buffering)),
-          buffering ? 150 : 400,
+          buffering ? PLAYHEAD_BUFFER_SHOW_MS : BUFFER_HIDE_MS,
         );
     }
   }

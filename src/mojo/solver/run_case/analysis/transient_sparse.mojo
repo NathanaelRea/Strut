@@ -23,9 +23,7 @@ the others, so the residual and K_eff skip both arrays: a listed slot uses its
 stored values, and every other slot uses the same products formed with +0.0.
 """
 
-from heuristics import (
-    TRANSIENT_NNZ_PER_WORKER,
-)
+from tuning.sparse import TRANSIENT_NNZ_PER_WORKER
 from std.collections import Array, List
 from std.sys import simd_width_of
 from std.memory import bitcast

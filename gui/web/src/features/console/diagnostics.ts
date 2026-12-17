@@ -4,9 +4,9 @@
 import * as ui from "../../ui/index.js";
 import type { DiagnosticEvent, DiagnosticsQuery, DiagnosticsPage } from "../../contract.js";
 import { scriptName, samePath } from "./util.js";
+import { DIAGNOSTICS_SEARCH_MS } from "../../tuning.js";
 
 export const DIAGNOSTICS_PAGE = 50;
-const SEARCH_DELAY = 200;
 
 const KIND_WORD = { open: "Open", inspection: "Inspection", run: "Run" };
 const STATUS_WORD = { success: "Succeeded", failed: "Failed", cancelled: "Cancelled", running: "Running" };
@@ -153,7 +153,7 @@ export function createDiagnostics(app, { onChange }: { onChange?: () => void } =
     label: "Search diagnostics",
     onInput: (v) => {
       if (searchTimer) clearTimeout(searchTimer);
-      searchTimer = setTimeout(() => show({ q: v.trim() }), SEARCH_DELAY);
+      searchTimer = setTimeout(() => show({ q: v.trim() }), DIAGNOSTICS_SEARCH_MS);
     },
     onChange: (v) => {
       if (searchTimer) clearTimeout(searchTimer);

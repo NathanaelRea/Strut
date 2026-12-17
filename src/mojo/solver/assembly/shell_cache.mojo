@@ -1,6 +1,6 @@
 """Geometry and workspace owned by one loaded model."""
 
-from heuristics import (
+from tuning.assembly import (
     SHELL_ASD_TRIANGLE_WORK,
     SHELL_BATCH_SIZE,
     SHELL_ELASTIC_FORCE_MINIMUM_WORK,

@@ -42,6 +42,7 @@ export interface MenuButtonProps<Item> extends ButtonProps {
 import { h, cx, clear, layer, place, listen, disposer } from "./dom.js";
 import { icon } from "./icons.js";
 import { createKbd, createButton } from "./controls.js";
+import { SUBMENU_DELAY_MS, TYPEAHEAD_RESET_MS } from "../tuning.js";
 
 /**
  * createMenu({ items, onSelect(item), onClose(), minWidth, role: "menu"|"listbox", label })
@@ -71,8 +72,8 @@ export function createMenu<Item extends MenuItem = MenuItem>(props: MenuProps<It
       setActive(i, false);
       clearTimeout(subTimer);
       const item = itemAt(i);
-      if (item?.items) subTimer = window.setTimeout(() => openSub(i, false), 160);
-      else subTimer = window.setTimeout(closeSub, 160);
+      if (item?.items) subTimer = window.setTimeout(() => openSub(i, false), SUBMENU_DELAY_MS);
+      else subTimer = window.setTimeout(closeSub, SUBMENU_DELAY_MS);
     }
   });
   el.addEventListener("click", (e) => {
@@ -208,7 +209,7 @@ export function createMenu<Item extends MenuItem = MenuItem>(props: MenuProps<It
     } else if (k.length === 1 && /\S/.test(k)) {
       clearTimeout(typeTimer);
       typeBuf += k.toLowerCase();
-      typeTimer = window.setTimeout(() => (typeBuf = ""), 600);
+      typeTimer = window.setTimeout(() => (typeBuf = ""), TYPEAHEAD_RESET_MS);
       const i = rows.findIndex(
         (r) => !r._item.disabled && String(r._item.label).toLowerCase().startsWith(typeBuf),
       );

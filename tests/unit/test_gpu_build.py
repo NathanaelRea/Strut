@@ -256,6 +256,8 @@ def test_gpu_wheel_source_closure(tmp_path):
     assert (sources / "strut_shells.mojo").is_file()
     assert (sources / "sections/steel02_simd.mojo").is_file()
     assert (sources / "sections/concrete_simd.mojo").is_file()
+    for name in ("__init__.mojo", "gpu.mojo", "memory.mojo", "calibration.json"):
+        assert (sources / "tuning" / name).is_file()
     assert not (sources / "materials").exists()
 
 

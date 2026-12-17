@@ -11,6 +11,8 @@ from math import isfinite
 from pathlib import Path
 from time import monotonic, sleep
 
+from . import _resources as resources
+
 
 def default_database_path() -> Path:
     data_home = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
@@ -189,7 +191,7 @@ class Database:
     def _enable_wal(db: sqlite3.Connection):
         # SQLite can return SQLITE_BUSY immediately when two processes try to
         # switch journaling modes at once, despite the connection timeout.
-        deadline = monotonic() + 10
+        deadline = monotonic() + resources.SQLITE_BUSY_TIMEOUT_SECONDS
         while True:
             try:
                 if db.execute("PRAGMA journal_mode = WAL").fetchone()[0] != "wal":
@@ -201,14 +203,16 @@ class Database:
                     or monotonic() >= deadline
                 ):
                     raise
-                sleep(0.025)
+                sleep(resources.SQLITE_WAL_RETRY_INTERVAL_SECONDS)
             else:
                 return
 
     @contextmanager
     def _connect(self, *, write: bool = False, initialize: bool = False):
         filename = self.path.as_uri() + "?mode=ro" if self.read_only else self.path
-        db = sqlite3.connect(filename, uri=self.read_only, timeout=10)
+        db = sqlite3.connect(
+            filename, uri=self.read_only, timeout=resources.SQLITE_BUSY_TIMEOUT_SECONDS
+        )
         db.row_factory = sqlite3.Row
         try:
             db.execute("PRAGMA foreign_keys = ON")

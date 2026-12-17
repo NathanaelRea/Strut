@@ -65,7 +65,7 @@ Strut is experimental. Validate results against a known solution before relying 
 
 ## Performance
 
-[Solver heuristics](src/mojo/heuristics.mojo) collects the thresholds for parallel work, sparse solver selection, caching, and hybrid CPU/GPU calibration. The Python launcher reads the shared defaults from the same file. Measured calibration results stay in the local GPU cache, normally under `~/.cache/strut/gpu/`.
+[Tuning guide](src/mojo/tuning/README.md) covers solver thresholds, shared CPU/GPU calibration defaults, resource limits, GUI settings and benchmark policy. Measured calibration results stay in the local GPU cache, normally under `~/.cache/strut/gpu/`.
 
 <!-- readme-benchmark-performance:start -->
 On a 162,624-DOF tower, 10 gravity steps and 0.6 seconds of shaking took **8.96 seconds** on 8 threads versus **1,093.9 seconds** in OpenSees. The [experimental hybrid solver](docs/gpu.md) took **7.28 seconds** with a Radeon RX 9070 XT, 8 CPU workers for assembly and 12 for factorization. At tight tolerances, the tower and both frame models [matched OpenSees within 10 parts per million](benchmark/README.md#do-the-large-models-match-opensees).

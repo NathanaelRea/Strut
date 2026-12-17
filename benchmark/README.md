@@ -822,7 +822,7 @@ the GPU factorizer; set `STRUT_REPLAY_GPU=1` and run through the guard to
 replay on the GPU.
 
 ```bash
-uv run mojo build -I src/mojo -I src/mojo/gpu_targets/device -I benchmark/gpu \
+uv run mojo build -I "$(uv run scripts/mojo_target.py)" -I src/mojo -I src/mojo/gpu_targets/device -I benchmark/gpu \
     benchmark/gpu/replay_ldlt.mojo -o benchmark/.tmp/replay/replay_ldlt
 uv run benchmark/.tmp/replay/replay_ldlt benchmark/.tmp/replay/megatall.bin 8 equilibrate gmres
 STRUT_REPLAY_GPU=1 uv run scripts/gpu_guard.py -- \

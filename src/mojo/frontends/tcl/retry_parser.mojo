@@ -1,4 +1,7 @@
-from heuristics import TCL_RETRY_BODY_CACHE_LIMIT, TCL_RETRY_BRANCH_CACHE_LIMIT
+from tuning.execution import (
+    TCL_RETRY_BODY_CACHE_LIMIT,
+    TCL_RETRY_BRANCH_CACHE_LIMIT,
+)
 
 # Inspect retry branches without evaluating their commands.
 comptime STEP_RETRY_PARSER = """

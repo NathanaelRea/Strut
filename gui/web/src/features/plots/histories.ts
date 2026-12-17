@@ -48,6 +48,7 @@ import {
   shownFrame,
 } from "./series.js";
 import { openRecorderDialog } from "./recorder.js";
+import { LIVE_SERIES_POLL_MS } from "../../tuning.js";
 
 const { h } = ui;
 
@@ -1058,7 +1059,7 @@ export function createHistories(app, { prefs, savePrefs }) {
         void refreshCaptured();
         for (const spec of app.getState().plots.series)
           if (spec.kind === "output") void app.loadSeries(spec.id, true);
-      }, 2000);
+      }, LIVE_SERIES_POLL_MS);
     if (!live && liveTimer) {
       clearInterval(liveTimer);
       liveTimer = null;

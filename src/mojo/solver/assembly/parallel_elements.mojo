@@ -21,7 +21,7 @@ Two rules keep it that way:
   that every worker invalidates together.
 """
 
-from heuristics import PIPELINE_CHUNKS_PER_WORKER
+from tuning.parallel import PIPELINE_CHUNKS_PER_WORKER
 from solver.parallel import strut_parallelize, strut_parallelize_overlapped, unsafe_untrack
 from std.atomic import Atomic, Ordering
 from std.collections import List

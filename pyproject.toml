@@ -84,5 +84,5 @@ include = ["strut", "strut.*", "strut_gui", "strut_gui.*"]
 namespaces = false
 
 [tool.setuptools.package-data]
-strut = ["_native.so", "strut", "lib/*.so", "lib/tcl9.0/**/*", "gpu_src/**/*.mojo"]
+strut = ["_native.so", "strut", "lib/*.so", "lib/tcl9.0/**/*", "gpu_src/**/*.mojo", "gpu_src/tuning/calibration.json"]
 strut_gui = ["engine/*.tcl", "web/dist/**/*"]

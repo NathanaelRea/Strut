@@ -1,4 +1,8 @@
-from heuristics import CONTINUUM_BATCH_SIZE, CONTINUUM_MINIMUM_WORK, CONTINUUM_NONLINEAR_POINT_WORK
+from tuning.assembly import (
+    CONTINUUM_BATCH_SIZE,
+    CONTINUUM_MINIMUM_WORK,
+    CONTINUUM_NONLINEAR_POINT_WORK,
+)
 from elements.iga_shell import IGAShellInput
 from elements.pfem2d import PFEMTriangle
 from sections.nd_fiber import NDFiberSection

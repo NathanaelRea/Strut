@@ -392,3 +392,25 @@ def test_wheel_and_checkout_share_calibration_defaults(tmp_path):
 
     stage_gpu_sources(tmp_path)
     assert calibration._calibration_defaults(tmp_path) == calibration.tuning
+
+
+def test_build_uses_shared_defaults_and_refreshes_changes(tmp_path):
+    from scripts.mojo_target import CALIBRATION_DEFAULTS, calibration_module
+
+    policy = tmp_path / "calibration.json"
+    data = json.loads(CALIBRATION_DEFAULTS.read_text())
+    policy.write_text(json.dumps(data))
+    target = calibration_module(policy, tmp_path / "out") / "calibration_defaults.mojo"
+    assert (
+        f"comptime GPU_FIBER_MAX_SLOTS = {calibration.tuning.GPU_FIBER_MAX_SLOTS}"
+        in target.read_text()
+    )
+    data["HYBRID_PREFIX_PERCENTAGES"] = [12, 20]
+    policy.write_text(json.dumps(data))
+    calibration_module(policy, target.parent)
+    assert "comptime HYBRID_PREFIX_PERCENTAGES = (12, 20)" in target.read_text()
+
+    data["HYBRID_PREFIX_PERCENTAGES"] = [0, 100]
+    policy.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="HYBRID_PREFIX_PERCENTAGES"):
+        calibration_module(policy, target.parent)

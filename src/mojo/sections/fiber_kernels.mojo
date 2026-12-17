@@ -1,4 +1,4 @@
-from heuristics import FIBER_MEMCPY_MIN_ELEMENTS
+from tuning.memory import FIBER_MEMCPY_MIN_ELEMENTS
 from std.algorithm import vectorize
 from std.collections import List
 from std.sys import align_of, size_of

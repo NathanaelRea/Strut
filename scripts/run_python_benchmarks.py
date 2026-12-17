@@ -15,6 +15,7 @@ from pathlib import Path
 from statistics import mean, median
 from tempfile import TemporaryDirectory
 
+import benchmark_policy
 from json_to_tcl import emit_case
 from opensees_script_writer import PythonWriter
 from python_benchmark_models import MODELS
@@ -67,7 +68,15 @@ SUMMARY_COLUMNS = (
 
 
 def run_case(
-    case, warmup, repeat, env, engines, *, source=None, timeout=60, mpi_launcher=None
+    case,
+    warmup,
+    repeat,
+    env,
+    engines,
+    *,
+    source=None,
+    timeout=benchmark_policy.PYTHON_TIMEOUT_SECONDS,
+    mpi_launcher=None,
 ):
     options = {"env": env, "timeout": timeout, "mpi_launcher": mpi_launcher}
     capture_name = f"json:{case}" if source else case
@@ -202,7 +211,10 @@ def main():
         help="Select a corpus case, source example (source_*), or solver JSON path. Repeatable.",
     )
     parser.add_argument(
-        "--timeout", type=float, default=60, help="Seconds per engine and trial."
+        "--timeout",
+        type=float,
+        default=benchmark_policy.PYTHON_TIMEOUT_SECONDS,
+        help="Seconds per engine and trial.",
     )
     parser.add_argument(
         "--benchmark-suite",
@@ -214,8 +226,8 @@ def main():
         type=Path,
         help="Use this MPICH-compatible mpiexec for the two-rank truss cases.",
     )
-    parser.add_argument("--repeat", type=int, default=3)
-    parser.add_argument("--warmup", type=int, default=1)
+    parser.add_argument("--repeat", type=int, default=benchmark_policy.PYTHON_REPEAT)
+    parser.add_argument("--warmup", type=int, default=benchmark_policy.PYTHON_WARMUP)
     parser.add_argument("--threads", choices=("1", "8", "default"), default="1")
     parser.add_argument("--engine", choices=("both", *ENGINES), default="both")
     parser.add_argument(

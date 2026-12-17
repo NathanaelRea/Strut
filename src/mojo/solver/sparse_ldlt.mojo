@@ -24,16 +24,18 @@ CPU results do not depend on the thread count. GPU updates can sum in a differen
 at a time.
 """
 
-from heuristics import (
+from calibration_defaults import HYBRID_PREFIX_PERCENTAGES
+from tuning.calibration import (
+    HYBRID_FULL_SEARCH_LIMIT,
+    HYBRID_TRIAL_WARMUP,
+)
+from tuning.sparse import (
     LDLT_RCM_INSERTION_SORT_LIMIT,
     LDLT_AMD_SQRT_MULTIPLIER,
     LDLT_AMD_SQRT_FLOOR,
     LDLT_AMD_MEAN_FLOOR,
     LDLT_PARK_SPINS,
     LDLT_CLOCK_CHECK_SPINS,
-    HYBRID_FULL_SEARCH_LIMIT,
-    HYBRID_TRIAL_WARMUP,
-    HYBRID_PREFIX_PERCENTAGES,
     LDLT_ROWS_PER_LANE,
     LDLT_CRITICAL_PATH_NUMERATOR,
     LDLT_CRITICAL_PATH_DENOMINATOR,

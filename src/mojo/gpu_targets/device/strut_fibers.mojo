@@ -27,7 +27,10 @@ Each state field occupies `n = count * stride` slots, addressed by
   occupy 32 bytes per instance after the fiber fields.
 """
 
-from heuristics import GPU_FIBER_THREADS as _THREADS, GPU_FIBER_LANES as _LANES
+from tuning.gpu import (
+    GPU_FIBER_THREADS as _THREADS,
+    GPU_FIBER_LANES as _LANES,
+)
 from max.gpu import block_dim, block_idx, thread_idx
 from std.os import abort
 from max.gpu.host import DeviceBuffer, DeviceContext

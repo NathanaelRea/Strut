@@ -5,7 +5,8 @@ size gets fresh device state and a matching CPU section. Timings exclude
 allocation and parity checks but include transfers, commit and synchronization.
 """
 
-from heuristics import (
+from tuning.calibration import (
+    FIBER_CALIBRATION_TOLERANCE,
     FIBER_CALIBRATION_WARMUP,
     FIBER_CALIBRATION_STEPS,
     FIBER_CALIBRATION_SECTION_SIZE,
@@ -15,7 +16,7 @@ from std.collections import List
 from std.math import isfinite
 from solver.threads import solver_thread_count
 from std.time import perf_counter_ns
-from heuristics import GPU_FIBER_LANES
+from tuning.gpu import GPU_FIBER_LANES
 from materials import UniMaterialDef
 from sections.fiber2d import FiberCell
 from sections.fiber3d import (
@@ -32,7 +33,6 @@ from strut_fibers import FiberDevice
 from tag_types import UniMaterialTypeTag
 
 comptime _SUMS = 9
-comptime _TOLERANCE = 1e-9
 
 
 def _family_name(family: Int) -> String:
@@ -214,7 +214,7 @@ def measure_fiber_case(
         for k in range(_SUMS * count):
             var value = gpu.output[k]
             var error = abs(value - expected[k]) / max(1.0, abs(expected[k]))
-            if not isfinite(value) or not error < _TOLERANCE:
+            if not isfinite(value) or not error < FIBER_CALIBRATION_TOLERANCE:
                 mismatches += 1
             if error > worst:
                 worst = error
@@ -255,7 +255,7 @@ def measure_fiber_case(
         for k in range(_SUMS * count):
             var value = gpu.output[k]
             var error = abs(value - expected[k]) / max(1.0, abs(expected[k]))
-            if not isfinite(value) or not error < _TOLERANCE:
+            if not isfinite(value) or not error < FIBER_CALIBRATION_TOLERANCE:
                 mismatches += 1
             worst = max(worst, error)
         gpu.revert()

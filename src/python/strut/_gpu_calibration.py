@@ -14,26 +14,17 @@ import os
 import subprocess
 import sys
 import tempfile
-from ast import literal_eval
 from pathlib import Path
 from statistics import geometric_mean, median
 from types import SimpleNamespace
 
 
 def _calibration_defaults(package: Path) -> SimpleNamespace:
-    """Read shared literal defaults from the wheel's Mojo sources or the checkout."""
-    source = package / "gpu_src/heuristics.mojo"
+    """Use the same defaults as the solver build, in a wheel or checkout."""
+    source = package / "gpu_src/tuning/calibration.json"
     if not source.is_file():
-        source = package.parents[1] / "mojo/heuristics.mojo"
-    text = source.read_text(encoding="utf-8")
-    start = text.index("# BEGIN PYTHON EXPORT")
-    end = text.index("# END PYTHON EXPORT", start)
-    defaults = {}
-    for line in text[start:end].splitlines():
-        if line.startswith("comptime "):
-            name, value = line.removeprefix("comptime ").split(" = ", 1)
-            defaults[name] = literal_eval(value)
-    return SimpleNamespace(**defaults)
+        source = package.parents[1] / "mojo/tuning/calibration.json"
+    return SimpleNamespace(**json.loads(source.read_text(encoding="utf-8")))
 
 
 tuning = _calibration_defaults(Path(__file__).resolve().parent)
@@ -320,7 +311,11 @@ def _tune(
 def _tree_workers(workers: int, candidates: list[int]) -> str:
     ordered = sorted(candidates)
     index = ordered.index(workers)
-    neighbors = ordered[max(0, index - 1) : index] + ordered[index + 1 : index + 2]
+    radius = tuning.HYBRID_TREE_NEIGHBORS_PER_SIDE
+    neighbors = (
+        ordered[max(0, index - radius) : index]
+        + ordered[index + 1 : index + 1 + radius]
+    )
     return ",".join(map(str, [workers, *neighbors]))
 
 
@@ -343,6 +338,7 @@ def _machine(host: Path) -> dict:
         # Policy changes can select a different plan with the same binary.
         "tuning": {
             "worker_slack": tuning.HYBRID_WORKER_SLACK,
+            "tree_neighbors": tuning.HYBRID_TREE_NEIGHBORS_PER_SIDE,
             "prefix_percentages": list(tuning.HYBRID_PREFIX_PERCENTAGES),
             "min_speedup": tuning.GPU_MIN_SPEEDUP,
             "shell_min_speedup": tuning.GPU_SHELL_MIN_SPEEDUP,

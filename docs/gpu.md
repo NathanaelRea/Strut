@@ -381,9 +381,9 @@ response terms through strain reversals and rejected trials. Set `STRUT_GPU_GRAP
 
 ```bash
 HIP_VISIBLE_DEVICES=0 uv run scripts/gpu_guard.py -- uv run mojo \
-    -D ASSERT=safe --fp-mode contract=off -I src/mojo \
+    -D ASSERT=safe --fp-mode contract=off -I "$(uv run scripts/mojo_target.py)" -I src/mojo \
     -I src/mojo/gpu_targets/device benchmark/gpu/check_ldlt.mojo
 HIP_VISIBLE_DEVICES=0 uv run scripts/gpu_guard.py -- uv run mojo \
-    -D ASSERT=safe --fp-mode contract=off -I src/mojo \
+    -D ASSERT=safe --fp-mode contract=off -I "$(uv run scripts/mojo_target.py)" -I src/mojo \
     -I src/mojo/gpu_targets/device benchmark/gpu/check_steel.mojo
 ```

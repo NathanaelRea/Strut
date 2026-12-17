@@ -1,6 +1,6 @@
 """Worker-local kernel buffers and staged results for 2D fiber frames."""
 
-from heuristics import FRAME2D_MINIMUM_WORK
+from tuning.assembly import FRAME2D_MINIMUM_WORK
 from elements import (
     ForceBeamColumn2dScratch,
     reset_force_beam_column2d_scratch,

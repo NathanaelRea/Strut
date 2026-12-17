@@ -1,4 +1,4 @@
-from heuristics import SESSION_POLL_DELAY_NS
+from tuning.execution import SESSION_POLL_DELAY_NS
 from std.atomic import Atomic, Ordering
 from std.ffi import external_call
 from std.memory.alloc import unsafe_alloc

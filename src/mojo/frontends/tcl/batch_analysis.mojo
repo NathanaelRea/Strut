@@ -1,4 +1,7 @@
-from heuristics import TCL_RETRY_MAX_STEPS, TCL_RETRY_STEP_MARGIN
+from tuning.execution import (
+    TCL_RETRY_MAX_STEPS,
+    TCL_RETRY_STEP_MARGIN,
+)
 from std.ffi import external_call
 from frontends.opensees.host import BatchStepOptions
 from std.math import isfinite

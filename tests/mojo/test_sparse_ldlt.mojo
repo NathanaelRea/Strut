@@ -1,4 +1,7 @@
-from heuristics import LDLT_PIVOT_BLOCK, LDLT_TILE_ROWS
+from tuning.sparse import (
+    LDLT_PIVOT_BLOCK,
+    LDLT_TILE_ROWS,
+)
 from std.atomic import Atomic, Ordering
 from std.math import fma, inf, nan
 from std.tempfile import TemporaryDirectory

@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from scripts.mojo_target import mojo_include_args
+
 
 @pytest.mark.self_compiling_mojo
 def test_analysis_profile_events(tmp_path):
@@ -17,8 +19,7 @@ def test_analysis_profile_events(tmp_path):
             "mojo",
             "-D",
             f"ASSERT={os.environ.get('STRUT_MOJO_ASSERT', 'none')}",
-            "-I",
-            "src/mojo",
+            *mojo_include_args(),
             "tests/mojo/test_analysis_profile.mojo",
         ],
         cwd=root,

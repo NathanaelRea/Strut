@@ -430,7 +430,9 @@ Import rules, enforced by `check_seams.py`:
 
 Python (`strut_gui/`):
 
-- `domain.py` imports nothing from the package and does no I/O.
+- `tuning.py` holds policy thresholds (recording warnings, polling, time limits) as plain constants. It imports
+  nothing from the package, and every module may import it.
+- `domain.py` imports only `tuning` from the package and does no I/O.
 - Engine modules may import each other and `domain`.
 - `workspace.py` uses `domain`, `telemetry`, `projects`, `section_plane` and the `Engine` protocol. It never imports a
   concrete adapter, `subprocess` or `http`.
@@ -443,6 +445,7 @@ Browser (`web/src/`):
 | --- | --- | --- |
 | `main.ts` | composition root; the only file that names Api adapters and the feature list | anything |
 | `contract.ts` | types for the HTTP contract and the `Api` interface | nothing |
+| `tuning.ts` | rendering and interaction thresholds, polling intervals and delays, as plain constants | nothing; every module may import it |
 | `api/` | `http.ts`, `mock.ts` | `contract.ts` |
 | `state/` | app state, actions, frame cache, command registry. No DOM, no `fetch`; the `Api` is injected | `contract.ts` |
 | `ui/` | component kit: DOM only, no app state | `ui/` |

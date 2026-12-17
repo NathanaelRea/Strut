@@ -11,6 +11,7 @@ import { bounds, nodeElements, meshProfile } from "../../state/derived.js";
 import { createViewportToolbar } from "./toolbar.js";
 import { createDisplayPresets } from "./presets.js";
 import { createLegend, createTooltip, statusText, quantityName } from "./readouts.js";
+import { BUFFER_HIDE_MS, BUFFER_SHOW_MS } from "../../tuning.js";
 
 const COMPONENT = { magnitude: "magnitude", x: "x", y: "y", z: "z", ux: "x", uy: "y", uz: "z" };
 const STYLES = ["wireframe", "shaded", "both"];
@@ -645,12 +646,18 @@ function mount(root, app) {
       clearTimeout(pendingHide);
       pendingHide = 0;
       if (!pendingOn && !pendingShow)
-        pendingShow = window.setTimeout(() => ((pendingShow = 0), (pendingOn = true), repaint()), 250);
+        pendingShow = window.setTimeout(
+          () => ((pendingShow = 0), (pendingOn = true), repaint()),
+          BUFFER_SHOW_MS,
+        );
     } else {
       clearTimeout(pendingShow);
       pendingShow = 0;
       if (pendingOn && !pendingHide)
-        pendingHide = window.setTimeout(() => ((pendingHide = 0), (pendingOn = false), repaint()), 400);
+        pendingHide = window.setTimeout(
+          () => ((pendingHide = 0), (pendingOn = false), repaint()),
+          BUFFER_HIDE_MS,
+        );
     }
     return pendingOn;
   }

@@ -8,7 +8,10 @@ it could hold up a queue that batch needs. The caller's chunk 0 may, and then
 passes `first_worker` past the queues the outer batch keeps busy.
 """
 
-from heuristics import BULK_MIN_ELEMENTS, BULK_ELEMENTS_PER_WORKER
+from tuning.parallel import (
+    BULK_MIN_ELEMENTS,
+    BULK_ELEMENTS_PER_WORKER,
+)
 from solver.threads import solver_thread_count
 from std.memory import unsafe_memcpy, unsafe_memset_zero
 from std.runtime import parallelism_level

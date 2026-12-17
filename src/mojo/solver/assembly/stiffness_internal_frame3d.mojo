@@ -1,8 +1,10 @@
-from heuristics import (
+from calibration_defaults import GPU_FIBER_MAX_SLOTS
+from tuning.assembly import (
     FRAME3D_BASE_WORK,
     FRAME3D_BATCH,
+)
+from tuning.gpu import (
     GPU_FIBER_MAX_GROUP_STRIDE,
-    GPU_FIBER_MAX_SLOTS,
     GPU_FIBER_LANES,
 )
 from solver.assembly.pipe_loads import pipe_member_loads

@@ -1,7 +1,7 @@
 import subprocess
 from pathlib import Path
 
-from scripts.mojo_target import mojo_build_args, mojo_target_args
+from scripts.mojo_target import mojo_build_args, mojo_include_args, mojo_target_args
 
 import pytest
 
@@ -17,8 +17,7 @@ def test_fiber_trial_cache_tracks_instance_and_history():
             "mojo",
             *mojo_target_args(),
             *mojo_build_args(),
-            "-I",
-            str(root / "src/mojo"),
+            *mojo_include_args(),
             str(root / "tests/mojo/test_fiber_trial.mojo"),
         ],
         cwd=root,

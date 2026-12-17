@@ -8,7 +8,7 @@ global list, which the point indexes, so they commit, revert and record as
 before.
 """
 
-from heuristics import SHELL_REBAR_SLOTS_PER_WORKER
+from tuning.assembly import SHELL_REBAR_SLOTS_PER_WORKER
 from std.collections import List
 from std.memory import bitcast
 from std.os import abort

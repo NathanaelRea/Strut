@@ -1,10 +1,13 @@
 """Time sparse factor/solve cycles and sustained CPU memory copies."""
 
-from heuristics import (
-    BANDWIDTH_CALIBRATION_ALIGNMENT,
-    BANDWIDTH_CALIBRATION_COUNT,
+from calibration_defaults import (
     BANDWIDTH_CALIBRATION_STEPS,
     HYBRID_CALIBRATION_STEPS,
+)
+from tuning.calibration import (
+    HYBRID_RESIDUAL_TOLERANCE,
+    BANDWIDTH_CALIBRATION_ALIGNMENT,
+    BANDWIDTH_CALIBRATION_COUNT,
     HYBRID_CALIBRATION_WARMUP,
 )
 from std.memory import unsafe_memcpy
@@ -43,7 +46,7 @@ def calibrate_hybrid(shape: Tuple[Int, Int, Int, Int], diaphragms: Bool = False)
         var elapsed = perf_counter_ns() - start
         if step >= HYBRID_CALIBRATION_WARMUP:
             print("hybrid", workers, solver._gpu_end, elapsed)
-    if not relative_residual(matrix, x, rhs) < 1e-10:
+    if not relative_residual(matrix, x, rhs) < HYBRID_RESIDUAL_TOLERANCE:
         raise Error("Hybrid calibration residual exceeded tolerance")
 
 

@@ -35,7 +35,7 @@ rows ascending). For a symmetric matrix the value of lower entry `(i, j)` is
 pattern slots, so a factorization can read `values[slot[p]]` directly.
 """
 
-from heuristics import (
+from tuning.sparse import (
     SCATTER_BLOCKS_PER_WORKER,
     SCATTER_BATCH_ELEMENTS_PER_WORKER,
     SCATTER_BATCH_MINIMUM_VALUES,

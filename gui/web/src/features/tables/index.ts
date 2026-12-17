@@ -23,6 +23,7 @@ import { arrangementFor, readWorkspace } from "../../state/workspace.js";
 import { detectDomains, capabilities } from "../../state/adaptive.js";
 import { displacementProfile } from "./profile.js";
 import { compile } from "./query.js";
+import { TABLE_FILTER_MS } from "../../tuning.js";
 
 const { h } = ui;
 const DOF = ["ux", "uy", "uz", "rx", "ry", "rz"];
@@ -129,7 +130,7 @@ function mount(root, app) {
     onInput: (v) => {
       filterText = v;
       clearTimeout(filterTimer);
-      filterTimer = setTimeout(() => applyFilter(), 120);
+      filterTimer = setTimeout(() => applyFilter(), TABLE_FILTER_MS);
     },
   });
   ui.setTip(

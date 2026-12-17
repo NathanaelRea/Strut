@@ -44,7 +44,11 @@ def find_solver(repo_root: Path, *, verbose: bool = False, gpu: bool = False) ->
     if not rebuild:
         src_dir = repo_root / "src" / "mojo"
         latest_src = max(
-            (p.stat().st_mtime for p in src_dir.rglob("*.mojo")),
+            (
+                p.stat().st_mtime
+                for p in src_dir.rglob("*")
+                if p.suffix in {".mojo", ".json"}
+            ),
             default=0.0,
         )
         rebuild = solver_path.stat().st_mtime < latest_src

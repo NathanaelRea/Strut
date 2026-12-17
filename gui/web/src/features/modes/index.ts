@@ -3,6 +3,7 @@ import type { Mode } from "../../contract.js";
 // Modes: compute eigenmodes without editing the script, list periods and frequencies,
 // and show a mode shape in the viewport (which animates it) instead of the run results.
 import * as ui from "../../ui/index.js";
+import { CLOCK_TICK_MS } from "../../tuning.js";
 
 const DEFAULT_COUNT = 6;
 let count = DEFAULT_COUNT; // feature-local: the last count asked for
@@ -240,7 +241,7 @@ function mount(root, app) {
         clock.textContent = Math.floor((performance.now() - s.modes.started) / 1000) + " s elapsed";
       };
       tick();
-      timer = window.setInterval(tick, 1000);
+      timer = window.setInterval(tick, CLOCK_TICK_MS);
     } else if (s.modes.list.status === "ready" && s.modes.duration && s.model.modelId) {
       try {
         localStorage.setItem(timingKey(s, requested), String(s.modes.duration));

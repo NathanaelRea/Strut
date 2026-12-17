@@ -44,7 +44,7 @@ Differences from the host path, none of which is a different material law:
   repeats. The device recomputes it, which gives the same values.
 """
 
-from heuristics import GPU_SHELL_THREADS as _THREADS
+from tuning.gpu import GPU_SHELL_THREADS as _THREADS
 from max.gpu import block_dim, block_idx, thread_idx
 from max.gpu.host import DeviceBuffer, DeviceContext
 from simd_math import pow_below_half_ulp_of_one, pow_nonneg, simd_exp
