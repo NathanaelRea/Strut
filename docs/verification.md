@@ -2,7 +2,9 @@
 
 Use [run_verification.py](../scripts/run_verification.py) to ask whether a response satisfies a mathematical claim. Each engine is evaluated from its own observations. No saved OpenSees output, parity threshold or expected bug value enters a verdict. The [compatibility suite](harness.md) still targets released OpenSees 3.8.0 behavior.
 
-The [mechanics results](verification-mechanics.md) cover 40 fixed cases, generated mechanics experiments and a seeded material sweep. The [original pilot results](verification-results.md) give the detailed tangent measurements and two reduced Hardening failures.
+The [original mechanics run](verification-mechanics.md) covered 40 fixed cases, generated mechanics experiments and a seeded material sweep. The [original pilot results](verification-results.md) give the detailed tangent measurements and two reduced Hardening failures.
+
+The [solver council pilot](solver-council.md) compares two loading histories in five engines. Run `uv run scripts/run_verification.py --case hardening-two-bars` for the Strut and OpenSees check.
 
 ## Run the pilot
 
@@ -27,7 +29,7 @@ uv run scripts/run_verification.py --engine opensees --case bidirectional
 uv run scripts/run_verification.py --samples 6 --seed 42 --output build/history-investigation
 ```
 
-The default runs all 40 fixed cases against both engines. Repeat `--suite` or `--case` to select a subset. Use `--suite pilot` for the original 13 cases. With `--random N`, each selected mechanics suite draws N cases. With no suite selection, all 11 mechanics generators run. The pilot has its own `--samples N` history generator. The optional `--catalogue` draws one history per eligible material family. Generated runs omit the fixed cases unless you use `--with-fixed`, name cases explicitly, or request a fixed suite without `--random`. An evidence directory must be new or empty. The default is a timestamped directory under `build/verification`.
+The default runs all 41 fixed cases against Strut and OpenSees. Repeat `--suite` or `--case` to select a subset. Use `--suite pilot` for the original 13 cases. With `--random N`, each selected mechanics suite draws N cases. With no suite selection, all 11 mechanics generators run. The pilot has its own `--samples N` history generator. The optional `--catalogue` draws one history per eligible material family. Generated runs omit the fixed cases unless you use `--with-fixed`, name cases explicitly, or request a fixed suite without `--random`. An evidence directory must be new or empty. The default is a timestamped directory under `build/verification`.
 
 The default exit status is 0 even with mathematical contradictions. Use `--strict` to return 1 on any contradiction, including a documented one. Execution failures return 2 in either mode. An unresolved slope, unexpected warning or unavailable operation must never count as a successful verification.
 
@@ -61,7 +63,7 @@ Each [experiment](../tests/verification/properties.py) specifies its primary fac
 | [plastic](../tests/verification/plastic.py) | Prescribe two affine histories on a brick. Recover average stresses from nodal forces. Verify the J2 radial return, pressure independence and isochoric plastic flow. |
 | [dynamics](../tests/verification/dynamics.py) | Use an analytical mass and stiffness pencil, free momentum and center of mass, oscillator energy, phase, time convergence and Rayleigh damping work. |
 | [rotation](../tests/verification/rotation.py) | Check a rotating point mass against the central force, discrete angular momentum identity and time refinement of the physical invariant. |
-| [state](../tests/verification/state.py) | Rebuild an analysis around a committed plastic domain. Compare ramp ground acceleration with explicit inertial loading and the discrete analytical trajectory. |
+| [state](../tests/verification/state.py) | Check Hardening in two bars in series with and without an extra unloading step. Rebuild an analysis around a committed plastic domain. Compare ramp ground acceleration with explicit inertial loading and the discrete analytical trajectory. |
 | [contact](../tests/verification/contact.py) | Compare open, sticking and sliding contact with an auxiliary spring and Coulomb limit. Account for penalty penetration before testing complementarity. Check the committed force read separately. |
 | [continuum](../tests/verification/continuum.py) | Solve a distorted traction patch and a manufactured plane-stress field on three grids. Integrate displacement and energy-norm errors inside the cells. |
 

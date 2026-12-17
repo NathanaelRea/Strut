@@ -4,6 +4,7 @@ from math import atan, pi, sqrt
 
 import numpy as np
 
+from . import solver_council
 from .dynamics import ANALYSIS, _history
 from .properties import Experiment, check
 from .runner import ProbeError
@@ -14,7 +15,7 @@ EXCITATION = (
     "explicit_load_trajectory",
     "uniform_excitation_equilibrium",
 )
-CASES = [
+SAMPLED = [
     Experiment(
         "elasticpp-analysis-restart",
         "uniaxialMaterial",
@@ -41,6 +42,42 @@ CASES = [
         )
     ),
 ]
+TWO_BARS = (
+    "joint_equilibrium",
+    "three_step_force",
+    "split_step_force",
+    "unloading_subdivision",
+)
+CASES = [
+    *SAMPLED,
+    Experiment(
+        "hardening-two-bars",
+        "uniaxialMaterial",
+        "Hardening",
+        TWO_BARS,
+        {name: solver_council.targets(name) for name in ("three", "split")},
+    ),
+]
+
+
+def _two_bars(runner, three, split):
+    def observe(targets):
+        row = runner.tcl(solver_council.tcl(targets))
+        end, joint, left, right = np.asarray(row).reshape(len(targets), 4).T
+        if not np.allclose(end, targets, atol=1e-12, rtol=0):
+            raise ProbeError("Two-bar model missed a prescribed displacement")
+        # Both unit bars carry the same force. The right bar is elastic.
+        return right, np.stack([left - right, 1000 * (end - joint) - right])
+
+    coarse, residual = observe(three)
+    refined, split_residual = observe(split)
+    balance = np.hstack([residual, split_residual])
+    return {
+        "joint_equilibrium": check(balance, np.zeros_like(balance)),
+        "three_step_force": check(coarse, solver_council.expected_forces(three)),
+        "split_step_force": check(refined, solver_council.expected_forces(split)),
+        "unloading_subdivision": check(coarse, refined[[0, 2, 3]]),
+    }
 
 
 def _plastic_force(displacements, stiffness, yield_displacement):
@@ -164,6 +201,8 @@ timeSeries Linear 1 -factor {ramp}
 
 
 def audit(case, runner):
+    if case.properties == TWO_BARS:
+        return _two_bars(runner, **case.parameters)
     if case.properties == RESTART:
         return _restart(runner, **case.parameters)
     if case.properties == EXCITATION:
@@ -172,7 +211,7 @@ def audit(case, runner):
 
 
 def generate(rng, index):
-    template = CASES[index % len(CASES)]
+    template = SAMPLED[index % len(SAMPLED)]
     parameters = {
         key: value * rng.uniform(0.75, 1.25)
         for key, value in template.parameters.items()

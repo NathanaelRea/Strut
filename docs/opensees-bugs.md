@@ -1018,7 +1018,7 @@ When parity work turns up OpenSees behavior that looks wrong, match it in Strut 
 - **Source** `material/uniaxial/HardeningMaterial.cpp:117–161,186–201`.
 - **Effect** An elastic trial leaves the previous trial's plastic strain and hardening intact. Revert leaves them intact as well. A later elastic commit can therefore store plastic history from an earlier rejected trial.
 - **Strut** The scalar and SIMD updates keep the previous trial plastic values on elastic steps. The 2D compact fiber path also keeps the previous trial response and plastic history on revert.
-- **Cases** `strut_parity_uniaxial_hardening` and the 2D Hardening fiber triage frame use this material.
+- **Cases** `strut_parity_uniaxial_hardening` and the 2D Hardening fiber triage frame use this material. The [two-bar verification](solver-council.md) shows the effect on the force after unloading and reloading.
 
 ## Concrete02 can retain response from an earlier trial near committed strain
 
