@@ -1,0 +1,318 @@
+<!doctype html>
+<!-- Throwaway Strut solid viewport study. ?variant=A, B or C. Illustrative geometry only. -->
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Strut · Solid model study</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:13px "IBM Plex Sans",system-ui,sans-serif}button{font:inherit;cursor:pointer;background:transparent;color:inherit;border:0;border-radius:5px;padding:6px 9px}
+button:hover{background:#8796aa29}button:focus-visible{outline:2px solid #408dfa}
+#app{--line:#192d451f;--soft:#607181;--ink:#192e40;--paper:#f4f6f7;--panel:#fff;--active:#1662b8;color:var(--ink);background:var(--paper);position:relative;isolation:isolate;overflow:hidden;border-radius:var(--radius,9px)}
+#app.B{--ink:#edf4ff;--soft:#9daec2;--line:#a8c7f72b;--paper:#101927;--panel:#172333;--active:#80dacf}
+#app.C{--paper:#fbfaf6;--ink:#332f2c;--active:#b94710;--soft:#786f67;--panel:#f5f2eb}
+header,footer,nav,.controls,.row{display:flex;align-items:center;gap:9px}
+header,footer{background:var(--panel);padding:0 15px;height:42px;border-bottom:1px solid var(--line);font-size:12px}
+header b{font-size:15px;letter-spacing:-.5px}header svg{width:20px;height:20px}header span{border-left:1px solid var(--line);padding-left:13px;margin-left:4px}
+.end{margin-left:auto}small,footer,.sub{font-size:11px;color:var(--soft)}footer{height:30px;border-top:1px solid var(--line);border-bottom:0}
+main{display:flex;height:clamp(440px,68vw,740px);position:relative}
+.scene{position:relative;flex:1;min-width:0;overflow:hidden;background:radial-gradient(ellipse at 50% 42%,#ffffff0d,transparent 68%)}
+.A .scene{background:radial-gradient(ellipse at 47% 36%,#fff,#edf1f4)}
+#drawing{position:absolute;inset:30px 0 43px;cursor:grab;touch-action:none}
+#drawing:active{cursor:grabbing}#drawing svg{width:100%;height:100%;display:block;overflow:visible}
+.controls{position:absolute;right:12px;top:12px;background:var(--panel);border:1px solid var(--line);border-radius:7px;padding:2px;gap:0;box-shadow:0 2px 6px #13243708}
+.controls button{font-size:16px;line-height:17px;min-width:30px}.controls button:last-child{font-size:12px;border-left:1px solid var(--line)}
+.caption{position:absolute;left:17px;top:17px;pointer-events:none}
+h2{font-size:16px;font-weight:600;margin:0 0 4px;letter-spacing:-.4px}
+aside{background:var(--panel);width:clamp(144px,23%,245px);padding:20px 14px;border-right:1px solid var(--line)}
+.C aside{border-left:1px solid var(--line);border-right:0}
+label,.label{display:block;font:600 10px/1.5 ui-monospace,monospace;letter-spacing:1.2px;text-transform:uppercase;color:var(--soft);margin:0 0 10px}
+aside button{display:flex;align-items:center;width:100%;gap:8px;padding:9px 7px;text-align:left;font-size:12px}
+i{display:inline-block;width:9px;height:9px;border-radius:2px;background:var(--c)}
+button[aria-pressed=true]{background:color-mix(in srgb,var(--active) 12%,transparent);color:var(--active);font-weight:600}
+hr{border:0;border-top:1px solid var(--line);margin:17px 0}
+nav{position:absolute;bottom:11px;left:50%;transform:translateX(-50%);white-space:nowrap;border-radius:30px;font-size:12px;gap:2px;padding:4px;background:#192635;color:white;box-shadow:0 4px 14px #07122124;z-index:3}
+.B nav{background:#edf4ff;color:#132034}nav button{border-radius:20px;font-size:18px;padding:3px 10px}nav strong{text-align:center;min-width:132px;font-weight:550}
+.axis{position:absolute;bottom:12px;left:16px;width:54px;pointer-events:none}
+.mono{font:11px ui-monospace,monospace;font-variant-numeric:tabular-nums}
+.A .row{position:absolute;right:16px;bottom:18px;font-size:12px}
+input{width:86px;accent-color:var(--active)}
+@media(max-width:560px){.optional,.axis,.A .row,header b{display:none}aside{width:114px;padding:14px 6px}aside button{padding:8px 4px;gap:5px}.caption{left:9px;top:13px}.controls{top:64px;right:7px}header,footer{padding:0 8px;font-size:10px}main{height:405px}h2{font-size:14px}#drawing{inset:60px 0 42px}.C aside{padding-bottom:50px}}
+@media(max-width:560px){main{flex-direction:column;height:450px}.scene{order:0}aside,.C aside{order:1;display:flex;width:100%;padding:5px 6px 60px;border:0;border-top:1px solid var(--line);justify-content:center;gap:2px}aside button{width:auto;justify-content:center;font-size:11px;padding:9px 6px}aside .label,aside .sub,aside hr,aside svg,aside .mono{display:none}.controls{top:12px}#drawing{inset:45px 0 8px}.A #drawing{bottom:55px}.A .row{display:flex;top:64px;left:10px;bottom:auto}.A #drawing{top:85px}}
+</style></head>
+<body>
+<div id="app">
+<header><svg viewBox="0 0 24 24" fill="currentColor"><path fill-rule="evenodd" d="M1 1H23V23H1ZM6 5V14H15V16H6V19H18V11H9V8H18V5Z"/></svg><b>Strut</b><span>braced_frame.tcl</span><small class="optional">/ &nbsp; Model</small><strong class="end">Solid model</strong><small>· &nbsp;Prototype</small></header>
+<main></main>
+<footer><span>Drag to orbit</span><span class="optional">· &nbsp; Shift + drag to pan &nbsp; · &nbsp; Double-click to fit</span><span class="end mono" id="camera"></span><span>· &nbsp; m</span></footer>
+</div>
+<script>
+// Strut solid-model prototype: axonometric multi-storey frame renderer.
+// drawFrame(mode, angle, level) -> SVG markup string (viewBox 0 0 600 450, transparent).
+//   mode  'A' light architectural (concrete & steel, for off-white backgrounds)
+//         'B' dark systems (teal beams, violet columns, orange braces, for navy backgrounds)
+//         'C' selected storey isolated in orange over a pale ghosted wireframe
+//   angle plan rotation in radians (0.6 is the default view)
+//   level selected storey 1..6
+// Self-contained: no imports, no DOM access.
+function drawFrame(mode, angle, level, group) {
+  'use strict';
+  mode = mode === 'B' || mode === 'C' ? mode : 'A';
+  angle = Number.isFinite(+angle) ? +angle : 0.6;
+  level = Math.min(6, Math.max(1, Math.round(+level) || 1));
+
+  // Model geometry (metres): 4 x 3 bays, 6 storeys.
+  const NX = 4, NZ = 3, NS = 6, BX = 6, BZ = 5, SH = 3.6;
+  const DX = NX * BX, DZ = NZ * BZ, HT = NS * SH, CX = DX / 2, CZ = DZ / 2;
+  const ST = 0.22, BD = 0.5, CW = 0.24, BW = 0.15, BR = 0.09, OH = 0.35, GM = 4.5;
+  const TILT = 0.56, ct = Math.cos(TILT), st = Math.sin(TILT);
+
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const norm = (a) => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+  const f1 = (n) => (Math.round(n * 10) / 10).toString();
+  const LIGHT = norm([0.42, 1, 0.3]); // direction toward the sun, fixed in world space
+
+  // Plan rotation, then a tilted orthographic view. Returns [screenX, screenY, depth toward viewer].
+  const raw = (x, y, z, c, s) => {
+    const X = x - CX, Z = z - CZ, zr = X * s + Z * c;
+    return [X * c - Z * s, zr * st - y * ct, zr * ct + y * st];
+  };
+
+  // Fixed scale and offset, fitted over every angle so rotation never zooms or drifts.
+  let fit = drawFrame._fit;
+  if (!fit) {
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    const pts = [[-GM, 0, -GM], [DX + GM, 0, -GM], [DX + GM, 0, DZ + GM], [-GM, 0, DZ + GM],
+      [-OH, HT, -OH], [DX + OH, HT, -OH], [DX + OH, HT, DZ + OH], [-OH, HT, DZ + OH]];
+    for (let i = 0; i < 90; i++) {
+      const g = (i / 90) * 2 * Math.PI, c = Math.cos(g), s = Math.sin(g);
+      for (const [x, y, z] of pts) {
+        const p = raw(x, y, z, c, s);
+        x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); y0 = Math.min(y0, p[1]); y1 = Math.max(y1, p[1]);
+      }
+    }
+    const S = Math.min(450 / (x1 - x0), 410 / (y1 - y0));
+    fit = drawFrame._fit = { S, ox: 330 - (S * (x0 + x1)) / 2, oy: 226 - (S * (y0 + y1)) / 2 };
+  }
+  const ca = Math.cos(angle), sa = Math.sin(angle);
+  const P = (x, y, z) => { const p = raw(x, y, z, ca, sa); return [fit.ox + fit.S * p[0], fit.oy + fit.S * p[1], p[2]]; };
+  const V = [sa * ct, st, ca * ct]; // world vector toward the viewer
+
+  // Palettes.
+  const T = {
+    A: { ground: '#e7e2d7', grid: '#a49c8b', bubble: '#fbfaf6', shadow: '#40382b', shOp: 0.07,
+      slab: '#dfdbd2', col: '#cbc4b6', beam: '#7a8590', brace: '#4a5662', amb: 0.52, dif: 0.55,
+      accent: '#c2561c', text: '#6a655b' },
+    B: { ground: '#13213f', grid: '#33507f', bubble: '#101b35', shadow: '#000000', shOp: 0.11,
+      slab: '#24375f', col: '#aa99ff', beam: '#51cbbb', brace: '#ffad65', amb: 0.5, dif: 0.62,
+      accent: '#eaf2ff', text: '#8ea2c9', slabOp: 0.78 },
+    C: { ground: '#eef1f4', grid: '#c0c9d2', bubble: '#ffffff', shadow: '#6f8193', shOp: 0.04,
+      slab: '#fbd2a4', col: '#ee8526', beam: '#f39a45', brace: '#cf5c14', amb: 0.56, dif: 0.5,
+      accent: '#e2701a', text: '#7b8896', ghost: '#a9b4bf' },
+  }[mode];
+  const rgb = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+  const hex = (c) => '#' + c.map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('');
+  const mul = (h, k) => hex(rgb(h).map((v) => v * k));
+  const mix = (h, g, t) => { const a = rgb(h), b = rgb(g); return hex(a.map((v, i) => v + (b[i] - v) * t)); };
+
+  // Members as oriented boxes: centre + three half-axis vectors.
+  const boxes = [];
+  const add = (kind, sel, c, u, v, w) => boxes.push({ kind, sel, c, ax: [u, v, w] });
+  const aabb = (kind, sel, x0, y0, z0, x1, y1, z1) => add(kind, sel,
+    [(x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2], [(x1 - x0) / 2, 0, 0], [0, (y1 - y0) / 2, 0], [0, 0, (z1 - z0) / 2]);
+  const brace = (sel, a, b, n) => {
+    const d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    const p = norm(cross(norm(d), n));
+    add('brace', sel, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2],
+      d.map((v) => v / 2), n.map((v) => v * BR), p.map((v) => v * BR));
+  };
+  for (let s = 1; s <= NS; s++) {
+    const y0 = (s - 1) * SH, y1 = s * SH, yb = y1 - ST, ybb = yb - BD, sel = s === level;
+    for (let i = 0; i <= NX; i++) for (let k = 0; k <= NZ; k++)
+      aabb('col', sel, i * BX - CW, y0, k * BZ - CW, i * BX + CW, yb, k * BZ + CW);
+    for (let k = 0; k <= NZ; k++) for (let i = 0; i < NX; i++)
+      aabb('beam', sel, i * BX + CW, ybb, k * BZ - BW, (i + 1) * BX - CW, yb, k * BZ + BW);
+    for (let i = 0; i <= NX; i++) for (let k = 0; k < NZ; k++)
+      aabb('beam', sel, i * BX - BW, ybb, k * BZ + CW, i * BX + BW, yb, (k + 1) * BZ - CW);
+    for (let i = 0; i < NX; i++) for (let k = 0; k < NZ; k++)
+      aabb('slab', sel, i * BX - (i ? 0 : OH), yb, k * BZ - (k ? 0 : OH),
+        (i + 1) * BX + (i === NX - 1 ? OH : 0), y1, (k + 1) * BZ + (k === NZ - 1 ? OH : 0));
+    const lo = y0 + 0.05, hi = ybb;
+    for (const zf of [0, DZ]) for (const i of [0, NX - 1]) {
+      const xa = i * BX + CW, xb = (i + 1) * BX - CW, n = [0, 0, zf ? 1 : -1];
+      brace(sel, [xa, lo, zf], [xb, hi, zf], n);
+      brace(sel, [xb, lo, zf], [xa, hi, zf], n);
+    }
+    for (const xf of [0, DX]) {
+      const za = BZ + CW, zb = 2 * BZ - CW, n = [xf ? 1 : -1, 0, 0];
+      brace(sel, [xf, lo, za], [xf, hi, zb], n);
+      brace(sel, [xf, lo, zb], [xf, hi, za], n);
+    }
+  }
+
+  // Visible faces, shaded and depth sorted (painter's algorithm).
+  const faces = [];
+  for (const b of boxes) {
+    for (let a = 0; a < 3; a++) for (const sg of [1, -1]) {
+      const A = b.ax[a], B = b.ax[(a + 1) % 3], C = b.ax[(a + 2) % 3];
+      const n = norm(A.map((v) => v * sg));
+      if (dot(n, V) <= 1e-4) continue;
+      const fc = b.c.map((v, j) => v + sg * A[j]);
+      const pts = [[1, 1], [1, -1], [-1, -1], [-1, 1]].map(([p, q]) =>
+        P(fc[0] + p * B[0] + q * C[0], fc[1] + p * B[1] + q * C[1], fc[2] + p * B[2] + q * C[2]));
+      faces.push({ pts, depth: P(fc[0], fc[1], fc[2])[2], n, b });
+    }
+  }
+  faces.sort((p, q) => p.depth - q.depth);
+
+  const path = (pts) => 'M' + pts.map((p) => f1(p[0]) + ' ' + f1(p[1])).join('L') + 'Z';
+  const out = [];
+  for (const f of faces) {
+    const d = path(f.pts);
+    if (mode === 'C' && !f.b.sel) {
+      const op = f.b.kind === 'slab' ? 0.16 : 0.32;
+      out.push(`<path d="${d}" fill="#ffffff" fill-opacity="${op}" stroke="${T.ghost}" stroke-width="0.45" stroke-opacity="0.75"/>`);
+      continue;
+    }
+    const lam = Math.max(0, dot(f.n, LIGHT));
+    const k = T.amb + T.dif * lam + (f.n[1] > 0.5 ? 0.04 : 0);
+    let fill = mul(T[f.b.kind], k);
+    if (f.b.sel && mode !== 'C') fill = mix(fill, mode === 'B' ? '#ffffff' : T.accent, mode === 'B' ? 0.28 : 0.22);
+    const edge = mode === 'B' ? mix(T[f.b.kind], '#ffffff', 0.35) : mul(fill, 0.72);
+    const op = mode === 'B' && f.b.kind === 'slab' ? ` fill-opacity="${T.slabOp}"` : '';
+    const ew = mode === 'B' ? (f.b.kind === 'slab' ? 0.4 : 0.55) : 0.45;
+    out.push(`<path d="${d}" fill="${fill}"${op} stroke="${edge}" stroke-width="${ew}" stroke-linejoin="round" opacity="${mode==="B" && group && group!==f.b.kind ? .085 : 1}"/>`);
+  }
+
+  // Ground pad, soft shadows, grid lines and bubbles.
+  const uid = 'sf' + (drawFrame._n = (drawFrame._n || 0) + 1);
+  const gpoly = [[-GM, -GM], [DX + GM, -GM], [DX + GM, DZ + GM], [-GM, DZ + GM]].map(([x, z]) => P(x, 0, z));
+  const fpt = [[-OH, -OH], [DX + OH, -OH], [DX + OH, DZ + OH], [-OH, DZ + OH]];
+  const sx = -LIGHT[0] / LIGHT[1], sz = -LIGHT[2] / LIGHT[1];
+  const ground = [];
+  ground.push(`<path d="${path(gpoly)}" fill="url(#${uid}g)"/>`);
+  const sh = [`<path d="${path(fpt.map(([x, z]) => P(x, 0, z)))}" fill="${T.shadow}" opacity="${T.shOp * 2.2}"/>`];
+  for (let s = 1; s <= NS; s++) {
+    const y = s * SH;
+    sh.push(`<path d="${path(fpt.map(([x, z]) => P(x + sx * y, 0, z + sz * y)))}" fill="${T.shadow}" opacity="${T.shOp}"/>`);
+  }
+  for (let i = 0; i <= NX; i++) for (let k = 0; k <= NZ; k++) {
+    const a = P(i * BX, 0, k * BZ), b = P(i * BX + sx * HT, 0, k * BZ + sz * HT);
+    sh.push(`<path d="M${f1(a[0])} ${f1(a[1])}L${f1(b[0])} ${f1(b[1])}" stroke="${T.shadow}" stroke-width="${f1(CW * 1.6 * fit.S)}" opacity="${T.shOp * 1.6}" stroke-linecap="round"/>`);
+  }
+  ground.push(`<g clip-path="url(#${uid}c)" filter="url(#${uid}b)">${sh.join('')}</g>`);
+  const font = 'font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace"';
+  const zNear = V[2] > 0 ? DZ + GM - 0.9 : -GM + 0.9, zFar = V[2] > 0 ? -GM + 1.4 : DZ + GM - 1.4;
+  const xNear = V[0] > 0 ? DX + GM - 0.9 : -GM + 0.9, xFar = V[0] > 0 ? -GM + 1.4 : DX + GM - 1.4;
+  const zEnd = V[2] > 0 ? zNear - 0.8 : zNear + 0.8, xEnd = V[0] > 0 ? xNear - 0.8 : xNear + 0.8;
+  const bubbles = [];
+  const gridLine = (a, b) => ground.push(`<path d="M${f1(a[0])} ${f1(a[1])}L${f1(b[0])} ${f1(b[1])}" stroke="${T.grid}" stroke-width="0.6" stroke-dasharray="6 2 1.5 2" opacity="0.85"/>`);
+  const bubble = (p, t) => bubbles.push(`<circle cx="${f1(p[0])}" cy="${f1(p[1])}" r="7" fill="${T.bubble}" stroke="${T.grid}" stroke-width="0.8"/><text x="${f1(p[0])}" y="${f1(p[1] + 3)}" text-anchor="middle" font-size="8.5" fill="${T.text}" ${font}>${t}</text>`);
+  for (let i = 0; i <= NX; i++) { gridLine(P(i * BX, 0, zFar), P(i * BX, 0, zEnd)); bubble(P(i * BX, 0, zNear), i + 1); }
+  for (let k = 0; k <= NZ; k++) { gridLine(P(xFar, 0, k * BZ), P(xEnd, 0, k * BZ)); bubble(P(xNear, 0, k * BZ), 'ABCD'[k]); }
+
+  // Level datums on the left-most corner, with the selected storey bracketed.
+  const anno = [];
+  let ci = 0;
+  for (let i = 1; i < 4; i++) if (P(fpt[i][0], 0, fpt[i][1])[0] < P(fpt[ci][0], 0, fpt[ci][1])[0]) ci = i;
+  const [lx, lz] = fpt[ci];
+  const top = level * SH, bot = (level - 1) * SH;
+  for (let k = 0; k <= NS; k++) {
+    const p = P(lx, k * SH, lz), on = k === level, x = p[0] - 6;
+    const col = on ? T.accent : T.text, txt = k ? `L${k}  +${(k * SH).toFixed(2)}` : 'GL  ±0.00';
+    anno.push(`<path d="M${f1(x)} ${f1(p[1])}H${f1(x - 18)}" stroke="${col}" stroke-width="${on ? 1.1 : 0.6}"/>`,
+      `<path d="M${f1(x - 18)} ${f1(p[1])}l-4 -4h8z" fill="${on ? col : 'none'}" stroke="${col}" stroke-width="0.7"/>`,
+      `<text x="${f1(x - 27)}" y="${f1(p[1] + 3)}" text-anchor="end" font-size="${on ? 9 : 8}" font-weight="${on ? 700 : 400}" fill="${col}" ${font}>${txt}</text>`);
+  }
+  const pb = P(lx, bot, lz), pt = P(lx, top, lz), bx = pb[0] - 12;
+  anno.push(`<path d="M${f1(bx)} ${f1(pb[1])}V${f1(pt[1])}" stroke="${T.accent}" stroke-width="1.6" opacity="0.8"/>`);
+
+  // Axis triad, bottom left.
+  const o = P(0, 0, 0), tri = [];
+  for (const [v, t] of [[[1, 0, 0], 'X'], [[0, 0, 1], 'Z'], [[0, 1, 0], 'Y']]) {
+    const q = P(v[0], v[1], v[2]);
+    let dx = q[0] - o[0], dy = q[1] - o[1]; const l = Math.hypot(dx, dy) || 1; dx /= l; dy /= l;
+    const L = 16 * Math.max(0.35, l / fit.S);
+    tri.push(`<path d="M36 418l${f1(dx * L)} ${f1(dy * L)}" stroke="${T.text}" stroke-width="1" stroke-linecap="round"/>`,
+      `<text x="${f1(36 + dx * (L + 6))}" y="${f1(418 + dy * (L + 6) + 3)}" text-anchor="middle" font-size="7.5" fill="${T.text}" ${font}>${t}</text>`);
+  }
+
+  const gc = mode === 'B' ? 0.95 : 1;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 450" width="100%" height="100%" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Six-storey 4 by 3 bay frame, storey ${level} selected">`
+    + `<defs><radialGradient id="${uid}g" cx="50%" cy="50%" r="55%"><stop offset="0.55" stop-color="${T.ground}" stop-opacity="${gc}"/><stop offset="1" stop-color="${T.ground}" stop-opacity="0"/></radialGradient>`
+    + `<clipPath id="${uid}c"><path d="${path(gpoly)}"/></clipPath>`
+    + `<filter id="${uid}b" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="2.2"/></filter></defs>`
+    + `<g>${ground.join('')}</g><g>${bubbles.join('')}</g><g>${out.join('')}</g><g>${anno.join('')}</g><g opacity="0.8">${tri.join('')}</g></svg>`;
+}
+
+
+</script>
+<script>
+const app=document.querySelector('#app'), main=app.querySelector('main')
+const names={A:'Studio',B:'Systems',C:'Storey cut'}
+let variant=new URLSearchParams(location.search).get('variant')
+if(!Object.hasOwn(names,variant)) variant='A'
+let angle=.6,zoom=1,panX=0,panY=0,level=4,contrast=100,focus='All',drag=null
+const systems={'Beams':'#51cbbb','Columns':'#aa99ff','Braces':'#ffad65'}
+function VariantA(){
+ return scene('Studio','Shaded solids · L0'+level)+'<div class="row">Contrast <input type="range" aria-label="Contrast" min="75" max="160" value="'+contrast+'" oninput="contrast=+this.value;paint()"></div>'
+}
+function VariantB(){
+ return '<aside><span class="label">Structure</span>'+['All',...Object.keys(systems)].map(s=>`<button aria-pressed="${s===focus}" onclick="focusSystem('${s}')"><i style="--c:${systems[s]||'linear-gradient(135deg,#51cbbb 33%,#aa99ff 33% 66%,#ffad65 66%)'}"></i>${s==='All'?'All systems':s}</button>`).join('')+'<hr><span class="sub">Select a group to dim the others.</span></aside>'+scene(focus==='All'?'Systems':focus,'Group colours · L0'+level)
+}
+function VariantC(){
+ return scene('Level 0'+level,'Elevation +'+(3.6*level).toFixed(1)+' m')+'<aside><span class="label">Storey</span>'+[6,5,4,3,2,1].map(n=>`<button aria-pressed="${level===n}" onclick="level=${n};layout()">L0${n}<span class="end mono">+${(n*3.6).toFixed(1)}</span></button>`).join('')+'<hr><span class="label">Bay layout</span>'+plan()+'</aside>'
+}
+function plan(){
+ let marks=''
+ for(let x=0;x<5;x++) for(let y=0;y<4;y++){
+ const a=8+x*30,b=7+y*24
+ marks+=`<rect x="${a-2}" y="${b-2}" width="4" height="4" fill="currentColor"/>`
+ }
+ return '<svg viewBox="0 0 136 86" width="100%"><path d="M8 7H128V79H8ZM38 7V79M68 7V79M98 7V79M8 31H128M8 55H128" fill="#e0701912" stroke="#d9742b"/>'+marks+'</svg>'
+}
+function scene(title,subtitle){
+ return `<section class="scene"><div id="drawing"></div><div class="caption"><h2>${title}</h2><small>${subtitle}</small></div><div class="controls"><button aria-label="Zoom out" onclick="magnify(.83)">−</button><button aria-label="Zoom in" onclick="magnify(1.2)">+</button><button onclick="fit()">Fit</button></div></section>`
+}
+function layout(){
+ app.className=variant
+ main.innerHTML=({A:VariantA,B:VariantB,C:VariantC})[variant]()+`<nav><button aria-label="Previous variant" onclick="cycle(-1)">←</button><strong>${variant} &nbsp; / &nbsp; ${names[variant]}</strong><button aria-label="Next variant" onclick="cycle(1)">→</button></nav>`
+ const d=document.querySelector('#drawing')
+ d.onpointerdown=e=>{drag={x:e.clientX,y:e.clientY,angle,panX,panY,pan:e.shiftKey};d.setPointerCapture(e.pointerId)}
+ d.onpointermove=e=>{
+   if(!drag)return
+   if(drag.pan){
+     panX=drag.panX+e.clientX-drag.x
+     panY=drag.panY+e.clientY-drag.y
+   }else angle=drag.angle+(e.clientX-drag.x)*.009
+   paint()
+ }
+ d.onlostpointercapture=()=>drag=null
+ d.ondblclick=fit
+ paint()
+}
+function focusSystem(s){focus=s;layout()}
+function magnify(k){zoom=Math.min(3,Math.max(.55,zoom*k));paint()}
+function fit(){angle=.6;zoom=1;panX=panY=0;paint()}
+function cycle(step){
+ variant='ABC'[('ABC'.indexOf(variant)+step+3)%3]
+ const url=new URL(location.href);url.searchParams.set('variant',variant)
+ try{history.replaceState(null,'',url)}catch{}
+ layout()
+}
+addEventListener('keydown',e=>{
+ if(e.target.matches('input,textarea,[contenteditable]'))return
+ if(e.key==='ArrowRight'||e.key==='ArrowLeft')cycle(e.key==='ArrowRight'?1:-1)
+})
+function paint(){
+ const d=document.querySelector('#drawing')
+ const key=[variant,angle,level,focus].join("/")
+ if(d.dataset.key!==key){
+ d.dataset.key=key
+ d.innerHTML=drawFrame(variant,angle,level,{Columns:'col',Beams:'beam',Braces:'brace'}[focus])
+ }
+ d.style.transform='translate('+panX+'px,'+panY+'px) scale('+zoom+')'
+ d.style.filter=variant==='A'?'contrast('+contrast+'%)':''
+ document.querySelector('#camera').textContent='AZ '+Math.round((angle*180/Math.PI%360+360)%360)+'°  ·  '+Math.round(zoom*100)+'%'
+
+}
+layout()
+</script></body></html>

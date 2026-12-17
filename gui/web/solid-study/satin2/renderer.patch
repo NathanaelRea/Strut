@@ -1,0 +1,197 @@
+--- a/gui/web/src/viewport/glsl.ts
++++ b/gui/web/src/viewport/glsl.ts
+@@ -46,6 +46,7 @@
+ uniform float u_dim;
+ uniform float u_shade;
+ uniform vec3 u_light;
++uniform vec2 u_focus;
+ out vec4 o;
+ ${CLIP}
+ void main() {
+@@ -57,7 +58,45 @@
+   }
+   if (u_shade > 0.5) {
+     vec3 n = normalize(cross(dFdx(v_view), dFdy(v_view)));
+-    c *= 0.45 + 0.55 * abs(dot(n, u_light));
++    if(u_useRamp<0.5){
++float depth01=clamp(0.5+(u_focus.x-v_view.z)*u_focus.y,0.,1.);
++    // Satin v2. Uses c, n, u_light, u_useRamp, depth01 (0 near, 1 far). View space, viewer on +z.
++    {
++      bool ramp = u_useRamp > 0.5;
++      vec3 N = n.z < 0.0 ? -n : n;                         // two-sided, face the viewer
++      vec3 L = normalize(u_light);
++      vec3 F = normalize(vec3(-L.x, -0.25 * L.y, 0.8));    // soft fill opposite the key
++      float nl = dot(N, L);
++      float key = smoothstep(-0.35, 1.0, nl);              // wrapped key, long soft terminator
++      float fill = max(dot(N, F), 0.0);
++      float sky = 0.5 + 0.5 * N.y;                         // hemisphere: sky above, bounce below
++      float face = clamp(N.z, 0.0, 1.0);
++      // Raised, view-facing ambient so shadow faces keep their colour and read as planes.
++      float amb = mix(0.26, 0.36, sky) * (0.8 + 0.2 * face);
++      float diff = amb + 0.5 * key + 0.16 * fill;
++      // Cool, slightly deeper shadows; warm-neutral key. Keeps hue rich instead of grey.
++      vec3 shadowTint = mix(vec3(0.86, 0.92, 1.04), vec3(1.0), key);
++      vec3 base = c * shadowTint;
++      base = mix(base, base * base * 1.6, 0.18 * (1.0 - key)); // saturate shadow side a touch
++      // Broad satin sheen; low peak so curved members don't clip to white.
++      vec3 H = normalize(L + vec3(0.0, 0.0, 1.0));
++      float nh = max(dot(N, H), 0.0);
++      float sheen = (0.09 * pow(nh, 24.0) + 0.06 * pow(nh, 5.0)) * smoothstep(-0.05, 0.25, nl);
++      float rim = pow(1.0 - face, 3.0) * 0.05 * sky;
++      float metal = ramp ? 0.0 : 0.45;                     // ramp keeps neutral highlights
++      vec3 tint = mix(vec3(1.0), c, metal);
++      vec3 col = base * diff + tint * (sheen * (ramp ? 0.5 : 1.0) + rim);
++      // Depth cue: far surfaces recede slightly (dimmer, softer chroma); ramp keeps hue.
++      float d = smoothstep(0.0, 1.0, clamp(depth01, 0.0, 1.0));
++      float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
++      col = mix(col, vec3(lum), (ramp ? 0.0 : 0.22) * d) * (1.04 - 0.2 * d);
++      // Hue-preserving soft shoulder above 0.8 instead of a hard clip.
++      float m = max(max(col.r, col.g), col.b);
++      if (m > 0.8) col *= (0.8 + 0.2 * (1.0 - exp((0.8 - m) * 5.0))) / m;
++      c = col;
++    }
++
++}
+   }
+   o = vec4(c * u_dim, u_color.a);
+ }`;
+@@ -255,6 +294,7 @@
+ uniform float u_dim;
+ uniform float u_shade;
+ uniform vec3 u_light;
++uniform vec2 u_focus;
+ out vec4 o;
+ ${CLIP}
+ void main() {
+@@ -266,7 +306,45 @@
+   }
+   if (u_shade > 0.5) {
+     vec3 n = normalize(cross(dFdx(v_view), dFdy(v_view)));
+-    c *= 0.4 + 0.6 * abs(dot(n, u_light));
++    if(u_useRamp<0.5){
++float depth01=clamp(0.5+(u_focus.x-v_view.z)*u_focus.y,0.,1.);
++    // Satin v2. Uses c, n, u_light, u_useRamp, depth01 (0 near, 1 far). View space, viewer on +z.
++    {
++      bool ramp = u_useRamp > 0.5;
++      vec3 N = n.z < 0.0 ? -n : n;                         // two-sided, face the viewer
++      vec3 L = normalize(u_light);
++      vec3 F = normalize(vec3(-L.x, -0.25 * L.y, 0.8));    // soft fill opposite the key
++      float nl = dot(N, L);
++      float key = smoothstep(-0.35, 1.0, nl);              // wrapped key, long soft terminator
++      float fill = max(dot(N, F), 0.0);
++      float sky = 0.5 + 0.5 * N.y;                         // hemisphere: sky above, bounce below
++      float face = clamp(N.z, 0.0, 1.0);
++      // Raised, view-facing ambient so shadow faces keep their colour and read as planes.
++      float amb = mix(0.26, 0.36, sky) * (0.8 + 0.2 * face);
++      float diff = amb + 0.5 * key + 0.16 * fill;
++      // Cool, slightly deeper shadows; warm-neutral key. Keeps hue rich instead of grey.
++      vec3 shadowTint = mix(vec3(0.86, 0.92, 1.04), vec3(1.0), key);
++      vec3 base = c * shadowTint;
++      base = mix(base, base * base * 1.6, 0.18 * (1.0 - key)); // saturate shadow side a touch
++      // Broad satin sheen; low peak so curved members don't clip to white.
++      vec3 H = normalize(L + vec3(0.0, 0.0, 1.0));
++      float nh = max(dot(N, H), 0.0);
++      float sheen = (0.09 * pow(nh, 24.0) + 0.06 * pow(nh, 5.0)) * smoothstep(-0.05, 0.25, nl);
++      float rim = pow(1.0 - face, 3.0) * 0.05 * sky;
++      float metal = ramp ? 0.0 : 0.45;                     // ramp keeps neutral highlights
++      vec3 tint = mix(vec3(1.0), c, metal);
++      vec3 col = base * diff + tint * (sheen * (ramp ? 0.5 : 1.0) + rim);
++      // Depth cue: far surfaces recede slightly (dimmer, softer chroma); ramp keeps hue.
++      float d = smoothstep(0.0, 1.0, clamp(depth01, 0.0, 1.0));
++      float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
++      col = mix(col, vec3(lum), (ramp ? 0.0 : 0.22) * d) * (1.04 - 0.2 * d);
++      // Hue-preserving soft shoulder above 0.8 instead of a hard clip.
++      float m = max(max(col.r, col.g), col.b);
++      if (m > 0.8) col *= (0.8 + 0.2 * (1.0 - exp((0.8 - m) * 5.0))) / m;
++      c = col;
++    }
++
++}
+   }
+   o = vec4(c * u_dim, u_color.a);
+ }`;
+--- a/gui/web/src/viewport/webgl2.ts
++++ b/gui/web/src/viewport/webgl2.ts
+@@ -665,6 +665,7 @@
+       gl.uniformMatrix4fv(m.u.u_mvp, false, vp.mvp);
+       gl.uniformMatrix3fv(m.u.u_view, false, vp.view);
+       gl.uniform3fv(m.u.u_light, LIGHT);
++gl.uniform2f(m.u.u_focus, camera.target.reduce((a,v,i)=>a+(v-s.centre[i])*vp.view[i*3+2],0),camera.zoom/H);
+       gl.uniform4fv(m.u.u_clip, plane);
+       gl.uniform2f(m.u.u_vp, canvas.width, canvas.height);
+       gl.uniform2f(m.u.u_px, 0, 0);
+@@ -742,6 +743,7 @@
+         gl.bindTexture(gl.TEXTURE_2D, field?.diverging ? res.rampDiv : res.rampSeq);
+         gl.uniform1i(S.u.u_ramp, 0);
+         gl.uniform3fv(S.u.u_light, LIGHT);
++gl.uniform2f(S.u.u_focus, camera.target.reduce((a,v,i)=>a+(v-s.centre[i])*vp.view[i*3+2],0),camera.zoom/H);
+         const setS = (color, override, useRamp, dim, shade, a = 1) => {
+           gl.uniform4f(S.u.u_color, color[0], color[1], color[2], (color[3] ?? 1) * a);
+           gl.uniform1f(S.u.u_override, override ? 1 : 0);
+@@ -772,7 +774,7 @@
+           gl.enable(gl.BLEND);
+           gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+           const wire = style === "wireframe";
+-          setS(theme.faceEdge, true, coloured && wire, coloured && !wire ? 0.62 : 1, false, wire ? 1 : 0.7);
++          setS(wire ? theme.faceEdge : [0.045,0.07,0.1,1], true, coloured && wire, coloured && !wire ? 0.62 : 1, false, wire ? 1 : .23);
+           calls += drawSolidInst(solids, "edge");
+           gl.disable(gl.BLEND);
+         }
+@@ -781,18 +783,6 @@
+       }
+       gl.enable(gl.BLEND);
+       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+-      if (style !== "shaded") {
+-        const edge = coloured && style !== "wireframe" ? theme.face : theme.faceEdge;
+-        set(
+-          edge,
+-          coloured,
+-          0,
+-          coloured && style !== "wireframe" ? 0.62 : 1,
+-          false,
+-          style === "wireframe" && !coloured ? 1 : alpha,
+-        );
+-        draw(gl.LINES, solids ? R.edgesFlat : R.edges);
+-      }
+       set(theme.model, coloured, 0, 1, false, alpha);
+       lines(R.lines);
+       if (opts.categories) {
+@@ -817,11 +807,28 @@
+         }
+         gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, res.categoryIdx);
+         for (const [key, color] of res.categoryColors) {
+-          set(color, false, 0, 1, false);
+-          if (style !== "wireframe") draw(gl.TRIANGLES, res.categoryRanges[key + "T"]);
++          if (style !== "wireframe") {
++            gl.enable(gl.POLYGON_OFFSET_FILL);
++            set(color, false, 0, 1, true);
++            draw(gl.TRIANGLES, res.categoryRanges[key + "T"]);
++            gl.disable(gl.POLYGON_OFFSET_FILL);
++          }
++          set(color,false,0,1,false);
+           draw(gl.LINES, res.categoryRanges[key + "L"]);
+         }
+         gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, res.visIdx);
++      }
++      if (style !== "shaded") {
++        const edge = coloured && style !== "wireframe" ? theme.face : theme.faceEdge;
++        set(
++          edge,
++          coloured,
++          0,
++          coloured && style !== "wireframe" ? 0.62 : 1,
++          false,
++          style === "wireframe" ? 1 : alpha * .43,
++        );
++        draw(gl.LINES, solids ? R.edgesFlat : R.edges);
+       }
+       if (opts.constraints && R.links[1]) {
+         set(theme.marker, false, 0, 1, false, 0.55);
+@@ -892,6 +899,7 @@
+           gl.uniform1f(S.u.u_dim, 1);
+           gl.uniform1f(S.u.u_shade, 1);
+           gl.uniform3fv(S.u.u_light, LIGHT);
++gl.uniform2f(S.u.u_focus, camera.target.reduce((a,v,i)=>a+(v-s.centre[i])*vp.view[i*3+2],0),camera.zoom/H);
+           gl.enable(gl.POLYGON_OFFSET_FILL);
+           gl.polygonOffset(-1, -2);
+           calls += drawSolidInst(sub.solid, "tri");

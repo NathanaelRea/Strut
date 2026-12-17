@@ -1,0 +1,41 @@
+<!doctype html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Strut · Renderer study</title>
+<style>html{background:#101316}main{padding:12px}
+*{box-sizing:border-box}body{margin:0;font:13px system-ui;color:var(--foreground,#cdd6df);color-scheme:dark}main{max-width:1600px;margin:auto}nav,footer,header{display:flex;gap:6px;align-items:center;flex-wrap:wrap}header{margin:4px 0 10px}nav{padding:8px 0}button,select{border-radius:6px;border:1px solid var(--border,#414850);padding:7px 10px;background:var(--card,#191e23);font:inherit;color:inherit;cursor:pointer}button:hover{border-color:#789ccb}button[aria-pressed=true]{background:#27599c;color:white;border-color:#548ce3}select{max-width:100%;margin-right:auto}section{height:clamp(245px,60vw,790px);position:relative;overflow:hidden;background:#101316;border-radius:6px;touch-action:pan-y}img{display:none;width:100%;height:100%;object-fit:contain;position:absolute;inset:0;user-select:none;pointer-events:none}section.detail img{object-fit:cover;transform:scale(var(--zoom));transform-origin:var(--origin)}
+#base{position:absolute;inset:0;clip-path:inset(0 calc(100% - var(--cut)) 0 0);background:inherit}#handle{position:absolute;left:var(--cut);top:0;height:100%;width:2px;background:white;box-shadow:0 0 4px #000}#handle:after{content:"↔";position:absolute;top:48%;left:-16px;width:34px;line-height:32px;text-align:center;border-radius:50%;color:#162334;background:white;box-shadow:0 1px 6px #0005;font-size:18px}input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:ew-resize}section:focus-within{outline:2px solid #6098e2}footer{justify-content:space-between;font-size:12px;line-height:1.6;opacity:.84}small{font:11px monospace}#left{margin-left:auto}button:disabled{opacity:.4;cursor:default}@media(max-width:540px){button,select{font-size:11px;padding:6px}nav{gap:4px}small{display:none}}
+</style></head><body><main>
+<header><select aria-label="Model" id="model"><option>Megatall · Outrigger zone</option><option>Hexahedral extrusion</option><option>Plane strain · Lateral push</option><option>Shell strip · Large rotation</option><option>Soil slope · Material layers</option></select><button id="detail">Detail</button><button id="split">Compare</button></header>
+<section id="stage"><div id="frames"><img alt="satin/tower-systems.png" src="satin/tower-systems.png"><img alt="satin/hex.png" src="satin/hex.png"><img alt="satin/plane-block-stress.png" src="satin/plane-block-stress.png"><img alt="satin/shell-ring.png" src="satin/shell-ring.png"><img alt="satin/geo-slope.png" src="satin/geo-slope.png"><img alt="satin2/tower-systems.png" src="satin2/tower-systems.png"><img alt="satin2/hex.png" src="satin2/hex.png"><img alt="satin2/plane-block-stress.png" src="satin2/plane-block-stress.png"><img alt="satin2/shell-ring.png" src="satin2/shell-ring.png"><img alt="satin2/geo-slope.png" src="satin2/geo-slope.png"><img alt="cad/tower-systems.png" src="cad/tower-systems.png"><img alt="cad/hex.png" src="cad/hex.png"><img alt="cad/plane-block-stress.png" src="cad/plane-block-stress.png"><img alt="cad/shell-ring.png" src="cad/shell-ring.png"><img alt="cad/geo-slope.png" src="cad/geo-slope.png"><img alt="cad2/tower-systems.png" src="cad2/tower-systems.png"><img alt="cad2/hex.png" src="cad2/hex.png"><img alt="cad2/plane-block-stress.png" src="cad2/plane-block-stress.png"><img alt="cad2/shell-ring.png" src="cad2/shell-ring.png"><img alt="cad2/geo-slope.png" src="cad2/geo-slope.png"></div><div id="base"></div><div id="handle"></div><input type="range" min="0" max="100" value="50" aria-label="Original on the left, revision on the right"></section>
+<nav><button>Satin 1</button><button>Satin 2</button><button>CAD 1</button><button>CAD 2</button><button id="left" aria-label="Previous style">←</button><button id="right" aria-label="Next style">→</button></nav>
+<footer><span id="desc"></span><small id="tag"></small></footer></main>
+<script>
+const $=id=>document.getElementById(id),stage=$('stage'),model=$('model'),range=document.querySelector('input'),buttons=[...document.querySelectorAll('nav button')],images=[...document.images]
+let style=Math.max(0,'aAbB'.indexOf(new URLSearchParams(location.search).get('variant')||'A')),detail=true,split=false
+function draw(){
+ const k=model.selectedIndex,compare=split,old=style-style%2
+ stage.className=detail?'detail':''
+ stage.style.setProperty('--zoom',[1.86,3.2,1.65,1.24,1.26][k])
+ stage.style.setProperty('--origin',['51% 69%','50% 17%','16% 57%','49% 47%','50% 54%'][k])
+ stage.style.background=style>=2?'#f6f7fa':'#101316'
+ images.forEach((im,i)=>im.style.display=i===(split?old+1:style)*5+k?'block':'none')
+ $('base').replaceChildren(images[old*5+k].cloneNode())
+ $('base').firstChild.style.display='block'
+ $('base').style.background=stage.style.background
+ for(const node of [$('base'),$('handle'),range])node.hidden=!compare
+ for(let i=0;i<4;i++)buttons[i].setAttribute('aria-pressed',(compare?old+1:style)===i)
+ $('split').textContent=compare?'Exit comparison':'Compare 1 / 2'
+ $('split').setAttribute('aria-pressed',compare)
+ $('detail').setAttribute('aria-pressed',detail)
+ $('desc').textContent=compare?(old?'CAD':'Satin')+' 1 on left · 2 on right · Drag to compare':['Original satin finish','Softer reflections · cooler shadows','Original CAD finish','Lighter faces · finer outlines'][style]
+ $('tag').textContent=['Frame 130 / 130','8,000 bricks','60× deformation','1× deformation','960 elements'][k]
+ const url=new URL(location.href);url.searchParams.set('variant','aAbB'[style]);try{history.replaceState(null,'',url)}catch{}
+}
+range.oninput=()=>stage.style.setProperty('--cut',range.value+'%')
+range.oninput()
+buttons.forEach((b,i)=>b.onclick=()=>{if(i<4){style=i;if(i%2===0)split=false}else style=(style+(split?2:i===4?3:1))%4;draw()})
+$('split').onclick=()=>{split=!split;style=style|1;draw()}
+$('detail').onclick=()=>{detail=!detail;draw()}
+model.onchange=()=>{detail=model.selectedIndex!==4;draw()}
+addEventListener('keydown',e=>{if(e.target.matches('input,select,textarea,[contenteditable]'))return;if(e.key==='ArrowLeft')$('left').click();if(e.key==='ArrowRight')$('right').click()})
+draw()
+</script></body></html>

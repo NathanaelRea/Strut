@@ -1,0 +1,152 @@
+--- a/gui/web/src/viewport/glsl.ts
++++ b/gui/web/src/viewport/glsl.ts
+@@ -46,6 +46,7 @@
+ uniform float u_dim;
+ uniform float u_shade;
+ uniform vec3 u_light;
++uniform vec2 u_focus;
+ out vec4 o;
+ ${CLIP}
+ void main() {
+@@ -57,7 +58,38 @@
+   }
+   if (u_shade > 0.5) {
+     vec3 n = normalize(cross(dFdx(v_view), dFdy(v_view)));
+-    c *= 0.45 + 0.55 * abs(dot(n, u_light));
++    if(u_useRamp<0.5){
++float depth01=clamp(0.5+(u_focus.x-v_view.z)*u_focus.y,0.,1.);
++// Design C: depth-enhanced shading with atmospheric perspective.
++// Replaces: c *= 0.4 + 0.6 * abs(dot(n, u_light));
++// Needs: vec3 c (group colour or ramp sample), vec3 n, uniform vec3 u_light,
++//        float depth01 (0 nearest, 1 farthest). Background is #101316.
++{
++  // Two-sided diffuse plus a soft rim so silhouettes inside dense meshes read.
++  float ndl = abs(dot(n, u_light));
++  float rim = 1.0 - abs(n.z);
++  float lit = 0.38 + 0.62 * ndl + 0.12 * rim * rim;
++
++  // Near geometry is crisp; recession starts after the first fifth of the depth range.
++  float d = smoothstep(0.12, 1.0, depth01);
++
++  // Far surfaces lose shading contrast, so lighting does not fight the depth cue.
++  lit = mix(lit, 0.72, 0.5 * d);
++  c *= lit;
++
++  // Atmospheric perspective: desaturate toward luminance, then blend into a haze
++  // a little lighter and cooler than the background. The caps keep hue and ramp
++  // order readable at the far plane.
++  float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
++  c = mix(c, vec3(luma), 0.45 * d);
++  const vec3 haze = vec3(0.105, 0.125, 0.150);
++  c = mix(c, haze, 0.62 * d * d);
++
++  // Brighten the nearest band slightly so foreground members pop.
++  c *= 1.0 + 0.10 * (1.0 - smoothstep(0.0, 0.25, depth01));
++}
++
++}
+   }
+   o = vec4(c * u_dim, u_color.a);
+ }`;
+@@ -255,6 +287,7 @@
+ uniform float u_dim;
+ uniform float u_shade;
+ uniform vec3 u_light;
++uniform vec2 u_focus;
+ out vec4 o;
+ ${CLIP}
+ void main() {
+@@ -266,7 +299,38 @@
+   }
+   if (u_shade > 0.5) {
+     vec3 n = normalize(cross(dFdx(v_view), dFdy(v_view)));
+-    c *= 0.4 + 0.6 * abs(dot(n, u_light));
++    if(u_useRamp<0.5){
++float depth01=clamp(0.5+(u_focus.x-v_view.z)*u_focus.y,0.,1.);
++// Design C: depth-enhanced shading with atmospheric perspective.
++// Replaces: c *= 0.4 + 0.6 * abs(dot(n, u_light));
++// Needs: vec3 c (group colour or ramp sample), vec3 n, uniform vec3 u_light,
++//        float depth01 (0 nearest, 1 farthest). Background is #101316.
++{
++  // Two-sided diffuse plus a soft rim so silhouettes inside dense meshes read.
++  float ndl = abs(dot(n, u_light));
++  float rim = 1.0 - abs(n.z);
++  float lit = 0.38 + 0.62 * ndl + 0.12 * rim * rim;
++
++  // Near geometry is crisp; recession starts after the first fifth of the depth range.
++  float d = smoothstep(0.12, 1.0, depth01);
++
++  // Far surfaces lose shading contrast, so lighting does not fight the depth cue.
++  lit = mix(lit, 0.72, 0.5 * d);
++  c *= lit;
++
++  // Atmospheric perspective: desaturate toward luminance, then blend into a haze
++  // a little lighter and cooler than the background. The caps keep hue and ramp
++  // order readable at the far plane.
++  float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
++  c = mix(c, vec3(luma), 0.45 * d);
++  const vec3 haze = vec3(0.105, 0.125, 0.150);
++  c = mix(c, haze, 0.62 * d * d);
++
++  // Brighten the nearest band slightly so foreground members pop.
++  c *= 1.0 + 0.10 * (1.0 - smoothstep(0.0, 0.25, depth01));
++}
++
++}
+   }
+   o = vec4(c * u_dim, u_color.a);
+ }`;
+--- a/gui/web/src/viewport/webgl2.ts
++++ b/gui/web/src/viewport/webgl2.ts
+@@ -665,6 +665,7 @@
+       gl.uniformMatrix4fv(m.u.u_mvp, false, vp.mvp);
+       gl.uniformMatrix3fv(m.u.u_view, false, vp.view);
+       gl.uniform3fv(m.u.u_light, LIGHT);
++gl.uniform2f(m.u.u_focus, camera.target.reduce((a,v,i)=>a+(v-s.centre[i])*vp.view[i*3+2],0),camera.zoom/H);
+       gl.uniform4fv(m.u.u_clip, plane);
+       gl.uniform2f(m.u.u_vp, canvas.width, canvas.height);
+       gl.uniform2f(m.u.u_px, 0, 0);
+@@ -742,6 +743,7 @@
+         gl.bindTexture(gl.TEXTURE_2D, field?.diverging ? res.rampDiv : res.rampSeq);
+         gl.uniform1i(S.u.u_ramp, 0);
+         gl.uniform3fv(S.u.u_light, LIGHT);
++gl.uniform2f(S.u.u_focus, camera.target.reduce((a,v,i)=>a+(v-s.centre[i])*vp.view[i*3+2],0),camera.zoom/H);
+         const setS = (color, override, useRamp, dim, shade, a = 1) => {
+           gl.uniform4f(S.u.u_color, color[0], color[1], color[2], (color[3] ?? 1) * a);
+           gl.uniform1f(S.u.u_override, override ? 1 : 0);
+@@ -772,7 +774,7 @@
+           gl.enable(gl.BLEND);
+           gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+           const wire = style === "wireframe";
+-          setS(theme.faceEdge, true, coloured && wire, coloured && !wire ? 0.62 : 1, false, wire ? 1 : 0.7);
++          setS(wire ? theme.faceEdge : [0.045,0.07,0.1,1], true, coloured && wire, coloured && !wire ? 0.62 : 1, false, wire ? 1 : .22);
+           calls += drawSolidInst(solids, "edge");
+           gl.disable(gl.BLEND);
+         }
+@@ -789,7 +791,7 @@
+           0,
+           coloured && style !== "wireframe" ? 0.62 : 1,
+           false,
+-          style === "wireframe" && !coloured ? 1 : alpha,
++          style === "wireframe" ? 1 : alpha * .48,
+         );
+         draw(gl.LINES, solids ? R.edgesFlat : R.edges);
+       }
+@@ -817,8 +819,7 @@
+         }
+         gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, res.categoryIdx);
+         for (const [key, color] of res.categoryColors) {
+-          set(color, false, 0, 1, false);
+-          if (style !== "wireframe") draw(gl.TRIANGLES, res.categoryRanges[key + "T"]);
++          if (style !== "wireframe") {set(color,false,0,1,true);draw(gl.TRIANGLES,res.categoryRanges[key+"T"]);} set(color,false,0,1,false);
+           draw(gl.LINES, res.categoryRanges[key + "L"]);
+         }
+         gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, res.visIdx);
+@@ -892,6 +893,7 @@
+           gl.uniform1f(S.u.u_dim, 1);
+           gl.uniform1f(S.u.u_shade, 1);
+           gl.uniform3fv(S.u.u_light, LIGHT);
++gl.uniform2f(S.u.u_focus, camera.target.reduce((a,v,i)=>a+(v-s.centre[i])*vp.view[i*3+2],0),camera.zoom/H);
+           gl.enable(gl.POLYGON_OFFSET_FILL);
+           gl.polygonOffset(-1, -2);
+           calls += drawSolidInst(sub.solid, "tri");

@@ -1,0 +1,100 @@
+--- a/gui/web/src/viewport/glsl.ts
++++ b/gui/web/src/viewport/glsl.ts
+@@ -57,7 +57,32 @@
+   }
+   if (u_shade > 0.5) {
+     vec3 n = normalize(cross(dFdx(v_view), dFdy(v_view)));
+-    c *= 0.45 + 0.55 * abs(dot(n, u_light));
++    if(u_useRamp<0.5){
++    // Satin studio shading. Uses c, n, u_light, u_useRamp. View space, viewer on +z.
++    {
++      vec3 N = n.z < 0.0 ? -n : n;                      // two-sided, face the viewer
++      vec3 L = normalize(u_light);
++      vec3 F = normalize(vec3(-L.x, -0.3 * L.y, 0.7));  // soft fill opposite the key
++      float nl = dot(N, L);
++      float key = clamp((nl + 0.3) / 1.3, 0.0, 1.0);    // wrapped key, soft terminator
++      key *= key * (3.0 - 2.0 * key);
++      float fill = max(dot(N, F), 0.0);
++      float sky = 0.5 + 0.5 * N.y;                       // cool top / warm floor bounce
++      float amb = mix(0.2, 0.3, sky);
++      vec3 H = normalize(L + vec3(0.0, 0.0, 1.0));
++      float nh = max(dot(N, H), 0.0);
++      float sheen = 0.16 * pow(nh, 18.0) + 0.07 * pow(nh, 4.0); // broad satin lobes
++      sheen *= step(0.0, nl);
++      float rim = pow(1.0 - clamp(N.z, 0.0, 1.0), 3.0) * 0.07 * sky;
++      bool ramp = u_useRamp > 0.5;
++      float metal = ramp ? 0.0 : 0.3;                    // ramp keeps neutral highlights
++      vec3 tint = mix(vec3(1.0), c, metal);              // restrained metallic tint
++      vec3 lit = c * (amb + 0.6 * key + 0.12 * fill) * (1.0 - 0.15 * metal);
++      c = lit + tint * (sheen * (ramp ? 0.45 : 1.0) + rim);
++      c = min(c, vec3(1.0));
++    }
++
++}
+   }
+   o = vec4(c * u_dim, u_color.a);
+ }`;
+@@ -266,7 +291,32 @@
+   }
+   if (u_shade > 0.5) {
+     vec3 n = normalize(cross(dFdx(v_view), dFdy(v_view)));
+-    c *= 0.4 + 0.6 * abs(dot(n, u_light));
++    if(u_useRamp<0.5){
++    // Satin studio shading. Uses c, n, u_light, u_useRamp. View space, viewer on +z.
++    {
++      vec3 N = n.z < 0.0 ? -n : n;                      // two-sided, face the viewer
++      vec3 L = normalize(u_light);
++      vec3 F = normalize(vec3(-L.x, -0.3 * L.y, 0.7));  // soft fill opposite the key
++      float nl = dot(N, L);
++      float key = clamp((nl + 0.3) / 1.3, 0.0, 1.0);    // wrapped key, soft terminator
++      key *= key * (3.0 - 2.0 * key);
++      float fill = max(dot(N, F), 0.0);
++      float sky = 0.5 + 0.5 * N.y;                       // cool top / warm floor bounce
++      float amb = mix(0.2, 0.3, sky);
++      vec3 H = normalize(L + vec3(0.0, 0.0, 1.0));
++      float nh = max(dot(N, H), 0.0);
++      float sheen = 0.16 * pow(nh, 18.0) + 0.07 * pow(nh, 4.0); // broad satin lobes
++      sheen *= step(0.0, nl);
++      float rim = pow(1.0 - clamp(N.z, 0.0, 1.0), 3.0) * 0.07 * sky;
++      bool ramp = u_useRamp > 0.5;
++      float metal = ramp ? 0.0 : 0.3;                    // ramp keeps neutral highlights
++      vec3 tint = mix(vec3(1.0), c, metal);              // restrained metallic tint
++      vec3 lit = c * (amb + 0.6 * key + 0.12 * fill) * (1.0 - 0.15 * metal);
++      c = lit + tint * (sheen * (ramp ? 0.45 : 1.0) + rim);
++      c = min(c, vec3(1.0));
++    }
++
++}
+   }
+   o = vec4(c * u_dim, u_color.a);
+ }`;
+--- a/gui/web/src/viewport/webgl2.ts
++++ b/gui/web/src/viewport/webgl2.ts
+@@ -772,7 +772,7 @@
+           gl.enable(gl.BLEND);
+           gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+           const wire = style === "wireframe";
+-          setS(theme.faceEdge, true, coloured && wire, coloured && !wire ? 0.62 : 1, false, wire ? 1 : 0.7);
++          setS(wire ? theme.faceEdge : [0.045,0.07,0.1,1], true, coloured && wire, coloured && !wire ? 0.62 : 1, false, wire ? 1 : .14);
+           calls += drawSolidInst(solids, "edge");
+           gl.disable(gl.BLEND);
+         }
+@@ -789,7 +789,7 @@
+           0,
+           coloured && style !== "wireframe" ? 0.62 : 1,
+           false,
+-          style === "wireframe" && !coloured ? 1 : alpha,
++          style === "wireframe" ? 1 : alpha * .26,
+         );
+         draw(gl.LINES, solids ? R.edgesFlat : R.edges);
+       }
+@@ -817,8 +817,7 @@
+         }
+         gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, res.categoryIdx);
+         for (const [key, color] of res.categoryColors) {
+-          set(color, false, 0, 1, false);
+-          if (style !== "wireframe") draw(gl.TRIANGLES, res.categoryRanges[key + "T"]);
++          if (style !== "wireframe") {set(color,false,0,1,true);draw(gl.TRIANGLES,res.categoryRanges[key+"T"]);} set(color,false,0,1,false);
+           draw(gl.LINES, res.categoryRanges[key + "L"]);
+         }
+         gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, res.visIdx);
