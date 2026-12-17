@@ -1,6 +1,7 @@
 """Compile the wheel's CPU solver for the current machine."""
 
 import os
+import shutil
 import sys
 from importlib import metadata
 from pathlib import Path
@@ -26,11 +27,13 @@ def _dependency(name: str, version: str) -> metadata.Distribution:
         dist = metadata.distribution(name)
     except metadata.PackageNotFoundError as exc:
         raise RuntimeError(
-            f"Strut's local CPU build requires {name}=={version}."
+            f"Strut's local CPU build requires {name}=={version}. "
+            "Install it with `pip install mojo-compiler==1.2.0 patchelf==0.19.3.0`."
         ) from exc
     if dist.version != version:
         raise RuntimeError(
-            f"Strut's local CPU build requires {name}=={version}, found {dist.version}."
+            f"Strut's local CPU build requires {name}=={version}, found {dist.version}. "
+            "Install it with `pip install mojo-compiler==1.2.0 patchelf==0.19.3.0`."
         )
     return dist
 
@@ -44,7 +47,7 @@ def _patchelf() -> Path:
 
 
 def build(package: Path, output: Path, settings: dict[str, str]) -> None:
-    """Build and smoke-check both artifacts in the caller's staging directory."""
+    """Build one solver library and smoke-check both frontends in staging."""
     package = package.resolve()
     output = output.resolve()
     source = package / "cpu_src"
@@ -79,6 +82,8 @@ def build(package: Path, output: Path, settings: dict[str, str]) -> None:
         "ASSERT=none",
         "-D",
         "STRUT_NATIVE=1",
+        "-D",
+        "STRUT_SHARED_SOLVER=1",
         "-I",
         source,
         "-I",
@@ -102,32 +107,21 @@ def build(package: Path, output: Path, settings: dict[str, str]) -> None:
             f"-L{library_dir}",
             "-Xlinker",
             f"-l:{tcl[0].name}",
-            source / "strut.mojo",
-            "-o",
-            cli,
-        ],
-        env=env,
-    )
-    _run(
-        [
-            *flags,
-            "-D",
-            "STRUT_WITH_TCL=0",
             "--emit",
             "shared-lib",
-            source / "python_module.mojo",
+            source / "shared_solver.mojo",
             "-o",
             extension,
         ],
         env=env,
     )
+    shutil.copy2(package / "strut", cli)
     patch = [patchelf, "--set-rpath", f"{package / 'lib'}:{library_dir}"]
     for original, bundled in runtime.items():
         patch.extend(("--replace-needed", original, bundled.name))
     # MAX may share the SDK installation and inject its GPU bindings.
     patch.extend(("--remove-needed", "libAsyncRTMojoBindings.so"))
-    for artifact in (cli, extension):
-        _run([*patch, artifact])
+    _run([*patch, extension])
 
     # Check eager relocation after removing the optional GPU dependency.
     smoke_env = {**os.environ, "LD_BIND_NOW": "1"}

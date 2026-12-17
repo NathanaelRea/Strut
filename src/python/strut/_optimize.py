@@ -13,6 +13,7 @@ import tempfile
 from pathlib import Path
 
 from . import _cpu_calibration as cpu
+from ._cpu import bundled_directory
 from ._hardware import hardware_env, hardware_profile
 
 _PACKAGE = Path(__file__).resolve().parent
@@ -35,7 +36,7 @@ def _directory(path: Path, *, calibrated: bool) -> Path:
     material = _PACKAGE / "cpu_src/materials.mojoc"
     stamp = material.stat().st_mtime_ns if material.exists() else None
     key = hashlib.sha256(
-        json.dumps([1, path.stem, flags, stamp, calibrated]).encode()
+        json.dumps([2, path.stem, flags, stamp, calibrated]).encode()
     ).hexdigest()
     return path.parent.parent / "native" / key
 
@@ -96,9 +97,7 @@ def _cached(root: Path, status: dict, settings: dict) -> Path | None:
 
 
 def _select(*, force=False, show=False, reset=False) -> Path | None:
-    from . import _native_build
-
-    host = _PACKAGE / "strut"
+    host = bundled_directory(_PACKAGE) / "strut"
     profile = hardware_profile()
     path = cpu._path(host, profile)
     mode = os.environ.get("STRUT_CPU_CALIBRATE")
@@ -106,11 +105,19 @@ def _select(*, force=False, show=False, reset=False) -> Path | None:
     data = cpu._read(path) if mode != "0" else None
     calibrated = auto_measure or data is not None
     root = _directory(path, calibrated=calibrated)
+    if not force:
+        # A missing build never starts compilation, reads a partial build, or
+        # waits for another process running the explicit optimize command.
+        if auto_measure and data is None:
+            return None
+        settings = _settings(profile, data or {"settings": {}})
+        return _cached(root, _status(root), settings)
     if show:
         print(
             json.dumps(
                 {
                     "directory": str(root),
+                    "bundled_solver": str(host),
                     "optimization": _status(root) or None,
                     "hardware": profile,
                 },
@@ -129,31 +136,21 @@ def _select(*, force=False, show=False, reset=False) -> Path | None:
             return None
         root.mkdir(mode=0o700, exist_ok=True)
         status = _status(root)
-        if auto_measure:
-            # A concurrent first launch may have finished while we waited.
-            data = cpu._read(path)
-        elif not calibrated:
-            data = {"settings": {}}
-        if not force:
-            if data is not None and (
-                cached := _cached(root, status, _settings(profile, data))
-            ):
-                return cached
-            if status.get("error"):
-                return None
         try:
-            measured = auto_measure and (force or data is None)
+            measured = auto_measure
             if measured:
                 print("Calibrating Strut CPU settings...", file=sys.stderr, flush=True)
                 data = cpu._measure(host, profile, False)
-            settings = _settings(profile, data)
+            settings = _settings(profile, data or {"settings": {}})
             print(
-                "Compiling the Strut CPU solver and Python extension. This may take several minutes...",
+                "Compiling the shared Strut CPU solver. This may take several minutes...",
                 file=sys.stderr,
                 flush=True,
             )
             with tempfile.TemporaryDirectory(dir=root) as tmp:
                 staged = Path(tmp)
+                from . import _native_build
+
                 _native_build.build(_PACKAGE, staged, settings)
                 dest = root / ("build-" + staged.name)
                 staged.rename(dest)
@@ -162,26 +159,25 @@ def _select(*, force=False, show=False, reset=False) -> Path | None:
             _publish(root, {"build": dest.name, "settings": settings})
             return dest
         except _ERRORS as exc:
-            # Suppress repeated expensive attempts after a failure. A forced
-            # refresh never displaces an existing working build on failure.
+            # Keep the last working build when an explicit refresh fails.
             if not status.get("build"):
                 _publish(root, {"error": str(exc)[-2000:]})
             raise
 
 
 def prepare(*, gpu: bool = False) -> Path | None:
+    selected = None
     if not gpu and os.getenv("STRUT_NATIVE") != "0" and (_PACKAGE / "cpu_src").is_dir():
         try:
             selected = _select()
-            if selected:
-                return selected
-        except _ERRORS as exc:
-            print(
-                f"Using the bundled CPU solver. Native optimization failed: {str(exc)[-2000:]}\nRetry with strut optimize.",
-                file=sys.stderr,
-            )
+        except _ERRORS:
+            pass
     cpu.prepare(gpu=gpu)
-    return None
+    return selected
+
+
+def directory(*, gpu: bool = False) -> Path:
+    return prepare(gpu=gpu) or bundled_directory(_PACKAGE, gpu=gpu)
 
 
 def load_extension(directory: Path):

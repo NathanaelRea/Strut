@@ -50,7 +50,10 @@ def create_interpreter() raises -> Raw:
     var name = String("TCL_LIBRARY")
     if not external_call["getenv", Optional[Raw]](name.as_c_string_span().ptr()):
         var library = String(get_defined_string["STRUT_TCL_LIBRARY", ""]())
-        var bundled = Path(dirname(executable)) / "lib" / "tcl9.0"
+        var directory = dirname(executable)
+        var bundled = Path(directory) / "lib" / "tcl9.0"
+        if directory.endswith("/v4") and not (bundled / "init.tcl").is_file():
+            bundled = Path(dirname(directory)) / "lib" / "tcl9.0"
         if (bundled / "init.tcl").is_file():
             library = String(bundled)
         if library != "":

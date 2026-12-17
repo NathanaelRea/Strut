@@ -18,7 +18,7 @@ Install the engine and GUI on Linux x86-64 with AVX2, or follow the [Windows set
 uv tool install strut-fea
 ```
 
-The wheel installs the pinned Mojo compiler. On the first CPU run or Python API import, Strut detects the CPU and cache sizes, then builds and caches a native CLI and Python extension. CPU timing probes are optional. Run `strut calibrate` before the first solve to include measured settings. Compilation can take several minutes. Run `strut optimize` ahead of time to prepare the cache, or set `STRUT_NATIVE=0` to use the bundled solver immediately. The standalone CLI runs without compilation.
+The wheel runs immediately without a compiler. Strut selects the bundled x86-64-v3 or x86-64-v4 solver for your CPU. The CLI and Python API share the same library. Run `strut calibrate` if you want to measure scheduling and memory performance on your machine.
 
 For experimental GPU acceleration, see [installing the GPU extra](docs/gpu.md#install-the-optional-gpu-toolchain).
 

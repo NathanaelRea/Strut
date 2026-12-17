@@ -15,6 +15,9 @@ run_strut() {
     env -i PATH="${launcher%/*}:/usr/bin:/bin" "${launcher##*/}" "$@"
 }
 
+# Exercise the Mojo thread pool through the shared library entry point.
+env -i PATH=/usr/bin:/bin STRUT_THREADS=2 "$launcher" --calibrate-cpu-shells > timings.txt
+grep -q "^dispatch 2 " timings.txt
 run_strut Example1.tcl --output example
 run_strut amd.tcl --output amd
 for result in example/Node.out amd/Node.out; do

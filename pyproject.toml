@@ -18,10 +18,10 @@ classifiers = [
     "Programming Language :: Python :: 3.14",
     "Topic :: Scientific/Engineering",
 ]
-dependencies = ["mojo-compiler==1.2.0", "patchelf==0.19.3.0"]
+dependencies = []
 
 [project.optional-dependencies]
-gpu = ["max-core==26.7.0"]
+gpu = ["max-core==26.7.0", "patchelf==0.19.3.0"]
 mpi = ["mpi4py>=4.1,<5"]
 
 [project.scripts]
@@ -89,6 +89,8 @@ strut = [
     "strut",
     "lib/*.so",
     "lib/tcl9.0/**/*",
+    "v4/strut",
+    "v4/_native.so",
     "cpu_src/**/*.mojo",
     "cpu_src/*.mojoc",
     "gpu_src/**/*.mojo",

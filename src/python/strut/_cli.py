@@ -16,17 +16,19 @@ def main() -> None:
             # The GUI normally bypasses the launcher for its bundled Tcl engine.
             # GPU jobs need the launcher to select the plugin and guard each run.
             os.environ.setdefault("STRUT_BIN", str(Path(sys.argv[0]).absolute()))
-        else:
-            from ._optimize import prepare as prepare_cpu
+        elif not any(arg in ("--help", "-h") for arg in sys.argv) and not os.getenv(
+            "STRUT_BIN"
+        ):
+            from . import _optimize
+            from ._cpu_calibration import solver_host
 
-            if (
-                "--help" not in sys.argv
-                and "-h" not in sys.argv
-                and not os.getenv("STRUT_BIN")
-            ):
-                native = prepare_cpu()
-                if native:
-                    os.environ["STRUT_BIN"] = str(native / "strut")
+            try:
+                check_cpu()
+            except ImportError as error:
+                raise SystemExit(str(error)) from None
+            directory = _optimize.directory()
+            binary = directory / "strut"
+            os.environ["STRUT_BIN"] = str(binary if binary.is_file() else solver_host())
         gui(sys.argv[2:], prog="strut gui")
         return
     if sys.argv[1:2] == ["diagnostics"]:
@@ -57,13 +59,14 @@ def main() -> None:
         )
         os.execv(_cpu_calibration.solver_host(), sys.argv)
     gpu = requested(sys.argv[1:])
-    native = _optimize.prepare(gpu=gpu)
+    directory = _optimize.directory(gpu=gpu)
     if gpu:
         try:
             prepare(cli=True)
         except (OSError, RuntimeError) as error:
             raise SystemExit(str(error)) from None
-    os.execv(native / "strut" if native else _cpu_calibration.solver_host(), sys.argv)
+    binary = directory / "strut"
+    os.execv(binary if binary.is_file() else _cpu_calibration.solver_host(), sys.argv)
 
 
 if __name__ == "__main__":

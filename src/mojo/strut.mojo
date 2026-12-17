@@ -11,6 +11,7 @@ from solver.run_case.input_types import parse_case_input_native_from_source
 
 from std.pathlib import Path
 from std.sys.arg import argv
+from sections.hinge_expression import enable_cli_hinge_expressions
 from std.time import perf_counter_ns
 
 from json_native import JsonValueTag
@@ -60,14 +61,22 @@ def usage() -> String:
 
 
 def main():
+    var args = List[String]()
+    for arg in argv():
+        args.append(String(arg))
+    invoke_cli(args)
+
+
+def invoke_cli(args: List[String]):
     try:
-        run_cli()
+        comptime if get_defined_string["STRUT_SHARED_SOLVER", "0"]() == "1":
+            enable_cli_hinge_expressions()
+        run_cli(args)
     except error:
         cli_error(String(error))
 
 
-def run_cli() raises:
-    var args = argv()
+def run_cli(args: List[String]) raises:
     if len(args) == 1:
         cli_error(usage(), 2)
     if len(args) == 2 and (args[1] == "--help" or args[1] == "-h"):
@@ -122,7 +131,7 @@ def run_cli() raises:
         session,
         backend_option,
         explain_backend,
-    ) = parse_args()
+    ) = parse_args(args)
     var backend = resolve_analysis_backend(backend_option)
     var dump_path = arg_value(args, "--dump-case-input")
     var recorder_path = arg_value(args, "--dump-recorders")

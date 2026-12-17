@@ -9,7 +9,7 @@ the remaining elements, global assembly and triangular solves.
 
 ## Install the optional GPU toolchain
 
-The Linux x86-64 wheel includes Strut's GPU source. The standard installation provides the CPU compiler. GPU runs use the bundled host and a separately compiled plugin. For a supported AMD
+The Linux x86-64 wheel includes Strut's GPU source. GPU runs use the bundled x86-64-v3 host and a separately compiled plugin. For a supported AMD
 GPU with a working HIP runtime and Linux VRAM counters, install the GPU extra
 in the Python environment where you run Strut.
 

@@ -17,6 +17,7 @@ def test_cpu_staging_precompiles_materials_and_keeps_build_inputs(
 
     for name in (
         "strut.mojo",
+        "shared_solver.mojo",
         "python_module.mojo",
         "materials.mojoc",
         "gpu_targets/host/strut_gpu/__init__.mojo",
@@ -26,3 +27,10 @@ def test_cpu_staging_precompiles_materials_and_keeps_build_inputs(
     assert "comptime HYBRID_PREFIX_PERCENTAGES =" in defaults
     assert not (source / "materials").exists()
     assert not (source / "gpu_targets/device").exists()
+
+
+def test_release_builds_one_shared_library_per_target(monkeypatch):
+    builds = []
+    monkeypatch.setattr(bundle_cli, "run", lambda *args, **kwargs: builds.append(args))
+    bundle_cli.build_native("1.2.3")
+    assert [args[-2:] for args in builds] == [("--shared", "v3"), ("--shared", "v4")]

@@ -10,6 +10,7 @@ from collections import defaultdict
 from pathlib import Path
 from statistics import geometric_mean, median
 
+from ._cpu import bundled_directory
 from ._gpu_build import _cache_root
 from ._hardware import hardware_env, hardware_profile
 
@@ -27,7 +28,7 @@ _LIMITS = {
 
 
 def solver_host() -> Path:
-    bundled = Path(__file__).with_name("strut")
+    bundled = bundled_directory(Path(__file__).parent) / "strut"
     if bundled.is_file():
         return bundled
     return Path(__file__).resolve().parents[3] / "build/strut/strut"
@@ -48,6 +49,13 @@ def _path(host: Path, profile: dict) -> Path:
         os.getenv("STRUT_THREADS", ""),
         {k: os.getenv(k) for k in (*_LIMITS, *hardware_env(profile))},
     ]
+    shared = host.with_name("_native.so")
+    try:
+        library = shared.stat()
+    except FileNotFoundError:
+        pass
+    else:
+        identity.extend((library.st_ino, library.st_size, library.st_mtime_ns))
     key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     return _cache_root() / "cpu" / (key + ".json")
 
