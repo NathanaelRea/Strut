@@ -730,7 +730,13 @@ def test_matched_megatall_chart_checks_threads_and_hybrid_samples(tmp_path):
     assert json.loads(path.read_text()) == tower
 
 
-def test_readme_sp_baseline_applies_only_to_megatall(tmp_path):
+@pytest.mark.parametrize(
+    ("serial_seconds", "headline", "one_core"),
+    [(171.2, "about 10×", "8.6×"), (240.0, "12.0×", "12.0×")],
+)
+def test_readme_sp_baseline_applies_only_to_megatall(
+    tmp_path, serial_seconds, headline, one_core
+):
     import runpy
 
     readme_plot = runpy.run_path(
@@ -768,7 +774,7 @@ def test_readme_sp_baseline_applies_only_to_megatall(tmp_path):
                 "name": tower + "_umfpack",
                 "dofs": 100,
                 "group_tcl_recorders": True,
-                "opensees": {"median_s": 230},
+                "opensees": {"median_s": serial_seconds},
             }
         ],
         {
@@ -785,7 +791,7 @@ def test_readme_sp_baseline_applies_only_to_megatall(tmp_path):
     )
     sp_path = tmp_path / "sp.json"
     sp_path.write_text(
-        json.dumps({"ranks": 8, "matches_reference": True, "times_s": [333, 330, 320]})
+        json.dumps({"ranks": 8, "matches_reference": True, "times_s": [36, 35, 34]})
     )
     readme = tmp_path / "README.md"
     readme.write_text(
@@ -798,11 +804,20 @@ def test_readme_sp_baseline_applies_only_to_megatall(tmp_path):
     _, values = readme_plot["_update_readme"](
         readme, validation, [large], serial, sp_path=sp_path
     )
-    assert ("OpenSeesSP (patched + optimized)", 330.0, "") in values
-    assert ("Strut (8 cores)", 10.0, "33.0x faster") in values
-    assert ("Strut (1 core)", 20.0, "11.5x faster") in values
+    assert ("OpenSeesSP (patched + optimized)", 35.0, "") in values
+    assert ("Strut (8 cores)", 10.0, "3.5x faster") in values
+    assert ("Strut (1 core)", 20.0, one_core.replace("×", "x") + " faster") in values
     text = readme.read_text()
-    assert text.count("(**33.0x**)") == 1
+    assert text.count("(**3.5x**)") == 1
+    assert (
+        f"**Nonlinear structural analysis, {headline} faster than OpenSees on one core.**"
+        in text
+    )
+    assert (
+        "On the [MegaTall benchmark](#performance), "
+        f"Strut was {one_core} faster than OpenSees on one core "
+        "and 3.5× faster than patched OpenSeesSP on eight cores. Speedups vary by model."
+    ) in text
     assert "patched OpenSeesSP 3.8.0" in text
     assert "eight MPI ranks" in text
     assert "#openseessp-on-megatall" in text
@@ -812,7 +827,7 @@ def test_readme_sp_baseline_applies_only_to_megatall(tmp_path):
     assert readme_plot["read_headline"](readme)[1] == values
 
     sp_path.write_text(
-        json.dumps({"ranks": 8, "matches_reference": False, "times_s": [333, 330, 320]})
+        json.dumps({"ranks": 8, "matches_reference": False, "times_s": [36, 35, 34]})
     )
     with pytest.raises(ValueError, match="matches the reference"):
         readme_plot["_update_readme"](

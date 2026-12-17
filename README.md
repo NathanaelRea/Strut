@@ -1,9 +1,9 @@
 # 🔥 Strut 🔥
 
 <!-- readme-benchmark-intro:start -->
-**Nonlinear structural analysis, about 3.5× faster than OpenSeesSP on MegaTall.**
+**Nonlinear structural analysis, about 10× faster than OpenSees on one core.**
 
-On a [162,624-DOF tower benchmark](#performance), Strut took 9.90 seconds versus 34.4 seconds in patched OpenSeesSP, both using eight cores. Speedups vary by model.
+On the [MegaTall benchmark](#performance), Strut was 8.6× faster than OpenSees on one core and 3.5× faster than patched OpenSeesSP on eight cores. Speedups vary by model.
 <!-- readme-benchmark-intro:end -->
 
 Run Strut from the command line or Python. The optional GUI shows forces, drift and displacement as the analysis runs.

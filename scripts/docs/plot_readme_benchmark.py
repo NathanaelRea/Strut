@@ -296,9 +296,7 @@ def _update_readme(
         core_note = " on eight MPI ranks"
         strut_note = " on eight CPU threads"
     speedup = Decimal(str(multi_baseline)) / Decimal(str(multi))
-    headline = speedup.quantize(
-        Decimal("0.1") if sp_path else Decimal(1), rounding=ROUND_HALF_UP
-    )
+    headline = speedup.quantize(Decimal(1), rounding=ROUND_HALF_UP)
     title = f"**Nonlinear structural analysis benchmarked against {baseline_name} on MegaTall.**"
     if headline >= 2:
         title = f"**Nonlinear structural analysis, about {headline:,}× faster than {baseline_name} on MegaTall.**"
@@ -308,6 +306,33 @@ def _update_readme(
     intro = f"""{title}
 
 On a [{tower_dofs:,}-DOF tower benchmark](#performance), Strut took {multi_text}{strut_note} versus {base_text} in {baseline_name}{core_note}. Speedups vary by model."""
+    if sp_path:
+        single_speedup = baseline / tower_times[benchmark.SINGLE_THREAD_KEY]
+        single_comparison = _comparison(
+            baseline, tower_times[benchmark.SINGLE_THREAD_KEY]
+        ).replace("x", "×")
+        multi_comparison = _comparison(multi_baseline, multi).replace("x", "×")
+        single_headline = (
+            "about 10× faster" if 8.5 <= single_speedup <= 11.5 else single_comparison
+        )
+        title = f"**Nonlinear structural analysis, {single_headline} than OpenSees on one core.**"
+        if single_speedup == 1:
+            title = "**Nonlinear structural analysis benchmarked against OpenSees on one core.**"
+        single_clause = (
+            "matched OpenSees on one core"
+            if single_speedup == 1
+            else f"was {single_comparison} than OpenSees on one core"
+        )
+        multi_clause = (
+            "matched patched OpenSeesSP on eight cores"
+            if multi_baseline == multi
+            else f"was {multi_comparison} than patched OpenSeesSP on eight cores"
+        )
+        if single_clause.startswith("was ") and multi_clause.startswith("was "):
+            multi_clause = multi_clause.removeprefix("was ")
+        intro = f"""{title}
+
+On the [MegaTall benchmark](#performance), Strut {single_clause} and {multi_clause}. Speedups vary by model."""
     chart_names = {
         "opensees": "OpenSees (1 core)" if matched else "OpenSees",
         benchmark.SINGLE_THREAD_KEY: "Strut (1 core)",
