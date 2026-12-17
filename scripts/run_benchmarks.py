@@ -202,7 +202,12 @@ PHASE_FRAME_MAP = {
 ENGINE_ORDER = ("opensees", "openseesmp", "strut")
 # Strut's worker-thread knob, and where the extra STRUT_THREADS=1 pass is stored.
 STRUT_THREADS_ENV = "STRUT_THREADS"
-OPENSEES_THREAD_ENV = {"OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"}
+
+
+def _opensees_thread_env(threads: int) -> dict[str, str]:
+    return {"OPENBLAS_NUM_THREADS": str(threads), "OMP_NUM_THREADS": str(threads)}
+
+
 STRUT_SINGLE_THREAD_KEY = "strut_single_thread"
 ENGINE_LABELS = {
     "opensees": "OpenSees",
@@ -346,6 +351,12 @@ def build_argument_parser() -> argparse.ArgumentParser:
         "--mp",
         action="store_true",
         help="Enable OpenSeesMP in the default engine selection. Without this flag, the default is the normal OpenSees + Strut run.",
+    )
+    parser.add_argument(
+        "--opensees-threads",
+        type=int,
+        default=1,
+        help="Set OpenBLAS and OpenMP thread limits for OpenSees (per MPI rank for OpenSeesMP).",
     )
     parser.add_argument(
         "--strut-single-thread",
@@ -1465,7 +1476,7 @@ def collect_run_metadata(
         "runner": {
             "mode": "compute_only" if args.compute_only else "wall_time",
             "benchmark_suite": args.benchmark_suite,
-            "opensees_thread_env": OPENSEES_THREAD_ENV.copy()
+            "opensees_thread_env": _opensees_thread_env(args.opensees_threads)
             if {"opensees", "openseesmp"}.intersection(selected_engines)
             else {},
             "engine": args.engine,
@@ -2458,6 +2469,8 @@ def main() -> None:
     repo_root = Path(__file__).resolve().parents[1]
     parser = build_argument_parser()
     args = parser.parse_args()
+    if args.opensees_threads < 1:
+        parser.error("--opensees-threads must be positive")
     mode = "compute_only" if args.compute_only else "wall_time"
     pass_label = "compute-only" if args.compute_only else "wall-time"
 
@@ -2664,7 +2677,7 @@ def main() -> None:
 
     env = os.environ.copy()
     env.setdefault("OPENBLAS_CORETYPE", "Haswell")
-    opensees_env = {**env, **OPENSEES_THREAD_ENV}
+    opensees_env = {**env, **_opensees_thread_env(args.opensees_threads)}
     verbose = env.get("STRUT_VERBOSE") == "1"
 
     if run_openseesmp:

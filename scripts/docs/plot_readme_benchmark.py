@@ -5,7 +5,9 @@ To update the README from wall-time benchmark summaries, run:
 
     uv run scripts/docs/plot_readme_benchmark.py --results validation/summary.json \
         --large-results megatall/summary.json --large-results frames/summary.json \
-        --umfpack-results megatall-umfpack/summary.json
+        --umfpack-results megatall-umfpack/summary.json \
+        --umfpack-8-results megatall-umfpack-8/summary.json \
+        --hybrid-times megatall/hybrid-times.json
 
 Without those arguments, regenerate the SVGs from the README's first table row.
 """
@@ -74,10 +76,20 @@ def read_headline(readme: Path) -> tuple[str, list[tuple[str, float, str]]]:
     start = next(i for i, line in enumerate(lines) if line.startswith("| Model |"))
     header = [cell.strip() for cell in lines[start].strip("|").split("|")]
     row = [cell.strip() for cell in lines[start + 2].strip("|").split("|")]
-    engines = ["OpenSees", *header[2:4]]
-    if HYBRID_HEADER in header:
-        engines.append(HYBRID_LABEL)
+    engines = [
+        HYBRID_LABEL
+        if name == HYBRID_HEADER
+        else "OpenSees"
+        if name == "opensees"
+        else name
+        for name in header[1:]
+    ]
     baseline = _seconds(row[1])
+    multi = (
+        _seconds(row[header.index("OpenSees (8 cores)")])
+        if "OpenSees (8 cores)" in header
+        else baseline
+    )
     results = []
     for name, cell in zip(engines, row[1 : 1 + len(engines)], strict=True):
         seconds = _seconds(cell)
@@ -88,7 +100,11 @@ def read_headline(readme: Path) -> tuple[str, list[tuple[str, float, str]]]:
                 seconds,
                 (speedup.group(2) or f"{speedup.group(1)} faster")
                 if speedup
-                else _comparison(baseline, seconds),
+                else ""
+                if name.startswith("OpenSees")
+                else _comparison(
+                    baseline if name == "Strut (1 core)" else multi, seconds
+                ),
             )
         )
     return row[0], results
@@ -158,6 +174,8 @@ def _update_readme(
     validation_path: Path,
     large_paths: list[Path],
     umfpack_path: Path,
+    umfpack_8_path: Path | None = None,
+    hybrid_times_path: Path | None = None,
 ) -> tuple[str, list[tuple[str, float, str]]]:
     validation = _load_summary(validation_path)
     revision = validation.get("git_rev")
@@ -166,11 +184,30 @@ def _update_readme(
     threads, repeat = _strut_run_settings(validation, revision)
     keys = ["opensees", benchmark.SINGLE_THREAD_KEY, "strut"]
     models = {}
-    large = [_load_summary(path) for path in large_paths]
+    large = benchmark.load_large_summaries(large_paths, hybrid_times_path)
     umfpack = _load_summary(umfpack_path)
-    benchmark.pair_megatall_results(large, umfpack)
+    benchmark.pair_megatall_results(
+        large, umfpack, _load_summary(umfpack_8_path) if umfpack_8_path else None
+    )
+    if umfpack_8_path and threads != 8:
+        raise ValueError(
+            "Matched eight-core results require Strut measured with eight threads"
+        )
+    tower_revision = revision
     for path, summary in zip(large_paths, large, strict=True):
-        if _strut_run_settings(summary, revision) != (threads, repeat):
+        if summary.get("mode") != "wall_time" or summary.get("failures"):
+            raise ValueError(f"{path} must contain successful wall-time results")
+        measured_revision = revision
+        if umfpack_8_path and any(case["name"] == TOWER for case in summary["cases"]):
+            measured_revision = summary.get("git_rev") or summary.get(
+                "metadata", {}
+            ).get("git", {}).get("rev")
+            if not isinstance(measured_revision, str) or not re.fullmatch(
+                r"[0-9a-f]{7,40}", measured_revision
+            ):
+                raise ValueError(f"{path} needs a benchmarked Git revision")
+            tower_revision = measured_revision
+        if _strut_run_settings(summary, measured_revision) != (threads, repeat):
             raise ValueError(
                 f"{path} must match the validation run's thread and repeat counts"
             )
@@ -204,12 +241,17 @@ def _update_readme(
         )
 
     hybrid = tower_times.get(benchmark.HYBRID_KEY)
-    table_keys = [*keys, benchmark.HYBRID_KEY] if hybrid else keys
+    table_keys = list(keys)
+    if umfpack_8_path:
+        table_keys.insert(2, benchmark.OPENSEES_8_KEY)
+    if hybrid:
+        table_keys.append(benchmark.HYBRID_KEY)
     table = benchmark._table(
         [
             "Model",
-            "opensees",
+            "OpenSees (1 core)" if umfpack_8_path else "opensees",
             "Strut (1 core)",
+            *(["OpenSees (8 cores)"] if umfpack_8_path else []),
             f"Strut ({threads} cores)",
             *([HYBRID_HEADER] if hybrid else []),
         ],
@@ -227,35 +269,62 @@ def _update_readme(
             ]
         ],
     )
-    baseline, single, multi = (tower_times[key] for key in keys)
+    baseline, multi = tower_times["opensees"], tower_times["strut"]
     chart_title = f"{MODELS[TOWER]}, {tower_dofs:,} DOFs"
-    speedup = Decimal(str(baseline)) / Decimal(str(multi))
-    headline = 5 * (speedup / 5).quantize(Decimal(1), rounding=ROUND_HALF_UP)
+    multi_baseline = tower_times.get(benchmark.OPENSEES_8_KEY, baseline)
+    core_note = f", both with {threads} CPU threads" if umfpack_8_path else ""
+    strut_note = "" if umfpack_8_path else f" on {threads} threads"
+    speedup = Decimal(str(multi_baseline)) / Decimal(str(multi))
+    headline = speedup.quantize(Decimal(1), rounding=ROUND_HALF_UP)
     title = (
         "**Nonlinear structural analysis benchmarked against OpenSees on MegaTall.**"
     )
-    if headline >= 5:
+    if headline >= 2:
         title = f"**Nonlinear structural analysis, about {headline:,}× faster than OpenSees on MegaTall.**"
-    base_text, multi_text = (_seconds_in_words(value) for value in (baseline, multi))
+    base_text, multi_text = (
+        _seconds_in_words(value) for value in (multi_baseline, multi)
+    )
     intro = f"""{title}
 
-On a [{tower_dofs:,}-DOF tower benchmark](#performance), Strut took {multi_text} on {threads} threads versus {base_text} in OpenSees. Speedups vary by model."""
-    alt = (
-        f"{chart_title}, wall time with recorders for 40 steps. "
-        f"OpenSees {_chart_time(baseline, baseline)}, "
-        f"Strut (1 core) {_chart_time(single, baseline)} ({_comparison(baseline, single)}), "
-        f"Strut ({threads} cores) {_chart_time(multi, baseline)} ({_comparison(baseline, multi)})"
+On a [{tower_dofs:,}-DOF tower benchmark](#performance), Strut took {multi_text}{strut_note} versus {base_text} in OpenSees{core_note}. Speedups vary by model."""
+    chart_names = {
+        "opensees": "OpenSees (1 core)" if umfpack_8_path else "OpenSees",
+        benchmark.SINGLE_THREAD_KEY: "Strut (1 core)",
+        benchmark.OPENSEES_8_KEY: "OpenSees (8 cores)",
+        "strut": f"Strut ({threads} cores)",
+        benchmark.HYBRID_KEY: HYBRID_LABEL,
+    }
+    descriptions = []
+    for key in table_keys:
+        seconds = tower_times[key]
+        reference = benchmark.comparison_baseline(
+            key, tower_times, matched=bool(umfpack_8_path)
+        )
+        label = f"{chart_names[key]} {_chart_time(seconds, baseline)}"
+        if reference is not None:
+            label += f" ({_comparison(reference, seconds)})"
+        descriptions.append(label)
+    alt = f"{chart_title}, wall time with recorders for 40 steps. " + ", ".join(
+        descriptions
     )
-    if hybrid:
-        alt += f", {HYBRID_LABEL} {_chart_time(hybrid, baseline)} ({_comparison(baseline, hybrid)})"
     date = umfpack["generated_at"][:10]
     runs = (
         f"Median wall time over {repeat} runs"
         if repeat > 1
         else "Wall time from one run"
     )
+    revision_note = (
+        f" MegaTall used Strut revision [`{tower_revision[:8]}`](https://github.com/NathanaelRea/Strut/commit/{tower_revision})."
+        if tower_revision != revision
+        else ""
+    )
     table_text = "\n".join(table)
-    performance = f"""On a {tower_dofs:,}-DOF tower, 10 gravity steps and 0.6 seconds of shaking took **{multi_text}** on {threads} threads versus **{base_text}** in OpenSees. At tight tolerances, the tower and both frame models [matched OpenSees within 10 parts per million](benchmark/README.md#do-the-large-models-match-opensees).
+    matched_note = ""
+    if umfpack_8_path:
+        matched_note = " CPU speedups use the matching OpenSees core count."
+        if hybrid:
+            matched_note += " Hybrid is compared with eight-core OpenSees."
+    performance = f"""On a {tower_dofs:,}-DOF tower, 10 gravity steps and 0.6 seconds of shaking took **{multi_text}**{strut_note} versus **{base_text}** in OpenSees{core_note}. At tight tolerances, the tower and both frame models [matched OpenSees within 10 parts per million](benchmark/README.md#do-the-large-models-match-opensees).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-benchmark-dark.svg">
@@ -263,7 +332,7 @@ On a [{tower_dofs:,}-DOF tower benchmark](#performance), Strut took {multi_text}
 </picture>
 
 {table_text}
-{runs} with recorders enabled. Strut ran at [`{revision[:8]}`](https://github.com/NathanaelRea/Strut/commit/{revision}). The tower uses SparseSYM in Strut and [UmfPack in OpenSees](benchmark/README.md#large-models), measured on {date}."""
+{runs} with recorders enabled. Strut ran at [`{revision[:8]}`](https://github.com/NathanaelRea/Strut/commit/{revision}).{revision_note} The tower uses SparseSYM in Strut and [UmfPack in OpenSees](benchmark/README.md#large-models), measured on {date}.{matched_note}"""
     original = readme.read_text(encoding="utf-8")
     updated = _replace_region(original, "intro", intro)
     updated = _replace_region(updated, "performance", performance)
@@ -284,9 +353,12 @@ def _seconds_in_words(seconds: float) -> str:
 def _readme_time_cells(times: dict[str, float], keys: list[str]) -> list[str]:
     cells = benchmark._time_cells(times, keys, ratios=False)
     for i, key in enumerate(keys[1:], start=1):
-        if key not in times:
+        baseline = benchmark.comparison_baseline(
+            key, times, matched=benchmark.OPENSEES_8_KEY in keys
+        )
+        if key not in times or baseline is None:
             continue
-        comparison = _comparison(times["opensees"], times[key])
+        comparison = _comparison(baseline, times[key])
         ratio = comparison.removesuffix(" faster")
         cells[i] += f" (**{ratio}**)" if ratio != comparison else f" ({comparison})"
     return cells
@@ -307,8 +379,11 @@ def draw(
             "svg.hashsalt": "strut",  # stable ids, so unchanged charts diff clean
         }
     )
-    hybrid = len(times) == 4
-    fig, ax = plt.subplots(figsize=(9.0, 3.8 if hybrid else 3.0), dpi=100)
+    hybrid = any(name == HYBRID_LABEL for name, _, _ in times)
+    matched = any(name == "OpenSees (8 cores)" for name, _, _ in times)
+    fig, ax = plt.subplots(
+        figsize=(9.0, 4.4 if matched else 3.8 if hybrid else 3.0), dpi=100
+    )
     fig.patch.set_facecolor(theme["surface"])
     ax.set_facecolor(theme["surface"])
 
@@ -319,7 +394,10 @@ def draw(
     values = [seconds for _, seconds, _ in times]
     baseline = values[0]
     rows = range(len(values))
-    ax.barh(rows, values, height=0.62, color=theme["bars"], zorder=2)
+    colors = theme["bars"]
+    if matched:
+        colors = (*colors[:2], colors[0], *colors[2:])
+    ax.barh(rows, values, height=0.62, color=colors, zorder=2)
     ax.invert_yaxis()
 
     top = max(values)
@@ -333,8 +411,10 @@ def draw(
         _chart_time(baseline, baseline),
         **{**style, "ha": "right", "color": "#ffffff", "fontweight": "bold"},
     )
-    if hybrid:
-        fig.subplots_adjust(left=0.32, right=0.985, top=0.75, bottom=0.11)
+    if hybrid or matched:
+        fig.subplots_adjust(
+            left=0.32 if hybrid else 0.24, right=0.985, top=0.75, bottom=0.11
+        )
     else:
         fig.subplots_adjust(left=0.17, right=0.985, top=0.71, bottom=0.12)
 
@@ -365,7 +445,10 @@ def draw(
         color=theme["ink"],
         va="top",
     )
-    fig.text(0.012, 0.83, SUBTITLE, fontsize=11, color=theme["muted"], va="top")
+    subtitle = SUBTITLE
+    if matched and hybrid:
+        subtitle += " Hybrid is compared with eight-core OpenSees."
+    fig.text(0.012, 0.83, subtitle, fontsize=11, color=theme["muted"], va="top")
     output.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(output, facecolor=theme["surface"], metadata={"Date": None})
     plt.close(fig)
@@ -397,15 +480,27 @@ def main() -> None:
     parser.add_argument(
         "--umfpack-results", type=Path, help="OpenSees-only MegaTall UmfPack summary"
     )
+    parser.add_argument(
+        "--umfpack-8-results",
+        type=Path,
+        help="Eight-core OpenSees MegaTall UmfPack summary",
+    )
+    parser.add_argument(
+        "--hybrid-times",
+        type=Path,
+        help="JSON array of separately measured MegaTall hybrid wall times",
+    )
     args = parser.parse_args()
     inputs = (args.results, args.large_results, args.umfpack_results)
-    if any(inputs) and not all(inputs):
+    if (any(inputs) or args.umfpack_8_results or args.hybrid_times) and not all(inputs):
         parser.error(
             "--results, --large-results and --umfpack-results are required together"
         )
     try:
         if all(inputs):
-            title, times = _update_readme(args.readme, *inputs)
+            title, times = _update_readme(
+                args.readme, *inputs, args.umfpack_8_results, args.hybrid_times
+            )
         else:
             title, times = read_headline(args.readme)
     except (KeyError, OSError, ValueError) as exc:

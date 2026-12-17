@@ -1,9 +1,9 @@
 # 🔥 Strut 🔥
 
 <!-- readme-benchmark-intro:start -->
-**Nonlinear structural analysis, about 26× faster than OpenSees on MegaTall.**
+**Nonlinear structural analysis, about 16× faster than OpenSees on MegaTall.**
 
-On a [162,624-DOF tower benchmark](#performance), Strut took 9.90 seconds on 8 threads versus 258.5 seconds in OpenSees. Speedups vary by model.
+On a [162,624-DOF tower benchmark](#performance), Strut took 9.90 seconds versus 159.4 seconds in OpenSees, both with eight CPU threads. Speedups vary by model.
 <!-- readme-benchmark-intro:end -->
 
 Run Strut from the command line or Python. The optional GUI shows forces, drift and displacement as the analysis runs.
@@ -70,21 +70,21 @@ Strut is experimental. Validate results against a known solution before relying 
 Run `strut optimize --show` to inspect CPU detection and cached settings. The [tuning guide](src/mojo/tuning/README.md) explains calibration, local builds and solver defaults.
 
 <!-- readme-benchmark-performance:start -->
-On a 162,624-DOF tower, 10 gravity steps and 0.6 seconds of shaking took **9.90 seconds** on 8 threads versus **258.5 seconds** in OpenSees. The experimental CPU + GPU solver [Strut Hybrid](docs/gpu.md) took **9.58 seconds** with a Radeon RX 9070 XT, 8 CPU workers for assembly and 12 for factorization. At tight tolerances, the tower and both frame models [matched OpenSees within 10 parts per million](benchmark/README.md#do-the-large-models-match-opensees).
+With eight CPU threads, Strut took **9.90 seconds** and OpenSees took **159.4 seconds** to run 10 gravity steps and 0.6 seconds of shaking on a 162,624-DOF tower. The experimental CPU + GPU solver [Strut Hybrid](docs/gpu.md) took **9.63 seconds** with a Radeon RX 9070 XT, 8 CPU workers for both assembly and factorization. At tight tolerances, the tower and both frame models [matched OpenSees within 10 parts per million](benchmark/README.md#do-the-large-models-match-opensees).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-benchmark-dark.svg">
-  <img alt="Mega-tall building, 162,624 DOFs, wall time with recorders for 40 steps. OpenSees 258.5 s, Strut (1 core) 26.8 s (9.6x faster), Strut (8 cores) 9.90 s (26.1x faster), Strut Hybrid (CPU + GPU, experimental) 9.58 s (27.0x faster)" src="docs/images/readme-benchmark-light.svg">
+  <img alt="Mega-tall building, 162,624 DOFs, wall time with recorders for 40 steps. One core, OpenSees 229.7 s and Strut 26.8 s (8.6x faster). Eight cores, OpenSees 159.4 s and Strut 9.90 s (16.1x faster). Strut Hybrid 9.63 s (16.6x faster than eight-core OpenSees)." src="docs/images/readme-benchmark-light.svg">
 </picture>
 
-| Model | opensees | Strut (1 core) | Strut (8 cores) | Strut Hybrid |
-| --- | ---: | ---: | ---: | ---: |
-| Mega-tall building, 162,624 DOFs | 258.5 s | 26.8 s (**9.6x**) | 9.90 s (**26.1x**) | 9.58 s (**27.0x**) |
-| 3D fiber frame, force-based, 1,728 DOFs | 5.63 s | 0.604 s (**9.3x**) | 0.243 s (**23.2x**) | — |
-| 3D fiber frame, displacement-based with P-Delta, 1,728 DOFs | 5.85 s | 0.608 s (**9.6x**) | 0.249 s (**23.5x**) | — |
-| Validation suite, 53 cases taking at least 1 s, total | 579.5 s | 215.8 s (**2.7x**) | 180.0 s (**3.2x**) | — |
+| Model | OpenSees (1 core) | Strut (1 core) | OpenSees (8 cores) | Strut (8 cores) | Strut Hybrid |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Mega-tall building, 162,624 DOFs | 229.7 s | 26.8 s (**8.6x**) | 159.4 s | 9.90 s (**16.1x**) | 9.63 s (**16.6x**) |
+| 3D fiber frame, force-based, 1,728 DOFs | 5.63 s | 0.604 s (**9.3x**) | — | 0.243 s | — |
+| 3D fiber frame, displacement-based with P-Delta, 1,728 DOFs | 5.85 s | 0.608 s (**9.6x**) | — | 0.249 s | — |
+| Validation suite, 53 cases taking at least 1 s, total | 579.5 s | 215.8 s (**2.7x**) | — | 180.0 s | — |
 
-Median wall time over three runs. On 2026-12-17 both engines ran MegaTall with [the original three grouped Tcl recorders for the retained outputs](benchmark/README.md#large-models). OpenSees used UmfPack and Strut used SparseSYM at [`cb49b400`](https://github.com/NathanaelRea/Strut/commit/cb49b400aad5d846981d211dd9c4aaa591292741). Hybrid calibration finished before timing. Other cases used [`b3938d62`](https://github.com/NathanaelRea/Strut/commit/b3938d624daf0c09aea5b929faf0414312a6c9c5).
+Median wall time over three runs. CPU speedups use the matching OpenSees core count. Hybrid is compared with eight-core OpenSees. A dash means no timing was collected. On 2026-12-17 both engines ran MegaTall with [the original three grouped Tcl recorders for the retained outputs](benchmark/README.md#large-models). OpenSees used UmfPack with Plain numbering and Strut used SparseSYM at [`cb49b400`](https://github.com/NathanaelRea/Strut/commit/cb49b400aad5d846981d211dd9c4aaa591292741). Hybrid calibration finished before timing. Other cases used [`b3938d62`](https://github.com/NathanaelRea/Strut/commit/b3938d624daf0c09aea5b929faf0414312a6c9c5).
 <!-- readme-benchmark-performance:end -->
 
 [Run the benchmarks](benchmark/README.md#runner) · [Full report](docs/benchmark-opensees-examples.md) · [History](https://nathanaelrea.github.io/Strut/) · [Performance log](docs/performance-log.md)

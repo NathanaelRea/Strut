@@ -14,9 +14,9 @@ steps solved to `NormDispIncr 1e-7` with `UmfPack`. The model's own settings
 converged answer in the story displacements, because its `SparseSYM` is inexact
 on rigid-diaphragm systems, so they cannot show whether two engines match.
 
-`--system NAME` overrides the linear system in each stage and keeps the model's
-other solver settings, including fallbacks. Use it to time OpenSees with UmfPack
-against the published SparseSYM baseline.
+`--system NAME` overrides the linear system in each stage. The UmfPack timing
+variant also uses Plain numbering because UmfPack reorders the equations itself.
+The model's nonlinear solver settings and fallbacks are preserved.
 
 Example:
   uv run scripts/build_megatall_benchmark_case.py
@@ -172,9 +172,14 @@ def build_case(
                 )
     elif system is not None:
         name += f"_{system.lower()}"
-        solver_notes = f", with the model's own solver settings except system {system}."
+        solver_notes = f", with {system}"
+        if system == "UmfPack":
+            solver_notes += " and Plain numbering"
+        solver_notes += "."
         for stage in data["analysis"]["stages"]:
             stage["analysis"]["system"] = system
+            if system == "UmfPack":
+                stage["analysis"]["numberer"] = "Plain"
     data["recorders"] = [
         recorder
         for recorder in data["recorders"]

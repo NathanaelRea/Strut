@@ -8,22 +8,22 @@ MegaTall was measured on 2026-12-17 with solver revision `cb49b400`. Other cases
 
 Times are median wall times from process startup through input processing, analysis and recorder output. Except for MegaTall, JSON-authored cases use JSON in Strut and emitted Tcl in OpenSees.
 
-OpenSees ran with `OPENBLAS_NUM_THREADS=1` and `OMP_NUM_THREADS=1`.
+Outside MegaTall, OpenSees ran with `OPENBLAS_NUM_THREADS=1` and `OMP_NUM_THREADS=1`.
 
 `opensees` is OpenSees, `strut` is Strut on one thread, and `strut-8` is Strut on 8 threads.
 
-| Model | Free DOFs | opensees | strut | strut-8 | Hybrid (experimental) |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| `megatall_model1_40steps` | 162,624 | 258.5 s | 26.8 s (**9.6x faster**) | 9.90 s (**26.1x faster**) | 9.58 s (**27.0x faster**) |
-| `rc_frame3d_force_5x5x8` | 1,728 | 5.63 s | 0.604 s (**9.3x faster**) | 0.243 s (**23.2x faster**) | — |
-| `rc_frame3d_disp_pdelta_5x5x8` | 1,728 | 5.85 s | 0.608 s (**9.6x faster**) | 0.249 s (**23.5x faster**) | — |
-| Validation suite, 53 comparable cases |  | 579.5 s | 215.8 s (**2.7x faster**) | 180.0 s (**3.2x faster**) | — |
+| Model | Free DOFs | OpenSees (1 core) | Strut (1 core) | OpenSees (8 cores) | Strut (8 cores) | Strut Hybrid |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `megatall_model1_40steps` | 162,624 | 229.7 s | 26.8 s (**8.6x faster**) | 159.4 s | 9.90 s (**16.1x faster**) | 9.63 s (**16.6x faster**) |
+| `rc_frame3d_force_5x5x8` | 1,728 | 5.63 s | 0.604 s (**9.3x faster**) | — | 0.243 s | — |
+| `rc_frame3d_disp_pdelta_5x5x8` | 1,728 | 5.85 s | 0.608 s (**9.6x faster**) | — | 0.249 s | — |
+| Validation suite, 53 comparable cases |  | 579.5 s | 215.8 s (**2.7x faster**) | — | 180.0 s | — |
 
 ## Large models
 
 ### `megatall_model1_40steps`
 
-162,624 free DOFs. Both engines ran 10 gravity and 30 earthquake steps using the same [three grouped Tcl recorders](../benchmark/README.md#large-models). OpenSees used UmfPack and Strut used SparseSYM. Hybrid used 8 CPU workers for assembly, 12 for factorization and a Radeon RX 9070 XT. Calibration ran before timing. These results supersede the split-recorder comparison. The old conversion made OpenSees recalculate all reactions 116 times per step.
+162,624 free DOFs. Both engines ran 10 gravity and 30 earthquake steps using the same [three grouped Tcl recorders](../benchmark/README.md#large-models). OpenSees used UmfPack with Plain numbering and Strut used SparseSYM. CPU speedups compare equal thread limits. Hybrid is compared with eight-core OpenSees and used 8 CPU workers for both assembly and factorization, plus a Radeon RX 9070 XT. Calibration ran before timing. These results supersede the split-recorder comparison. The old conversion made OpenSees recalculate all reactions 116 times per step.
 
 ```mermaid
 ---
@@ -32,17 +32,18 @@ config:
     height: 320
   themeVariables:
     xyChart:
-      plotColorPalette: '#1f77b4, #a8390f, #FF5A1F, #008578, #808080'
+      plotColorPalette: '#1f77b4, #a8390f, #38689e, #FF5A1F, #008578, #808080'
 ---
 xychart-beta
     title "megatall_model1_40steps"
-    x-axis ["opensees", "strut (9.6x faster)", "strut-8 (26.1x faster)", "Hybrid (CPU + GPU, experimental)"]
-    y-axis "Wall time (s)" 0 --> 284
-    bar [258.504, 0, 0, 0]
-    bar [0, 26.838, 0, 0]
-    bar [0, 0, 9.898, 0]
-    bar [0, 0, 0, 9.585]
-    bar [0, 0, 0, 0]
+    x-axis ["OpenSees (1 core)", "Strut (1 core) (8.6x faster)", "OpenSees (8 cores)", "Strut (8 cores) (16.1x faster)", "Strut Hybrid (CPU + GPU) (16.6x faster)"]
+    y-axis "Wall time (s)" 0 --> 253
+    bar [229.657, 0, 0, 0, 0]
+    bar [0, 26.838, 0, 0, 0]
+    bar [0, 0, 159.407, 0, 0]
+    bar [0, 0, 0, 9.898, 0]
+    bar [0, 0, 0, 0, 9.626]
+    bar [0, 0, 0, 0, 0]
 ```
 
 #### Solver JSON as Python

@@ -338,7 +338,10 @@ def test_write_opensees_examples_markdown_adds_single_thread_bar_when_measured(
 
     text = output_path.read_text(encoding="utf-8")
     assert "Measured 2026-03-09 on Test CPU (8 cores), OpenSees 3.7.1." in text
-    assert "OpenSees ran with `OPENBLAS_NUM_THREADS=1` and `OMP_NUM_THREADS=1`." in text
+    assert (
+        "OpenSees ran the validation suite with `OPENBLAS_NUM_THREADS=1` and `OMP_NUM_THREADS=1`."
+        in text
+    )
     assert "Median of 3 runs per engine." in text
     assert (
         "`opensees` is OpenSees, `strut` is Strut on one thread, and "
@@ -639,5 +642,89 @@ def test_hybrid_wall_time_is_only_shown_for_measured_models():
     assert "8.00 s (**12.5x faster**)" in table[2]
     assert table[3].endswith(" — |")
     plots = "\n".join(plot_benchmarks._large_model_lines(summary, []))
-    assert plots.count("Hybrid (8 CPU threads + GPU, experimental)") == 1
+    assert plots.count("Strut Hybrid (CPU + GPU)") == 1
     assert "bar [0, 0, 0, 8.000]" in plots
+
+
+def test_megatall_speedups_use_matching_core_counts():
+    times = {
+        "opensees": 240.0,
+        "strut_single_thread": 30.0,
+        "opensees_8_cores": 160.0,
+        "strut": 10.0,
+        "strut_hybrid": 8.0,
+    }
+    keys = list(times)
+    cells = plot_benchmarks._time_cells(times, keys, ratios=True)
+    assert "8.0x faster" in cells[1]
+    assert "16.0x faster" in cells[3]
+    assert "20.0x faster" in cells[4]
+
+    del times["opensees_8_cores"]
+    cells = plot_benchmarks._time_cells(times, keys, ratios=True)
+    assert cells[2] == "—"
+    assert "faster" not in cells[3]
+
+
+def test_matched_megatall_chart_checks_threads_and_hybrid_samples(tmp_path):
+    module = plot_benchmarks
+    tower = {
+        "mode": "wall_time",
+        "repeat": 3,
+        "metadata": {"runner": {"strut_threads": "8"}},
+        "cases": [
+            {
+                "name": module.MEGATALL_CASE,
+                "dofs": 162624,
+                "group_tcl_recorders": True,
+                "strut_single_thread": {"median_s": 30},
+                "strut": {"median_s": 10},
+            }
+        ],
+    }
+    path = tmp_path / "summary.json"
+    path.write_text(json.dumps(tower))
+    hybrid = tmp_path / "hybrid-times.json"
+    for invalid in ([8, 9], [8, 9, -1], [8, 9, float("nan")]):
+        hybrid.write_text(json.dumps(invalid))
+        with pytest.raises(ValueError, match="Hybrid wall time"):
+            module.load_large_summaries([path], hybrid)
+    hybrid.write_text("[9,7,8]")
+    large = module.load_large_summaries([path], hybrid)
+
+    def opensees(threads, seconds):
+        return {
+            "mode": "wall_time",
+            "repeat": 3,
+            "metadata": {
+                "runner": {
+                    "opensees_thread_env": {
+                        "OMP_NUM_THREADS": threads,
+                        "OPENBLAS_NUM_THREADS": threads,
+                    }
+                }
+            },
+            "cases": [
+                {
+                    "name": module.MEGATALL_CASE + "_umfpack",
+                    "dofs": 162624,
+                    "group_tcl_recorders": True,
+                    "opensees": {"median_s": seconds},
+                }
+            ],
+        }
+
+    one, eight = opensees("1", 240), opensees("8", 160)
+    with pytest.raises(ValueError, match="8 threads"):
+        module.pair_megatall_results(large, one, one)
+    module.pair_megatall_results(large, one, eight)
+    table = module._summary_lines({}, large, include_mp=False)
+    assert (
+        "8.0x faster" in table[2]
+        and "16.0x faster" in table[2]
+        and "20.0x faster" in table[2]
+    )
+    assert "bar [0, 0, 0, 0, 8.000]" in "\n".join(
+        module._large_model_lines(large[0], [])
+    )
+    assert json.loads(path.read_text()) == tower

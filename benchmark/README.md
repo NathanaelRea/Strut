@@ -289,7 +289,7 @@ the hardware, mesh, and solver.
 | Batched Steel02 and Concrete01 fibers | GPU was 4.44× faster at about 4.56 million fibers over 40 increments. Grouping by material saved about 5% of GPU time. | Local material updates and history writes with GPU-resident state. [Fiber results](gpu/fibers/README.md#rx-9070-xt-results) |
 | Batched Drucker–Prager integration points | GPU was 7.90× faster at about 4.19 million points over 40 increments. | Local return mapping with GPU-resident state. [Drucker–Prager results](gpu/geotech/README.md#local-druckerprager-return-mapping) |
 | MegaTall replay with STRUMPACK | GPU was 1.16× faster than STRUMPACK CPU across the timed calls and took longer than Strut CPU LDLᵀ for factorization and solves. | Reordering, value updates, factorization, and solves on captured matrices. [STRUMPACK results](gpu/multifrontal/README.md#measured-replay) |
-| MegaTall with Strut's hybrid solver | Hybrid took 9.58 s versus 9.90 s on eight CPU threads, a 3.2% reduction. | Median wall time over three 40-step runs including startup and three grouped recorders, with calibration completed before timing. [MegaTall results](#large-models) |
+| MegaTall with Strut's hybrid solver | Hybrid took 9.63 s versus 9.90 s on eight CPU threads. | Median wall time over three 40-step runs including startup and three grouped recorders, with calibration completed before timing. [MegaTall results](#large-models) |
 
 Strut's `--backend gpu` currently offloads numeric LDLᵀ. The plane-strain
 and material experiments run through their own benchmark programs. The
@@ -556,14 +556,40 @@ STRUT_THREADS=8 uv run scripts/run_benchmarks.py --engine strut --strut-single-t
     --output-root benchmark/results-megatall-40steps
 ```
 
-For the OpenSees baseline, run the same 40 steps with UmfPack.
-Allow about 13 minutes for three runs on a Ryzen 7 9800X3D.
+For OpenSees, run the same 40 steps with UmfPack and Plain equation
+numbering in both stages. UmfPack also orders the equations internally.
+On this tower, starting from Plain reduced the work in the first gravity
+factorization from 172.5 to 136.7 billion floating-point operations compared
+with RCM. Strut retains the model's RCM numbering. Both runs keep the same
+integration scheme, convergence tests, tolerances and fallback algorithms.
+
+The core labels refer to the configured CPU thread limits. The runner sets
+both `OMP_NUM_THREADS` and `OPENBLAS_NUM_THREADS` for OpenSees. This is
+the serial OpenSees executable with threaded BLAS. The OS schedules the
+threads without CPU pinning. Allow about 20 minutes for six runs on a
+Ryzen 7 9800X3D.
 
 ```bash
 uv run scripts/build_megatall_benchmark_case.py --system UmfPack
-uv run scripts/run_benchmarks.py --engine opensees --no-archive --repeat 3 \
-    --cases benchmark/.tmp/megatall_model1_40steps_umfpack/megatall_model1_40steps_umfpack.json \
-    --output-root benchmark/results-umfpack
+case=benchmark/.tmp/megatall_model1_40steps_umfpack/megatall_model1_40steps_umfpack.json
+uv run scripts/run_benchmarks.py --engine opensees --no-archive --repeat 3 --warmup 0 \
+    --cases "$case" --opensees-threads 1 --output-root benchmark/results-umfpack
+uv run scripts/run_benchmarks.py --engine opensees --no-archive --repeat 3 --warmup 0 \
+    --cases "$case" --opensees-threads 8 --output-root benchmark/results-umfpack-8
+```
+
+For Hybrid, [build the GPU solver](#when-the-gpu-helps) and use the Tcl input
+from the Strut CPU run above. The command prepares the GPU and runs the
+model once before timing. It checks the grouped files after each run and
+writes the three process wall times in seconds to
+`benchmark/results-megatall-40steps/hybrid-times.json`. Automatic
+calibration can choose a different panel split on another machine.
+
+```bash
+HIP_VISIBLE_DEVICES=0 STRUT_GPU_VRAM_BUDGET_GIB=4 \
+    MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_SIZE=2147483648 \
+    uv run scripts/gpu_guard.py --wait -- uv run python benchmark/gpu/time_megatall_hybrid.py \
+    --threads 8 --repeat 3
 ```
 
 The resource runner reports peak memory for a single Strut configuration:
@@ -583,20 +609,24 @@ comparisons of all 371 files at one and eight threads.
 **MegaTall with recorders.** On 2026-12-17 we timed revision `cb49b400`
 on a Ryzen 7 9800X3D and Radeon RX 9070 XT. The [README chart](../README.md#performance)
 uses median process wall time in seconds, including input, analysis and output.
-The hybrid run used 8 base workers, 12 factor workers and 2,940 GPU panels.
+The hybrid run used 8 base workers, 8 factor workers and 2,940 GPU panels.
 We excluded GPU calibration and a preliminary run to select the partition.
 
 | Configuration | Run 1 | Run 2 | Run 3 | Median |
 | --- | ---: | ---: | ---: | ---: |
-| OpenSees 3.8.0, UmfPack | 259.377 | 258.504 | 256.598 | 258.504 |
-| Strut, 1 CPU thread | 26.838 | 26.873 | 26.761 | 26.838 |
-| Strut, 8 CPU threads | 10.094 | 9.898 | 9.776 | 9.898 |
-| Strut Hybrid | 9.585 | 9.538 | 9.692 | 9.585 |
+| OpenSees 3.8.0, 1 core | 229.954 | 229.608 | 229.657 | 229.657 |
+| Strut, 1 core | 26.838 | 26.873 | 26.761 | 26.838 |
+| OpenSees 3.8.0, 8 cores | 159.407 | 159.756 | 159.250 | 159.407 |
+| Strut, 8 cores | 10.094 | 9.898 | 9.776 | 9.898 |
+| Strut Hybrid | 9.659 | 9.626 | 9.584 | 9.626 |
 
 Each retained output set contained 40 rows and 14,840 response values.
-The two CPU configurations agreed exactly. Relative to the single-thread
-result, the largest absolute difference divided by the peak for its group
-was `1.45e-6` for OpenSees and `2.41e-11` for hybrid.
+All six OpenSees runs produced identical recorder files. Strut's one-core
+and eight-core outputs also agreed exactly. Compared with single-thread
+Strut, the largest absolute difference divided by the peak for its group
+was `1.45e-6` for OpenSees and `1.38e-11` for Hybrid. Against the previous
+grouped OpenSees run with RCM, one drift changed by `1e-13` at the
+recorded precision. All 40 steps still converged in 50 iterations.
 
 **MegaTall analysis timing.** Run the same 10 gravity and 30 earthquake steps
 with eight CPU threads and with the experimental hybrid solver.
@@ -961,7 +991,7 @@ uv run scripts/run_benchmarks.py --engine both --cases strut_recorder_tcl_loop
 - `--profile` builds and reuses a dedicated `build/strut/strut_profile` binary, so switching between normal and profiled runs does not overwrite the default solver.
 - `--profile <DIR>` writes a `<case>.speedscope.json` file for the final Strut sample when supported by its input mode.
 - The final sample's recorder files are under `benchmark/results/<engine>/<case>/` (or the corresponding `results-profile` directory).
-- `metadata.json` records machine, build and run metadata, including the `OPENBLAS_NUM_THREADS=1` and `OMP_NUM_THREADS=1` settings applied to OpenSees and OpenSeesMP runs.
+- `metadata.json` records machine, build and run metadata, including the OpenBLAS and OpenMP thread limits set by `--opensees-threads` (default 1, per rank for OpenSeesMP).
 - `uv run scripts/compare_benchmarks.py` compares two `summary.json` files and can fail on regressions or unmet improvement targets.
 - Use `--min-regression-us` to ignore tiny absolute timing swings on very small cases.
 - `phase_summary.csv` records per-case phase timing columns (parse/model-build/assembly/solve/output).
@@ -987,7 +1017,9 @@ uv run scripts/plot_markdown_benchmarks.py --mp --output docs/benchmark-opensees
 uv run scripts/plot_markdown_benchmarks.py --results benchmark/results-validation/summary.json \
     --large-results benchmark/results-megatall-40steps/summary.json \
     --large-results benchmark/results-synthetic/summary.json \
-    --umfpack-results benchmark/results-umfpack/summary.json
+    --umfpack-results benchmark/results-umfpack/summary.json \
+    --umfpack-8-results benchmark/results-umfpack-8/summary.json \
+    --hybrid-times benchmark/results-megatall-40steps/hybrid-times.json
 ```
 
 Benchmark PDFs use a log-scale y-axis for both recent-case and archive charts.
@@ -1001,7 +1033,7 @@ case, the generator also keeps the existing “Solver JSON as Python” subsecti
 Pass `--mp` to include OpenSeesMP.
 
 To refresh the README, full report and both themes of the tower charts together,
-run the [default validation suite](#case-selection), [both tower configurations](#large-models)
+run the [default validation suite](#case-selection), [the tower configurations](#large-models)
 and the two synthetic 3D frames above. Use the same Strut revision, thread count
 and repeat count across runs. From the repository root, run
 
@@ -1009,14 +1041,13 @@ and repeat count across runs. From the repository root, run
 scripts/docs/update_benchmarks.sh
 ```
 
-The updater reads the four `summary.json` files from the output directories
-above. It rewrites only the two marked benchmark sections in the README.
-The headline rounds the measured speedup to the nearest multiple of 5×,
+The updater reads five `summary.json` files and the Hybrid wall times from the output directories above. It rewrites only the two marked benchmark sections in the README.
+The headline rounds the measured speedup to the nearest whole number,
 with halfway values rounded up. The table and chart keep one decimal place
 for speedups. To redraw only the README charts from the current table, run
 `uv run scripts/docs/plot_readme_benchmark.py`.
 
-When the summary came from a `--strut-single-thread` run, the charts show `opensees`, `strut` (one thread) and `strut-<threads>`.
+The MegaTall chart pairs the CPU times by core count and compares Hybrid with eight-core OpenSees. The summary table omits multi-core speedups for cases without a matching OpenSees timing.
 `--large-results` takes the summary of a separate run and gives each of its cases its own chart under "Large models".
 `--note "..."` prints a sentence under the header; use it to say what else the machine was doing during the run.
 
