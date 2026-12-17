@@ -23,6 +23,7 @@ the others, so the residual and K_eff skip both arrays: a listed slot uses its
 stored values, and every other slot uses the same products formed with +0.0.
 """
 
+from tuning.sparse import TRANSIENT_NNZ_PER_WORKER
 from std.collections import Array, List
 from std.sys import simd_width_of
 from std.memory import bitcast
@@ -439,7 +440,7 @@ struct TransientSparseMatrices(Movable):
                 residual[i] = nodal - (F_int[free[i]] + F_damper[i])
             return
         var threads = 0
-        var workers = element_worker_count(n, self.pattern.nnz(), 131072, threads)
+        var workers = element_worker_count(n, self.pattern.nnz(), TRANSIENT_NNZ_PER_WORKER, threads)
         var out_ptr = unsafe_untrack(residual.unsafe_ptr())
         var inertia_ptr = unsafe_untrack(self.inertia_force.unsafe_ptr())
         # A skipped slot adds mass * a = ±0.0 to a sum that is never -0.0, so

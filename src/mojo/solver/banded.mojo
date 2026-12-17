@@ -2,7 +2,8 @@ from std.collections import List
 from std.os import abort
 from std.time import perf_counter_ns
 from solver.analysis_failure import analysis_failure
-from solver.profile import LINEAR_TIMING_MIN_EQUATIONS, LinearSolverStats
+from tuning.execution import LINEAR_TIMING_MIN_EQUATIONS
+from solver.profile import LinearSolverStats
 from solver.simd_contiguous import (
     axpy_float64_segments,
     dot_float64_segments,

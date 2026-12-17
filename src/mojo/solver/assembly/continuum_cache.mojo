@@ -1,3 +1,8 @@
+from tuning.assembly import (
+    CONTINUUM_BATCH_SIZE,
+    CONTINUUM_MINIMUM_WORK,
+    CONTINUUM_NONLINEAR_POINT_WORK,
+)
 from elements.iga_shell import IGAShellInput
 from elements.pfem2d import PFEMTriangle
 from sections.nd_fiber import NDFiberSection
@@ -1445,14 +1450,16 @@ struct ContinuumAssemblyCache(Movable):
             )
             self.entries.append(entry^)
 
-        self.work = ParallelElementWork(min(512, len(indices)), 0, max_dofs, 0, 4096)
+        self.work = ParallelElementWork(
+            min(CONTINUUM_BATCH_SIZE, len(indices)), 0, max_dofs, 0, CONTINUUM_MINIMUM_WORK
+        )
         self.work.plan.cumulative.reserve(len(indices) + 1)
         for i in range(len(self.entries)):
             ref solid = self.entries[i].element
             var matrix_entries = solid.dofs * solid.dofs
             var work = matrix_entries
             if len(self.entries[i].composite_points) > 0 or solid.is_nonlinear():
-                work += 6 * len(solid.strains) * matrix_entries
+                work += CONTINUUM_NONLINEAR_POINT_WORK * len(solid.strains) * matrix_entries
             self.work.plan.append(work)
         self.work.finish_plan()
 

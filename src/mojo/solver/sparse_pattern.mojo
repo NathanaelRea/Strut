@@ -35,6 +35,16 @@ rows ascending). For a symmetric matrix the value of lower entry `(i, j)` is
 pattern slots, so a factorization can read `values[slot[p]]` directly.
 """
 
+from tuning.sparse import (
+    SCATTER_BLOCKS_PER_WORKER,
+    SCATTER_BATCH_ELEMENTS_PER_WORKER,
+    SCATTER_BATCH_MINIMUM_VALUES,
+    PATTERN_PARALLEL_MIN_ROWS,
+    PATTERN_ROWS_PER_WORKER,
+    PATTERN_PARALLEL_MIN_ELEMENTS,
+    PATTERN_ELEMENTS_PER_WORKER,
+    PATTERN_PARALLEL_MIN_SLOTS,
+)
 from solver.huge_pages import reserve_huge_growth, resize_huge
 from solver.parallel import (
     bulk_begin,
@@ -49,16 +59,6 @@ from std.atomic import Atomic, Ordering
 from std.collections import List
 from std.os import abort
 from std.sys import simd_width_of
-
-
-# Deferred batch scatter (`SparseAssembler.begin_scatter_batch`). A batch is
-# split into at most this many slot blocks per worker; workers claim blocks
-# from a counter, so more blocks even out blocks of unequal work.
-comptime SCATTER_BLOCKS_PER_WORKER = 4
-# Each worker of a batch scatter gets at least this many element matrices.
-comptime SCATTER_BATCH_ELEMENTS_PER_WORKER = 32
-# Smaller matrices scatter on the caller as before.
-comptime SCATTER_BATCH_MINIMUM_VALUES = 262_144
 
 
 @fieldwise_init
@@ -1279,8 +1279,14 @@ def build_sparse_assembler(
     pattern.diag_slot.resize(free_count, 0)
     # Rows and element slots do not depend on each other, so large models
     # build them on blocks of rows and elements in parallel.
-    var threads = solver_thread_count() if free_count >= 4096 or elem_count >= 1024 else 1
-    var row_workers = min(threads, free_count // 1024) if free_count >= 4096 else 1
+    var threads = (
+        solver_thread_count() if free_count >= PATTERN_PARALLEL_MIN_ROWS
+        or elem_count >= PATTERN_PARALLEL_MIN_ELEMENTS else 1
+    )
+    var row_workers = (
+        min(threads, free_count // PATTERN_ROWS_PER_WORKER) if free_count
+        >= PATTERN_PARALLEL_MIN_ROWS else 1
+    )
     if row_workers > 1:
         _fill_rows_parallel(pattern, inc_start, inc_group, group_start, group_member, row_workers)
     else:
@@ -1318,8 +1324,8 @@ def build_sparse_assembler(
         slot_total += count * count
     scatter.elem_slot_start[elem_count] = slot_total
     var slot_workers = 1
-    if elem_count >= 1024 and slot_total >= 65_536:
-        slot_workers = min(threads, elem_count // 256)
+    if elem_count >= PATTERN_PARALLEL_MIN_ELEMENTS and slot_total >= PATTERN_PARALLEL_MIN_SLOTS:
+        slot_workers = min(threads, elem_count // PATTERN_ELEMENTS_PER_WORKER)
     if slot_workers > 1:
         _fill_slots_parallel(scatter, pattern, elem_dof_offsets, slot_total, slot_workers)
     else:

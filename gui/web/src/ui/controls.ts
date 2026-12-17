@@ -75,6 +75,7 @@ export interface CheckboxProps {
 import { h, cx, clear, layer, place, listen } from "./dom.js";
 import { icon } from "./icons.js";
 import { shortcutKeys, formatShortcut, IS_MAC } from "./keys.js";
+import { TOOLTIP_FOCUS_MS, TOOLTIP_HOVER_MS, TOOLTIP_WARM_MS } from "../tuning.js";
 
 /* ---------------------------------------------------------------- Spinner, Kbd */
 
@@ -410,7 +411,7 @@ function installTooltips() {
   const schedule = (t, delay) => {
     clearTimeout(timer);
     current = t;
-    const warm = performance.now() - lastHide < 400;
+    const warm = performance.now() - lastHide < TOOLTIP_WARM_MS;
     timer = window.setTimeout(() => show(t), warm ? 0 : delay);
   };
   listen(document, "pointerover", (e) => {
@@ -418,13 +419,13 @@ function installTooltips() {
     if (t === current) return;
     if (current) hide();
     if (t && e.pointerType !== "touch" && !document.documentElement.classList.contains("ui-dragging"))
-      schedule(t, 450);
+      schedule(t, TOOLTIP_HOVER_MS);
   });
   listen(document, "pointerdown", hide, true);
   listen(document, "keydown", (e) => e.key === "Escape" && hide(), true);
   listen(document, "focusin", (e) => {
     const t = (e.target as Element).closest?.("[data-tip]");
-    if (t && t.matches(":focus-visible")) schedule(t, 250);
+    if (t && t.matches(":focus-visible")) schedule(t, TOOLTIP_FOCUS_MS);
   });
   listen(document, "focusout", hide);
   listen(window, "blur", hide);

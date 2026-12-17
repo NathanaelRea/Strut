@@ -11,8 +11,7 @@ import { createFailures, failureReport } from "./failures.js";
 import { createDiagnostics } from "./diagnostics.js";
 import { createMonitor } from "./monitor.js";
 import { watch, remaining, analysisTime, scriptName, errorRef, samePath } from "./util.js";
-
-const STALL_MS = 5000;
+import { CONSOLE_TICK_MS, DIAGNOSTICS_RELOAD_MS, STALL_MS } from "../../tuning.js";
 
 function mount(root, app) {
   const cellTip = (event) => {
@@ -825,7 +824,7 @@ function mount(root, app) {
       () => {
         if (local.view !== "diagnostics") return;
         clearTimeout(diagTimer);
-        diagTimer = setTimeout(() => void diagnostics.load(), 300);
+        diagTimer = setTimeout(() => void diagnostics.load(), DIAGNOSTICS_RELOAD_MS);
       },
     ),
     () => clearTimeout(diagTimer),
@@ -837,7 +836,7 @@ function mount(root, app) {
     if (!isLive(s)) return;
     paintHead(s);
     if (local.view === "calls") calls.paint(s);
-  }, 500);
+  }, CONSOLE_TICK_MS);
   cleanups.push(() => clearInterval(tick));
 
   // Ctrl+F inside the console finds in the log.

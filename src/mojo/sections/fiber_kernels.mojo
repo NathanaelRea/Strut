@@ -1,3 +1,4 @@
+from tuning.memory import FIBER_MEMCPY_MIN_ELEMENTS
 from std.algorithm import vectorize
 from std.collections import List
 from std.sys import align_of, size_of
@@ -106,7 +107,7 @@ def _fiber_copy_float64_range_simd[
         return
     # Bulk committed/trial copies are disjoint. Keep the short section copies
     # inlined and use the platform's copy loop for long ranges.
-    if count >= 1024:
+    if count >= FIBER_MEMCPY_MIN_ELEMENTS:
         unsafe_memcpy(
             dest=dst.unsafe_ptr().unsafe_offset(dst_start),
             src=src.unsafe_ptr().unsafe_offset(src_start),

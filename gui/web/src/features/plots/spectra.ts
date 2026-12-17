@@ -8,6 +8,7 @@ import { GROUPS, groupOf, rawSamples, seriesName } from "./series.js";
 import { baselineStore, runInfo } from "./baseline.js";
 import { unitsOf } from "./compare-math.js";
 import { amplitudeSpectrum, defaultPeriods, responseSpectrum } from "./spectral.js";
+import { SPECTRA_RECOMPUTE_MS } from "../../tuning.js";
 
 const { h } = ui;
 type Mode = "fourier" | "response";
@@ -318,7 +319,7 @@ export function createSpectra(app, { prefs, savePrefs }) {
     setTimeout(() => {
       queued = false;
       recompute();
-    }, 80);
+    }, SPECTRA_RECOMPUTE_MS);
   };
   d.add(
     app.select(

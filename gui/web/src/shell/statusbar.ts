@@ -2,6 +2,7 @@ import type { App } from "../panels.js";
 import * as ui from "../ui/index.js";
 import { isLive } from "../state/app.js";
 import { watch, clock, eta, firstLine, unitSummary } from "./util.js";
+import { BUFFER_SHOW_MS } from "../tuning.js";
 
 // Status bar: engine, run progress, selection, cursor coordinates, frame cache and buffering, units,
 // renderer, mock marker.
@@ -293,7 +294,7 @@ export function buildStatusBar(app: App, { mock, openUnits }) {
         bufferTimer = window.setTimeout(() => {
           buffering = true;
           bar.set("buffer", { hidden: false, text: "Buffering" });
-        }, 250);
+        }, BUFFER_SHOW_MS);
       }
     }),
   );

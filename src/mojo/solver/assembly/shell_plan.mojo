@@ -1,5 +1,6 @@
 """Resident ConcreteS and Steel02 states for complete fixed-frame ShellMITC4 sweeps."""
 
+from tuning.gpu import GPU_SHELL_BUDGET_BYTES
 from std.collections import Array, List
 from std.os import abort, getenv
 from elements.shell4 import shell4_dot_row, SHELL4_POINT_SIZE
@@ -91,7 +92,7 @@ struct ShellPlan(Movable):
                 groups.append(Int32(indices[sid]))
         # Include padding and the response and strain buffers in the device budget.
         var count = len(groups)
-        if count == 0 or count * (40 * nc + 76 * nr + 360) > 384 * 1024 * 1024:
+        if count == 0 or count * (40 * nc + 76 * nr + 360) > GPU_SHELL_BUDGET_BYTES:
             return
         var concrete = List[Float64]()
         var rebar = List[Float64]()

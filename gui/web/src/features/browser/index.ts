@@ -32,6 +32,7 @@ import {
   computeHealth,
   latestHealth,
 } from "./health-panel.js";
+import { BASIC_CHECKS_DEFER_MS, HEALTH_DEBOUNCE_MS } from "../../tuning.js";
 
 const DEFAULT_EXPANDED = ["g:selection"];
 const EMPTY = new Set<number>();
@@ -1243,7 +1244,7 @@ function mount(root, app) {
       if (ctx.g !== g) return;
       computeHealth(g, key, input());
       paintHealth(app.getState(), g);
-    }, 30);
+    }, HEALTH_DEBOUNCE_MS);
   }
   cleanups.push(() => clearTimeout(healthTimer));
 
@@ -1400,7 +1401,7 @@ function mount(root, app) {
             basicFor = target;
             const st = app.getState();
             if (checkList(st, target).source === "basic") rebuild(st, target);
-          }, 30);
+          }, BASIC_CHECKS_DEFER_MS);
         }
         rebuild(s, g);
         paintVitals(s, g);

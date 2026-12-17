@@ -27,6 +27,10 @@ Each state field occupies `n = count * stride` slots, addressed by
   occupy 32 bytes per instance after the fiber fields.
 """
 
+from tuning.gpu import (
+    GPU_FIBER_THREADS as _THREADS,
+    GPU_FIBER_LANES as _LANES,
+)
 from max.gpu import block_dim, block_idx, thread_idx
 from std.os import abort
 from max.gpu.host import DeviceBuffer, DeviceContext
@@ -36,8 +40,6 @@ from sections.steel02_simd import _simd_abs_float64, _steel02_eval_simd_step
 from std.collections import List
 from std.memory import AddressSpace, unsafe_stack_allocation
 
-comptime _THREADS = 128
-comptime _LANES = 8
 comptime _STEEL02 = 0
 comptime _CONCRETE01 = 1
 comptime _CONCRETE02 = 2

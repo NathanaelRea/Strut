@@ -9,6 +9,7 @@ import { backbone, engineeringPoints } from "../../state/material-curve.js";
 import * as ui from "../../ui/index.js";
 
 import { onWidth, px, svg } from "./diagram-common.js";
+import { MATERIAL_LIVE_POLL_MS } from "../../tuning.js";
 
 type Pt = { strain: number; stress: number };
 type Series = {
@@ -586,7 +587,7 @@ export function createMaterialResponse(app) {
       timer ??= setTimeout(() => {
         timer = undefined;
         read();
-      }, 250);
+      }, MATERIAL_LIVE_POLL_MS);
     } else {
       clearTimeout(timer);
       timer = undefined;

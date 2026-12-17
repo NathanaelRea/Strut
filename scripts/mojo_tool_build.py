@@ -56,7 +56,7 @@ def ensure_built(
         bin_path = bin_path.with_name(
             f"{bin_path.name}-assert-{quote(assert_mode, safe='')}"
         )
-    sources = [*sources, Path(mojo_target.__file__)]
+    sources = [*sources, Path(mojo_target.__file__), mojo_target.CALIBRATION_DEFAULTS]
     if not _is_stale(bin_path, sources):
         return bin_path
     bin_path.parent.mkdir(parents=True, exist_ok=True)

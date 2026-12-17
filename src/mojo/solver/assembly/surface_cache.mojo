@@ -1,3 +1,10 @@
+from tuning.assembly import (
+    SURFACE_BATCH_MATRIX_ENTRIES,
+    SURFACE_BATCH_SIZE,
+    SURFACE_MATRIX_WORK_DIVISOR,
+    SURFACE_MINIMUM_WORK,
+    SURFACE_NONLINEAR_POINT_WORK,
+)
 from materials.uniaxial.core import UniMaterialState, asd_concrete_1d_update_failed
 from elements.quad_beam_embed_contact import QuadBeamEmbedContact, EmbedDofs, EmbedNodes, EmbedPoint
 from sections.shell_layered import LayeredShellSectionDef
@@ -1058,21 +1065,23 @@ struct SurfaceAssemblyCache(Movable):
         var max_dofs = 0
         for e in indices:
             max_dofs = max(max_dofs, elements[e].dof_count)
-        # Bound a batch of u-p matrices to about 2 MB. A sweep of several
-        # batches keeps two, so it can scatter one while the next computes.
         var matrix_size = max_dofs * max_dofs
-        var capacity = min(256, 262144 // matrix_size, len(indices))
-        self.quad_work = ParallelElementWork(capacity, matrix_size, max_dofs, 0, 512)
+        var capacity = min(
+            SURFACE_BATCH_SIZE, SURFACE_BATCH_MATRIX_ENTRIES // matrix_size, len(indices)
+        )
+        self.quad_work = ParallelElementWork(
+            capacity, matrix_size, max_dofs, 0, SURFACE_MINIMUM_WORK
+        )
         self.quad_work.plan.cumulative.reserve(len(indices) + 1)
         for e in indices:
             ref elem = elements[e]
-            var work = elem.dof_count * elem.dof_count // 4
+            var work = elem.dof_count * elem.dof_count // SURFACE_MATRIX_WORK_DIVISOR
             if self.quad_index[e] >= 0:
                 ref quad = self.quads[self.quad_index[e]]
                 self.sand_points_present = (
                     self.sand_points_present or len(quad.pm4sand) > 0 or len(quad.manzari) > 0
                 )
-                work += 256 * (
+                work += SURFACE_NONLINEAR_POINT_WORK * (
                     len(quad.soil)
                     + len(quad.pressure_dependent_soil)
                     + len(quad.pm4sand)
@@ -1083,13 +1092,13 @@ struct SurfaceAssemblyCache(Movable):
                 self.sand_points_present = (
                     self.sand_points_present or len(quad.pm4sand) > 0 or len(quad.manzari) > 0
                 )
-                work += 256 * (
+                work += SURFACE_NONLINEAR_POINT_WORK * (
                     len(quad.pimy) + len(quad.pdmy) + len(quad.pm4sand) + len(quad.manzari)
                 )
             elif self.up_brick_index[e] >= 0:
                 ref brick = self.up_bricks[self.up_brick_index[e]]
                 self.sand_points_present = self.sand_points_present or Bool(brick.manzari)
-                work += 256 * (len(brick.pdmy) + Int(Bool(brick.manzari)))
+                work += SURFACE_NONLINEAR_POINT_WORK * (len(brick.pdmy) + Int(Bool(brick.manzari)))
             self.quad_work.plan.append(work)
         self.quad_work.finish_plan()
 

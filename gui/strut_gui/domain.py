@@ -6,6 +6,13 @@ from array import array
 from dataclasses import asdict, dataclass, field
 from typing import Literal, NotRequired, TypedDict
 
+from .tuning import (
+    FIBER_ESTIMATED_NS_PER_VALUE,
+    FIBER_WARN_BYTES,
+    FIBER_WARN_STEP_MS,
+    FIBER_WARN_TOTAL_MS,
+)
+
 BEAMS = {
     "elasticbeam2d",
     "elasticbeam3d",
@@ -312,19 +319,16 @@ class CaptureMetadata:
     definitions: dict
 
 
-FIBER_ESTIMATED_NS_PER_VALUE = 207.9
-
-
 def fiber_warning(raw_values, steps, total_bytes, per_100_steps_bytes):
     step_ms = raw_values * FIBER_ESTIMATED_NS_PER_VALUE / 1e6
     duration_ms = step_ms * steps if steps is not None else None
     estimated_bytes = total_bytes if total_bytes is not None else per_100_steps_bytes
     costs = []
-    if duration_ms is not None and duration_ms > 60_000:
+    if duration_ms is not None and duration_ms > FIBER_WARN_TOTAL_MS:
         costs.append(f"about {duration_ms / 1000:,.0f} s of recorder time")
-    elif step_ms >= 50:
+    elif step_ms >= FIBER_WARN_STEP_MS:
         costs.append(f"about {step_ms:,.0f} ms of recorder time per step")
-    if estimated_bytes > 128 * 1024**2:
+    if estimated_bytes > FIBER_WARN_BYTES:
         storage = f"about {estimated_bytes / 1024**2:,.0f} MiB of storage"
         if total_bytes is None:
             storage += " per 100 steps"

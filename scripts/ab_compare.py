@@ -32,6 +32,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import bench_metrics
+import benchmark_policy
 import direct_tcl_support
 import run_case
 import run_strut_case
@@ -505,16 +506,22 @@ def main() -> int:
     parser.add_argument(
         "--repeat",
         type=int,
-        default=1,
+        default=benchmark_policy.AB_REPEAT,
         help="Timed runs per binary; the minimum is reported.",
     )
-    parser.add_argument("--rtol", type=float, default=1.0e-6)
-    parser.add_argument("--atol", type=float, default=1.0e-9)
-    parser.add_argument("--timeout", type=float, default=600.0)
+    parser.add_argument(
+        "--rtol", type=float, default=benchmark_policy.SOLVER_OUTPUT_RTOL
+    )
+    parser.add_argument(
+        "--atol", type=float, default=benchmark_policy.SOLVER_OUTPUT_ATOL
+    )
+    parser.add_argument(
+        "--timeout", type=float, default=benchmark_policy.SOLVER_TIMEOUT_SECONDS
+    )
     parser.add_argument(
         "--min-ms",
         type=float,
-        default=0.0,
+        default=benchmark_policy.AB_MIN_MS,
         help="Hide cases whose baseline is faster than this.",
     )
     parser.add_argument(
@@ -531,7 +538,7 @@ def main() -> int:
     parser.add_argument(
         "--min-effect-pct",
         type=float,
-        default=5.0,
+        default=benchmark_policy.AB_MIN_EFFECT_PCT,
         help="Smallest phase-time change --phases lists.",
     )
     args = parser.parse_args()

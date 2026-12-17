@@ -24,7 +24,11 @@ PYTHON_ALLOWED = {
     },
     "telemetry": {"CHECKOUT", "domain", "database"},
     "http_api": {"domain", "workspace"},
+    "tuning": set(),
 }
+# Leaf modules of plain constants that every other layer may import.
+PYTHON_SHARED = {"tuning"}
+BROWSER_SHARED = {"tuning.js"}
 JS_IMPORT = re.compile(
     r"""\b(?:import\s*(?:\(\s*|[^;'"]*?\s+from\s+)?|"""
     r"""export\s*(?:\{[^}]*\}|\*(?:\s+as\s+\w+)?)\s+from\s+)['"]([^'"]+)['"]"""
@@ -53,7 +57,9 @@ def python_violations():
                 module = name.split(".")
                 forbidden = layer == "workspace" and module[0] in {"http", "subprocess"}
                 if module[0] == "strut_gui" and len(module) > 1:
-                    forbidden |= module[1] not in PYTHON_ALLOWED.get(layer, set())
+                    forbidden |= module[1] not in PYTHON_ALLOWED.get(layer, set()) and (
+                        layer == "tuning" or module[1] not in PYTHON_SHARED
+                    )
                     if module[1] == "engine" and layer not in {"engine", "serve"}:
                         forbidden |= module[2:] != ["Engine"] or not isinstance(
                             node, ast.ImportFrom
@@ -77,6 +83,8 @@ def browser_allowed(relative, imported, type_only=False):
             return True
     if relative == "main.ts":
         return True
+    if imported in BROWSER_SHARED:
+        return relative not in BROWSER_SHARED
     layer = relative.split("/")
     if layer[0] == "api":
         return imported == "contract.js"

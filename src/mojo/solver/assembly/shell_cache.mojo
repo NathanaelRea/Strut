@@ -1,5 +1,16 @@
 """Geometry and workspace owned by one loaded model."""
 
+from tuning.assembly import (
+    SHELL_ASD_TRIANGLE_WORK,
+    SHELL_BATCH_SIZE,
+    SHELL_ELASTIC_FORCE_MINIMUM_WORK,
+    SHELL_ELASTIC_WORK,
+    SHELL_LAYERED_BASE_WORK,
+    SHELL_LAYER_WORK,
+    SHELL_MINIMUM_WORK,
+    SHELL_MITC9_WORK,
+    SHELL_NONLINEAR_WORK,
+)
 from materials.asd_concrete_3d import asd_characteristic_length
 from solver.parallel import unsafe_untrack, strut_parallelize
 from solver.threads import element_worker_count
@@ -60,15 +71,6 @@ from solver.assembly.stiffness_internal_shared import _elem_dof
 from solver.assembly.parallel_elements import ParallelElementWork
 from solver.run_case.input_types import ElementInput, ElementLoadInput, NodeInput, SectionInput
 from tag_types import GeomTransfTag
-
-
-# Bound result storage to about 2.5 MB per batch, even for very large models.
-# A sweep of several batches keeps two, so it can scatter one while the next
-# computes.
-comptime _BATCH_SIZE = 512
-# The estimate charges for each Gauss point and its nonlinear layers, plus
-# the force and tangent work. Cached elastic shells only apply a matrix.
-comptime _MINIMUM_WORK = 1024
 
 
 @fieldwise_init
@@ -241,7 +243,9 @@ struct ShellAssemblyCache(Movable):
         var count = len(self.concrete_states)
         if count:
             var threads = 0
-            var workers = element_worker_count(count, count, 16384, threads)
+            var workers = element_worker_count(
+                count, count, SHELL_ELASTIC_FORCE_MINIMUM_WORK, threads
+            )
             var states = unsafe_untrack(self.concrete_states.unsafe_ptr())
 
             def commit_points(w: Int) {imm}:
@@ -474,11 +478,11 @@ struct ShellAssemblyCache(Movable):
         resize_huge(self.elastic_matrices, elastic_count * SHELL4_MATRIX_SIZE + extra_matrix, 0.0)
         var matrix_size = max_dofs * max_dofs
         self.work = ParallelElementWork(
-            min(_BATCH_SIZE * SHELL4_MATRIX_SIZE // matrix_size, len(shell_indices)),
+            min(SHELL_BATCH_SIZE * SHELL4_MATRIX_SIZE // matrix_size, len(shell_indices)),
             matrix_size,
             max_dofs,
             max_dofs + SHELL4_SCRATCH_SIZE,
-            _MINIMUM_WORK,
+            SHELL_MINIMUM_WORK,
         )
 
         var layer_offset = 0
@@ -491,7 +495,7 @@ struct ShellAssemblyCache(Movable):
                 self.has_nonlinear_asd_drilling = self.has_nonlinear_asd_drilling or (
                     elem.shell_reduced and elem.shell_nonlinear_drilling
                 )
-                self.work.plan.append(256)
+                self.work.plan.append(SHELL_ASD_TRIANGLE_WORK)
                 var points = ASDPoints(fill=ASDPoint(0.0))
                 for i in range(3):
                     ref node = nodes[_elem_dof(elem, 6 * i) // 6]
@@ -545,7 +549,7 @@ struct ShellAssemblyCache(Movable):
                 )
                 continue
             if elem.type == "ShellMITC9":
-                self.work.plan.append(512)
+                self.work.plan.append(SHELL_MITC9_WORK)
                 var points = shell9_points(elem, nodes)
                 self.entry_by_element[e] = len(self.entries)
                 if sec.type == "LayeredShellSection":
@@ -610,8 +614,8 @@ struct ShellAssemblyCache(Movable):
             if elem.type != "ASDShellQ4" and sec.type == "LayeredShellSection":
                 ref definition = layered_sections[section_index[elem.section]]
                 self.work.plan.append(
-                    32
-                    + 8
+                    SHELL_LAYERED_BASE_WORK
+                    + SHELL_LAYER_WORK
                     * (
                         len(definition.concretes)
                         + len(definition.rebars)
@@ -623,9 +627,9 @@ struct ShellAssemblyCache(Movable):
                 in ["ShellNLDKGQ", "ShellNLDKGT", "ShellNLDKGQThermal", "ShellNLDKGTThermal"]
                 or elem.type == "ASDShellQ4"
             ):
-                self.work.plan.append(128)
+                self.work.plan.append(SHELL_NONLINEAR_WORK)
             else:
-                self.work.plan.append(8)
+                self.work.plan.append(SHELL_ELASTIC_WORK)
             ref n1 = nodes[elem.node_index_1]
             ref n2 = nodes[elem.node_index_2]
             ref n3 = nodes[elem.node_index_3]

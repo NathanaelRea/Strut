@@ -135,9 +135,9 @@ from solver.reorder import (
     opensees_rcm_node_order,
     single_rank_node_order,
 )
+from tuning.execution import LINEAR_TIMING_MIN_EQUATIONS
 from solver.profile import (
     AnalysisProfile,
-    LINEAR_TIMING_MIN_EQUATIONS,
     PROFILE_FRAME_ASSEMBLE_STIFFNESS,
     PROFILE_FRAME_CONSTRAINTS,
     PROFILE_FRAME_FACTORIZE,

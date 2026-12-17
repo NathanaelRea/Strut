@@ -1,5 +1,18 @@
 """Numeric LDLᵀ on a Mojo device, using the CPU solver's packed supernodes."""
 
+from tuning.gpu import (
+    GPU_LDLT_THREADS as _THREADS,
+    GPU_LDLT_UPDATE_COLUMNS as _UPDATE_COLUMNS,
+    GPU_LDLT_PIVOTS as _PIVOTS,
+    GPU_LDLT_TILE_ROWS as _TILE_ROWS,
+    GPU_LDLT_TILE_COLS as _TILE_COLS,
+    GPU_LDLT_SCATTER_ROWS as _SCATTER_ROWS,
+    GPU_LDLT_DENSE_MIN_PIVOTS as _DENSE_MIN_PIVOTS,
+    GPU_LDLT_DENSE_MIN_COLUMNS as _DENSE_MIN_COLUMNS,
+    GPU_LDLT_DENSE_MIN_ROWS as _DENSE_MIN_ROWS,
+    GPU_LDLT_TILED_MIN_PIVOTS as _TILED_MIN_PIVOTS,
+    GPU_LDLT_TILED_MIN_ROWS as _TILED_MIN_ROWS,
+)
 from max.gpu import WARP_SIZE, block_idx, thread_idx
 from max.gpu.host import DeviceBuffer, DeviceContext, DeviceGraph, DeviceGraphBuilder
 from max.gpu.sync import barrier
@@ -12,18 +25,8 @@ from std.math import fma, isfinite
 from std.memory import AddressSpace, unsafe_stack_allocation
 from std.os import getenv, abort
 
-comptime _THREADS = 128
-comptime _UPDATE_COLUMNS = 4
-comptime _PIVOTS = 16
-comptime _TILE_ROWS = 32
-comptime _TILE_COLS = 16
-comptime _SCATTER_ROWS = 32
 comptime _SCATTER_SEGMENTS = _THREADS // _SCATTER_ROWS
 
-# A source update uses shared-memory tiles only when it fills them well.
-comptime _DENSE_MIN_PIVOTS = 16
-comptime _DENSE_MIN_COLUMNS = 12
-comptime _DENSE_MIN_ROWS = 64
 # Entries of a _PIVOTS-square tile that each thread of a workgroup owns.
 comptime _TILE_SLOTS = _PIVOTS * _PIVOTS // _THREADS
 
@@ -650,7 +653,7 @@ struct GpuLdlt(Movable):
                 levels.append(_Level())
             ref level = levels[depth]
 
-            if end - first < 32 or row_end - first < 96:
+            if end - first < _TILED_MIN_PIVOTS or row_end - first < _TILED_MIN_ROWS:
                 level.small_panels.extend([Int32(first), Int32(end), Int32(row_end)])
             else:
                 for p in range(first, end, _PIVOTS):

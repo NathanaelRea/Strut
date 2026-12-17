@@ -44,6 +44,7 @@ Differences from the host path, none of which is a different material law:
   repeats. The device recomputes it, which gives the same values.
 """
 
+from tuning.gpu import GPU_SHELL_THREADS as _THREADS
 from max.gpu import block_dim, block_idx, thread_idx
 from max.gpu.host import DeviceBuffer, DeviceContext
 from simd_math import pow_below_half_ulp_of_one, pow_nonneg, simd_exp
@@ -63,7 +64,6 @@ comptime CONCRETE_INPUT_FIELDS = 13
 # Fy, E0, b, R0, cR1, cR2, a1, a2, a3, a4, sigini.
 comptime REBAR_INPUT_FIELDS = 14
 
-comptime _THREADS = 128
 comptime _CONCRETE_STATE_FIELDS = 5
 comptime _STEEL_STATE_FIELDS = 9
 comptime _CONCRETE_FIELDS = CONCRETE_INPUT_FIELDS

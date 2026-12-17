@@ -1,8 +1,8 @@
+from tuning.memory import HUGE_PAGE_THRESHOLD_BYTES
 from std.testing import TestSuite, assert_equal, assert_true
 
 from solver.huge_pages import (
     HUGE_PAGE_SIZE,
-    HUGE_PAGE_THRESHOLD_BYTES,
     copy_huge,
     huge_page_interior,
     make_huge_list,

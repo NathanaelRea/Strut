@@ -13,6 +13,19 @@ skipped. Eigenvalues within the inertia margin of the last one count as
 copies of it.
 """
 
+from tuning.numerics import (
+    SPARSE_EIGEN_RESIDUAL_RELATIVE,
+    SPARSE_EIGEN_RESIDUAL_ABSOLUTE,
+    SPARSE_EIGEN_FINITE_RATIO,
+    SPARSE_EIGEN_DROP_RATIO,
+    SPARSE_EIGEN_MAX_EXPANSIONS,
+    SPARSE_EIGEN_INERTIA_MARGIN,
+)
+from tuning.sparse import (
+    SPARSE_EIGEN_EXTRA_BLOCKS,
+    SPARSE_EIGEN_BLOCK_MAX,
+    SPARSE_EIGEN_MIN_CAPACITY,
+)
 from std.collections import List
 from std.math import fma, sqrt
 
@@ -23,22 +36,6 @@ from solver.simd_contiguous import FLOAT64_REDUCTION_WIDTH, FLOAT64_SIMD_WIDTH
 from solver.sparse_ldlt import SparseLDLT
 from solver.sparse_pattern import SparsePattern, build_lower_csc
 from solver.threads import solver_thread_count
-
-
-comptime _BLOCK_MAX = 16
-comptime _MIN_CAPACITY = 24
-# A Ritz pair is accepted when its residual estimate is this small relative
-# to its own value, or reaches the rounding floor of the operator.
-comptime _RESIDUAL_RELATIVE = 1.0e-13
-comptime _RESIDUAL_ABSOLUTE = 2.0e-15
-# Modes this far below the largest `theta` count as infinite, as in the dense
-# solver.
-comptime _FINITE_RATIO = 1.0e-12
-# A candidate basis vector that loses this much of its norm to the existing
-# basis carries no new direction.
-comptime _DROP_RATIO = 1.0e-10
-comptime _MAX_EXPANSIONS = 500
-comptime _INERTIA_MARGIN = 1.0e-6
 
 
 comptime _Column = Pointer[Float64, MutUntrackedOrigin]
@@ -301,7 +298,9 @@ struct _Lanczos(Movable):
         var n = self.n
         mass.apply(self.basis, column * n, self.mass_basis, column * n)
         var squared = _dot(self._vector(column), self._mass_vector(column), n)
-        if not (squared > 0.0) or squared <= _DROP_RATIO * _DROP_RATIO * (removed + squared):
+        if not (squared > 0.0) or squared <= SPARSE_EIGEN_DROP_RATIO * SPARSE_EIGEN_DROP_RATIO * (
+            removed + squared
+        ):
             return 0.0
         var norm = sqrt(squared)
         _scale(self._vector(column), 1.0 / norm, n)
@@ -475,8 +474,10 @@ def _lanczos_modes(
     seed: UInt64,
     mut result: SparseEigenModes,
 ):
-    var block = min(min(target, _BLOCK_MAX), n)
-    var capacity = min(n, max(target + 6 * block, _MIN_CAPACITY))
+    var block = min(min(target, SPARSE_EIGEN_BLOCK_MAX), n)
+    var capacity = min(
+        n, max(target + SPARSE_EIGEN_EXTRA_BLOCKS * block, SPARSE_EIGEN_MIN_CAPACITY)
+    )
     var keep = min(target + block, capacity - block)
     var state = _Lanczos(n, block, capacity)
     var random = _Random(seed)
@@ -490,7 +491,7 @@ def _lanczos_modes(
     var found = 0
     var done = state.size == 0
     if not done:
-        for _ in range(_MAX_EXPANSIONS):
+        for _ in range(SPARSE_EIGEN_MAX_EXPANSIONS):
             var block_start = state.expanded
             var candidates = state._expand(factor, mass, random)
             if not state._ritz():
@@ -508,11 +509,14 @@ def _lanczos_modes(
             for mode in range(available):
                 var theta = state.theta[e - 1 - mode]
                 if candidates > 0:
-                    var bound = max(_RESIDUAL_RELATIVE * abs(theta), _RESIDUAL_ABSOLUTE * largest)
+                    var bound = max(
+                        SPARSE_EIGEN_RESIDUAL_RELATIVE * abs(theta),
+                        SPARSE_EIGEN_RESIDUAL_ABSOLUTE * largest,
+                    )
                     if state._residual(mode, block_start, candidates) > bound:
                         settled = False
                         break
-                if theta <= _FINITE_RATIO * largest:
+                if theta <= SPARSE_EIGEN_FINITE_RATIO * largest:
                     break
                 found += 1
             # With no candidate the basis spans the range of the operator.
@@ -627,17 +631,17 @@ def sparse_generalized_eigen(
     var seed: UInt64 = 0x5DEECE66D
     for _ in range(3):
         _lanczos_modes(factor, mass_operator, n, target, seed, result)
-        if not result.converged or result.count < target or wanted <= _BLOCK_MAX:
+        if not result.converged or result.count < target or wanted <= SPARSE_EIGEN_BLOCK_MAX:
             break
         # More modes than the block holds: count the eigenvalues below a
         # shift just under the last one. The shift sits below rather than
         # above so that further copies of the last eigenvalue, which are not
         # wanted, do not count as missing.
         var last = result.eigenvalues[wanted - 1]
-        var sigma = last * (1.0 - _INERTIA_MARGIN)
+        var sigma = last * (1.0 - SPARSE_EIGEN_INERTIA_MARGIN)
         var below = _count_below(n, col_ptr, row_idx, stiffness, mass, sigma, threads)
         if below < 0:
-            sigma = last * (1.0 - 0.5 * _INERTIA_MARGIN)
+            sigma = last * (1.0 - 0.5 * SPARSE_EIGEN_INERTIA_MARGIN)
             below = _count_below(n, col_ptr, row_idx, stiffness, mass, sigma, threads)
         if below < 0:
             # Without an inertia count nothing confirms the modes.

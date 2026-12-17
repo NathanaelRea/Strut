@@ -5,7 +5,8 @@ import os
 import sys
 from pathlib import Path
 
-_POOL = "MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_SIZE"
+from . import _resources as resources
+
 _lease = None
 
 
@@ -23,8 +24,8 @@ def requested(args: list[str]) -> bool:
 def _under_guard() -> bool:
     # The guard starts the command in a new session. Its descendants may
     # include a Python script, a CLI launcher and the compiler.
-    parent = os.environ.get("_STRUT_GPU_GUARD_PID")
-    if not parent or not os.environ.get(_POOL):
+    parent = os.environ.get(resources.GPU_GUARD_PID_ENV)
+    if not parent or not os.environ.get(resources.GPU_POOL_ENV):
         return False
     try:
         status = Path(f"/proc/{os.getsid(0)}/status").read_text()
@@ -49,19 +50,29 @@ def _reserve_pool():
         lock.close()
         raise RuntimeError("Another Strut GPU process is running") from exc
     try:
-        if guard.other_gpu_jobs() or guard.mem_available() < 6 * guard.GIB:
-            raise RuntimeError("GPU is busy or less than 6 GiB of RAM is available")
+        min_ram_gib = resources.GPU_MIN_AVAILABLE_RAM_GIB
+        if (
+            guard.other_gpu_jobs()
+            or guard.mem_available() < min_ram_gib * resources.GIB
+        ):
+            raise RuntimeError(
+                f"GPU is busy or less than {min_ram_gib} GiB of RAM is available"
+            )
         device = devices[0]
-        free = guard.read_int(device / "mem_info_vram_total") - guard.read_int(
-            device / "mem_info_vram_used"
+        total = guard.read_int(device / "mem_info_vram_total")
+        used = guard.read_int(device / "mem_info_vram_used")
+        limit = resources.gpu_vram_limit(
+            total,
+            used,
+            resources.gpu_vram_budget_gib(),
+            resources.GPU_MIN_FREE_VRAM_GIB,
         )
-        budget = int(
-            float(os.environ.get("STRUT_GPU_VRAM_BUDGET_GIB", "3")) * guard.GIB
-        )
-        pool = min(free - 2 * guard.GIB, budget) - guard.CONTEXT_OVERHEAD
-        if pool < 256 << 20:
+        pool = resources.gpu_pool_bytes(limit, used)
+        if pool < resources.GPU_MIN_POOL_BYTES:
             raise RuntimeError("Insufficient free VRAM for the Strut GPU backend")
-        os.environ[_POOL] = str(min(pool, int(os.environ.get(_POOL, pool))))
+        os.environ[resources.GPU_POOL_ENV] = str(
+            min(pool, int(os.environ.get(resources.GPU_POOL_ENV, pool)))
+        )
     except BaseException:
         lock.close()
         raise

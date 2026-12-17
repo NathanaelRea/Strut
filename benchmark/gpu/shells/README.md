@@ -10,7 +10,7 @@ Run from the repository root with the GPU dependencies installed.
 
 ```bash
 uv run scripts/gpu_guard.py -- uv run mojo --fp-mode contract=off \
-  -I src/mojo -I src/mojo/gpu_targets/device \
+  -I "$(uv run scripts/mojo_target.py)" -I src/mojo -I src/mojo/gpu_targets/device \
   benchmark/gpu/shells/crossover.mojo 16 4 8 4 4096 16384 33232 66464 132928 265856
 ```
 

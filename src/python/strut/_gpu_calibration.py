@@ -16,20 +16,29 @@ import sys
 import tempfile
 from pathlib import Path
 from statistics import geometric_mean, median
+from types import SimpleNamespace
+
+
+def _calibration_defaults(package: Path) -> SimpleNamespace:
+    """Use the same defaults as the solver build, in a wheel or checkout."""
+    source = package / "gpu_src/tuning/calibration.json"
+    if not source.is_file():
+        source = package.parents[1] / "mojo/tuning/calibration.json"
+    return SimpleNamespace(**json.loads(source.read_text(encoding="utf-8")))
+
+
+tuning = _calibration_defaults(Path(__file__).resolve().parent)
 
 FAMILIES = ("steel02", "concrete01", "concrete02", "shell")
 # A floor the solver never reaches, so the family stays on the CPU.
-NO_WIN = 8_000_001
+NO_WIN = tuning.GPU_FIBER_MAX_SLOTS + 1
 FLOORS = (*FAMILIES, "overlap")
-_MIN_RATIO = 1.1
 _CACHE_FORMAT = 6
 _WORKERS = "STRUT_GPU_WORKERS"
 _PREFIX = "STRUT_GPU_TUNED_PREFIX"
 _TREE = "STRUT_GPU_TREE_CACHE"
 _TREE_WORKERS = "STRUT_GPU_TREE_WORKERS"
 _SHAPES = ("tall", "wide", "shell", "solid", "bridge")
-_SHARES = (10, 18, 30, 45)
-_TIMEOUT_SECONDS = 600
 _VISIBLE_DEVICES = (
     "HIP_VISIBLE_DEVICES",
     "ROCR_VISIBLE_DEVICES",
@@ -60,7 +69,7 @@ def _measure(row: dict[str, str]) -> tuple[int, bool]:
     if not math.isfinite(ratio) or ratio <= 0:
         raise ValueError("invalid timing ratio")
     valid = row["valid"] == "1" and row["mismatches"] == "0"
-    won = valid and ratio >= _MIN_RATIO
+    won = valid and ratio >= tuning.GPU_MIN_SPEEDUP
     return slots, won
 
 
@@ -103,7 +112,7 @@ def thresholds(rows: list[dict[str, str]]) -> dict[str, int]:
                 # The shell microbenchmark omits the two assembly passes
                 # over element geometry. Require more headroom here.
                 if family == "shell":
-                    won = won and float(row["ratio"]) >= 1.5
+                    won = won and float(row["ratio"]) >= tuning.GPU_SHELL_MIN_SPEEDUP
             else:
                 continue
             sizes[slots] = sizes.get(slots, True) and won
@@ -160,7 +169,10 @@ def _candidates() -> list[int]:
         }
     )
     return sorted(
-        {min(limit, max(1, round(cores * multiple / 4))) for multiple in range(3, 9)}
+        {
+            min(limit, max(1, round(cores * ratio)))
+            for ratio in tuning.HYBRID_WORKER_RATIOS
+        }
     )
 
 
@@ -173,7 +185,7 @@ def _probe(host: Path, env: dict, workers: int, share: int, shape: str) -> dict 
             check=True,
             capture_output=True,
             text=True,
-            timeout=60,
+            timeout=tuning.HYBRID_PROBE_TIMEOUT_SECONDS,
         )
     except subprocess.CalledProcessError as exc:
         # An otherwise valid lattice can have no independent host work at
@@ -200,7 +212,7 @@ def _probe(host: Path, env: dict, workers: int, share: int, shape: str) -> dict 
                 raise ValueError("Invalid hybrid timing")
             samples.append(int(ns))
             cuts.add(panels)
-    if len(samples) != 5 or len(cuts) != 1:
+    if len(samples) != tuning.HYBRID_CALIBRATION_STEPS or len(cuts) != 1:
         raise ValueError("Incomplete hybrid timing")
     return {
         "workers": workers,
@@ -219,7 +231,7 @@ def _bandwidth(host: Path, env: dict, workers: int) -> dict:
         check=True,
         capture_output=True,
         text=True,
-        timeout=60,
+        timeout=tuning.HYBRID_PROBE_TIMEOUT_SECONDS,
     )
     samples = []
     for line in run.stdout.splitlines():
@@ -229,7 +241,7 @@ def _bandwidth(host: Path, env: dict, workers: int) -> dict:
             if int(count) != workers or size <= 0 or ns <= 0:
                 raise ValueError("Invalid bandwidth timing")
             samples.append({"bytes": size, "ns": ns})
-    if len(samples) != 5:
+    if len(samples) != tuning.BANDWIDTH_CALIBRATION_STEPS:
         raise ValueError("Incomplete bandwidth timing")
     return {
         "workers": workers,
@@ -264,7 +276,9 @@ def _tune(
         for workers, team_rates in rates.items()
     }
     best = max(scores.values())
-    workers = min(n for n, score in scores.items() if score >= best / 1.02)
+    workers = min(
+        n for n, score in scores.items() if score >= best / tuning.HYBRID_WORKER_SLACK
+    )
     if workers == 1:
         return workers, 0, trials, bandwidth
 
@@ -272,7 +286,11 @@ def _tune(
     # An unavailable split leaves that shape at its measured CPU throughput.
     splits = {}
     for index, shape in enumerate(_SHAPES):
-        budgets = _SHARES if index % 2 == 0 else reversed(_SHARES)
+        budgets = (
+            tuning.HYBRID_PREFIX_PERCENTAGES
+            if index % 2 == 0
+            else reversed(tuning.HYBRID_PREFIX_PERCENTAGES)
+        )
         splits[shape] = {}
         for share in budgets:
             row = _probe(host, env, workers, share, shape)
@@ -282,7 +300,7 @@ def _tune(
 
     fastest = {shape: min(times.values()) for shape, times in splits.items()}
     share = min(
-        _SHARES,
+        tuning.HYBRID_PREFIX_PERCENTAGES,
         key=lambda budget: max(
             times[budget] / fastest[shape] for shape, times in splits.items()
         ),
@@ -293,7 +311,11 @@ def _tune(
 def _tree_workers(workers: int, candidates: list[int]) -> str:
     ordered = sorted(candidates)
     index = ordered.index(workers)
-    neighbors = ordered[max(0, index - 1) : index] + ordered[index + 1 : index + 2]
+    radius = tuning.HYBRID_TREE_NEIGHBORS_PER_SIDE
+    neighbors = (
+        ordered[max(0, index - radius) : index]
+        + ordered[index + 1 : index + 1 + radius]
+    )
     return ",".join(map(str, [workers, *neighbors]))
 
 
@@ -313,6 +335,14 @@ def _machine(host: Path) -> dict:
     ]
     return {
         "format": _CACHE_FORMAT,
+        # Policy changes can select a different plan with the same binary.
+        "tuning": {
+            "worker_slack": tuning.HYBRID_WORKER_SLACK,
+            "tree_neighbors": tuning.HYBRID_TREE_NEIGHBORS_PER_SIDE,
+            "prefix_percentages": list(tuning.HYBRID_PREFIX_PERCENTAGES),
+            "min_speedup": tuning.GPU_MIN_SPEEDUP,
+            "shell_min_speedup": tuning.GPU_SHELL_MIN_SPEEDUP,
+        },
         "host": host_digest,
         "version": sorted(
             path.name for path in host.parent.parent.glob("strut_fea-*.dist-info")
@@ -335,7 +365,8 @@ def _load(path: Path, machine: dict) -> dict | None:
             and type(data["workers"]) is int
             and data["workers"] in machine["candidates"]
             and type(data["prefix_percent"]) is int
-            and data["prefix_percent"] in ((0,) if data["workers"] == 1 else _SHARES)
+            and data["prefix_percent"]
+            in ((0,) if data["workers"] == 1 else tuning.HYBRID_PREFIX_PERCENTAGES)
             and isinstance(floors, dict)
             and set(floors) == set(FLOORS)
             and all(
@@ -403,7 +434,7 @@ def calibrate(plugin: Path | None, host: Path) -> tuple[dict, str]:
             capture_output=True,
             encoding="utf-8",
             errors="replace",
-            timeout=_TIMEOUT_SECONDS,
+            timeout=tuning.GPU_CALIBRATION_TIMEOUT_SECONDS,
         )
         rows = parse_rows(result.stdout)
         if not rows:

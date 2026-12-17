@@ -5,6 +5,13 @@ Model1 supplies the two section geometries and the layer count distribution.
 Only the standalone benchmark repeats trials to time individual transfer phases.
 """
 
+from tuning.calibration import (
+    SHELL_CALIBRATION_TOLERANCE,
+    SHELL_CALIBRATION_POINTS_PER_WORKER,
+    SHELL_CALIBRATION_WARMUP,
+    SHELL_CALIBRATION_STEPS,
+    shell_calibration_points,
+)
 from std.collections import Array, List
 from std.math import isfinite
 from solver.threads import solver_thread_count
@@ -28,7 +35,6 @@ from solver.parallel import strut_parallelize, unsafe_untrack
 from solver.threads import element_worker_count
 
 comptime _GROUPS = 2
-comptime _TOLERANCE = 1e-9
 # Layer material codes: ConcreteS, or the index of a Steel02 definition.
 comptime _CONCRETE = -1
 comptime _STEEL_400 = 0
@@ -187,7 +193,9 @@ struct _Host(Movable):
         if count == 0:
             return
         var threads = 0
-        var workers = element_worker_count(count, count, 16384, threads)
+        var workers = element_worker_count(
+            count, count, SHELL_CALIBRATION_POINTS_PER_WORKER, threads
+        )
         var states = unsafe_untrack(self.concrete.unsafe_ptr())
 
         def commit_points(w: Int) {imm}:
@@ -308,7 +316,7 @@ def _compare(
             var value = output[unsafe_offset=base + k]
             var scale = stress_scale if k < 6 else tangent_scale
             var error = abs(value - expected[base + k]) / scale
-            if not isfinite(value) or not error < _TOLERANCE:
+            if not isfinite(value) or not error < SHELL_CALIBRATION_TOLERANCE:
                 mismatches += 1
             if error > worst:
                 worst = error
@@ -493,6 +501,8 @@ def measure_shell_case[
 
 def calibrate_shells() raises:
     var workers = solver_thread_count()
-    for count in [16_384, 32_768, 65_536, 131_072]:
-        if not measure_shell_case[4, False](count, 2, 6, workers):
+    for count in shell_calibration_points():
+        if not measure_shell_case[4, False](
+            count, SHELL_CALIBRATION_WARMUP, SHELL_CALIBRATION_STEPS, workers
+        ):
             raise Error("GPU layered shell calibration disagrees with CPU responses")

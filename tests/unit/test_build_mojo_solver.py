@@ -351,3 +351,13 @@ def test_local_stamp_hit_seeds_the_shared_cache(tmp_path, monkeypatch):
 
     assert len(compiles) == 1
     assert [p.read_bytes() for p in cache.glob("*/strut")] == [b"compiled"]
+
+
+def test_calibration_defaults_invalidate_solver_cache(tmp_path):
+    src = _write_sources(tmp_path)
+    (src / "tuning").mkdir()
+    policy = src / "tuning/calibration.json"
+    policy.write_text('{"HYBRID_CALIBRATION_STEPS": 5}')
+    previous = _fingerprint(src)
+    policy.write_text('{"HYBRID_CALIBRATION_STEPS": 6}')
+    assert _fingerprint(src) != previous

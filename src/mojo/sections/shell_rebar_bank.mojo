@@ -8,6 +8,7 @@ global list, which the point indexes, so they commit, revert and record as
 before.
 """
 
+from tuning.assembly import SHELL_REBAR_SLOTS_PER_WORKER
 from std.collections import List
 from std.memory import bitcast
 from std.os import abort
@@ -292,7 +293,9 @@ struct ShellRebarBank(Movable):
             return
         var count = len(self.points)
         var threads = 0
-        var workers = element_worker_count(count, self.compact_count, 16384, threads)
+        var workers = element_worker_count(
+            count, self.compact_count, SHELL_REBAR_SLOTS_PER_WORKER, threads
+        )
         var points = unsafe_untrack(self.points.unsafe_ptr())
 
         def run(worker: Int) {imm}:

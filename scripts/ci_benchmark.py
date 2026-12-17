@@ -52,6 +52,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import ab_compare
 import bench_metrics
+import benchmark_policy
 
 # Staged Tcl bundles must sit inside the repo, so the suite lives there.
 DEFAULT_SUITE_DIR = REPO_ROOT / ".tmp" / "ci_benchmark" / "suite"
@@ -600,8 +601,13 @@ def _pct(ratio: float) -> float:
 
 def _bootstrap_ci(samples, estimator) -> tuple[float, float]:
     rng = random.Random(0)
-    estimates = [estimator(rng.choices(samples, k=len(samples))) for _ in range(10_000)]
-    quantiles = statistics.quantiles(estimates, n=40, method="inclusive")
+    estimates = [
+        estimator(rng.choices(samples, k=len(samples)))
+        for _ in range(benchmark_policy.CI_BOOTSTRAP_RESAMPLES)
+    ]
+    quantiles = statistics.quantiles(
+        estimates, n=benchmark_policy.CI_BOOTSTRAP_QUANTILES, method="inclusive"
+    )
     return quantiles[0], quantiles[-1]
 
 
@@ -855,7 +861,7 @@ def _change_details(results: list[Result], min_pct: float) -> list[str]:
         "",
         (
             f"<sub>Medians from the solver's `phase_times_us.json`. Times are listed on timed cases when they move by at least {min_pct:g}%, "
-            f"{bench_metrics.PHASE_MIN_US / 1000:g} ms and {bench_metrics.PHASE_MIN_SHARE:.0%} of the case total; counts whenever they change. "
+            f"{benchmark_policy.PHASE_MIN_US / 1000:g} ms and {benchmark_policy.PHASE_MIN_SHARE:.0%} of the case total; counts whenever they change. "
             '"(varies)" marks a count that differed between runs of one binary. '
             "Resource rows are rusage medians, listed when they change materially; under perf they include perf's "
             "small overhead, and peak RSS reads no lower than perf's own, about 50 MiB.</sub>"
@@ -1062,8 +1068,8 @@ def cmd_compare(args: argparse.Namespace) -> int:
                     baseline,
                     candidate,
                     work,
-                    2 * args.repeat,
-                    1,
+                    benchmark_policy.CI_CONFIRM_REPEAT_MULTIPLIER * args.repeat,
+                    benchmark_policy.CI_CONFIRM_WARMUP,
                     args.timeout,
                     not perf_reason,
                 )
@@ -1186,27 +1192,47 @@ def main() -> int:
     compare.add_argument("--candidate", required=True, help="Candidate solver binary.")
     compare.add_argument("--suite", type=Path, default=DEFAULT_SUITE_DIR)
     compare.add_argument("--only", default="", help="Comma-separated case names.")
-    compare.add_argument("--repeat", type=int, default=5, help="Timed runs per binary.")
     compare.add_argument(
-        "--warmup", type=int, default=1, help="Untimed runs per binary."
+        "--repeat",
+        type=int,
+        default=benchmark_policy.CI_REPEAT,
+        help="Timed runs per binary.",
     )
-    compare.add_argument("--max-regression-pct", type=float, default=15.0)
+    compare.add_argument(
+        "--warmup",
+        type=int,
+        default=benchmark_policy.CI_WARMUP,
+        help="Untimed runs per binary.",
+    )
+    compare.add_argument(
+        "--max-regression-pct",
+        type=float,
+        default=benchmark_policy.CI_MAX_REGRESSION_PCT,
+    )
     compare.add_argument(
         "--time-min-ms",
         type=float,
-        default=20.0,
+        default=benchmark_policy.CI_TIME_MIN_MS,
         help=(
             "Report a timed case as output-only when its baseline median is below this. "
             "A safety net: short cases are marked untimed in the suite, and a cutoff near a "
             "real case's runtime would drop it in and out of the main history."
         ),
     )
-    compare.add_argument("--min-effect-pct", type=float, default=3.0)
+    compare.add_argument(
+        "--min-effect-pct", type=float, default=benchmark_policy.CI_MIN_EFFECT_PCT
+    )
     compare.add_argument("--no-regression-gate", action="store_true")
     compare.add_argument("--fail-on-diff", action="store_true")
-    compare.add_argument("--rtol", type=float, default=1.0e-6)
-    compare.add_argument("--atol", type=float, default=1.0e-9)
-    compare.add_argument("--timeout", type=float, default=600.0)
+    compare.add_argument(
+        "--rtol", type=float, default=benchmark_policy.SOLVER_OUTPUT_RTOL
+    )
+    compare.add_argument(
+        "--atol", type=float, default=benchmark_policy.SOLVER_OUTPUT_ATOL
+    )
+    compare.add_argument(
+        "--timeout", type=float, default=benchmark_policy.SOLVER_TIMEOUT_SECONDS
+    )
     compare.add_argument("--title", default="### Benchmark: PR vs main")
     compare.add_argument("--markdown-out", default="")
     compare.add_argument("--json-out", default="")

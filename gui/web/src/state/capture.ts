@@ -8,6 +8,7 @@ import type {
 } from "../contract.js";
 
 import type { Resource, ResourceFactory } from "./app.js";
+import { CAPTURE_PLAN_MS } from "../tuning.js";
 
 export const runPresets = ["last", "quick", "standard", "full"] as const;
 export type RunPreset = (typeof runPresets)[number];
@@ -170,7 +171,7 @@ export function createCaptureState(api: Api, { get, patch, read, resource, prepa
             });
             resolve(result);
           },
-          settings.background ? 0 : 100,
+          settings.background ? 0 : CAPTURE_PLAN_MS,
         );
       });
     },

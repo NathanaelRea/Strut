@@ -22,8 +22,13 @@ import sys
 import time
 from pathlib import Path
 
-GIB = 1 << 30
-CONTEXT_OVERHEAD = 512 << 20
+if __package__ == "strut":
+    from . import _resources as resources
+elif Path(__file__).name == "_gpu_guard.py":
+    import _resources as resources
+else:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src/python"))
+    from strut import _resources as resources
 
 
 def cache_root() -> Path:
@@ -71,7 +76,7 @@ def process_vram(proc: Path) -> int:
     return total
 
 
-def other_gpu_jobs(min_vram: int = 64 << 20) -> list[str]:
+def other_gpu_jobs(min_vram: int = resources.GPU_OTHER_JOB_MIN_VRAM_BYTES) -> list[str]:
     """List other processes that have the compute device open and hold VRAM.
 
     The Mojo compiler and test runner open /dev/kfd to probe for a GPU without
@@ -88,7 +93,7 @@ def other_gpu_jobs(min_vram: int = 64 << 20) -> list[str]:
             if vram >= min_vram:
                 cmd = (proc / "cmdline").read_bytes().replace(b"\0", b" ")
                 text = cmd.decode(errors="replace")[:100]
-                jobs.append(f"{proc.name} ({vram / GIB:.2f} GiB VRAM) {text}")
+                jobs.append(f"{proc.name} ({vram / resources.GIB:.2f} GiB VRAM) {text}")
         except OSError:
             continue
     return jobs
@@ -106,27 +111,27 @@ def main() -> int:
     parser.add_argument(
         "--vram-budget-gib",
         type=float,
-        default=float(os.environ.get("STRUT_GPU_VRAM_BUDGET_GIB", "3")),
-        help="VRAM this job may add on top of what is already in use (default 3)",
+        default=resources.gpu_vram_budget_gib(),
+        help=f"VRAM this job may add on top of what is already in use (default {resources.GPU_DEFAULT_VRAM_BUDGET_GIB})",
     )
     parser.add_argument(
         "--min-free-vram-gib",
         type=float,
-        default=2,
-        help="kill the job when less VRAM than this is left for the desktop (default 2)",
+        default=resources.GPU_MIN_FREE_VRAM_GIB,
+        help="kill the job when less VRAM than this is left for the desktop (default %(default)s)",
     )
     parser.add_argument(
         "--min-available-ram-gib",
         type=float,
-        default=6,
-        help="refuse to start, or kill the job, below this MemAvailable (default 6)",
+        default=resources.GPU_MIN_AVAILABLE_RAM_GIB,
+        help="refuse to start, or kill the job, below this MemAvailable (default %(default)s)",
     )
     parser.add_argument(
         "--wait",
         action="store_true",
         help="wait for the lock instead of failing when another GPU job runs",
     )
-    parser.add_argument("--poll-ms", type=int, default=50)
+    parser.add_argument("--poll-ms", type=int, default=resources.GPU_POLL_MS)
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
@@ -160,31 +165,32 @@ def run_guarded(args, command: list[str], device: Path, vram_total: int) -> int:
         return 75
 
     available = mem_available()
-    if available < args.min_available_ram_gib * GIB:
+    if available < args.min_available_ram_gib * resources.GIB:
         print(
-            f"gpu_guard: only {available / GIB:.1f} GiB of RAM available "
+            f"gpu_guard: only {available / resources.GIB:.1f} GiB of RAM available "
             f"(need {args.min_available_ram_gib} GiB)",
             file=sys.stderr,
         )
         return 75
     vram_start = read_int(device / "mem_info_vram_used")
-    budget = int(args.vram_budget_gib * GIB)
-    vram_limit = min(
-        vram_start + budget, vram_total - int(args.min_free_vram_gib * GIB)
+    vram_limit = resources.gpu_vram_limit(
+        vram_total, vram_start, args.vram_budget_gib, args.min_free_vram_gib
     )
     if vram_limit <= vram_start:
         print(
-            f"gpu_guard: only {(vram_total - vram_start) / GIB:.1f} GiB of VRAM free",
+            f"gpu_guard: only {(vram_total - vram_start) / resources.GIB:.1f} GiB of VRAM free",
             file=sys.stderr,
         )
         return 75
 
     env = os.environ.copy()
-    env["_STRUT_GPU_GUARD_PID"] = str(os.getpid())
+    env[resources.GPU_GUARD_PID_ENV] = str(os.getpid())
     # MAX reserves this whole pool at the first allocation; unset, it takes 90% of
     # the free VRAM. Leave room for the ~200 MB device context itself.
-    pool = max(256 << 20, vram_limit - vram_start - CONTEXT_OVERHEAD)
-    env.setdefault("MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_SIZE", str(pool))
+    pool = max(
+        resources.GPU_MIN_POOL_BYTES, resources.gpu_pool_bytes(vram_limit, vram_start)
+    )
+    env.setdefault(resources.GPU_POOL_ENV, str(pool))
     child = subprocess.Popen(command, env=env, start_new_session=True)
     peak_vram = vram_start
     low_ram = available
@@ -196,9 +202,9 @@ def run_guarded(args, command: list[str], device: Path, vram_total: int) -> int:
             peak_vram = max(peak_vram, vram)
             low_ram = min(low_ram, available)
             if vram > vram_limit:
-                reason = f"VRAM in use reached {vram / GIB:.2f} GiB (limit {vram_limit / GIB:.2f})"
-            elif available < args.min_available_ram_gib * GIB:
-                reason = f"MemAvailable fell to {available / GIB:.2f} GiB"
+                reason = f"VRAM in use reached {vram / resources.GIB:.2f} GiB (limit {vram_limit / resources.GIB:.2f})"
+            elif available < args.min_available_ram_gib * resources.GIB:
+                reason = f"MemAvailable fell to {available / resources.GIB:.2f} GiB"
             if reason:
                 kill_group(child)
                 break
@@ -208,8 +214,8 @@ def run_guarded(args, command: list[str], device: Path, vram_total: int) -> int:
         reason = "interrupted"
     status = child.wait()
     print(
-        f"gpu_guard: VRAM {vram_start / GIB:.2f} -> peak {peak_vram / GIB:.2f} GiB, "
-        f"lowest MemAvailable {low_ram / GIB:.1f} GiB",
+        f"gpu_guard: VRAM {vram_start / resources.GIB:.2f} -> peak {peak_vram / resources.GIB:.2f} GiB, "
+        f"lowest MemAvailable {low_ram / resources.GIB:.1f} GiB",
         file=sys.stderr,
     )
     if reason:

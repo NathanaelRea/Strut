@@ -1,3 +1,4 @@
+from tuning.execution import RUN_PROGRESS_MIN_INTERVAL_NS
 from elements.force_beam_column2d import force_beam_column2d_basic_displacement
 from std.collections import Dict, List
 from std.math import sqrt
@@ -49,12 +50,6 @@ def _write_run_progress(
     text += "}\n"
     with open(progress_path, "w") as file_obj:
         file_obj.write(text)
-
-
-# Step and stage progress is advisory, and one write costs more than a whole step of a
-# small model, so it is rate limited by wall time. Model size needs no special case:
-# steps slower than the interval still report every step.
-comptime RUN_PROGRESS_MIN_INTERVAL_NS: Int = 100_000_000
 
 
 def _write_run_progress_throttled(

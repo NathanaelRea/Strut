@@ -1,3 +1,7 @@
+from tuning.execution import (
+    TCL_RETRY_MAX_STEPS,
+    TCL_RETRY_STEP_MARGIN,
+)
 from std.ffi import external_call
 from frontends.opensees.host import BatchStepOptions
 from std.math import isfinite
@@ -164,8 +168,8 @@ def step_retry(
                 except:
                     pass
             if target > 0.0 and integrator.integrator_du != 0.0:
-                max_steps = Int(target / abs(integrator.integrator_du)) + 2
-        if max_steps <= 500:
+                max_steps = Int(target / abs(integrator.integrator_du)) + TCL_RETRY_STEP_MARGIN
+        if max_steps <= TCL_RETRY_MAX_STEPS:
             return BatchStepOptions(attempts^, Optional(Tuple(target, max_steps)), None)
     return BatchStepOptions(attempts^, None, None)
 

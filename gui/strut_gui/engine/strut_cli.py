@@ -46,6 +46,14 @@ from ..domain import (
     TclError,
     section_profile_key,
 )
+from ..tuning import (
+    CHILD_SELECT_S,
+    CHILD_TERMINATE_GRACE_S,
+    COUPON_TIMEOUT_S,
+    MODAL_AVAILABLE_FLOOR_KIB,
+    MODAL_MEMORY_CHECK_S,
+    MODAL_RSS_FLOOR_KIB,
+)
 from .monitor import AnalysisTrace, analysis_monitor
 
 PROBE = Path(__file__).with_name("probe.tcl")
@@ -157,7 +165,7 @@ def _coupon_cycles(binary, recipes):
                 capture_output=True,
                 text=True,
                 check=True,
-                timeout=4,
+                timeout=COUPON_TIMEOUT_S,
             )
         values = {tag: [] for tag in paths}
         for row in proc.stdout.splitlines():
@@ -264,11 +272,11 @@ def modal_memory_low(pid):
     try:
         status = Path(f"/proc/{pid}/status").read_text()
         resident = re.search(r"^VmRSS:\s+(\d+)", status, re.MULTILINE)
-        if not resident or int(resident[1]) < 1024**2:
+        if not resident or int(resident[1]) < MODAL_RSS_FLOOR_KIB:
             return False
         memory = Path("/proc/meminfo").read_text()
         available = re.search(r"^MemAvailable:\s+(\d+)", memory, re.MULTILINE)
-        return bool(available and int(available[1]) < 2 * 1024**2)
+        return bool(available and int(available[1]) < MODAL_AVAILABLE_FLOOR_KIB)
     except OSError:
         return False
 
@@ -409,7 +417,7 @@ class ProbeEngine:
             try:
                 while reader.has_process_streams or process.poll() is None:
                     if count and monotonic() >= next_memory_check:
-                        next_memory_check = monotonic() + 0.1
+                        next_memory_check = monotonic() + MODAL_MEMORY_CHECK_S
                         if modal_memory_low(process.pid):
                             raise ValueError(
                                 "Mode computation stopped with less than 2 GiB of available memory. "
@@ -418,10 +426,10 @@ class ProbeEngine:
                     if cancel.is_set() and process.poll() is None:
                         process.terminate()
                         try:
-                            process.wait(timeout=0.5)
+                            process.wait(timeout=CHILD_TERMINATE_GRACE_S)
                         except subprocess.TimeoutExpired:
                             process.kill()
-                    for key, _ in selector.select(0.1):
+                    for key, _ in selector.select(CHILD_SELECT_S):
                         if key.fd in reader.streams:
                             reader.read(key.fd)
                     reader.progress()

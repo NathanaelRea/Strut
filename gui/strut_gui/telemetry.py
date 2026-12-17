@@ -16,6 +16,7 @@ from time import monotonic, time
 
 from . import CHECKOUT
 from .domain import InspectError
+from .tuning import GIT_REVISION_TIMEOUT_S
 
 LOG_LIMIT = 160
 TEXT_LIMIT = 4096
@@ -292,7 +293,7 @@ class Telemetry:
                         capture_output=True,
                         check=True,
                         text=True,
-                        timeout=2,
+                        timeout=GIT_REVISION_TIMEOUT_S,
                     ).stdout.strip()
                 except (OSError, subprocess.SubprocessError):
                     pass

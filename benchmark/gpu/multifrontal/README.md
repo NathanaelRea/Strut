@@ -34,7 +34,7 @@ replay calls the same STRUMPACK C API.
 ```bash
 uv sync --group gpu
 mkdir -p benchmark/.tmp/multifrontal
-uv run mojo build -I src/mojo -I src/mojo/gpu_targets/device -I benchmark/gpu \
+uv run mojo build -I "$(uv run scripts/mojo_target.py)" -I src/mojo -I src/mojo/gpu_targets/device -I benchmark/gpu \
     benchmark/gpu/multifrontal/replay.mojo \
     -o benchmark/.tmp/multifrontal/replay_mojo
 export STRUT_STRUMPACK_LIBRARY=/path/to/libstrumpack.so

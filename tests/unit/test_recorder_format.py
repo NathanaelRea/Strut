@@ -4,6 +4,8 @@ from pathlib import Path
 
 import pytest
 
+from scripts.mojo_target import mojo_include_args
+
 pytestmark = pytest.mark.self_compiling_mojo
 
 
@@ -16,8 +18,7 @@ def test_recorder_format_matches_strfromd():
             "mojo",
             "-D",
             f"ASSERT={os.environ.get('STRUT_MOJO_ASSERT', 'none')}",
-            "-I",
-            "src/mojo",
+            *mojo_include_args(),
             "tests/mojo/test_recorder_format.mojo",
         ],
         cwd=root,

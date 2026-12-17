@@ -30,6 +30,11 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+if __package__:
+    from . import benchmark_policy
+else:
+    import benchmark_policy
+
 PHASE_FILE = "phase_times_us.json"
 
 USAGE_KEYS = (
@@ -105,7 +110,7 @@ def _wait_for_exit(pid: int, timeout: float | None) -> bool:
             return True
         if time.monotonic() >= deadline:
             return False
-        time.sleep(0.005)
+        time.sleep(benchmark_policy.CHILD_EXIT_POLL_SECONDS)
 
 
 def run_child(
@@ -315,17 +320,12 @@ def label_changes(base: PhaseSummary, cand: PhaseSummary) -> dict[str, list]:
     }
 
 
-# Defaults for which phase changes are worth a reader's attention.
-PHASE_MIN_US = 2_000.0
-PHASE_MIN_SHARE = 0.02
-
-
 def material_phases(
     rows: list[PhaseDelta],
     total_us: float | None,
     min_pct: float,
-    min_us: float = PHASE_MIN_US,
-    min_share: float = PHASE_MIN_SHARE,
+    min_us: float = benchmark_policy.PHASE_MIN_US,
+    min_share: float = benchmark_policy.PHASE_MIN_SHARE,
 ) -> list[PhaseDelta]:
     """Times that moved by at least `min_pct`, `min_us` and `min_share` of
     `total_us`, and every count that changed.
@@ -394,21 +394,11 @@ def diff_usage(
     return out
 
 
-# (relative %, absolute) a usage delta must exceed in both to be reported.
-USAGE_THRESHOLDS = {
-    "peak_rss_mib": (10.0, 16.0),
-    "minor_page_faults": (25.0, 5_000.0),
-    "major_page_faults": (50.0, 100.0),
-    "voluntary_context_switches": (50.0, 1_000.0),
-    "involuntary_context_switches": (50.0, 1_000.0),
-}
-
-
 def material_usage(diff: dict[str, dict] | None) -> dict[str, dict]:
     if not diff:
         return {}
     picked = {}
-    for key, (min_pct, min_abs) in USAGE_THRESHOLDS.items():
+    for key, (min_pct, min_abs) in benchmark_policy.USAGE_THRESHOLDS.items():
         row = diff.get(key)
         if row is None:
             continue

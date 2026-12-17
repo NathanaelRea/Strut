@@ -24,6 +24,65 @@ CPU results do not depend on the thread count. GPU updates can sum in a differen
 at a time.
 """
 
+from calibration_defaults import HYBRID_PREFIX_PERCENTAGES
+from tuning.calibration import (
+    HYBRID_FULL_SEARCH_LIMIT,
+    HYBRID_TRIAL_WARMUP,
+)
+from tuning.sparse import (
+    LDLT_RCM_INSERTION_SORT_LIMIT,
+    LDLT_AMD_SQRT_MULTIPLIER,
+    LDLT_AMD_SQRT_FLOOR,
+    LDLT_AMD_MEAN_FLOOR,
+    LDLT_PARK_SPINS,
+    LDLT_CLOCK_CHECK_SPINS,
+    LDLT_ROWS_PER_LANE,
+    LDLT_CRITICAL_PATH_NUMERATOR,
+    LDLT_CRITICAL_PATH_DENOMINATOR,
+    LDLT_SEPARATOR_MIN_ORDER,
+    LDLT_AUTO_MIN_FLOP_REDUCTION_PERCENT,
+    LDLT_AMD_RELAXED_DENSE_MULTIPLIER,
+    LDLT_AUTO_HUB_DEGREE_MULTIPLIER,
+    LDLT_DAG_LEAF_MIN_WORK,
+    LDLT_DAG_LEAF_MAX_WORK,
+    LDLT_DAG_LEAVES_PER_THREAD,
+    LDLT_GPU_PREFIX_MIN_FLOPS,
+    LDLT_MAILBOX_SPINS,
+    LDLT_MAILBOX_POLL_NS,
+    LDLT_WIDE_UPDATE_MIN_RANK,
+    LDLT_PACKED_UPDATE_MIN_RANK,
+    LDLT_RUN_CHUNK,
+    LDLT_TILE_ROWS,
+    LDLT_TILE_COLS,
+    LDLT_WIDE_TILE_COLS,
+    LDLT_CACHE_ROWS,
+    LDLT_MAX_PANEL_COLS,
+    LDLT_PIVOT_BLOCK,
+    LDLT_SOLVE_STRIPS,
+    LDLT_MIN_PARALLEL_WORK,
+    LDLT_WORK_PER_LANE,
+    LDLT_SOLVE_WORK_PER_LANE,
+    LDLT_TRAILING_WORK_PER_LANE,
+    LDLT_BLOCK_MIN_ROWS,
+    LDLT_BLOCK_MIN_WORK,
+    LDLT_PROGRESS_SPIN_NS,
+    LDLT_PARALLEL_SOLVE_ENTRIES,
+    LDLT_PARALLEL_SOLVE_NODE_ENTRIES,
+    LDLT_PARALLEL_FORWARD_WORK,
+    LDLT_PARALLEL_FORWARD_NODE_WORK,
+    LDLT_FORWARD_CHUNK_WORK,
+    LDLT_AMD_DENSE_MULTIPLIER,
+    LDLT_AUTO_MIN_ORDER,
+    LDLT_AUTO_DISSECTION_MIN_FLOPS,
+    LDLT_AUTO_DISSECTION_MIN_ADJACENCIES,
+    LDLT_AUTO_DEFER_LARGEST_MIN_ORDER,
+    LDLT_CHOLMOD_MIN_ORDER,
+    LDLT_PARALLEL_FACTOR_MIN_ORDER,
+    LDLT_INIT_ENTRIES_PER_LANE,
+    LDLT_SOLVE_ROWS_PER_LANE,
+    LDLT_BLOCKED_PANEL_MIN_WIDTH,
+    LDLT_BLOCKED_PANEL_MIN_HEIGHT,
+)
 from solver.huge_pages import copy_huge, make_huge_list, reserve_huge_growth, resize_huge
 from solver.parallel import (
     bulk_begin,
@@ -52,7 +111,7 @@ from strut_gpu import GpuLdlt, GpuStartup, gpu_build_enabled, require_gpu_backen
 
 
 def use_staged_calibration(cuts: Int, teams: Int, enabled: Bool) -> Bool:
-    return enabled and cuts >= 2 and teams >= 2 and cuts * teams > 4
+    return enabled and cuts >= 2 and teams >= 2 and cuts * teams > HYBRID_FULL_SEARCH_LIMIT
 
 
 struct GpuTrialLeaders:
@@ -312,7 +371,7 @@ def _rcm(graph: _Graph) -> List[Int]:
                     tail += 1
             # Keep insertion sort for short queues. Large neighborhoods
             # use the library sort to avoid quadratic work at dense hubs.
-            if tail - first > 32:
+            if tail - first > LDLT_RCM_INSERTION_SORT_LIMIT:
                 sort(Span(unsafe_ptr=queue.unsafe_offset(first), length=tail - first), degree_order)
             else:
                 for p in range(first + 1, tail):
@@ -338,7 +397,7 @@ def _amd[
     partitioned: Bool = False
 ](
     graph: _Graph,
-    dense_multiplier: Int = 8,
+    dense_multiplier: Int = LDLT_AMD_DENSE_MULTIPLIER,
     partitions: List[Int] = [],
     regions: List[Int] = [],
     dense_limit_override: Int = 0,
@@ -369,7 +428,8 @@ def _amd[
     # large low-degree meshes even when they fall below the sqrt(n) bound.
     var mean_degree = len(graph.rows) // max(1, n)
     var dense_limit = min(
-        max(16, Int(10.0 * sqrt(Float64(n)))), max(64, dense_multiplier * mean_degree)
+        max(LDLT_AMD_SQRT_FLOOR, Int(LDLT_AMD_SQRT_MULTIPLIER * sqrt(Float64(n)))),
+        max(LDLT_AMD_MEAN_FLOOR, dense_multiplier * mean_degree),
     )
     if dense_limit_override > 0:
         dense_limit = dense_limit_override
@@ -584,7 +644,7 @@ struct _SeparatorSearch(Movable):
         region_id: Int,
     ):
         var count = end - start
-        if count < 1024:
+        if count < LDLT_SEPARATOR_MIN_ORDER:
             return
 
         var reached = self.bfs(graph, order[unsafe_offset=start], region_id)
@@ -695,7 +755,7 @@ def _bfs_nested_dissection(graph: _Graph, amd_order: List[Int]) -> List[Int]:
         return order^
     # Keep the same relaxed hub cutoff used by the Auto candidate. The
     # quotient graph can then account for these edges when ordering a cut.
-    return _amd[True](graph, 64, order, search.region)
+    return _amd[True](graph, LDLT_AMD_RELAXED_DENSE_MULTIPLIER, order, search.region)
 
 
 struct _PermutedTriangle(Movable):
@@ -855,7 +915,7 @@ struct _SymbolicOrder(Movable):
         graph: _Graph,
         kind: Int,
         permutation: List[Int] = [],
-        dense_multiplier: Int = 8,
+        dense_multiplier: Int = LDLT_AMD_DENSE_MULTIPLIER,
         dense_limit_override: Int = 0,
     ):
         self.kind = kind
@@ -946,12 +1006,14 @@ def _nested_symbolic(graph: _Graph, amd_order: List[Int]) -> _SymbolicOrder:
 
 def _multilevel_symbolic(graph: _Graph, threads: Int = 1, first_worker: Int = 0) -> _SymbolicOrder:
     var partition = nested_dissection_regions(graph.ptr, graph.rows, threads, first_worker)
-    var order = _amd[True](graph, 64, partition[0], partition[1])
+    var order = _amd[True](graph, LDLT_AMD_RELAXED_DENSE_MULTIPLIER, partition[0], partition[1])
     return _SymbolicOrder(graph, SparseOrdering.MultilevelDissection, order)
 
 
 def _reduces_factor_work(current: _SymbolicOrder, trial: _SymbolicOrder) -> Bool:
-    return trial.nnz <= current.nnz and trial.flops <= current.flops - (current.flops // 100 * 15)
+    return trial.nnz <= current.nnz and trial.flops <= current.flops - (
+        current.flops // 100 * LDLT_AUTO_MIN_FLOP_REDUCTION_PERCENT
+    )
 
 
 # The orderings Auto can compare, numbered by `_auto_candidate`.
@@ -979,16 +1041,19 @@ struct _AutoPlan(ImplicitlyCopyable):
 def _auto_plan(graph: _Graph, dense_multiplier: Int) -> _AutoPlan:
     var plan = _AutoPlan(False, False, 0)
     var n = len(graph.ptr) - 1
-    if dense_multiplier != 8 or n < 8192:
+    if dense_multiplier != LDLT_AMD_DENSE_MULTIPLIER or n < LDLT_AUTO_MIN_ORDER:
         return plan
-    var threshold = 16 * max(1, len(graph.rows) // n)
+    var threshold = LDLT_AUTO_HUB_DEGREE_MULTIPLIER * max(1, len(graph.rows) // n)
     var max_degree = 0
     for j in range(n):
         max_degree = max(max_degree, graph.ptr[j + 1] - graph.ptr[j])
     if max_degree > threshold:
         plan.hub_cutoffs = True
-        var broad_limit = min(Int(10.0 * sqrt(Float64(n))), 64 * (len(graph.rows) // n))
-        if n >= 32_768 and max_degree <= broad_limit:
+        var broad_limit = min(
+            Int(LDLT_AMD_SQRT_MULTIPLIER * sqrt(Float64(n))),
+            LDLT_AMD_RELAXED_DENSE_MULTIPLIER * (len(graph.rows) // n),
+        )
+        if n >= LDLT_AUTO_DEFER_LARGEST_MIN_ORDER and max_degree <= broad_limit:
             plan.defer_largest = True
             plan.defer_limit = max_degree - 1
     return plan
@@ -1007,7 +1072,9 @@ def _auto_candidate(
     if candidate == _AMD_CANDIDATE:
         return _SymbolicOrder(graph, SparseOrdering.AMD, dense_multiplier=dense_multiplier)
     if candidate == _HUB_AMD_CANDIDATE:
-        return _SymbolicOrder(graph, SparseOrdering.AMD, dense_multiplier=64)
+        return _SymbolicOrder(
+            graph, SparseOrdering.AMD, dense_multiplier=LDLT_AMD_RELAXED_DENSE_MULTIPLIER
+        )
     if candidate == _DEFERRED_AMD_CANDIDATE:
         return _SymbolicOrder(graph, SparseOrdering.AMD, dense_limit_override=plan.defer_limit)
     return _multilevel_symbolic(graph, threads, first_worker)
@@ -1068,7 +1135,11 @@ def _choose_auto(
                 symbolic = defer_largest^
     # Symbolic work must be large enough to repay a second ordering.
     # Require at least a 15% predicted FLOP reduction with no fill increase.
-    if symbolic.kind == SparseOrdering.AMD and n >= 8192 and symbolic.flops >= 50_000_000:
+    if (
+        symbolic.kind == SparseOrdering.AMD
+        and n >= LDLT_AUTO_MIN_ORDER
+        and symbolic.flops >= LDLT_AUTO_DISSECTION_MIN_FLOPS
+    ):
         # The multilevel cut beat the breadth-first one on every measured
         # pattern. Try it first and keep the layered cut as the fallback.
         var multilevel = candidates.take(
@@ -1161,7 +1232,11 @@ def _choose_symbolic(
     var rcm = _auto_candidate(graph, _RCM_CANDIDATE, dense_multiplier, plan)
     if threads > 1 and rcm.nnz > matrix_nnz:
         var n = len(graph.ptr) - 1
-        var multilevel = n >= 8192 and len(graph.rows) >= 200_000 and rcm.flops >= 50_000_000
+        var multilevel = (
+            n >= LDLT_AUTO_MIN_ORDER
+            and len(graph.rows) >= LDLT_AUTO_DISSECTION_MIN_ADJACENCIES
+            and rcm.flops >= LDLT_AUTO_DISSECTION_MIN_FLOPS
+        )
         _compute_auto_candidates(graph, dense_multiplier, plan, candidates, threads, multilevel)
     candidates.found[_RCM_CANDIDATE] = rcm^
     return _choose_auto(graph, matrix_nnz, dense_multiplier, plan, candidates, threads)
@@ -1190,14 +1265,14 @@ def estimate_sparse_ldlt_ordering(
     col_ptr: List[Int],
     row_idx: List[Int],
     ordering: Int = SparseOrdering.Auto,
-    dense_multiplier: Int = 8,
+    dense_multiplier: Int = LDLT_AMD_DENSE_MULTIPLIER,
     order_library: String = "",
 ) raises -> SparseOrderingEstimate:
     """Count structural factor entries and operations with no panel or factor allocation."""
     _validate_symbolic_input(n, col_ptr, row_idx, ordering, dense_multiplier)
     var graph = _adjacency(n, col_ptr, row_idx)
     var permutation: List[Int] = []
-    if order_library != "" and n >= 256:
+    if order_library != "" and n >= LDLT_CHOLMOD_MIN_ORDER:
         permutation = nested_dissection_order(order_library, n, col_ptr, row_idx)
     var symbolic = _choose_symbolic(graph, len(row_idx), ordering, permutation, dense_multiplier)
     return SparseOrderingEstimate(symbolic.nnz, symbolic.flops)
@@ -1499,11 +1574,6 @@ def _lane_mask(count: Int) -> SIMD[DType.bool, FLOAT64_SIMD_WIDTH]:
     return iota[DType.int64, FLOAT64_SIMD_WIDTH]().lt(Lane(count))
 
 
-# The scalar update path applies up to this many source columns per pass
-# over a target run, keeping the run's vectors in registers between them.
-comptime _RUN_CHUNK = 8
-
-
 @always_inline
 def _update_runs(
     dst: Pointer[Float64, MutUntrackedOrigin],
@@ -1524,8 +1594,8 @@ def _update_runs(
     # between chunks of columns is exact. Short runs use masked lanes.
     comptime lanes = FLOAT64_SIMD_WIDTH
     comptime Vec = SIMD[DType.float64, lanes]
-    for chunk in range(0, rank, _RUN_CHUNK):
-        var chunk_end = min(rank, chunk + _RUN_CHUNK)
+    for chunk in range(0, rank, LDLT_RUN_CHUNK):
+        var chunk_end = min(rank, chunk + LDLT_RUN_CHUNK)
         var i = first
         while i < count:
             var end = Int(runs[unsafe_offset=i])
@@ -1557,17 +1627,11 @@ def _update_runs(
             i = end
 
 
-# Each microtile keeps all of its output in SIMD registers across the rank
-# dimension. Packed left tiles and the packed right panel fit together in L2.
-comptime _TILE_ROWS = 2 * FLOAT64_SIMD_WIDTH
-comptime _TILE_COLS = 6
-comptime _WIDE_TILE_COLS = 12
-comptime _CACHE_ROWS = 192
-comptime _MAX_PANEL_COLS = 192
-comptime _PIVOT_BLOCK = 16
-comptime _PACK_LEFT = (_CACHE_ROWS // _TILE_ROWS) * (_TILE_ROWS * _MAX_PANEL_COLS + 8)
-comptime _PACK_RIGHT = ((_MAX_PANEL_COLS + _TILE_COLS - 1) // _TILE_COLS) * (
-    _TILE_COLS * _MAX_PANEL_COLS + 8
+comptime _PACK_LEFT = (LDLT_CACHE_ROWS // LDLT_TILE_ROWS) * (
+    LDLT_TILE_ROWS * LDLT_MAX_PANEL_COLS + 8
+)
+comptime _PACK_RIGHT = ((LDLT_MAX_PANEL_COLS + LDLT_TILE_COLS - 1) // LDLT_TILE_COLS) * (
+    LDLT_TILE_COLS * LDLT_MAX_PANEL_COLS + 8
 )
 comptime _PACK_WORK = _PACK_LEFT + _PACK_RIGHT
 comptime _TileVec = SIMD[DType.float64, FLOAT64_SIMD_WIDTH]
@@ -1588,7 +1652,7 @@ def _tile_products[
     # tile held in registers: one FMA per entry and source column.
     comptime lanes = FLOAT64_SIMD_WIDTH
     for k in range(rank):
-        var a = lhs.unsafe_offset(k * _TILE_ROWS)
+        var a = lhs.unsafe_offset(k * LDLT_TILE_ROWS)
         var b = rhs.unsafe_offset(k * tile_cols)
         var lo = a.unsafe_load[width=lanes, alignment=1](0)
         var hi = a.unsafe_load[width=lanes, alignment=1](lanes)
@@ -1829,7 +1893,7 @@ def _blocked_update_layout[
     comptime lanes = FLOAT64_SIMD_WIDTH
     var rank = end_pivot - first_pivot
     var b_pack = scratch.unsafe_offset(_PACK_LEFT)
-    var slots = Array[Int, _MAX_PANEL_COLS](fill=0)
+    var slots = Array[Int, LDLT_MAX_PANEL_COLS](fill=0)
     var offsets = Array[Int, tile_cols](fill=0)
     var off = Pointer(to=offsets[0])
     for k in range(rank):
@@ -1875,14 +1939,14 @@ def _blocked_update_layout[
                 for j in range(tail_cols, tile_cols):
                     dst[unsafe_offset=j] = 0.0
 
-    var a_stride = _TILE_ROWS * rank + 8
-    for base in range(max(first_row, first_col), end_row, _CACHE_ROWS):
-        var limit = min(end_row, base + _CACHE_ROWS)
-        var full_row_end = base + ((limit - base) // _TILE_ROWS) * _TILE_ROWS
+    var a_stride = LDLT_TILE_ROWS * rank + 8
+    for base in range(max(first_row, first_col), end_row, LDLT_CACHE_ROWS):
+        var limit = min(end_row, base + LDLT_CACHE_ROWS)
+        var full_row_end = base + ((limit - base) // LDLT_TILE_ROWS) * LDLT_TILE_ROWS
         var tail_rows = limit - full_row_end
         for k in range(rank):
             var src_col = factor.unsafe_offset(slots[k])
-            var dst = scratch.unsafe_offset(k * _TILE_ROWS)
+            var dst = scratch.unsafe_offset(k * LDLT_TILE_ROWS)
             var r = base
             while r < full_row_end:
                 var src = src_col.unsafe_offset(r)
@@ -1892,13 +1956,13 @@ def _blocked_update_layout[
                 dst.unsafe_store[width=lanes, alignment=1](
                     lanes, src.unsafe_load[width=lanes, alignment=1](lanes)
                 )
-                r += _TILE_ROWS
+                r += LDLT_TILE_ROWS
                 dst = dst.unsafe_offset(a_stride)
             if tail_rows > 0:
                 var src = src_col.unsafe_offset(full_row_end)
                 for i in range(tail_rows):
                     dst[unsafe_offset=i] = src[unsafe_offset=i]
-                for i in range(tail_rows, _TILE_ROWS):
+                for i in range(tail_rows, LDLT_TILE_ROWS):
                     dst[unsafe_offset=i] = 0.0
 
         var col_tile = 0
@@ -1910,15 +1974,15 @@ def _blocked_update_layout[
             for j in range(cols):
                 var column = _target_column[sparse](target_cols, target_row, p + j)
                 col_base[j] = col_start[unsafe_offset=column] - column
-            var first_tile = max(0, p - base) // _TILE_ROWS
+            var first_tile = max(0, p - base) // LDLT_TILE_ROWS
             var row_tile = first_tile
-            for r in range(base + first_tile * _TILE_ROWS, limit, _TILE_ROWS):
+            for r in range(base + first_tile * LDLT_TILE_ROWS, limit, LDLT_TILE_ROWS):
                 var packed_a = scratch.unsafe_offset(row_tile * a_stride)
                 row_tile += 1
-                var rows = min(_TILE_ROWS, limit - r)
+                var rows = min(LDLT_TILE_ROWS, limit - r)
                 var start = _target_row[sparse](mapped, target_row, r)
                 var last = _target_row[sparse](mapped, target_row, r + rows - 1)
-                if cols == tile_cols and rows == _TILE_ROWS and r >= p + cols - 1:
+                if cols == tile_cols and rows == LDLT_TILE_ROWS and r >= p + cols - 1:
                     if last - start == rows - 1:
                         for j in range(tile_cols):
                             off[unsafe_offset=j] = col_base[j] + start
@@ -1978,10 +2042,14 @@ def _blocked_update[
     scratch: Pointer[Float64, MutUntrackedOrigin],
 ):
     var columns = end_col - first_col
-    var wide_cols = (columns + _WIDE_TILE_COLS - 1) // _WIDE_TILE_COLS * _WIDE_TILE_COLS
-    var narrow_cols = (columns + _TILE_COLS - 1) // _TILE_COLS * _TILE_COLS
-    if columns >= 12 and end_pivot - first_pivot >= 24 and wide_cols <= narrow_cols:
-        _blocked_update_layout[sparse, _WIDE_TILE_COLS](
+    var wide_cols = (columns + LDLT_WIDE_TILE_COLS - 1) // LDLT_WIDE_TILE_COLS * LDLT_WIDE_TILE_COLS
+    var narrow_cols = (columns + LDLT_TILE_COLS - 1) // LDLT_TILE_COLS * LDLT_TILE_COLS
+    if (
+        columns >= LDLT_WIDE_TILE_COLS
+        and end_pivot - first_pivot >= LDLT_WIDE_UPDATE_MIN_RANK
+        and wide_cols <= narrow_cols
+    ):
+        _blocked_update_layout[sparse, LDLT_WIDE_TILE_COLS](
             factor,
             col_start,
             first_pivot,
@@ -1997,7 +2065,7 @@ def _blocked_update[
             scratch,
         )
     else:
-        _blocked_update_layout[sparse, _TILE_COLS](
+        _blocked_update_layout[sparse, LDLT_TILE_COLS](
             factor,
             col_start,
             first_pivot,
@@ -2046,7 +2114,7 @@ def _mailbox_wait(state: Pointer[Int32, MutUntrackedOrigin], expected: Int32):
         _ = external_call["syscall", Int](Int(202), state, Int(128), Int(expected), Int(0))
     else:
         var delay = Array[Int, 2](fill=0)
-        delay[1] = 25_000
+        delay[1] = LDLT_MAILBOX_POLL_NS
         _ = external_call["nanosleep", Int32](Pointer(to=delay[0]), Int(0))
 
 
@@ -2198,11 +2266,6 @@ def _join_workers(slots: Pointer[_WorkerSlot, MutUntrackedOrigin], count: Int):
                 _mailbox_wait(state, _JOINING)
 
 
-# A full pivot block solves this many vectors of rows at once. Two strips
-# hide each other's FMA latency but need 32 vector registers.
-comptime _SOLVE_STRIPS = 2 if FLOAT64_SIMD_WIDTH >= 8 else 1
-
-
 @always_inline
 def _solve_strips[
     strips: Int, masked: Bool
@@ -2220,37 +2283,37 @@ def _solve_strips[
     # last count < FLOAT64_SIMD_WIDTH rows.
     comptime lanes = FLOAT64_SIMD_WIDTH
     var mask = _lane_mask(count)
-    var c = Array[_TileVec, strips * _PIVOT_BLOCK](fill=_TileVec(0))
-    comptime for j in range(_PIVOT_BLOCK):
+    var c = Array[_TileVec, strips * LDLT_PIVOT_BLOCK](fill=_TileVec(0))
+    comptime for j in range(LDLT_PIVOT_BLOCK):
         var ptr = factor.unsafe_offset(columns[unsafe_offset=j] + row)
 
         comptime for s in range(strips):
             comptime if masked:
-                c[s * _PIVOT_BLOCK + j] = masked_load[lanes](
+                c[s * LDLT_PIVOT_BLOCK + j] = masked_load[lanes](
                     ptr.unsafe_offset(s * lanes), mask, _TileVec(0)
                 )
             else:
-                c[s * _PIVOT_BLOCK + j] = ptr.unsafe_load[width=lanes, alignment=1](s * lanes)
-    comptime for j in range(_PIVOT_BLOCK):
-        var scale = _TileVec(weights[unsafe_offset=j * _PIVOT_BLOCK + j])
+                c[s * LDLT_PIVOT_BLOCK + j] = ptr.unsafe_load[width=lanes, alignment=1](s * lanes)
+    comptime for j in range(LDLT_PIVOT_BLOCK):
+        var scale = _TileVec(weights[unsafe_offset=j * LDLT_PIVOT_BLOCK + j])
 
         comptime for s in range(strips):
-            c[s * _PIVOT_BLOCK + j] = c[s * _PIVOT_BLOCK + j] * scale
+            c[s * LDLT_PIVOT_BLOCK + j] = c[s * LDLT_PIVOT_BLOCK + j] * scale
 
-        comptime for k in range(j + 1, _PIVOT_BLOCK):
-            var weight = _TileVec(weights[unsafe_offset=j * _PIVOT_BLOCK + k])
+        comptime for k in range(j + 1, LDLT_PIVOT_BLOCK):
+            var weight = _TileVec(weights[unsafe_offset=j * LDLT_PIVOT_BLOCK + k])
 
             comptime for s in range(strips):
-                c[s * _PIVOT_BLOCK + k] = fma(
-                    c[s * _PIVOT_BLOCK + j], weight, c[s * _PIVOT_BLOCK + k]
+                c[s * LDLT_PIVOT_BLOCK + k] = fma(
+                    c[s * LDLT_PIVOT_BLOCK + j], weight, c[s * LDLT_PIVOT_BLOCK + k]
                 )
         var ptr = factor.unsafe_offset(columns[unsafe_offset=j] + row)
 
         comptime for s in range(strips):
             comptime if masked:
-                masked_store[lanes](c[s * _PIVOT_BLOCK + j], ptr.unsafe_offset(s * lanes), mask)
+                masked_store[lanes](c[s * LDLT_PIVOT_BLOCK + j], ptr.unsafe_offset(s * lanes), mask)
             else:
-                ptr.unsafe_store[width=lanes, alignment=1](s * lanes, c[s * _PIVOT_BLOCK + j])
+                ptr.unsafe_store[width=lanes, alignment=1](s * lanes, c[s * LDLT_PIVOT_BLOCK + j])
 
 
 def _solve_panel_rows(
@@ -2264,7 +2327,7 @@ def _solve_panel_rows(
     # Solve rows row_begin..row_end-1 of pivot columns first..stop-1 with
     # their factored diagonal block. A full block keeps strips of rows in
     # registers; a narrower one runs the column loop.
-    if stop - first == _PIVOT_BLOCK:
+    if stop - first == LDLT_PIVOT_BLOCK:
         _solve_block_strips(factor, col_start, first, row_begin, row_end)
     else:
         _solve_columns(factor, col_start, first, stop, row_begin, row_end)
@@ -2280,21 +2343,21 @@ def _solve_block_strips(
     # weights[j][j] is 1/pivot_j and weights[j][k] the factor that scales
     # column j into column k, both as _solve_columns computes them.
     comptime lanes = FLOAT64_SIMD_WIDTH
-    var weights = Array[Float64, _PIVOT_BLOCK * _PIVOT_BLOCK](fill=0.0)
-    var columns = Array[Int, _PIVOT_BLOCK](fill=0)
-    for j in range(_PIVOT_BLOCK):
+    var weights = Array[Float64, LDLT_PIVOT_BLOCK * LDLT_PIVOT_BLOCK](fill=0.0)
+    var columns = Array[Int, LDLT_PIVOT_BLOCK](fill=0)
+    for j in range(LDLT_PIVOT_BLOCK):
         var diag = col_start[unsafe_offset=first + j]
         var pivot = factor[unsafe_offset=diag]
         columns[j] = diag - (first + j)
-        weights[j * _PIVOT_BLOCK + j] = 1.0 / pivot
-        for k in range(j + 1, _PIVOT_BLOCK):
-            weights[j * _PIVOT_BLOCK + k] = -pivot * factor[unsafe_offset=diag + k - j]
+        weights[j * LDLT_PIVOT_BLOCK + j] = 1.0 / pivot
+        for k in range(j + 1, LDLT_PIVOT_BLOCK):
+            weights[j * LDLT_PIVOT_BLOCK + k] = -pivot * factor[unsafe_offset=diag + k - j]
     var column_ptr = Pointer(to=columns[0])
     var weight_ptr = Pointer(to=weights[0])
     var row = row_begin
-    while row + _SOLVE_STRIPS * lanes <= row_end:
-        _solve_strips[_SOLVE_STRIPS, False](column_ptr, weight_ptr, factor, row, lanes)
-        row += _SOLVE_STRIPS * lanes
+    while row + LDLT_SOLVE_STRIPS * lanes <= row_end:
+        _solve_strips[LDLT_SOLVE_STRIPS, False](column_ptr, weight_ptr, factor, row, lanes)
+        row += LDLT_SOLVE_STRIPS * lanes
     while row + lanes <= row_end:
         _solve_strips[1, False](column_ptr, weight_ptr, factor, row, lanes)
         row += lanes
@@ -2310,8 +2373,8 @@ def _solve_columns(
     row_begin: Int,
     row_end: Int,
 ):
-    for row in range(row_begin, row_end, _CACHE_ROWS):
-        var height = min(_CACHE_ROWS, row_end - row)
+    for row in range(row_begin, row_end, LDLT_CACHE_ROWS):
+        var height = min(LDLT_CACHE_ROWS, row_end - row)
         for j in range(first, stop):
             var diag = col_start[unsafe_offset=j]
             var pivot = factor[unsafe_offset=diag]
@@ -2374,17 +2437,20 @@ def _factor_dense_columns(
 
 @always_inline
 def _uses_blocked_panel(width: Int, height: Int) -> Bool:
-    return width >= 24 and height >= 48
+    return width >= LDLT_BLOCKED_PANEL_MIN_WIDTH and height >= LDLT_BLOCKED_PANEL_MIN_HEIGHT
 
 
 @always_inline
 def _init_chunks(threads: Int, width: Int, entries: Int) -> Int:
-    return min(threads, min(width, entries // 32_768))
+    return min(threads, min(width, entries // LDLT_INIT_ENTRIES_PER_LANE))
 
 
 @always_inline
 def _solve_chunks(threads: Int, rows: Int, width: Int) -> Int:
-    return min(threads, min(rows // 128, rows * width * width // _SOLVE_WORK_PER_LANE))
+    return min(
+        threads,
+        min(rows // LDLT_SOLVE_ROWS_PER_LANE, rows * width * width // LDLT_SOLVE_WORK_PER_LANE),
+    )
 
 
 @always_inline
@@ -2392,8 +2458,8 @@ def _trailing_chunks(threads: Int, rows: Int, width: Int, trailing: Int) -> Int:
     return min(
         threads,
         min(
-            (trailing + _TILE_COLS - 1) // _TILE_COLS,
-            2 * rows * width * trailing // _TRAILING_WORK_PER_LANE,
+            (trailing + LDLT_TILE_COLS - 1) // LDLT_TILE_COLS,
+            2 * rows * width * trailing // LDLT_TRAILING_WORK_PER_LANE,
         ),
     )
 
@@ -2439,8 +2505,8 @@ def _factor_blocked_panel(
     # tiles, then update the remaining columns with the same GEMM kernel
     # used between supernodes. Encode a failed pivot as -(negatives+1).
     var negative = 0
-    for first in range(start, end, _PIVOT_BLOCK):
-        var stop = min(end, first + _PIVOT_BLOCK)
+    for first in range(start, end, LDLT_PIVOT_BLOCK):
+        var stop = min(end, first + LDLT_PIVOT_BLOCK)
         var result = _factor_dense_columns(factor, col_start, scale, first, stop, stop)
         if result < 0:
             return result - negative
@@ -2471,15 +2537,9 @@ def _row_bound(
     return lo
 
 
-comptime _MIN_PARALLEL_WORK = 320_000
-comptime _WORK_PER_LANE = 600_000
-comptime _SOLVE_WORK_PER_LANE = 48_000
-comptime _TRAILING_WORK_PER_LANE = 160_000
-
-
 @always_inline
 def _incoming_lanes(threads: Int, height: Int, work: Int) -> Int:
-    return max(1, min(threads, min(height // 64, work // _WORK_PER_LANE)))
+    return max(1, min(threads, min(height // LDLT_ROWS_PER_LANE, work // LDLT_WORK_PER_LANE)))
 
 
 @fieldwise_init
@@ -2673,7 +2733,11 @@ struct _NumericPanels(ImplicitlyCopyable):
         var rank = end - start
         # Choose the kernel for the full update. A worker can own a thin
         # slice of a large update and still benefit from the packed microtiles.
-        if rank >= 6 and full_overlap >= _TILE_COLS and full_height >= 48:
+        if (
+            rank >= LDLT_PACKED_UPDATE_MIN_RANK
+            and full_overlap >= LDLT_TILE_COLS
+            and full_height >= LDLT_BLOCKED_PANEL_MIN_HEIGHT
+        ):
             for p in range(row_begin, row_end):
                 mapped[unsafe_offset=p] = local[unsafe_offset=Int(rows[unsafe_offset=first + p])]
             _blocked_update[True](
@@ -2703,7 +2767,7 @@ struct _NumericPanels(ImplicitlyCopyable):
         # The packing scratch is free on this path. Source column start + k
         # has its row p at factor[sources[k] + p].
         var sources = scratch.unsafe_bitcast[Int]()
-        var weights = scratch.unsafe_offset(_MAX_PANEL_COLS)
+        var weights = scratch.unsafe_offset(LDLT_MAX_PANEL_COLS)
         for k in range(rank):
             sources[unsafe_offset=k] = col_start[unsafe_offset=start + k] + external - (start + k)
         for p in range(overlap):
@@ -2735,22 +2799,6 @@ comptime _STAGE_UPDATES = 1
 comptime _STAGE_PIVOTS = 2
 comptime _STAGE_TRAILED = 3
 comptime _STAGE_BLOCKS_DONE = 4
-
-# Row-block fronts need this many external rows. Each external row block
-# keeps at least this many rows and, when a front has several, about
-# _BLOCK_MIN_WORK of update and solve work.
-comptime _BLOCK_MIN_ROWS = 16
-comptime _BLOCK_MIN_WORK = 400_000
-# A row block waiting for the next pivot block spins this long before it
-# parks on a futex, so a descheduled diagonal worker does not burn the
-# time slices of every waiting block when threads outnumber cores.
-comptime _PROGRESS_SPIN_NS = 50_000
-# The backward solve wakes the workers only when it reads at least this many
-# factor entries, this many per DAG node on average, and no path from a root
-# holds three quarters of them. Below that, waking and handing out nodes
-# costs more than the serial pass.
-comptime _PARALLEL_SOLVE_ENTRIES = 1_000_000
-comptime _PARALLEL_SOLVE_NODE_ENTRIES = 8_192
 
 
 struct _ActivePanel(ImplicitlyCopyable, Movable):
@@ -2891,7 +2939,7 @@ def _spin_lock(lock_ptr: Pointer[Int32, MutUntrackedOrigin]):
         var spins = 0
         while Atomic[Int32].load[ordering=Ordering.RELAXED](lock_ptr) != 0:
             spins += 1
-            if spins == 256:
+            if spins == LDLT_MAILBOX_SPINS:
                 spins = 0
                 _ = external_call["sched_yield", Int32]()
 
@@ -3050,7 +3098,7 @@ def _await_progress(slot: Pointer[_ActivePanel, MutUntrackedOrigin], needed: Int
     var seen = Atomic[Int32].load[ordering=Ordering.ACQUIRE](progress)
     if seen < 0 or seen >= needed:
         return seen
-    var deadline = Int(perf_counter_ns()) + _PROGRESS_SPIN_NS
+    var deadline = Int(perf_counter_ns()) + LDLT_PROGRESS_SPIN_NS
     var spins = 0
     while True:
         _spin_pause()
@@ -3058,7 +3106,7 @@ def _await_progress(slot: Pointer[_ActivePanel, MutUntrackedOrigin], needed: Int
         if seen < 0 or seen >= needed:
             return seen
         spins += 1
-        if spins % 64 == 0 and Int(perf_counter_ns()) >= deadline:
+        if spins % LDLT_CLOCK_CHECK_SPINS == 0 and Int(perf_counter_ns()) >= deadline:
             break
     var waiters = Pointer(to=slot[].progress_waiters)
     while True:
@@ -3110,8 +3158,8 @@ def _dag_run_block(
         # The steps of _factor_blocked_panel over the diagonal rows only.
         var negative = 0
         var done = Int32(0)
-        for first in range(start, end, _PIVOT_BLOCK):
-            var stop = min(end, first + _PIVOT_BLOCK)
+        for first in range(start, end, LDLT_PIVOT_BLOCK):
+            var stop = min(end, first + LDLT_PIVOT_BLOCK)
             var result = _factor_dense_columns(factor, col_start, view.scale, first, stop, stop)
             if result < 0:
                 slot[].block_result = result - negative
@@ -3129,8 +3177,8 @@ def _dag_run_block(
     # diagonal entries, and its trailing update also reads the diagonal rows
     # below it, which the diagonal worker solves before it publishes k.
     var needed = Int32(0)
-    for first in range(start, end, _PIVOT_BLOCK):
-        var stop = min(end, first + _PIVOT_BLOCK)
+    for first in range(start, end, LDLT_PIVOT_BLOCK):
+        var stop = min(end, first + LDLT_PIVOT_BLOCK)
         needed += 1
         if _await_progress(slot, needed) < 0:
             return
@@ -3214,7 +3262,7 @@ def _dag_advance_slot(
                 var chunks = _incoming_lanes(
                     slot[].max_lanes, height, view.work[unsafe_offset=panel]
                 )
-                if chunks > 1 and view.work[unsafe_offset=panel] >= _MIN_PARALLEL_WORK:
+                if chunks > 1 and view.work[unsafe_offset=panel] >= LDLT_MIN_PARALLEL_WORK:
                     _dag_publish_phase(dag, slot, _PHASE_UPDATES, chunks)
                     return
                 view.apply_updates(panel, start, 0, height, slot[].local, lane)
@@ -3231,14 +3279,14 @@ def _dag_advance_slot(
                 _dag_finish_slot(dag, slot, 0)
                 return
             var first = slot[].first
-            var stop = min(end, first + _PIVOT_BLOCK)
+            var stop = min(end, first + LDLT_PIVOT_BLOCK)
             var result = _factor_dense_columns(factor, col_start, view.scale, first, stop, stop)
             if result < 0:
                 _dag_finish_slot(dag, slot, result)
                 return
             slot[].negatives += result
             slot[].stop = stop
-            # A multi-lane front with _BLOCK_MIN_ROWS or more external rows
+            # A multi-lane front with LDLT_BLOCK_MIN_ROWS or more external rows
             # runs as row blocks, so this solve has fewer rows than a panel
             # has columns. Splitting it would not pay; it stays here.
             _solve_panel_rows(factor, col_start, first, stop, stop, row_end)
@@ -3456,7 +3504,7 @@ def _dag_worker(context: Pointer[UInt8, MutUntrackedOrigin], lane: Int):
 
         # Brief spin for microsecond phase transitions before parking on futex.
         var woke = False
-        for _ in range(64):
+        for _ in range(LDLT_PARK_SPINS):
             if (
                 Atomic[Int32].load[ordering=Ordering.ACQUIRE](Pointer(to=dag[].epoch)) != ep
                 or Atomic[Int32].load[ordering=Ordering.ACQUIRE](Pointer(to=dag[].failed)) != 0
@@ -3640,7 +3688,7 @@ def _solve_worker(context: Pointer[UInt8, MutUntrackedOrigin], lane: Int):
         if node < 0:
             # Brief spin for a sibling to finish before parking on the futex.
             var woke = False
-            for _ in range(64):
+            for _ in range(LDLT_PARK_SPINS):
                 if (
                     Atomic[Int32].load[ordering=Ordering.ACQUIRE](epoch) != seen
                     or Atomic[Int32].load[ordering=Ordering.ACQUIRE](remaining) <= 0
@@ -3712,16 +3760,6 @@ def _solve_worker(context: Pointer[UInt8, MutUntrackedOrigin], lane: Int):
                     > 0
                 ):
                     _mailbox_wake_all(epoch)
-
-
-# The forward solve wakes the workers only when it applies at least this many
-# multiply-adds, this many per DAG node on average, and no path to a root
-# holds three quarters of them.
-comptime _PARALLEL_FORWARD_WORK = 500_000
-comptime _PARALLEL_FORWARD_NODE_WORK = 4_096
-# A panel's deferred updates split by target row once every part has this
-# many multiply-adds on average.
-comptime _FORWARD_CHUNK_WORK = 131_072
 
 
 @always_inline
@@ -4017,7 +4055,7 @@ def _forward_worker(context: Pointer[UInt8, MutUntrackedOrigin], lane: Int):
         if task < 0:
             # Brief spin for a published chunk before parking on the futex.
             var woke = False
-            for _ in range(64):
+            for _ in range(LDLT_PARK_SPINS):
                 if (
                     Atomic[Int32].load[ordering=Ordering.ACQUIRE](epoch) != seen
                     or Atomic[Int32].load[ordering=Ordering.ACQUIRE](remaining) <= 0
@@ -4406,7 +4444,7 @@ struct SparseLDLT(GpuTrialTimer, Movable):
         ordering: Int = SparseOrdering.Auto,
         mode: Int = SparseFactorMode.Supernodal,
         permutation: List[Int] = [],
-        dense_multiplier: Int = 8,
+        dense_multiplier: Int = LDLT_AMD_DENSE_MULTIPLIER,
     ) raises:
         """Analyze and allocate for a lower CSC pattern. Invalid input raises."""
         _validate_symbolic_input(n, col_ptr, row_idx, ordering, dense_multiplier)
@@ -4415,7 +4453,7 @@ struct SparseLDLT(GpuTrialTimer, Movable):
 
         var requested_order = permutation.copy()
         var order_library = getenv("STRUT_LDLT_NESDIS")
-        if order_library != "" and len(requested_order) == 0 and n >= 256:
+        if order_library != "" and len(requested_order) == 0 and n >= LDLT_CHOLMOD_MIN_ORDER:
             requested_order = nested_dissection_order(order_library, n, col_ptr, row_idx)
         var custom_order = len(requested_order) > 0
         if custom_order:
@@ -4487,7 +4525,7 @@ struct SparseLDLT(GpuTrialTimer, Movable):
             if mode != SparseFactorMode.Supernodal:
                 raise Error("GPU LDLT requires supernodal factorization")
         if mode == SparseFactorMode.Supernodal:
-            if n >= 256 and self._flops >= _MIN_PARALLEL_WORK:
+            if n >= LDLT_PARALLEL_FACTOR_MIN_ORDER and self._flops >= LDLT_MIN_PARALLEL_WORK:
                 self._active_threads = self._threads
             self._factor_threads = self._active_threads
             self._factor_teams.append(self._factor_threads)
@@ -4615,7 +4653,7 @@ struct SparseLDLT(GpuTrialTimer, Movable):
             # Along a consecutive etree chain, each column's external
             # rows are contained in its parent's. The last column supplies
             # the shared row list even when we allow a little padding.
-            while end < n and end - start < _MAX_PANEL_COLS and self._parent[end - 1] == end:
+            while end < n and end - start < LDLT_MAX_PANEL_COLS and self._parent[end - 1] == end:
                 var width = end - start + 1
                 var exact = entries + counts[end]
                 var packed = width * (counts[end] - 1) + width * (width + 1) // 2
@@ -4939,7 +4977,12 @@ struct SparseLDLT(GpuTrialTimer, Movable):
                 subtree_start[p] = min(subtree_start[p], subtree_start[s])
                 subtree_work[p] += subtree_work[s]
         # CPU task granularity only. GPU cuts are checked against actual tasks below.
-        var leaf_budget = max(200_000, min(8_000_000, total // (self._active_threads * 32)))
+        var leaf_budget = max(
+            LDLT_DAG_LEAF_MIN_WORK,
+            min(
+                LDLT_DAG_LEAF_MAX_WORK, total // (self._active_threads * LDLT_DAG_LEAVES_PER_THREAD)
+            ),
+        )
         var panel_to_dag = _ints(count, -1)
         for k in range(count):
             var s = self._panel_post[k]
@@ -4973,7 +5016,7 @@ struct SparseLDLT(GpuTrialTimer, Movable):
 
         comptime if gpu_build_enabled():
             if self.gpu_requested and (
-                total >= 1_000_000_000
+                total >= LDLT_GPU_PREFIX_MIN_FLOPS
                 or getenv("STRUT_GPU_TREE_CACHE") != ""
                 or getenv("STRUT_GPU_TUNED_PREFIX") != ""
             ):
@@ -5010,7 +5053,7 @@ struct SparseLDLT(GpuTrialTimer, Movable):
             var has_updates = self._updates_ptr[s] < self._updates_ptr[s + 1]
             var multi_updates = (
                 has_updates
-                and self._panel_work[s] >= _MIN_PARALLEL_WORK
+                and self._panel_work[s] >= LDLT_MIN_PARALLEL_WORK
                 and _incoming_lanes(max_lanes, height, self._panel_work[s]) > 1
             )
             var threads = self._active_threads
@@ -5018,10 +5061,11 @@ struct SparseLDLT(GpuTrialTimer, Movable):
             var multi_factor = False
             if _uses_blocked_panel(width, height):
                 # The first pivot block has the largest solve and trailing update.
-                var rows = height - _PIVOT_BLOCK
+                var rows = height - LDLT_PIVOT_BLOCK
                 multi_factor = (
-                    _solve_chunks(threads, rows, _PIVOT_BLOCK) > 1
-                    or _trailing_chunks(threads, rows, _PIVOT_BLOCK, width - _PIVOT_BLOCK) > 1
+                    _solve_chunks(threads, rows, LDLT_PIVOT_BLOCK) > 1
+                    or _trailing_chunks(threads, rows, LDLT_PIVOT_BLOCK, width - LDLT_PIVOT_BLOCK)
+                    > 1
                 )
             if multi_updates or multi_init or multi_factor:
                 self._dag_lanes[u] = max(2, max_lanes) if (
@@ -5054,8 +5098,8 @@ struct SparseLDLT(GpuTrialTimer, Movable):
         var budgets = List[Int]()
         budgets.append(budget)
         if cache != "":
-            for percent in [10, 18, 30, 45]:
-                budgets.append(percent)
+            comptime for i in range(len(HYBRID_PREFIX_PERCENTAGES)):
+                budgets.append(HYBRID_PREFIX_PERCENTAGES[i])
         for percent in budgets:
             var best = 0
             var prefix = 0
@@ -5186,7 +5230,7 @@ struct SparseLDLT(GpuTrialTimer, Movable):
         self._factor_threads = team
         # Warm after each plan change. Trial factors never advance Newton.
         var times = _ints(3)
-        for step in range(2 if screen else 4):
+        for step in range(HYBRID_TRIAL_WARMUP + (1 if screen else 3)):
             self._negative = 0
             var start = Int(perf_counter_ns())
             if not self._factorize_numeric(values):
@@ -5196,8 +5240,8 @@ struct SparseLDLT(GpuTrialTimer, Movable):
                 expected_negative = self._negative
             if self._negative != expected_negative:
                 return Int.MAX
-            if step > 0:
-                times[step - 1] = elapsed
+            if step >= HYBRID_TRIAL_WARMUP:
+                times[step - HYBRID_TRIAL_WARMUP] = elapsed
         if screen:
             if getenv("STRUT_VERBOSE") == "1":
                 print("GPU LDLT screen panels:", cut, "sample ns:", times[0], "workers:", team)
@@ -5260,7 +5304,7 @@ struct SparseLDLT(GpuTrialTimer, Movable):
         # parts and external row blocks of similar work: the incoming update
         # entries of each row, plus each external row's share of the front's
         # own solve and trailing updates. Fronts of fewer than
-        # _BLOCK_MIN_ROWS external rows keep the phases of _dag_advance_slot.
+        # LDLT_BLOCK_MIN_ROWS external rows keep the phases of _dag_advance_slot.
         var count = self.supernode_count()
         self._block_ptr = _ints(count + 1)
         self._block_cuts = []
@@ -5283,7 +5327,7 @@ struct SparseLDLT(GpuTrialTimer, Movable):
             if (
                 lanes[s] > 1
                 and _uses_blocked_panel(width, height)
-                and height - width >= _BLOCK_MIN_ROWS
+                and height - width >= LDLT_BLOCK_MIN_ROWS
             ):
                 for j in range(start, end):
                     local[unsafe_offset=j] = Int32(j - start)
@@ -5312,7 +5356,7 @@ struct SparseLDLT(GpuTrialTimer, Movable):
                     1,
                     min(
                         lanes[s],
-                        min(total // _BLOCK_MIN_WORK, (height - width) // _BLOCK_MIN_ROWS),
+                        min(total // LDLT_BLOCK_MIN_WORK, (height - width) // LDLT_BLOCK_MIN_ROWS),
                     ),
                 )
                 # Every external block waits for the diagonal block, so split
@@ -5322,7 +5366,7 @@ struct SparseLDLT(GpuTrialTimer, Movable):
                     diagonal_work += row_work[r]
                 var share = max(1, total // blocks)
                 var parts = max(
-                    1, min((diagonal_work + share - 1) // share, width // _BLOCK_MIN_ROWS)
+                    1, min((diagonal_work + share - 1) // share, width // LDLT_BLOCK_MIN_ROWS)
                 )
                 self._block_cuts.append(Int32(0))
                 var diagonal_acc = 0
@@ -5392,9 +5436,9 @@ struct SparseLDLT(GpuTrialTimer, Movable):
             total += entries
             critical = max(critical, path[u])
         self._parallel_backward = (
-            total >= _PARALLEL_SOLVE_ENTRIES
-            and total >= num_dag * _PARALLEL_SOLVE_NODE_ENTRIES
-            and critical * 4 <= total * 3
+            total >= LDLT_PARALLEL_SOLVE_ENTRIES
+            and total >= num_dag * LDLT_PARALLEL_SOLVE_NODE_ENTRIES
+            and critical * LDLT_CRITICAL_PATH_DENOMINATOR <= total * LDLT_CRITICAL_PATH_NUMERATOR
         )
         # One gather buffer per worker lane.
         self._solve_tail.resize(self._active_threads * self._max_front, 0.0)
@@ -5410,8 +5454,8 @@ struct SparseLDLT(GpuTrialTimer, Movable):
         var factor_entries = self._col_start[len(self._order)]
         if (
             num_dag < 2
-            or factor_entries < _PARALLEL_FORWARD_WORK
-            or factor_entries < num_dag * _PARALLEL_FORWARD_NODE_WORK
+            or factor_entries < LDLT_PARALLEL_FORWARD_WORK
+            or factor_entries < num_dag * LDLT_PARALLEL_FORWARD_NODE_WORK
         ):
             return
         var panels = self._panel_start.unsafe_ptr()
@@ -5474,7 +5518,7 @@ struct SparseLDLT(GpuTrialTimer, Movable):
                 for k in range(update.first, update.split):
                     row_work[Int(rows[unsafe_offset=k]) - start] += rank
                 pull += rank * (update.split - update.first)
-            var parts = min(self._active_threads, min(width, pull // _FORWARD_CHUNK_WORK))
+            var parts = min(self._active_threads, min(width, pull // LDLT_FORWARD_CHUNK_WORK))
             var made = 1
             if parts > 1:
                 # Cut where the running work passes each equal share.
@@ -5508,9 +5552,9 @@ struct SparseLDLT(GpuTrialTimer, Movable):
             if p >= 0:
                 path[p] = max(path[p], path[u])
         self._parallel_forward = (
-            total >= _PARALLEL_FORWARD_WORK
-            and total >= num_dag * _PARALLEL_FORWARD_NODE_WORK
-            and critical * 4 <= total * 3
+            total >= LDLT_PARALLEL_FORWARD_WORK
+            and total >= num_dag * LDLT_PARALLEL_FORWARD_NODE_WORK
+            and critical * LDLT_CRITICAL_PATH_DENOMINATOR <= total * LDLT_CRITICAL_PATH_NUMERATOR
         )
         if self._parallel_forward:
             self._forward_deps = List[Int32](length=num_dag, fill=Int32(0))

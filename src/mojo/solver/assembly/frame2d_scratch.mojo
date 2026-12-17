@@ -1,5 +1,6 @@
 """Worker-local kernel buffers and staged results for 2D fiber frames."""
 
+from tuning.assembly import FRAME2D_MINIMUM_WORK
 from elements import (
     ForceBeamColumn2dScratch,
     reset_force_beam_column2d_scratch,
@@ -9,8 +10,6 @@ from solver.assembly.parallel_elements import ParallelElementWork
 
 
 comptime FRAME2D_DOFS = 6
-comptime FRAME2D_BATCH = 2048
-comptime FRAME2D_MINIMUM_WORK = 384
 
 
 struct Frame2dWorker(Copyable, Movable):

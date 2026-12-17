@@ -23,6 +23,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import bench_metrics
+import benchmark_policy
 import direct_tcl_support
 from run_strut_case import _normalize_time_series_paths
 from solver_runner import lower_one_dimensional_case, solver_environment
@@ -332,7 +333,7 @@ def build_argument_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--repeat",
         type=int,
-        default=int(os.getenv("STRUT_BENCH_REPEAT", "1")),
+        default=int(os.getenv("STRUT_BENCH_REPEAT", str(benchmark_policy.TCL_REPEAT))),
         help="Number of timed repetitions per engine.",
     )
     parser.add_argument(
@@ -357,7 +358,7 @@ def build_argument_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--warmup",
         type=int,
-        default=int(os.getenv("STRUT_BENCH_WARMUP", "0")),
+        default=int(os.getenv("STRUT_BENCH_WARMUP", str(benchmark_policy.TCL_WARMUP))),
         help="Warmup runs per engine (not timed).",
     )
     parser.add_argument(

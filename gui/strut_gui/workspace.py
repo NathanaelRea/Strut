@@ -58,6 +58,12 @@ from .domain import (
 from .engine import Engine
 from .projects import project_archive, snapshot, study_script, unit_labels
 from .telemetry import Telemetry, outcome
+from .tuning import (
+    RECORDING_WARN_BYTES,
+    RECORDING_WARN_DURATION_MS,
+    RECORDING_WARN_UNKNOWN_ELEMENTS,
+    STREAM_WAIT_S,
+)
 
 XYZ = Struct("<3f")
 FRAME_RESPONSE_BYTES = 32 * 1024 * 1024
@@ -1919,7 +1925,8 @@ class Run:
     def read_events(self, since):
         with self.condition:
             self.condition.wait_for(
-                lambda: len(self.events) > since or self.status != "running", timeout=1
+                lambda: len(self.events) > since or self.status != "running",
+                timeout=STREAM_WAIT_S,
             )
             return self.status, self.events[since:], len(self.events)
 
@@ -2178,7 +2185,8 @@ class Run:
     def read_frame_meta(self, since):
         with self.condition:
             self.condition.wait_for(
-                lambda: self.frame_count > since or self.status != "running", timeout=1
+                lambda: self.frame_count > since or self.status != "running",
+                timeout=STREAM_WAIT_S,
             )
             start = max(0, since - self.frame_base)
             return {
@@ -3893,13 +3901,15 @@ def capture_default_limit(plan, element_count, retention_budget):
         return f"{preset} recording would exceed available disk space."
     if retention_budget is not None and total is not None and total > retention_budget:
         return f"{preset} recording would exceed the run retention budget."
-    if total is not None and total > 128 * 2**20:
+    if total is not None and total > RECORDING_WARN_BYTES:
         return f"{preset} recording would use about {total / 2**20:,.0f} MiB."
-    if duration is not None and duration[1] > 20_000:
+    if duration is not None and duration[1] > RECORDING_WARN_DURATION_MS:
         seconds = duration[1] / 1000
         elapsed = f"{seconds / 3600:,.1f} h" if seconds >= 3600 else f"{seconds:,.0f} s"
         return f"{preset} recording could add about {elapsed}."
-    if (total is None or extra is None) and element_count > 5_000:
+    if (
+        total is None or extra is None
+    ) and element_count > RECORDING_WARN_UNKNOWN_ELEMENTS:
         return f"Recording costs are uncertain for this model's {element_count:,} elements."
     return None
 

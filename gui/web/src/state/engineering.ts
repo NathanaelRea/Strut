@@ -1,5 +1,6 @@
 import type { Api, Cut, Diagram, Reference } from "../contract.js";
 import { elementIndex, nodeIndex } from "./derived.js";
+import { DOMAIN_INGEST_POLL_MS } from "../tuning.js";
 
 /** Canonical local member diagram components and positive-face sign convention. */
 export const DIAGRAM_COMPONENTS = ["N", "Vy", "Vz", "T", "My", "Mz"];
@@ -910,7 +911,7 @@ export function createEngineeringState(api: Api, { app, get, patch, read, geomet
                 total: progress.total,
               }),
             });
-            await new Promise((resolve) => setTimeout(resolve, 180));
+            await new Promise((resolve) => setTimeout(resolve, DOMAIN_INGEST_POLL_MS));
             if (!domain()) return progress;
           }
         },

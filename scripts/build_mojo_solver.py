@@ -250,7 +250,11 @@ def _source_fingerprint(src_root: Path, out_name: str, target_args: list[str]) -
     digest.update(f"out_name={out_name}\n".encode("utf-8"))
     for arg in target_args:
         digest.update(f"{arg}\n".encode("utf-8"))
-    for src_path in sorted(src_root.rglob("*.mojo")):
+    sources = list(src_root.rglob("*.mojo"))
+    calibration = src_root / "tuning/calibration.json"
+    if calibration.is_file():
+        sources.append(calibration)
+    for src_path in sorted(sources):
         rel_path = src_path.relative_to(src_root).as_posix()
         digest.update(rel_path.encode("utf-8"))
         digest.update(b"\0")

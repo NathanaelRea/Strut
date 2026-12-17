@@ -21,6 +21,7 @@ Two rules keep it that way:
   that every worker invalidates together.
 """
 
+from tuning.parallel import PIPELINE_CHUNKS_PER_WORKER
 from solver.parallel import strut_parallelize, strut_parallelize_overlapped, unsafe_untrack
 from std.atomic import Atomic, Ordering
 from std.collections import List
@@ -28,12 +29,6 @@ from std.os import abort
 from std.time import perf_counter_ns
 
 from solver.threads import element_worker_count
-
-
-# Chunks per worker in an overlapped batch. The caller joins after its
-# scatter, so workers claim chunks as they finish them; more chunks shorten
-# the tail at the join.
-comptime PIPELINE_CHUNKS_PER_WORKER = 8
 
 
 struct ElementWorkPlan(Movable):

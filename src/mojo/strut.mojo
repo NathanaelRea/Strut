@@ -1,3 +1,10 @@
+from tuning.calibration import (
+    HYBRID_TALL,
+    HYBRID_WIDE,
+    HYBRID_SHELL,
+    HYBRID_SOLID,
+    HYBRID_BRIDGE,
+)
 from std.sys.defines import get_defined_string
 from engine_api.debug import dump_case_input
 from solver.run_case.input_types import parse_case_input_native_from_source
@@ -75,19 +82,19 @@ def run_cli() raises:
             return
     if len(args) == 2:
         if args[1] == "--calibrate-hybrid":
-            calibrate_hybrid(9, 9, 60, 6, diaphragms=True)
+            calibrate_hybrid(HYBRID_TALL, diaphragms=True)
             return
         if args[1] == "--calibrate-hybrid-wide":
-            calibrate_hybrid(14, 14, 15, 6, diaphragms=True)
+            calibrate_hybrid(HYBRID_WIDE, diaphragms=True)
             return
         if args[1] == "--calibrate-hybrid-shell":
-            calibrate_hybrid(144, 112, 1, 6)
+            calibrate_hybrid(HYBRID_SHELL)
             return
         if args[1] == "--calibrate-hybrid-solid":
-            calibrate_hybrid(24, 20, 20, 3)
+            calibrate_hybrid(HYBRID_SOLID)
             return
         if args[1] == "--calibrate-hybrid-bridge":
-            calibrate_hybrid(10, 7, 180, 6)
+            calibrate_hybrid(HYBRID_BRIDGE)
             return
         if args[1] == "--calibrate-bandwidth":
             calibrate_bandwidth()

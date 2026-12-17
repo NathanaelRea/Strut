@@ -1,3 +1,17 @@
+from tuning.execution import LINEAR_TIMING_MIN_EQUATIONS
+from tuning.gpu import GPU_SPARSE_MIN_DOFS
+from tuning.sparse import (
+    SPARSE_REUSE_MIN_NNZ,
+    SPARSE_LOAD_MIN_VALUES,
+    BOUNDED_LU_FILL_FACTOR,
+    BOUNDED_LU_MAX_DOFS,
+    BOUNDED_LU_MAX_ENTRIES,
+    BOUNDED_LU_MIN_ENTRIES,
+    FACTOR_REUSE_BACKOFF_MAX,
+    FACTOR_REUSE_BACKOFF_MIN,
+    FACTOR_REUSE_KEEP_LIMIT,
+    FACTOR_REUSE_MISS_LIMIT,
+)
 from solver.band_lapack import BandLAPACK
 from solver.rocking_numeric import RockingUMFPACK
 from solver.superlu import SuperLUFactors
@@ -14,7 +28,6 @@ from std.time import perf_counter_ns
 
 from solver.analysis_failure import analysis_failure
 from solver.profile import (
-    LINEAR_TIMING_MIN_EQUATIONS,
     LinearKernel,
     LinearSolverStats,
     RuntimeProfileMetrics,
@@ -64,15 +77,6 @@ from tag_types import AnalysisSystemTag
 comptime _REUSE_NONE: Int = 0
 comptime _REUSE_PATTERN: Int = 1
 comptime _REUSE_LOADED: Int = 2
-# A factored matrix of up to this many values (512 KiB) is kept for the exact
-# comparison. A larger one keeps only its hash until a second matrix with the
-# same hash arrives, so a large model whose matrix always changes stores no copy.
-comptime _REUSE_KEEP_LIMIT: Int = 65536
-# After this many misses without a hit, a path stops hashing for 8
-# factorizations. Each probe that misses after a pause doubles it, up to 64.
-comptime _REUSE_MISS_LIMIT: Int = 4
-comptime _REUSE_BACKOFF_MIN: Int = 8
-comptime _REUSE_BACKOFF_MAX: Int = 64
 
 comptime HASH_WIDTH = simd_width_of[DType.float64]()
 comptime _HASH_SEED: UInt64 = 1469598103934665603
@@ -224,9 +228,11 @@ struct _FactorReuse(Movable):
             return False
         self.misses += 1
         if self.probing:
-            self.backoff = min(max(2 * self.backoff, _REUSE_BACKOFF_MIN), _REUSE_BACKOFF_MAX)
-        elif self.misses >= _REUSE_MISS_LIMIT:
-            self.backoff = _REUSE_BACKOFF_MIN
+            self.backoff = min(
+                max(2 * self.backoff, FACTOR_REUSE_BACKOFF_MIN), FACTOR_REUSE_BACKOFF_MAX
+            )
+        elif self.misses >= FACTOR_REUSE_MISS_LIMIT:
+            self.backoff = FACTOR_REUSE_BACKOFF_MIN
         else:
             return False
         self.countdown = self.backoff
@@ -290,10 +296,13 @@ struct _SparseLU(Copyable, Movable):
         # reserve enough for the dense triangle on small systems, or a bounded
         # fill allowance on large systems. Pivot-dependent fill can exceed the
         # allowance. Factorization then rejects the layout without growing it.
-        if n > 16384:
+        if n > BOUNDED_LU_MAX_DOFS:
             return
         var triangle = n * (n - 1) // 2
-        var capacity = min(triangle, min(1 << 20, max(65536, 8 * nnz)))
+        var capacity = min(
+            triangle,
+            min(BOUNDED_LU_MAX_ENTRIES, max(BOUNDED_LU_MIN_ENTRIES, BOUNDED_LU_FILL_FACTOR * nnz)),
+        )
         self.lower_start.resize(n + 1, 0)
         resize_huge(self.lower_row, capacity, 0)
         resize_huge(self.lower_value, capacity, 0.0)
@@ -2763,8 +2772,8 @@ def _force_refactor_every_solve(backend: LinearSolverBackend) -> Bool:
 def initialize_structure(
     mut backend: LinearSolverBackend, analysis: AnalysisInput, free_count: Int
 ) raises:
-    if analysis.gpu_requested and free_count < 256:
-        raise Error("GPU backend requires at least 256 free DOFs")
+    if analysis.gpu_requested and free_count < GPU_SPARSE_MIN_DOFS:
+        raise Error("GPU backend requires at least " + String(GPU_SPARSE_MIN_DOFS) + " free DOFs")
     backend.system_tag = analysis.system_tag
     # Diagonal inverts in place, and GPU factors are not kept on the host.
     backend.reuse.reset()
@@ -3743,7 +3752,7 @@ def try_factorize_loaded(
     # A large matrix that only kept its hash repeats now; keep its values.
     if not hash_only and backend.reuse.back_off_after_miss(compared):
         return True
-    var keep_values = same_hash or _loaded_count(backend) <= _REUSE_KEEP_LIMIT
+    var keep_values = same_hash or _loaded_count(backend) <= FACTOR_REUSE_KEEP_LIMIT
     backend.reuse.keep(_REUSE_LOADED, hash, pivot_bits, keep_values)
     if keep_values:
         _keep_loaded_values(backend)
@@ -3813,7 +3822,7 @@ def _factorize_pattern_or_keep(
     # A large matrix that only kept its hash repeats now; keep its values.
     if not hash_only and backend.reuse.back_off_after_miss(compared):
         return True
-    keep_values = same_hash or len(values) <= _REUSE_KEEP_LIMIT
+    keep_values = same_hash or len(values) <= FACTOR_REUSE_KEEP_LIMIT
     backend.reuse.keep(_REUSE_PATTERN, hash, 0, keep_values)
     return True
 
@@ -4423,7 +4432,7 @@ def _can_reuse_sparse_stage(backend: LinearSolverBackend, pattern: SparsePattern
     return (
         backend.system_tag == AnalysisSystemTag.SparseSYM
         # Device setup dominates a GPU stage at any size.
-        and (backend.gpu_required or pattern.nnz() >= 524288)
+        and (backend.gpu_required or pattern.nnz() >= SPARSE_REUSE_MIN_NNZ)
         and getenv("STRUT_LDLT_NESDIS") == ""
         and getenv("STRUT_LINEAR_TRACE") == ""
         and getenv("STRUT_DUMP_SPARSE_PATTERN") == ""
@@ -4678,7 +4687,7 @@ def load_pattern_values(
         and backend.initialized
         and backend.pattern_nnz == pattern.nnz()
         and len(values) == pattern.nnz()
-        and len(values) >= 262144
+        and len(values) >= SPARSE_LOAD_MIN_VALUES
         and scale != 0.0
     ):
         _load_sparse_symmetric_pattern(backend, pattern, values, scale)

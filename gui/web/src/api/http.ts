@@ -16,6 +16,7 @@ import type {
   RunStatus,
   Script,
 } from "../contract.js";
+import { STREAM_IDLE_MS, STREAM_RETRY_MS } from "../tuning.js";
 
 interface BinaryResponses {
   shape: Float32Array;
@@ -278,7 +279,7 @@ export function createHttpApi(base = ""): Api {
               return;
             }
             if (!isEvents && draining && !changed) return;
-            if (!changed) await sleep(120);
+            if (!changed) await sleep(STREAM_IDLE_MS);
           } catch (cause) {
             const error: ApiError = cause instanceof Error ? cause : new Error(String(cause));
             if (signal.aborted) return;
@@ -290,7 +291,7 @@ export function createHttpApi(base = ""): Api {
             if (!waitingForDomain) watcher.onError(error);
             if (error.status === 404 && !waitingForDomain && isEvents) terminal = true;
             if (error.status === 404 && (!waitingForDomain || draining)) return;
-            await sleep(500);
+            await sleep(STREAM_RETRY_MS);
           }
         }
       }
