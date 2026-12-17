@@ -9,6 +9,60 @@ uniform vec4 u_clip;
 in vec3 v_world;
 void clipTest() { if (dot(u_clip.xyz, v_world) > u_clip.w) discard; }`;
 
+// Surface look shared by the mesh and solid passes. u_shade picks the mode:
+// 0 flat, 1 plain Lambert (highlights), 2 the theme's studio shading, 3 flat lines that
+// recede with depth in the light theme. Result ramps are never relit, so their colours read true.
+// Expects v_view, u_color and u_useRamp to be declared first.
+const LOOK = `
+uniform float u_shade;
+uniform float u_dark;
+uniform vec3 u_light;
+uniform vec2 u_focus;
+// 0 near, 1 far, about the orbit target; u_focus = (target view depth, zoom / height).
+float depth01() { return clamp(0.5 + (u_focus.x - v_view.z) * u_focus.y, 0.0, 1.0); }
+// Dark theme: wrapped key, opposite fill, hemisphere ambient, cool shadows and a satin sheen.
+// Screen derivatives already orient the normal toward the eye. In perspective,
+// flipping by view-space Z makes grazing faces alternate between light and shadow.
+vec3 satin(vec3 c, vec3 N) {
+  vec3 L = normalize(u_light);
+  vec3 F = normalize(vec3(-L.x, -0.25 * L.y, 0.8));
+  float nl = dot(N, L);
+  float key = smoothstep(-0.35, 1.0, nl);
+  float fill = max(dot(N, F), 0.0);
+  float sky = 0.5 + 0.5 * N.y;
+  float face = clamp(N.z, 0.0, 1.0);
+  float diff = mix(0.26, 0.36, sky) * (0.8 + 0.2 * face) + 0.5 * key + 0.16 * fill;
+  vec3 base = c * mix(vec3(0.86, 0.92, 1.04), vec3(1.0), key);
+  base = mix(base, base * base * 1.6, 0.18 * (1.0 - key));
+  float nh = max(dot(N, normalize(L + vec3(0.0, 0.0, 1.0))), 0.0);
+  float sheen = (0.09 * pow(nh, 24.0) + 0.06 * pow(nh, 5.0)) * smoothstep(-0.05, 0.25, nl);
+  float rim = pow(1.0 - face, 3.0) * 0.05 * sky;
+  vec3 col = base * diff + mix(vec3(1.0), c, 0.45) * (sheen + rim);
+  float d = smoothstep(0.0, 1.0, depth01());
+  col = mix(col, vec3(dot(col, vec3(0.2126, 0.7152, 0.0722))), 0.22 * d) * (1.04 - 0.2 * d);
+  float m = max(max(col.r, col.g), col.b);
+  if (m > 0.8) col *= (0.8 + 0.2 * (1.0 - exp((0.8 - m) * 5.0))) / m;
+  return col;
+}
+// Light theme: three clear face tones, lifted toward white, far faces fade to paper.
+vec3 drafting(vec3 c, vec3 n) {
+  float kd = max(0.0, dot(n, normalize(u_light + vec3(-0.04, 0.23, -0.30))));
+  float sh = 0.57 + 0.39 * kd + 0.04 * abs(n.z);
+  c = mix(c, vec3(1.0), 0.16) * sh;
+  return mix(c, vec3(0.965, 0.97, 0.975), 0.4 * smoothstep(0.3, 1.0, depth01()));
+}
+vec4 look(vec3 c, float lambert) {
+  float a = u_color.a;
+  if (u_shade > 2.5) {
+    if (u_dark < 0.5 && a < 0.99 && u_useRamp < 0.5) a *= 1.0 - 0.7 * smoothstep(0.28, 1.0, depth01());
+  } else if (u_shade > 0.5) {
+    vec3 n = normalize(cross(dFdx(v_view), dFdy(v_view)));
+    if (u_shade < 1.5) c *= lambert + (1.0 - lambert) * abs(dot(n, u_light));
+    else if (u_useRamp < 0.5) c = u_dark > 0.5 ? satin(c, n) : drafting(c, n);
+  }
+  return vec4(c, a);
+}`;
+
 // Indexed mesh pass: lines, face outlines and shaded faces.
 // u_comp picks the coloured quantity: 0 |u|, 1..3 a signed component, 4 the a_scalar attribute.
 export const MESH_VS = `#version 300 es
@@ -44,10 +98,9 @@ uniform vec4 u_color;
 uniform float u_useRamp;
 uniform float u_rampMix;
 uniform float u_dim;
-uniform float u_shade;
-uniform vec3 u_light;
 out vec4 o;
 ${CLIP}
+${LOOK}
 void main() {
   clipTest();
   vec3 c = u_color.rgb;
@@ -55,11 +108,8 @@ void main() {
     float t = clamp(v_t, 0.0, 1.0) * ${(RAMP_N - 1) / RAMP_N} + ${0.5 / RAMP_N};
     c = mix(texture(u_ramp, vec2(t, 0.5)).rgb, u_color.rgb, u_rampMix);
   }
-  if (u_shade > 0.5) {
-    vec3 n = normalize(cross(dFdx(v_view), dFdy(v_view)));
-    c *= 0.45 + 0.55 * abs(dot(n, u_light));
-  }
-  o = vec4(c * u_dim, u_color.a);
+  vec4 l = look(c, 0.45);
+  o = vec4(l.rgb * u_dim, l.a);
 }`;
 
 // Point sprites. Shapes: 0 square, 1 fixed, 2 pinned, 3 roller, 4 rotation-only,
@@ -253,10 +303,9 @@ uniform vec4 u_color;
 uniform float u_override;
 uniform float u_useRamp;
 uniform float u_dim;
-uniform float u_shade;
-uniform vec3 u_light;
 out vec4 o;
 ${CLIP}
+${LOOK}
 void main() {
   clipTest();
   vec3 c = u_override > 0.5 ? u_color.rgb : v_col;
@@ -264,9 +313,6 @@ void main() {
     float t = clamp(v_t, 0.0, 1.0) * ${(RAMP_N - 1) / RAMP_N} + ${0.5 / RAMP_N};
     c = texture(u_ramp, vec2(t, 0.5)).rgb;
   }
-  if (u_shade > 0.5) {
-    vec3 n = normalize(cross(dFdx(v_view), dFdy(v_view)));
-    c *= 0.4 + 0.6 * abs(dot(n, u_light));
-  }
-  o = vec4(c * u_dim, u_color.a);
+  vec4 l = look(c, 0.4);
+  o = vec4(l.rgb * u_dim, l.a);
 }`;
