@@ -1,6 +1,7 @@
 """CPython entry point for the Tcl-free OpenSees command session."""
 
 from std.ffi import _Global
+from std.runtime import initialize_runtime
 from std.python import Python, PythonObject
 from std.python._cpython import (
     CPython,
@@ -143,6 +144,11 @@ def close() raises:
 
 @export
 def PyInit__native() abi("C") -> PyObjectPtr:
+    return init_python_module()
+
+
+def init_python_module() -> PyObjectPtr:
+    initialize_runtime()
     try:
         var module = PythonModuleBuilder("_native")
         module.def_function[call]("call")

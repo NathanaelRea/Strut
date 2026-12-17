@@ -9,8 +9,7 @@ the remaining elements, global assembly and triangular solves.
 
 ## Install the optional GPU toolchain
 
-The Linux x86-64 wheel includes Strut's GPU source. CPU users can run the
-standard installation without a compiler or GPU driver. For a supported AMD
+The Linux x86-64 wheel includes Strut's GPU source. GPU runs use the bundled x86-64-v3 host and a separately compiled plugin. For a supported AMD
 GPU with a working HIP runtime and Linux VRAM counters, install the GPU extra
 in the Python environment where you run Strut.
 
@@ -214,7 +213,8 @@ GPU factorization available and retries on the next launch.
 
 A `calibration-*.json` file beside the plugin contains the timings and
 minimum slot counts. A new plugin, solver binary, CPU model, GPU configuration,
-CPU affinity or `STRUT_THREADS` setting gets a separate calibration. To repeat
+CPU affinity, `STRUT_THREADS` setting, or 64 MiB class of the guarded device pool
+gets a separate calibration. To repeat
 a noisy measurement, remove its JSON file and run `strut --check-gpu` again
 on an idle machine. The source runners keep their cache under
 `gpu/direct` and key it on the compiled solver. The bare native binary
@@ -233,8 +233,7 @@ planner compares measured GPU trial time against CPU trial plus commit time
 for Steel02 because the queued GPU commit can overlap other work. A family
 that never won a full trial and commit keeps its entire section on the CPU.
 
-All modes respect the shared 8 million padded slot cap and the eligibility
-checks. Set `STRUT_VERBOSE=1` to see the instances, beams, padded slots and
+All modes respect the fiber memory budget and the eligibility checks. Set `STRUT_VERBOSE=1` to see the instances, beams, padded slots and
 material groups for each selected batch.
 
 <a id="experimental-worker-and-partition-calibration"></a>
@@ -264,9 +263,8 @@ flowchart TD
 worker counts from the physical cores and SMT siblings visible in the process
 affinity mask. It tests 0.75, 1, 1.25, 1.5, 1.75 and 2 times that core count,
 rounded and capped by the available logical CPUs and any tighter Linux cgroup
-v2 CPU quota. Set `STRUT_THREADS=N` before launching Strut or importing the
-Python API to test a single worker count. CPU-only jobs default to performance
-cores when `STRUT_THREADS` is unset.
+v1 or v2 CPU quota. Set `STRUT_THREADS=N` before launching Strut or importing the
+Python API to test a single worker count. CPU-only jobs use the [detected worker limit](../src/mojo/tuning/README.md#cpu-defaults-and-optional-calibration) by default.
 
 The worker probes use five synthetic sparse lattices that reproduce different
 connectivity patterns.
@@ -299,8 +297,9 @@ maps the four budgets to contiguous prefixes of complete subtrees. A valid
 cut leaves independent CPU work and keeps each coarsened CPU task intact.
 The solver considers each distinct valid hybrid cut and a CPU-only plan.
 If no hybrid cut is valid, it compares full GPU and CPU-only plans. The
-candidate factor worker counts include the base count and its nearest
-measured neighbors of at least two workers, when available. An explicit
+candidate factor worker counts include the base count and the measured teams
+from two workers up to twice the base count. The tree sweep can find a team
+that fares better with the actual GPU split. An explicit
 `STRUT_THREADS` fixes the candidate count. The full GPU plan uses the base
 count.
 
@@ -365,7 +364,15 @@ shells stay on the CPU. Set `STRUT_GPU_SHELLS=0` to turn off shell offload
 or `STRUT_GPU_SHELLS=1` to bypass the performance threshold for a comparison.
 Eligibility checks still apply. A mixed set of shell types, inclined bars,
 thermal layers, unsupported loads or stages, live queries, element recorders
-or a shell workspace over 384 MiB keep the sweep on the CPU.
+or a workspace outside the shell memory budget keep the sweep on the CPU.
+
+Shell and fiber plans each receive up to one quarter of the configured MAX
+pool, leaving half for factorization and allocation overhead. Shell estimates
+include the padded layer history and tables. Fiber estimates include all
+resident batches and their padded slot histories, material tables and
+per-instance buffers. Without a configured pool, the fallback limits are
+384 MiB of shell workspace and 8 million padded fiber slots. Standalone
+calibration skips samples that exceed its device budget.
 
 Principal directions use normalized stress components on device. The host
 uses trigonometric functions. Rounding can differ, especially near cracking.

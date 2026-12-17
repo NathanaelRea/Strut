@@ -2,11 +2,13 @@
 
 `STRUT_THREADS=N` caps element sweeps and sparse factorization together, so
 `STRUT_THREADS=1` is a true single-threaded run. The GPU launcher can supply a
-calibrated default. Other runs use performance cores.
+calibrated default. CPU launches use detected topology, falling back to performance cores.
 """
 
 from std.os import abort, getenv
 from std.sys import num_performance_cores
+
+from tuning.native import NATIVE_CPU_TUNING, native_hint
 
 
 comptime THREADS_ENVIRONMENT_KEY = "STRUT_THREADS"
@@ -17,7 +19,9 @@ def solver_thread_count() -> Int:
     if override == "":
         override = getenv("STRUT_GPU_WORKERS")
     if override == "":
-        return max(1, num_performance_cores())
+        comptime if NATIVE_CPU_TUNING and native_hint["STRUT_CPU_WORKERS", 1, 65536, 0]() > 0:
+            return native_hint["STRUT_CPU_WORKERS", 1, 65536, 0]()
+        return positive_hint["STRUT_CPU_WORKERS", 65536](max(1, num_performance_cores()))
     try:
         var threads = atol(StringSpan(override))
         if threads > 0:
@@ -35,3 +39,20 @@ def element_worker_count(items: Int, work: Int, minimum_work: Int, mut threads: 
     if threads == 0:
         threads = solver_thread_count()
     return min(threads, useful)
+
+
+@always_inline
+def positive_hint[name: StaticString, maximum: Int](fallback: Int) -> Int:
+    """Ignore absent, stale or malformed optional launcher hints."""
+    comptime if NATIVE_CPU_TUNING:
+        comptime value = native_hint[name, 1, maximum, 0]()
+        return value if value > 0 else fallback
+    var raw = getenv(String(name))
+    if raw != "":
+        try:
+            var value = atol(StringSpan(raw))
+            if 0 < value <= maximum:
+                return value
+        except:
+            pass
+    return fallback

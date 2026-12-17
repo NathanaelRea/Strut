@@ -12,7 +12,7 @@ from tuning.parallel import (
     BULK_MIN_ELEMENTS,
     BULK_ELEMENTS_PER_WORKER,
 )
-from solver.threads import solver_thread_count
+from solver.threads import positive_hint, solver_thread_count
 from std.memory import unsafe_memcpy, unsafe_memset_zero
 from std.runtime import parallelism_level
 from std.runtime._asyncrt import TaskGroup
@@ -89,10 +89,13 @@ def unsafe_untrack[
 def bulk_workers(count: Int, threads: Int = 0) -> Int:
     """Workers for a memory-bound pass over `count` elements, at most
     `threads`, or the solver thread count when it is 0."""
-    if count < BULK_MIN_ELEMENTS:
+    if count < BULK_ELEMENTS_PER_WORKER * 2 or count < positive_hint[
+        "STRUT_BULK_MIN_ELEMENTS", 1 << 26
+    ](BULK_MIN_ELEMENTS):
         return 1
     var limit = threads if threads > 0 else solver_thread_count()
-    return max(1, min(limit, count // BULK_ELEMENTS_PER_WORKER))
+    var cap = positive_hint["STRUT_BULK_WORKERS", 65536](limit)
+    return max(1, min(min(limit, cap), count // BULK_ELEMENTS_PER_WORKER))
 
 
 @always_inline

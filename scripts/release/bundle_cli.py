@@ -12,6 +12,8 @@ import zipfile
 from importlib.metadata import distribution
 from pathlib import Path
 
+from scripts.mojo_target import calibration_module
+
 ROOT = Path(__file__).resolve().parents[2]
 PYTHON_SOURCE = ROOT / "src/python/strut"
 GUI_SOURCE = ROOT / "gui"
@@ -39,7 +41,6 @@ def patchelf(*args):
 def build_native(version):
     env = {
         **os.environ,
-        "STRUT_MOJO_ARCH": "x86-64-v3",
         "STRUT_MOJO_ASSERT": "none",
         "STRUT_GPU_PLUGIN_BUILD": "1",
         "STRUT_PROFILE": "0",
@@ -48,8 +49,8 @@ def build_native(version):
         "STRUT_TCL_LIBRARY": "",
     }
     build = ("uv", "run", "--locked", "python", "scripts/build_mojo_solver.py")
-    run(*build, cwd=ROOT, env=env)
-    run(*build, "--python", cwd=ROOT, env=env)
+    for target in ("v3", "v4"):
+        run(*build, "--shared", target, cwd=ROOT, env=env)
 
 
 def prepare_elf(source, target, rpath, *, strip=False):
@@ -180,6 +181,41 @@ def stage_gpu_sources(package: Path) -> None:
         (gpu_source / name / "__init__.mojo").write_text("", encoding="utf-8")
 
 
+def stage_cpu_sources(package: Path) -> None:
+    """Stage the entry points and packages for local CPU specialization."""
+    source = ROOT / "src/mojo"
+    cpu_source = package / "cpu_src"
+    shutil.copytree(
+        source,
+        cpu_source,
+        ignore=shutil.ignore_patterns(
+            "*.md",
+            "device",
+            "benchmarks_micro.mojo",
+            "material_compare_micro.mojo",
+            "micro_case_input.mojo",
+            "section_path.mojo",
+        ),
+    )
+    calibration_module(source / "tuning/calibration.json", cpu_source)
+    run(
+        "uv",
+        "run",
+        "--locked",
+        "mojo",
+        "precompile",
+        cpu_source / "materials",
+        "-I",
+        cpu_source,
+        "-I",
+        cpu_source / "gpu_targets/host",
+        "-o",
+        cpu_source / "materials.mojoc",
+        cwd=ROOT,
+    )
+    shutil.rmtree(cpu_source / "materials")
+
+
 def make_wheel(stage, bundle, output, version):
     for name in (
         "pyproject.toml",
@@ -195,9 +231,11 @@ def make_wheel(stage, bundle, output, version):
     shutil.copytree(
         PYTHON_SOURCE, package, ignore=shutil.ignore_patterns("__pycache__", "*.so")
     )
+    stage_cpu_sources(package)
     stage_gpu_sources(package)
     shutil.copyfile(ROOT / "scripts/gpu_guard.py", package / "_gpu_guard.py")
-    prepare_elf(PYTHON_SOURCE / "_native.so", package / "_native.so", "$ORIGIN/lib")
+    shutil.copy2(bundle / "_native.so", package / "_native.so")
+    shutil.copytree(bundle / "v4", package / "v4")
     shutil.copy2(bundle / "strut-native", package / "strut")
     lib = bundle / "lib"
     # AMD and its dependency stay in strut/lib. auditwheel grafts the linked
@@ -270,7 +308,6 @@ def main():
     parser.add_argument(
         "--amd", type=Path, default=Path("/usr/lib/x86_64-linux-gnu/libamd.so.2")
     )
-    parser.add_argument("--cli", type=Path, default=ROOT / "build/strut/strut")
     parser.add_argument(
         "--skip-build", action="store_true", help="package the existing native builds"
     )
@@ -299,7 +336,28 @@ def main():
         bundle = temp / f"strut-{version}-linux-x86_64"
         lib = bundle / "lib"
         lib.mkdir(parents=True)
-        prepare_elf(args.cli, bundle / "strut-native", "$ORIGIN/lib", strip=True)
+        run(
+            "cc",
+            "-O2",
+            "-Wall",
+            "-Werror",
+            Path(__file__).with_name("strut_launcher.c"),
+            "-ldl",
+            "-o",
+            bundle / "strut-native",
+        )
+        (bundle / "v4").mkdir()
+        shutil.copy2(bundle / "strut-native", bundle / "v4/strut")
+        for target, directory, rpath in (
+            ("v3", bundle, "$ORIGIN/lib"),
+            ("v4", bundle / "v4", "$ORIGIN/../lib"),
+        ):
+            prepare_elf(
+                ROOT / f"build/strut/solver-{target}.so",
+                directory / "_native.so",
+                rpath,
+                strip=True,
+            )
         modular = distribution("mojo-compiler").locate_file("modular/lib")
         for name in MODULAR_DSOS:
             prepare_elf(modular / name, lib / name, "$ORIGIN", strip=True)

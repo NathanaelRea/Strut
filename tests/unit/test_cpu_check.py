@@ -35,3 +35,23 @@ def test_cpu_check_error_and_bypass(monkeypatch, tmp_path):
         _cpu.check_cpu()
     monkeypatch.setenv("STRUT_SKIP_CPU_CHECK", "1")
     _cpu.check_cpu()
+
+
+def test_prebuilt_selection_requires_v4_on_all_processors(monkeypatch, tmp_path):
+    monkeypatch.setattr(_cpu.sys, "platform", "linux")
+    monkeypatch.setattr(_cpu.platform, "machine", lambda: "x86_64")
+    cpuinfo = tmp_path / "cpuinfo"
+    monkeypatch.setattr(_cpu, "_CPUINFO", cpuinfo)
+    v4 = tmp_path / "v4"
+    v4.mkdir()
+    (v4 / "_native.so").touch()
+    (v4 / "strut").touch(mode=0o755)
+    v4_flags = "avx512f avx512bw avx512cd avx512dq avx512vl"
+    assert _cpu.bundled_directory(tmp_path) == tmp_path
+    cpuinfo.write_text(f"flags: {FLAGS} abm {v4_flags}\nflags: {FLAGS} abm")
+    assert _cpu.bundled_directory(tmp_path) == tmp_path
+    cpuinfo.write_text(f"flags: {FLAGS} abm {v4_flags}\nflags: {FLAGS} abm {v4_flags}")
+    assert _cpu.bundled_directory(tmp_path) == v4
+    assert _cpu.bundled_directory(tmp_path, gpu=True) == tmp_path
+    (v4 / "_native.so").unlink()
+    assert _cpu.bundled_directory(tmp_path) == tmp_path

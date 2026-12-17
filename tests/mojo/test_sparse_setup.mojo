@@ -8,6 +8,8 @@ from std.memory import bitcast
 from std.os import getenv, setenv, unsetenv
 from std.testing import assert_equal, assert_false, assert_true, TestSuite
 
+from tuning.gpu import gpu_material_budget_bytes
+from solver.assembly.shell_plan import ShellPlan
 from solver.assembly.context import SparseStageStorage
 from solver.assembly.stiffness_internal_frame3d import _FiberLayout, FiberThresholds
 from sections.fiber3d import FiberSection3dDef
@@ -559,8 +561,31 @@ def test_gpu_fiber_placement() raises:
     assert_false(mixed.eligible("auto", True, measured))
     assert_false(concrete.eligible("auto", True, measured))
     assert_true(concrete.eligible("all", False, measured))
-    concrete.slots = 8_000_001
-    assert_false(concrete.eligible("all", True, floors))
+    # A complete layout above the old fixed cap fits a larger pool. A
+    # no-win floor must still keep it on the CPU in automatic mode.
+    concrete.instances = 131072
+    concrete.slots = 64 * concrete.instances
+    concrete.sections.append(0)
+    assert_true(concrete.eligible("all", True, floors))
+    assert_false(concrete.eligible("auto", True, measured))
+
+    var name = String("MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_SIZE")
+    var previous = String(getenv(name))
+    _ = unsetenv(name)
+    var missing = gpu_material_budget_bytes()
+    _ = setenv(name, String(2 << 30))
+    var small = gpu_material_budget_bytes()
+    _ = setenv(name, String(4 << 30))
+    var large = gpu_material_budget_bytes()
+    if previous == "":
+        _ = unsetenv(name)
+    else:
+        _ = setenv(name, previous)
+    assert_false(Bool(missing))
+    assert_true(concrete.device_bytes() > small.value())
+    assert_true(concrete.device_bytes() <= large.value())
+    assert_false(ShellPlan.fits(500000, 2, 12, 6, small.value()))
+    assert_true(ShellPlan.fits(500000, 2, 12, 6, large.value()))
 
 
 def main() raises:

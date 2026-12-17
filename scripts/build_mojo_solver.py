@@ -327,6 +327,7 @@ def _build_mojo(
     gpu: bool,
     python: bool = False,
     with_tests: bool = False,
+    shared: str | None = None,
 ) -> int:
     if gpu and not _max_installed():
         print(
@@ -341,7 +342,7 @@ def _build_mojo(
     out_name = "strut_gpu" if gpu else "strut"
     source_path = src_root / "strut.mojo"
     target_args = [
-        *mojo_target_args(),
+        *([] if shared else mojo_target_args()),
         *mojo_build_args(),
         "--num-threads",
         str(build_threads()),
@@ -369,6 +370,18 @@ def _build_mojo(
         except FileNotFoundError as error:
             print(error, file=sys.stderr)
             return 1
+    if shared:
+        out_name = f"solver-{shared}.so"
+        source_path = src_root / "shared_solver.mojo"
+        target_args.extend(
+            [
+                "--emit",
+                "shared-lib",
+                "-D",
+                "STRUT_SHARED_SOLVER=1",
+                f"--march=x86-64-{shared}",
+            ]
+        )
     if not python and (version := os.getenv("STRUT_VERSION")):
         target_args.extend(["-D", f"STRUT_VERSION={version}"])
     test_root = None
@@ -548,6 +561,11 @@ def main() -> int:
     target.add_argument(
         "--with-tests", action="store_true", help="build the CI solver with Mojo suites"
     )
+    target.add_argument(
+        "--shared",
+        choices=("v3", "v4"),
+        help="build a combined CLI and Python release library",
+    )
     args = parser.parse_args()
     if os.getenv("STRUT_FORBID_SOLVER_BUILD") == "1":
         parser.error("this test job cannot build the Strut CLI or Python extension")
@@ -557,6 +575,7 @@ def main() -> int:
         gpu=args.gpu,
         python=args.python,
         with_tests=args.with_tests,
+        shared=args.shared,
     )
 
 

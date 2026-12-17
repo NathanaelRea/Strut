@@ -1,9 +1,25 @@
-from std.ffi import OwnedDLHandle, external_call
+from std.ffi import OwnedDLHandle, external_call, _Global
 from std.sys.defines import get_defined_string
 from sections.nd_fiber import SectionVector
 
 comptime _LINKED_TCL = get_defined_string["STRUT_LINKED_TCL", "0"]() == "1"
 comptime _WITH_TCL = get_defined_string["STRUT_WITH_TCL", "1"]() == "1"
+comptime _SHARED_SOLVER = get_defined_string["STRUT_SHARED_SOLVER", "0"]() == "1"
+
+
+def _cli_disabled() -> Bool:
+    return False
+
+
+comptime _cli_enabled = _Global[
+    StorageType=Bool, name="StrutHingeTclEnabled", init_fn=_cli_disabled
+]
+
+
+def enable_cli_hinge_expressions() raises:
+    _cli_enabled.get_or_create_ptr()[] = True
+
+
 comptime _Raw = Pointer[UInt8, MutUntrackedOrigin]
 
 
@@ -97,6 +113,12 @@ struct HingeExpressionEvaluator(Movable):
                 "ASDCoupledHinge3D expressions require the Tcl CLI. Use numeric hinge properties."
             )
         else:
+            comptime if _SHARED_SOLVER:
+                if not _cli_enabled.get_or_create_ptr()[]:
+                    raise Error(
+                        "ASDCoupledHinge3D expressions require the Tcl CLI. Use numeric hinge"
+                        " properties."
+                    )
             comptime if not _LINKED_TCL:
                 # Standalone Mojo callers can import solver modules without linking Tcl.
                 if not self.lib:

@@ -2,7 +2,6 @@ from std.os import getenv, mkdir
 from std.os.path import dirname, realpath
 from std.pathlib import Path
 from std.python import PythonObject
-from std.sys.arg import argv
 
 from json_native import (
     JsonDocument,
@@ -35,7 +34,7 @@ struct NativeCaseDocument(Movable):
         self.source_info = CaseSourceInfo()
 
 
-def arg_value(args: Span[StaticString, ImmStaticOrigin], name: String) -> String:
+def arg_value(args: List[String], name: String) -> String:
     for i in range(len(args) - 1):
         if String(args[i]) == name:
             return String(args[i + 1])
@@ -315,10 +314,9 @@ def load_case_document(
     return loaded^
 
 
-def parse_args() raises -> (
-    Tuple[String, String, String, String, String, String, Bool, Bool, String, Bool]
-):
-    var args = argv()
+def parse_args(
+    args: List[String],
+) raises -> Tuple[String, String, String, String, String, String, Bool, Bool, String, Bool]:
     var input_path = arg_value(args, "--input")
     var input_bin_path = arg_value(args, "--input-bin")
     var write_input_bin_path = arg_value(args, "--write-input-bin")

@@ -29,7 +29,19 @@ from tuning.calibration import (
     HYBRID_FULL_SEARCH_LIMIT,
     HYBRID_TRIAL_WARMUP,
 )
+from tuning.native import NATIVE_CPU_TUNING
 from tuning.sparse import (
+    LDLTRuntimeTuning,
+    LDLT_NATIVE_CACHE_ROWS,
+    LDLT_MIN_PARALLEL_WORK,
+    LDLT_WORK_PER_LANE,
+    LDLT_SOLVE_WORK_PER_LANE,
+    LDLT_TRAILING_WORK_PER_LANE,
+    LDLT_BLOCK_MIN_WORK,
+    LDLT_PROGRESS_SPIN_NS,
+    LDLT_MAILBOX_POLL_NS,
+    ldlt_work,
+    ldlt_wait,
     LDLT_RCM_INSERTION_SORT_LIMIT,
     LDLT_AMD_SQRT_MULTIPLIER,
     LDLT_AMD_SQRT_FLOOR,
@@ -48,7 +60,6 @@ from tuning.sparse import (
     LDLT_DAG_LEAVES_PER_THREAD,
     LDLT_GPU_PREFIX_MIN_FLOPS,
     LDLT_MAILBOX_SPINS,
-    LDLT_MAILBOX_POLL_NS,
     LDLT_WIDE_UPDATE_MIN_RANK,
     LDLT_PACKED_UPDATE_MIN_RANK,
     LDLT_RUN_CHUNK,
@@ -59,13 +70,7 @@ from tuning.sparse import (
     LDLT_MAX_PANEL_COLS,
     LDLT_PIVOT_BLOCK,
     LDLT_SOLVE_STRIPS,
-    LDLT_MIN_PARALLEL_WORK,
-    LDLT_WORK_PER_LANE,
-    LDLT_SOLVE_WORK_PER_LANE,
-    LDLT_TRAILING_WORK_PER_LANE,
     LDLT_BLOCK_MIN_ROWS,
-    LDLT_BLOCK_MIN_WORK,
-    LDLT_PROGRESS_SPIN_NS,
     LDLT_PARALLEL_SOLVE_ENTRIES,
     LDLT_PARALLEL_SOLVE_NODE_ENTRIES,
     LDLT_PARALLEL_FORWARD_WORK,
@@ -1883,6 +1888,7 @@ def _blocked_update_layout[
     first_row: Int,
     end_row: Int,
     scratch: Pointer[Float64, MutUntrackedOrigin],
+    tuning: LDLTRuntimeTuning,
 ):
     # Apply C -= A D Bᵀ, including only the lower triangle. For a sparse
     # update, source rows and target columns use the same index sequence.
@@ -1939,9 +1945,16 @@ def _blocked_update_layout[
                 for j in range(tail_cols, tile_cols):
                     dst[unsafe_offset=j] = 0.0
 
+    var cache_rows: Int
+    comptime if NATIVE_CPU_TUNING:
+        cache_rows = LDLT_NATIVE_CACHE_ROWS
+    else:
+        cache_rows = tuning.cache_rows(
+            rank, 8 * ((col_count + tile_cols - 1) // tile_cols) * b_stride
+        )
     var a_stride = LDLT_TILE_ROWS * rank + 8
-    for base in range(max(first_row, first_col), end_row, LDLT_CACHE_ROWS):
-        var limit = min(end_row, base + LDLT_CACHE_ROWS)
+    for base in range(max(first_row, first_col), end_row, cache_rows):
+        var limit = min(end_row, base + cache_rows)
         var full_row_end = base + ((limit - base) // LDLT_TILE_ROWS) * LDLT_TILE_ROWS
         var tail_rows = limit - full_row_end
         for k in range(rank):
@@ -2040,6 +2053,7 @@ def _blocked_update[
     first_row: Int,
     end_row: Int,
     scratch: Pointer[Float64, MutUntrackedOrigin],
+    tuning: LDLTRuntimeTuning,
 ):
     var columns = end_col - first_col
     var wide_cols = (columns + LDLT_WIDE_TILE_COLS - 1) // LDLT_WIDE_TILE_COLS * LDLT_WIDE_TILE_COLS
@@ -2063,6 +2077,7 @@ def _blocked_update[
             first_row,
             end_row,
             scratch,
+            tuning,
         )
     else:
         _blocked_update_layout[sparse, LDLT_TILE_COLS](
@@ -2079,6 +2094,7 @@ def _blocked_update[
             first_row,
             end_row,
             scratch,
+            tuning,
         )
 
 
@@ -2108,13 +2124,14 @@ def _mailbox_replace(state: Pointer[Int32, MutUntrackedOrigin], value: Int32) ->
 
 
 @always_inline
-def _mailbox_wait(state: Pointer[Int32, MutUntrackedOrigin], expected: Int32):
+def _mailbox_wait(state: Pointer[Int32, MutUntrackedOrigin], expected: Int32, poll_ns: Int):
     comptime if CompilationTarget.is_linux() and CompilationTarget.is_x86():
+        _ = poll_ns
         # Linux x86-64 SYS_futex with FUTEX_WAIT_PRIVATE.
         _ = external_call["syscall", Int](Int(202), state, Int(128), Int(expected), Int(0))
     else:
         var delay = Array[Int, 2](fill=0)
-        delay[1] = LDLT_MAILBOX_POLL_NS
+        delay[1] = poll_ns
         _ = external_call["nanosleep", Int32](Pointer(to=delay[0]), Int(0))
 
 
@@ -2140,14 +2157,16 @@ struct _WorkerSlot(Movable):
     var fn_ptr: _TaskFn
     var argument: Pointer[UInt8, MutUntrackedOrigin]
     var lane: Int
-    var padding: Array[Int, 8]
+    var poll_ns: Int
+    var padding: Array[Int, 7]
 
-    def __init__(out self, lane: Int):
+    def __init__(out self, lane: Int, poll_ns: Int):
         self.signal = _IDLE
         self.fn_ptr = _empty_task
         self.argument = Pointer[UInt8, MutUntrackedOrigin].unsafe_dangling()
         self.lane = lane
-        self.padding = Array[Int, 8](fill=0)
+        self.poll_ns = poll_ns
+        self.padding = Array[Int, 7](fill=0)
 
 
 def _worker_loop(context: Pointer[UInt8, MutUntrackedOrigin]) -> Pointer[UInt8, MutUntrackedOrigin]:
@@ -2162,14 +2181,16 @@ def _worker_loop(context: Pointer[UInt8, MutUntrackedOrigin]) -> Pointer[UInt8, 
         elif signal == _STOP:
             return context
         elif signal == _PARKED or _Mailbox.compare_exchange(state, signal, _PARKED):
-            _mailbox_wait(state, _PARKED)
+            _mailbox_wait(state, _PARKED, slot[].poll_ns)
 
 
 struct _WorkerPool(Movable):
     var slots: Pointer[_WorkerSlot, MutUntrackedOrigin]
     var handles: List[UInt]
+    var poll_ns: Int
 
-    def __init__(out self):
+    def __init__(out self, poll_ns: Int):
+        self.poll_ns = poll_ns
         self.slots = Pointer[_WorkerSlot, MutUntrackedOrigin].unsafe_dangling()
         self.handles = []
 
@@ -2201,7 +2222,7 @@ struct _WorkerPool(Movable):
         var slots = self.slots
         var handles = self.handles.unsafe_ptr()
         for i in range(count):
-            (slots.unsafe_offset(i)).unsafe_write(_WorkerSlot(i + 1))
+            (slots.unsafe_offset(i)).unsafe_write(_WorkerSlot(i + 1, self.poll_ns))
 
         var worker: def(Pointer[UInt8, MutUntrackedOrigin]) thin -> Pointer[
             UInt8, MutUntrackedOrigin
@@ -2263,7 +2284,7 @@ def _join_workers(slots: Pointer[_WorkerSlot, MutUntrackedOrigin], count: Int):
         var expected = _READY
         if _Mailbox.compare_exchange(state, expected, _JOINING):
             while _Mailbox.load[ordering=Ordering.ACQUIRE](state) == _JOINING:
-                _mailbox_wait(state, _JOINING)
+                _mailbox_wait(state, _JOINING, slots[unsafe_offset=i].poll_ns)
 
 
 @always_inline
@@ -2373,8 +2394,9 @@ def _solve_columns(
     row_begin: Int,
     row_end: Int,
 ):
-    for row in range(row_begin, row_end, LDLT_CACHE_ROWS):
-        var height = min(LDLT_CACHE_ROWS, row_end - row)
+    comptime cache_rows = LDLT_NATIVE_CACHE_ROWS if NATIVE_CPU_TUNING else LDLT_CACHE_ROWS
+    for row in range(row_begin, row_end, cache_rows):
+        var height = min(cache_rows, row_end - row)
         for j in range(first, stop):
             var diag = col_start[unsafe_offset=j]
             var pivot = factor[unsafe_offset=diag]
@@ -2446,20 +2468,20 @@ def _init_chunks(threads: Int, width: Int, entries: Int) -> Int:
 
 
 @always_inline
-def _solve_chunks(threads: Int, rows: Int, width: Int) -> Int:
+def _solve_chunks(threads: Int, rows: Int, width: Int, work_per_lane: Int) -> Int:
     return min(
         threads,
-        min(rows // LDLT_SOLVE_ROWS_PER_LANE, rows * width * width // LDLT_SOLVE_WORK_PER_LANE),
+        min(rows // LDLT_SOLVE_ROWS_PER_LANE, rows * width * width // work_per_lane),
     )
 
 
 @always_inline
-def _trailing_chunks(threads: Int, rows: Int, width: Int, trailing: Int) -> Int:
+def _trailing_chunks(threads: Int, rows: Int, width: Int, trailing: Int, work_per_lane: Int) -> Int:
     return min(
         threads,
         min(
             (trailing + LDLT_TILE_COLS - 1) // LDLT_TILE_COLS,
-            2 * rows * width * trailing // LDLT_TRAILING_WORK_PER_LANE,
+            2 * rows * width * trailing // work_per_lane,
         ),
     )
 
@@ -2474,6 +2496,7 @@ def _trailing_update(
     col_end: Int,
     rows: Int,
     scratch: Pointer[Float64, MutUntrackedOrigin],
+    tuning: LDLTRuntimeTuning,
 ):
     _blocked_update[False](
         factor,
@@ -2489,6 +2512,7 @@ def _trailing_update(
         0,
         rows,
         scratch,
+        tuning,
     )
 
 
@@ -2500,6 +2524,7 @@ def _factor_blocked_panel(
     end: Int,
     row_end: Int,
     scratch: Pointer[Float64, MutUntrackedOrigin],
+    tuning: LDLTRuntimeTuning,
 ) -> Int:
     # Factor a small diagonal block, solve its rectangular panel in row
     # tiles, then update the remaining columns with the same GEMM kernel
@@ -2513,7 +2538,9 @@ def _factor_blocked_panel(
         negative += result
         _solve_panel_rows(factor, col_start, first, stop, stop, row_end)
         if stop < end:
-            _trailing_update(factor, col_start, first, stop, 0, end - stop, row_end - stop, scratch)
+            _trailing_update(
+                factor, col_start, first, stop, 0, end - stop, row_end - stop, scratch, tuning
+            )
     return negative
 
 
@@ -2538,8 +2565,8 @@ def _row_bound(
 
 
 @always_inline
-def _incoming_lanes(threads: Int, height: Int, work: Int) -> Int:
-    return max(1, min(threads, min(height // LDLT_ROWS_PER_LANE, work // LDLT_WORK_PER_LANE)))
+def _incoming_lanes(threads: Int, height: Int, work: Int, work_per_lane: Int) -> Int:
+    return max(1, min(threads, min(height // LDLT_ROWS_PER_LANE, work // work_per_lane)))
 
 
 @fieldwise_init
@@ -2571,6 +2598,7 @@ struct _NumericPanels(ImplicitlyCopyable):
     var pack: Pointer[Float64, MutUntrackedOrigin]
     var n: Int
     var max_front: Int
+    var tuning: LDLTRuntimeTuning
 
     def _init_panel_columns(self, col_begin: Int, col_end: Int):
         if col_begin >= col_end:
@@ -2656,6 +2684,7 @@ struct _NumericPanels(ImplicitlyCopyable):
                 end,
                 start + height,
                 self.pack.unsafe_offset(lane * _PACK_WORK),
+                self.tuning,
             )
         return _factor_dense_columns(
             self.factor, self.col_start, self.scale, start, end, start + height
@@ -2754,6 +2783,7 @@ struct _NumericPanels(ImplicitlyCopyable):
                 row_begin,
                 row_end,
                 scratch,
+                self.tuning,
             )
             return
 
@@ -3090,7 +3120,9 @@ def _publish_progress(slot: Pointer[_ActivePanel, MutUntrackedOrigin], value: In
         _mailbox_wake_all(progress)
 
 
-def _await_progress(slot: Pointer[_ActivePanel, MutUntrackedOrigin], needed: Int32) -> Int32:
+def _await_progress(
+    slot: Pointer[_ActivePanel, MutUntrackedOrigin], needed: Int32, tuning: LDLTRuntimeTuning
+) -> Int32:
     # Wait until the diagonal block has finished `needed` pivot blocks or
     # failed, and return its progress. Spin briefly, since the next pivot
     # block usually lands within microseconds, then park on a futex.
@@ -3098,7 +3130,9 @@ def _await_progress(slot: Pointer[_ActivePanel, MutUntrackedOrigin], needed: Int
     var seen = Atomic[Int32].load[ordering=Ordering.ACQUIRE](progress)
     if seen < 0 or seen >= needed:
         return seen
-    var deadline = Int(perf_counter_ns()) + LDLT_PROGRESS_SPIN_NS
+    var deadline = Int(perf_counter_ns()) + ldlt_wait[LDLT_PROGRESS_SPIN_NS](
+        tuning.progress_spin_ns
+    )
     var spins = 0
     while True:
         _spin_pause()
@@ -3114,7 +3148,7 @@ def _await_progress(slot: Pointer[_ActivePanel, MutUntrackedOrigin], needed: Int
         seen = Atomic[Int32].load[ordering=Ordering.SEQUENTIAL](progress)
         if seen >= 0 and seen < needed:
             # Returns at once if progress has moved past `seen`.
-            _mailbox_wait(progress, seen)
+            _mailbox_wait(progress, seen, ldlt_wait[LDLT_MAILBOX_POLL_NS](tuning.mailbox_poll_ns))
         _ = Atomic[Int32].fetch_add[ordering=Ordering.SEQUENTIAL](waiters, Int32(-1))
         seen = Atomic[Int32].load[ordering=Ordering.ACQUIRE](progress)
         if seen < 0 or seen >= needed:
@@ -3170,7 +3204,9 @@ def _dag_run_block(
             done += 1
             _publish_progress(slot, done)
             if stop < end:
-                _trailing_update(factor, col_start, first, stop, 0, end - stop, end - stop, scratch)
+                _trailing_update(
+                    factor, col_start, first, stop, 0, end - stop, end - stop, scratch, view.tuning
+                )
         slot[].block_result = negative
         return
     # An external row block. Pivot block k's solve reads its finished
@@ -3180,7 +3216,7 @@ def _dag_run_block(
     for first in range(start, end, LDLT_PIVOT_BLOCK):
         var stop = min(end, first + LDLT_PIVOT_BLOCK)
         needed += 1
-        if _await_progress(slot, needed) < 0:
+        if _await_progress(slot, needed, view.tuning) < 0:
             return
         _solve_panel_rows(factor, col_start, first, stop, start + lo, start + hi)
         if stop < end:
@@ -3198,6 +3234,7 @@ def _dag_run_block(
                 start + lo - stop,
                 start + hi - stop,
                 scratch,
+                view.tuning,
             )
 
 
@@ -3260,9 +3297,14 @@ def _dag_advance_slot(
         elif stage == _STAGE_UPDATES:
             if view.updates_ptr[unsafe_offset=panel] < view.updates_ptr[unsafe_offset=panel + 1]:
                 var chunks = _incoming_lanes(
-                    slot[].max_lanes, height, view.work[unsafe_offset=panel]
+                    slot[].max_lanes,
+                    height,
+                    view.work[unsafe_offset=panel],
+                    ldlt_work[LDLT_WORK_PER_LANE](view.tuning.work_per_lane),
                 )
-                if chunks > 1 and view.work[unsafe_offset=panel] >= LDLT_MIN_PARALLEL_WORK:
+                if chunks > 1 and view.work[unsafe_offset=panel] >= ldlt_work[
+                    LDLT_MIN_PARALLEL_WORK
+                ](view.tuning.min_parallel_work):
                     _dag_publish_phase(dag, slot, _PHASE_UPDATES, chunks)
                     return
                 view.apply_updates(panel, start, 0, height, slot[].local, lane)
@@ -3291,12 +3333,26 @@ def _dag_advance_slot(
             # has columns. Splitting it would not pay; it stays here.
             _solve_panel_rows(factor, col_start, first, stop, stop, row_end)
             if stop < end:
-                var chunks = _trailing_chunks(threads, row_end - stop, stop - first, end - stop)
+                var chunks = _trailing_chunks(
+                    threads,
+                    row_end - stop,
+                    stop - first,
+                    end - stop,
+                    ldlt_work[LDLT_TRAILING_WORK_PER_LANE](view.tuning.trailing_work_per_lane),
+                )
                 if chunks > 1:
                     _dag_publish_phase(dag, slot, _PHASE_TRAIL, chunks)
                     return
                 _trailing_update(
-                    factor, col_start, first, stop, 0, end - stop, row_end - stop, scratch
+                    factor,
+                    col_start,
+                    first,
+                    stop,
+                    0,
+                    end - stop,
+                    row_end - stop,
+                    scratch,
+                    view.tuning,
                 )
             slot[].first = stop
         elif stage == _STAGE_TRAILED:
@@ -3356,6 +3412,7 @@ def _dag_try_claim_chunk(
                     trailing * (chunk + 1) // chunks,
                     start + height - slot[].stop,
                     view.pack.unsafe_offset(lane * _PACK_WORK),
+                    view.tuning,
                 )
             var left = Atomic[Int32].fetch_add[ordering=Ordering.ACQUIRE_RELEASE](
                 Pointer(to=slot[].remaining_done), Int32(-1)
@@ -3523,7 +3580,11 @@ def _dag_worker(context: Pointer[UInt8, MutUntrackedOrigin], lane: Int):
             and Atomic[Int32].load[ordering=Ordering.ACQUIRE](Pointer(to=dag[].failed)) == 0
             and Atomic[Int32].load[ordering=Ordering.ACQUIRE](Pointer(to=dag[].remaining_nodes)) > 0
         ):
-            _mailbox_wait(Pointer(to=dag[].epoch), ep)
+            _mailbox_wait(
+                Pointer(to=dag[].epoch),
+                ep,
+                ldlt_wait[LDLT_MAILBOX_POLL_NS](dag[].view.tuning.mailbox_poll_ns),
+            )
         _ = Atomic[Int32].fetch_add[ordering=Ordering.SEQUENTIAL](
             Pointer(to=dag[].waiters), Int32(-1)
         )
@@ -3625,6 +3686,7 @@ struct _SolveState:
     var remaining: Int32
     var epoch: Int32
     var waiters: Int32
+    var poll_ns: Int
     var pad: Array[Int, 8]
 
     def __init__(
@@ -3645,6 +3707,7 @@ struct _SolveState:
         children: Pointer[Int32, MutUntrackedOrigin],
         stack: Pointer[Int32, MutUntrackedOrigin],
         num_nodes: Int,
+        poll_ns: Int,
     ):
         self.factor = factor
         self.col_start = col_start
@@ -3666,6 +3729,7 @@ struct _SolveState:
         self.remaining = Int32(num_nodes)
         self.epoch = 0
         self.waiters = 0
+        self.poll_ns = poll_ns
         self.pad = Array[Int, 8](fill=0)
 
 
@@ -3704,7 +3768,7 @@ def _solve_worker(context: Pointer[UInt8, MutUntrackedOrigin], lane: Int):
                 Atomic[Int32].load[ordering=Ordering.SEQUENTIAL](epoch) == seen
                 and Atomic[Int32].load[ordering=Ordering.ACQUIRE](remaining) > 0
             ):
-                _mailbox_wait(epoch, seen)
+                _mailbox_wait(epoch, seen, state[].poll_ns)
             _ = Atomic[Int32].fetch_add[ordering=Ordering.SEQUENTIAL](
                 Pointer(to=state[].waiters), Int32(-1)
             )
@@ -3978,6 +4042,7 @@ struct _ForwardState:
     var remaining: Int32
     var epoch: Int32
     var waiters: Int32
+    var poll_ns: Int
     var pad: Array[Int, 8]
 
     def __init__(
@@ -4004,6 +4069,7 @@ struct _ForwardState:
         deps: Pointer[Int32, MutUntrackedOrigin],
         stack: Pointer[Int32, MutUntrackedOrigin],
         num_dag: Int,
+        poll_ns: Int,
     ):
         self.factor = factor
         self.col_start = col_start
@@ -4032,6 +4098,7 @@ struct _ForwardState:
         self.remaining = Int32(num_dag)
         self.epoch = 0
         self.waiters = 0
+        self.poll_ns = poll_ns
         self.pad = Array[Int, 8](fill=0)
 
 
@@ -4071,7 +4138,7 @@ def _forward_worker(context: Pointer[UInt8, MutUntrackedOrigin], lane: Int):
                 Atomic[Int32].load[ordering=Ordering.SEQUENTIAL](epoch) == seen
                 and Atomic[Int32].load[ordering=Ordering.ACQUIRE](remaining) > 0
             ):
-                _mailbox_wait(epoch, seen)
+                _mailbox_wait(epoch, seen, state[].poll_ns)
             _ = Atomic[Int32].fetch_add[ordering=Ordering.SEQUENTIAL](
                 Pointer(to=state[].waiters), Int32(-1)
             )
@@ -4208,6 +4275,7 @@ def _forward_worker(context: Pointer[UInt8, MutUntrackedOrigin], lane: Int):
 
 struct SparseLDLT(GpuTrialTimer, Movable):
     var _order: List[Int]
+    var _tuning: LDLTRuntimeTuning
     var _parent: List[Int]
     var _upper: _Graph
     var _upper_input: _Offsets
@@ -4293,7 +4361,8 @@ struct SparseLDLT(GpuTrialTimer, Movable):
     def __init__(out self, threads: Int = 0):
         self._threads = max(1, num_performance_cores() if threads == 0 else threads)
         self._active_threads = 1
-        self._pool = _WorkerPool()
+        self._tuning = LDLTRuntimeTuning.from_environment()
+        self._pool = _WorkerPool(ldlt_wait[LDLT_MAILBOX_POLL_NS](self._tuning.mailbox_poll_ns))
         self._order = []
         self._parent = []
         self._upper = _Graph(0, 0)
@@ -4525,7 +4594,9 @@ struct SparseLDLT(GpuTrialTimer, Movable):
             if mode != SparseFactorMode.Supernodal:
                 raise Error("GPU LDLT requires supernodal factorization")
         if mode == SparseFactorMode.Supernodal:
-            if n >= LDLT_PARALLEL_FACTOR_MIN_ORDER and self._flops >= LDLT_MIN_PARALLEL_WORK:
+            if n >= LDLT_PARALLEL_FACTOR_MIN_ORDER and self._flops >= ldlt_work[
+                LDLT_MIN_PARALLEL_WORK
+            ](self._tuning.min_parallel_work):
                 self._active_threads = self._threads
             self._factor_threads = self._active_threads
             self._factor_teams.append(self._factor_threads)
@@ -5053,8 +5124,15 @@ struct SparseLDLT(GpuTrialTimer, Movable):
             var has_updates = self._updates_ptr[s] < self._updates_ptr[s + 1]
             var multi_updates = (
                 has_updates
-                and self._panel_work[s] >= LDLT_MIN_PARALLEL_WORK
-                and _incoming_lanes(max_lanes, height, self._panel_work[s]) > 1
+                and self._panel_work[s]
+                >= ldlt_work[LDLT_MIN_PARALLEL_WORK](self._tuning.min_parallel_work)
+                and _incoming_lanes(
+                    max_lanes,
+                    height,
+                    self._panel_work[s],
+                    ldlt_work[LDLT_WORK_PER_LANE](self._tuning.work_per_lane),
+                )
+                > 1
             )
             var threads = self._active_threads
             var multi_init = _init_chunks(threads, width, panel_entries) > 1
@@ -5063,8 +5141,20 @@ struct SparseLDLT(GpuTrialTimer, Movable):
                 # The first pivot block has the largest solve and trailing update.
                 var rows = height - LDLT_PIVOT_BLOCK
                 multi_factor = (
-                    _solve_chunks(threads, rows, LDLT_PIVOT_BLOCK) > 1
-                    or _trailing_chunks(threads, rows, LDLT_PIVOT_BLOCK, width - LDLT_PIVOT_BLOCK)
+                    _solve_chunks(
+                        threads,
+                        rows,
+                        LDLT_PIVOT_BLOCK,
+                        ldlt_work[LDLT_SOLVE_WORK_PER_LANE](self._tuning.solve_work_per_lane),
+                    )
+                    > 1
+                    or _trailing_chunks(
+                        threads,
+                        rows,
+                        LDLT_PIVOT_BLOCK,
+                        width - LDLT_PIVOT_BLOCK,
+                        ldlt_work[LDLT_TRAILING_WORK_PER_LANE](self._tuning.trailing_work_per_lane),
+                    )
                     > 1
                 )
             if multi_updates or multi_init or multi_factor:
@@ -5356,7 +5446,10 @@ struct SparseLDLT(GpuTrialTimer, Movable):
                     1,
                     min(
                         lanes[s],
-                        min(total // LDLT_BLOCK_MIN_WORK, (height - width) // LDLT_BLOCK_MIN_ROWS),
+                        min(
+                            total // ldlt_work[LDLT_BLOCK_MIN_WORK](self._tuning.block_min_work),
+                            (height - width) // LDLT_BLOCK_MIN_ROWS,
+                        ),
                     ),
                 )
                 # Every external block waits for the diagonal block, so split
@@ -5590,7 +5683,12 @@ struct SparseLDLT(GpuTrialTimer, Movable):
             var height = width + row_ptr[unsafe_offset=s + 1] - row_ptr[unsafe_offset=s]
             var first_update = self._updates_ptr[s]
             var end_update = self._updates_ptr[s + 1]
-            var lanes = _incoming_lanes(self._dag_lanes[u], height, self._panel_work[s])
+            var lanes = _incoming_lanes(
+                self._dag_lanes[u],
+                height,
+                self._panel_work[s],
+                ldlt_work[LDLT_WORK_PER_LANE](self._tuning.work_per_lane),
+            )
             if lanes == 1 or first_update == end_update:
                 continue
             for j in range(start, end):
@@ -5674,6 +5772,7 @@ struct SparseLDLT(GpuTrialTimer, Movable):
             unsafe_untrack(self._pack.unsafe_ptr()),
             len(self._order),
             self._max_front,
+            self._tuning,
         )
         self._row_block_tasks = 0
         if self._active_threads == 1:
@@ -5892,6 +5991,7 @@ struct SparseLDLT(GpuTrialTimer, Movable):
             unsafe_untrack(self._forward_deps.unsafe_ptr()),
             unsafe_untrack(self._forward_stack.unsafe_ptr()),
             num_dag,
+            ldlt_wait[LDLT_MAILBOX_POLL_NS](self._tuning.mailbox_poll_ns),
         )
         for u in range(num_dag):
             var children = self._dag_child_ptr[u + 1] - self._dag_child_ptr[u]
@@ -5926,6 +6026,7 @@ struct SparseLDLT(GpuTrialTimer, Movable):
             unsafe_untrack(self._dag_children.unsafe_ptr()),
             unsafe_untrack(self._solve_stack.unsafe_ptr()),
             num_dag,
+            ldlt_wait[LDLT_MAILBOX_POLL_NS](self._tuning.mailbox_poll_ns),
         )
         for u in range(num_dag):
             if self._dag_parent[u] < 0:

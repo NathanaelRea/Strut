@@ -1,4 +1,9 @@
 from tuning.sparse import (
+    LDLTRuntimeTuning,
+    LDLT_CACHE_ROWS,
+    LDLT_MAILBOX_POLL_NS,
+    LDLT_MIN_PARALLEL_WORK,
+    LDLT_PROGRESS_SPIN_NS,
     LDLT_PIVOT_BLOCK,
     LDLT_TILE_ROWS,
 )
@@ -641,7 +646,7 @@ def _progress_task(context: Pointer[UInt8, MutUntrackedOrigin], lane: Int):
     # A row block waiting for each pivot block in turn.
     var last = Int32(0)
     for needed in range(1, probe[].steps + 1):
-        last = _await_progress(slot, Int32(needed))
+        last = _await_progress(slot, Int32(needed), LDLTRuntimeTuning())
         if last >= 0 and last < Int32(needed):
             _ = Atomic[Int32].fetch_add(Pointer(to=probe[].early), Int32(1))
         if last < 0:
@@ -657,7 +662,7 @@ def test_row_block_waits_park_and_wake() raises:
     # blocks, and a failed pivot (-1) must release all of them. A lost
     # wake-up hangs this test.
     for threads in [2, 4, 8]:
-        var pool = _WorkerPool()
+        var pool = _WorkerPool(LDLT_MAILBOX_POLL_NS)
         pool.start(threads)
         for fail_at in [0, 3]:
             var panel = _ActivePanel()
@@ -954,7 +959,29 @@ def _tile_row_map(rows: Int, overlap: Int) -> List[Int32]:
     return mapped^
 
 
+def test_runtime_tuning_scales_work_and_waits() raises:
+    var fallback = LDLTRuntimeTuning()
+    assert_equal(fallback.cache_rows(192), LDLT_CACHE_ROWS)
+    assert_equal(fallback.min_parallel_work, LDLT_MIN_PARALLEL_WORK)
+    assert_equal(fallback.progress_spin_ns, LDLT_PROGRESS_SPIN_NS)
+    assert_equal(fallback.mailbox_poll_ns, LDLT_MAILBOX_POLL_NS)
+    var tuned = LDLTRuntimeTuning(32 * 1024, 0, 50, 200)
+    assert_equal(tuned.min_parallel_work, LDLT_MIN_PARALLEL_WORK // 2)
+    assert_equal(tuned.progress_spin_ns, LDLT_PROGRESS_SPIN_NS * 2)
+    assert_equal(tuned.mailbox_poll_ns, LDLT_MAILBOX_POLL_NS * 2)
+    assert_equal(tuned.cache_rows(192, 32 * 1024), LDLT_TILE_ROWS)
+    assert_equal(tuned.cache_rows(6), LDLT_CACHE_ROWS)
+    var override = LDLTRuntimeTuning(32 * 1024, 2 * LDLT_TILE_ROWS + 1)
+    assert_equal(override.cache_rows(192, 32 * 1024), 2 * LDLT_TILE_ROWS)
+
+
 def test_tile_paths_match_scalar_update() raises:
+    _check_tile_paths(LDLTRuntimeTuning())
+    _check_tile_paths(LDLTRuntimeTuning(32 * 1024))
+    _check_tile_paths(LDLTRuntimeTuning(0, LDLT_TILE_ROWS))
+
+
+def _check_tile_paths(tuning: LDLTRuntimeTuning) raises:
     # Blocked updates send each tile down one path: in-place vectors for
     # contiguous rows, up to three masked runs per half, a gather and
     # scatter for more runs, and masked edge tiles at the diagonal, at the
@@ -1010,6 +1037,7 @@ def test_tile_paths_match_scalar_update() raises:
                 first_row,
                 end_row,
                 work,
+                tuning,
             )
             _update_reference[True](
                 expected,
@@ -1060,6 +1088,7 @@ def test_tile_paths_match_scalar_update() raises:
                 parts[4 * s + 2],
                 parts[4 * s + 3],
                 work,
+                tuning,
             )
             _update_reference[False](
                 expected,

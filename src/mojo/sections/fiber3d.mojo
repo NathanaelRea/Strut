@@ -21,7 +21,7 @@ from sections.thermal_profile2d import ThermalProfile2d
 from sections.nd_fiber import NDFiberSection, SectionMatrix
 from elements.beam_integration import BeamPointQuadrature
 from elements.mixed_beam_section import MixedPointSection
-from solver.threads import element_worker_count
+from solver.threads import element_worker_count, positive_hint
 from sections.patch_cells import (
     circ_cell_area_and_centroid,
     circ_layer_effective_angles,
@@ -1046,6 +1046,9 @@ def fiber_history_parse_cache_size(raw: StringSpan) -> Int:
 
 
 def fiber_history_cache_bytes() -> Int:
+    var detected = positive_hint["STRUT_L3_BYTES", 1 << 40](0)
+    if detected > 0:
+        return detected
     try:
         with open("/sys/devices/system/cpu/cpu0/cache/index3/size", "r") as cache:
             var raw = cache.read()

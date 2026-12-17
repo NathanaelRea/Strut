@@ -32,6 +32,7 @@ def machine(tmp_path, monkeypatch):
         "STRUT_GPU_FIBERS",
         "STRUT_GPU_STEEL",
         "STRUT_GPU_CALIBRATE",
+        calibration.resources.GPU_POOL_ENV,
     ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("STRUT_THREADS", "8")
@@ -321,25 +322,15 @@ def test_one_cpu_avoids_gpu_split_probes(machine, monkeypatch):
 
 def test_affinity_and_cgroup_limit(machine, monkeypatch):
     monkeypatch.delenv("STRUT_THREADS")
-    monkeypatch.setattr(calibration.os, "sched_getaffinity", lambda _: set(range(16)))
-
-    def read(path):
-        if path.name == "cgroup":
-            return "0::/parent/leaf"
-        if path.name == "cpu.max":
-            return "610000 100000" if path.parent.name == "parent" else "max 100000"
-        return ""
-
-    monkeypatch.setattr(calibration, "_read", read)
+    profile = {
+        "logical_cpus": list(range(16)),
+        "physical_cores": 8,
+        "cpu_quota": 6.1,
+    }
+    monkeypatch.setattr(calibration, "hardware_profile", lambda: profile)
     assert calibration._candidates() == [6]
 
-    def sibling_list(path):
-        if path.name == "thread_siblings_list":
-            cpu = int(path.parents[1].name[3:]) % 8
-            return f"{cpu},{cpu + 8}"
-        return ""
-
-    monkeypatch.setattr(calibration, "_read", sibling_list)
+    profile["cpu_quota"] = None
     assert calibration._candidates() == [6, 8, 10, 12, 14, 16]
 
 
@@ -414,3 +405,30 @@ def test_build_uses_shared_defaults_and_refreshes_changes(tmp_path):
     policy.write_text(json.dumps(data))
     with pytest.raises(ValueError, match="HYBRID_PREFIX_PERCENTAGES"):
         calibration_module(policy, target.parent)
+
+
+def test_tree_workers_cover_distant_candidates_within_safe_bound():
+    assert calibration._tree_workers(6, [2, 4, 6, 8, 10, 12, 14]) == "6,2,4,8,10,12"
+    assert calibration._tree_workers(1, [1, 2, 3]) == "1"
+
+
+def test_pool_changes_invalidate_calibration_by_budget_class(machine, monkeypatch):
+    variable = calibration.resources.GPU_POOL_ENV
+    monkeypatch.setenv(variable, str(512 << 20))
+    assert machine.apply() == "measured"
+    assert machine.calls[0][1][variable] == str(512 << 20)
+    monkeypatch.setenv(variable, str(520 << 20))
+    assert machine.apply() == "cached"
+    monkeypatch.setenv(variable, str(640 << 20))
+    assert machine.apply() == "measured"
+
+
+def test_gpu_pool_override_cannot_bypass_guard(monkeypatch):
+    variable = calibration.resources.GPU_POOL_ENV
+    monkeypatch.setenv(variable, str(4 << 30))
+    assert calibration.resources.capped_gpu_pool_bytes(2 << 30) == 2 << 30
+    monkeypatch.setenv(variable, str(512 << 20))
+    assert calibration.resources.capped_gpu_pool_bytes(2 << 30) == 512 << 20
+    monkeypatch.setenv(variable, "0")
+    with pytest.raises(ValueError, match="positive byte count"):
+        calibration.resources.capped_gpu_pool_bytes(2 << 30)

@@ -18,6 +18,8 @@ Install the engine and GUI on Linux x86-64 with AVX2, or follow the [Windows set
 uv tool install strut-fea
 ```
 
+The wheel runs immediately without a compiler. Strut selects the bundled x86-64-v3 or x86-64-v4 solver for your CPU. The CLI and Python API share the same library. Run `strut calibrate` if you want to measure scheduling and memory performance on your machine.
+
 For experimental GPU acceleration, see [installing the GPU extra](docs/gpu.md#install-the-optional-gpu-toolchain).
 
 ## Quick start
@@ -65,7 +67,7 @@ Strut is experimental. Validate results against a known solution before relying 
 
 ## Performance
 
-[Tuning guide](src/mojo/tuning/README.md) covers solver thresholds, shared CPU/GPU calibration defaults, resource limits, GUI settings and benchmark policy. Measured calibration results stay in the local GPU cache, normally under `~/.cache/strut/gpu/`.
+Run `strut optimize --show` to inspect CPU detection and cached settings. The [tuning guide](src/mojo/tuning/README.md) explains calibration, local builds and solver defaults.
 
 <!-- readme-benchmark-performance:start -->
 On a 162,624-DOF tower, 10 gravity steps and 0.6 seconds of shaking took **8.96 seconds** on 8 threads versus **1,093.9 seconds** in OpenSees. The experimental CPU + GPU solver [Strut Hybrid](docs/gpu.md) took **7.28 seconds** with a Radeon RX 9070 XT, 8 CPU workers for assembly and 12 for factorization. At tight tolerances, the tower and both frame models [matched OpenSees within 10 parts per million](benchmark/README.md#do-the-large-models-match-opensees).

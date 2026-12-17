@@ -19,7 +19,10 @@ _REQUIRED_FLAGS = (
 )
 
 
-def missing_cpu_flags(cpuinfo: str) -> list[str]:
+_V4_FLAGS = frozenset(("avx512f", "avx512bw", "avx512cd", "avx512dq", "avx512vl"))
+
+
+def _common_flags(cpuinfo: str) -> set[str]:
     processors = []
     for line in cpuinfo.splitlines():
         key, _, value = line.partition(":")
@@ -29,7 +32,11 @@ def missing_cpu_flags(cpuinfo: str) -> list[str]:
                 flags.add("lzcnt")
             processors.append(flags)
 
-    common_flags = set.intersection(*processors) if processors else set()
+    return set.intersection(*processors) if processors else set()
+
+
+def missing_cpu_flags(cpuinfo: str) -> list[str]:
+    common_flags = _common_flags(cpuinfo)
     return [
         "lzcnt/abm" if flag == "lzcnt" else flag
         for flag in _REQUIRED_FLAGS
@@ -56,3 +63,24 @@ def check_cpu() -> None:
             f"Missing CPU flags: {', '.join(missing)}. "
             "Some WSL2 setups hide AVX2. Check with `grep avx2 /proc/cpuinfo`."
         )
+
+
+def bundled_directory(package: Path, *, gpu: bool = False) -> Path:
+    v4 = package / "v4"
+    if (
+        gpu
+        or sys.platform != "linux"
+        or platform.machine() != "x86_64"
+        or not (v4 / "_native.so").is_file()
+        or not os.access(v4 / "strut", os.X_OK)
+    ):
+        return package
+    try:
+        flags = _common_flags(_CPUINFO.read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        return package
+    # Linux exposes AVX-512 flags when the kernel supports its extended state.
+    # Requiring the full set on all processors also covers later migration.
+    return (
+        v4 if _V4_FLAGS.issubset(flags) and set(_REQUIRED_FLAGS) <= flags else package
+    )

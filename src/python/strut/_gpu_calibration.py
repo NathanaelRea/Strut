@@ -18,6 +18,9 @@ from pathlib import Path
 from statistics import geometric_mean, median
 from types import SimpleNamespace
 
+from . import _resources as resources
+from ._hardware import hardware_profile
+
 
 def _calibration_defaults(package: Path) -> SimpleNamespace:
     """Use the same defaults as the solver build, in a wheel or checkout."""
@@ -33,7 +36,7 @@ FAMILIES = ("steel02", "concrete01", "concrete02", "shell")
 # A floor the solver never reaches, so the family stays on the CPU.
 NO_WIN = tuning.GPU_FIBER_MAX_SLOTS + 1
 FLOORS = (*FAMILIES, "overlap")
-_CACHE_FORMAT = 6
+_CACHE_FORMAT = 7
 _WORKERS = "STRUT_GPU_WORKERS"
 _PREFIX = "STRUT_GPU_TUNED_PREFIX"
 _TREE = "STRUT_GPU_TREE_CACHE"
@@ -130,44 +133,17 @@ def _read(path: Path) -> str:
         return ""
 
 
-def _cpu_limit() -> int:
-    """Respect Linux affinity and any tighter cgroup v2 CPU quota."""
-    limit = len(os.sched_getaffinity(0))
-    root = Path("/sys/fs/cgroup")
-    relative = next(
-        (
-            line[3:]
-            for line in _read(Path("/proc/self/cgroup")).splitlines()
-            if line.startswith("0::")
-        ),
-        "/",
-    )
-    path = root / relative.lstrip("/")
-    if ".." in path.parts:
-        path = root
-    while True:
-        values = _read(path / "cpu.max").split()
-        if len(values) == 2 and all(v.isdecimal() for v in values) and int(values[1]):
-            limit = min(limit, max(1, int(values[0]) // int(values[1])))
-        if path == root:
-            return max(1, limit)
-        path = path.parent
-
-
 def _candidates() -> list[int]:
     if explicit := os.getenv("STRUT_THREADS"):
         workers = int(explicit)
         if workers < 1:
             raise ValueError("STRUT_THREADS must be positive")
         return [workers]
-    limit = _cpu_limit()
-    topology = Path("/sys/devices/system/cpu")
-    cores = len(
-        {
-            _read(topology / f"cpu{i}/topology/thread_siblings_list") or str(i)
-            for i in os.sched_getaffinity(0)
-        }
-    )
+    profile = hardware_profile()
+    limit = len(profile["logical_cpus"])
+    if profile["cpu_quota"] is not None:
+        limit = min(limit, max(1, int(profile["cpu_quota"])))
+    cores = profile["physical_cores"] or len(profile["logical_cpus"])
     return sorted(
         {
             min(limit, max(1, round(cores * ratio)))
@@ -309,14 +285,23 @@ def _tune(
 
 
 def _tree_workers(workers: int, candidates: list[int]) -> str:
-    ordered = sorted(candidates)
-    index = ordered.index(workers)
-    radius = tuning.HYBRID_TREE_NEIGHBORS_PER_SIDE
-    neighbors = (
-        ordered[max(0, index - radius) : index]
-        + ordered[index + 1 : index + 1 + radius]
+    # The CPU-only winner seeds the per-tree search. Changing the split can
+    # change the optimal team, so try all bounded teams from the coarse sweep.
+    if workers == 1:
+        return "1"
+    return ",".join(
+        map(
+            str,
+            [
+                workers,
+                *(
+                    n
+                    for n in sorted(candidates)
+                    if 2 <= n <= 2 * workers and n != workers
+                ),
+            ],
+        )
     )
-    return ",".join(map(str, [workers, *neighbors]))
 
 
 def _machine(host: Path) -> dict:
@@ -338,7 +323,6 @@ def _machine(host: Path) -> dict:
         # Policy changes can select a different plan with the same binary.
         "tuning": {
             "worker_slack": tuning.HYBRID_WORKER_SLACK,
-            "tree_neighbors": tuning.HYBRID_TREE_NEIGHBORS_PER_SIDE,
             "prefix_percentages": list(tuning.HYBRID_PREFIX_PERCENTAGES),
             "min_speedup": tuning.GPU_MIN_SPEEDUP,
             "shell_min_speedup": tuning.GPU_SHELL_MIN_SPEEDUP,
@@ -352,6 +336,7 @@ def _machine(host: Path) -> dict:
         "threads": os.environ.get("STRUT_THREADS", ""),
         "candidates": _candidates(),
         "gpus": sorted(gpus),
+        "pool": resources.gpu_pool_class(),
         "visible": {name: os.environ.get(name, "") for name in _VISIBLE_DEVICES},
     }
 
@@ -417,6 +402,8 @@ def calibrate(plugin: Path | None, host: Path) -> tuple[dict, str]:
         )
         stale = {env_name(family) for family in FLOORS}
         env = {name: value for name, value in os.environ.items() if name not in stale}
+        if machine["pool"] is not None:
+            env[resources.GPU_POOL_ENV] = str(machine["pool"])
         if plugin is not None:
             env["STRUT_GPU_LIBRARY"] = str(plugin)
         workers, share, trials, bandwidth = _tune(host, env, machine["candidates"])

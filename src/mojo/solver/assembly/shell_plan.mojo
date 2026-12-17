@@ -1,6 +1,7 @@
 """Resident ConcreteS and Steel02 states for complete fixed-frame ShellMITC4 sweeps."""
 
-from tuning.gpu import GPU_SHELL_BUDGET_BYTES
+from calibration_defaults import GPU_FIBER_MAX_SLOTS
+from tuning.gpu import GPU_SHELL_BUDGET_BYTES, gpu_material_budget_bytes
 from std.collections import Array, List
 from std.os import abort, getenv
 from elements.shell4 import shell4_dot_row, SHELL4_POINT_SIZE
@@ -39,7 +40,18 @@ struct ShellPlan(Movable):
         if not raw:
             return False
         var floor = atol(StringSpan(raw))
-        return floor > 0 and count >= floor
+        return floor > 0 and floor != GPU_FIBER_MAX_SLOTS + 1 and count >= floor
+
+    @staticmethod
+    def fits(count: Int, groups: Int, nc: Int, nr: Int, budget: Int) -> Bool:
+        var table_bytes = groups * (8 + 8 * CONCRETE_INPUT_FIELDS * nc + 152 * nr)
+        var point_bytes = 40 * nc + 76 * nr + 364
+        return (
+            count > 0
+            and count <= 2_147_483_647 // max(1, max(nc, nr))
+            and table_bytes <= budget
+            and count <= (budget - table_bytes) // point_bytes
+        )
 
     def active(self) -> Bool:
         return Bool(self.device)
@@ -55,6 +67,7 @@ struct ShellPlan(Movable):
         sections: List[LayeredShellSectionDef],
         definitions: List[UniMaterialDef],
         points: Int = 4,
+        budget_override: Optional[Int] = None,
     ) raises:
         var indices = List[Int](length=len(sections), fill=-1)
         var used = List[Int]()
@@ -92,7 +105,10 @@ struct ShellPlan(Movable):
                 groups.append(Int32(indices[sid]))
         # Include padding and the response and strain buffers in the device budget.
         var count = len(groups)
-        if count == 0 or count * (40 * nc + 76 * nr + 360) > GPU_SHELL_BUDGET_BYTES:
+        var budget = budget_override.or_else(
+            gpu_material_budget_bytes().or_else(GPU_SHELL_BUDGET_BYTES)
+        )
+        if not Self.fits(count, len(used), nc, nr, budget):
             return
         var concrete = List[Float64]()
         var rebar = List[Float64]()

@@ -11,6 +11,7 @@ from solver.run_case.input_types import parse_case_input_native_from_source
 
 from std.pathlib import Path
 from std.sys.arg import argv
+from sections.hinge_expression import enable_cli_hinge_expressions
 from std.time import perf_counter_ns
 
 from json_native import JsonValueTag
@@ -25,8 +26,8 @@ from frontends.tcl.session import run_tcl_session_script
 from std.ffi import external_call
 from strut_gpu import require_gpu_backend
 from solver.fiber_calibration import calibrate_gpu
-from solver.hybrid_calibration import calibrate_bandwidth, calibrate_hybrid
-from solver.shell_calibration import calibrate_shells
+from solver.hybrid_calibration import calibrate_bandwidth, calibrate_hybrid, calibrate_dispatch
+from solver.shell_calibration import calibrate_shells, calibrate_cpu_shells
 from engine_api import submit_case, run_session_stdio, CaseInput
 from solver.run_case.precheck import precheck_case_input_native, precheck_typed_case
 from solver.run_case.recorder_sink import RecorderStageCallback, RecorderStageContext
@@ -60,14 +61,22 @@ def usage() -> String:
 
 
 def main():
+    var args = List[String]()
+    for arg in argv():
+        args.append(String(arg))
+    invoke_cli(args)
+
+
+def invoke_cli(args: List[String]):
     try:
-        run_cli()
+        comptime if get_defined_string["STRUT_SHARED_SOLVER", "0"]() == "1":
+            enable_cli_hinge_expressions()
+        run_cli(args)
     except error:
         cli_error(String(error))
 
 
-def run_cli() raises:
-    var args = argv()
+def run_cli(args: List[String]) raises:
     if len(args) == 1:
         cli_error(usage(), 2)
     if len(args) == 2 and (args[1] == "--help" or args[1] == "-h"):
@@ -96,6 +105,10 @@ def run_cli() raises:
         if args[1] == "--calibrate-hybrid-bridge":
             calibrate_hybrid(HYBRID_BRIDGE)
             return
+        if args[1] == "--calibrate-cpu-shells":
+            calibrate_cpu_shells()
+            calibrate_dispatch()
+            return
         if args[1] == "--calibrate-bandwidth":
             calibrate_bandwidth()
             return
@@ -118,7 +131,7 @@ def run_cli() raises:
         session,
         backend_option,
         explain_backend,
-    ) = parse_args()
+    ) = parse_args(args)
     var backend = resolve_analysis_backend(backend_option)
     var dump_path = arg_value(args, "--dump-case-input")
     var recorder_path = arg_value(args, "--dump-recorders")

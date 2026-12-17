@@ -1,4 +1,4 @@
-"""Check the installed solver and GUI without Mojo or frontend build tools."""
+"""Check the installed solver and GUI without the Mojo SDK or frontend tools."""
 
 import argparse
 import json
@@ -120,7 +120,7 @@ def main():
     parser.add_argument("launcher", type=Path, nargs="?")
     args = parser.parse_args()
     if find_spec("mojo") is not None:
-        raise RuntimeError("Run the wheel smoke test in an environment without Mojo")
+        raise RuntimeError("Run the wheel smoke test without Mojo")
 
     import strut.opensees as ops
 

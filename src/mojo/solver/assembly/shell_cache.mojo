@@ -13,7 +13,7 @@ from tuning.assembly import (
 )
 from materials.asd_concrete_3d import asd_characteristic_length
 from solver.parallel import unsafe_untrack, strut_parallelize
-from solver.threads import element_worker_count
+from solver.threads import element_worker_count, positive_hint
 
 from elements.shell_mitc9 import (
     SHELL9_DOFS,
@@ -482,7 +482,7 @@ struct ShellAssemblyCache(Movable):
             matrix_size,
             max_dofs,
             max_dofs + SHELL4_SCRATCH_SIZE,
-            SHELL_MINIMUM_WORK,
+            positive_hint["STRUT_SHELL_MIN_WORK", 1 << 20](SHELL_MINIMUM_WORK),
         )
 
         var layer_offset = 0
