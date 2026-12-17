@@ -3981,8 +3981,19 @@ deformation would need the tangent at assignment time.
   segfaults at both rank counts and SP reports too few elements to
   partition at two ranks after segfaulting at one rank. The pinned
   serial binary rejects the Mumps system before these solves.
+- **MegaTall probe** With the pinned 3.8.0 OpenSeesSP package on Linux,
+  eight MPI ranks and one BLAS thread per rank, the grouped
+  `megatall_model1_40steps_umfpack` Tcl input with `system Mumps`
+  partitioned successfully. Rank 0 then segfaulted on the first gravity
+  solve in `MumpsParallelSolver::initializeMumps()`
+  (`SRC/system_of_eqn/linearSOE/mumps/MumpsParallelSolver.cpp:75`).
+  Both Plain and RCM failed. With RCM, removing all recorders also failed,
+  including with `-ICNTL7 0`. The separate DriftRecorder warning comes from
+  `SRC/recorder/DriftRecorder.cpp:341,403`. These observations do not
+  establish whether the fault is in OpenSees or its linked libraries.
 - **Strut** The unchanged example drivers are catalogued without a reference
-  baseline.
+  baseline. MegaTall uses the serial OpenSees executable with threaded BLAS
+  for its eight-core comparison.
 - **Cases** `opensees_source_largesp_example`,
   `opensees_source_parallelmodelmp_examplemp`,
   `opensees_source_parallelmodelmp_examplesp`, and

@@ -566,14 +566,19 @@ numbering can vary with the model and hardware.
 UmfPack orders the equations internally.
 On this tower, starting from Plain reduced the work in the first gravity
 factorization from 172.5 to 136.7 billion floating-point operations compared
-with RCM. Both runs keep the same
-integration scheme, convergence tests, tolerances and fallback algorithms.
+with RCM. Both runs keep the same integration scheme, convergence tests,
+tolerances and fallback algorithms.
 
 The core labels refer to the configured CPU thread limits. The runner sets
 both `OMP_NUM_THREADS` and `OPENBLAS_NUM_THREADS` for OpenSees. This is
 the serial OpenSees executable with threaded BLAS. The OS schedules the
 threads without CPU pinning. Allow about 20 minutes for six runs on a
 Ryzen 7 9800X3D.
+
+We also tried OpenSeesSP 3.8.0 with eight MPI ranks and one BLAS thread
+per rank. It partitioned the tower but [crashed during Mumps initialization](../docs/opensees-bugs.md#the-pinned-mpi-builds-fail-on-the-published-mumps-examples)
+before completing the first gravity step. We have no distributed timing
+for this model.
 
 ```bash
 uv run scripts/build_megatall_benchmark_case.py --system UmfPack
