@@ -857,6 +857,11 @@ def draw_megatall():
     bars.grid(axis="y", visible=False)
     times = megatall.published_seconds()
     names = list(times)
+    if any(name.startswith("OpenSeesSP") for name in names):
+        note_text = "OpenSees solver and numbering tuned for MegaTall."
+        if any("Hybrid" in name for name in names):
+            note_text += " Hybrid calibration ran before timing."
+        fig.text(0.155, 0.045, note_text, color=T.muted, fontsize=8, va="bottom")
     seconds = np.array(list(times.values()))
     y = np.arange(len(names))[::-1]
     hybrid = "#008578" if T is LIGHT else "#40c9b1"

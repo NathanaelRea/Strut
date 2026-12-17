@@ -20,14 +20,15 @@ from plot_constants import (
 
 SINGLE_THREAD_KEY = "strut_single_thread"
 HYBRID_KEY = "strut_hybrid"
-HYBRID_LABEL = "Strut Hybrid (CPU + GPU, experimental)"
+GENERIC_HYBRID_LABEL = "Strut Hybrid (CPU + GPU, experimental)"
+HYBRID_LABEL = "Strut Hybrid (8 cores + GPU, experimental)"
 MEGATALL_OPENSEES_SETUP = (
     "The fastest OpenSees configuration tested on this tower used UmfPack, Plain equation"
     " numbering and the original grouping for the three retained recorders."
     " The original Model 1 input used SparseSYM and RCM."
 )
 OPENSEES_8_KEY = "opensees_8_cores"
-OPENSEESSP_LABEL = "OpenSeesSP (patched + optimized)"
+OPENSEESSP_LABEL = "OpenSeesSP (8 cores, patched)"
 ENGINE_KEYS = (
     "opensees",
     "openseesmp",
@@ -160,7 +161,9 @@ def _engine_names(summary: dict, keys: list[str]) -> dict[str, str]:
     single-thread pass was measured beside it, and plain `strut` otherwise."""
     names = {"opensees": "opensees", "openseesmp": "openseesmp", "strut": "strut"}
     if HYBRID_KEY in keys:
-        names[HYBRID_KEY] = HYBRID_LABEL
+        names[HYBRID_KEY] = (
+            HYBRID_LABEL if _strut_threads(summary) == "8" else GENERIC_HYBRID_LABEL
+        )
     if SINGLE_THREAD_KEY in keys:
         names[SINGLE_THREAD_KEY] = "strut"
         names["strut"] = f"strut-{_strut_threads(summary) or 'mt'}"
@@ -506,7 +509,9 @@ def pair_megatall_results(
             "Eight-core speedups use OpenSeesSP as the baseline."
         )
         if HYBRID_KEY in tower:
-            tower["notes"] += " Strut Hybrid also uses OpenSeesSP as its baseline."
+            tower["notes"] += (
+                " Hybrid uses the same baseline. We calibrated Hybrid before timing."
+            )
     elif umfpack_8 is not None:
         tower["notes"] += (
             f" {MEGATALL_OPENSEES_SETUP} OpenSees used the indicated OpenBLAS thread limits."
@@ -757,6 +762,10 @@ def _summary_lines(
         and (include_mp or key != "openseesmp")
     ]
     names = _engine_names(summary if count else large_summaries[0], keys)
+    for source in large_summaries:
+        if any(HYBRID_KEY in case for case in source["cases"]):
+            names[HYBRID_KEY] = _engine_names(source, [HYBRID_KEY])[HYBRID_KEY]
+            break
     if any(source.get("megatall_openseessp") for source in large_summaries):
         names[OPENSEES_8_KEY] = OPENSEESSP_LABEL
     return _table(
@@ -897,6 +906,7 @@ def write_opensees_examples_markdown(
                 for name in (
                     "OpenSees (8 cores)",
                     "OpenSeesSP (8 cores)",
+                    "OpenSeesSP (patched + optimized)",
                     OPENSEESSP_LABEL,
                 )
             ):
@@ -916,6 +926,9 @@ def write_opensees_examples_markdown(
                         "Strut Hybrid": HYBRID_KEY,
                         "Hybrid (experimental)": HYBRID_KEY,
                         "OpenSeesSP (8 cores)": OPENSEES_8_KEY,
+                        "OpenSeesSP (patched + optimized)": OPENSEES_8_KEY,
+                        GENERIC_HYBRID_LABEL: HYBRID_KEY,
+                        HYBRID_LABEL: HYBRID_KEY,
                         OPENSEESSP_LABEL: OPENSEES_8_KEY,
                     }
                 )

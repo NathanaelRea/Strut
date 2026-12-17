@@ -12,7 +12,7 @@ Outside MegaTall, OpenSees ran with `OPENBLAS_NUM_THREADS=1` and `OMP_NUM_THREAD
 
 `opensees` is OpenSees, `strut` is Strut on one thread, and `strut-8` is Strut on 8 threads.
 
-| Model | Free DOFs | OpenSees (1 core) | Strut (1 core) | OpenSeesSP (patched + optimized) | Strut (8 cores) | Strut Hybrid (CPU + GPU, experimental) |
+| Model | Free DOFs | OpenSees (1 core) | Strut (1 core) | OpenSeesSP (8 cores, patched) | Strut (8 cores) | Strut Hybrid (8 cores + GPU, experimental) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | `megatall_model1_40steps` | 162,624 | 229.7 s | 26.8 s (**8.6x faster**) | 34.4 s | 9.90 s (**3.5x faster**) | 9.63 s (**3.6x faster**) |
 | `rc_frame3d_force_5x5x8` | 1,728 | 5.63 s | 0.604 s (**9.3x faster**) | — | 0.243 s | — |
@@ -36,7 +36,7 @@ config:
 ---
 xychart-beta
     title "megatall_model1_40steps"
-    x-axis ["OpenSees (1 core)", "Strut (1 core) (8.6x faster)", "OpenSeesSP (patched + optimized)", "Strut (8 cores) (3.5x faster)", "Strut Hybrid (CPU + GPU, experimental) (3.6x faster)"]
+    x-axis ["OpenSees (1 core)", "Strut (1 core) (8.6x faster)", "OpenSeesSP (8 cores, patched)", "Strut (8 cores) (3.5x faster)", "Strut Hybrid (8 cores + GPU, experimental) (3.6x faster)"]
     y-axis "Wall time (s)" 0 --> 253
     bar [229.657, 0, 0, 0, 0]
     bar [0, 26.838, 0, 0, 0]

@@ -289,7 +289,7 @@ the hardware, mesh, and solver.
 | Batched Steel02 and Concrete01 fibers | GPU was 4.44× faster at about 4.56 million fibers over 40 increments. Grouping by material saved about 5% of GPU time. | Local material updates and history writes with GPU-resident state. [Fiber results](gpu/fibers/README.md#rx-9070-xt-results) |
 | Batched Drucker–Prager integration points | GPU was 7.90× faster at about 4.19 million points over 40 increments. | Local return mapping with GPU-resident state. [Drucker–Prager results](gpu/geotech/README.md#local-druckerprager-return-mapping) |
 | MegaTall replay with STRUMPACK | GPU was 1.16× faster than STRUMPACK CPU across the timed calls and took longer than Strut CPU LDLᵀ for factorization and solves. | Reordering, value updates, factorization, and solves on captured matrices. [STRUMPACK results](gpu/multifrontal/README.md#measured-replay) |
-| MegaTall with Strut Hybrid (CPU + GPU, experimental) | Hybrid took 9.63 s versus 9.90 s on eight CPU threads. | Median wall time over three 40-step runs including startup and three grouped recorders, with calibration completed before timing. [MegaTall results](#large-models) |
+| MegaTall with Strut Hybrid (8 cores + GPU, experimental) | Hybrid took 9.63 s versus 9.90 s on eight CPU threads. | Median wall time over three 40-step runs including startup and three grouped recorders, with calibration completed before timing. [MegaTall results](#large-models) |
 
 Strut's `--backend gpu` currently offloads numeric LDLᵀ. The plane-strain
 and material experiments run through their own benchmark programs. The
@@ -629,7 +629,7 @@ We excluded GPU calibration and a preliminary run to select the partition.
 | OpenSees 3.8.0, 8 cores | 159.407 | 159.756 | 159.250 | 159.407 |
 | OpenSeesSP 3.8.0, patched, 8 ranks | 34.387 | 34.385 | 33.784 | 34.385 |
 | Strut, 8 cores | 10.094 | 9.898 | 9.776 | 9.898 |
-| Strut Hybrid (CPU + GPU, experimental) | 9.659 | 9.626 | 9.584 | 9.626 |
+| Strut Hybrid (8 cores + GPU, experimental) | 9.659 | 9.626 | 9.584 | 9.626 |
 
 Each retained output set contained 40 rows and 14,840 response values.
 All six standard OpenSees runs produced identical recorder files.
@@ -648,8 +648,7 @@ We built OpenSeesSP 3.8.0 from source for Linux x86-64. The pinned
 The build script uses matching MUMPS headers and libraries and separates
 the two METIS versions. It also applies a [local source patch](OpenSees/sp-nodal-graph.patch)
 to [preserve transformed nodal mass terms](../docs/opensees-bugs.md#openseessp-can-drop-transformed-nodal-mass-terms).
-The chart label **OpenSeesSP (patched + optimized)** distinguishes these
-build and correctness fixes from the settings we tuned for performance.
+The chart labels this build **OpenSeesSP (8 cores, patched)**.
 We chose Mumps, RCM and eight MPI ranks with one BLAS thread each.
 OpenSeesSP used METIS to partition the model automatically. We did
 not assign elements or floors to ranks or pin ranks to specific cores.

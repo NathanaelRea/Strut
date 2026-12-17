@@ -136,7 +136,7 @@ The end rotation reaches 4π. At M and at 2M the free end returns to the clamped
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/examples/megatall-dark.png">
-  <img alt="Wireframe of the 606 m tower and a comparison of 40-step wall times for OpenSees and Strut on one and eight CPU threads, and Strut Hybrid (CPU + GPU, experimental). The linked report gives the values." src="images/examples/megatall.png">
+  <img alt="Wireframe of the 606 m tower and a comparison of 40-step wall times for OpenSees and Strut on one and eight CPU threads, and Strut Hybrid (8 cores + GPU, experimental). The linked report gives the values." src="images/examples/megatall.png">
 </picture>
 
 Source: Model 1 of the [OpenSees mega-tall building benchmark](https://opensees.berkeley.edu/wiki/index.php/Mega-Tall_Building_Benchmark_Models). Strut rebuilds it locally with the [mega-tall model generator](../scripts/megatall_recon/README.md). The model has 27,220 nodes, 50,350 elements and 162,624 free DOFs.

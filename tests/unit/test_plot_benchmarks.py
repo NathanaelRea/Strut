@@ -638,11 +638,11 @@ def test_hybrid_wall_time_is_only_shown_for_measured_models():
         "cases": [tower, frame],
     }
     table = plot_benchmarks._summary_lines({}, [summary], include_mp=False)
-    assert "Strut Hybrid (CPU + GPU, experimental)" in table[0]
+    assert "Strut Hybrid (8 cores + GPU, experimental)" in table[0]
     assert "8.00 s (**12.5x faster**)" in table[2]
     assert table[3].endswith(" — |")
     plots = "\n".join(plot_benchmarks._large_model_lines(summary, []))
-    assert plots.count("Strut Hybrid (CPU + GPU, experimental)") == 1
+    assert plots.count("Strut Hybrid (8 cores + GPU, experimental)") == 1
     assert "bar [0, 0, 0, 8.000]" in plots
 
 
@@ -804,7 +804,7 @@ def test_readme_sp_baseline_applies_only_to_megatall(
     _, values = readme_plot["_update_readme"](
         readme, validation, [large], serial, sp_path=sp_path
     )
-    assert ("OpenSeesSP (patched + optimized)", 35.0, "") in values
+    assert ("OpenSeesSP (8 cores, patched)", 35.0, "") in values
     assert ("Strut (8 cores)", 10.0, "3.5x faster") in values
     assert ("Strut (1 core)", 20.0, one_core.replace("×", "x") + " faster") in values
     text = readme.read_text()
@@ -822,7 +822,9 @@ def test_readme_sp_baseline_applies_only_to_megatall(
     assert "eight MPI ranks" in text
     assert "#openseessp-on-megatall" in text
     readme.write_text(
-        text.replace("OpenSeesSP (patched + optimized)", "OpenSeesSP (8 cores)")
+        text.replace(
+            "OpenSeesSP (8 cores, patched)", "OpenSeesSP (patched + optimized)"
+        )
     )
     assert readme_plot["read_headline"](readme)[1] == values
 

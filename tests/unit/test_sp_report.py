@@ -72,8 +72,8 @@ def test_sp_report_uses_mpi_baseline_for_eight_core_speedups(tmp_path):
         ),
     )
     markdown = target.read_text()
-    assert "| OpenSeesSP (patched + optimized) |" in markdown
-    assert '"OpenSeesSP (patched + optimized)"' in markdown
+    assert "| OpenSeesSP (8 cores, patched) |" in markdown
+    assert '"OpenSeesSP (8 cores, patched)"' in markdown
     assert "15.0x faster" in markdown
     assert "10.0x faster" in markdown
     assert "Drift is reconstructed from nodal displacements" in markdown

@@ -32,9 +32,15 @@ import plot_markdown_benchmarks as benchmark
 
 SUBTITLE = "Wall time with recorders for 10 gravity + 30 earthquake steps."
 HYBRID_LABEL = benchmark.HYBRID_LABEL
+GENERIC_HYBRID_LABEL = benchmark.GENERIC_HYBRID_LABEL
 UMFPACK_8_LABEL = "OpenSees (8 cores)"
 SP_LABEL = benchmark.OPENSEESSP_LABEL
-LEGACY_SP_LABEL = "OpenSeesSP (8 cores)"
+LEGACY_SP_LABELS = ("OpenSeesSP (8 cores)", "OpenSeesSP (patched + optimized)")
+LEGACY_HYBRID_LABELS = (
+    "Strut Hybrid",
+    "Hybrid (experimental)",
+    "Strut Hybrid (CPU + GPU, experimental)",
+)
 
 MODELS = {
     benchmark.MEGATALL_CASE: "Mega-tall building",
@@ -80,11 +86,15 @@ def read_headline(readme: Path) -> tuple[str, list[tuple[str, float, str]]]:
     start = next(i for i, line in enumerate(lines) if line.startswith("| Model |"))
     header = [cell.strip() for cell in lines[start].strip("|").split("|")]
     row = [cell.strip() for cell in lines[start + 2].strip("|").split("|")]
+    matched = any(
+        label in header for label in (UMFPACK_8_LABEL, SP_LABEL, *LEGACY_SP_LABELS)
+    )
+    hybrid_label = HYBRID_LABEL if matched else GENERIC_HYBRID_LABEL
     engines = [
-        HYBRID_LABEL
-        if name in ("Strut Hybrid", "Hybrid (experimental)", HYBRID_LABEL)
+        hybrid_label
+        if name in (*LEGACY_HYBRID_LABELS, HYBRID_LABEL)
         else SP_LABEL
-        if name == LEGACY_SP_LABEL
+        if name in LEGACY_SP_LABELS
         else "OpenSees"
         if name == "opensees"
         else name
@@ -94,7 +104,7 @@ def read_headline(readme: Path) -> tuple[str, list[tuple[str, float, str]]]:
     multi = next(
         (
             _seconds(row[header.index(label)])
-            for label in (UMFPACK_8_LABEL, SP_LABEL, LEGACY_SP_LABEL)
+            for label in (UMFPACK_8_LABEL, SP_LABEL, *LEGACY_SP_LABELS)
             if label in header
         ),
         baseline,
@@ -198,6 +208,7 @@ def _update_readme(
         raise ValueError(f"{validation_path} needs a benchmarked Git revision")
     threads, repeat = _strut_run_settings(validation, revision)
     keys = ["opensees", benchmark.SINGLE_THREAD_KEY, "strut"]
+    hybrid_label = HYBRID_LABEL if matched else GENERIC_HYBRID_LABEL
     models = {}
     large = benchmark.load_large_summaries(large_paths, hybrid_times_path)
     umfpack = _load_summary(umfpack_path)
@@ -271,7 +282,7 @@ def _update_readme(
             "Strut (1 core)",
             *([eight_core_label] if matched else []),
             f"Strut ({threads} cores)",
-            *([HYBRID_LABEL] if hybrid else []),
+            *([hybrid_label] if hybrid else []),
         ],
         [
             [
@@ -338,7 +349,7 @@ On the [MegaTall benchmark](#performance), Strut {single_clause} and {multi_clau
         benchmark.SINGLE_THREAD_KEY: "Strut (1 core)",
         benchmark.OPENSEES_8_KEY: eight_core_label,
         "strut": f"Strut ({threads} cores)",
-        benchmark.HYBRID_KEY: HYBRID_LABEL,
+        benchmark.HYBRID_KEY: hybrid_label,
     }
     descriptions = []
     for key in table_keys:
@@ -438,17 +449,20 @@ def draw(
             "svg.hashsalt": "strut",  # stable ids, so unchanged charts diff clean
         }
     )
-    hybrid = any(name == HYBRID_LABEL for name, _, _ in times)
+    hybrid = any(name in (HYBRID_LABEL, GENERIC_HYBRID_LABEL) for name, _, _ in times)
     sp = any(name == SP_LABEL for name, _, _ in times)
     matched = sp or any(name == UMFPACK_8_LABEL for name, _, _ in times)
     fig, ax = plt.subplots(
-        figsize=(9.0, 4.4 if matched else 3.8 if hybrid else 3.0), dpi=100
+        figsize=(9.0, 4.7 if sp else 4.4 if matched else 3.8 if hybrid else 3.0),
+        dpi=100,
     )
     fig.patch.set_facecolor(theme["surface"])
     ax.set_facecolor(theme["surface"])
 
     labels = [
-        name.replace(" (", "\n(", 1) if name in (HYBRID_LABEL, SP_LABEL) else name
+        name.replace(" (", "\n(", 1)
+        if name in (HYBRID_LABEL, GENERIC_HYBRID_LABEL, SP_LABEL)
+        else name
         for name, _, _ in times
     ]
     values = [seconds for _, seconds, _ in times]
@@ -466,7 +480,10 @@ def draw(
     style = {"va": "center", "ha": "left", "fontsize": 12, "color": theme["ink"]}
     if hybrid or matched:
         fig.subplots_adjust(
-            left=0.32 if hybrid else 0.24, right=0.985, top=0.75, bottom=0.11
+            left=0.36 if sp else 0.32 if hybrid else 0.24,
+            right=0.985,
+            top=0.75,
+            bottom=0.16 if sp else 0.11,
         )
     else:
         fig.subplots_adjust(left=0.17, right=0.985, top=0.71, bottom=0.12)
@@ -513,6 +530,11 @@ def draw(
     elif matched and hybrid:
         subtitle += " Hybrid is compared with eight-core OpenSees."
     fig.text(0.012, 0.83, subtitle, fontsize=11, color=theme["muted"], va="top")
+    if sp:
+        footnote = "OpenSees solver and equation numbering were tuned for MegaTall."
+        if hybrid:
+            footnote += " Hybrid calibration ran before timing."
+        fig.text(0.012, 0.045, footnote, fontsize=10, color=theme["muted"], va="bottom")
     output.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(output, facecolor=theme["surface"], metadata={"Date": None})
     plt.close(fig)

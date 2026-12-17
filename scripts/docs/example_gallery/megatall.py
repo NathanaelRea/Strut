@@ -7,7 +7,11 @@ import numpy as np
 
 sys.path[:0] = [str(p) for p in Path(__file__).resolve().parents[1:3]]
 from example_gallery import engines
-from plot_markdown_benchmarks import HYBRID_LABEL, OPENSEESSP_LABEL
+from plot_markdown_benchmarks import (
+    GENERIC_HYBRID_LABEL,
+    HYBRID_LABEL,
+    OPENSEESSP_LABEL,
+)
 
 CACHE = engines.GALLERY / "megatall/geometry.npz"
 FREE_DOFS = 162_624
@@ -28,10 +32,10 @@ def published_seconds() -> dict[str, float]:
             for key, cell in list(row.items())[2:]:
                 if cell == "—":
                     continue
-                if key.startswith(("Hybrid", "Strut Hybrid")):
-                    label = HYBRID_LABEL.replace(" (", "\n(", 1)
-                elif key == OPENSEESSP_LABEL:
+                if key in (HYBRID_LABEL, OPENSEESSP_LABEL):
                     label = key.replace(" (", "\n(", 1)
+                elif key.startswith(("Hybrid", "Strut Hybrid")):
+                    label = GENERIC_HYBRID_LABEL.replace(" (", "\n(", 1)
                 elif key == "opensees":
                     label = "OpenSees"
                 elif key == "strut":
