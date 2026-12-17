@@ -29,9 +29,13 @@ from solver.sparse_ldlt import (
     _update_runs,
     _WorkerPool,
     estimate_sparse_ldlt_ordering,
+    GpuTrialLeaders,
+    GpuTrialTimer,
+    staged_gpu_plan,
     SparseFactorMode,
     SparseLDLT,
     SparseOrdering,
+    use_staged_calibration,
 )
 from solver.sparse_nd import nested_dissection_regions
 from sparse_ldlt_bench import (
@@ -1280,6 +1284,104 @@ def test_parallel_forward_chunks_match_serial_bytes() raises:
     var small_result = small_rhs.copy()
     solver.solve(small_rhs, small_result)
     assert_true(relative_residual(small, small_result, small_rhs) < 1.0e-10)
+
+
+struct _TrialScript(GpuTrialTimer):
+    var samples: List[Int]
+    var cuts: List[Int]
+    var teams: List[Int]
+    var factors: Int
+
+    def __init__(out self, var samples: List[Int]):
+        self.samples = samples^
+        self.cuts = []
+        self.teams = []
+        self.factors = 0
+
+    def _gpu_trial_ns(
+        mut self,
+        values: List[Float64],
+        cut: Int,
+        team: Int,
+        mut expected_negative: Int,
+        screen: Bool,
+    ) -> Int:
+        self.cuts.append(cut)
+        self.teams.append(team)
+        self.factors += 2 if screen else 4
+        return self.samples[len(self.cuts) - 1]
+
+
+def test_staged_gpu_plan_confirms_cut_and_team() raises:
+    # Cut 10 wins screening but loses confirmation to 20. The faster
+    # challenger on cut 20 must beat its confirmed base median.
+    var timer = _TrialScript([10, 11, 30, 40, 17, 14, 13, 10, 15])
+    var negative = -1
+    var plan = staged_gpu_plan(timer, [], [10, 20, 30, 0], [14, 12, 16], negative)
+    assert_equal(plan[0], 20)
+    assert_equal(plan[1], 14)
+    assert_equal(timer.factors, 24)
+    var expected_cuts: List[Int] = [10, 20, 30, 0, 10, 20, 20, 20, 20]
+    assert_equal(timer.cuts, expected_cuts)
+    var expected_teams: List[Int] = [14, 14, 14, 14, 14, 14, 12, 16, 16]
+    assert_equal(timer.teams, expected_teams)
+
+
+def test_staged_gpu_plan_cpu_winner_and_failed_confirmation() raises:
+    var negative = -1
+    var cpu = _TrialScript([20, 30, 10, 11, 22, 8, 9])
+    var plan = staged_gpu_plan(cpu, [], [10, 20, 0], [8, 6], negative)
+    assert_equal(plan[0], 0)
+    assert_equal(plan[1], 6)
+    var failure = _TrialScript([20, 30, 10, 11, Int.MAX])
+    var invalid = staged_gpu_plan(failure, [], [10, 20, 0], [8, 6], negative)
+    assert_equal(invalid[0], -1)
+    assert_equal(invalid[1], -1)
+
+
+def test_gpu_trial_leaders_ignore_failed_trials() raises:
+    var leaders = GpuTrialLeaders()
+    leaders.record(0, Int.MAX)
+    assert_equal(leaders.best, -1)
+    assert_equal(leaders.second, -1)
+
+    leaders.record(1, 100)
+    leaders.record(2, Int.MAX)
+    assert_equal(leaders.best, 1)
+    assert_equal(leaders.best_ns, 100)
+    assert_equal(leaders.second, -1)
+
+
+def test_gpu_trial_leaders_rank_successes_with_stable_ties() raises:
+    var leaders = GpuTrialLeaders()
+    leaders.record(0, 100)
+    leaders.record(1, 100)
+    leaders.record(2, 100)
+    assert_equal(leaders.best, 0)
+    assert_equal(leaders.second, 1)
+
+    leaders.record(3, 80)
+    assert_equal(leaders.best, 3)
+    assert_equal(leaders.best_ns, 80)
+    assert_equal(leaders.second, 0)
+    assert_equal(leaders.second_ns, 100)
+
+    leaders.record(4, 90)
+    leaders.record(5, 110)
+    leaders.record(6, Int.MAX)
+    assert_equal(leaders.best, 3)
+    assert_equal(leaders.best_ns, 80)
+    assert_equal(leaders.second, 4)
+    assert_equal(leaders.second_ns, 90)
+
+
+def test_staged_gpu_calibration_requires_both_dimensions_and_more_than_four_trials() raises:
+    assert_true(not use_staged_calibration(3, 3, False))
+    assert_true(not use_staged_calibration(1, 5, True))
+    assert_true(not use_staged_calibration(5, 1, True))
+    assert_true(not use_staged_calibration(2, 2, True))
+    assert_true(use_staged_calibration(2, 3, True))
+    assert_true(use_staged_calibration(3, 2, True))
 
 
 def main() raises:

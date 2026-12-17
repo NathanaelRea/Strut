@@ -312,6 +312,23 @@ counts. The CPU-only plan is eligible after a device plan succeeds. The solver
 then factors the matrix again with the winning plan. Trial factors leave model
 state and recorder output untouched.
 
+Set `STRUT_GPU_STAGED_CALIBRATION=1` to try a shorter search on a new
+tree. It requires a legal hybrid cut, multiple worker counts and more
+than four cut and worker combinations. The default remains exhaustive.
+
+1. Warm and time each cut once with the base worker count, including CPU.
+2. Confirm the two fastest cuts with a warmup and three timed factors each.
+3. On the cut with the faster median, warm and time each other worker count
+   once. Confirm the fastest challenger with a warmup and three timed factors.
+   Switch workers only if its median beats the confirmed base median.
+
+Four cuts and three worker counts take 24 trial factors instead of 48
+when all trials succeed. A failed trial or inconsistent negative pivot
+count restarts the exhaustive search. The staged search can miss a cut
+that performs better with a different worker count. Compare both cold
+and cached runs before relying on it for long analyses. Staged plans use
+separate `*-staged-v1.cut` files. Machine calibration is unchanged.
+
 The solver saves the winning GPU panel count and factor worker count in a
 `tree-*.cut` file beside the machine calibration JSON. The key covers the
 machine configuration, solver, candidate workers, ordered panel structure and

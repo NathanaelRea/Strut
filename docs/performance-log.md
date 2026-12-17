@@ -32,10 +32,10 @@ Results that were taken while other jobs were running are marked "under load". T
 
 ## Log
 
-### 2026-12-16 · MegaTall GPU experiments after #135
+### 2026-12-16 · MegaTall speculative execution and factor reuse after #135
 
 **Decision deferred.** Keep the [published 7.279 s wall time](../benchmark/README.md#large-models).
-It used 8 assembly and 12 factor workers. The later roughly 7.14 s run
+It used 8 assembly and 12 factor workers. Our roughly 7.14 s measurement
 used 8 and 14 in a different session and timed the GPU guard too. The
 earlier worker sweep already measured 7.181 s with 12 factor workers.
 These results do not establish a new wall-time benchmark.
@@ -58,6 +58,22 @@ See the [dependency trace](research/megatall-factor-reuse.md),
 [scheduling measurements](research/megatall-factor-scheduling.md).
 Before adopting the package, compare #135 and the prototype with the
 same 8/12 split and process timer, then measure calibration separately.
+
+### 2026-12-16 · MegaTall hybrid solver experiments after #135
+
+We compared local prototypes with `90407326` on a Ryzen 7 9800X3D and
+Radeon RX 9070 XT. The [research notes](research/hybrid-ldlt-partitioning.md#megatall-experiments)
+include the individual runs, recorder checks and ordering study.
+The [published 7.279 s result](../benchmark/README.md#large-models) stands.
+The matched baseline for this experiment was 7.141 s.
+
+| Change | Result | Status | Why |
+| --- | --- | --- | --- |
+| Search more contiguous GPU prefixes | Two first-matrix sweeps at 12 workers covered 36 nonzero cuts. The wide sweep picked the existing 2,940-panel cut. | rejected | Neighboring cuts showed no consistent advantage over the four budgets. |
+| Skip atomic additions for single-writer updates and reuse host shell strains | Rotating 40-step trials with 14 base workers and 12 factor workers showed no clear gain. | rejected | Extra kernel and assembly paths did not pay off. |
+| Screen cut and worker combinations before confirming two finalists | With 14 base workers and 12, 14 or 16 factor workers, median cold-tree analysis fell from 8.96 to 7.67 s over four alternating 40-step pairs. | open | Check whether screening misses good plans on other trees and devices before adopting it. Cached runs skip these trials. |
+| Project shell strains on the GPU | With 8 base workers, 12 factor workers and 2,940 GPU panels, median process wall time fell from 7.141 to 6.973 s over three 40-step rounds including all 371 recorders. | rejected | The 2.4% saving required another 41 MB of device storage and a separate geometry path. |
+| Refine native nested dissection on the coarse graph | At 14 workers, estimated work fell 7.8% but median 510-step hybrid analysis fell only from 96.87 to 96.61 s across four pairs. | rejected | The improvement in isolated replay did not carry through to the full analysis. |
 
 ### 2026-12-15 · Full Strut rerun at `b3938d62`
 

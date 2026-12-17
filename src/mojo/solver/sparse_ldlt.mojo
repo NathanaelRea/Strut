@@ -51,6 +51,88 @@ from std.time import perf_counter_ns
 from strut_gpu import GpuLdlt, GpuStartup, gpu_build_enabled, require_gpu_backend
 
 
+def use_staged_calibration(cuts: Int, teams: Int, enabled: Bool) -> Bool:
+    return enabled and cuts >= 2 and teams >= 2 and cuts * teams > 4
+
+
+struct GpuTrialLeaders:
+    """Stable ranking of distinct candidates measured once per round."""
+
+    var best: Int
+    var second: Int
+    var best_ns: Int
+    var second_ns: Int
+
+    def __init__(out self):
+        self.best = -1
+        self.second = -1
+        self.best_ns = Int.MAX
+        self.second_ns = Int.MAX
+
+    def record(mut self, candidate: Int, ns: Int):
+        if ns < self.best_ns:
+            self.second = self.best
+            self.second_ns = self.best_ns
+            self.best = candidate
+            self.best_ns = ns
+        elif ns < self.second_ns:
+            self.second = candidate
+            self.second_ns = ns
+
+
+trait GpuTrialTimer(Deinitable):
+    def _gpu_trial_ns(
+        mut self,
+        values: List[Float64],
+        cut: Int,
+        team: Int,
+        mut expected_negative: Int,
+        screen: Bool,
+    ) -> Int:
+        ...
+
+
+def staged_gpu_plan[
+    T: GpuTrialTimer
+](
+    mut timer: T,
+    values: List[Float64],
+    candidates: List[Int],
+    workers: List[Int],
+    mut expected_negative: Int,
+) -> Tuple[Int, Int]:
+    # GPU cuts precede CPU. Any failure returns to the full search so
+    # the CPU cannot win without a valid device reference.
+    var base = workers[0]
+    var cuts = GpuTrialLeaders()
+    for cut in candidates:
+        var ns = timer._gpu_trial_ns(values, cut, base, expected_negative, True)
+        if ns == Int.MAX:
+            return -1, -1
+        cuts.record(cut, ns)
+
+    # Recheck both finalists even when the first sample looks decisive.
+    var confirmed = GpuTrialLeaders()
+    for cut in [cuts.best, cuts.second]:
+        var ns = timer._gpu_trial_ns(values, cut, base, expected_negative, False)
+        if ns == Int.MAX:
+            return -1, -1
+        confirmed.record(cut, ns)
+
+    var winner = confirmed.best
+    var teams = GpuTrialLeaders()
+    for i in range(1, len(workers)):
+        var team = workers[i]
+        var ns = timer._gpu_trial_ns(values, winner, team, expected_negative, True)
+        if ns == Int.MAX:
+            return -1, -1
+        teams.record(team, ns)
+    var challenger = timer._gpu_trial_ns(values, winner, teams.best, expected_negative, False)
+    if challenger == Int.MAX:
+        return -1, -1
+    return winner, (teams.best if challenger < confirmed.best_ns else base)
+
+
 struct SparseOrdering:
     """Auto compares fill, and considers nested dissection on large patterns."""
 
@@ -4086,7 +4168,7 @@ def _forward_worker(context: Pointer[UInt8, MutUntrackedOrigin], lane: Int):
                     _mailbox_wake_all(epoch)
 
 
-struct SparseLDLT(Movable):
+struct SparseLDLT(GpuTrialTimer, Movable):
     var _order: List[Int]
     var _parent: List[Int]
     var _upper: _Graph
@@ -5006,7 +5088,8 @@ struct SparseLDLT(Movable):
                 key = (key ^ UInt64(self._panel_start[s])) * 1099511628211
                 key = (key ^ UInt64(self._panel_work[s])) * 1099511628211
                 key = (key ^ UInt64(subtree_work[s])) * 1099511628211
-            self._gpu_tree_path = String(cache) + "-" + String(key) + ".cut"
+            var suffix = "-staged-v1.cut" if self._stage_gpu_trials(self._gpu_trials) else ".cut"
+            self._gpu_tree_path = String(cache) + "-" + String(key) + suffix
             try:
                 var saved = Path(self._gpu_tree_path).read_text()
                 # Treat stale or incomplete files as misses. Never install a
@@ -5081,57 +5164,83 @@ struct SparseLDLT(Movable):
         var startup = GpuStartup()
         self._install_gpu_plan(startup)
 
+    def _stage_gpu_trials(self, candidates: List[Int]) -> Bool:
+        # A full-device plan has only one team, so keep the direct comparison.
+        return candidates[0] != self.supernode_count() and use_staged_calibration(
+            len(candidates), len(self._factor_teams), getenv("STRUT_GPU_STAGED_CALIBRATION") == "1"
+        )
+
+    def _gpu_trial_ns(
+        mut self,
+        values: List[Float64],
+        cut: Int,
+        team: Int,
+        mut expected_negative: Int,
+        screen: Bool,
+    ) -> Int:
+        if cut != self._gpu_end or (cut > 0 and not self._gpu):
+            try:
+                self._switch_gpu_cut(cut)
+            except:
+                return Int.MAX
+        self._factor_threads = team
+        # Warm after each plan change. Trial factors never advance Newton.
+        var times = _ints(3)
+        for step in range(2 if screen else 4):
+            self._negative = 0
+            var start = Int(perf_counter_ns())
+            if not self._factorize_numeric(values):
+                return Int.MAX
+            var elapsed = Int(perf_counter_ns()) - start
+            if expected_negative < 0:
+                expected_negative = self._negative
+            if self._negative != expected_negative:
+                return Int.MAX
+            if step > 0:
+                times[step - 1] = elapsed
+        if screen:
+            if getenv("STRUT_VERBOSE") == "1":
+                print("GPU LDLT screen panels:", cut, "sample ns:", times[0], "workers:", team)
+            return times[0]
+        var mid = max(min(times[0], times[1]), min(max(times[0], times[1]), times[2]))
+        if getenv("STRUT_VERBOSE") == "1":
+            print("GPU LDLT trial panels:", cut, "median ns:", mid, "workers:", team)
+        return mid
+
     def _time_gpu_cuts(mut self, values: List[Float64]):
         var candidates = self._gpu_trials^
         self._gpu_trials = []
-        var winner = self._gpu_end
+        var initial_cut = self._gpu_end
+        var winner = -1
         var winning_team = self._factor_threads
-        var fastest = Int.MAX
+        var workers = self._factor_teams.copy()
         var expected_negative = -1
         var message = String("Calibrating Strut GPU for this elimination tree...\n")
         var message_bytes = message.as_c_string_span()
         _ = external_call["write", Int](Int32(2), message_bytes.ptr(), message.byte_length())
-        for cut in candidates:
-            if cut != self._gpu_end:
-                try:
-                    self._switch_gpu_cut(cut)
-                except:
-                    continue
-            # CPU placement requires a successful GPU reference. It must
-            # never mask a failed GPU setup or an invalid device factor.
-            if cut == 0 and fastest == Int.MAX:
-                break
-            for team in self._factor_teams:
-                if cut == self.supernode_count() and team != self._threads:
-                    continue
-                self._factor_threads = team
-                # Warm each plan, then time three complete numeric operations on
-                # the same matrix. Do not advance Newton or touch material state.
-                var times = _ints(3)
-                var valid = True
-                for step in range(4):
-                    self._negative = 0
-                    var start = Int(perf_counter_ns())
-                    if not self._factorize_numeric(values):
-                        valid = False
+        if self._stage_gpu_trials(candidates):
+            var plan = staged_gpu_plan(self, values, candidates, workers, expected_negative)
+            if plan[0] >= 0:
+                winner = plan[0]
+                winning_team = plan[1]
+        if winner < 0:
+            var fastest = Int.MAX
+            for cut in candidates:
+                if cut == 0 and winner < 0:
+                    break
+                for team in workers:
+                    if cut == self.supernode_count() and team != self._threads:
+                        continue
+                    var mid = self._gpu_trial_ns(values, cut, team, expected_negative, False)
+                    if cut > 0 and not self._gpu:
                         break
-                    var elapsed = Int(perf_counter_ns()) - start
-                    if expected_negative < 0:
-                        expected_negative = self._negative
-                    if self._negative != expected_negative:
-                        valid = False
-                        break
-                    if step > 0:
-                        times[step - 1] = elapsed
-                if not valid:
-                    continue
-                var mid = max(min(times[0], times[1]), min(max(times[0], times[1]), times[2]))
-                if getenv("STRUT_VERBOSE") == "1":
-                    print("GPU LDLT trial panels:", cut, "median ns:", mid, "workers:", team)
-                if mid < fastest:
-                    winner = cut
-                    fastest = mid
-                    winning_team = team
+                    if mid < fastest:
+                        winner = cut
+                        fastest = mid
+                        winning_team = team
+        var valid = winner >= 0
+        if not valid:
+            winner = initial_cut
         self._factor_threads = winning_team
         if winner != self._gpu_end or (winner > 0 and not self._gpu):
             try:
@@ -5139,7 +5248,7 @@ struct SparseLDLT(Movable):
             except error:
                 abort("Cannot restore GPU factorization plan. " + String(error))
         self._report_gpu_cut()
-        if fastest < Int.MAX:
+        if valid:
             try:
                 Path(self._gpu_tree_path).write_text(String(winner) + " " + String(winning_team))
             except:

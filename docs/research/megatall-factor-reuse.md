@@ -45,7 +45,7 @@ checked the totals against the completed run. The [trace reader](../../benchmark
 provides the lower CSC pattern, effective matrices and corrections. Exclude
 calibration records and start at the first 155,130-equation MegaTall pattern.
 
-For each pattern, replay the [symbolic analysis](../../src/mojo/solver/sparse_ldlt.mojo#L4372)
+For each pattern, replay the [symbolic analysis](../../src/mojo/solver/sparse_ldlt.mojo#L4454)
 with Auto ordering and postorder. The reconstructed counts match the solver
 log for 3,898,182 lower entries, 41,673,855 factor entries, 17,362 panels
 and 31,541,885,623 FLOPs. Compare the FP64 bit patterns of adjacent
