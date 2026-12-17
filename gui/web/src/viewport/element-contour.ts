@@ -1,50 +1,9 @@
 import { createPeakReduction } from "./diagram-peak.js";
-// Expand connectivity once per visible set. Each vertex addresses a node in
-// the displacement texture and one component in the unmodified recorder row.
-const VS = `#version 300 es
-precision highp float;
-layout(location=0) in vec3 pos;
-layout(location=1) in vec2 indices;
-uniform mat4 mvp;
-uniform highp sampler2D lowRow,highRow,displacements;
-uniform int rowWidth,dispWidth;
-uniform float deform;
-uniform bool absoluteValue;
-out vec3 position;
-flat out float value;
-flat out float missing;
-void main(){
- int n=int(indices.x), k=max(0,int(indices.y));
- ivec2 texel=ivec2(k%rowWidth,k/rowWidth);
- float low=texelFetch(lowRow,texel,0).r,high=texelFetch(highRow,texel,0).r;
- value=abs(low)>abs(high)?low:high;
- if(absoluteValue)value=abs(value);
- missing=indices.y<0.?1.:0.;
- position=pos+deform*texelFetch(displacements,ivec2(n%dispWidth,n/dispWidth),0).xyz;
- gl_Position=mvp*vec4(position,1.);
- gl_Position.z-=.00001*gl_Position.w;
-}`;
-const FS = `#version 300 es
-precision highp float;
-flat in float value;
-flat in float missing;
-in vec3 position;
-uniform vec4 clip;
-uniform vec2 range;
-uniform highp sampler2D ramp;
-out vec4 color;
-void main(){
- if(dot(position,clip.xyz)>clip.w)discard;
- color=missing>.5 ? vec4(.53,.54,.56,1.) : texture(ramp,vec2(clamp((value-range.x)/max(1e-16,range.y-range.x),0.,1.),.5));
-}`;
-
-// Averaged shell contours carry one value per element node and interpolate across the face.
-const SMOOTH_VS = VS.replace("flat out float value;", "out float value;");
-const SMOOTH_FS = FS.replace("flat in float value;", "in float value;");
+import { ELEMENT_CONTOUR, ELEMENT_CONTOUR_SMOOTH } from "./glsl.js";
 
 export function createElementContour(gl, program, texture) {
-  const flat = program(VS, FS),
-    smooth = program(SMOOTH_VS, SMOOTH_FS);
+  const flat = program(...ELEMENT_CONTOUR),
+    smooth = program(...ELEMENT_CONTOUR_SMOOTH);
   let P = flat,
     u = P.u;
   const vao = gl.createVertexArray(),
@@ -53,6 +12,7 @@ export function createElementContour(gl, program, texture) {
   const textures = [texture(), texture()],
     uploaded = [];
   let previous = [],
+    segments = 0,
     lines = 0,
     faces = 0,
     w = 0,
@@ -76,6 +36,7 @@ export function createElementContour(gl, program, texture) {
       const keys = [scene, vis, scalar.layout, scalar.component];
       if (keys.some((v, i) => v !== previous[i])) {
         const line = [],
+          edge = [],
           face = [];
         entries = [];
         for (let e = 0; e < scene.ne; e++)
@@ -92,14 +53,16 @@ export function createElementContour(gl, program, texture) {
               target.push(...scene.pos.subarray(n * 3, n * 3 + 3), n, nodal?.get(scene.nodeTags[n]) ?? off);
             for (let j = 2 * scene.segStart[e]; j < 2 * scene.segStart[e + 1]; j++) add(line, scene.segs[j]);
             for (let j = 2 * scene.edgeStart[e]; j < 2 * scene.edgeStart[e + 1]; j++)
-              add(line, scene.edges[j]);
+              add(edge, scene.edges[j]);
             for (let j = 3 * scene.triStart[e]; j < 3 * scene.triStart[e + 1]; j++) add(face, scene.tris[j]);
           }
-        lines = line.length / 5;
+        segments = line.length / 5;
+        lines = segments + edge.length / 5;
         faces = face.length / 5;
-        const vertices = new Float32Array(line.length + face.length);
+        const vertices = new Float32Array(line.length + edge.length + face.length);
         vertices.set(line);
-        vertices.set(face, line.length);
+        vertices.set(edge, line.length);
+        vertices.set(face, line.length + edge.length);
         gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
         gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STATIC_DRAW);
         reduction.set(entries);
@@ -181,6 +144,8 @@ export function createElementContour(gl, program, texture) {
       gl.bindVertexArray(vao);
       gl.uniformMatrix4fv(u.mvp, false, mvp);
       gl.uniform4fv(u.clip, plane);
+      // Only surface outlines get ink. Line elements and wireframes keep their result colours.
+      gl.uniform2i(u.edgeRange, style === "wireframe" ? lines : segments, lines);
       gl.uniform1i(u.lowRow, 3);
       gl.uniform1i(u.highRow, hi === lo ? 3 : 4);
       gl.uniform1i(u.rowWidth, w);

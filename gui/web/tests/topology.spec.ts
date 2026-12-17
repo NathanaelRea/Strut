@@ -86,3 +86,90 @@ for (const kind of ["webgl2", "canvas2d"]) {
     expect(result.top).toEqual(result.bg);
   });
 }
+
+test("perspective beam sides have continuous shading at grazing angles", async ({ page }) => {
+  await page.goto("/?api=mock&bench=1&renderer=webgl2&theme=dark");
+  await page.getByRole("button", { name: /frame3d_pushover.tcl/ }).click();
+  await expect(page.locator(".vp-canvas")).toBeVisible();
+  const result = await page.evaluate(() => {
+    const r = window.__gui!.renderer!;
+    if (!("setCamera" in r)) throw new Error("Expected WebGL2");
+    r.setGeometry({
+      ndm: 3,
+      nodeIds: [1, 2, 3, 4],
+      fixed: [],
+      coords: [-2.2, -4, 0, -2.2, 4, 0, 2.2, -4, 0, 2.2, 4, 0],
+      profiles: {
+        box: {
+          loops: [
+            [
+              [-0.3, -0.5],
+              [0.3, -0.5],
+              [0.3, 0.5],
+              [-0.3, 0.5],
+            ],
+          ],
+        },
+      },
+      elements: [1, 3].map((id) => ({
+        id,
+        type: "elasticBeamColumn",
+        nodes: [id, id + 1],
+        profile: "box",
+        vecxz: [0, 0, 1],
+      })),
+    });
+    r.setOptions({ solids: true, style: "shaded", projection: "perspective" });
+    r.setCamera({ target: [0, 0, 0], position: [0, -10, 0], zoom: r.camera().height / 10 });
+    const pic = r.exportCanvas(),
+      ctx = pic.getContext("2d")!;
+    // At the target plane each inner face is 1.9 world units from the centre.
+    const variation = [-1, 1].map((side) => {
+      const x = Math.round(pic.width / 2 + side * pic.height * 0.19);
+      const pixels = ctx.getImageData(x - 8, Math.floor(pic.height / 2) - 8, 16, 16).data;
+      let jump = 0;
+      for (let i = 4; i < pixels.length; i += 4)
+        if (i % 64 !== 0)
+          for (let c = 0; c < 3; c++) jump = Math.max(jump, Math.abs(pixels[i + c] - pixels[i + c - 4]));
+      return jump;
+    });
+    return { variation, solids: r.stats().visible?.solids };
+  });
+  expect(result.solids).toBe(2);
+  expect(Math.max(...result.variation)).toBeLessThan(6);
+});
+
+test("shaded displacement contours retain shared element outlines", async ({ page }) => {
+  await page.goto("/?api=mock&bench=1&renderer=webgl2&theme=dark");
+  await page.getByRole("button", { name: /frame3d_pushover.tcl/ }).click();
+  await expect(page.locator(".vp-canvas")).toBeVisible();
+  const contrasts = await page.evaluate(() => {
+    const r = window.__gui!.renderer!;
+    if (!("setCamera" in r)) throw new Error("Expected WebGL2");
+    r.setGeometry({
+      ndm: 3,
+      nodeIds: [1, 2, 3, 4, 5, 6],
+      fixed: [],
+      coords: [-1, 0, -1, 0, 0, -1, 1, 0, -1, -1, 0, 1, 0, 0, 1, 1, 0, 1],
+      elements: [1, 2].map((id) => ({
+        id,
+        type: "ShellMITC4",
+        nodes: [id, id + 1, id + 4, id + 3],
+        thickness: 0.1,
+      })),
+    });
+    r.setFrame({ disp: Array(6).fill([1, 0, 0]).flat(), scale: 0, range: [0, 2] });
+    return [false, true].map((solids) => {
+      r.setOptions({ solids, style: "shaded", projection: "orthographic", undeformed: false });
+      r.fit("front", { animate: false });
+      const pic = r.exportCanvas();
+      const row = pic
+        .getContext("2d")!
+        .getImageData(Math.floor(pic.width / 2) - 5, Math.floor(pic.height / 2), 11, 1).data;
+      // Both elements carry the same displacement. Only their shared edge should be dark.
+      const light = Array.from({ length: 11 }, (_, i) => row[4 * i] + row[4 * i + 1] + row[4 * i + 2]);
+      return Math.min(light[0], light[10]) - Math.min(...light);
+    });
+  });
+  for (const contrast of contrasts) expect(contrast).toBeGreaterThan(60);
+});

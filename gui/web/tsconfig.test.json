@@ -1,5 +1,5 @@
 {
   "extends": "./tsconfig.json",
-  "compilerOptions": { "types": ["node", "vite/client"] },
-  "include": ["tests", "playwright.config.ts", "vite.config.ts", "src", "kit.ts"]
+  "compilerOptions": { "types": ["node", "vite/client"], "allowJs": true },
+  "include": ["tests", "playwright.config.ts", "vite.config.ts", "check-shaders.mjs", "src", "kit.ts"]
 }

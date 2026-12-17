@@ -393,6 +393,15 @@ the mock and HTTP adapters, Canvas 2D, and WebGL via software rendering.
 Set `CHROMIUM_PATH` to use an existing compatible Chromium executable.
 Run `pnpm format` to format TypeScript and build scripts.
 
+### WebGL shaders
+
+Edit the GLSL files in [shaders](web/src/viewport/shaders/). Vite bundles them
+through [glsl.ts](web/src/viewport/glsl.ts), which assembles shared includes,
+defines and vertex/fragment pairs. Run `pnpm format:shaders` with clang-format
+and `pnpm check:shaders` with glslangValidator from `gui/web`. On Ubuntu,
+the validator is in `glslang-tools`. CI compiles and links the assembled pairs,
+including solid picking and both flat and smooth contours, before browser tests.
+
 ## Seams
 
 ```

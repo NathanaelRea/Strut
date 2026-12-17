@@ -9,7 +9,7 @@ import { drawReactions } from "./reactions.js";
 // colours are uniforms. Picking renders an ID buffer on demand and reads back a
 // few pixels (asynchronously for hover), so its cost does not grow with the model.
 import * as cam from "./camera.js";
-import { MESH_VS, MESH_FS, POINT_VS, POINT_FS, ID_VS, ID_FS, SOLID_VS, SOLID_FS, RAMP_N } from "./glsl.js";
+import { MESH, POINT, ID, SOLID, SOLID_ID, SHADE } from "./glsl.js";
 import { buildInstances, INSTANCE_STRIDE } from "./solids.js";
 import {
   prepareScene,
@@ -33,6 +33,10 @@ const MODE_PERIOD_MS = 1600;
 const LABEL_CAP = 300;
 const SETTLE_MS = 180;
 const LIGHT = normalize([-0.4, 0.55, 0.75]);
+const RAMP_N = 64;
+const { FLAT, LIT, STUDIO, RECEDE } = SHADE;
+// dark outline over shaded and result-coloured surfaces
+const OUTLINE = [0.045, 0.07, 0.1, 1];
 const COMPONENTS = { magnitude: 0, mag: 0, x: 1, ux: 1, y: 2, uy: 2, z: 3, uz: 3, scalar: 4, envelope: 4 };
 
 const DEFAULTS = {
@@ -179,11 +183,11 @@ export function createWebgl2Renderer(canvas, callbacks: RendererCallbacks = {}) 
       diagram: createDiagram(gl, program, texture),
       categoryIdx: gl.createBuffer(),
       cutIdx: gl.createBuffer(),
-      mesh: program(MESH_VS, MESH_FS),
-      point: program(POINT_VS, POINT_FS),
-      id: program(ID_VS, ID_FS),
-      solid: program(SOLID_VS, SOLID_FS),
-      solidId: program(SOLID_VS, ID_FS),
+      mesh: program(...MESH),
+      point: program(...POINT),
+      id: program(...ID),
+      solid: program(...SOLID),
+      solidId: program(...SOLID_ID),
       solidVao: gl.createVertexArray(),
       tplVerts: gl.createBuffer(),
       tplColors: gl.createBuffer(),
@@ -243,6 +247,7 @@ export function createWebgl2Renderer(canvas, callbacks: RendererCallbacks = {}) 
     gl.enableVertexAttribArray(1);
     gl.bindVertexArray(null);
     uploadRamps();
+    uploadLook();
     dispOnGpu = false;
     scalarOnGpu = null;
     idRev = -1;
@@ -252,6 +257,15 @@ export function createWebgl2Renderer(canvas, callbacks: RendererCallbacks = {}) 
       uploadVisibility();
       selKey = hovKey = null;
       syncHighlights();
+    }
+  }
+
+  /** Per-theme shading uniforms; they persist in each program until the theme changes. */
+  function uploadLook() {
+    for (const P of [res.mesh, res.solid]) {
+      gl.useProgram(P.p);
+      gl.uniform3fv(P.u.u_light, LIGHT);
+      gl.uniform1f(P.u.u_dark, theme.dark ? 1 : 0);
     }
   }
 
@@ -664,7 +678,12 @@ export function createWebgl2Renderer(canvas, callbacks: RendererCallbacks = {}) 
       gl.useProgram(m.p);
       gl.uniformMatrix4fv(m.u.u_mvp, false, vp.mvp);
       gl.uniformMatrix3fv(m.u.u_view, false, vp.view);
-      gl.uniform3fv(m.u.u_light, LIGHT);
+      // view depth of the orbit target in model-local space, and the depth scale for the look
+      const focus = [
+        camera.target.reduce((a, v, i) => a + (v - s.centre[i]) * vp.view[i * 3 + 2], 0),
+        camera.zoom / H,
+      ];
+      gl.uniform2fv(m.u.u_focus, focus);
       gl.uniform4fv(m.u.u_clip, plane);
       gl.uniform2f(m.u.u_vp, canvas.width, canvas.height);
       gl.uniform2f(m.u.u_px, 0, 0);
@@ -681,7 +700,7 @@ export function createWebgl2Renderer(canvas, callbacks: RendererCallbacks = {}) 
         gl.uniform1f(m.u.u_useRamp, useRamp ? 1 : 0);
         gl.uniform1f(m.u.u_rampMix, rampMix);
         gl.uniform1f(m.u.u_dim, dim);
-        gl.uniform1f(m.u.u_shade, shade ? 1 : 0);
+        gl.uniform1i(m.u.u_shade, shade);
       };
       const draw = (mode, range) => {
         if (range && range[1]) (gl.drawElements(mode, range[1], gl.UNSIGNED_INT, range[0] * 4), calls++);
@@ -710,7 +729,7 @@ export function createWebgl2Renderer(canvas, callbacks: RendererCallbacks = {}) 
       // faint undeformed ghost: same buffers at scale 0; stencil tints each pixel once
       if (deformed && opts.undeformed && hasDisp() && frame.source !== "envelope") {
         gl.uniform1f(m.u.u_scale, 0);
-        set(theme.undeformed, false, 0, 1, false);
+        set(theme.undeformed, false, 0, 1, FLAT);
         gl.enable(gl.BLEND);
         gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
         gl.depthMask(false);
@@ -732,7 +751,7 @@ export function createWebgl2Renderer(canvas, callbacks: RendererCallbacks = {}) 
       if (style !== "wireframe") {
         gl.enable(gl.POLYGON_OFFSET_FILL);
         gl.polygonOffset(1, 2);
-        set(theme.face, coloured, 0, 1, !coloured);
+        set(theme.face, coloured, 0, 1, coloured ? FLAT : STUDIO);
         draw(gl.TRIANGLES, solids ? R.trisFlat : R.tris);
         gl.disable(gl.POLYGON_OFFSET_FILL);
       }
@@ -741,13 +760,13 @@ export function createWebgl2Renderer(canvas, callbacks: RendererCallbacks = {}) 
         solidSetup(S, scale, vp, plane);
         gl.bindTexture(gl.TEXTURE_2D, field?.diverging ? res.rampDiv : res.rampSeq);
         gl.uniform1i(S.u.u_ramp, 0);
-        gl.uniform3fv(S.u.u_light, LIGHT);
+        gl.uniform2fv(S.u.u_focus, focus);
         const setS = (color, override, useRamp, dim, shade, a = 1) => {
           gl.uniform4f(S.u.u_color, color[0], color[1], color[2], (color[3] ?? 1) * a);
           gl.uniform1f(S.u.u_override, override ? 1 : 0);
           gl.uniform1f(S.u.u_useRamp, useRamp ? 1 : 0);
           gl.uniform1f(S.u.u_dim, dim);
-          gl.uniform1f(S.u.u_shade, shade ? 1 : 0);
+          gl.uniform1i(S.u.u_shade, shade);
         };
         if (style !== "wireframe") {
           gl.enable(gl.POLYGON_OFFSET_FILL);
@@ -760,7 +779,7 @@ export function createWebgl2Renderer(canvas, callbacks: RendererCallbacks = {}) 
             gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
             gl.depthMask(false);
           }
-          setS(theme.face, false, coloured, 1, true, glass ? solidOpacity : 1);
+          setS(theme.face, false, coloured, 1, STUDIO, glass ? solidOpacity : 1);
           calls += drawSolidInst(solids, "tri");
           if (glass) {
             gl.depthMask(true);
@@ -768,11 +787,13 @@ export function createWebgl2Renderer(canvas, callbacks: RendererCallbacks = {}) 
           }
           gl.disable(gl.POLYGON_OFFSET_FILL);
         }
-        if (style !== "shaded") {
+        // results keep strong outlines even in shaded so coloured members stay distinct
+        if (style !== "shaded" || coloured) {
           gl.enable(gl.BLEND);
           gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-          const wire = style === "wireframe";
-          setS(theme.faceEdge, true, coloured && wire, coloured && !wire ? 0.62 : 1, false, wire ? 1 : 0.7);
+          if (style === "wireframe") setS(theme.faceEdge, true, coloured, 1, FLAT);
+          else if (coloured) setS(OUTLINE, true, false, 1, FLAT, 0.8);
+          else setS(OUTLINE, true, false, 1, RECEDE, theme.dark ? 0.23 : 0.42);
           calls += drawSolidInst(solids, "edge");
           gl.disable(gl.BLEND);
         }
@@ -781,19 +802,7 @@ export function createWebgl2Renderer(canvas, callbacks: RendererCallbacks = {}) 
       }
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-      if (style !== "shaded") {
-        const edge = coloured && style !== "wireframe" ? theme.face : theme.faceEdge;
-        set(
-          edge,
-          coloured,
-          0,
-          coloured && style !== "wireframe" ? 0.62 : 1,
-          false,
-          style === "wireframe" && !coloured ? 1 : alpha,
-        );
-        draw(gl.LINES, solids ? R.edgesFlat : R.edges);
-      }
-      set(theme.model, coloured, 0, 1, false, alpha);
+      set(theme.model, coloured, 0, 1, style === "wireframe" ? FLAT : RECEDE, alpha);
       lines(R.lines);
       if (opts.categories) {
         if (res.categoryVis !== vis || res.categoryData !== opts.categories) {
@@ -816,15 +825,28 @@ export function createWebgl2Renderer(canvas, callbacks: RendererCallbacks = {}) 
           res.categoryData = opts.categories;
         }
         gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, res.categoryIdx);
+        if (style !== "wireframe") {
+          gl.enable(gl.POLYGON_OFFSET_FILL);
+          gl.polygonOffset(1, 2);
+          for (const [key, color] of res.categoryColors) {
+            set(color, false, 0, 1, STUDIO);
+            draw(gl.TRIANGLES, res.categoryRanges[key + "T"]);
+          }
+          gl.disable(gl.POLYGON_OFFSET_FILL);
+        }
         for (const [key, color] of res.categoryColors) {
-          set(color, false, 0, 1, false);
-          if (style !== "wireframe") draw(gl.TRIANGLES, res.categoryRanges[key + "T"]);
+          set(color, false, 0, 1, FLAT);
           draw(gl.LINES, res.categoryRanges[key + "L"]);
         }
         gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, res.visIdx);
       }
+      // face edges after the category fills so they stay on top; shaded keeps them only for results
+      if (style === "wireframe") set(theme.faceEdge, coloured, 0, 1, FLAT, coloured ? alpha : 1);
+      else if (coloured) set(OUTLINE, false, 0, 1, FLAT, 0.4 + 0.45 * alpha);
+      else set(theme.faceEdge, false, 0, 1, RECEDE, alpha * (theme.dark ? 0.43 : 0.66));
+      if (style !== "shaded" || coloured) draw(gl.LINES, solids ? R.edgesFlat : R.edges);
       if (opts.constraints && R.links[1]) {
-        set(theme.marker, false, 0, 1, false, 0.55);
+        set(theme.marker, false, 0, 1, FLAT, 0.55);
         draw(gl.LINES, R.links);
       }
 
@@ -890,8 +912,7 @@ export function createWebgl2Renderer(canvas, callbacks: RendererCallbacks = {}) 
           gl.uniform1f(S.u.u_override, 1);
           gl.uniform1f(S.u.u_useRamp, 0);
           gl.uniform1f(S.u.u_dim, 1);
-          gl.uniform1f(S.u.u_shade, 1);
-          gl.uniform3fv(S.u.u_light, LIGHT);
+          gl.uniform1i(S.u.u_shade, LIT);
           gl.enable(gl.POLYGON_OFFSET_FILL);
           gl.polygonOffset(-1, -2);
           calls += drawSolidInst(sub.solid, "tri");
@@ -903,7 +924,7 @@ export function createWebgl2Renderer(canvas, callbacks: RendererCallbacks = {}) 
         if (sub.tris[1]) {
           gl.enable(gl.POLYGON_OFFSET_FILL);
           gl.polygonOffset(-1, -2);
-          set(color, false, 0, 1, true, faceAlpha);
+          set(color, false, 0, 1, LIT, faceAlpha);
           draw(gl.TRIANGLES, sub.tris);
           gl.disable(gl.POLYGON_OFFSET_FILL);
         }
@@ -919,10 +940,10 @@ export function createWebgl2Renderer(canvas, callbacks: RendererCallbacks = {}) 
               Math.cos((a * Math.PI) / (big ? 2 : 4)) * rH,
               Math.sin((a * Math.PI) / (big ? 2 : 4)) * rH,
             ]);
-          set(theme.bg, false, 0, 1, false, 0.9);
+          set(theme.bg, false, 0, 1, FLAT, 0.9);
           for (const [x, y] of halo)
             (gl.uniform2f(m.u.u_px, x * dpr * 0.6, y * dpr * 0.6), draw(gl.LINES, sub.lines));
-          set(color, false, 0, 1, false);
+          set(color, false, 0, 1, FLAT);
           const core =
             width <= 1.5 || big
               ? [
@@ -2322,7 +2343,7 @@ export function createWebgl2Renderer(canvas, callbacks: RendererCallbacks = {}) 
     },
     refreshTheme() {
       theme = readTheme(canvas);
-      if (!lost && res) uploadRamps();
+      if (!lost && res) (uploadRamps(), uploadLook());
       cube.invalidate();
       emitField();
       invalidate();
