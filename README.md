@@ -85,6 +85,8 @@ On a 162,624-DOF tower, 10 gravity steps and 0.6 seconds of shaking took **8.96 
 Median wall time over 3 runs with recorders enabled. MegaTall used a [local calibration prototype](benchmark/README.md#calibration-experiments). Calibration and worker selection finished before timing. Strut ran at [`b3938d62`](https://github.com/NathanaelRea/Strut/commit/b3938d624daf0c09aea5b929faf0414312a6c9c5) for the other cases. The tower uses SparseSYM in Strut and [UmfPack in OpenSees](benchmark/README.md#large-models), measured on 2026-12-15.
 <!-- readme-benchmark-performance:end -->
 
+**[Why Strut is fast](docs/why-strut-is-fast.md)** explains the solver and the cost of recording reactions. The benchmark asks OpenSees for 116 support reactions separately, which triggers 116 whole-building calculations per step. The reconstructed Tcl groups them in one request.
+
 [Run the benchmarks](benchmark/README.md#runner) · [Full report](docs/benchmark-opensees-examples.md) · [History](https://nathanaelrea.github.io/Strut/) · [Performance log](docs/performance-log.md)
 
 <details>
