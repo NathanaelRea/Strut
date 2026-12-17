@@ -106,6 +106,12 @@ def run_engines(
             str(reference),
         ]
     )
+    case = json.loads(case_json.read_text(encoding="utf-8"))
+    if case.get("group_tcl_recorders"):
+        from run_benchmarks import _check_grouped_recorders
+
+        _check_grouped_recorders(case, reference)
+    del case
     strut_input = case_json
     if strut_system:
         strut_input = _with_system(

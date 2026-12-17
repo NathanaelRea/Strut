@@ -839,6 +839,27 @@ def _normalize_opensees_benchmark_outputs(case_data: dict, output_dir: Path) -> 
     _normalize_reference_outputs(case_data, output_dir, strict=False)
 
 
+def _check_grouped_recorders(case_data: dict, target: Path) -> None:
+    expected_rows = sum(
+        stage["analysis"]["steps"] for stage in case_data["analysis"]["stages"]
+    )
+    columns = {}
+    for recorder in case_data["recorders"]:
+        path = recorder["raw_path"]
+        columns.setdefault(path, int(bool(recorder.get("include_time"))))
+        columns[path] += len(recorder.get("dofs", [recorder.get("dof")]))
+    for path, width in columns.items():
+        source = _reference_output_path(target, path)
+        if source is None or not source.is_file():
+            raise ValueError(f"Missing grouped recorder output {path}")
+        rows = source.read_text(encoding="utf-8").splitlines()
+        if len(rows) != expected_rows or any(len(row.split()) != width for row in rows):
+            raise ValueError(
+                f"{path} must contain {expected_rows} rows of {width} values."
+            )
+    _normalize_reference_outputs(case_data, target)
+
+
 def _write_solver_input_json(case_data: dict, output_path: Path) -> Path:
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(json.dumps(case_data, indent=2) + "\n", encoding="utf-8")
@@ -2186,7 +2207,8 @@ def _prepare_benchmark_case(
     if case.tcl_path is None:
         case_json = _case_json_path(case).resolve()
         entry["json"] = str(case_json)
-        if strut:
+        grouped = data.get("group_tcl_recorders", False) and not compute_only
+        if strut and not grouped:
             normalized = _normalize_time_series_paths(data, case_json, repo_root)
             if lower_one_dimensional_case(data) or normalized:
                 entry["strut_input"] = str(
@@ -2194,7 +2216,7 @@ def _prepare_benchmark_case(
                         data, results_root / ".tmp" / case.name / case_json.name
                     )
                 )
-        if not reference:
+        if not reference and not grouped:
             return entry
         runtime = _emit_case_tcl(
             case_json,
@@ -2204,6 +2226,15 @@ def _prepare_benchmark_case(
             verbose,
             compute_only=compute_only,
         )
+        if grouped:
+            entry["grouped_recorders"] = {
+                "recorders": data["recorders"],
+                "analysis": data["analysis"],
+            }
+            if strut:
+                entry["live_input_tcl"] = str(runtime)
+            if not reference:
+                return entry
         compat = _prepare_opensees_compat_entry(runtime)
     else:
         source_files = _resolve_direct_tcl_source_files(case)
@@ -2257,6 +2288,8 @@ def _prepare_benchmark_case(
 
 def _strut_command(binary: str, entry: dict, target: Path) -> list[str]:
     output_args = ["--output", str(target)]
+    if "live_input_tcl" in entry:
+        return [binary, entry["live_input_tcl"], *output_args]
     if "interactive_tcl" in entry:
         cmd = [binary, "--interactive-tcl", entry["interactive_tcl"], *output_args]
         if entry.get("replay_tcl"):
@@ -2357,6 +2390,8 @@ def _run_benchmark_pass(
         error_file = target / "case_error.txt"
         if error_file.exists():
             raise ValueError(error_file.read_text())
+        if "grouped_recorders" in entry and not compute_only:
+            _check_grouped_recorders(entry["grouped_recorders"], target)
         timing_file = target / "analysis_time_us.txt"
         if reference and not compute_only and not timing_file.is_file():
             raise ValueError(
@@ -2791,6 +2826,12 @@ def main() -> None:
                 )
             csv_rows.append(row)
             log_ok(f"[{name}] {engine} {pass_label} pass OK.{details}")
+
+    # Keep the layout marker for comparisons without embedding the full
+    # model's gravity loads and recorder definitions in the timing report.
+    for entry in case_entries:
+        if entry.pop("grouped_recorders", None) is not None:
+            entry["group_tcl_recorders"] = True
 
     phase_rows: List[dict] = []
     if run_strut:

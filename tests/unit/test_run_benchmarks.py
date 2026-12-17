@@ -2103,3 +2103,63 @@ def test_compare_benchmarks_shows_resource_use_where_both_have_it():
         "minor page faults=10,000->30,000 (+200.0%)"
     ]
     assert resource_lines({"cases": []}, summary(1.0, 1), "strut") == []
+
+
+def test_grouped_strut_case_uses_generated_live_tcl(monkeypatch, tmp_path):
+    case_json = tmp_path / "case.json"
+    case_json.write_text(
+        json.dumps(
+            {
+                "group_tcl_recorders": True,
+                "model": {"ndf": 1},
+                "nodes": [],
+                "elements": [],
+                "analysis": {"stages": [{"analysis": {"steps": 1}}]},
+                "recorders": [],
+            }
+        )
+    )
+    script = tmp_path / "model.tcl"
+    monkeypatch.setattr(run_benchmarks, "_emit_case_tcl", lambda *args, **kw: script)
+    entry = run_benchmarks._prepare_benchmark_case(
+        run_benchmarks.CaseSpec("case", json_path=case_json),
+        tmp_path,
+        tmp_path / "results",
+        {},
+        False,
+        reference=False,
+        strut=True,
+    )
+    target = tmp_path / "out"
+    assert run_benchmarks._strut_command("strut", entry, target) == [
+        "strut",
+        str(script),
+        "--output",
+        str(target),
+    ]
+
+
+def test_grouped_recorders_validate_shape_then_restore_canonical_files(tmp_path):
+    data = {
+        "analysis": {"stages": [{"analysis": {"steps": 2}}]},
+        "recorders": [
+            {
+                "type": "node_reaction",
+                "nodes": [node],
+                "dofs": [3],
+                "output": "reaction",
+                "raw_path": "reaction.txt",
+                "include_time": True,
+            }
+            for node in (1, 2)
+        ],
+    }
+    source = tmp_path / "reaction.txt"
+    source.write_text("0.1 2 3\n0.2 4\n")
+    with pytest.raises(ValueError, match="2 rows of 3 values"):
+        run_benchmarks._check_grouped_recorders(data, tmp_path)
+    assert not (tmp_path / "reaction_node1.out").exists()
+    source.write_text("0.1 2 3\n0.2 4 5\n")
+    run_benchmarks._check_grouped_recorders(data, tmp_path)
+    assert (tmp_path / "reaction_node1.out").read_text() == "2\n4\n"
+    assert (tmp_path / "reaction_node2.out").read_text() == "3\n5\n"

@@ -610,6 +610,12 @@ def test_pair_megatall_wall_times():
     plot_benchmarks.pair_megatall_results(large, umfpack)
     assert tower["opensees"] == reference["opensees"]
     assert "OpenSees used UmfPack and Strut used SparseSYM" in tower["notes"]
+    tower["group_tcl_recorders"] = True
+    with pytest.raises(ValueError, match="matching MegaTall"):
+        plot_benchmarks.pair_megatall_results(large, umfpack)
+    reference["group_tcl_recorders"] = True
+    plot_benchmarks.pair_megatall_results(large, umfpack)
+    assert "grouped Tcl recorders" in tower["notes"]
     reference["dofs"] = 42
     with pytest.raises(ValueError, match="matching MegaTall"):
         plot_benchmarks.pair_megatall_results(large, umfpack)

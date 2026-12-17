@@ -184,6 +184,7 @@ def build_case(
         data.pop(key, None)
     data["enabled"] = True
     data["benchmark_size"] = "large"
+    data["group_tcl_recorders"] = True
     data["metadata"] = {
         **(data.get("metadata") or {}),
         "name": name,

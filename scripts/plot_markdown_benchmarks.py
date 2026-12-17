@@ -362,6 +362,8 @@ def pair_megatall_results(large_summaries: list[dict], umfpack: dict) -> None:
         or umfpack.get("failures")
         or set(_case_times(reference)) != {"opensees"}
         or reference.get("dofs") != tower["dofs"]
+        or reference.get("group_tcl_recorders", False)
+        != tower.get("group_tcl_recorders", False)
         or "strut" not in _case_times(tower)
         or umfpack["repeat"] != summary["repeat"]
     ):
@@ -374,8 +376,13 @@ def pair_megatall_results(large_summaries: list[dict], umfpack: dict) -> None:
         summary.setdefault("metadata", {}).setdefault("build", {})[
             "opensees_version"
         ] = version
+    layout = (
+        "the three original grouped Tcl recorders for base reactions, story displacements and drifts"
+        if tower.get("group_tcl_recorders")
+        else "recorders enabled"
+    )
     tower["notes"] = (
-        "MegaTall Model 1 ran 10 gravity and 30 earthquake steps with recorders enabled. "
+        f"MegaTall Model 1 ran 10 gravity and 30 earthquake steps with {layout}. "
         "OpenSees used UmfPack and Strut used SparseSYM."
     )
 
