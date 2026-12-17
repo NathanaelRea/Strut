@@ -648,7 +648,11 @@ We built OpenSeesSP 3.8.0 from source for Linux x86-64. The pinned
 The build script uses matching MUMPS headers and libraries and separates
 the two METIS versions. It also applies a [local source patch](OpenSees/sp-nodal-graph.patch)
 to [preserve transformed nodal mass terms](../docs/opensees-bugs.md#openseessp-can-drop-transformed-nodal-mass-terms).
-This timing requires a custom build.
+The chart label **OpenSeesSP (patched + optimized)** distinguishes these
+build and correctness fixes from the settings we tuned for performance.
+We chose Mumps, RCM and eight MPI ranks with one BLAS thread each.
+OpenSeesSP used METIS to partition the model automatically. We did
+not assign elements or floors to ranks or pin ranks to specific cores.
 
 After generating the standard one-core run above, run these commands from
 the repository root with GCC, Git, curl and uv installed. Each invocation
@@ -662,8 +666,7 @@ uv run python benchmark/OpenSees/run_sp.py --solver "$sp" \
     --output-root benchmark/results-sp
 ```
 
-Each run launches eight MPI ranks with one BLAS thread per rank. SP uses
-Mumps and RCM in both stages, with `wipeAnalysis` after `loadConst` to
+SP uses the same solver and numbering in both stages, with `wipeAnalysis` after `loadConst` to
 release the gravity solver before creating the transient solver. The model,
 loading, time steps and convergence tests stay the same. The timer includes
 MPI startup, analysis, output and reconstruction. It excludes the build and

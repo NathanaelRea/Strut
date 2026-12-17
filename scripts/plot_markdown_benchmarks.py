@@ -27,7 +27,7 @@ MEGATALL_OPENSEES_SETUP = (
     " The original Model 1 input used SparseSYM and RCM."
 )
 OPENSEES_8_KEY = "opensees_8_cores"
-OPENSEESSP_LABEL = "OpenSeesSP (8 cores)"
+OPENSEESSP_LABEL = "OpenSeesSP (patched + optimized)"
 ENGINE_KEYS = (
     "opensees",
     "openseesmp",
@@ -501,7 +501,7 @@ def pair_megatall_results(
             "for the fastest matching runs we tested. Standard OpenSees used UmfPack and Plain "
             "on one core. Strut kept SparseSYM and RCM. Both used three grouped recorders."
             " The eight-core baseline uses patched OpenSeesSP with Mumps and RCM on eight MPI ranks. "
-            "Drift is reconstructed from nodal displacements. See the "
+            "METIS partitioned the model automatically. Drift is reconstructed from nodal displacements. See the "
             "[OpenSeesSP setup](../benchmark/README.md#openseessp-on-megatall). "
             "Eight-core speedups use OpenSeesSP as the baseline."
         )
@@ -894,7 +894,11 @@ def write_opensees_examples_markdown(
                 headline = [*large_rows, *headline[2:]]
             elif headline and any(
                 name in large_rows[0]
-                for name in ("OpenSees (8 cores)", OPENSEESSP_LABEL)
+                for name in (
+                    "OpenSees (8 cores)",
+                    "OpenSeesSP (8 cores)",
+                    OPENSEESSP_LABEL,
+                )
             ):
                 # Preserve the published matched columns when updating validation only.
                 keys = [
@@ -911,6 +915,7 @@ def write_opensees_examples_markdown(
                     {
                         "Strut Hybrid": HYBRID_KEY,
                         "Hybrid (experimental)": HYBRID_KEY,
+                        "OpenSeesSP (8 cores)": OPENSEES_8_KEY,
                         OPENSEESSP_LABEL: OPENSEES_8_KEY,
                     }
                 )

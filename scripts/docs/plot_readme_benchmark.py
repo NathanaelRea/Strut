@@ -33,7 +33,8 @@ import plot_markdown_benchmarks as benchmark
 SUBTITLE = "Wall time with recorders for 10 gravity + 30 earthquake steps."
 HYBRID_LABEL = benchmark.HYBRID_LABEL
 UMFPACK_8_LABEL = "OpenSees (8 cores)"
-SP_8_LABEL = benchmark.OPENSEESSP_LABEL
+SP_LABEL = benchmark.OPENSEESSP_LABEL
+LEGACY_SP_LABEL = "OpenSeesSP (8 cores)"
 
 MODELS = {
     benchmark.MEGATALL_CASE: "Mega-tall building",
@@ -82,6 +83,8 @@ def read_headline(readme: Path) -> tuple[str, list[tuple[str, float, str]]]:
     engines = [
         HYBRID_LABEL
         if name in ("Strut Hybrid", "Hybrid (experimental)", HYBRID_LABEL)
+        else SP_LABEL
+        if name == LEGACY_SP_LABEL
         else "OpenSees"
         if name == "opensees"
         else name
@@ -91,7 +94,7 @@ def read_headline(readme: Path) -> tuple[str, list[tuple[str, float, str]]]:
     multi = next(
         (
             _seconds(row[header.index(label)])
-            for label in (UMFPACK_8_LABEL, SP_8_LABEL)
+            for label in (UMFPACK_8_LABEL, SP_LABEL, LEGACY_SP_LABEL)
             if label in header
         ),
         baseline,
@@ -188,7 +191,7 @@ def _update_readme(
         raise ValueError("Choose either an eight-core UmfPack run or an OpenSeesSP run")
     matched = umfpack_8_path is not None or sp_path is not None
     baseline_name = "OpenSeesSP" if sp_path else "OpenSees"
-    eight_core_label = SP_8_LABEL if sp_path else UMFPACK_8_LABEL
+    eight_core_label = SP_LABEL if sp_path else UMFPACK_8_LABEL
     validation = _load_summary(validation_path)
     revision = validation.get("git_rev")
     if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{7,40}", revision):
@@ -411,7 +414,8 @@ def draw(
         }
     )
     hybrid = any(name == HYBRID_LABEL for name, _, _ in times)
-    matched = any(name in (UMFPACK_8_LABEL, SP_8_LABEL) for name, _, _ in times)
+    sp = any(name == SP_LABEL for name, _, _ in times)
+    matched = sp or any(name == UMFPACK_8_LABEL for name, _, _ in times)
     fig, ax = plt.subplots(
         figsize=(9.0, 4.4 if matched else 3.8 if hybrid else 3.0), dpi=100
     )
@@ -419,7 +423,7 @@ def draw(
     ax.set_facecolor(theme["surface"])
 
     labels = [
-        name.replace(" (", "\n(", 1) if name == HYBRID_LABEL else name
+        name.replace(" (", "\n(", 1) if name in (HYBRID_LABEL, SP_LABEL) else name
         for name, _, _ in times
     ]
     values = [seconds for _, seconds, _ in times]
@@ -479,13 +483,10 @@ def draw(
         va="top",
     )
     subtitle = SUBTITLE
-    if matched and hybrid:
-        baseline = (
-            "OpenSeesSP"
-            if any(name == SP_8_LABEL for name, _, _ in times)
-            else "OpenSees"
-        )
-        subtitle += f" Hybrid is compared with eight-core {baseline}."
+    if sp:
+        subtitle += " OpenSeesSP uses eight MPI ranks."
+    elif matched and hybrid:
+        subtitle += " Hybrid is compared with eight-core OpenSees."
     fig.text(0.012, 0.83, subtitle, fontsize=11, color=theme["muted"], va="top")
     output.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(output, facecolor=theme["surface"], metadata={"Date": None})

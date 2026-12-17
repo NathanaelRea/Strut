@@ -798,7 +798,7 @@ def test_readme_sp_baseline_applies_only_to_megatall(tmp_path):
     _, values = readme_plot["_update_readme"](
         readme, validation, [large], serial, sp_path=sp_path
     )
-    assert ("OpenSeesSP (8 cores)", 330.0, "") in values
+    assert ("OpenSeesSP (patched + optimized)", 330.0, "") in values
     assert ("Strut (8 cores)", 10.0, "33.0x faster") in values
     assert ("Strut (1 core)", 20.0, "11.5x faster") in values
     text = readme.read_text()
@@ -806,6 +806,10 @@ def test_readme_sp_baseline_applies_only_to_megatall(tmp_path):
     assert "patched OpenSeesSP 3.8.0" in text
     assert "eight MPI ranks" in text
     assert "#openseessp-on-megatall" in text
+    readme.write_text(
+        text.replace("OpenSeesSP (patched + optimized)", "OpenSeesSP (8 cores)")
+    )
+    assert readme_plot["read_headline"](readme)[1] == values
 
     sp_path.write_text(
         json.dumps({"ranks": 8, "matches_reference": False, "times_s": [333, 330, 320]})
