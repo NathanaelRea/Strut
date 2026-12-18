@@ -139,6 +139,28 @@ def _comparison(baseline: float, seconds: float) -> str:
     return f"{seconds / baseline:.1f}x slower"
 
 
+def _one_core_headline(models: dict) -> str:
+    """Round the best one-core speedup across the tower and both frames."""
+    speedups = {
+        name: Decimal(str(times["opensees"]))
+        / Decimal(str(times[benchmark.SINGLE_THREAD_KEY]))
+        for name, (_, times) in models.items()
+    }
+    best = max(speedups, key=speedups.get)
+    speedup = speedups[best]
+    rounded = speedup.quantize(Decimal(1), rounding=ROUND_HALF_UP)
+    if rounded < 2:
+        return "**Nonlinear structural analysis benchmarked against OpenSees on one core.**"
+    title = f"**Up to {rounded:,}× faster than OpenSees on one core.**"
+    if best == TOWER:
+        return title
+    frame = {
+        "rc_frame3d_force_5x5x8": "force-based frame",
+        "rc_frame3d_disp_pdelta_5x5x8": "displacement-based frame with P-Delta",
+    }[best]
+    return f"{title}\n\nThe one-core speedup was {speedup:.1f}× on the {models[best][0]:,}-DOF {frame}."
+
+
 def _load_summary(path: Path) -> dict:
     summary = benchmark.plot_benchmarks.load_summary(path)
     if not isinstance(summary, dict) or summary.get("mode") != "wall_time":
@@ -357,20 +379,12 @@ def _update_readme(
 
 On a [{tower_dofs:,}-DOF tower benchmark](#performance){workload}, Strut took {multi_text}{strut_note} versus {base_text} in {baseline_name}{core_note}. Speedups vary by model."""
     if sp_path:
-        single_speedup = baseline / tower_times[benchmark.SINGLE_THREAD_KEY]
-        single_comparison = _comparison(
-            baseline, tower_times[benchmark.SINGLE_THREAD_KEY]
-        ).replace("x", "×")
+        single = tower_times[benchmark.SINGLE_THREAD_KEY]
+        single_comparison = _comparison(baseline, single).replace("x", "×")
         multi_comparison = _comparison(multi_baseline, multi).replace("x", "×")
-        single_headline = (
-            "about 10× faster" if 8.5 <= single_speedup <= 11.5 else single_comparison
-        )
-        title = f"**Nonlinear structural analysis, {single_headline} than OpenSees on one core.**"
-        if single_speedup == 1:
-            title = "**Nonlinear structural analysis benchmarked against OpenSees on one core.**"
         single_clause = (
             "matched OpenSees on one core"
-            if single_speedup == 1
+            if baseline == single
             else f"was {single_comparison} than OpenSees on one core"
         )
         multi_clause = (
@@ -380,7 +394,7 @@ On a [{tower_dofs:,}-DOF tower benchmark](#performance){workload}, Strut took {m
         )
         if single_clause.startswith("was ") and multi_clause.startswith("was "):
             multi_clause = multi_clause.removeprefix("was ")
-        intro = f"""{title}
+        intro = f"""{_one_core_headline(models)}
 
 On the [MegaTall benchmark](#performance){workload}, Strut {single_clause} and {multi_clause}. Speedups vary by model."""
     chart_names = {

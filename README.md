@@ -1,12 +1,14 @@
 # 🔥 Strut 🔥
 
 <!-- readme-benchmark-intro:start -->
-**Nonlinear structural analysis, 8.2× faster than OpenSees on one core.**
+**Up to 10× faster than OpenSees on one core.**
+
+The one-core speedup was 9.9× on the 1,728-DOF displacement-based frame with P-Delta.
 
 On the [MegaTall benchmark](#performance) over 10 gravity and 400 earthquake steps, Strut was 8.2× faster than OpenSees on one core and 3.8× faster than patched OpenSeesSP on eight cores. Speedups vary by model.
 <!-- readme-benchmark-intro:end -->
 
-Run Strut from the command line or Python. The optional GUI shows forces, drift and displacement as the analysis runs.
+Run nonlinear structural analyses from the command line or Python. The optional GUI shows forces, drift and displacement as the analysis runs.
 
 <img src="docs/images/gui/tower-systems.png" alt="Close-up of a megatall tower in Strut, with the core, outriggers and belt trusses coloured by structural system">
 

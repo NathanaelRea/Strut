@@ -1132,7 +1132,7 @@ scripts/docs/update_benchmarks.sh
 ```
 
 The updater reads five `summary.json` files and the Hybrid wall times from the output directories above. It rewrites only the two marked benchmark sections in the README.
-The headline approximates the single-core MegaTall speedup. The next sentence, table and chart give both CPU comparisons to one decimal place. To redraw only the README charts from the current table, run
+The “up to” headline rounds the largest one-core speedup across MegaTall and both 3D frames to the nearest whole number. The table reports each speedup to one decimal place. To redraw only the README charts from the current table, run
 `uv run scripts/docs/plot_readme_benchmark.py`.
 
 The MegaTall chart pairs the CPU times by core count and compares Hybrid with eight-core OpenSeesSP. The summary table omits multi-core speedups for cases without a matching OpenSees timing.

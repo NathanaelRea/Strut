@@ -741,7 +741,7 @@ def test_matched_megatall_chart_checks_threads_and_hybrid_samples(tmp_path):
 
 @pytest.mark.parametrize(
     ("serial_seconds", "headline", "one_core"),
-    [(171.2, "about 10×", "8.6×"), (240.0, "12.0×", "12.0×")],
+    [(171.2, 10, "8.6×"), (240.0, 12, "12.0×")],
 )
 @pytest.mark.parametrize("earthquake_steps", [30, 400])
 def test_readme_sp_baseline_applies_only_to_megatall(
@@ -786,9 +786,13 @@ def test_readme_sp_baseline_applies_only_to_megatall(
     frames = summary(
         "frames.json",
         [
-            dict(timings, name=name)
-            for name in readme_plot["MODELS"]
-            if name != readme_plot["TOWER"]
+            dict(timings, name="rc_frame3d_force_5x5x8", opensees={"median_s": 150}),
+            dict(
+                timings,
+                name="rc_frame3d_disp_pdelta_5x5x8",
+                dofs=1728,
+                opensees={"median_s": 197.4},
+            ),
         ],
     )
     validation = summary("validation.json", [dict(timings, name="validation")])
@@ -839,18 +843,23 @@ def test_readme_sp_baseline_applies_only_to_megatall(
     assert ("Strut (1 core)", 20.0, one_core.replace("×", "x") + " faster") in values
     text = readme.read_text()
     assert text.count("(**3.5x**)") == 1
-    assert (
-        f"**Nonlinear structural analysis, {headline} faster than OpenSees on one core.**"
-        in text
-    )
+    intro = text.split("<!-- readme-benchmark-intro:start -->", 1)[1].split(
+        "<!-- readme-benchmark-intro:end -->", 1
+    )[0]
+    assert f"**Up to {headline}× faster than OpenSees on one core.**" in intro
+    if headline == 10:
+        assert "9.9×" in intro
+        assert "1,728" in intro
+        assert "displacement-based" in intro
+        assert "P-Delta" in intro
     workload = (
         " over 10 gravity and 400 earthquake steps" if earthquake_steps == 400 else ""
     )
     assert (
         f"On the [MegaTall benchmark](#performance){workload}, "
         f"Strut was {one_core} faster than OpenSees on one core "
-        "and 3.5× faster than patched OpenSeesSP on eight cores. Speedups vary by model."
-    ) in text
+        "and 3.5× faster than patched OpenSeesSP on eight cores."
+    ) in intro
     assert "patched OpenSeesSP 3.8.0" in text
     assert "eight MPI ranks" in text
     assert "#openseessp-on-megatall" in text
