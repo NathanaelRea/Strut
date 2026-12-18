@@ -4092,6 +4092,34 @@ In `SRC/material/yieldSurface/yieldSurfaceBC/YieldSurface_BC2D.cpp:869–874`, `
 - **Full-duration comparison** Factoring common terms out of the sliding derivatives changed the contact Jacobian by a few rounding units during the first impact. Slip first differed at 0.773115645 s. The force error exceeded tolerance at 2.15256 s and the adaptive time grids diverged at 3.43229 s. Evaluating the derivatives in the order used by `RockingBC::sL_Q_t_calc` restored agreement. With the Haswell reference and matching numerical libraries, all 1,131,476 accepted dynamic steps aligned. Six histories and all four final distributions matched numerically. The maximum reaction difference was 4.93e-11 over 1,131,689 recorder rows.
 - **Kernel control** Repeating the full run with only the OpenSees BLAS kernel changed from Haswell to Cooperlake produced 70 additional dynamic rows. Its time grid first diverged from Haswell at the same impact. At the last common physical time, linear interpolation gave a maximum absolute center-displacement component difference of 2.79e-6 between the two reference runs. The registered test keeps the existing step and force tolerances.
 
+## MegaTall SparseSYM accepts a step with a large residual
+
+- **Source** `SRC/system_of_eqn/linearSOE/sparseSYM/SymSparseLinSolver.cpp:92–129`
+  factors, solves and reorders the correction. In
+  `SRC/analysis/algorithm/equiSolnAlgo/NewtonLineSearch.cpp:130–174` the
+  integrator updates the model and forms the unbalance before the final
+  test. `SRC/convergenceTest/CTestNormDispIncr.cpp:136–174` accepts on the
+  norm of the correction and only reports the residual. This criterion
+  works as written. The cause of the solver-dependent discrepancy is open.
+- **Effect** Pinned Tcl 3.8.0 with SparseSYM, RCM and `NormDispIncr 0.05 10`
+  accepted earthquake step 413 (8.26 s) in one iteration. The correction
+  norm was 0.03361 and the reported `Norm deltaR` was 7.88e9. Changing
+  only the system in both stages to UmfPack gave two iterations and
+  `Norm deltaR` of 5.31e4. At step 449 the SparseSYM roof displacement
+  was +257 mm, compared with −214 mm for tight UmfPack and Mumps.
+- **Control** All three recorder files were byte-identical through step
+  412 on a replay with `test NormDispIncr 0.001 10 1` at step 413 only.
+  The first correction and residual norms repeated, then the next two
+  corrections had norms 0.30249 and 0.00014128. With the original test
+  restored at step 414, the roof error at step 450 was 0.021 mm, down
+  from 490 mm. This replay ended at 450.
+- **Strut** With the SparseSYM and RCM input, the eight-thread CPU run
+  agrees with UmfPack + Plain at the same tolerance to 0.00012 ppm of
+  each group's peak through 1,000 steps. It does not exhibit the jump.
+- **Case** Manual [MegaTall history comparison and replay](research/megatall-benchmark.md#what-happened-at-step-413)
+  on the reconstructed Model 1 with grouped recorders. The 30-step parity
+  test ends before this event. No automated parity case was changed.
+
 ## Megatall eigenvalues depend on the linear solver before gravity
 
 - **Source** `system_of_eqn/eigenSOE/ArpackSolver.cpp:253–278` uses the active linear system for the inverse operations. The SparseSYM solve is in `system_of_eqn/linearSOE/sparseSYM/SymSparseLinSolver.cpp:69–124`. The numerical cause of the discrepancy is unconfirmed.

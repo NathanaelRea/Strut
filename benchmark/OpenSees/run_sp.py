@@ -15,7 +15,6 @@ ROOT = Path(__file__).resolve().parents[2]
 CASE = "megatall_model1_40steps_umfpack"
 SERIAL = ROOT / "benchmark/results-umfpack"
 DONE = "MEGATALL_SP_COMPLETE"
-TIMES = [i / 10 for i in range(1, 11)] + [i / 50 for i in range(1, 31)]
 RECORDERS = {
     "reaction.txt": (116, True),
     "storyx.txt": (128, True),
@@ -34,6 +33,19 @@ def prepare_model(source, output):
     drift = re.search(r"^recorder Drift -file drift1\.txt .+$", tcl, re.MULTILINE)
     if not story or not drift:
         raise ValueError("Expected the grouped MegaTall Tcl input")
+    transient = re.search(
+        r"^for \{set strut_tr_step 0\} "
+        r"\{\$strut_tr_step < ([1-9][0-9]*) && \$strut_tr_ok == 0\} "
+        r"\{incr strut_tr_step\} \{\n"
+        r"[ \t]+set strut_tr_ok \[analyze 1 0\.02\]$",
+        tcl,
+        re.MULTILINE,
+    )
+    if not transient:
+        raise ValueError("Expected the generated MegaTall transient loop at 0.02 s")
+    recorder_times = [i / 10 for i in range(1, 11)] + [
+        i / 50 for i in range(1, int(transient[1]) + 1)
+    ]
     i_nodes = node_tags(drift[0], "-iNode", "-jNode")
     j_nodes = node_tags(drift[0], "-jNode", "-dof")
     if not drift[0].endswith("-dof 1 -perpDirn 3"):
@@ -68,16 +80,16 @@ def prepare_model(source, output):
     # Destroy the first MUMPS instance before configuring the transient solver.
     tcl = tcl.replace("loadConst -time 0.0\n", "loadConst -time 0.0\nwipeAnalysis\n", 1)
     output.write_text(tcl + f"\nputs {DONE}\n")
-    return tags, [indices[tag] for tag in story_nodes], pairs
+    return tags, [indices[tag] for tag in story_nodes], pairs, recorder_times
 
 
-def read_rows(path, response_cols, with_time):
+def read_rows(path, response_cols, with_time, recorder_times):
     rows = [list(map(float, line.split())) for line in path.read_text().splitlines()]
-    if len(rows) != len(TIMES) or any(
+    if len(rows) != len(recorder_times) or any(
         len(row) != response_cols + with_time for row in rows
     ):
         raise ValueError(f"Unexpected recorder dimensions in {path}")
-    for expected_time, row in zip(TIMES, rows, strict=True):
+    for expected_time, row in zip(recorder_times, rows, strict=True):
         if not all(map(math.isfinite, row)):
             raise ValueError(f"Nonfinite recorder value in {path}")
         if with_time and not math.isclose(row[0], expected_time, abs_tol=1e-10):
@@ -85,8 +97,8 @@ def read_rows(path, response_cols, with_time):
     return rows
 
 
-def reconstruct(trial, tags, story_indices, pairs):
-    rows = read_rows(trial / "drift_nodes.txt", len(tags), True)
+def reconstruct(trial, tags, story_indices, pairs, recorder_times):
+    rows = read_rows(trial / "drift_nodes.txt", len(tags), True, recorder_times)
     with (
         (trial / "storyx.txt").open("w") as story,
         (trial / "drift1.txt").open("w") as drift,
@@ -103,10 +115,10 @@ def reconstruct(trial, tags, story_indices, pairs):
             )
 
 
-def compare(trial, reference):
+def compare(trial, reference, recorder_times):
     differences = {}
     for name, (columns, timed) in RECORDERS.items():
-        actual = read_rows(trial / name, columns, timed)
+        actual = read_rows(trial / name, columns, timed, recorder_times)
         expected = reference[name]
         pairs = [
             (a, b)
@@ -157,14 +169,14 @@ def main():
         args.timeout
     ):
         parser.error("ranks, repeat and timeout must be positive")
-    reference = {
-        name: read_rows(args.reference / name, columns, timed)
-        for name, (columns, timed) in RECORDERS.items()
-    }
     output = args.output_root.resolve()
     output.mkdir(parents=True)
     model = output / "model.tcl"
-    reconstruction = prepare_model(args.input, model)
+    tags, story_indices, pairs, recorder_times = prepare_model(args.input, model)
+    reference = {
+        name: read_rows(args.reference / name, columns, timed, recorder_times)
+        for name, (columns, timed) in RECORDERS.items()
+    }
     limits = {"OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1"}
     env = {
         **os.environ,
@@ -199,13 +211,13 @@ def main():
         if DONE not in log.read_text().splitlines():
             raise RuntimeError(f"MegaTall analysis did not complete. See {log}")
         reconstruction_start = time.perf_counter()
-        reconstruct(trial, *reconstruction)
+        reconstruct(trial, tags, story_indices, pairs, recorder_times)
         finish = time.perf_counter()
         trials.append(
             {
                 "wall_s": finish - start,
                 "reconstruction_s": finish - reconstruction_start,
-                "comparison": compare(trial, reference),
+                "comparison": compare(trial, reference, recorder_times),
             }
         )
         print(f"Trial {index} took {trials[-1]['wall_s']:.3f} s", flush=True)
@@ -222,6 +234,7 @@ def main():
         "thread_limits": limits,
         "ranks": args.ranks,
         "reference": str(args.reference.resolve()),
+        "response_rows": len(recorder_times),
         "times_s": times,
         "median_s": statistics.median(times),
         "trials": trials,

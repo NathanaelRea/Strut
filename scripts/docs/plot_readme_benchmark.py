@@ -30,7 +30,9 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 import plot_markdown_benchmarks as benchmark
 
-SUBTITLE = "Wall time with recorders for 10 gravity + 30 earthquake steps."
+GRAVITY_STEPS = benchmark.MEGATALL_GRAVITY_STEPS
+LEGACY_EARTHQUAKE_STEPS = 30
+DURATION_SUFFIX = re.compile(r", (\d+) earthquake steps$")
 HYBRID_LABEL = benchmark.HYBRID_LABEL
 GENERIC_HYBRID_LABEL = benchmark.GENERIC_HYBRID_LABEL
 UMFPACK_8_LABEL = "OpenSees (8 cores)"
@@ -173,6 +175,8 @@ def _strut_run_settings(summary: dict, revision: str) -> tuple[int, int]:
         raise ValueError("Strut benchmarks must specify their multi-thread count")
     if type(repeat) is not int or repeat < 1:
         raise ValueError("Strut benchmarks must specify a positive repeat count")
+    if summary.get("repeat", repeat) != repeat:
+        raise ValueError("Strut summary and runner repeat counts must match")
     return int(threads), repeat
 
 
@@ -210,6 +214,7 @@ def _update_readme(
     keys = ["opensees", benchmark.SINGLE_THREAD_KEY, "strut"]
     hybrid_label = HYBRID_LABEL if matched else GENERIC_HYBRID_LABEL
     models = {}
+    frame_repeat = None
     large = benchmark.load_large_summaries(large_paths, hybrid_times_path)
     umfpack = _load_summary(umfpack_path)
     benchmark.pair_megatall_results(
@@ -223,11 +228,22 @@ def _update_readme(
             "Matched eight-core results require Strut measured with eight threads"
         )
     tower_revision = revision
+    tower_repeat = repeat
+    earthquake_steps = LEGACY_EARTHQUAKE_STEPS
     for path, summary in zip(large_paths, large, strict=True):
         if summary.get("mode") != "wall_time" or summary.get("failures"):
             raise ValueError(f"{path} must contain successful wall-time results")
         measured_revision = revision
-        if matched and any(case["name"] == TOWER for case in summary["cases"]):
+        tower_steps = next(
+            (
+                steps
+                for case in summary["cases"]
+                if (steps := benchmark.megatall_earthquake_steps(case["name"]))
+                is not None
+            ),
+            None,
+        )
+        if matched and tower_steps is not None:
             measured_revision = summary.get("git_rev") or summary.get(
                 "metadata", {}
             ).get("git", {}).get("rev")
@@ -236,12 +252,24 @@ def _update_readme(
             ):
                 raise ValueError(f"{path} needs a benchmarked Git revision")
             tower_revision = measured_revision
-        if _strut_run_settings(summary, measured_revision) != (threads, repeat):
-            raise ValueError(
-                f"{path} must match the validation run's thread and repeat counts"
-            )
+        measured_threads, measured_repeat = _strut_run_settings(
+            summary, measured_revision
+        )
+        if measured_threads != threads:
+            raise ValueError(f"{path} must match the validation run's thread count")
         for case in summary["cases"]:
             name = case["name"]
+            if (
+                tower_steps is not None
+                and benchmark.megatall_earthquake_steps(name) is not None
+            ):
+                name = TOWER
+                tower_repeat = measured_repeat
+                earthquake_steps = tower_steps
+            else:
+                if frame_repeat is not None and measured_repeat != frame_repeat:
+                    raise ValueError("Use the same repeat count for both frame models")
+                frame_repeat = measured_repeat
             dofs = case.get("dofs")
             if name not in MODELS or name in models:
                 raise ValueError(
@@ -275,6 +303,11 @@ def _update_readme(
         table_keys.insert(2, benchmark.OPENSEES_8_KEY)
     if hybrid:
         table_keys.append(benchmark.HYBRID_KEY)
+    duration_marker = (
+        f", {earthquake_steps} earthquake steps"
+        if earthquake_steps != LEGACY_EARTHQUAKE_STEPS
+        else ""
+    )
     table = benchmark._table(
         [
             "Model",
@@ -286,7 +319,8 @@ def _update_readme(
         ],
         [
             [
-                f"{label}, {models[name][0]:,} DOFs",
+                f"{label}, {models[name][0]:,} DOFs"
+                + (duration_marker if name == TOWER else ""),
                 *_readme_time_cells(models[name][1], table_keys),
             ]
             for name, label in MODELS.items()
@@ -306,6 +340,11 @@ def _update_readme(
     if sp_path:
         core_note = " on eight MPI ranks"
         strut_note = " on eight CPU threads"
+    workload = (
+        f" over {GRAVITY_STEPS} gravity and {earthquake_steps} earthquake steps"
+        if duration_marker
+        else ""
+    )
     speedup = Decimal(str(multi_baseline)) / Decimal(str(multi))
     headline = speedup.quantize(Decimal(1), rounding=ROUND_HALF_UP)
     title = f"**Nonlinear structural analysis benchmarked against {baseline_name} on MegaTall.**"
@@ -316,7 +355,7 @@ def _update_readme(
     )
     intro = f"""{title}
 
-On a [{tower_dofs:,}-DOF tower benchmark](#performance), Strut took {multi_text}{strut_note} versus {base_text} in {baseline_name}{core_note}. Speedups vary by model."""
+On a [{tower_dofs:,}-DOF tower benchmark](#performance){workload}, Strut took {multi_text}{strut_note} versus {base_text} in {baseline_name}{core_note}. Speedups vary by model."""
     if sp_path:
         single_speedup = baseline / tower_times[benchmark.SINGLE_THREAD_KEY]
         single_comparison = _comparison(
@@ -343,7 +382,7 @@ On a [{tower_dofs:,}-DOF tower benchmark](#performance), Strut took {multi_text}
             multi_clause = multi_clause.removeprefix("was ")
         intro = f"""{title}
 
-On the [MegaTall benchmark](#performance), Strut {single_clause} and {multi_clause}. Speedups vary by model."""
+On the [MegaTall benchmark](#performance){workload}, Strut {single_clause} and {multi_clause}. Speedups vary by model."""
     chart_names = {
         "opensees": "OpenSees (1 core)" if matched else "OpenSees",
         benchmark.SINGLE_THREAD_KEY: "Strut (1 core)",
@@ -359,17 +398,34 @@ On the [MegaTall benchmark](#performance), Strut {single_clause} and {multi_clau
         if reference is not None:
             label += f" ({_comparison(reference, seconds)})"
         descriptions.append(label)
-    alt = f"{chart_title}, wall time with recorders for 40 steps. " + ", ".join(
-        descriptions
+    alt = (
+        f"{chart_title}, wall time with recorders for {GRAVITY_STEPS} gravity and {earthquake_steps} earthquake steps. "
+        + ", ".join(descriptions)
     )
     date = umfpack["generated_at"][:10]
-    runs = (
-        f"Median wall time over {repeat} runs"
-        if repeat > 1
-        else "Wall time from one run"
-    )
+
+    def run_description(count: int) -> str:
+        return (
+            f"median wall time over {count} runs"
+            if count > 1
+            else "wall time from one run"
+        )
+
+    if frame_repeat == tower_repeat == repeat:
+        runs = run_description(repeat).capitalize()
+    elif tower_repeat == repeat:
+        runs = (
+            f"MegaTall and validation results use {run_description(repeat)} per configuration. "
+            f"Each frame result uses {run_description(frame_repeat)}"
+        )
+    else:
+        runs = (
+            f"MegaTall used {run_description(tower_repeat)}. The frame benchmarks used "
+            f"{run_description(frame_repeat)}. The validation suite used {run_description(repeat)}"
+        )
+    shaking = f"{earthquake_steps} earthquake steps ({earthquake_steps * 0.02:g} s of shaking)"
     revision_note = (
-        f" MegaTall used Strut revision [`{tower_revision[:8]}`](https://github.com/NathanaelRea/Strut/commit/{tower_revision})."
+        f" MegaTall used benchmark revision [`{tower_revision[:8]}`](https://github.com/NathanaelRea/Strut/commit/{tower_revision})."
         if tower_revision != revision
         else ""
     )
@@ -377,14 +433,12 @@ On the [MegaTall benchmark](#performance), Strut {single_clause} and {multi_clau
     matched_note = ""
     if sp_path:
         matched_note = (
-            " We tuned the MegaTall input for the fastest matching OpenSees configurations we tested. On one core we changed SparseSYM and RCM to UmfPack and Plain in standard OpenSees 3.8.0."
-            " The eight-core reference used a [patched OpenSeesSP 3.8.0 build](benchmark/README.md#openseessp-on-megatall)"
-            " with Mumps and RCM on eight MPI ranks. The SP input rebuilds the analysis between gravity"
-            " and shaking. SP records grouped base reactions and high-precision node displacements,"
-            " then reconstructs the original story displacements and drifts within the timed run."
+            " We used UmfPack + Plain in standard OpenSees 3.8.0 on one core and Mumps + RCM in"
+            " [patched OpenSeesSP 3.8.0](benchmark/README.md#openseessp-on-megatall)."
+            " SP timing includes reconstructing displacements and drifts."
         )
         if hybrid:
-            matched_note += " Hybrid is compared with eight-core OpenSeesSP."
+            matched_note += " [Hybrid](docs/gpu.md) uses eight-core SP as its baseline."
     elif matched:
         matched_note = f" {benchmark.MEGATALL_OPENSEES_SETUP} CPU speedups use the matching OpenSees core count."
         if hybrid:
@@ -394,7 +448,7 @@ On the [MegaTall benchmark](#performance), Strut {single_clause} and {multi_clau
         if sp_path
         else "The tower uses SparseSYM in Strut and [UmfPack in OpenSees](benchmark/README.md#large-models)."
     )
-    performance = f"""On a {tower_dofs:,}-DOF tower, 10 gravity steps and 0.6 seconds of shaking took **{multi_text}**{strut_note} versus **{base_text}** in {baseline_name}{core_note}. At tight tolerances, the tower and both frame models [matched OpenSees within 10 parts per million](benchmark/README.md#do-the-large-models-match-opensees).
+    performance = f"""On the {tower_dofs:,}-DOF MegaTall tower, Strut took **{multi_text}**{strut_note} and {baseline_name} took **{base_text}**{core_note} for {GRAVITY_STEPS} gravity steps and {shaking}. {setup}{matched_note}
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-benchmark-dark.svg">
@@ -402,7 +456,7 @@ On the [MegaTall benchmark](#performance), Strut {single_clause} and {multi_clau
 </picture>
 
 {table_text}
-{runs} with recorders enabled. Strut ran at [`{revision[:8]}`](https://github.com/NathanaelRea/Strut/commit/{revision}).{revision_note} We measured the tower on {date}. {setup}{matched_note}"""
+{runs}. Times include startup, model construction, analysis and recorder output. Benchmark checkout [`{revision[:8]}`](https://github.com/NathanaelRea/Strut/commit/{revision}), tower measured {date} UTC.{revision_note}"""
     original = readme.read_text(encoding="utf-8")
     updated = _replace_region(original, "intro", intro)
     updated = _replace_region(updated, "performance", performance)
@@ -442,6 +496,9 @@ def _font() -> str:
 def draw(
     title: str, times: list[tuple[str, float, str]], theme: dict, output: Path
 ) -> None:
+    duration = DURATION_SUFFIX.search(title)
+    earthquake_steps = int(duration[1]) if duration else LEGACY_EARTHQUAKE_STEPS
+    title = DURATION_SUFFIX.sub("", title)
     plt.rcParams.update(
         {
             "font.family": _font(),
@@ -524,7 +581,7 @@ def draw(
         color=theme["ink"],
         va="top",
     )
-    subtitle = SUBTITLE
+    subtitle = f"Wall time with recorders for {GRAVITY_STEPS} gravity + {earthquake_steps} earthquake steps."
     if sp:
         subtitle += " OpenSeesSP uses eight MPI ranks."
     elif matched and hybrid:

@@ -6,9 +6,11 @@ import pytest
 SP = runpy.run_path(
     str(Path(__file__).resolve().parents[2] / "benchmark/OpenSees/run_sp.py")
 )
+TIMES = [i / 10 for i in range(1, 11)] + [i / 50 for i in range(1, 31)]
 
 
-def test_prepare_and_reconstruct_grouped_recorders(tmp_path):
+@pytest.mark.parametrize("transient_steps", [30, 400, 600])
+def test_prepare_and_reconstruct_grouped_recorders(tmp_path, transient_steps):
     source = tmp_path / "serial.tcl"
     source.write_text(
         "node 7 0 0 4\n"
@@ -23,9 +25,12 @@ def test_prepare_and_reconstruct_grouped_recorders(tmp_path):
         "loadConst -time 0.0\n"
         "numberer Plain\n"
         "system UmfPack\n"
+        f"for {{set strut_tr_step 0}} {{$strut_tr_step < {transient_steps} && $strut_tr_ok == 0}} {{incr strut_tr_step}} {{\n"
+        "    set strut_tr_ok [analyze 1 0.02]\n"
+        "}\n"
     )
     output = tmp_path / "sp.tcl"
-    tags, indices, pairs = SP["prepare_model"](source, output)
+    tags, indices, pairs, times = SP["prepare_model"](source, output)
     tcl = output.read_text()
     assert tcl.count("system Mumps\n") == 2
     assert tcl.count("numberer RCM\n") == 2
@@ -38,16 +43,20 @@ def test_prepare_and_reconstruct_grouped_recorders(tmp_path):
     assert len([line for line in tcl.splitlines() if line.startswith("recorder ")]) == 2
     assert tcl.endswith(f"puts {SP['DONE']}\n")
     assert tags == [2, 5, 7]
-    (tmp_path / "drift_nodes.txt").write_text(
-        "".join(f"{time} 3 5 2\n" for time in SP["TIMES"])
-    )
-    SP["reconstruct"](tmp_path, tags, indices, pairs)
+    assert times[:40] == TIMES
+    assert len(times) == 10 + transient_steps
+    assert times[-1] == transient_steps / 50
+    recorder = tmp_path / "drift_nodes.txt"
+    rows = [f"{time} 3 5 2\n" for time in times]
+    recorder.write_text("".join(rows[:-1]))
+    with pytest.raises(ValueError, match="dimensions"):
+        SP["reconstruct"](tmp_path, tags, indices, pairs, times)
+    recorder.write_text("".join(rows))
+    SP["reconstruct"](tmp_path, tags, indices, pairs, times)
     assert (tmp_path / "storyx.txt").read_text().splitlines() == [
-        f"{time:.6g} 2 3 5" for time in SP["TIMES"]
+        f"{time:.6g} 2 3 5" for time in times
     ]
-    assert (tmp_path / "drift1.txt").read_text().splitlines() == ["-1 2"] * len(
-        SP["TIMES"]
-    )
+    assert (tmp_path / "drift1.txt").read_text().splitlines() == ["-1 2"] * len(times)
 
 
 def test_prepare_rejects_input_without_grouped_recorders(tmp_path):
@@ -68,13 +77,13 @@ def test_prepare_rejects_input_without_grouped_recorders(tmp_path):
 )
 def test_read_rows_rejects_invalid_recorders(tmp_path, line, drop_last, error):
     output = tmp_path / "output.txt"
-    lines = [f"{time} 2 4\n" for time in SP["TIMES"]]
+    lines = [f"{time} 2 4\n" for time in TIMES]
     lines[0] = line
     if drop_last:
         lines.pop()
     output.write_text("".join(lines))
     with pytest.raises(ValueError, match=error):
-        SP["read_rows"](output, 2, True)
+        SP["read_rows"](output, 2, True, TIMES)
 
 
 def test_compare_scales_errors_by_peak_reference_response(tmp_path):
@@ -82,7 +91,7 @@ def test_compare_scales_errors_by_peak_reference_response(tmp_path):
     for name, (columns, timed) in SP["RECORDERS"].items():
         actual_lines = []
         expected_rows = []
-        for time in SP["TIMES"]:
+        for time in TIMES:
             prefix = [time] if timed else []
             values = [5.0, *([2.0] * (columns - 1))]
             actual_lines.append(" ".join(map(str, prefix + values)))
@@ -91,7 +100,7 @@ def test_compare_scales_errors_by_peak_reference_response(tmp_path):
         (tmp_path / name).write_text("\n".join(actual_lines) + "\n")
         reference[name] = expected_rows
 
-    actual = SP["compare"](tmp_path, reference)
+    actual = SP["compare"](tmp_path, reference, TIMES)
     assert set(actual) == set(SP["RECORDERS"])
     assert sum(group["responses"] for group in actual.values()) == 14840
     assert all(group["peak_normalized_difference"] == 0.25 for group in actual.values())

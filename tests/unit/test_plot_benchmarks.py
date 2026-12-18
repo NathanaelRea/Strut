@@ -542,7 +542,11 @@ def test_markdown_preserves_large_models_and_updates_the_wall_time_total(tmp_pat
     assert previous.split("## Wall time")[0] == following.split("## Wall time")[0]
 
 
-def test_refresh_large_results_keeps_megatall_python_subsection(tmp_path: Path):
+@pytest.mark.parametrize("total_steps", [40, 410])
+def test_refresh_large_results_keeps_megatall_python_subsection(
+    tmp_path: Path, total_steps
+):
+    tower = f"megatall_model1_{total_steps}steps"
     summary = tmp_path / "summary.json"
     large = tmp_path / "large.json"
     output = tmp_path / "benchmarks.md"
@@ -552,7 +556,7 @@ def test_refresh_large_results_keeps_megatall_python_subsection(tmp_path: Path):
             {
                 "cases": [
                     {
-                        "name": "megatall_model1_40steps",
+                        "name": tower,
                         "opensees": {"median_s": 100},
                         "strut": {"median_s": 10},
                     },
@@ -585,6 +589,11 @@ def test_refresh_large_results_keeps_megatall_python_subsection(tmp_path: Path):
         encoding="utf-8",
     )
 
+    if total_steps == 410:
+        python_subsection = python_subsection.replace(
+            "#### Solver JSON as Python\n\n",
+            "#### Solver JSON as Python\n\nThis historical comparison used 10 gravity and 30 earthquake steps.\n\n",
+        )
     for _ in range(2):
         plot_benchmarks.write_opensees_examples_markdown(
             results_path=summary, output_path=output, large_results_paths=(large,)
@@ -594,7 +603,7 @@ def test_refresh_large_results_keeps_megatall_python_subsection(tmp_path: Path):
         assert "An unrelated subsection" not in text
         assert text.count(python_subsection) == 1
         assert f"{python_subsection}### `other`" in text
-        assert "| `megatall_model1_40steps` |  | 100.0 s | 10.0 s" in text
+        assert f"| `{tower}` |  | 100.0 s | 10.0 s" in text
 
 
 def test_pair_megatall_wall_times():
@@ -734,15 +743,17 @@ def test_matched_megatall_chart_checks_threads_and_hybrid_samples(tmp_path):
     ("serial_seconds", "headline", "one_core"),
     [(171.2, "about 10×", "8.6×"), (240.0, "12.0×", "12.0×")],
 )
+@pytest.mark.parametrize("earthquake_steps", [30, 400])
 def test_readme_sp_baseline_applies_only_to_megatall(
-    tmp_path, serial_seconds, headline, one_core
+    tmp_path, serial_seconds, headline, one_core, earthquake_steps
 ):
     import runpy
 
     readme_plot = runpy.run_path(
         str(REPO_ROOT / "scripts/docs/plot_readme_benchmark.py")
     )
-    tower = readme_plot["TOWER"]
+    tower = f"megatall_model1_{earthquake_steps + 10}steps"
+    tower_repeat = 1 if earthquake_steps == 400 else 3
     run_metadata = {
         "mode": "wall_time",
         "git_rev": "abcdef1",
@@ -764,7 +775,21 @@ def test_readme_sp_baseline_applies_only_to_megatall(
         "strut_single_thread": {"median_s": 20},
     }
     large = summary(
-        "large.json", [dict(timings, name=name) for name in readme_plot["MODELS"]]
+        "large.json",
+        [dict(timings, name=tower)],
+        {
+            **run_metadata,
+            "repeat": tower_repeat,
+            "metadata": {"runner": {"strut_threads": "8", "repeat": tower_repeat}},
+        },
+    )
+    frames = summary(
+        "frames.json",
+        [
+            dict(timings, name=name)
+            for name in readme_plot["MODELS"]
+            if name != readme_plot["TOWER"]
+        ],
     )
     validation = summary("validation.json", [dict(timings, name="validation")])
     serial = summary(
@@ -779,6 +804,7 @@ def test_readme_sp_baseline_applies_only_to_megatall(
         ],
         {
             **run_metadata,
+            "repeat": tower_repeat,
             "metadata": {
                 "runner": {
                     "opensees_thread_env": {
@@ -790,9 +816,13 @@ def test_readme_sp_baseline_applies_only_to_megatall(
         },
     )
     sp_path = tmp_path / "sp.json"
-    sp_path.write_text(
-        json.dumps({"ranks": 8, "matches_reference": True, "times_s": [36, 35, 34]})
-    )
+    sp = {
+        "ranks": 8,
+        "matches_reference": True,
+        "times_s": [35] if tower_repeat == 1 else [36, 35, 34],
+        "response_rows": earthquake_steps + 10,
+    }
+    sp_path.write_text(json.dumps(sp))
     readme = tmp_path / "README.md"
     readme.write_text(
         "<!-- readme-benchmark-intro:start -->\n"
@@ -802,7 +832,7 @@ def test_readme_sp_baseline_applies_only_to_megatall(
     )
 
     _, values = readme_plot["_update_readme"](
-        readme, validation, [large], serial, sp_path=sp_path
+        readme, validation, [large, frames], serial, sp_path=sp_path
     )
     assert ("OpenSeesSP (8 cores, patched)", 35.0, "") in values
     assert ("Strut (8 cores)", 10.0, "3.5x faster") in values
@@ -813,14 +843,31 @@ def test_readme_sp_baseline_applies_only_to_megatall(
         f"**Nonlinear structural analysis, {headline} faster than OpenSees on one core.**"
         in text
     )
+    workload = (
+        " over 10 gravity and 400 earthquake steps" if earthquake_steps == 400 else ""
+    )
     assert (
-        "On the [MegaTall benchmark](#performance), "
+        f"On the [MegaTall benchmark](#performance){workload}, "
         f"Strut was {one_core} faster than OpenSees on one core "
         "and 3.5× faster than patched OpenSeesSP on eight cores. Speedups vary by model."
     ) in text
     assert "patched OpenSeesSP 3.8.0" in text
     assert "eight MPI ranks" in text
     assert "#openseessp-on-megatall" in text
+    if earthquake_steps == 400:
+        assert "Mega-tall building, 100 DOFs, 400 earthquake steps" in text
+        assert (
+            "wall time with recorders for 10 gravity and 400 earthquake steps" in text
+        )
+        assert "0.6 seconds" not in text
+        assert "MegaTall used wall time from one run" in text
+        assert "frame benchmarks used median wall time over 3 runs" in text
+        assert "validation suite used median wall time over 3 runs" in text
+        sp_path.write_text(json.dumps({**sp, "response_rows": 40}))
+        with pytest.raises(ValueError, match="same MegaTall step count"):
+            readme_plot["_update_readme"](
+                readme, validation, [large, frames], serial, sp_path=sp_path
+            )
     readme.write_text(
         text.replace(
             "OpenSeesSP (8 cores, patched)", "OpenSeesSP (patched + optimized)"
@@ -833,5 +880,47 @@ def test_readme_sp_baseline_applies_only_to_megatall(
     )
     with pytest.raises(ValueError, match="matches the reference"):
         readme_plot["_update_readme"](
-            readme, validation, [large], serial, sp_path=sp_path
+            readme, validation, [large, frames], serial, sp_path=sp_path
         )
+
+
+def test_readme_chart_uses_table_workload(tmp_path):
+    import runpy
+
+    readme_plot = runpy.run_path(
+        str(REPO_ROOT / "scripts/docs/plot_readme_benchmark.py")
+    )
+    readme = tmp_path / "README.md"
+    readme.write_text(
+        "| Model | OpenSees (1 core) | Strut (1 core) | OpenSeesSP (8 cores, patched) | Strut (8 cores) | Strut Hybrid |\n"
+        "| --- | ---: | ---: | ---: | ---: | ---: |\n"
+        "| Mega-tall building, 162,624 DOFs, 400 earthquake steps | 2928.93 s | 358.39 s | 418.97 s | 108.98 s | 99.77 s |\n"
+    )
+    title, times = readme_plot["read_headline"](readme)
+    output = tmp_path / "chart.svg"
+    readme_plot["draw"](title, times, readme_plot["THEMES"]["light"], output)
+    svg = output.read_text()
+    assert "<!-- Mega-tall building, 162,624 DOFs -->" in svg
+    assert "Wall time with recorders for 10 gravity + 400 earthquake steps." in svg
+    assert [seconds for _, seconds, _ in times] == [
+        2928.93,
+        358.39,
+        418.97,
+        108.98,
+        99.77,
+    ]
+
+
+def test_sp_summary_recovers_legacy_response_rows(tmp_path):
+    path = tmp_path / "sp.json"
+    path.write_text(
+        json.dumps(
+            {
+                "ranks": 8,
+                "matches_reference": True,
+                "times_s": [418.97],
+                "trials": [{"comparison": {"reaction.txt": {"responses": 410 * 116}}}],
+            }
+        )
+    )
+    assert plot_benchmarks.load_sp_summary(path)["total_steps"] == 410

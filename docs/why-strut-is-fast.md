@@ -1,24 +1,24 @@
 # Why Strut is fast
 
-[MegaTall](../README.md#performance) takes 1,093.9 seconds in OpenSees, 26.0 seconds in Strut on one CPU thread and 8.96 seconds on eight. The **122×** speedup breaks down into **42× on one thread** and a further **2.9× from threading**.
+On the [400-step MegaTall benchmark](../README.md#performance), Strut took 358.4 s on one CPU thread and 109.0 s on eight. That gives **3.29× from threading**. Strut produced byte-identical reaction, displacement and drift files at both thread counts.
 
-The 42× figure compares two complete analyses. It includes how often each engine visits the elements, how it evaluates material laws and how much fill its sparse solver creates. The 2.9× gain raises a numerical question. If eight workers finish in a different order each time, how can they produce byte-identical results?
+Against OpenSees, the one-core speedup was **8.17×** and the eight-core speedup was **3.84×**. The [eight-core reference](research/megatall-benchmark.md#why-the-eight-core-advantage-is-smaller) also changes the executable, linear solver and equation numbering. These comparisons measure the time to finish the same job on the specified hardware.
 
 ## The cost of asking for one reaction
 
 Suppose you want the reaction at one support. In OpenSees, a [node recorder](https://github.com/OpenSees/OpenSees/blob/6e55293513192aa05c7e1205e66a5a1a1ed088c4/SRC/recorder/NodeRecorder.cpp#L547-L552) asks the domain to calculate reactions. The [domain](https://github.com/OpenSees/OpenSees/blob/6e55293513192aa05c7e1205e66a5a1a1ed088c4/SRC/domain/domain/Domain.cpp#L3886-L3903) reapplies loads, clears every node's reaction and walks the elements to add their resisting forces. Now ask for the reaction at the next support with a second recorder. The whole calculation runs again.
 
-The [reconstructed Tcl](../scripts/megatall_recon/properties.py#L1108) groups 116 supports in one recorder. The [benchmark converter](../scripts/json_to_tcl.py#L1330-L1337) writes a separate recorder for each support so each history has its own file. Over 10 gravity steps and 30 earthquake steps, that gives **4,640 passes over the building**. Each pass visits 50,350 elements. Keeping the original grouping would require only 40 such passes.
+The [reconstructed Tcl](../scripts/megatall_recon/properties.py#L1108) groups 116 supports in one recorder. The [current benchmark](../benchmark/README.md#large-models) preserves that grouping, so the 10 gravity steps and 400 earthquake steps require 410 passes for reactions. Each pass visits 50,350 elements.
+
+An older benchmark conversion split the supports into 116 recorders. Even the shorter 10 gravity and 30 earthquake steps then required **4,640 passes**. The old 122× figure compared eight-thread Strut against serial OpenSees with that extra work. We retired it when we restored grouped output and introduced a matched eight-core baseline.
 
 [Strut’s recorder](../src/mojo/solver/run_case/recorder/__init__.mojo#L894-L944) can read the assembled internal forces and calculate just the requested degrees of freedom for ordinary reactions. When it needs a full reaction vector, consecutive recorders requesting the same kind of reaction can share that vector within a sampling pass.
-
-This explains how two programs can write the same number of rows while doing very different amounts of work. We have no grouped-recorder timing for this comparison, so we can’t assign a fraction of the 42× speedup to those passes.
 
 ## What happens inside a step
 
 At each Newton iteration the solver computes a displacement correction from $K_\mathrm{eff}\,\Delta u = r$. The residual $r$ measures the force imbalance at the trial displacement. In a transient analysis, the effective tangent $K_\mathrm{eff}$ includes mass and damping terms as well as stiffness. Updating the trial displacement changes the strains at thousands of material points. Even when the algorithm reuses a factorization, it still needs the new resisting forces.
 
-In an [earlier controlled comparison](performance-log.md#2026-12-06--opensees-with-umfpack-as-a-stronger-mega-tall-baseline), both engines took **50 Newton iterations** with no fallback. Strut counted 40 factorizations. The OpenSees algorithms and iteration counts imply 40 there too. Switching OpenSees from SparseSYM to UmfPack cut its wall time from 1,766 to 1,048 seconds. That’s why the headline comparison uses UmfPack for OpenSees and SparseSYM for Strut.
+In an [earlier 40-step comparison with split recorders](performance-log.md#2026-12-06--opensees-with-umfpack-as-a-stronger-mega-tall-baseline), both engines took **50 Newton iterations** with no fallback. Strut counted 40 factorizations. The OpenSees algorithms and iteration counts imply 40 there too. Switching OpenSees from SparseSYM to UmfPack cut its wall time from 1,766 to 1,048 seconds. The one-core benchmark uses UmfPack for OpenSees and SparseSYM for Strut.
 
 ### Eight material updates in one SIMD vector
 
@@ -145,12 +145,12 @@ In an [eight-worker CPU experiment](../benchmark/README.md#large-models), numeri
 | Factorization only | 7.155 s |
 | Factorization and Steel02 | 6.245 s |
 
-In that experiment the bigger gain came from moving the steel calculations. The [7.28-second Hybrid result](../benchmark/README.md#calibration-experiments) in the README measures wall time including input and output, with eight assembly workers and twelve factor workers. Calibration ran before timing.
+In that experiment the bigger gain came from moving the steel calculations. In the [400-step benchmark](research/megatall-benchmark.md#the-400-step-benchmark), Hybrid used eight CPU workers plus a Radeon RX 9070 XT. The run took 99.77 s including input and output, 8.5% less than the eight-thread CPU run. Calibration and the warmup ran before timing.
 
 ## Other models and accuracy
 
-The [benchmark report](benchmark-opensees-examples.md) shows 23× on two 3D fiber frames and 3.2× in aggregate across 53 validation cases on eight threads. On a [single-degree-of-freedom verification script](benchmark-opensees-examples.md#cases-where-strut-takes-longer), OpenSees finished in 3.03 seconds and eight-thread Strut took 3.81 seconds. A single equation leaves little opportunity for parallel sparse factorization.
+In the [benchmark report](benchmark-opensees-examples.md), the one-core speedups were 8.37× and 9.87× on the two 3D fiber frames and 2.44× on the summed times of 57 validation cases. In the [single-degree-of-freedom verification script](benchmark-opensees-examples.md#cases-where-strut-takes-longer), OpenSees finished in 3.47 s and single-thread Strut took 5.33 s. A single equation leaves little opportunity for parallel sparse factorization.
 
-The [accuracy check](../benchmark/README.md#do-the-large-models-match-opensees) is a separate run. With the displacement-increment tolerance tightened to `1e-7`, the largest difference across MegaTall's reaction, displacement and drift histories was four parts per million of the corresponding group's peak.
+Agreement between engines at a loose convergence tolerance can hide a shared numerical error. In a separate [1,000-step accuracy check](research/megatall-benchmark.md#the-1000-step-check), changing the displacement-increment tolerance from `0.05` to `1e-6` reduced the worst drift difference against the `1e-7` reference from 388 to 5.27 parts per million of peak drift.
 
 For a model of your own, [time the same script](../benchmark/README.md#runner) with its usual recorders, first on one thread and then on several. Compare the response histories and iteration counts. If you suspect output is expensive, repeat with fewer recorders. On a model like MegaTall, changing how you ask for a result can change how often the entire building is evaluated.

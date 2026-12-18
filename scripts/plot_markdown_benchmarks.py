@@ -7,6 +7,7 @@ The page groups the validation suite by source and OpenSees wall time, with reco
 import argparse
 import json
 import math
+import re
 from pathlib import Path
 from statistics import median
 
@@ -56,10 +57,11 @@ HIDDEN_LABEL_CHAR = chr(0x200B)
 # below it start-up and timer noise swamp the difference.
 MIN_PUBLISHED_SECONDS = 1.0
 WALL_TIME_DESCRIPTION = (
-    "Times are median wall times from process startup through input processing, "
-    "analysis and recorder output."
+    "Wall time includes process startup, input processing, analysis and recorder output. "
+    "Repeated runs are reported as medians."
 )
 MEGATALL_CASE = "megatall_model1_40steps"
+MEGATALL_GRAVITY_STEPS = 10
 MEGATALL_PYTHON_HEADING = "#### Solver JSON as Python"
 # (heading, lower bound on the OpenSees time in seconds, has a chart). Every
 # published case has some engine at or above MIN_PUBLISHED_SECONDS, so the
@@ -388,8 +390,13 @@ def _large_cases(summary: dict) -> list[tuple[dict, dict[str, float]]]:
     ]
 
 
+def megatall_earthquake_steps(name: str) -> int | None:
+    match = re.fullmatch(r"megatall_model1_(40|410)steps", name)
+    return int(match[1]) - MEGATALL_GRAVITY_STEPS if match else None
+
+
 def load_sp_summary(path: Path) -> dict:
-    """Read three verified wall times from the eight-rank MegaTall run."""
+    """Read verified wall times from the eight-rank MegaTall run."""
     summary = plot_benchmarks.load_summary(path)
     if (
         not isinstance(summary, dict)
@@ -403,11 +410,34 @@ def load_sp_summary(path: Path) -> dict:
     times = summary.get("times_s")
     if (
         not isinstance(times, list)
-        or len(times) != 3
+        or len(times) not in (1, 3)
         or any(isinstance(value, bool) or not _is_time(value) for value in times)
     ):
-        raise ValueError(f"{path} must contain three positive OpenSeesSP wall times")
-    return {"times_s": times, "median_s": median(times)}
+        raise ValueError(
+            f"{path} must contain one or three positive OpenSeesSP wall times"
+        )
+    result = {"times_s": times, "median_s": median(times)}
+    step_counts = []
+    if "response_rows" in summary:
+        step_counts.append(summary["response_rows"])
+    for trial in summary.get("trials", []):
+        responses = trial.get("comparison", {}).get("reaction.txt", {}).get("responses")
+        if responses is not None:
+            # The grouped MegaTall reaction recorder has 116 columns per row.
+            if type(responses) is not int or responses % 116:
+                raise ValueError(f"{path} reports an invalid MegaTall reaction count")
+            step_counts.append(responses // 116)
+    if step_counts:
+        total = step_counts[0]
+        if any(
+            type(count) is not int or count <= 0 or count != total
+            for count in step_counts
+        ):
+            raise ValueError(
+                f"{path} reports invalid or conflicting MegaTall step counts"
+            )
+        result["total_steps"] = total
+    return result
 
 
 def pair_megatall_results(
@@ -425,18 +455,19 @@ def pair_megatall_results(
         (summary, case)
         for summary in large_summaries
         for case in summary["cases"]
-        if case["name"] == MEGATALL_CASE
+        if megatall_earthquake_steps(case["name"]) is not None
     ]
     if len(towers) != 1:
         raise ValueError("Expected one standard MegaTall case")
     summary, tower = towers[0]
+    earthquake_steps = megatall_earthquake_steps(tower["name"])
 
     def open_sees_result(source: dict, threads: int | None = None) -> dict:
         if len(source["cases"]) != 1:
             raise ValueError("Expected one MegaTall UmfPack case")
         reference = source["cases"][0]
         if (
-            reference["name"] != MEGATALL_CASE + "_umfpack"
+            reference["name"] != tower["name"] + "_umfpack"
             or source.get("mode") != "wall_time"
             or source.get("failures")
             or set(_case_times(reference)) != {"opensees"}
@@ -479,6 +510,12 @@ def pair_megatall_results(
                 raise ValueError(
                     "SP comparison requires a grouped Strut run and matching repeat count"
                 )
+            total_steps = earthquake_steps + MEGATALL_GRAVITY_STEPS
+            # Only the original short benchmark predates step counts.
+            if sp_results.get("total_steps", 40) != total_steps:
+                raise ValueError(
+                    "OpenSeesSP and Strut must run the same MegaTall step count"
+                )
             tower[OPENSEES_8_KEY] = sp_results
             summary["megatall_openseessp"] = True
         elif umfpack_8 is not None:
@@ -495,12 +532,12 @@ def pair_megatall_results(
         else "recorders enabled"
     )
     tower["notes"] = (
-        f"MegaTall Model 1 ran 10 gravity and 30 earthquake steps with {layout}. "
+        f"MegaTall Model 1 ran {MEGATALL_GRAVITY_STEPS} gravity and {earthquake_steps} earthquake steps with {layout}. "
         "OpenSees used UmfPack and Strut used SparseSYM."
     )
     if sp_results is not None:
         tower["notes"] = (
-            "MegaTall Model 1 ran 10 gravity and 30 earthquake steps. We tuned the OpenSees input "
+            f"MegaTall Model 1 ran {MEGATALL_GRAVITY_STEPS} gravity and {earthquake_steps} earthquake steps. We tuned the OpenSees input "
             "for the fastest matching runs we tested. Standard OpenSees used UmfPack and Plain "
             "on one core. Strut kept SparseSYM and RCM. Both used three grouped recorders."
             " The eight-core baseline uses patched OpenSeesSP with Mumps and RCM on eight MPI ranks. "
@@ -522,16 +559,18 @@ def pair_megatall_results(
 
 
 def _megatall_python_lines(existing: str) -> list[str]:
-    """Read the hand-maintained subsection under the canonical MegaTall case."""
+    """Read the hand-maintained historical MegaTall subsection."""
     _, _, large_models = existing.partition("\n## Large models\n")
     large_models = large_models.split("\n## ", 1)[0]
-    _, _, megatall = large_models.partition(f"\n### `{MEGATALL_CASE}`\n")
-    megatall = megatall.split("\n### ", 1)[0]
-    _, heading, body = megatall.partition(f"\n{MEGATALL_PYTHON_HEADING}\n")
-    if not heading:
-        return []
-    subsection = body.split("\n#### ", 1)[0].rstrip("\n")
-    return [MEGATALL_PYTHON_HEADING, *subsection.split("\n"), ""]
+    for section in large_models.split("\n### ")[1:]:
+        name, _, body = section.partition("\n")
+        if megatall_earthquake_steps(name.strip("`")) is None:
+            continue
+        _, heading, body = body.partition(f"\n{MEGATALL_PYTHON_HEADING}\n")
+        if heading:
+            subsection = body.split("\n#### ", 1)[0].rstrip("\n")
+            return [MEGATALL_PYTHON_HEADING, *subsection.split("\n"), ""]
+    return []
 
 
 def _large_model_lines(summary: dict, megatall_python: list[str]) -> list[str]:
@@ -552,8 +591,16 @@ def _large_model_lines(summary: dict, megatall_python: list[str]) -> list[str]:
         if facts:
             lines.extend([" ".join(facts), ""])
         lines.extend([*_single_case_chart(name, times, names), ""])
-        if name == MEGATALL_CASE:
-            lines.extend(megatall_python)
+        if megatall_python and megatall_earthquake_steps(name) is not None:
+            historical_note = (
+                "This historical comparison used 10 gravity and 30 earthquake steps."
+            )
+            if name != MEGATALL_CASE and historical_note not in megatall_python:
+                lines.extend(
+                    [megatall_python[0], "", historical_note, *megatall_python[1:]]
+                )
+            else:
+                lines.extend(megatall_python)
     return lines
 
 
@@ -788,7 +835,7 @@ def load_large_summaries(
         (summary, case)
         for summary in summaries
         for case in summary["cases"]
-        if case["name"] == MEGATALL_CASE
+        if megatall_earthquake_steps(case["name"]) is not None
     ]
     if len(towers) != 1:
         raise ValueError("--hybrid-times requires one MegaTall case")
@@ -866,7 +913,7 @@ def write_opensees_examples_markdown(
     environment = _environment_lines(summary)
     lines.extend(environment)
     if summary.get("git_rev"):
-        lines.extend([f"Strut revision `{summary['git_rev'][:8]}`.", ""])
+        lines.extend([f"Benchmark checkout `{summary['git_rev'][:8]}`.", ""])
     lines.extend(
         [
             WALL_TIME_DESCRIPTION + " Grouped MegaTall cases use Tcl in both engines. "
@@ -887,7 +934,10 @@ def write_opensees_examples_markdown(
         lines.extend([note, ""])
     headline = _summary_lines(summary, large_summaries, include_mp=include_mp)
     if preserve_large_models and existing:
-        if WALL_TIME_DESCRIPTION not in existing:
+        if (
+            WALL_TIME_DESCRIPTION not in existing
+            and "Times are median wall times from process startup" not in existing
+        ):
             raise ValueError(
                 "Use --large-results with fresh wall-time benchmarks to update this report"
             )
