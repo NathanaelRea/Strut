@@ -55,9 +55,6 @@ from tuning.sparse import (
     LDLT_AUTO_MIN_FLOP_REDUCTION_PERCENT,
     LDLT_AMD_RELAXED_DENSE_MULTIPLIER,
     LDLT_AUTO_HUB_DEGREE_MULTIPLIER,
-    LDLT_DAG_LEAF_MIN_WORK,
-    LDLT_DAG_LEAF_MAX_WORK,
-    LDLT_DAG_LEAVES_PER_THREAD,
     LDLT_GPU_PREFIX_MIN_FLOPS,
     LDLT_MAILBOX_SPINS,
     LDLT_WIDE_UPDATE_MIN_RANK,
@@ -5048,12 +5045,7 @@ struct SparseLDLT(GpuTrialTimer, Movable):
                 subtree_start[p] = min(subtree_start[p], subtree_start[s])
                 subtree_work[p] += subtree_work[s]
         # CPU task granularity only. GPU cuts are checked against actual tasks below.
-        var leaf_budget = max(
-            LDLT_DAG_LEAF_MIN_WORK,
-            min(
-                LDLT_DAG_LEAF_MAX_WORK, total // (self._active_threads * LDLT_DAG_LEAVES_PER_THREAD)
-            ),
-        )
+        var leaf_budget = self._tuning.dag_leaf_budget(total, self._active_threads)
         var panel_to_dag = _ints(count, -1)
         for k in range(count):
             var s = self._panel_post[k]
@@ -5529,8 +5521,8 @@ struct SparseLDLT(GpuTrialTimer, Movable):
             total += entries
             critical = max(critical, path[u])
         self._parallel_backward = (
-            total >= LDLT_PARALLEL_SOLVE_ENTRIES
-            and total >= num_dag * LDLT_PARALLEL_SOLVE_NODE_ENTRIES
+            total >= self._tuning.solve_threshold[LDLT_PARALLEL_SOLVE_ENTRIES]()
+            and total >= num_dag * self._tuning.solve_threshold[LDLT_PARALLEL_SOLVE_NODE_ENTRIES]()
             and critical * LDLT_CRITICAL_PATH_DENOMINATOR <= total * LDLT_CRITICAL_PATH_NUMERATOR
         )
         # One gather buffer per worker lane.
@@ -5545,11 +5537,10 @@ struct SparseLDLT(GpuTrialTimer, Movable):
         var count = self.supernode_count()
         var num_dag = len(self._dag_panel)
         var factor_entries = self._col_start[len(self._order)]
-        if (
-            num_dag < 2
-            or factor_entries < LDLT_PARALLEL_FORWARD_WORK
-            or factor_entries < num_dag * LDLT_PARALLEL_FORWARD_NODE_WORK
-        ):
+        var min_work = self._tuning.solve_threshold[LDLT_PARALLEL_FORWARD_WORK]()
+        var min_node_work = self._tuning.solve_threshold[LDLT_PARALLEL_FORWARD_NODE_WORK]()
+        var chunk_work = self._tuning.solve_threshold[LDLT_FORWARD_CHUNK_WORK]()
+        if num_dag < 2 or factor_entries < min_work or factor_entries < num_dag * min_node_work:
             return
         var panels = self._panel_start.unsafe_ptr()
         var row_ptr = self._panel_row_ptr.unsafe_ptr()
@@ -5611,7 +5602,7 @@ struct SparseLDLT(GpuTrialTimer, Movable):
                 for k in range(update.first, update.split):
                     row_work[Int(rows[unsafe_offset=k]) - start] += rank
                 pull += rank * (update.split - update.first)
-            var parts = min(self._active_threads, min(width, pull // LDLT_FORWARD_CHUNK_WORK))
+            var parts = min(self._active_threads, min(width, pull // chunk_work))
             var made = 1
             if parts > 1:
                 # Cut where the running work passes each equal share.
@@ -5645,8 +5636,8 @@ struct SparseLDLT(GpuTrialTimer, Movable):
             if p >= 0:
                 path[p] = max(path[p], path[u])
         self._parallel_forward = (
-            total >= LDLT_PARALLEL_FORWARD_WORK
-            and total >= num_dag * LDLT_PARALLEL_FORWARD_NODE_WORK
+            total >= min_work
+            and total >= num_dag * min_node_work
             and critical * LDLT_CRITICAL_PATH_DENOMINATOR <= total * LDLT_CRITICAL_PATH_NUMERATOR
         )
         if self._parallel_forward:

@@ -25,9 +25,15 @@ from frontends.tcl.recorder_metadata import StagedRecorderFiles, activate_staged
 from frontends.tcl.session import run_tcl_session_script
 from std.ffi import external_call
 from strut_gpu import require_gpu_backend
-from solver.fiber_calibration import calibrate_gpu
-from solver.hybrid_calibration import calibrate_bandwidth, calibrate_hybrid, calibrate_dispatch
+from solver.fiber_calibration import calibrate_cpu_fiber, calibrate_gpu
+from solver.hybrid_calibration import (
+    calibrate_bandwidth,
+    calibrate_hybrid,
+    calibrate_dispatch,
+    calibrate_solve,
+)
 from solver.shell_calibration import calibrate_shells, calibrate_cpu_shells
+from solver.assembly_calibration import calibrate_cpu_assembly
 from engine_api import submit_case, run_session_stdio, CaseInput
 from solver.run_case.precheck import precheck_case_input_native, precheck_typed_case
 from solver.run_case.recorder_sink import RecorderStageCallback, RecorderStageContext
@@ -105,9 +111,30 @@ def run_cli(args: List[String]) raises:
         if args[1] == "--calibrate-hybrid-bridge":
             calibrate_hybrid(HYBRID_BRIDGE)
             return
+        if args[1] == "--calibrate-cpu-assembly":
+            calibrate_cpu_assembly()
+            return
         if args[1] == "--calibrate-cpu-shells":
             calibrate_cpu_shells()
             calibrate_dispatch()
+            return
+        if args[1] == "--calibrate-solve":
+            calibrate_solve(HYBRID_TALL, diaphragms=True)
+            return
+        if args[1] == "--calibrate-solve-wide":
+            calibrate_solve(HYBRID_WIDE, diaphragms=True)
+            return
+        if args[1] == "--calibrate-solve-solid":
+            calibrate_solve(HYBRID_SOLID)
+            return
+        if args[1] == "--calibrate-solve-shell":
+            calibrate_solve(HYBRID_SHELL)
+            return
+        if args[1] == "--calibrate-solve-bridge":
+            calibrate_solve(HYBRID_BRIDGE)
+            return
+        if args[1] == "--calibrate-cpu-fiber":
+            calibrate_cpu_fiber()
             return
         if args[1] == "--calibrate-bandwidth":
             calibrate_bandwidth()

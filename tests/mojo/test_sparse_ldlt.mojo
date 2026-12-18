@@ -1,6 +1,14 @@
 from tuning.sparse import (
     LDLTRuntimeTuning,
     LDLT_CACHE_ROWS,
+    LDLT_DAG_LEAF_MIN_WORK,
+    LDLT_DAG_LEAF_MAX_WORK,
+    LDLT_DAG_LEAVES_PER_THREAD,
+    LDLT_FORWARD_CHUNK_WORK,
+    LDLT_PARALLEL_FORWARD_WORK,
+    LDLT_PARALLEL_FORWARD_NODE_WORK,
+    LDLT_PARALLEL_SOLVE_ENTRIES,
+    LDLT_PARALLEL_SOLVE_NODE_ENTRIES,
     LDLT_MAILBOX_POLL_NS,
     LDLT_MIN_PARALLEL_WORK,
     LDLT_WORK_PER_LANE,
@@ -981,6 +989,35 @@ def test_runtime_tuning_scales_work_and_waits() raises:
     assert_equal(tuned.cache_rows(6), LDLT_CACHE_ROWS)
     var override = LDLTRuntimeTuning(32 * 1024, 2 * LDLT_TILE_ROWS + 1)
     assert_equal(override.cache_rows(192, 32 * 1024), 2 * LDLT_TILE_ROWS)
+
+
+def test_runtime_tuning_scales_solve_thresholds_and_dag_leaf_budget() raises:
+    var defaults = LDLTRuntimeTuning()
+    var tuned = LDLTRuntimeTuning(solve_percent=50, dag_percent=200)
+    assert_equal(tuned.solve_threshold[LDLT_FORWARD_CHUNK_WORK](), LDLT_FORWARD_CHUNK_WORK // 2)
+    assert_equal(
+        tuned.solve_threshold[LDLT_PARALLEL_FORWARD_WORK](), LDLT_PARALLEL_FORWARD_WORK // 2
+    )
+    assert_equal(
+        tuned.solve_threshold[LDLT_PARALLEL_FORWARD_NODE_WORK](),
+        LDLT_PARALLEL_FORWARD_NODE_WORK // 2,
+    )
+    assert_equal(
+        tuned.solve_threshold[LDLT_PARALLEL_SOLVE_ENTRIES](), LDLT_PARALLEL_SOLVE_ENTRIES // 2
+    )
+    assert_equal(
+        tuned.solve_threshold[LDLT_PARALLEL_SOLVE_NODE_ENTRIES](),
+        LDLT_PARALLEL_SOLVE_NODE_ENTRIES // 2,
+    )
+    comptime lanes = 4
+    comptime target_work = lanes * LDLT_DAG_LEAVES_PER_THREAD
+    assert_equal(defaults.dag_leaf_budget(0, lanes), LDLT_DAG_LEAF_MIN_WORK)
+    assert_equal(tuned.dag_leaf_budget(0, lanes), 2 * LDLT_DAG_LEAF_MIN_WORK)
+    assert_equal(tuned.dag_leaf_budget(1_000_000 * target_work, lanes), 2_000_000)
+    assert_equal(
+        tuned.dag_leaf_budget(2 * LDLT_DAG_LEAF_MAX_WORK * target_work, lanes),
+        2 * LDLT_DAG_LEAF_MAX_WORK,
+    )
 
 
 def test_tile_paths_match_scalar_update() raises:

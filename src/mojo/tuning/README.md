@@ -24,7 +24,7 @@ Use `comptime` for choices that change the generated kernel or its storage layou
 
 The CLI and Python API inspect the current process at startup. On Linux they count physical cores in the affinity mask, respect cgroup v1 and v2 CPU quotas, and read cache levels and sharing domains from sysfs. Fractional quotas round down to at least one worker. If topology is incomplete they use the visible logical CPU count. `STRUT_THREADS=N` takes precedence. Use `strut calibrate --show` to inspect the topology, NUMA nodes and memory limits.
 
-The generic packed LDLT update reserves half the smallest visible L2 for its packed inputs, subtracts the right panel and fits whole SIMD tiles in the remaining space. The original 192-row limit still bounds scratch storage. Fiber history uses two thirds of the smallest visible L3 domain. Adding cache capacities across sockets would overestimate the capacity available to one worker. Direct native launches without launcher hints retain the original defaults.
+The generic packed LDLT update reserves half the smallest visible L2 for its packed inputs, subtracts the right panel and fits whole SIMD tiles in the remaining space. The original 192-row limit still bounds scratch storage. The two live assembly result buffers together use at most half the smallest visible L3 domain, subject to a one-element minimum and the original batch caps. Fiber history defaults to two thirds of that L3 domain. Adding cache capacities across sockets would overestimate the capacity available to one worker. Direct native launches without launcher hints retain the original defaults.
 
 The Linux wheel and standalone archive contain two prebuilt libraries. Strut selects x86-64-v4 when all processors expose the required AVX-512 features and otherwise uses x86-64-v3. Each library serves both the CLI and the Python API. SIMD widths and register tiles are fixed at build time. The wheel applies hardware defaults and optional calibration settings at runtime. Neither frontend starts a compiler on its own. GPU runs use the v3 host and a separately compiled plugin.
 
@@ -38,21 +38,28 @@ For a custom CPU build, install `mojo-compiler==1.2.0` and `patchelf==0.19.3.0` 
 | `strut optimize --show` | Print the current hardware profile, cache directory and build settings or failure. |
 | `strut optimize --reset` | Remove the current native build and its matching calibration. Subsequent launches use a matching cached build or the bundled library. |
 | `strut calibrate --quick` | Measure two-worker dispatch, copy and layered-shell crossovers, and bandwidth with one worker and the selected team. |
-| `strut calibrate` | Also sample intermediate bandwidth teams and compare LDLT row blocks, work per lane and wait durations on tall, wide and solid lattices. |
+| `strut calibrate` | Also sample intermediate bandwidth teams, element families, fiber history layouts and sparse factorization and solve settings. |
 | `strut calibrate --show` | Print detected hardware and matching results as JSON. |
 | `strut calibrate --reset` | Remove only the matching CPU entry. |
 
 Both calibration modes replace the matching profile on success. The next CPU launch uses the new settings. If a custom build no longer matches, Strut uses the bundled solver until you run `strut optimize` again. Native binaries are cached under `native/` alongside the CPU calibration directory. The CPU cache lives in `$STRUT_CACHE_DIR/cpu` or `$XDG_CACHE_HOME/strut/cpu` (normally `~/.cache/strut/cpu`). The key includes solver file identity, hardware, affinity, resource limits and tuning overrides. A missing or malformed entry leaves the hardware defaults in effect. GPU runs use their own calibration.
 
-The copy and shell probes alternate serial and parallel order. Two consecutive sizes must show at least 1.05× speedup. The shell probe compares response values and covers the layered material kernel, so its crossover is an estimate for the complete shell assembly path. The bandwidth cap uses the smallest sampled team within a factor of 1.05 of peak throughput. Sparse trials check residuals and change one setting at a time, requiring a 1.05× improvement in geometric mean speed across the three cases. A second comparison in reverse order must confirm the gain. This search can miss interactions between settings. Check real models before drawing conclusions from synthetic results.
+### How the CPU probes choose settings
+
+- **Memory passes.** Serial and two-worker copies alternate order. The first of two adjacent sizes with at least 1.05× speedup sets `STRUT_BULK_MIN_ELEMENTS`. At both sizes, serial time must cover twice the measured two-worker dispatch latency. Copy and assembly crossovers must repeat in at least two of three independent runs. Half the copy crossover sets `STRUT_BULK_ELEMENTS_PER_WORKER`, so the first parallel pass can actually use two workers. The smallest sampled team within a factor of 1.05 of peak bandwidth sets `STRUT_BULK_WORKERS`.
+- **Assembly.** The same timing rule selects work per worker for layered shells, 2D and 3D displacement beams, elastic bricks and quadrilaterals. Each probe checks serial and parallel responses. These estimates cover element evaluation. Scatter costs and other material models can shift the crossover. Without a confirmed crossover the family keeps its default. The corresponding overrides are `STRUT_SHELL_MIN_WORK`, `STRUT_FRAME2D_MIN_WORK`, `STRUT_FRAME3D_MIN_WORK`, `STRUT_CONTINUUM_MIN_WORK` and `STRUT_SURFACE_MIN_WORK`. Set `STRUT_ASSEMBLY_CACHE_BYTES` to override the combined result buffer budget.
+- **Fiber history.** With known L3 capacity, compare banked and deferred mixed steel and concrete sections at increasing state sizes, up to 128 MiB and one eighth of a detected memory limit. Reverse the order and check the response after trial and commit. A lower banked win followed by at least two sustained deferred wins selects `STRUT_FIBER_HISTORY_MIN_BYTES`. Explicit `STRUT_FIBER_DEFER_HISTORY` still forces the layout.
+- **Sparse solves.** On tall, wide and solid lattices, compare row blocks, factorization work, wait durations and task graph leaf budgets (`STRUT_LDLT_DAG_PERCENT`). Then time repeated triangular solves on factored matrices to choose forward and backward thresholds and forward chunk sizes (`STRUT_LDLT_SOLVE_PERCENT`). Check residuals after timing. The search varies one setting at a time and requires a 1.05× improvement in geometric mean speed, confirmed in reverse order. It can miss interactions between settings.
+
+Recalibrate after a memory speed change. The hardware key captures topology and cache sizes, but memory timings can change without changing either. Check representative models before drawing conclusions from synthetic results.
 
 ## Classifying defaults
 
 | Class | Decisions |
 | --- | --- |
 | Algorithmic constraints | Numerical acceptance, graph balance, index limits, GPU shared-memory layouts and SIMD tile alignment. Keep these out of timing sweeps. |
-| Hardware-derived | SIMD width, CPU team limit, packed row capacity, fiber history cache capacity and device memory budgets. |
-| Empirically calibrated | Shell and bulk parallel thresholds, bandwidth team size, LDLT row, work and wait choices, GPU material crossovers, worker teams and tree cuts. |
+| Hardware-derived | SIMD width, register tiles, CPU team limit, packed row capacity, assembly buffer budgets and device memory budgets. |
+| Empirically calibrated | Element and bulk parallel thresholds, bandwidth team size, fiber history crossover, LDLT row, work, wait, task and solve choices, GPU material crossovers, worker teams and tree cuts. |
 | Conservative fallbacks | Fixed batch and scratch limits, unmeasured element costs, scheduling defaults and missing cache or device information. Retain these when a probe cannot make a reliable choice. |
 
 ## Building and measuring

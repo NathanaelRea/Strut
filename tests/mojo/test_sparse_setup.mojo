@@ -8,6 +8,8 @@ from std.memory import bitcast
 from std.os import getenv, setenv, unsetenv
 from std.testing import assert_equal, assert_false, assert_true, TestSuite
 
+from solver.parallel import bulk_workers
+from solver.threads import assembly_batch_capacity
 from tuning.gpu import gpu_material_budget_bytes
 from solver.assembly.shell_plan import ShellPlan
 from solver.assembly.context import SparseStageStorage
@@ -586,6 +588,36 @@ def test_gpu_fiber_placement() raises:
     assert_true(concrete.device_bytes() <= large.value())
     assert_false(ShellPlan.fits(500000, 2, 12, 6, small.value()))
     assert_true(ShellPlan.fits(500000, 2, 12, 6, large.value()))
+
+
+def test_calibrated_memory_passes_and_assembly_batches() raises:
+    var names: List[String] = [
+        "STRUT_BULK_MIN_ELEMENTS",
+        "STRUT_BULK_ELEMENTS_PER_WORKER",
+        "STRUT_BULK_WORKERS",
+        "STRUT_ASSEMBLY_CACHE_BYTES",
+    ]
+    var previous: List[String] = []
+    for name in names:
+        previous.append(String(getenv(name)))
+    _ = setenv(names[0], "65536")
+    _ = unsetenv(names[1])
+    _ = setenv(names[2], "3")
+    _ = setenv(names[3], "32768")
+    var below = bulk_workers(65535, 8)
+    var at = bulk_workers(65536, 8)
+    _ = setenv(names[1], "32768")
+    var capped = bulk_workers(131072, 8)
+    var batch = assembly_batch_capacity(512, 64)
+    for i in range(len(names)):
+        if previous[i] == "":
+            _ = unsetenv(names[i])
+        else:
+            _ = setenv(names[i], previous[i])
+    assert_equal(below, 1)
+    assert_equal(at, 2)
+    assert_equal(capped, 3)
+    assert_equal(batch, 32)
 
 
 def main() raises:

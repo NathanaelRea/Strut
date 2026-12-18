@@ -70,6 +70,7 @@ def test_linux_profile_uses_affinity_and_cgroup_ancestors(monkeypatch, tmp_path)
         "STRUT_CPU_WORKERS": "2",
         "STRUT_L2_BYTES": str(512 * 1024),
         "STRUT_L3_BYTES": str(16 * 1024**2),
+        "STRUT_ASSEMBLY_CACHE_BYTES": str(8 << 20),
     }
 
     (tmp_path / "cpu/cpu1/cache/index2/size").unlink()

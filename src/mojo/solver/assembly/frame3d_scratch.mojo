@@ -10,7 +10,8 @@ and `invalidate_frame3d_assembly_load_cache` clear them together with `main`, so
 drivers treat this as one object.
 """
 
-from tuning.assembly import FRAME3D_MINIMUM_WORK
+from tuning.assembly import FRAME3D_BATCH, FRAME3D_MINIMUM_WORK
+from solver.threads import assembly_batch_capacity, positive_hint
 from std.collections import List
 
 from elements import (
@@ -36,6 +37,7 @@ struct Frame3dAssemblyScratch(Movable):
     var matrices: List[Float64]
     var forces: List[Float64]
     var plan: ElementWorkPlan
+    var batch_capacity: Int
     var has_corotational: Bool
 
     @inline(.never)
@@ -52,7 +54,12 @@ struct Frame3dAssemblyScratch(Movable):
         self.worker_f = []
         self.matrices = []
         self.forces = []
-        self.plan = ElementWorkPlan(FRAME3D_MINIMUM_WORK)
+        self.plan = ElementWorkPlan(
+            positive_hint["STRUT_FRAME3D_MIN_WORK", 1 << 30](FRAME3D_MINIMUM_WORK)
+        )
+        self.batch_capacity = assembly_batch_capacity(
+            FRAME3D_BATCH, FRAME3D_MATRIX_SIZE + FRAME3D_DOFS
+        )
         self.has_corotational = False
 
     def ensure_workers(mut self, count: Int, slots: Int):

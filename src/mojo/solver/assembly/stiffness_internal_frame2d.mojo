@@ -1,3 +1,4 @@
+from solver.threads import assembly_batch_capacity, positive_hint
 from solver.assembly.context import (
     ActiveElementLoadState,
     AssemblyModel,
@@ -311,9 +312,15 @@ def _assemble_frame2d_native_soa_indices[
     var workers = 1
     if count > 1 and len(fiber_section_defs) > 0 and not initial_tangent and not do_profile:
         if len(sweep.work.plan.cumulative) != count + 1:
-            var capacity = min(count, FRAME2D_BATCH)
+            var capacity = min(
+                count, assembly_batch_capacity(FRAME2D_BATCH, FRAME2D_DOFS * (FRAME2D_DOFS + 1))
+            )
             sweep.work = ParallelElementWork(
-                capacity, FRAME2D_DOFS * FRAME2D_DOFS, FRAME2D_DOFS, 0, FRAME2D_MINIMUM_WORK
+                capacity,
+                FRAME2D_DOFS * FRAME2D_DOFS,
+                FRAME2D_DOFS,
+                0,
+                positive_hint["STRUT_FRAME2D_MIN_WORK", 1 << 30](FRAME2D_MINIMUM_WORK),
             )
             sweep.work.plan.cumulative.reserve(count + 1)
             for e in frame2d_elem_indices:

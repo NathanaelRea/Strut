@@ -1,7 +1,6 @@
 from calibration_defaults import GPU_FIBER_MAX_SLOTS
 from tuning.assembly import (
     FRAME3D_BASE_WORK,
-    FRAME3D_BATCH,
 )
 from tuning.gpu import (
     GPU_FIBER_MAX_GROUP_STRIDE,
@@ -609,8 +608,8 @@ def _assemble_frame3d_pipelined[
     result buffers must hold two batches.
     """
     if (
-        len(scratch.forces) < 2 * FRAME3D_BATCH * FRAME3D_DOFS
-        or len(scratch.matrices) < 2 * FRAME3D_BATCH * FRAME3D_MATRIX_SIZE
+        len(scratch.forces) < 2 * scratch.batch_capacity * FRAME3D_DOFS
+        or len(scratch.matrices) < 2 * scratch.batch_capacity * FRAME3D_MATRIX_SIZE
     ):
         abort("frame3d pipeline needs result room for two batches")
     var kernel = _Frame3dKernel[use_cached_tangent].borrow(ctx, scratch, tangent)
@@ -652,7 +651,7 @@ def _assemble_frame3d_pipelined[
             sink[].flush_scatter_batch()
 
     _ = ordered_element_pipeline_flushed(
-        scratch.plan, len(frame3d_elem_indices), FRAME3D_BATCH, evaluate, scatter, flush
+        scratch.plan, len(frame3d_elem_indices), scratch.batch_capacity, evaluate, scatter, flush
     )
 
 
@@ -729,9 +728,10 @@ def _assemble_frame3d_native_soa_indices[
     if workers > 1:
         # A sweep of several batches scatters each one while the next computes,
         # so it keeps results for two batches.
-        var pipelined = element_count > FRAME3D_BATCH
+        var pipelined = element_count > scratch.batch_capacity
         scratch.ensure_workers(
-            workers, 2 * FRAME3D_BATCH if pipelined else min(FRAME3D_BATCH, element_count)
+            workers,
+            2 * scratch.batch_capacity if pipelined else min(scratch.batch_capacity, element_count),
         )
         var ctx = _Frame3dComputeContext(
             unsafe_untrack(frame3d_elem_indices.unsafe_ptr()),

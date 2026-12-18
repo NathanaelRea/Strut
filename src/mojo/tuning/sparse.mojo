@@ -39,7 +39,9 @@ comptime LDLT_RUN_CHUNK = 8
 # dimension. Packed left tiles and the packed right panel fit together in L2.
 comptime LDLT_TILE_ROWS = 2 * simd_width_of[DType.float64]()
 comptime LDLT_TILE_COLS = 6
-comptime LDLT_WIDE_TILE_COLS = 12
+# The wide path needs two accumulator vectors per column. Only double
+# the columns on targets with the larger AVX-512 register file.
+comptime LDLT_WIDE_TILE_COLS = (2 if simd_width_of[DType.float64]() >= 8 else 1) * LDLT_TILE_COLS
 comptime LDLT_CACHE_ROWS = 192
 comptime LDLT_NATIVE_CACHE_ROWS = (
     native_hint["STRUT_LDLT_CACHE_ROWS", LDLT_TILE_ROWS, LDLT_CACHE_ROWS, LDLT_CACHE_ROWS]()
@@ -48,6 +50,8 @@ comptime LDLT_NATIVE_CACHE_ROWS = (
 )
 comptime _NATIVE_WORK_PERCENT = native_hint["STRUT_LDLT_WORK_PERCENT", 25, 400, 100]()
 comptime _NATIVE_WAIT_PERCENT = native_hint["STRUT_LDLT_WAIT_PERCENT", 25, 400, 100]()
+comptime _NATIVE_SOLVE_PERCENT = native_hint["STRUT_LDLT_SOLVE_PERCENT", 25, 400, 100]()
+comptime _NATIVE_DAG_PERCENT = native_hint["STRUT_LDLT_DAG_PERCENT", 25, 400, 100]()
 comptime LDLT_MAX_PANEL_COLS = 192
 comptime LDLT_PIVOT_BLOCK = 16
 # A full pivot block solves this many vectors of rows at once. Two strips
@@ -173,6 +177,8 @@ struct LDLTRuntimeTuning(ImplicitlyCopyable):
     var block_min_work: Int
     var progress_spin_ns: Int
     var mailbox_poll_ns: Int
+    var solve_percent: Int
+    var dag_percent: Int
 
     def __init__(
         out self,
@@ -180,6 +186,8 @@ struct LDLTRuntimeTuning(ImplicitlyCopyable):
         cache_rows_override: Int = 0,
         work_percent: Int = 100,
         wait_percent: Int = 100,
+        solve_percent: Int = 100,
+        dag_percent: Int = 100,
     ):
         self.l2_bytes = l2_bytes
         self.cache_rows_override = cache_rows_override
@@ -190,6 +198,8 @@ struct LDLTRuntimeTuning(ImplicitlyCopyable):
         self.block_min_work = LDLT_BLOCK_MIN_WORK * work_percent // 100
         self.progress_spin_ns = LDLT_PROGRESS_SPIN_NS * wait_percent // 100
         self.mailbox_poll_ns = LDLT_MAILBOX_POLL_NS * wait_percent // 100
+        self.solve_percent = solve_percent
+        self.dag_percent = dag_percent
 
     @staticmethod
     def from_environment() -> Self:
@@ -200,7 +210,24 @@ struct LDLTRuntimeTuning(ImplicitlyCopyable):
             _ldlt_env_int("STRUT_LDLT_CACHE_ROWS", 0, LDLT_TILE_ROWS, LDLT_CACHE_ROWS),
             _ldlt_env_int("STRUT_LDLT_WORK_PERCENT", 100, 25, 400),
             _ldlt_env_int("STRUT_LDLT_WAIT_PERCENT", 100, 25, 400),
+            _ldlt_env_int("STRUT_LDLT_SOLVE_PERCENT", 100, 25, 400),
+            _ldlt_env_int("STRUT_LDLT_DAG_PERCENT", 100, 25, 400),
         )
+
+    @always_inline
+    def solve_threshold[baseline: Int](self) -> Int:
+        comptime if NATIVE_CPU_TUNING:
+            return baseline * _NATIVE_SOLVE_PERCENT // 100
+        return baseline * self.solve_percent // 100
+
+    def dag_leaf_budget(self, total: Int, threads: Int) -> Int:
+        var budget = max(
+            LDLT_DAG_LEAF_MIN_WORK,
+            min(LDLT_DAG_LEAF_MAX_WORK, total // (threads * LDLT_DAG_LEAVES_PER_THREAD)),
+        )
+        comptime if NATIVE_CPU_TUNING:
+            return budget * _NATIVE_DAG_PERCENT // 100
+        return budget * self.dag_percent // 100
 
     def cache_rows(self, rank: Int, packed_right_bytes: Int = 0) -> Int:
         if self.cache_rows_override > 0:
