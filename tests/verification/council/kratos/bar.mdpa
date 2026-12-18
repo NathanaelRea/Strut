@@ -1,0 +1,33 @@
+Begin Properties 1
+End Properties
+Begin Properties 2
+End Properties
+Begin Nodes
+1 0.0 0.0 0.0
+2 1.0 0.0 0.0
+3 2.0 0.0 0.0
+End Nodes
+Begin Elements TrussLinearElement3D2N
+1 1 1 2
+2 2 2 3
+End Elements
+Begin SubModelPart Left
+ Begin SubModelPartNodes
+  1
+ End SubModelPartNodes
+End SubModelPart
+Begin SubModelPart Right
+ Begin SubModelPartNodes
+  3
+ End SubModelPartNodes
+End SubModelPart
+Begin SubModelPart Plastic
+ Begin SubModelPartElements
+  1
+ End SubModelPartElements
+End SubModelPart
+Begin SubModelPart Elastic
+ Begin SubModelPartElements
+  2
+ End SubModelPartElements
+End SubModelPart

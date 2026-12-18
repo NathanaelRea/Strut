@@ -61,7 +61,7 @@ To run Python scripts outside the GUI, install `strut-fea` in your project and c
 + import strut.opensees as ops
 ```
 
-[Supported commands](docs/supported-commands.md) · [Python parity tests](docs/harness.md#openseespy-drop-in-parity) · [Six worked comparisons](docs/engine-comparisons.md) · [GPU backend](docs/gpu.md)
+[Supported commands](docs/supported-commands.md) · [Python parity tests](docs/harness.md#openseespy-drop-in-parity) · [Independent verification](docs/verification.md) · [Six worked comparisons](docs/engine-comparisons.md) · [GPU backend](docs/gpu.md)
 
 Strut is experimental. Validate results against a known solution before relying on them for design or research.
 

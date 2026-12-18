@@ -4,6 +4,8 @@ Strut matches the pinned OpenSees 3.8.0 behavior, including behavior that looks 
 
 Each entry gives the source location, the effect, what Strut does, and where it shows up in tests. "Reproduced" means Strut copies the behavior. "Disabled" means the parity case is switched off and its `disabled_reason` has the measured difference.
 
+The [independent verification probes](research/verification-probes.md) give runnable checks for JankowskiImpact, BWBN, Hardening, nested Parallel sections and TriSurfaceLoad. The [verification proposal](research/independent-verification.md) explains how to assess other entries while preserving compatibility.
+
 ## FullGenLapack normalizes coupled mass with mass row sums
 
 - **Source** `system_of_eqn/eigenSOE/FullGenEigenSolver.cpp:214–253`.
@@ -1016,7 +1018,7 @@ When parity work turns up OpenSees behavior that looks wrong, match it in Strut 
 - **Source** `material/uniaxial/HardeningMaterial.cpp:117–161,186–201`.
 - **Effect** An elastic trial leaves the previous trial's plastic strain and hardening intact. Revert leaves them intact as well. A later elastic commit can therefore store plastic history from an earlier rejected trial.
 - **Strut** The scalar and SIMD updates keep the previous trial plastic values on elastic steps. The 2D compact fiber path also keeps the previous trial response and plastic history on revert.
-- **Cases** `strut_parity_uniaxial_hardening` and the 2D Hardening fiber triage frame use this material.
+- **Cases** `strut_parity_uniaxial_hardening` and the 2D Hardening fiber triage frame use this material. The [two-bar verification](solver-council.md) shows the effect on the force after unloading and reloading.
 
 ## Concrete02 can retain response from an earlier trial near committed strain
 
@@ -4141,3 +4143,32 @@ In `SRC/material/yieldSurface/yieldSurfaceBC/YieldSurface_BC2D.cpp:869–874`, `
 - **Effect** At the second excavation lift, OpenSees retains the first lift's elimination tree after the system shrinks from 986 to 963 equations. The first linear solution after the shrink has a componentwise relative residual of 0.07036. Fresh symbolic ordering for the same matrix and right-hand side reduces this residual to 1.88e-9 and changes one correction component by 0.4484.
 - **Strut** By default Strut constructs a fresh tree when dimensions change. `STRUT_SUPERLU_REUSE_TREE=1` permits retention across native static LoadControl stages for the same SparseGeneral system when each parent in the retained prefix follows its child and lies within the smaller system. The parity harness sets the option with the pinned SuperLU library to reproduce the reference result. A new `system` or `wipeAnalysis` starts a fresh tree.
 - **Cases** `opensees_example_excavation` checks all ten excavation lifts. `test_superlu_retains_valid_elimination_tree_after_shrink` checks the default ordering, parity retention and fallback for an out-of-range parent.
+
+## Discarded uniaxial trials can change the response after a commit
+
+The [independent material sweep](verification-mechanics.md#discarded-trials)
+uses the Tcl uniaxial tester with commit interval two. Both inputs start with
+the same zero trial and zero commit. The two arms have identical accepted
+strains, but the first arm tries a larger excursion before each commit.
+Strut and pinned Tcl both return different stress or tangent values between
+arms for the families below. No compatibility behavior has been changed.
+
+These are candidates for investigation. The property assumes replacement of a
+trial at a fixed committed state. It does not assume an explicit
+`revertToLastCommit` call between trials. In particular, an incremental spring
+that treats every trial as a physical substep can violate this property by
+design. The named parity cases exercise these materials, and the independent
+sweep supplies the paired histories.
+
+| Family | Source under `material/uniaxial/` | Observed effect and parity case |
+| --- | --- | --- |
+| SteelFractureDI | `SteelFractureDI.cpp:177–217,494–567` | Stress and tangent change after replacement. The exact internal variable responsible remains unresolved. `strut_parity_material_steel_fracture_di` |
+| HyperbolicGapMaterial | `HyperbolicGapMaterial.cpp:134–156,180–241` | A trial updates the minimum used for unloading. Replacement can change whether the final gap is open. `strut_parity_material_hyperbolic_gap` |
+| ECC01 | `ECC01.cpp:131–158,671–708` | Trial extrema can survive a smaller replacement and change the branch. `strut_parity_material_ecc01` |
+| SelfCentering | `SelfCenteringMaterial.cpp:122–159,272–316` | The returned slope can switch between the initial and activated stiffness. `strut_parity_material_self_centering` |
+| QzSimple1 and QzSimple2 | `PY/QzSimple1.cpp:374–417,553–596` and `PY/QzSimple2.cpp:375–418,549–592` | The increment uses the current trial displacement. Different trial substeps change the subsequent force. `strut_parity_geo_qzsimple1_cyclic` and `strut_parity_geo_qzsimple2_cyclic` |
+| PySimple2 | `PY/PySimple2.cpp:378–421,557–602` | The increment similarly starts at the current trial displacement. Both force and stiffness can change. `strut_parity_material_py_simple2` |
+
+The same sweep reproduces the existing entries for [Hardening](#hardening-can-commit-plastic-history-from-a-rejected-trial),
+[OriginCentered](#origincentered-commits-extrema-from-rejected-trials) and
+[FRPConfinedConcrete02](#frpconfinedconcrete02-updates-rollback-history-during-trial-evaluation).
