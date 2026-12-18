@@ -14,12 +14,15 @@ from tuning.calibration import (
 )
 from std.collections import List
 from std.math import isfinite
-from solver.threads import solver_thread_count
+from solver.threads import positive_hint, solver_thread_count
 from std.time import perf_counter_ns
 from tuning.gpu import GPU_FIBER_LANES, gpu_pool_bytes
 from materials import UniMaterialDef
 from sections.fiber2d import FiberCell
 from sections.fiber3d import (
+    CONCRETE01_BANKED_SLOT_BYTES,
+    CONCRETE02_BANKED_SLOT_BYTES,
+    STEEL02_BANKED_SLOT_BYTES,
     FiberSection3dDef,
     _build_fiber_section3d_def,
     fiber_section3d_commit_runtime_all,
@@ -28,6 +31,7 @@ from sections.fiber3d import (
     fiber_section3d_runtime_reserve_instances,
     fiber_section3d_set_trial_instance,
 )
+from sections.fiber_kernels import fiber_same_bits
 from solver.parallel import strut_parallelize, unsafe_untrack
 from strut_fibers import FiberDevice
 from tag_types import UniMaterialTypeTag
@@ -61,6 +65,24 @@ def _family_tag(family: Int) -> Int:
     if family == 1:
         return UniMaterialTypeTag.Concrete01
     return UniMaterialTypeTag.Concrete02
+
+
+def _calibration_material(family: Int) -> UniMaterialDef:
+    var params = _family_params(family)
+    return UniMaterialDef(
+        _family_tag(family),
+        params[0],
+        params[1],
+        params[2],
+        params[3],
+        params[4],
+        params[5],
+        params[6],
+        params[7],
+        params[8],
+        params[9],
+        params[10],
+    )
 
 
 def _family_stride(sec: FiberSection3dDef, family: Int) -> Int:
@@ -148,22 +170,7 @@ def measure_fiber_case(
 ) raises -> Bool:
     """Time one family at one size. Returns whether the device matched the host."""
     var params = _family_params(family)
-    var materials: List[UniMaterialDef] = [
-        UniMaterialDef(
-            _family_tag(family),
-            params[0],
-            params[1],
-            params[2],
-            params[3],
-            params[4],
-            params[5],
-            params[6],
-            params[7],
-            params[8],
-            params[9],
-            params[10],
-        )
-    ]
+    var materials: List[UniMaterialDef] = [_calibration_material(family)]
     var cells: List[FiberCell] = []
     var rows = fibers // 8
     for i in range(fibers):
@@ -330,3 +337,81 @@ def calibrate_gpu() raises:
                 workers,
             ):
                 raise Error("GPU fiber calibration disagrees with CPU responses")
+
+
+comptime _CPU_FIBER_WARMUP = 2
+comptime _CPU_FIBER_SAMPLES = 3
+
+
+def _cpu_fiber_section() -> FiberSection3dDef:
+    var materials: List[UniMaterialDef] = [
+        _calibration_material(0),
+        _calibration_material(1),
+        _calibration_material(2),
+    ]
+    var cells: List[FiberCell] = []
+    # One row of steel, four rows of core concrete and a row of cover concrete.
+    for i in range(48):
+        var row = i // 8
+        var material = 0 if row == 0 else (2 if row == 5 else 1)
+        cells.append(FiberCell(Float64(i % 8) - 3.5, Float64(row) - 2.5, 1.0, material))
+    return _build_fiber_section3d_def(0, len(cells), 0.0, 0.0, cells, materials)
+
+
+def _cpu_fiber_pass(
+    count: Int, workers: Int, defer_history: Bool, mut elapsed: List[Int]
+) raises -> List[Float64]:
+    var defs: List[FiberSection3dDef] = [_cpu_fiber_section()]
+    fiber_section3d_runtime_reserve_instances(defs[0], count, defer_history)
+    _ = fiber_section3d_runtime_alloc_instances(defs[0], count)
+    var inputs = List[Float64](length=3 * count, fill=0.0)
+    var response = List[Float64](length=_SUMS * count, fill=0.0)
+    for step in range(_CPU_FIBER_WARMUP + _CPU_FIBER_SAMPLES):
+        _fill_deformations(inputs, count, 2 * step)
+        var start = perf_counter_ns()
+        _host_trial(defs, inputs, response, count, workers)
+        var trial_ns = perf_counter_ns() - start
+        _fill_deformations(inputs, count, 2 * step + 1)
+        start = perf_counter_ns()
+        _host_trial(defs, inputs, response, count, workers)
+        fiber_section3d_commit_runtime_all(defs)
+        if step >= _CPU_FIBER_WARMUP:
+            elapsed.append(trial_ns + (perf_counter_ns() - start))
+
+    # Check the response after the last commit with a different load.
+    _fill_deformations(inputs, count, 2 * (_CPU_FIBER_WARMUP + _CPU_FIBER_SAMPLES))
+    _host_trial(defs, inputs, response, count, workers)
+    return response^
+
+
+def calibrate_cpu_fiber() raises:
+    var target = positive_hint["STRUT_FIBER_CALIBRATION_BYTES", 128 * 1024 * 1024](0)
+    if target == 0:
+        raise Error("Missing or invalid fiber calibration footprint")
+    var section = _cpu_fiber_section()
+    var bytes_per_instance = (
+        section.steel02_instance_stride * STEEL02_BANKED_SLOT_BYTES
+        + section.concrete01_instance_stride * CONCRETE01_BANKED_SLOT_BYTES
+        + section.concrete02_instance_stride * CONCRETE02_BANKED_SLOT_BYTES
+    )
+    if (
+        section.steel02_instance_stride == 0
+        or section.concrete01_instance_stride == 0
+        or section.concrete02_instance_stride == 0
+    ):
+        raise Error("CPU fiber calibration did not select the expected SIMD material paths")
+    var count = max(1, target // bytes_per_instance)
+    var workers = min(count, solver_thread_count())
+    for round in range(2):
+        var first_defer = round == 1
+        var first_ns: List[Int] = []
+        var second_ns: List[Int] = []
+        var first = _cpu_fiber_pass(count, workers, first_defer, first_ns)
+        var second = _cpu_fiber_pass(count, workers, not first_defer, second_ns)
+        for i in range(len(first)):
+            if not isfinite(first[i]) or not fiber_same_bits(first[i], second[i]):
+                raise Error("CPU fiber history layouts produced different responses")
+        for sample in range(_CPU_FIBER_SAMPLES):
+            var banks = second_ns[sample] if first_defer else first_ns[sample]
+            var defer = first_ns[sample] if first_defer else second_ns[sample]
+            print("fiber-history", count * bytes_per_instance, round, banks, defer)

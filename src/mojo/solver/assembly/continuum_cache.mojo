@@ -1,3 +1,4 @@
+from solver.threads import assembly_batch_capacity, positive_hint
 from tuning.assembly import (
     CONTINUUM_BATCH_SIZE,
     CONTINUUM_MINIMUM_WORK,
@@ -1451,7 +1452,11 @@ struct ContinuumAssemblyCache(Movable):
             self.entries.append(entry^)
 
         self.work = ParallelElementWork(
-            min(CONTINUUM_BATCH_SIZE, len(indices)), 0, max_dofs, 0, CONTINUUM_MINIMUM_WORK
+            min(assembly_batch_capacity(CONTINUUM_BATCH_SIZE, max_dofs), len(indices)),
+            0,
+            max_dofs,
+            0,
+            positive_hint["STRUT_CONTINUUM_MIN_WORK", 1 << 30](CONTINUUM_MINIMUM_WORK),
         )
         self.work.plan.cumulative.reserve(len(indices) + 1)
         for i in range(len(self.entries)):

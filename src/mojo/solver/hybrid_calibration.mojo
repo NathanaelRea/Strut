@@ -50,6 +50,25 @@ def calibrate_hybrid(shape: Tuple[Int, Int, Int, Int], diaphragms: Bool = False)
         raise Error("Hybrid calibration residual exceeded tolerance")
 
 
+def calibrate_solve(shape: Tuple[Int, Int, Int, Int], diaphragms: Bool = False) raises:
+    var workers = solver_thread_count()
+    var matrix = make_lattice(shape[0], shape[1], shape[2], shape[3], diaphragms)
+    var rhs = make_rhs(matrix.n)
+    var x = rhs.copy()
+    var solver = SparseLDLT(workers)
+    solver.analyze(matrix.n, matrix.col_ptr, matrix.rows)
+    if not solver.factorize(matrix.values):
+        raise Error("Solve calibration factorization failed")
+    for step in range(HYBRID_CALIBRATION_WARMUP + HYBRID_CALIBRATION_STEPS):
+        var start = perf_counter_ns()
+        solver.solve(rhs, x)
+        var elapsed = perf_counter_ns() - start
+        if step >= HYBRID_CALIBRATION_WARMUP:
+            print("solve", workers, elapsed)
+    if not relative_residual(matrix, x, rhs) < HYBRID_RESIDUAL_TOLERANCE:
+        raise Error("Solve calibration residual exceeded tolerance")
+
+
 def calibrate_bandwidth():
     comptime count = BANDWIDTH_CALIBRATION_COUNT
     # Count the source read and destination write for each Float64.
@@ -90,7 +109,7 @@ def calibrate_dispatch():
     var target = unsafe_alloc[Float64](capacity)
     for i in range(capacity):
         source[unsafe_offset=i] = Float64(i)
-    for exponent in [1, 16, 17, 18, 19, 20, 21]:
+    for exponent in [1, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]:
         var size = 1 << exponent
         for step in range(HYBRID_CALIBRATION_WARMUP + BANDWIDTH_CALIBRATION_STEPS):
             for turn in range(2):

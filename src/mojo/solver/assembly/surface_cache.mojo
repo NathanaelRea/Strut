@@ -1,3 +1,4 @@
+from solver.threads import assembly_batch_capacity, positive_hint
 from tuning.assembly import (
     SURFACE_BATCH_MATRIX_ENTRIES,
     SURFACE_BATCH_SIZE,
@@ -1067,10 +1068,16 @@ struct SurfaceAssemblyCache(Movable):
             max_dofs = max(max_dofs, elements[e].dof_count)
         var matrix_size = max_dofs * max_dofs
         var capacity = min(
-            SURFACE_BATCH_SIZE, SURFACE_BATCH_MATRIX_ENTRIES // matrix_size, len(indices)
+            assembly_batch_capacity(SURFACE_BATCH_SIZE, matrix_size + max_dofs),
+            SURFACE_BATCH_MATRIX_ENTRIES // matrix_size,
+            len(indices),
         )
         self.quad_work = ParallelElementWork(
-            capacity, matrix_size, max_dofs, 0, SURFACE_MINIMUM_WORK
+            capacity,
+            matrix_size,
+            max_dofs,
+            0,
+            positive_hint["STRUT_SURFACE_MIN_WORK", 1 << 30](SURFACE_MINIMUM_WORK),
         )
         self.quad_work.plan.cumulative.reserve(len(indices) + 1)
         for e in indices:

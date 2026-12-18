@@ -56,3 +56,11 @@ def positive_hint[name: StaticString, maximum: Int](fallback: Int) -> Int:
         except:
             pass
     return fallback
+
+
+def assembly_batch_capacity(default: Int, entries_per_element: Int) -> Int:
+    """Cap a double-buffered sweep by the available assembly cache budget."""
+    var budget = positive_hint["STRUT_ASSEMBLY_CACHE_BYTES", 1 << 30](0)
+    if budget == 0:
+        return default
+    return min(default, max(1, budget // (2 * 8 * max(1, entries_per_element))))

@@ -225,8 +225,15 @@ def hardware_env(profile: dict | None = None) -> dict[str, str]:
         "STRUT_L2_BYTES": "l2_bytes",
         "STRUT_L3_BYTES": "l3_bytes",
     }
-    return {
+    settings = {
         variable: str(profile[key])
         for variable, key in names.items()
         if profile[key] is not None
     }
+    # Two result batches can be live while one is scattered. Reserve
+    # half the smallest shared cache for model state and matrix data.
+    if profile["l3_bytes"]:
+        settings["STRUT_ASSEMBLY_CACHE_BYTES"] = str(
+            min(1 << 30, max(1, profile["l3_bytes"] // 2))
+        )
+    return settings

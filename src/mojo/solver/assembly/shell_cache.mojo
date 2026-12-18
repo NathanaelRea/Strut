@@ -13,7 +13,7 @@ from tuning.assembly import (
 )
 from materials.asd_concrete_3d import asd_characteristic_length
 from solver.parallel import unsafe_untrack, strut_parallelize
-from solver.threads import element_worker_count, positive_hint
+from solver.threads import assembly_batch_capacity, element_worker_count, positive_hint
 
 from elements.shell_mitc9 import (
     SHELL9_DOFS,
@@ -478,7 +478,12 @@ struct ShellAssemblyCache(Movable):
         resize_huge(self.elastic_matrices, elastic_count * SHELL4_MATRIX_SIZE + extra_matrix, 0.0)
         var matrix_size = max_dofs * max_dofs
         self.work = ParallelElementWork(
-            min(SHELL_BATCH_SIZE * SHELL4_MATRIX_SIZE // matrix_size, len(shell_indices)),
+            min(
+                assembly_batch_capacity(
+                    SHELL_BATCH_SIZE * SHELL4_MATRIX_SIZE // matrix_size, matrix_size + max_dofs
+                ),
+                len(shell_indices),
+            ),
             matrix_size,
             max_dofs,
             max_dofs + SHELL4_SCRATCH_SIZE,

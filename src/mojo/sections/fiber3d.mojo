@@ -1060,6 +1060,9 @@ def fiber_history_cache_bytes() -> Int:
 def fiber_history_defer_for_model(state_bytes: Int) -> Bool:
     var override = getenv(FIBER_HISTORY_ENVIRONMENT_KEY)
     if override == "":
+        var measured = positive_hint["STRUT_FIBER_HISTORY_MIN_BYTES", 1 << 30](0)
+        if measured > 0:
+            return state_bytes >= measured
         return fiber_history_should_defer(state_bytes, fiber_history_cache_bytes())
     if override == "0":
         return False
