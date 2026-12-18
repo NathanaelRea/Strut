@@ -16,6 +16,10 @@ Start with the decision you want to change. Keep units in names and document the
 
 Numerical thresholds can change which solutions are accepted. Solver dispatch, ordering and GPU reductions can also change rounding. Keep physical coefficients, fixed data layouts and OpenSees compatibility values with their implementations.
 
+Use powers of two for unmeasured work budgets and storage sizes. Express tile counts in terms of the kernel geometry and durations in explicit time units. Keep measured values, actual machine limits and problem dimensions even when they fall between powers of two.
+
+Use `comptime` for choices that change the generated kernel or its storage layout. For a scheduling decision that depends on the machine, use hardware information first and time competing choices when the crossover is uncertain. The LDLT factorization starts with binary work budgets and tries half and double the default work and wait settings independently. The portable build reads the selected multipliers at runtime. A native build specializes the same settings at compile time.
+
 ## CPU defaults and local compilation
 
 The CLI and Python API inspect the current process at startup. On Linux they count physical cores in the affinity mask, respect cgroup v1 and v2 CPU quotas, and read cache levels and sharing domains from sysfs. Fractional quotas round down to at least one worker. If topology is incomplete they use the visible logical CPU count. `STRUT_THREADS=N` takes precedence. Use `strut calibrate --show` to inspect the topology, NUMA nodes and memory limits.

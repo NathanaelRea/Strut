@@ -46,7 +46,7 @@ def _settings(profile: dict, data: dict) -> dict[str, str]:
     settings.update({k: str(v) for k, v in data["settings"].items()})
     for key, limit in {
         **cpu._LIMITS,
-        "STRUT_CPU_WORKERS": 65536,
+        "STRUT_CPU_WORKERS": cpu._MAX_WORKERS,
         "STRUT_L3_BYTES": 1 << 40,
         "STRUT_L2_BYTES": 1 << 30,
     }.items():
@@ -57,10 +57,9 @@ def _settings(profile: dict, data: dict) -> dict[str, str]:
     # of packed Float64 tiles, reserve half the L2 for other live data.
     l2 = int(settings.pop("STRUT_L2_BYTES", "0"))
     if l2:
-        settings.setdefault(
-            "STRUT_LDLT_CACHE_ROWS",
-            str(next((r for r in (192, 128) if 2 * 8 * r * r <= l2 // 2), 64)),
-        )
+        fitting = (rows for rows in cpu._CACHE_ROWS if 2 * 8 * rows**2 <= l2 // 2)
+        rows = max(fitting, default=min(cpu._CACHE_ROWS))
+        settings.setdefault("STRUT_LDLT_CACHE_ROWS", str(rows))
     return settings
 
 

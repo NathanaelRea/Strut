@@ -30,7 +30,7 @@ def machine(tmp_path, monkeypatch):
     host.write_bytes(b"solver")
     profile = {
         "workers": 8,
-        "l2_bytes": 524288,
+        "l2_bytes": 512 << 10,
         "l3_bytes": None,
         "logical_cpus": list(range(8)),
     }
@@ -97,13 +97,14 @@ def test_full_cpu_calibration_selects_saturation_and_significant_gains(
     machine, monkeypatch
 ):
     host, profile = machine
+    monkeypatch.setenv("STRUT_THREADS", "6")
     monkeypatch.setattr(
         cpu.subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout=_samples())
     )
     monkeypatch.setattr(
         probes,
         "_bandwidth",
-        lambda host, env, n: {"median_bytes_per_ns": {1: 5, 2: 10, 4: 19.8, 8: 20}[n]},
+        lambda host, env, n: {"median_bytes_per_ns": {1: 5, 2: 10, 4: 19.8, 6: 20}[n]},
     )
 
     def probe(host, env, workers, share, shape):
@@ -114,7 +115,9 @@ def test_full_cpu_calibration_selects_saturation_and_significant_gains(
         return {"median_ns": time}
 
     monkeypatch.setattr(probes, "_probe", probe)
-    settings = cpu._measure(host, profile, False)["settings"]
+    result = cpu._measure(host, profile, False)
+    assert list(result["bandwidth_gb_s"]) == [1, 2, 4, 6]
+    settings = result["settings"]
     assert settings["STRUT_BULK_WORKERS"] == 4
     assert settings["STRUT_LDLT_CACHE_ROWS"] == 128
     assert "STRUT_LDLT_WORK_PERCENT" not in settings

@@ -53,22 +53,26 @@ comptime LDLT_PIVOT_BLOCK = 16
 # A full pivot block solves this many vectors of rows at once. Two strips
 # hide each other's FMA latency but need 32 vector registers.
 comptime LDLT_SOLVE_STRIPS = 2 if simd_width_of[DType.float64]() >= 8 else 1
-comptime LDLT_MIN_PARALLEL_WORK = 320_000
+# Binary work budgets are starting points for the machine's calibrated
+# work multiplier. Keep the smaller solve and trailing tasks independently
+# adjustable since they do less arithmetic per memory access.
+comptime LDLT_MIN_PARALLEL_WORK = 1 << 18
 comptime LDLT_ROWS_PER_LANE = 64
 comptime LDLT_CRITICAL_PATH_NUMERATOR = 3
 comptime LDLT_CRITICAL_PATH_DENOMINATOR = 4
-comptime LDLT_WORK_PER_LANE = 600_000
-comptime LDLT_SOLVE_WORK_PER_LANE = 48_000
-comptime LDLT_TRAILING_WORK_PER_LANE = 160_000
+comptime LDLT_WORK_PER_LANE = 1 << 19
+comptime LDLT_SOLVE_WORK_PER_LANE = 1 << 16
+comptime LDLT_TRAILING_WORK_PER_LANE = 1 << 17
 # Row-block fronts need this many external rows. Each external row block
 # keeps at least this many rows and, when a front has several, about
 # LDLT_BLOCK_MIN_WORK of update and solve work.
 comptime LDLT_BLOCK_MIN_ROWS = 16
-comptime LDLT_BLOCK_MIN_WORK = 400_000
+comptime LDLT_BLOCK_MIN_WORK = 1 << 19
 # A row block waiting for the next pivot block spins this long before it
 # parks on a futex, so a descheduled diagonal worker does not burn the
 # time slices of every waiting block when threads outnumber cores.
-comptime LDLT_PROGRESS_SPIN_NS = 50_000
+# The calibrated wait multiplier scales both fractions of 100 microseconds.
+comptime LDLT_PROGRESS_SPIN_NS = 100_000 // 2
 # The backward solve wakes the workers only when it reads at least this many
 # factor entries, this many per DAG node on average, and no path from a root
 # holds three quarters of them. Below that, waking and handing out nodes
@@ -110,7 +114,7 @@ comptime LDLT_DAG_LEAF_MAX_WORK = 8_000_000
 comptime LDLT_DAG_LEAVES_PER_THREAD = 32
 comptime LDLT_GPU_PREFIX_MIN_FLOPS = 1_000_000_000
 comptime LDLT_MAILBOX_SPINS = 256
-comptime LDLT_MAILBOX_POLL_NS = 25_000
+comptime LDLT_MAILBOX_POLL_NS = 100_000 // 4
 comptime LDLT_WIDE_UPDATE_MIN_RANK = 24
 comptime LDLT_PACKED_UPDATE_MIN_RANK = 6
 

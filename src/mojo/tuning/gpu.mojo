@@ -16,12 +16,12 @@ comptime GPU_LDLT_TILE_ROWS = 32
 comptime GPU_LDLT_TILE_COLS = 16
 comptime GPU_LDLT_SCATTER_ROWS = 32
 # A source update uses shared-memory tiles only when it fills them well.
-comptime GPU_LDLT_DENSE_MIN_PIVOTS = 16
-comptime GPU_LDLT_DENSE_MIN_COLUMNS = 12
-comptime GPU_LDLT_DENSE_MIN_ROWS = 64
+comptime GPU_LDLT_DENSE_MIN_PIVOTS = GPU_LDLT_PIVOTS
+comptime GPU_LDLT_DENSE_MIN_COLUMNS = GPU_LDLT_TILE_COLS * 3 // 4
+comptime GPU_LDLT_DENSE_MIN_ROWS = 2 * GPU_LDLT_TILE_ROWS
 # Route larger panels through the tiled factorization kernels.
-comptime GPU_LDLT_TILED_MIN_PIVOTS = 32
-comptime GPU_LDLT_TILED_MIN_ROWS = 96
+comptime GPU_LDLT_TILED_MIN_PIVOTS = 2 * GPU_LDLT_PIVOTS
+comptime GPU_LDLT_TILED_MIN_ROWS = 3 * GPU_LDLT_TILE_ROWS
 
 comptime GPU_FIBER_THREADS = 128
 comptime GPU_FIBER_LANES = 8

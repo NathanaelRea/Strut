@@ -17,13 +17,20 @@ from ._hardware import hardware_env, hardware_profile
 _FORMAT = 1
 # Require a material advantage before replacing a default with a noisy timing.
 _MIN_GAIN = 1.05
+_MAX_WORKERS = 1 << 16
+# Keep the sweep aligned with the packed panel limit in tuning/sparse.mojo.
+_CACHE_ROW_STEP = 1 << 6
+_CACHE_ROWS = tuple(blocks * _CACHE_ROW_STEP for blocks in (1, 2, 3))
+_BASELINE_PERCENT = 100
+_MAX_LDLT_PERCENT = 4 * _BASELINE_PERCENT
+_LDLT_PERCENT_CHOICES = (_BASELINE_PERCENT // 2, 2 * _BASELINE_PERCENT)
 _LIMITS = {
-    "STRUT_BULK_WORKERS": 65536,
+    "STRUT_BULK_WORKERS": _MAX_WORKERS,
     "STRUT_BULK_MIN_ELEMENTS": 1 << 26,
     "STRUT_SHELL_MIN_WORK": 1 << 20,
-    "STRUT_LDLT_WORK_PERCENT": 400,
-    "STRUT_LDLT_WAIT_PERCENT": 400,
-    "STRUT_LDLT_CACHE_ROWS": 192,
+    "STRUT_LDLT_WORK_PERCENT": _MAX_LDLT_PERCENT,
+    "STRUT_LDLT_WAIT_PERCENT": _MAX_LDLT_PERCENT,
+    "STRUT_LDLT_CACHE_ROWS": max(_CACHE_ROWS),
 }
 
 
@@ -126,7 +133,7 @@ def _measure(host: Path, profile: dict, quick: bool) -> dict:
 
     env = {**hardware_env(profile), **os.environ, "STRUT_BACKEND": "cpu"}
     workers = int(env.get("STRUT_THREADS") or env["STRUT_CPU_WORKERS"])
-    if not 1 <= workers <= 65536:
+    if not 1 <= workers <= _MAX_WORKERS:
         raise ValueError("Invalid CPU worker count")
     settings = {}
     results = {"settings": settings, "workers": workers, "quick": quick}
@@ -176,9 +183,9 @@ def _measure(host: Path, profile: dict, quick: bool) -> dict:
 
         best = score(settings)
         for key, choices in (
-            ("STRUT_LDLT_CACHE_ROWS", (64, 128, 192)),
-            ("STRUT_LDLT_WORK_PERCENT", (50, 200)),
-            ("STRUT_LDLT_WAIT_PERCENT", (50, 200)),
+            ("STRUT_LDLT_CACHE_ROWS", _CACHE_ROWS),
+            ("STRUT_LDLT_WORK_PERCENT", _LDLT_PERCENT_CHOICES),
+            ("STRUT_LDLT_WAIT_PERCENT", _LDLT_PERCENT_CHOICES),
         ):
             if key in env or (workers == 1 and key.endswith("PERCENT")):
                 continue
