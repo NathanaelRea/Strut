@@ -23,8 +23,10 @@ def load_history(name):
     return np.genfromtxt(DATA / name, delimiter=",", names=True, deletechars="")
 
 
-def panels():
-    fig, axes = plt.subplots(2, 1, figsize=(8, 5.2), layout="constrained")
+def panels(*, sharex=False):
+    fig, axes = plt.subplots(
+        2, 1, figsize=(8, 5.2), layout="constrained", sharex=sharex
+    )
     for ax in axes:
         ax.spines[["top", "right"]].set_visible(False)
         ax.spines[["left", "bottom"]].set_color("#8997a1")
@@ -43,7 +45,7 @@ def save(fig, name):
 
 
 def plot_timing():
-    fig, (motion, speedup) = panels()
+    fig, (motion, speedup) = panels(sharex=True)
     accel = 2.2 * np.array(ground_motion_text().split(), dtype=float)
     time = np.arange(len(accel)) * GM_DT
     peak = np.argmax(np.abs(accel))
@@ -51,9 +53,9 @@ def plot_timing():
     motion.set(
         xlim=(0, 40),
         ylim=(-2.55, 3.55),
-        xlabel="Simulated time (s)",
         ylabel="Acceleration (m/s²)",
     )
+    motion.tick_params(labelbottom=True)
     motion.set_title(
         "Synthetic ground motion and timing cutoffs", loc="left", weight="bold"
     )
@@ -76,9 +78,9 @@ def plot_timing():
     )
 
     data = load_history("step-times.csv")
-    steps = data["eq_step"]
+    sample_times = data["simulated_seconds"]
     speedup.set_title(
-        "Speedup across 600 earthquake steps", loc="left", weight="bold", pad=26
+        "Eight-core speedup over the first 12 seconds", loc="left", weight="bold"
     )
     for column, label, color, style in (
         ("from_tcl_start", "Cumulative from Tcl start", BLUE, "-"),
@@ -86,18 +88,31 @@ def plot_timing():
         ("last_25", "Last 25 steps", ORANGE, ":"),
     ):
         speedup.plot(
-            steps,
+            sample_times,
             data[f"sp8_over_strut8_{column}"],
             label=label,
             color=color,
             linestyle=style,
         )
-    speedup.axvline(400, color="#647784", linestyle=":", linewidth=1)
-    speedup.text(405, 2.15, "Step 400", color=INK)
-    speedup.set(
-        xlim=(0, 600), xlabel="Earthquake step", ylabel="SP / Strut time (8 cores)"
+    for step, alignment, offset in ((400, "right", -4), (600, "left", 4)):
+        cutoff = sample_times[data["eq_step"] == step].item()
+        speedup.axvline(cutoff, color=ORANGE, linestyle=":", linewidth=1)
+        speedup.annotate(
+            f"Step {step} ({cutoff:g} s)",
+            (cutoff, 0.18),
+            xycoords=speedup.get_xaxis_transform(),
+            xytext=(offset, 0),
+            textcoords="offset points",
+            ha=alignment,
+            color=INK,
+        )
+    speedup.set(xlabel="Simulated time (s)", ylabel="OpenSeesSP / Strut time")
+    speedup.legend(
+        loc="center",
+        bbox_to_anchor=(0.65, 0.55),
+        framealpha=1,
+        edgecolor="none",
     )
-    speedup.legend(loc="lower left", bbox_to_anchor=(0, 1), ncols=3, frameon=False)
     save(fig, "timing")
 
 

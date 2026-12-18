@@ -100,13 +100,13 @@ at 0.01 s, covering a nominal 40 s. A full analysis takes 2,000 steps at
 0.02 s. The largest input acceleration is **2.20 m/s² at 11.38 s**.
 The largest response in the first 20 s arrives considerably later.
 
-![The acceleration record peaks between 8 and 12 seconds. In the 600-step trace the cumulative eight-core speedup rises toward four while the earthquake-only ratio levels off earlier.](../images/megatall-timing.svg)
+![Both plots share a 40-second timeline. Cumulative eight-core speedup reaches 3.97× at step 400 (8 s). The timing trace ends at 4.01× at step 600 (12 s), just after peak acceleration at 11.38 s.](../images/megatall-timing.svg)
 
-We instrumented a separate pair of 600-step runs. Each ratio below divides
-elapsed time on eight SP ranks by elapsed time on eight Strut threads at
-the same step. The Tcl clock includes input and gravity but excludes
-process launch, teardown and SP reconstruction. The earthquake-only clock
-starts after gravity.
+We timed the first 12 s of shaking (600 steps) in a separate pair of runs.
+Each ratio divides elapsed time on eight SP ranks by elapsed time on
+eight Strut threads at the same step. The Tcl clock includes input and
+gravity but excludes process launch, teardown and SP reconstruction.
+The earthquake-only clock starts after gravity.
 
 | Earthquake step | Time | Peak input so far (m/s²) | Strut from Tcl start | SP from Tcl start | Ratio from Tcl start | Earthquake only |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
