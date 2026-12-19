@@ -855,7 +855,7 @@ def draw_megatall():
     bars = fig.add_axes((0.49, 0.2, 0.46, 0.58))
     chart(bars)
     bars.grid(axis="y", visible=False)
-    times = megatall.published_seconds()
+    times, earthquake_steps = megatall.published_seconds()
     names = list(times)
     if any(name.startswith("OpenSeesSP") for name in names):
         note_text = "OpenSees solver and numbering tuned for MegaTall."
@@ -888,7 +888,7 @@ def draw_megatall():
     bars.set_xlabel("Wall time (s)", color=T.muted, fontsize=8.5)
     bars.set_xlim(0, seconds.max() * 1.22)
     bars.set_title(
-        "Wall time with recorders, 10 gravity + 30 earthquake steps",
+        f"Wall time with recorders, 10 gravity + {earthquake_steps} earthquake steps",
         loc="left",
         fontsize=10,
         fontweight="semibold",

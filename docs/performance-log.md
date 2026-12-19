@@ -2,7 +2,7 @@
 
 What has been tried to make Strut faster, what it did, and whether it was kept. Read this before starting performance work, so a rejected idea is not rebuilt and an open lead is not rediscovered. Add an entry for every experiment, including the ones that fail.
 
-Current timings against OpenSees are in [benchmark-opensees-examples.md](./benchmark-opensees-examples.md). How to measure is in [benchmark/README.md](../benchmark/README.md).
+See the [current timings against OpenSees](./benchmark-opensees-examples.md) and the [MegaTall timing and accuracy study](research/megatall-benchmark.md). How to measure is in [benchmark/README.md](../benchmark/README.md).
 
 ## Adding an entry
 
@@ -31,6 +31,229 @@ Results that were taken while other jobs were running are marked "under load". T
 - **Code placement.** Shifting every function of an unchanged binary by 16, 32 or 48 bytes made `opensees_source_dynamic_shell` 7%, 9% and 14% slower; 64 and 128 bytes matched the original. So an edit in code a case never runs can move that case by more than 10%. Before crediting or blaming a change on one case, time it at several shifts: build with `mojo build ... --emit object -o s.o src/mojo/strut.mojo`, write `pad.s` as `.text` followed by `.fill N,1,0xcc`, and link with `cc -no-pie -o out pad.o s.o -L$LIB -lKGENCompilerRTShared -lm -Wl,-rpath,$LIB`, where `LIB` is `.venv/lib/python3.12/site-packages/modular/lib`. Since Strut links Tcl, also pass the `-D` defines from `tcl_link_args()` in `scripts/build_mojo_solver.py` to `mojo build` and its `-L`, `-l:libtcl9.0.so` and rpath to `cc`. An empty `pad.o` reproduces the addresses of the binary `mojo build` makes. The cases checked on 2026-11-28 other than dynamic shell moved 0.5 to 6% across shifts. CI's flag on the factorization-reuse change (2026-12-09) was the same effect: `elastic2d_transient_nonlinear_sparse`, which factors once, ran 1.3 to 2.2% slower at flat instruction counts because `SparseLDLT._solve_single_ptr`, unchanged, now sat 16 bytes past a 64-byte boundary. `main` linked with 16 bytes of padding is 1.4% slower on that case too.
 
 ## Log
+
+### 2026-12-18 · MegaTall accuracy through 1000 earthquake steps
+
+The [15 configurations and their runtimes](research/megatall-benchmark.md#the-1000-step-check)
+include OpenSees Tcl and patched SP, plus Strut with one and eight CPU
+threads. We reused the 400-step benchmark binaries and extended the same
+model to 20 s. OpenSees and the eight-thread Strut runs overlapped.
+We then timed one-thread Strut sequentially with GNU time. It took
+1,000.96 s at `0.05`, 1,724.21 s at `1e-6` and 2,341.97 s at `1e-7`.
+At each setting, all three files matched eight-thread Strut byte for byte.
+
+The two UmfPack orderings agreed. Both Strut and UmfPack + Plain at
+`1e-6` stayed within 5.3 ppm of the `1e-7` reference. At the timing
+tolerance of `0.05` their maximum drift discrepancy from the reference
+was 388 ppm. OpenSees SparseSYM + RCM [diverged at step 413](opensees-bugs.md#megatall-sparsesym-accepts-a-step-with-a-large-residual).
+On a 450-step replay, tightening that step alone cut the roof error at
+step 450 from 490 mm to 0.021 mm. To repeat the control, insert
+`if {$strut_tr_step == 412} {test NormDispIncr 0.001 10 1}` before the first
+`analyze` inside the generated loop. The test resets at the end of the step.
+
+The first 400 steps reached 53.2% of the 20 s peak drift and averaged
+1.61 iterations at the timing tolerance. Every subsequent step took two.
+At `1e-7`, UmfPack averaged 3.55 iterations in the first 400 and 5.41 in
+the remaining 600. Keep the shorter run for timing and check the longer
+histories separately when changing solvers or tolerances.
+
+For reproduction, generate the grouped Tcl as in the
+[benchmark instructions](../benchmark/README.md#megatall-with-600-earthquake-steps)
+with `--transient-steps 1000`. Use `--system UmfPack` for Plain and the
+default case for SparseSYM + RCM. Set `-precision 17` on the three
+OpenSees recorders. Change both `numberer` commands for the RCM control.
+For tighter UmfPack + Plain runs, start from the Plain input and set all
+seven tests, including fallbacks, to `NormDispIncr` with the indicated
+tolerance and 30 iterations. The generator's `--tight` mode keeps RCM.
+For SP, reconstruct drifts from 17-digit nodal displacements before
+rounding. Check all 1,010 rows, recorded times and analysis return codes.
+
+### 2026-12-17 · Exploratory README run with 400 earthquake steps
+
+We ran the README workloads on the Ryzen 7 9800X3D with the same Strut
+CPU and Hybrid binaries as the published MegaTall run (`cb49b400`). Only
+the tower duration changed. It now covers 10 gravity steps and 400
+earthquake steps at 0.02 s. The two 1,728-DOF frames kept 10 gravity and
+40 earthquake steps at 0.01 s. These are wall seconds with recorders. The
+frames use medians of three trials, all other cases one completed trial
+per configuration. The [earlier three-run medians](../benchmark/README.md#earlier-30-step-earthquake) cover 30 earthquake steps.
+
+| Workload | OpenSees 1 core | Strut 1 thread | Patched SP 8 ranks | Strut 8 threads | Hybrid 8 + GPU |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| MegaTall, 162,624 DOFs | 2,928.93 | 358.39 | 418.97 | 108.98 | 99.77 |
+| Force-based frame | 5.593 | 0.668 | — | 0.282 | — |
+| Displacement-based frame with P-Delta | 6.224 | 0.631 | — | 0.318 | — |
+| Validation, 57 cases at or above 1 s | 603.01 | 247.18 | — | 198.16 | — |
+| Same 53 cases as the earlier table | 598.78 | 242.57 | — | 193.48 | — |
+
+The one-core tower speedup was 8.17× against OpenSees 3.8.0 with UmfPack
+and Plain. On eight cores the CPU speedup was 3.84× and Hybrid gave 4.20×
+against patched OpenSeesSP with Mumps and RCM. Hybrid used 2,940 GPU panels
+on the Radeon RX 9070 XT after an untimed warmup. We excluded an interrupted
+serial OpenSees attempt and an eight-thread start during another test suite.
+Both Strut CPU outputs matched the first 410 rows of the 600-step run
+byte for byte. All 152,110 responses passed the 10 ppm comparison. Against
+serial OpenSees the largest peak-normalized difference was 4.86 ppm for
+Strut and below 0.01 ppm for SP. Both frames agreed within 4.8 ppm.
+
+All 1,080 validation cases completed on all three configurations. The
+one-second filter retained the previous 53 and added four. The aggregate
+one-core speedup was 2.44×, or 2.47× holding the original set fixed. Strut
+won 50 of 57 one-core comparisons. The full rocking boundary condition
+case and effective stress slope accounted for 52% of Strut's eight-thread
+total. Other builds and tests overlapped parts of validation. This run
+cannot establish a regression against the earlier three-run medians.
+
+### 2026-12-17 · MegaTall through the peak of the earthquake
+
+We ran [10 gravity steps and 600 earthquake steps](../benchmark/README.md#megatall-with-600-earthquake-steps)
+on the Ryzen 7 9800X3D. This reaches 12 s, including the 2.20 m/s² peak
+at 11.38 s. We kept the published CPU binaries, solver settings, grouped
+recorders and fallback algorithms. The generated inputs differed from the
+40-step versions only in the loop bound. We added Tcl stage and step timers
+and a failure check to the timing copies.
+
+| Configuration | Process wall | Input before gravity | Gravity analysis | Earthquake stage |
+| --- | ---: | ---: | ---: | ---: |
+| Strut `cb49b400`, 8 threads | 175.62 s | 1.04 s | 4.86 s | 169.45 s |
+| OpenSeesSP 3.8.0, patched, 8 ranks | 704.47 s | 1.03 s | 9.40 s | 692.59 s |
+| Strut `cb49b400`, 1 thread | 575.82 s | 1.00 s | 7.49 s | 567.07 s |
+
+One run each. Process wall time includes startup, teardown and SP recorder
+reconstruction. The stage timers exclude those costs. Strut spent 96.5%
+of wall time on shaking. The eight-core ratio was **4.01×** end to end
+and **4.09×** during the earthquake. The earlier 30-step earthquake
+gave 3.47× end to end using medians of three runs. Within Strut, eight
+threads gave a 3.28× speedup over one thread end to end and 3.35× during
+shaking. The two Strut runs produced byte-identical recorder files.
+
+We compared all 226,310 SP responses directly with Strut. The largest
+absolute differences relative to Strut's peak in each group were 1.34 ppm
+for base reactions, 2.04 ppm for story displacements and 4.49 ppm for
+drifts. All passed the 10 ppm check. Strut's first 160 rows matched the
+150-step earthquake trial byte for byte.
+
+#### When the speedup levels off
+
+At the end of each earthquake step, we divided SP elapsed time by Strut
+elapsed time. Starting the clock at Tcl entry includes model input and
+gravity, and excludes process startup, teardown and SP reconstruction.
+At steps 30, 150, 300 and 600 the cumulative ratios were 2.90×, 3.68×,
+3.92× and 4.01×. They stayed within 2% of the step-600 ratio from step
+317, and within 1% from step 409. Starting the clock after gravity instead
+gave 3.98×, 4.04×, 4.08× and 4.09× at the same steps. These are checkpoints
+within one pair of runs. The separate 40-step benchmark timed whole
+processes and had a faster Strut gravity stage in our earlier replays.
+
+Both solvers first needed a second iteration at step 135. They went back
+to one on steps 158–174 and 178–181. From step 182 on, every step took two.
+The median step in that last stretch cost Strut 310 ms and SP 1,269 ms.
+The middle 90% of individual speedups spanned 3.84–4.38×. For overlapping
+25-step windows contained in that stretch, the middle 90% of ratios of
+elapsed times spanned 4.00–4.19×. These ranges measure step-to-step
+variation within a run. They do not measure run-to-run uncertainty.
+
+In a separate eight-thread GDB trace, Strut's numeric factorization count
+matched the iteration count in SP's convergence log on every step.
+There were 155 steps with one and 445 with two. Recorder files matched the
+untraced Strut run byte for byte. Of 165.46 s in the traced earthquake
+stage, 1,045 numeric factorizations took 60.96 s (36.8%) and 1,646 global
+assemblies took 48.88 s (29.5%). Triangular solves used 13.99 s and
+fiber state storage used 10.63 s. Factorization and assembly remain the
+largest targets after including the strongest motion.
+
+### 2026-12-17 · MegaTall with 150 earthquake steps
+
+We extended the 40-step trial below to 10 gravity steps and 150 earthquake
+steps (`uv run scripts/build_megatall_benchmark_case.py --transient-steps 150`).
+We kept the published model, loads and solver settings, increased the
+transient loop bound and added Tcl timers and a failure check. Runs used
+the same CPU binary, three grouped recorders and the original fallback loop.
+
+| Threads in run order | Process wall | Input before gravity | Gravity analysis | Earthquake stage |
+| ---: | ---: | ---: | ---: | ---: |
+| 8 | 34.60 s | 1.275 s | 2.991 s | 30.003 s |
+| 1 | 106.79 s | 1.016 s | 7.515 s | 97.993 s |
+| 8 | 35.29 s | 0.994 s | 3.050 s | 30.975 s |
+
+The earthquake stage took 87–88% of eight-thread wall time. Process startup
+and teardown are outside the stage timers. All 160 recorder rows matched
+byte for byte across thread counts and a separate eight-thread GDB trace.
+The first 40 rows also matched the short benchmark.
+
+The trace counted one numeric factorization per earthquake step through
+step 134, then two on every step from 135 (2.70 s) through 150. In the two
+eight-thread timing runs the median step rose from 184–190 ms on steps
+31–134 to 302–314 ms on steps 135–150. Of 31.48 s in the traced earthquake
+stage, numeric factorization took 10.26 s, assembly 9.85 s, fiber state
+storage 2.70 s and triangular solves 2.36 s.
+
+The [synthetic input](../scripts/megatall_recon/bundle.py#L69) has 4,000
+samples at 0.01 s. The full analysis uses 2,000 steps at 0.02 s.
+After the 2.2 scale factor, the peak acceleration magnitudes through
+0.6, 3 and 6 s are 0.0055, 0.2134 and 0.8888 m/s². These are peaks of
+the input samples. A 600-step run reaches 12 s and includes the full
+record's 2.20 m/s² peak at 11.38 s.
+
+### 2026-12-17 · Where MegaTall loses CPU scaling
+
+The [40-step benchmark](../benchmark/README.md#earlier-30-step-earthquake) uses the live Tcl
+entry point with three grouped recorders. On the Ryzen 7 9800X3D, the published
+`cb49b400` executable took 26.69 s on one thread and 9.71 and 9.77 s on eight
+in an 8/1/8 replay with `perf stat`. The eight-thread runs used 51.3–51.9 CPU s
+versus 26.6 CPU s on one thread. User instructions rose from 358 to 426–427
+billion and cycles from 136 to 256–259 billion. Both the amount of work and
+the cost per instruction rose. Those counters alone cannot identify a bandwidth
+limit. The [8.6× and 3.5× comparisons](../benchmark/README.md#earlier-30-step-earthquake)
+also change the OpenSees executable, solver and numbering.
+
+OpenSeesSP [partitions the domain with METIS](https://github.com/OpenSees/OpenSees/blob/6e55293513192aa05c7e1205e66a5a1a1ed088c4/SRC/tcl/commands.cpp#L1835-L1867),
+[updates subdomains](https://github.com/OpenSees/OpenSees/blob/6e55293513192aa05c7e1205e66a5a1a1ed088c4/SRC/domain/subdomain/ActorSubdomain.cpp#L633-L658)
+and [passes each rank's local matrix entries to MUMPS](https://github.com/OpenSees/OpenSees/blob/6e55293513192aa05c7e1205e66a5a1a1ed088c4/SRC/system_of_eqn/linearSOE/mumps/MumpsParallelSolver.cpp#L191-L244).
+Strut shares one matrix across threads. The idea worth testing is to assign
+each worker a stable subset of rows and cache the contributions to those rows.
+The comparison cannot isolate the benefit of MPI or of the solver change.
+
+#### Time by phase
+
+Seconds **under load**. A separate validation benchmark was running during
+the diagnostic trials. One run each at one and four threads, per-row medians
+of four runs at eight. The two largest phases account for about half the
+eight-thread time. Factorization scales much better than assembly.
+
+| Phase | 1 thread | 4 threads | 8 threads |
+| --- | ---: | ---: | ---: |
+| Numeric LDLᵀ, 40 calls | 12.615 | 4.081 | 2.605 |
+| Global assembly, 91 calls | 7.169 | 3.189 | 2.564 |
+| Tcl input and model construction before the first analyze | 0.994 | 0.998 | 0.998 |
+| Load solver state once | 0.700 | 0.714 | 0.707 |
+| Store or restore 3D fiber state, 41 calls | 0.811 | 0.736 | 0.721 |
+| Triangular solves, 50 calls | 1.161 | 0.782 | 0.703 |
+| Symbolic analysis once | 0.631 | 0.345 | 0.289 |
+| Load symmetric matrix, 40 calls | 0.577 | 0.313 | 0.247 |
+| Refresh load queries, 31 calls | 0.147 | 0.168 | 0.158 |
+| Whole Tcl script, including unlisted work | 27.110 | 12.789 | 10.326 |
+
+For the diagnostic runs we set `STRUT_THREADS` and `STRUT_LDLT_TIMING=1`
+and ran `strut /path/to/model.tcl --output "$PWD"` from a fresh output directory.
+We timed the script with Tcl `clock microseconds`
+at entry, before and after gravity, after each transient step and at exit.
+GDB in non-stop mode timed function entries to the instruction following
+each call. The script timer excludes startup and teardown. Breakpoints add
+overhead, so use the replay above for process wall time. All 35 full runs
+with recorders, including the input experiments below, matched the published
+Strut reaction, displacement and drift files byte for byte. These are CPU
+diagnostics on one model. The solver and benchmark inputs are unchanged.
+
+#### Experiments and next changes to test
+
+| Experiment | Result at 8 threads | Status and next step |
+| --- | --- | --- |
+| Assign the existing section tags in declaration order, updating Aggregator, Legendre and ShellMITC4 references in a scratch Tcl copy. Alternate original and reordered inputs across three pairs. | Construction fell from 1.000–1.004 s to 0.550–0.558 s. Process times were 10.92/10.75, 10.33/10.58 and 10.50/10.16 s (original/reordered). Five earlier build-only pairs with consecutive tags gave medians of 0.987/0.543 s. | Open. [Sorted insertion](../src/mojo/engine_api/builder/sections.mojo#L133) shifts 966,818 section entries and [moves](../src/mojo/engine_api/builder/sections_state.mojo#L18) 100,024,600 explicit fiber records by input count. Append and index by tag, then build the sorted pools once before use. Preserve original tags, lookups and arithmetic order. Only the construction saving repeated consistently. |
+| Keep the 30 one-step calls and omit the unconditional `test` and `algorithm` resets on this no-fallback history. Also try a single 30-step call. | Both cut [load-query refreshes](../src/mojo/engine_api/builder/patterns.mojo#L201) from 31 to 2, taking 0.013 and 0.012 s respectively. | Open. Keep the benchmark's fallback loop. Let settings-only commands [preserve deferred queries](../src/mojo/frontends/opensees/session.mojo#L911) after checking load reads, changes, failure and `loadConst` semantics. |
+| Profile [matrix scatter](../src/mojo/solver/sparse_pattern.mojo#L489) with `perf record -e cpu-clock:u -F 1499`. Trace flush calls separately to keep breakpoint overhead out of the table. | 3,408 flush calls. Of 6,362 samples in the parallel scatter worker, 4,397 landed in two inner slot-test and add loops and 299 in the outer element range check. Frame and shell work inside assembly took 1.14 and 1.19 s respectively. | Open. Test precomputed row spans for each destination block so the inner loops visit fewer slots. Preserve per-slot summation order and measure extra storage. The [accepted-state sweep](../src/mojo/solver/run_case/analysis/transient_nonlinear.mojo#L5464) supplies committed stiffness for Rayleigh damping. |
+| Point Legendre integrations at the first matching fiber definition with identical torsion properties, keeping separate material histories. Two pairs in opposite orders. | Active definitions fell from 1,388 to 171. Fiber state storage took 0.723/0.678 and 0.719/0.696 s (original/shared), with no whole-script win. | Open. [Worker selection](../src/mojo/sections/fiber3d.mojo#L4455) runs per definition. The input's padded slot counts predict 1,363 single-worker groups, about 25% of slots. Test batching disjoint instance ranges across definitions while keeping their identity. |
+| Try individual runtime controls with 40 factors each. | Separate trial history (`STRUT_FIBER_DEFER_HISTORY=0`) took 11.65 s, `STRUT_LDLT_WAIT_PERCENT=25` took 10.25 s and `STRUT_BULK_WORKERS=4` took 10.22 s. Nearby defaults took 10.10–10.27 s. Removing recorders once took 10.44 s amid changing load. | Inconclusive under load. No basis to change defaults or attribute a saving to recorders. |
 
 ### 2026-12-16 · MegaTall speculative execution and factor reuse after #135
 

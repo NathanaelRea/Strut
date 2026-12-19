@@ -19,6 +19,7 @@ from solver_runner import solver_environment
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--case", type=Path, default=CASE, help="MegaTall case JSON")
     parser.add_argument(
         "--output-root", type=Path, default=ROOT / "benchmark/results-megatall-40steps"
     )
@@ -30,14 +31,14 @@ def main() -> None:
     if not os.getenv("_STRUT_GPU_GUARD_PID"):
         parser.error("run through scripts/gpu_guard.py")
     root = args.output_root.resolve()
-    tcl = root / "tcl" / CASE.stem / "model.tcl"
+    tcl = root / "tcl" / args.case.stem / "model.tcl"
     if not tcl.is_file():
         parser.error(f"run the CPU MegaTall benchmark first to generate {tcl}")
     solver = ROOT / "build/strut/strut_gpu"
     if not solver.is_file():
         parser.error("build the GPU solver with scripts/build_mojo_solver.py --gpu")
 
-    case = json.loads(CASE.read_text())
+    case = json.loads(args.case.read_text())
     setup = prepare_gpu(args.threads)
     env = solver_environment(solver, gpu=True)
     env = {

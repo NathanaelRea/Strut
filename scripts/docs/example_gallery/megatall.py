@@ -11,20 +11,24 @@ from plot_markdown_benchmarks import (
     GENERIC_HYBRID_LABEL,
     HYBRID_LABEL,
     OPENSEESSP_LABEL,
+    megatall_earthquake_steps,
 )
 
 CACHE = engines.GALLERY / "megatall/geometry.npz"
 FREE_DOFS = 162_624
 
 
-def published_seconds() -> dict[str, float]:
-    """Read the generated report's MegaTall row, including its thread count."""
+def published_seconds() -> tuple[dict[str, float], int]:
+    """Read the generated report's MegaTall row, with its earthquake step count."""
     report = engines.ROOT / "docs/benchmark-opensees-examples.md"
     header = []
     for line in report.read_text(encoding="utf-8").splitlines():
         if line.startswith("| Model | Free DOFs |"):
             header = [cell.strip() for cell in line.strip("|").split("|")]
-        if line.startswith("| `megatall_model1_40steps` |"):
+        if line.startswith("| `megatall_model1_"):
+            steps = megatall_earthquake_steps(line.split("`", 2)[1])
+            if steps is None:
+                continue
             row = dict(
                 zip(header, map(str.strip, line.strip("|").split("|")), strict=True)
             )
@@ -48,7 +52,7 @@ def published_seconds() -> dict[str, float]:
                 if unit != "s":
                     raise ValueError(f"Expected seconds for {key} in {report}")
                 times[label] = float(value)
-            return times
+            return times, steps
     raise ValueError(f"Missing MegaTall benchmark in {report}")
 
 

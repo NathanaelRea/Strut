@@ -1,0 +1,5 @@
+Workload,DOFs,Timed runs per engine per case,OpenSees 1 core (s),Strut 1 thread (s),Patched OpenSeesSP 8 ranks (s),Strut 8 threads (s),Strut Hybrid 8 threads + GPU (s),OpenSees / Strut 1 core,OpenSeesSP / Strut 8 cores,OpenSeesSP / Hybrid,Strut 1 / Strut 8
+MegaTall,162624,1,2928.928468,358.388831,418.974921,108.981591,99.77341,8.172488,3.844456,4.199264,3.288526
+Force-based frame,1728,3,5.592576,0.668319,,0.281958,,8.368125,,,2.370279
+P-Delta frame,1728,3,6.223963,0.630531,,0.317814,,9.870981,,,1.983964
+Validation · 57 cases,,1,603.012029,247.177956,,198.157008,,2.439587,,,1.247384
