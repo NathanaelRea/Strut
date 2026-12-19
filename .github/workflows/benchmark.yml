@@ -77,6 +77,12 @@ jobs:
           .github/scripts/benchmark/compare.sh .bench-base/build/strut/strut \
             "### Benchmark: PR vs \`${BASE_SHA::7}\`"
 
+      - name: Compare seeded transient windows
+        id: seeded
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: .github/scripts/benchmark/compare_seeded.sh .bench-base
+
       - name: Write job summary
         if: always() && hashFiles('benchmark.md') != ''
         run: cat benchmark.md >> "$GITHUB_STEP_SUMMARY"
@@ -90,6 +96,13 @@ jobs:
             benchmark.md
             benchmark.json
 
+      - name: Upload seeded results and inputs
+        if: always() && hashFiles('benchmark-seeded/report.json') != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: benchmark-seeded
+          path: benchmark-seeded/
+
       # A PR from a fork gets a read-only token, so it only gets the job summary.
       - name: Update PR comment
         if: always() && hashFiles('benchmark.md') != '' && github.event.pull_request.head.repo.full_name == github.repository
@@ -98,8 +111,8 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
         run: .github/scripts/benchmark/update_pr_comment.sh
 
-      - name: Fail on regression
-        if: steps.compare.outputs.exit_code != '0'
+      - name: Enforce benchmark checks
+        if: steps.compare.outputs.exit_code != '0' || steps.seeded.outputs.exit_code != '0'
         run: |
-          echo "::error::Benchmark found a regression or a crash; see the job summary."
+          echo "::error::Benchmark checks failed. See the job summary."
           exit 1
