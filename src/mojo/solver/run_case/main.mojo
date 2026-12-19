@@ -1,3 +1,4 @@
+from solver.run_case.analysis.transient_window import TransientWindow
 from tuning.gpu import GPU_SPARSE_MIN_DOFS
 from solver.assembly.shell_plan import ShellPlan
 from solver.run_case.analysis.auto_constraints import prepare_auto_constraints
@@ -255,6 +256,8 @@ def run_case_input(
     var out_dir = Path(output_path)
     if not session and not modal_query:
         make_output_dir(output_path)
+    var transient_window = TransientWindow()
+    transient_window.configure(output_path, session or Bool(modal_query))
     var progress_path = output_path + "/run_progress.json"
     var replay = getenv("STRUT_TCL_REPLAY")
     if replay == "1" or session or modal_query:
@@ -558,6 +561,7 @@ def run_case_input(
             transient_output_files,
             transient_output_buffers,
             step_result,
+            transient_window,
         )
     elif analysis_type_tag == AnalysisTypeTag.TransientNonlinear or (
         analysis_type_tag == AnalysisTypeTag.TransientLinear
@@ -595,6 +599,7 @@ def run_case_input(
             1,
             progress_last_ns,
             step_result,
+            transient_window,
         )
     elif analysis_type_tag == AnalysisTypeTag.Staged:
         var stage_sp_constraints = root_sp_constraints.copy()
@@ -2033,6 +2038,7 @@ def run_case_input(
                     transient_output_files,
                     transient_output_buffers,
                     step_result,
+                    transient_window,
                 )
                 stage_final_pattern_scale = loads.plain_factor(
                     step_result.time if step_result.has_driver_time else (
@@ -2076,6 +2082,7 @@ def run_case_input(
                     len(stages),
                     progress_last_ns,
                     step_result,
+                    transient_window,
                 )
                 stage_final_pattern_scale = loads.plain_factor(
                     step_result.time if step_result.has_driver_time else (
@@ -2205,6 +2212,7 @@ def run_case_input(
     else:
         abort("unsupported analysis type: " + analysis_type)
     var t_solve_end = Int(perf_counter_ns())
+    transient_window.validate()
     profile.start_output(t_solve_end)
 
     var analysis_us = (t_solve_end - t_solve_start) // 1000
@@ -2455,6 +2463,7 @@ def run_case_input(
     _write_run_progress(progress_path, "completed", analysis_type, 0, 0, 0, 0)
 
     profile.finish(profile_path, total_us)
+    transient_window.write(out_dir)
 
 
 def _supports_gpu_factorization(analysis: AnalysisInput) -> Bool:

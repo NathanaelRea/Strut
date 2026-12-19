@@ -1,3 +1,5 @@
+from std.time import perf_counter_ns
+from solver.run_case.analysis.transient_window import TransientWindow
 from solver.run_case.input_types import RayleighInput
 from solver.analysis_failure import analysis_failure
 from elements.pipe_kernel import pipe_update
@@ -392,7 +394,9 @@ def run_transient_linear[
     mut transient_output_files: List[String],
     mut transient_output_buffers: List[String],
     mut session: SessionProgress,
+    mut transient_window: TransientWindow,
 ) raises:
+    transient_window.expect(steps, True)
     ref transient_state = domain.transient_state
     ref typed_nodes = model.assembly.typed_nodes
     ref typed_elements = model.assembly.typed_elements
@@ -705,6 +709,7 @@ def run_transient_linear[
     var step_limit = steps
     var step = 0
     while step < step_limit:
+        var window_start = transient_window.start_step()
         profile.open[record_events](PROFILE_FRAME_TRANSIENT_STEP)
         if has_transformation_mpc:
             profile.open[record_events](PROFILE_FRAME_CONSTRAINTS)
@@ -891,6 +896,10 @@ def run_transient_linear[
 
         var F_int_reaction: List[Float64] = []
         profile.open[record_events](PROFILE_FRAME_RECORDERS)
+        # Reaction-only assembly belongs to recording. Dampers and force-based
+        # beams still need the force update even with no reaction recorder.
+        var reaction_only = record_reactions and not (has_zero_length_dampers or len(force_basic_q))
+        var window_elapsed = TransientWindow.elapsed(window_start) if reaction_only else 0
         if record_reactions:
             F_int_reaction = assemble_internal_forces_typed_soa(
                 model.assembly,
@@ -915,6 +924,8 @@ def run_transient_linear[
                 force_beam_column2d_scratch,
                 force_beam_column3d_scratch,
             )
+        if not reaction_only:
+            window_elapsed = TransientWindow.elapsed(window_start)
         sampler.sample(
             model,
             domain.assembly,
@@ -934,9 +945,12 @@ def run_transient_linear[
         )
         profile.close_together[record_events](PROFILE_FRAME_RECORDERS, PROFILE_FRAME_TRANSIENT_STEP)
         if has_zero_length_dampers:
+            window_start = Int(perf_counter_ns()) if window_start != 0 else 0
             profile.open[record_events](PROFILE_FRAME_UNIAXIAL_COMMIT_ALL)
             domain.commit_linear_transient(model, t, dt)
             profile.close[record_events](PROFILE_FRAME_UNIAXIAL_COMMIT_ALL)
+            window_elapsed += TransientWindow.elapsed(window_start)
+        transient_window.commit(window_elapsed, 1)
         step += 1
         session.trace_committed_step(step, t, loads)
         if session.enabled and step == step_limit:
