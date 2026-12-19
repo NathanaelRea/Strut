@@ -275,6 +275,7 @@ def main() -> int:
                 "pytest",
                 "-q",
                 "tests/unit",
+                "tests/verification",
                 "tests/validation/test_json_cases.py",
             ],
             args.pytest_workers,
