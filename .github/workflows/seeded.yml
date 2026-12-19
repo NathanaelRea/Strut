@@ -1,0 +1,35 @@
+name: Seeded earthquake exploration
+
+on:
+  schedule:
+    - cron: '24 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  exploration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      STRUT_MOJO_ASSERT: safe
+      STRUT_MOJO_BUILD_THREADS: "0"
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-ci
+        with:
+          reference: "true"
+      - run: .github/scripts/install_runtime_numerics.sh
+      - run: uv run python scripts/build_mojo_solver.py
+      - name: Compare rotating models with OpenSees
+        run: uv run scripts/simulate.py --suite nightly --seed "$GITHUB_RUN_ID" --compare opensees --output exploration
+      - name: Preserve reproductions
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: seeded-exploration
+          path: exploration/
+          retention-days: 7
