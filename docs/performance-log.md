@@ -32,6 +32,30 @@ Results that were taken while other jobs were running are marked "under load". T
 
 ## Log
 
+### 2026-12-19 · MegaTall sparse factorization on eight CPU cores
+
+Keep the current supernodal LDLᵀ solver. We timed Strut `286e9924` on a
+Ryzen 7 9800X3D under varying load. The [seven 410-step runs](research/megatall-spand.md#all-410-steps-with-recording-enabled)
+used the CPU CLI with all 371 recorders. Every file matched byte for byte.
+The three stock runs took 157.88, 116.18 and 115.71 s wall time. The first
+overlapped another benchmark.
+
+| Change | Result on MegaTall | Status and reason |
+| --- | --- | --- |
+| [Align external rows and round worker boundaries to 16 rows](research/sparse-factorization-strategies.md#give-workers-whole-cache-lines) | 116.78 s. Factorization took 0.62 s less than in the adjacent 116.18 s stock run. | Open. The small factor saving did not carry through to wall time. |
+| [Fuse adjacent updates with identical destinations](research/sparse-factorization-strategies.md#keep-output-tiles-in-registers-across-sources) | 118.12 s alone. The 40-factor replay saved 0.58% in factor time. | Rejected alone. The extra kernel gave no clear wall-time gain. |
+| Combine alignment and fusion | 122.88 and 111.21 s in two full runs. | Open. The fastest run had the least CPU contention. Retest on an idle machine. |
+| [Reorder panel columns](research/sparse-factorization-strategies.md#group-columns-by-who-updates-them) | Factor time rose 0.90–1.88% on the 40-factor CPU replay. | Rejected. Longer contiguous runs came with more panel pairs. |
+| [Keep a second packed copy](research/sparse-factorization-strategies.md#pack-a-completed-source-once) | Factor time rose 3.30–11.75% on the 40-factor CPU replay. | Rejected. Avoiding repeat packs did not offset the copying and extra storage. |
+| [Factor the same matrices with sTiles](research/sparse-factorization-strategies.md#stiles-on-the-same-matrices) | Median numeric factorization for 40 matrices took 15.91 s with automatic settings against 4.24 s in Strut. | Rejected for this model. The library selected sparse supernodal mode. |
+| [Sparsify separators with second-order spaND](research/megatall-spand.md#what-changed-the-outcome) | For 40 factors and 50 solves, reusing the preconditioner took 3.475 s against 3.047 s direct with the same exact kernels. | Rejected for this prototype. Reuse saved 131 ms in setup but added 558 ms in solves. |
+
+The [linear replays](research/megatall-spand.md#combining-cache-layout-update-fusion-and-spand)
+timed captured matrices and right-hand sides separately from the nonlinear
+analysis. Only the exact variants ran all 410 steps. The spaND prototype
+also missed the accuracy target on gravity solves at the deeper cut with
+compression tolerance 0.1.
+
 ### 2026-12-18 · MegaTall accuracy through 1000 earthquake steps
 
 The [15 configurations and their runtimes](research/megatall-benchmark.md#the-1000-step-check)
