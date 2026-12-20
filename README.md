@@ -5,7 +5,7 @@
 
 The one-core speedup was 9.9× on the 1,728-DOF displacement-based frame with P-Delta.
 
-On the [MegaTall benchmark](#performance) over 10 gravity and 400 earthquake steps, Strut was 8.2× faster than OpenSees on one core and 3.8× faster than patched OpenSeesSP on eight cores. Speedups vary by model.
+On the [MegaTall benchmark](#performance) over 10 gravity and 400 earthquake steps, Strut was 8.8× faster than OpenSees on one core and 5.2× faster than patched OpenSeesSP on eight cores. Speedups vary by model.
 <!-- readme-benchmark-intro:end -->
 
 Run nonlinear structural analyses from the command line or Python. The optional GUI shows forces, drift and displacement as the analysis runs.
@@ -72,24 +72,24 @@ Strut is experimental. Validate results against a known solution before relying 
 Run `strut optimize --show` to inspect CPU detection and cached settings. The [tuning guide](src/mojo/tuning/README.md) explains calibration, local builds and solver defaults.
 
 <!-- readme-benchmark-performance:start -->
-On the 162,624-DOF MegaTall tower, Strut took **109.0 seconds** on eight CPU threads and OpenSeesSP took **419.0 seconds** on eight MPI ranks for 10 gravity steps and 400 earthquake steps (8 s of shaking). Strut kept SparseSYM and RCM. We used UmfPack + Plain in standard OpenSees 3.8.0 on one core and Mumps + RCM in [patched OpenSeesSP 3.8.0](benchmark/README.md#openseessp-on-megatall). SP timing includes reconstructing displacements and drifts. [Hybrid](docs/gpu.md) uses eight-core SP as its baseline.
+On the 162,624-DOF MegaTall tower, Strut took **81.0 seconds** on eight CPU threads and OpenSeesSP took **419.0 seconds** on eight MPI ranks for 10 gravity steps and 400 earthquake steps (8 s of shaking). Strut kept SparseSYM and RCM. We used UmfPack + Plain in standard OpenSees 3.8.0 on one core and Mumps + RCM in [patched OpenSeesSP 3.8.0](benchmark/README.md#openseessp-on-megatall). SP timing includes reconstructing displacements and drifts. [Hybrid](docs/gpu.md) uses eight-core SP as its baseline.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-benchmark-dark.svg">
-  <img alt="Mega-tall building, 162,624 DOFs, wall time with recorders for 10 gravity and 400 earthquake steps. OpenSees (1 core) 2928.9 s, Strut (1 core) 358.4 s (8.2x faster), OpenSeesSP (8 cores, patched) 419.0 s, Strut (8 cores) 109.0 s (3.8x faster), Strut Hybrid (8 cores + GPU, experimental) 99.8 s (4.2x faster)" src="docs/images/readme-benchmark-light.svg">
+  <img alt="Mega-tall building, 162,624 DOFs, wall time with recorders for 10 gravity and 400 earthquake steps. OpenSees (1 core) 2928.9 s, Strut (1 core) 331.5 s (8.8x faster), OpenSeesSP (8 cores, patched) 419.0 s, Strut (8 cores) 81.0 s (5.2x faster), Strut Hybrid (8 cores + GPU, experimental) 81.1 s (5.2x faster)" src="docs/images/readme-benchmark-light.svg">
 </picture>
 
 | Model | OpenSees (1 core) | Strut (1 core) | OpenSeesSP (8 cores, patched) | Strut (8 cores) | Strut Hybrid (8 cores + GPU, experimental) |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Mega-tall building, 162,624 DOFs, 400 earthquake steps | 2928.9 s | 358.4 s (**8.2x**) | 419.0 s | 109.0 s (**3.8x**) | 99.8 s (**4.2x**) |
+| Mega-tall building, 162,624 DOFs, 400 earthquake steps | 2928.9 s | 331.5 s (**8.8x**) | 419.0 s | 81.0 s (**5.2x**) | 81.1 s (**5.2x**) |
 | 3D fiber frame, force-based, 1,728 DOFs | 5.59 s | 0.668 s (**8.4x**) | — | 0.282 s | — |
 | 3D fiber frame, displacement-based with P-Delta, 1,728 DOFs | 6.22 s | 0.631 s (**9.9x**) | — | 0.318 s | — |
 | Validation suite, 57 cases taking at least 1 s, total | 603.0 s | 247.2 s (**2.4x**) | — | 198.2 s | — |
 
-MegaTall and validation results use wall time from one run per configuration. Each frame result uses median wall time over 3 runs. Times include startup, model construction, analysis and recorder output. Benchmark checkout [`49e670e0`](https://github.com/NathanaelRea/Strut/commit/49e670e09ba85bd433a7389aea69610a19ef413e), tower measured 2026-12-18 UTC.
+MegaTall and validation results use wall time from one run per configuration. Each frame result uses median wall time over 3 runs. Times include startup, model construction, analysis and recorder output. Benchmark checkout [`49e670e0`](https://github.com/NathanaelRea/Strut/commit/49e670e09ba85bd433a7389aea69610a19ef413e), tower measured 2026-12-18 UTC. MegaTall used benchmark revision [`c54e6fa0`](https://github.com/NathanaelRea/Strut/commit/c54e6fa05c6b376b31d180d53604fda9cbb37baa).
 <!-- readme-benchmark-performance:end -->
 
-This exploratory run used a Ryzen 7 9800X3D and Strut binaries from [`cb49b400`](https://github.com/NathanaelRea/Strut/commit/cb49b400aad5d846981d211dd9c4aaa591292741). Hybrid used a Radeon RX 9070 XT after an untimed warmup. Other jobs overlapped part of validation. Both tower inputs group all 116 base reactions in one recorder.
+This exploratory run used a Ryzen 7 9800X3D. The frames and validation suite used Strut binaries from [`cb49b400`](https://github.com/NathanaelRea/Strut/commit/cb49b400aad5d846981d211dd9c4aaa591292741). The tower's Strut and Hybrid times were measured again on 2026-12-20 at the MegaTall revision above. Hybrid used a Radeon RX 9070 XT after an untimed warmup. Other jobs overlapped part of validation. Both tower inputs group all 116 base reactions in one recorder.
 
 **[Why 400 steps for timing and 1,000 for accuracy?](docs/research/megatall-benchmark.md)** The eight-core speedup settled near 4× before the strongest shaking. The timing runs used the model’s `0.05` tolerance. In the longer check, tightening it to `1e-6` reduced the largest drift difference from 388 to 5.3 parts per million of peak drift for both Strut and UmfPack + Plain.
 

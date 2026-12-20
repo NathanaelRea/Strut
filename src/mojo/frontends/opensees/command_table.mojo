@@ -271,6 +271,10 @@ def command_spec(name: StringSlice) -> CommandSpec:
         comptime row = COMMANDS[i]
         if name == row.name:
             return row
+    # Analysis loops often restate both after every step. They only replace
+    # solver settings.
+    if name == "test" or name == "algorithm":
+        return CommandSpec("", CommandId.Other, KEEPS_LOAD_QUERIES, ReplyFormat.Default, -1)
     return CommandSpec("", CommandId.Other, 0, ReplyFormat.Default, -1)
 
 

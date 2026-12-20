@@ -229,6 +229,13 @@ def test_deferred_load_queries_match_eager(output: String) raises:
         "analyze 1 0.01",
         "reactions",
         "nodeReaction 1",
+        # Restated solver settings keep the deferral for the next reader.
+        "analyze 1 0.01",
+        "test NormDispIncr 1e-12 20",
+        "algorithm Newton",
+        "analyze 1 0.01",
+        "getLoadFactor 1",
+        "nodeUnbalance 2",
     ]
     var deferred = False
     for command in commands:

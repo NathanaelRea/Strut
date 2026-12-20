@@ -22,6 +22,34 @@ def _steel02_reversal_shift[
 
 
 @always_inline
+def steel02_keeps_branch[
+    width: Int
+](
+    trial_eps: SIMD[DType.float64, width],
+    eps_c: SIMD[DType.float64, width],
+    kon_c: SIMD[DType.int32, width],
+    sigini: SIMD[DType.float64, width],
+    sigini_over_e0: SIMD[DType.float64, width],
+) -> Bool:
+    """True when no lane starts loading, reverses or first becomes unloaded.
+
+    `_steel02_eval_simd_step` then returns epsmin, epsmax, epspl, epss0,
+    sigs0, epsr, sigr and kon unchanged, and its strain, stress and tangent
+    do not depend on sig_c, tangent_c, epsmin_c or epsmax_c.
+    """
+    var eps = sigini.ne(0.0).select(trial_eps + sigini_over_e0, trial_eps)
+    var deps = eps - eps_c
+    var tol = SIMD[DType.float64, width](2.220446049250313e-15)
+    var changes = (
+        kon_c.eq(0)
+        | (kon_c.eq(3) & ~_simd_abs_float64[width](deps).lt(tol))
+        | (kon_c.eq(2) & deps.gt(0.0))
+        | (kon_c.eq(1) & deps.lt(0.0))
+    )
+    return all(~changes)
+
+
+@always_inline
 def _steel02_eval_simd_step[
     width: Int
 ](
