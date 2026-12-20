@@ -7,6 +7,7 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 
+from simulation.controls import CONTROLS, ELEMENTS
 from simulation.domains import SIZES
 from simulation.runner import run
 from simulation.suites import DOMAINS, SUITES, select, single
@@ -14,7 +15,16 @@ from simulation.suites import DOMAINS, SUITES, select, single
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--seed", type=int, required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--seed", type=int)
+    source.add_argument("--input", type=Path)
+    parser.add_argument("--control", choices=CONTROLS)
+    parser.add_argument("--baseline", type=Path)
+    parser.add_argument("--candidate", type=Path)
+    parser.add_argument("--profile", action="store_true")
+    parser.add_argument("--bisect", action="store_true")
+    parser.add_argument("--good")
+    parser.add_argument("--bad")
     parser.add_argument(
         "--count", type=int, default=1, help="Consecutive individual seeds"
     )
@@ -52,9 +62,44 @@ def main() -> int:
         parser.error(
             "--boundary requires --domain rc-frame, steel-frame, mixed or elastic-frame"
         )
+    if args.control:
+        domain = args.control if args.control in ELEMENTS else "rc-frame"
+        if args.suite or args.boundary or args.domain not in (None, domain):
+            parser.error("control conflicts with suite, boundary or domain")
+        args.domain = domain
+    investigate_mode = any(
+        (
+            args.input,
+            args.baseline,
+            args.candidate,
+            args.bisect,
+            args.profile,
+            args.good,
+            args.bad,
+        )
+    )
+    if investigate_mode:
+        if args.suite or args.count != 1 or args.compare or args.generate_only:
+            parser.error("investigate one scenario at a time")
+        if args.input and (
+            args.domain or args.size or args.steps or args.boundary or args.control
+        ):
+            parser.error("frozen input fixes the model and duration")
+        if args.bisect:
+            if (
+                not (args.good and args.bad)
+                or args.baseline
+                or args.candidate
+                or args.profile
+            ):
+                parser.error("use --bisect --good SHA --bad SHA")
+        elif not (args.baseline and args.candidate) or args.good or args.bad:
+            parser.error("provide --baseline and --candidate binaries")
     cases = (
         select(args.suite, args.seed)
         if args.suite
+        else []
+        if args.input
         else [single(n, args.domain) for n in range(args.seed, args.seed + args.count)]
     )
     overrides = {
@@ -64,6 +109,16 @@ def main() -> int:
     }
     if args.boundary:
         overrides["group"] = "boundary"
+    if args.control:
+        overrides.update(group="control", control=args.control)
+    if investigate_mode:
+        from simulation.investigate import investigate
+
+        try:
+            investigate(args, replace(cases[0], **overrides) if cases else None)
+        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+            parser.exit(1, f"{exc}\n")
+        return 0
     failed = 0
     for case in cases:
         try:

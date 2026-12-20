@@ -1172,6 +1172,12 @@ def _seeded_samples(
 ) -> None:
     sides = (("baseline", args.baseline), ("candidate", args.candidate))
     for index in range(args.repeat):
+        if index == 2 and getattr(args, "adaptive", False):
+            pairs = list(zip(row["baseline_windows"], row["candidate_windows"]))
+            if not pairs or all(
+                abs(b["elapsed_ns"] / a["elapsed_ns"] - 1) < 0.05 for a, b in pairs
+            ):
+                break
         for side, binary in sides if index % 2 == 0 else sides[::-1]:
             legacy = side == "baseline" and args.legacy_baseline
             if legacy and index:
@@ -1233,7 +1239,8 @@ def _seeded_case(args: argparse.Namespace, entry: dict, work: Path) -> dict:
     if "baseline" in samples:
         pairs = list(zip(samples["baseline"], samples["candidate"], strict=True))
         row["ratio"] = _paired_median_ratio(pairs)
-        row["ci"] = _bootstrap_ci(pairs, _paired_median_ratio)
+        if len(pairs) > 2 or not getattr(args, "adaptive", False):
+            row["ci"] = _bootstrap_ci(pairs, _paired_median_ratio)
     return row
 
 
@@ -1243,7 +1250,7 @@ def _seeded_markdown(
     lines = [
         "### Seeded transient benchmarks",
         "",
-        f"Suite `{args.suite}`, seed `{args.seed}`, {args.repeat} samples per timed binary.",
+        f"Suite `{args.suite}`, seed `{args.seed}`, up to {args.repeat} samples per timed binary.",
         (
             "Timings cover the measured transient steps after the in-process warmup. "
             "Performance changes are informational."
@@ -1315,10 +1322,11 @@ def _domain_means(domains: list[dict]) -> dict[int, float]:
 
 
 def cmd_seeded(args: argparse.Namespace) -> int:
+    from simulation.history import confirm, replay_rows
     from simulation.suites import select
 
     try:
-        scenarios = select(args.suite, args.seed)
+        scenarios = [] if args.replay_report else select(args.suite, args.seed)
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
     if args.only:
@@ -1327,7 +1335,7 @@ def cmd_seeded(args: argparse.Namespace) -> int:
         if missing:
             raise SystemExit(f"unknown scenarios: {', '.join(sorted(missing))}")
         scenarios = [scenario for scenario in scenarios if scenario.name in wanted]
-    if not scenarios:
+    if not scenarios and not args.replay_report:
         raise SystemExit("seeded suite selected no scenarios")
     for binary in (args.baseline, args.candidate):
         if not binary.is_file():
@@ -1336,6 +1344,30 @@ def cmd_seeded(args: argparse.Namespace) -> int:
     rows = []
     seen_domains = set()
     with tempfile.TemporaryDirectory(prefix="seeded_") as tmp:
+
+        def measure(entry):
+            row = _seeded_case(args, entry, Path(tmp))
+            if args.confirm and not row["error"]:
+                confirm(
+                    row,
+                    lambda: _seeded_case(
+                        argparse.Namespace(
+                            **{**vars(args), "adaptive": False, "repeat": 8}
+                        ),
+                        entry,
+                        Path(tmp),
+                    ),
+                )
+            del row["args"], row["expected_recorders"]
+            rows.append(row)
+            status = row["error"] or "OK"
+            print(
+                f"  {row['name']} ({row['threads']} threads)  {status}", file=sys.stderr
+            )
+
+        if args.replay_report:
+            for entry in replay_rows(args.replay_report):
+                measure(entry)
         for scenario in scenarios:
             entry = {
                 "name": scenario.name,
@@ -1352,6 +1384,7 @@ def cmd_seeded(args: argparse.Namespace) -> int:
                 entry.update(
                     args=["--input", str(path.resolve())],
                     input=path.relative_to(args.out_dir).as_posix(),
+                    sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
                     coverage=scenario.coverage(data),
                     expected_recorders=expected_recorders(data),
                 )
@@ -1367,16 +1400,19 @@ def cmd_seeded(args: argparse.Namespace) -> int:
                     {**entry, "threads": 0, "error": f"generation failed: {exc}"}
                 )
                 continue
-            thread_counts = (1, 4) if scenario.domain not in seen_domains else (1,)
+            thread_counts = (
+                (1, 4)
+                if args.suite == "history" or scenario.domain not in seen_domains
+                else (1,)
+            )
             seen_domains.add(scenario.domain)
             for threads in thread_counts:
-                row = _seeded_case(args, {**entry, "threads": threads}, Path(tmp))
-                del row["args"], row["expected_recorders"]
-                row["reproduce"] += f" --threads {threads}"
-                rows.append(row)
-                status = row["error"] or "OK"
-                print(
-                    f"  {scenario.name} ({threads} threads)  {status}", file=sys.stderr
+                measure(
+                    {
+                        **entry,
+                        "threads": threads,
+                        "reproduce": f"{scenario.reproduce} --threads {threads}",
+                    }
                 )
 
     ratios_by_domain: dict[tuple[str, int], list[float]] = {}
@@ -1401,6 +1437,8 @@ def cmd_seeded(args: argparse.Namespace) -> int:
         "repeat": args.repeat,
         "cpu_model": _cpu_model(),
         "cpu_fingerprint": _cpu_fingerprint(),
+        "candidate_sha": os.getenv("GITHUB_SHA"),
+        "baseline_sha": os.getenv("BASE_SHA"),
         "baseline_has_window_timer": not args.legacy_baseline,
         "cases": rows,
         "domains": domains,
@@ -1502,6 +1540,9 @@ def main() -> int:
     seeded.add_argument("--repeat", type=int, default=4)
     seeded.add_argument("--only", default="", help="Comma-separated scenario names.")
     seeded.add_argument("--legacy-baseline", action="store_true")
+    seeded.add_argument("--adaptive", action="store_true")
+    seeded.add_argument("--confirm", action="store_true")
+    seeded.add_argument("--replay-report", type=Path)
     seeded.add_argument(
         "--rtol", type=float, default=benchmark_policy.SOLVER_OUTPUT_RTOL
     )

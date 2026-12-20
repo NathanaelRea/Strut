@@ -39,7 +39,7 @@ suite to check whether a change holds up through longer histories.
 | `boundary` | Fiber counts around 32, 48 and 64, a single steel beam in an RC frame and varying elastic frame dimensions |
 | `pr` | Reference cases, one rotating case per domain and the four boundary cases |
 | `explore` | One fresh small case per domain for a given suite seed |
-| `nightly` | 32 exploration rounds, 288 models, seeded by the workflow run ID |
+| `nightly` | 32 exploration rounds, 288 models, seeded by the main commit |
 | `large` | Nine larger models with 400 measured steps |
 | `regression` | Preserved failures in `scripts/simulation/suites.py`, initially empty |
 
@@ -84,6 +84,72 @@ can be noisy, particularly for short windows. Timing deltas are informational.
 Missing or invalid windows and recorder differences fail the comparison.
 When the base predates the timer, `--legacy-baseline` checks its outputs
 once and reports only candidate timings. The PR workflow detects this case.
+
+### Historical comparisons
+
+On every PR, the seeded benchmark compares the base and candidate. It also
+runs 12 fixed RC combinations (three concrete laws, two steel laws and two
+beam formulations) and five element controls. Geometry, loads and shaking
+stay fixed across the RC combinations. Each paired comparison starts with
+two samples in opposite orders. If either pair differs by at least 5%, it
+continues to eight pairs. Two-sample screens omit the confidence interval.
+
+The historical anchor is the first commit in main's first-parent history
+that added the transient timer. This also works after a squash merge.
+The anchor build is cached by commit, runner CPU and assertion mode.
+After the timer lands on main, CI replays the exact saved inputs against
+the anchor and the candidate. The additional controls and anchor comparisons
+share a 60-second budget, excluding compilation. A timeout leaves a notice
+and the completed results. Compare ratios within a job. Raw times from
+different runners are unsuitable for detecting drift.
+
+Nightly runs and manual dispatches on main use the first 12 hex digits of
+the head SHA as a seed. A serialized preflight skips heads already stored in
+`bench-data` under `seeded/<sha>.json`. The history suite runs the PR models
+and both control geometries at one and four threads. Each historical record
+includes the anchor, input hashes, declared coverage, CPU and per-case ratios.
+The workflow also checks 288 small models against OpenSees. A parity failure
+fails the workflow independently of successful performance recording.
+
+A slowdown qualifies for an issue when the median ratio is at least 1.15,
+the lower end of the 95% paired bootstrap interval exceeds 1.10, and the
+baseline measures at least 10 ms of transient work. A fresh batch of eight
+pairs must pass the same checks. One issue groups new signals. A retry skips
+an issue already filed for that SHA. Open issues suppress matching families
+across commits, even if rotating seeds change. Closing an issue allows a
+future head to report the signal again.
+
+### Investigate a regression
+
+Download the workflow artifact and use the affected case's `input.json`.
+Match the reported thread count and warmup. The simulator saves a copy of
+the frozen input, its SHA-256 and paired sample data under the output directory.
+A seed with its original recipe options can replace `--input`.
+
+```sh
+uv run scripts/simulate.py --input "$CASE" --threads 4 --warmup 10 \
+    --baseline "$GOOD_BINARY" --candidate "$BAD_BINARY"
+uv run scripts/simulate.py --input "$CASE" --threads 4 --warmup 10 \
+    --bisect --good "$ANCHOR_SHA" --bad "$HEAD_SHA"
+uv run scripts/simulate.py --seed 101 --size medium --control Concrete04-Steel02-force \
+    --profile --baseline "$GOOD_PROFILE_BINARY" --candidate "$BAD_PROFILE_BINARY"
+```
+
+Bisection builds trusted revisions in temporary detached worktrees with the
+shared build cache. Both endpoints must support the timer and input schema.
+It requires a measurable slowdown of at least 5%, then searches first-parent
+history for the midpoint of the observed change. It checks the adjacent
+commits directly and stops as inconclusive on noisy classifications, failed
+builds or recorder differences. This assumes one sustained change. With
+multiple slowdowns or reversals it can locate one transition without
+identifying the earliest cause.
+
+For profiling, build both revisions with
+`STRUT_PROFILE=1 uv run python scripts/build_mojo_solver.py` and use the
+resulting `strut_profile` binaries. The separate diagnostic runs save
+Speedscope traces and exclusive phase times for measured transient frames.
+The trace includes recorder work and profiling overhead, so use the paired
+window measurements to quantify the regression.
 
 ## Upstream OpenSees examples
 

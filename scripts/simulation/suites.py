@@ -2,11 +2,14 @@
 
 from dataclasses import dataclass
 
+from .controls import CONTROLS, ELEMENTS, model
 from .domains import DOMAINS as FRAME_DOMAINS
 from .seed import derive, stream
 
 DOMAINS = (*FRAME_DOMAINS, "megatall")
 SUITES = (
+    "controls",
+    "history",
     "smoke",
     "reference",
     "pr",
@@ -38,20 +41,25 @@ class Scenario:
     warmup: int = 10
     steps: int = 40
     group: str = "single"
+    control: str = ""
 
     @property
     def name(self) -> str:
-        return f"{self.group}_{self.domain}_{self.seed}"
+        return f"{self.group}_{self.control or self.domain}_{self.seed}"
 
     @property
     def reproduce(self) -> str:
         boundary = " --boundary" if self.group == "boundary" else ""
+        if self.control:
+            boundary = f" --control {self.control}"
         return (
             f"uv run scripts/simulate.py --seed {self.seed} --domain {self.domain} "
             f"--size {self.size} --warmup {self.warmup} --steps {self.steps}{boundary}"
         )
 
     def generate(self) -> dict:
+        if self.control:
+            return model(self.control, self.seed, self.size, self.warmup + self.steps)
         if self.domain == "megatall":
             from .megatall import generate as slice_model
 
@@ -115,6 +123,33 @@ def single(seed: int, domain: str | None = None) -> Scenario:
 
 
 def select(suite: str, seed: int) -> list[Scenario]:
+    if suite == "controls":
+        return [
+            Scenario(
+                101,
+                c if c in ELEMENTS else "rc-frame",
+                "medium",
+                group="control",
+                control=c,
+            )
+            for c in CONTROLS
+        ]
+    if suite == "history":
+        return (
+            select("pr", seed)
+            + select("controls", seed)
+            + [
+                Scenario(
+                    104,
+                    c if c in ELEMENTS else "rc-frame",
+                    "medium",
+                    steps=100,
+                    group="control",
+                    control=c,
+                )
+                for c in CONTROLS
+            ]
+        )
     if suite == "regression":
         return list(REGRESSIONS)
     if suite in ("smoke", "reference", "large"):
