@@ -12,11 +12,11 @@ OpenSees ran the validation suite with `OPENBLAS_NUM_THREADS=1` and `OMP_NUM_THR
 
 `opensees` is OpenSees, `strut` is Strut on one thread, and `strut-8` is Strut on 8 threads.
 
-This exploratory run reused the Strut binaries from `cb49b400`. Other work overlapped part of validation. See the [MegaTall timing and accuracy study](research/megatall-benchmark.md) for the earlier three-run comparison, per-step timings and the 1,000-step accuracy check.
+This exploratory run reused the Strut binaries from `cb49b400` for the frames and validation suite. On 2026-12-20, MegaTall one-core and eight-core CPU were re-timed at `ac589854` (adaptive `Int16` stale-factor GMRES default; exact direct FP64 on eight cores via `STRUT_LDLT_FP32_REUSE=0` took `73.7 s`; the one-core run had background desktop load) and Hybrid remains from `c54e6fa0`. Other work overlapped part of validation. See the [MegaTall timing and accuracy study](research/megatall-benchmark.md) for the earlier three-run comparison, per-step timings and the 1,000-step accuracy check.
 
 | Model | Free DOFs | OpenSees (1 core) | Strut (1 core) | OpenSeesSP (8 cores, patched) | Strut (8 cores) | Strut Hybrid (8 cores + GPU, experimental) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `megatall_model1_410steps` | 162,624 | 2928.9 s | 358.4 s (**8.2x faster**) | 419.0 s | 109.0 s (**3.8x faster**) | 99.8 s (**4.2x faster**) |
+| `megatall_model1_410steps` | 162,624 | 2928.9 s | 138.9 s (**21.1x faster**) | 419.0 s | 45.7 s (**9.2x faster**) | 81.1 s (**5.2x faster**) |
 | `rc_frame3d_force_5x5x8` | 1,728 | 5.59 s | 0.668 s (**8.4x faster**) | — | 0.282 s | — |
 | `rc_frame3d_disp_pdelta_5x5x8` | 1,728 | 6.22 s | 0.631 s (**9.9x faster**) | — | 0.318 s | — |
 | Validation suite, 57 comparable cases |  | 603.0 s | 247.2 s (**2.4x faster**) | — | 198.2 s | — |
@@ -38,13 +38,13 @@ config:
 ---
 xychart-beta
     title "megatall_model1_410steps"
-    x-axis ["OpenSees (1 core)", "Strut (1 core) (8.2x faster)", "OpenSeesSP (8 cores, patched)", "Strut (8 cores) (3.8x faster)", "Strut Hybrid (8 cores + GPU, experimental) (4.2x faster)"]
+    x-axis ["OpenSees (1 core)", "Strut (1 core) (21.1x faster)", "OpenSeesSP (8 cores, patched)", "Strut (8 cores) (9.2x faster)", "Strut Hybrid (8 cores + GPU, experimental) (5.2x faster)"]
     y-axis "Wall time (s)" 0 --> 3222
     bar [2928.928, 0, 0, 0, 0]
-    bar [0, 358.389, 0, 0, 0]
+    bar [0, 138.870, 0, 0, 0]
     bar [0, 0, 418.975, 0, 0]
-    bar [0, 0, 0, 108.982, 0]
-    bar [0, 0, 0, 0, 99.773]
+    bar [0, 0, 0, 45.730, 0]
+    bar [0, 0, 0, 0, 81.100]
     bar [0, 0, 0, 0, 0]
 ```
 
