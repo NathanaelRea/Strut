@@ -36,7 +36,6 @@ pattern slots, so a factorization can read `values[slot[p]]` directly.
 """
 
 from tuning.sparse import (
-    SCATTER_BLOCKS_PER_WORKER,
     SCATTER_BATCH_ELEMENTS_PER_WORKER,
     SCATTER_BATCH_MINIMUM_VALUES,
     PATTERN_PARALLEL_MIN_ROWS,
@@ -55,34 +54,34 @@ from solver.parallel import (
     unsafe_untrack,
 )
 from solver.threads import solver_thread_count
-from std.atomic import Atomic, Ordering
 from std.collections import List
 from std.os import abort
 from std.sys import simd_width_of
 
 
+# Fully active 3D nodes have six DOFs. Verify that each such group maps to
+# consecutive columns before storing a single slot index for it.
+comptime _SCATTER_CONTIGUOUS_COLUMNS = 6
+
+
 @fieldwise_init
-struct _SlotBlock(ImplicitlyCopyable):
-    """Slots `s` with `(s - base) >> shift == part`: what one worker of a
-    batch scatter may write. `row_min[t]` and `row_max[t]` bound the slots of
-    term row `t`."""
+struct _ScatterRows(ImplicitlyCopyable):
+    var matrix_index: Int
+    var first: Int
+    var stop: Int
 
-    var row_min: Pointer[Int32, ImmUntrackedOrigin]
-    var row_max: Pointer[Int32, ImmUntrackedOrigin]
-    var base: Int
-    var shift: Int
-    var part: Int
 
-    @always_inline
-    def owns(self, slot: Int) -> Bool:
-        return ((slot - self.base) >> self.shift) == self.part
+struct _ScatterPlan(Movable):
+    # Only structural indices survive the flush. Matrix pointers, destination
+    # values and transformation coefficients are borrowed anew each time.
+    var elements: List[Int]
+    var rows: List[List[_ScatterRows]]
 
-    @always_inline
-    def skips_row(self, term: Int) -> Bool:
-        """True when no slot of term row `term` is in this block."""
-        return ((Int(self.row_max[unsafe_offset=term]) - self.base) >> self.shift) < self.part or (
-            (Int(self.row_min[unsafe_offset=term]) - self.base) >> self.shift
-        ) > self.part
+    def __init__(out self, elements: List[Int], workers: Int):
+        self.elements = elements.copy()
+        self.rows = []
+        for _ in range(workers):
+            self.rows.append(List[_ScatterRows]())
 
 
 trait ElementMatrixSink:
@@ -273,19 +272,16 @@ struct ElementScatterMap(Movable):
     var term_free: List[Int]
     var term_coeff: List[Float64]
     var elem_slot_start: List[Int]
-    # Slot indices stay fixed once build_slot_ranges has cached row bounds.
     var slots: List[Int32]
     var unit_terms: Bool
     var elem_unit_terms: List[Bool]
     var elem_column_order: List[Bool]
     var term_local_dof: List[Int32]
     var elem_flat_terms: List[Bool]
-    var slot_ranges_ready: Bool
-    """Set by `build_slot_ranges`, which fills the four lists below."""
-    var term_slot_min: List[Int32]
-    var term_slot_max: List[Int32]
-    var elem_slot_min: List[Int32]
-    var elem_slot_max: List[Int32]
+    # Parallel workers can read one index per six consecutive slots. Keep
+    # the full map for other consumers of the same pattern.
+    var elem_contiguous_start: List[Int]
+    var contiguous_slots: List[Int32]
 
     def __init__(out self):
         self.elem_count = 0
@@ -300,52 +296,45 @@ struct ElementScatterMap(Movable):
         self.elem_column_order = []
         self.term_local_dof = []
         self.elem_flat_terms = []
-        self.slot_ranges_ready = False
-        self.term_slot_min = []
-        self.term_slot_max = []
-        self.elem_slot_min = []
-        self.elem_slot_max = []
+        self.elem_contiguous_start = []
+        self.contiguous_slots = []
 
-    def build_slot_ranges(mut self):
-        """Record the lowest and highest slot of every term row and element.
-
-        Term row `t` of element `e` is the slots
-        `slots[elem_slot_start[e] + (t - t_base) * T_e + q]` for all `q`. An
-        element without terms gets the empty range [0, -1].
-        """
-        var term_count = self.dof_term_start[len(self.dof_term_start) - 1]
-        resize_huge(self.term_slot_min, term_count, Int32(0))
-        resize_huge(self.term_slot_max, term_count, Int32(-1))
-        self.elem_slot_min.resize(self.elem_count, Int32(0))
-        self.elem_slot_max.resize(self.elem_count, Int32(-1))
-        var slots = self.slots.unsafe_ptr()
+    def prepare_scatter_rows(mut self):
+        """Prepare local DOF indices for partial rows and compressed slots for full rows."""
+        resize_huge(self.term_local_dof, len(self.term_free), Int32(0))
+        self.elem_contiguous_start.resize(self.elem_count, -1)
         for e in range(self.elem_count):
-            var t0 = self.dof_term_start[self.elem_dof_start[e]]
-            var count = self.dof_term_start[self.elem_dof_start[e + 1]] - t0
-            if count == 0:
+            var dof0 = self.elem_dof_start[e]
+            var dof1 = self.elem_dof_start[e + 1]
+            var t0 = self.dof_term_start[dof0]
+            var t1 = self.dof_term_start[dof1]
+            if t0 == t1:
                 continue
-            var row = slots.unsafe_offset(self.elem_slot_start[e])
-            var elem_low = row[unsafe_offset=0]
-            var elem_high = elem_low
-            for p in range(count):
-                var low = row[unsafe_offset=0]
-                var high = low
-                for q in range(1, count):
-                    var slot = row[unsafe_offset=q]
-                    if slot < low:
-                        low = slot
-                    if slot > high:
-                        high = slot
-                self.term_slot_min[t0 + p] = low
-                self.term_slot_max[t0 + p] = high
-                if low < elem_low:
-                    elem_low = low
-                if high > elem_high:
-                    elem_high = high
-                row = row.unsafe_offset(count)
-            self.elem_slot_min[e] = elem_low
-            self.elem_slot_max[e] = elem_high
-        self.slot_ranges_ready = True
+            # A joint can change coefficients between sweeps. Local DOFs
+            # depend only on the expansion, even for temporarily non-unit rows.
+            var count = t1 - t0
+            if self.elem_unit_terms[e] and count == dof1 - dof0:
+                if count % _SCATTER_CONTIGUOUS_COLUMNS == 0:
+                    self._prepare_contiguous_slots(e, count)
+                continue
+            for d in range(dof0, dof1):
+                for term in range(self.dof_term_start[d], self.dof_term_start[d + 1]):
+                    self.term_local_dof[term] = Int32(d - dof0)
+
+    def _prepare_contiguous_slots(mut self, e: Int, count: Int):
+        comptime width = _SCATTER_CONTIGUOUS_COLUMNS
+        var old_length = len(self.contiguous_slots)
+        var groups = count * count // width
+        reserve_huge_growth(self.contiguous_slots, old_length + groups)
+        var slots = self.slots.unsafe_ptr().unsafe_offset(self.elem_slot_start[e])
+        for i in range(0, count * count, width):
+            var first = slots[unsafe_offset=i]
+            for j in range(1, width):
+                if Int(slots[unsafe_offset=i + j]) != Int(first) + j:
+                    self.contiguous_slots.resize(old_length, Int32(0))
+                    return
+            self.contiguous_slots.append(first)
+        self.elem_contiguous_start[e] = old_length
 
 
 struct NullMatrixSink(ElementMatrixSink, Movable):
@@ -439,6 +428,9 @@ struct SparseAssembler(ElementMatrixSink, Movable):
     """Between begin_scatter_batch and flush_scatter_batch, when the batch is deferred."""
     var batch_elems: List[Int]
     var batch_matrices: List[Pointer[Float64, ImmUntrackedOrigin]]
+    var scatter_plans: List[_ScatterPlan]
+    var scatter_plan_index: List[Int]
+    var planned_matrices: Int
 
     def __init__(out self, var scatter: ElementScatterMap, nnz: Int):
         self.scatter = scatter^
@@ -467,6 +459,9 @@ struct SparseAssembler(ElementMatrixSink, Movable):
         self.batch_active = False
         self.batch_elems = []
         self.batch_matrices = []
+        self.scatter_plans = []
+        self.scatter_plan_index = []
+        self.planned_matrices = 0
 
     def begin_scatter_batch(mut self):
         """Defer the pattern-value scatter of the matrices added from here on.
@@ -482,19 +477,13 @@ struct SparseAssembler(ElementMatrixSink, Movable):
             or len(self.values) < SCATTER_BATCH_MINIMUM_VALUES
         ):
             return
-        if not self.scatter.slot_ranges_ready:
-            self.scatter.build_slot_ranges()
         self.batch_active = True
 
     def flush_scatter_batch(mut self):
         """Scatter the deferred matrices, on several workers when it pays.
 
-        The slot range the batch touches is cut into equal blocks. A worker
-        that claims a block visits the batch in the order the matrices were
-        added and writes only the slots of its block, so every slot receives
-        the same contributions in the same order as in the immediate scatter,
-        whatever the worker count. Call it from the thread that owns the
-        sweep, with no other batch of that thread's pool running.
+        Each worker owns whole reduced rows and visits its spans in the order
+        the matrices were added. Call it with the element worker pool idle.
         """
         self._flush_scatter_batch(True)
 
@@ -505,74 +494,139 @@ struct SparseAssembler(ElementMatrixSink, Movable):
         var count = len(self.batch_elems)
         if count == 0:
             return
+        var workers = min(
+            solver_thread_count(), count // SCATTER_BATCH_ELEMENTS_PER_WORKER
+        ) if parallel else 1
+        var plan_id = self._scatter_batch_plan(workers) if workers > 1 else -1
         var elems = unsafe_untrack(self.batch_elems.unsafe_ptr())
         var matrices = unsafe_untrack(self.batch_matrices.unsafe_ptr())
         var values = unsafe_untrack(self.values.unsafe_ptr())
         var dof_start = unsafe_untrack(self.scatter.elem_dof_start.unsafe_ptr())
-        var elem_min = unsafe_untrack(self.scatter.elem_slot_min.unsafe_ptr())
-        var elem_max = unsafe_untrack(self.scatter.elem_slot_max.unsafe_ptr())
-        var row_min = unsafe_untrack(self.scatter.term_slot_min.unsafe_ptr())
-        var row_max = unsafe_untrack(self.scatter.term_slot_max.unsafe_ptr())
         var scatter = unsafe_untrack(Pointer(to=self.scatter))
-
-        var workers = min(
-            solver_thread_count(), count // SCATTER_BATCH_ELEMENTS_PER_WORKER
-        ) if parallel else 1
-        var low = 0
-        var shift = 0
-        var blocks = 1
-        if workers > 1:
-            low = Int(elem_min[unsafe_offset=elems[unsafe_offset=0]])
-            var high = Int(elem_max[unsafe_offset=elems[unsafe_offset=0]])
-            for i in range(1, count):
-                var e = elems[unsafe_offset=i]
-                low = min(low, Int(elem_min[unsafe_offset=e]))
-                high = max(high, Int(elem_max[unsafe_offset=e]))
-            var limit = workers * SCATTER_BLOCKS_PER_WORKER
-            while ((high - low) >> shift) >= limit:
-                shift += 1
-            blocks = ((high - low) >> shift) + 1
-        if blocks < 2:
-            var everything = _SlotBlock(row_min, row_max, 0, 0, 0)
+        if plan_id < 0:
             for i in range(count):
                 var e = elems[unsafe_offset=i]
-                _scatter_element_values[False](
+                _scatter_element_values(
                     scatter[],
                     e,
                     dof_start[unsafe_offset=e + 1] - dof_start[unsafe_offset=e],
                     matrices[unsafe_offset=i],
                     values,
-                    everything,
                 )
         else:
-            # Tracked pointer: the counter must live until the join.
-            var claimed = Int64(0)
-            var cursor = Pointer(to=claimed)
+            var batch_rows = unsafe_untrack(self.scatter_plans[plan_id].rows.unsafe_ptr())
 
             def run(worker: Int) {imm}:
-                var part = Int(Atomic[Int64].fetch_add[ordering=Ordering.RELAXED](cursor, Int64(1)))
-                while part < blocks:
-                    var block = _SlotBlock(row_min, row_max, low, shift, part)
-                    for i in range(count):
-                        var e = elems[unsafe_offset=i]
-                        var first = (Int(elem_min[unsafe_offset=e]) - low) >> shift
-                        var last = (Int(elem_max[unsafe_offset=e]) - low) >> shift
-                        if part < first or part > last:
-                            continue
-                        var dof_count = dof_start[unsafe_offset=e + 1] - dof_start[unsafe_offset=e]
-                        if first == last:
-                            _scatter_element_values[False](
-                                scatter[], e, dof_count, matrices[unsafe_offset=i], values, block
-                            )
-                        else:
-                            _scatter_element_values[True](
-                                scatter[], e, dof_count, matrices[unsafe_offset=i], values, block
-                            )
-                    part = Int(Atomic[Int64].fetch_add[ordering=Ordering.RELAXED](cursor, Int64(1)))
+                ref spans = batch_rows[unsafe_offset=worker]
+                var rows = spans.unsafe_ptr()
+                for j in range(len(spans)):
+                    var span = rows[unsafe_offset=j]
+                    var i = span.matrix_index
+                    var e = elems[unsafe_offset=i]
+                    _scatter_row_span(
+                        scatter[],
+                        e,
+                        dof_start[unsafe_offset=e + 1] - dof_start[unsafe_offset=e],
+                        matrices[unsafe_offset=i],
+                        values,
+                        span.first,
+                        span.stop,
+                    )
 
-            strut_parallelize(run, min(workers, blocks))
+            strut_parallelize(run, workers)
         self.batch_elems.clear()
         self.batch_matrices.clear()
+
+    def _scatter_batch_plan(mut self, workers: Int) -> Int:
+        """Return an ordered row plan for this batch, or -1 for serial scatter."""
+        if not self.scatter_plan_index:
+            self.scatter.prepare_scatter_rows()
+            self.scatter_plan_index.resize(self.scatter.elem_count, -1)
+
+        # The first element is a lookup hint. A changed sequence, including
+        # copies or omissions, must never reuse the old spans. Joint constraints
+        # may refresh unit coefficients without changing the destinations.
+        var key = self.batch_elems[0]
+        var index = self.scatter_plan_index[key]
+        var previous = len(self.scatter_plans[index].elements) if index >= 0 else 0
+        var reuse = (
+            index >= 0
+            and previous == len(self.batch_elems)
+            and len(self.scatter_plans[index].rows) == workers
+        )
+        for i in range(len(self.batch_elems)):
+            var e = self.batch_elems[i]
+            if len(self.scatter.elem_column_order) > 0 and self.scatter.elem_column_order[e]:
+                return -1
+            if not self.scatter.elem_unit_terms[e] and (
+                e >= len(self.scatter.elem_flat_terms) or not self.scatter.elem_flat_terms[e]
+            ):
+                return -1
+            if reuse and self.scatter_plans[index].elements[i] != e:
+                reuse = False
+        if reuse:
+            return index
+
+        # Bound retained batches to one sweep even for changing element lists.
+        var retained = self.planned_matrices - previous + len(self.batch_elems)
+        if retained > self.scatter.elem_count:
+            return -1
+        # Batches omit elements without reduced terms. Only the destinations
+        # of the current batch need entries in the temporary cost table.
+        var low = Int.MAX
+        var high = -1
+        for e in self.batch_elems:
+            var start = self.scatter.dof_term_start[self.scatter.elem_dof_start[e]]
+            var end = self.scatter.dof_term_start[self.scatter.elem_dof_start[e + 1]]
+            for t in range(start, end):
+                low = min(low, self.scatter.term_free[t])
+                high = max(high, self.scatter.term_free[t])
+        if low >= high:
+            return -1
+
+        # Balance by the work arriving at each destination row. A constrained
+        # pair needs two multiplications in addition to the slot addition.
+        var owners = List[Int](length=high - low + 1, fill=0)
+        var total = 0
+        for e in self.batch_elems:
+            var start = self.scatter.dof_term_start[self.scatter.elem_dof_start[e]]
+            var end = self.scatter.dof_term_start[self.scatter.elem_dof_start[e + 1]]
+            var weight = (end - start) * (1 if self.scatter.elem_unit_terms[e] else 3)
+            for t in range(start, end):
+                owners[self.scatter.term_free[t] - low] += weight
+            total += weight * (end - start)
+        # Assign each row by the midpoint of its interval in the prefix sum.
+        # Contiguous ownership limits shared cache lines to worker boundaries.
+        var prefix = 0
+        for r in range(len(owners)):
+            var weight = owners[r]
+            if weight > 0:
+                owners[r] = (prefix + weight // 2) * workers // total
+                prefix += weight
+
+        var plan = _ScatterPlan(self.batch_elems, workers)
+        for i in range(len(self.batch_elems)):
+            var e = self.batch_elems[i]
+            var t0 = self.scatter.dof_term_start[self.scatter.elem_dof_start[e]]
+            var count = self.scatter.dof_term_start[self.scatter.elem_dof_start[e + 1]] - t0
+            var worker = owners[self.scatter.term_free[t0] - low]
+            var begin = 0
+            for p in range(1, count):
+                var next_worker = owners[self.scatter.term_free[t0 + p] - low]
+                if worker != next_worker:
+                    plan.rows[worker].append(_ScatterRows(i, begin, p))
+                    worker = next_worker
+                    begin = p
+            plan.rows[worker].append(_ScatterRows(i, begin, count))
+
+        self.planned_matrices = retained
+        if index < 0:
+            index = len(self.scatter_plans)
+            self.scatter_plan_index[key] = index
+            self.scatter_plans.append(plan^)
+        else:
+            self.scatter_plans[index] = plan^
+        return index
 
     def exclude_frame_from_damping(mut self, e: Int, width: Int):
         if len(self.frame_damping_index) == 0:
@@ -945,39 +999,24 @@ struct SparseAssembler(ElementMatrixSink, Movable):
                 self.batch_elems.append(elem_index)
                 self.batch_matrices.append(matrix.as_imm().unsafe_origin_cast[ImmUntrackedOrigin]())
             return
-        _scatter_element_values[False](
+        _scatter_element_values(
             self.scatter,
             elem_index,
             dof_count,
             matrix,
             unsafe_untrack(self.values.unsafe_ptr()),
-            _SlotBlock(
-                Pointer[Int32, ImmUntrackedOrigin].unsafe_dangling(),
-                Pointer[Int32, ImmUntrackedOrigin].unsafe_dangling(),
-                0,
-                0,
-                0,
-            ),
         )
 
 
 @always_inline
-def _scatter_element_values[
-    filtered: Bool
-](
+def _scatter_element_values(
     scatter: ElementScatterMap,
     elem_index: Int,
     dof_count: Int,
     matrix: Pointer[Float64, _],
     values: Pointer[Float64, MutUntrackedOrigin],
-    block: _SlotBlock,
 ):
-    """Add one row-major element matrix to the pattern values.
-
-    With `filtered`, only the slots of `block` are written, in the same order
-    as without it. The immediate scatter and both batch paths share this
-    code, so a slot sums its contributions identically in each.
-    """
+    """Add one row-major element matrix to the pattern values."""
     var dof0 = scatter.elem_dof_start[elem_index]
     var terms = scatter.dof_term_start.unsafe_ptr().unsafe_offset(dof0)
     var t_base = terms[unsafe_offset=0]
@@ -993,65 +1032,37 @@ def _scatter_element_values[
                     var ta = terms[unsafe_offset=a]
                     if ta != terms[unsafe_offset=a + 1]:
                         var slot = Int(slots[unsafe_offset=(ta - t_base) * t_count + tb - t_base])
-
-                        comptime if filtered:
-                            if not block.owns(slot):
-                                continue
                         values[unsafe_offset=slot] += matrix[unsafe_offset=a * dof_count + b]
             return
 
-        comptime if not filtered:
-            if t_count == dof_count:
-                # Every local DOF is active. The row-major slots and matrix
-                # entries have the same layout, including repeated equations.
-                for i in range(dof_count * dof_count):
-                    values[unsafe_offset=Int(slots[unsafe_offset=i])] += matrix[unsafe_offset=i]
-                return
+        if t_count == dof_count:
+            # Every local DOF is active. The row-major slots and matrix
+            # entries have the same layout, including repeated equations.
+            for i in range(dof_count * dof_count):
+                values[unsafe_offset=Int(slots[unsafe_offset=i])] += matrix[unsafe_offset=i]
+            return
         for a in range(dof_count):
             var ta = terms[unsafe_offset=a]
             if ta == terms[unsafe_offset=a + 1]:
                 continue
 
-            comptime if filtered:
-                if block.skips_row(ta):
-                    continue
             var row_slots = slots.unsafe_offset((ta - t_base) * t_count)
             var row_values = matrix.unsafe_offset(a * dof_count)
             for b in range(dof_count):
                 var tb = terms[unsafe_offset=b]
                 if tb != terms[unsafe_offset=b + 1]:
                     var slot = Int(row_slots[unsafe_offset=tb - t_base])
-
-                    comptime if filtered:
-                        if not block.owns(slot):
-                            continue
                     values[unsafe_offset=slot] += row_values[unsafe_offset=b]
         return
 
     # Constrained element: expand each local DOF into its reduced terms.
-    var coeff = scatter.term_coeff.unsafe_ptr()
     if elem_index < len(scatter.elem_flat_terms) and scatter.elem_flat_terms[elem_index]:
         # Term pairs in row-major order. A slot's contributions arrive in
         # the same order as in the DOF-pair loop below because no DOF
         # repeats an equation, and each product keeps its association.
-        var term_coeff = coeff.unsafe_offset(t_base)
-        var term_dof = scatter.term_local_dof.unsafe_ptr().unsafe_offset(t_base)
-        for p in range(t_count):
-            comptime if filtered:
-                if block.skips_row(t_base + p):
-                    continue
-            var ca = term_coeff[unsafe_offset=p]
-            var row_values = matrix.unsafe_offset(Int(term_dof[unsafe_offset=p]) * dof_count)
-            var row_slots = slots.unsafe_offset(p * t_count)
-            for q in range(t_count):
-                var slot = Int(row_slots[unsafe_offset=q])
-
-                comptime if filtered:
-                    if not block.owns(slot):
-                        continue
-                var ca_value = ca * row_values[unsafe_offset=Int(term_dof[unsafe_offset=q])]
-                values[unsafe_offset=slot] += ca_value * term_coeff[unsafe_offset=q]
+        _scatter_row_span(scatter, elem_index, dof_count, matrix, values, 0, t_count)
         return
+    var coeff = scatter.term_coeff.unsafe_ptr()
     for a in range(dof_count):
         var ta0 = terms[unsafe_offset=a]
         var ta1 = terms[unsafe_offset=a + 1]
@@ -1065,20 +1076,74 @@ def _scatter_element_values[
                 continue
             var value = row_values[unsafe_offset=b]
             for ta in range(ta0, ta1):
-                comptime if filtered:
-                    if block.skips_row(ta):
-                        continue
                 var ca_value = coeff[unsafe_offset=ta] * value
                 var row_slots = slots.unsafe_offset((ta - t_base) * t_count).unsafe_offset(
                     -(t_base)
                 )
                 for tb in range(tb0, tb1):
                     var slot = Int(row_slots[unsafe_offset=tb])
-
-                    comptime if filtered:
-                        if not block.owns(slot):
-                            continue
                     values[unsafe_offset=slot] += ca_value * coeff[unsafe_offset=tb]
+
+
+@always_inline
+def _scatter_row_span(
+    scatter: ElementScatterMap,
+    elem_index: Int,
+    dof_count: Int,
+    matrix: Pointer[Float64, _],
+    values: Pointer[Float64, MutUntrackedOrigin],
+    first: Int,
+    stop: Int,
+):
+    var dof0 = scatter.elem_dof_start[elem_index]
+    var terms = scatter.dof_term_start.unsafe_ptr().unsafe_offset(dof0)
+    var t_base = terms[unsafe_offset=0]
+    var t_count = terms[unsafe_offset=dof_count] - t_base
+    var slots = scatter.slots.unsafe_ptr().unsafe_offset(scatter.elem_slot_start[elem_index])
+    var term_dof = scatter.term_local_dof.unsafe_ptr().unsafe_offset(t_base)
+    if scatter.elem_unit_terms[elem_index]:
+        if t_count == dof_count:
+            var compact_start = scatter.elem_contiguous_start[elem_index]
+            if compact_start >= 0:
+                comptime width = _SCATTER_CONTIGUOUS_COLUMNS
+                var compact = scatter.contiguous_slots.unsafe_ptr().unsafe_offset(compact_start)
+                var groups_per_row = dof_count // width
+                for group in range(first * groups_per_row, stop * groups_per_row):
+                    var dst = values.unsafe_offset(Int(compact[unsafe_offset=group]))
+                    var src = matrix.unsafe_offset(group * width)
+                    dst.unsafe_store[width=4, alignment=8](
+                        0,
+                        dst.unsafe_load[width=4, alignment=8](0)
+                        + src.unsafe_load[width=4, alignment=8](0),
+                    )
+                    dst.unsafe_store[width=2, alignment=8](
+                        4,
+                        dst.unsafe_load[width=2, alignment=8](4)
+                        + src.unsafe_load[width=2, alignment=8](4),
+                    )
+                return
+            # With one term per local DOF the span is contiguous in both arrays.
+            for i in range(first * dof_count, stop * dof_count):
+                values[unsafe_offset=Int(slots[unsafe_offset=i])] += matrix[unsafe_offset=i]
+            return
+        for p in range(first, stop):
+            var row_values = matrix.unsafe_offset(Int(term_dof[unsafe_offset=p]) * dof_count)
+            var row_slots = slots.unsafe_offset(p * t_count)
+            for q in range(t_count):
+                var slot = Int(row_slots[unsafe_offset=q])
+                values[unsafe_offset=slot] += row_values[
+                    unsafe_offset=Int(term_dof[unsafe_offset=q])
+                ]
+        return
+    var coeff = scatter.term_coeff.unsafe_ptr().unsafe_offset(t_base)
+    for p in range(first, stop):
+        var ca = coeff[unsafe_offset=p]
+        var row_values = matrix.unsafe_offset(Int(term_dof[unsafe_offset=p]) * dof_count)
+        var row_slots = slots.unsafe_offset(p * t_count)
+        for q in range(t_count):
+            var slot = Int(row_slots[unsafe_offset=q])
+            var ca_value = ca * row_values[unsafe_offset=Int(term_dof[unsafe_offset=q])]
+            values[unsafe_offset=slot] += ca_value * coeff[unsafe_offset=q]
 
 
 def _build_flat_terms(mut scatter: ElementScatterMap, elem_dof_offsets: List[Int]):

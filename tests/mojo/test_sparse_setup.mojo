@@ -10,6 +10,7 @@ from std.testing import assert_equal, assert_false, assert_true, TestSuite
 
 from solver.parallel import bulk_workers
 from solver.threads import assembly_batch_capacity
+from tuning.sparse import SCATTER_BATCH_MINIMUM_VALUES
 from tuning.gpu import gpu_material_budget_bytes
 from solver.assembly.shell_plan import ShellPlan
 from solver.assembly.context import SparseStageStorage
@@ -230,6 +231,20 @@ def test_parallel_scatter_preserves_slot_order() raises:
         )
     var reference = assembler.values.copy()
     var previous = getenv("STRUT_THREADS")
+    # A partially supported joint has non-unit coefficients while the plans
+    # are first prepared, then recovers its original unit mapping.
+    _use_threads(3)
+    assembler.scatter.elem_unit_terms[0] = False
+    assembler.scatter.term_coeff[0] = 0.5
+    assembler.zero_matrix()
+    assembler.begin_scatter_batch()
+    for e in range(512):
+        assembler.add_element_matrix_flat(
+            e, mesh.elem_dof_pool, mesh.elem_dof_offsets[e], 24, matrices, e * 576
+        )
+    assembler.flush_scatter_batch()
+    assembler.scatter.elem_unit_terms[0] = True
+    assembler.scatter.term_coeff[0] = 1.0
     for threads in [1, 3, 8]:
         _use_threads(threads)
         assembler.zero_matrix()
@@ -242,6 +257,55 @@ def test_parallel_scatter_preserves_slot_order() raises:
                 )
             assembler.flush_scatter_batch()
         _same_bits(assembler.values, reference)
+    _restore_threads(previous)
+
+
+def test_scatter_plan_reuses_only_matching_rows() raises:
+    # Every element joins the same six equations to a different six.
+    # Swapping elements within a batch changes the row owners, even
+    # though the first element and the number of matrices stay the same.
+    comptime count = 128
+    var offsets: List[Int] = [0]
+    var dofs: List[Int] = []
+    var free: List[Int] = []
+    for i in range(6 * (count + 1)):
+        free.append(i)
+    for e in range(count):
+        for i in range(6):
+            dofs.append(i)
+        for i in range(6):
+            dofs.append(6 * (e + 1) + i)
+        offsets.append(len(dofs))
+    var pattern = SparsePattern()
+    var assembler = build_sparse_assembler(
+        offsets, dofs, free, len(free), False, [], [], [], [], [], pattern
+    )
+    # Exercise the parallel path without building a tower-sized mesh.
+    assembler.values.resize(SCATTER_BATCH_MINIMUM_VALUES, 0.0)
+    var previous = getenv("STRUT_THREADS")
+    for trial in range(4):
+        var workers = 2 if trial < 3 else 4
+        _use_threads(workers)
+        var matrices = List[Float64](capacity=count * 144)
+        for i in range(count * 144):
+            matrices.append(_fraction(i, trial))
+        var reference: List[Float64] = []
+        for deferred in [False, True]:
+            assembler.zero_matrix()
+            if deferred:
+                assembler.begin_scatter_batch()
+            for i in range(count):
+                var e = count - i if trial >= 2 and i != 0 else i
+                assembler.add_element_matrix_flat(e, dofs, offsets[e], 12, matrices, i * 144)
+            if deferred:
+                assembler.flush_scatter_batch()
+                _same_bits(assembler.values, reference)
+            else:
+                reference = assembler.values.copy()
+        assert_equal(len(assembler.scatter_plans), 1)
+        assert_equal(len(assembler.scatter_plans[0].rows), workers)
+        assert_equal(assembler.scatter_plans[0].elements[1], count - 1 if trial >= 2 else 1)
+        assert_equal(len(assembler.scatter.contiguous_slots), count * 144 // 6)
     _restore_threads(previous)
 
 
