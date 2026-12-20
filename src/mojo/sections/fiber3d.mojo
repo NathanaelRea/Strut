@@ -21,7 +21,7 @@ from sections.thermal_profile2d import ThermalProfile2d
 from sections.nd_fiber import NDFiberSection, SectionMatrix
 from elements.beam_integration import BeamPointQuadrature
 from elements.mixed_beam_section import MixedPointSection
-from solver.threads import element_worker_count, positive_hint
+from solver.threads import element_worker_count, positive_hint, solver_thread_count
 from sections.patch_cells import (
     circ_cell_area_and_centroid,
     circ_layer_effective_angles,
@@ -29,6 +29,7 @@ from sections.patch_cells import (
 )
 from solver.huge_pages import reserve_huge, resize_huge
 from solver.parallel import strut_parallelize, unsafe_untrack
+from std.atomic import Atomic, Ordering
 from std.collections import Array, List
 from std.math import acos, cos, sin
 from std.memory import bitcast
@@ -227,6 +228,9 @@ struct FiberSection3dDef(Defaultable, ImplicitlyCopyable, Movable):
     # Steel02 and Concrete01 can reconstruct the entire trial at commit.
     var gpu_fibers: Bool
     var runtime_defer_s2_c1: Bool
+    # A pending commit uses the retained deformation of an invalid trial response.
+    # 0 is no commit, 1 is history only, and 2 also accumulates fiber energy.
+    var runtime_s2_c1_pending: List[UInt8]
     var runtime_c2_committed_in_trial_bank: List[Bool]
     var runtime_c2_has_trial: List[Bool]
     var runtime_c2_state_count: Int
@@ -401,6 +405,7 @@ struct FiberSection3dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.runtime_c2_defer_history = False
         self.gpu_fibers = False
         self.runtime_defer_s2_c1 = False
+        self.runtime_s2_c1_pending = []
         self.runtime_c2_has_trial = []
         self.runtime_c2_state_count = 0
         self.runtime_c2_work = []
@@ -576,6 +581,7 @@ struct FiberSection3dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.runtime_c2_defer_history = copy.runtime_c2_defer_history
         self.gpu_fibers = copy.gpu_fibers
         self.runtime_defer_s2_c1 = copy.runtime_defer_s2_c1
+        self.runtime_s2_c1_pending = copy.runtime_s2_c1_pending.copy()
         self.runtime_c2_has_trial = copy.runtime_c2_has_trial.copy()
         self.runtime_c2_state_count = copy.runtime_c2_state_count
         self.runtime_c2_work = copy.runtime_c2_work.copy()
@@ -1430,6 +1436,10 @@ def fiber_section3d_runtime_alloc_instances(
             sec_def.runtime_instance_count + instance_count,
             FiberTrialResponse[FiberSection3dResponse, 4](),
         )
+    # Enable lazy history only for indexed families. A flat history can
+    # rebuild from the same deformation during the eager commit.
+    if sec_def.runtime_defer_s2_c1 and len(sec_def.flat_history) == 0:
+        sec_def.runtime_s2_c1_pending.resize(sec_def.runtime_instance_count + instance_count, 0)
     sec_def.runtime_state_count = new_count
     sec_def.runtime_instance_count += instance_count
     return sec_def.runtime_state_offset_base + old_count
@@ -3229,7 +3239,7 @@ def append_fiber_section3d_from_input(
 
 
 def fiber_section3d_stress_strain(
-    section: FiberSection3dDef,
+    mut section: FiberSection3dDef,
     cells: List[FiberCell],
     materials: List[UniMaterialDef],
     instance: Int,
@@ -3246,6 +3256,7 @@ def fiber_section3d_stress_strain(
         var index = requested_fiber.value()
         if index >= section.fiber_count:
             return []
+        _fiber_section3d_apply_pending_history(section, instance)
         return _spatial_fiber_cell_values(
             section, cells, materials, instance, index, eps0, kappa_y, kappa_z, response
         )
@@ -3264,6 +3275,7 @@ def fiber_section3d_stress_strain(
     if fiber < 0 or fiber >= section.fiber_count:
         return []
 
+    _fiber_section3d_apply_pending_history(section, instance)
     return _spatial_fiber_cell_values(
         section, cells, materials, instance, fiber, eps0, kappa_y, kappa_z, response
     )
@@ -3386,13 +3398,14 @@ def spatial_fallback_section_energy(
 
 
 def spatial_fiber_section_tangent(
-    section: FiberSection3dDef,
+    mut section: FiberSection3dDef,
     cells: List[FiberCell],
     materials: List[UniMaterialDef],
     instance: Int,
     deformation: List[Float64],
     torsion: Float64,
 ) -> SectionMatrix:
+    _fiber_section3d_apply_pending_history(section, instance)
     var tangent = SectionMatrix(fill=0.0)
     for i in range(section.fiber_count):
         ref cell = cells[section.fiber_offset + i]
@@ -3426,7 +3439,7 @@ def spatial_fiber_section_tangent(
 
 
 def spatial_fiber_section_data(
-    section: FiberSection3dDef,
+    mut section: FiberSection3dDef,
     cells: List[FiberCell],
     materials: List[UniMaterialDef],
     instance: Int,
@@ -3438,6 +3451,7 @@ def spatial_fiber_section_data(
         return [section.y_bar, section.z_bar]
     if name == "code":
         return [2.0, 1.0, 4.0, 6.0]
+    _fiber_section3d_apply_pending_history(section, instance)
     var tags: List[Int] = []
     if name == "fiberData2":
         tags.resize(len(materials), -1)
@@ -3553,6 +3567,9 @@ def fiber_section3d_set_trial_instance(
         ):
             abort("GPU fiber trial does not match the frame deformation")
         return sec_def.trial_response[inst].response
+    # Rebuild the accepted state immediately before the trial so both
+    # evaluations can reuse the same cache lines.
+    _fiber_section3d_apply_pending_history(sec_def, inst)
     if len(sec_def.trial_response) == 0 or (
         thermal.count > 0 and not (sec_def.runtime_defer_s2_c1 or sec_def.flat_history.deferred)
     ):
@@ -4224,6 +4241,25 @@ def fiber_section3d_set_trial(
     )
 
 
+@always_inline
+def _fiber_section3d_apply_pending_history(mut sec_def: FiberSection3dDef, inst: Int):
+    if len(sec_def.runtime_s2_c1_pending) == 0:
+        return
+    var pending = sec_def.runtime_s2_c1_pending[inst]
+    if pending == 0:
+        return
+    var deformation = bitcast[DType.float64, 4](sec_def.trial_response[inst].deformation)
+    if pending == 2:
+        _ = _fiber_section3d_evaluate_indexed_trial[True, True, True](
+            sec_def, inst, deformation[0], deformation[1], deformation[2]
+        )
+    else:
+        _ = _fiber_section3d_evaluate_indexed_trial[True, True](
+            sec_def, inst, deformation[0], deformation[1], deformation[2]
+        )
+    sec_def.runtime_s2_c1_pending[inst] = 0
+
+
 def _fiber_section3d_commit_deferred_history(mut sec_def: FiberSection3dDef, start: Int, end: Int):
     if sec_def.track_fiber_energy:
         _fiber_section3d_commit_deferred_instances[True](sec_def, start, end)
@@ -4279,6 +4315,7 @@ def fiber_section3d_commit_from_offset(
     var inst = _fiber_section3d_runtime_instance_index(
         sec_def, section_state_offset, section_state_count
     )
+    _fiber_section3d_apply_pending_history(sec_def, inst)
     if sec_def.runtime_defer_s2_c1 or sec_def.flat_history.deferred:
         _fiber_section3d_commit_deferred_history(sec_def, inst, inst + 1)
     elif len(sec_def.trial_response) > 0:
@@ -4316,6 +4353,7 @@ def fiber_section3d_revert_trial_from_offset(
     var inst = _fiber_section3d_runtime_instance_index(
         sec_def, section_state_offset, section_state_count
     )
+    _fiber_section3d_apply_pending_history(sec_def, inst)
     if len(sec_def.trial_response) > 0:
         sec_def.trial_response[inst].valid = False
     if sec_def.steel02_padded_count > 0:
@@ -4398,8 +4436,61 @@ def fiber_section3d_revert_trial_all(
         )
 
 
+def _fiber_section3d_finish_runtime_range[
+    commit: Bool
+](mut data: FiberSection3dDef, start: Int, count: Int):
+    comptime if commit:
+        if data.runtime_defer_s2_c1 or data.flat_history.deferred:
+            _fiber_section3d_commit_deferred_history(data, start, start + count)
+        if data.runtime_c2_defer_history:
+            _fiber_section3d_finish_concrete02_trial[True](data, start, start + count)
+    else:
+        if len(data.runtime_s2_c1_pending):
+            for inst in range(start, start + count):
+                _fiber_section3d_apply_pending_history(data, inst)
+    var s2_stride = data.steel02_instance_stride
+
+    comptime if commit:
+        _fiber_section3d_commit_steel02_range_simd[FLOAT64_SIMD_WIDTH](
+            data, start * s2_stride, count * s2_stride
+        )
+    else:
+        _fiber_section3d_revert_steel02_range_simd[FLOAT64_SIMD_WIDTH](
+            data, start * s2_stride, count * s2_stride
+        )
+    var c1_stride = data.concrete01_instance_stride
+
+    comptime if commit:
+        _fiber_section3d_commit_concrete01_range_simd[FLOAT64_SIMD_WIDTH](
+            data, start * c1_stride, count * c1_stride
+        )
+    else:
+        _fiber_section3d_revert_concrete01_range_simd[FLOAT64_SIMD_WIDTH](
+            data, start * c1_stride, count * c1_stride
+        )
+    var s1_stride = data.steel01_instance_stride
+
+    comptime if commit:
+        _fiber_section3d_commit_steel01_range_simd[FLOAT64_SIMD_WIDTH](
+            data, start * s1_stride, count * s1_stride
+        )
+    else:
+        _fiber_section3d_revert_steel01_instances(data, start, count)
+    data.flat_history.finish_trial[commit](start, start + count)
+    data.runtime_other_states.finish_range[commit](start, start + count)
+
+
+@fieldwise_init
+struct _FiberCommitRange(ImplicitlyCopyable):
+    var section: Int
+    var start: Int
+    var count: Int
+
+
 def _fiber_section3d_store_runtime[commit: Bool](mut defs: List[FiberSection3dDef]):
-    var threads = 0
+    var threads = solver_thread_count() if commit else 0
+    var ranges = List[_FiberCommitRange]()
+    var batch_work = 0
     for s in range(len(defs)):
         ref sec_def = defs[s]
         if sec_def.nd_section:
@@ -4418,9 +4509,6 @@ def _fiber_section3d_store_runtime[commit: Bool](mut defs: List[FiberSection3dDe
                 sec_def.trial_response[inst].valid = False
             continue
         var deferred = sec_def.runtime_defer_s2_c1 or sec_def.flat_history.deferred
-        if not (commit and deferred):
-            for inst in range(len(sec_def.trial_response)):
-                sec_def.trial_response[inst].valid = False
         var work = (
             sec_def.runtime_s2_state_count
             + sec_def.runtime_c1_state_count
@@ -4428,6 +4516,27 @@ def _fiber_section3d_store_runtime[commit: Bool](mut defs: List[FiberSection3dDe
             + instances * sec_def.other_count
             + instances * len(sec_def.flat_history)
         )
+        comptime if commit:
+            if len(sec_def.runtime_s2_c1_pending):
+                var pending = UInt8(2) if sec_def.track_fiber_energy else UInt8(1)
+                for inst in range(instances):
+                    if sec_def.trial_response[inst].valid:
+                        sec_def.runtime_s2_c1_pending[inst] = pending
+                        sec_def.trial_response[inst].valid = False
+                work -= sec_def.runtime_s2_state_count + sec_def.runtime_c1_state_count
+            elif not deferred:
+                for inst in range(len(sec_def.trial_response)):
+                    sec_def.trial_response[inst].valid = False
+        else:
+            var pending = 0
+            for inst in range(len(sec_def.trial_response)):
+                sec_def.trial_response[inst].valid = False
+                if len(sec_def.runtime_s2_c1_pending) and sec_def.runtime_s2_c1_pending[inst]:
+                    pending += 1
+            if sec_def.runtime_defer_s2_c1:
+                work -= (instances - pending) * (
+                    sec_def.steel02_instance_stride + sec_def.concrete01_instance_stride
+                )
         comptime if commit:
             if sec_def.track_beam_energy and sec_def.steel01_count:
                 sec_def.runtime_work.resize(instances, 0.0)
@@ -4450,10 +4559,18 @@ def _fiber_section3d_store_runtime[commit: Bool](mut defs: List[FiberSection3dDe
                     _fiber_section3d_finish_concrete02_trial[True](sec_def, 0, instances)
             else:
                 _fiber_section3d_finish_concrete02_trial[False](sec_def, 0, instances)
-        comptime if not commit:
-            if sec_def.runtime_defer_s2_c1:
-                work -= sec_def.runtime_s2_state_count + sec_def.runtime_c1_state_count
         if work == 0:
+            continue
+        comptime if commit:
+            if threads == 1:
+                _fiber_section3d_finish_runtime_range[True](sec_def, 0, instances)
+                continue
+            # Split each definition by fiber count, preserving whole instances
+            # so adjacent workers never write the same SIMD padding.
+            var chunk = max(1, FIBER3D_WORK_PER_WORKER * instances // work)
+            for start in range(0, instances, chunk):
+                ranges.append(_FiberCommitRange(s, start, min(chunk, instances - start)))
+            batch_work += work
             continue
         var workers = element_worker_count(instances, work, FIBER3D_WORK_PER_WORKER, threads)
         var section = unsafe_untrack(Pointer(to=sec_def))
@@ -4462,47 +4579,38 @@ def _fiber_section3d_store_runtime[commit: Bool](mut defs: List[FiberSection3dDe
             # Start and end at instance boundaries to keep SIMD padding private.
             var start = worker * instances // workers
             var count = (worker + 1) * instances // workers - start
-            ref data = section[]
-            comptime if commit:
-                if deferred:
-                    _fiber_section3d_commit_deferred_history(data, start, start + count)
-                if data.runtime_c2_defer_history:
-                    _fiber_section3d_finish_concrete02_trial[True](data, start, start + count)
-            var s2_stride = data.steel02_instance_stride
-
-            comptime if commit:
-                _fiber_section3d_commit_steel02_range_simd[FLOAT64_SIMD_WIDTH](
-                    data, start * s2_stride, count * s2_stride
-                )
-            else:
-                _fiber_section3d_revert_steel02_range_simd[FLOAT64_SIMD_WIDTH](
-                    data, start * s2_stride, count * s2_stride
-                )
-            var c1_stride = data.concrete01_instance_stride
-
-            comptime if commit:
-                _fiber_section3d_commit_concrete01_range_simd[FLOAT64_SIMD_WIDTH](
-                    data, start * c1_stride, count * c1_stride
-                )
-            else:
-                _fiber_section3d_revert_concrete01_range_simd[FLOAT64_SIMD_WIDTH](
-                    data, start * c1_stride, count * c1_stride
-                )
-            var s1_stride = data.steel01_instance_stride
-
-            comptime if commit:
-                _fiber_section3d_commit_steel01_range_simd[FLOAT64_SIMD_WIDTH](
-                    data, start * s1_stride, count * s1_stride
-                )
-            else:
-                _fiber_section3d_revert_steel01_instances(data, start, count)
-            data.flat_history.finish_trial[commit](start, start + count)
-            data.runtime_other_states.finish_range[commit](start, start + count)
+            _fiber_section3d_finish_runtime_range[commit](section[], start, count)
 
         if workers == 1:
             run(0)
         else:
             strut_parallelize(run, workers)
+
+    comptime if commit:
+        var range_count = len(ranges)
+        if range_count == 0:
+            return
+        var workers = element_worker_count(
+            range_count, batch_work, FIBER3D_WORK_PER_WORKER, threads
+        )
+        var sections = unsafe_untrack(defs.unsafe_ptr())
+        var next = Int64(0)
+        var cursor = Pointer(to=next)
+
+        def run_commit_ranges(worker: Int) {imm}:
+            while True:
+                var index = Int(
+                    Atomic[Int64].fetch_add[ordering=Ordering.RELAXED](cursor, Int64(1))
+                )
+                if index >= range_count:
+                    break
+                # Borrow the list through the closure so its storage lives through the join.
+                var item = ranges[index]
+                _fiber_section3d_finish_runtime_range[True](
+                    sections[unsafe_offset=item.section], item.start, item.count
+                )
+
+        strut_parallelize(run_commit_ranges, workers)
 
 
 def fiber_section3d_commit_runtime_all(mut defs: List[FiberSection3dDef]):

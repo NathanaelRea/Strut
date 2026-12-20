@@ -1110,6 +1110,9 @@ struct SessionProgress(Movable):
         mut frame3d: Frame3dAssemblyScratch,
         element_displacement: List[Float64] = [],
     ) raises -> Bool:
+        # Worker-side queries may assemble elements using the same result
+        # buffers. A plain repeat resumes the driver without calling here.
+        frame3d.predictor_displacement.clear()
         var response = self.query(
             request,
             replay_time,

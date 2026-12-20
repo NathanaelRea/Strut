@@ -635,12 +635,23 @@ struct ActiveElementLoadState(Movable):
         self.elem_load_pool = []
 
 
+@fieldwise_init
+struct PredictorTruss(ImplicitlyCopyable):
+    var valid: Bool
+    var response: SIMD[DType.float64, 4]
+    var force: SIMD[DType.float64, 4]
+
+
 struct AssemblyScratch(Movable):
     var dof_map6: List[Int]
     var dof_map12: List[Int]
     var u_elem6: List[Float64]
+    var predictor_trusses: List[PredictorTruss]
+    var predictor_truss_matrices: List[Float64]
 
     def __init__(out self):
         self.dof_map6 = []
         self.dof_map12 = []
         self.u_elem6 = []
+        self.predictor_trusses = []
+        self.predictor_truss_matrices = []

@@ -1,4 +1,8 @@
 from solver.run_case.analysis.transient_window import TransientWindow
+from solver.assembly.stiffness_internal_frame3d import (
+    matches_predictor_displacement,
+    prepare_predictor_frames,
+)
 from elements.sfi_mvlem import sfi_mvlem_2d_form_tangent
 from elements.beam2d import beam2d_corotational_global_tangent_and_internal_array
 from solver.band_lapack import has_band_lapack
@@ -445,6 +449,7 @@ def _transient_residual(
     mut link_rate_force: List[Float64],
     integration: TransientIntegrator,
     force_only: Bool = False,
+    capture_predictor: Bool = False,
 ) raises:
     """R_f at the current trial state.
 
@@ -556,6 +561,7 @@ def _transient_residual(
             material_dt,
             domain_time=t,
             record_events=False,
+            capture_predictor=capture_predictor,
         )
         mats.assembler.capture_element_rayleigh = False
         if mats.has_trial_element_rayleigh:
@@ -3824,6 +3830,35 @@ def run_transient_nonlinear(
         and not tangent_sweeps_counted
         and getenv("STRUT_FUSE_LINE_SEARCH_SWEEP") != "0"
     )
+    # The snapshot lives within one fixed-model driver invocation. Across
+    # invocations, setup and the first predictor always run normally.
+    var has_element_recorders = False
+    for recorder in recorders:
+        has_element_recorders |= recorder.element_count > 0 or recorder.section_count > 0
+    var cache_predictor = (
+        ndm == 3
+        and ndf == 6
+        and standard_newmark
+        and not adaptive
+        # These algorithms accept only after a correction. A real trial at
+        # the updated displacement precedes commit even for a zero correction.
+        # This preserves the lazy commit and energy update at each boundary.
+        and primary_algorithm_tag
+        in [AnalysisAlgorithmTag.Newton, AnalysisAlgorithmTag.NewtonLineSearch]
+        and primary_test_mode
+        in [NonlinearTestTypeTag.NormDispIncr, NonlinearTestTypeTag.MaxDispIncr]
+        and accepted_sweep.needed
+        and not accepted_sweep.force_only
+        and not has_element_loads
+        and len(active_element_load_state.element_loads) == 0
+        and len(domain.assembly.clients) == 0
+        and len(domain.assembly.adapters) == 0
+        and len(model.assembly.generic_copies) == 0
+        and not has_algorithm_recorders
+        and not has_element_recorders
+        and prepare_predictor_frames(model.assembly, domain.assembly, force_beam_column3d_scratch)
+    )
+    var predictor_ready = False
     var line_search_moved = False
     var step_limit = steps
     var step = 0
@@ -4046,9 +4081,12 @@ def run_transient_nonlinear(
         var attempt_tol = tol
         var attempt_broyden_count = primary_broyden_count
         var attempt_krylov_max_dim = primary_krylov_max_dim
+        var predictor_captured = False
         for attempt in range(retry_attempt_count):
+            predictor_captured = False
             force_beam_column3d_scratch.begin_attempt()
             if attempt > 0:
+                predictor_ready = False
                 domain.revert_surface_and_transformation()
                 domain.restore_reduced_step_displacement(step_base, u_f, free_count)
                 _scatter_free_vector_to_full(free, u_f, u)
@@ -4317,6 +4355,16 @@ def run_transient_nonlinear(
                 profile.open(PROFILE_FRAME_ASSEMBLE_STIFFNESS)
                 if runtime_metrics.enabled and not assembled_at_trial:
                     runtime_metrics.transient_iteration_sweeps += 1
+                var reuse_predictor = (
+                    iteration == 0
+                    and attempt == 0
+                    and predictor_ready
+                    and not assembled_at_trial
+                    and not skip_tangent_assembly
+                    and matches_predictor_displacement(force_beam_column3d_scratch, u)
+                )
+                # The retained result is eligible only at this first sweep.
+                predictor_ready = False
                 if assembled_at_trial:
                     assembled_at_trial = False
                 elif skip_tangent_assembly:
@@ -4364,6 +4412,7 @@ def run_transient_nonlinear(
                         v,
                         material_dt,
                         domain_time=t,
+                        reuse_predictor=reuse_predictor,
                     )
                     mats.assembler.capture_element_rayleigh = False
                     if element_rayleigh[0]:
@@ -5105,9 +5154,10 @@ def run_transient_nonlinear(
                 var updated_force_only = (
                     reuse_updated_assembly and force_only_allowed and next_keeps_tangent
                 )
+                var commits_update = False
                 if line_search and fuse_line_search_sweep:
                     # The update's sweep stands in for the one that follows it.
-                    var commits_update = (
+                    commits_update = (
                         attempt_test_mode == NonlinearTestTypeTag.NormDispIncr
                         or attempt_test_mode == NonlinearTestTypeTag.MaxDispIncr
                     ) and not line_search_required(
@@ -5127,6 +5177,9 @@ def run_transient_nonlinear(
                         else:
                             runtime_metrics.transient_update_force_sweeps += 1
                     var s0 = -dot_float64_contiguous(du_f, R_f, free_count)
+                    predictor_captured = (
+                        cache_predictor and commits_update and not updated_force_only
+                    )
                     _transient_residual(
                         domain.assembly,
                         profile,
@@ -5177,6 +5230,7 @@ def run_transient_nonlinear(
                         link_rate_force,
                         integration,
                         force_only=updated_force_only,
+                        capture_predictor=predictor_captured,
                     )
                     if (
                         force_beam_column3d_scratch.compatibility_failed()
@@ -5480,6 +5534,7 @@ def run_transient_nonlinear(
                     runtime_metrics.transient_accepted_sweeps += 1
                 profile.open(PROFILE_FRAME_ASSEMBLE_STIFFNESS)
 
+                predictor_captured = cache_predictor
                 ref assembly_state = domain.assembly
 
                 def assemble_accepted_state[
@@ -5512,6 +5567,7 @@ def run_transient_nonlinear(
                         v,
                         material_dt,
                         domain_time=t,
+                        capture_predictor=predictor_captured,
                     )
 
                 if accepted_sweep.force_only and not has_sfi_mvlem_newmark:
@@ -5572,6 +5628,7 @@ def run_transient_nonlinear(
                         len(mats.supports.dofs) > 0,
                     )
                 domain.restore_element_step_base(step_base)
+                predictor_ready = False
                 domain.revert_element_trials()
                 if adaptive and dt > analysis.variable_time_step.value().minimum:
                     next_dt = analysis.variable_time_step.value().next_step(
@@ -5718,6 +5775,7 @@ def run_transient_nonlinear(
             )
 
         domain.commit_transient(model, active_element_load_state, t, dt)
+        predictor_ready = predictor_captured
         profile.close(PROFILE_FRAME_UNIAXIAL_COMMIT_ALL)
         domain.sync_committed_2d_beam_displacements(
             model.assembly, force_beam_column2d_scratch.u_local
@@ -5750,6 +5808,7 @@ def run_transient_nonlinear(
         )
         var use_probe_for_reaction = reaction_probe_current and not use_solver_internal_for_reaction
         if record_reactions and not use_solver_internal_for_reaction and not use_probe_for_reaction:
+            predictor_ready = False
             F_int_reaction = assemble_internal_forces_typed_soa(
                 model.assembly,
                 domain.assembly,
