@@ -1,7 +1,8 @@
 # What would it take to double MegaTall performance again?
 
-**The combined prototype ran in 90.00 s versus 105.16 s for the baseline**
-on the one relatively quiet pair. All 152,110 responses matched byte for byte.
+**The integrated solver cut wall time by 14.5–16.6% in two 400-step pairs.**
+All 152,110 responses matched the baseline byte for byte. See the
+[integrated solver checks](#integrated-solver-checks) for both run orders.
 The changes reduce repeated element evaluation, history traffic and
 intermediate matrix passes. Even making assembly free would fall far
 short of 2×. I would first test whether a different factor graph can
@@ -82,6 +83,84 @@ all seven [MegaTall slices](../../tests/validation/test_megatall_slices.py)
 against pinned OpenSees, including near-collapse, cracking and seismic
 cases. All three [condensation tests](../../tests/unit/test_trace_condensation.py)
 passed. Those runs only tested the experimental build.
+
+## Integrated solver checks
+
+We repeated the eight-thread, 400-step benchmark with the integrated
+CPU solver and the same control binary. The solver sources in `b411fc62`
+and the control revision `3ec741f9` are identical. Both processes include
+input, gravity and output. The [run log](megatall-data/opportunity-runs.csv)
+labels these builds `control` and `integrated`.
+
+| Run order | Control | Integrated | Wall time saved | Other busy CPUs, control / integrated |
+| --- | ---: | ---: | ---: | ---: |
+| Integrated first | 107.09 s | 89.35 s | 16.6% | 0.76 / 0.80 |
+| Control first | 112.98 s | 96.55 s | 14.5% | 1.62 / 2.17 |
+
+The paired speedups were 1.20× and 1.17×. The second pair had more
+background activity. Dividing the archived SP time by the two new times
+gives 4.69× and 4.34×. These ratios use a historical reference. Both
+pairs matched the archived one- and eight-thread Strut recorder files
+byte for byte, with the same peak-normalized errors against OpenSees
+and SP as the prototype.
+
+We also ran the integrated solver from a fresh process at one, two, four
+and eight threads on the 30-step case. All three output files were identical
+across thread counts. The seven [MegaTall slices](../../tests/validation/test_megatall_slices.py)
+passed against pinned OpenSees. The [predictor regression](../../tests/unit/test_predictor_reuse.py)
+additionally compares binary tangents, right-hand sides and solutions with
+eager history under Newton and NewtonLineSearch.
+
+For the [1,000-step accuracy check](megatall-benchmark.md#the-1000-step-check)
+we used the original tolerance of 0.05 and 17-digit recorder files.
+The eight-thread run matched the archived Strut runs at one and eight
+threads byte for byte, including gravity (374,710 values). The largest
+earthquake difference relative to each group's reference peak was below
+0.00012 ppm against both archived UmfPack + Plain and Mumps + RCM runs at
+the same tolerance. This compares implementations at a fixed tolerance.
+The [difference from the tighter reference](megatall-benchmark.md#the-1000-step-check)
+still applies.
+
+We counted the `STRUT_LDLT_TIMING=1` numeric factor lines between successive
+Tcl step markers in this run. The 10 gravity factors were followed by
+1,845 earthquake factors. Counts matched the OpenSees and SP iteration
+logs on all 1,000 steps. This instrumented run is excluded from the timing
+comparison.
+
+The default Tcl and Python parity suites recorded 1,246 passes, six skips
+and 45 expected failures. On Fedora 44 without ARPACK, seven Ex5 and Ex6
+frame cases and two RockingBC cases initially failed. The control binary
+reproduced all nine failures with byte-identical output. Loading Ubuntu
+24.04's baseline AMD, UMFPACK and ARPACK libraries for the test process
+resolved all nine at the original tolerances. See the
+[parity harness notes](../parity-harness-triage.md#rockingbc-dependencies)
+for the eigensolver dependency.
+
+The CPU solver uses the cached row assignment, deferred fiber history,
+compact layered-shell history, eligible predictor reuse, streamed Newmark
+load and first forward solve. Shared geometry and cache-sized factor windows
+remain experiments.
+
+The [scatter plan](../../src/mojo/solver/sparse_pattern.mojo) retains
+at most one sweep's worth of row spans for reuse across steps.
+Every destination has a single owner. Each worker
+visits its contributions in insertion order and reads the current
+coefficients. A changed sequence or worker count requires a new plan.
+Unsupported layouts use the original ordered accumulation.
+
+The [predictor](../../src/mojo/solver/run_case/analysis/transient_nonlinear.mojo)
+requires a full accepted tangent and bitwise-equal displacements in a
+fixed-step Newmark analysis. It reuses only eligible frame and truss
+responses. Shell forces still require a fresh trial. Retries and worker
+queries discard the snapshot. On qualifying models the frame buffers hold
+156 doubles per 3D frame, about 37.6 MB for 30,166 frames, plus metadata,
+truss results and a displacement vector. This storage stays fixed across
+steps. The assembly cache budget controls batch size separately.
+
+The [linear solver](../../src/mojo/solver/sparse_ldlt.mojo) consumes the
+first right-hand side during eligible CPU supernodal factorizations.
+Factor reuse still needs a fresh forward solve. Tests compare the fused
+and ordinary paths bit for bit, including the binary linear trace.
 
 ## What the prototypes change
 
@@ -501,6 +580,9 @@ guarantee of a usable overlap window. This study ran no GPU jobs.
    new kernels. On a promising graph, replay both solves and the actual
    RHSs. A different permutation can change rounding and needs full
    history checks. The window experiment addresses traffic at fixed work.
+   The separate [separator compression study](megatall-spand.md)
+   shows why the same budget needs to include extra solves when switching
+   to an approximate factorization.
 2. **Keep the assembled tangent and recompute shell force.** At a
    qualifying predictor, check bitwise kinematics, active element loads,
    constraints, formulation and material history. During the fresh shell
