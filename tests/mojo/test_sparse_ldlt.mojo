@@ -1516,5 +1516,131 @@ def test_staged_gpu_calibration_requires_both_dimensions_and_more_than_four_tria
     assert_true(use_staged_calibration(3, 2, True))
 
 
+def test_gmres_fp32_and_q16_stale_factor_and_determinism() raises:
+    var matrix = make_lattice(4, 4, 4, 6)
+    var n = matrix.n
+    var rhs = make_rhs(n)
+
+    # Build full symmetric CSR of a perturbed matrix A_cur (simulating stale factor).
+    var deg = List[Int](length=n, fill=0)
+    for col in range(n):
+        var p0 = matrix.col_ptr[col]
+        deg[col] += 1
+        for p in range(p0 + 1, matrix.col_ptr[col + 1]):
+            deg[col] += 1
+            deg[matrix.rows[p]] += 1
+    var row_start = List[Int](length=n + 1, fill=0)
+    for i in range(n):
+        row_start[i + 1] = row_start[i] + deg[i]
+    var csr_nnz = row_start[n]
+    var col_index = List[Int](length=csr_nnz, fill=0)
+    var compact_cols = List[UInt32](length=csr_nnz, fill=0)
+    var csr_vals = List[Float64](length=csr_nnz, fill=0.0)
+    var perturbed = matrix.values.copy()
+    for col in range(n):
+        perturbed[matrix.col_ptr[col]] *= 1.0 + 0.03 * Float64((col % 7) - 3)
+    var cur = row_start.copy()
+    for col in range(n):
+        var p0 = matrix.col_ptr[col]
+        var pos = cur[col]
+        col_index[pos] = col
+        compact_cols[pos] = UInt32(col)
+        csr_vals[pos] = perturbed[p0]
+        cur[col] = pos + 1
+        for p in range(p0 + 1, matrix.col_ptr[col + 1]):
+            var r = matrix.rows[p]
+            var v = perturbed[p]
+            var p1 = cur[col]
+            col_index[p1] = r
+            compact_cols[p1] = UInt32(r)
+            csr_vals[p1] = v
+            cur[col] = p1 + 1
+            var p2 = cur[r]
+            col_index[p2] = col
+            compact_cols[p2] = UInt32(col)
+            csr_vals[p2] = v
+            cur[r] = p2 + 1
+
+    var perturbed_matrix = _matrix(n, matrix.col_ptr.copy(), matrix.rows.copy(), perturbed^)
+    for quant in [False, True]:
+        var s1 = SparseLDLT(1)
+        var s4 = SparseLDLT(4)
+        s1.analyze(n, matrix.col_ptr, matrix.rows, SparseOrdering.Auto, SparseFactorMode.Supernodal)
+        s4.analyze(n, matrix.col_ptr, matrix.rows, SparseOrdering.Auto, SparseFactorMode.Supernodal)
+        assert_true(s1.factorize(matrix.values))
+        assert_true(s4.factorize(matrix.values))
+        s1.refresh_fp32_factor(matrix.col_ptr, matrix.values, quant)
+        s4.refresh_fp32_factor(matrix.col_ptr, matrix.values, quant)
+        assert_true(s1.has_fp32_factor())
+        assert_true(s4.has_fp32_factor())
+        var x1 = List[Float64](length=n, fill=0.0)
+        var x4 = List[Float64](length=n, fill=0.0)
+        var r1 = s1.try_solve_gmres_fp32(
+            row_start, col_index, compact_cols, csr_vals, rhs, x1, 16, 1.0e-10
+        )
+        var r4 = s4.try_solve_gmres_fp32(
+            row_start, col_index, compact_cols, csr_vals, rhs, x4, 16, 1.0e-10
+        )
+        assert_true(r1[0])
+        assert_true(r4[0])
+        assert_equal(r1[1], r4[1])
+        var direct = SparseLDLT(1)
+        direct.analyze(
+            n, matrix.col_ptr, matrix.rows, SparseOrdering.Auto, SparseFactorMode.Supernodal
+        )
+        assert_true(direct.factorize(perturbed_matrix.values))
+        var x_ref = List[Float64](length=n, fill=0.0)
+        direct.solve(rhs, x_ref)
+        var max_err = 0.0
+        var max_ref = 0.0
+        for i in range(n):
+            max_err = max(max_err, abs(x1[i] - x_ref[i]))
+            max_ref = max(max_ref, abs(x_ref[i]))
+            assert_equal(x1[i], x4[i])
+        assert_true(max_err / max_ref < 1.0e-8)
+
+        # Also test symmetric strict-lower + diagonal GMRES (1t == 4t bit-identical).
+        var lo_deg = List[Int](length=n, fill=0)
+        for col in range(n):
+            for p in range(matrix.col_ptr[col] + 1, matrix.col_ptr[col + 1]):
+                lo_deg[matrix.rows[p]] += 1
+        var lo_rs = List[Int](length=n + 1, fill=0)
+        for i in range(n):
+            lo_rs[i + 1] = lo_rs[i] + lo_deg[i]
+        var lo_nnz = lo_rs[n]
+        var lo_col = List[UInt32](length=lo_nnz, fill=0)
+        var lo_val = List[Float64](length=lo_nnz, fill=0.0)
+        var diag_val = List[Float64](length=n, fill=0.0)
+        var lo_cur = lo_rs.copy()
+        for col in range(n):
+            diag_val[col] = perturbed_matrix.values[matrix.col_ptr[col]]
+            for p in range(matrix.col_ptr[col] + 1, matrix.col_ptr[col + 1]):
+                var r = matrix.rows[p]
+                var dst = lo_cur[r]
+                lo_col[dst] = UInt32(col)
+                lo_val[dst] = perturbed_matrix.values[p]
+                lo_cur[r] = dst + 1
+        var chunk_rows = List[Int](length=9, fill=n)
+        chunk_rows[0] = 0
+        for c in range(1, 8):
+            chunk_rows[c] = (n * c) // 8
+        var xs1 = List[Float64](length=n, fill=0.0)
+        var xs4 = List[Float64](length=n, fill=0.0)
+        var rs1 = s1.try_solve_gmres_fp32_sym(
+            lo_rs, lo_col, lo_val, diag_val, chunk_rows, rhs, xs1, 16, 1.0e-10
+        )
+        var rs4 = s4.try_solve_gmres_fp32_sym(
+            lo_rs, lo_col, lo_val, diag_val, chunk_rows, rhs, xs4, 16, 1.0e-10
+        )
+        assert_true(rs1[0])
+        assert_true(rs4[0])
+        assert_equal(rs1[1], rs4[1])
+        var max_sym_err = 0.0
+        for i in range(n):
+            max_sym_err = max(max_sym_err, abs(xs1[i] - x_ref[i]))
+            assert_equal(xs1[i], xs4[i])
+        assert_true(max_sym_err / max_ref < 1.0e-8)
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()

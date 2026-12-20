@@ -158,6 +158,9 @@ struct _ShellComputeData(ImplicitlyCopyable):
         force: MutPointer[Float64, _],
         scratch: MutPointer[Float64, _],
         concrete_banks: ShellConcreteStates,
+        plastic_flag: Optional[Pointer[UInt8, MutUntrackedOrigin]] = None,
+        cached_tangents: Optional[Pointer[UInt64, MutUntrackedOrigin]] = None,
+        cached_valid: Optional[Pointer[UInt8, MutUntrackedOrigin]] = None,
     ):
         comptime if not standard:
             if self.evaluate_special[tangent](entry, u, matrix, force, scratch):
@@ -214,6 +217,9 @@ struct _ShellComputeData(ImplicitlyCopyable):
                 scratch,
                 dt=self.dt,
                 bank=bank,
+                plastic_flag=plastic_flag,
+                cached_tangents=cached_tangents,
+                cached_valid=cached_valid,
             )
 
             comptime if tangent and not standard:
@@ -300,6 +306,11 @@ struct _ShellComputeContext(ImplicitlyCopyable):
     var data: _ShellComputeData
     var displacements: Pointer[Float64, ImmUntrackedOrigin]
     var concrete_banks: ShellConcreteStates
+    var worker_plastic: Pointer[UInt8, MutUntrackedOrigin]
+    var use_cached_matrices: Bool
+    var cached_tangents: Pointer[UInt64, MutUntrackedOrigin]
+    var cached_matrices: Pointer[Float64, MutUntrackedOrigin]
+    var cached_valid: Pointer[UInt8, MutUntrackedOrigin]
 
 
 @always_inline
@@ -309,14 +320,15 @@ def _compute_shell[
 ](
     ctx: _ShellComputeContext,
     idx: Int,
-    _worker: Int,
+    worker: Int,
     matrix: Pointer[Float64, MutUntrackedOrigin],
     force: Pointer[Float64, MutUntrackedOrigin],
     scratch: Pointer[Float64, MutUntrackedOrigin],
 ):
     var e = ctx.maps.indices[unsafe_offset=idx]
     var dofs = ctx.maps.dofs(e)
-    var entry = ctx.maps.entry(e)
+    var slot = ctx.maps.entry_by_element[unsafe_offset=e]
+    var entry = ctx.maps.entries[unsafe_offset=slot]
     var dof_count = SHELL4_DOFS
 
     comptime if not standard:
@@ -325,6 +337,20 @@ def _compute_shell[
             scratch[unsafe_offset=a] = 0.0
     for a in range(dof_count):
         scratch[unsafe_offset=a] = ctx.displacements[unsafe_offset=dofs[unsafe_offset=a]]
+    comptime if tangent and standard:
+        if ctx.use_cached_matrices and entry.section >= 0:
+            ctx.data.evaluate[tangent, standard](
+                entry,
+                scratch,
+                ctx.cached_matrices.unsafe_offset(slot * SHELL4_MATRIX_SIZE),
+                force,
+                scratch.unsafe_offset(SHELL4_DOFS),
+                ctx.concrete_banks,
+                ctx.worker_plastic.unsafe_offset((worker & 63) * 64),
+                ctx.cached_tangents.unsafe_offset(slot * 256),
+                ctx.cached_valid.unsafe_offset(slot),
+            )
+            return
     ctx.data.evaluate[tangent, standard](
         entry,
         scratch,
@@ -332,6 +358,7 @@ def _compute_shell[
         force,
         scratch.unsafe_offset(max(dof_count, SHELL4_DOFS)),
         ctx.concrete_banks,
+        ctx.worker_plastic.unsafe_offset((worker & 63) * 64),
     )
 
 
@@ -385,6 +412,8 @@ struct _ShellScatterContext[S: ElementMatrixSink](ImplicitlyCopyable):
     var tangent: Bool
     var matrix_results: Pointer[List[Float64], ImmUntrackedOrigin]
     var elastic_results: Pointer[List[Float64], ImmUntrackedOrigin]
+    var use_cached_matrices: Bool
+    var cached_results: Pointer[List[Float64], ImmUntrackedOrigin]
     var forces: Pointer[Float64, ImmUntrackedOrigin]
     var force_out: Pointer[Float64, MutUntrackedOrigin]
     var dense_sink: Pointer[List[List[Float64]], MutUntrackedOrigin]
@@ -402,7 +431,8 @@ def _scatter_shell[
     var e = ctx.maps.indices[unsafe_offset=idx]
     var dofs = ctx.maps.dofs(e)
     var result = ctx.forces.unsafe_offset(force_offset)
-    var entry = ctx.maps.entry(e)
+    var slot = ctx.maps.entry_by_element[unsafe_offset=e]
+    var entry = ctx.maps.entries[unsafe_offset=slot]
     var dof_count = SHELL4_DOFS
 
     comptime if not standard:
@@ -417,6 +447,9 @@ def _scatter_shell[
         if use_cached:
             matrix = ctx.elastic_results
             offset = entry.offset
+        elif standard and ctx.use_cached_matrices and entry.section >= 0:
+            matrix = ctx.cached_results
+            offset = slot * SHELL4_MATRIX_SIZE
 
         comptime if dense:
             _scatter_shell_dense(
@@ -496,8 +529,25 @@ def _assemble_shell_soa[
         unsafe_untrack(elem_dof_pool.unsafe_ptr()),
     )
     var tangent = dense or backend.accepts_element_matrices()
+    var use_cached_matrices = (
+        tangent
+        and not cache.has_alternative_shells
+        and not cache.gpu_shells.active()
+        and len(cache.entries) >= 64
+    )
+    if use_cached_matrices:
+        cache.ensure_cached_shell_matrices()
+    var worker_plastic = List[UInt8](length=64 * 64, fill=0)
     var compute = _ShellComputeContext(
-        maps, data, unsafe_untrack(u.unsafe_ptr()), cache.concrete_banks()
+        maps,
+        data,
+        unsafe_untrack(u.unsafe_ptr()),
+        cache.concrete_banks(),
+        unsafe_untrack(worker_plastic.unsafe_ptr()),
+        use_cached_matrices,
+        unsafe_untrack(cache.cached_shell_tangents.unsafe_ptr()),
+        unsafe_untrack(cache.cached_shell_matrices.unsafe_ptr()),
+        unsafe_untrack(cache.cached_shell_valid.unsafe_ptr()),
     )
     # The result buffers keep their size from model build, so these stay valid.
     var scatter = _ShellScatterContext[S](
@@ -505,6 +555,8 @@ def _assemble_shell_soa[
         tangent,
         unsafe_untrack(Pointer(to=cache.work.matrices)),
         unsafe_untrack(Pointer(to=cache.elastic_matrices)),
+        use_cached_matrices,
+        unsafe_untrack(Pointer(to=cache.cached_shell_matrices)),
         unsafe_untrack(cache.work.forces.unsafe_ptr()),
         unsafe_untrack(F_int.unsafe_ptr()),
         unsafe_untrack(Pointer(to=K)),
@@ -576,6 +628,13 @@ def _assemble_shell_soa[
             _begin_shell_scatter[S, dense],
             _flush_shell_scatter[S, dense],
         ](compute, scatter, length, timed)
+    var any_plastic = False
+    for lane in range(64):
+        if worker_plastic[lane * 64] != 0:
+            any_plastic = True
+    cache.concrete_s_yielded_in_sweep = (
+        any_plastic or cache.gpu_shells.active() or cache.has_alternative_shells
+    )
     if timed:
         # Compute is the rest of the sweep: computing, and waiting for workers.
         # A pipelined sweep overlaps most of its scatter with that compute.

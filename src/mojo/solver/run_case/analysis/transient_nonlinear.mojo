@@ -91,6 +91,8 @@ from solver.assembly.frame3d_scratch import (
     reset_frame3d_assembly_scratch,
 )
 from solver.assembly.surface_cache import SurfaceAssemblyCache
+from solver.assembly.shell_cache import ShellAssemblyCache
+from sections.shell_rebar_bank import ShellRebarKind
 from elements.quad_up import QuadUPVector
 from solver.assembly.frame2d_scratch import Frame2dAssemblyScratch
 from solver.assembly.stiffness_internal_frame2d import _assemble_frame2d_native_soa_indices
@@ -450,6 +452,7 @@ def _transient_residual(
     integration: TransientIntegrator,
     force_only: Bool = False,
     capture_predictor: Bool = False,
+    skip_residual: Bool = False,
 ) raises:
     """R_f at the current trial state.
 
@@ -610,6 +613,8 @@ def _transient_residual(
             material_dt,
             domain_time=t,
         )
+    if skip_residual:
+        return
     var controlled_v = assembly_state.adapter_trial_free_kinematics(free, v_trial, False)
     var controlled_a = assembly_state.adapter_trial_free_kinematics(free, a_trial, True)
     ref effective_v = controlled_v if len(controlled_v) else v_trial
@@ -1964,6 +1969,126 @@ def _filter_committed_links(mut mats: TransientSparseMatrices, tracked: Bool):
             mats.k_comm_damp[s] = (mats.k_comm_damp[s] - mats.k_link_all[s]) + 0.0
             mats.k_link_all[s] = 0.0
     mats.link_all_clean = True
+
+
+def _filter_committed_links_preserving_assembly(mut mats: TransientSparseMatrices, tracked: Bool):
+    """Form `k_comm_damp` from `mats.assembler.values` without copying 61 MB when tracked.
+
+    Swaps `k_comm_damp` with `assembler.values`, filters the sparse link slots in place,
+    and records the pre-filtered values so the next predictor can read `k_comm_damp` once
+    (or materialize `assembler.values` on demand for non-fast paths).
+    """
+    if not tracked:
+        mats.predictor_uses_comm_storage = False
+        copy_values(mats.k_comm, mats.assembler.values)
+        link_filtered_values(mats.k_comm_damp, mats.k_comm, mats.k_link_all, mats.k_link_rayleigh)
+        return
+    swap(mats.k_comm_damp, mats.assembler.values)
+    mats.predictor_link_slots.clear()
+    mats.predictor_link_full_values.clear()
+    for i in range(len(mats.assembler.tracked_elements)):
+        var e = mats.assembler.tracked_elements[i]
+        var first = mats.assembler.scatter.elem_slot_start[e]
+        var last = mats.assembler.scatter.elem_slot_start[e + 1]
+        for p in range(first, last):
+            var s = Int(mats.assembler.scatter.slots[p])
+            var old_val = mats.k_comm_damp[s]
+            var new_val = (old_val - mats.k_link_all[s]) + 0.0
+            if bitcast[DType.uint64](new_val) != bitcast[DType.uint64](old_val):
+                mats.predictor_link_slots.append(s)
+                mats.predictor_link_full_values.append(old_val)
+                mats.k_comm_damp[s] = new_val
+            mats.k_link_all[s] = 0.0
+    mats.link_all_clean = True
+    mats.predictor_uses_comm_storage = True
+
+
+@always_inline
+def _adaptive_gmres_tol(test_mode: Int, attempt_tol: Float64) -> Float64:
+    if (
+        test_mode == NonlinearTestTypeTag.NormDispIncr
+        or test_mode == NonlinearTestTypeTag.MaxDispIncr
+        or test_mode == NonlinearTestTypeTag.RelativeNormDispIncr
+        or test_mode == NonlinearTestTypeTag.RelativeTotalNormDispIncr
+    ):
+        return max(1.0e-11, min(1.0e-7, attempt_tol * 1.0e-4))
+    return max(1.0e-11, min(1.0e-9, attempt_tol * 1.0e-3))
+
+
+def _whole_predictor_shells_eligible(model: AssemblyModel, cache: ShellAssemblyCache) -> Bool:
+    if (
+        cache.has_alternative_shells
+        or len(cache.thermal_elements) != 0
+        or cache.gpu_shells.active()
+        or cache.gpu_shells.pending
+    ):
+        return False
+    ref sections = model.layered_shell_section_defs
+    ref defs = model.uniaxial_defs
+    for e in model.shell_elem_indices:
+        ref entry = cache.entries[cache.entry_by_element[e]]
+        if entry.section < 0:
+            continue
+        ref sec = sections[entry.section]
+        if not sec.batch or len(sec.j2_layers) != 0:
+            return False
+        for r in range(len(sec.rebars)):
+            ref layer = sec.rebars[r]
+            if layer.thermal:
+                return False
+            ref mat_def = defs[layer.definition]
+            if mat_def.mat_type == UniMaterialTypeTag.Steel02 and mat_def.p10 != 0.0:
+                return False
+        var rebar_total = 4 * len(sec.rebars)
+        for i in range(rebar_total):
+            if cache.rebars.points[entry.state_offset + i].kind == ShellRebarKind.Generic:
+                return False
+    return True
+
+
+def _whole_predictor_all_captured_valid(
+    frame_scratch: Frame3dAssemblyScratch,
+    assembly_scratch: AssemblyScratch,
+    shell_cache: ShellAssemblyCache,
+    frame_count: Int,
+    truss_count: Int,
+) -> Bool:
+    if shell_cache.concrete_s_yielded_in_sweep:
+        return False
+    if len(frame_scratch.predictor_valid) != frame_count:
+        return False
+    for i in range(frame_count):
+        if not frame_scratch.predictor_valid[i]:
+            return False
+    if len(assembly_scratch.predictor_trusses) != truss_count:
+        return False
+    for i in range(truss_count):
+        if not assembly_scratch.predictor_trusses[i].valid:
+            return False
+    return True
+
+
+def _whole_predictor_trusses_match(
+    model: AssemblyModel,
+    state: AssemblyState,
+    assembly_scratch: AssemblyScratch,
+) -> Bool:
+    ref truss_indices = model.truss_elem_indices
+    if len(assembly_scratch.predictor_trusses) != len(truss_indices):
+        return False
+    for idx in range(len(truss_indices)):
+        var e = truss_indices[idx]
+        var state_index = model.elem_uniaxial_state_ids[model.elem_uniaxial_offsets[e]]
+        ref mat_state = state.uniaxial_states[state_index]
+        ref prev = assembly_scratch.predictor_trusses[idx]
+        if (
+            not prev.valid
+            or bitcast[DType.uint64](prev.response[0]) != bitcast[DType.uint64](mat_state.eps_t)
+            or bitcast[DType.uint64](prev.response[1]) != bitcast[DType.uint64](mat_state.sig_t)
+            or bitcast[DType.uint64](prev.response[2]) != bitcast[DType.uint64](mat_state.tangent_t)
+        ):
+            return False
+    return True
 
 
 def _apply_rayleigh_support_adjustment(mut tangent: List[Float64], adjustment: List[Float64]):
@@ -3858,6 +3983,82 @@ def run_transient_nonlinear(
         and not has_element_recorders
         and prepare_predictor_frames(model.assembly, domain.assembly, force_beam_column3d_scratch)
     )
+    var all_frames_predictor_eligible = cache_predictor and len(
+        force_beam_column3d_scratch.predictor_frames
+    ) == len(model.assembly.frame3d_elem_indices)
+    if all_frames_predictor_eligible:
+        for i in range(len(force_beam_column3d_scratch.predictor_frames)):
+            if not force_beam_column3d_scratch.predictor_frames[i].eligible:
+                all_frames_predictor_eligible = False
+                break
+    var whole_predictor_model_eligible = (
+        all_frames_predictor_eligible
+        and len(model.assembly.typed_elements)
+        == len(model.assembly.frame3d_elem_indices)
+        + len(model.assembly.truss_elem_indices)
+        + len(model.assembly.shell_elem_indices)
+        and len(frame2d_elem_indices) == 0
+        and len(quad_elem_indices) == 0
+        and len(shell_cache.continuum.entries) == 0
+        and not shell_cache.has_viscous_j2
+        and not has_zero_length_dampers
+        and not has_coupled_elements
+        and not has_boundary_dynamics
+        and not has_inerter_pdelta
+        and not has_linear_material_damping
+        and not has_trial_material_damping
+        and not use_penalty
+        and len(mats.supports.dofs) == 0
+        and not (element_rayleigh[0] or element_rayleigh[2])
+        and not local_frame_newmark
+        and len(mats.ssp_quad_up_rayleigh.values) == 0
+        and len(rayleigh_wall_indices) == 0
+        and len(mats.updating_shell_masses) == 0
+        and len(mats.asd_initial_tangents) == 0
+        and len(mats.asd_t3_initial_tangents) == 0
+        and len(matrix_link_pdelta) == 0
+        and not mats.use_current_k_damp
+        and len(slave_displacements) == 0
+        and not domain.assembly.gpu_fibers.batches
+        and not domain.assembly.gpu_fibers.pending
+        and _whole_predictor_shells_eligible(model.assembly, shell_cache.shell)
+    )
+    backend.symmetric_tangents = whole_predictor_model_eligible
+    var enable_predictor_tangent_reuse = getenv("STRUT_PREDICTOR_TANGENT_REUSE") != "0"
+    var predictor_shell_force_only = getenv("STRUT_PREDICTOR_SHELL_FORCE") == "1"
+    var enable_skip_commit_residual = getenv("STRUT_SKIP_COMMIT_RESIDUAL") != "0"
+    var env_fp32_reuse = getenv("STRUT_LDLT_FP32_REUSE")
+    # 0 = off, 1 = forced on, 2 = auto on large supernodal SparseSYM models.
+    var fp32_gmres_mode = 2
+    if env_fp32_reuse == "0":
+        fp32_gmres_mode = 0
+    elif env_fp32_reuse == "1":
+        fp32_gmres_mode = 1
+    var fp32_explicit_iters = 0
+    var env_fp32_iters = getenv("STRUT_LDLT_FP32_MAX_ITERS")
+    if env_fp32_iters != "":
+        try:
+            var parsed_iters = atol(env_fp32_iters)
+            if 1 <= parsed_iters <= 32:
+                fp32_explicit_iters = parsed_iters
+        except:
+            pass
+    var fp32_explicit_tol = 0.0
+    var env_fp32_tol = getenv("STRUT_LDLT_FP32_TOL")
+    if env_fp32_tol != "":
+        try:
+            var parsed_tol = atof(env_fp32_tol)
+            if parsed_tol > 0.0:
+                fp32_explicit_tol = parsed_tol
+        except:
+            pass
+    var predictor_tangent_ready = False
+    var predictor_tangent_reused_count = 0
+    var concrete_s_yielded_steps = 0
+    var fp32_gmres_reused = 0
+    var fp32_gmres_refactors = 0
+    var fp32_gmres_total_iters = 0
+    var fp32_gmres_fallback_iters = 0
     var predictor_ready = False
     var line_search_moved = False
     var step_limit = steps
@@ -3871,6 +4072,7 @@ def run_transient_nonlinear(
             slave.begin_step(u, mpc_row_offsets[slave.dof], mpc_dof_pool)
         if dt != next_dt:
             dt = next_dt
+            backend.sparse_ldlt.invalidate_fp32_factor()
             integration.dt = dt
             if integration.is_multistep():
                 integration.same_dt_steps = 0
@@ -4087,6 +4289,8 @@ def run_transient_nonlinear(
             force_beam_column3d_scratch.begin_attempt()
             if attempt > 0:
                 predictor_ready = False
+                predictor_tangent_ready = False
+                mats.predictor_uses_comm_storage = False
                 domain.revert_surface_and_transformation()
                 domain.restore_reduced_step_displacement(step_base, u_f, free_count)
                 _scatter_free_vector_to_full(free, u_f, u)
@@ -4365,8 +4569,43 @@ def run_transient_nonlinear(
                 )
                 # The retained result is eligible only at this first sweep.
                 predictor_ready = False
+                var reuse_whole_tangent = (
+                    reuse_predictor
+                    and predictor_tangent_ready
+                    and _whole_predictor_trusses_match(
+                        model.assembly, domain.assembly, assembly_scratch
+                    )
+                )
+                predictor_tangent_ready = False
+                if not reuse_whole_tangent:
+                    mats.predictor_uses_comm_storage = False
                 if assembled_at_trial:
                     assembled_at_trial = False
+                elif reuse_whole_tangent:
+                    predictor_tangent_reused_count += 1
+                    if predictor_shell_force_only:
+                        var force_only_sink = NullMatrixSink()
+                        assemble_global_stiffness_and_internal_native_soa(
+                            model.assembly,
+                            domain.assembly,
+                            profile,
+                            active_element_load_state,
+                            elem_dof_offsets,
+                            elem_free_pool,
+                            frame2d_elem_indices,
+                            quad_elem_indices,
+                            1.0,
+                            u,
+                            force_beam_column2d_scratch,
+                            force_beam_column3d_scratch,
+                            assembly_scratch,
+                            force_only_sink,
+                            F_int,
+                            v,
+                            material_dt,
+                            domain_time=t,
+                            reuse_predictor=True,
+                        )
                 elif skip_tangent_assembly:
                     var force_only_sink = NullMatrixSink()
                     assemble_global_stiffness_and_internal_native_soa(
@@ -4454,6 +4693,8 @@ def run_transient_nonlinear(
                     profile.close(PROFILE_FRAME_CONSTRAINTS)
                 reaction_internal_current = True
                 if mats.use_current_k_damp:
+                    if mats.predictor_uses_comm_storage:
+                        mats.materialize_predictor_assembly()
                     mats.support_k_current = mats.assembler.support_values.copy()
                     if need_link_rayleigh_filter:
                         var support_adjustment = _assemble_link_filter_pair(
@@ -4499,6 +4740,8 @@ def run_transient_nonlinear(
                         if acceleration_tangent == NewtonTangent.Initial:
                             copy_values(mats.k_tangent, acceleration_initial)
                         elif not use_assembled_tangent:
+                            if mats.predictor_uses_comm_storage:
+                                mats.materialize_predictor_assembly()
                             copy_values(mats.k_tangent, mats.assembler.values)
                         if is_weighted_newton(attempt_algorithm_tag):
                             var weights = acceleration_options.tangent_weights(iteration)
@@ -4518,6 +4761,8 @@ def run_transient_nonlinear(
                         k_eff_factored = False
                 elif attempt_algorithm_mode == NonlinearAlgorithmMode.ModifiedNewton:
                     if not tangent_initialized:
+                        if mats.predictor_uses_comm_storage:
+                            mats.materialize_predictor_assembly()
                         copy_values(mats.k_tangent, mats.assembler.values)
                         if attempt_algorithm_tag == AnalysisAlgorithmTag.ModifiedNewtonHall:
                             apply_tangent_weights(
@@ -4915,44 +5160,92 @@ def run_transient_nonlinear(
                         unsafe_untrack(R_f.unsafe_ptr()), free_count, False
                     )
                     var request = unsafe_untrack(Pointer(to=first_rhs))
-                    if source_ordered:
-                        if not try_factorize_pattern(
-                            backend,
-                            mats.pattern,
-                            mats.k_effective,
-                            runtime_metrics,
-                            request,
-                        ):
-                            break
-                    elif use_assembled_tangent:
-                        if not mats.factorize_assembled_effective(
-                            backend,
-                            tangent_a,
-                            tangent_v,
-                            has_zero_length_dampers,
-                            runtime_metrics,
-                            tangent_u,
-                            request,
-                        ):
-                            break
-                    elif not is_kr_alpha:
-                        if not mats.factorize_effective(
-                            backend,
-                            tangent_a,
-                            tangent_v,
-                            has_zero_length_dampers,
-                            runtime_metrics,
-                            tangent_u,
-                            request,
-                        ):
-                            break
-                    elif not backend.factorized and not try_factorize_loaded(
-                        backend, runtime_metrics
+                    var use_fp32_gmres = False
+                    if (
+                        fp32_gmres_mode != 0
+                        and use_assembled_tangent
+                        and not source_ordered
+                        and backend.system_tag == AnalysisSystemTag.SparseSYM
+                        and attempt == 0
                     ):
-                        break
-                    k_eff_initialized = True
-                    k_eff_factored = True
-                    solve(backend, R_f, du_f, first_rhs.forwarded)
+                        if fp32_gmres_mode == 1:
+                            use_fp32_gmres = True
+                        elif not backend.sparse_ldlt.uses_gpu() and free_count >= 10_000:
+                            var f_flops = backend.sparse_ldlt.factor_flops()
+                            var f_nnz = backend.sparse_ldlt.factor_nnz()
+                            use_fp32_gmres = f_flops >= 1_000_000_000 and f_flops >= 40 * f_nnz
+                    if use_fp32_gmres:
+                        var solve_tol = (
+                            fp32_explicit_tol if fp32_explicit_tol
+                            > 0.0 else _adaptive_gmres_tol(attempt_test_mode, attempt_tol)
+                        )
+                        var solve_max_iters = fp32_explicit_iters if fp32_explicit_iters > 0 else (
+                            10 if solve_tol >= 1.0e-9 else 12
+                        )
+                        var gmres_status = mats.solve_assembled_effective_gmres_fp32(
+                            backend,
+                            tangent_a,
+                            tangent_v,
+                            has_zero_length_dampers,
+                            runtime_metrics,
+                            tangent_u,
+                            R_f,
+                            du_f,
+                            request,
+                            solve_max_iters,
+                            solve_tol,
+                        )
+                        if not gmres_status[0]:
+                            break
+                        if gmres_status[1]:
+                            fp32_gmres_reused += 1
+                            fp32_gmres_total_iters += gmres_status[2]
+                        else:
+                            fp32_gmres_refactors += 1
+                            fp32_gmres_fallback_iters += gmres_status[2]
+                        k_eff_initialized = True
+                        k_eff_factored = True
+                        mats.predictor_uses_comm_storage = False
+                    else:
+                        if source_ordered:
+                            if not try_factorize_pattern(
+                                backend,
+                                mats.pattern,
+                                mats.k_effective,
+                                runtime_metrics,
+                                request,
+                            ):
+                                break
+                        elif use_assembled_tangent:
+                            if not mats.factorize_assembled_effective(
+                                backend,
+                                tangent_a,
+                                tangent_v,
+                                has_zero_length_dampers,
+                                runtime_metrics,
+                                tangent_u,
+                                request,
+                            ):
+                                break
+                        elif not is_kr_alpha:
+                            if not mats.factorize_effective(
+                                backend,
+                                tangent_a,
+                                tangent_v,
+                                has_zero_length_dampers,
+                                runtime_metrics,
+                                tangent_u,
+                                request,
+                            ):
+                                break
+                        elif not backend.factorized and not try_factorize_loaded(
+                            backend, runtime_metrics
+                        ):
+                            break
+                        k_eff_initialized = True
+                        k_eff_factored = True
+                        mats.predictor_uses_comm_storage = False
+                        solve(backend, R_f, du_f, first_rhs.forwarded)
                     profile.close_together(PROFILE_FRAME_FACTORIZE, PROFILE_FRAME_SOLVE_NONLINEAR)
                 else:
                     var fac_start_us = profile.elapsed_us()
@@ -5176,7 +5469,26 @@ def run_transient_nonlinear(
                             runtime_metrics.transient_update_tangent_sweeps += 1
                         else:
                             runtime_metrics.transient_update_force_sweeps += 1
-                    var s0 = -dot_float64_contiguous(du_f, R_f, free_count)
+                    var skip_commit_residual = (
+                        commits_update
+                        and enable_skip_commit_residual
+                        and not session.enabled
+                        and not check_updated_residual
+                        and not check_bfgs_residual
+                        and not integration.endpoint_weighted
+                        and not mats.local_quad_newmark
+                        and len(mats.force_beam_committed_tangent) == 0
+                        and len(mats.source_ordered_elements) == 0
+                        and len(mats.updating_shell_masses) == 0
+                        and len(mats.asd_initial_tangents) == 0
+                        and len(mats.asd_t3_initial_tangents) == 0
+                        and len(mats.ssp_quad_up_rayleigh.values) == 0
+                        and not has_zero_length_dampers
+                        and len(matrix_link_pdelta) == 0
+                    )
+                    var s0 = 0.0 if skip_commit_residual else -dot_float64_contiguous(
+                        du_f, R_f, free_count
+                    )
                     predictor_captured = (
                         cache_predictor and commits_update and not updated_force_only
                     )
@@ -5231,6 +5543,7 @@ def run_transient_nonlinear(
                         integration,
                         force_only=updated_force_only,
                         capture_predictor=predictor_captured,
+                        skip_residual=skip_commit_residual,
                     )
                     if (
                         force_beam_column3d_scratch.compatibility_failed()
@@ -5242,14 +5555,18 @@ def run_transient_nonlinear(
                     reaction_probe_current = (
                         can_record_trial_reactions and not reuse_updated_assembly
                     )
-                    var search = LineSearch(
-                        attempt_line_search,
-                        line_search
+                    var need_ls = (
+                        not skip_commit_residual
+                        and line_search
                         and line_search_required(
                             attempt_test_mode, test_options, du_f, R_f, free_count, attempt_tol
-                        ),
+                        )
+                    )
+                    var search = LineSearch(
+                        attempt_line_search,
+                        need_ls,
                         s0,
-                        -dot_float64_contiguous(du_f, R_f, free_count),
+                        -dot_float64_contiguous(du_f, R_f, free_count) if need_ls else 0.0,
                     )
                     var moved = False
                     while True:
@@ -5629,6 +5946,8 @@ def run_transient_nonlinear(
                     )
                 domain.restore_element_step_base(step_base)
                 predictor_ready = False
+                predictor_tangent_ready = False
+                mats.predictor_uses_comm_storage = False
                 domain.revert_element_trials()
                 if adaptive and dt > analysis.variable_time_step.value().minimum:
                     next_dt = analysis.variable_time_step.value().next_step(
@@ -5654,8 +5973,23 @@ def run_transient_nonlinear(
 
         if explicit_difference:
             integration.commit(u_n, v_n, a_n, u_f, v_trial, a_trial)
+        var keep_predictor_tangent = False
         if accepted_sweep.needed:
             reaction_internal_current = True
+            if shell_cache.shell.concrete_s_yielded_in_sweep:
+                concrete_s_yielded_steps += 1
+            keep_predictor_tangent = (
+                predictor_captured
+                and whole_predictor_model_eligible
+                and enable_predictor_tangent_reuse
+                and _whole_predictor_all_captured_valid(
+                    force_beam_column3d_scratch,
+                    assembly_scratch,
+                    shell_cache.shell,
+                    len(model.assembly.frame3d_elem_indices),
+                    len(model.assembly.truss_elem_indices),
+                )
+            )
             if need_comm_tangent:
                 if element_rayleigh[2]:
                     _add_element_rayleigh_tangents(
@@ -5672,44 +6006,70 @@ def run_transient_nonlinear(
                         mats.force_beam_committed_tangent,
                         force_beam_column2d_scratch.newmark_tangent,
                     )
-                # This sweep is complete. With committed damping enabled the
-                # next iteration always assembles a fresh tangent.
-                swap(mats.k_comm, mats.assembler.values)
-                mats.support_k_comm = mats.assembler.support_values.copy()
-                mats.ssp_quad_up_rayleigh.capture_committed(
-                    mats.assembler, shell_cache, elem_dof_offsets, elem_free_pool
-                )
-                _restore_asd_committed_rayleigh(
-                    mats, shell_cache, shell_elem_indices, elem_dof_offsets, elem_free_pool
-                )
-                replace_wall3d_rayleigh(
-                    mats,
-                    typed_elements,
-                    rayleigh_wall_indices,
-                    elem_dof_offsets,
-                    elem_free_pool,
-                    u,
-                    uniaxial_defs,
-                    uniaxial_state_defs,
-                    uniaxial_states,
-                    elem_uniaxial_offsets,
-                    elem_uniaxial_state_ids,
-                    shell_cache.shell,
-                    False,
-                )
-                if need_comm_damp_tangent:
-                    var track_links = _can_filter_committed_links_in_place(mats)
-                    var support_adjustment = _assemble_link_filter_pair(
-                        model.assembly,
-                        domain.assembly,
-                        mats,
-                        u,
-                        elem_free_pool,
-                        F_link_scratch,
-                        track_elements=track_links,
+                if keep_predictor_tangent:
+                    mats.support_k_comm = mats.assembler.support_values.copy()
+                    if need_comm_damp_tangent:
+                        var track_links = _can_filter_committed_links_in_place(mats)
+                        var support_adjustment = _assemble_link_filter_pair(
+                            model.assembly,
+                            domain.assembly,
+                            mats,
+                            u,
+                            elem_free_pool,
+                            F_link_scratch,
+                            track_elements=track_links,
+                        )
+                        _filter_committed_links_preserving_assembly(mats, track_links)
+                        _apply_rayleigh_support_adjustment(mats.support_k_comm, support_adjustment)
+                    else:
+                        if len(mats.k_comm) == len(mats.assembler.values):
+                            swap(mats.k_comm, mats.assembler.values)
+                            mats.predictor_link_slots.clear()
+                            mats.predictor_link_full_values.clear()
+                            mats.predictor_uses_comm_storage = True
+                        else:
+                            mats.predictor_uses_comm_storage = False
+                            copy_values(mats.k_comm, mats.assembler.values)
+                else:
+                    mats.predictor_uses_comm_storage = False
+                    # This sweep is complete. With committed damping enabled the
+                    # next iteration always assembles a fresh tangent.
+                    swap(mats.k_comm, mats.assembler.values)
+                    mats.support_k_comm = mats.assembler.support_values.copy()
+                    mats.ssp_quad_up_rayleigh.capture_committed(
+                        mats.assembler, shell_cache, elem_dof_offsets, elem_free_pool
                     )
-                    _filter_committed_links(mats, track_links)
-                    _apply_rayleigh_support_adjustment(mats.support_k_comm, support_adjustment)
+                    _restore_asd_committed_rayleigh(
+                        mats, shell_cache, shell_elem_indices, elem_dof_offsets, elem_free_pool
+                    )
+                    replace_wall3d_rayleigh(
+                        mats,
+                        typed_elements,
+                        rayleigh_wall_indices,
+                        elem_dof_offsets,
+                        elem_free_pool,
+                        u,
+                        uniaxial_defs,
+                        uniaxial_state_defs,
+                        uniaxial_states,
+                        elem_uniaxial_offsets,
+                        elem_uniaxial_state_ids,
+                        shell_cache.shell,
+                        False,
+                    )
+                    if need_comm_damp_tangent:
+                        var track_links = _can_filter_committed_links_in_place(mats)
+                        var support_adjustment = _assemble_link_filter_pair(
+                            model.assembly,
+                            domain.assembly,
+                            mats,
+                            u,
+                            elem_free_pool,
+                            F_link_scratch,
+                            track_elements=track_links,
+                        )
+                        _filter_committed_links(mats, track_links)
+                        _apply_rayleigh_support_adjustment(mats.support_k_comm, support_adjustment)
         profile.open(PROFILE_FRAME_UNIAXIAL_COMMIT_ALL)
         if len(mats.updating_shell_masses) > 0:
             _update_nonlinear_shell_mass(mats, shell_cache, u)
@@ -5776,6 +6136,7 @@ def run_transient_nonlinear(
 
         domain.commit_transient(model, active_element_load_state, t, dt)
         predictor_ready = predictor_captured
+        predictor_tangent_ready = keep_predictor_tangent
         profile.close(PROFILE_FRAME_UNIAXIAL_COMMIT_ALL)
         domain.sync_committed_2d_beam_displacements(
             model.assembly, force_beam_column2d_scratch.u_local
@@ -5809,6 +6170,8 @@ def run_transient_nonlinear(
         var use_probe_for_reaction = reaction_probe_current and not use_solver_internal_for_reaction
         if record_reactions and not use_solver_internal_for_reaction and not use_probe_for_reaction:
             predictor_ready = False
+            predictor_tangent_ready = False
+            mats.predictor_uses_comm_storage = False
             F_int_reaction = assemble_internal_forces_typed_soa(
                 model.assembly,
                 domain.assembly,
@@ -5934,6 +6297,23 @@ def run_transient_nonlinear(
     if explicit_difference and integration.same_dt_steps > 0:
         swap(transient_state.explicit_half_velocity, integration.v_previous)
     domain.set_asd_t3_damping_step(t, 0.0, time_series, time_series_values, time_series_times)
+    if getenv("STRUT_VERBOSE") == "1":
+        print(
+            "transient perf: whole_eligible=",
+            whole_predictor_model_eligible,
+            " predictor_tangent_reused=",
+            predictor_tangent_reused_count,
+            " concrete_s_yielded=",
+            concrete_s_yielded_steps,
+            " fp32_gmres_reused=",
+            fp32_gmres_reused,
+            " fp32_gmres_refactors=",
+            fp32_gmres_refactors,
+            " fp32_gmres_iters=",
+            fp32_gmres_total_iters,
+            " fp32_fallback_iters=",
+            fp32_gmres_fallback_iters,
+        )
     collect_linear_solver_stats(backend, runtime_metrics)
     session.band_general_expect_pivot = backend.band_general_expect_pivot
     if primary_factor_once:
