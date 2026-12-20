@@ -216,8 +216,15 @@ export function mountTransport(root, app) {
       "Relative displacement. Subtract the final static displacement to show movement during the transient analysis.",
     onChange: (subtractGravity) => app.setView({ deformation: { subtractGravity } }),
   });
-  function paintGravity() {
-    const disabled = app.screenField().gravityFrame == null;
+  let displayedScale: number | undefined;
+  function paintScale(field, mode) {
+    if (document.activeElement === scale.input || scale.el.classList.contains("is-scrubbing")) return;
+    const value = mode === "custom" ? app.getState().view.deformation.value : field.scale;
+    scale.update({ value, unit: mode === "auto" ? "auto" : undefined, step: stepFor(value) });
+    displayedScale = value;
+  }
+  function paintGravity(field) {
+    const disabled = field.gravityFrame == null;
     if (gravity.el.disabled !== disabled) gravity.update({ disabled });
   }
   const rangeOptions = (narrow) => [
@@ -369,7 +376,10 @@ export function mountTransport(root, app) {
     }
   }
   function onHead(head) {
-    paintGravity();
+    const field = app.screenField();
+    paintGravity(field);
+    if (field.scale !== displayedScale && app.getState().view.deformation.mode === "auto")
+      paintScale(field, "auto");
     const k = displayed(head);
     if (k !== shownK) {
       shownK = k;
@@ -399,7 +409,7 @@ export function mountTransport(root, app) {
     }
     // Show the spinner once a frame has been loading for a moment, and keep it a moment after, so
     // playback that keeps buffering shows it steadily instead of flashing it on every frame.
-    const waiting = head.buffering;
+    const waiting = head.buffering || field.bufferingGravity;
     if (waiting !== buffering) {
       buffering = waiting;
       clearTimeout(bufferTimer);
@@ -692,9 +702,7 @@ export function mountTransport(root, app) {
     });
     const field = app.screenField();
     const mode = view.deformation.mode;
-    const value = mode === "custom" ? view.deformation.value : field.scale;
-    if (document.activeElement !== scale.input && !scale.el.classList.contains("is-scrubbing"))
-      scale.update({ value, unit: mode === "auto" ? "auto" : undefined, step: stepFor(value) });
+    paintScale(field, mode);
     const shown = s.run.count > s.run.firstFrame || s.modes.active != null;
     scale.update({ disabled: !shown });
     scaleMore.update({ disabled: !shown });

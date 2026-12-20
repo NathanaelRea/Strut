@@ -76,6 +76,18 @@ class DomainHistory(unittest.TestCase):
         run.emit(Frame(0.5, values))
         run.emit(CaptureRow("nodeDisplacement", 0, 0.5, values))
 
+    def test_relative_peaks_use_reference_and_only_requested_frames(self):
+        run = self.new_run(self.workspace())
+        self.domain(run, 1)
+        run.emit(Frame(1, pack("<3f", -1, 0, 0)))
+        run.emit(Frame(2, pack("<3f", 1, 3, -4)))
+        self.assertEqual(run.relative_peaks(0, 1, 1), [2, 0, 0, 2])
+        self.assertEqual(run.relative_peaks(0, 1, 2), [2, 3, 4, 5])
+        self.assertEqual(run.relative_peaks(0, 2, 1), [0, 3, 4, 5])
+        self.domain(run, 2)
+        with self.assertRaises(ValueError):
+            run.relative_peaks(0, 1, 1)
+
     def assert_domain(self, workspace, row, index):
         domain = workspace.run(row["runId"])
         self.assertEqual(row["parentRunId"], "parent")

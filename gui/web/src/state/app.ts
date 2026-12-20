@@ -601,7 +601,40 @@ export function createApp(
 
   // Keep the reference resident even when streaming displaces it from the frame LRU.
   let gravity: { index: number; data: Float32Array | null } | null = null;
-  let relative: { raw: Float32Array; disp: Float32Array; peak: number } | null = null;
+  let relative: { raw: Float32Array; disp: Float32Array; peaks: number[] } | null = null;
+  // One incremental reduction per uninterrupted transient sequence. Keep all
+  // four extrema, including unvisited frames, without filling the frame LRU.
+  const relativeRanges = new Map<number, { next: number; peaks: number[]; pending: boolean }>();
+  function relativePeaks(reference: number, current: number[]) {
+    let range = relativeRanges.get(reference);
+    if (!range) {
+      range = { next: reference + 1, peaks: [0, 0, 0, 0], pending: false };
+      relativeRanges.set(reference, range);
+    }
+    const { id, calls, count } = state.run;
+    let i = calls.length - 1;
+    while (i > 0 && calls[i].gravityFrame !== reference) i--;
+    const last = calls[i];
+    const end = last.rc == null ? count : Math.min(count, last.endFrame);
+    if (!range.pending && end > range.next) {
+      range.pending = true;
+      void api.relativePeaks(id, reference, range.next, end - range.next).then(
+        (peaks) => {
+          if (relativeRanges.get(reference) !== range) return;
+          range.pending = false;
+          range.next = end;
+          for (let i = 0; i < 4; i++) range.peaks[i] = Math.max(range.peaks[i], peaks[i]);
+          emit(head, true);
+        },
+        () => {
+          // Keep the observed peaks and retry on the next playback update.
+          range.pending = false;
+        },
+      );
+    }
+    for (let i = 0; i < 4; i++) range.peaks[i] = Math.max(range.peaks[i], current[i]);
+    return range.peaks;
+  }
   function gravityFrame(index: number) {
     const { calls, firstFrame } = state.run;
     const reference = callAt(calls, index)?.gravityFrame;
@@ -614,7 +647,11 @@ export function createApp(
     gravity = request;
     if (!request.data)
       void ensure(index).then((data) => {
-        if (gravity !== request || !data) return;
+        if (gravity !== request) return;
+        if (!data) {
+          gravity = null;
+          return;
+        }
         request.data = data;
         emit(head, true);
       });
@@ -622,6 +659,7 @@ export function createApp(
   function relativeFrame(raw: Float32Array, base: Float32Array) {
     if (relative?.raw === raw) return relative;
     const disp = new Float32Array(raw.length);
+    const maxima = [0, 0, 0, 0];
     let peak2 = 0;
     for (let i = 0; i < raw.length; i += 3) {
       const x = raw[i] - base[i];
@@ -630,9 +668,13 @@ export function createApp(
       disp[i] = x;
       disp[i + 1] = y;
       disp[i + 2] = z;
+      maxima[0] = Math.max(maxima[0], Math.abs(x));
+      maxima[1] = Math.max(maxima[1], Math.abs(y));
+      maxima[2] = Math.max(maxima[2], Math.abs(z));
       peak2 = Math.max(peak2, x * x + y * y + z * z);
     }
-    relative = { raw, disp, peak: Math.sqrt(peak2) };
+    maxima[3] = Math.sqrt(peak2);
+    relative = { raw, disp, peaks: maxima };
     return relative;
   }
 
@@ -658,6 +700,7 @@ export function createApp(
     ranges.clear();
     bytes = 0;
     gravity = relative = null;
+    relativeRanges.clear();
     shown = field = null;
     frameError = null;
     playClock = lastTick = undefined;
@@ -2439,9 +2482,19 @@ export function createApp(
         peak = scalePeak = envelope.peak;
       }
       const reference = source === "frame" && view.resultMode === "step" ? gravityFrame(shown.index) : null;
+      let relativeMax = null;
       if (reference != null && view.deformation.subtractGravity) {
         loadGravity(reference);
-        if (gravity?.data) ({ disp, peak } = relativeFrame(disp, gravity.data));
+        if (gravity?.data) {
+          const delta = relativeFrame(disp, gravity.data);
+          disp = delta.disp;
+          peak = delta.peaks[3];
+          relativeMax = relativePeaks(reference, delta.peaks);
+          scalePeak = relativeMax[3];
+        } else {
+          source = "none";
+          disp = null;
+        }
       }
       const scale =
         view.deformation.mode === "custom"
@@ -2451,8 +2504,9 @@ export function createApp(
             : 1;
       const component = COMPONENTS.indexOf(view.colorBy);
       if (source === "envelope" && component >= 0) peak = envelope.components[component];
-      const runColorPeak =
-        (source === "frame" || source === "envelope") && component >= 0
+      const runColorPeak = relativeMax
+        ? relativeMax[component >= 0 ? component : 3]
+        : (source === "frame" || source === "envelope") && component >= 0
           ? (envelope?.components[component] ?? scalePeak)
           : scalePeak;
       const colorMax =
@@ -2475,6 +2529,7 @@ export function createApp(
       )
         field = {
           gravityFrame: reference,
+          bufferingGravity: reference != null && !disp,
           disp,
           scale,
           colorMax,

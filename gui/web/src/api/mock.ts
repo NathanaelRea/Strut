@@ -1700,6 +1700,26 @@ export function createMockApi({
         peaks: r.peaks.slice(from),
       };
     },
+    relativePeaks(id, reference, from, count) {
+      const r = run(id);
+      const peaks = [0, 0, 0, 0];
+      const base = motion(r.model, r.phases[reference]);
+      const a = new Float32Array(3),
+        b = new Float32Array(3);
+      for (let f = from; f < from + count; f++) {
+        const sample = motion(r.model, r.phases[f]);
+        for (const i of r.model.sampleIndices) {
+          base(i, a, 0);
+          sample(i, b, 0);
+          for (let k = 0; k < 3; k++) {
+            b[k] -= a[k];
+            peaks[k] = Math.max(peaks[k], Math.abs(b[k]));
+          }
+          peaks[3] = Math.max(peaks[3], Math.hypot(...b));
+        }
+      }
+      return peaks;
+    },
     framesData(id, from, count) {
       const r = run(id);
       from = Math.min(r.times.length, Math.max(from, r.firstFrame));

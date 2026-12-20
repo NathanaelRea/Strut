@@ -2197,6 +2197,36 @@ class Run:
                 "peaks": self.peaks[start:],
             }
 
+    def relative_peaks(self, reference, start, count):
+        """Reduce a newly captured range without transferring its frames to the UI."""
+        with self.condition:
+            if (
+                not self.frame_base <= reference < start
+                or count < 1
+                or start + count > self.frame_count
+            ):
+                raise ValueError("Invalid relative displacement frame range")
+            size = self.frame_width * 4
+            base = self.frame_base
+            stream = self.frame_path.open("rb")
+        # A run can keep appending frames while we scan this immutable prefix.
+        with stream:
+            stream.seek((reference - base) * size)
+            origin = stream.read(size)
+            stream.seek((start - base) * size)
+            px = py = pz = squared = 0.0
+            for _ in range(count):
+                row = stream.read(size)
+                if len(row) != size or len(origin) != size:
+                    raise ValueError("Incomplete displacement frame")
+                for (x, y, z), (u, v, w) in zip(
+                    XYZ.iter_unpack(row), XYZ.iter_unpack(origin)
+                ):
+                    x, y, z = x - u, y - v, z - w
+                    px, py, pz = max(px, abs(x)), max(py, abs(y)), max(pz, abs(z))
+                    squared = max(squared, x * x + y * y + z * z)
+        return [px, py, pz, sqrt(squared)]
+
     def read_frame_data(self, start, count):
         with self.condition:
             start = min(max(start, self.frame_base), self.frame_count)

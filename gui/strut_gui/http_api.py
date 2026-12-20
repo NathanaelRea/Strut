@@ -325,6 +325,8 @@ def make_server(workspace: Workspace, web_root, port, *, entry=None):
                     return run.reactions()
                 if resource == ["frames", "meta"]:
                     return run.read_frame_meta(since)
+                if resource == ["frames", "relative-peaks"]:
+                    return run.relative_peaks(frame, start, count)
                 if resource == ["frames", "data"]:
                     start = max(0, int(query.get("from", ["0"])[0]))
                     count = max(0, int(query.get("count", ["1"])[0]))

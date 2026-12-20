@@ -183,7 +183,7 @@ export function statusText(s, head, field, modes) {
   } else if (field.source === "frame" && head.frame >= 0) {
     parts.push(`Deformed ×${fmt(field.scale)}`);
   } else parts.push("Undeformed");
-  if (head.buffering) tone = "pending";
+  if (head.buffering || field.bufferingGravity) tone = "pending";
   if (run.status === "running" || run.status === "starting")
     tone = s.playback.mode === "follow-live" ? (tone ?? "running") : null;
   else if (run.status === "cancelled") tone = "cancelled";
