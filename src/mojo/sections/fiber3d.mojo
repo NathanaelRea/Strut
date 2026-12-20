@@ -64,6 +64,7 @@ from sections.fiber_kernels import (
     load_int32_ptr_contiguous_simd,
     store_int32_ptr_contiguous_simd,
 )
+from sections.steel02_simd import steel02_keeps_branch
 from solver.run_case.input_types import (
     FiberInput,
     FiberLayerInput,
@@ -1556,20 +1557,41 @@ def _fiber_section3d_runtime_apply_steel02_group_simd[
         var trial_eps = eps0_vec + z_vec * ky_vec - y_vec * kz_vec
 
         var old_eps = eps_c_ptr.unsafe_load[width=width, alignment=1](slot)
-        var old_sig = sig_c_ptr.unsafe_load[width=width, alignment=1](slot)
+        var old_kon = load_int32_ptr_contiguous_simd[width](kon_c_ptr, slot)
+        # Deferred history updates the committed arrays in place. A block
+        # whose lanes all stay on their branch changes only strain, stress
+        # and tangent, so it skips four history loads and eight stores.
+        var keeps_branch = False
+        comptime if defer_trial or commit_deferred:
+            keeps_branch = steel02_keeps_branch[width](
+                trial_eps, old_eps, old_kon, sigini, sigini_over_e0
+            )
+        var old_sig = SIMD[DType.float64, width](0.0)
+        var old_tangent = SIMD[DType.float64, width](0.0)
+        var old_epsmin = SIMD[DType.float64, width](0.0)
+        var old_epsmax = SIMD[DType.float64, width](0.0)
+        if not keeps_branch:
+            old_sig = sig_c_ptr.unsafe_load[width=width, alignment=1](slot)
+            old_tangent = tan_c_ptr.unsafe_load[width=width, alignment=1](slot)
+            old_epsmin = emin_c_ptr.unsafe_load[width=width, alignment=1](slot)
+            old_epsmax = emax_c_ptr.unsafe_load[width=width, alignment=1](slot)
+        comptime if commit_deferred and track_energy:
+            # The fiber work below still reads the committed stress.
+            if keeps_branch:
+                old_sig = sig_c_ptr.unsafe_load[width=width, alignment=1](slot)
         var step = _steel02_eval_simd_step[width](
             trial_eps,
             old_eps,
             old_sig,
-            tan_c_ptr.unsafe_load[width=width, alignment=1](slot),
-            emin_c_ptr.unsafe_load[width=width, alignment=1](slot),
-            emax_c_ptr.unsafe_load[width=width, alignment=1](slot),
+            old_tangent,
+            old_epsmin,
+            old_epsmax,
             epl_c_ptr.unsafe_load[width=width, alignment=1](slot),
             es0_c_ptr.unsafe_load[width=width, alignment=1](slot),
             ss0_c_ptr.unsafe_load[width=width, alignment=1](slot),
             er_c_ptr.unsafe_load[width=width, alignment=1](slot),
             sr_c_ptr.unsafe_load[width=width, alignment=1](slot),
-            load_int32_ptr_contiguous_simd[width](kon_c_ptr, slot),
+            old_kon,
             fy,
             e0,
             b,
@@ -1596,14 +1618,15 @@ def _fiber_section3d_runtime_apply_steel02_group_simd[
             eps_out_ptr.unsafe_store[width=width, alignment=1](slot, step[0])
             sig_out_ptr.unsafe_store[width=width, alignment=1](slot, step[1])
             tan_out_ptr.unsafe_store[width=width, alignment=1](slot, step[2])
-            emin_out_ptr.unsafe_store[width=width, alignment=1](slot, step[3])
-            emax_out_ptr.unsafe_store[width=width, alignment=1](slot, step[4])
-            epl_out_ptr.unsafe_store[width=width, alignment=1](slot, step[5])
-            es0_out_ptr.unsafe_store[width=width, alignment=1](slot, step[6])
-            ss0_out_ptr.unsafe_store[width=width, alignment=1](slot, step[7])
-            er_out_ptr.unsafe_store[width=width, alignment=1](slot, step[8])
-            sr_out_ptr.unsafe_store[width=width, alignment=1](slot, step[9])
-            store_int32_ptr_contiguous_simd[width](kon_out_ptr, slot, step[10])
+            if not keeps_branch:
+                emin_out_ptr.unsafe_store[width=width, alignment=1](slot, step[3])
+                emax_out_ptr.unsafe_store[width=width, alignment=1](slot, step[4])
+                epl_out_ptr.unsafe_store[width=width, alignment=1](slot, step[5])
+                es0_out_ptr.unsafe_store[width=width, alignment=1](slot, step[6])
+                ss0_out_ptr.unsafe_store[width=width, alignment=1](slot, step[7])
+                er_out_ptr.unsafe_store[width=width, alignment=1](slot, step[8])
+                sr_out_ptr.unsafe_store[width=width, alignment=1](slot, step[9])
+                store_int32_ptr_contiguous_simd[width](kon_out_ptr, slot, step[10])
 
         comptime if not commit_deferred:
             var fs = step[1] * area_vec

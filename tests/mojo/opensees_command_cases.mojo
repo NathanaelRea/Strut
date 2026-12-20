@@ -222,6 +222,8 @@ def test_commands_that_keep_deferred_load_queries() raises:
         "setNodeDisp",
         "setNodeVel",
         "setNodeAccel",
+        "test",
+        "algorithm",
     ]
     for name in keeps:
         assert_true(command_spec(name).keeps_load_queries(), name)
