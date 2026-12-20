@@ -209,6 +209,17 @@ export function mountTransport(root, app) {
       scaleMenu.open(scaleMore.el, "bottom-end");
     },
   });
+  const gravity = ui.createToggleButton({
+    label: "Δu",
+    pressed: true,
+    title:
+      "Relative displacement. Subtract the final static displacement to show movement during the transient analysis.",
+    onChange: (subtractGravity) => app.setView({ deformation: { subtractGravity } }),
+  });
+  function paintGravity() {
+    const disabled = app.screenField().gravityFrame == null;
+    if (gravity.el.disabled !== disabled) gravity.update({ disabled });
+  }
   const rangeOptions = (narrow) => [
     { value: "frame", label: narrow ? "Frame" : "Range: frame", detail: "this frame's peak" },
     { value: "run", label: narrow ? "Run" : "Range: run", detail: "peak over the run" },
@@ -252,7 +263,7 @@ export function mountTransport(root, app) {
       { type: "spacer" },
       optional(resultMode, 7),
       optional(component, 8),
-      optional(ui.h("span", { class: "tr-group" }, scale.el, scaleMore.el), 3),
+      optional(ui.h("span", { class: "tr-group" }, scale.el, scaleMore.el, gravity.el), 6),
       optional(ui.h("span", { class: "tr-group" }, range.el, rangeValue.el), 2),
     ],
   });
@@ -358,6 +369,7 @@ export function mountTransport(root, app) {
     }
   }
   function onHead(head) {
+    paintGravity();
     const k = displayed(head);
     if (k !== shownK) {
       shownK = k;
@@ -686,6 +698,7 @@ export function mountTransport(root, app) {
     const shown = s.run.count > s.run.firstFrame || s.modes.active != null;
     scale.update({ disabled: !shown });
     scaleMore.update({ disabled: !shown });
+    gravity.update({ pressed: view.deformation.subtractGravity, disabled: field.gravityFrame == null });
     scale.el.classList.toggle("is-auto", mode !== "custom");
     range.update({ value: view.legendRange.mode });
     if (rangeValue.el.hidden !== (view.legendRange.mode !== "custom"))

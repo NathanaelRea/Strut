@@ -420,14 +420,17 @@ def run(
     verbose=False,
     capture_on_error: bool = False,
     cwd: Path | None = None,
+    timeout: float | None = None,
 ) -> dict | None:
     """Run `cmd`; with `capture_on_error`, return the child's rusage summary."""
     if verbose:
         print("+", " ".join(cmd))
     if not capture_on_error:
-        subprocess.check_call(cmd, env=env, cwd=cwd)
+        subprocess.check_call(cmd, env=env, cwd=cwd, timeout=timeout)
         return None
-    proc = bench_metrics.run_child(cmd, env=env, cwd=cwd)
+    proc = bench_metrics.run_child(cmd, env=env, cwd=cwd, timeout=timeout)
+    if proc.timed_out:
+        raise TimeoutError(f"Solver exceeded the {timeout} s benchmark wall-time limit")
     if proc.returncode != 0:
         raise subprocess.CalledProcessError(
             proc.returncode,
@@ -2209,6 +2212,11 @@ def _prepare_benchmark_case(
         "case_file": str(source),
         "dofs": _case_free_dofs(data),
     }
+    if "benchmark_timeout_s" in data:
+        timeout = data["benchmark_timeout_s"]
+        if type(timeout) is not int or timeout <= 0:
+            raise ValueError("benchmark_timeout_s must be a positive integer")
+        entry["benchmark_timeout_s"] = timeout
     notes = (data.get("metadata") or {}).get("notes")
     if isinstance(notes, str) and notes:
         entry["notes"] = notes
@@ -2394,7 +2402,12 @@ def _run_benchmark_pass(
             trial_cmd = [*trial_cmd, "--profile", str(profile_path)]
         start = time.perf_counter()
         usage = run(
-            trial_cmd, env=env, verbose=verbose, capture_on_error=True, cwd=target
+            trial_cmd,
+            env=env,
+            verbose=verbose,
+            capture_on_error=True,
+            cwd=target,
+            timeout=entry.get("benchmark_timeout_s"),
         )
         wall_time = time.perf_counter() - start
 

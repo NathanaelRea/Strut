@@ -522,10 +522,9 @@ the script exits the analysis after a convergence failure.
 
 ### Large models
 
-The example suite tops out at a few hundred DOFs. Its fiber frames and soil
-columns thread, but nothing in it exercises sparse factorization at scale. Two
-kinds of generated input fill that gap. Build and time them separately
-from the examples.
+The [earthquake benchmarks](earthquakes/README.md) add an 11-second published
+slope, a scalable saturated embankment and a curved highway viaduct. Run
+these opt-in cases separately from the default example suite.
 
 **MegaTall building.** The headline benchmark uses 10 gravity steps and the
 first 400 earthquake steps, covering 8 s of shaking. Both engines use the

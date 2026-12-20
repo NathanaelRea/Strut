@@ -334,7 +334,7 @@ export function createApp(
     view: {
       resultMode,
       colorBy: COLORS.includes(colorBy) ? colorBy : "magnitude",
-      deformation: { mode: "auto", value: 1 },
+      deformation: { mode: "auto", value: 1, subtractGravity: true },
       legendRange: { mode: "run", value: 1 },
       style: "both",
       solids: null as boolean | null,
@@ -599,6 +599,43 @@ export function createApp(
     return call && (call.rc == null || call.endFrame == null || index < call.endFrame) ? call : null;
   }
 
+  // Keep the reference resident even when streaming displaces it from the frame LRU.
+  let gravity: { index: number; data: Float32Array | null } | null = null;
+  let relative: { raw: Float32Array; disp: Float32Array; peak: number } | null = null;
+  function gravityFrame(index: number) {
+    const { calls, firstFrame } = state.run;
+    const reference = callAt(calls, index)?.gravityFrame;
+    return reference != null && reference >= firstFrame ? reference : null;
+  }
+  function loadGravity(index: number) {
+    if (gravity?.index === index) return;
+    relative = null;
+    const request = { index, data: getFrame(index) };
+    gravity = request;
+    if (!request.data)
+      void ensure(index).then((data) => {
+        if (gravity !== request || !data) return;
+        request.data = data;
+        emit(head, true);
+      });
+  }
+  function relativeFrame(raw: Float32Array, base: Float32Array) {
+    if (relative?.raw === raw) return relative;
+    const disp = new Float32Array(raw.length);
+    let peak2 = 0;
+    for (let i = 0; i < raw.length; i += 3) {
+      const x = raw[i] - base[i];
+      const y = raw[i + 1] - base[i + 1];
+      const z = raw[i + 2] - base[i + 2];
+      disp[i] = x;
+      disp[i + 1] = y;
+      disp[i + 2] = z;
+      peak2 = Math.max(peak2, x * x + y * y + z * z);
+    }
+    relative = { raw, disp, peak: Math.sqrt(peak2) };
+    return relative;
+  }
+
   function invalidateFrames(keepMetadata = false) {
     domainEpoch++;
     geometryEpoch = -1;
@@ -620,6 +657,7 @@ export function createApp(
     }
     ranges.clear();
     bytes = 0;
+    gravity = relative = null;
     shown = field = null;
     frameError = null;
     playClock = lastTick = undefined;
@@ -987,6 +1025,16 @@ export function createApp(
       const dt = Number(command.match(/^analyze\([^,]+,\s*([^,)]+)/)?.[1] ?? command.trim().split(/\s+/)[2]);
       const kind = Number.isFinite(dt) ? "transient" : "static";
       const firstFrame = old?.firstFrame ?? Math.max(prev?.endFrame ?? 0, eventDomain);
+      // A static preload may span many increments. Carry its last saved state
+      // across split transient calls and retries, never across a model wipe.
+      const gravityFrame =
+        kind !== "transient" || !prev || prev.model !== callModel
+          ? null
+          : prev.kind === "transient"
+            ? prev.gravityFrame
+            : prev.rc === 0 && prev.endFrame > prev.firstFrame && prev.endFrame === firstFrame
+              ? firstFrame - 1
+              : null;
       const finishedSteps = e.kind === "analyze" ? Math.max(0, e.frames - firstFrame) : null;
       if (e.kind === "analyze" && e.rc !== 0 && old?.rc == null) failedCalls = [...failedCalls, e.call];
       const call = {
@@ -1005,6 +1053,7 @@ export function createApp(
         patternFactors: e.patternFactors ?? old?.patternFactors ?? null,
         monitor: mergeMonitor(old?.monitor, e.monitor, e.kind === "analyze"),
         model: callModel,
+        gravityFrame,
         firstFrame,
         endFrame: e.frames ?? old?.endFrame ?? null,
       };
@@ -2061,6 +2110,14 @@ export function createApp(
     frameCache: {
       /** Return Float32Array|null without requesting data. */
       get: (index) => (app.resultSuspension() ? null : getFrame(index)),
+      /** Match the viewport when a secondary field holds an earlier frame. */
+      displayed(index: number) {
+        const raw = getFrame(index);
+        const reference = gravityFrame(index);
+        if (!raw || reference == null || !state.view.deformation.subtractGravity) return raw;
+        if (gravity?.index !== reference || !gravity.data) return null;
+        return relativeFrame(raw, gravity.data).disp;
+      },
       /** Test LRU membership without updating access order. */
       has: (index) => !app.resultSuspension() && cache.has(index),
       /** Fetch a frame, sharing any overlapping in-flight read. */
@@ -2381,6 +2438,11 @@ export function createApp(
         source = "envelope";
         peak = scalePeak = envelope.peak;
       }
+      const reference = source === "frame" && view.resultMode === "step" ? gravityFrame(shown.index) : null;
+      if (reference != null && view.deformation.subtractGravity) {
+        loadGravity(reference);
+        if (gravity?.data) ({ disp, peak } = relativeFrame(disp, gravity.data));
+      }
       const scale =
         view.deformation.mode === "custom"
           ? view.deformation.value
@@ -2404,6 +2466,7 @@ export function createApp(
         !field ||
         field.quantity.unit !== unit ||
         (field.quantity.mode ?? null) !== mode ||
+        field.gravityFrame !== reference ||
         field.disp !== disp ||
         field.scale !== scale ||
         field.colorMax !== colorMax ||
@@ -2411,6 +2474,7 @@ export function createApp(
         field.colorBy !== colorBy
       )
         field = {
+          gravityFrame: reference,
           disp,
           scale,
           colorMax,
