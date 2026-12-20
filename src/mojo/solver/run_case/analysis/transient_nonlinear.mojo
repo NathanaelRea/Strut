@@ -44,6 +44,7 @@ from elements.shell_asd_transform import asd_corotational_response
 from elements.shell4 import SHELL4_DOFS, SHELL4_MATRIX_SIZE, SHELL4_SCRATCH_SIZE
 from solver.assembly.stiffness_internal_surface import _ShellComputeData
 from solver.parallel import unsafe_untrack
+from solver.sparse_ldlt import LDLTFirstRHS
 from std.collections import Array
 from solver.run_case.session import SessionProgress
 from solver.run_case.nonlinear_convergence import (
@@ -3656,8 +3657,6 @@ def run_transient_nonlinear(
     P_ext_f.resize(free_count, 0.0)
     var R_f: List[Float64] = []
     R_f.resize(free_count, 0.0)
-    var R_step: List[Float64] = []
-    R_step.resize(free_count, 0.0)
     var du_f: List[Float64] = []
     du_f.resize(free_count, 0.0)
     var lu_rhs: List[Float64] = []
@@ -4863,12 +4862,17 @@ def run_transient_nonlinear(
                     backend.stats.note_diagonal_solve(analysis.system_tag, free_count, diagonal_ns)
                 elif direct_newton_solve:
                     profile.open_together(PROFILE_FRAME_SOLVE_NONLINEAR, PROFILE_FRAME_FACTORIZE)
+                    var first_rhs = LDLTFirstRHS(
+                        unsafe_untrack(R_f.unsafe_ptr()), free_count, False
+                    )
+                    var request = unsafe_untrack(Pointer(to=first_rhs))
                     if source_ordered:
                         if not try_factorize_pattern(
                             backend,
                             mats.pattern,
                             mats.k_effective,
                             runtime_metrics,
+                            request,
                         ):
                             break
                     elif use_assembled_tangent:
@@ -4879,6 +4883,7 @@ def run_transient_nonlinear(
                             has_zero_length_dampers,
                             runtime_metrics,
                             tangent_u,
+                            request,
                         ):
                             break
                     elif not is_kr_alpha:
@@ -4889,6 +4894,7 @@ def run_transient_nonlinear(
                             has_zero_length_dampers,
                             runtime_metrics,
                             tangent_u,
+                            request,
                         ):
                             break
                     elif not backend.factorized and not try_factorize_loaded(
@@ -4897,9 +4903,7 @@ def run_transient_nonlinear(
                         break
                     k_eff_initialized = True
                     k_eff_factored = True
-                    for i in range(free_count):
-                        R_step[i] = R_f[i]
-                    solve(backend, R_step, du_f)
+                    solve(backend, R_f, du_f, first_rhs.forwarded)
                     profile.close_together(PROFILE_FRAME_FACTORIZE, PROFILE_FRAME_SOLVE_NONLINEAR)
                 else:
                     var fac_start_us = profile.elapsed_us()

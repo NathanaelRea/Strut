@@ -50,6 +50,7 @@ from solver.sparse_ldlt import (
     estimate_sparse_ldlt_ordering,
     GpuTrialLeaders,
     GpuTrialTimer,
+    LDLTFirstRHS,
     staged_gpu_plan,
     SparseFactorMode,
     SparseLDLT,
@@ -1335,6 +1336,47 @@ def test_solve_block_traces_each_rhs_like_solve() raises:
             assert_equal(blocks[k][i], singles[k][i])
 
 
+def test_fused_forward_matches_serial_trace_and_resets_on_fallback() raises:
+    var matrix = make_banded(145, 20)
+    var solver = SparseLDLT(1)
+    solver.analyze(matrix.n, matrix.col_ptr, matrix.rows, mode=SparseFactorMode.Supernodal)
+    var rhs = make_rhs(matrix.n)
+    var first = LDLTFirstRHS(unsafe_untrack(rhs.unsafe_ptr()), matrix.n, False)
+    var request = unsafe_untrack(Pointer(to=first))
+    var expected = rhs.copy()
+    var actual = rhs.copy()
+    var ordinary: List[UInt8] = []
+    var fused: List[UInt8] = []
+    var success = False
+    with TemporaryDirectory() as directory:
+        solver._trace.path = directory + "/ordinary.bin"
+        if solver.factorize(matrix.values):
+            solver.solve(rhs, expected)
+            ordinary = _file_bytes(solver._trace.path)
+        solver._trace.path = directory + "/fused.bin"
+        success = solver.factorize(matrix.values, request)
+        if success:
+            solver.solve(rhs, actual, first.forwarded)
+            fused = _file_bytes(solver._trace.path)
+        solver._trace.path = ""
+    assert_true(success and first.forwarded)
+    assert_equal(_first_bit_difference(actual, expected), -1)
+    assert_equal(len(ordinary), 8 * (2 + len(matrix.values) + 2 * matrix.n))
+    assert_equal(len(fused), len(ordinary))
+    for i in range(len(ordinary)):
+        assert_equal(fused[i], ordinary[i])
+
+    # A failed factorization and a mode that needs the RHS scratch for its
+    # own numeric work must both discard a previous successful forward pass.
+    assert_true(not solver.factorize([], request))
+    assert_true(not first.forwarded)
+    solver.analyze(matrix.n, matrix.col_ptr, matrix.rows, mode=SparseFactorMode.Simplicial)
+    assert_true(solver.factorize(matrix.values, request))
+    assert_true(not first.forwarded)
+    solver.solve(rhs, actual, first.forwarded)
+    assert_true(relative_residual(matrix, actual, rhs) <= 1.0e-10)
+
+
 def test_parallel_forward_chunks_match_serial_bytes() raises:
     # Floor masters give source fronts both contiguous and scattered target
     # rows. The three-dimensional lattice also yields heavy ancestor fronts
@@ -1354,6 +1396,13 @@ def test_parallel_forward_chunks_match_serial_bytes() raises:
         solver._parallel_forward = True
         solver.solve(rhs, actual)
         assert_equal(_first_bit_difference(actual, expected), -1)
+        if step == 0:
+            # Subsequent steps must still run an ordinary solve on a new RHS.
+            var first = LDLTFirstRHS(unsafe_untrack(rhs.unsafe_ptr()), matrix.n, False)
+            assert_true(solver.factorize(matrix.values, unsafe_untrack(Pointer(to=first))))
+            assert_true(first.forwarded)
+            solver.solve(rhs, actual, first.forwarded)
+            assert_equal(_first_bit_difference(actual, expected), -1)
         for i in range(step, matrix.n, 5):
             rhs[i] += 0.125
 

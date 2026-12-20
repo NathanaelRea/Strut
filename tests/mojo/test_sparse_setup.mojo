@@ -8,7 +8,8 @@ from std.memory import bitcast
 from std.os import getenv, setenv, unsetenv
 from std.testing import assert_equal, assert_false, assert_true, TestSuite
 
-from solver.parallel import bulk_workers
+from solver.parallel import bulk_workers, unsafe_untrack
+from solver.sparse_ldlt import LDLTFirstRHS
 from solver.threads import assembly_batch_capacity
 from tuning.sparse import SCATTER_BATCH_MINIMUM_VALUES
 from tuning.gpu import gpu_material_budget_bytes
@@ -31,6 +32,7 @@ from solver.run_case.linear_solver_backend import (
     load_pattern_values,
     solve,
     try_factorize_loaded,
+    try_factorize_pattern,
 )
 from solver.sparse_pattern import (
     ElementScatterMap,
@@ -376,6 +378,32 @@ def _sparse_sym_backend(pattern: SparsePattern) raises -> LinearSolverBackend:
     return backend^
 
 
+def test_reusing_factors_still_requires_a_new_forward_solve() raises:
+    var pattern = _tridiagonal(19)
+    var values = _symmetric_values(pattern, 2)
+    var backend = _sparse_sym_backend(pattern)
+    var metrics = RuntimeProfileMetrics()
+    metrics.enabled = True
+    var rhs = List[Float64](length=pattern.n, fill=1.0)
+    var actual: List[Float64] = []
+    var expected: List[Float64] = []
+    assert_true(try_factorize_pattern(backend, pattern, values, metrics))
+    solve(backend, rhs, actual)
+    rhs[3] = -2.0
+    # Even a caller carrying the previous result flag must solve the new RHS.
+    var request = LDLTFirstRHS(unsafe_untrack(rhs.unsafe_ptr()), pattern.n, True)
+    assert_true(
+        try_factorize_pattern(
+            backend, pattern, values, metrics, unsafe_untrack(Pointer(to=request))
+        )
+    )
+    assert_equal(metrics.tangent_factorizations_skipped, 1)
+    assert_false(request.forwarded)
+    solve(backend, rhs, actual, request.forwarded)
+    solve(backend, rhs, expected)
+    _same_bits(actual, expected)
+
+
 def test_assembled_effective_restores_tangent_buffers() raises:
     var pattern = _tridiagonal(19)
     var count = pattern.nnz()
@@ -522,6 +550,72 @@ def test_effective_matrix_and_sparse_load_match_at_every_thread_count() raises:
             _same_bits(backend.sparse_values, loaded)
             _same_bits(x, solution)
     _restore_threads(previous)
+
+
+def test_streamed_committed_newmark_matches_materialized_matrix() raises:
+    var n = 90_001
+    var pattern = _tridiagonal(n)
+    var mats = TransientSparseMatrices(pattern.copy(), SparseAssembler(ElementScatterMap(), 0))
+    mats.mass = List[Float64](length=pattern.nnz(), fill=0.0)
+    mats.mass_rayleigh = mats.mass.copy()
+    mats.k_tangent = _symmetric_values(pattern, 2)
+    mats.k_comm_damp = _symmetric_values(pattern, 3)
+    mats.use_k_comm_damp = True
+    mats.inertia_mass_correction = _symmetric_values(pattern, 4)
+    mats.alpha_m = -0.25
+    mats.beta_k_comm = 0.125
+    mats.has_effective_damping = True
+    var free = List[Int](capacity=n)
+    var v = List[Float64](capacity=n)
+    var a = List[Float64](capacity=n)
+    for i in range(n):
+        free.append(i)
+        v.append(_fraction(i, 7))
+        a.append(-_fraction(i, 3))
+        mats.k_tangent[pattern.diag_slot[i]] += 500.0
+        if i % 3 == 0:
+            mats.mass[pattern.diag_slot[i]] = _fraction(i, 9)
+        if i % 5 == 0:
+            mats.mass_rayleigh[pattern.diag_slot[i]] = _fraction(i, 4)
+    # Independently listed lower and upper entries. The first difference
+    # is accepted only when the symmetry check includes the diagonals.
+    mats.mass[pattern.diag_slot[1] - 1] = 3.0e-7
+    mats.mass_rayleigh[pattern.diag_slot[2] + 1] = 1.0e-8
+    mats.mass[pattern.diag_slot[3] + 1] = -0.0
+    var zeros = List[Float64](length=n, fill=0.0)
+    var residual = zeros.copy()
+    mats.newmark_residual(zeros, zeros, free, zeros, v, a, residual)
+    var expected = residual.copy()
+    var inertia = mats.inertia_force.copy()
+    var a0 = 3.0 / 7.0
+    var a1 = 2.0 / 9.0
+    var scale = 5.0 / 6.0
+    mats.form_effective(a0, a1, False, scale)
+    var reference = _sparse_sym_backend(pattern)
+    load_pattern_values(reference, pattern, mats.k_effective)
+    mats.k_effective.clear()
+    mats.prepare_sparse_mass()
+    assert_equal(len(mats.compact_columns), pattern.nnz())
+    var metrics = RuntimeProfileMetrics()
+    var previous = getenv("STRUT_THREADS")
+    for threads in [1, 3, 8]:
+        _use_threads(threads)
+        mats.newmark_residual(zeros, zeros, free, zeros, v, a, residual)
+        _same_bits(residual, expected)
+        _same_bits(mats.inertia_force, inertia)
+        var backend = _sparse_sym_backend(pattern)
+        backend.reuse.enabled = False
+        assert_true(mats.factorize_effective(backend, a0, a1, False, metrics, scale))
+        assert_equal(len(mats.k_effective), 0)
+        assert_equal(len(mats.effective_source), len(reference.sparse_values))
+        _same_bits(backend.sparse_values, reference.sparse_values)
+    _restore_threads(previous)
+
+    # A second damping term disqualifies the cached committed-only mapping.
+    mats.beta_k = 0.125
+    reference.reuse.enabled = False
+    assert_true(mats.factorize_effective(reference, a0, a1, False, metrics, scale))
+    assert_equal(len(mats.k_effective), pattern.nnz())
 
 
 def test_superlu_reuses_factors_and_recovers_from_singular_matrix() raises:
