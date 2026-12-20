@@ -24,7 +24,7 @@ from elements.shell_nldkgq import ShellNLDKGQState
 from elements.tri31 import tri31_elastic_stiffness
 from materials import UniMaterialDef, UniMaterialState
 from materials.concrete_s import ConcreteSState
-from sections.shell_layered import ShellNDLayerState
+from sections.shell_layered import ShellConcreteStates, ShellNDLayerState
 from sections import LayeredShellSectionDef
 from sections.shell_rebar_bank import ShellRebarStates
 from solver.parallel import unsafe_untrack
@@ -157,6 +157,7 @@ struct _ShellComputeData(ImplicitlyCopyable):
         matrix: MutPointer[Float64, _],
         force: MutPointer[Float64, _],
         scratch: MutPointer[Float64, _],
+        concrete_banks: ShellConcreteStates,
     ):
         comptime if not standard:
             if self.evaluate_special[tangent](entry, u, matrix, force, scratch):
@@ -195,11 +196,16 @@ struct _ShellComputeData(ImplicitlyCopyable):
                         dt=self.dt,
                     )
                     return
+            var bank = Optional[ShellConcreteStates]()
+            if entry.concrete_gauss_offset >= 0:
+                bank = concrete_banks.unsafe_offset(
+                    entry.concrete_gauss_offset, entry.concrete_offset
+                )
             shell4_layered_stiffness_and_residual[tangent](
                 self.section_defs[unsafe_offset=entry.section],
                 self.definitions,
                 self.states.unsafe_offset(entry.state_offset),
-                self.concrete_states.unsafe_offset(entry.concrete_offset),
+                self.concrete_states.unsafe_offset(0 if bank else entry.concrete_offset),
                 self.j2_states.unsafe_offset(entry.j2_offset),
                 self.geometry.unsafe_offset(entry.offset),
                 u,
@@ -207,6 +213,7 @@ struct _ShellComputeData(ImplicitlyCopyable):
                 force,
                 scratch,
                 dt=self.dt,
+                bank=bank,
             )
 
             comptime if tangent and not standard:
@@ -248,6 +255,7 @@ def record_shell_resisting_force(
         cache.work.matrices.unsafe_ptr(),
         Pointer(to=force[0]),
         Pointer(to=scratch[0]),
+        cache.concrete_banks(),
     )
     var values = List[Float64](capacity=entry.dof_count)
     for i in range(entry.dof_count):
@@ -291,6 +299,7 @@ struct _ShellComputeContext(ImplicitlyCopyable):
     var maps: _ShellElementMaps
     var data: _ShellComputeData
     var displacements: Pointer[Float64, ImmUntrackedOrigin]
+    var concrete_banks: ShellConcreteStates
 
 
 @always_inline
@@ -322,6 +331,7 @@ def _compute_shell[
         matrix,
         force,
         scratch.unsafe_offset(max(dof_count, SHELL4_DOFS)),
+        ctx.concrete_banks,
     )
 
 
@@ -354,7 +364,9 @@ def _compute_shell_device[
     var section_scratch = scratch.unsafe_offset(SHELL4_DOFS)
     if entry.section < 0:
         # A cached elastic matrix has no layers on the device.
-        ctx.host.data.evaluate[tangent, True](entry, scratch, matrix, force, section_scratch)
+        ctx.host.data.evaluate[tangent, True](
+            entry, scratch, matrix, force, section_scratch, ctx.host.concrete_banks
+        )
         return
     shell4_layered_from_device_sums[tangent](
         ctx.host.data.section_defs[unsafe_offset=entry.section],
@@ -484,7 +496,9 @@ def _assemble_shell_soa[
         unsafe_untrack(elem_dof_pool.unsafe_ptr()),
     )
     var tangent = dense or backend.accepts_element_matrices()
-    var compute = _ShellComputeContext(maps, data, unsafe_untrack(u.unsafe_ptr()))
+    var compute = _ShellComputeContext(
+        maps, data, unsafe_untrack(u.unsafe_ptr()), cache.concrete_banks()
+    )
     # The result buffers keep their size from model build, so these stay valid.
     var scatter = _ShellScatterContext[S](
         maps,
@@ -1216,6 +1230,7 @@ def _assemble_surface_element(
             matrix,
             force,
             unsafe_untrack(displacement.unsafe_offset(max(entry.dof_count, SHELL4_DOFS))),
+            shell_cache.shell.concrete_banks(),
         )
         var tangent = data.elastic.unsafe_offset(
             entry.offset

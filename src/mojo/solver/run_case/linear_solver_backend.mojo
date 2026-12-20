@@ -35,7 +35,7 @@ from solver.profile import (
 from solver.assembly.context import SparseStageCachePointer, SparseStageStorage
 from solver.reorder import min_degree_order, rcm_order
 from solver.parallel import bulk_begin, bulk_workers, strut_parallelize, unsafe_untrack
-from solver.sparse_ldlt import SparseLDLT
+from solver.sparse_ldlt import LDLTFirstRHSRequest, SparseLDLT
 from solver.threads import solver_thread_count
 from solver.sparse_pattern import (
     ElementMatrixSink,
@@ -3601,7 +3601,9 @@ def _analyze_sparse_ldlt(mut backend: LinearSolverBackend) -> Bool:
     return True
 
 
-def _try_factorize_sparse_ldlt(mut backend: LinearSolverBackend) -> Bool:
+def _try_factorize_sparse_ldlt(
+    mut backend: LinearSolverBackend, first_rhs: LDLTFirstRHSRequest = None
+) -> Bool:
     """Factor the loaded sparse matrix with supernodal LDL^T when it applies.
 
     Returns False when the structure cannot be analyzed, the matrix is not
@@ -3622,7 +3624,7 @@ def _try_factorize_sparse_ldlt(mut backend: LinearSolverBackend) -> Bool:
         backend.sparse_ldlt_state = 1
 
     if backend.system_tag == AnalysisSystemTag.SparseSYM:
-        backend.sparse_ldlt_active = backend.sparse_ldlt.factorize(backend.sparse_values)
+        backend.sparse_ldlt_active = backend.sparse_ldlt.factorize(backend.sparse_values, first_rhs)
         if not backend.sparse_ldlt_active:
             _report_sparse_ldlt_rejection(backend, backend.sparse_values, True)
         return backend.sparse_ldlt_active
@@ -3788,11 +3790,12 @@ def factorize_pattern_now(
     pattern: SparsePattern,
     values: List[Float64],
     mut metrics: RuntimeProfileMetrics,
+    first_rhs: LDLTFirstRHSRequest = None,
 ) -> Bool:
     """Load `values` over `pattern` and factor them without looking for
     reusable factors, for a factorization that `reuse_hashing` turned away."""
     load_pattern_values(backend, pattern, values)
-    return _factorize_loaded_now(backend, metrics, 0.0)
+    return _factorize_loaded_now(backend, metrics, 0.0, first_rhs)
 
 
 def _factorize_pattern_or_keep(
@@ -3802,6 +3805,7 @@ def _factorize_pattern_or_keep(
     hash: UInt64,
     mut metrics: RuntimeProfileMetrics,
     mut keep_values: Bool,
+    first_rhs: LDLTFirstRHSRequest = None,
 ) -> Bool:
     """Keep the current factors when they were made from pattern values with
     the bits of `values`, whose hash is `hash`. Otherwise load and factor
@@ -3809,13 +3813,16 @@ def _factorize_pattern_or_keep(
     remembered matrix."""
     keep_values = False
     if not backend.reuse.enabled:
-        return factorize_pattern_now(backend, pattern, values, metrics)
+        return factorize_pattern_now(backend, pattern, values, metrics, first_rhs)
     var compared = backend.reuse.source == _REUSE_PATTERN
     var same_hash = compared and backend.reuse.hash == hash
     var hash_only = same_hash and not backend.reuse.has_values
     if _keep_pattern_factors(backend, pattern, values, hash, metrics):
+        # Identical factors say nothing about the current residual.
+        if first_rhs:
+            first_rhs.value()[].forwarded = False
         return True
-    if not factorize_pattern_now(backend, pattern, values, metrics):
+    if not factorize_pattern_now(backend, pattern, values, metrics, first_rhs):
         return False
     if backend.lapack_rhs_unchanged:
         return True
@@ -3832,15 +3839,16 @@ def try_factorize_pattern(
     pattern: SparsePattern,
     values: List[Float64],
     mut metrics: RuntimeProfileMetrics,
+    first_rhs: LDLTFirstRHSRequest = None,
 ) -> Bool:
     """Load `values` over `pattern` and factor them. Keeps the current factors,
     and skips the load, when they were made from pattern values with the same
     bits."""
     if not reuse_hashing(backend):
-        return factorize_pattern_now(backend, pattern, values, metrics)
+        return factorize_pattern_now(backend, pattern, values, metrics, first_rhs)
     var keep_values = False
     if not _factorize_pattern_or_keep(
-        backend, pattern, values, hash_values(values), metrics, keep_values
+        backend, pattern, values, hash_values(values), metrics, keep_values, first_rhs
     ):
         return False
     if keep_values:
@@ -3854,13 +3862,16 @@ def try_factorize_pattern_hashed(
     mut values: List[Float64],
     hash: UInt64,
     mut metrics: RuntimeProfileMetrics,
+    first_rhs: LDLTFirstRHSRequest = None,
 ) -> Bool:
     """`try_factorize_pattern` for values whose `hash_values` hash the caller
     computed while forming them, once `reuse_hashing` returned True. To keep
     the values it swaps them out of `values`, which then holds stale values
     of any length."""
     var keep_values = False
-    if not _factorize_pattern_or_keep(backend, pattern, values, hash, metrics, keep_values):
+    if not _factorize_pattern_or_keep(
+        backend, pattern, values, hash, metrics, keep_values, first_rhs
+    ):
         return False
     if keep_values:
         swap(values, backend.reuse.values)
@@ -3871,16 +3882,19 @@ def _factorize_loaded_now(
     mut backend: LinearSolverBackend,
     mut metrics: RuntimeProfileMetrics,
     minimum_dense_pivot: Float64,
+    first_rhs: LDLTFirstRHSRequest = None,
 ) -> Bool:
     """Factor the loaded matrix, replacing the current factors, and record
     the factorization in `backend.stats`."""
+    if first_rhs:
+        first_rhs.value()[].forwarded = False
     var factored: Bool
     if backend.free_count < LINEAR_TIMING_MIN_EQUATIONS:
-        factored = _factorize_loaded_unmeasured(backend, metrics, minimum_dense_pivot)
+        factored = _factorize_loaded_unmeasured(backend, metrics, minimum_dense_pivot, first_rhs)
     else:
         var start = Int(perf_counter_ns())
         var symbolic_before = backend.stats.symbolic_ns
-        factored = _factorize_loaded_unmeasured(backend, metrics, minimum_dense_pivot)
+        factored = _factorize_loaded_unmeasured(backend, metrics, minimum_dense_pivot, first_rhs)
         var elapsed = Int(perf_counter_ns()) - start
         backend.stats.factor_ns += elapsed - (backend.stats.symbolic_ns - symbolic_before)
     if factored:
@@ -3893,6 +3907,7 @@ def _factorize_loaded_unmeasured(
     mut backend: LinearSolverBackend,
     mut metrics: RuntimeProfileMetrics,
     minimum_dense_pivot: Float64,
+    first_rhs: LDLTFirstRHSRequest = None,
 ) -> Bool:
     """Factor the loaded matrix, replacing the current factors."""
     if not backend.initialized:
@@ -3976,9 +3991,9 @@ def _factorize_loaded_unmeasured(
         ):
             return False
     elif backend.system_tag == AnalysisSystemTag.SparseSYM:
-        if not _try_factorize_sparse_ldlt(backend) and not _factorize_sparse_symmetric_loaded(
-            backend
-        ):
+        if not _try_factorize_sparse_ldlt(
+            backend, first_rhs
+        ) and not _factorize_sparse_symmetric_loaded(backend):
             return False
     elif backend.system_tag == AnalysisSystemTag.FullGeneral:
         if not _try_factorize_dense_unsymmetric_loaded(backend, minimum_dense_pivot):
@@ -4142,17 +4157,27 @@ def factorize(
     factorize_loaded(backend, metrics)
 
 
-def solve(mut backend: LinearSolverBackend, rhs: List[Float64], mut solution_out: List[Float64]):
+def solve(
+    mut backend: LinearSolverBackend,
+    rhs: List[Float64],
+    mut solution_out: List[Float64],
+    forwarded: Bool = False,
+):
     backend.stats.solves += 1
     if backend.free_count < LINEAR_TIMING_MIN_EQUATIONS:
-        _solve(backend, rhs, solution_out)
+        _solve(backend, rhs, solution_out, forwarded)
         return
     var start = Int(perf_counter_ns())
-    _solve(backend, rhs, solution_out)
+    _solve(backend, rhs, solution_out, forwarded)
     backend.stats.solve_ns += Int(perf_counter_ns()) - start
 
 
-def _solve(mut backend: LinearSolverBackend, rhs: List[Float64], mut solution_out: List[Float64]):
+def _solve(
+    mut backend: LinearSolverBackend,
+    rhs: List[Float64],
+    mut solution_out: List[Float64],
+    forwarded: Bool = False,
+):
     if not backend.initialized:
         abort("linear solver backend not initialized")
     if not backend.factorized:
@@ -4218,7 +4243,7 @@ def _solve(mut backend: LinearSolverBackend, rhs: List[Float64], mut solution_ou
         or backend.system_tag == AnalysisSystemTag.SparseSYM
     ):
         _ensure_vector_storage(solution_out, backend.free_count)
-        backend.sparse_ldlt.solve(rhs, solution_out)
+        backend.sparse_ldlt.solve(rhs, solution_out, forwarded)
     elif backend.system_tag == AnalysisSystemTag.SuperLU:
         _solve_sparse_unsymmetric(backend, rhs, solution_out)
     elif backend.system_tag == AnalysisSystemTag.UmfPack:
@@ -4675,6 +4700,126 @@ def _pattern_asymmetry_detail(
     )
 
 
+def can_load_sparse_symmetric_pattern(
+    backend: LinearSolverBackend, pattern: SparsePattern, count: Int
+) -> Bool:
+    return (
+        backend.system_tag == AnalysisSystemTag.SparseSYM
+        and backend.initialized
+        and backend.pattern_nnz == pattern.nnz()
+        and count == pattern.nnz()
+        and count >= SPARSE_LOAD_MIN_VALUES
+    )
+
+
+# Pack the lower CSR index and the two independent mass-list membership
+# flags into one word per CSC entry. The upper CSR index is implicit.
+comptime EFFECTIVE_SLOT_LIMIT = 1 << 30
+comptime _LOWER_SLOT_MASK: UInt32 = EFFECTIVE_SLOT_LIMIT - 1
+comptime _LOWER_MASS: UInt32 = EFFECTIVE_SLOT_LIMIT
+comptime _UPPER_MASS: UInt32 = 1 << 31
+
+
+@always_inline
+def pack_effective_source(lower: Int, lower_mass: Bool, upper_mass: Bool) -> UInt32:
+    var packed = UInt32(lower)
+    if lower_mass:
+        packed |= _LOWER_MASS
+    if upper_mass:
+        packed |= _UPPER_MASS
+    return packed
+
+
+@inline(.never)
+def _load_sparse_symmetric_pattern_formed[
+    F: def(Int, Bool) -> Float64
+](
+    mut backend: LinearSolverBackend,
+    pattern: SparsePattern,
+    effective_source: List[UInt32],
+    form: F,
+):
+    """Form and load transient values in CSC order, with the usual symmetry check."""
+    var n = pattern.n
+    var diag_slot = unsafe_untrack(pattern.diag_slot.unsafe_ptr())
+    var csc_start = unsafe_untrack(backend.sparse_col_start.unsafe_ptr())
+    var columns = unsafe_untrack(pattern.col_index.unsafe_ptr())
+    var source = unsafe_untrack(effective_source.unsafe_ptr())
+    var dst = unsafe_untrack(backend.sparse_values.unsafe_ptr())
+    var workers = bulk_workers(pattern.nnz())
+    var first_bad = List[Int](length=workers, fill=-1)
+    var bad_out = unsafe_untrack(first_bad.unsafe_ptr())
+
+    def load(worker: Int) {imm}:
+        for i in range(bulk_begin(n, worker, workers), bulk_begin(n, worker + 1, workers)):
+            var start = csc_start[unsafe_offset=i]
+            var end = csc_start[unsafe_offset=i + 1]
+            var diag = diag_slot[unsafe_offset=i]
+            var diagonal = form(diag, (source[unsafe_offset=start] & _UPPER_MASS) != 0)
+            dst[unsafe_offset=start] = 0.0 + diagonal
+            for out_slot in range(start + 1, end):
+                var s = diag + out_slot - start
+                var packed = source[unsafe_offset=out_slot]
+                var lower = form(Int(packed & _LOWER_SLOT_MASK), (packed & _LOWER_MASS) != 0)
+                var upper = form(s, (packed & _UPPER_MASS) != 0)
+                # The diagonals can only increase the tolerance. Fetch the
+                # mirror diagonal only if the entries alone fail the check.
+                if _entries_asymmetric(lower, upper, 0.0, 0.0):
+                    var col = columns[unsafe_offset=s]
+                    var mirror_start = csc_start[unsafe_offset=col]
+                    var mirror_diagonal = form(
+                        diag_slot[unsafe_offset=col],
+                        (source[unsafe_offset=mirror_start] & _UPPER_MASS) != 0,
+                    )
+                    if _entries_asymmetric(lower, upper, diagonal, mirror_diagonal):
+                        bad_out[unsafe_offset=worker] = s
+                        return
+                dst[unsafe_offset=out_slot] = 0.0 + lower
+
+    strut_parallelize(load, workers)
+    for worker in range(workers):
+        var s = first_bad[worker]
+        if s >= 0:
+            var i = bulk_begin(n, worker, workers)
+            while pattern.row_start[i + 1] <= s:
+                i += 1
+            var col = pattern.col_index[s]
+            var packed = effective_source[backend.sparse_col_start[i] + s - pattern.diag_slot[i]]
+            abort(
+                _pattern_asymmetry_detail(
+                    "SparseSYM",
+                    i,
+                    col,
+                    form(s, (packed & _UPPER_MASS) != 0),
+                    form(Int(packed & _LOWER_SLOT_MASK), (packed & _LOWER_MASS) != 0),
+                    form(
+                        pattern.diag_slot[i],
+                        (effective_source[backend.sparse_col_start[i]] & _UPPER_MASS) != 0,
+                    ),
+                    form(
+                        pattern.diag_slot[col],
+                        (effective_source[backend.sparse_col_start[col]] & _UPPER_MASS) != 0,
+                    ),
+                )
+            )
+    backend.factorized = False
+
+
+def factorize_formed_sparse_symmetric_pattern[
+    F: def(Int, Bool) -> Float64
+](
+    mut backend: LinearSolverBackend,
+    pattern: SparsePattern,
+    effective_source: List[UInt32],
+    form: F,
+    mut metrics: RuntimeProfileMetrics,
+    first_rhs: LDLTFirstRHSRequest = None,
+) -> Bool:
+    """Form and load transient values, then factor without reuse hashing."""
+    _load_sparse_symmetric_pattern_formed(backend, pattern, effective_source, form)
+    return _factorize_loaded_now(backend, metrics, 0.0, first_rhs)
+
+
 def load_pattern_values(
     mut backend: LinearSolverBackend,
     pattern: SparsePattern,
@@ -4682,14 +4827,7 @@ def load_pattern_values(
     scale: Float64 = 1.0,
 ):
     """Replace the loaded matrix with `scale * values` (values over `pattern`)."""
-    if (
-        backend.system_tag == AnalysisSystemTag.SparseSYM
-        and backend.initialized
-        and backend.pattern_nnz == pattern.nnz()
-        and len(values) == pattern.nnz()
-        and len(values) >= SPARSE_LOAD_MIN_VALUES
-        and scale != 0.0
-    ):
+    if can_load_sparse_symmetric_pattern(backend, pattern, len(values)) and scale != 0.0:
         _load_sparse_symmetric_pattern(backend, pattern, values, scale)
         return
     zero_loaded_matrix(backend)

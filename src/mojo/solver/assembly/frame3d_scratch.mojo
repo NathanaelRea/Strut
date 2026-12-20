@@ -27,6 +27,17 @@ comptime FRAME3D_DOFS: Int = 12
 comptime FRAME3D_MATRIX_SIZE: Int = 144
 
 
+@fieldwise_init
+struct PredictorFrame(ImplicitlyCopyable):
+    var eligible: Bool
+    var section: Int
+    var first_instance: Int
+    var points: Int
+    var y_bound: Float64
+    var z_bound: Float64
+    var initial_strain_bound: Float64
+
+
 struct Frame3dAssemblyScratch(Movable):
     var frame2d: Frame2dAssemblyScratch
     var main: ForceBeamColumn3dScratch
@@ -39,6 +50,9 @@ struct Frame3dAssemblyScratch(Movable):
     var plan: ElementWorkPlan
     var batch_capacity: Int
     var has_corotational: Bool
+    var predictor_frames: List[PredictorFrame]
+    var predictor_valid: List[Bool]
+    var predictor_displacement: List[Float64]
 
     @inline(.never)
     def __deinit__(deinit self):
@@ -61,6 +75,9 @@ struct Frame3dAssemblyScratch(Movable):
             FRAME3D_BATCH, FRAME3D_MATRIX_SIZE + FRAME3D_DOFS
         )
         self.has_corotational = False
+        self.predictor_frames = []
+        self.predictor_valid = []
+        self.predictor_displacement = []
 
     def ensure_workers(mut self, count: Int, slots: Int):
         """Scratch for `count` workers and result room for `slots` elements."""
@@ -81,6 +98,9 @@ struct Frame3dAssemblyScratch(Movable):
             var f: List[Float64] = []
             f.resize(FRAME3D_DOFS, 0.0)
             self.worker_f.append(f^)
+        self.ensure_results(slots)
+
+    def ensure_results(mut self, slots: Int):
         if len(self.forces) < slots * FRAME3D_DOFS:
             self.matrices.resize(slots * FRAME3D_MATRIX_SIZE, 0.0)
             self.forces.resize(slots * FRAME3D_DOFS, 0.0)

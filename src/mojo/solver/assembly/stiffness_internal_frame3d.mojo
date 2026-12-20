@@ -20,6 +20,10 @@ from solver.parallel import strut_parallelize, unsafe_untrack
 from std.atomic import Atomic, Ordering
 from std.collections import List
 from std.os import abort, getenv
+from std.math import inf, isfinite
+from std.memory import bitcast
+from sections.fiber_kernels import fiber_same_bits
+from solver.simd_contiguous import copy_float64_contiguous
 from solver.assembly.fiber_plan import Beam, FiberBatch, FiberDevice
 from elements.force_beam_column3d import _ensure_force_beam_column3d_geometry_cache
 from elements.beam_integration import beam_integration_cache_ensure
@@ -37,6 +41,7 @@ from solver.assembly.frame3d_scratch import (
     FRAME3D_DOFS,
     FRAME3D_MATRIX_SIZE,
     Frame3dAssemblyScratch,
+    PredictorFrame,
 )
 from solver.assembly.parallel_elements import (
     element_work_boundary,
@@ -365,6 +370,124 @@ def _frame3d_element_tangent_and_force[
         abort("beam-column 3d requires ElasticSection3d or FiberSection3d")
 
 
+def prepare_predictor_frames(
+    model: AssemblyModel, state: AssemblyState, mut scratch: Frame3dAssemblyScratch
+) -> Bool:
+    scratch.predictor_frames.clear()
+    scratch.predictor_valid.clear()
+    # Bounds for both transverse coordinates and the Steel02 strain offset.
+    var bounds: List[SIMD[DType.float64, 4]] = []
+    var eligible_count = 0
+    for sec in state.fiber_section3d_defs:
+        var bound = SIMD[DType.float64, 4](0.0)
+        if (
+            sec.fiber_count == 0
+            or len(sec.runtime_s2_c1_pending) == 0
+            or len(sec.mixed_points) != 0
+            or sec.nd_section
+            or sec.gpu_fibers
+            or sec.steel02_count + sec.concrete01_count != sec.fiber_count
+        ):
+            bounds.append(SIMD[DType.float64, 4](inf[DType.float64]()))
+            continue
+        for y in sec.steel02_y_rel:
+            bound[0] = max(bound[0], abs(y)) if isfinite(y) else inf[DType.float64]()
+        for y in sec.concrete01_y_rel:
+            bound[0] = max(bound[0], abs(y)) if isfinite(y) else inf[DType.float64]()
+        for z in sec.steel02_z_rel:
+            bound[1] = max(bound[1], abs(z)) if isfinite(z) else inf[DType.float64]()
+        for z in sec.concrete01_z_rel:
+            bound[1] = max(bound[1], abs(z)) if isfinite(z) else inf[DType.float64]()
+        if sec.steel02_single_definition:
+            ref mat = sec.steel02_single_mat_def
+            if mat.p10 != 0.0:
+                bound[2] = abs(mat.p10 / mat.p1)
+        else:
+            for mat in sec.steel02_group_mat_defs:
+                if mat.p10 != 0.0:
+                    var offset = mat.p10 / mat.p1
+                    bound[2] = max(bound[2], abs(offset)) if isfinite(offset) else inf[
+                        DType.float64
+                    ]()
+        bounds.append(bound)
+
+    for e in model.frame3d_elem_indices:
+        ref elem = model.typed_elements[e]
+        var frame = PredictorFrame(False, -1, 0, 0, 0.0, 0.0, 0.0)
+        var geom = model.elem_geom_tags[e]
+        if geom == GeomTransfTag.Linear or geom == GeomTransfTag.PDelta:
+            var section_id = model.elem_section_ids[e]
+            ref sec_input = model.typed_sections_by_id[section_id]
+            if elem.type == "elasticBeamColumn3d" and not elem.pipe and not sec_input.timoshenko:
+                frame.eligible = sec_input.type == "ElasticSection3d"
+            elif elem.type == "dispBeamColumn3d" and sec_input.type == "FiberSection3d":
+                var section = model.fiber_section3d_index_by_id[section_id]
+                if section >= 0 and isfinite(
+                    bounds[section][0] + bounds[section][1] + bounds[section][2]
+                ):
+                    ref sec = state.fiber_section3d_defs[section]
+                    var offset = model.elem_uniaxial_offsets[e] - sec.runtime_state_offset_base
+                    var first = offset // sec.fiber_count
+                    var points = model.elem_num_int_pts[e]
+                    frame = PredictorFrame(
+                        offset >= 0
+                        and offset % sec.fiber_count == 0
+                        and points > 0
+                        and first + points <= len(sec.trial_response),
+                        section,
+                        first,
+                        points,
+                        bounds[section][0],
+                        bounds[section][1],
+                        bounds[section][2],
+                    )
+        scratch.predictor_frames.append(frame)
+        eligible_count += Int(frame.eligible)
+    scratch.predictor_valid.resize(len(scratch.predictor_frames), False)
+    return eligible_count > 0
+
+
+@always_inline
+def _predictor_frame_valid(frame: PredictorFrame, sections: List[FiberSection3dDef]) -> Bool:
+    if not frame.eligible:
+        return False
+    if frame.section < 0:
+        return True
+    ref section = sections[frame.section]
+    for i in range(frame.first_instance, frame.first_instance + frame.points):
+        ref trial = section.trial_response[i]
+        var deformation = bitcast[DType.float64, 4](trial.deformation)
+        # At the same finite strain Steel02 stays on the committed branch
+        # and Concrete01 retains committed stress and tangent. Bound each
+        # fiber's strain in evaluation order without traversing the fibers.
+        if not trial.valid or not isfinite(
+            abs(deformation[0])
+            + frame.z_bound * abs(deformation[1])
+            + frame.y_bound * abs(deformation[2])
+            + frame.initial_strain_bound
+        ):
+            return False
+    return True
+
+
+def matches_predictor_displacement(scratch: Frame3dAssemblyScratch, u: List[Float64]) -> Bool:
+    if len(scratch.predictor_displacement) != len(u):
+        return False
+    for i in range(len(u)):
+        if not fiber_same_bits(scratch.predictor_displacement[i], u[i]):
+            return False
+    return True
+
+
+@always_inline
+def _copy_frame3d_matrix(k: List[List[Float64]], destination: Pointer[Float64, MutUntrackedOrigin]):
+    for row in range(FRAME3D_DOFS):
+        var source = k[row].unsafe_ptr()
+        var target = destination.unsafe_offset(row * FRAME3D_DOFS)
+        for col in range(FRAME3D_DOFS):
+            target[unsafe_offset=col] = source[unsafe_offset=col]
+
+
 @fieldwise_init
 struct _Frame3dComputeContext(ImplicitlyCopyable):
     """Borrowed model and state arrays for one threaded sweep.
@@ -426,10 +549,18 @@ struct _Frame3dKernel[use_cached_tangent: Bool](ImplicitlyCopyable):
     var matrices: Pointer[Float64, MutUntrackedOrigin]
     var forces: Pointer[Float64, MutUntrackedOrigin]
     var tangent: Bool
+    var capture_predictor: Bool
+    var reuse_predictor: Bool
+    var predictor_frames: Pointer[PredictorFrame, ImmUntrackedOrigin]
+    var predictor_valid: Pointer[Bool, MutUntrackedOrigin]
 
     @staticmethod
     def borrow(
-        ctx: _Frame3dComputeContext, mut scratch: Frame3dAssemblyScratch, tangent: Bool
+        ctx: _Frame3dComputeContext,
+        mut scratch: Frame3dAssemblyScratch,
+        tangent: Bool,
+        capture_predictor: Bool,
+        reuse_predictor: Bool,
     ) -> Self:
         """The caller keeps `scratch` and its buffer sizes fixed while the kernel runs."""
         return Self(
@@ -441,11 +572,17 @@ struct _Frame3dKernel[use_cached_tangent: Bool](ImplicitlyCopyable):
             unsafe_untrack(scratch.matrices.unsafe_ptr()),
             unsafe_untrack(scratch.forces.unsafe_ptr()),
             tangent,
+            capture_predictor,
+            reuse_predictor,
+            unsafe_untrack(scratch.predictor_frames.unsafe_ptr()).as_imm(),
+            unsafe_untrack(scratch.predictor_valid.unsafe_ptr()),
         )
 
     @always_inline
     def evaluate(self, index: Int, worker: Int, slot: Int):
         """Evaluate element `index` into `slot`; without `tangent`, only its force."""
+        if self.reuse_predictor and self.predictor_valid[unsafe_offset=index]:
+            return
         ref ctx = self.ctx
         _frame3d_element_tangent_and_force[Self.use_cached_tangent](
             ctx.indices[unsafe_offset=index],
@@ -484,14 +621,17 @@ struct _Frame3dKernel[use_cached_tangent: Bool](ImplicitlyCopyable):
             self.worker_k[unsafe_offset=worker],
             self.worker_f[unsafe_offset=worker],
         )
+        var result_slot = index if self.capture_predictor or self.reuse_predictor else slot
+        if self.capture_predictor:
+            self.predictor_valid[unsafe_offset=index] = _predictor_frame_valid(
+                self.predictor_frames[unsafe_offset=index], ctx.fiber_section3d_defs[]
+            )
         if self.tangent:
-            var matrix = self.matrices.unsafe_offset(slot * FRAME3D_MATRIX_SIZE)
-            for row in range(FRAME3D_DOFS):
-                var source = self.worker_k[unsafe_offset=worker][row].unsafe_ptr()
-                var destination = matrix.unsafe_offset(row * FRAME3D_DOFS)
-                for col in range(FRAME3D_DOFS):
-                    destination[unsafe_offset=col] = source[unsafe_offset=col]
-        var force = self.forces.unsafe_offset(slot * FRAME3D_DOFS)
+            _copy_frame3d_matrix(
+                self.worker_k[unsafe_offset=worker],
+                self.matrices.unsafe_offset(result_slot * FRAME3D_MATRIX_SIZE),
+            )
+        var force = self.forces.unsafe_offset(result_slot * FRAME3D_DOFS)
         var force_source = self.worker_f[unsafe_offset=worker].unsafe_ptr()
         for a in range(FRAME3D_DOFS):
             force[unsafe_offset=a] = force_source[unsafe_offset=a]
@@ -506,6 +646,8 @@ def _frame3d_compute_batch[
     count: Int,
     workers: Int,
     tangent: Bool = True,
+    capture_predictor: Bool = False,
+    reuse_predictor: Bool = False,
 ):
     """Evaluate elements [start, start + count) into scratch.matrices/forces.
 
@@ -514,7 +656,9 @@ def _frame3d_compute_batch[
     Large batches use contiguous ranges. Small batches assign elements as
     workers finish.
     """
-    var kernel = _Frame3dKernel[use_cached_tangent].borrow(ctx, scratch, tangent)
+    var kernel = _Frame3dKernel[use_cached_tangent].borrow(
+        ctx, scratch, tangent, capture_predictor, reuse_predictor
+    )
     var cumulative = scratch.plan.cumulative.unsafe_ptr()
 
     def evaluate(index: Int, worker: Int) {imm}:
@@ -599,6 +743,8 @@ def _assemble_frame3d_pipelined[
     elem_free_offsets: List[Int],
     elem_free_pool: List[Int],
     tangent: Bool,
+    capture_predictor: Bool,
+    reuse_predictor: Bool,
     mut backend: S,
     mut F_int: List[Float64],
 ):
@@ -612,7 +758,9 @@ def _assemble_frame3d_pipelined[
         or len(scratch.matrices) < 2 * scratch.batch_capacity * FRAME3D_MATRIX_SIZE
     ):
         abort("frame3d pipeline needs result room for two batches")
-    var kernel = _Frame3dKernel[use_cached_tangent].borrow(ctx, scratch, tangent)
+    var kernel = _Frame3dKernel[use_cached_tangent].borrow(
+        ctx, scratch, tangent, capture_predictor, reuse_predictor
+    )
     var indices = unsafe_untrack(Pointer(to=frame3d_elem_indices))
     var dof_offsets = unsafe_untrack(Pointer(to=elem_dof_offsets))
     var dof_pool = unsafe_untrack(Pointer(to=elem_dof_pool))
@@ -640,7 +788,7 @@ def _assemble_frame3d_pipelined[
             forces[],
             start,
             count,
-            first_slot,
+            start if capture_predictor or reuse_predictor else first_slot,
             tangent,
             sink[],
             f_int[],
@@ -671,6 +819,8 @@ def _assemble_frame3d_native_soa_indices[
     mut backend: S,
     mut F_int: List[Float64],
     record_events: Bool = True,
+    capture_predictor: Bool = False,
+    reuse_predictor: Bool = False,
 ) raises:
     ref elements = assembly_model.typed_elements
     ref node_x = assembly_model.node_x
@@ -725,6 +875,13 @@ def _assemble_frame3d_native_soa_indices[
             workers = scratch.plan.worker_count(0, element_count)
 
     var tangent = backend.accepts_element_matrices()
+    if capture_predictor or reuse_predictor:
+        # Use element-indexed slots for these two sweeps. The accepted sweep
+        # writes directly to the storage that both sweeps scatter from.
+        scratch.ensure_results(element_count)
+    if capture_predictor:
+        scratch.predictor_displacement.resize(len(u), 0.0)
+        copy_float64_contiguous(scratch.predictor_displacement, u, len(u))
     if workers > 1:
         # A sweep of several batches scatters each one while the next computes,
         # so it keeps results for two batches.
@@ -779,12 +936,21 @@ def _assemble_frame3d_native_soa_indices[
                 elem_free_offsets,
                 elem_free_pool,
                 tangent,
+                capture_predictor,
+                reuse_predictor,
                 backend,
                 F_int,
             )
         else:
             _frame3d_compute_batch[use_cached_tangent](
-                ctx, force_beam_column3d_scratch, 0, element_count, workers, tangent
+                ctx,
+                force_beam_column3d_scratch,
+                0,
+                element_count,
+                workers,
+                tangent,
+                capture_predictor,
+                reuse_predictor,
             )
             if tangent:
                 backend.begin_scatter_batch()
@@ -828,6 +994,23 @@ def _assemble_frame3d_native_soa_indices[
     for idx in range(element_count):
         var e = frame3d_elem_indices[idx]
         var elem_type = elem_type_tags[e]
+        if reuse_predictor and scratch.predictor_valid[idx]:
+            _frame3d_scatter_batch(
+                frame3d_elem_indices,
+                elem_dof_offsets,
+                elem_dof_pool,
+                elem_free_offsets,
+                elem_free_pool,
+                scratch.matrices,
+                scratch.forces,
+                idx,
+                1,
+                idx,
+                tangent,
+                backend,
+                F_int,
+            )
+            continue
         var t_elem_start = 0
         if runtime_metrics.enabled:
             t_elem_start = Int(perf_counter_ns())
@@ -891,6 +1074,19 @@ def _assemble_frame3d_native_soa_indices[
                 t0,
             )
             _profile_scope_close(do_profile, events, events_need_comma, frame_assemble_fiber, t0)
+        if capture_predictor:
+            scratch.predictor_valid[idx] = _predictor_frame_valid(
+                scratch.predictor_frames[idx], fiber_section3d_defs
+            )
+            if scratch.predictor_valid[idx]:
+                _copy_frame3d_matrix(
+                    k_elem12,
+                    unsafe_untrack(scratch.matrices.unsafe_ptr()).unsafe_offset(
+                        idx * FRAME3D_MATRIX_SIZE
+                    ),
+                )
+                for a in range(FRAME3D_DOFS):
+                    scratch.forces[idx * FRAME3D_DOFS + a] = f_elem12[a]
         if tangent:
             backend.add_element_matrix(
                 e, elem_free_pool, elem_free_offsets[e], FRAME3D_DOFS, k_elem12

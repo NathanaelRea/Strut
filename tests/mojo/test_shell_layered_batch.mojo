@@ -38,6 +38,7 @@ from materials.uniaxial.fatigue import FatigueParameters
 from sections.shell_layered import (
     LayeredShellSectionDef,
     ShellConcreteLayer,
+    ShellConcreteStates,
     ShellNDLayer,
     ShellNDLayerState,
     ShellRebarLayer,
@@ -46,6 +47,7 @@ from sections.shell_layered import (
 )
 from sections.shell_layered_batch import layered_shell_set_trial_batch
 from sections.shell_rebar_bank import ShellRebarBank, ShellRebarKind
+from solver.parallel import unsafe_untrack
 
 
 comptime _STEEL02 = 0
@@ -184,7 +186,7 @@ def _dangling_nd() -> MutPointer[ShellNDLayerState, MutUntrackedOrigin]:
 
 
 def _update[
-    tangent: Bool, points: Int
+    tangent: Bool, points: Int, banked: Bool = False
 ](
     mut scalar: _Model,
     mut batch: _Model,
@@ -194,6 +196,7 @@ def _update[
     mut scalar_d: Array[Float64, 64 * points],
     mut batch_stress: Array[Float64, 8 * points],
     mut batch_d: Array[Float64, 64 * points],
+    bank: ShellConcreteStates = ShellConcreteStates.dangling(),
 ):
     ref section = scalar.sections[0]
     var rebars = len(section.rebars)
@@ -209,7 +212,7 @@ def _update[
             Pointer(to=scalar_stress[8 * gp]),
             Pointer(to=scalar_d[64 * gp]),
         )
-    layered_shell_set_trial_batch[tangent, points](
+    layered_shell_set_trial_batch[tangent, points, banked](
         batch.sections[0],
         definitions.unsafe_ptr(),
         batch.bank.states(batch.generic),
@@ -217,6 +220,7 @@ def _update[
         Pointer(to=strain[0]),
         Pointer(to=batch_stress[0]),
         Pointer(to=batch_d[0]),
+        bank,
     )
 
 
@@ -433,6 +437,84 @@ def test_layers_beyond_one_chunk() raises:
     _assert_covered(_drive[9](section, 300, "MITC9 23 layers"), "MITC9 23 layers")
 
 
+def test_banked_concrete_and_recorder() raises:
+    """Exercise partial SIMD lanes, multiple chunks and a recorder updating just one point."""
+    seed(20261212)
+    comptime layers = 23
+    var definitions = _definitions()
+    var section = _section(layers, False, [])
+    var scalar = _Model(section, 4, definitions)
+    var batch = _Model(section, 4, definitions)
+    # Leave a four-point, three-layer section ahead of this one in the cache.
+    var selectors = List[UInt8]()
+    var deformation = List[Float64]()
+    var history = List[Float64]()
+    selectors.resize(8, ShellConcreteStates.INITIAL_BIT)
+    deformation.resize(8 * ShellConcreteStates.DEFORMATION_WIDTH, 0.0)
+    history.resize((12 + 4 * layers) * ShellConcreteStates.HISTORY_WIDTH, 0.0)
+    var bank = ShellConcreteStates(
+        unsafe_untrack(selectors.unsafe_ptr()),
+        unsafe_untrack(deformation.unsafe_ptr()),
+        unsafe_untrack(history.unsafe_ptr()),
+    ).unsafe_offset(4, 12)
+
+    var strain = Array[Float64, 32](fill=0.0)
+    var stress = Array[Float64, 32](fill=0.0)
+    var d = Array[Float64, 256](fill=0.0)
+    var batch_stress = Array[Float64, 32](fill=0.0)
+    var batch_d = Array[Float64, 256](fill=0.0)
+    for step in range(200):
+        var label = "banked ConcreteS step " + String(step)
+        for i in range(32):
+            strain[i] = 0.0 if step % 5 == 1 else random_float64(-0.002, 0.002)
+        if step % 2 == 0:
+            _update[True, 4, True](
+                scalar, batch, definitions, strain, stress, d, batch_stress, batch_d, bank
+            )
+        else:
+            _update[False, 4, True](
+                scalar, batch, definitions, strain, stress, d, batch_stress, batch_d, bank
+            )
+        for i in range(32):
+            assert_true(_same(stress[i], batch_stress[i]), label + " stress " + String(i))
+        for i in range(256):
+            assert_true(_same(d[i], batch_d[i]), label + " tangent " + String(i))
+
+        # A section recorder may overwrite one trial before the next commit.
+        var gp = step % 4
+        var point = bank.unpack_point(section, gp)
+        strain[8 * gp] += 0.0003
+        for i in range(2):
+            var states = (
+                scalar.concrete.unsafe_ptr().unsafe_offset(gp * layers) if i
+                == 0 else point.unsafe_ptr()
+            )
+            layered_shell_set_trial_from_offset[False](
+                section,
+                definitions.unsafe_ptr(),
+                scalar.bank.states(scalar.generic),
+                states,
+                _dangling_nd(),
+                Pointer(to=strain[8 * gp]),
+                Pointer(to=stress[0]) if i == 0 else Pointer(to=batch_stress[0]),
+                Pointer(to=d[0]),
+                use_trial_stress=True,
+            )
+        for i in range(8):
+            assert_true(_same(stress[i], batch_stress[i]), label + " recorder " + String(i))
+        bank.pack_point(gp, point, Pointer(to=strain[8 * gp]))
+        if step % 3 == 0:
+            scalar.commit()
+            ShellConcreteStates.commit(selectors)
+            ShellConcreteStates.commit(selectors)
+        else:
+            scalar.revert()  # ConcreteS retains its previous trial on revert.
+
+    assert_equal(selectors[3], ShellConcreteStates.INITIAL_BIT)
+    assert_equal(deformation[4 * ShellConcreteStates.DEFORMATION_WIDTH - 1], 0.0)
+    assert_equal(history[12 * ShellConcreteStates.HISTORY_WIDTH - 1], 0.0)
+
+
 def test_single_material_family_sections() raises:
     """Sections with only rebar or only ConcreteS layers."""
     seed(20261211)
@@ -487,6 +569,7 @@ def main() raises:
     suite.test[test_mitc4_concrete_and_steel02]()
     suite.test[test_mixed_rebar_kinds_at_every_point_count]()
     suite.test[test_layers_beyond_one_chunk]()
+    suite.test[test_banked_concrete_and_recorder]()
     suite.test[test_single_material_family_sections]()
     suite.test[test_batch_eligibility]()
     suite^.run()

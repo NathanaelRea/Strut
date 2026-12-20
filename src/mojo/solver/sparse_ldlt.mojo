@@ -2567,6 +2567,23 @@ def _incoming_lanes(threads: Int, height: Int, work: Int, work_per_lane: Int) ->
 
 
 @fieldwise_init
+struct LDLTFirstRHS:
+    """Borrow one RHS for the duration of factorization.
+
+    Only a successful fused factorization sets `forwarded`. The caller must
+    consume that result with the very next solve of the same RHS. Subsequent
+    solves use the ordinary forward pass, which overwrites the scratch.
+    """
+
+    var rhs: Pointer[Float64, ImmUntrackedOrigin]
+    var size: Int
+    var forwarded: Bool
+
+
+comptime LDLTFirstRHSRequest = Optional[Pointer[LDLTFirstRHS, MutUntrackedOrigin]]
+
+
+@fieldwise_init
 struct _NumericPanels(ImplicitlyCopyable):
     # These borrowed pointers live for the duration of factorize. A task
     # writes only its panel or columns, plus its worker's scratch lane.
@@ -2596,6 +2613,42 @@ struct _NumericPanels(ImplicitlyCopyable):
     var n: Int
     var max_front: Int
     var tuning: LDLTRuntimeTuning
+
+    var forward_rhs: Optional[Pointer[Float64, MutUntrackedOrigin]]
+    var forward_tail: Pointer[Float64, MutUntrackedOrigin]
+    var forward_local: Pointer[Int32, MutUntrackedOrigin]
+
+    def pull_rhs(self, panel: Int, lane: Int, lo: Int, hi: Int, whole: Bool):
+        if self.forward_rhs:
+            _forward_pull(
+                self.factor,
+                self.col_start,
+                self.panels,
+                self.row_ptr,
+                self.rows,
+                self.updates,
+                self.updates_ptr[unsafe_offset=panel],
+                self.updates_ptr[unsafe_offset=panel + 1],
+                self.forward_rhs.value(),
+                self.forward_tail.unsafe_offset(lane * self.max_front),
+                lo,
+                hi,
+                whole,
+            )
+
+    def eliminate_rhs(self, panel: Int, lane: Int, local: Int):
+        if self.forward_rhs:
+            _forward_panel(
+                self.factor,
+                self.col_start,
+                self.panels,
+                self.row_ptr,
+                self.rows,
+                self.forward_rhs.value(),
+                self.forward_tail.unsafe_offset(lane * self.max_front),
+                panel,
+                local,
+            )
 
     def _init_panel_columns(self, col_begin: Int, col_end: Int):
         if col_begin >= col_end:
@@ -3087,6 +3140,8 @@ def _dag_finish_slot(
     dag: Pointer[_DagState, MutUntrackedOrigin],
     slot: Pointer[_ActivePanel, MutUntrackedOrigin],
     result: Int,
+    lane: Int,
+    rhs_pulled: Bool = False,
 ):
     # Record the panel's pivots, free its slot, and release its parent.
     var negative = slot[].negatives + (result if result >= 0 else -result - 1)
@@ -3096,6 +3151,12 @@ def _dag_finish_slot(
     if result < 0:
         _dag_fail(dag, slot)
         return
+    if dag[].view.forward_rhs:
+        var panel = slot[].panel
+        # Row-block tasks already pulled their own disjoint ranges.
+        if not rhs_pulled:
+            dag[].view.pull_rhs(panel, lane, 0, 0, True)
+        dag[].view.eliminate_rhs(panel, lane, 0)
     var node = slot[].node
     Atomic[Int32].store[ordering=Ordering.RELEASE](Pointer(to=slot[].occupied), Int32(0))
     _dag_complete_node(dag, node)
@@ -3181,6 +3242,7 @@ def _dag_run_block(
     if view.updates_ptr[unsafe_offset=panel] < view.updates_ptr[unsafe_offset=panel + 1]:
         view.apply_updates(panel, start, lo, hi, slot[].local, lane)
     if hi <= end - start:
+        view.pull_rhs(panel, lane, start + lo, start + hi, False)
         var pending = Atomic[Int32].fetch_add[ordering=Ordering.ACQUIRE_RELEASE](
             Pointer(to=slot[].diagonal_pending), Int32(-1)
         )
@@ -3312,16 +3374,17 @@ def _dag_advance_slot(
                     dag,
                     slot,
                     _factor_dense_columns(factor, col_start, view.scale, start, end, row_end),
+                    lane,
                 )
                 return
             if slot[].first >= end:
-                _dag_finish_slot(dag, slot, 0)
+                _dag_finish_slot(dag, slot, 0, lane)
                 return
             var first = slot[].first
             var stop = min(end, first + LDLT_PIVOT_BLOCK)
             var result = _factor_dense_columns(factor, col_start, view.scale, first, stop, stop)
             if result < 0:
-                _dag_finish_slot(dag, slot, result)
+                _dag_finish_slot(dag, slot, result, lane)
                 return
             slot[].negatives += result
             slot[].stop = stop
@@ -3358,7 +3421,7 @@ def _dag_advance_slot(
             stage = _STAGE_PIVOTS
         else:
             # Every row block finished.
-            _dag_finish_slot(dag, slot, slot[].block_result)
+            _dag_finish_slot(dag, slot, slot[].block_result, lane, rhs_pulled=True)
             return
 
 
@@ -3505,12 +3568,21 @@ def _dag_worker(context: Pointer[UInt8, MutUntrackedOrigin], lane: Int):
             var p_begin = dag[].dag_post_begin[unsafe_offset=popped]
             if p_begin >= 0:
                 for k in range(p_begin, dag[].dag_post_end[unsafe_offset=popped]):
-                    result = view.factor_panel(dag[].post[unsafe_offset=k], lane)
+                    var panel = dag[].post[unsafe_offset=k]
+                    result = view.factor_panel(panel, lane)
                     if result < 0:
                         break
+                    if view.forward_rhs:
+                        view.eliminate_rhs(
+                            panel, lane, Int(view.forward_local[unsafe_offset=panel])
+                        )
                     negative += result
             else:
-                result = view.factor_panel(dag[].dag_panel[unsafe_offset=popped], lane)
+                var panel = dag[].dag_panel[unsafe_offset=popped]
+                result = view.factor_panel(panel, lane)
+                if result >= 0 and view.forward_rhs:
+                    view.pull_rhs(panel, lane, 0, 0, True)
+                    view.eliminate_rhs(panel, lane, 0)
                 negative += max(result, 0)
             if result < 0:
                 negative += -result - 1
@@ -4788,11 +4860,13 @@ struct SparseLDLT(GpuTrialTimer, Movable):
                 "sparse LDLT column count too large",
             )
 
-    def factorize(mut self, values: List[Float64]) -> Bool:
+    def factorize(mut self, values: List[Float64], first_rhs: LDLTFirstRHSRequest = None) -> Bool:
         """Replace the numeric factor. Return False if a pivot is unsafe."""
         var start = Int(perf_counter_ns()) if self._time_numeric else 0
         self._negative = 0
         self._valid = False
+        if first_rhs:
+            first_rhs.value()[].forwarded = False
         if not self._analyzed or len(values) != len(self._scale_row):
             return False
         comptime if gpu_build_enabled():
@@ -4803,7 +4877,23 @@ struct SparseLDLT(GpuTrialTimer, Movable):
                 self._negative = 0
                 if self._time_numeric:
                     start = Int(perf_counter_ns())
-        self._valid = self._factorize_numeric(values)
+        var forward_rhs = False
+        if first_rhs:
+            # Parallel tasks need the forward plan to own disjoint portions
+            # of the RHS. Simplicial factorization uses _work for the factor.
+            forward_rhs = (
+                not self._gpu
+                and self._mode != SparseFactorMode.Simplicial
+                and (self._active_threads == 1 or self._parallel_forward)
+                and first_rhs.value()[].size == len(self._order)
+            )
+            if forward_rhs:
+                var b = first_rhs.value()[].rhs
+                for i in range(len(self._order)):
+                    self._work[i] = b[unsafe_offset=self._order[i]]
+        self._valid = self._factorize_numeric(values, forward_rhs)
+        if forward_rhs and self._valid:
+            first_rhs.value()[].forwarded = True
         if self._time_numeric:
             print(
                 "LDLT numeric us:",
@@ -4821,7 +4911,7 @@ struct SparseLDLT(GpuTrialTimer, Movable):
                 return unsafe_untrack(self._gpu.value().host.unsafe_ptr())
         return unsafe_untrack(self._factor.unsafe_ptr())
 
-    def _factorize_numeric(mut self, values: List[Float64]) -> Bool:
+    def _factorize_numeric(mut self, values: List[Float64], forward_rhs: Bool = False) -> Bool:
         # GPU runs compute the same row maxima during upload.
         if not self._gpu:
             var n = len(self._order)
@@ -4859,7 +4949,7 @@ struct SparseLDLT(GpuTrialTimer, Movable):
                 return True
         if self._mode == SparseFactorMode.Simplicial:
             return self._factorize_simplicial(values)
-        return self._factorize_supernodal(values)
+        return self._factorize_supernodal(values, forward_rhs)
 
     @always_inline
     def _accept_pivot(mut self, k: Int, pivot: Float64) -> Bool:
@@ -5736,7 +5826,10 @@ struct SparseLDLT(GpuTrialTimer, Movable):
                 last = lo
             self._row_cuts[base + lanes] = Int32(height)
 
-    def _factorize_supernodal(mut self, values: List[Float64]) -> Bool:
+    def _factorize_supernodal(mut self, values: List[Float64], forward_rhs: Bool = False) -> Bool:
+        var y: Optional[Pointer[Float64, MutUntrackedOrigin]] = None
+        if forward_rhs:
+            y = unsafe_untrack(self._work.unsafe_ptr())
         var view = _NumericPanels(
             unsafe_untrack(self._panel_start.unsafe_ptr()),
             unsafe_untrack(self._panel_row_ptr.unsafe_ptr()),
@@ -5764,6 +5857,9 @@ struct SparseLDLT(GpuTrialTimer, Movable):
             len(self._order),
             self._max_front,
             self._tuning,
+            y,
+            unsafe_untrack(self._solve_tail.unsafe_ptr()),
+            unsafe_untrack(self._forward_local.unsafe_ptr()),
         )
         self._row_block_tasks = 0
         if self._active_threads == 1:
@@ -5771,6 +5867,8 @@ struct SparseLDLT(GpuTrialTimer, Movable):
                 var result = view.factor_panel(s, 0)
                 if not self._record_pivots(result):
                     return False
+                if forward_rhs:
+                    view.eliminate_rhs(s, 0, self._panel_row_ptr[s + 1] - self._panel_row_ptr[s])
             return True
 
         var num_dag = len(self._dag_panel)
@@ -5782,9 +5880,14 @@ struct SparseLDLT(GpuTrialTimer, Movable):
         var deps_init = self._dag_deps_init.unsafe_ptr()
         for u in range(num_dag):
             deps[unsafe_offset=u] = deps_init[unsafe_offset=u]
+        # Leaf tasks use ascending panel order so every RHS row sees the
+        # original sequence of updates. Numeric updates keep their own order.
+        var post = unsafe_untrack(self._panel_post.unsafe_ptr())
+        if forward_rhs:
+            post = unsafe_untrack(self._forward_post.unsafe_ptr())
         var dag = _DagState(
             view,
-            unsafe_untrack(self._panel_post.unsafe_ptr()),
+            post,
             unsafe_untrack(self._dag_panel.unsafe_ptr()),
             unsafe_untrack(self._dag_post_begin.unsafe_ptr()),
             unsafe_untrack(self._dag_post_end.unsafe_ptr()),
@@ -5856,17 +5959,20 @@ struct SparseLDLT(GpuTrialTimer, Movable):
         self._negative += result
         return True
 
-    def solve(mut self, rhs: List[Float64], mut x: List[Float64]):
+    def solve(mut self, rhs: List[Float64], mut x: List[Float64], forwarded: Bool = False):
         """Solve with the last successful factor and pre-sized vectors."""
         var n = len(self._order)
         debug_assert(self._valid and len(rhs) == n and len(x) == n, "invalid sparse LDLT solve")
-        self._solve_single_ptr(unsafe_untrack(rhs.unsafe_ptr()), unsafe_untrack(x.unsafe_ptr()))
+        self._solve_single_ptr(
+            unsafe_untrack(rhs.unsafe_ptr()), unsafe_untrack(x.unsafe_ptr()), forwarded
+        )
         self._trace.solution(rhs, x)
 
     def _solve_single_ptr(
         mut self,
         b: Pointer[Float64, ImmUntrackedOrigin],
         output: Pointer[Float64, MutUntrackedOrigin],
+        forwarded: Bool = False,
     ):
         var n = len(self._order)
         var order = self._order.unsafe_ptr()
@@ -5877,12 +5983,14 @@ struct SparseLDLT(GpuTrialTimer, Movable):
         var factor = self._factor_data()
         var y = unsafe_untrack(self._work.unsafe_ptr())
         var scratch = unsafe_untrack(self._solve_tail.unsafe_ptr())
-        for i in range(n):
-            y[unsafe_offset=i] = b[unsafe_offset=order[unsafe_offset=i]]
-        var serial_end = self.supernode_count()
-        if self._parallel_forward:
-            self._forward_parallel(y)
-            serial_end = 0
+        var serial_end = 0
+        if not forwarded:
+            for i in range(n):
+                y[unsafe_offset=i] = b[unsafe_offset=order[unsafe_offset=i]]
+            if self._parallel_forward:
+                self._forward_parallel(y)
+            else:
+                serial_end = self.supernode_count()
         for s in range(serial_end):
             var start = panels[unsafe_offset=s]
             var end = panels[unsafe_offset=s + 1]

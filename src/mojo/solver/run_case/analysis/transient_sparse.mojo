@@ -23,7 +23,7 @@ the others, so the residual and K_eff skip both arrays: a listed slot uses its
 stored values, and every other slot uses the same products formed with +0.0.
 """
 
-from tuning.sparse import TRANSIENT_NNZ_PER_WORKER
+from tuning.sparse import SPARSE_LOAD_MIN_VALUES, TRANSIENT_NNZ_PER_WORKER
 from std.collections import Array, List
 from std.sys import simd_width_of
 from std.memory import bitcast
@@ -35,9 +35,14 @@ from solver.run_case.analysis.support_motion import SupportKinematics
 from std.os import abort
 
 from solver.profile import RuntimeProfileMetrics
+from solver.sparse_ldlt import LDLTFirstRHSRequest
 from solver.run_case.linear_solver_backend import (
+    EFFECTIVE_SLOT_LIMIT,
     HASH_WIDTH,
     LinearSolverBackend,
+    can_load_sparse_symmetric_pattern,
+    factorize_formed_sparse_symmetric_pattern,
+    pack_effective_source,
     factorize_pattern_now,
     hash_add,
     hash_lanes_add,
@@ -46,7 +51,7 @@ from solver.run_case.linear_solver_backend import (
     reuse_hashing,
     try_factorize_pattern_hashed,
 )
-from solver.huge_pages import resize_huge
+from solver.huge_pages import advise_huge_pages, resize_huge
 from solver.assembly.surface_cache import SurfaceAssemblyCache
 from solver.parallel import bulk_begin, bulk_workers, strut_parallelize, unsafe_untrack
 from solver.threads import element_worker_count
@@ -171,6 +176,10 @@ struct TransientSparseMatrices(Movable):
     var mass_entry_col: List[Int]
     var mass_entry_value: List[Float64]
     var mass_entry_rayleigh: List[Float64]
+    var compact_columns: List[UInt32]
+    # One lower CSR slot per CSC entry. The high bits indicate listed mass
+    # at that lower slot and at the matching upper slot.
+    var effective_source: List[UInt32]
     # 0.0 the compiler cannot fold, so a product with it is formed at run time
     # exactly as the product with a stored +0.0 is.
     var plus_zero: Float64
@@ -263,6 +272,8 @@ struct TransientSparseMatrices(Movable):
         self.mass_entry_col = []
         self.mass_entry_value = []
         self.mass_entry_rayleigh = []
+        self.compact_columns = []
+        self.effective_source = []
         self.plus_zero = 0.0
         self.inertia_force.resize(self.pattern.n, 0.0)
 
@@ -278,6 +289,8 @@ struct TransientSparseMatrices(Movable):
         self.mass_entry_col.clear()
         self.mass_entry_value.clear()
         self.mass_entry_rayleigh.clear()
+        self.compact_columns.clear()
+        self.effective_source.clear()
         var count = len(self.mass)
         var has_rayleigh = len(self.mass_rayleigh) == count
         if (
@@ -315,6 +328,34 @@ struct TransientSparseMatrices(Movable):
             return
         self.sparse_mass = True
         self.sparse_mass_lists_rayleigh = has_rayleigh
+        # Only the committed-stiffness kernels use a second, narrower copy of the columns.
+        if (
+            self._committed_rayleigh_only()
+            and self.pattern.nnz() >= SPARSE_LOAD_MIN_VALUES
+            and self.pattern.n < (1 << 32)
+        ):
+            self.compact_columns = List[UInt32](capacity=self.pattern.nnz())
+            advise_huge_pages(self.compact_columns)
+            for col in self.pattern.col_index:
+                self.compact_columns.append(UInt32(col))
+
+    @always_inline
+    def _committed_rayleigh_only(self) -> Bool:
+        return (
+            self.has_effective_damping
+            and self.beta_k_comm != 0.0
+            and (len(self.k_comm_damp) if self.use_k_comm_damp else len(self.k_comm)) == self.nnz()
+            and self.beta_k == 0.0
+            and self.beta_k_init == 0.0
+            and not self.has_c_zero_length
+            and len(self.c_boundary) == 0
+            and len(self.c_coupled) == 0
+            and len(self.lysmer_stiffness) == 0
+            and len(self.ssp_quad_up_rayleigh.values) == 0
+            and len(self.regional_damping) == 0
+            and len(self.element_rayleigh_fixed) == 0
+            and len(self.modal_damping) == 0
+        )
 
     @always_inline
     def _sparse_mass_usable(self) -> Bool:
@@ -446,6 +487,9 @@ struct TransientSparseMatrices(Movable):
         # A skipped slot adds mass * a = ±0.0 to a sum that is never -0.0, so
         # skipping it changes nothing while every acceleration is finite.
         var sparse = self._sparse_mass_usable() and _all_finite(a, n)
+        if sparse and len(self.compact_columns) != 0 and self._committed_rayleigh_only():
+            self._newmark_residual_committed(P_ext, F_int, free, F_damper, v, a, residual, workers)
+            return
 
         def assemble(worker: Int) {imm}:
             var has_damping = self.has_effective_damping
@@ -486,6 +530,66 @@ struct TransientSparseMatrices(Movable):
                 if has_correction:
                     for s in range(begin, end):
                         inertia += self.inertia_mass_correction[s] * a[self.pattern.col_index[s]]
+                inertia_ptr[unsafe_offset=i] = inertia
+                out_ptr[unsafe_offset=i] = (
+                    P_ext[i] - F_int[free[i]] - F_damper[i] - damping - inertia
+                )
+
+        strut_parallelize(assemble, workers)
+
+    def _newmark_residual_committed(
+        mut self,
+        P_ext: List[Float64],
+        F_int: List[Float64],
+        free: List[Int],
+        F_damper: List[Float64],
+        v: List[Float64],
+        a: List[Float64],
+        mut residual: List[Float64],
+        workers: Int,
+    ):
+        var n = self.pattern.n
+        var out_ptr = unsafe_untrack(residual.unsafe_ptr())
+        var inertia_ptr = unsafe_untrack(self.inertia_force.unsafe_ptr())
+        var row_start = unsafe_untrack(self.pattern.row_start.unsafe_ptr())
+        var columns = unsafe_untrack(self.compact_columns.unsafe_ptr())
+        var velocity = unsafe_untrack(v.unsafe_ptr())
+        var stiffness = unsafe_untrack(
+            self.k_comm_damp.unsafe_ptr() if self.use_k_comm_damp else self.k_comm.unsafe_ptr()
+        )
+        var beta = self.beta_k_comm
+        var unlisted_mass = self._rayleigh_mass_term(self.plus_zero)
+        var has_correction = len(self.inertia_mass_correction) != 0
+
+        def assemble(worker: Int) {imm}:
+            for i in range(n * worker // workers, n * (worker + 1) // workers):
+                var s = row_start[unsafe_offset=i]
+                var end = row_start[unsafe_offset=i + 1]
+                var damping = 0.0
+                var inertia = 0.0
+                for entry in range(self.mass_row_start[i], self.mass_row_start[i + 1]):
+                    var listed = self.mass_slots[entry]
+                    while s < listed:
+                        var c = unlisted_mass + beta * stiffness[unsafe_offset=s]
+                        damping += c * velocity[unsafe_offset=Int(columns[unsafe_offset=s])]
+                        s += 1
+                    var col = self.mass_entry_col[entry]
+                    var c = (
+                        self._rayleigh_mass_term(self.mass_entry_rayleigh[entry])
+                        + beta * stiffness[unsafe_offset=s]
+                    )
+                    damping += c * velocity[unsafe_offset=col]
+                    inertia += self.mass_entry_value[entry] * a[col]
+                    s += 1
+                while s < end:
+                    var c = unlisted_mass + beta * stiffness[unsafe_offset=s]
+                    damping += c * velocity[unsafe_offset=Int(columns[unsafe_offset=s])]
+                    s += 1
+                if has_correction:
+                    for slot in range(row_start[unsafe_offset=i], end):
+                        inertia += (
+                            self.inertia_mass_correction[slot] * a[Int(columns[unsafe_offset=slot])]
+                        )
                 inertia_ptr[unsafe_offset=i] = inertia
                 out_ptr[unsafe_offset=i] = (
                     P_ext[i] - F_int[free[i]] - F_damper[i] - damping - inertia
@@ -645,15 +749,93 @@ struct TransientSparseMatrices(Movable):
         include_zero_length_damp: Bool,
         mut metrics: RuntimeProfileMetrics,
         stiffness_scale: Float64 = 1.0,
+        first_rhs: LDLTFirstRHSRequest = None,
     ) -> Bool:
         """Form K_eff and factor it. The backend keeps its factors, and skips
         the load, when they were made from a K_eff with the same bits. While
         the backend pauses hashing after misses, K_eff is formed without it."""
         if not reuse_hashing(backend):
+            if (
+                can_load_sparse_symmetric_pattern(backend, self.pattern, self.nnz())
+                and self.nnz() < EFFECTIVE_SLOT_LIMIT
+                and len(self.compact_columns) != 0
+                and len(self.k_tangent) == self.nnz()
+                and self._sparse_mass_usable()
+                and self._committed_rayleigh_only()
+                and not include_zero_length_damp
+                and len(self.c_trial_material) == 0
+                and len(self.lysmer_tangent_damping) == 0
+                and len(self.c_pile_toe_tangent) == 0
+                and len(self.m_matrix_link_tangent) == 0
+                and len(self.penalty.stiffness) == 0
+            ):
+                return self._factorize_effective_committed(
+                    backend, a0, a1, stiffness_scale, metrics, first_rhs
+                )
             self.form_effective(a0, a1, include_zero_length_damp, stiffness_scale)
-            return factorize_pattern_now(backend, self.pattern, self.k_effective, metrics)
+            return factorize_pattern_now(
+                backend, self.pattern, self.k_effective, metrics, first_rhs
+            )
         var hash = self.form_effective_hashed(a0, a1, include_zero_length_damp, stiffness_scale)
-        return try_factorize_pattern_hashed(backend, self.pattern, self.k_effective, hash, metrics)
+        return try_factorize_pattern_hashed(
+            backend, self.pattern, self.k_effective, hash, metrics, first_rhs
+        )
+
+    def _factorize_effective_committed(
+        mut self,
+        mut backend: LinearSolverBackend,
+        a0: Float64,
+        a1: Float64,
+        stiffness_scale: Float64,
+        mut metrics: RuntimeProfileMetrics,
+        first_rhs: LDLTFirstRHSRequest = None,
+    ) -> Bool:
+        if len(self.effective_source) == 0:
+            var listed = List[Bool](length=self.nnz(), fill=False)
+            for s in self.mass_slots:
+                listed[s] = True
+            self.effective_source = List[UInt32](capacity=len(backend.sparse_values))
+            advise_huge_pages(self.effective_source)
+            for i in range(self.pattern.n):
+                for s in range(self.pattern.diag_slot[i], self.pattern.row_start[i + 1]):
+                    var lower = backend.pattern_transpose[s]
+                    self.effective_source.append(
+                        pack_effective_source(lower, listed[lower], listed[s])
+                    )
+
+        var tangent = unsafe_untrack(self.k_tangent.unsafe_ptr())
+        var committed = unsafe_untrack(
+            self.k_comm_damp.unsafe_ptr() if self.use_k_comm_damp else self.k_comm.unsafe_ptr()
+        )
+        var mass = unsafe_untrack(self.mass.unsafe_ptr())
+        var rayleigh = unsafe_untrack(self.mass_rayleigh.unsafe_ptr())
+        var alpha = self.alpha_m
+        var beta = self.beta_k_comm
+        var unlisted_rayleigh = self._rayleigh_mass_term(self.plus_zero)
+        var unlisted_mass = a0 * self.plus_zero
+
+        @always_inline
+        def form_effective(s: Int, listed: Bool) {imm} -> Float64:
+            var rayleigh_term = unlisted_rayleigh
+            var mass_term = unlisted_mass
+            if listed:
+                if alpha != 0.0:
+                    rayleigh_term = alpha * rayleigh[unsafe_offset=s]
+                mass_term = a0 * mass[unsafe_offset=s]
+            var value = stiffness_scale * tangent[unsafe_offset=s]
+            var c = rayleigh_term + beta * committed[unsafe_offset=s]
+            value += a1 * c
+            value += mass_term
+            return value
+
+        return factorize_formed_sparse_symmetric_pattern(
+            backend,
+            self.pattern,
+            self.effective_source,
+            form_effective,
+            metrics,
+            first_rhs,
+        )
 
     def factorize_assembled_effective(
         mut self,
@@ -663,11 +845,12 @@ struct TransientSparseMatrices(Movable):
         include_zero_length_damp: Bool,
         mut metrics: RuntimeProfileMetrics,
         stiffness_scale: Float64,
+        first_rhs: LDLTFirstRHSRequest = None,
     ) -> Bool:
         """Factor with the freshly assembled tangent, then restore both buffers."""
         swap(self.k_tangent, self.assembler.values)
         var success = self.factorize_effective(
-            backend, a0, a1, include_zero_length_damp, metrics, stiffness_scale
+            backend, a0, a1, include_zero_length_damp, metrics, stiffness_scale, first_rhs
         )
         swap(self.k_tangent, self.assembler.values)
         return success

@@ -251,6 +251,10 @@ background loads limit how precisely those ratios can be compared.
 
 ## Where to spend optimization time
 
+The [follow-up CPU study](megatall-next-speedup.md) tests row ownership,
+state reuse and factor scheduling on the same model. It also estimates
+the work that would have to disappear to double end-to-end performance.
+
 The [600-step profile](../performance-log.md#2026-12-17--megatall-through-the-peak-of-the-earthquake)
 measured 165.46 s of earthquake analysis on eight Strut threads. Numeric
 factorization took 60.96 s (36.8%) and assembly took 48.88 s (29.5%).

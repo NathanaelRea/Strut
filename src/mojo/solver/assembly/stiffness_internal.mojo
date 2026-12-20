@@ -8,10 +8,12 @@ from solver.assembly.context import (
     AssemblyModel,
     AssemblyScratch,
     AssemblyState,
+    PredictorTruss,
 )
 from materials.uniaxial.core import uni_mat_needs_trial_rate
 from std.collections import List
-from std.math import hypot, sqrt
+from std.math import hypot, isfinite, sqrt
+from sections.fiber_kernels import fiber_same_bits
 from std.os import abort
 from std.time import perf_counter_ns
 
@@ -1184,6 +1186,8 @@ def assemble_global_stiffness_and_internal_native_soa[
     record_events: Bool = True,
     preserve_sfi_mvlem_tangent: Bool = False,
     reuse_sfi_mvlem_trial: Bool = False,
+    capture_predictor: Bool = False,
+    reuse_predictor: Bool = False,
 ) raises:
     ref nodes = assembly_model.typed_nodes
     ref elements = assembly_model.typed_elements
@@ -1323,6 +1327,20 @@ def assemble_global_stiffness_and_internal_native_soa[
             backend,
             F_int,
             record_events=record_events,
+            capture_predictor=capture_predictor,
+            reuse_predictor=reuse_predictor,
+        )
+
+    # A plain spatial truss has three translational DOFs at each end.
+    var truss_dim = ndm
+    var truss_dofs = 2 * truss_dim
+    var truss_matrix_size = truss_dofs * truss_dofs
+    if capture_predictor:
+        assembly_scratch.predictor_trusses.resize(
+            len(truss_elem_indices), PredictorTruss(False, 0.0, 0.0)
+        )
+        assembly_scratch.predictor_truss_matrices.resize(
+            len(truss_elem_indices) * truss_matrix_size, 0.0
         )
 
     for idx in range(len(truss_elem_indices)):
@@ -1330,6 +1348,38 @@ def assemble_global_stiffness_and_internal_native_soa[
         var t_elem_start = 0
         if runtime_metrics.enabled:
             t_elem_start = Int(perf_counter_ns())
+        var offset = elem_uniaxial_offsets[e]
+        var state_index = elem_uniaxial_state_ids[offset]
+        var def_index = uniaxial_state_defs[state_index]
+        var mat_def = uniaxial_defs[def_index]
+        ref state = uniaxial_states[state_index]
+        var dof_offset = elem_dof_offsets[e]
+        var free_offset = elem_free_offsets[e]
+        if reuse_predictor:
+            # Plain Steel02 returns immediately for its retained trial strain.
+            # Verify the retained response before using the stored products.
+            ref previous = assembly_scratch.predictor_trusses[idx]
+            if (
+                previous.valid
+                and fiber_same_bits(previous.response[0], state.eps_t)
+                and fiber_same_bits(previous.response[1], state.sig_t)
+                and fiber_same_bits(previous.response[2], state.tangent_t)
+            ):
+                backend.add_element_matrix_flat(
+                    e,
+                    elem_free_pool,
+                    free_offset,
+                    truss_dofs,
+                    assembly_scratch.predictor_truss_matrices,
+                    idx * truss_matrix_size,
+                )
+                for axis in range(truss_dim):
+                    F_int[elem_dof_pool[dof_offset + axis]] -= previous.force[axis]
+                for axis in range(truss_dim):
+                    F_int[elem_dof_pool[dof_offset + truss_dim + axis]] += previous.force[axis]
+                continue
+        if capture_predictor:
+            assembly_scratch.predictor_trusses[idx].valid = False
         var node_offset = elem_node_offsets[e]
         var i1 = elem_node_pool[node_offset]
         var i2 = elem_node_pool[node_offset + 1]
@@ -1341,17 +1391,10 @@ def assemble_global_stiffness_and_internal_native_soa[
         var x2 = node_x[i2]
         var y2 = node_y[i2]
         var z2 = node_z[i2]
-        var offset = elem_uniaxial_offsets[e]
-        var state_index = elem_uniaxial_state_ids[offset]
-        var def_index = uniaxial_state_defs[state_index]
-        var mat_def = uniaxial_defs[def_index]
-        ref state = uniaxial_states[state_index]
         var asd_time = has_asd_concrete_1d(state)
         var trial_dt = material_domain_step.value() if asd_time and material_domain_step else dt
         var reuse_asd_response = asd_time and shell_cache.reuse_asd_1d_response
         var A = elem_area[e]
-        var dof_offset = elem_dof_offsets[e]
-        var free_offset = elem_free_offsets[e]
         _profile_scope_open(
             do_profile,
             events,
@@ -1506,12 +1549,37 @@ def assemble_global_stiffness_and_internal_native_soa[
             var k = E * A / L
             _truss_flat_stiffness[3](k, SIMD[DType.float64, 4](l, m, n, 0.0), k_flat)
             backend.add_element_matrix_flat(e, elem_free_pool, free_offset, 6, k_flat)
-            F_int[d0] -= N * l
-            F_int[d1] -= N * m
-            F_int[d2] -= N * n
-            F_int[d3] += N * l
-            F_int[d4] += N * m
-            F_int[d5] += N * n
+            var fx = N * l
+            var fy = N * m
+            var fz = N * n
+            F_int[d0] -= fx
+            F_int[d1] -= fy
+            F_int[d2] -= fz
+            F_int[d3] += fx
+            F_int[d4] += fy
+            F_int[d5] += fz
+            if (
+                capture_predictor
+                and elements[e].type == "truss"
+                and not elements[e].truss_aux
+                and mat_def.mat_type == UniMaterialTypeTag.Steel02
+                and mat_def.p10 == 0.0
+                and not mat_def.components
+                and not mat_def.fatigue.enabled
+                and not state.min_max
+                and not uni_mat_needs_trial_rate(mat_def)
+                and isfinite(eps)
+                and eps == state.eps_t
+            ):
+                assembly_scratch.predictor_trusses[idx] = PredictorTruss(
+                    True,
+                    SIMD[DType.float64, 4](state.eps_t, state.sig_t, state.tangent_t, 0.0),
+                    SIMD[DType.float64, 4](fx, fy, fz, 0.0),
+                )
+                for i in range(truss_matrix_size):
+                    assembly_scratch.predictor_truss_matrices[idx * truss_matrix_size + i] = k_flat[
+                        i
+                    ]
         _profile_scope_close(
             do_profile,
             events,
@@ -2067,6 +2135,8 @@ def assemble_global_stiffness_and_internal_native_soa[
             backend,
             F_int,
             record_events=record_events,
+            capture_predictor=capture_predictor,
+            reuse_predictor=reuse_predictor,
         )
 
     _add_generic_copy_forces(

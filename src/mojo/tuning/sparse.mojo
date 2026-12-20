@@ -123,10 +123,6 @@ comptime LDLT_WIDE_UPDATE_MIN_RANK = 24
 comptime LDLT_PACKED_UPDATE_MIN_RANK = 6
 
 # Sparse pattern construction and assembly
-# Deferred batch scatter (`SparseAssembler.begin_scatter_batch`). A batch is
-# split into at most this many slot blocks per worker; workers claim blocks
-# from a counter, so more blocks even out blocks of unequal work.
-comptime SCATTER_BLOCKS_PER_WORKER = 4
 # Each worker of a batch scatter gets at least this many element matrices.
 comptime SCATTER_BATCH_ELEMENTS_PER_WORKER = 32
 # Smaller matrices scatter on the caller as before.
