@@ -77,15 +77,9 @@ jobs:
           .github/scripts/benchmark/compare.sh .bench-base/build/strut/strut \
             "### Benchmark: PR vs \`${BASE_SHA::7}\`"
 
-      - uses: ./.github/actions/seed-anchor
-        id: seed-anchor
-        with:
-          base: ${{ env.BASE_SHA }}
-
       - name: Compare seeded transient windows
         id: seeded
         env:
-          ANCHOR_SHA: ${{ steps.seed-anchor.outputs.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: .github/scripts/benchmark/compare_seeded.sh .bench-base
 

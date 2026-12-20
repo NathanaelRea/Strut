@@ -94,14 +94,12 @@ stay fixed across the RC combinations. Each paired comparison starts with
 two samples in opposite orders. If either pair differs by at least 5%, it
 continues to eight pairs. Two-sample screens omit the confidence interval.
 
-The historical anchor is the first commit in main's first-parent history
-that added the transient timer. This also works after a squash merge.
-The anchor build is cached by commit, runner CPU and assertion mode.
-After the timer lands on main, CI replays the exact saved inputs against
-the anchor and the candidate. The additional controls and anchor comparisons
-share a 60-second budget, excluding compilation. A timeout leaves a notice
-and the completed results. Compare ratios within a job. Raw times from
-different runners are unsuitable for detecting drift.
+PRs give the controls 60 seconds. A timeout leaves a notice and the completed
+results. Only nightly and manual seeded runs on main build the historical
+anchor, the first commit in main's first-parent history that added the
+transient timer. The build is cached by commit, runner CPU and assertion
+mode. Compare ratios within a job. Raw times from different runners are
+unsuitable for detecting drift.
 
 Nightly runs and manual dispatches on main use the first 12 hex digits of
 the head SHA as a seed. A serialized preflight skips heads already stored in
