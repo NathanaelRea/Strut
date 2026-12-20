@@ -36,8 +36,8 @@ from std.sys.intrinsics import prefetch
 
 from materials import UniMaterialDef
 from materials.concrete_s import ConcreteSState
-from sections.shell_layered import LayeredShellSectionDef, ShellConcreteLayer
-from sections.shell_rebar_bank import ShellRebarKind, ShellRebarPoint, ShellRebarStates
+from sections.shell_layered import LayeredShellSectionDef, ShellConcreteLayer, ShellConcreteStates
+from sections.shell_rebar_bank import ShellRebarKind, ShellRebarStates
 from simd_math import pow_below_half_ulp_of_one, simd_pow_nonneg
 
 
@@ -195,10 +195,11 @@ def _concrete_s_trial(
 
 @always_inline
 def _evaluate_concrete[
-    tangent: Bool, points: Int
+    tangent: Bool, points: Int, banked: Bool
 ](
     sec_def: LayeredShellSectionDef,
     concrete_states: MutPointer[ConcreteSState, _],
+    bank: ShellConcreteStates,
     strains: Pointer[Float64, _],
     first_slot: Int,
     slots: Int,
@@ -233,6 +234,7 @@ def _evaluate_concrete[
     while base < lanes:
         var active = min(_W, lanes - base)
         var indices = _I(0)
+        var trial_offsets = _I(0)
         var x = _F(0.0)
         var y = _F(0.0)
         var xy = _F(0.0)
@@ -255,15 +257,52 @@ def _evaluate_concrete[
             x[lane] = strain[unsafe_offset=0] - z * strain[unsafe_offset=3]
             y[lane] = strain[unsafe_offset=1] - z * strain[unsafe_offset=4]
             xy[lane] = strain[unsafe_offset=2] - z * strain[unsafe_offset=5]
-            ref state = concrete_states[unsafe_offset=index]
-            strain_c0[lane] = state.strain_c[0]
-            strain_c1[lane] = state.strain_c[1]
-            strain_c2[lane] = state.strain_c[2]
-            stress_c0[lane] = state.effective_stress_c[0]
-            stress_c1[lane] = state.effective_stress_c[1]
-            stress_c2[lane] = state.effective_stress_c[2]
-            crack_c[lane] = state.crack_strain_c
-            crack_previous[lane] = state.crack_strain_t
+            comptime if banked:
+                var selected = bank.selectors[unsafe_offset=gp]
+                var committed = Int(selected & ShellConcreteStates.BANK_BIT)
+                var trial = Int(
+                    (selected ^ ShellConcreteStates.BANK_BIT) & ShellConcreteStates.BANK_BIT
+                )
+                var previous = committed ^ Int(selected & ShellConcreteStates.TRIAL_BIT != 0)
+                trial_offsets[lane] = Int64(
+                    ShellConcreteStates.HISTORY_WIDTH * index
+                    + ShellConcreteStates.HISTORY_BANK_WIDTH * trial
+                )
+                var deformation = bank.deformation.unsafe_offset(
+                    ShellConcreteStates.DEFORMATION_WIDTH * gp
+                    + ShellConcreteStates.DEFORMATION_BANK_WIDTH * committed
+                )
+                if selected & ShellConcreteStates.INITIAL_BIT == 0:
+                    strain_c0[lane] = (
+                        deformation[unsafe_offset=0] - z * deformation[unsafe_offset=3]
+                    )
+                    strain_c1[lane] = (
+                        deformation[unsafe_offset=1] - z * deformation[unsafe_offset=4]
+                    )
+                    strain_c2[lane] = (
+                        deformation[unsafe_offset=2] - z * deformation[unsafe_offset=5]
+                    )
+                var history = bank.history.unsafe_offset(ShellConcreteStates.HISTORY_WIDTH * index)
+                var current = history.unsafe_offset(
+                    ShellConcreteStates.HISTORY_BANK_WIDTH * committed
+                )
+                stress_c0[lane] = current[unsafe_offset=0]
+                stress_c1[lane] = current[unsafe_offset=1]
+                stress_c2[lane] = current[unsafe_offset=2]
+                crack_c[lane] = current[unsafe_offset=3]
+                crack_previous[lane] = history[
+                    unsafe_offset=ShellConcreteStates.HISTORY_BANK_WIDTH * previous + 3
+                ]
+            else:
+                ref state = concrete_states[unsafe_offset=index]
+                strain_c0[lane] = state.strain_c[0]
+                strain_c1[lane] = state.strain_c[1]
+                strain_c2[lane] = state.strain_c[2]
+                stress_c0[lane] = state.effective_stress_c[0]
+                stress_c1[lane] = state.effective_stress_c[1]
+                stress_c2[lane] = state.effective_stress_c[2]
+                crack_c[lane] = state.crack_strain_c
+                crack_previous[lane] = state.crack_strain_t
             if not uniform:
                 ref definition = layer.definition
                 E[lane] = definition.E
@@ -311,14 +350,25 @@ def _evaluate_concrete[
 
         comptime for lane in range(_W):
             if lane < active:
-                ref state = concrete_states[unsafe_offset=Int(indices[lane])]
-                state.strain_t[0] = x[lane]
-                state.strain_t[1] = y[lane]
-                state.strain_t[2] = xy[lane]
-                state.effective_stress_t[0] = effective[0][lane]
-                state.effective_stress_t[1] = effective[1][lane]
-                state.effective_stress_t[2] = effective[2][lane]
-                state.crack_strain_t = crack_t[lane]
+                comptime if banked:
+                    bank.history.unsafe_store(
+                        Int(trial_offsets[lane]),
+                        SIMD[DType.float64, 4](
+                            effective[0][lane],
+                            effective[1][lane],
+                            effective[2][lane],
+                            crack_t[lane],
+                        ),
+                    )
+                else:
+                    ref state = concrete_states[unsafe_offset=Int(indices[lane])]
+                    state.strain_t[0] = x[lane]
+                    state.strain_t[1] = y[lane]
+                    state.strain_t[2] = xy[lane]
+                    state.effective_stress_t[0] = effective[0][lane]
+                    state.effective_stress_t[1] = effective[1][lane]
+                    state.effective_stress_t[2] = effective[2][lane]
+                    state.crack_strain_t = crack_t[lane]
 
         comptime for k in range(3):
             results.unsafe_store(k * _CONCRETE_LANES + base, stress[k])
@@ -707,14 +757,16 @@ def _evaluate_rebar(
                     point.strain = eps[lane]
                     point.stress = trial_sig[lane]
                     point.tangent = trial_e[lane]
-                    point.history.epsmin = history[0][lane]
-                    point.history.epsmax = history[1][lane]
-                    point.history.epspl = history[2][lane]
-                    point.history.epss0 = history[3][lane]
-                    point.history.sigs0 = history[4][lane]
-                    point.history.epsr = history[5][lane]
-                    point.history.sigr = history[6][lane]
-                    point.history.kon = Int(kon[lane])
+                    if kon[lane] != kon_c[lane] or Int64(point.index_or_trial_kon) != kon_c[lane]:
+                        point.history.epsmin = history[0][lane]
+                        point.history.epsmax = history[1][lane]
+                        point.history.epspl = history[2][lane]
+                        point.history.epss0 = history[3][lane]
+                        point.history.sigs0 = history[4][lane]
+                        point.history.epsr = history[5][lane]
+                        point.history.sigr = history[6][lane]
+                        point.history.kon = Int(kon[lane])
+                        point.index_or_trial_kon = Int(kon[lane])
 
         # The bank's `_elastic_trial`: no strain rate and no actuator control
         # strain; p0 is E, p1 eta, p2 the negative modulus when p3 is set.
@@ -819,7 +871,7 @@ def _prefetch_bytes(base: Pointer[Float64, _], bytes: Int):
 
 
 def layered_shell_set_trial_batch[
-    tangent: Bool, points: Int
+    tangent: Bool, points: Int, banked: Bool = False
 ](
     sec_def: LayeredShellSectionDef,
     definitions: Pointer[UniMaterialDef, _],
@@ -828,6 +880,7 @@ def layered_shell_set_trial_batch[
     strains: Pointer[Float64, _],
     stresses: MutPointer[Float64, _],
     ds: MutPointer[Float64, _],
+    bank: ShellConcreteStates = ShellConcreteStates.dangling(),
 ):
     """`layered_shell_set_trial_from_offset` for all `points` Gauss points of an element.
 
@@ -840,14 +893,20 @@ def layered_shell_set_trial_batch[
     var rebar_count = len(sec_def.rebars)
     var concrete_count = len(sec_def.concretes)
     # The element's states are contiguous: start loading them before use.
-    _prefetch_bytes(
-        states.points.unsafe_bitcast[Float64](),
-        points * rebar_count * size_of[ShellRebarPoint](),
-    )
-    _prefetch_bytes(
-        concrete_states.unsafe_bitcast[Float64](),
-        points * concrete_count * size_of[ConcreteSState](),
-    )
+    for i in range(points * rebar_count):
+        var point = states.points.unsafe_offset(i)
+        prefetch(point.unsafe_bitcast[Float64]())
+        prefetch(Pointer(to=point[].committed_history).unsafe_bitcast[Float64]())
+    comptime if banked:
+        _prefetch_bytes(
+            bank.history,
+            points * concrete_count * ShellConcreteStates.HISTORY_WIDTH * size_of[Float64](),
+        )
+    else:
+        _prefetch_bytes(
+            concrete_states.unsafe_bitcast[Float64](),
+            points * concrete_count * size_of[ConcreteSState](),
+        )
 
     var elastic = Pointer(to=sec_def.elastic_tangent[0])
     for gp in range(points):
@@ -867,11 +926,15 @@ def layered_shell_set_trial_batch[
         var first = 0
         while first < concrete_count:
             var slots = min(layers_per_chunk, concrete_count - first)
-            _evaluate_concrete[tangent, points](
-                sec_def, concrete_states, strains, first, slots, output
+            _evaluate_concrete[tangent, points, banked](
+                sec_def, concrete_states, bank, strains, first, slots, output
             )
             _sum_concrete[tangent, points](sec_def, output, first, slots, stresses, ds)
             first += slots
+
+        comptime if banked:
+            for gp in range(points):
+                bank.write_trial_deformation(gp, strains.unsafe_offset(8 * gp))
 
     if rebar_count > 0:
         var results = Array[Float64, 2 * _REBAR_LANES](uninitialized=True)

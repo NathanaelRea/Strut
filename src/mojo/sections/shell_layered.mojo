@@ -1085,6 +1085,106 @@ def apply_layered_shell_temperature(
     point.corrections_remaining = 2
 
 
+@fieldwise_init
+struct ShellConcreteStates(ImplicitlyCopyable):
+    """Two effective-stress/crack banks per layer, two deformation banks per Gauss point.
+
+    The low selector bit identifies the committed bank. Bit 1 says the other
+    bank contains a later trial. Bit 2 marks the initial zero layer strains.
+    A failed step leaves both banks alone, as ConcreteS retains its trial
+    crack strain across revert.
+    """
+
+    # Each bank holds the eight section deformation components or the three
+    # effective stresses and one crack strain of a single concrete layer.
+    comptime DEFORMATION_BANK_WIDTH = 8
+    comptime HISTORY_BANK_WIDTH = 4
+    comptime DEFORMATION_WIDTH = 2 * Self.DEFORMATION_BANK_WIDTH
+    comptime HISTORY_WIDTH = 2 * Self.HISTORY_BANK_WIDTH
+    comptime BANK_BIT = UInt8(1)
+    comptime TRIAL_BIT = UInt8(2)
+    comptime INITIAL_BIT = UInt8(4)
+
+    var selectors: Pointer[UInt8, MutUntrackedOrigin]
+    var deformation: Pointer[Float64, MutUntrackedOrigin]
+    var history: Pointer[Float64, MutUntrackedOrigin]
+
+    @staticmethod
+    def dangling() -> Self:
+        return Self(
+            Pointer[UInt8, MutUntrackedOrigin].unsafe_dangling(),
+            Pointer[Float64, MutUntrackedOrigin].unsafe_dangling(),
+            Pointer[Float64, MutUntrackedOrigin].unsafe_dangling(),
+        )
+
+    @always_inline
+    def unsafe_offset(self, gp: Int, layer: Int) -> Self:
+        return Self(
+            self.selectors.unsafe_offset(gp),
+            self.deformation.unsafe_offset(Self.DEFORMATION_WIDTH * gp),
+            self.history.unsafe_offset(Self.HISTORY_WIDTH * layer),
+        )
+
+    @always_inline
+    def write_trial_deformation(self, gp: Int, strain: Pointer[Float64, _]):
+        var selector = self.selectors[unsafe_offset=gp]
+        var trial = Int((selector ^ Self.BANK_BIT) & Self.BANK_BIT)
+        self.deformation.unsafe_store(
+            Self.DEFORMATION_WIDTH * gp + Self.DEFORMATION_BANK_WIDTH * trial,
+            strain.unsafe_load[width=Self.DEFORMATION_BANK_WIDTH](),
+        )
+        self.selectors[unsafe_offset=gp] = selector | Self.TRIAL_BIT
+
+    @staticmethod
+    def commit(mut selectors: List[UInt8]):
+        """Promote only points that received a trial since the previous commit."""
+        for gp in range(len(selectors)):
+            var selector = selectors[gp]
+            if selector & Self.TRIAL_BIT != 0:
+                selectors[gp] = (selector ^ Self.BANK_BIT) & Self.BANK_BIT
+
+    def unpack_point(self, sec_def: LayeredShellSectionDef, gp: Int) -> List[ConcreteSState]:
+        var count = len(sec_def.concretes)
+        var states = List[ConcreteSState](capacity=count)
+        var selector = self.selectors[unsafe_offset=gp]
+        var committed = Int(selector & Self.BANK_BIT)
+        var previous = committed ^ Int(selector & Self.TRIAL_BIT != 0)
+        var strain = self.deformation.unsafe_offset(
+            Self.DEFORMATION_WIDTH * gp + Self.DEFORMATION_BANK_WIDTH * committed
+        )
+        for slot in range(count):
+            var history = self.history.unsafe_offset(Self.HISTORY_WIDTH * (gp * count + slot))
+            var z = sec_def.concretes[slot].z
+            var state = ConcreteSState()
+            for i in range(3):
+                if selector & Self.INITIAL_BIT == 0:
+                    state.strain_c[i] = strain[unsafe_offset=i] - z * strain[unsafe_offset=i + 3]
+                state.effective_stress_c[i] = history[
+                    unsafe_offset=Self.HISTORY_BANK_WIDTH * committed + i
+                ]
+            state.crack_strain_c = history[unsafe_offset=Self.HISTORY_BANK_WIDTH * committed + 3]
+            state.crack_strain_t = history[unsafe_offset=Self.HISTORY_BANK_WIDTH * previous + 3]
+            states.append(state)
+        return states^
+
+    def pack_point(self, gp: Int, states: List[ConcreteSState], strain: Pointer[Float64, _]):
+        var selector = self.selectors[unsafe_offset=gp]
+        var trial = Int((selector ^ Self.BANK_BIT) & Self.BANK_BIT)
+        var first = Self.HISTORY_WIDTH * gp * len(states) + Self.HISTORY_BANK_WIDTH * trial
+        for slot in range(len(states)):
+            ref state = states[slot]
+            self.history.unsafe_store(
+                first + Self.HISTORY_WIDTH * slot,
+                SIMD[DType.float64, 4](
+                    state.effective_stress_t[0],
+                    state.effective_stress_t[1],
+                    state.effective_stress_t[2],
+                    state.crack_strain_t,
+                ),
+            )
+        self.write_trial_deformation(gp, strain)
+
+
 def layered_shell_set_trial_from_offset[
     tangent: Bool
 ](

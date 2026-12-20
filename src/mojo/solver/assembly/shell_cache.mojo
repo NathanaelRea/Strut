@@ -58,10 +58,15 @@ from elements.shell4 import (
 from elements.shell_mass import ShellMass
 from elements.shell_nldkgq import ShellNLDKGQState
 from materials.concrete_s import ConcreteSState
-from sections.shell_layered import ShellNDLayerState, apply_layered_shell_temperature
+from sections.shell_layered import (
+    ShellConcreteStates,
+    ShellNDLayerState,
+    apply_layered_shell_temperature,
+)
 from sections.thermal_profile2d import ThermalProfile2d
 from tag_types import ElementLoadTypeTag
 from std.os import abort
+from std.sys import size_of
 from solver.assembly.shell_plan import ShellPlan
 from materials import UniMaterialDef, UniMaterialState
 from sections import LayeredShellSectionDef, layered_shell_set_trial_from_offset
@@ -73,17 +78,35 @@ from solver.run_case.input_types import ElementInput, ElementLoadInput, NodeInpu
 from tag_types import GeomTransfTag
 
 
+@always_inline
+def _banks_concrete(element_type: String, section: LayeredShellSectionDef) -> Bool:
+    if element_type != "shell" or not section.batch:
+        return False
+    var count = len(section.concretes)
+    var current_bytes = count * size_of[ConcreteSState]()
+    var bank_bytes = (
+        size_of[UInt8]()
+        + (ShellConcreteStates.DEFORMATION_WIDTH + count * ShellConcreteStates.HISTORY_WIDTH)
+        * size_of[Float64]()
+    )
+    return bank_bytes < current_bytes
+
+
 @fieldwise_init
 struct ShellAssemblyEntry(ImplicitlyCopyable, Movable):
     var section: Int
     var offset: Int
     var state_offset: Int
+    # First layer in concrete_states, or in the packed history when
+    # concrete_gauss_offset identifies a banked MITC4 section.
     var concrete_offset: Int
     var j2_offset: Int
     var dof_count: Int
     var nonlinear_index: Int
     var corotational_index: Int
     var asd_triangle_index: Int
+    # First selector and deformation pair, or -1 for ordinary ConcreteS states.
+    var concrete_gauss_offset: Int
 
     @always_inline
     def uses_cached_matrix(self) -> Bool:
@@ -132,6 +155,9 @@ struct ShellAssemblyCache(Movable):
     var layered_geometry: List[Float64]
     var elastic_matrices: List[Float64]
     var concrete_states: List[ConcreteSState]
+    var concrete_selectors: List[UInt8]
+    var concrete_deformation: List[Float64]
+    var concrete_history: List[Float64]
     # Rebar points; entries' `state_offset` index this bank.
     var rebars: ShellRebarBank
     var j2_states: List[ShellNDLayerState]
@@ -158,6 +184,9 @@ struct ShellAssemblyCache(Movable):
         self.layered_geometry = []
         self.elastic_matrices = []
         self.concrete_states = []
+        self.concrete_selectors = []
+        self.concrete_deformation = []
+        self.concrete_history = []
         self.rebars = ShellRebarBank()
         self.j2_states = []
         self.has_asd_concrete = False
@@ -235,11 +264,19 @@ struct ShellAssemblyCache(Movable):
         self.gpu_shells.prepare(ids, sections, definitions)
         self.rebars.device_owned = self.gpu_shells.active()
 
+    def concrete_banks(mut self) -> ShellConcreteStates:
+        return ShellConcreteStates(
+            unsafe_untrack(self.concrete_selectors.unsafe_ptr()),
+            unsafe_untrack(self.concrete_deformation.unsafe_ptr()),
+            unsafe_untrack(self.concrete_history.unsafe_ptr()),
+        )
+
     def commit_layered_states(mut self):
         """Commit every ConcreteS trial state. Rebar states commit with the uniaxial list."""
         self.gpu_shells.store[True]()
         if self.gpu_shells.active():
             return
+        ShellConcreteStates.commit(self.concrete_selectors)
         var count = len(self.concrete_states)
         if count:
             var threads = 0
@@ -430,6 +467,8 @@ struct ShellAssemblyCache(Movable):
         var layered_count = 0
         var elastic_count = 0
         var concrete_state_count = 0
+        var concrete_bank_count = 0
+        var concrete_gauss_count = 0
         var j2_state_count = 0
         var extra_geometry = 0
         var extra_matrix = 0
@@ -453,7 +492,11 @@ struct ShellAssemblyCache(Movable):
             ):
                 var point_count = 3 if elements[e].type == "ASDShellT3" else 4
                 ref defn = layered_sections[section_index[elements[e].section]]
-                concrete_state_count += point_count * len(defn.concretes)
+                if _banks_concrete(elements[e].type, defn):
+                    concrete_bank_count += point_count * len(defn.concretes)
+                    concrete_gauss_count += point_count
+                else:
+                    concrete_state_count += point_count * len(defn.concretes)
                 j2_state_count += point_count * len(defn.j2_layers)
             if elements[e].type not in [
                 "ShellNLDKGQ",
@@ -471,6 +514,17 @@ struct ShellAssemblyCache(Movable):
                     elastic_count += 1
         # One allocation: growing per element reallocates and copies every state each time.
         reserve_huge(self.concrete_states, len(self.concrete_states) + concrete_state_count)
+        self.concrete_selectors.resize(concrete_gauss_count, ShellConcreteStates.INITIAL_BIT)
+        resize_huge(
+            self.concrete_deformation,
+            ShellConcreteStates.DEFORMATION_WIDTH * concrete_gauss_count,
+            0.0,
+        )
+        resize_huge(
+            self.concrete_history, ShellConcreteStates.HISTORY_WIDTH * concrete_bank_count, 0.0
+        )
+        var concrete_gauss_offset = 0
+        var concrete_bank_offset = 0
         reserve_huge(self.j2_states, len(self.j2_states) + j2_state_count)
         resize_huge(
             self.layered_geometry, layered_count * SHELL4_GEOMETRY_SIZE + extra_geometry, 0.0
@@ -540,6 +594,7 @@ struct ShellAssemblyCache(Movable):
                         -1,
                         -1,
                         len(self.asd_triangles),
+                        -1,
                     )
                 )
                 self.asd_triangles.append(
@@ -584,6 +639,7 @@ struct ShellAssemblyCache(Movable):
                             -1,
                             -1,
                             -1,
+                            -1,
                         )
                     )
                     layer_offset += SHELL9_GEOMETRY_SIZE
@@ -612,7 +668,7 @@ struct ShellAssemblyCache(Movable):
                         Pointer[Float64, MutUntrackedOrigin].unsafe_dangling(),
                     )
                     self.entries.append(
-                        ShellAssemblyEntry(-1, elastic_offset, 0, 0, 0, SHELL9_DOFS, -1, -1, -1)
+                        ShellAssemblyEntry(-1, elastic_offset, 0, 0, 0, SHELL9_DOFS, -1, -1, -1, -1)
                     )
                     elastic_offset += SHELL9_DOFS * SHELL9_DOFS
                 continue
@@ -719,7 +775,7 @@ struct ShellAssemblyCache(Movable):
                     asd_linear_stiffness(local, frame, matrix)
                 self.entries.append(
                     ShellAssemblyEntry(
-                        -1, elastic_offset, 0, 0, 0, SHELL4_DOFS, -1, corotational_index, -1
+                        -1, elastic_offset, 0, 0, 0, SHELL4_DOFS, -1, corotational_index, -1, -1
                     )
                 )
                 elastic_offset += SHELL4_MATRIX_SIZE
@@ -732,9 +788,16 @@ struct ShellAssemblyCache(Movable):
                     definition.rebars
                 )
                 var concrete_offset = len(self.concrete_states)
-                self.concrete_states.resize(
-                    concrete_offset + 4 * len(definition.concretes), ConcreteSState()
-                )
+                var concrete_gp = -1
+                if _banks_concrete(elem.type, definition):
+                    concrete_gp = concrete_gauss_offset
+                    concrete_gauss_offset += 4
+                    concrete_offset = concrete_bank_offset
+                    concrete_bank_offset += 4 * len(definition.concretes)
+                else:
+                    self.concrete_states.resize(
+                        concrete_offset + 4 * len(definition.concretes), ConcreteSState()
+                    )
                 var j2_offset = len(self.j2_states)
                 self.allocate_nd_layers(elem, nodes, definition, 4)
                 if elem.type in ["ShellMITC4Thermal", "ShellNLDKGQThermal", "ShellNLDKGTThermal"]:
@@ -752,6 +815,7 @@ struct ShellAssemblyCache(Movable):
                         nonlinear_index,
                         -1,
                         -1,
+                        concrete_gp,
                     )
                 )
                 if nonlinear_index < 0:
@@ -764,7 +828,7 @@ struct ShellAssemblyCache(Movable):
             else:
                 self.entries.append(
                     ShellAssemblyEntry(
-                        -1, elastic_offset, 0, 0, 0, elem.dof_count, nonlinear_index, -1, -1
+                        -1, elastic_offset, 0, 0, 0, elem.dof_count, nonlinear_index, -1, -1, -1
                     )
                 )
                 if nonlinear_index >= 0:
@@ -959,11 +1023,18 @@ struct ShellAssemblyCache(Movable):
             else:
                 var local_force = Array[Float64, SHELL4_DOFS](fill=0.0)
                 var scratch = Array[Float64, SHELL4_SCRATCH_SIZE](fill=0.0)
+                var bank = Optional[ShellConcreteStates]()
+                if entry.concrete_gauss_offset >= 0:
+                    bank = self.concrete_banks().unsafe_offset(
+                        entry.concrete_gauss_offset, entry.concrete_offset
+                    )
                 shell4_layered_stiffness_and_residual[False](
                     layered_sections[entry.section],
                     uniaxial_defs.unsafe_ptr(),
                     self.rebars.states(uniaxial_states).unsafe_offset(entry.state_offset),
-                    self.concrete_states.unsafe_ptr().unsafe_offset(entry.concrete_offset),
+                    self.concrete_states.unsafe_ptr().unsafe_offset(
+                        0 if bank else entry.concrete_offset
+                    ),
                     self.j2_states.unsafe_ptr().unsafe_offset(entry.j2_offset),
                     self.layered_geometry.unsafe_ptr().unsafe_offset(entry.offset),
                     displacement,
@@ -971,6 +1042,7 @@ struct ShellAssemblyCache(Movable):
                     Pointer(to=local_force[0]),
                     Pointer(to=scratch[0]),
                     dt=self.material_dt,
+                    bank=bank,
                 )
                 for a in range(SHELL4_DOFS):
                     values.append(local_force[a])
@@ -1123,15 +1195,26 @@ struct ShellAssemblyCache(Movable):
                     values.append(resultants[row])
             else:
                 ref section = layered_sections[entry.section]
+                var bank = ShellConcreteStates.dangling()
+                var concrete = unsafe_untrack(self.concrete_states.unsafe_ptr())
+                var unpacked: List[ConcreteSState] = []
+                if entry.concrete_gauss_offset >= 0:
+                    bank = self.concrete_banks().unsafe_offset(
+                        entry.concrete_gauss_offset, entry.concrete_offset
+                    )
+                    unpacked = bank.unpack_point(section, gp)
+                    concrete = unsafe_untrack(unpacked.unsafe_ptr())
+                else:
+                    concrete = concrete.unsafe_offset(
+                        entry.concrete_offset + gp * len(section.concretes)
+                    )
                 layered_shell_set_trial_from_offset[False](
                     section,
                     uniaxial_defs.unsafe_ptr(),
                     self.rebars.states(uniaxial_states).unsafe_offset(
                         entry.state_offset + gp * len(section.rebars)
                     ),
-                    self.concrete_states.unsafe_ptr().unsafe_offset(
-                        entry.concrete_offset + gp * len(section.concretes)
-                    ),
+                    concrete,
                     self.j2_states.unsafe_ptr().unsafe_offset(
                         entry.j2_offset + gp * len(section.j2_layers)
                     ),
@@ -1142,6 +1225,8 @@ struct ShellAssemblyCache(Movable):
                     use_trial_stress=True,
                     thermal_recording=section.thermal_shell,
                 )
+                if entry.concrete_gauss_offset >= 0:
+                    bank.pack_point(gp, unpacked, Pointer(to=strain[0]))
                 for row in range(8):
                     values.append(resultants[row])
         return values^

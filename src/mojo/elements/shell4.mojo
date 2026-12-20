@@ -2,7 +2,7 @@ from std.collections import Array, List
 from std.math import atan2, cos, sin, sqrt
 from materials import UniMaterialDef
 from materials.concrete_s import ConcreteSState
-from sections.shell_layered import ShellNDLayerState
+from sections.shell_layered import ShellConcreteStates, ShellNDLayerState
 from std.os import abort
 from std.sys import simd_width_of
 
@@ -339,6 +339,7 @@ def _add_gauss_tangent(
     matrix: MutPointer[Float64, _],
     ktt: Float64,
     dvol: Float64,
+    first: Bool = False,
 ):
     var drill = b.unsafe_offset(192)
     for row in range(24):
@@ -361,7 +362,10 @@ def _add_gauss_tangent(
                 value += left_d[j] * b.unsafe_load[width=_WIDTH](j * 24 + col)
             value += drill_left * drill.unsafe_load[width=_WIDTH](col)
             var index = row * 24 + col
-            matrix.unsafe_store(index, matrix.unsafe_load[width=_WIDTH](index) + value)
+            var sum = SIMD[DType.float64, _WIDTH](0.0)
+            if not first:
+                sum = matrix.unsafe_load[width=_WIDTH](index)
+            matrix.unsafe_store(index, sum + value)
 
 
 def shell4_mindlin_stiffness(
@@ -445,6 +449,7 @@ def shell4_layered_stiffness_and_residual[
     geometric: MutPointer[Float64, _] = Pointer[Float64, MutUntrackedOrigin].unsafe_dangling(),
     dt: Float64 = 0.0,
     update_thermal_trial: Bool = False,
+    bank: Optional[ShellConcreteStates] = None,
 ):
     # Strains, stresses and tangents of the four points occupy disjoint slices
     # of the workspace. Each point's section update reads only its own strain
@@ -453,11 +458,6 @@ def shell4_layered_stiffness_and_residual[
     var strains = scratch.unsafe_origin_cast[MutUntrackedOrigin]()
     var stresses = strains.unsafe_offset(32)
     var tangents = strains.unsafe_offset(64)
-
-    comptime if tangent:
-        _clear_matrix(matrix)
-    for col in range(0, 24, _WIDTH):
-        force.unsafe_store(col, SIMD[DType.float64, _WIDTH](0.0))
 
     for gp in range(4):
         var point = geometry.unsafe_offset(gp * SHELL4_POINT_SIZE)
@@ -484,7 +484,18 @@ def shell4_layered_stiffness_and_residual[
             for row in range(8):
                 trial_strain[unsafe_offset=gp * 8 + row] = strain[unsafe_offset=row]
 
-    if sec_def.batch:
+    if bank:
+        layered_shell_set_trial_batch[tangent, 4, True](
+            sec_def,
+            uniaxial_defs,
+            states,
+            concrete_states,
+            strains,
+            stresses,
+            tangents,
+            bank.value(),
+        )
+    elif sec_def.batch:
         layered_shell_set_trial_batch[tangent, 4](
             sec_def, uniaxial_defs, states, concrete_states, strains, stresses, tangents
         )
@@ -521,10 +532,13 @@ def shell4_layered_stiffness_and_residual[
                     stress_component = -stress_component
                 value += stress_component * point.unsafe_load[width=_WIDTH](row * 24 + col)
             value += tau_drill * drill.unsafe_load[width=_WIDTH](col)
-            force.unsafe_store(col, force.unsafe_load[width=_WIDTH](col) + value)
+            var sum = SIMD[DType.float64, _WIDTH](0.0)
+            if gp != 0:
+                sum = force.unsafe_load[width=_WIDTH](col)
+            force.unsafe_store(col, sum + value)
 
         comptime if tangent:
-            _add_gauss_tangent(point, d, matrix, ktt, dvol)
+            _add_gauss_tangent(point, d, matrix, ktt, dvol, gp == 0)
 
             comptime if include_geometric_tangent:
                 var dx = geometric.unsafe_offset(gp * 48)
@@ -567,11 +581,6 @@ def shell4_layered_from_device_sums[
     var strains = scratch.unsafe_origin_cast[MutUntrackedOrigin]()
     var stresses = strains.unsafe_offset(32)
     var tangents = strains.unsafe_offset(64)
-
-    comptime if tangent:
-        _clear_matrix(matrix)
-    for col in range(0, 24, _WIDTH):
-        force.unsafe_store(col, SIMD[DType.float64, _WIDTH](0.0))
 
     var elastic = Pointer(to=sec_def.elastic_tangent[0])
     var ktt = sec_def.drill_stiffness
@@ -618,7 +627,10 @@ def shell4_layered_from_device_sums[
                     stress_component = -stress_component
                 value += stress_component * point.unsafe_load[width=_WIDTH](row * 24 + col)
             value += tau_drill * drill.unsafe_load[width=_WIDTH](col)
-            force.unsafe_store(col, force.unsafe_load[width=_WIDTH](col) + value)
+            var sum = SIMD[DType.float64, _WIDTH](0.0)
+            if gp != 0:
+                sum = force.unsafe_load[width=_WIDTH](col)
+            force.unsafe_store(col, sum + value)
 
         comptime if tangent:
-            _add_gauss_tangent(point, d, matrix, ktt, dvol)
+            _add_gauss_tangent(point, d, matrix, ktt, dvol, gp == 0)

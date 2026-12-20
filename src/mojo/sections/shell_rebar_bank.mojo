@@ -50,8 +50,10 @@ def shell_rebar_kind(definition: UniMaterialDef, thermal: Bool) -> Int:
 
 struct ShellRebarPoint(ImplicitlyCopyable, Movable):
     var kind: Int
-    # The global uniaxial state of a generic point.
-    var generic: Int
+    # Keep the Steel02 trial branch with the response so the sweep only visits
+    # the trial history when it needs to change it. Generic points use this
+    # slot to index the global uniaxial list.
+    var index_or_trial_kon: Int
     var strain: Float64
     var stress: Float64
     var tangent: Float64
@@ -63,7 +65,7 @@ struct ShellRebarPoint(ImplicitlyCopyable, Movable):
 
     def __init__(out self, generic: Int):
         self.kind = ShellRebarKind.Generic
-        self.generic = generic
+        self.index_or_trial_kon = generic
         self.strain = 0.0
         self.stress = 0.0
         self.tangent = 0.0
@@ -76,7 +78,7 @@ struct ShellRebarPoint(ImplicitlyCopyable, Movable):
     def __init__(out self, kind: Int, initial: UniMaterialState):
         """A compact point that starts where the generic state starts."""
         self.kind = kind
-        self.generic = -1
+        self.index_or_trial_kon = initial.s2_kon_t
         self.strain = initial.eps_t
         self.stress = initial.sig_t
         self.tangent = initial.tangent_t
@@ -111,7 +113,10 @@ struct ShellRebarPoint(ImplicitlyCopyable, Movable):
         self.committed_strain = self.strain
         self.committed_stress = self.stress
         self.committed_tangent = self.tangent
-        if self.kind == ShellRebarKind.Steel02:
+        if (
+            self.kind == ShellRebarKind.Steel02
+            and self.index_or_trial_kon != self.committed_history.kon
+        ):
             self.committed_history = self.history
 
     @always_inline
@@ -119,8 +124,12 @@ struct ShellRebarPoint(ImplicitlyCopyable, Movable):
         self.strain = self.committed_strain
         self.stress = self.committed_stress
         self.tangent = self.committed_tangent
-        if self.kind == ShellRebarKind.Steel02:
+        if (
+            self.kind == ShellRebarKind.Steel02
+            and self.index_or_trial_kon != self.committed_history.kon
+        ):
             self.history = self.committed_history
+            self.index_or_trial_kon = self.committed_history.kon
 
     @always_inline
     def revert_is_identity(self) -> Bool:
@@ -129,19 +138,9 @@ struct ShellRebarPoint(ImplicitlyCopyable, Movable):
             and _same_bits(self.stress, self.committed_stress)
             and _same_bits(self.tangent, self.committed_tangent)
         )
-        if self.kind != ShellRebarKind.Steel02 or not same:
-            return same
-        ref a = self.history
-        ref b = self.committed_history
-        return (
-            _same_bits(a.epsmin, b.epsmin)
-            and _same_bits(a.epsmax, b.epsmax)
-            and _same_bits(a.epspl, b.epspl)
-            and _same_bits(a.epss0, b.epss0)
-            and _same_bits(a.sigs0, b.sigs0)
-            and _same_bits(a.epsr, b.epsr)
-            and _same_bits(a.sigr, b.sigr)
-            and a.kon == b.kon
+        return same and (
+            self.kind != ShellRebarKind.Steel02
+            or self.index_or_trial_kon == self.committed_history.kon
         )
 
 
@@ -169,7 +168,14 @@ def _steel02_trial(definition: UniMaterialDef, mut point: ShellRebarPoint, strai
     point.strain = trial.strain
     point.stress = trial.stress
     point.tangent = trial.tangent
-    point.history = trial.history
+    # Steel02 starts from committed history and changes it only when kon
+    # changes. A previous reversal still needs to be replaced on this trial.
+    if (
+        trial.history.kon != point.committed_history.kon
+        or point.index_or_trial_kon != point.committed_history.kon
+    ):
+        point.history = trial.history
+        point.index_or_trial_kon = trial.history.kon
 
 
 @always_inline
@@ -206,7 +212,7 @@ struct ShellRebarStates(ImplicitlyCopyable):
 
     @always_inline
     def generic_index(self, slot: Int) -> Int:
-        return self.points[unsafe_offset=slot].generic
+        return self.points[unsafe_offset=slot].index_or_trial_kon
 
     @always_inline
     def set_trial(
@@ -220,7 +226,7 @@ struct ShellRebarStates(ImplicitlyCopyable):
         if point.kind == ShellRebarKind.Elastic:
             _elastic_trial(definition, point, strain)
             return SIMD[DType.float64, 2](point.stress, point.tangent)
-        ref state = self.generic[unsafe_offset=point.generic]
+        ref state = self.generic[unsafe_offset=point.index_or_trial_kon]
         uniaxial_set_trial_strain(definition, state, strain)
         return SIMD[DType.float64, 2](state.sig_t, state.tangent_t)
 
@@ -282,7 +288,7 @@ struct ShellRebarBank(Movable):
     def stress(self, generic: List[UniMaterialState], index: Int) -> Float64:
         ref point = self.points[index]
         if point.kind == ShellRebarKind.Generic:
-            return generic[point.generic].sig_t
+            return generic[point.index_or_trial_kon].sig_t
         return point.stress
 
     def states(mut self, mut generic: List[UniMaterialState]) -> ShellRebarStates:
