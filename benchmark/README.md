@@ -1079,6 +1079,13 @@ indices. Tangent records `2` store `nnz` FP64 values. Solve records `3`
 store the length-`n` FP64 right-hand side and solution. A new pattern starts
 another symbolic analysis, and one tangent can have several solves.
 
+To screen for exact reuse, choose a pattern with multiple tangents from the
+trace reader's output. For example, when the earthquake is pattern 2, run
+`uv run benchmark/gpu/trace_condensation.py benchmark/.tmp/replay/megatall.bin --pattern 2`.
+This CPU check measures bitwise changes and bounds the fill from
+eliminating invariant equations first. The [MegaTall results](../docs/research/megatall-next-speedup.md#eliminate-invariant-equations-first)
+explain why a high fraction of unchanged entries can still be costly.
+
 Build the replay executable. On a GPU host the device include path selects
 the GPU factorizer; set `STRUT_REPLAY_GPU=1` and run through the guard to
 replay on the GPU.

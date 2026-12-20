@@ -32,6 +32,34 @@ Results that were taken while other jobs were running are marked "under load". T
 
 ## Log
 
+### 2026-12-19 · Where the next MegaTall speedup could come from
+
+The [CPU study](research/megatall-next-speedup.md) separates process timings
+from worker timers, hardware samples and offline replays. Tests used the
+same grouped recorders as the 400-step comparison on the Ryzen 7 9800X3D.
+The [run log](research/megatall-data/opportunity-runs.csv) includes
+competing work. The short screen used 10 gravity and 30 earthquake steps
+at eight threads unless noted. These measurements describe the experimental builds.
+
+| Change | Result | Status and reason |
+| --- | --- | --- |
+| Recheck whole-row spans and compact contiguous slots | About 39.6 → 9.7 billion scatter instructions in short `perf record` runs. The serial path took 7.4 billion. | Open. This removes most of the parallel scan overhead. |
+| Precompute a cost-weighted destination assignment per batch and validate it on reuse | Two rounds in opposite orders, 3,408 flushes each. Planning plus dispatch and join averaged 664 → 505 ms. Longest worker minus mean fell from 175 to 55 ms. | Open. Promising on top of dynamic spans. The measured saving is about 2% of the short process. |
+| Intern bitwise-identical shell geometry | 16,616 shells point to 2,274 blocks. Cached scatter with sharing took 8.94 s, versus 8.74 and 8.82 s without. | Open. Fewer active bytes, no demonstrated process gain. |
+| Schedule the factor graph in cache-sized postorder windows | About 18.4 → 7.1 GB of estimated DRAM-sourced L2 fills in `apply_updates` versus the row build. Numeric time was 2.45 → 2.36 s. | Open. The builds also differ in scatter. Combine with the state and solve changes and repeat before adoption. |
+| Use the last factor for iterative correction of the current system | 13 adjacent pairs sampled across 400 steps. Three applications reached 1e-5 on all pairs. Six reached 1e-10 on 10 pairs. | Rejected for this solver. Six solves alone exceed the cost of direct factor and solve. |
+| Combine predictor reuse, batch history, compact shell state, streamed Newmark load, fused first RHS and cached rows | One adjacent relatively quiet eight-thread pair with 400 earthquake steps and output, 105.16 → 90.00 s (1.17×). All 152,110 values match published Strut at one and eight threads. Peak-normalized difference against archived SP and OpenSees ≤4.87 ppm. | Open. This excludes geometry sharing and cache-sized windows. Repeat on a quiet host and check the longer history before changing defaults. |
+| Batch and defer fiber history in isolation | Estimated commit and frame L2 fills combined fell from 61.3 to 46.9 GB. The frame portion increased by 3.4 GB. | Open. Count deferred work in the next evaluation and verify energy and rollback. |
+| Compact layered shell state in isolation | Whole-process fills fell from 216.5 to 207.0 GB, with little change in instruction count. | Open. Separate storage policy from shared geometry. |
+| Fuse formation and loading of the effective matrix | Residual and load code fell from 28.72 to 13.43 billion instructions. Total short diagnostic was 10.24 versus 10.30 s. | Open. Removed instructions alone did not predict the process gain. |
+| Carry the first RHS through factorization | Estimated parallel forward fills fell from 18.1 to 7.7 GB. Backward-panel fills stayed near 15 GB. | Open. Include extra factor work and additional right-hand sides when evaluating. |
+| Compare accepted states with predictors before and after scatter | 399/399 bit-identical tangents in a separate 400-step trace. Shell force differed on 399/399 boundaries. All per-step update counts matched the published history. | Open. Test validated stiffness reuse with fresh shell forces. Reusing the complete response or the previous numeric factor is unsafe. |
+| Reconstruct the CPU factor task graph at eight threads | 100 of 991 tasks account for 82.2% of planned arithmetic. Two-lane tasks account for 81.0%. | Open. Measure lane imbalance on heavy tasks before increasing task count. |
+| Eliminate all invariant rows before changed rows | 18,664 unchanged equations over 645 earthquake matrices. The widest induced clique alone needs at least 308.6 billion operations even after removing observed zeros. | Rejected. This is 9.78× the present factor work. |
+| Eliminate only components with at most 32, 128 or 512 retained neighbors | All six reduced graphs cost more than 31.54 billion operations at both original and fresh Auto order. | Rejected for these partitions. The screen already gives interior solves for free. |
+| Drop edges zero across the full trace | Lower input entries fell 20.7%. Work fell only 0.044% at fixed order and rose 27.3% after Auto reordering. | Rejected as a factor optimization. Dense fill recovers most zeros. |
+| Check sustained streaming bandwidth with NumPy FP64 add on three 256 MiB arrays | Medians in 1/8/8/1-thread order were 44.0/49.1/46.8/46.2 GB/s. | Kept as a diagnostic. Removing passes is more promising than parallelizing another streaming copy. |
+
 ### 2026-12-19 · MegaTall sparse factorization on eight CPU cores
 
 Keep the current supernodal LDLᵀ solver. We timed Strut `286e9924` on a
