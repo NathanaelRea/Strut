@@ -53,6 +53,8 @@ if str(SCRIPT_DIR) not in sys.path:
 import ab_compare
 import bench_metrics
 import benchmark_policy
+from simulation.seed import VERSION as SIMULATION_VERSION
+from simulation.timing import check_recorders, expected_recorders, read_window
 
 # Staged Tcl bundles must sit inside the repo, so the suite lives there.
 DEFAULT_SUITE_DIR = REPO_ROOT / ".tmp" / "ci_benchmark" / "suite"
@@ -667,6 +669,8 @@ def _run_once(
     if out_dir.exists():
         shutil.rmtree(out_dir)
     env = dict(os.environ, STRUT_THREADS=str(entry["threads"]))
+    if "warmup_steps" in entry:
+        env["STRUT_TRANSIENT_WARMUP_STEPS"] = str(entry["warmup_steps"])
     command = [str(binary), *entry["args"], "--output", str(out_dir)]
     counter = out_dir.with_suffix(".perf")
     if perf:
@@ -1163,6 +1167,291 @@ def _json_phases(result: Result, min_pct: float) -> dict:
     }
 
 
+def _seeded_samples(
+    args: argparse.Namespace, entry: dict, work: Path, row: dict
+) -> None:
+    sides = (("baseline", args.baseline), ("candidate", args.candidate))
+    for index in range(args.repeat):
+        if index == 2 and getattr(args, "adaptive", False):
+            pairs = list(zip(row["baseline_windows"], row["candidate_windows"]))
+            if not pairs or all(
+                abs(b["elapsed_ns"] / a["elapsed_ns"] - 1) < 0.05 for a, b in pairs
+            ):
+                break
+        for side, binary in sides if index % 2 == 0 else sides[::-1]:
+            legacy = side == "baseline" and args.legacy_baseline
+            if legacy and index:
+                continue
+            out = work / side
+            run = _run_once(binary, entry, out, args.timeout, False)
+            if run.error:
+                raise ValueError(f"{side} sample {index + 1}: {run.error}")
+            try:
+                if run.usage:
+                    row[f"{side}_resource_samples"].append(run.usage)
+                check_recorders(out, entry["expected_recorders"])
+                if not legacy:
+                    row[f"{side}_windows"].append(
+                        read_window(
+                            out, steps=entry["steps"], warmup=entry["warmup_steps"]
+                        )
+                    )
+            except (OSError, ValueError) as exc:
+                raise ValueError(f"{side} sample {index + 1}: {exc}") from exc
+        ok, _, detail = ab_compare._compare_outputs(
+            work / "baseline", work / "candidate", args.rtol, args.atol
+        )
+        if not ok:
+            raise ValueError(f"sample {index + 1} output difference: {detail}")
+
+
+def _seeded_case(args: argparse.Namespace, entry: dict, work: Path) -> dict:
+    row = {
+        **entry,
+        "baseline_windows": [],
+        "candidate_windows": [],
+        "baseline_resource_samples": [],
+        "candidate_resource_samples": [],
+        "error": "",
+    }
+    try:
+        _seeded_samples(args, entry, work, row)
+    except (OSError, ValueError) as exc:
+        row["error"] = str(exc)
+        return row
+    samples = {}
+    for side in ("baseline", "candidate"):
+        windows = row[f"{side}_windows"]
+        if windows:
+            per_step = [window["elapsed_ns"] / window["steps"] for window in windows]
+            samples[side] = per_step
+            row[f"{side}_iterations_per_step"] = statistics.median(
+                w["iterations"] / w["steps"] for w in windows
+            )
+            if all(w["iterations"] for w in windows):
+                row[f"{side}_median_ns_per_iteration"] = statistics.median(
+                    w["elapsed_ns"] / w["iterations"] for w in windows
+                )
+            row[f"{side}_median_ns_per_step"] = statistics.median(per_step)
+            row[f"{side}_median_iterations"] = statistics.median(
+                window["iterations"] for window in windows
+            )
+    if "baseline" in samples:
+        pairs = list(zip(samples["baseline"], samples["candidate"], strict=True))
+        row["ratio"] = _paired_median_ratio(pairs)
+        if len(pairs) > 2 or not getattr(args, "adaptive", False):
+            row["ci"] = _bootstrap_ci(pairs, _paired_median_ratio)
+    return row
+
+
+def _seeded_markdown(
+    args: argparse.Namespace, rows: list[dict], domains: list[dict]
+) -> str:
+    lines = [
+        "### Seeded transient benchmarks",
+        "",
+        f"Suite `{args.suite}`, seed `{args.seed}`, up to {args.repeat} samples per timed binary.",
+        (
+            "Timings cover the measured transient steps after the in-process warmup. "
+            "Performance changes are informational."
+        ),
+        "",
+    ]
+    if args.legacy_baseline:
+        lines.extend(
+            [
+                "The baseline predates transient window timing. It runs once per input for the recorder comparison.",
+                "",
+            ]
+        )
+    lines += [
+        "| Case | Domain | Size | Seed | Threads | Base µs/step | PR µs/step | Base iter/step | PR iter/step | Δ | 95% CI |",
+        "|---|---|---|--:|--:|--:|--:|--:|--:|--:|--:|",
+    ]
+    for row in rows:
+        timing = [
+            f"{row[f'{side}_median_ns_per_step'] / 1000:.3f}"
+            if f"{side}_median_ns_per_step" in row
+            else "–"
+            for side in ("baseline", "candidate")
+        ]
+        iterations = [
+            round(row[f"{side}_iterations_per_step"], 2)
+            if f"{side}_iterations_per_step" in row
+            else "–"
+            for side in ("baseline", "candidate")
+        ]
+        delta = f"{_pct(row['ratio']):+.1f}%" if "ratio" in row else "–"
+        lines.append(
+            f"| `{row['name']}` | {row['domain']} | {row['size']} | {row['seed']} | "
+            f"{row['threads']} | {' | '.join(timing)} | {iterations[0]} | "
+            f"{iterations[1]} | {delta} | {_fmt_ci(row.get('ci'))} |"
+        )
+    if domains:
+        lines += [
+            "",
+            "| Domain | Threads | Cases | Geometric mean Δ |",
+            "|---|--:|--:|--:|",
+        ]
+        for domain in domains:
+            lines.append(
+                f"| {domain['domain']} | {domain['threads']} | {domain['cases']} | "
+                f"{_pct(domain['ratio']):+.1f}% |"
+            )
+    for threads, ratio in _domain_means(domains).items():
+        lines.append(f"| **All domains** | {threads} | | **{_pct(ratio):+.1f}%** |")
+    for row in rows:
+        if row["error"]:
+            lines.extend(
+                [
+                    "",
+                    f"- **Failed** `{row['name']}` ({row['threads']} threads) — {row['error']}",
+                    f"  Run `{row['reproduce']}`",
+                ]
+            )
+    return "\n".join(lines) + "\n"
+
+
+def _domain_means(domains: list[dict]) -> dict[int, float]:
+    return {
+        threads: statistics.geometric_mean(
+            d["ratio"] for d in domains if d["threads"] == threads
+        )
+        for threads in sorted({d["threads"] for d in domains})
+    }
+
+
+def cmd_seeded(args: argparse.Namespace) -> int:
+    from simulation.history import confirm, replay_rows
+    from simulation.suites import select
+
+    try:
+        scenarios = [] if args.replay_report else select(args.suite, args.seed)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    if args.only:
+        wanted = {name.strip() for name in args.only.split(",") if name.strip()}
+        missing = wanted - {scenario.name for scenario in scenarios}
+        if missing:
+            raise SystemExit(f"unknown scenarios: {', '.join(sorted(missing))}")
+        scenarios = [scenario for scenario in scenarios if scenario.name in wanted]
+    if not scenarios and not args.replay_report:
+        raise SystemExit("seeded suite selected no scenarios")
+    for binary in (args.baseline, args.candidate):
+        if not binary.is_file():
+            raise SystemExit(f"solver binary not found: {binary}")
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    rows = []
+    seen_domains = set()
+    with tempfile.TemporaryDirectory(prefix="seeded_") as tmp:
+
+        def measure(entry):
+            row = _seeded_case(args, entry, Path(tmp))
+            if args.confirm and not row["error"]:
+                confirm(
+                    row,
+                    lambda: _seeded_case(
+                        argparse.Namespace(
+                            **{**vars(args), "adaptive": False, "repeat": 8}
+                        ),
+                        entry,
+                        Path(tmp),
+                    ),
+                )
+            del row["args"], row["expected_recorders"]
+            rows.append(row)
+            status = row["error"] or "OK"
+            print(
+                f"  {row['name']} ({row['threads']} threads)  {status}", file=sys.stderr
+            )
+
+        if args.replay_report:
+            for entry in replay_rows(args.replay_report):
+                measure(entry)
+        for scenario in scenarios:
+            entry = {
+                "name": scenario.name,
+                "domain": scenario.domain,
+                "size": scenario.size,
+                "seed": scenario.seed,
+                "steps": scenario.steps,
+                "warmup_steps": scenario.warmup,
+                "reproduce": scenario.reproduce,
+            }
+            try:
+                data = scenario.generate()
+                path = _write_case(args.out_dir / "inputs", scenario.name, data)
+                entry.update(
+                    args=["--input", str(path.resolve())],
+                    input=path.relative_to(args.out_dir).as_posix(),
+                    sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+                    coverage=scenario.coverage(data),
+                    expected_recorders=expected_recorders(data),
+                )
+            except (
+                ValueError,
+                OSError,
+                KeyError,
+                RuntimeError,
+                subprocess.SubprocessError,
+                SystemExit,
+            ) as exc:
+                rows.append(
+                    {**entry, "threads": 0, "error": f"generation failed: {exc}"}
+                )
+                continue
+            thread_counts = (
+                (1, 4)
+                if args.suite == "history" or scenario.domain not in seen_domains
+                else (1,)
+            )
+            seen_domains.add(scenario.domain)
+            for threads in thread_counts:
+                measure(
+                    {
+                        **entry,
+                        "threads": threads,
+                        "reproduce": f"{scenario.reproduce} --threads {threads}",
+                    }
+                )
+
+    ratios_by_domain: dict[tuple[str, int], list[float]] = {}
+    for row in rows:
+        if "ratio" in row:
+            key = (row["domain"], row["threads"])
+            ratios_by_domain.setdefault(key, []).append(row["ratio"])
+    domains = [
+        {
+            "domain": domain,
+            "threads": threads,
+            "cases": len(ratios),
+            "ratio": statistics.geometric_mean(ratios),
+        }
+        for (domain, threads), ratios in sorted(ratios_by_domain.items())
+    ]
+    report = {
+        "suite": args.suite,
+        "generator_version": SIMULATION_VERSION,
+        "geomean_by_threads": _domain_means(domains),
+        "seed": args.seed,
+        "repeat": args.repeat,
+        "cpu_model": _cpu_model(),
+        "cpu_fingerprint": _cpu_fingerprint(),
+        "candidate_sha": os.getenv("GITHUB_SHA"),
+        "baseline_sha": os.getenv("BASE_SHA"),
+        "baseline_has_window_timer": not args.legacy_baseline,
+        "cases": rows,
+        "domains": domains,
+    }
+    (args.out_dir / "report.json").write_text(
+        json.dumps(report, indent=2), encoding="utf-8"
+    )
+    markdown = _seeded_markdown(args, rows, domains)
+    (args.out_dir / "report.md").write_text(markdown, encoding="utf-8")
+    print(markdown)
+    return int(any(row["error"] for row in rows))
+
+
 def cmd_cpu_fingerprint(_args: argparse.Namespace) -> int:
     print(_cpu_fingerprint())
     return 0
@@ -1238,10 +1527,39 @@ def main() -> int:
     compare.add_argument("--json-out", default="")
     compare.set_defaults(func=cmd_compare)
 
+    seeded = sub.add_parser("seeded", help="Compare seeded transient analysis windows.")
+    seeded.add_argument(
+        "--baseline", type=lambda path: Path(path).resolve(), required=True
+    )
+    seeded.add_argument(
+        "--candidate", type=lambda path: Path(path).resolve(), required=True
+    )
+    seeded.add_argument("--suite", default="pr")
+    seeded.add_argument("--seed", type=int, required=True)
+    seeded.add_argument("--out-dir", type=Path, required=True)
+    seeded.add_argument("--repeat", type=int, default=4)
+    seeded.add_argument("--only", default="", help="Comma-separated scenario names.")
+    seeded.add_argument("--legacy-baseline", action="store_true")
+    seeded.add_argument("--adaptive", action="store_true")
+    seeded.add_argument("--confirm", action="store_true")
+    seeded.add_argument("--replay-report", type=Path)
+    seeded.add_argument(
+        "--rtol", type=float, default=benchmark_policy.SOLVER_OUTPUT_RTOL
+    )
+    seeded.add_argument(
+        "--atol", type=float, default=benchmark_policy.SOLVER_OUTPUT_ATOL
+    )
+    seeded.add_argument(
+        "--timeout", type=float, default=benchmark_policy.SOLVER_TIMEOUT_SECONDS
+    )
+    seeded.set_defaults(func=cmd_seeded)
+
     sub.add_parser("cpu-fingerprint").set_defaults(func=cmd_cpu_fingerprint)
     args = parser.parse_args()
     if args.command == "compare" and (args.repeat < 1 or args.warmup < 0):
         parser.error("compare requires at least one repeat and nonnegative warmup")
+    if args.command == "seeded" and args.repeat < 2:
+        parser.error("seeded requires at least two repeats")
     return args.func(args)
 
 

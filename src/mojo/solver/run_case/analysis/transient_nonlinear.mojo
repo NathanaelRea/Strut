@@ -1,3 +1,4 @@
+from solver.run_case.analysis.transient_window import TransientWindow
 from elements.sfi_mvlem import sfi_mvlem_2d_form_tangent
 from elements.beam2d import beam2d_corotational_global_tangent_and_internal_array
 from solver.band_lapack import has_band_lapack
@@ -1986,6 +1987,7 @@ def run_transient_nonlinear(
     progress_stage_count: Int,
     mut progress_last_ns: Int,
     mut session: SessionProgress,
+    mut transient_window: TransientWindow,
 ) raises:
     ref transient_state = domain.transient_state
     ref penalty_mp_rows = model.penalty_mp_rows
@@ -2131,6 +2133,7 @@ def run_transient_nonlinear(
     var primary_krylov_max_dim = default_krylov_max_dim(attempts[0].krylov_max_dim)
 
     var standard_newmark = uses_default_newmark(analysis)
+    transient_window.expect(steps, standard_newmark and not adaptive)
     var one_correction = analysis.algorithm == "Linear" or (
         not standard_newmark and analysis.type_tag == AnalysisTypeTag.TransientLinear
     )
@@ -3826,6 +3829,9 @@ def run_transient_nonlinear(
     var step_limit = steps
     var step = 0
     while current_time_increment < target_time_increment if adaptive else step < step_limit:
+        var window_start = transient_window.start_step()
+        var window_elapsed = 0
+        var window_iterations = 0
         for i in range(len(slave_displacements)):
             ref slave = slave_displacements[i]
             slave.begin_step(u, mpc_row_offsets[slave.dof], mpc_dof_pool)
@@ -4208,6 +4214,7 @@ def run_transient_nonlinear(
                 )
             )
             for iteration in range(iterations):
+                window_iterations += Int(window_start != 0)
                 var iter_closed = False
                 var use_imposed_predictor = (
                     iteration == 0 and use_penalty and len(mats.supports.dofs) > 0
@@ -5330,6 +5337,7 @@ def run_transient_nonlinear(
                 if has_algorithm_recorders and (
                     records_each_algorithm_update(attempt_algorithm_tag) or cycle_ended
                 ):
+                    window_elapsed += TransientWindow.elapsed(window_start)
                     copy_float64_contiguous(recorder_trial_v, v, total_dofs)
                     copy_float64_contiguous(recorder_trial_a, a, total_dofs)
                     if not standard_newmark or incremental_newmark:
@@ -5371,6 +5379,7 @@ def run_transient_nonlinear(
                         trial_velocity=recorder_trial_v,
                         trial_acceleration=recorder_trial_a,
                     )
+                    window_start = Int(perf_counter_ns()) if window_start != 0 else 0
                 if express:
                     if iteration + 1 == max_updates:
                         converged = True
@@ -5710,6 +5719,7 @@ def run_transient_nonlinear(
             model.assembly, force_beam_column2d_scratch.u_local
         )
 
+        window_elapsed += TransientWindow.elapsed(window_start)
         profile.open(PROFILE_FRAME_RECORDERS)
         if keep_element_displacement:
             copy_float64_contiguous(node_displacement, u, total_dofs)
@@ -5790,6 +5800,7 @@ def run_transient_nonlinear(
         if keep_element_displacement:
             copy_float64_contiguous(u_f, integration.full_u, free_count)
             swap(u, node_displacement)
+        transient_window.commit(window_elapsed, window_iterations)
         step += 1
         session.trace_committed_step(step, t, loads)
         var command_finished = step == step_limit

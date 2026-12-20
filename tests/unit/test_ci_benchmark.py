@@ -352,3 +352,143 @@ def test_missing_phase_file_is_tolerated(tmp_path, monkeypatch):
     phases = _results(suite)["timed_case"]["phases"]
     assert phases["baseline"]["medians"] == {}
     assert phases["material"] == []
+
+
+@pytest.mark.parametrize(
+    ("legacy", "candidate_steps", "value", "expected_exit"),
+    [(False, 5, 1.0, 0), (True, 5, 1.0, 0), (False, 4, 1.0, 1), (False, 5, 2.0, 1)],
+)
+def test_seeded_comparison(
+    monkeypatch, tmp_path, legacy, candidate_steps, value, expected_exit
+):
+    from simulation import suites
+
+    def solver(name, elapsed_ns, steps, recorder):
+        path = _fake_solver(tmp_path / name, analysis_us=900, value=recorder)
+        if elapsed_ns is not None:
+            text = path.read_text()
+            window = {
+                "elapsed_ns": elapsed_ns,
+                "warmup_steps": 2,
+                "steps": steps,
+                "iterations": 7,
+            }
+            path.write_text(
+                text + "import os\n"
+                "assert os.environ['STRUT_TRANSIENT_WARMUP_STEPS'] == '2'\n"
+                f"(out / 'transient_window.json').write_text({json.dumps(window)!r})\n"
+            )
+        return path
+
+    baseline = solver("base", None if legacy else 10_000, 5, 1.0)
+    candidate = solver("cand", 20_000, candidate_steps, value)
+    generated = []
+    selections = []
+    scenario = suites.Scenario(90, "rc-frame", warmup=2, steps=5)
+
+    def select(suite, seed):
+        selections.append((suite, seed))
+        return [scenario]
+
+    def generate(self):
+        generated.append(self)
+        return {"model": "once"}
+
+    monkeypatch.setattr(suites, "select", select)
+    monkeypatch.setattr(suites.Scenario, "generate", generate)
+    monkeypatch.setattr(suites.Scenario, "coverage", lambda self, data: data)
+    out = tmp_path / "artifact"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "ci_benchmark.py",
+            "seeded",
+            "--baseline",
+            str(baseline),
+            "--candidate",
+            str(candidate),
+            "--seed",
+            "42",
+            "--repeat",
+            "2",
+            "--out-dir",
+            str(out),
+            *(["--legacy-baseline"] if legacy else []),
+        ],
+    )
+    assert ci_benchmark.main() == expected_exit
+    assert selections == [("pr", 42)]
+    assert generated == [scenario]
+    report = json.loads((out / "report.json").read_text())
+    assert [row["threads"] for row in report["cases"]] == [1, 4]
+    for row in report["cases"]:
+        assert json.loads((out / row["input"]).read_text()) == {"model": "once"}
+        if expected_exit:
+            assert row["error"]
+            assert "ratio" not in row
+            continue
+        assert row["candidate_median_ns_per_step"] == 4000
+        assert row["candidate_median_iterations"] == 7
+        assert len(row["candidate_windows"]) == 2
+        assert row.get("ratio") == (None if legacy else 2.0)
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [
+        None,
+        "invalid JSON",
+        "{}",
+        '{"elapsed_ns": true, "warmup_steps": 0, "steps": 3, "iterations": 0}',
+        '{"elapsed_ns": 0, "warmup_steps": 0, "steps": 3, "iterations": 0}',
+    ],
+)
+def test_read_window_rejects_invalid_data(tmp_path, contents):
+    if contents is not None:
+        (tmp_path / "transient_window.json").write_text(contents)
+    with pytest.raises(ValueError):
+        ci_benchmark.read_window(tmp_path, warmup=0, steps=3)
+
+
+def test_seeded_generation_failure_is_replayable(monkeypatch, tmp_path):
+    from simulation import suites
+
+    case = suites.Scenario(123, "tower")
+    monkeypatch.setattr(suites, "select", lambda *_: [case])
+
+    def fail(self):
+        raise ValueError("bad section")
+
+    monkeypatch.setattr(suites.Scenario, "generate", fail)
+    binary = _fake_solver(tmp_path / "binary", 100)
+    out = tmp_path / "artifact"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "ci_benchmark.py",
+            "seeded",
+            "--baseline",
+            str(binary),
+            "--candidate",
+            str(binary),
+            "--seed",
+            "123",
+            "--out-dir",
+            str(out),
+        ],
+    )
+    assert ci_benchmark.main() == 1
+    row = json.loads((out / "report.json").read_text())["cases"][0]
+    assert "bad section" in row["error"]
+    assert case.reproduce in (out / "report.md").read_text()
+
+
+def test_seeded_aggregate_weights_domains_equally():
+    domains = [
+        {"domain": "rc-frame", "threads": 1, "cases": 6, "ratio": 0.5},
+        {"domain": "shell", "threads": 1, "cases": 1, "ratio": 2.0},
+        {"domain": "shell", "threads": 4, "cases": 1, "ratio": 0.75},
+    ]
+    assert ci_benchmark._domain_means(domains) == pytest.approx({1: 1.0, 4: 0.75})

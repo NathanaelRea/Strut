@@ -1,0 +1,99 @@
+name: Seeded earthquake exploration
+
+on:
+  schedule:
+    - cron: '24 6 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: seeded-nightly
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      skip: ${{ steps.check.outputs.skip }}
+      seed: ${{ steps.check.outputs.seed }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: check
+        run: .github/scripts/benchmark/check_seeded.sh
+
+  exploration:
+    needs: check
+    if: needs.check.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      STRUT_MOJO_ASSERT: safe
+      STRUT_MOJO_BUILD_THREADS: "0"
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+      SEED: ${{ needs.check.outputs.seed }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/setup-ci
+        with:
+          reference: "true"
+      - run: .github/scripts/install_runtime_numerics.sh
+      - uses: ./.github/actions/seed-anchor
+        id: anchor
+        with:
+          base: ${{ github.sha }}
+      - run: uv run python scripts/build_mojo_solver.py
+      - name: Confirm historical regressions
+        id: history
+        continue-on-error: true
+        env:
+          BASE_SHA: ${{ steps.anchor.outputs.sha }}
+        run: |
+          uv run scripts/ci_benchmark.py seeded --suite history --seed "$SEED" --adaptive --repeat 8 --confirm \
+            --baseline .seed-anchor/build/strut/strut --candidate build/strut/strut --out-dir seeded-history
+      - name: Require a complete comparison report
+        run: test -s seeded-history/report.json
+      - name: Compare rotating models with OpenSees
+        id: parity
+        continue-on-error: true
+        run: uv run scripts/simulate.py --suite nightly --seed "$SEED" --compare opensees --output exploration
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: seeded-history
+          path: seeded-history/
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: seeded-exploration
+          path: exploration/
+          retention-days: 7
+    outputs:
+      parity: ${{ steps.parity.outcome }}
+      history: ${{ steps.history.outcome }}
+
+  publish:
+    needs: exploration
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: actions/download-artifact@v8
+        with:
+          name: seeded-history
+          path: seeded-history
+      - name: Publish history and new regression issues
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: uv run --no-project scripts/simulation/nightly.py
+      - name: Enforce benchmark and exploration checks
+        if: needs.exploration.outputs.parity != 'success' || needs.exploration.outputs.history != 'success'
+        run: exit 1

@@ -2,6 +2,155 @@
 
 Tools for comparing native Linux OpenSees, OpenSeesMP, and Strut runtime performance.
 
+## Reproducible earthquake steps
+
+Use a seed to generate a structural model, run the CPU solver and measure committed earthquake steps. Run from the repository root after the [usual setup](../docs/setup.md). MegaTall generation uses the solver to translate the reconstructed Tcl model, including in generate-only mode.
+
+```sh
+uv run scripts/simulate.py --seed 12345
+uv run scripts/simulate.py --seed 12345 --domain rc-frame --compare opensees
+uv run scripts/simulate.py --seed 12345 --count 10 --compare threads
+uv run scripts/simulate.py --seed 12345 --suite pr --generate-only
+```
+
+Each run prints the exact command to replay and creates a new directory in
+`benchmark/.tmp/simulation/`. Keep the manifest and input JSON together.
+The manifest records the recipe version, resolved domain, size, warmup, measured
+length, declared model coverage and any failure. Named random streams isolate
+geometry, materials, mass and excitation. Replay with the same revision or
+use the archived JSON directly for a comparison across generator versions.
+`--count` runs consecutive individual seeds. A suite seed selects a set of
+individual scenarios, so copy the expanded command to reproduce just one case.
+
+The generator samples strong-motion excerpts from the committed El Centro
+record, interpolates its 0.02 s samples onto a 0.01 s grid, scales the first
+40 samples to a target peak of 1, 2.5 or 5 m/s² and ramps the first eight
+samples. The excerpt starts from the model's initial or gravity-loaded state.
+It does not reconstruct the response to earlier shaking. With the same seed,
+increasing `--steps` preserves the earlier excitation. Use the large-model
+suite to check whether a change holds up through longer histories.
+
+### Suites
+
+| Suite | Selection |
+|---|---|
+| `smoke` | One small model per domain, ten measured steps |
+| `reference` | Eleven fixed medium models, including displacement-based RC and Concrete04 controls |
+| `boundary` | Fiber counts around 32, 48 and 64, a single steel beam in an RC frame and varying elastic frame dimensions |
+| `pr` | Reference cases, one rotating case per domain and the four boundary cases |
+| `explore` | One fresh small case per domain for a given suite seed |
+| `nightly` | 32 exploration rounds, 288 models, seeded by the main commit |
+| `large` | Nine larger models with 400 measured steps |
+| `regression` | Preserved failures in `scripts/simulation/suites.py`, initially empty |
+
+The domains are `rc-frame`, `steel-frame`, `mixed`, `elastic-frame`,
+`braced-frame`, `hinges` (rotational base springs), `shell`, `tower`
+(a frame with an L-shaped shell core) and `megatall`. The last varies
+eligible frame fibers on reconstructed 6, 12 or 30 m slices and keeps the
+original shell and truss materials. Declared coverage describes input types.
+An inelastic material declaration alone cannot establish that it yielded.
+
+### Timing and parity
+
+The solver enables its window when `STRUT_TRANSIENT_WARMUP_STEPS` is set.
+The default CLI scenario skips ten transient steps and measures the next
+40. Override with `--warmup` and `--steps`. The solver sums elapsed time
+inside fixed-step Newmark advances, including assembly, solves, worker
+synchronization, iterations and state commit. Startup, model construction,
+gravity, transient setup, warmup and recorder sampling stay outside the
+window. `transient_window.json` is only written after a complete run.
+Linear solves count one iteration per step. The existing
+`analysis_time_us.txt` keeps its original meaning.
+
+`--compare opensees` runs the exported Tcl, verifies the final domain time
+and compares recorder histories with the existing parity harness.
+`--compare threads` checks one against four workers, or a specified
+`--threads` count against one. A failed case retains its logs and causes
+a nonzero exit after the other cases run.
+
+To reproduce CI, pass the PR number as the suite seed. Both binaries run
+the exact same generated JSON in alternating order.
+
+```sh
+uv run scripts/ci_benchmark.py seeded --seed 148 --baseline /path/to/base/strut \
+    --candidate build/strut/strut --out-dir benchmark/.tmp/seeded
+```
+
+The report includes per-step timings, iteration counts, paired bootstrap
+intervals, per-domain geometric means and an equal-weight mean across domains
+for each thread count. The JSON retains all samples and process resource
+usage. Memory and process metrics span the whole invocation. Shared runners
+can be noisy, particularly for short windows. Timing deltas are informational.
+Missing or invalid windows and recorder differences fail the comparison.
+When the base predates the timer, `--legacy-baseline` checks its outputs
+once and reports only candidate timings. The PR workflow detects this case.
+
+### Historical comparisons
+
+On every PR, the seeded benchmark compares the base and candidate. It also
+runs 12 fixed RC combinations (three concrete laws, two steel laws and two
+beam formulations) and five element controls. Geometry, loads and shaking
+stay fixed across the RC combinations. Each paired comparison starts with
+two samples in opposite orders. If either pair differs by at least 5%, it
+continues to eight pairs. Two-sample screens omit the confidence interval.
+
+The historical anchor is the first commit in main's first-parent history
+that added the transient timer. This also works after a squash merge.
+The anchor build is cached by commit, runner CPU and assertion mode.
+After the timer lands on main, CI replays the exact saved inputs against
+the anchor and the candidate. The additional controls and anchor comparisons
+share a 60-second budget, excluding compilation. A timeout leaves a notice
+and the completed results. Compare ratios within a job. Raw times from
+different runners are unsuitable for detecting drift.
+
+Nightly runs and manual dispatches on main use the first 12 hex digits of
+the head SHA as a seed. A serialized preflight skips heads already stored in
+`bench-data` under `seeded/<sha>.json`. The history suite runs the PR models
+and both control geometries at one and four threads. Each historical record
+includes the anchor, input hashes, declared coverage, CPU and per-case ratios.
+The workflow also checks 288 small models against OpenSees. A parity failure
+fails the workflow independently of successful performance recording.
+
+A slowdown qualifies for an issue when the median ratio is at least 1.15,
+the lower end of the 95% paired bootstrap interval exceeds 1.10, and the
+baseline measures at least 10 ms of transient work. A fresh batch of eight
+pairs must pass the same checks. One issue groups new signals. A retry skips
+an issue already filed for that SHA. Open issues suppress matching families
+across commits, even if rotating seeds change. Closing an issue allows a
+future head to report the signal again.
+
+### Investigate a regression
+
+Download the workflow artifact and use the affected case's `input.json`.
+Match the reported thread count and warmup. The simulator saves a copy of
+the frozen input, its SHA-256 and paired sample data under the output directory.
+A seed with its original recipe options can replace `--input`.
+
+```sh
+uv run scripts/simulate.py --input "$CASE" --threads 4 --warmup 10 \
+    --baseline "$GOOD_BINARY" --candidate "$BAD_BINARY"
+uv run scripts/simulate.py --input "$CASE" --threads 4 --warmup 10 \
+    --bisect --good "$ANCHOR_SHA" --bad "$HEAD_SHA"
+uv run scripts/simulate.py --seed 101 --size medium --control Concrete04-Steel02-force \
+    --profile --baseline "$GOOD_PROFILE_BINARY" --candidate "$BAD_PROFILE_BINARY"
+```
+
+Bisection builds trusted revisions in temporary detached worktrees with the
+shared build cache. Both endpoints must support the timer and input schema.
+It requires a measurable slowdown of at least 5%, then searches first-parent
+history for the midpoint of the observed change. It checks the adjacent
+commits directly and stops as inconclusive on noisy classifications, failed
+builds or recorder differences. This assumes one sustained change. With
+multiple slowdowns or reversals it can locate one transition without
+identifying the earliest cause.
+
+For profiling, build both revisions with
+`STRUT_PROFILE=1 uv run python scripts/build_mojo_solver.py` and use the
+resulting `strut_profile` binaries. The separate diagnostic runs save
+Speedscope traces and exclusive phase times for measured transient frames.
+The trace includes recorder work and profiling overhead, so use the paired
+window measurements to quantify the regression.
+
 ## Upstream OpenSees examples
 
 The inventory covers all 373 files in the pinned upstream tree. Each driver maps to its registered cases, and each helper or data file has a description. Tcl manifests identify known failures and any instrumentation or adaptations. The fixture installer extracts the upstream snapshot into `tests/fixtures/opensees/upstream/OpenSeesSource/EXAMPLES/`. Parity tests and benchmarks stage their inputs from fixtures into writable run directories. [Case inventory](../tests/fixtures/opensees/source_examples.json)

@@ -1,0 +1,29 @@
+name: Build the first main solver with transient timing
+description: Use the same target CPU and compiler settings as the current checkout.
+inputs:
+  base:
+    required: true
+    description: Main commit to search
+outputs:
+  sha:
+    value: ${{ steps.anchor.outputs.sha }}
+    description: Empty before the first timed solver lands
+runs:
+  using: composite
+  steps:
+    - id: anchor
+      shell: bash
+      env:
+        BASE: ${{ inputs.base }}
+      run: .github/scripts/benchmark/seed_anchor.sh
+    - if: steps.anchor.outputs.sha != ''
+      uses: actions/cache@v6
+      with:
+        path: .seed-anchor/build/strut
+        key: seed-anchor-${{ runner.os }}-${{ steps.anchor.outputs.cpu }}-${{ env.STRUT_MOJO_ASSERT }}-${{ steps.anchor.outputs.sha }}
+    - if: steps.anchor.outputs.sha != ''
+      shell: bash
+      working-directory: .seed-anchor
+      run: |
+        uv sync --locked --managed-python
+        STRUT_BUILD_CACHE=0 uv run python scripts/build_mojo_solver.py
