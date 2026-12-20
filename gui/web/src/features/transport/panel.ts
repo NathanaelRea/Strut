@@ -209,6 +209,24 @@ export function mountTransport(root, app) {
       scaleMenu.open(scaleMore.el, "bottom-end");
     },
   });
+  const gravity = ui.createToggleButton({
+    label: "Δu",
+    pressed: true,
+    title:
+      "Relative displacement. Subtract the final static displacement to show movement during the transient analysis.",
+    onChange: (subtractGravity) => app.setView({ deformation: { subtractGravity } }),
+  });
+  let displayedScale: number | undefined;
+  function paintScale(field, mode) {
+    if (document.activeElement === scale.input || scale.el.classList.contains("is-scrubbing")) return;
+    const value = mode === "custom" ? app.getState().view.deformation.value : field.scale;
+    scale.update({ value, unit: mode === "auto" ? "auto" : undefined, step: stepFor(value) });
+    displayedScale = value;
+  }
+  function paintGravity(field) {
+    const disabled = field.gravityFrame == null;
+    if (gravity.el.disabled !== disabled) gravity.update({ disabled });
+  }
   const rangeOptions = (narrow) => [
     { value: "frame", label: narrow ? "Frame" : "Range: frame", detail: "this frame's peak" },
     { value: "run", label: narrow ? "Run" : "Range: run", detail: "peak over the run" },
@@ -252,7 +270,7 @@ export function mountTransport(root, app) {
       { type: "spacer" },
       optional(resultMode, 7),
       optional(component, 8),
-      optional(ui.h("span", { class: "tr-group" }, scale.el, scaleMore.el), 3),
+      optional(ui.h("span", { class: "tr-group" }, scale.el, scaleMore.el, gravity.el), 6),
       optional(ui.h("span", { class: "tr-group" }, range.el, rangeValue.el), 2),
     ],
   });
@@ -358,6 +376,10 @@ export function mountTransport(root, app) {
     }
   }
   function onHead(head) {
+    const field = app.screenField();
+    paintGravity(field);
+    if (field.scale !== displayedScale && app.getState().view.deformation.mode === "auto")
+      paintScale(field, "auto");
     const k = displayed(head);
     if (k !== shownK) {
       shownK = k;
@@ -387,7 +409,7 @@ export function mountTransport(root, app) {
     }
     // Show the spinner once a frame has been loading for a moment, and keep it a moment after, so
     // playback that keeps buffering shows it steadily instead of flashing it on every frame.
-    const waiting = head.buffering;
+    const waiting = head.buffering || field.bufferingGravity;
     if (waiting !== buffering) {
       buffering = waiting;
       clearTimeout(bufferTimer);
@@ -680,12 +702,11 @@ export function mountTransport(root, app) {
     });
     const field = app.screenField();
     const mode = view.deformation.mode;
-    const value = mode === "custom" ? view.deformation.value : field.scale;
-    if (document.activeElement !== scale.input && !scale.el.classList.contains("is-scrubbing"))
-      scale.update({ value, unit: mode === "auto" ? "auto" : undefined, step: stepFor(value) });
+    paintScale(field, mode);
     const shown = s.run.count > s.run.firstFrame || s.modes.active != null;
     scale.update({ disabled: !shown });
     scaleMore.update({ disabled: !shown });
+    gravity.update({ pressed: view.deformation.subtractGravity, disabled: field.gravityFrame == null });
     scale.el.classList.toggle("is-auto", mode !== "custom");
     range.update({ value: view.legendRange.mode });
     if (rangeValue.el.hidden !== (view.legendRange.mode !== "custom"))

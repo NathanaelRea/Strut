@@ -2207,3 +2207,17 @@ def test_megatall_ordering_only_changes_for_umfpack_timing(
         assert stage["analysis"]["system"] == expected_system
         assert stage["analysis"]["numberer"] == numberer
         assert stage["analysis"]["tol"] == (builder.TIGHT_TOLERANCE if tight else 0.05)
+
+
+def test_benchmark_pass_rejects_timeout_instead_of_timing_partial_run(tmp_path):
+    with pytest.raises(TimeoutError, match="wall-time limit"):
+        run_benchmarks._run_benchmark_pass(
+            entry={"tcl": "import time; time.sleep(10)", "benchmark_timeout_s": 0.05},
+            engine="opensees",
+            target=tmp_path / "output",
+            launch=[sys.executable, "-c"],
+            env={},
+            verbose=False,
+            repeat=1,
+            warmup=0,
+        )

@@ -1,0 +1,16 @@
+{
+  "name": "earthquake_slope_2200",
+  "entry_tcl": "tests/fixtures/opensees/OpenSeesExamplesPractical/dynamic_2d_effective_stress_analysis_of_slope/SlopeAnalysis2Deff.tcl",
+  "tcl_source_version": "3.7.1",
+  "enabled": true,
+  "benchmark_size": "large",
+  "source_url": "https://opensees.berkeley.edu/wiki/index.php/File:SlopeAnalysis2Deff.tcl",
+  "reference": "Dynamic 2D Effective Stress Analysis of Slope, Christopher McGann and Pedro Arduino, University of Washington.",
+  "notes": "Longer counterpart to the 200-step validation case. Retains the original time-step recovery logic.",
+  "benchmark_opt_in": "Eleven seconds of shaking with all published recorders.",
+  "benchmark_timeout_s": 1000,
+  "transient_step_cap": {
+    "step_variable": "nSteps",
+    "max_steps": 2200
+  }
+}

@@ -97,3 +97,32 @@ test("envelope result mode says it covers the whole run", async ({ page }) => {
   const mode = page.locator(".panel-transport").getByRole("button", { name: "Result mode" });
   await expect(mode).toHaveAttribute("data-tip", /whole run.*playhead/);
 });
+
+test("Δu subtracts the final static frame only during transient playback", async ({ page }) => {
+  await startLive(page);
+  const button = page.getByRole("button", { name: "Δu", exact: true });
+  await page.evaluate(() => window.__gui!.app.pause());
+  await expect(button).toBeEnabled();
+  await expect(button).toHaveAttribute("data-tip", /Relative displacement/);
+  await expect(button).toHaveAttribute("aria-pressed", "true");
+  const difference = () =>
+    page.evaluate(async () => {
+      const app = window.__gui!.app;
+      const index = app.getPlayhead().shownFrame;
+      const raw = await app.frameCache.ensure(index);
+      const base = await app.frameCache.ensure(9);
+      const field = app.screenField();
+      return {
+        reference: field.gravityFrame,
+        total: field.disp === raw,
+        relative: field.disp.every((x, i) => x === Math.fround(raw[i] - base[i])),
+      };
+    });
+  await expect.poll(difference).toEqual({ reference: 9, total: false, relative: true });
+  await button.click();
+  expect((await difference()).total).toBe(true);
+  await button.click();
+  await page.evaluate(() => window.__gui!.app.seekFrame(5));
+  await expect(button).toBeDisabled();
+  await expect.poll(difference).toMatchObject({ reference: null, total: true });
+});

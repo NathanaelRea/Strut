@@ -694,6 +694,7 @@ the UI shows as "not available".
 | `GET /api/runs/{id}/events?since=N` | | `{status: RunStatus, events: [RunEvent], next: int}` |
 | `GET /api/runs/{id}/geometry` | | `{geometry: Geometry, modelId?: str}` |
 | `GET /api/runs/{id}/frames/meta?since=K` | | `FramesMeta` |
+| `GET /api/runs/{id}/frames/relative-peaks?frame=R&from=F&count=N` | Subtract reference frame R over N frames starting at F | Absolute X, Y, Z and magnitude peaks |
 | `GET /api/runs/{id}/frames/data?from=K&count=M` | | binary, up to M frames of 3N; headers `X-Frames-From`, `X-Frames-Count`, `X-Frames-Width` |
 | `GET /api/runs/{id}/nodes/{tag}/history` | | `{times: [number], ux: [number], uy: [number], uz: [number]}` for the current domain |
 | `GET /api/runs/{id}/nodes/{tag}/envelope` | | `{node, firstFrame, min, max, minFrame, maxFrame, peakAbs, peakAbsFrame, peakMagnitude, peakMagnitudeFrame}` |

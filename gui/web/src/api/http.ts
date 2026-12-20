@@ -232,6 +232,8 @@ export function createHttpApi(base = ""): Api {
     events: (id, since = 0, signal) => get<Events>(`${run(id)}/events?since=${since}`, { signal }),
     runGeometry: (id) => get(`${run(id)}/geometry`),
     framesMeta: (id, since = 0, signal) => get(`${run(id)}/frames/meta?since=${since}`, { signal }),
+    relativePeaks: (id, reference, from, count) =>
+      get(`${run(id)}/frames/relative-peaks?frame=${reference}&from=${from}&count=${count}`),
     framesData: (id, from, count) =>
       getBinary(`${run(id)}/frames/data?from=${from}&count=${count}`, { binary: "frames" }),
     nodeHistory: (id, tag) => get(`${run(id)}/nodes/${enc(tag)}/history`),

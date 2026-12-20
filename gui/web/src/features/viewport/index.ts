@@ -379,6 +379,7 @@ function mount(root, app) {
       view.legendRange.value,
       view.deformation.mode,
       view.deformation.value,
+      view.deformation.subtractGravity,
       view.expandProfile,
       view.diagram.visible,
       local.animate,
@@ -427,7 +428,7 @@ function mount(root, app) {
             (s.playback.mode === "follow-live" && isLive(s));
           const k = rotationReady?.base === base ? rotationReady.at : -1;
           const kRow = waiting && k >= 0 && k !== at ? app.fieldCache.get("nodeRotation", k) : null;
-          const kDisp = kRow ? app.frameCache.get(k) : null;
+          const kDisp = kRow ? app.frameCache.displayed(k) : null;
           const nearer = !same || Math.abs(k - head.frame) < Math.abs(applied.at - head.frame);
           if (kDisp && nearer) {
             disp = kDisp;

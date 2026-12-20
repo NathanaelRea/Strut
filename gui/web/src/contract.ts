@@ -622,6 +622,7 @@ export interface Api {
   events: (id: string, since?: number, signal?: AbortSignal) => Promise<Events>;
   runGeometry: (id: string) => Promise<Model>;
   framesMeta: (id: string, since?: number, signal?: AbortSignal) => Promise<FramesMeta>;
+  relativePeaks: (id: string, reference: number, from: number, count: number) => Promise<number[]>;
   framesData: (id: string, from: number, count: number) => Promise<FrameData>;
   nodeHistory: (id: string, tag: number) => Promise<NodeHistory>;
   envelope: (id: string) => Promise<Envelope>;

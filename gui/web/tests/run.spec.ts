@@ -318,3 +318,84 @@ test("auto threads omit the count until overridden, and clearing the field retur
   expect("threads" in (await launch())).toBe(false);
   expect(await page.evaluate(() => window.__gui!.app.getState().layout.threads)).toBeUndefined();
 });
+
+test("Δu buffers and retries its reference and scales to unvisited relative peaks", async ({ page }) => {
+  await page.goto("/?api=mock&renderer=canvas2d");
+  const result = await page.evaluate(async () => {
+    const { createMockApi, createApp }: BrowserModules = await import("/__playwright_modules.js" as string);
+    const api = createMockApi({ durationMs: 150, latency: 0 });
+    const app = createApp(api, {
+      frameCacheBytes: 0,
+      scheduler: { request: requestAnimationFrame.bind(window), cancel: cancelAnimationFrame.bind(window) },
+    });
+    await app.init();
+    await app.openScript("examples/frames/frame3d_pushover.tcl");
+    await app.run({});
+    const until = async (ready: () => boolean) => {
+      while (!ready()) await new Promise((resolve) => setTimeout(resolve, 10));
+    };
+    await until(() => app.getState().run.status === "completed" && app.getPlayhead().shownFrame === 609);
+    app.pause();
+    const original = api.framesData;
+    let attempts = 0;
+    let release: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    api.framesData = async (id, from, count) => {
+      if (from === 9) {
+        if (++attempts === 1) throw new Error("temporary read failure");
+        await gate;
+      }
+      const data = await original(id, from, count);
+      data.fill(0);
+      data[0] = from === 9 ? 1 : -1;
+      return data;
+    };
+    const ranges: number[][] = [];
+    api.relativePeaks = async (_id, reference, start, count) => {
+      ranges.push([reference, start, count]);
+      return [2, 3, 4, 5];
+    };
+    app.seekFrame(20);
+    await until(() => app.getPlayhead().shownFrame === 20);
+    const initial = app.screenField();
+    await until(() => attempts === 1);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const retry = app.screenField();
+    await until(() => attempts === 2);
+    release!();
+    await until(() => app.screenField().colorMax === 5);
+    const field = app.screenField();
+    app.setView({ colorBy: "ux" });
+    const component = app.screenField().colorMax;
+    app.setView({ legendRange: { mode: "frame" }, colorBy: "magnitude" });
+    const frame = app.screenField().colorMax;
+    const { coords } = app.getState().run.geometry!;
+    const axes = [0, 1, 2].map((axis) => Array.from(coords as Float32Array).filter((_, i) => i % 3 === axis));
+    const diagonal = Math.hypot(...axes.map((axis) => Math.max(...axis) - Math.min(...axis)));
+    app.destroy();
+    return {
+      initial: initial.disp,
+      pending: retry.bufferingGravity,
+      retry: retry.disp,
+      attempts,
+      x: field.disp[0],
+      scale: field.scale / diagonal,
+      component,
+      frame,
+      ranges,
+    };
+  });
+  expect(result).toMatchObject({
+    initial: null,
+    pending: true,
+    retry: null,
+    attempts: 2,
+    x: -2,
+    component: 2,
+    frame: 2,
+    ranges: [[9, 10, 600]],
+  });
+  expect(result.scale).toBeCloseTo(0.07 / 5);
+});
