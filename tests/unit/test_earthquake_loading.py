@@ -950,3 +950,88 @@ def test_staged_displacement_control_does_not_skip_exact_min_du_step():
         disp_rows = _read_rows(out_dir / "node_disp_node2.out")
 
     assert [row[0] for row in disp_rows] == pytest.approx([0.1, 0.2], abs=1.0e-9)
+
+
+@pytest.mark.parametrize("dt", [0.01, 0.005])
+@pytest.mark.parametrize("analysis_type", ["transient_linear", "transient_nonlinear"])
+def test_direct_continuous_ground_motion(tmp_path, dt, analysis_type):
+    from scripts.synthetic_ground_motion import ContinuousGroundMotion
+
+    motion = ContinuousGroundMotion(seed=17, duration=1.0)
+    material = (
+        {"id": 1, "type": "Elastic", "params": {"E": 100.0}}
+        if analysis_type == "transient_linear"
+        else {"id": 1, "type": "Steel01", "params": {"Fy": 0.1, "E0": 100.0, "b": 0.01}}
+    )
+    case = _base_truss_dynamic_case(material)
+    case["pattern"] = {
+        "type": "UniformExcitation",
+        "tag": 2,
+        "direction": 1,
+        "accel": 2,
+    }
+    steps = round(1.1 / dt)
+    case["analysis"] = {
+        "type": analysis_type,
+        "steps": steps,
+        "dt": dt,
+        "integrator": {"type": "Newmark", "gamma": 0.5, "beta": 0.25},
+    }
+    if analysis_type == "transient_nonlinear":
+        case["analysis"].update(algorithm="Newton", tol=1e-12, max_iters=20)
+    series = motion.time_series(2, factor=9.81, start_time=0.04)
+    case["time_series"] = [series]
+    _run_strut_case(case, tmp_path / "direct")
+    case["time_series"] = [
+        {
+            "type": "Path",
+            "tag": 2,
+            "factor": 9.81,
+            "dt": dt,
+            "values": [motion(i * dt - 0.04) for i in range(steps + 2)],
+        }
+    ]
+    _run_strut_case(case, tmp_path / "sampled")
+    for filename in ("node_disp_node2.out", "element_force_ele1.out"):
+        direct = _read_rows(tmp_path / "direct" / filename)
+        sampled = _read_rows(tmp_path / "sampled" / filename)
+        assert len(direct) == len(sampled) == steps
+        assert max(abs(row[0]) for row in direct) > 1e-5
+        if (
+            filename == "element_force_ele1.out"
+            and analysis_type == "transient_nonlinear"
+        ):
+            assert max(abs(row[0]) for row in direct) > material["params"]["Fy"]
+        for a, b in zip(direct, sampled, strict=True):
+            assert a == pytest.approx(b, abs=1e-10, rel=1e-10)
+
+
+@pytest.mark.parametrize(
+    ("coefficients", "message"),
+    [
+        ([0.0] * 200, "requires 201 coefficients"),
+        ([0.0] * 201, "duration must be positive"),
+    ],
+)
+def test_invalid_continuous_motion(tmp_path, coefficients, message):
+    case = _base_truss_dynamic_case(
+        {"id": 1, "type": "Elastic", "params": {"E": 100.0}}
+    )
+    case["time_series"] = [
+        {"type": "ContinuousMotion", "tag": 2, "coefficients": coefficients}
+    ]
+    case["pattern"] = {
+        "type": "UniformExcitation",
+        "tag": 2,
+        "direction": 1,
+        "accel": 2,
+    }
+    case["analysis"] = {
+        "type": "transient_linear",
+        "steps": 1,
+        "dt": 0.01,
+        "integrator": {"type": "Newmark", "gamma": 0.5, "beta": 0.25},
+    }
+    proc = _run_strut_case_proc(case, tmp_path)
+    assert proc.returncode != 0
+    assert message in proc.stdout + proc.stderr

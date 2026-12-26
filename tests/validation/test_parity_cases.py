@@ -3,6 +3,7 @@ import os
 import subprocess
 from contextlib import ExitStack
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pytest
 
@@ -328,6 +329,25 @@ def test_parity_case(case_path: Path, tmp_path: Path):
         pytest.fail(f"parity failed for {case_path.name} (exit {exc.returncode})")
 
     case_name = case_path.parent.name
+    if case_name == "opensees_example_ex3_canti2d_analyze_dynamic_eq_uniform":
+        # Seed 1 exposes a one-ulp damping change when ARPACK is missing.
+        with TemporaryDirectory(dir=case_path.parent / "generated") as work:
+            subprocess.run(
+                [
+                    "uv",
+                    "run",
+                    str(_repo_root() / "scripts/sweep_synthetic_parity.py"),
+                    case_name,
+                    "--model",
+                    "continuous",
+                    "--seeds",
+                    "1",
+                    "--work-dir",
+                    work,
+                ],
+                env=env,
+                check=True,
+            )
     if (
         case_path.name == "direct_tcl_case.json"
         and case_name.startswith(("opensees_example_ex7_", "opensees_example_ex8_"))

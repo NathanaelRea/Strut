@@ -1,3 +1,4 @@
+from ground_motion import continuous_acceleration, MOTION_SIZE
 from std.collections import List
 from std.math import asin, cos, floor, sin
 from solver.stochastic_process import ProcessFilter, ProcessModulator, MODULATOR_SIZE
@@ -132,6 +133,13 @@ def _eval_unscaled_time_series(
         return ts.factor
     if ts.type_tag == TimeSeriesTypeTag.Linear:
         return ts.factor * t
+    if ts.type_tag == TimeSeriesTypeTag.ContinuousMotion:
+        var offset = ts.values_offset
+        if ts.values_count != MOTION_SIZE or offset < 0 or offset > len(path_values) - MOTION_SIZE:
+            abort("Invalid continuous ground motion coefficients")
+        return ts.factor * continuous_acceleration(
+            t - ts.start_time, path_values.unsafe_ptr().unsafe_offset(offset)
+        )
     if ts.type_tag == TimeSeriesTypeTag.Path:
         var n = ts.values_count
         if n == 0:

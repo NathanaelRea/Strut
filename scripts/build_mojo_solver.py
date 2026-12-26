@@ -570,6 +570,10 @@ def main() -> int:
     if os.getenv("STRUT_FORBID_SOLVER_BUILD") == "1":
         parser.error("this test job cannot build the Strut CLI or Python extension")
     repo_root = Path(__file__).resolve().parents[1]
+    if not (args.gpu or args.python or args.shared):
+        from build_ground_motion import build_ground_motion
+
+        build_ground_motion()
     return _build_mojo(
         repo_root,
         gpu=args.gpu,

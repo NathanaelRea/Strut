@@ -1151,7 +1151,7 @@ def _apply_manifest_runtime_setup(
     if isinstance(raw_motions, list) and raw_motions:
         import synthetic_ground_motion as sgm
 
-        extra_hash_inputs.append(Path(sgm.__file__).resolve())
+        extra_hash_inputs.extend([Path(sgm.__file__).resolve(), *sgm.KERNEL_SOURCES])
         for spec in raw_motions:
             if not isinstance(spec, dict) or not spec.get("path"):
                 raise SystemExit(

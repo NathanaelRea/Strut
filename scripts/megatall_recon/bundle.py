@@ -147,6 +147,7 @@ def generator_fingerprint() -> str:
         if p.suffix in {".py", ".json", ".bin"} and p.is_file()
     )
     inputs.append(REPO_ROOT / "scripts" / "synthetic_ground_motion.py")
+    inputs.extend(sorted((REPO_ROOT / "src/mojo/ground_motion").glob("*.mojo")))
     for path in inputs:
         digest.update(path.name.encode() + b"\0" + path.read_bytes() + b"\0")
     return digest.hexdigest()

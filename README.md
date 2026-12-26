@@ -130,6 +130,9 @@ and Make on the first run. To run Tcl parity directly with pytest, prepare
 the same library with `uv run scripts/setup_superlu.py`. The Tcl and
 OpenSeesPy documentation comparisons select the BLAS and LAPACK libraries
 of their respective reference distributions for the Strut subprocess.
+Tcl parity also loads ARPACK from the locked reference environment. The
+[Ex3 cantilever sweep](docs/research/synthetic-cantilever-parity.md) shows
+how eigenvalue roundoff affects damping and nonlinear force histories.
 
 </details>
 

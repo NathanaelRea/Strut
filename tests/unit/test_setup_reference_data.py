@@ -258,3 +258,21 @@ def test_install_tree_refuses_symlinked_parent(filtered_tree, tmp_path, capsys):
         "refusing to install a fixture tree through symlink" in capsys.readouterr().err
     )
     assert list(outside.iterdir()) == []
+
+
+@pytest.mark.parametrize(("code", "attempts"), [(503, 4), (403, 1)])
+def test_reference_retry_limit(monkeypatch, code, attempts):
+    from urllib.error import HTTPError
+
+    downloader = setup_reference_data.Downloader()
+    calls = []
+
+    def reject(url):
+        calls.append(url)
+        raise HTTPError(url, code, "unavailable", {}, None)
+
+    monkeypatch.setattr(downloader, "_fetch_once", reject)
+    monkeypatch.setattr(setup_reference_data.time, "sleep", lambda _: None)
+    with pytest.raises(HTTPError):
+        downloader.fetch("https://example.org/fixture")
+    assert len(calls) == attempts

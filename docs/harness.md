@@ -248,6 +248,7 @@ Minimum required fields (v1.0):
   - `Path`: `{ tag, values | values_path | path, dt? | time?, factor?, use_last? }`
     - `values_path`/`path` may be absolute or relative to the case JSON location.
   - `PathFile` (alias): same fields as `Path`, emitted/evaluated as `Path`.
+  - `ContinuousMotion` (Strut JSON only) accepts `{ tag, coefficients, start_time?, factor? }` from [ContinuousGroundMotion.time_series](setup.md#sampling-one-synthetic-motion-at-multiple-resolutions). Use `Path` for Tcl export.
   - `Trig`: `{ tag, t_start, t_finish, period, phase_shift?, factor?, zero_shift? }`
 - `pattern`: (optional; top-level)
   - `Plain`: `{ type: "Plain", tag, time_series }`

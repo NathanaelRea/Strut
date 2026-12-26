@@ -621,3 +621,117 @@ def test_scenario_range_notes():
     assert notes == ["Vs30=400.0 m/s < 600 m/s"]
     with pytest.raises(ValueError):
         sgm.rdk2010_mean_normals(sgm.RDKScenario("normal", 7.0, 20.0, 650.0))
+
+
+@pytest.mark.parametrize("envelope", sgm.ENVELOPES)
+def test_continuous_refinement(envelope):
+    def samples(factor):
+        return sgm.generate_acceleration(
+            _params(
+                model="continuous",
+                envelope=envelope,
+                dt=0.02 / factor,
+                npts=200 * factor + 1,
+            )
+        )
+
+    coarse = samples(1)
+    fine = samples(4)
+    assert coarse == pytest.approx(fine[::4], abs=2e-12)
+    assert samples(2) == pytest.approx(fine[::2], abs=2e-12)
+    assert max(map(abs, fine)) == pytest.approx(0.35, rel=0.01)
+
+
+def test_continuous_arbitrary_times_and_calibration():
+    motion = sgm.ContinuousGroundMotion(seed=42, duration=4)
+    t = math.sqrt(2)
+    value = motion(t)
+    assert motion(-1) == motion(0) == motion(4.1) == 0
+    assert motion(4) == pytest.approx(0, abs=1e-15)
+    assert value == motion(t) == sgm.ContinuousGroundMotion(seed=42, duration=4)(t)
+    assert value != sgm.ContinuousGroundMotion(seed=43, duration=4)(t)
+    values = [motion(i / 4000) for i in range(16001)]
+    assert max(map(abs, values)) == pytest.approx(0.3, rel=0.001)
+    velocity, displacement = sgm.integrate(values, 0.00025)
+    assert abs(velocity[-1]) < 1e-6
+    assert abs(displacement[-1]) < 1e-6
+
+
+def test_continuous_cli(tmp_path):
+    args = ["--model", "continuous", "--seed", "42", "--duration", "4"]
+    paths = [tmp_path / "coarse.AT2", tmp_path / "fine.AT2"]
+    for path, dt in zip(paths, ["0.02", "0.01"]):
+        assert sgm.main([*args, "--dt", dt, str(path)]) == 0
+        assert "CONTINUOUS" in path.read_text().splitlines()[0]
+    coarse, fine = map(sgm.read_motion, paths)
+    assert coarse.values == pytest.approx(fine.values[::2], abs=1e-7)
+    with pytest.raises(SystemExit, match="multiple"):
+        sgm.main([*args, "--dt", "0.03", str(paths[0])])
+    with pytest.raises(ValueError, match="Nyquist"):
+        sgm.generate_acceleration(_params(model="continuous", dt=0.05))
+
+
+@pytest.mark.parametrize("envelope", sgm.ENVELOPES)
+def test_continuous_bulk_matches_arbitrary_queries(envelope):
+    motion = sgm.ContinuousGroundMotion.from_params(
+        _params(
+            model="continuous",
+            envelope=envelope,
+            dt=0.005,
+            npts=1025,
+            site_freq_hz=3.5,
+            sh_t_eta=4,
+            end_taper_frac=0.12,
+        )
+    )
+    coarse = motion.sample(0.005)
+    assert coarse == pytest.approx([motion(i * 0.005) for i in range(1025)], abs=2e-12)
+    with pytest.raises(ValueError, match="multiple"):
+        motion.sample(0.003)
+
+
+@pytest.mark.parametrize("npts", range(8, 18))
+def test_rdk_short_tail(npts):
+    # For short records check every lag against the analytical impulse
+    # response without a recurrence or a truncation threshold.
+    mod = sgm.rdk_modulation_for(_rdk_params())
+    rng = random.Random(3)
+    noise = [rng.gauss(0, 1) for _ in range(npts - 1)]
+    unit = sgm.rdk_unit_process(_RDK, mod, _RDK_DT, npts, random.Random(3))
+    root = math.sqrt(1 - _RDK.zeta_f**2)
+    for k in range(2, npts):
+        h = []
+        for i in range(1, k):
+            w = sgm.rdk_filter_frequency(_RDK, mod, i * _RDK_DT)
+            angle = w * (k - i) * _RDK_DT
+            h.append(w / root * math.exp(-_RDK.zeta_f * angle) * math.sin(root * angle))
+        expected = sum(x * y for x, y in zip(h, noise)) / math.hypot(*h)
+        assert unit[k] == pytest.approx(expected, abs=1e-12)
+
+
+@pytest.mark.parametrize("tcl", [False, True])
+def test_bulk_format_matches_fortran_fields(tcl):
+    rng = random.Random(7)
+    values = [0.0, -0.0, 9.99999996e-3, -1e-101, 1e99, 5e-324, sys.float_info.max]
+    values.extend(
+        rng.uniform(-1, 1) * 10.0 ** rng.randint(-300, 300) for _ in range(1000)
+    )
+    fields = [sgm.fortran_e(x, 6 if tcl else 7, 15, tcl) for x in values]
+    expected = "".join(
+        "".join(fields[i : i + 5]) + "\r\n" for i in range(0, len(fields), 5)
+    )
+    assert sgm._value_text(values, tcl=tcl) == expected
+    with pytest.raises(ValueError, match="non-finite"):
+        sgm._value_text([float("inf")], tcl=tcl)
+
+
+def test_integrate_nonzero_initial_acceleration():
+    assert sgm.integrate([], 0.5) == ([], [])
+    assert sgm.integrate([2.0, 4.0, -2.0], 0.5) == ([0.0, 1.5, 2.0], [0.0, 0.375, 1.25])
+
+
+def test_rdk_reuses_physical_modulation_across_seeds():
+    sgm.gamma_modulation.cache_clear()
+    first = sgm.rdk_modulation_for(_rdk_params(seed=3))
+    assert sgm.rdk_modulation_for(_rdk_params(seed=7)) is first
+    assert sgm.gamma_modulation(0.07, 8.0, 6.0) != first

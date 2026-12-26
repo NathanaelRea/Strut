@@ -1018,6 +1018,13 @@ When parity work turns up OpenSees behavior that looks wrong, match it in Strut 
 - **Strut** The scalar and SIMD updates keep the previous trial plastic values on elastic steps. The 2D compact fiber path also keeps the previous trial response and plastic history on revert.
 - **Cases** `strut_parity_uniaxial_hardening` and the 2D Hardening fiber triage frame use this material.
 
+## Ex3 cantilever records base deformation under the tip filename
+
+- **Source** Pinned example `tests/fixtures/opensees/OpenSeesExamplesAdvanced/opensees_example_3_cantilever_column_with_units/Ex3.Canti2D.build.InelasticFiberSection.tcl:153–156`.
+- **Effect** Both deformation recorders select section 1. The file named `DefoColSec5.out` duplicates base deformation even though `ForceColSec5.out` records tip forces at section 5.
+- **Strut** Honors the requested section in both recorders. To diagnose tip behavior, change the second deformation recorder to `section $numIntgrPts deformation` in a scratch copy for both engines.
+- **Case** `opensees_example_ex3_canti2d_analyze_dynamic_eq_uniform` uses this build script.
+
 ## Concrete02 can retain response from an earlier trial near committed strain
 
 - **Source** `material/uniaxial/Concrete02.cpp:168–185,293–304`.

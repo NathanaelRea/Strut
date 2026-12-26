@@ -302,6 +302,7 @@ from materials.thermal_j2 import thermal_j2_elastic_definition
 from materials.thermal_isotropic import ThermalIsotropicDefinition, thermoelastic_softening
 from materials.uniaxial.multilinear import StressStrainPoint
 from strut_io import CaseSourceInfo, read_text_native
+from ground_motion import MOTION_SIZE
 from solver.time_series import (
     TimeSeriesInput,
     find_time_series_input,
@@ -4889,6 +4890,31 @@ def _append_time_series_entry_native(
         return
     if typ == "Linear":
         parsed_entry.type_tag = TimeSeriesTypeTag.Linear
+        parsed.append(parsed_entry)
+        return
+    # Strut JSON only. The generator supplies a calibrated harmonic series.
+    if typ == "ContinuousMotion":
+        var coefficients = _json_key(doc, ts_index, "coefficients")
+        if (
+            coefficients < 0
+            or _json_expect_array_len(doc, coefficients, "ContinuousMotion coefficients")
+            != MOTION_SIZE
+        ):
+            abort("ContinuousMotion requires 201 coefficients")
+        parsed_entry.type_tag = TimeSeriesTypeTag.ContinuousMotion
+        parsed_entry.start_time = _json_get_float(doc, ts_index, "start_time", 0.0)
+        parsed_entry.values_offset = len(values_pool)
+        parsed_entry.values_count = MOTION_SIZE
+        for i in range(MOTION_SIZE):
+            values_pool.append(
+                _json_number_value(
+                    doc,
+                    _json_get_array_item(doc, coefficients, i, "ContinuousMotion coefficients"),
+                    "ContinuousMotion coefficient",
+                )
+            )
+        if not (values_pool[parsed_entry.values_offset + 192] > 0):
+            abort("ContinuousMotion duration must be positive")
         parsed.append(parsed_entry)
         return
     if typ == "Path":

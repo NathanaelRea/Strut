@@ -334,6 +334,7 @@ struct TimeSeriesTypeTag:
     comptime Triangle = 9
     comptime Pulse = 10
     comptime MPAcc = 11
+    comptime ContinuousMotion = 12
 
 
 struct UniMaterialTypeTag:
