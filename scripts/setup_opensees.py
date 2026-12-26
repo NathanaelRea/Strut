@@ -33,6 +33,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import urllib.request
 from pathlib import Path
@@ -47,8 +48,11 @@ CONDA_SPECS = ("opensees=3.8.0", "python=3.12", "arpack=3.9.1=nompi_*")
 
 MICROMAMBA_VERSION = "2.10.0-0"
 MICROMAMBA_URL = (
-    "https://github.com/mamba-org/micromamba-releases/releases/download/"
-    f"{MICROMAMBA_VERSION}/micromamba-linux-64"
+    "https://conda.anaconda.org/conda-forge/linux-64/"
+    f"micromamba-{MICROMAMBA_VERSION}.tar.bz2"
+)
+MICROMAMBA_ARCHIVE_SHA256 = (
+    "9a97976244929bbae28fb1fae504e74a3e7e6d1932870e3a03321f01b7fbd07b"
 )
 MICROMAMBA_SHA256 = "701f39c06f8e6a670a0e186c8479b9e5c0502a2f0cda6cef65d83bdd2875e8bd"
 
@@ -139,14 +143,22 @@ def ensure_micromamba() -> Path:
         return exe
     tool_dir.mkdir(parents=True, exist_ok=True)
     log(f"downloading micromamba {MICROMAMBA_VERSION}")
-    fd, tmp_name = tempfile.mkstemp(dir=tool_dir, prefix=".micromamba-")
-    tmp = Path(tmp_name)
-    try:
+    with tempfile.TemporaryDirectory(dir=tool_dir) as work:
+        archive = Path(work) / "micromamba.tar.bz2"
         with (
-            os.fdopen(fd, "wb") as out,
             urllib.request.urlopen(MICROMAMBA_URL, timeout=120) as response,
+            archive.open("wb") as out,
         ):
             shutil.copyfileobj(response, out)
+        if sha256_file(archive) != MICROMAMBA_ARCHIVE_SHA256:
+            die("micromamba archive checksum mismatch")
+        tmp = Path(work) / "micromamba"
+        with tarfile.open(archive, "r:bz2") as package:
+            binary = package.extractfile("bin/micromamba")
+            if binary is None:
+                die("missing micromamba executable in archive")
+            with binary, tmp.open("wb") as out:
+                shutil.copyfileobj(binary, out)
         actual = sha256_file(tmp)
         if actual != MICROMAMBA_SHA256:
             die(
@@ -154,8 +166,6 @@ def ensure_micromamba() -> Path:
             )
         tmp.chmod(0o755)
         tmp.replace(exe)
-    finally:
-        tmp.unlink(missing_ok=True)
     return exe
 
 

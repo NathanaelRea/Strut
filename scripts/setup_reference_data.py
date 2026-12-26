@@ -44,6 +44,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 import zipfile
 from collections.abc import Callable
@@ -141,6 +142,18 @@ class Downloader:
         self.count = 0
 
     def fetch(self, url: str) -> bytes:
+        for delay in (1, 2, 4):
+            try:
+                return self._fetch_once(url)
+            except urllib.error.HTTPError as exc:
+                if exc.code not in (429, 502, 503, 504):
+                    raise
+                exc.close()
+                log(f"HTTP {exc.code} fetching {url}, retrying in {delay}s")
+                time.sleep(delay)
+        return self._fetch_once(url)
+
+    def _fetch_once(self, url: str) -> bytes:
         wait = REQUEST_INTERVAL_S - (time.monotonic() - self._last)
         if wait > 0:
             time.sleep(wait)
