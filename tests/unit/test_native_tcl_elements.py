@@ -1240,3 +1240,56 @@ analyze 4 .10
     assert [
         float(x) for x in (output / "disp.out").read_text().split()
     ] == pytest.approx(expected)
+
+
+@pytest.mark.parametrize(
+    ("algorithm", "ties", "expected"),
+    [
+        ("Linear", "", -1.778631905125892e-5),
+        ("Newton", "", -1.778631905125892e-5),
+        ("Newton", "foreach n {6 7 8} {equalDOF 5 $n 1 2 3}", -1.772891566265061e-5),
+    ],
+)
+def test_stdbrick_uniform_excitation_includes_restrained_mass_columns(
+    tmp_path, algorithm, ties, expected
+):
+    entry = tmp_path / "brick_excitation.tcl"
+    entry.write_text(
+        f"""model BasicBuilder -ndm 3 -ndf 3
+nDMaterial ElasticIsotropic 1 10000 0.25 2
+node 1 0 0 0
+node 2 1 0 0
+node 3 1 1 0
+node 4 0 1 0
+node 5 0 0 1
+node 6 1 0 1
+node 7 1 1 1
+node 8 0 1 1
+fix 1 1 1 1
+fix 2 1 1 1
+fix 3 1 1 1
+fix 4 1 1 1
+element stdBrick 1 1 2 3 4 5 6 7 8 1
+{ties}
+timeSeries Path 1 -dt 0.0025 -values {{0 0.1 0.2 0.3}} -factor 9.81
+pattern UniformExcitation 2 1 -accel 1
+constraints Transformation
+numberer RCM
+system UmfPack
+test NormDispIncr 1e-4 30
+algorithm {algorithm}
+integrator Newmark 0.5 0.25
+analysis Transient
+analyze 1 0.005
+puts "X [nodeDisp 5 1]"
+"""
+    )
+    result = subprocess.run(
+        [find_solver(ROOT), entry],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    # OpenSees 3.8.0 multiplies the full brick mass by the base acceleration.
+    assert float(result.stdout.split("X ")[-1]) == pytest.approx(expected)
