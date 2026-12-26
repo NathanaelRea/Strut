@@ -25,7 +25,8 @@ stored values, and every other slot uses the same products formed with +0.0.
 
 from tuning.sparse import SPARSE_LOAD_MIN_VALUES, TRANSIENT_NNZ_PER_WORKER
 from std.collections import Array, List
-from std.sys import simd_width_of
+from std.sys import CompilationTarget, simd_width_of
+from std.sys.intrinsics import llvm_intrinsic
 from std.memory import bitcast
 from elements.shell4 import SHELL4_MATRIX_SIZE
 
@@ -33,9 +34,10 @@ from solver.run_case.analysis.penalty import PenaltyConstraints
 from solver.run_case.analysis.ssp_quad_up_rayleigh import SSPQuadUPRayleigh
 from solver.run_case.analysis.support_motion import SupportKinematics
 from std.os import abort
+from std.time import perf_counter_ns
 
 from solver.profile import RuntimeProfileMetrics
-from solver.sparse_ldlt import LDLTFirstRHSRequest
+from solver.sparse_ldlt import GMRES_SYM_SPMV_CHUNKS, LDLTFirstRHSRequest
 from solver.run_case.linear_solver_backend import (
     EFFECTIVE_SLOT_LIMIT,
     HASH_WIDTH,
@@ -49,13 +51,14 @@ from solver.run_case.linear_solver_backend import (
     hash_lanes_finish,
     hash_lanes_start,
     reuse_hashing,
+    solve,
     try_factorize_pattern_hashed,
 )
 from solver.huge_pages import advise_huge_pages, resize_huge
 from solver.assembly.surface_cache import SurfaceAssemblyCache
 from solver.parallel import bulk_begin, bulk_workers, strut_parallelize, unsafe_untrack
 from solver.threads import element_worker_count
-from solver.sparse_pattern import SparseAssembler, SparsePattern
+from solver.sparse_pattern import SparseAssembler, SparsePattern, copy_values
 from elements.shell_mass import ShellMass
 
 
@@ -180,6 +183,23 @@ struct TransientSparseMatrices(Movable):
     # One lower CSR slot per CSC entry. The high bits indicate listed mass
     # at that lower slot and at the matching upper slot.
     var effective_source: List[UInt32]
+    # Zero-copy predictor tangent reuse: when True, the retained full predictor
+    # tangent lives in `k_comm_damp` (if `use_k_comm_damp`) or `k_comm`, plus
+    # the sparse pre-filtered values in `predictor_link_*`.
+    var predictor_uses_comm_storage: Bool
+    var predictor_link_slots: List[Int]
+    var predictor_link_full_values: List[Float64]
+    # Compact strict-lower + diagonal representation for symmetric GMRES SpMV.
+    var sym_lo_ready: Bool
+    var sym_lo_row_start: List[Int]
+    var sym_lo_col: List[UInt32]
+    var sym_lo_chunk_rows: List[Int]
+    var sym_lo_mass_idx: List[Int]
+    var sym_lo_mass_slot: List[Int]
+    var sym_diag_mass_row: List[Int]
+    var sym_diag_mass_slot: List[Int]
+    var k_eff_lo_val: List[Float64]
+    var k_eff_diag: List[Float64]
     # 0.0 the compiler cannot fold, so a product with it is formed at run time
     # exactly as the product with a stored +0.0 is.
     var plus_zero: Float64
@@ -274,6 +294,19 @@ struct TransientSparseMatrices(Movable):
         self.mass_entry_rayleigh = []
         self.compact_columns = []
         self.effective_source = []
+        self.predictor_uses_comm_storage = False
+        self.predictor_link_slots = []
+        self.predictor_link_full_values = []
+        self.sym_lo_ready = False
+        self.sym_lo_row_start = []
+        self.sym_lo_col = []
+        self.sym_lo_chunk_rows = []
+        self.sym_lo_mass_idx = []
+        self.sym_lo_mass_slot = []
+        self.sym_diag_mass_row = []
+        self.sym_diag_mass_slot = []
+        self.k_eff_lo_val = []
+        self.k_eff_diag = []
         self.plus_zero = 0.0
         self.inertia_force.resize(self.pattern.n, 0.0)
 
@@ -291,6 +324,16 @@ struct TransientSparseMatrices(Movable):
         self.mass_entry_rayleigh.clear()
         self.compact_columns.clear()
         self.effective_source.clear()
+        self.sym_lo_ready = False
+        self.sym_lo_row_start.clear()
+        self.sym_lo_col.clear()
+        self.sym_lo_chunk_rows.clear()
+        self.sym_lo_mass_idx.clear()
+        self.sym_lo_mass_slot.clear()
+        self.sym_diag_mass_row.clear()
+        self.sym_diag_mass_slot.clear()
+        self.k_eff_lo_val.clear()
+        self.k_eff_diag.clear()
         var count = len(self.mass)
         var has_rayleigh = len(self.mass_rayleigh) == count
         if (
@@ -789,6 +832,7 @@ struct TransientSparseMatrices(Movable):
         stiffness_scale: Float64,
         mut metrics: RuntimeProfileMetrics,
         first_rhs: LDLTFirstRHSRequest = None,
+        single_array: Bool = False,
     ) -> Bool:
         if len(self.effective_source) == 0:
             var listed = List[Bool](length=self.nnz(), fill=False)
@@ -804,7 +848,7 @@ struct TransientSparseMatrices(Movable):
                     )
 
         var tangent = unsafe_untrack(self.k_tangent.unsafe_ptr())
-        var committed = unsafe_untrack(
+        var committed = tangent if single_array else unsafe_untrack(
             self.k_comm_damp.unsafe_ptr() if self.use_k_comm_damp else self.k_comm.unsafe_ptr()
         )
         var mass = unsafe_untrack(self.mass.unsafe_ptr())
@@ -837,6 +881,242 @@ struct TransientSparseMatrices(Movable):
             first_rhs,
         )
 
+    def materialize_predictor_assembly(mut self):
+        """Restore `assembler.values` from `k_comm_damp`/`k_comm` + sparse link deltas."""
+        if not self.predictor_uses_comm_storage:
+            return
+        if self.use_k_comm_damp:
+            copy_values(self.assembler.values, self.k_comm_damp)
+        else:
+            copy_values(self.assembler.values, self.k_comm)
+        for i in range(len(self.predictor_link_slots)):
+            self.assembler.values[self.predictor_link_slots[i]] = self.predictor_link_full_values[i]
+        self.predictor_uses_comm_storage = False
+
+    def prepare_sym_lower(mut self):
+        """Build strict-lower + diagonal metadata and balanced fixed chunks for symmetric SpMV."""
+        var n = self.pattern.n
+        self.sym_lo_row_start.clear()
+        self.sym_lo_row_start.resize(n + 1, 0)
+        var total_lo = 0
+        for i in range(n):
+            self.sym_lo_row_start[i] = total_lo
+            total_lo += self.pattern.diag_slot[i] - self.pattern.row_start[i]
+        self.sym_lo_row_start[n] = total_lo
+
+        self.sym_lo_col = List[UInt32](capacity=total_lo)
+        advise_huge_pages(self.sym_lo_col)
+        for i in range(n):
+            for s in range(self.pattern.row_start[i], self.pattern.diag_slot[i]):
+                self.sym_lo_col.append(UInt32(self.pattern.col_index[s]))
+
+        comptime chunks = GMRES_SYM_SPMV_CHUNKS
+        self.sym_lo_chunk_rows.clear()
+        self.sym_lo_chunk_rows.resize(chunks + 1, n)
+        self.sym_lo_chunk_rows[0] = 0
+        var total_work = total_lo + n
+        var acc_work = 0
+        var next_chunk = 1
+        for i in range(n):
+            var target = (total_work * next_chunk) // chunks
+            if next_chunk < chunks and acc_work >= target:
+                self.sym_lo_chunk_rows[next_chunk] = i
+                next_chunk += 1
+            acc_work += (self.pattern.diag_slot[i] - self.pattern.row_start[i]) + 1
+        while next_chunk <= chunks:
+            self.sym_lo_chunk_rows[next_chunk] = n
+            next_chunk += 1
+
+        self.sym_lo_mass_idx.clear()
+        self.sym_lo_mass_slot.clear()
+        self.sym_diag_mass_row.clear()
+        self.sym_diag_mass_slot.clear()
+        if self.sparse_mass and len(self.mass_row_start) == n + 1:
+            for i in range(n):
+                var rs = self.pattern.row_start[i]
+                var sd = self.pattern.diag_slot[i]
+                var lo_base = self.sym_lo_row_start[i]
+                for entry in range(self.mass_row_start[i], self.mass_row_start[i + 1]):
+                    var slot = self.mass_slots[entry]
+                    if slot == sd:
+                        self.sym_diag_mass_row.append(i)
+                        self.sym_diag_mass_slot.append(slot)
+                    elif slot < sd:
+                        self.sym_lo_mass_idx.append(lo_base + (slot - rs))
+                        self.sym_lo_mass_slot.append(slot)
+
+        resize_huge(self.k_eff_lo_val, total_lo, 0.0)
+        resize_huge(self.k_eff_diag, n, 0.0)
+        self.sym_lo_ready = True
+
+    def _find_slot_row(self, slot: Int) -> Int:
+        var lo = 0
+        var hi = self.pattern.n - 1
+        while lo <= hi:
+            var mid = (lo + hi) >> 1
+            var r0 = self.pattern.row_start[mid]
+            var r1 = self.pattern.row_start[mid + 1]
+            if slot < r0:
+                hi = mid - 1
+            elif slot >= r1:
+                lo = mid + 1
+            else:
+                return mid
+        return -1
+
+    def form_effective_lower(
+        mut self,
+        a0: Float64,
+        a1: Float64,
+        stiffness_scale: Float64,
+        from_assembler: Bool,
+    ):
+        """Form only the strict-lower + diagonal entries of symmetric K_eff for GMRES."""
+        if not self.sym_lo_ready:
+            self.prepare_sym_lower()
+        var n = self.pattern.n
+        var lo_nnz = len(self.sym_lo_col)
+        if len(self.k_eff_lo_val) != lo_nnz:
+            resize_huge(self.k_eff_lo_val, lo_nnz, 0.0)
+        if len(self.k_eff_diag) != n:
+            resize_huge(self.k_eff_diag, n, 0.0)
+
+        var committed = unsafe_untrack(
+            self.k_comm_damp.unsafe_ptr() if self.use_k_comm_damp else self.k_comm.unsafe_ptr()
+        )
+        var single_array = from_assembler and self.predictor_uses_comm_storage
+        var tangent = committed if single_array else unsafe_untrack(
+            self.assembler.values.unsafe_ptr() if from_assembler else self.k_tangent.unsafe_ptr()
+        )
+        var row_start = unsafe_untrack(self.pattern.row_start.unsafe_ptr())
+        var diag_slot = unsafe_untrack(self.pattern.diag_slot.unsafe_ptr())
+        var lo_rs = unsafe_untrack(self.sym_lo_row_start.unsafe_ptr())
+        var lo_out = unsafe_untrack(self.k_eff_lo_val.unsafe_ptr())
+        var diag_out = unsafe_untrack(self.k_eff_diag.unsafe_ptr())
+        var alpha = self.alpha_m
+        var beta = self.beta_k_comm
+        var unlisted_r = self._rayleigh_mass_term(self.plus_zero)
+        var unlisted_m = a0 * self.plus_zero
+        var use_nt = lo_nnz >= 1_000_000 and (Int(lo_out) & 63) == 0
+        comptime width = simd_width_of[DType.float64]()
+        var workers = bulk_workers(max(n, lo_nnz))
+
+        def form_lo(worker: Int) {imm}:
+            var r0 = bulk_begin(n, worker, workers)
+            var r1 = bulk_begin(n, worker + 1, workers)
+            var ks_v = SIMD[DType.float64, width](stiffness_scale)
+            var a1_v = SIMD[DType.float64, width](a1)
+            var beta_v = SIMD[DType.float64, width](beta)
+            var ur_v = SIMD[DType.float64, width](unlisted_r)
+            var um_v = SIMD[DType.float64, width](unlisted_m)
+            var did_nt = False
+            for i in range(r0, r1):
+                var s0 = row_start[unsafe_offset=i]
+                var sd = diag_slot[unsafe_offset=i]
+                var count = sd - s0
+                var out = lo_rs[unsafe_offset=i]
+                var k = 0
+                if use_nt and count >= 2 * width:
+                    var align_skip = (8 - (out & 7)) & 7
+                    while k < align_skip and k < count:
+                        var s = s0 + k
+                        var cv = committed[unsafe_offset=s]
+                        var tv = cv if single_array else tangent[unsafe_offset=s]
+                        lo_out[unsafe_offset=out + k] = (
+                            stiffness_scale * tv + a1 * (unlisted_r + beta * cv) + unlisted_m
+                        )
+                        k += 1
+                    while k + width <= count:
+                        var s = s0 + k
+                        var cv = committed.unsafe_load[width=width, alignment=1](s)
+                        var tv = cv if single_array else tangent.unsafe_load[
+                            width=width, alignment=1
+                        ](s)
+                        var val = ks_v * tv + a1_v * (ur_v + beta_v * cv) + um_v
+                        lo_out.unsafe_store[width=width, alignment=64, non_temporal=True](
+                            out + k, val
+                        )
+                        k += width
+                    did_nt = True
+                else:
+                    while k + width <= count:
+                        var s = s0 + k
+                        var cv = committed.unsafe_load[width=width, alignment=1](s)
+                        var tv = cv if single_array else tangent.unsafe_load[
+                            width=width, alignment=1
+                        ](s)
+                        var val = ks_v * tv + a1_v * (ur_v + beta_v * cv) + um_v
+                        lo_out.unsafe_store[width=width, alignment=1](out + k, val)
+                        k += width
+                while k < count:
+                    var s = s0 + k
+                    var cv = committed[unsafe_offset=s]
+                    var tv = cv if single_array else tangent[unsafe_offset=s]
+                    lo_out[unsafe_offset=out + k] = (
+                        stiffness_scale * tv + a1 * (unlisted_r + beta * cv) + unlisted_m
+                    )
+                    k += 1
+                var cd = committed[unsafe_offset=sd]
+                var td = cd if single_array else tangent[unsafe_offset=sd]
+                diag_out[unsafe_offset=i] = (
+                    stiffness_scale * td + a1 * (unlisted_r + beta * cd) + unlisted_m
+                )
+            comptime if CompilationTarget.is_x86():
+                if did_nt:
+                    llvm_intrinsic["llvm.x86.sse.sfence", NoneType]()
+
+        strut_parallelize(form_lo, workers)
+
+        var mass_ptr = unsafe_untrack(self.mass.unsafe_ptr())
+        var rayleigh_ptr = unsafe_untrack(self.mass_rayleigh.unsafe_ptr())
+        var has_rayleigh = alpha != 0.0 and len(self.mass_rayleigh) == len(self.mass)
+        for m in range(len(self.sym_lo_mass_idx)):
+            var idx = self.sym_lo_mass_idx[m]
+            var slot = self.sym_lo_mass_slot[m]
+            var cv = committed[unsafe_offset=slot]
+            var tv = cv if single_array else tangent[unsafe_offset=slot]
+            var r_term = alpha * rayleigh_ptr[unsafe_offset=slot] if has_rayleigh else unlisted_r
+            lo_out[unsafe_offset=idx] = (
+                stiffness_scale * tv + a1 * (r_term + beta * cv) + a0 * mass_ptr[unsafe_offset=slot]
+            )
+        for m in range(len(self.sym_diag_mass_row)):
+            var row = self.sym_diag_mass_row[m]
+            var slot = self.sym_diag_mass_slot[m]
+            var cv = committed[unsafe_offset=slot]
+            var tv = cv if single_array else tangent[unsafe_offset=slot]
+            var r_term = alpha * rayleigh_ptr[unsafe_offset=slot] if has_rayleigh else unlisted_r
+            diag_out[unsafe_offset=row] = (
+                stiffness_scale * tv + a1 * (r_term + beta * cv) + a0 * mass_ptr[unsafe_offset=slot]
+            )
+        if single_array and len(self.predictor_link_slots) > 0:
+            for p in range(len(self.predictor_link_slots)):
+                var slot = self.predictor_link_slots[p]
+                if slot >= self.pattern.nnz():
+                    continue
+                var row = self._find_slot_row(slot)
+                if row < 0:
+                    continue
+                var sd = diag_slot[unsafe_offset=row]
+                if slot > sd:
+                    continue
+                var full_val = self.predictor_link_full_values[p]
+                var cv = committed[unsafe_offset=slot]
+                var r_term = (
+                    alpha * rayleigh_ptr[unsafe_offset=slot] if has_rayleigh else unlisted_r
+                )
+                var val = (
+                    stiffness_scale * full_val
+                    + a1 * (r_term + beta * cv)
+                    + a0 * mass_ptr[unsafe_offset=slot]
+                )
+                if slot == sd:
+                    diag_out[unsafe_offset=row] = val
+                else:
+                    lo_out[
+                        unsafe_offset=lo_rs[unsafe_offset=row]
+                        + (slot - row_start[unsafe_offset=row])
+                    ] = val
+
     def factorize_assembled_effective(
         mut self,
         mut backend: LinearSolverBackend,
@@ -848,12 +1128,140 @@ struct TransientSparseMatrices(Movable):
         first_rhs: LDLTFirstRHSRequest = None,
     ) -> Bool:
         """Factor with the freshly assembled tangent, then restore both buffers."""
+        if self.predictor_uses_comm_storage:
+            if (
+                len(self.predictor_link_slots) == 0
+                and not reuse_hashing(backend)
+                and can_load_sparse_symmetric_pattern(backend, self.pattern, self.nnz())
+                and self.nnz() < EFFECTIVE_SLOT_LIMIT
+                and len(self.compact_columns) != 0
+                and self._sparse_mass_usable()
+                and self._committed_rayleigh_only()
+                and not include_zero_length_damp
+                and len(self.c_trial_material) == 0
+                and len(self.lysmer_tangent_damping) == 0
+                and len(self.c_pile_toe_tangent) == 0
+                and len(self.m_matrix_link_tangent) == 0
+                and len(self.penalty.stiffness) == 0
+            ):
+                if self.use_k_comm_damp:
+                    swap(self.k_tangent, self.k_comm_damp)
+                    var ok = self._factorize_effective_committed(
+                        backend, a0, a1, stiffness_scale, metrics, first_rhs, single_array=True
+                    )
+                    swap(self.k_tangent, self.k_comm_damp)
+                    return ok
+                swap(self.k_tangent, self.k_comm)
+                var ok = self._factorize_effective_committed(
+                    backend, a0, a1, stiffness_scale, metrics, first_rhs, single_array=True
+                )
+                swap(self.k_tangent, self.k_comm)
+                return ok
+            self.materialize_predictor_assembly()
         swap(self.k_tangent, self.assembler.values)
         var success = self.factorize_effective(
             backend, a0, a1, include_zero_length_damp, metrics, stiffness_scale, first_rhs
         )
         swap(self.k_tangent, self.assembler.values)
         return success
+
+    def solve_assembled_effective_gmres_fp32(
+        mut self,
+        mut backend: LinearSolverBackend,
+        a0: Float64,
+        a1: Float64,
+        include_zero_length_damp: Bool,
+        mut metrics: RuntimeProfileMetrics,
+        stiffness_scale: Float64,
+        rhs: List[Float64],
+        mut x: List[Float64],
+        first_rhs: LDLTFirstRHSRequest,
+        max_iters: Int,
+        tol: Float64,
+    ) -> Tuple[Bool, Bool, Int]:
+        """Solve with stale equilibrated FP32/Int16 LDL^T + FP64 GMRES, refactoring on miss.
+
+        Returns `(ok, reused_factor, gmres_iters)`.
+        """
+        if not backend.sparse_ldlt.has_fp32_factor():
+            if not self.factorize_assembled_effective(
+                backend, a0, a1, include_zero_length_damp, metrics, stiffness_scale, first_rhs
+            ):
+                return (False, False, 0)
+            var forwarded = first_rhs.value()[].forwarded if first_rhs else False
+            solve(backend, rhs, x, forwarded)
+            backend.sparse_ldlt.refresh_fp32_factor(backend.sparse_col_start, backend.sparse_values)
+            return (True, False, 0)
+
+        var start_ns = Int(perf_counter_ns())
+        var can_use_sym_lower = (
+            backend.symmetric_tangents
+            and backend.pattern_symmetry_verified
+            and self.pattern.n < (1 << 32)
+            and self._sparse_mass_usable()
+            and self._committed_rayleigh_only()
+            and not include_zero_length_damp
+            and len(self.c_trial_material) == 0
+            and len(self.lysmer_tangent_damping) == 0
+            and len(self.c_pile_toe_tangent) == 0
+            and len(self.m_matrix_link_tangent) == 0
+            and len(self.penalty.stiffness) == 0
+        )
+        if can_use_sym_lower:
+            self.form_effective_lower(a0, a1, stiffness_scale, from_assembler=True)
+            var res = backend.sparse_ldlt.try_solve_gmres_fp32_sym(
+                self.sym_lo_row_start,
+                self.sym_lo_col,
+                self.k_eff_lo_val,
+                self.k_eff_diag,
+                self.sym_lo_chunk_rows,
+                rhs,
+                x,
+                max_iters,
+                tol,
+            )
+            if res[0]:
+                backend.stats.solves += 1
+                backend.stats.solve_ns += Int(perf_counter_ns()) - start_ns
+                return (True, True, res[1])
+            if not self.factorize_assembled_effective(
+                backend, a0, a1, include_zero_length_damp, metrics, stiffness_scale, first_rhs
+            ):
+                return (False, False, res[1])
+            var forwarded = first_rhs.value()[].forwarded if first_rhs else False
+            solve(backend, rhs, x, forwarded)
+            backend.sparse_ldlt.refresh_fp32_factor(backend.sparse_col_start, backend.sparse_values)
+            return (True, False, res[1])
+
+        if self.predictor_uses_comm_storage:
+            self.materialize_predictor_assembly()
+        swap(self.k_tangent, self.assembler.values)
+        self.form_effective(a0, a1, include_zero_length_damp, stiffness_scale)
+        var res = backend.sparse_ldlt.try_solve_gmres_fp32(
+            self.pattern.row_start,
+            self.pattern.col_index,
+            self.compact_columns,
+            self.k_effective,
+            rhs,
+            x,
+            max_iters,
+            tol,
+        )
+        if res[0]:
+            swap(self.k_tangent, self.assembler.values)
+            backend.stats.solves += 1
+            backend.stats.solve_ns += Int(perf_counter_ns()) - start_ns
+            return (True, True, res[1])
+
+        # GMRES did not reach tolerance within max_iters: factor the already-formed K_eff.
+        var ok = factorize_pattern_now(backend, self.pattern, self.k_effective, metrics, first_rhs)
+        swap(self.k_tangent, self.assembler.values)
+        if not ok:
+            return (False, False, res[1])
+        var forwarded = first_rhs.value()[].forwarded if first_rhs else False
+        solve(backend, rhs, x, forwarded)
+        backend.sparse_ldlt.refresh_fp32_factor(backend.sparse_col_start, backend.sparse_values)
+        return (True, False, res[1])
 
     def form_effective(
         mut self,
@@ -878,6 +1286,69 @@ struct TransientSparseMatrices(Movable):
         var sparse = self._sparse_mass_usable()
         var unlisted_rayleigh_term = self._rayleigh_mass_term(self.plus_zero)
         var unlisted_mass_term = a0 * self.plus_zero
+        var committed_fast = (
+            sparse
+            and self._committed_rayleigh_only()
+            and not include_zero_length_damp
+            and len(self.c_trial_material) == 0
+            and len(self.lysmer_tangent_damping) == 0
+            and len(self.c_pile_toe_tangent) == 0
+            and len(self.m_matrix_link_tangent) == 0
+            and len(self.penalty.stiffness) == 0
+        )
+        if committed_fast:
+            var tangent = unsafe_untrack(self.k_tangent.unsafe_ptr())
+            var committed = unsafe_untrack(
+                self.k_comm_damp.unsafe_ptr() if self.use_k_comm_damp else self.k_comm.unsafe_ptr()
+            )
+            var mass_ptr = unsafe_untrack(self.mass.unsafe_ptr())
+            var rayleigh_ptr = unsafe_untrack(self.mass_rayleigh.unsafe_ptr())
+            var alpha = self.alpha_m
+            var beta = self.beta_k_comm
+            var use_nt = nnz >= 1_000_000 and (Int(effective) & 63) == 0
+
+            def form_fast(worker: Int) {imm}:
+                var s = bulk_begin(nnz, worker, workers, width)
+                var end = bulk_begin(nnz, worker + 1, workers, width)
+                var entry = self._first_mass_slot(s)
+                var ks_v = SIMD[DType.float64, width](stiffness_scale)
+                var a1_v = SIMD[DType.float64, width](a1)
+                var beta_v = SIMD[DType.float64, width](beta)
+                var ur_v = SIMD[DType.float64, width](unlisted_rayleigh_term)
+                var um_v = SIMD[DType.float64, width](unlisted_mass_term)
+                if use_nt:
+                    while s + width <= end:
+                        var val = ks_v * tangent.unsafe_load[width=width](s)
+                        val += a1_v * (ur_v + beta_v * committed.unsafe_load[width=width](s))
+                        val += um_v
+                        effective.unsafe_store[width=width, alignment=64, non_temporal=True](s, val)
+                        s += width
+                    comptime if CompilationTarget.is_x86():
+                        llvm_intrinsic["llvm.x86.sse.sfence", NoneType]()
+                else:
+                    while s + width <= end:
+                        var val = ks_v * tangent.unsafe_load[width=width](s)
+                        val += a1_v * (ur_v + beta_v * committed.unsafe_load[width=width](s))
+                        val += um_v
+                        effective.unsafe_store(s, val)
+                        s += width
+                while s < end:
+                    var val = stiffness_scale * tangent[unsafe_offset=s]
+                    val += a1 * (unlisted_rayleigh_term + beta * committed[unsafe_offset=s])
+                    val += unlisted_mass_term
+                    effective.unsafe_store(s, val)
+                    s += 1
+                while entry < len(self.mass_slots) and self.mass_slots[entry] < end:
+                    var slot = self.mass_slots[entry]
+                    var r_term = alpha * rayleigh_ptr[unsafe_offset=slot] if alpha != 0.0 else 0.0
+                    var val = stiffness_scale * tangent[unsafe_offset=slot]
+                    val += a1 * (r_term + beta * committed[unsafe_offset=slot])
+                    val += a0 * mass_ptr[unsafe_offset=slot]
+                    effective.unsafe_store(slot, val)
+                    entry += 1
+
+            strut_parallelize(form_fast, workers)
+            return
 
         def form(worker: Int) {imm}:
             var s = bulk_begin(nnz, worker, workers, width)
